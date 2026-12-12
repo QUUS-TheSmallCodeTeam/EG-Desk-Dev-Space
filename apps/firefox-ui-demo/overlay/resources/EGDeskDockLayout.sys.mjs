@@ -19,6 +19,7 @@ export const CARD_KIND_LABELS = Object.freeze({
   settings: '설정',
   result: '결과',
   'input-evidence': '자료',
+  widget: '위젯',
   card: '카드',
 });
 

@@ -1,0 +1,864 @@
+/**
+ * EGDeskCanvasConnectors.sys.mjs
+ *
+ * 1st-class Desk Canvas Magnetic Port Connectors (Phase 1 of Briefing-as-Principle
+ * & Unified Canvas Design Tools).
+ *
+ * Connects any Canvas Card or Entity Frame to any other Canvas Card or Entity Frame
+ * using corridor-aware cubic Bezier curves, concise deliverable label pills, and
+ * semantic status pulses (idle | active | done | blocked).
+ *
+ * Pure cross-realm ES module: zero `innerHTML`, zero Gecko-only globals required.
+ */
+
+export const CANVAS_CONNECTOR_STORAGE_VERSION = 1;
+export const CANVAS_CONNECTOR_MAX_COUNT = 128;
+export const CANVAS_CONNECTOR_LABEL_MAX_LEN = 32;
+export const CANVAS_CONNECTOR_STATES = Object.freeze(['idle', 'active', 'done', 'blocked']);
+export const CANVAS_CONNECTOR_DIRECTIONS = Object.freeze(['forward', 'bidirectional']);
+export const CANVAS_CONNECTOR_KINDS = Object.freeze(['causal', 'deliverable', 'reference', 'flow']);
+export const CANVAS_CONNECTOR_SIDES = Object.freeze(['left', 'right', 'top', 'bottom']);
+export const CANVAS_CONNECTOR_STATE_LABELS = Object.freeze({
+  idle: '대기',
+  active: '진행 중',
+  done: '완료',
+  blocked: '막힘',
+});
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function finiteOr(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function round1(value) {
+  return Math.round(finiteOr(value, 0) * 10) / 10;
+}
+
+export function normalizeConnectorRect(rect) {
+  if (!rect || typeof rect !== 'object') return null;
+  const x = finiteOr(rect.x ?? rect.left, NaN);
+  const y = finiteOr(rect.y ?? rect.top, NaN);
+  const width = finiteOr(rect.width ?? rect.w, NaN);
+  const height = finiteOr(rect.height ?? rect.h, NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null;
+  }
+  return {
+    x: round1(x),
+    y: round1(y),
+    width: Math.max(40, round1(width)),
+    height: Math.max(32, round1(height)),
+  };
+}
+
+export function sanitizeConnectorLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  const collapsed = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= CANVAS_CONNECTOR_LABEL_MAX_LEN) return collapsed;
+  return `${collapsed.slice(0, CANVAS_CONNECTOR_LABEL_MAX_LEN - 1).trimEnd()}…`;
+}
+
+export function normalizeConnectorEndpoint(raw, fallbackKind = 'card') {
+  if (typeof raw === 'string' && raw.trim()) {
+    const id = raw.trim();
+    const kind = id.startsWith('ef-') || id.startsWith('frame:') ? 'frame' : fallbackKind;
+    return { kind, id: id.replace(/^(card|frame):/, ''), side: null };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return null;
+  const kind = raw.kind === 'frame' || raw.type === 'frame' ? 'frame' : 'card';
+  const side = CANVAS_CONNECTOR_SIDES.includes(raw.side) ? raw.side : null;
+  return { kind, id, side };
+}
+
+export function endpointKey(ep) {
+  if (!ep || !ep.id) return '';
+  return `${ep.kind === 'frame' ? 'frame' : 'card'}:${ep.id}`;
+}
+
+export function normalizeCanvasConnector(raw, { now = Date.now(), fallbackId = null } = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const from = normalizeConnectorEndpoint(raw.from ?? raw.fromId, raw.fromKind || 'card');
+  const to = normalizeConnectorEndpoint(raw.to ?? raw.toId, raw.toKind || 'card');
+  if (!from || !to) return null;
+  if (endpointKey(from) === endpointKey(to)) return null;
+
+  const idRaw = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : (fallbackId || `conn-${from.kind}-${from.id}-${to.kind}-${to.id}`);
+  const state = CANVAS_CONNECTOR_STATES.includes(raw.state) ? raw.state : 'idle';
+  const direction = CANVAS_CONNECTOR_DIRECTIONS.includes(raw.direction) ? raw.direction : 'forward';
+  const kind = CANVAS_CONNECTOR_KINDS.includes(raw.kind) ? raw.kind : 'causal';
+  const label = sanitizeConnectorLabel(raw.label || '');
+  const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : now;
+  const updatedAt = Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt;
+
+  return {
+    id: idRaw,
+    from,
+    to,
+    label,
+    state,
+    direction,
+    kind,
+    createdAt,
+    updatedAt,
+  };
+}
+
+/**
+ * Semantic gate for agent-created connectors (`desk_connect`):
+ * forbids decorative unlabeled arrows with no causal/deliverable/reference meaning.
+ */
+export function validateAgentConnectorSpec(raw) {
+  const normalized = normalizeCanvasConnector(raw);
+  if (!normalized) {
+    return { ok: false, reason: 'invalid-endpoints', error: '서로 다른 두 카드 또는 프레임 ID가 필요합니다.' };
+  }
+  const hasLabel = normalized.label.length > 0;
+  if (!hasLabel) {
+    return {
+      ok: false,
+      reason: 'decorative-arrow-blocked',
+      error: '의미 없는 빈 화살표는 생성할 수 없습니다. 1~3단어 전달물·인과 라벨(label)을 지정하세요.',
+    };
+  }
+  const words = normalized.label.split(/\s+/).filter(Boolean);
+  if (words.length > 6) {
+    return {
+      ok: false,
+      reason: 'label-too-verbose',
+      error: '커넥터 라벨은 간결한 1~3단어 전달물 명칭을 사용하세요.',
+    };
+  }
+  return { ok: true, connector: normalized };
+}
+
+function sideAnchor(rect, side) {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  if (side === 'left') return { x: rect.x, y: cy, dx: -1, dy: 0 };
+  if (side === 'right') return { x: rect.x + rect.width, y: cy, dx: 1, dy: 0 };
+  if (side === 'top') return { x: cx, y: rect.y, dx: 0, dy: -1 };
+  return { x: cx, y: rect.y + rect.height, dx: 0, dy: 1 };
+}
+
+/**
+ * Compute corridor-aware cubic Bezier path between any two bounding rects.
+ * Supports explicit port sides or automatic separation-corridor selection.
+ */
+export function computeCanvasConnectorPath(fromRect, toRect, options = null) {
+  const a = normalizeConnectorRect(fromRect) || { x: 0, y: 0, width: 240, height: 120 };
+  const b = normalizeConnectorRect(toRect) || { x: 320, y: 0, width: 240, height: 120 };
+
+  const aCx = a.x + a.width / 2;
+  const aCy = a.y + a.height / 2;
+  const bCx = b.x + b.width / 2;
+  const bCy = b.y + b.height / 2;
+  const dx = bCx - aCx;
+  const dy = bCy - aCy;
+
+  const forcedFromSide = CANVAS_CONNECTOR_SIDES.includes(options?.fromSide) ? options.fromSide : null;
+  const forcedToSide = CANVAS_CONNECTOR_SIDES.includes(options?.toSide) ? options.toSide : null;
+
+  const gapH = b.x >= a.x + a.width
+    ? b.x - (a.x + a.width)
+    : a.x >= b.x + b.width
+      ? a.x - (b.x + b.width)
+      : -Math.min(a.x + a.width, b.x + b.width) + Math.max(a.x, b.x);
+  const gapV = b.y >= a.y + a.height
+    ? b.y - (a.y + a.height)
+    : a.y >= b.y + b.height
+      ? a.y - (b.y + b.height)
+      : -Math.min(a.y + a.height, b.y + b.height) + Math.max(a.y, b.y);
+
+  let fromSide = forcedFromSide;
+  let toSide = forcedToSide;
+
+  if (!fromSide || !toSide) {
+    let axis;
+    if (forcedFromSide === 'left' || forcedFromSide === 'right' || forcedToSide === 'left' || forcedToSide === 'right') {
+      axis = 'horizontal';
+    } else if (forcedFromSide === 'top' || forcedFromSide === 'bottom' || forcedToSide === 'top' || forcedToSide === 'bottom') {
+      axis = 'vertical';
+    } else if (gapH > 0 && gapV <= 0) {
+      axis = 'horizontal';
+    } else if (gapV > 0 && gapH <= 0) {
+      axis = 'vertical';
+    } else if (gapH > 0 && gapV > 0) {
+      axis = (Math.abs(dx) >= Math.abs(dy) && gapH >= Math.min(gapV, 32))
+        ? 'horizontal'
+        : (gapV >= gapH ? 'vertical' : 'horizontal');
+    } else {
+      axis = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
+    }
+
+    if (axis === 'horizontal') {
+      if (!fromSide) fromSide = dx >= 0 ? 'right' : 'left';
+      const fromPt = sideAnchor(a, fromSide);
+      if (!toSide) toSide = bCx >= fromPt.x ? 'left' : 'right';
+    } else {
+      if (!fromSide) fromSide = dy >= 0 ? 'bottom' : 'top';
+      const fromPt = sideAnchor(a, fromSide);
+      if (!toSide) toSide = bCy >= fromPt.y ? 'top' : 'bottom';
+    }
+  }
+
+  const p1 = sideAnchor(a, fromSide);
+  const p2 = sideAnchor(b, toSide);
+  const span = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  const ctrl = Math.max(28, Math.min(180, span * 0.42));
+
+  const c1x = p1.x + p1.dx * ctrl;
+  const c1y = p1.y + p1.dy * ctrl;
+  const c2x = p2.x + p2.dx * ctrl;
+  const c2y = p2.y + p2.dy * ctrl;
+
+  const midX = 0.125 * p1.x + 0.375 * c1x + 0.375 * c2x + 0.125 * p2.x;
+  const midY = 0.125 * p1.y + 0.375 * c1y + 0.375 * c2y + 0.125 * p2.y;
+
+  const endAngleDeg = round1(Math.atan2(p2.y - c2y, p2.x - c2x) * (180 / Math.PI));
+  const startAngleDeg = round1(Math.atan2(p1.y - c1y, p1.x - c1x) * (180 / Math.PI));
+  const isDiagonal = Math.abs(dx) > 40 && Math.abs(dy) > 40;
+  const axis = (fromSide === 'left' || fromSide === 'right') ? 'horizontal' : 'vertical';
+
+  return {
+    d: `M ${round1(p1.x)} ${round1(p1.y)} C ${round1(c1x)} ${round1(c1y)}, ${round1(c2x)} ${round1(c2y)}, ${round1(p2.x)} ${round1(p2.y)}`,
+    from: { x: round1(p1.x), y: round1(p1.y), side: fromSide },
+    to: { x: round1(p2.x), y: round1(p2.y), side: toSide },
+    midpoint: { x: round1(midX), y: round1(midY) },
+    angleDeg: endAngleDeg,
+    startAngleDeg,
+    axis,
+    orientation: isDiagonal ? 'diagonal' : axis,
+  };
+}
+
+/**
+ * Compute an open rubber-band Bezier from a source anchor point to a live cursor point.
+ */
+export function computeRubberBandPath(fromPoint, toPoint, fromSide = 'right') {
+  const x1 = finiteOr(fromPoint?.x, 0);
+  const y1 = finiteOr(fromPoint?.y, 0);
+  const x2 = finiteOr(toPoint?.x, x1 + 60);
+  const y2 = finiteOr(toPoint?.y, y1);
+  const dirX = fromSide === 'left' ? -1 : fromSide === 'right' ? 1 : 0;
+  const dirY = fromSide === 'top' ? -1 : fromSide === 'bottom' ? 1 : 0;
+  const span = Math.hypot(x2 - x1, y2 - y1);
+  const ctrl = Math.max(24, Math.min(140, span * 0.4));
+  const c1x = x1 + dirX * ctrl;
+  const c1y = y1 + dirY * ctrl;
+  const c2x = x2 - dirX * ctrl * 0.5;
+  const c2y = y2 - dirY * ctrl * 0.5;
+  return `M ${round1(x1)} ${round1(y1)} C ${round1(c1x)} ${round1(c1y)}, ${round1(c2x)} ${round1(c2y)}, ${round1(x2)} ${round1(y2)}`;
+}
+
+/**
+ * Prevent overlapping midpoint label pills by nudging colliding pills cleanly along Y.
+ */
+export function layoutConnectorLabelPills(entries = []) {
+  const placed = [];
+  const out = new Map();
+  for (const entry of entries) {
+    if (!entry?.id || !entry?.label || !entry?.midpoint) continue;
+    const estWidth = Math.max(44, Math.min(180, entry.label.length * 9 + 20));
+    const estHeight = 24;
+    let x = round1(entry.midpoint.x);
+    let y = round1(entry.midpoint.y);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const collides = placed.some(box => (
+        Math.abs(box.x - x) < (box.w + estWidth) * 0.5 + 6 &&
+        Math.abs(box.y - y) < (box.h + estHeight) * 0.5 + 4
+      ));
+      if (!collides) break;
+      const step = Math.ceil((attempt + 1) / 2) * 28;
+      y = round1(entry.midpoint.y + (attempt % 2 === 0 ? -step : step));
+    }
+    placed.push({ x, y, w: estWidth, h: estHeight });
+    out.set(entry.id, { x, y });
+  }
+  return out;
+}
+
+/**
+ * Pure in-memory store for 1st-class Desk Canvas Connectors.
+ */
+export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
+  const connectors = new Map();
+  let seq = 0;
+
+  function nextId() {
+    seq += 1;
+    return `dconn-${Date.now().toString(36)}-${seq}`;
+  }
+
+  function findBetween(fromRaw, toRaw) {
+    const from = normalizeConnectorEndpoint(fromRaw);
+    const to = normalizeConnectorEndpoint(toRaw);
+    if (!from || !to) return null;
+    const fk = endpointKey(from);
+    const tk = endpointKey(to);
+    for (const item of connectors.values()) {
+      if (endpointKey(item.from) === fk && endpointKey(item.to) === tk) return item;
+    }
+    return null;
+  }
+
+  function addConnector(spec) {
+    const ts = now();
+    const candidate = normalizeCanvasConnector(spec, { now: ts, fallbackId: spec?.id || nextId() });
+    if (!candidate) return { ok: false, reason: 'invalid-connector' };
+    const existingSameEndpoints = findBetween(candidate.from, candidate.to);
+    if (existingSameEndpoints && (!spec?.id || spec.id === existingSameEndpoints.id)) {
+      const updated = {
+        ...existingSameEndpoints,
+        from: candidate.from,
+        to: candidate.to,
+        label: candidate.label || existingSameEndpoints.label,
+        state: spec?.state ? candidate.state : existingSameEndpoints.state,
+        direction: spec?.direction ? candidate.direction : existingSameEndpoints.direction,
+        kind: spec?.kind ? candidate.kind : existingSameEndpoints.kind,
+        updatedAt: ts,
+      };
+      connectors.set(updated.id, updated);
+      return { ok: true, connector: updated, updated: true };
+    }
+    if (!connectors.has(candidate.id) && connectors.size >= CANVAS_CONNECTOR_MAX_COUNT) {
+      return { ok: false, reason: 'connector-limit-reached' };
+    }
+    connectors.set(candidate.id, candidate);
+    return { ok: true, connector: candidate, updated: false };
+  }
+
+  function updateConnector(id, patch = {}) {
+    const existing = connectors.get(id);
+    if (!existing) return { ok: false, reason: 'not-found' };
+    const merged = normalizeCanvasConnector({
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: now(),
+    }, { now: now(), fallbackId: existing.id });
+    if (!merged) return { ok: false, reason: 'invalid-patch' };
+    connectors.set(existing.id, merged);
+    return { ok: true, connector: merged };
+  }
+
+  function removeConnector(id) {
+    if (!id || !connectors.has(id)) return false;
+    return connectors.delete(id);
+  }
+
+  function removeConnectorsForTarget(kind, id) {
+    const key = endpointKey({ kind, id });
+    if (!key) return 0;
+    let removed = 0;
+    for (const [cid, item] of connectors) {
+      if (endpointKey(item.from) === key || endpointKey(item.to) === key) {
+        connectors.delete(cid);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  function getConnector(id) {
+    return connectors.get(id) || null;
+  }
+
+  function listConnectors(filter = null) {
+    const all = Array.from(connectors.values());
+    if (!filter || typeof filter !== 'object') return all;
+    return all.filter(item => {
+      if (filter.state && item.state !== filter.state) return false;
+      if (filter.kind && item.kind !== filter.kind) return false;
+      if (filter.targetId) {
+        const matchFrom = item.from.id === filter.targetId && (!filter.targetKind || item.from.kind === filter.targetKind);
+        const matchTo = item.to.id === filter.targetId && (!filter.targetKind || item.to.kind === filter.targetKind);
+        if (!matchFrom && !matchTo) return false;
+      }
+      return true;
+    });
+  }
+
+  function serialize() {
+    return {
+      version: CANVAS_CONNECTOR_STORAGE_VERSION,
+      connectors: Array.from(connectors.values()).map(item => ({
+        id: item.id,
+        from: { ...item.from },
+        to: { ...item.to },
+        label: item.label,
+        state: item.state,
+        direction: item.direction,
+        kind: item.kind,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+      })),
+    };
+  }
+
+  function hydrate(data) {
+    connectors.clear();
+    const list = Array.isArray(data?.connectors) ? data.connectors : (Array.isArray(data) ? data : []);
+    for (const raw of list) {
+      if (connectors.size >= CANVAS_CONNECTOR_MAX_COUNT) break;
+      const item = normalizeCanvasConnector(raw);
+      if (item) connectors.set(item.id, item);
+    }
+    return connectors.size;
+  }
+
+  function clear() {
+    connectors.clear();
+  }
+
+  return {
+    addConnector,
+    updateConnector,
+    removeConnector,
+    removeConnectorsForTarget,
+    getConnector,
+    findBetween,
+    listConnectors,
+    serialize,
+    hydrate,
+    clear,
+    size: () => connectors.size,
+  };
+}
+
+function createSvgEl(doc, tag, attrs = {}) {
+  const node = typeof doc.createElementNS === 'function'
+    ? doc.createElementNS(SVG_NS, tag)
+    : doc.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null) continue;
+    node.setAttribute(k, String(v));
+  }
+  return node;
+}
+
+function arrowheadPoints(tipX, tipY, angleDeg, size = 9) {
+  const rad = (angleDeg * Math.PI) / 180;
+  const backX = tipX - Math.cos(rad) * size;
+  const backY = tipY - Math.sin(rad) * size;
+  const wing = size * 0.48;
+  const lx = backX - Math.sin(rad) * wing;
+  const ly = backY + Math.cos(rad) * wing;
+  const rx = backX + Math.sin(rad) * wing;
+  const ry = backY - Math.cos(rad) * wing;
+  return `${round1(tipX)},${round1(tipY)} ${round1(lx)},${round1(ly)} ${round1(rx)},${round1(ry)}`;
+}
+
+/**
+ * DOM controller mounting 1st-class connectors + magnetic `○` ports onto `#egd-canvas-layer`.
+ */
+export function createCanvasConnectorController({
+  document: doc,
+  window: win,
+  canvasLayer,
+  store = createCanvasConnectorStore(),
+  getTargetRect = () => null,
+  listTargets = () => [],
+  clientToWorld = (x, y) => ({ x, y }),
+  onChange = null,
+  onLabelEdit = null,
+  onNotify = null,
+} = {}) {
+  let layerEl = null;
+  let svgEl = null;
+  let labelsLayerEl = null;
+  let rubberPathEl = null;
+  let connectMode = false;
+  let connectSource = null;
+  let dragState = null;
+  let disposed = false;
+
+  function ensureLayer() {
+    if (!doc || !canvasLayer) return null;
+    if (layerEl && layerEl.isConnected !== false) return layerEl;
+    layerEl = doc.createElement('div');
+    layerEl.id = 'egd-canvas-connectors-layer';
+    layerEl.className = 'egd-canvas-connectors-layer';
+    layerEl.setAttribute('data-testid', 'desk-connectors-layer');
+    layerEl.setAttribute('aria-hidden', 'false');
+
+    svgEl = createSvgEl(doc, 'svg', {
+      class: 'egd-canvas-connectors-svg',
+      'aria-hidden': 'true',
+    });
+    rubberPathEl = createSvgEl(doc, 'path', {
+      class: 'egd-desk-connector-rubber',
+      d: '',
+      fill: 'none',
+    });
+    svgEl.appendChild(rubberPathEl);
+
+    labelsLayerEl = doc.createElement('div');
+    labelsLayerEl.className = 'egd-canvas-connectors-labels';
+
+    layerEl.appendChild(svgEl);
+    layerEl.appendChild(labelsLayerEl);
+    canvasLayer.appendChild(layerEl);
+    return layerEl;
+  }
+
+  function clearDropTargets() {
+    for (const target of listTargets() || []) {
+      target?.element?.classList?.remove?.('egd-desk-connect-target');
+      target?.element?.removeAttribute?.('data-connect-target');
+    }
+  }
+
+  function setConnectSource(endpoint) {
+    for (const target of listTargets() || []) {
+      target?.element?.classList?.remove?.('egd-desk-connect-source');
+    }
+    connectSource = endpoint ? normalizeConnectorEndpoint(endpoint) : null;
+    if (connectSource) {
+      const match = (listTargets() || []).find(t => t.kind === connectSource.kind && t.id === connectSource.id);
+      match?.element?.classList?.add?.('egd-desk-connect-source');
+    }
+  }
+
+  function setConnectMode(active) {
+    connectMode = Boolean(active);
+    if (canvasLayer?.setAttribute) {
+      if (connectMode) canvasLayer.setAttribute('data-desk-connect-mode', 'true');
+      else canvasLayer.removeAttribute?.('data-desk-connect-mode');
+    }
+    if (!connectMode) {
+      setConnectSource(null);
+      clearDropTargets();
+    }
+    return connectMode;
+  }
+
+  function emitChange(reason, connector = null) {
+    if (typeof onChange === 'function') {
+      try { onChange({ reason, connector, serialized: store.serialize() }); } catch {}
+    }
+  }
+
+  function handleTargetClickInConnectMode(kind, id) {
+    if (!connectMode || !id) return false;
+    const clicked = normalizeConnectorEndpoint({ kind, id });
+    if (!clicked) return false;
+    if (!connectSource) {
+      setConnectSource(clicked);
+      onNotify?.('연결할 대상 카드나 프레임을 클릭하세요 (Esc 취소)');
+      return true;
+    }
+    if (endpointKey(connectSource) === endpointKey(clicked)) {
+      setConnectSource(null);
+      return true;
+    }
+    const res = store.addConnector({ from: connectSource, to: clicked, kind: 'causal', state: 'idle' });
+    setConnectSource(null);
+    if (res.ok) {
+      syncAll();
+      emitChange('connect-mode-add', res.connector);
+      onNotify?.('카드를 자석 커넥터로 연결했습니다.');
+    }
+    return res.ok;
+  }
+
+  function hitTestTargetAtWorld(worldPt, excludeEndpoint) {
+    const excludeKey = endpointKey(excludeEndpoint);
+    const targets = listTargets() || [];
+    // Prefer cards over enclosing entity frames when cursor is directly inside a card.
+    const sorted = [...targets].sort((a, b) => (a.kind === 'card' ? 0 : 1) - (b.kind === 'card' ? 0 : 1));
+    for (const target of sorted) {
+      if (!target || endpointKey(target) === excludeKey) continue;
+      const r = normalizeConnectorRect(target.rect || getTargetRect(target.kind, target.id));
+      if (!r) continue;
+      if (worldPt.x >= r.x - 14 && worldPt.x <= r.x + r.width + 14 && worldPt.y >= r.y - 14 && worldPt.y <= r.y + r.height + 14) {
+        return { kind: target.kind, id: target.id, element: target.element, rect: r };
+      }
+    }
+    return null;
+  }
+
+  function cancelPortDrag() {
+    if (!dragState) return false;
+    const prev = dragState;
+    dragState = null;
+    if (rubberPathEl) rubberPathEl.setAttribute('d', '');
+    canvasLayer?.removeAttribute?.('data-desk-connecting');
+    clearDropTargets();
+    if (win?.removeEventListener) {
+      win.removeEventListener('pointermove', prev.onMove, true);
+      win.removeEventListener('pointerup', prev.onUp, true);
+      win.removeEventListener('mousemove', prev.onMove, true);
+      win.removeEventListener('mouseup', prev.onUp, true);
+      win.removeEventListener('keydown', prev.onKeyDown, true);
+    }
+    return true;
+  }
+
+  function beginPortDrag(fromEndpoint, startEvent) {
+    if (disposed || !fromEndpoint?.id) return false;
+    cancelPortDrag();
+    ensureLayer();
+    const from = normalizeConnectorEndpoint(fromEndpoint);
+    if (!from) return false;
+    const rect = normalizeConnectorRect(getTargetRect(from.kind, from.id));
+    if (!rect) return false;
+    const anchor = sideAnchor(rect, from.side || 'right');
+    let hoveredTarget = null;
+
+    canvasLayer?.setAttribute?.('data-desk-connecting', 'true');
+
+    const updateHover = (clientX, clientY) => {
+      const worldPt = clientToWorld(clientX, clientY);
+      if (rubberPathEl) {
+        rubberPathEl.setAttribute('d', computeRubberBandPath(anchor, worldPt, from.side || 'right'));
+      }
+      const nextTarget = hitTestTargetAtWorld(worldPt, from);
+      if (hoveredTarget?.element && hoveredTarget.element !== nextTarget?.element) {
+        hoveredTarget.element.classList?.remove?.('egd-desk-connect-target');
+        hoveredTarget.element.removeAttribute?.('data-connect-target');
+      }
+      hoveredTarget = nextTarget;
+      if (hoveredTarget?.element) {
+        hoveredTarget.element.classList?.add?.('egd-desk-connect-target');
+        hoveredTarget.element.setAttribute?.('data-connect-target', 'true');
+      }
+    };
+
+    const onMove = (ev) => {
+      if (!dragState) return;
+      ev.preventDefault?.();
+      updateHover(ev.clientX, ev.clientY);
+    };
+
+    const onUp = (ev) => {
+      if (!dragState) return;
+      ev.preventDefault?.();
+      updateHover(ev.clientX, ev.clientY);
+      const target = hoveredTarget;
+      cancelPortDrag();
+      if (target) {
+        const res = store.addConnector({
+          from,
+          to: { kind: target.kind, id: target.id },
+          kind: 'causal',
+          state: 'idle',
+        });
+        if (res.ok) {
+          syncAll();
+          emitChange('port-drag-add', res.connector);
+        }
+      }
+    };
+
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        cancelPortDrag();
+      }
+    };
+
+    dragState = { from, onMove, onUp, onKeyDown };
+    if (startEvent && typeof startEvent.clientX === 'number') {
+      updateHover(startEvent.clientX, startEvent.clientY);
+    }
+    if (win?.addEventListener) {
+      win.addEventListener('pointermove', onMove, true);
+      win.addEventListener('pointerup', onUp, true);
+      win.addEventListener('mousemove', onMove, true);
+      win.addEventListener('mouseup', onUp, true);
+      win.addEventListener('keydown', onKeyDown, true);
+    }
+    return true;
+  }
+
+  function attachMagneticPorts(targetEl, kind, id) {
+    if (!doc || !targetEl || !id) return false;
+    const existing = targetEl.querySelectorAll?.('.egd-desk-port');
+    if (existing && existing.length >= 2) return false;
+    for (const side of ['left', 'right']) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = `egd-desk-port egd-desk-port-${side}`;
+      btn.setAttribute('data-port-side', side);
+      btn.setAttribute('data-port-kind', kind);
+      btn.setAttribute('data-port-id', id);
+      btn.setAttribute('data-no-window-drag', 'true');
+      btn.setAttribute('data-testid', `desk-port-${side}`);
+      btn.setAttribute('aria-label', `${side === 'left' ? '왼쪽' : '오른쪽'} 자석 커넥터 포트 (드래그하여 연결)`);
+      btn.setAttribute('title', '드래그하여 다른 카드·프레임과 연결');
+      const startDrag = (ev) => {
+        if (ev.button != null && ev.button !== 0) return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        beginPortDrag({ kind, id, side }, ev);
+      };
+      btn.addEventListener('pointerdown', startDrag);
+      btn.addEventListener('mousedown', startDrag);
+      targetEl.appendChild(btn);
+    }
+    return true;
+  }
+
+  function syncAll() {
+    if (disposed) return 0;
+    const host = ensureLayer();
+    if (!host || !svgEl || !labelsLayerEl) return 0;
+
+    // Clear previous edges while preserving rubberPathEl.
+    const existingSvgChildren = Array.from(svgEl.children || []);
+    for (const child of existingSvgChildren) {
+      if (child !== rubberPathEl) child.remove?.();
+    }
+    if (typeof labelsLayerEl.replaceChildren === 'function') {
+      labelsLayerEl.replaceChildren();
+    } else {
+      while (labelsLayerEl.firstChild) labelsLayerEl.removeChild(labelsLayerEl.firstChild);
+    }
+
+    const activeItems = [];
+    let minX = 0;
+    let minY = 0;
+    let maxX = 1600;
+    let maxY = 1200;
+
+    for (const item of store.listConnectors()) {
+      const fromRect = normalizeConnectorRect(getTargetRect(item.from.kind, item.from.id));
+      const toRect = normalizeConnectorRect(getTargetRect(item.to.kind, item.to.id));
+      if (!fromRect || !toRect) continue;
+      const geom = computeCanvasConnectorPath(fromRect, toRect, {
+        fromSide: item.from.side,
+        toSide: item.to.side,
+      });
+      minX = Math.min(minX, fromRect.x - 120, toRect.x - 120, geom.midpoint.x - 120);
+      minY = Math.min(minY, fromRect.y - 120, toRect.y - 120, geom.midpoint.y - 120);
+      maxX = Math.max(maxX, fromRect.x + fromRect.width + 120, toRect.x + toRect.width + 120, geom.midpoint.x + 120);
+      maxY = Math.max(maxY, fromRect.y + fromRect.height + 120, toRect.y + toRect.height + 120, geom.midpoint.y + 120);
+      activeItems.push({ item, geom });
+    }
+
+    const width = Math.max(1600, Math.ceil(maxX - minX));
+    const height = Math.max(1200, Math.ceil(maxY - minY));
+    svgEl.setAttribute('viewBox', `${Math.floor(minX)} ${Math.floor(minY)} ${width} ${height}`);
+    svgEl.style.left = `${Math.floor(minX)}px`;
+    svgEl.style.top = `${Math.floor(minY)}px`;
+    svgEl.style.width = `${width}px`;
+    svgEl.style.height = `${height}px`;
+
+    const labelLayout = layoutConnectorLabelPills(
+      activeItems.map(({ item, geom }) => ({ id: item.id, label: item.label, midpoint: geom.midpoint }))
+    );
+
+    for (const { item, geom } of activeItems) {
+      const group = createSvgEl(doc, 'g', {
+        class: 'egd-desk-connector-group',
+        'data-connector-id': item.id,
+        'data-connector-state': item.state,
+        'data-connector-kind': item.kind,
+      });
+      const pathEl = createSvgEl(doc, 'path', {
+        class: 'egd-desk-connector-path',
+        d: geom.d,
+        fill: 'none',
+        'data-connector-state': item.state,
+      });
+      group.appendChild(pathEl);
+
+      const endHead = createSvgEl(doc, 'polygon', {
+        class: 'egd-desk-connector-arrow',
+        points: arrowheadPoints(geom.to.x, geom.to.y, geom.angleDeg),
+        'data-connector-state': item.state,
+      });
+      group.appendChild(endHead);
+
+      if (item.direction === 'bidirectional') {
+        const startHead = createSvgEl(doc, 'polygon', {
+          class: 'egd-desk-connector-arrow',
+          points: arrowheadPoints(geom.from.x, geom.from.y, geom.startAngleDeg),
+          'data-connector-state': item.state,
+        });
+        group.appendChild(startHead);
+      }
+      svgEl.insertBefore(group, rubberPathEl);
+
+      const pillPos = labelLayout.get(item.id) || geom.midpoint;
+      const pillWrap = doc.createElement('div');
+      pillWrap.className = 'egd-desk-connector-pill';
+      pillWrap.setAttribute('data-connector-id', item.id);
+      pillWrap.setAttribute('data-connector-state', item.state);
+      pillWrap.setAttribute('data-testid', 'desk-connector-pill');
+      pillWrap.setAttribute('data-no-window-drag', 'true');
+      pillWrap.style.left = `${round1(pillPos.x)}px`;
+      pillWrap.style.top = `${round1(pillPos.y)}px`;
+
+      const dot = doc.createElement('span');
+      dot.className = 'egd-desk-connector-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      pillWrap.appendChild(dot);
+
+      const textBtn = doc.createElement('button');
+      textBtn.type = 'button';
+      textBtn.className = 'egd-desk-connector-label-btn';
+      textBtn.textContent = item.label || CANVAS_CONNECTOR_STATE_LABELS[item.state] || '연결';
+      textBtn.setAttribute('title', item.label ? `${item.label} (클릭하여 편집)` : '라벨 입력');
+      textBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation?.();
+        if (typeof onLabelEdit === 'function') {
+          onLabelEdit(item);
+        }
+      });
+      pillWrap.appendChild(textBtn);
+
+      const removeBtn = doc.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'egd-conn-remove-btn';
+      removeBtn.textContent = '×';
+      removeBtn.setAttribute('aria-label', '연결 끊기');
+      removeBtn.setAttribute('title', '연결 끊기');
+      removeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation?.();
+        if (store.removeConnector(item.id)) {
+          syncAll();
+          emitChange('remove', item);
+        }
+      });
+      pillWrap.appendChild(removeBtn);
+
+      labelsLayerEl.appendChild(pillWrap);
+    }
+
+    return activeItems.length;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    cancelPortDrag();
+    setConnectMode(false);
+    layerEl?.remove?.();
+    layerEl = null;
+    svgEl = null;
+    labelsLayerEl = null;
+    rubberPathEl = null;
+  }
+
+  return {
+    store,
+    ensureLayer,
+    syncAll,
+    attachMagneticPorts,
+    beginPortDrag,
+    cancelPortDrag,
+    setConnectMode,
+    isConnectMode: () => connectMode,
+    getConnectSource: () => connectSource,
+    handleTargetClickInConnectMode,
+    isDragging: () => Boolean(dragState),
+    dispose,
+  };
+}

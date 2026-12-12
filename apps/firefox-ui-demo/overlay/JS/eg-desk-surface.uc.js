@@ -92,6 +92,10 @@
   try { ZoomOutControls = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskZoomTileRailCraft.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.zoomOutControls', error); }
   let EntityFrames = null;
   try { EntityFrames = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskEntityFrames.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.entityFrames', error); }
+  let CanvasConnectors = null;
+  try { CanvasConnectors = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasConnectors.sys.mjs'); } catch (error) { console.warn(TAG, 'phase1.canvasConnectors', error); }
+  let VisualWidgets = null;
+  try { VisualWidgets = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualWidgets.sys.mjs'); } catch (error) { console.warn(TAG, 'phase1.visualWidgets', error); }
   // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): hoisted to top module block to eliminate boot/forward-ref TDZ; default OFF with zero listener overhead until enabled.
   let InputKeycast = null;
   try { InputKeycast = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); } catch { InputKeycast = null; }
@@ -4882,6 +4886,104 @@
     return shell.root;
   }
 
+  // Phase 1 (Briefing-as-Principle): 1st-class shared Visual Widget Cards (compare, chart, diagram, approval) on the Desk.
+  function spawnVisualWidgetCard(options = {}) {
+    if (!VisualWidgets?.validateVisualWidgetSpec || !VisualWidgets?.renderVisualWidget) return null;
+    const rawSpec = options.record || options.spec
+      || (options.widgetType ? VisualWidgets.buildStarterVisualWidget(options.widgetType) : null);
+    const validated = VisualWidgets.validateVisualWidgetSpec(rawSpec);
+    if (!validated.ok) {
+      if (!options.silent && validated.error) boardNotice(validated.error);
+      return null;
+    }
+    const widget = validated.widget;
+    const defaultSize = VisualWidgets.VISUAL_WIDGET_DEFAULT_SIZES?.[widget.widgetType] || { width: 460, height: 320 };
+    const placement = (!options.restore && options.geometry)
+      ? {
+          x: Math.round(options.geometry.x ?? 180),
+          y: Math.round(options.geometry.y ?? 140),
+          width: Math.round(options.geometry.width ?? defaultSize.width),
+          height: Math.round(options.geometry.height ?? defaultSize.height),
+        }
+      : resolveCanvasCardPlacement('result', {
+          width: defaultSize.width,
+          height: defaultSize.height,
+        });
+    const cardId = (typeof options.id === 'string' && options.id.trim() && !document.getElementById(options.id.trim()))
+      ? options.id.trim()
+      : `egd-widget-card-${++cardSeq}`;
+    const shell = spawnDeskWindowShell({
+      id: cardId,
+      kind: 'widget',
+      className: `egd-widget-card egd-widget-card-${widget.widgetType}`,
+      bodyClassName: 'egd-widget-card-body',
+      minWidth: 320,
+      minHeight: 220,
+      activate: options.activate !== false,
+      style: {
+        left: `${placement.x}px`,
+        top: `${placement.y}px`,
+        width: `${placement.width}px`,
+        height: `${placement.height}px`,
+      },
+    });
+    if (!options.restore && !options.quietReveal) {
+      revealPlacedCanvasCard(shell.root, placement, { opener: options.opener || null, kind: 'widget' });
+    }
+    const typeLabel = VisualWidgets.VISUAL_WIDGET_LABELS?.[widget.widgetType] || '위젯';
+    const badgeEl = el('span', { class: 'egd-widget-card-kind-badge' }, typeLabel);
+    const titleEl = el('strong', { class: 'egd-widget-card-title', title: widget.title }, widget.title);
+    shell.slots.identity.appendChild(badgeEl);
+    shell.slots.identity.appendChild(titleEl);
+
+    const renderIntoShell = (nextSpec) => {
+      const checked = VisualWidgets.validateVisualWidgetSpec(nextSpec);
+      if (!checked.ok) return false;
+      shell.root._widgetRecord = cloneJson(checked.widget);
+      shell.root.dataset.widgetType = checked.widget.widgetType;
+      shell.root.dataset.widgetVariant = checked.widget.variant || '';
+      shell.root.dataset.widgetId = checked.widget.id;
+      titleEl.textContent = checked.widget.title;
+      titleEl.setAttribute('title', checked.widget.title);
+      const rendered = VisualWidgets.renderVisualWidget(document, checked.widget, {
+        onDecision: (decision, updatedWidget) => {
+          shell.root._widgetRecord = cloneJson(updatedWidget);
+          markAgendaDirty('widget-approval-decision', shell.root);
+          scheduleDeskSessionSave();
+          try {
+            window.dispatchEvent(new CustomEvent('egd-widget-approval-decision', {
+              detail: { cardId: shell.root.id, ...decision },
+            }));
+          } catch {}
+        },
+        onSpotlightCard: (targetCardId) => {
+          const target = document.getElementById(targetCardId);
+          if (target?.isConnected) {
+            focusCanvasCard(target);
+            revealOpenCanvasCard(target, { opener: shell.root, kind: 'widget' });
+          }
+        },
+      });
+      if (!rendered.ok) return false;
+      shell.slots.content.replaceChildren(rendered.element);
+      return true;
+    };
+
+    shell.root._renderWidgetRecord = renderIntoShell;
+    renderIntoShell(widget);
+    return shell.root;
+  }
+
+  state.visualWidgets = {
+    spawn: spawnVisualWidgetCard,
+    types: () => (VisualWidgets?.VISUAL_WIDGET_TYPES ? [...VisualWidgets.VISUAL_WIDGET_TYPES] : []),
+    listOpen: () => Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-widget-card')).map(card => ({
+      cardId: card.id,
+      widget: cloneJson(card._widgetRecord || null),
+      geometry: persistentEntityGeometry(card),
+    })),
+  };
+
   // After a Chat render: the answer '채팅에서 보기' asked for scrolls into view
   // and is marked for a moment, once. It waits while that room is not shown.
   function revealRequestedMessage(log) {
@@ -8542,6 +8644,7 @@
     if (card.classList.contains('egd-result-card')) return 'result';
     if (card.classList.contains('egd-memo-card')) return 'memo';
     if (card.classList.contains('egd-file-card')) return 'file';
+    if (card.classList.contains('egd-widget-card')) return 'widget';
     return 'card';
   }
 
@@ -8591,6 +8694,7 @@
     if (type === 'file') return cloneJson(card._fileRecord || { version: 1 });
     if (type === 'input-evidence') return { reference: cloneJson(card._inputReference) };
     if (type === 'result') return cloneJson(card._resultRecord || null);
+    if (type === 'widget') return cloneJson(card._widgetRecord || null);
     if (type === 'memo') return cloneJson(card._memoRecord || null);
     if (type === 'browser') {
       return {
@@ -10548,6 +10652,26 @@
     };
   }
 
+  function mountBoardMemberOrWidget(projection, member, options = {}) {
+    if (member?.record?.type === 'widget') {
+      const record = cloneJson(member.record);
+      const geometry = { ...(record.geometry || { x: 40, y: 80, width: 460, height: 320 }) };
+      geometry.x = (geometry.x || 0) + (projection?.offset?.x || 0);
+      geometry.y = (geometry.y || 0) + (projection?.offset?.y || 0);
+      const view = spawnVisualWidgetCard({ restore: true, record: record.runtimeState, geometry, id: member.viewId, quietReveal: true });
+      if (view) {
+        retargetRestoredEntityId(view, member.viewId, options.reservedIds);
+        applyPersistentEntityGeometry(view, geometry);
+        if (projection?.id) {
+          view.dataset.projectionId = projection.id;
+          view.dataset.boardId = projection.boardId;
+        }
+      }
+      return view;
+    }
+    return mountBoardMember(projection, member, options);
+  }
+
   function openBoardSnapshot(snapshot, options = {}) {
     if (snapshot?.agenda?.id && !(options.jointAccess && typeof jointDesk !== 'undefined'
       && jointDesk?.permits(snapshot.agenda.id, options.jointAccess))) snapshot = safeLocalBoardSnapshot(snapshot);
@@ -10577,7 +10701,7 @@
       state.boards.projections[projection.id] = projection;
       state.agenda.suppressDirty = true;
       try {
-        for (const member of projection.members) mountBoardMember(projection, member);
+        for (const member of projection.members) mountBoardMemberOrWidget(projection, member);
         restoreBoardGroups(projection);
       }
       finally { state.agenda.suppressDirty = false; }
@@ -10588,7 +10712,7 @@
         && !canRemapRestoredBoardMember(projection, member));
       if (unsafe) { boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.'); return false; }
       state.agenda.suppressDirty = true;
-      try { for (const member of missing) mountBoardMember(projection, member); }
+      try { for (const member of missing) mountBoardMemberOrWidget(projection, member); }
       finally { state.agenda.suppressDirty = false; }
     }
     // A memo may have mounted before its target; refresh only this Board once
@@ -10813,6 +10937,15 @@
           retargetRestoredEntityId(card, cardState.id, reservedIds);
           rememberRestoredId(cardState.id, card);
           applyPersistentEntityGeometry(card, cardState.geometry);
+          continue;
+        }
+        if (cardState.type === 'widget') {
+          const card = spawnVisualWidgetCard({ restore: true, record: cardState.runtimeState, geometry: cardState.geometry, id: cardState.id, quietReveal: true });
+          if (card) {
+            retargetRestoredEntityId(card, cardState.id, reservedIds);
+            rememberRestoredId(cardState.id, card);
+            applyPersistentEntityGeometry(card, cardState.geometry);
+          }
           continue;
         }
         const projection = { id: '', boardId: '', offset: { x: 0, y: 0 } };
@@ -16918,6 +17051,228 @@
     dock.addEventListener('focusin', () => syncDockState());
     syncDockState(dock);
     return dock;
+  }
+
+  // Phase 1 (Briefing-as-Principle): 1-gesture floating Canvas Design Bar beside the Desk.
+  // Keeps the pinned 8-button #egd-dock untouched while promoting 1st-class design tools
+  // (magnetic connectors, highlight, entity frame group, memo, 4 shared visual widgets).
+  function buildCanvasDesignBar() {
+    const existing = document.getElementById('egd-canvas-design-bar');
+    if (existing) return existing;
+
+    const bar = el('aside', {
+      id: 'egd-canvas-design-bar',
+      class: 'egd-canvas-design-bar',
+      role: 'toolbar',
+      'aria-label': '책상 디자인 도구',
+      'aria-orientation': 'vertical',
+      data: { testid: 'canvas-design-bar' },
+    });
+
+    let widgetMenuEl = null;
+
+    const closeWidgetMenu = () => {
+      if (!widgetMenuEl) return false;
+      const cleanup = widgetMenuEl._cleanup;
+      widgetMenuEl.remove();
+      widgetMenuEl = null;
+      if (typeof cleanup === 'function') cleanup();
+      widgetBtn.setAttribute('aria-expanded', 'false');
+      return true;
+    };
+
+    const syncBarState = () => {
+      const connecting = state.canvasConnectors?.isConnectMode?.() === true;
+      connectBtn.setAttribute('aria-pressed', String(connecting));
+      connectBtn.classList.toggle('egd-design-tool-active', connecting);
+      const highlighting = state.activeTool === 'highlight';
+      highlightBtn.setAttribute('aria-pressed', String(highlighting));
+      highlightBtn.classList.toggle('egd-design-tool-active', highlighting);
+    };
+
+    const makeToolBtn = ({ id, label, title, testid, onclick }) => el('button', {
+      type: 'button',
+      class: 'egd-design-bar-btn',
+      'aria-label': label,
+      'aria-pressed': 'false',
+      title: title || label,
+      data: { tool: id, testid },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        onclick(ev);
+        syncBarState();
+      },
+    }, el('span', { class: 'egd-design-bar-label' }, label));
+
+    const connectBtn = makeToolBtn({
+      id: 'connector',
+      label: '커넥터',
+      title: '카드·프레임 자석 커넥터 연결 (두 대상 클릭 또는 포트 드래그)',
+      testid: 'design-tool-connector',
+      onclick: () => {
+        closeWidgetMenu();
+        const next = !(state.canvasConnectors?.isConnectMode?.() === true);
+        state.canvasConnectors?.setConnectMode?.(next);
+        if (next) boardNotice('연결할 시작 카드나 프레임을 클릭하세요 (Esc 종료)');
+      },
+    });
+
+    const highlightBtn = makeToolBtn({
+      id: 'highlight',
+      label: '강조',
+      title: '캔버스 위에 강조 영역 그리기',
+      testid: 'design-tool-highlight',
+      onclick: () => {
+        closeWidgetMenu();
+        state.canvasConnectors?.setConnectMode?.(false);
+        const nextTool = state.activeTool === 'highlight' ? 'select' : 'highlight';
+        state.activeTool = nextTool;
+        document.getElementById('egd-canvas-viewport')?.setAttribute('data-active-tool', nextTool);
+        if (nextTool === 'highlight') boardNotice('드래그해 강조 영역을 표시하세요 (Esc 선택 도구)');
+      },
+    });
+
+    const groupBtn = makeToolBtn({
+      id: 'frame',
+      label: '묶기',
+      title: '열린 카드를 개념 프레임으로 묶기',
+      testid: 'design-tool-frame',
+      onclick: () => {
+        closeWidgetMenu();
+        state.canvasConnectors?.setConnectMode?.(false);
+        const selected = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card.egd-entity-selected'))
+          .filter(c => c.isConnected && !c.hidden && !c.classList.contains('egd-side-dock-card'));
+        const candidates = selected.length > 0
+          ? selected
+          : Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card'))
+              .filter(c => c.isConnected && !c.hidden && !c.classList.contains('egd-side-dock-card'))
+              .slice(-2);
+        const cardIds = candidates.map(c => c.id).filter(Boolean);
+        if (!cardIds.length) {
+          boardNotice('개념 프레임으로 묶을 카드가 캔버스에 없습니다.');
+          return;
+        }
+        const frameCount = (state.entityFrames?.listFrames?.() || []).length + 1;
+        const created = state.entityFrames?.promoteSubject?.({
+          subjectId: `desk-group-${Date.now().toString(36)}`,
+          label: `작업 묶음 ${frameCount}`,
+          cardIds,
+        });
+        if (created) {
+          state.canvasConnectors?.attachPortsToAll?.();
+          state.canvasConnectors?.syncAll?.();
+          boardNotice(`개념 프레임 "${created.label}"을 만들었습니다.`);
+        }
+      },
+    });
+
+    const memoBtn = makeToolBtn({
+      id: 'memo',
+      label: '메모',
+      title: '책상 위에 1급 메모 카드 열기',
+      testid: 'design-tool-memo',
+      onclick: () => {
+        closeWidgetMenu();
+        state.canvasConnectors?.setConnectMode?.(false);
+        spawnMemoCard({ focus: true });
+      },
+    });
+
+    const widgetBtn = el('button', {
+      type: 'button',
+      class: 'egd-design-bar-btn',
+      'aria-label': '공용 시각 위젯 추가',
+      'aria-haspopup': 'menu',
+      'aria-expanded': 'false',
+      title: '비교 · 차트 · 도식 · 승인 카드 열기',
+      data: { tool: 'widget', testid: 'design-tool-widget' },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        if (widgetMenuEl) {
+          closeWidgetMenu();
+          return;
+        }
+        state.canvasConnectors?.setConnectMode?.(false);
+        syncBarState();
+        const menu = el('div', {
+          id: 'egd-canvas-widget-menu',
+          class: 'egd-canvas-widget-menu',
+          role: 'menu',
+          'aria-label': '공용 시각 위젯 선택',
+          data: { testid: 'canvas-widget-menu' },
+        });
+        const items = [
+          { type: 'compare', label: '비교 카드', desc: '안 비교 · 매트릭스 · 2x2' },
+          { type: 'chart', label: '차트 카드', desc: '비례 막대 · 핵심 지표' },
+          { type: 'diagram', label: '도식 카드', desc: '흐름도 · 타임라인 · 계층' },
+          { type: 'approval', label: '승인 카드', desc: '1인칭 외부 실행 확인' },
+        ];
+        for (const item of items) {
+          menu.appendChild(el('button', {
+            type: 'button',
+            class: 'egd-canvas-widget-menu-item',
+            role: 'menuitem',
+            data: { widgetType: item.type, testid: `design-widget-add-${item.type}` },
+            onclick: (e) => {
+              e.stopPropagation();
+              closeWidgetMenu();
+              spawnVisualWidgetCard({ widgetType: item.type });
+            },
+          },
+          el('span', { class: 'egd-canvas-widget-menu-title' }, item.label),
+          el('span', { class: 'egd-canvas-widget-menu-desc' }, item.desc)));
+        }
+        const onDocClick = (e) => {
+          if (menu.contains(e.target) || widgetBtn.contains(e.target)) return;
+          closeWidgetMenu();
+        };
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeWidgetMenu();
+            widgetBtn.focus();
+          }
+        };
+        document.addEventListener('pointerdown', onDocClick, true);
+        window.addEventListener('keydown', onKey, true);
+        menu._cleanup = () => {
+          document.removeEventListener('pointerdown', onDocClick, true);
+          window.removeEventListener('keydown', onKey, true);
+        };
+        bar.appendChild(menu);
+        widgetMenuEl = menu;
+        widgetBtn.setAttribute('aria-expanded', 'true');
+      },
+    }, el('span', { class: 'egd-design-bar-label' }, '위젯'));
+
+    bar.appendChild(connectBtn);
+    bar.appendChild(highlightBtn);
+    bar.appendChild(groupBtn);
+    bar.appendChild(memoBtn);
+    bar.appendChild(widgetBtn);
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      if (closeWidgetMenu()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (state.canvasConnectors?.isConnectMode?.()) {
+        state.canvasConnectors.setConnectMode(false);
+        syncBarState();
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    }, true);
+
+    state.canvasDesignBar = {
+      element: bar,
+      sync: syncBarState,
+      closeWidgetMenu,
+    };
+    return bar;
   }
 
   // ============ Left: Desk rail — Desk, 파일, the saved Boards, + ============
@@ -41296,6 +41651,7 @@
   }
 
   function scheduleSpatialBriefCardEdgesRefresh({ immediate = false } = {}) {
+    state.canvasConnectors?.syncAll?.();
     if (!hasExpandedSpatialBriefs()) return false;
     if (immediate) return flushSpatialBriefCardEdgesNow();
     if (spatialCardEdgeRefreshRaf) return true;
@@ -42854,6 +43210,7 @@
     if (typeof multiAgentConflictOnCardClose === 'function') multiAgentConflictOnCardClose(card); // EGDESK_MULTI_AGENT_CONFLICT (default off)
     try { if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) sideDockInstance.removeTab(card, { restoreCard: false }); } catch {}
     card.remove();
+    try { state.canvasConnectors?.removeForTarget?.('card', card.id); } catch {}
     if (typeof deskPhysicsOnCardClose === 'function') deskPhysicsOnCardClose(card); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     syncOntologyPresentationState();
     markAgendaDirty('close-card', card);
@@ -43175,6 +43532,9 @@
 
     const host = options.host || document.getElementById('egd-canvas-layer') || document.documentElement;
     host.appendChild(root);
+    if (host.id === 'egd-canvas-layer') {
+      try { state.canvasConnectors?.attachMagneticPorts?.(root, 'card', root.id); } catch {}
+    }
     if (options.sourceRef) bindCardSourceRef(root, options.sourceRef);
     markAgendaDirty(options.createDirtyReason || `create-${kind}-window`, root);
     if (options.activate !== false) setActiveEntity(root);
@@ -43191,6 +43551,13 @@
     };
     const focus = (focusOptions) => focusCanvasCard(root, focusOptions);
     const onRootMouseDown = (ev) => {
+      if (ev.button === 0 && state.canvasConnectors?.isConnectMode?.() && !ev.target?.closest?.('.egd-desk-port, .egd-card-dot')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        state.canvasConnectors.handleTargetClickInConnectMode('card', root.id);
+        state.canvasDesignBar?.sync?.();
+        return;
+      }
       if (startPanIfNeeded(ev)) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -54160,7 +54527,7 @@
     const shouldAllowHudScroll = (target) => {
       if (!(target instanceof Element)) return false;
       if (typeof unifiedDebugDrawerOn === 'function' && unifiedDebugDrawerOn() && target.closest('#egd-unified-debug-drawer')) return true; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
-      return !!target.closest('#egd-hud, #egd-codex-activity-panel, #egd-codex-input-panel, #egd-answer-briefing, #egd-zoom-indicator, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-desk-minimap');
+      return !!target.closest('#egd-hud, #egd-codex-activity-panel, #egd-codex-input-panel, #egd-answer-briefing, #egd-zoom-indicator, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-desk-minimap, #egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud');
     };
     const wheelSession = {
       owner: null,
@@ -55006,7 +55373,7 @@
       const active = document.activeElement;
       if (!active || active === document.body || active === document.documentElement || active === viewport) return true;
       if (active.closest?.('input, textarea, select, [contenteditable], browser, iframe, .egd-card-body, .egd-chat-card-body, '
-        + '.egd-desk-window-body, #egd-hud, #egd-codex-input-panel, #egd-dock, #egd-preset-bag, #egd-desk-rail')) return false;
+        + '.egd-desk-window-body, #egd-hud, #egd-codex-input-panel, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud')) return false;
       return !!active.closest?.(HEADER_SELECTOR) || !!active.classList?.contains('egd-canvas-card');
     };
     const applyHistoryStep = (result, verb) => {
@@ -58974,6 +59341,199 @@
     return entityFramesRuntime;
   }
 
+  // Phase 1 (Briefing-as-Principle): 1st-class Desk Canvas Magnetic Port Connectors.
+  const CANVAS_CONNECTORS_PREF_KEY = 'egdesk.canvasConnectors.v1';
+  let canvasConnectorsRuntime = null;
+
+  function installCanvasConnectors(canvasLayer) {
+    if (canvasConnectorsRuntime) return canvasConnectorsRuntime;
+    if (!canvasLayer || !CanvasConnectors?.createCanvasConnectorStore || !CanvasConnectors?.createCanvasConnectorController) return null;
+
+    const store = CanvasConnectors.createCanvasConnectorStore();
+    try {
+      const saved = readSurfacePref(CANVAS_CONNECTORS_PREF_KEY);
+      if (saved && typeof saved === 'object') store.hydrate(saved);
+    } catch {}
+
+    const persistConnectors = () => {
+      try { writeSurfacePref(CANVAS_CONNECTORS_PREF_KEY, store.serialize()); } catch {}
+    };
+
+    const getTargetRect = (kind, id) => {
+      if (kind === 'frame') {
+        const frame = state.entityFrames?.getFrame?.(id);
+        if (!frame) return null;
+        return frame.collapsed && frame.collapsedSize
+          ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
+          : frame.bounds;
+      }
+      const card = document.getElementById(id);
+      if (!card || !card.isConnected || card.hidden || card.classList?.contains?.('egd-side-dock-card')) return null;
+      return persistentEntityGeometry(card);
+    };
+
+    const listTargets = () => {
+      const out = [];
+      for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
+        if (!card.id || card.hidden || card.classList?.contains?.('egd-side-dock-card')) continue;
+        out.push({ kind: 'card', id: card.id, element: card, rect: persistentEntityGeometry(card) });
+      }
+      for (const frameEl of document.querySelectorAll('#egd-entity-frames-layer > .egd-entity-frame')) {
+        const fid = frameEl.dataset?.frameId || frameEl.id;
+        if (!fid) continue;
+        const rect = getTargetRect('frame', fid);
+        if (rect) out.push({ kind: 'frame', id: fid, element: frameEl, rect });
+      }
+      return out;
+    };
+
+    let inlineEditorEl = null;
+    const closeInlineLabelEditor = () => {
+      if (!inlineEditorEl) return;
+      inlineEditorEl.remove();
+      inlineEditorEl = null;
+    };
+
+    const openInlineLabelEditor = (connector) => {
+      closeInlineLabelEditor();
+      const pill = document.querySelector(`.egd-desk-connector-pill[data-connector-id="${CSS.escape(connector.id)}"]`);
+      if (!pill) return;
+      const form = el('div', {
+        class: 'egd-conn-inline-edit',
+        data: { noWindowDrag: 'true', testid: 'conn-inline-edit' },
+      });
+      const input = el('input', {
+        type: 'text',
+        class: 'egd-conn-inline-input',
+        value: connector.label || '',
+        placeholder: '전달물 라벨 (1~3단어)',
+        maxlength: '32',
+        'aria-label': '커넥터 라벨 편집',
+      });
+      const commit = () => {
+        const nextLabel = input.value.trim();
+        closeInlineLabelEditor();
+        store.updateConnector(connector.id, { label: nextLabel });
+        controller.syncAll();
+        persistConnectors();
+      };
+      input.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); closeInlineLabelEditor(); }
+      });
+      input.addEventListener('blur', commit);
+      form.appendChild(input);
+      pill.appendChild(form);
+      input.focus();
+      input.select();
+      inlineEditorEl = form;
+    };
+
+    const controller = CanvasConnectors.createCanvasConnectorController({
+      document,
+      window,
+      canvasLayer,
+      store,
+      getTargetRect,
+      listTargets,
+      clientToWorld: (clientX, clientY) => {
+        const viewport = document.getElementById('egd-canvas-viewport');
+        const box = viewport?.getBoundingClientRect?.() || { left: 0, top: 0 };
+        const zoom = Number.isFinite(state.camera?.zoom) && state.camera.zoom > 0 ? state.camera.zoom : 1;
+        const panX = Number.isFinite(state.camera?.pan?.x) ? state.camera.pan.x : 0;
+        const panY = Number.isFinite(state.camera?.pan?.y) ? state.camera.pan.y : 0;
+        return {
+          x: (clientX - box.left - panX) / zoom,
+          y: (clientY - box.top - panY) / zoom,
+        };
+      },
+      onChange: () => {
+        persistConnectors();
+        state.canvasDesignBar?.sync?.();
+      },
+      onLabelEdit: openInlineLabelEditor,
+      onNotify: (msg) => boardNotice(msg),
+    });
+
+    controller.ensureLayer();
+
+    const attachPortsToAll = () => {
+      for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
+        if (card.id && !card.classList?.contains?.('egd-side-dock-card')) {
+          controller.attachMagneticPorts(card, 'card', card.id);
+        }
+      }
+      for (const frameEl of document.querySelectorAll('#egd-entity-frames-layer > .egd-entity-frame')) {
+        const fid = frameEl.dataset?.frameId || frameEl.id;
+        if (fid) controller.attachMagneticPorts(frameEl, 'frame', fid);
+      }
+    };
+    attachPortsToAll();
+    controller.syncAll();
+
+    canvasConnectorsRuntime = {
+      store,
+      controller,
+      attachMagneticPorts: (elNode, kind, id) => controller.attachMagneticPorts(elNode, kind, id),
+      attachPortsToAll,
+      syncAll: () => {
+        attachPortsToAll();
+        return controller.syncAll();
+      },
+      add: (spec) => {
+        const res = store.addConnector(spec);
+        if (res.ok) {
+          controller.syncAll();
+          persistConnectors();
+        }
+        return res;
+      },
+      update: (id, patch) => {
+        const res = store.updateConnector(id, patch);
+        if (res.ok) {
+          controller.syncAll();
+          persistConnectors();
+        }
+        return res;
+      },
+      remove: (id) => {
+        const ok = store.removeConnector(id);
+        if (ok) {
+          controller.syncAll();
+          persistConnectors();
+        }
+        return ok;
+      },
+      removeForTarget: (kind, id) => {
+        const removed = store.removeConnectorsForTarget(kind, id);
+        if (removed > 0) {
+          controller.syncAll();
+          persistConnectors();
+        }
+        return removed;
+      },
+      list: (filter) => store.listConnectors(filter),
+      serialize: () => store.serialize(),
+      hydrate: (data) => {
+        const n = store.hydrate(data);
+        controller.syncAll();
+        persistConnectors();
+        return n;
+      },
+      setConnectMode: (active) => controller.setConnectMode(active),
+      isConnectMode: () => controller.isConnectMode(),
+      handleTargetClickInConnectMode: (kind, id) => controller.handleTargetClickInConnectMode(kind, id),
+      dispose: () => {
+        closeInlineLabelEditor();
+        controller.dispose();
+        canvasConnectorsRuntime = null;
+      },
+    };
+    state.canvasConnectors = canvasConnectorsRuntime;
+    return canvasConnectorsRuntime;
+  }
+
   // 3b. Calm 1-Line Resource-Utilization Insight inside Resource Gadget Popover
   // EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN
   const RESOURCE_UTILIZATION_TTL_MS = 15000;
@@ -59802,6 +60362,7 @@
       installCanvasPanZoom(canvasViewport, canvasLayer);
       installCardDragSnapAndEdgePan(canvasViewport, canvasLayer);
       installEntityFrames(canvasLayer);
+      installCanvasConnectors(canvasLayer);
       ensureSpatialBriefLayer(canvasLayer);
       installAgentCameraFollow(canvasViewport);
       if (!wave34UnloadBound) {
@@ -59949,6 +60510,7 @@
       host.appendChild(buildDeskRail());
       installRailSearchShortcut();
       host.appendChild(buildDock());
+      host.appendChild(buildCanvasDesignBar());
       host.appendChild(buildPresetBag());
       host.appendChild(buildHUD());
       installArrowRowKeys();
