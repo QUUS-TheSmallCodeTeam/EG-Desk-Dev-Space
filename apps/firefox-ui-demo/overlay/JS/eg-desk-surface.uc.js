@@ -34257,15 +34257,39 @@
       if (forgetQueueInstance) return forgetQueueInstance;
       forgetQueueModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskForgetQueue.sys.mjs');
       const mod = forgetQueueModule;
+      let readable = false;
+      const readPending = () => {
+        readable = false;
+        const text = servicesRef().prefs.getStringPref(mod.FORGET_QUEUE_PREF, '[]');
+        const ids = mod.parsePending(text);
+        // parsePending tolerates bad input. Only an actual empty array may
+        // clear the queue's view of previously persisted work.
+        if (typeof text !== 'string' || !Array.isArray(ids)) throw new Error('Invalid pending forget list');
+        if (!ids.length && text !== '[]') {
+          const raw = JSON.parse(text);
+          if (!Array.isArray(raw) || raw.length) throw new Error('Invalid pending forget list');
+        }
+        readable = true;
+        return ids;
+      };
+      // The factory catches load errors. Read once before constructing so a
+      // failed first read cannot cache an empty queue; later loads stay live.
+      let initial = readPending();
       forgetQueueInstance = mod.createForgetQueue({
         send: async (clientThreadId) => {
           // Queue and persist immediately, but send only after this room's last writes.
           const waiting = boardForgetWaits.get(clientThreadId);
           if (waiting) await waiting;
+          if (!readable) throw new Error('Pending forget list unavailable'); // retry after a successful refresh
           return fetchJson('/chat/conversation/forget', { method: 'POST', body: JSON.stringify({ clientThreadId }) });
         },
-        load: () => { try { return mod.parsePending(servicesRef().prefs.getStringPref(mod.FORGET_QUEUE_PREF, '[]')); } catch { return []; } },
+        load: () => {
+          if (!initial) return readPending();
+          const ids = initial; initial = null;
+          return ids;
+        },
         save: (list) => {
+          if (!readable) throw new Error('Pending forget list unavailable');
           const prefs = servicesRef().prefs;
           if (list.length) prefs.setStringPref(mod.FORGET_QUEUE_PREF, JSON.stringify(list));
           else if (prefs.prefHasUserValue(mod.FORGET_QUEUE_PREF)) prefs.clearUserPref(mod.FORGET_QUEUE_PREF);
@@ -34338,7 +34362,9 @@
     }
     async function writeBoardField(id, field, body) {
       const writes = boardWritesFor(id);
-      const previous = writes[field]?.pending;
+      // Reentrant saves must not start a new POST after forget took its snapshot.
+      // Wait out synchronous admission: post() still runs on refusal, in field order.
+      const previous = writes[field]?.pending || (typeof ForgetQueue === 'function' && ForgetQueue.admitting?.has(id) ? Promise.resolve() : null);
       const live = () => boardRoomWrites.get(id) === writes && BoardThread.isBoardRoom(getCodexThreadById(state.codex, id));
       const post = async () => {
         if (!live()) return false;
@@ -37828,6 +37854,11 @@
         if (!threadId) return;
         const thread = getCodexThreadById(state.codex, threadId);
         if (!thread) return;
+        // A synchronous save/send can call back before the admitted room leaves
+        // the screen. Don't prompt for it again or offer to delete the last room.
+        const admitting = typeof ForgetQueue === 'function' && ForgetQueue.admitting;
+        if (admitting?.size && (admitting.has(threadId) || !state.codex.threads.some(
+          room => room.id !== threadId && !admitting.has(room.id)))) return;
         const confirmed = arguments[1]?.confirmed === true;
         const shouldDelete = confirmed || window.confirm(`'${thread.title}' 대화방을 완전히 삭제할까요?`);
         if (!shouldDelete) {
@@ -37839,6 +37870,47 @@
           state.codex.threadMenu = null;
           update({ error: '최소 1개의 대화방은 남아 있어야 합니다.' });
           return;
+        }
+        // Enqueue can start sending synchronously. Install this room's wait first,
+        // but leave the room and its writes intact until the queue accepts it.
+        const deleteError = '대화방을 삭제하지 못했습니다.';
+        let key, settled, previousWait, reservation, accepted = false;
+        try {
+          reservation = ForgetQueue.admitting ??= new Set();
+          reservation.add(threadId);
+          if (thread.type === 'group') {
+            const writes = boardRoomWrites.get(threadId);
+            const pending = [writes?.binding?.pending, writes?.members?.pending].filter(Boolean);
+            if (pending.length) {
+              key = ChatState.clientThreadBinding(thread);
+              previousWait = boardForgetWaits.get(key);
+              settled = Promise.allSettled(pending);
+              boardForgetWaits.set(key, settled);
+            }
+          }
+          accepted = ForgetQueue().enqueue(ChatState.clientThreadBinding(thread)) !== false;
+        } catch { /* not admitted */ }
+        finally { reservation?.delete(threadId); }
+        if (!accepted) {
+          if (settled && boardForgetWaits.get(key) === settled) {
+            if (previousWait) boardForgetWaits.set(key, previousWait);
+            else boardForgetWaits.delete(key);
+          }
+          if (typeof ForgetQueue === 'function') ForgetQueue.failedThreadId = threadId;
+          update({ error: deleteError });
+          return;
+        }
+        if (ForgetQueue.failedThreadId === threadId) {
+          ForgetQueue.failedThreadId = null;
+          if (state.codex.error === deleteError) state.codex.error = null;
+        }
+        if (settled) {
+          void settled.then(() => {
+            if (boardForgetWaits.get(key) !== settled) return;
+            boardForgetWaits.delete(key);
+            // If forget already completed before a late POST, restore the delete intent.
+            try { if (!ForgetQueue().pending?.().includes(key)) ForgetQueue().enqueue(key); } catch {}
+          });
         }
         const nextThreads = state.codex.threads.filter((entry) => entry.id !== threadId);
         // History may have supplied this binding without a run, or an account
@@ -37853,30 +37925,18 @@
         // The bridge deletes the conversation: what it holds for it while it lives, its saved history, a run still working in it (interrupted)
         // and readings heard there that are still pending; memory pages and records stay (L2 c16/c17). L49: queued, retried and persisted until the bridge answers.
         if (thread.type === 'group') {
-          const writes = boardRoomWrites.get(threadId);
-          const pending = [writes?.binding?.pending, writes?.members?.pending].filter(Boolean);
-          if (pending.length) {
-            const key = ChatState.clientThreadBinding(thread);
-            const settled = Promise.allSettled(pending);
-            boardForgetWaits.set(key, settled);
-            void settled.then(() => {
-              boardForgetWaits.delete(key);
-              // If forget already completed before a late POST, restore the delete intent.
-              try { if (!ForgetQueue().pending?.().includes(key)) ForgetQueue().enqueue(key); } catch {}
-            });
-          }
           boardRoomWrites.delete(threadId);
           boardMembersChecked.delete(threadId);
           boardMembersUnsaved.delete(threadId);
           boardBindUnsaved.delete(threadId);
         }
-        try { ForgetQueue().enqueue(ChatState.clientThreadBinding(thread)); } catch {}
         if (state.codex.activeThreadId === threadId) {
           const boardId = state.agenda?.activeAgendaId || (thread.type === 'group' && BoardAgents.threadBoardId(thread));
-          const fallback = boardId ? nextThreads.find(room => {
+          const available = reservation.size ? nextThreads.filter(room => !reservation.has(room.id)) : nextThreads;
+          const fallback = boardId ? available.find(room => {
             const owner = BoardAgents.threadBoardId(room);
             return !room.archived && (!owner || owner === boardId);
-          }) : nextThreads[0];
+          }) : available[0];
           state.codex.activeThreadId = fallback?.id || null;
           state.codex.detachedBoardThread = !fallback;
           if (!fallback) state.codex.hudView = 'list';

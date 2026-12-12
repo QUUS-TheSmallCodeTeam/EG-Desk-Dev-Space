@@ -220,7 +220,7 @@ function boardRooms() {
     return codex.activeThreadId
   }
   const queued = () => Forget.parsePending(stored.get(Forget.FORGET_QUEUE_PREF))
-  return { go, rooms, codex, open, create, pending, reads, saves, deletes, queued, timers, boards: state.boards }
+  return { go, rooms, codex, open, create, pending, reads, saves, deletes, queued, timers, prefs, boards: state.boards }
 }
 
 test('real group bindings keep the same lead together, switch to B and respect explicit DM on reselect', async () => {
@@ -563,4 +563,171 @@ test('forget persists immediately but sends once after both pending writes, pres
     await tick()
     assert.deepEqual(queued(), [])
   }
+})
+
+// Run the actual delete method with a synchronous queue admission boundary.
+function deletionFixture(type, enqueue) {
+  const room = { id: 'room', type, clientBindingId: 'binding' }
+  const codex = { threads: [room, { id: 'other', type: 'dm' }], activeThreadId: 'room', draft: 'unsent',
+    threadDrafts: { room: 'unsent', other: 'next' }, messageThreadMap: { m: 'room', n: 'other' },
+    conversationId: 'conversation', threadMenu: { threadId: 'room' }, memberMenu: { threadId: 'room' } }
+  const write = Promise.withResolvers(), member = Promise.withResolvers()
+  const writes = { binding: { pending: write.promise }, members: { pending: member.promise } }
+  const checked = new Set(['room']), unsaved = new Set(['room']), bind = new Set(['room'])
+  const waits = new Map(), rooms = new Map([['room', writes]]), calls = [], effects = [], errors = []
+  const env = {
+    state: { codex }, ChatState, BoardAgents: BA, boardRoomWrites: rooms, boardForgetWaits: waits,
+    boardMembersChecked: checked, boardMembersUnsaved: unsaved, boardBindUnsaved: bind,
+    getCodexThreadById: (c, id) => c.threads.find(t => t.id === id),
+    getActiveCodexThread: c => c.threads.find(t => t.id === c.activeThreadId),
+    getCodexThreadDraft: (c, id) => c.threadDrafts[id],
+    ForgetQueue: () => ({ enqueue(id) {
+      calls.push({ id, wait: waits.get(id), visible: codex.threads.includes(room), quiet: effects.length })
+      return enqueue(id, waits)
+    }, pending: () => [] }),
+    update: patch => errors.push(patch.error), quietSuggestRetryCancelThread: id => effects.push(id),
+    boardDoneNotice: text => effects.push(text), emit: () => effects.push('emit'),
+  }
+  const start = surface.indexOf('      deleteThread(threadId) {')
+  const method = surface.slice(start, surface.indexOf('      openFreshRoomAfterAccountHold(', start))
+  const api = new Function(...Object.keys(env), `return ({${method}})`)(...Object.values(env))
+  return { remove: () => api.deleteThread('room', { confirmed: true }), codex, rooms, writes, waits,
+    removeOther: () => api.deleteThread('other', { confirmed: true }),
+    sets: [checked, unsaved, bind], calls, effects, errors, write, member }
+}
+
+for (const reason of ['full', 'exception']) {
+  test(`forget admission ${reason} keeps the room and drafts, and cannot arm a late delete`, async () => {
+    for (const type of ['dm', 'group']) {
+      const f = deletionFixture(type, () => { if (reason === 'exception') throw Error('unavailable'); return false })
+      const before = structuredClone(f.codex), prior = Promise.resolve()
+      f.waits.set('binding', prior)
+      f.remove()
+      assert.deepEqual(f.codex, before); assert.deepEqual(f.effects, [])
+      assert.deepEqual(f.errors, ['대화방을 삭제하지 못했습니다.'])
+      assert.equal(f.rooms.get('room'), f.writes); assert.ok(f.sets.every(set => set.has('room')))
+      assert.equal(f.waits.get('binding'), prior)
+      assert.deepEqual(f.calls.map(c => [c.id, c.visible, c.quiet]), [['binding', true, 0]])
+      if (type === 'group') assert.notEqual(f.calls[0].wait, prior)
+      f.write.resolve(); f.member.resolve(); await tick()
+      assert.equal(f.calls.length, 1); assert.equal(f.waits.get('binding'), prior)
+    }
+  })
+}
+
+test('admitted forget waits for both writes and only its own wait can requeue a completed request', async () => {
+  for (const replace of [true, false]) {
+    const f = deletionFixture('group', () => true)
+    f.remove(); f.remove()
+    assert.deepEqual(f.calls.map(c => [c.id, c.visible, c.quiet]), [['binding', true, 0]])
+    assert.equal(f.calls[0].wait, f.waits.get('binding')); assert.ok(f.calls[0].wait)
+    assert.deepEqual(f.effects, ['room', '대화방을 삭제했습니다.', 'emit']); assert.deepEqual(f.errors, [])
+    assert.equal(f.rooms.size, 0); assert.ok(f.sets.every(set => !set.has('room')))
+    assert.equal(f.codex.activeThreadId, 'other'); assert.equal(f.codex.draft, 'next')
+    assert.deepEqual(f.codex.threadDrafts, { other: 'next' }); assert.deepEqual(f.codex.messageThreadMap, { n: 'other' })
+    const newer = Promise.resolve()
+    if (replace) f.waits.set('binding', newer)
+    f.write.reject(Error('offline')); await tick(); assert.equal(f.calls.length, 1)
+    f.member.resolve(); await tick()
+    assert.deepEqual(f.calls.map(c => c.id), replace ? ['binding'] : ['binding', 'binding'])
+    assert.equal(f.waits.get('binding'), replace ? newer : undefined)
+  }
+})
+
+test('retrying an admission failure clears only the deletion error and accepts a legacy void return', () => {
+  for (const unrelated of [false, true]) {
+    let full = true
+    const f = deletionFixture('dm', () => { if (full) return false })
+    f.remove()
+    assert.equal(f.errors.length, 1)
+    f.codex.error = unrelated ? 'other' : f.errors[0]
+    full = false
+    f.remove()
+    assert.equal(f.codex.error, unrelated ? 'other' : null)
+    assert.equal(f.codex.activeThreadId, 'other')
+    assert.deepEqual(f.effects, ['room', '대화방을 삭제했습니다.', 'emit'])
+  }
+})
+
+for (const hook of ['save', 'send']) for (const nested of ['same', 'last']) {
+  test(`a reentrant ${hook} cannot delete the ${nested} room during admission`, async () => {
+    let ids = [], entered = false
+    const sent = []
+    const reenter = phase => {
+      if (entered || phase !== hook) return
+      entered = true
+      if (nested === 'same') f.remove()
+      else f.removeOther()
+    }
+    const q = Forget.createForgetQueue({
+      load: () => ids,
+      save(list) { ids = [...list]; reenter('save') },
+      send(id) { sent.push(id); reenter('send') },
+    })
+    const f = deletionFixture('dm', id => q.enqueue(id))
+    f.remove()
+    await tick()
+    assert.equal(entered, true)
+    assert.deepEqual(f.calls.map(row => row.id), ['binding'])
+    assert.deepEqual(sent, ['binding']); assert.deepEqual(ids, [])
+    assert.deepEqual(f.effects, ['room', '대화방을 삭제했습니다.', 'emit'])
+    assert.deepEqual(f.codex.threads.map(t => t.id), ['other'])
+    assert.deepEqual(f.codex.threadDrafts, { other: 'next' })
+    assert.deepEqual(f.codex.messageThreadMap, { n: 'other' })
+    assert.equal(f.codex.activeThreadId, 'other'); assert.equal(f.codex.draft, 'next')
+  })
+}
+
+test('a reentrant roster save cannot race forget past the pending board binding', async () => {
+  const { rooms, codex, prefs, pending, saves, deletes, queued } = boardRooms()
+  rooms.createThread('group')
+  const id = codex.activeThreadId
+  const binding = rooms.bindBoard(id, 'board-A')
+  const store = prefs.setStringPref
+  let entered = false
+  prefs.setStringPref = (key, value) => {
+    store(key, value)
+    if (entered) return
+    entered = true
+    rooms.setThreadMemberRole(id, 'Codex', 'admin')
+  }
+  rooms.deleteThread(id, { confirmed: true })
+  assert.ok(entered); assert.deepEqual(queued(), [id]); assert.equal(deletes.length, 0)
+  pending.shift().resolve({})
+  await binding; await tick()
+  assert.equal(saves.length, 0)
+  assert.deepEqual(deletes.map(row => row.body.clientThreadId), [id])
+  deletes.shift().resolve({}); await tick()
+  assert.deepEqual(queued(), [])
+})
+
+test('a second accepted delete never selects a room still in admission', () => {
+  let selected
+  const f = deletionFixture('dm', id => {
+    if (id === 'binding') { f.removeOther(); selected = f.codex.activeThreadId }
+    return true
+  })
+  f.codex.threads.push({ id: 'third', type: 'dm' })
+  f.codex.activeThreadId = 'other'
+  f.codex.threadDrafts.third = 'kept'
+  f.remove()
+  assert.deepEqual(f.calls.map(row => row.id), ['binding', 'other'])
+  assert.equal(selected, 'third'); assert.equal(f.codex.activeThreadId, 'third')
+  assert.deepEqual(f.codex.threadDrafts, { third: 'kept' })
+})
+
+test('only the rejected room can clear its admission error by retrying', () => {
+  let reject = true
+  const f = deletionFixture('dm', id => {
+    if (id === 'binding') { f.removeOther(); f.codex.error = f.errors[0] }
+    return id !== 'other' || !reject
+  })
+  f.codex.threads.push({ id: 'third', type: 'dm' })
+  f.remove()
+  assert.equal(f.codex.error, '대화방을 삭제하지 못했습니다.')
+  assert.equal(f.codex.threadDrafts.other, 'next')
+  reject = false
+  f.removeOther()
+  assert.equal(f.codex.error, null)
+  assert.equal(f.codex.activeThreadId, 'third')
 })

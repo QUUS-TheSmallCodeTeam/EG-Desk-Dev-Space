@@ -383,7 +383,7 @@ function backupVersion(db, filename, version) {
 // without free pages (VACUUM). Owner decision, L2 c18.
 const CONVERSATION_TABLES = ['event_refs', 'topic_answer_guards', 'events', 'messages', 'runs', 'run_project_origins', 'native_runs', 'native_messages', 'imports', 'room_members', 'requests', 'threads']
 const BACKUP_VERSIONS = [1, 2, 3, 4]
-function scrubBackups(filename, clientThreadId) {
+function scrubBackups(filename, clientThreadId, localConversationId) {
   const out = []
   for (const version of BACKUP_VERSIONS) {
     const backup = `${filename}.v${version}.bak`
@@ -394,13 +394,16 @@ function scrubBackups(filename, clientThreadId) {
     try {
       copy = new DatabaseSync(backup)
       copy.exec('PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000;')
-      const present = new Set(copy.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
-      const row = present.has('threads') ? copy.prepare('SELECT local_conversation_id FROM threads WHERE client_thread_id=?').get(clientThreadId) : null
-      if (!row) { out.push({ version, scrubbed: true, rows: 0 }); continue }
       copy.exec('BEGIN IMMEDIATE')
       let rows = 0
       try {
-        for (const table of CONVERSATION_TABLES) if (present.has(table)) rows += Number(copy.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(row.local_conversation_id).changes)
+        const present = new Set(copy.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
+        const row = present.has('threads') ? copy.prepare('SELECT local_conversation_id FROM threads WHERE client_thread_id=?').get(clientThreadId) : null
+        // A zero-row retry still scrubs a retained backup. A known generation
+        // must match both keys in this copy, under this copy's write lock.
+        if (row && (localConversationId === null || row.local_conversation_id === localConversationId)) {
+          for (const table of CONVERSATION_TABLES) if (present.has(table)) rows += Number(copy.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(row.local_conversation_id).changes)
+        }
         copy.exec('COMMIT')
       } catch (error) { try { copy.exec('ROLLBACK') } catch { /* keep the error */ } throw error }
       // Rewrite the copy without free pages, so nothing of the deleted rows stays in the file (schema and user_version are kept).
@@ -783,22 +786,24 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     // The person deleted this conversation (surface "완전히 삭제"): every row of it goes, in one transaction, children first. Deleted pages
     // are overwritten (secure_delete) and the WAL is checkpointed and truncated, so the words do not stay in the database files.
     // Unknown conversation: { deleted: false }. Upgrade backups lose this conversation's rows too (scrubBackups); the backups themselves stay.
-    deleteConversation(clientThreadId) {
+    deleteConversation(clientThreadId, expectedLocalConversationId) {
       ensureOpen()
       const key = identifier(clientThreadId, 'clientThreadId')
-      const row = q.thread.get(key)
-      if (!row) return { deleted: false, rows: 0, backups: scrubBackups(filename, key) } // a repeated delete still scrubs what a backup kept
-      const id = row.local_conversation_id
       const previous = db.prepare('PRAGMA secure_delete').get().secure_delete
       db.exec('PRAGMA secure_delete=ON')
       try {
-        const rows = tx(() => {
+        const { id, rows } = tx(() => {
+          // undefined: direct deletion; null: the caller verified absence.
+          const id = q.thread.get(key)?.local_conversation_id ?? null
+          if (expectedLocalConversationId !== undefined && id !== expectedLocalConversationId) fail('CONVERSATION_CONFLICT', 'Conversation identity changed', 409)
+          if (id === null) return { id, rows: 0 }
           const n = CONVERSATION_TABLES.reduce((count, table) => count + Number(db.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(id).changes), 0)
           // L1 c22: the room's account segments go with it (the table exists only after a switch)
-          return n + (hasRoomAccountSegments() ? Number(db.prepare('DELETE FROM room_account_segments WHERE local_conversation_id=?').run(id).changes) : 0)
+          return { id, rows: n + (hasRoomAccountSegments() ? Number(db.prepare('DELETE FROM room_account_segments WHERE local_conversation_id=?').run(id).changes) : 0) }
         })
+        if (id === null) return { deleted: false, rows, backups: scrubBackups(filename, key, null) }
         try { db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() } catch { /* a reader holds the WAL: it is truncated at the next checkpoint */ }
-        return { deleted: true, rows, backups: scrubBackups(filename, key) }
+        return { deleted: true, rows, backups: scrubBackups(filename, key, id) }
       } finally { db.exec(`PRAGMA secure_delete=${previous ? 'ON' : 'OFF'}`) }
     },
     getConversation(clientThreadId) { ensureOpen(); return publicThread(q.thread.get(identifier(clientThreadId, 'clientThreadId'))) },

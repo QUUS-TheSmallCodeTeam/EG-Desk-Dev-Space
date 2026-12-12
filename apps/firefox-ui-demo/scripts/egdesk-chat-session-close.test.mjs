@@ -28,6 +28,7 @@ function mount(post = async () => ({ accepted: true, closed: true }), threads = 
     threadNonce: 0, activityRoomGeneration: 0, conversationId: null, draft: '' } }
   const calls = []
   const sandbox = { state, ChatState, console, Date, window: { confirm: () => true }, SELF_MEMBER: '나',
+    ForgetQueue: () => ({ enqueue: () => true }),
     fetchJson: async (path, options = {}) => { const body = options.body ? JSON.parse(options.body) : undefined; calls.push({ path, method: options.method || 'GET', body }); return post(path, body) },
     // normalizeThreads' one rule that matters here: an active room that no longer exists falls back to the first room.
     normalizeThreads: () => { if (!state.codex.threads.some(thread => thread.id === state.codex.activeThreadId)) state.codex.activeThreadId = state.codex.threads[0]?.id || null },

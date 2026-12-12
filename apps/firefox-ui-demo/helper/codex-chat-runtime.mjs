@@ -1074,6 +1074,9 @@ export class CodexChatRuntime {
     this.providerRuntime = providerRuntime // u1: for registerToolProvider
     this.antigravityLiveBrowser = null
     this.ownedRuns = new WeakSet()
+    this.deletedRunBindings = new WeakMap()
+    this.pendingForgetStops = new WeakMap()
+    this.forgetGenerationRoutes = new WeakMap()
     this.qaOutputMarkersByRun = new Map()
     this.streamId = randomUUID()
     this.seq = 0
@@ -7548,45 +7551,224 @@ export class CodexChatRuntime {
   async forgetConversationNow(target) {
     const key = typeof target === 'string' ? target : idText(target?.clientThreadId)
     if (!key?.trim()) throw chatError('INVALID_CONVERSATION_FORGET', 'clientThreadId is required', 400)
+    const out = { heartbeat: false, postedNote: false, carriedMessages: 0, heldPointers: 0, memoryReceipts: 0, notes: 0, browserTasks: 0, modules: {}, interrupted: 0, history: null, engineHistory: [] }
+    const stopped = () => ({ accepted: true, ...out, history: { deleted: false, failed: true } })
+    // A reusable client key is not authority over its next local conversation.
+    // Only an explicit null proves absence; an unreadable binding cannot do so.
+    const store = this.store
+    const read = () => {
+      if (this.store !== store) return undefined
+      if (!store) return null // ephemeral runtime, no durable deletion
+      try {
+        const row = store.getConversation(key)
+        if (this.store !== store) return undefined
+        if (row === null) return null
+        const id = row?.localConversationId
+        if (row?.clientThreadId === key && typeof id === 'string' && id.trim() && id.length <= 512 && !id.includes('\0')) return row
+      } catch { /* no proof */ }
+      return undefined
+    }
+    const thread = read()
+    if (thread === undefined) return stopped()
+    const generation = thread?.localConversationId ?? null, absent = !!store && thread === null
+    // An account switch can change the stored native target without changing
+    // the local generation. Do not commit a forget over that new binding.
+    const binding = thread && { cid: thread.conversationId, engine: thread.engineId, profile: thread.engineProfileId }
+    const current = (expected = generation) => {
+      const row = read()
+      return row !== undefined && (row?.localConversationId ?? null) === expected && (!row ||
+        (row.conversationId === binding.cid && row.engineId === binding.engine && row.engineProfileId === binding.profile))
+    }
     const native = new Set()
-    let storedEngine = null, storedProfile = null, recordedId = null, absent = false
-    try {
-      const thread = this.store?.getConversation?.(key)
-      absent = thread === null
-      if (typeof thread?.conversationId === 'string' && thread.conversationId) { native.add(thread.conversationId); recordedId = thread.conversationId; storedEngine = thread.engineId ?? null; storedProfile = thread.engineProfileId ?? null }
-    } catch { /* not stored */ }
+    let storedEngine = null, storedProfile = null, recordedId = null
+    if (typeof thread?.conversationId === 'string' && thread.conversationId) { native.add(thread.conversationId); recordedId = thread.conversationId; storedEngine = thread.engineId ?? null; storedProfile = thread.engineProfileId ?? null }
     // L1 c22: the native threads this room left for another account stay with the account they ran on: each is deleted on its own app-server
     const leftThreads = new Map()
-    try { for (const seg of this.store?.roomSegments?.(key) ?? []) { native.add(seg.conversationId); leftThreads.set(seg.conversationId, seg) } } catch { /* none */ }
-    for (const run of this.runs.values()) if (run?.clientThreadId === key && typeof run.conversationId === 'string' && run.conversationId) native.add(run.conversationId)
-    const hb = this.heartbeats.get(key), subject = hb ? this.heartbeatSubjects.get(hb) : null
-    if (typeof subject?.conversationId === 'string' && subject.conversationId) native.add(subject.conversationId)
-    const out = { heartbeat: false, postedNote: false, carriedMessages: 0, heldPointers: 0, memoryReceipts: 0, notes: 0, browserTasks: 0, modules: {}, interrupted: 0, history: null, engineHistory: [] }
+    try {
+      for (const seg of store?.roomSegments?.(key) ?? []) {
+        const old = seg.conversationId === recordedId ? thread : leftThreads.get(seg.conversationId)
+        if (old && (old.engineId !== seg.engineId || old.engineProfileId !== seg.engineProfileId)) return stopped()
+        native.add(seg.conversationId); leftThreads.set(seg.conversationId, seg)
+      }
+    } catch { if (thread) return stopped() }
+    // Another generation cannot authorize a delete or interrupt through this
+    // room's account. A retained run may lack a local id, or an unrelated
+    // store may reuse that id: also exclude its exact committed binding.
+    const excluded = run => {
+      if (generation !== null && run?.localConversationId != null && run.localConversationId !== generation) return true
+      const pending = run && this.pendingForgetStops.get(run)
+      if (pending && (pending.store !== store || pending.generation !== generation) &&
+          pending.identity.clientThreadId === key && pending.identity.conversationId === run.conversationId) return true
+      const prior = this.deletedRunBindings.get(run)
+      return prior && prior.clientThreadId === key && prior.localConversationId === run.localConversationId && prior.conversationId === run.conversationId
+    }
+    // Pin the original objects and their dispatch identities before any hook.
+    const runIdentity = run => {
+      const hold = this.browserRunHolds.get(run)
+      return {
+        clientThreadId: run.clientThreadId, localConversationId: run.localConversationId, conversationId: run.conversationId,
+        runId: run.runId, answerId: run.answerId, localRunId: run.localRunId, requestId: run.requestId,
+        localMessageId: run.localMessageId, createdAt: run.createdAt, owner: run.accountIdentity?.ownerHash,
+        engine: run.engine?.id, profile: run.engine?.engineProfileId,
+        binding: run.antigravityLiveBinding ?? null, hold, heldTurn: hold?.turnId, heldPhase: hold?.phase,
+      }
+    }
+    const unchanged = (run, identity) => {
+      const now = runIdentity(run)
+      return Object.keys(identity).every(field => now[field] === identity[field])
+    }
+    const runsToForget = new Map()
+    for (const [id, run] of this.runs) {
+      if (run?.clientThreadId !== key || excluded(run)) continue
+      if (typeof run.conversationId === 'string' && run.conversationId) native.add(run.conversationId)
+      if (!store || run.localConversationId == null || run.localConversationId === generation) {
+        runsToForget.set(run, { id, identity: runIdentity(run) })
+      }
+    }
+    const live = this.heartbeats.get(key), subject = live ? this.heartbeatSubjects.get(live) : null
+    const hb = excluded(subject?.run) ? null : live
+    if (hb && typeof subject?.conversationId === 'string' && subject.conversationId) native.add(subject.conversationId)
+    // A live account can change independently of the store and the run.
+    // Never follow a changed route for an interrupt or a later native delete:
+    // cross-check stored owner, same-generation owned runs, and any prior pinned
+    // forget attempt for this exact (store, key, generation, cid) before acting.
+    const runEvidenceByCid = new Map()
+    const recordRunEvidence = (run) => {
+      const cid = typeof run?.conversationId === 'string' && run.conversationId ? run.conversationId : null
+      if (!cid) return true
+      const rEng = idText(run.engine?.id) || null
+      const rProf = idText(run.engine?.engineProfileId) || null
+      if (!rEng && !rProf) return true
+      const prev = runEvidenceByCid.get(cid)
+      if (!prev) {
+        runEvidenceByCid.set(cid, { engineId: rEng, engineProfileId: rProf })
+        return true
+      }
+      if ((prev.engineId && rEng && prev.engineId !== rEng) ||
+          (prev.engineProfileId && rProf && prev.engineProfileId !== rProf)) return false
+      if (!prev.engineId && rEng) prev.engineId = rEng
+      if (!prev.engineProfileId && rProf) prev.engineProfileId = rProf
+      return true
+    }
+    for (const [run] of runsToForget) {
+      if (!recordRunEvidence(run)) return stopped()
+    }
+    if (hb && subject?.run && !recordRunEvidence(subject.run)) return stopped()
+
+    const forgetRouteMap = (this.forgetGenerationRoutes ??= new WeakMap())
+    const routeBucketOwner = store ?? this
+    let storeRouteBuckets = forgetRouteMap.get(routeBucketOwner)
+    if (!storeRouteBuckets) {
+      storeRouteBuckets = new Map()
+      forgetRouteMap.set(routeBucketOwner, storeRouteBuckets)
+    }
+    const routeGenKey = `${key}\0${generation ?? ''}`
+    const priorGenRoutes = storeRouteBuckets.get(routeGenKey) ?? null
+
+    const routes = new Map()
+    for (const cid of native) {
+      // A retry must not adopt a conflicting live account. Only this room's
+      // recorded binding, its earlier segment, its same-generation owned runs,
+      // or an already-pinned retry route for this exact generation can authorize a slot.
+      const owner = cid === recordedId ? thread : leftThreads.get(cid)
+      const runEv = runEvidenceByCid.get(cid) ?? null
+      if ((owner?.engineId && runEv?.engineId && owner.engineId !== runEv.engineId) ||
+          (owner?.engineProfileId && runEv?.engineProfileId && owner.engineProfileId !== runEv.engineProfileId)) {
+        return stopped()
+      }
+      const pinnedEngine = owner?.engineId ?? runEv?.engineId ?? null
+      const pinnedProfile = owner?.engineProfileId ?? runEv?.engineProfileId ?? null
+      const engine = this.threadEngines.get(cid), profile = this.threadEngineProfiles.get(cid)
+      if ((pinnedEngine && engine && engine !== pinnedEngine) ||
+          (pinnedProfile && profile && profile !== pinnedProfile)) return stopped()
+      const engineId = pinnedEngine ?? engine ?? storedEngine ?? 'codex'
+      const slot = this.operationSlot(engineId, pinnedProfile ?? profile ?? (owner || runEv || engine ? null : storedProfile))
+      const priorRoute = priorGenRoutes?.get(cid) ?? null
+      if (priorRoute && (priorRoute.engineId !== engineId || priorRoute.slot !== slot)) return stopped()
+      routes.set(cid, { engine, profile, engineId, slot })
+    }
+    if (routes.size > 0) {
+      let bucket = priorGenRoutes
+      if (!bucket) {
+        bucket = new Map()
+        storeRouteBuckets.set(routeGenKey, bucket)
+        while (storeRouteBuckets.size > 500) storeRouteBuckets.delete(storeRouteBuckets.keys().next().value)
+      }
+      for (const [cid, route] of routes) {
+        if (!bucket.has(cid)) bucket.set(cid, { engineId: route.engineId, slot: route.slot })
+      }
+    }
+    const sameRoute = cid => {
+      const route = routes.get(cid)
+      return !route || (route.engine === this.threadEngines.get(cid) && route.profile === this.threadEngineProfiles.get(cid))
+    }
     // The conversation's messages as memory refers to them (chat-message:<localMessageId>), read before the history goes (L2 c18).
     let messageRefs = []
     try {
-      const ids = this.store ? this.store.localMessageIds(key) : []
+      const ids = store ? store.localMessageIds(key) : []
       if (!Array.isArray(ids)) throw new TypeError('Missing message IDs')
       messageRefs = ids.map(id => `chat-message:${id}`)
     } catch {
       if (this.conversationForgetters.has('conversation_memory')) throw chatError('CHAT_STORE_UNAVAILABLE', 'Could not read conversation memory references', 503)
     }
+    if (!current()) return stopped()
     // Owner decision (L2 c17): deleting a conversation deletes it. A run still working in it is interrupted (as the stop button does, without
     // its events), and from now on nothing of its runs is stored or shown (emit). The interrupt is not awaited; a failure changes nothing here.
-    this.hostCompaction?.forget(cid => native.has(cid))
-    this.dreamAskNext?.forget(cid => native.has(cid))
+    if (this.hostCompaction) {
+      this.hostCompaction.forget(cid => native.has(cid))
+      if (!current()) return stopped()
+    }
+    if (this.dreamAskNext) {
+      this.dreamAskNext.forget(cid => native.has(cid))
+      if (!current()) return stopped()
+    }
     this.deletedConversations.add(key)
     while (this.deletedConversations.size > 500) this.deletedConversations.delete(this.deletedConversations.values().next().value)
-    for (const run of this.runs.values()) {
-      if (run?.clientThreadId !== key || TERMINAL.has(run.status) || run.stopRequested) continue
+    // A callback can reuse this run without replacing the stored room. Check
+    // both boundaries even when it throws; a changed run does not stop its siblings.
+    interruptRuns: for (const [run, { id, identity }] of runsToForget) {
+      if (!sameRoute(identity.conversationId)) return stopped()
+      const active = () => this.runs.get(id) === run && unchanged(run, identity) && !TERMINAL.has(run.status)
+      if (!active()) continue
+      const route = routes.get(identity.conversationId)
+      const prior = this.pendingForgetStops.get(run)
+      if (run.stopRequested && (!prior || prior.store !== store || prior.generation !== generation ||
+          prior.id !== id || !unchanged(run, prior.identity))) continue
+      if (run.stopRequested && (prior.route?.engineId !== route?.engineId || prior.route?.slot !== route?.slot)) return stopped()
+      const cancelled = run.stopRequested ? prior.cancelled : new Set()
+      this.pendingForgetStops.delete(run)
       run.stopRequested = true
-      for (const provider of this.toolProviders) { try { provider.cancelRun?.(run) } catch { /* ignore */ } }
+      // Only the same unfinished stop may resume after a route conflict.
+      // Never replay a provider or a binding release that already ran.
+      const stillRouted = () => {
+        if (current() && sameRoute(identity.conversationId)) return true
+        if (active() && run.stopRequested) this.pendingForgetStops.set(run, { store, generation, id, identity, cancelled, route })
+        return false
+      }
+      for (const provider of this.toolProviders) {
+        if (cancelled.has(provider)) continue
+        try { provider.cancelRun?.(run) } catch { /* ignore */ }
+        cancelled.add(provider)
+        if (!stillRouted()) return stopped()
+        if (!active() || !run.stopRequested) continue interruptRuns
+      }
       this.releaseAntigravityLiveBrowser(run)
-      const held = this.browserRunHolds.get(run)
+      identity.binding = null // release clears the old binding before invoking its callback
+      if (!stillRouted()) return stopped()
+      if (!active() || !run.stopRequested) continue
+      const held = identity.hold
       if (held && held.phase !== 'turn') { held.cancelled = true; out.interrupted++; continue }
-      try { void Promise.resolve(this.engineOf(run.conversationId)?.interruptTurn(run.conversationId, held?.turnId || run.runId, this.threadOperationSlot(run.conversationId))).catch(() => {}); out.interrupted++ } catch { /* ignore */ }
+      try {
+        const engine = route ? this.engines.get(route.engineId) : this.engineOf(run.conversationId)
+        void Promise.resolve(engine?.interruptTurn(run.conversationId, held?.turnId || run.runId, route?.slot)).catch(() => {})
+        out.interrupted++
+      } catch { /* ignore */ }
+      if (!current() || !sameRoute(identity.conversationId)) return stopped()
     }
-    if (hb && hb.state !== 'stopped') { this.stopHeartbeat(hb, 'deleted'); out.heartbeat = true }
+    if (hb && hb.state !== 'stopped') {
+      this.stopHeartbeat(hb, 'deleted'); out.heartbeat = true
+      if (!current()) return stopped()
+    }
     for (const [threadId, live] of [...this.heartbeatThreads]) if (native.has(threadId) || (hb && live === hb)) this.heartbeatThreads.delete(threadId)
     out.postedNote = this.postedInstead.delete(key)
     this.stoppedCommands.delete(key)
@@ -7597,8 +7779,10 @@ export class CodexChatRuntime {
     const ids = [key, ...native]
     for (const map of [this.turnMemoryDelivered, this.contextDelivered, this.turnMemoryShadow, this.turnMemoryLatest]) for (const id of ids) if (map.delete(id)) out.memoryReceipts++
     for (const id of ids) if (this.turnMemoryNoted.delete(id)) out.notes++
+    if (!current()) return stopped()
     try { out.browserTasks = this.browserTaskStore?.forget?.(key) ?? 0 } catch { out.browserTasks = 0 }
     for (const [name, forget] of this.conversationForgetters) {
+      if (!current()) return stopped()
       try {
         const n = forget({ clientThreadId: key, conversationIds: [...native], messageRefs })
         out.modules[name] = Number.isSafeInteger(n) ? n : n === true ? 1 : 0
@@ -7611,13 +7795,13 @@ export class CodexChatRuntime {
     // The engine's own history of each native thread (owner decision, L2 c18): thread/delete where the connected engine's schema has it;
     // otherwise, or when it fails, the result says that history remains with that engine.
     for (const cid of native) {
-      // The engine that holds this thread: the live binding, else the stored one (after a restart nothing is live).
-      const left = leftThreads.get(cid)
-      const live = this.threadEngines.has(cid), engineId = live ? this.threadEngine(cid) : left?.engineId ?? storedEngine ?? 'codex'
-      const engine = this.engines.get(engineId), slot = live ? this.threadOperationSlot(cid) : this.operationSlot(engineId, left ? left.engineProfileId : storedProfile)
+      if (!current() || !sameRoute(cid)) return stopped()
+      const { engineId, slot } = routes.get(cid)
+      const engine = this.engines.get(engineId)
       let state = 'remains', reason = 'unsupported', files = null
       try {
         if (typeof engine?.deleteThread === 'function' && engine.threadDeleteSupported?.(slot) === true) {
+          if (!current() || !sameRoute(cid)) return stopped()
           reason = null
           // recorded: the native id is the one EG-Desk's own chat store bound to this conversation (not just one a run mentioned).
           const result = await engine.deleteThread(cid, slot, { recorded: recordedId === cid })
@@ -7626,32 +7810,60 @@ export class CodexChatRuntime {
         }
       } catch { state = 'remains'; reason = 'failed' }
       out.engineHistory.push({ conversationId: cid, engineId, state, ...(reason ? { reason } : {}), ...(files !== null ? { files } : {}) })
+      if (!sameRoute(cid)) return stopped()
     }
+    if (!current()) return stopped()
     // Round l (L126, flag EGDESK_BOARD_TOPIC): a deleted Board room or Board member thread takes its topic records with it (read before the history goes).
     if (process.env.EGDESK_BOARD_TOPIC === 'on') {
       try {
-        const roomBoard = this.store?.getRoomBoard?.(key)
-        if (roomBoard) this.eraseBoardTopics({ room: key, boardId: roomBoard, profileIds: (this.store.listRoomMembers?.(key)?.members ?? []).map(m => m.profileId).filter(Boolean) })
-        else {
-          const run = this.store?.getLatestRun?.(key), room = run?.board?.roomClientThreadId, profile = run?.board?.profileId, boardId = room && this.store?.getRoomBoard?.(room)
+        const roomBoard = store?.getRoomBoard?.(key)
+        if (!current()) return stopped()
+        if (roomBoard) {
+          const profileIds = (store.listRoomMembers?.(key)?.members ?? []).map(m => m.profileId).filter(Boolean)
+          if (!current()) return stopped()
+          this.eraseBoardTopics({ room: key, boardId: roomBoard, profileIds })
+        } else {
+          const run = store?.getLatestRun?.(key), room = run?.board?.roomClientThreadId, profile = run?.board?.profileId, boardId = room && store?.getRoomBoard?.(room)
+          if (!current()) return stopped()
           if (boardId && profile) this.eraseBoardTopics({ room, boardId, profileIds: [profile] })
         }
       } catch { /* a record that cannot be erased here is erased by the next consent check */ }
     }
     // The stored history (messages, runs, events, requests, members, the room record) goes last, after the modules read what they need.
-    try { out.history = this.store?.deleteConversation?.(key) ?? null } catch { out.history = { deleted: false, failed: true } }
+    if (!current()) return stopped()
+    try { out.history = store?.deleteConversation?.(key, generation) ?? null } catch { out.history = { deleted: false, failed: true } }
+    // Never retire a replacement's pending send, effort or run authority.
+    const deleted = out.history?.deleted === true
+    if ((deleted && generation === null) || !current(deleted ? null : generation)) return stopped()
     // A first send can still be waiting for auth with no row at all. The
     // store's successful zero-row delete also cancels that pending creation;
     // a missing, failed or ambiguous response does not retire any guard.
     const empty = absent && !native.size && out.history?.deleted === false && out.history.rows === 0 &&
       Array.isArray(out.history.backups) && Object.keys(out.history).every(field => ['deleted', 'rows', 'backups'].includes(field))
-    if (out.history?.deleted === true || empty) {
-      for (const preparation of this.pendingSendPreparations) preparation.deleted(this.store, key)
+    if (deleted || empty) {
+      for (const preparation of this.pendingSendPreparations) preparation.deleted(store, key)
     }
-    if (out.history?.deleted === true) this.releaseDeletedCodexEfforts(key, native)
-    if (this.ontologyEvidenceFingerprintOn?.() === true) {
-      for (const [runIdKey, liveRun] of [...this.runs]) {
-        if (liveRun?.clientThreadId === key) { this.ownedRuns.delete(liveRun); this.runs.delete(runIdKey) }
+    if (deleted) {
+      storeRouteBuckets.delete(routeGenKey)
+      for (const [run, { identity: { clientThreadId, localConversationId, conversationId } }] of runsToForget) {
+        this.deletedRunBindings.set(run, { clientThreadId, localConversationId, conversationId })
+      }
+      this.releaseDeletedCodexEfforts(key, native)
+    }
+    // Reading the flag may create a different generation in the same store.
+    // That does not undo the deletion, and must not leave the old native runs
+    // for the next room to delete through its own account.
+    if ((!store || deleted || empty) && current(null) && this.ontologyEvidenceFingerprintOn?.() === true) {
+      const after = read()
+      if (after === null || (after && after.localConversationId !== generation)) {
+        // A moved or aliased object may now serve a different run. A detached
+        // original can lose its authority without deleting its replacement.
+        for (const [id, run] of this.runs) if (runsToForget.get(run)?.id !== id) runsToForget.delete(run)
+        for (const [run, { id, identity }] of runsToForget) {
+          if (!unchanged(run, identity)) continue
+          this.ownedRuns.delete(run)
+          if (this.runs.get(id) === run) this.runs.delete(id)
+        }
       }
     }
     return { accepted: true, ...out }

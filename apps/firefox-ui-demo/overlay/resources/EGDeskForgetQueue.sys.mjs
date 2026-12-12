@@ -23,18 +23,104 @@ export function parsePending(text) {
 
 export function createForgetQueue({ send, load = () => [], save = () => {}, setTimer = setSystemTimeout, clearTimer = clearSystemTimeout, backoff = FORGET_BACKOFF_MS } = {}) {
   if (typeof send !== 'function') throw new TypeError('send is required')
-  let pending = []
-  try { pending = parsePending(JSON.stringify(load())) } catch { pending = [] }
+  // A load callback can expose only a startup snapshot. Keep our writes while
+  // that snapshot stays unchanged; a changed pref always takes precedence.
+  let snapshot, written
+  function read() {
+    try {
+      const ids = load()
+      if (!Array.isArray(ids)) return null
+      const text = JSON.stringify(ids)
+      if (text !== snapshot) {
+        snapshot = text
+        written = parsePending(text)
+      }
+      return new Set(written)
+    } catch { return null } // do not overwrite an unreadable pref
+  }
+  // Keep our own FIFO. Other windows' additions belong in the pref, not in our send loop.
+  let pending = Array.from(read() ?? [], id => ({ id, stored: true }))
   let running = false, timer = null, attempt = 0, stopped = false
-  const persist = () => { try { save([...pending]) } catch { /* the queue still runs in memory */ } }
-  async function drain() {
-    if (running || stopped) return
+  // A failed ACK write is still owed. Only remove our own confirmed ids; a
+  // later read that no longer contains one has already settled it elsewhere.
+  const acknowledged = new Set()
+  // A save may throw after committing and its immediate read may fail. Confirm
+  // a replacement only from a changed FIFO prefix, not the stale ACK id alone.
+  // Peers can settle older entries or append more before the next good read.
+  let unconfirmed
+  function checkReplacement(latest) {
+    if (!unconfirmed || !latest) return
+    const { ids, previous, replacements } = unconfirmed
+    unconfirmed = null
+    const before = previous.filter(id => latest.has(id))
+    const prefix = ids.filter(id => latest.has(id))
+    if (!prefix.some((id, i) => before[i] !== id) || !prefix.every((id, i) => written[i] === id)) return
+    // Never take ownership of a peer's tail observed only after a read outage.
+    const live = new Set(pending)
+    for (const item of replacements) {
+      if (live.has(item) && latest.has(item.id)) { item.stored = true; acknowledged.delete(item.id) }
+    }
+  }
+  function refresh() {
+    const latest = read()
+    checkReplacement(latest)
+    if (latest) {
+      pending = pending.filter(item => !item.stored || latest.has(item.id))
+      for (const id of acknowledged) if (!latest.delete(id)) acknowledged.delete(id)
+    }
+    return latest
+  }
+  // A pref observer can enqueue while save is still on the stack. Finish that
+  // write, then merge the newly admitted items into a fresh read, not its input.
+  let saving = false, saveAgain = false
+  function persist(latest) {
+    if (saving) { saveAgain = true; return }
+    saving = true
+    try {
+      do {
+        saveAgain = false
+        flush(latest)
+        if (saveAgain) latest = refresh()
+      } while (saveAgain)
+    } finally { saving = false }
+  }
+  function flush(latest) {
+    if (!latest) return
+    const local = pending.filter(item => !item.stored && !latest.has(item.id))
+    if (!local.length && !acknowledged.size) return
+    for (const item of local) if (latest.size < FORGET_QUEUE_MAX) latest.add(item.id)
+    const ids = [...latest], previous = written
+    let committed = false
+    try {
+      save([...ids])
+      committed = true
+      // A synchronous pref observer may already have read or saved a newer list.
+      if (written === previous) written = ids
+    } catch {
+      const replacements = local.filter(item => acknowledged.has(item.id) && latest.has(item.id))
+      if (replacements.length) unconfirmed = { ids, previous, replacements }
+    }
+    const saved = read() ?? (committed ? latest : null)
+    checkReplacement(saved)
+    for (const item of local) {
+      // A failed replacement can still read the old, acknowledged id. It is
+      // not proof that this new queue entry was saved. Keep it in the next flush.
+      if (!committed && acknowledged.has(item.id)) continue
+      if (latest.has(item.id) && saved?.has(item.id)) item.stored = true
+    }
+    for (const id of acknowledged) if (committed || (saved && !saved.has(id))) acknowledged.delete(id)
+  }
+  async function drain(resuming = false) {
+    if (running || stopped || saving) return
     running = true
     try {
+      const initial = refresh()
+      if (resuming) persist(initial)
       while (pending.length && !stopped) {
-        const id = pending[0]
-        try { await send(id) } catch (error) {
+        const head = pending[0]
+        try { await send(head.id) } catch (error) {
           if (retryable(error)) {
+            if (acknowledged.size || pending.some(item => !item.stored)) persist(refresh())
             const delay = backoff[Math.min(attempt, backoff.length - 1)]
             attempt++
             timer = setTimer(() => { timer = null; void drain() }, delay)
@@ -42,15 +128,33 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
           }
         }
         attempt = 0
-        pending.shift()
-        persist()
+        // A sibling may have settled this request or appended others during the await.
+        const latest = refresh()
+        if (pending[0] === head) {
+          pending.shift()
+          // A memory-only send does not own a later write of the same id.
+          if (head.stored) { acknowledged.add(head.id); latest?.delete(head.id) }
+        }
+        // Even if a peer settled the head, save our unsaved tail before sending it.
+        persist(latest)
       }
     } finally { running = false }
   }
   return {
     enqueue(id) {
       if (typeof id !== 'string' || !id || id.length > 300) return false
-      if (!pending.includes(id)) { pending.push(id); if (pending.length > FORGET_QUEUE_MAX) pending.shift(); persist() }
+      const latest = refresh()
+      // Never suppress local enqueue solely because another window left id in the shared pref
+      // (e.g. after a failed ACK clear); without a local pending owner, the sibling's later
+      // stale-ACK cleanup would erase this window's new delete intent before it is ever sent.
+      if (!pending.some(item => item.id === id)) {
+        // Never evict an in-flight request or an unsent successor to make room.
+        const occupied = new Set(latest)
+        for (const item of pending) occupied.add(item.id)
+        if (!occupied.has(id) && occupied.size >= FORGET_QUEUE_MAX) return false
+        pending.push({ id, stored: false })
+        persist(latest)
+      }
       void drain()
       return true
     },
@@ -58,10 +162,10 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
     resume() {
       if (timer !== null) { clearTimer(timer); timer = null }
       attempt = 0
-      return drain()
+      return drain(true)
     },
     stop() { stopped = true; if (timer !== null) { clearTimer(timer); timer = null } },
-    pending: () => [...pending],
+    pending: () => pending.map(item => item.id),
     idle: () => !running && timer === null,
   }
 }
