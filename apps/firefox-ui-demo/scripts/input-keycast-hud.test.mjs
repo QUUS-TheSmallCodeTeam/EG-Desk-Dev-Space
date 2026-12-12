@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as DisplaySettings from '../overlay/resources/EGDeskDisplaySettings.sys.mjs';
+import * as InputKeycast from '../overlay/resources/EGDeskInputKeycast.sys.mjs';
 import {
+  mountKeycastHud,
   KEYCAST_MODES,
   normalizeKeycastMode,
   classifyKeycastTarget,
@@ -134,4 +137,351 @@ test('Surface JS wires lazy default-OFF Keycast HUD, state.keycast runtime API, 
   assert.match(js, /function applyKeycastMode\(/);
   assert.match(js, /state\.keycast\s*=\s*\{/);
   assert.match(js, /settings-display-keycast-/);
+});
+
+for (const [attr, hint] of [['aria-label', 'API key'], ['placeholder', 'API 키'], ['placeholder', '토큰']]) {
+  test(`Keycast wipes on focus and stays empty for ${attr}=${hint} without an auth ancestor`, () => {
+    const events = new Map();
+    const win = {
+      addEventListener: (name, fn) => events.set(name, fn), removeEventListener: name => events.delete(name),
+      setTimeout: () => 1, clearTimeout() {},
+    };
+    const doc = { ...win, createElement: () => ({ setAttribute() {}, appendChild() {}, replaceChildren() {} }) };
+    const hud = mountKeycastHud({ doc, win });
+    const target = { tagName: 'INPUT', getAttribute: name => name === attr ? hint : null };
+    events.get('keydown')({ key: 'a', metaKey: true, target: { tagName: 'TEXTAREA' } });
+    assert.equal(hud.element.hidden, false);
+    events.get('focusin')({ target });
+    assert.equal(hud.element.hidden, true);
+    assert.equal(classifyKeycastTarget(target), 'sensitive');
+    for (const event of [{ key: 'Control', ctrlKey: true }, { key: 'a', metaKey: true }, { key: 'Escape' }]) {
+      events.get('keydown')({ ...event, target });
+      assert.deepEqual(hud.stateMachine.snapshot(), []);
+    }
+    hud.dispose();
+    assert.equal(events.size, 0);
+  });
+}
+
+test('Keycast compresses three complete ⌘A presses, not just repeats with ⌘ held', () => {
+  let t = 0;
+  const sm = createKeycastStateMachine({ now: () => t });
+  for (let count = 1; count <= 3; count++) {
+    sm.onKeyDown({ key: 'Meta', metaKey: true });
+    sm.onKeyDown({ key: 'a', code: 'KeyA', metaKey: true });
+    sm.onKeyUp({ key: 'a', metaKey: true });
+    sm.onKeyUp({ key: 'Meta' });
+    assert.deepEqual(sm.snapshot().map(c => [c.signature, c.count, c.held]), [['⌘+A', count, false]]);
+    t += 200;
+  }
+  assert.equal(sm.snapshot(1599)[0].count, 3);
+  assert.deepEqual(sm.snapshot(1600), []);
+});
+
+for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+  test(`Keycast releases held keys during IME (${Object.keys(ime)[0]}) without echo`, () => {
+    const sm = createKeycastStateMachine({ now: () => 0 });
+    sm.onKeyDown({ key: 'Control', ctrlKey: true });
+    assert.equal(sm.snapshot()[0].held, true);
+    assert.equal(sm.onKeyDown({ key: 'Process', code: 'KeyA', ctrlKey: true, ...ime }).suppressed, true);
+    sm.onKeyUp({ key: 'Control', ...ime });
+    assert.deepEqual(sm.snapshot(2000), []);
+    sm.onKeyDown({ key: ' ', code: 'Space' });
+    sm.onKeyUp({ key: 'Process', code: 'Space', ...ime });
+    assert.equal(sm.onPointerAction('drag', {}).suppressed, true);
+  });
+}
+
+// Execute the actual display-tab renderer with a disposable content area. A redraw
+// detaches the original radio, so focusing its stale node cannot satisfy the test.
+function keycastSettings() {
+  const js = fs.readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const source = js.slice(js.indexOf('    const renderDisplayTab = '), js.indexOf('    const renderDataTab = '));
+  let mode = 'off', focused = null, group;
+  const el = (tag, props, ...children) => ({ tag, props, children, focus() { focused = this; } });
+  const contentArea = {
+    replaceChildren(...sections) {
+      focused = null;
+      group = sections.find(s => s?.props?.['aria-label'] === '키 입력 표시').children.find(c => c.props.role === 'radiogroup');
+    },
+    querySelector: selector => group.children.find(r => selector === `[data-testid="${r.props.data.testid}"]`),
+  };
+  const env = { el, contentArea, DisplaySettings, activeTab: 'display', readDisplaySettings: () => DisplaySettings.DISPLAY_DEFAULTS,
+    displayChoiceGroup: () => null, contextSuggestSettingsSection: () => null, displayResetRow: () => null,
+    displayFeedback: {}, readKeycastMode: () => mode, saveKeycastMode: id => { mode = id; } };
+  new Function(...Object.keys(env), `${source}\nrenderDisplayTab();`)(...Object.values(env));
+  return { get group() { return group; }, get focused() { return focused; }, get mode() { return mode; } };
+}
+
+test('Keycast settings use the motion segments with one checked tab stop after clicking', () => {
+  const ui = keycastSettings();
+  const check = index => {
+    assert.match(ui.group.props.class, /\begd-settings-segmented\b/);
+    assert.deepEqual(ui.group.children.map(r => r.children[0]), ['끔 (기본)', '단축키·콤보 표시']);
+    ui.group.children.forEach(({ props }, i) => {
+      assert.equal(props.role, 'radio');
+      assert.equal(props.tabindex, index === i ? '0' : '-1');
+      assert.equal(props['aria-checked'], String(index === i));
+      assert.equal(props.class.split(' ').includes('egd-settings-segment-active'), index === i);
+    });
+  };
+  check(0);
+  assert.match(ui.group.props.class, /\begd-settings-keycast\b/);
+  const css = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
+  const block = css.slice(css.indexOf('/* EGD-DESIGN-V9-KEYCAST-BEGIN */'), css.indexOf('/* EGD-DESIGN-V9-KEYCAST-END */'));
+  assert.match(block, /\.egd-settings-keycast > \[aria-checked="true"\]:not\(:focus-visible\)\s*\{[^}]*outline:\s*1px solid var\(--egd-on-surface-variant\)/);
+  ui.group.children[1].props.onclick();
+  check(1);
+  assert.equal(ui.mode, 'shortcuts');
+  assert.equal(ui.focused, ui.group.children[1]);
+});
+
+test('Keycast restores focus to the current radio after the native Space click', () => {
+  const ui = keycastSettings();
+  const active = ui.group.children[1];
+  active.focus();
+  active.props.onkeydown?.({ key: ' ', preventDefault: () => assert.fail('native Space must still click') });
+  active.props.onclick();
+  assert.equal(ui.mode, 'shortcuts');
+  assert.equal(ui.focused, ui.group.children[1]);
+});
+
+test('Keycast settings wrap on arrows, support Home/End, and leave Tab/Escape alone', () => {
+  const ui = keycastSettings();
+  for (const [key, index] of [['ArrowRight', 1], ['ArrowDown', 0], ['ArrowLeft', 1], ['ArrowUp', 0], ['End', 1], ['Home', 0], ['Tab', null], ['Escape', null]]) {
+    const radio = ui.focused || ui.group.children[0];
+    let prevented = false, stopped = false;
+    radio.props.onkeydown?.({ key, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+    assert.equal(prevented, index !== null, key);
+    assert.equal(stopped, index !== null, key);
+    if (index === null) assert.equal(ui.focused, radio);
+    else {
+      assert.equal(ui.mode, index ? 'shortcuts' : 'off');
+      assert.equal(ui.focused, ui.group.children[index]);
+      assert.equal(ui.focused.props['aria-checked'], 'true');
+      assert.equal(ui.focused.props.tabindex, '0');
+    }
+  }
+});
+
+test('Keycast IME keyup with a physical modifier code releases only that modifier', () => {
+  const sm = createKeycastStateMachine({ now: () => 0 });
+  sm.onKeyDown({ key: 'Control', ctrlKey: true });
+  sm.onKeyDown({ key: 'Shift', ctrlKey: true, shiftKey: true });
+  sm.onKeyUp({ key: 'Process', code: 'ShiftRight', isComposing: true, ctrlKey: true });
+  assert.deepEqual(sm.snapshot().map(c => [c.signature, c.held]), [['⌃', true]]);
+  sm.onKeyUp({ key: 'Process', code: 'ControlLeft', keyCode: 229 });
+  assert.deepEqual(sm.snapshot(600), []);
+});
+
+test('Keycast honors logical modifier remapping before falling back to physical code', () => {
+  const sm = createKeycastStateMachine({ now: () => 0 });
+  sm.onKeyDown({ key: 'Meta', code: 'ControlLeft', metaKey: true });
+  sm.onKeyUp({ key: 'Meta', code: 'ControlLeft' });
+  assert.deepEqual(sm.snapshot(600), []);
+});
+
+test('Keycast recovers lost keyups from explicit flags, including remapped keys under IME', () => {
+  for (const [press, release, next] of [
+    [{ key: 'Meta', code: 'ControlLeft', metaKey: true }, { key: 'Process', code: 'ControlLeft', keyCode: 229, metaKey: false }],
+    [{ key: 'Control', ctrlKey: true }, { key: 'Process', keyCode: 229, ctrlKey: false }],
+    [{ key: 'Control', ctrlKey: true }, null, { key: '한', isComposing: true, ctrlKey: false }],
+    [{ key: 'Alt', altKey: true }, null, { key: 'a', altKey: false }],
+  ]) {
+    const sm = createKeycastStateMachine({ now: () => 0 });
+    sm.onKeyDown(press);
+    assert.equal(sm.snapshot()[0].held, true);
+    if (release) sm.onKeyUp(release);
+    if (next) assert.equal(sm.onKeyDown(next).suppressed, true);
+    assert.deepEqual(sm.snapshot(601), [], press.key);
+  }
+});
+
+test('Keycast keeps a second physical Shift, then a different modifier, until explicit release or blur', () => {
+  const sm = createKeycastStateMachine({ now: () => 0 });
+  for (const code of ['ShiftLeft', 'ShiftRight']) sm.onKeyDown({ key: 'Shift', code, shiftKey: true });
+  sm.onKeyUp({ key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+  assert.deepEqual(sm.snapshot(800).map(c => [c.signature, c.held]), [['⇧', true]]);
+  sm.onKeyDown({ key: 'Control', shiftKey: true, ctrlKey: true });
+  sm.onKeyDown({ key: 'Process', shiftKey: false, ctrlKey: true, isComposing: true });
+  assert.deepEqual(sm.snapshot().map(c => [c.signature, c.held]), [['⌃', true]]);
+  sm.onBlur();
+  assert.deepEqual(sm.snapshot(), []);
+});
+
+test('Keycast distinguishes usage search from secret fields without overriding stronger markers', () => {
+  const search = { tagName: 'INPUT', placeholder: '토큰 사용량 검색' };
+  assert.equal(classifyKeycastTarget(search), 'editable');
+  for (const marker of [{ name: 'api_token' }, { type: 'password' }, { ariaLabel: '인증 토큰' },
+    { placeholder: '액세스 토큰 사용량 검색' }, { dataset: { egdSensitiveInput: 'true' } }]) {
+    assert.equal(classifyKeycastTarget({ ...search, ...marker }), 'sensitive');
+  }
+});
+
+// Exercise the real controller + tab renderers together, without a profile or window.
+function keycastLifecycle() {
+  const js = fs.readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const section = (from, to) => {
+    const start = js.indexOf(from), end = js.indexOf(to, start);
+    assert.ok(start > 0 && end > start);
+    return js.slice(start, end);
+  };
+  const listeners = new Map();
+  const win = {
+    addEventListener(name, fn) { if (name !== 'unload') listeners.set(name, fn); },
+    removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
+  };
+  const doc = { ...win, createElement: () => ({ setAttribute() {}, remove() {} }) };
+  const el = (tag, props, ...children) => ({ tag, props, children: children.filter(Boolean),
+    appendChild(c) { this.children.push(c); }, focus() { doc.activeElement = this; },
+    setAttribute(key, value) { this.props[key] = value; }, getAttribute(key) { return this.props[key]; },
+    removeAttribute(key) { delete this.props[key]; }, set textContent(value) { this.children = [value]; },
+    replaceChildren(...children) { this.children = children; },
+  });
+  const contentArea = { children: [],
+    replaceChildren(...children) { doc.activeElement = null; this.children = children.filter(Boolean); },
+    querySelector(selector) {
+      const find = list => {
+        for (const item of list) {
+          if (typeof item !== 'object') continue;
+          if (`[data-testid="${item.props?.data?.testid}"]` === selector) return item;
+          const found = find(item.children);
+          if (found) return found;
+        }
+      };
+      return find(this.children);
+    },
+  };
+  const store = new Map();
+  const prefs = {
+    prefHasUserValue: key => store.has(key), getStringPref: key => store.get(key),
+    setStringPref(key, value) { store.set(key, value); }, clearUserPref(key) { store.delete(key); },
+  };
+  const { promise, resolve } = Promise.withResolvers();
+  const state = { codexBridge: { async loadContextSuggestSettings() {
+    state.contextSuggestSettings = { status: 'loading' };
+    await promise;
+    state.contextSuggestSettings = { status: 'ready' };
+  } } };
+  const ContextSuggestSettings = { renderContextSuggestSettings: ({ view }) =>
+    el('section', { data: { testid: 'settings-context-suggest' } }, view.status) };
+  let display = DisplaySettings.DISPLAY_DEFAULTS;
+  const env = { document: doc, window: win, state, servicesRef: () => ({ prefs }), InputKeycast, DisplaySettings,
+    el, contentArea, ContextSuggestSettings, AccountSettingsView: {},
+    readDisplaySettings: () => display, saveDisplaySettings: value => { display = value; } };
+  const code = section('  let keycastHudInstance = null;', '  function toggleSideDockFromUserAction()')
+    + "let activeTab = 'display';" + section('    const displayFeedback = { theme:', "    const tabs = el('div', { class: 'egd-settings-tabs'")
+    + "renderDisplayTab(); return tab => { activeTab = tab; if (tab === 'data') renderDataTab(); else renderDisplayTab(); };";
+  const show = new Function(...Object.keys(env), code)(...Object.values(env));
+  const node = id => contentArea.querySelector(`[data-testid="settings-${id}"]`);
+  return { node, click: id => node(`display-${id}`).props.onclick(), show, prefs, store, doc, listeners,
+    controller: state.keycast, finish: async () => { resolve(); await new Promise(r => setImmediate(r)); } };
+}
+
+for (const failure of ['throws', 'ignored']) {
+  test(`Keycast cannot mount on an unconfirmed opt-in (${failure})`, () => {
+    const u = keycastLifecycle();
+    u.click('theme-dark');
+    u.prefs.setStringPref = () => { if (failure === 'throws') throw Error('read only'); };
+    u.click('keycast-shortcuts');
+    assert.equal(u.listeners.size, 0);
+    assert.equal(u.controller.isEnabled(), false);
+    assert.equal(u.controller.getMode(), 'off');
+    assert.equal(u.doc.activeElement, u.node('display-keycast-off'));
+    assert.equal(u.node('display-theme-dark').props['aria-checked'], 'true');
+    assert.match(u.node('display-reset-note').children[0], /저장하지 못/);
+  });
+}
+
+test('Keycast stops on failed clear, shows no false success, and can retry from either tab', () => {
+  const u = keycastLifecycle();
+  u.click('keycast-shortcuts');
+  assert.equal(u.listeners.size, 10);
+  const note = () => u.node('display-reset-note').children[0];
+  assert.match(note(), /키 입력 표시.*끔/);
+  const clear = u.prefs.clearUserPref;
+  u.prefs.clearUserPref = () => { throw Error('read only'); };
+  u.show('data');
+  assert.match(note(), /키 입력 표시.*끔/);
+  u.click('reset');
+  assert.equal(u.listeners.size, 0);
+  assert.equal(u.controller.getMode(), 'off');
+  assert.equal(u.store.get(InputKeycast.KEYCAST_PREF_KEY), 'shortcuts');
+  assert.match(note(), /저장하지 못/);
+  assert.equal(u.node('display-reset').props.disabled, null);
+  u.show('display');
+  assert.equal(u.node('display-keycast-off').props['aria-checked'], 'true');
+  u.prefs.clearUserPref = clear;
+  u.click('reset');
+  assert.equal(u.store.size, 0);
+  assert.equal(u.node('display-reset').props.disabled, 'true');
+  assert.equal(u.node('display-reset-note').props.data.state, 'done');
+});
+
+for (const action of ['keycast-shortcuts', 'motion-reduce', 'reset', 'data']) {
+  test(`Late suggestion response preserves current focus after ${action}`, async () => {
+    const u = keycastLifecycle();
+    u.click('keycast-shortcuts');
+    if (action === 'data') u.show('data');
+    if (action !== 'keycast-shortcuts') u.click(action === 'data' ? 'reset' : action);
+    const current = u.doc.activeElement;
+    assert.ok(current);
+    await u.finish();
+    assert.equal(u.doc.activeElement, current);
+    if (action !== 'data') assert.equal(u.node('context-suggest').children[0], 'ready');
+    else assert.equal(u.node('context-suggest'), undefined);
+  });
+}
+
+test('Keycast undoes an unconfirmed opt-in even if the pref setter changed storage before throwing', () => {
+  const u = keycastLifecycle();
+  const set = u.prefs.setStringPref;
+  u.prefs.setStringPref = (k, v) => { set(k, v); throw Error('unconfirmed'); };
+  u.click('keycast-shortcuts');
+  assert.equal(u.controller.getMode(), 'off');
+  assert.equal(u.store.has(InputKeycast.KEYCAST_PREF_KEY), false);
+  assert.equal(u.listeners.size, 0);
+});
+
+test('Keycast runtime mode changes update mounted settings without taking sibling focus', () => {
+  const u = keycastLifecycle();
+  u.click('motion-reduce');
+  const current = u.doc.activeElement;
+  assert.equal(u.controller.setMode('shortcuts'), 'shortcuts');
+  assert.equal(u.node('display-keycast-shortcuts').props['aria-checked'], 'true');
+  assert.equal(u.node('display-keycast-shortcuts').props.tabindex, '0');
+  assert.equal(u.doc.activeElement, current);
+  u.show('data');
+  assert.match(u.node('display-reset-note').children[0], /키 입력 표시/);
+  assert.equal(u.controller.setMode('off'), 'off');
+  assert.doesNotMatch(u.node('display-reset-note').children[0], /키 입력 표시/);
+});
+
+test('Keycast does not leave an explicit off preference enabled after a failed readback', () => {
+  const u = keycastLifecycle();
+  u.store.set(InputKeycast.KEYCAST_PREF_KEY, 'off');
+  const get = u.prefs.getStringPref;
+  u.prefs.getStringPref = key => {
+    if (get(key) === 'shortcuts') throw Error('unreadable');
+    return get(key);
+  };
+  u.click('keycast-shortcuts');
+  assert.equal(u.listeners.size, 0);
+  assert.equal(normalizeKeycastMode(u.store.get(InputKeycast.KEYCAST_PREF_KEY)), 'off');
+  assert.doesNotMatch(u.node('display-reset-note').children[0], /다시 시작/);
+});
+
+test('Selecting the active preference twice preserves it, but an ignored clear always stops capture', () => {
+  const u = keycastLifecycle();
+  u.click('keycast-shortcuts');
+  u.prefs.setStringPref = () => { throw Error('read only'); };
+  u.click('keycast-shortcuts');
+  assert.equal(u.listeners.size, 10);
+  assert.equal(u.node('display-keycast-shortcuts').props['aria-checked'], 'true');
+  u.prefs.clearUserPref = () => {};
+  u.click('keycast-off');
+  assert.equal(u.listeners.size, 0);
+  assert.equal(u.doc.activeElement, u.node('display-keycast-off'));
+  assert.match(u.node('display-reset-note').children[0], /다시 시작/);
+  assert.equal(u.node('display-reset').props.disabled, null);
 });

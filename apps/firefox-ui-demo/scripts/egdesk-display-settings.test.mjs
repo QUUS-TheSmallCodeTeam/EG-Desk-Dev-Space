@@ -340,3 +340,13 @@ test('EG-Desk pages inside frames: the start page follows the screen mode, the T
   assert.match(terminal, /:root \{\s*color-scheme: dark;/);
   assert.doesNotMatch(terminal, /data-egd-theme|light-dark/);
 });
+
+test('the display reset summary lists keycast separately from system theme and motion', () => {
+  const only = Display.displayResetView(Display.DISPLAY_DEFAULTS, 'shortcuts');
+  assert.equal(only.disabled, false);
+  assert.match(only.note, /키 입력 표시.*끔/);
+  assert.doesNotMatch(only.note, /시스템|처음 상태/);
+  const mixed = Display.displayResetView({ theme: 'dark', motion: 'reduce' }, 'shortcuts');
+  assert.match(mixed.note, /어둡게.*항상 줄이기.*시스템.*키 입력 표시.*끔/);
+  assert.match(Display.dataCategories().find(row => row.id === 'display').holds, /키 입력 표시/);
+});

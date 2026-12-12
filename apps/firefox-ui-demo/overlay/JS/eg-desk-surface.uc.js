@@ -39697,7 +39697,12 @@
   // Input Keycast HUD runtime controller (module imported at top to avoid TDZ).
   let keycastHudInstance = null;
   let keycastUnloadBound = false;
+  let failedKeycastSave = null;
+  const keycastSettingsViews = new Set();
   function readKeycastMode() {
+    return keycastHudInstance ? 'shortcuts' : 'off';
+  }
+  function readStoredKeycastMode() {
     try {
       const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
       if (!kc?.KEYCAST_PREF_KEY) return 'off';
@@ -39705,7 +39710,7 @@
       const key = kc.KEYCAST_PREF_KEY;
       const raw = prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : '';
       return kc.normalizeKeycastMode(raw);
-    } catch { return 'off'; }
+    } catch { return null; }
   }
   function applyKeycastMode(rawMode) {
     const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
@@ -39726,21 +39731,45 @@
       try { keycastHudInstance.dispose(); } catch {}
       keycastHudInstance = null;
     }
-    return mode;
+    return readKeycastMode();
   }
   function saveKeycastMode(rawMode) {
+    const active = persistKeycastMode(rawMode);
+    for (const sync of keycastSettingsViews) sync(active);
+    return active;
+  }
+  function persistKeycastMode(rawMode) {
     const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
     if (!kc?.normalizeKeycastMode) return 'off';
     const mode = kc.normalizeKeycastMode(rawMode);
+    if (keycastHudInstance && mode === kc.KEYCAST_MODES.SHORTCUTS && readStoredKeycastMode() === mode) return mode;
+    const key = kc.KEYCAST_PREF_KEY;
+    let undoNewOptIn = false, previous = null;
     try {
       const prefs = servicesRef().prefs;
-      const key = kc.KEYCAST_PREF_KEY;
-      if (mode === kc.KEYCAST_MODES.SHORTCUTS) prefs.setStringPref(key, mode);
-      else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
+      if (mode === kc.KEYCAST_MODES.SHORTCUTS) {
+        previous = prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : null;
+        undoNewOptIn = kc.normalizeKeycastMode(previous) === kc.KEYCAST_MODES.OFF;
+        prefs.setStringPref(key, mode);
+      } else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
+      if (readStoredKeycastMode() === mode) {
+        failedKeycastSave = null;
+        return applyKeycastMode(mode);
+      }
     } catch {}
-    return applyKeycastMode(mode);
+    // Never start capturing without a confirmed opt-in. Opt-out is immediate
+    // even if the old preference cannot be cleared for the next launch.
+    if (undoNewOptIn && readStoredKeycastMode() !== 'off') {
+      try {
+        const prefs = servicesRef().prefs;
+        if (previous === null) prefs.clearUserPref(key);
+        else prefs.setStringPref(key, previous);
+      } catch {}
+    }
+    failedKeycastSave = { retryClear: readStoredKeycastMode() !== 'off' };
+    return applyKeycastMode('off');
   }
-  applyKeycastMode(readKeycastMode());
+  applyKeycastMode(readStoredKeycastMode());
 
   state.keycast = {
     isEnabled: () => Boolean(keycastHudInstance),
@@ -45820,17 +45849,54 @@
           choices.find(choice => choice.selected)?.note || ''),
         scopeNote ? el('p', { class: 'egd-settings-form-hint' }, scopeNote) : null);
     };
-    // The one reset this window performs: screen mode and motion back to following the system.
+    // The one reset this window performs: both tabs reset the same three choices.
+    const displayResetStatus = () => {
+      const mode = typeof readKeycastMode === 'function' ? readKeycastMode() : 'off';
+      const view = DisplaySettings.displayResetView(readDisplaySettings(), mode);
+      const failedSave = typeof failedKeycastSave !== 'undefined' ? failedKeycastSave : null;
+      const resetDisabled = view.disabled && !failedSave?.retryClear;
+      const resetDoneText = !failedSave && resetDisabled && displayFeedback.reset ? displayFeedback.reset : null;
+      const warning = failedSave?.retryClear
+        ? '키 입력 표시 설정을 저장하지 못했습니다. 이 창에서는 꺼져 있지만 다시 시작하면 이전 설정이 적용될 수 있습니다.'
+        : '키 입력 표시 설정을 저장하지 못해 꺼짐으로 유지했습니다.';
+      const note = failedSave ? [warning, view.disabled ? '' : view.note].join(' ').trim() : view.note;
+      return { view, resetDisabled, resetDoneText, note };
+    };
+    // Runtime changes can also come from outside the current card. Preserve the
+    // active node and any in-progress editing in the other settings sections.
+    const syncKeycastSettings = mode => {
+      if (activeTab !== 'display' && activeTab !== 'data') return;
+      displayFeedback.reset = null;
+      for (const id of ['off', 'shortcuts']) {
+        const radio = contentArea.querySelector(`[data-testid="settings-display-keycast-${id}"]`);
+        if (!radio) continue;
+        radio.className = 'egd-settings-segment' + (mode === id ? ' egd-settings-segment-active' : '');
+        radio.setAttribute('aria-checked', String(mode === id));
+        radio.setAttribute('tabindex', mode === id ? '0' : '-1');
+      }
+      const { resetDisabled, note } = displayResetStatus();
+      const button = contentArea.querySelector('[data-testid="settings-display-reset"]');
+      const status = contentArea.querySelector('[data-testid="settings-display-reset-note"]');
+      if (button) {
+        if (resetDisabled) button.setAttribute('disabled', 'true');
+        else button.removeAttribute('disabled');
+      }
+      if (status) {
+        status.className = 'egd-settings-form-hint';
+        status.removeAttribute('data-state');
+        status.textContent = note;
+      }
+    };
+    if (typeof keycastSettingsViews !== 'undefined') keycastSettingsViews.add(syncKeycastSettings);
     const displayResetRow = (afterReset) => {
-      const view = DisplaySettings.displayResetView(readDisplaySettings());
-      const keycastActive = typeof readKeycastMode === 'function' && readKeycastMode() !== 'off';
-      const resetDisabled = view.disabled && !keycastActive;
-      const resetDoneText = resetDisabled && displayFeedback.reset ? displayFeedback.reset : null;
+      const { view, resetDisabled, resetDoneText, note } = displayResetStatus();
       return el('div', { class: 'egd-settings-reset-row' },
         el('button', {
           class: 'egd-settings-btn', type: 'button', disabled: resetDisabled ? 'true' : null, data: { testid: 'settings-display-reset' },
           onclick: () => {
             saveDisplaySettings(DisplaySettings.DISPLAY_DEFAULTS);
+            const stored = readDisplaySettings();
+            if (typeof applyDisplaySettings === 'function' && !DisplaySettings.isDefaultDisplaySettings(stored)) applyDisplaySettings(stored);
             if (typeof saveKeycastMode === 'function') saveKeycastMode('off');
             displayFeedback.theme = null;
             displayFeedback.motion = null;
@@ -45842,14 +45908,24 @@
           class: resetDoneText ? 'egd-settings-form-hint egd-settings-inline-feedback egd-settings-inline-feedback-ok' : 'egd-settings-form-hint',
           role: 'status', tabindex: '-1',
           data: { testid: 'settings-display-reset-note', ...(resetDoneText ? { state: 'done' } : {}) },
-        }, resetDoneText || view.note));
+        }, resetDoneText || note));
     };
     // CTX-03 자료 추천 (D-R2): mode and the never-suggest list, owned by the helper.
+    // Late replies must not detach a focused radio, reset note or sibling input.
+    const refreshContextSuggestSection = () => {
+      if (activeTab !== 'display') return;
+      const current = contentArea.querySelector('[data-testid="settings-context-suggest"]');
+      if (!current) return;
+      const next = contextSuggestSettingsSection();
+      if (!next) return;
+      current.setAttribute('data-state', next.getAttribute('data-state'));
+      current.replaceChildren(...next.children);
+    };
     const contextSuggestSettingsSection = () => {
       const bridge = state.codexBridge;
       if (typeof bridge?.loadContextSuggestSettings !== 'function') return null;
       const view = state.contextSuggestSettings || { status: 'loading' };
-      if (!state.contextSuggestSettings) void bridge.loadContextSuggestSettings().then(() => renderDisplayTab());
+      if (!state.contextSuggestSettings) void bridge.loadContextSuggestSettings().then(refreshContextSuggestSection);
       const CF = ContextSuggestSettings.CONTEXT_SUGGEST_FEEDBACK_TEXT || ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT;
       const modeLabel = mode => (ContextSuggestSettings.modeChoices?.(mode)?.find(choice => choice.id === mode)?.label || mode).replace(/\s*\(기본\)$/, '');
       const save = async (patch, doneText) => {
@@ -45861,7 +45937,7 @@
         } catch (error) {
           state.contextSuggestSettings = { ...state.contextSuggestSettings, message: error?.message || ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.unavailable, tone: 'error' };
         }
-        renderDisplayTab();
+        refreshContextSuggestSection();
       };
       const section = ContextSuggestSettings.renderContextSuggestSettings({ document, view,
         onMode: mode => {
@@ -45889,27 +45965,39 @@
     const renderDisplayTab = () => {
       if (activeTab !== 'display') return;
       const settings = readDisplaySettings();
+      const keycastChoices = [
+        { id: 'off', label: '끔 (기본)' },
+        { id: 'shortcuts', label: '단축키·콤보 표시' },
+      ];
+      const keycastMode = typeof readKeycastMode === 'function' ? readKeycastMode() : 'off';
+      const chooseKeycast = id => {
+        if (typeof saveKeycastMode === 'function') saveKeycastMode(id);
+        displayFeedback.reset = null;
+        renderDisplayTab();
+        const active = typeof readKeycastMode === 'function' ? readKeycastMode() : 'off';
+        contentArea.querySelector(`[data-testid="settings-display-keycast-${active}"]`)?.focus({ preventScroll: true });
+      };
       contentArea.replaceChildren(
         displayChoiceGroup('theme', '화면 모드', DisplaySettings.themeChoices(settings),
           '브라우저 안 웹페이지와 터미널의 색은 바뀌지 않습니다.'),
         displayChoiceGroup('motion', '동작 줄이기', DisplaySettings.motionChoices(settings)),
         el('section', { class: 'egd-settings-section', 'aria-label': '키 입력 표시' },
           el('div', { class: 'egd-settings-section-title' }, '키 입력 표시'),
-          el('div', { class: 'egd-settings-choice-row', role: 'radiogroup', 'aria-label': '키 입력 표시' },
-            ...[
-              { id: 'off', label: '끔 (기본)' },
-              { id: 'shortcuts', label: '단축키·콤보 표시' },
-            ].map((choice) => {
-              const selected = (typeof readKeycastMode === 'function' ? readKeycastMode() : 'off') === choice.id;
+          el('div', { class: 'egd-settings-segmented egd-settings-keycast', role: 'radiogroup', 'aria-label': '키 입력 표시' },
+            ...keycastChoices.map((choice) => {
+              const selected = keycastMode === choice.id;
               return el('button', {
                 type: 'button',
                 role: 'radio',
-                class: `egd-settings-choice${selected ? ' is-selected' : ''}`,
-                'aria-checked': selected ? 'true' : 'false',
+                class: `egd-settings-segment${selected ? ' egd-settings-segment-active' : ''}`,
+                'aria-checked': String(selected), tabindex: selected ? '0' : '-1',
                 data: { testid: `settings-display-keycast-${choice.id}` },
-                onclick: () => {
-                  if (typeof saveKeycastMode === 'function') saveKeycastMode(choice.id);
-                  renderDisplayTab();
+                onclick: () => chooseKeycast(choice.id),
+                onkeydown: (ev) => {
+                  const next = DisplaySettings.choiceForKey(keycastChoices.map(c => c.id), choice.id, ev.key);
+                  if (next == null) return;
+                  ev.preventDefault(); ev.stopPropagation();
+                  chooseKeycast(next);
                 },
               }, choice.label);
             }),
@@ -46197,6 +46285,7 @@
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('blur', cancelSettingsDrag);
       }
+      if (typeof keycastSettingsViews !== 'undefined') keycastSettingsViews.delete(syncKeycastSettings);
       unsubscribeCodex?.();
       unsubscribeCodex = null;
     };

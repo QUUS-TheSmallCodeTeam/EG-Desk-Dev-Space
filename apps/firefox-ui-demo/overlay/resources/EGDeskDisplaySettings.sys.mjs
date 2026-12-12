@@ -72,15 +72,16 @@ export function choiceForKey(ids, currentId, key) {
   return null;
 }
 
-export function displayResetView(raw) {
+export function displayResetView(raw, keycastMode = 'off') {
   const settings = normalizeDisplaySettings(raw);
   const label = '화면 설정 초기화';
-  if (isDefaultDisplaySettings(settings)) return { disabled: true, label, note: '지금은 처음 상태입니다.' };
   const changed = [];
   if (settings.theme !== 'system') changed.push(`화면 모드: ${THEMES.find(item => item.id === settings.theme).label}`);
   if (settings.motion !== 'system') changed.push(`동작 줄이기: ${MOTIONS.find(item => item.id === settings.motion).label}`);
-  return { disabled: false, label,
-    note: `${changed.join(' · ')} → ${changed.length > 1 ? '둘 다 ' : ''}시스템 따라가기로 돌아갑니다.` };
+  const notes = [];
+  if (changed.length) notes.push(`${changed.join(' · ')} → ${changed.length > 1 ? '둘 다 ' : ''}시스템 따라가기로 돌아갑니다.`);
+  if (keycastMode === 'shortcuts') notes.push('키 입력 표시: 단축키·콤보 표시 → 끔 (기본)으로 돌아갑니다.');
+  return { disabled: !notes.length, label, note: notes.join(' ') || '지금은 처음 상태입니다.' };
 }
 
 /**
@@ -89,7 +90,7 @@ export function displayResetView(raw) {
  */
 export function dataCategories() {
   return [
-    { id: 'display', title: '화면·입력', holds: '화면 모드와 동작 줄이기 선택',
+    { id: 'display', title: '화면·입력', holds: '화면 모드, 동작 줄이기, 키 입력 표시 선택',
       where: '이 컴퓨터의 EG-Desk 프로필', reset: 'here',
       resetNote: '아래 [화면 설정 초기화]로 되돌립니다. 다른 항목은 그대로 남습니다.' },
     { id: 'account', title: '계정 연결', holds: 'ChatGPT·Claude 로그인',

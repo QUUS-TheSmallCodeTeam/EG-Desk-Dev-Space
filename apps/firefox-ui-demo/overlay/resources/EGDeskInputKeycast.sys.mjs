@@ -23,9 +23,10 @@ export const KEYCAST_ALLOWLIST = Object.freeze(new Set([
 ]));
 
 const MODIFIER_ORDER = Object.freeze(['⌃', '⌥', '⇧', '⌘']);
+const MODIFIER_FLAGS = Object.freeze({ '⌃': 'ctrlKey', '⌥': 'altKey', '⇧': 'shiftKey', '⌘': 'metaKey' });
 const CONTROL_KEYS = Object.freeze(new Set(['Esc', 'Tab', 'Enter', '←', '→', '↑', '↓']));
 const EDITABLE_ALLOWED_CONTROLS = Object.freeze(new Set(['Esc', 'Enter']));
-const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|공동인증서|금융인증서|보안키)/i;
+const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[\s_-]*(?:key|키)|token|토큰|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|공동인증서|금융인증서|보안키)/i;
 
 export function normalizeKeycastMode(raw) {
   if (raw === true || raw === 'shortcuts' || raw === 'on' || raw === '1') {
@@ -130,8 +131,9 @@ export function classifyKeycastTarget(target) {
         getAttr(node, 'name'),
         getAttr(node, 'id'),
         getAttr(node, 'autocomplete'),
-        getAttr(node, 'aria-label'),
-        getAttr(node, 'placeholder'),
+        // Only the exact usage-search prompt is non-secret. Keep every other
+        // marker (including a token name/id or an auth ancestor) authoritative.
+        ...['aria-label', 'placeholder'].map(attr => getAttr(node, attr)).filter(text => text.trim() !== '토큰 사용량 검색'),
       ].join(' ');
       if (SENSITIVE_ATTR_RE.test(hint)) return true;
     }
@@ -232,6 +234,12 @@ export function createKeycastStateMachine({
     const signature = safeTokens.join('+');
     prune(nowMs);
 
+    // A fresh modifier press temporarily follows the previous combo. Remove the
+    // hold before comparing signatures, including when every key was released.
+    if (kind === 'combo' || kind === 'pointer') {
+      chips = chips.filter((c) => !(c.kind === 'modifier-hold' && c.held));
+    }
+
     // Update existing held chip of same signature or compress rapid duplicate taps (x2, x3)
     const last = chips[chips.length - 1];
     if (last && last.signature === signature) {
@@ -250,11 +258,6 @@ export function createKeycastStateMachine({
         last.expiresAt = nowMs + lingerMs;
         return last;
       }
-    }
-
-    // Replace pure held-modifier pill when a completed combo with those modifiers fires
-    if (kind === 'combo' || kind === 'pointer') {
-      chips = chips.filter((c) => !(c.kind === 'modifier-hold' && c.held));
     }
 
     const chip = {
@@ -282,12 +285,37 @@ export function createKeycastStateMachine({
     chips = [];
   };
 
+  // Recover a lost keyup on the next explicit false flag, even during IME.
+  // A true flag on keyup means the other side of that modifier is still down.
+  const releaseModifiers = (ev, released, nowMs) => {
+    let changed = false;
+    for (const token of heldModifiers) {
+      const flag = ev?.[MODIFIER_FLAGS[token]];
+      if (flag === false || (token === released && flag !== true)) {
+        heldModifiers.delete(token);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const chip = chips.find(c => c.kind === 'modifier-hold' && c.held);
+    if (!chip) return;
+    chip.updatedAt = nowMs;
+    if (!heldModifiers.size) {
+      chip.held = false;
+      chip.expiresAt = nowMs + holdReleaseMs;
+    } else {
+      chip.tokens = collectHeldModifiers(null, heldModifiers);
+      chip.signature = chip.tokens.join('+');
+    }
+  };
+
   const onKeyDown = (ev, { target = ev?.target, nowMs = now() } = {}) => {
     const targetClass = classifyKeycastTarget(target);
     if (targetClass === 'sensitive') {
       clearAll();
       return { suppressed: true, reason: 'sensitive', chips: snapshot(nowMs) };
     }
+    releaseModifiers(ev, null, nowMs);
     if (!ev || ev.isComposing === true || ev.keyCode === 229) {
       return { suppressed: true, reason: 'ime', chips: snapshot(nowMs) };
     }
@@ -351,25 +379,14 @@ export function createKeycastStateMachine({
   };
 
   const onKeyUp = (ev, { nowMs = now() } = {}) => {
-    const tok = normalizeKeyToken(ev);
+    // Composition must never emit a key, but it can end a pre-IME hold. Some
+    // IMEs report key='Process' and only identify the released key via code.
+    const { key, code } = ev ?? {};
+    const released = !key || key === 'Process' || key === 'Unidentified'
+      ? /^(Meta|Control|Shift|Alt)(?:Left|Right)$/.exec(code)?.[1] : key;
+    const tok = normalizeKeyToken({ key: released, code });
     if (tok === 'Space') spaceHeld = false;
-    if (tok && isModifierToken(tok)) {
-      heldModifiers.delete(tok);
-      for (const chip of chips) {
-        if (chip.kind === 'modifier-hold' && chip.held) {
-          if (heldModifiers.size === 0) {
-            chip.held = false;
-            chip.expiresAt = nowMs + holdReleaseMs;
-            chip.updatedAt = nowMs;
-          } else {
-            const mods = collectHeldModifiers(null, heldModifiers);
-            chip.tokens = mods;
-            chip.signature = mods.join('+');
-            chip.updatedAt = nowMs;
-          }
-        }
-      }
-    }
+    releaseModifiers(ev, tok, nowMs);
     prune(nowMs);
     return { chips: snapshot(nowMs) };
   };
