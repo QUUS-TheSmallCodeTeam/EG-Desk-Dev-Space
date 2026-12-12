@@ -661,7 +661,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     checkButton.hidden = projectChecksOnly || !!activeProject
   }
   const dirty = () => !!draft && (editor.value !== draft.text || draft.bufferRevision !== draft.savedRevision)
-  const snapshot = () => ({ rootId: activeRoot?.rootId || null, projectId: activeProject?.projectId || null, fileId: activeFileId, draftId: draft?.id || null, sourceRevision: readReceipt?.diskRevision || null, sourceConnection: sourceDisconnected ? 'reconnect-required' : 'connected', bufferRevision: draft?.bufferRevision ?? null, savedRevision: draft?.savedRevision ?? null, dirty: dirty(), originalDirty: !!draft && typeof draft.baseText === 'string' && editor.value !== draft.baseText, scrollTop: editorLabel.hidden ? viewer.scrollTop : codeEditor.scrollTop })
+  const snapshot = () => ({ rootId: activeRoot?.rootId || null, rootName: activeRoot?.name || null, projectId: activeProject?.projectId || null, fileId: activeFileId, draftId: draft?.id || null, sourceRevision: readReceipt?.diskRevision || null, sourceConnection: sourceDisconnected ? 'reconnect-required' : 'connected', bufferRevision: draft?.bufferRevision ?? null, savedRevision: draft?.savedRevision ?? null, dirty: dirty(), originalDirty: !!draft && typeof draft.baseText === 'string' && editor.value !== draft.baseText, scrollTop: editorLabel.hidden ? viewer.scrollTop : codeEditor.scrollTop })
 
   function markCheckStale() {
     projectRevision++
