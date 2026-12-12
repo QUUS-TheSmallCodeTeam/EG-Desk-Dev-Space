@@ -1107,16 +1107,214 @@ export function buildConceptMacroTileModel(frame, memberCards = []) {
   };
 }
 
-/**
- * Computes directional cubic Bezier causal/temporal flow edges between Concept Frames.
- */
+// World pixels. Check the whole stroke corridor, not just its midpoint.
+const FLOW_CLEARANCE = 10;
+function flowBoxHits(x1, y1, x2, y2, box, pad = FLOW_CLEARANCE) {
+  return Math.max(x1, x2) > box.x - pad && Math.min(x1, x2) < box.x + box.width + pad
+    && Math.max(y1, y2) > box.y - pad && Math.min(y1, y2) < box.y + box.height + pad;
+}
+
+// Every cubic lies inside its control hull. Split only ambiguous bounds; at the
+// depth limit a false positive is preferable to missing a thin obstacle.
+function flowCurveHits([a, b, c, d], box, pad = FLOW_CLEARANCE, depth = 0) {
+  if (!flowBoxHits(Math.min(a.x, b.x, c.x, d.x), Math.min(a.y, b.y, c.y, d.y),
+    Math.max(a.x, b.x, c.x, d.x), Math.max(a.y, b.y, c.y, d.y), box, pad)) return false;
+  if (depth >= 5) return true;
+  const half = (p, q) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+  const ab = half(a, b); const bc = half(b, c); const cd = half(c, d);
+  const left = half(ab, bc); const right = half(bc, cd); const center = half(left, right);
+  return flowCurveHits([a, ab, left, center], box, pad, depth + 1)
+    || flowCurveHits([center, right, cd, d], box, pad, depth + 1);
+}
+
+function flowCubic(x1, y1, cx, cy, ex, ey, x2, y2) {
+  return {
+    from: { x: x1, y: y1 }, to: { x: x2, y: y2 },
+    curve: [{ x: x1, y: y1 }, { x: cx, y: cy }, { x: ex, y: ey }, { x: x2, y: y2 }],
+    midpoint: { x: Math.round((x1 + 3 * cx + 3 * ex + x2) / 8), y: Math.round((y1 + 3 * cy + 3 * ey + y2) / 8) },
+    d: `M ${x1} ${y1} C ${cx} ${cy}, ${ex} ${ey}, ${x2} ${y2}`,
+  };
+}
+
+// Very close overlaps can expose two adjacent faces but no same-side ports.
+// Round the outside corner without moving either endpoint into the other body.
+function flowAroundCorner(a, b, obstacles) {
+  for (const dy of [-1, 1]) {
+    const face = dy < 0 ? (a.y <= b.y ? a : b) : (a.y + a.height >= b.y + b.height ? a : b);
+    const side = face === a ? b : a;
+    const dx = side.x + side.width / 2 >= face.x + face.width / 2 ? 1 : -1;
+    const inset = Math.min(32, face.width / 2, side.height / 2);
+    const x = Math.round(face.x + (dx > 0 ? face.width - inset : inset));
+    const y = Math.round(face.y + (dy > 0 ? face.height : 0));
+    const u = Math.round(side.x + (dx > 0 ? side.width : 0));
+    const v = Math.round(side.y + (dy > 0 ? side.height - inset : inset));
+    const route = face === a
+      ? flowCubic(x, y, x, y + dy * 144, u + dx * 144, v, u, v)
+      : flowCubic(u, v, u + dx * 144, v, x, y + dy * 144, x, y);
+    if (!flowCurveHits(route.curve, a, -0.5) && !flowCurveHits(route.curve, b, -0.5)
+      && !obstacles.some(rect => flowRouteHits(route, rect))) return route;
+  }
+  return null;
+}
+
+// Horizontal aisle (or its transpose). Both legs leave/enter the nearest
+// facing border. Quadratic elbows stay inside the boxes of their endpoints.
+function flowAisle(a, b, lane, vertical = false) {
+  const port = (rect, other) => {
+    const x = vertical ? rect.y : rect.x;
+    const y = vertical ? rect.x : rect.y;
+    const w = vertical ? rect.height : rect.width;
+    const h = vertical ? rect.width : rect.height;
+    if (lane > y - FLOW_CLEARANCE && lane < y + h + FLOW_CLEARANCE) return null;
+    const border = Math.round(lane < y ? y : y + h);
+    let center = Math.round(x + w / 2);
+    // Overlapping endpoints can hide the preferred port. Use the wider exposed
+    // part of the same edge, leaving space for the rounded elbow on approach.
+    const ox = vertical ? other.y : other.x; const oy = vertical ? other.x : other.y;
+    const ow = vertical ? other.height : other.width; const oh = vertical ? other.width : other.height;
+    if (Math.max(lane, border) > oy - FLOW_CLEARANCE && Math.min(lane, border) < oy + oh + FLOW_CLEARANCE
+      && center > ox - FLOW_CLEARANCE && center < ox + ow + FLOW_CLEARANCE) {
+      const left = ox - x; const right = x + w - ox - ow;
+      if (Math.max(left, right) < 2 * FLOW_CLEARANCE) return null;
+      center = Math.round(left >= right ? x + left / 2 : x + w - right / 2);
+    }
+    return [center, border];
+  };
+  const from = port(a, b); const to = port(b, a);
+  if (!from || !to) return null;
+  const [x1, y1] = from; const [x2, y2] = to;
+  const dx = Math.sign(x2 - x1); const dy = Math.sign(lane - y1); const end = Math.sign(y2 - lane);
+  const span = Math.abs(x2 - x1);
+  if (span < 1 && dy !== end) return null;
+  const shortLeg = Math.min(Math.abs(lane - y1), Math.abs(lane - y2));
+  const r = span < 8 ? Math.floor(span / 2)
+    : Math.max(4, Math.min(18, Math.floor(shortLeg * 0.75), Math.floor(span * 0.35)));
+  const point = (x, y) => vertical ? { x: y, y: x } : { x, y };
+  const points = [point(x1, y1), point(x1, lane - dy * r), point(x1 + dx * r, lane),
+    point(x2 - dx * r, lane), point(x2, lane + end * r), point(x2, y2)];
+  // Test each elbow separately from its leg. The union's bounding box also
+  // covers empty space between the rounded corner and the opposite frame.
+  if (flowSegmentsHit(points, b, 0, 2) || flowSegmentsHit(points, a, 3, 5)) return null;
+  const xy = p => p.x + ' ' + p.y;
+  const [p, q, u, v, w, z] = points.map(xy);
+  return {
+    from: points[0], to: points[5], midpoint: point(Math.round((x1 + x2) / 2), lane),
+    points, length: Math.abs(y1 - lane) + span + Math.abs(y2 - lane),
+    d: 'M ' + p + ' L ' + q + ' Q ' + xy(point(x1, lane)) + ' ' + u + ' L ' + v
+      + ' Q ' + xy(point(x2, lane)) + ' ' + w + ' L ' + z,
+  };
+}
+
+function flowRouteHits(route, box) {
+  return route.curve ? flowCurveHits(route.curve, box) : flowSegmentsHit(route.points, box);
+}
+
+function flowSegmentsHit(points, box, start = 0, end = points.length - 1) {
+  for (let i = start + 1; i <= end; i++) {
+    const p = points[i - 1]; const q = points[i];
+    if (flowBoxHits(p.x, p.y, q.x, q.y, box)) return true;
+  }
+  return false;
+}
+
+// Try inner channels, nearby exterior lanes and the envelope of obstructing
+// frames. The fixed candidate count avoids a visibility graph per drag tick.
+function detourFlow(a, b, obstacles, exteriorOnly = false) {
+  let best = null;
+  for (const vertical of [false, true]) {
+    const low = rect => vertical ? rect.x : rect.y;
+    const high = rect => low(rect) + (vertical ? rect.width : rect.height);
+    let min = Math.min(low(a), low(b)); let max = Math.max(high(a), high(b));
+    let above = -Infinity; let below = Infinity;
+    const top = min; const bottom = max;
+    let topEdge = top; let bottomEdge = bottom;
+    const lanes = new Set();
+    const start = Math.min(high(a), high(b)); const gap = Math.max(low(a), low(b)) - start;
+    if (!exteriorOnly && gap >= 2 * FLOW_CLEARANCE) {
+      for (const t of [0.5, 0.25, 0.75]) lanes.add(Math.round(start + gap * t));
+    }
+    lanes.add(Math.floor(min - 64)); lanes.add(Math.ceil(max + 64));
+    for (const rect of obstacles) {
+      const crosses = vertical
+        ? rect.y <= Math.max(a.y + a.height, b.y + b.height) && rect.y + rect.height >= Math.min(a.y, b.y)
+        : rect.x <= Math.max(a.x + a.width, b.x + b.width) && rect.x + rect.width >= Math.min(a.x, b.x);
+      if (!crosses) continue;
+      min = Math.min(min, low(rect)); max = Math.max(max, high(rect));
+      if (high(rect) <= top) above = Math.max(above, high(rect));
+      else topEdge = Math.min(topEdge, low(rect));
+      if (low(rect) >= bottom) below = Math.min(below, low(rect));
+      else bottomEdge = Math.max(bottomEdge, high(rect));
+    }
+    // A fixed 64px bypass can land *inside* the next row. Probe the free
+    // interval between the occupied band and its closest neighboring row.
+    if (topEdge - above >= 2 * FLOW_CLEARANCE && Number.isFinite(above)) {
+      lanes.add(Math.round(Math.max(topEdge - 64, (above + topEdge) / 2)));
+    }
+    if (below - bottomEdge >= 2 * FLOW_CLEARANCE && Number.isFinite(below)) {
+      lanes.add(Math.round(Math.min(bottomEdge + 64, (bottomEdge + below) / 2)));
+    }
+    lanes.add(Math.floor(min - 64)); lanes.add(Math.ceil(max + 64));
+    for (const lane of lanes) {
+      const route = flowAisle(a, b, lane, vertical);
+      if (!route || (best && best.length <= route.length)) continue;
+      if (!obstacles.some(rect => flowRouteHits(route, rect))) best = route;
+    }
+  }
+  return best;
+}
+
+// Match .egd-entity-frame-flow-label: translate(-50%, -100% - 10px)
+// followed by inverse zoom about the border-box center, capped at 2x.
+const flowLabelScale = zoom => Math.min(2, Math.max(1, 1 / zoom));
+function placeFlowLabels(labels, boxes, routes, zoom) {
+  const scale = flowLabelScale(zoom);
+  const occupied = boxes.slice();
+  for (const { node, size, route } of labels) {
+    const width = size.width * scale; const height = size.height * scale;
+    const gap = 10 + size.height / 2;
+    const { x, y } = route.midpoint;
+    const candidates = [{ x, y }];
+    // Stay on the long straight portion of an aisle if the midpoint is busy.
+    if (route.points) {
+      const [, , a, b] = route.points;
+      for (const t of [0.375, 0.625, 0.25, 0.75, 0.125, 0.875]) {
+        candidates.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      }
+    }
+    // Opposite side, then either side of a vertical run. Never float far away.
+    candidates.push({ x, y: y + 2 * gap },
+      { x: x - width / 2 - 14, y: y + gap }, { x: x + width / 2 + 14, y: y + gap });
+    const anchor = candidates.find(p => {
+      const left = p.x - width / 2; const top = p.y - gap - height / 2;
+      // Include 1px for rounded offsetWidth/offsetHeight at inverse zoom.
+      if (occupied.some(box => flowBoxHits(left, top, left + width, top + height, box, 9))) return false;
+      const pill = { x: left, y: top, width, height };
+      if (routes.some(other => other !== route && flowRouteHits(other, pill))) return false;
+      occupied.push(pill);
+      return true;
+    });
+    if (!node.style) continue;
+    node.style.visibility = anchor ? '' : 'hidden';
+    if (anchor) {
+      node.style.left = anchor.x + 'px';
+      node.style.top = anchor.y + 'px';
+    }
+  }
+}
+
+/** Computes directional cubic or rounded orthogonal Concept Frame edges. */
 export function computeConceptFlowEdges(frames = [], links = []) {
+  return planConceptFlowEdges(frames, links);
+}
+
+function planConceptFlowEdges(frames, links, routes = null) {
   const byId = new Map();
   for (const f of Array.isArray(frames) ? frames : []) {
     if (!f?.frameId) continue;
     const rect = resolveEntityFrameDisplayRect(f);
-    if (rect) byId.set(f.frameId, { frame: f, rect });
+    if (rect) byId.set(f.frameId, { rect });
   }
+  const allRects = Array.from(byId.values(), f => f.rect);
   const edges = [];
   for (const link of Array.isArray(links) ? links : []) {
     if (!link?.fromFrameId || !link?.toFrameId || link.fromFrameId === link.toFrameId) continue;
@@ -1136,37 +1334,23 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       ? (b.rect.y - (a.rect.y + a.rect.height))
       : (a.rect.y - (b.rect.y + b.rect.height));
 
-    let x1; let y1; let x2; let y2; let d; let midX; let midY;
+    let x1; let y1; let x2; let y2; let route;
     // Detect intermediate frames obstructing a multi-row wrap-around corridor (e.g. Row 1 Col 3 -> Row 2 Col 1)
     const spanMinX = Math.min(a.rect.x + a.rect.width, b.rect.x + b.rect.width);
     const spanMaxX = Math.max(a.rect.x, b.rect.x);
     const spanMinY = Math.min(a.rect.y, b.rect.y);
     const spanMaxY = Math.max(a.rect.y + a.rect.height, b.rect.y + b.rect.height);
-    const horizontalBlocked = hGap >= 0 && vGap >= 24 && Array.from(byId.values()).some((other) => {
-      if (other.frame.frameId === a.frame.frameId || other.frame.frameId === b.frame.frameId) return false;
-      const o = other.rect;
+    const obstacles = allRects.filter(rect => rect !== a.rect && rect !== b.rect);
+    const horizontalBlocked = hGap >= 0 && vGap >= 24 && obstacles.some(o => {
       return o.x < spanMaxX && (o.x + o.width) > spanMinX && o.y < spanMaxY && (o.y + o.height) > spanMinY;
     });
     const preferHorizontal = !horizontalBlocked && ((hGap >= 0 && vGap >= 0)
       ? (hGap >= vGap || (hGap >= 24 && vGap < 24))
       : (hGap >= 0 && vGap < 0));
     if (horizontalBlocked) {
-      // Route cleanly along the empty inter-row horizontal aisle instead of cutting across intermediate frames
-      x1 = Math.round(aCx);
-      y1 = Math.round(ttb ? a.rect.y + a.rect.height : a.rect.y);
-      x2 = Math.round(bCx);
-      y2 = Math.round(ttb ? b.rect.y : b.rect.y + b.rect.height);
-      const gutterY = Math.round((y1 + y2) / 2);
-      const dy = ttb ? 1 : -1;
-      const dx = x2 >= x1 ? 1 : -1;
-      const halfV = Math.abs(gutterY - y1);
-      const spanH = Math.abs(x2 - x1);
-      const r = spanH < 8
-        ? Math.floor(spanH / 2)
-        : Math.max(4, Math.min(18, Math.floor(halfV * 0.75), Math.floor(spanH * 0.35)));
-      midX = Math.round((x1 + x2) / 2);
-      midY = gutterY;
-      d = `M ${x1} ${y1} L ${x1} ${gutterY - dy * r} Q ${x1} ${gutterY} ${x1 + dx * r} ${gutterY} L ${x2 - dx * r} ${gutterY} Q ${x2} ${gutterY} ${x2} ${gutterY + dy * r} L ${x2} ${y2}`;
+      const start = Math.round(ttb ? a.rect.y + a.rect.height : a.rect.y);
+      const finish = Math.round(ttb ? b.rect.y : b.rect.y + b.rect.height);
+      route = flowAisle(a.rect, b.rect, Math.round((start + finish) / 2));
     } else if (preferHorizontal) {
       x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
       y1 = Math.round(aCy);
@@ -1175,9 +1359,7 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       const ctrl = Math.max(Math.min(40, Math.max(12, Math.abs(x2 - x1) * 0.45)), Math.min(180, Math.abs(x2 - x1) * 0.45));
       const c1x = Math.round(ltr ? x1 + ctrl : x1 - ctrl);
       const c2x = Math.round(ltr ? x2 - ctrl : x2 + ctrl);
-      midX = Math.round(0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2);
-      midY = Math.round(0.5 * (y1 + y2));
-      d = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+      route = flowCubic(x1, y1, c1x, y1, c2x, y2, x2, y2);
     } else if (vGap >= 0) {
       x1 = Math.round(aCx);
       y1 = Math.round(ttb ? a.rect.y + a.rect.height : a.rect.y);
@@ -1186,9 +1368,7 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       const ctrl = Math.max(Math.min(40, Math.max(12, Math.abs(y2 - y1) * 0.45)), Math.min(180, Math.abs(y2 - y1) * 0.45));
       const c1y = Math.round(ttb ? y1 + ctrl : y1 - ctrl);
       const c2y = Math.round(ttb ? y2 - ctrl : y2 + ctrl);
-      midX = Math.round(0.5 * (x1 + x2));
-      midY = Math.round(0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2);
-      d = `M ${x1} ${y1} C ${x1} ${c1y}, ${x2} ${c2y}, ${x2} ${y2}`;
+      route = flowCubic(x1, y1, x1, c1y, x2, c2y, x2, y2);
     } else {
       // Overlapping frames: route overhead above both rectangles instead of stabbing backwards through frame bodies
       x1 = Math.round(aCx);
@@ -1200,20 +1380,41 @@ export function computeConceptFlowEdges(frames = [], links = []) {
         x2 = Math.round(bCx + 28);
       }
       const topArcY = Math.round(Math.min(a.rect.y, b.rect.y) - 56);
-      midX = Math.round((x1 + x2) / 2);
-      midY = Math.round(0.125 * y1 + 0.75 * topArcY + 0.125 * y2);
-      d = `M ${x1} ${y1} C ${x1} ${topArcY}, ${x2} ${topArcY}, ${x2} ${y2}`;
+      route = flowCubic(x1, y1, x1, topArcY, x2, topArcY, x2, y2);
     }
+    // Zero-area synthetic anchors have no visible frame surface.
+    const pointPair = !a.rect.width && !b.rect.width;
+    // Allow the half-pixel rounding error at a port, but never enter the
+    // endpoint's interior or fold back at zero gap.
+    const entersFrame = route?.curve && (flowCurveHits(route.curve, a.rect, -0.5)
+      || flowCurveHits(route.curve, b.rect, -0.5)
+      || (Math.abs(x1 - x2) < 12 && Math.abs(y1 - y2) < 12));
+    const blocked = !route || entersFrame || (!pointPair && obstacles.some(rect => flowRouteHits(route, rect)));
+    // Not even the pill padding fits in a sub-24px gap. Prefer a safe outer
+    // lane here, but don't lose a valid stroke if all outer exits are blocked.
+    const label = String(link.label || '').trim().slice(0, 40);
+    const gap = Math.max(hGap, vGap);
+    const narrow = Boolean(label) && gap >= 0 && gap < 24;
+    if (blocked || narrow) {
+      // Keep the established overhead direction for overlapping frames when
+      // an exposed top port is reachable; otherwise try the other sides.
+      const overhead = hGap < 0 && vGap < 0
+        ? flowAisle(a.rect, b.rect, Math.floor(spanMinY - 56)) : null;
+      const bypass = overhead && !obstacles.some(rect => flowRouteHits(overhead, rect))
+        ? overhead : detourFlow(a.rect, b.rect, obstacles, narrow);
+      if (bypass || blocked) route = bypass;
+      if (!route && narrow && gap >= 2 * FLOW_CLEARANCE) route = detourFlow(a.rect, b.rect, obstacles);
+      if (!route && hGap < 0 && vGap < 0) route = flowAroundCorner(a.rect, b.rect, obstacles);
+      if (!route) continue; // retain the stored link, never draw through an occupied exit
+    }
+    routes?.push(route);
     edges.push({
       id: link.id || `${link.fromFrameId}->${link.toFrameId}`,
       fromFrameId: link.fromFrameId,
       toFrameId: link.toFrameId,
       kind: ['causal', 'temporal', 'reference'].includes(link.kind) ? link.kind : 'causal',
-      label: String(link.label || '').trim().slice(0, 40),
-      d,
-      from: { x: x1, y: y1 },
-      to: { x: x2, y: y2 },
-      midpoint: { x: midX, y: midY },
+      label,
+      d: route.d, from: route.from, to: route.to, midpoint: route.midpoint,
     });
   }
   return edges;
@@ -1277,6 +1478,8 @@ export function createEntityFrameController(doc, options = {}) {
   let flowSvg = null;
   let flowLabelsHost = null;
   let flowEdgesSyncedOnce = false;
+  let positionFlowLabels = null;
+  let pillSizes = new Map();
   let lastZoom = 1;
   let activeDropFrameId = null;
   let activePreziFrameId = null;
@@ -1363,7 +1566,12 @@ export function createEntityFrameController(doc, options = {}) {
       }
       return frame;
     });
-    const edges = computeConceptFlowEdges(measuredFrames, activeLinks);
+    const routes = [];
+    // A zero-area synthetic anchor may describe a geometric curve but has no
+    // visible surface to attach an arrow to.
+    const displayed = measuredFrames.filter(f => f?.collapsed || (f?.bounds?.width > 0 && f.bounds.height > 0));
+    const edges = planConceptFlowEdges(displayed, activeLinks, routes);
+    positionFlowLabels = null;
     if (!edges.length) {
       if (flowSvg) {
         flowSvg.hidden = true;
@@ -1373,8 +1581,10 @@ export function createEntityFrameController(doc, options = {}) {
       }
       if (flowLabelsHost) {
         flowLabelsHost.hidden = true;
-        flowLabelsHost.replaceChildren?.();
+        if (flowLabelsHost.replaceChildren) flowLabelsHost.replaceChildren();
+        else while (flowLabelsHost.firstChild) flowLabelsHost.removeChild(flowLabelsHost.firstChild);
       }
+      pillSizes.clear();
       return edges;
     }
     if (!ensureFlowLayers()) return edges;
@@ -1411,7 +1621,8 @@ export function createEntityFrameController(doc, options = {}) {
       oldPath.remove?.();
     }
     const labelNodes = [];
-    for (const edge of edges) {
+    const labels = [];
+    for (const [index, edge] of edges.entries()) {
       const pathEl = createSvgEl('path', {
         class: 'egd-entity-frame-flow-path',
         'data-testid': 'entity-frame-flow-edge',
@@ -1435,6 +1646,7 @@ export function createEntityFrameController(doc, options = {}) {
           lbl.style.top = `${edge.midpoint.y}px`;
         }
         labelNodes.push(lbl);
+        labels.push({ node: lbl, route: routes[index] });
       }
     }
     if (flowLabelsHost) {
@@ -1444,6 +1656,24 @@ export function createEntityFrameController(doc, options = {}) {
       } else {
         while (flowLabelsHost.firstChild) flowLabelsHost.removeChild?.(flowLabelsHost.firstChild);
         for (const n of labelNodes) flowLabelsHost.appendChild?.(n);
+      }
+      // Batch reads only for new text. Reuse untransformed sizes during drag and
+      // re-position on inverse zoom changes without rebuilding paths or labels.
+      const sizes = new Map();
+      for (const item of labels) {
+        const text = item.node.textContent;
+        const size = pillSizes.get(text) || {
+          width: item.node.offsetWidth || 26 + text.length * 12,
+          height: item.node.offsetHeight || 26,
+        };
+        sizes.set(text, size);
+        item.size = size;
+      }
+      pillSizes = sizes;
+      if (labels.length) {
+        const boxes = displayed.map(resolveEntityFrameDisplayRect).filter(Boolean);
+        positionFlowLabels = () => placeFlowLabels(labels, boxes, routes, lastZoom);
+        positionFlowLabels();
       }
     }
     return edges;
@@ -1867,6 +2097,8 @@ export function createEntityFrameController(doc, options = {}) {
     pinnedOpenIds.clear();
     lastMacroRenderKeyByFrame.clear();
     flowEdgesSyncedOnce = false;
+    positionFlowLabels = null;
+    pillSizes.clear();
     conceptLinks = [];
     flowSvg?.remove?.();
     flowSvg = null;
@@ -1926,6 +2158,7 @@ export function createEntityFrameController(doc, options = {}) {
     };
 
     const syncZoomLod = (zoom, { resolveMemberCards = null } = {}) => {
+      const priorScale = flowLabelScale(lastZoom);
       if (Number.isFinite(Number(zoom)) && Number(zoom) > 0) lastZoom = Number(zoom);
       const summary = [];
       let anyLayoutOrLodChanged = false;
@@ -2065,6 +2298,8 @@ export function createEntityFrameController(doc, options = {}) {
       }
       if (anyLayoutOrLodChanged || !flowEdgesSyncedOnce) {
         syncFlowEdges();
+      } else if (priorScale !== flowLabelScale(lastZoom)) {
+        positionFlowLabels?.();
       }
       return summary;
     };
