@@ -759,6 +759,152 @@ test('Dense-hub satellite spacing expands ring radius, staggers inner/outer ring
   }
 });
 
+test('Visual Graph retains the paid credit reference date without an expiry countdown', async (t) => {
+  const { extractBridgeQuotas } = await import('../helper/resource-utilization.mjs');
+  const nowMs = Date.UTC(2026, 11, 12);
+  const resetsAt = nowMs + 75 * 60 * 1000;
+  const quotas = extractBridgeQuotas({
+    nowMs,
+    codexAuth: { isLoggedIn: true, authMode: 'apikey', rateLimits: {
+      observedAt: nowMs, primary: { usedPercent: 32, resetsAt, windowMinutes: 1440 },
+    } },
+  });
+  const base = makeRichGraph();
+  const projection = buildOntologyResourceNodes({ nowMs, quotas });
+  const resourceGraph = projectResourceNodesIntoOntologyGraph(base, projection.nodes);
+  const source = resourceGraph.nodes.find(n => n.type === 'resource' && n.isPaidCredit);
+  assert.equal(source.perishable, false);
+  for (const input of [resourceGraph, { nodes: [{ ...source, isPaidCredit: undefined }] }]) {
+    const model = MapV2.buildOntologyVisualGraphModel(base, { resourceGraph: input, nowMs });
+    const item = model.nodes.find(n => n.id === source.id);
+    assert.equal(item.perishable, false);
+    assert.equal(item.resetsAt, new Date(resetsAt).toISOString());
+    assert.equal(Date.parse(item.resetsAt), resetsAt);
+    assert.equal(item.remainingPct, 68);
+    assert.equal(item.countdownText, '');
+    assert.equal(item.liveBadge, '비소멸 보호');
+    assert.doesNotMatch([item.subLabel, item.liveStatus, item.liveDetail].join(' '), /초기화/);
+  }
+
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness();
+  const oldFetch = globalThis.fetch, oldDoc = globalThis.document, cleanups = [];
+  t.after(() => {
+    for (const fn of cleanups) fn();
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async url => String(url).endsWith('egdesk-ontology-binding.json')
+    ? okJson({ version: 1, profileId: PROFILE, token: TOKEN })
+    : okJson(String(url).includes('includeResources=1') ? resourceGraph : base);
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph', allocCardSeq: () => 1, el,
+    focusCanvasCard() {}, focusOpenSourceCard: () => null, raiseCardZ: () => 1, revealPlacedCanvasCard() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, designOn: () => true, humanMapOn: () => true, worldLoopOn: () => true },
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    singletonSourceRef: () => ({ kind: 'ontology-map-live-res' }),
+    spawnDeskWindowShell: () => ({ root: cardEl, slots: { identity: identitySlot, content: cardBody },
+      onResize() {}, registerCleanup: fn => cleanups.push(fn) }),
+    svgEl: el, syncOntologyPresentationState() {},
+  });
+  zone.spawnOntologyMapCard();
+  await settled(10);
+  clickEl(cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find(n => n.dataset.nodeKind === 'resource-quota'));
+  const card = cardBody.querySelector('[data-testid="ontology-graph-node-card"]').textContent;
+  assert.match(card, /비소멸 보호/);
+  assert.match(card, /남은 사용량 68%/);
+  assert.doesNotMatch(card, /초기화/);
+});
+
+test('Visual Graph keeps the current quota classification when a persisted quota shares the same ID', () => {
+  const base = makeRichGraph();
+  const nowMs = Date.UTC(2026, 11, 12);
+  const project = (isPaidCredit, graph = base) => projectResourceNodesIntoOntologyGraph(graph,
+    buildOntologyResourceNodes({ nowMs, quotas: [{ engineId: 'shared', label: '주기 초기화 대상 확인', usedRatio: 0.32,
+      resetsAtMs: nowMs + 75 * 60000, isPaidCredit, perishable: !isPaidCredit }] }).nodes);
+  for (const paid of [true, false]) {
+    const prior = project(!paid).nodes.find(n => n.id === 'resource:quota:shared');
+    const note = '주기 초기화 대상 여부 확인 · 비소멸 유료 크레딧 보호됨 여부 확인 · 남은 사용량 확인';
+    const saved = { ...prior, ephemeralResourceProjection: false, summary: prior.summary + ' · ' + note };
+    const resourceGraph = project(paid, { ...base, nodes: [...base.nodes, saved] });
+    const original = structuredClone(resourceGraph);
+    const item = MapV2.buildOntologyVisualGraphModel(base, { resourceGraph, nowMs }).nodes.find(n => n.id === saved.id);
+    assert.equal(item.label, saved.label);
+    assert.equal(item.liveBadge, paid ? '비소멸 보호' : '초기화 예정');
+    assert.equal(item.countdownText, paid ? '' : '1시간 15분 후 초기화');
+    assert.equal(item.perishable, !paid);
+    assert.equal(item.liveDetail, note);
+    assert.deepEqual(item.topSnippets, [item.liveStatus, note]);
+    assert.deepEqual(resourceGraph, original);
+  }
+});
+
+test('Visual Graph orders changed quotas by the current reset fact and displays only the matching capacity', () => {
+  const nowMs = Date.UTC(2026, 11, 12);
+  const base = makeRichGraph();
+  const quota = (engineId, paid, minutes, usedPct) => ({ engineId, isPaidCredit: paid, perishable: !paid,
+    usedPct, resetsAtMs: nowMs + minutes * 60000 });
+  const project = (quotas, graph = base) => projectResourceNodesIntoOntologyGraph(graph,
+    buildOntologyResourceNodes({ nowMs, quotas }).nodes);
+  const id = 'resource:quota:shared';
+  for (const paid of [true, false]) for (const oldMinutes of [240, 75]) {
+    const prior = project([quota('shared', !paid, oldMinutes, 92)]).nodes.find(n => n.id === id);
+    const saved = { ...prior, ephemeralResourceProjection: false, summary: prior.summary + ' · 보존할 메모' };
+    const resourceGraph = project([quota('other', false, 120, 55), quota('shared', paid, 75, 32)],
+      { ...base, nodes: [...base.nodes, saved] });
+    const original = structuredClone(resourceGraph);
+    const opts = { nowMs, resourceGraph };
+    const nodes = MapV2.buildOntologyVisualGraphModel(base, opts).nodes.filter(n => n.kind === 'resource-quota');
+    const timeline = MapV2.buildResourceTimelineModel(base, opts);
+    const items = timeline.bands[1].items.filter(n => n.id.startsWith('resource:quota:'));
+    for (const rows of [nodes, items]) {
+      assert.deepEqual(rows.map(n => n.id), [id, 'resource:quota:other']);
+      assert.equal(rows[0].resetsAt, new Date(nowMs + 75 * 60000).toISOString());
+      assert.equal(rows[0].remainingPct, 68);
+      assert.equal(rows[0].perishable, !paid);
+      assert.equal(rows[0].countdownText, paid ? '' : '1시간 15분 후 초기화');
+    }
+    assert.equal(items[0].resetsAtMs, nowMs + 75 * 60000);
+    assert.equal(timeline.quotaResetCount, paid ? 1 : 2);
+    assert.equal(nodes[0].liveStatus, items[0].summary);
+    assert.equal(nodes[0].liveDetail, '보존할 메모');
+    assert.equal(items[0].detail, '보존할 메모');
+    assert.match(nodes[0].liveStatus, /남은 사용량 68%/);
+    assert.deepEqual(resourceGraph, original);
+  }
+});
+
+test('Visual Graph incomplete resets cannot reuse stored usage, while a quota without a reset fact is unchanged', () => {
+  const nowMs = Date.UTC(2026, 11, 12);
+  const base = makeRichGraph();
+  const id = 'resource:quota:shared';
+  const saved = { id, label: '등록명', type: 'resource', ephemeralResourceProjection: false,
+    capacity: { usedRatio: 0.92, resetsAt: new Date(nowMs + 240 * 60000).toISOString() }, summary: '보존할 메모' };
+  const other = { type: 'resource', id: 'resource:quota:other', resetsAt: new Date(nowMs + 300 * 60000).toISOString() };
+  const read = nodes => MapV2.buildOntologyVisualGraphModel(base, { nowMs, resourceGraph: { nodes } }).nodes
+    .filter(n => n.kind === 'resource-quota');
+  const [unchanged] = read([saved]);
+  assert.equal(unchanged.remainingPct, 8);
+  assert.equal(unchanged.countdownText, '4시간 후 초기화');
+  for (const paid of [true, false]) {
+    const prior = { ...saved, isPaidCredit: !paid, perishable: paid,
+      resourceKind: paid ? 'perishable_resetting' : 'non_perishable_paid' };
+    const reset = { type: 'fact', predicate: 'resets_at', subjectId: id, id: 'fact:' + id + ':reset',
+      ephemeralResourceProjection: true, isPaidCredit: paid, perishable: !paid, timeSlice: 'future',
+      resourceKind: paid ? 'non_perishable_paid' : 'perishable_resetting' };
+    const list = read([prior, reset, other]);
+    assert.deepEqual(list.map(n => n.id), [other.id, id]);
+    const item = list[1];
+    assert.equal(item.remainingPct, null);
+    assert.equal(item.resetsAt, null);
+    assert.equal(item.countdownText, '');
+    assert.equal(item.label, saved.label);
+    assert.equal(item.liveDetail, saved.summary);
+    assert.equal(item.liveStatus, '미상');
+    assert.doesNotMatch([item.subLabel, ...item.topSnippets].join(' '), /%|4시간|04:00/);
+  }
+});
+
 test('Live physical & expiring-quota nodes render inside Visual Graph via GET /ontology/graph?includeResources=1 with [현황 브리프] and race guard', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-vis-live-res-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

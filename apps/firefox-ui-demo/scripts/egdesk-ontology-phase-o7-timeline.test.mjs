@@ -429,6 +429,168 @@ test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with 
   assert.doesNotMatch(JSON.stringify(brief), /\u2014|1급 시민|백로그|\bAgent\b/);
 });
 
+test('O7 paid credit dates stay visible without counting as resets, including standalone facts', async () => {
+  const { extractBridgeQuotas } = await import('../helper/resource-utilization.mjs');
+  const nowMs = Date.UTC(2026, 11, 12);
+  const resetsAtMs = nowMs + 75 * 60 * 1000;
+  const base = { nodes: [], edges: [] };
+  const quotas = extractBridgeQuotas({ nowMs, localQuotas: [
+    { engineId: 'paid', label: '유료 크레딧', isPaidCredit: true, usedRatio: 0.32, resetsAtMs },
+    { engineId: 'sub', perishable: true, usedRatio: 0.1, resetsAtMs: resetsAtMs + 60 * 60000 },
+  ] });
+  const projection = buildOntologyResourceNodes({ nowMs, quotas });
+  const resourceGraph = projectResourceNodesIntoOntologyGraph(base, projection.nodes);
+  const fact = resourceGraph.nodes.find(n => n.isPaidCredit && n.predicate === 'resets_at');
+  assert.equal(fact.perishable, false);
+  const original = structuredClone(resourceGraph);
+  const model = MapV2.buildResourceTimelineModel(base, { resourceGraph, nowMs });
+  const [paid, sub] = model.bands[1].items;
+  const standalone = MapV2.buildResourceTimelineModel(base, { resourceGraph: { nodes: [fact] }, nowMs });
+  for (const item of [paid, standalone.bands[1].items[0]]) {
+    assert.equal(item.perishable, false);
+    assert.equal(item.resetsAt, fact.at);
+    assert.equal(item.resetsAtMs, resetsAtMs);
+    assert.equal(item.countdownText, '');
+    assert.equal(item.badge, '비소멸 보호');
+    assert.doesNotMatch([item.title, item.summary, item.detail].join(' '), /초기화/);
+    assert.ok(item.summary.includes(fact.time));
+  }
+  assert.equal(paid.remainingPct, 68);
+  assert.equal(model.quotaResetCount, 1);
+  assert.equal(standalone.quotaResetCount, 0);
+  assert.equal(sub.perishable, true);
+  assert.equal(sub.countdownText, '2시간 15분 후 초기화');
+  const unknown = { id: 'resource:quota:unknown', type: 'resource', resetsAt: fact.at };
+  const legacy = MapV2.buildResourceTimelineModel(base, { resourceGraph: { nodes: [unknown] }, nowMs });
+  assert.equal(legacy.bands[1].items[0].countdownText, '1시간 15분 후 초기화');
+  assert.equal(legacy.bands[1].items[0].badge, '초기화 예정');
+  const brief = MapV2.buildResourceTimelineVisualBrief(model, { nowMs });
+  assert.equal(BriefSchema.validateVisualBrief(brief).ok, true);
+  assert.ok(brief.blocks[0].badges.includes('초기화 예정 1건'));
+  assert.deepEqual(resourceGraph, original);
+});
+
+test('O7 current reset facts and persisted quotas sharing the same ID do not mix paid and subscription guidance', () => {
+  const nowMs = Date.UTC(2026, 11, 12);
+  const base = { nodes: [], edges: [] };
+  const project = (isPaidCredit, graph = base) => projectResourceNodesIntoOntologyGraph(graph,
+    buildOntologyResourceNodes({ nowMs, quotas: [{ engineId: 'shared', label: '내 한도', usedRatio: 0.32,
+      resetsAtMs: nowMs + 75 * 60000, isPaidCredit, perishable: !isPaidCredit }] }).nodes);
+  for (const paid of [false, true]) {
+    const prior = project(!paid).nodes.find(n => n.id === 'resource:quota:shared');
+    const saved = { ...prior, ephemeralResourceProjection: false };
+    const mixed = project(paid, { ...base, nodes: [saved] });
+    const fact = mixed.nodes.find(n => n.subjectId === saved.id && n.predicate === 'resets_at');
+    assert.equal(fact.isPaidCredit, paid);
+    assert.equal(mixed.nodes.find(n => n.id === saved.id).isPaidCredit, !paid);
+    const resourceGraph = { nodes: [saved, fact] };
+    const original = structuredClone(resourceGraph);
+    const model = MapV2.buildResourceTimelineModel(base, { resourceGraph, nowMs });
+    const item = model.bands[1].items[0];
+    assert.equal(model.quotaResetCount, paid ? 0 : 1);
+    assert.equal(item.badge, paid ? '비소멸 보호' : '초기화 예정');
+    assert.equal(item.resetsAt, fact.at);
+    assert.equal(item.remainingPct, 68);
+    assert.match(item.summary, paid ? /사용량 기준일/ : /1시간 15분 후 초기화/);
+    assert.doesNotMatch([item.summary, item.detail].join(' '), paid ? /초기화/ : /비소멸|기준일/);
+    assert.deepEqual(resourceGraph, original);
+  }
+});
+
+test('O7 changed paid reference dates cannot inherit stale numbers when current capacity is missing or unrelated', () => {
+  const nowMs = Date.UTC(2026, 11, 12);
+  const base = { nodes: [], edges: [] };
+  const project = (paid, minutes, usedPct) => projectResourceNodesIntoOntologyGraph(base,
+    buildOntologyResourceNodes({ nowMs, quotas: [{ engineId: 'shared', isPaidCredit: paid, perishable: !paid,
+      usedPct, resetsAtMs: nowMs + minutes * 60000 }] }).nodes);
+  const prior = project(false, 240, 92).nodes.find(n => n.id === 'resource:quota:shared');
+  const saved = { ...prior, ephemeralResourceProjection: false, summary: prior.summary + ' · 보존할 메모' };
+  const current = project(true, 75, 32);
+  const reset = current.nodes.find(n => n.predicate === 'resets_at');
+  const capacity = current.nodes.find(n => n.predicate === 'has_quota_capacity');
+  for (const patch of [null, { subjectId: 'other' }, { ephemeralResourceProjection: false },
+    { isPaidCredit: false }, { value: '남은 사용량 68% 추정' }, { value: '남은 사용량 101% (사용 0%) · 비소멸 유료 크레딧 보호됨' }]) {
+    const nodes = patch ? [saved, reset, { ...capacity, ...patch }] : [saved, reset];
+    const opts = { nowMs, resourceGraph: { nodes } };
+    const timeline = MapV2.buildResourceTimelineModel(base, opts);
+    const item = timeline.bands[1].items[0];
+    const graph = MapV2.buildOntologyVisualGraphModel(base, opts).nodes.find(n => n.id === saved.id);
+    assert.equal(timeline.quotaResetCount, 0);
+    assert.equal(graph.resetsAt, reset.at);
+    assert.equal(item.resetsAt, reset.at);
+    assert.equal(graph.remainingPct, null);
+    assert.equal(item.remainingPct, null);
+    assert.equal(item.detail, '보존할 메모');
+    assert.equal(graph.liveDetail, '보존할 메모');
+    assert.doesNotMatch([item.summary, graph.liveStatus, graph.subLabel].join(' '), /%|초기화/);
+    assert.doesNotMatch(JSON.stringify(MapV2.buildResourceTimelineVisualBrief(timeline, { nowMs })), /8%|92%/);
+  }
+});
+
+test('O7 projected reset without a capacity fact uses only an explicit remaining amount, never inferred from stale usage', () => {
+  const nowMs = Date.UTC(2026, 11, 12);
+  const base = { nodes: [], edges: [] };
+  const project = (paid, minutes, usedPct) => projectResourceNodesIntoOntologyGraph(base,
+    buildOntologyResourceNodes({ nowMs, quotas: [{ engineId: 'shared', isPaidCredit: paid, perishable: !paid,
+      usedPct, resetsAtMs: nowMs + minutes * 60000 }] }).nodes);
+  for (const paid of [true, false]) for (const minutes of [75, 240]) {
+    const old = project(!paid, minutes, 92).nodes.find(n => n.id === 'resource:quota:shared');
+    const saved = { ...old, ephemeralResourceProjection: false, capacity: { ...old.capacity, remainingRatio: undefined } };
+    const fact = project(paid, 75, 32).nodes.find(n => n.predicate === 'resets_at');
+    const opts = { nowMs, resourceGraph: { nodes: [saved, fact] } };
+    const item = MapV2.buildResourceTimelineModel(base, opts).bands[1].items[0];
+    const graph = MapV2.buildOntologyVisualGraphModel(base, opts).nodes.find(n => n.id === saved.id);
+    assert.equal(item.remainingPct, paid ? null : 68);
+    assert.equal(graph.remainingPct, item.remainingPct);
+    assert.equal(graph.liveStatus, item.summary);
+    assert.equal(item.detail, undefined);
+    assert.equal(item.resetsAt, fact.at);
+  }
+});
+
+test('O7 incomplete projected resets never inherit a saved date, balance or generated detail', () => {
+  const nowMs = Date.UTC(2026, 11, 12);
+  const base = { nodes: [], edges: [] };
+  const project = (paid, minutes, remainingPct) => projectResourceNodesIntoOntologyGraph(base,
+    buildOntologyResourceNodes({ nowMs, quotas: [{ engineId: 'shared', isPaidCredit: paid, perishable: !paid,
+      remainingPct, resetsAtMs: nowMs + minutes * 60000 }] }).nodes);
+  for (const paid of [true, false]) {
+    const prior = project(!paid, 240, 8).nodes.find(n => n.id === 'resource:quota:shared');
+    const saved = { ...prior, ephemeralResourceProjection: false, summary: prior.summary + ' · 보존할 메모' };
+    const current = project(paid, 75, 68);
+    const reset = current.nodes.find(n => n.predicate === 'resets_at');
+    const capacity = current.nodes.find(n => n.predicate === 'has_quota_capacity');
+    for (const at of ['2026-12-12T01:15:00.000Z', '2026-12-12T10:15:00+09:00']) {
+      const resourceGraph = { nodes: [saved, { ...reset, at }, capacity] };
+      const item = MapV2.buildResourceTimelineModel(base, { nowMs, resourceGraph }).bands[1].items[0];
+      assert.equal(item.resetsAt, at);
+      assert.equal(item.resetsAtMs, nowMs + 75 * 60000);
+      assert.equal(item.remainingPct, 68);
+    }
+    const unknownDates = [undefined, null, '', 'not-known', '0', '2026', '2026-12-12', '2026-02-30T01:15:00.000Z'];
+    for (const at of unknownDates) for (const withReading of [false, true]) {
+      const incomplete = { ...reset, at, time: undefined, value: undefined, summary: undefined,
+        body: undefined, displayFact: undefined };
+      const resourceGraph = { nodes: withReading ? [capacity, saved, incomplete] : [saved, incomplete] };
+      const original = structuredClone(resourceGraph);
+      const model = MapV2.buildResourceTimelineModel(base, { nowMs, resourceGraph });
+      const item = model.bands[1].items.find(n => n.id === saved.id);
+      assert.equal(item.resetsAt, null);
+      assert.equal(item.resetsAtMs, Number.MAX_SAFE_INTEGER);
+      assert.equal(item.remainingPct, withReading ? 68 : null);
+      assert.equal(item.countdownText, '');
+      assert.equal(item.perishable, !paid);
+      assert.equal(item.badge, paid ? '비소멸 보호' : '초기화 예정');
+      assert.match(item.summary, /미상/);
+      assert.equal(item.detail, '보존할 메모');
+      const brief = MapV2.buildResourceTimelineVisualBrief(model, { nowMs });
+      assert.equal(BriefSchema.validateVisualBrief(brief).ok, true);
+      assert.doesNotMatch(JSON.stringify(brief), /(?:^|\D)8%|92%|4시간|04:00|Invalid Date|NaN/);
+      assert.deepEqual(resourceGraph, original);
+    }
+  }
+});
+
 // ---- O7-02: 5th Pill "실물 · 시간축" UI + onLoadResourceTimeline + [현황 브리프] / [브리프로 요약] ----
 
 test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과거/현재/미래, calls onLoadResourceTimeline, and wires [현황 브리프] & [브리프로 요약]', async (t) => {

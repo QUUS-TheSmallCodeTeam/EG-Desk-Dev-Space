@@ -5743,7 +5743,7 @@ function dedupeMachineDetailText(metricsLine, textDesc) {
   return kept.join(' · ');
 }
 
-function dedupeQuotaDetailText(summaryText, fallbackText, { label = '', badge = '' } = {}) {
+function dedupeQuotaDetailText(summaryText, fallbackText, { label = '', badge = '', staleHint = '', omitSavedBalance = false } = {}) {
   const desc = str(fallbackText);
   if (!desc) return '';
   const combinedHead = [label, summaryText, badge].filter(Boolean).join(' · ');
@@ -5762,12 +5762,116 @@ function dedupeQuotaDetailText(summaryText, fallbackText, { label = '', badge = 
     if (!part) continue;
     const norm = part.toLowerCase();
     if (headParts.has(norm) || seen.has(norm)) continue;
-    if (hasRemaining && /(?:남은\s*사용량|\d+%\s*남음)/.test(part)) continue;
-    if (hasReset && /(?:주기\s*초기화\s*(?:대상|예정)|초기화\s*예정|갱신\s*예정)/.test(part)) continue;
+    // Never restore an old generated balance through the fallback detail.
+    if ((staleHint || omitSavedBalance) && /^남은 사용량 \d+%(?: \(사용 \d+%\))?$/.test(part)) continue;
+    if (staleHint) {
+      if (part === staleHint) continue;
+    } else {
+      if (hasRemaining && /(?:남은\s*사용량|\d+%\s*남음)/.test(part)) continue;
+      if (hasReset && /(?:주기\s*초기화\s*(?:대상|예정)|초기화\s*예정|갱신\s*예정)/.test(part)) continue;
+    }
     seen.add(norm);
     kept.push(part);
   }
   return kept.join(' · ');
+}
+
+// A paid credit can have a billing reference date, not an expiry. Use the
+// bridge's explicit classification only; legacy schedules still count down.
+function isPaidCreditResource(node) {
+  return node?.isPaidCredit === true || node?.resourceKind === 'non_perishable_paid';
+}
+
+function quotaReferenceStamp(resetsAtMs) {
+  return Number.isFinite(resetsAtMs)
+    ? new Date(resetsAtMs).toISOString().slice(0, 16).replaceAll('-', '.').replace('T', ' ')
+    : '';
+}
+
+function paidCreditReference(node, resetFact, resetsAtMs) {
+  if (!isPaidCreditResource(node) && !isPaidCreditResource(resetFact)) return null;
+  const stamp = quotaReferenceStamp(resetsAtMs);
+  return { badge: '비소멸 보호', summary: stamp ? `사용량 기준일 ${stamp}` : '비소멸 유료 크레딧 보호됨' };
+}
+
+function indexResourceFacts(nodes) {
+  const resets = new Map(), states = new Map(), capacities = new Map();
+  for (const fact of nodes) {
+    if (fact.type !== 'fact') continue;
+    const sid = str(fact.subjectId) || str(fact.about);
+    if (!sid) continue;
+    if (fact.predicate === 'resets_at' || fact.timeSlice === 'future') resets.set(sid, fact);
+    else if (fact.predicate === 'has_physical_state') states.set(sid, fact);
+    else if (fact.predicate === 'has_quota_capacity' && fact.ephemeralResourceProjection === true
+      && fact.id === 'fact:' + sid + ':capacity' && !isProhibitedMemoryNode(fact)) capacities.set(sid, fact);
+  }
+  return { resets, states, capacities };
+}
+
+// The bridge projects the explicit remaining percentage as capacity text, not
+// as a number on a paid reset. Never infer a balance from usage or free text.
+function projectedRemainingPct(capacity, reset) {
+  if (capacity.timeSlice !== 'present' || capacity.subjectId !== reset.subjectId
+    || capacity.isPaidCredit !== reset.isPaidCredit || capacity.resourceKind !== reset.resourceKind
+    || capacity.perishable !== reset.perishable || typeof capacity.value !== 'string') return null;
+  const match = /^남은 사용량 (100|[1-9]?\d)% \(사용 (?:100|[1-9]?\d)%\) · (비소멸 유료 크레딧 보호됨|주기 초기화 대상)$/.exec(capacity.value);
+  const hint = isPaidCreditResource(reset) ? '비소멸 유료 크레딧 보호됨' : '주기 초기화 대상';
+  return match && match[2] === hint ? Number(match[1]) : null;
+}
+
+function resetRemainingPct(node, reset, savedAt, resetsAtMs) {
+  // A subscription reset can explicitly carry a balance; a paid reset cannot.
+  if (!isPaidCreditResource(reset) && typeof reset.value === 'string') {
+    const match = /^(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}) 주기 초기화 예정 · 남은 사용량 (100|[1-9]?\d)%$/.exec(reset.value);
+    if (match && match[1] === quotaReferenceStamp(resetsAtMs)) return Number(match[2]);
+  }
+  if (Date.parse(savedAt) !== resetsAtMs) return null;
+  const pct = node.capacity?.remainingPct ?? node.remainingPct;
+  if (pct != null) return Number.isFinite(pct) && pct >= 0 && pct <= 100 ? Math.round(pct) : null;
+  const ratio = node.capacity?.remainingRatio ?? node.remainingRatio;
+  return Number.isFinite(ratio) && ratio >= 0 && ratio <= 1 ? Math.round(ratio * 100) : null;
+}
+
+// Date.parse alone fills in missing fields and rolls invalid days forward.
+function hasProjectedResetTime(at) {
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(at);
+  if (!match || !Number.isFinite(Date.parse(at))) return false;
+  return new Date(match[1] + 'T00:00:00Z').toISOString().slice(0, 10) === match[1];
+}
+
+// The bridge preserves a saved quota with the same ID. Resolve its date,
+// classification and capacity once so both views sort by the displayed date.
+function quotaDisplayContext(node, resetFact, capacityFact) {
+  const timelineReset = Array.isArray(node.timeline)
+    ? node.timeline.find(ev => ev && (ev.kind === 'quota_reset' || ev.timeSlice === 'future') && ev.at)
+    : null;
+  const savedAt = str(node.resetsAt) || str(node.capacity?.resetsAt) || str(timelineReset?.at);
+  const factAt = str(resetFact?.at);
+  const liveReset = resetFact?.predicate === 'resets_at' && resetFact.ephemeralResourceProjection === true
+    && node.ephemeralResourceProjection !== true;
+  const liveSubscription = liveReset && resetFact.resourceKind === 'perishable_resetting'
+    && resetFact.perishable === true && resetFact.isPaidCredit === false;
+  const livePaid = liveReset && isPaidCreditResource(resetFact);
+  // A partial projection can still establish the classification. Its missing
+  // date is not permission to reuse an older schedule or infer its balance.
+  const useCurrent = liveSubscription || livePaid;
+  const unknownDate = useCurrent && !hasProjectedResetTime(factAt);
+  const resetsAt = unknownDate ? '' : useCurrent ? factAt
+    : savedAt || factAt || (node.timeSlice === 'future' ? str(node.at) : '');
+  const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
+  const isFutureReset = Boolean(resetsAt || node.timeSlice === 'future' || resetFact);
+  const reference = isFutureReset && !liveSubscription ? paidCreditReference(node, resetFact, resetsAtMs) : null;
+  const staleHint = liveSubscription && isPaidCreditResource(node) ? '비소멸 유료 크레딧 보호됨'
+    : livePaid && !isPaidCreditResource(node) ? '주기 초기화 대상' : '';
+  const remainingPct = !useCurrent ? extractRemainingPct(node)
+    : capacityFact ? projectedRemainingPct(capacityFact, resetFact)
+      : unknownDate ? null : resetRemainingPct(node, resetFact, savedAt, resetsAtMs);
+  const omitSavedBalance = useCurrent && remainingPct === null;
+  const dateText = unknownDate ? ONTOLOGY_MAP_V2_TEXT.timeSlices.unknown : reference?.summary;
+  const fallbackText = sanitizeHumanLabel(node.summary || node.value || (!unknownDate && resetFact?.value) || '', '');
+  const perishable = !reference && Boolean(liveSubscription || node.perishable || resetsAt);
+  return { reference, staleHint, isFutureReset, resetsAt, resetsAtMs, remainingPct, omitSavedBalance,
+    dateText, fallbackText, perishable };
 }
 
 /**
@@ -5805,18 +5909,7 @@ export function buildResourceTimelineModel(graph, {
     ? resGraphNodes.filter(isEphemeralResourceNode)
     : graphNodes.filter(isEphemeralResourceNode);
 
-  const resetFactBySubject = new Map();
-  const stateFactBySubject = new Map();
-  for (const rn of resourceSourceNodes) {
-    if (rn.type !== 'fact') continue;
-    const sid = str(rn.subjectId) || str(rn.about);
-    if (!sid) continue;
-    if (rn.predicate === 'resets_at' || rn.timeSlice === 'future') {
-      resetFactBySubject.set(sid, rn);
-    } else if (rn.predicate === 'has_physical_state') {
-      stateFactBySubject.set(sid, rn);
-    }
-  }
+  const { resets: resetFactBySubject, states: stateFactBySubject, capacities } = indexResourceFacts(resourceSourceNodes);
 
   const machineItems = [];
   const presentResourceItems = [];
@@ -5854,30 +5947,21 @@ export function buildResourceTimelineModel(graph, {
     if (isQuotaResourceNode(rn)) {
       const label = sanitizeHumanLabel(rn.label, A.resourceTimelineQuotaDefaultLabel);
       const resetFact = resetFactBySubject.get(id);
-      const timelineReset = Array.isArray(rn.timeline)
-        ? rn.timeline.find((ev) => ev && (ev.kind === 'quota_reset' || ev.timeSlice === 'future') && ev.at)
-        : null;
-      const resetsAt = str(rn.resetsAt)
-        || str(rn.capacity?.resetsAt)
-        || str(timelineReset?.at)
-        || str(resetFact?.at)
-        || (rn.timeSlice === 'future' ? str(rn.at) : '');
-      const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
-      const remainingPct = extractRemainingPct(rn);
+      const { reference, staleHint, isFutureReset, resetsAt, resetsAtMs, remainingPct, omitSavedBalance,
+        dateText, fallbackText, perishable } = quotaDisplayContext(rn, resetFact, capacities.get(id));
       const remainingText = remainingPct != null ? A.resourceTimelineRemainingPct(remainingPct) : '';
-      const countdownText = resetsAt ? formatResourceCountdown(resetsAt, now, A) : '';
-      const fallbackText = sanitizeHumanLabel(rn.summary || rn.value || resetFact?.value || '', '');
-      const isFutureReset = Boolean(resetsAt || rn.timeSlice === 'future' || resetFact);
+      const countdownText = resetsAt && !reference ? formatResourceCountdown(resetsAt, now, A) : '';
 
       if (isFutureReset) {
-        const parts = [countdownText, remainingText].filter(Boolean);
+        const badge = reference?.badge ?? A.resourceTimelinePerishableBadge;
+        const parts = [countdownText, remainingText, dateText].filter(Boolean);
         const summary = parts.length ? parts.join(' · ') : (fallbackText || label);
         const detail = parts.length
-          ? dedupeQuotaDetailText(summary, fallbackText, { label, badge: A.resourceTimelinePerishableBadge })
+          ? dedupeQuotaDetailText(summary, fallbackText, { label, badge, staleHint, omitSavedBalance })
           : '';
         quotaResetItems.push({
           id,
-          kind: 'quota_reset',
+          kind: reference ? 'resource' : 'quota_reset',
           title: label,
           summary,
           ...(detail ? { detail } : {}),
@@ -5885,8 +5969,8 @@ export function buildResourceTimelineModel(graph, {
           remainingPct,
           resetsAt: resetsAt || null,
           resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
-          perishable: Boolean(rn.perishable || resetsAt),
-          badge: A.resourceTimelinePerishableBadge,
+          perishable,
+          badge,
           timeSlice: 'future',
           ephemeral: true,
         });
@@ -5917,20 +6001,21 @@ export function buildResourceTimelineModel(graph, {
     seenResourceIds.add(sid);
     const resetsAt = str(resetFact.at);
     const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
-    const countdownText = resetsAt ? formatResourceCountdown(resetsAt, now, A) : '';
+    const reference = paidCreditReference(null, resetFact, resetsAtMs);
+    const countdownText = resetsAt && !reference ? formatResourceCountdown(resetsAt, now, A) : '';
     const label = sanitizeHumanLabel(resetFact.label, A.resourceTimelineQuotaDefaultLabel);
-    const summary = countdownText || sanitizeHumanLabel(resetFact.value || resetFact.summary, label);
+    const summary = reference?.summary || countdownText || sanitizeHumanLabel(resetFact.value || resetFact.summary, label);
     quotaResetItems.push({
       id: str(resetFact.id) || sid,
-      kind: 'quota_reset',
-      title: label,
+      kind: reference ? 'resource' : 'quota_reset',
+      title: reference ? label.replace(/(?:^|\s+)초기화 예정$/, '') || A.resourceTimelineQuotaDefaultLabel : label,
       summary,
       countdownText,
       remainingPct: null,
       resetsAt: resetsAt || null,
       resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
-      perishable: Boolean(resetFact.perishable || resetsAt),
-      badge: A.resourceTimelinePerishableBadge,
+      perishable: !reference && Boolean(resetFact.perishable || resetsAt),
+      badge: reference?.badge ?? A.resourceTimelinePerishableBadge,
       timeSlice: 'future',
       ephemeral: true,
     });
@@ -6141,7 +6226,7 @@ export function buildResourceTimelineModel(graph, {
     hasLiveResources,
     offlineFallback: offline === true,
     machineCount: machineItems.length,
-    quotaResetCount: quotaResetItems.length,
+    quotaResetCount: quotaResetItems.filter(item => item.kind === 'quota_reset').length,
     confirmedFactCount: confirmedPresentFacts.length,
     futureGoalCount: futureGoalItems.length,
     recentFactCount: recentFactItems.length,
@@ -7400,15 +7485,7 @@ export function buildOntologyVisualGraphModel(graph, {
   const resourceEdges = [];
   const liveResourceNodes = [];
   if (liveResourceSourceNodes.length > 0) {
-    const resetFactByRes = new Map();
-    const stateFactByRes = new Map();
-    for (const rn of liveResourceSourceNodes) {
-      if (rn.type !== 'fact') continue;
-      const sid = str(rn.subjectId) || str(rn.about);
-      if (!sid) continue;
-      if (rn.predicate === 'resets_at' || rn.timeSlice === 'future') resetFactByRes.set(sid, rn);
-      else if (rn.predicate === 'has_physical_state') stateFactByRes.set(sid, rn);
-    }
+    const { resets: resetFactByRes, states: stateFactByRes, capacities } = indexResourceFacts(liveResourceSourceNodes);
 
     const machineSpecs = [];
     const quotaSpecs = [];
@@ -7450,25 +7527,15 @@ export function buildOntologyVisualGraphModel(graph, {
       } else if (isQuotaResourceNode(rn)) {
         const label = sanitizeHumanLabel(rn.label, A.resourceTimelineQuotaDefaultLabel);
         const resetFact = resetFactByRes.get(id);
-        const timelineReset = Array.isArray(rn.timeline)
-          ? rn.timeline.find((ev) => ev && (ev.kind === 'quota_reset' || ev.timeSlice === 'future') && ev.at)
-          : null;
-        const resetsAt = str(rn.resetsAt)
-          || str(rn.capacity?.resetsAt)
-          || str(timelineReset?.at)
-          || str(resetFact?.at)
-          || (rn.timeSlice === 'future' ? str(rn.at) : '');
-        const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
-        const remainingPct = extractRemainingPct(rn);
+        const { reference, staleHint, isFutureReset, resetsAt, resetsAtMs, remainingPct, omitSavedBalance,
+          dateText, fallbackText, perishable } = quotaDisplayContext(rn, resetFact, capacities.get(id));
         const remainingText = remainingPct != null ? A.resourceTimelineRemainingPct(remainingPct) : '';
-        const countdownText = resetsAt ? formatResourceCountdown(resetsAt, now, A) : '';
-        const fallbackText = sanitizeHumanLabel(rn.summary || rn.value || resetFact?.value || '', '');
-        const isFutureReset = Boolean(resetsAt || rn.timeSlice === 'future' || resetFact);
-        const liveBadge = isFutureReset ? A.resourceTimelinePerishableBadge : A.resourceTimelineLiveBadge;
-        const parts = [countdownText, remainingText].filter(Boolean);
+        const countdownText = resetsAt && !reference ? formatResourceCountdown(resetsAt, now, A) : '';
+        const liveBadge = reference?.badge ?? (isFutureReset ? A.resourceTimelinePerishableBadge : A.resourceTimelineLiveBadge);
+        const parts = [countdownText, remainingText, dateText].filter(Boolean);
         const liveStatus = parts.length ? parts.join(' · ') : (fallbackText || label);
         const liveDetail = parts.length
-          ? dedupeQuotaDetailText(liveStatus, fallbackText, { label, badge: liveBadge })
+          ? dedupeQuotaDetailText(liveStatus, fallbackText, { label, badge: liveBadge, staleHint, omitSavedBalance })
           : '';
         const subLabel = countdownText || remainingText || liveBadge;
         quotaSpecs.push({
@@ -7481,7 +7548,7 @@ export function buildOntologyVisualGraphModel(graph, {
           liveStatus,
           liveDetail,
           liveBadge,
-          perishable: Boolean(rn.perishable || resetsAt),
+          perishable,
           resetsAt: resetsAt || null,
           resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
           remainingPct,
