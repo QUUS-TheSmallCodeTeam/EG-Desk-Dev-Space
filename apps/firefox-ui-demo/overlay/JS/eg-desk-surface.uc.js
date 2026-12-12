@@ -12407,8 +12407,10 @@
         if (event.target?.closest?.('#egd-rail-search-results, .egd-rail-search')) return;
         closeRailSearchPanel();
       };
+      const skipEscape = ev => ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || ev.which === 229
+        || ev.repeat || ev.defaultPrevented;
       panel._escapeHandler = (ev) => {
-        if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented || !state.railSearch?.open) return;
+        if (skipEscape(ev) || !state.railSearch?.open) return;
         if (ev.target?.closest?.('#egd-unified-debug-drawer, #egd-agenda-switcher, #egd-board-history, #egd-ontology-quick-add-modal, .egd-vbrief-more-menu, .egd-ontology-human-more-menu')) return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -12417,7 +12419,7 @@
       panel._resizeHandler = () => updateRailSearchPanelPlacement(panel);
       // Esc from a scope chip or a row closes the panel and returns to the field.
       panel.addEventListener('keydown', (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (skipEscape(ev)) return;
         ev.preventDefault();
         ev.stopPropagation();
         closeRailSearchPanel();
@@ -12459,6 +12461,7 @@
     // UX-04: a key of a Korean IME composition (or its committing Enter) never runs a row.
     if (RailSearchView.imeHoldsKey({ key: ev.key, isComposing: ev.isComposing, keyCode: ev.keyCode,
       composing: input?._egdImeComposing === true, endedAt: input?._egdImeEndedAt || 0, now: Date.now() })) return;
+    if (ev.key === 'Escape' && (ev.which === 229 || ev.repeat || ev.defaultPrevented)) return;
     const q = railSearchQuery(input?.value || state.railSearch.query);
     if (ev.key === 'Escape') {
       if (state.railSearch.open) {

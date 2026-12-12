@@ -789,6 +789,51 @@ function railSearchFixture(keycast) {
   return { doc, el, state, prevBtn, searchInput, executed, ctx, winListeners, keydown: winListeners.keydown[0] };
 }
 
+// Exercise each listener independently: window capture normally hides both local paths.
+for (const route of ['capture', 'panel', 'input', 'closed input']) {
+  test(`rail search ${route}: only a fresh Escape may close, clear or move focus`, () => {
+    const { doc, el, state, prevBtn, searchInput, executed, ctx, winListeners, keydown } = railSearchFixture();
+    keydown({ key: 'k', ctrlKey: true, target: prevBtn, preventDefault() {}, stopPropagation() {} });
+    const panel = doc.getElementById('egd-rail-search-results');
+    assert.ok(panel && state.railSearch.open && winListeners.keydown.includes(panel._escapeHandler));
+    const row = el('button');
+    panel.appendChild(row);
+    if (route === 'panel') row.focus();
+    const open = route !== 'closed input';
+    if (!open) ctx.api.closeRailSearchPanel({ restoreFocus: false });
+    const query = '한글 검색';
+    state.railSearch.query = searchInput.value = query;
+    const active = doc.activeElement;
+    const focusCounts = () => [prevBtn.focused, searchInput.focused, row.focused];
+    const before = focusCounts();
+    const press = flags => {
+      const calls = [];
+      const ev = { key: 'Escape', target: active, ...flags,
+        preventDefault() { calls.push('prevent'); this.defaultPrevented = true; },
+        stopPropagation() { calls.push('stop'); this.stopped = true; } };
+      if (route === 'capture') panel._escapeHandler(ev);
+      else if (route === 'panel') row.dispatch('keydown', ev);
+      else ctx.api.handleRailSearchKeydown(ev, searchInput);
+      return calls;
+    };
+    for (const flags of [{ which: 229 }, { keyCode: 229 }, { isComposing: true }, { repeat: true }, { defaultPrevented: true }]) {
+      assert.deepEqual(press(flags), [], JSON.stringify(flags));
+      assert.equal(state.railSearch.open, open);
+      assert.equal(doc.getElementById('egd-rail-search-results'), open ? panel : null);
+      assert.equal(state.railSearch.previousFocus, prevBtn);
+      assert.equal(doc.activeElement, active);
+      assert.deepEqual(focusCounts(), before);
+      assert.deepEqual([state.railSearch.query, searchInput.value, executed], [query, query, []]);
+    }
+    assert.deepEqual(press({}), ['prevent', 'stop']);
+    assert.equal(state.railSearch.open, false);
+    assert.equal(doc.getElementById('egd-rail-search-results'), null);
+    assert.equal(winListeners.keydown.length, 1);
+    assert.equal(doc.activeElement, route === 'capture' || !open ? prevBtn : searchInput);
+    assert.deepEqual([state.railSearch.query, searchInput.value, executed], open ? [query, query, []] : ['', '', []]);
+  });
+}
+
 test('Cmd/Ctrl+K bounds repeated host checks across assigned slots, retaining the last sensitive branch', () => {
   const { doc, keydown, state, searchInput, ctx } = railSearchFixture(InputKeycast);
   let reads = 0, consumed = 0;
