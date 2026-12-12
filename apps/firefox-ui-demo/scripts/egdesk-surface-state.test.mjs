@@ -15751,7 +15751,7 @@ test('a send carries the model with its effort, leaves the default model out, an
   assert.deepEqual(legacy({ id: 'r', effort: 'xhigh' }), {});
   const body = Chat.buildChatRequest({ id: 'r' }, 'hi', 'q', { engineId: 'codex', ...fields({ id: 'r', model: 'gpt-6-luna' }) });
   assert.deepEqual([body.model, body.effort], ['gpt-6-luna', 'high']);
-  assert.match(surfaceSource, /const modelFields = ChatState\.chatModelSendFields\(sendingThread, ChatState\.chatModelView\(sendingThread, \{\n            engineId, engines: state\.codex\.engines, auth: state\.codex\.authStatus, engineConfiguration: state\.codex\.engineConfiguration \}\)\);\n          runtimeConfig\.model = modelFields\.model;\n          runtimeConfig\.effort = modelFields\.effort;\n          runtimeConfig\.contextSnapshotIds/);
+  assert.match(surfaceSource, /const modelFields = ChatState\.chatModelSendFields\(sendingThread, ChatState\.chatModelView\(sendingThread, \{\n            engineId, engines: state\.codex\.engines, auth: state\.codex\.authStatus, connected: state\.codex\.connected, engineConfiguration: state\.codex\.engineConfiguration,\n            profileEngines: state\.codex\.profileEngines, chatProtocol: state\.codex\.chatProtocol \}\)\);\n          runtimeConfig\.model = modelFields\.model;\n          runtimeConfig\.effort = modelFields\.effort;\n          runtimeConfig\.contextSnapshotIds/);
   assert.match(surfaceSource, /if \(chatRequest\.model\) updateThreadById\(activeThread\.id, thread => \(\{ \.\.\.thread, sentModel: chatRequest\.model, nameModelNext: false \}\)\);\n            syncProtocolRun\(run\);/);
   assert.match(surfaceSource, /if \(source\.sentModel\) target\.sentModel = source\.sentModel;/, 'a branch continues on the same model');
 });
@@ -15764,7 +15764,7 @@ test('a refused model or effort says why in Korean and returns the choice to the
   assert.deepEqual(Chat.chatModelRejectionReset('EFFORT_UNSUPPORTED'), { effort: null, nameModelNext: true });
   assert.equal(Chat.chatModelRejectionReset('INVALID_STATELESS'), null);
   for (const code of ['MODEL_UNAVAILABLE', 'EFFORT_UNSUPPORTED']) assert.doesNotMatch(Chat.chatModelSendErrorText(code), /[A-Z_]{4,}/);
-  assert.match(surfaceSource, /\|\| ChatState\.chatModelSendErrorText\(error\.code\);\n          if \(profileText\) error\.message = profileText;\n          \/\/ A refused model or effort returns the room's choice to the default\.\n          const modelReset = ChatState\.chatModelRejectionReset\(error\.code\);\n          if \(modelReset\) updateThreadById\(activeThread\.id, thread => \(\{ \.\.\.thread, \.\.\.modelReset \}\)\);/);
+  assert.match(surfaceSource, /\|\| ChatState\.chatModelSendErrorText\(error\.code\);\n          if \(profileText\) error\.message = profileText;\n          \/\/ A refused persistent request \(or its explicit ordinary reset\) never retries a default\.\n          const modelReset = ChatState\.chatModelRejectionReset\(error\.code\);\n          if \(activeThread\.persistentPick\) \{\n            ChatState\.invalidatePersistentPick\(activeThread\);\n            if \(modelReset \|\| error\.code === 'ACCOUNT_CHANGED'\) error\.message = ChatState\.PERSISTENT_RESELECT;\n          \} else if \(modelReset\) updateThreadById\(activeThread\.id, thread => thread\.persistentPick \? thread : \{ \.\.\.thread, \.\.\.modelReset \}\);/);
   // The reset room names the default model with its default effort next time, so
   // a conversation running another model is not refused the same way again.
   const reset = { id: 'r', conversationId: 'c', model: 'gpt-6-luna', effort: 'max', ...Chat.chatModelRejectionReset('MODEL_UNAVAILABLE') };
@@ -26433,4 +26433,540 @@ test('browser task badge lasts across calls, clears per task and gives pause pri
   assert.equal(h.card.dataset.egdTaskWorking, undefined);
   frame('c', 'stop'); h.block.endAgentHold();
   assert.notEqual(h.agentBadge.textContent, 'Agent 작업 중');
+});
+
+// The actual panel, bridge methods, reducer and request builder with synthetic
+// public account data. No browser, network, credentials, or model invocation.
+function persistentFixture() {
+  const authStatus = { isLoggedIn: true, authMode: 'chatgpt', accountId: 'synthetic-id', accountEmail: 'one@example.test' };
+  const astra = { id: 'gpt-6.3-astra', displayName: 'Astra', isDefault: true,
+    supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultEffort: 'medium' };
+  const profile = { id: 'codex-default', active: true, owned: false, status: 'available',
+    auth: { status: 'signedIn', method: 'chatgpt', account: authStatus.accountEmail } };
+  const row = { ...engineRowsFixture[0], version: '0.177.3', profiles: [profile], models: [astra, modelRows[1]] };
+  const thread = { id: 'fixture', type: 'dm', messages: [], engineId: 'codex', conversationId: null };
+  const codex = { threads: [thread], activeThreadId: thread.id, engines: [row, { ...engineRowsFixture[1], status: 'ready' }], connected: true,
+    authStatus, codexAccountKey: Chat.codexAccountKey(authStatus), chatProtocol: Chat.createChatProtocolState(), threadDrafts: { fixture: '확인해 주세요' },
+    threadDraftRevisions: { fixture: 1 }, liveRevision: 0, activityRoomGeneration: 1 };
+  return { thread, codex, row, profile, astra };
+}
+
+test('persistent: one explicit room pick, never a default, generic effort, profile effort or fabricated running signal', () => {
+  const { thread, codex, astra } = persistentFixture();
+  const view = room => Chat.chatModelView(room, codex);
+  const send = room => Chat.chatModelSendFields(room, view(room));
+  assert.equal(Chat.chatEffortLabel('persistent'), '지속모드');
+  assert.equal(Chat.chatEffortLabel('mystery', ['persistent', 'mystery']), '기타 강도 1');
+  assert.equal(Chat.chatEffortPick(thread, 'persistent', codex), null);
+  assert.equal(view(thread).persistentAvailable, true);
+  assert.deepEqual(view(thread).effortChoices.map(option => option.value), astra.supportedEfforts.slice(0, -1));
+  assert.deepEqual(send(thread), { effort: 'medium' });
+  assert.equal(Chat.profileModelFormView({ model: { engine: 'codex', modelId: astra.id } }, codex).efforts.some(item => item.value === 'persistent'), false);
+  const choice = Chat.selectPersistent({ ...thread, effort: 'low' }, codex);
+  assert.equal(view(choice).effort, null);
+  assert.deepEqual(send(choice), { model: astra.id, effort: 'persistent' });
+  assert.deepEqual(send({ ...thread, id: 'another' }), { effort: 'medium' });
+  assert.equal(JSON.stringify(choice).includes('example.test'), false);
+  const fresh = JSON.parse(JSON.stringify(choice));
+  assert.throws(() => send(fresh), /다시 선택/);
+  assert.throws(() => send({ ...thread, effort: 'persistent' }), /다시 선택/);
+  assert.throws(() => Chat.buildChatRequest(thread, 'x', 'id', { engineId: 'codex', model: astra.id, effort: 'persistent' }), /다시 선택/);
+  assert.equal(runtimeFor({ ...thread, effort: 'persistent' }).effort, undefined);
+  assert.equal(runtimeFor(choice).effort, 'low', 'a direction correction does not inherit the mode');
+  const active = { status: 'running', engineId: 'codex' };
+  assert.ok(!JSON.stringify(Chat.chatRunningSettingsView(active)).includes('지속모드'));
+  assert.deepEqual(Chat.chatRunningSettingsView({ ...active, observedTurnSettings: { effort: 'persistent' } })[2], ['지속모드', '적용']);
+  assert.deepEqual(send(Chat.chatAfterEffortPick(choice, 'high', codex)), { model: astra.id, effort: 'high' });
+  astra.defaultEffort = 'persistent';
+  assert.throws(() => send(thread), /다시 선택/);
+  assert.deepEqual(send({ ...thread, effort: 'low' }), { effort: 'low' });
+});
+
+test('persistent: account, slot, stable version and advertised model must match; losing support cancels consent', () => {
+  for (const mutate of [f => f.row.version = '0.176.9', f => f.row.version = '0.177.3-beta', f => f.row.version = null,
+    f => f.profile.auth.method = 'apiKey', f => f.profile.auth.status = 'signedOut', f => f.codex.authStatus.accountEmail = 'other@example.test',
+    f => f.row.profiles.push(f.profile), f => f.row.models.push(f.astra), f => f.row.models = null,
+    f => f.astra.supportedEfforts.pop(), f => f.thread.model = 'missing', f => f.thread.type = 'group', f => f.thread.engineId = 'claude',
+    f => f.thread.engineProfileId = 'not-found', f => f.codex.connected = false]) {
+    const f = persistentFixture(); mutate(f);
+    const view = Chat.chatModelView(f.thread, f.codex);
+    assert.ok(!view.persistentAvailable, String(mutate));
+    assert.ok(!view.effortChoices.some(choice => choice.value === 'persistent'));
+    const picked = Chat.selectPersistent(f.thread, f.codex);
+    assert.throws(() => Chat.chatModelSendFields(picked, Chat.chatModelView(picked, f.codex)), /다시 선택/);
+  }
+  const { thread, codex, row, profile, astra } = persistentFixture();
+  const slot = { ...profile, id: 'own', active: false, owned: true, auth: { ...profile.auth, account: 'two@example.test' }, models: [astra] };
+  row.profiles.push(slot);
+  const own = { ...thread, engineProfileId: slot.id };
+  assert.ok(!Chat.chatModelView(own, codex).persistentAvailable, 'never borrow the shared version');
+  slot.version = '0.177.0'; row.models = null;
+  assert.equal(Chat.chatModelView(own, codex).persistentAvailable, true, 'use only the exact slot catalog');
+  const choice = Chat.selectPersistent(own, codex);
+  slot.models = null;
+  Chat.reconcileNativeThread(choice, codex.authStatus, codex);
+  slot.models = [astra];
+  assert.equal(Chat.chatModelView(choice, codex).blocked, true, 'the same catalog coming back does not reactivate');
+  const switched = Chat.continueRoomOnAccount(Chat.selectPersistent(own, codex), 'codex-default');
+  assert.equal(Chat.chatModelView(switched, codex).blocked, true);
+});
+
+function persistentSurfaceFixture() {
+  const f = persistentFixture(), { codex, thread } = f;
+  const state = { codex, codexBridge: { prepareRoomProjectSend: async () => ({}) } };
+  const posts = [];
+  const get = (_codex, id) => codex.threads.find(room => room.id === id);
+  const room = () => get(codex, thread.id);
+  const update = (id, change) => { codex.threads = codex.threads.map(item => item.id === id ? change(item) : item); return room(); };
+  const deps = { state, ChatState: Chat, InputContext, protocol: codex.chatProtocol, memoAskSendReservations: new Map(),
+    getActiveCodexThread: room, getCodexThreadById: get, getCodexThreadDraft: (_codex, id) => codex.threadDrafts[id],
+    clearMemoManualSendNotice: () => false, threadBusy: () => false, chatRoomProjectSendBlock: () => null,
+    chatRequestProjectDisplays: new Map(), epochScope: Chat.createChatEpochScope(), ensureNativeReadyForSend: async () => true, updateThreadById: update, emit() {},
+    watchMemoRead: () => ({ current: () => true, release() {} }), createAcceptedReceiptWatch: () => ({ current: () => false, dispose() {} }),
+    captureThreadInputs: async () => { f.whenPreparing?.(); return []; }, SELF_MEMBER: '나',
+    createCodexMessage: (role, content, status, options) => ({ role, content, status, ...options }),
+    appendMessageToThread: (id, message) => update(id, item => ({ ...item, messages: [...item.messages, message] })),
+    codexThreadRuntimeConfig: runtimeFor, browserToolSelectedSources: () => [], rootSseReady: () => ({ sourceReady: true }),
+    chatRoomProjectState: () => null, snapshotChatRoomProjectExpectation: () => null,
+    fetchJson: async (path, options) => {
+      const body = JSON.parse(options.body); posts.push({ path, body });
+      if (f.transport) await f.transport();
+      return f.reply || { accepted: true, requestId: body.requestId, clientThreadId: body.clientThreadId, engineId: 'codex',
+        conversationId: 'native', runId: 'run-' + posts.length, answerId: 'answer-' + posts.length };
+    },
+  };
+  const cut = (from, to) => {
+    const a = surfaceSource.indexOf(from), b = surfaceSource.indexOf(to, a + from.length);
+    assert.ok(a >= 0 && b > a, from); return surfaceSource.slice(a, b);
+  };
+  const syncDeps = { state, getCodexThreadById: get, updateThreadById: update, ChatState: Chat,
+    bindMessageToThread() {}, markUserMessagesReadBy() {}, attachMemoRepliesFromRun() {} };
+  deps.syncProtocolRun = compileFunction(cut('    function syncProtocolRun(run,', '    async function requireClaudeContext(')
+    + ';return syncProtocolRun', Object.keys(syncDeps))(...Object.values(syncDeps));
+  const bridge = compileFunction('return { ' + cut('      setThreadEngine(', '      continueInNewThread(')
+    + cut('      async sendMessage(options', '\n      },\n') + '\n      } };', Object.keys(deps))(...Object.values(deps));
+  const ui = () => compileFunction(`${declaration('codexRuns')}\n${declaration('codexCurrentRun')}\nconst state = { codex };\n`
+    + 'const renderStatelessStart = () => null;\n' + cut('      const engineContext = {', '      const renderThreadAgentRow = ') + '\nreturn { renderEngineChip, renderEnginePanel };',
+  ['codex', 'ChatState', 'el', 'deskIcon', 'codexBridge'])(codex, Chat, (tag, props, ...children) => ({ tag, props, children }), () => null, bridge);
+  const find = (node, id) => node?.props?.data?.testid === id ? node : node?.children?.map(child => find(child, id)).find(Boolean);
+  Object.assign(f, { room, posts, bridge, ui: ui(), deps, panel: () => ui().renderEnginePanel(room()),
+    button: () => find(f.panel(), 'chat-engine-persistent'), send: () => bridge.sendMessage({ manualOwner: { threadId: thread.id, binding: thread.id, roomGeneration: 1 } }) });
+  return f;
+}
+
+test('persistent: real panel click and sendMessage post exactly once; the next ordinary request names the model and prior effort', async () => {
+  for (const previous of [null, 'high']) {
+    const f = persistentSurfaceFixture();
+    if (previous) f.bridge.setThreadEffort('fixture', previous);
+    assert.match(JSON.stringify(f.panel()), /사용량이 빠르게 늘 수/);
+    assert.doesNotMatch(JSON.stringify(f.panel()), /기타 강도/);
+    assert.equal(f.button().props['aria-pressed'], 'false');
+    f.button().props.onclick();
+    assert.equal(f.button().props['aria-pressed'], 'true');
+    assert.match(JSON.stringify(f.ui.renderEngineChip(f.room())), /∞ 지속모드/);
+    const effortGroup = f.panel().children.find(child => child?.props?.['aria-label'] === '추론 강도');
+    assert.ok(effortGroup.children.every(child => child.props['aria-checked'] === 'false'));
+    assert.equal((await f.send()).accepted, true);
+    assert.equal(f.button().props['aria-pressed'], 'false');
+    assert.equal(Chat.chatModelView(f.room(), f.codex).effort, previous || 'medium');
+    f.codex.threadDrafts.fixture = '다음 요청';
+    assert.equal((await f.send()).accepted, true);
+    assert.deepEqual(f.posts.map(({ path, body }) => [path, body.engineId, body.model, body.effort]), [
+      ['/chat/send', 'codex', 'gpt-6.3-astra', 'persistent'], ['/chat/send', 'codex', 'gpt-6.3-astra', previous || 'medium']]);
+  }
+});
+
+test('persistent: refusal, stale support, non-manual dispatch and a changed selection do not retry or silently downgrade', async () => {
+  for (const code of ['MODEL_UNAVAILABLE', 'EFFORT_UNSUPPORTED', 'ACCOUNT_CHANGED']) {
+    const f = persistentSurfaceFixture(); f.button().props.onclick(); f.reply = { accepted: false, code };
+    assert.equal((await f.send()).accepted, false);
+    assert.match(f.room().sendError, /다시 선택/);
+    assert.doesNotMatch(f.room().sendError, /되돌렸/);
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+    assert.equal((await f.send()).accepted, false); assert.equal(f.posts.length, 1);
+  }
+  for (const change of [f => f.astra.supportedEfforts.pop(), f => f.bridge.setThreadModel('fixture', 'gpt-6-luna'),
+    f => f.bridge.setThreadEffort('fixture', 'low', true), f => f.codex.threads = JSON.parse(JSON.stringify(f.codex.threads))]) {
+    const f = persistentSurfaceFixture(); f.button().props.onclick(); f.whenPreparing = () => change(f);
+    await f.send(); assert.equal(f.posts.length, 0); assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+  }
+  const f = persistentSurfaceFixture(); f.button().props.onclick();
+  assert.equal((await f.bridge.sendMessage()).accepted, false); assert.equal(f.posts.length, 0);
+  f.bridge.setThreadEffort('fixture', 'high');
+  assert.equal(f.button().props['aria-pressed'], 'true', 'a delayed Talk update cannot displace the explicit choice');
+  f.panel().children.find(child => child?.props?.['aria-label'] === '추론 강도').children[0].props.onclick();
+  assert.equal(f.button().props['aria-pressed'], 'false');
+  assert.equal((await f.send()).accepted, true); assert.equal(f.posts[0].body.effort, 'low');
+});
+
+test('persistent: no route without a verified ordinary default, no authorization from an old menu, engine switch or restore', async () => {
+  for (const badDefault of [null, 'persistent', 'mystery']) {
+    const f = persistentSurfaceFixture();
+    f.astra.defaultEffort = badDefault;
+    assert.ok(!f.button());
+  }
+  const f = persistentSurfaceFixture();
+  const oldButton = f.button();
+  f.profile.auth.account = f.codex.authStatus.accountEmail = 'next@example.test';
+  f.codex.authStatus.accountId = 'next';
+  f.codex.codexAccountKey = Chat.codexAccountKey(f.codex.authStatus);
+  oldButton.props.onclick();
+  assert.equal((await f.send()).accepted, false);
+  assert.equal(f.posts.length, 0);
+  assert.match(f.room().sendError, /다시 선택/);
+  f.button().props.onclick();
+  f.bridge.setThreadEngine('fixture', 'claude');
+  assert.ok(!f.room().persistentPick);
+  f.bridge.setThreadEngine('fixture', 'codex');
+  assert.equal(f.button().props['aria-pressed'], 'false');
+  f.button().props.onclick();
+  const saved = Chat.compactDeskChatForRecord({ chat: { threads: [JSON.parse(JSON.stringify(f.room()))] } }, { maxBytes: 30 });
+  f.codex.threads = saved.chat.threads;
+  assert.ok(f.room().persistentPick, 'even a compacted snapshot requires a fresh choice');
+  assert.equal((await f.send()).accepted, false);
+  assert.equal(f.posts.length, 0);
+});
+
+test('persistent: explicit release remains bound to the picked model and a lost ordinary effort cannot fall back', async () => {
+  const f = persistentSurfaceFixture();
+  f.button().props.onclick(); f.bridge.setThreadModel('fixture', 'gpt-6-luna');
+  assert.equal((await f.send()).accepted, false);
+  f.bridge.setThreadEffort('fixture', 'high', true);
+  assert.equal((await f.send()).accepted, true);
+  assert.deepEqual(f.posts.map(p => [p.body.model, p.body.effort]), [['gpt-6-luna', 'high']]);
+  for (const afterAcceptance of [true, false]) {
+    const g = persistentSurfaceFixture(); g.bridge.setThreadEffort('fixture', 'high'); g.button().props.onclick();
+    if (afterAcceptance) { await g.send(); g.codex.threadDrafts.fixture = '다음 요청'; }
+    else g.bridge.setThreadEffort('fixture', 'high', true);
+    g.astra.supportedEfforts = ['low', 'medium', 'persistent'];
+    assert.equal((await g.send()).accepted, false);
+    assert.equal(g.posts.length, afterAcceptance ? 1 : 0);
+    assert.match(g.room().sendError, /다시 선택/);
+  }
+});
+
+test('persistent: an owned slot names its own profile; an unconfirmed dispatch never retries or claims a running mode', async () => {
+  const f = persistentSurfaceFixture();
+  f.thread.engineProfileId = 'owned';
+  f.row.profiles.push({ ...f.profile, id: 'owned', active: false, owned: true, version: '0.177.3', models: [f.astra],
+    auth: { ...f.profile.auth, account: 'owned@example.test' } });
+  f.row.models = null;
+  f.button().props.onclick();
+  f.reply = { accepted: false, dispatchStatus: 'unknown', code: 'EFFORT_UNSUPPORTED' };
+  assert.equal((await f.send()).status, 'unconfirmed');
+  assert.match(f.room().sendError, /접수 여부를 확인하지 못했습니다/);
+  assert.doesNotMatch(f.room().sendError, /되돌렸|보내지 않았습니다/);
+  assert.equal(f.posts[0].body.engineProfileId, 'owned');
+  assert.equal(f.posts[0].body.effort, 'persistent');
+  assert.ok(!Chat.chatModelView(f.room(), f.codex).persistent);
+  f.codex.threadDrafts.fixture = '다음 요청';
+  assert.equal((await f.send()).accepted, false);
+  assert.equal(f.posts.length, 1);
+});
+
+test('persistent: a real in-run direction message neither applies nor spends the next explicitly selected mode', async () => {
+  const f = persistentSurfaceFixture();
+  Object.assign(f.thread, { conversationId: 'native', bindingAccountKey: f.codex.codexAccountKey, bindingState: 'verified' });
+  f.codex.chatCapabilities = ['in-run-messages'];
+  const run = { engineId: 'codex', clientThreadId: 'fixture', conversationId: 'native', runId: 'working', status: 'running' };
+  f.codex.chatProtocol.runs[Chat.runKey('native', 'working')] = run;
+  f.button().props.onclick(); f.reply = { accepted: true, inRun: true, runId: 'working' };
+  assert.equal((await f.send()).inRun, true);
+  assert.equal(f.posts[0].body.inRunMessageTo, 'working');
+  assert.equal(f.posts[0].body.effort, undefined);
+  assert.equal(Chat.chatModelView(f.room(), f.codex).persistent, true);
+  run.status = 'completed'; f.reply = null; f.codex.threadDrafts.fixture = '별도 요청';
+  assert.equal((await f.send()).accepted, true);
+  assert.equal(f.posts[1].body.effort, 'persistent');
+  assert.equal(f.posts.length, 2);
+});
+
+function persistentEngineEvents(f) {
+  const update = patch => {
+    Object.assign(f.codex, patch);
+    f.codex.threads = f.codex.threads.map(room => Chat.reconcileNativeThread(room, f.codex.authStatus, f.codex));
+  };
+  let held;
+  const engineStatus = Chat.createEngineStatusDebouncer({ current: () => f.codex.engines, apply: engines => update({ engines }),
+    setTimer(fn, ms) { assert.equal(ms, 1500); held = fn; return 1; }, clearTimer() { held = null; } });
+  const start = surfaceSource.indexOf("case 'engine.status':", surfaceSource.indexOf('    const handleEvent = (event) => {'));
+  const handler = compileFunction('switch(event.type) {' + surfaceSource.slice(start, surfaceSource.indexOf("case 'task.graph':", start)) + '}',
+    ['event', 'state', 'update', 'ChatState', 'engineStatus']);
+  return { push: engines => handler({ type: 'engine.status', engines }, f.deps.state, update, Chat, engineStatus), held: () => held };
+}
+function addPersistentSlot(f) {
+  const id = 'codex-abcdef01';
+  f.thread.engineProfileId = id;
+  const slot = { ...f.profile, id, active: false, owned: true, version: '0.177.3', auth: { ...f.profile.auth, account: 'own@example.test' },
+    models: [{ ...f.astra, supportedEfforts: ['low', 'high', 'persistent'], defaultEffort: 'low' }] };
+  f.row.profiles.push(slot);
+  return slot;
+}
+const persistentRadios = f => f.panel().children.find(node => node?.props?.['aria-label'] === '추론 강도').children;
+
+test('persistent: raw slot loss revokes a selection and stale menus even when login recovers before the debounce', async () => {
+  for (const own of [false, true]) for (const wait of [false, true]) {
+    const f = persistentSurfaceFixture();
+    if (own) addPersistentSlot(f);
+    const e = persistentEngineEvents(f), good = structuredClone(f.codex.engines), lost = structuredClone(good);
+    Object.assign(lost[0], { status: 'loginRequired', models: null });
+    for (const profile of lost[0].profiles) Object.assign(profile, { auth: { status: 'signedOut' }, models: null, version: null });
+    f.button().props.onclick(); const old = f.button();
+    e.push(lost); assert.ok(e.held());
+    assert.equal(f.codex.engines[0].status, 'ready', 'the ordinary display debounce is unchanged');
+    assert.equal(Chat.chatModelView(f.room(), f.codex).blocked, true);
+    assert.ok(!Chat.chatModelView(f.room(), f.codex).persistentAvailable);
+    old.props.onclick(); if (wait) e.held()();
+    e.push(good); old.props.onclick();
+    assert.equal((await f.send()).accepted, false); assert.deepEqual(f.posts, []);
+  }
+  const f = persistentSurfaceFixture(); addPersistentSlot(f); f.button().props.onclick();
+  const held = structuredClone(f.codex.engines); held[0].status = 'loginRequired'; held[0].profiles[0].auth.status = 'signedOut';
+  persistentEngineEvents(f).push(held);
+  assert.ok(Chat.chatModelView(f.room(), f.codex).persistent, 'a separate still-verified owned slot is unaffected');
+});
+
+test('persistent: pending POST blocks rearming from both fresh and stale buttons, while a regular override survives receipt', async () => {
+  for (const mode of ['original', 'new', 'older', 'account']) {
+    const f = persistentSurfaceFixture();
+    Object.assign(f.thread, { conversationId: 'native', bindingAccountKey: f.codex.codexAccountKey, bindingState: 'verified' });
+    const before = f.button(); before.props.onclick(); const selected = f.button();
+    const started = Promise.withResolvers(), released = Promise.withResolvers();
+    f.transport = () => { started.resolve(); return released.promise; };
+    const sending = f.send(); await started.promise;
+    assert.equal(f.button().props['aria-disabled'], 'true');
+    if (mode === 'older') persistentRadios(f)[0].props.onclick();
+    (mode === 'new' ? f.button() : selected).props.onclick();
+    if (mode === 'account') {
+      const e = persistentEngineEvents(f), previous = structuredClone(f.codex.engines), gone = structuredClone(previous);
+      gone[0].status = 'loginRequired'; e.push(gone); e.push(previous);
+    }
+    released.resolve(); assert.equal((await sending).accepted, true);
+    before.props.onclick(); selected.props.onclick();
+    f.codex.threadDrafts.fixture = '일반 전송';
+    for (const run of Object.values(f.codex.chatProtocol.runs)) run.status = 'completed';
+    assert.equal((await f.send()).accepted, mode !== 'account');
+    assert.deepEqual(f.posts.map(post => post.body.effort), mode === 'account' ? ['persistent'] : ['persistent', mode === 'older' ? 'low' : 'medium']);
+  }
+});
+
+test('persistent: keyboard focus returns after render, cancelled offers stay spent, unavailable efforts are disabled and explained', async () => {
+  const f = persistentSurfaceFixture(); const old = f.button();
+  const focus = compileFunction(`${declaration('chatFocusSnapshot')}\n${declaration('restoreChatFocus')}\nreturn { chatFocusSnapshot, restoreChatFocus };`, [])();
+  const key = focus.chatFocusSnapshot({ contains: () => true }, { dataset: old.props.data });
+  assert.ok(key); old.props.onclick();
+  let focused = false;
+  assert.ok(focus.restoreChatFocus({ querySelectorAll: () => [{ dataset: f.button().props.data, focus() { focused = true; } }] }, key));
+  assert.ok(focused);
+  const controls = () => [...f.panel().children.find(node => node?.props?.['aria-label'] === '모델').children, ...persistentRadios(f)];
+  const restored = new Set();
+  for (const item of controls()) {
+    const snapshot = focus.chatFocusSnapshot({ contains: () => true }, { dataset: item.props.data });
+    assert.ok(focus.restoreChatFocus({ querySelectorAll: () => controls().map(node => ({ dataset: node.props.data,
+      focus() { restored.add(node.props.data.focusKey); } })) }, snapshot));
+    assert.ok(restored.has(item.props.data.focusKey));
+  }
+  assert.equal(restored.size, controls().length);
+  persistentRadios(f)[0].props.onclick(); old.props.onclick();
+  assert.equal(Chat.chatModelView(f.room(), f.codex).effort, 'low');
+  f.row.models = null;
+  for (const op of persistentRadios(f)) {
+    assert.equal(op.props.disabled, 'true'); assert.equal(op.props['aria-checked'], 'false');
+    assert.doesNotMatch(op.props.class, /effort-selected/); op.props.onclick();
+  }
+  assert.match(JSON.stringify(f.panel()), /지원 강도를 확인한 뒤/);
+  assert.equal((await f.send()).accepted, false); assert.equal(f.posts.length, 0);
+  const other = persistentSurfaceFixture(); addPersistentSlot(other).models = null;
+  other.codex.engineConfiguration = { effectiveModel: 'not-this-account' };
+  assert.doesNotMatch(JSON.stringify([other.panel(), Chat.chatEngineChipView(other.thread, other.codex)]), /not-this-account|Astra/);
+  assert.match(Chat.chatEngineChipView(other.thread, other.codex).title, /모델을 확인할 수 없습니다/);
+});
+
+test('persistent: only known ordinary efforts restore; Talk can update the next ordinary turn after acceptance', async () => {
+  for (const value of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    const f = persistentSurfaceFixture();
+    f.astra.supportedEfforts = [...new Set([value, 'high', 'persistent'])]; f.astra.defaultEffort = value;
+    f.button().props.onclick(); assert.equal((await f.send()).accepted, true);
+    const view = Chat.chatModelView(f.room(), f.codex); assert.equal(view.effort, value);
+    Object.values(f.codex.chatProtocol.runs)[0].status = 'completed';
+    f.bridge.setThreadEffort('fixture', 'high'); f.codex.threadDrafts.fixture = '다음';
+    assert.equal((await f.send()).accepted, true); assert.deepEqual(f.posts.map(post => post.body.effort), ['persistent', 'high']);
+  }
+  const f = persistentSurfaceFixture(); f.astra.supportedEfforts.push('other'); f.thread.effort = 'other';
+  assert.ok(!f.button());
+  const g = persistentSurfaceFixture(); g.thread.effort = 'low'; g.button().props.onclick(); g.astra.defaultEffort = 'high';
+  assert.equal((await g.send()).accepted, false); assert.equal(g.posts.length, 0);
+});
+
+test('persistent: a saved Agent needs a known answer slot and matching live revision, never the shared default by inference', async () => {
+  const profiles = revision => Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: revision }]);
+  for (const existing of [false, true]) {
+    const f = persistentSurfaceFixture(); const slot = addPersistentSlot(f); delete f.thread.engineProfileId;
+    Object.assign(f.thread, { profileEnabled: true, agentProfileId: 'work', ...(existing ? { conversationId: 'native' } : {}) });
+    f.codex.profileEngines = profiles(3);
+    const view = Chat.chatModelView(f.thread, f.codex);
+    assert.ok(!view.persistentAvailable); assert.equal(view.effort, null); assert.equal(view.model, null);
+    assert.deepEqual(Chat.chatModelSendFields(f.thread, view), {});
+    f.thread.engineProfileId = slot.id;
+    const selected = Chat.selectPersistent(f.thread, f.codex), runtime = { profileId: 'work', profileRevision: 3, engineProfileId: slot.id };
+    assert.equal(Chat.chatModelView(f.thread, f.codex).effort, 'low');
+    assert.equal(Chat.chatModelView(selected, f.codex).persistent, true);
+    assert.ok(Chat.persistentRuntimeMatches(selected, runtime, f.codex));
+    assert.ok(!Chat.persistentRuntimeMatches(selected, { ...runtime, engineProfileId: 'codex-default' }, f.codex));
+    assert.ok(!Chat.persistentRuntimeMatches(selected, { ...runtime, profileRevision: 4 }, f.codex));
+    f.codex.profileEngines = profiles(4);
+    assert.ok(Chat.chatModelView(selected, f.codex).blocked);
+  }
+});
+
+test('persistent: a turn request is not a native-turn application signal', () => {
+  const protocol = Chat.createChatProtocolState(); const run = Chat.reduceChatEvent(protocol, envelope('run.started', 1));
+  for (const [index, effortSource] of ['turn-request', 'native-thread', 'native-turn'].entries()) {
+    Chat.reduceChatEvent(protocol, envelope('run.configuration', 2 + index, { configuration: { effort: 'persistent', effortSource } }));
+    assert.deepEqual(Chat.chatRunningSettingsView(run)[2], effortSource === 'native-turn' ? ['지속모드', '적용'] : ['추론 강도', '확인할 수 없음']);
+  }
+});
+
+test('persistent: an admitted run.started before HTTP cannot rearm; an accepted request survives a lost reply without another POST', async () => {
+  for (const lost of [false, true]) for (const override of [false, true]) {
+    const f = persistentSurfaceFixture(), started = Promise.withResolvers(), reply = Promise.withResolvers();
+    f.bridge.setThreadEffort('fixture', 'high'); f.button().props.onclick();
+    f.transport = () => { started.resolve(); return reply.promise; };
+    const sending = f.send(); await started.promise;
+    const { requestId, clientThreadId } = f.posts[0].body;
+    const event = envelope('run.started', 1, {}, { requestId, clientThreadId, conversationId: 'native', runId: 'run-1',
+      answerId: 'native/run-1', engineProfileId: 'codex-default' });
+    const protocol = f.codex.chatProtocol;
+    assert.ok(Chat.canAdmitChatEvent(protocol, f.codex.threads, event));
+    const run = Chat.reduceChatEvent(protocol, event); f.deps.syncProtocolRun(run);
+    assert.equal(protocol.requests[requestId].status, 'accepted');
+    assert.ok(!Chat.persistentEventAccepted(protocol, { ...protocol.requests[requestId], requestId: 'foreign' }, f.thread));
+    if (override) persistentRadios(f)[0].props.onclick();
+    assert.equal(f.button().props['aria-disabled'], 'true'); f.button().props.onclick();
+    if (lost) reply.reject(new Error('synthetic response failure')); else reply.resolve();
+    assert.equal((await sending).accepted, true);
+    assert.equal(f.posts.length, 1, 'neither event acceptance nor HTTP failure retries');
+    assert.equal(f.button().props['aria-pressed'], 'false'); assert.ok(!f.button().props['aria-disabled']);
+    const regular = override ? 'low' : 'high';
+    assert.equal(Chat.chatModelView(f.room(), f.codex).effort, regular);
+    run.status = 'completed'; f.transport = null; f.codex.threadDrafts.fixture = '다음';
+    assert.equal((await f.send()).accepted, true);
+    assert.deepEqual(f.posts.map(post => post.body.effort), ['persistent', regular]);
+  }
+});
+
+test('persistent: switching to an Agent without a confirmed slot permits ordinary picks but never assumes a shared model', async () => {
+  for (const before of ['plain', 'selected', 'cancelled', 'accepted']) {
+    const f = persistentSurfaceFixture();
+    const agent = { id: 'work', name: 'QA', server: true, revision: 3 };
+    f.codex.profileEngines = Chat.profileEngineMap([{ ...agent, engine: 'codex', lifecycle: 'active', activeRevision: 3 }]);
+    if (before !== 'plain') f.button().props.onclick();
+    if (before === 'cancelled') f.bridge.setThreadEffort('fixture', 'high', true);
+    if (before === 'accepted') {
+      await f.send(); Object.values(f.codex.chatProtocol.runs)[0].status = 'completed'; f.codex.threadDrafts.fixture = '다음';
+    }
+    const deps = { ...f.deps, codexAgentProfileChoices: () => [agent], codexAgentProfile: () => agent,
+      normalizeCodexAgentProfileId: id => id, codexThreadAgentProfile: () => agent,
+      fetchJson: async (path, options) => path === '/chat/rooms/agent' ? {} : f.deps.fetchJson(path, options),
+      codexThreadRuntimeConfig: thread => ({ ...runtimeFor(thread), profileId: agent.id, profileRevision: agent.revision }) };
+    const method = (start, end) => surfaceSource.slice(surfaceSource.indexOf(start), surfaceSource.indexOf(end, surfaceSource.indexOf(start)));
+    const bridge = compileFunction('return {' + method('      setThreadAgentProfile(', '      cycleThreadAgentProfile(')
+      + method('      async sendMessage(options', '\n      },\n') + '\n      } };', Object.keys(deps))(...Object.values(deps));
+    bridge.setThreadAgentProfile('fixture', 'work');
+    assert.ok(!f.button()); assert.ok(persistentRadios(f).every(r => !r.props.disabled));
+    const send = () => bridge.sendMessage({ manualOwner: { threadId: 'fixture', binding: 'fixture', roomGeneration: 1 } });
+    if (before === 'selected') assert.equal((await send()).accepted, false, 'a live selection cannot silently downgrade');
+    if (before === 'selected' || before === 'accepted') persistentRadios(f).find(r => r.props.data.effort === 'low').props.onclick();
+    assert.equal((await send()).accepted, true);
+    const body = f.posts.at(-1).body;
+    assert.deepEqual([body.profileId, body.profileRevision, body.engineProfileId, body.model, body.effort],
+      ['work', 3, undefined, undefined, before === 'plain' ? undefined : before === 'cancelled' ? 'high' : 'low']);
+  }
+});
+
+test('persistent: a regular choice made before the first CID follows only its own verified acceptance, in every receipt order', async () => {
+  for (const slot of [false, true]) for (const order of ['http', 'sse', 'sse-lost']) {
+    const f = persistentSurfaceFixture(), start = Promise.withResolvers(), reply = Promise.withResolvers();
+    const profileId = slot ? addPersistentSlot(f).id : 'codex-default';
+    if (slot) f.codex.roomAccountMode = 'on';
+    f.bridge.setThreadEffort('fixture', 'high'); f.button().props.onclick();
+    f.transport = () => { start.resolve(); return reply.promise; };
+    const waiting = f.send(); await start.promise;
+    const { requestId, clientThreadId } = f.posts[0].body;
+    const identity = { requestId, clientThreadId, conversationId: 'native', runId: 'run-1', answerId: 'native/run-1' };
+    const protocol = f.codex.chatProtocol;
+    const started = () => {
+      const event = envelope('run.started', 1, {}, { ...identity, engineProfileId: profileId });
+      assert.ok(Chat.canAdmitChatEvent(protocol, f.codex.threads, event));
+      const run = Chat.reduceChatEvent(protocol, event); f.deps.syncProtocolRun(run); return run;
+    };
+    f.reply = { accepted: true, ...identity, ...(slot ? { engineProfileId: profileId } : {}) };
+    assert.equal(f.room().conversationId, null);
+    for (const effort of ['low', 'high', 'low']) {
+      const radio = () => persistentRadios(f).find(row => row.props.data.effort === effort);
+      radio().props.onclick();
+      assert.equal(radio().props['aria-checked'], 'true'); assert.match(radio().props.class, /effort-selected/);
+      const view = Chat.chatModelView(f.room(), f.codex); assert.equal(view.effort, effort);
+      assert.throws(() => Chat.chatModelSendFields(f.room(), view), /다시 선택/, 'not a second send grant');
+    }
+    let run = order === 'http' ? null : started();
+    if (order === 'sse-lost') reply.reject(new Error('synthetic first HTTP loss')); else reply.resolve();
+    assert.equal((await waiting).accepted, true); run ??= started();
+    assert.equal(f.room().bindingState, 'verified'); assert.equal(f.posts.length, 1);
+    const next = Chat.chatModelView(f.room(), f.codex);
+    assert.equal(next.restore, true); assert.equal(next.effort, 'low');
+    run.status = 'completed'; f.transport = null; f.reply = null; f.codex.threadDrafts.fixture = '다음';
+    assert.equal((await f.send()).accepted, true);
+    assert.deepEqual(f.posts.map(p => p.body.effort), ['persistent', 'low']);
+    assert.equal(f.posts[1].body.conversationId, 'native');
+  }
+});
+
+test('persistent: no pending choice crosses a refused, unconfirmed, unrelated, replaced or unauthenticated first binding', async () => {
+  for (const fault of ['refused', 'lost', 'request', 'missing-client', 'other-client', 'slot', 'account', 'profile', 'model',
+    'request-copy', 'foreign-cid', 'prior-binding', 'missing-proof', 'old-cid', 'wrong-model']) {
+    const f = persistentSurfaceFixture(), start = Promise.withResolvers(), reply = Promise.withResolvers();
+    if (fault === 'old-cid') Object.assign(f.thread, { conversationId: 'prior', bindingState: 'verified', bindingAccountKey: f.codex.codexAccountKey });
+    f.bridge.setThreadEffort('fixture', 'high'); f.button().props.onclick();
+    f.transport = () => { start.resolve(); return reply.promise; };
+    const waiting = f.send(); await start.promise;
+    const { requestId, clientThreadId } = f.posts[0].body;
+    persistentRadios(f)[0].props.onclick();
+    const protocol = f.codex.chatProtocol;
+    const answer = { accepted: true, requestId, clientThreadId, engineId: 'codex', conversationId: 'native', runId: 'run-1', answerId: 'native/run-1' };
+    switch (fault) {
+      case 'refused': Object.assign(answer, { accepted: false, code: 'EFFORT_UNSUPPORTED' }); break;
+      case 'lost': case 'old-cid': break;
+      case 'request': answer.requestId = 'another'; break;
+      case 'missing-client': delete answer.clientThreadId; break;
+      case 'wrong-model': answer.model = 'gpt-6-luna'; break;
+      case 'other-client': answer.clientThreadId = 'another'; break;
+      case 'slot': answer.engineProfileId = 'codex-another'; break;
+      case 'account': f.codex.authStatus.accountId = 'changed'; break;
+      case 'profile': Object.assign(f.room(), { profileEnabled: true, agentProfileId: 'other' }); break;
+      case 'model': f.bridge.setThreadModel('fixture', 'gpt-6-luna'); break;
+      case 'request-copy': protocol.requests[requestId] = { ...protocol.requests[requestId] }; break;
+      case 'foreign-cid': f.codex.threads.push({ id: 'other', conversationId: 'native', messages: [] }); break;
+      case 'prior-binding': f.room().conversationId = 'different'; break;
+      case 'missing-proof': {
+        const forged = { ...answer, localThreadId: 'fixture', submissionOwnerCaptured: true, accountKey: f.codex.codexAccountKey,
+          messages: [], status: 'running', activities: [], artifacts: [], pendingApprovals: [], pendingUserInputs: [], subAgents: [] };
+        protocol.runs[Chat.runKey('native', 'run-1')] = forged;
+        Object.assign(protocol.requests[requestId], { conversationId: 'native', runId: 'run-1', answerId: 'native/run-1', status: 'accepted' });
+        f.deps.syncProtocolRun(forged);
+        break;
+      }
+    }
+    f.reply = answer;
+    if (fault === 'lost' || fault === 'missing-proof') reply.reject(new Error('synthetic loss')); else reply.resolve();
+    const result = await waiting;
+    if (['missing-proof', 'foreign-cid', 'wrong-model', 'missing-client', 'prior-binding', 'old-cid'].includes(fault)) {
+      assert.equal(result.accepted, false, fault);
+      assert.equal(f.room().conversationId, fault === 'prior-binding' ? 'different' : fault === 'old-cid' ? 'prior' : null, fault);
+    }
+    const next = Chat.chatModelView(f.room(), f.codex);
+    assert.ok(!next.restore && !next.persistent && next.blocked, fault);
+    assert.throws(() => Chat.chatModelSendFields(f.room(), next), /다시 선택/, fault);
+    assert.equal(f.posts.length, 1, fault);
+  }
 });

@@ -681,6 +681,7 @@ export function codexRoomAccountCurrent(thread, authStatus, cachedDefaultKey, co
 // account, the same local room binding (the bridge's store keys the room by it).
 export function continueRoomOnAccount(thread, engineProfileId) {
   if (!thread || typeof engineProfileId !== 'string' || !engineProfileId) return thread;
+  invalidatePersistentPick(thread);
   return { ...thread, engineProfileId, conversationId: null, bindingAccountKey: null, bindingState: 'fresh', retainedNativeBinding: null,
     resuming: false, sendError: null, clientBindingId: clientThreadBinding(thread) };
 }
@@ -753,6 +754,8 @@ export function detachNativeThread(thread, savedAccountKey, nonce) {
   };
 }
 export function reconcileNativeThread(thread, authStatus, context = {}) {
+  // A lost account/catalog invalidates this selection even if it later returns.
+  if (thread?.persistentPick) chatModelView(thread, { ...context, auth: authStatus, engineId: chatThreadEngineId(thread, context) });
   if (thread.engineId === 'claude' || thread.engineId === 'antigravity') return thread.retainedNativeBinding?.conversationId
     ? detachNativeThread(thread, null, null) : thread;
   const key = codexRoomAccountKey(thread, authStatus, context); // L1 c18: the room's own engine profile's account
@@ -910,6 +913,10 @@ export function placeBoardIdForChat({ on = false, dockMode = null, view = null, 
 export function buildChatRequest(thread, message, requestId, runtime = {}) {
   // The caller passes submittedDraft.requestProjectTarget, never a live Board
   // or the current thread draft after an await. Absence keeps the old wire shape.
+  if (runtime.effort === 'persistent' && (runtime.engineId !== 'codex' || runtime.model !== ASTRA
+      || persistentPicks.get(thread?.persistentPick)?.phase !== 'selected')) {
+    throw Object.assign(new Error(PERSISTENT_RESELECT), { accepted: false, code: 'PERSISTENT_RESELECT' });
+  }
   const projectTarget = snapshotRequestProjectTarget(runtime.projectTarget);
   const body = { message, requestId, clientThreadId: clientThreadBinding(thread), profileEnabled: thread.profileEnabled === true };
   if (thread.conversationId) body.conversationId = thread.conversationId;
@@ -1234,7 +1241,7 @@ export function chatRunningSettingsView(run) {
   return [
     ['엔진', run.engineId === 'codex' ? 'Codex' : run.engineId === 'claude' ? 'Claude' : run.engineId === 'antigravity' ? ANTIGRAVITY_UI_TEXT.label : unknown],
     ['모델', run.observedTurnSettings?.model || unknown],
-    ['추론 강도', EFFORT_LABELS.find(([id]) => id === run.observedTurnSettings?.effort)?.[1] || run.observedTurnSettings?.effort || unknown],
+    run.observedTurnSettings?.effort === 'persistent' ? ['지속모드', '적용'] : ['추론 강도', EFFORT_LABELS.find(([id]) => id === run.observedTurnSettings?.effort)?.[1] || run.observedTurnSettings?.effort || unknown],
     ['Agent 버전', profile ? `${profile.id} · 버전 ${profile.revision}` : unknown],
     ['도구 제한', ceiling || unknown],
     ...(run.engineId === 'codex' ? [['컴퓨터 조작 정책', policy === 'off' ? '끔' : policy === 'inherit' ? 'Codex 설정 따름' : unknown]] : []),
@@ -1265,7 +1272,10 @@ function localRateLimitFields(run, event, thread) {
 }
 export function acceptChatRequest(state, response, requestId) {
   if (!response?.accepted) return null;
+  if (!matchesPersistentReceipt(state, requestId, response)) return null;
   const run = ensureRun(state, { ...response, requestId: response.requestId || requestId });
+  const pending = pendingPersistentPosts.get(state.requests?.[requestId]);
+  if (pending && response.accepted === true && run) pending.receiptRun ??= run;
   recordRunToolCeiling(run, response.toolCeiling);
   recordRunSettings(run, { profileBinding: response.profileBinding });
   return run;
@@ -1305,6 +1315,7 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
   const engineId = chatEventEngineId(event);
   if (event?.type !== 'chat.event' || event.v !== 2 || !engineIds.includes(engineId)) return null;
   if (!event.streamId || !Number.isSafeInteger(event.seq)) return null;
+  if (!matchesPersistentReceipt(state, event.requestId, event)) return null;
   const previous = state.runs[runKey(event.conversationId, event.runId)];
   if (!runEngineMatches(event, engineId) || !runEngineMatches(previous, engineId)) return null;
   const details = event.details || {};
@@ -1322,6 +1333,8 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
   run.seq = run.streamId === event.streamId ? Math.max(run.seq ?? -1, event.seq) : event.seq;
   run.streamId = event.streamId;
   if (event.event === 'run.started') {
+    const pending = pendingPersistentPosts.get(state.requests?.[event.requestId]);
+    if (pending) pending.receiptRun ??= run;
     recordRunToolCeiling(run, details.toolCeiling);
     recordRunComputerControl(run, details.computerControl);
     recordRunSettings(run, { profileBinding: details.profileBinding });
@@ -1891,10 +1904,15 @@ export function normalizeProfileCatalog(payload) {
       engine: isEngineId(row.engine) ? row.engine : null }];
   });
 }
+// Keep the public engine map shape unchanged. A profile revision is not a slot.
+const storedAgentRevisions = new WeakMap();
 /** AGENT-08: catalog profile id → saved engine, for chatThreadEngineId. */
 export function profileEngineMap(profiles) {
   const map = {};
   for (const profile of Array.isArray(profiles) ? profiles : []) if (isProfileId(profile?.id) && isEngineId(profile.engine)) map[profile.id] = profile.engine;
+  storedAgentRevisions.set(map, new Map((Array.isArray(profiles) ? profiles : [])
+    .filter(profile => profile?.lifecycle === 'active' && Number.isSafeInteger(profile.activeRevision))
+    .map(profile => [profile.id, profile.activeRevision])));
   return map;
 }
 /** The engine saved by the room's selected stored Agent, or null. */
@@ -2693,13 +2711,100 @@ export function chatModelCatalog(engines, engineId = DEFAULT_CHAT_ENGINE_ID) {
 
 /** Korean word for an effort; an unknown value is numbered among the unknown ones of its model. */
 export function chatEffortLabel(value, efforts = []) {
+  if (value === 'persistent') return '지속모드';
   const known = lookup(EFFORT_LABELS, value);
   if (known) return known;
-  const unknown = (Array.isArray(efforts) ? efforts : []).filter(effort => !lookup(EFFORT_LABELS, effort));
+  const unknown = (Array.isArray(efforts) ? efforts : []).filter(effort => effort !== 'persistent' && !lookup(EFFORT_LABELS, effort));
   const index = unknown.indexOf(value);
   return `기타 강도 ${index >= 0 ? index + 1 : unknown.length + 1}`;
 }
 
+const ASTRA = 'gpt-6.3-astra';
+export const PERSISTENT_RESELECT = '지속모드 또는 추론 강도를 다시 선택해 주세요. 확인 전에는 보내지 않습니다.';
+// Only an opaque marker survives a Desk snapshot. Neither an account identity nor
+// a live selection can be restored, copied to a branch, or inferred from effort.
+const persistentPicks = new WeakMap();
+const persistentOffers = new WeakMap();
+// Debouncing login affects the display only. Bind the raw event to this window's
+// protocol and catalog, not a process-wide slot id shared by other windows.
+const catalogSignals = new WeakMap();
+export function observePersistentCatalog(context, engines) {
+  if (!context.chatProtocol) return;
+  const held = chatEngineStatusHeld(context.engines, engines);
+  catalogSignals.set(context.chatProtocol, {
+    heldRow: held ? engineRows(context.engines).find(row => row.id === 'codex') : null,
+    incoming: held ? engines : null,
+  });
+}
+// run.started can accept the request before its HTTP response settles. Keep
+// that interval separate from both the protocol status and the user's pick.
+const pendingPersistentPosts = new WeakMap();
+// Do not let ensureRun's legacy fallback supply missing identity evidence for
+// a pending one-shot send. Other requests keep their existing admission rules.
+function matchesPersistentReceipt(state, requestId, data) {
+  const request = state.requests?.[requestId];
+  const pending = pendingPersistentPosts.get(request);
+  if (!pending) return true;
+  const existing = state.runs[runKey(data.conversationId, data.runId)];
+  return (data.accepted === undefined || data.accepted === true) && data.requestId === pending.requestId && data.clientThreadId === request.clientThreadId
+    && (data.model == null || data.model === ASTRA)
+    && typeof data.conversationId === 'string' && !!data.conversationId.trim() && typeof data.runId === 'string' && !!data.runId.trim()
+    && (!request.conversationId || request.conversationId === data.conversationId) && (!request.runId || request.runId === data.runId)
+    && (!existing || existing.requestId === requestId && existing.clientThreadId === request.clientThreadId)
+    && [data.engineId, data.engine?.id, data.engine?.engineId].every(id => id == null || id === 'codex')
+    && [data.engineProfileId, data.engine?.engineProfileId].every(id => id == null || id === pending.slot);
+}
+const persistentSubmitting = (thread, context) => !!thread?.preparingInput || Object.values(context.chatProtocol?.requests || {})
+  .some(request => requestBelongsToThread(request, thread) && (pendingPersistentPosts.has(request) || ['submitting', 'unconfirmed'].includes(request.status)));
+const unknownAgentSlot = thread => thread?.profileEnabled === true && !identityText(thread.engineProfileId);
+export function invalidatePersistentPick(thread) {
+  persistentPicks.delete(thread?.persistentPick);
+}
+const hasPersistentPick = thread => !!thread?.persistentPick || thread?.effort === 'persistent';
+function persistentScope(thread, context, model, ordinaryReset = false) {
+  const { engines, engineId, connected } = context;
+  if (connected !== true || engineId !== 'codex' || thread?.type !== 'dm' || !localClientThreadId(thread)
+      || nativeBindingHeld(thread) || !model || thread.model && thread.model !== model.id || unknownAgentSlot(thread)) return null;
+  const revision = thread.profileEnabled === true ? storedAgentRevisions.get(context.profileEngines)?.get(thread.agentProfileId) : null;
+  if (thread.profileEnabled === true && (!revision || chatThreadAgentEngineId(thread, context.profileEngines) !== engineId)) return null;
+  // Do not offer a one-shot mode without a verified way to leave it.
+  if (!ordinaryReset && (model.id !== ASTRA || !model.supportedEfforts.includes('persistent')
+      || !lookup(EFFORT_LABELS, model.defaultEffort)
+      || thread.effort && thread.effort !== 'persistent' && (!lookup(EFFORT_LABELS, thread.effort) || !model.supportedEfforts.includes(thread.effort)))) return null;
+  const rows = engineRows(engines).filter(row => row.id === 'codex');
+  const row = rows[0];
+  if (rows.length !== 1 || !Array.isArray(row.profiles)) return null;
+  const id = thread.engineProfileId || CODEX_DEFAULT_PROFILE;
+  const matching = row.profiles.filter(item => item?.id === id);
+  const profile = matching[0];
+  if (matching.length !== 1 || profile.status !== 'available' || profile.auth?.status !== 'signedIn' || profile.auth.method !== 'chatgpt') return null;
+  const shared = id === CODEX_DEFAULT_PROFILE;
+  const source = shared ? row : profile;
+  const signal = catalogSignals.get(context.chatProtocol);
+  if (signal?.heldRow === row) {
+    // Never borrow yesterday's display data during the 1.5 s hold. An owned
+    // slot is independent only if its current evidence is still identical.
+    if (shared) return null;
+    const incoming = engineRows(signal.incoming).filter(entry => entry.id === 'codex');
+    const slots = incoming[0]?.profiles;
+    const matches = Array.isArray(slots) ? slots.filter(entry => entry?.id === id) : [];
+    if (incoming.length !== 1 || matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(profile)) return null;
+  }
+  const version = source.version;
+  if (typeof version !== 'string' || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)
+      || (!ordinaryReset && version.startsWith('0.') && Number(version.split('.')[1]) < 177)
+      || !Array.isArray(source.models) || source.models.filter(entry => entry?.id === model.id).length !== 1) return null;
+  const auth = context.authStatus || context.auth;
+  const account = identityText(profile.auth.account).toLowerCase();
+  if (shared && (row.status !== 'ready' || profile.active !== true || row.profiles.filter(entry => entry?.active).length !== 1
+      || !['chatgpt', 'chatgptAuthTokens'].includes(auth?.authMode) || !account || account !== identityText(auth?.accountEmail).toLowerCase())) return null;
+  if (!shared && profile.owned !== true) return null;
+  const key = codexRoomAccountKey(thread, auth, context);
+  if (!key || thread.bindingAccountKey && thread.bindingAccountKey !== key) return null;
+  return JSON.stringify([thread.id, clientThreadBinding(thread), thread.conversationId || null, id, key, account, version, model.id,
+    model.defaultEffort, revision ? thread.agentProfileId : null, revision]);
+}
+const modelViewContext = (thread, context = {}) => ({ ...context, engineId: chatThreadEngineId(thread, context) });
 /**
  * The room's model and effort as the panel shows them and /chat/send carries them.
  * With a list: the room's model when it is listed, else the default one, which is
@@ -2708,31 +2813,188 @@ export function chatEffortLabel(value, efforts = []) {
  * the model's default effort. Without a list: '기본 모델' and the common effort
  * picks, as before the list existed.
  */
-export function chatModelView(thread, { engineId = DEFAULT_CHAT_ENGINE_ID, engines = null, auth = null, engineConfiguration = null } = {}) {
+export function chatModelView(thread, context = {}) {
+  const { engineId = chatThreadEngineId(thread, context), engines = null, auth = null, engineConfiguration = null } = context;
   const choice = chatEngineChoices(engines, auth).find(row => row.id === engineId) || null;
-  const models = chatModelCatalog(engines, engineId);
-  if (!models) {
-    const effortChoices = chatEffortChoices(choice);
-    return { listed: false, models: null, model: null, defaultModel: null, modelChoices: [],
-      effortChoices, effort: effortChoices.length ? chatEffortValue(thread?.effort) : null };
-  }
-  const launched = typeof engineConfiguration?.effectiveModel === 'string' ? engineConfiguration.effectiveModel.trim() : '';
-  const defaultModel = models.find(row => row.id === launched) || models.find(row => row.isDefault) || null;
-  const model = models.find(row => row.id === thread?.model) || defaultModel;
-  const efforts = model ? model.supportedEfforts : [];
-  return {
-    listed: true, models, model, defaultModel,
-    modelChoices: [
+  const slotId = engineId === 'codex' && codexSlotId(thread?.engineProfileId);
+  // The Agent summary identifies an engine, not its saved answer account.
+  // Do not advertise a shared catalog or send its default effort on that basis.
+  const unknownSlot = engineId === 'codex' && unknownAgentSlot(thread);
+  const models = unknownSlot ? null : slotId ? chatModelCatalog([{ id: engineId, models: codexSlotProfile(slotId, context)?.models }], engineId)
+    : chatModelCatalog(engines, engineId);
+  const launched = !slotId && typeof engineConfiguration?.effectiveModel === 'string' ? engineConfiguration.effectiveModel.trim() : '';
+  const defaultModel = models?.find(row => row.id === launched) || models?.find(row => row.isDefault) || null;
+  const model = models?.find(row => row.id === thread?.model) || defaultModel;
+  const efforts = (model?.supportedEfforts || []).filter(value => value !== 'persistent');
+  const effortChoices = !models ? chatEffortChoices(choice)
+    : efforts.map(value => ({ value, label: chatEffortLabel(value, efforts), isDefault: value === model.defaultEffort }));
+  const ordinary = !models ? (effortChoices.length ? chatEffortValue(thread?.effort) : null)
+    : efforts.includes(thread?.effort) ? thread.effort : efforts.includes(model?.defaultEffort) ? model.defaultEffort : null;
+  const effective = { ...context, engineId };
+  const scope = persistentScope(thread, effective, model);
+  const pick = persistentPicks.get(thread?.persistentPick);
+  const expected = pick?.explicitReset ? persistentScope(thread, effective, model, true)
+    : pick?.phase === 'submitting' && !pick.conversationId && (!thread.conversationId || thread.conversationId === pick.firstRun?.conversationId)
+      ? persistentScope({ ...thread, conversationId: null }, effective, model) : scope;
+  if (pick && (!expected || pick.scope !== expected || pick.effort !== ordinary)) invalidatePersistentPick(thread);
+  const valid = persistentPicks.get(thread?.persistentPick);
+  const persistent = valid?.phase === 'selected';
+  const restore = valid?.phase === 'restore' && !!ordinary;
+  const blocked = hasPersistentPick(thread) ? !persistent && !restore : !ordinary && model?.defaultEffort === 'persistent';
+  const effortUnavailable = !unknownSlot && hasPersistentPick(thread) && (!persistentScope(thread, effective, model, true)
+    || !efforts.some(value => lookup(EFFORT_LABELS, value)));
+  const view = {
+    listed: !!models, models, model, defaultModel,
+    ...(effortUnavailable ? { effortUnavailable: true } : {}),
+    ...(!models && (slotId || unknownSlot) ? { accountModelUnknown: true } : {}),
+    ...(scope && persistentSubmitting(thread, context) ? { submitting: true } : {}),
+    modelChoices: !models ? [] : [
       ...(defaultModel ? [] : [{ value: null, id: null, label: '기본 모델', note: '계정 기본값', selected: !model }]),
       ...models.map(row => ({ value: row === defaultModel ? null : row.id, id: row.id, label: row.displayName,
         note: row === defaultModel ? '기본' : null, selected: row === model })),
     ],
-    effortChoices: efforts.map(value => ({ value, label: chatEffortLabel(value, efforts), isDefault: value === model.defaultEffort })),
-    effort: efforts.includes(thread?.effort) ? thread.effort : model?.defaultEffort ?? null,
+    effortChoices: hasPersistentPick(thread) && models ? effortChoices.filter(item => lookup(EFFORT_LABELS, item.value)) : effortChoices,
+    // Show the explicit next effort while keeping dispatch blocked until receipt.
+    effort: persistent || (blocked && !valid?.nextEffort) ? null : ordinary,
+    ...(scope ? { persistentAvailable: true } : engineId === 'codex' && thread?.type === 'dm' && model?.id === ASTRA
+      ? { persistentUnavailable: true } : {}), ...(persistent ? { persistent } : {}),
+    ...(restore ? { restore } : {}), ...(blocked ? { blocked } : {}),
+  };
+  // An old panel must not apply its choice to a different signed-in account.
+  if (scope && !view.submitting) persistentOffers.set(view, { scope, thread, signal: catalogSignals.get(context.chatProtocol),
+    phase: valid?.phase, effort: ordinary });
+  return view;
+}
+export function selectPersistent(thread, context, offer = null) {
+  const current = modelViewContext(thread, context);
+  const shown = persistentOffers.get(offer);
+  if (persistentSubmitting(thread, context) || (offer && (!shown || shown.thread !== thread
+      || shown.signal !== catalogSignals.get(context.chatProtocol) || shown.phase !== persistentPicks.get(thread.persistentPick)?.phase))) return thread;
+  if (offer) persistentOffers.delete(offer);
+  invalidatePersistentPick(thread);
+  const { persistentPick, ...base } = thread;
+  if (base.effort === 'persistent') base.effort = null;
+  const view = chatModelView(base, current);
+  const scope = persistentScope(base, current, view.model);
+  if (!scope || (offer && (shown.scope !== scope || shown.effort !== view.effort))) return { ...thread, persistentPick: {}, sendError: PERSISTENT_RESELECT };
+  const marker = {};
+  persistentPicks.set(marker, { scope, phase: 'selected', effort: view.effort });
+  return { ...base, persistentPick: marker, sendError: null };
+}
+// The selection is spent synchronously before dispatch. Restore the previous
+// ordinary effort only on confirmed acceptance in the same account and room.
+export function consumePersistent(thread, context, request) {
+  const current = modelViewContext(thread, context);
+  if (!chatModelView(thread, current).persistent) return null;
+  const pick = persistentPicks.get(thread.persistentPick);
+  const pending = { ...pick, phase: 'submitting', conversationId: thread.conversationId,
+    request, requestId: request?.requestId, accountKey: request?.accountKey, slot: thread.engineProfileId || CODEX_DEFAULT_PROFILE };
+  persistentPicks.set(thread.persistentPick, pending);
+  if (request) pendingPersistentPosts.set(request, pending);
+  return accepted => {
+    if (!accepted || accepted.persistentPick !== thread.persistentPick || !pick.effort || persistentPicks.get(thread.persistentPick) !== pending) return;
+    if (!pending.conversationId && (!pending.firstRun || pending.firstRun.conversationId !== accepted.conversationId
+        || !canResumeNativeThread(accepted, context.authStatus, context))) {
+      invalidatePersistentPick(accepted);
+      return;
+    }
+    const next = modelViewContext(accepted, context);
+    const view = chatModelView(accepted, next);
+    const scope = persistentScope(accepted, next, view.model);
+    if (scope && persistentPicks.get(thread.persistentPick) === pending
+        && persistentScope({ ...accepted, conversationId: thread.conversationId }, next, view.model) === pick.scope) {
+      persistentPicks.set(accepted.persistentPick, { ...pick, scope, phase: 'restore', effort: pending.effort,
+        ...(pending.nextEffort ? { explicitReset: true } : {}) });
+    }
   };
 }
-const modelViewContext = (thread, context = {}) => ({ ...context,
-  engineId: chatThreadEngineId(thread, { recentEngineId: context.recentEngineId ?? null, engines: context.engines ?? null }) });
+// Only the registered first run may introduce a CID. Check the *previous*
+// binding before syncProtocolRun replaces it, including SSE-before-HTTP.
+export function observePersistentBinding(thread, run, context) {
+  const pending = persistentPicks.get(thread?.persistentPick);
+  if (pending?.phase !== 'submitting' || pending.conversationId) return;
+  const { request, requestId, accountKey, firstRun } = pending;
+  const protocol = context.chatProtocol;
+  const slot = thread.engineProfileId || CODEX_DEFAULT_PROFILE;
+  const matches = pending.receiptRun === run && pendingPersistentPosts.get(request) === pending && protocol?.requests[requestId] === request
+    && slot === pending.slot && !nativeBindingHeld(thread) && !thread.retainedNativeBinding
+    && (!thread.bindingAccountKey || thread.bindingAccountKey === codexRoomAccountKey(thread, context.authStatus, context))
+    && request.status === 'accepted' && request.requestId === requestId && run.requestId === requestId
+    && request.localThreadId === thread.id && run.localThreadId === thread.id && request.clientThreadId === clientThreadBinding(thread)
+    && run.clientThreadId === request.clientThreadId && run.submissionOwnerCaptured === true
+    && request.accountKey === accountKey && run.accountKey === accountKey && !run.boardMember
+    && (!run.engineId || run.engineId === 'codex') && (!run.engineProfileId || run.engineProfileId === slot)
+    && (!run.pinnedProfile || (thread.profileEnabled === true && run.pinnedProfile.profileId === thread.agentProfileId
+      && run.pinnedProfile.revision === storedAgentRevisions.get(context.profileEngines)?.get(thread.agentProfileId)))
+    && run.conversationId && run.conversationId === request.conversationId && run.runId && request.runId === run.runId
+    && request.answerId === run.answerId && protocol.runs[runKey(run.conversationId, run.runId)] === run
+    && (firstRun ? firstRun === run && thread.conversationId === run.conversationId : !thread.conversationId)
+    && !context.threads.some(other => other.id !== thread.id && other.conversationId === run.conversationId);
+  if (!matches) {
+    invalidatePersistentPick(thread);
+    // A contradictory first receipt is not permission to replace an existing
+    // binding or submit again. Leave the original CID and draft handling alone.
+    if (run.requestId === requestId && protocol?.requests[requestId] === request) request.status = 'unconfirmed';
+    return false;
+  }
+  pending.firstRun = run;
+  return true;
+}
+export function finishPersistentPost(request) {
+  pendingPersistentPosts.delete(request);
+}
+// A late transport failure cannot revoke an independently correlated SSE receipt.
+export function persistentEventAccepted(protocol, request, thread) {
+  const run = request.runId && protocol.runs[runKey(request.conversationId, request.runId)];
+  return pendingPersistentPosts.get(request)?.receiptRun === run && request.status === 'accepted'
+    && run?.submissionOwnerCaptured === true && run.engineId === 'codex'
+    && run.requestId === request.requestId && run.localThreadId === thread.id && run.clientThreadId === clientThreadBinding(thread)
+    && run.conversationId === request.conversationId && run.runId === request.runId && run.answerId === request.answerId
+    && (!run.engineProfileId || run.engineProfileId === (thread.engineProfileId || CODEX_DEFAULT_PROFILE));
+}
+// A cancelled or already spent selection is ordinary. When switching to an
+// Agent whose slot is not yet known, use that Agent's regular send path, not
+// the old account's reset contract. Live and unconfirmed picks still block.
+export function persistentAgentChange(thread, profileId) {
+  if (!thread.persistentPick || thread.agentProfileId === profileId) return {};
+  const ordinary = persistentPicks.get(thread.persistentPick)?.phase === 'restore';
+  invalidatePersistentPick(thread);
+  return ordinary && profileId && !thread.engineProfileId ? { persistentPick: null } : {};
+}
+export function persistentRuntimeMatches(thread, runtime, context) {
+  if (!thread?.persistentPick) return true;
+  const revision = storedAgentRevisions.get(context.profileEngines)?.get(thread.agentProfileId);
+  return (runtime.engineProfileId || null) === (thread.engineProfileId || null)
+    && (thread.profileEnabled === true ? !!revision && runtime.profileId === thread.agentProfileId && runtime.profileRevision === revision : !runtime.profileId);
+}
+export function chatAfterEffortPick(thread, value, context) {
+  if (value === 'persistent') return thread; // never a Talk, Agent or ordinary effort choice
+  const effort = chatEffortPick(thread, value, context);
+  if (!hasPersistentPick(thread)) return { ...thread, effort };
+  if (unknownAgentSlot(thread) && (effort || value === null)) {
+    invalidatePersistentPick(thread);
+    return { ...thread, persistentPick: null, effort, sendError: null };
+  }
+  const view = chatModelView(thread, modelViewContext(thread, context));
+  const scope = persistentScope(thread, modelViewContext(thread, context), view.model, true);
+  if (!scope || !lookup(EFFORT_LABELS, effort)) {
+    invalidatePersistentPick(thread);
+    return { ...thread, sendError: PERSISTENT_RESELECT };
+  }
+  const pending = persistentPicks.get(thread.persistentPick);
+  if (pending?.phase === 'submitting' && (pending.conversationId || null) === (thread.conversationId || null)
+      && pendingPersistentPosts.has(pending.request) && pending.scope === scope) {
+    // Do not mint a separate, unbound reset. The original request owns the
+    // transition to its first verified CID, or invalidates it on refusal.
+    pending.effort = effort;
+    pending.nextEffort = true;
+    return { ...thread, effort, sendError: null };
+  }
+  invalidatePersistentPick(thread);
+  const marker = {};
+  persistentPicks.set(marker, { scope, phase: 'restore', effort, explicitReset: true });
+  return { ...thread, persistentPick: marker, effort, nameModelNext: true, sendError: null };
+}
 /** A model pick from the panel: null for the default model, the id for another listed one, undefined when not offered. */
 export function chatModelPick(thread, value, context = {}) {
   const option = chatModelView(thread, modelViewContext(thread, context)).modelChoices.find(row => row.value === value);
@@ -2750,6 +3012,13 @@ export function chatEffortPick(thread, value, context = {}) {
  * after a refusal (nameModelNext), so the effort is checked against that model.
  */
 export function chatModelSendFields(thread, view) {
+  const phase = persistentPicks.get(thread?.persistentPick)?.phase;
+  if (view?.blocked || view?.effort === 'persistent' || (view?.persistent && phase !== 'selected')
+      || (view?.restore && phase !== 'restore') || (hasPersistentPick(thread) && !(view?.persistent || view?.restore))) {
+    throw Object.assign(new Error(PERSISTENT_RESELECT), { accepted: false, code: 'PERSISTENT_RESELECT' });
+  }
+  if (view?.persistent) return { model: ASTRA, effort: 'persistent' };
+  if (view?.restore) return { model: view.model.id, effort: view.effort };
   if (!view?.listed) return view?.effort ? { effort: view.effort } : {};
   const fields = {};
   const sentOther = !!thread?.conversationId && typeof thread.sentModel === 'string' && thread.sentModel !== view.model?.id;
@@ -2806,20 +3075,21 @@ export function createEngineStatusDebouncer({ current, apply, delayMs = ENGINE_L
 
 const shortModelName = name => { const chars = Array.from(name); return chars.length > 14 ? `${chars.slice(0, 13).join('')}…` : name; };
 /** Header chip and room badge: the engine name, the model (short) when listed, plus the effort when one is chosen. */
-export function chatEngineChipView(thread, { recentEngineId = null, engines = null, auth = null, engineConfiguration = null } = {}) {
-  const engineId = chatThreadEngineId(thread, { recentEngineId, engines });
+export function chatEngineChipView(thread, context = {}) {
+  const { engines = null, auth = null, engineConfiguration = null } = context;
+  const engineId = chatThreadEngineId(thread, context);
   const choice = chatEngineChoices(engines, auth).find(row => row.id === engineId) || { id: engineId, label: engineId, account: null, capabilities: [] };
   const locked = chatThreadEngineLocked(thread);
-  const view = chatModelView(thread, { engineId, engines, auth, engineConfiguration });
-  const effort = view.effortChoices.find(row => row.value && row.value === thread?.effort) || null;
+  const view = chatModelView(thread, { ...context, engineId });
+  const effort = view.persistent ? { label: '지속모드' } : view.blocked ? null : view.effortChoices.find(row => row.value && row.value === thread?.effort) || null;
   const model = view.listed ? view.model : null;
   const effective = view.listed ? view.effortChoices.find(row => row.value === view.effort) || null : effort;
   return {
-    engineId, label: choice.label, locked,
+    engineId, label: choice.label, locked, ...(view.persistent ? { persistent: true } : {}),
     text: [choice.label, model ? shortModelName(model.displayName) : null, effort?.label].filter(Boolean).join(' · '),
-    title: [`AI 엔진 ${choice.label}`, choice.account, locked ? '이 대화에 고정' : '새 대화에 사용',
-      !view.listed ? chatModelLabel(engineConfiguration) : model ? `모델 ${model.displayName}${model === view.defaultModel ? ' (기본)' : ''}` : '기본 모델',
-      effective ? `추론 강도 ${effective.label}` : null].filter(Boolean).join(' · '),
+    title: [`AI 엔진 ${choice.label}`, view.accountModelUnknown || codexSlotId(thread?.engineProfileId) ? null : choice.account, locked ? '이 대화에 고정' : '새 대화에 사용',
+      view.accountModelUnknown ? '이 계정의 모델을 확인할 수 없습니다.' : !view.listed ? chatModelLabel(engineConfiguration) : model ? `모델 ${model.displayName}${model === view.defaultModel ? ' (기본)' : ''}` : '기본 모델',
+      view.persistent ? '이번 요청만 지속모드' : view.blocked ? PERSISTENT_RESELECT : effective ? `추론 강도 ${effective.label}` : null].filter(Boolean).join(' · '),
   };
 }
 
@@ -4382,7 +4652,7 @@ export function longAnswerView(text, limits = LONG_ANSWER_LIMITS) {
 // record is still over maxBytes, the largest room fields go first (messages, then other non-identity fields) so the Cards are always saved.
 export const DESK_RECORD_MAX_BYTES = 256 * 1024;
 const DESK_ROOM_IDENTITY_KEYS = new Set(['id', 'type', 'title', 'engineId', 'engineProfileId', 'localConversationId', 'conversationId', 'clientBindingId',
-  'bindingAccountKey', 'bindingState', 'retainedNativeBinding', 'projectId', 'project', 'routing', 'createdAt', 'updatedAt', 'model', 'name']);
+  'bindingAccountKey', 'bindingState', 'retainedNativeBinding', 'projectId', 'project', 'routing', 'createdAt', 'updatedAt', 'model', 'name', 'persistentPick']);
 const utf8Bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
 export function compactDeskChatForRecord(snapshot, { bridgeBacked = false, maxBytes = DESK_RECORD_MAX_BYTES } = {}) {
   const threads = snapshot?.chat?.threads;

@@ -667,7 +667,7 @@
       ...(thread?.engineId ? { engineId: thread.engineId } : {}),
       ...(thread?.engineProfileId ? { engineProfileId: thread.engineProfileId } : {}),
       ...(thread?.model ? { model: thread.model } : {}),
-      ...(thread?.effort ? { effort: thread.effort } : {}),
+      ...(thread?.effort && thread.effort !== 'persistent' ? { effort: thread.effort } : {}),
       // Stored Agents run from their saved revision; the bridge composes the instructions.
       ...(profile.server === true ? { profileId: profile.id, ...(Number.isSafeInteger(profile.revision) ? { profileRevision: profile.revision } : {}) } : {}),
     };
@@ -30968,7 +30968,7 @@
       // The room's AI engine (SUB-07): a badge in the room list, a header chip
       // that opens the engine/model/effort panel, and the new-room choices.
       const engineContext = { recentEngineId: codex.recentEngineId, engines: codex.engines, profileEngines: codex.profileEngines,
-        auth: codex.authStatus, engineConfiguration: codex.engineConfiguration };
+        auth: codex.authStatus, connected: codex.connected, chatProtocol: codex.chatProtocol, engineConfiguration: codex.engineConfiguration };
       const antigravityFocusOn = Array.isArray(codex.engines) && codex.engines.some((row) => row?.id === 'antigravity'); // EGDESK_ENGINE_ANTIGRAVITY (default off)
       const renderEngineBadge = (thread) => {
         const view = ChatState.chatEngineChipView(thread, engineContext);
@@ -30986,7 +30986,7 @@
             ev.stopPropagation();
             codexBridge.toggleEngineMenu(thread.id, ev.currentTarget);
           },
-        }, el('span', { class: 'egd-codex-engine-chip-text' }, thread.type === 'dm' ? 'AI 설정' : view.text), deskIcon('chevron', 'egd-codex-engine-chip-icon'));
+        }, el('span', { class: 'egd-codex-engine-chip-text' }, view.persistent ? '∞ 지속모드' : thread.type === 'dm' ? 'AI 설정' : view.text), deskIcon('chevron', 'egd-codex-engine-chip-icon'));
         if (typeof progressiveDisclosureMarkEngineChip === 'function') progressiveDisclosureMarkEngineChip(engineChip, thread, codex); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
         if (typeof firstRunCalmMarkEngineChip === 'function') firstRunCalmMarkEngineChip(engineChip, thread, codex); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
         return typeof talkFxPaint === 'function' ? talkFxPaint(engineChip, `settings/${thread.id}`) : engineChip; // V9-TALKFX: marked once after a talk-made change (look on only)
@@ -31072,7 +31072,7 @@
         // The account's models when the bridge lists them; each model offers only its own efforts.
         const modelView = ChatState.chatModelView(thread, { ...engineContext, engineId });
         const runningSettings = ChatState.nativeBindingHeld(thread) ? null : ChatState.chatRunningSettingsView(codexCurrentRun(thread));
-        const effort = modelView.effort;
+        const effort = modelView.effortUnavailable || (modelView.blocked && modelView.effort == null) ? undefined : modelView.effort;
         const effortChoices = modelView.effortChoices;
         const modelSection = modelView.listed
           ? bindEngineRadioGroup(el('div', { class: 'egd-codex-engine-models', role: 'radiogroup', 'aria-label': '모델', data: { testid: 'chat-engine-models' } },
@@ -31081,13 +31081,16 @@
               class: `egd-codex-engine-model-choice${option.selected ? ' egd-codex-engine-model-choice-selected' : ''}`,
               role: 'radio', 'aria-checked': option.selected ? 'true' : 'false',
               title: option.note ? `${option.label} · ${option.note}` : option.label,
-              data: { testid: 'chat-engine-model', model: option.id || 'default', ...(antigravityFocusOn ? { focusKey: `engine-model:${option.id || 'default'}` } : {}) },
+              data: { testid: 'chat-engine-model', model: option.id || 'default',
+                ...(!antigravityFocusOn && engineId === 'codex' ? { focusKey: `engine-model:${thread.id}:${option.id || 'default'}` } : {}),
+                ...(antigravityFocusOn ? { focusKey: `engine-model:${option.id || 'default'}` } : {}) },
               onclick: () => codexBridge.setThreadModel(thread.id, option.value),
             },
             el('span', { class: 'egd-codex-engine-model-name' }, option.label),
             option.note ? el('span', { class: 'egd-codex-engine-model-note' }, option.note) : null,
             option.selected ? deskIcon('check', 'egd-codex-engine-model-check') : null))), 'model', `chat-engine-models:${thread.id}`, false)
-          : el('div', { class: 'egd-codex-engine-model' }, ChatState.chatModelLabel(engineId === 'codex' ? codex.engineConfiguration : null));
+          : el('div', { class: 'egd-codex-engine-model' }, modelView.accountModelUnknown
+            ? '이 계정의 모델을 확인할 수 없습니다.' : ChatState.chatModelLabel(engineId === 'codex' ? codex.engineConfiguration : null));
         const effortColumns = effortChoices.length <= 4 ? effortChoices.length : effortChoices.length <= 6 ? 3 : 4;
         // D3: a room that has started keeps its engine; switching means a new room.
         const engineSection = ChatState.chatThreadEngineLocked(thread)
@@ -31108,9 +31111,16 @@
             ...(antigravityEngineOn ? { type: 'button' } : {}),
             class: `egd-codex-engine-effort${option.value === effort ? ' egd-codex-engine-effort-selected' : ''}`,
             role: 'radio', 'aria-checked': option.value === effort ? 'true' : 'false',
+            ...(modelView.effortUnavailable ? { disabled: 'true', 'aria-disabled': 'true' } : {}),
             title: option.isDefault ? `${option.label} · 이 모델의 기본 강도` : null,
-            data: { testid: 'chat-engine-effort', effort: option.value || 'default', ...(antigravityFocusOn ? { focusKey: `engine-effort:${option.value || 'default'}` } : {}) },
-            onclick: () => codexBridge.setThreadEffort(thread.id, option.value),
+            data: { testid: 'chat-engine-effort', effort: option.value || 'default',
+              ...(!antigravityFocusOn && engineId === 'codex' ? { focusKey: `engine-effort:${thread.id}:${option.value || 'default'}` } : {}),
+              ...(antigravityFocusOn ? { focusKey: `engine-effort:${option.value || 'default'}` } : {}) },
+            onclick: () => {
+              if (modelView.effortUnavailable) return;
+              if (thread.persistentPick || thread.effort === 'persistent') codexBridge.setThreadEffort(thread.id, option.value, true);
+              else codexBridge.setThreadEffort(thread.id, option.value);
+            },
           }, option.label))), 'effort', `chat-engine-efforts:${thread.id}`, false) : null;
         return el('div', {
           class: 'egd-codex-engine-panel', role: 'dialog', 'aria-label': 'AI 엔진 설정',
@@ -31130,7 +31140,19 @@
         modelSection,
         effortChoices.length ? el('div', { class: 'egd-codex-engine-section-label' }, '추론 강도') : null,
         effortGroup,
-        effortChoices.length || modelView.listed ? el('p', { class: 'egd-codex-engine-hint' }, '이 설정은 다음에 보낼 때 사용하며, 진행 중인 실행은 바꾸지 않습니다.') : null,
+        modelView.persistentAvailable ? el('button', {
+          type: 'button', class: 'egd-codex-engine-effort' + (modelView.persistent ? ' egd-codex-engine-effort-selected' : ''),
+          'aria-pressed': modelView.persistent ? 'true' : 'false', 'aria-disabled': modelView.submitting ? 'true' : null,
+          data: { testid: 'chat-engine-persistent', focusKey: 'engine-persistent:' + thread.id },
+          title: '이번 요청에만 적용합니다. 추론 강도를 선택하면 해제됩니다.',
+          onclick: () => { if (!modelView.submitting) codexBridge.setThreadPersistent(thread.id, modelView); },
+        }, '∞ 지속모드') : null,
+        effortChoices.length || modelView.listed || modelView.blocked ? el('p', { class: 'egd-codex-engine-hint' },
+          [modelView.effortUnavailable ? '계정과 모델의 지원 강도를 확인한 뒤 다시 선택해 주세요. 확인 전에는 보내지 않습니다.'
+            : modelView.blocked && !modelView.submitting ? (modelView.persistentAvailable ? ChatState.PERSISTENT_RESELECT : '추론 강도를 다시 선택해 주세요.')
+            : modelView.persistentUnavailable ? '이 계정에서 지속모드 지원을 확인할 수 없습니다.' : null,
+            modelView.persistentAvailable ? '지속모드는 다음 요청 한 번에만 적용되며 사용량이 빠르게 늘 수 있습니다. 추론 강도를 선택하면 해제됩니다.'
+              : '이 설정은 다음에 보낼 때 사용하며, 진행 중인 실행은 바꾸지 않습니다.'].filter(Boolean).join(' ')) : null,
         thread.type === 'dm' && !ChatState.chatThreadEngineLocked(thread) ? renderStatelessStart(thread) : null);
       };
 
@@ -33373,7 +33395,9 @@
       if (!run) return;
       const threadId = run.localThreadId || state.codex.threads.find(thread => ChatState.clientThreadBinding(thread) === run.clientThreadId || thread.conversationId === run.conversationId)?.id;
       if (!threadId || !getCodexThreadById(state.codex, threadId)) return;
-      if (ChatState.nativeBindingHeld(getCodexThreadById(state.codex, threadId))) return;
+      const previous = getCodexThreadById(state.codex, threadId);
+      if (ChatState.nativeBindingHeld(previous)) return;
+      if (previous.persistentPick && ChatState.observePersistentBinding(previous, run, state.codex) === false) return;
       run.localThreadId = threadId;
       const liveRevision = liveEvent ? ++state.codex.liveRevision : null;
       // CHAT-10: a Board member's answer shows in the room but never rebinds the room's own conversation.
@@ -34726,6 +34750,7 @@
       if (event?.type?.startsWith('assistant-')) return;
       switch (event.type) {
         case 'engine.status':
+          ChatState.observePersistentCatalog(state.codex, event.engines);
           // Codex login flicker may be held; Claude availability/account changes may not.
           if (Array.isArray(event.engines)) {
             const codexRows = (state.codex.engines || []).filter(row => row.id !== 'claude');
@@ -36861,6 +36886,7 @@
         const profile = codexAgentProfile(normalizedProfileId);
         updateThreadById(threadId, (thread) => ({
           ...thread,
+          ...ChatState.persistentAgentChange(thread, profileId ? normalizedProfileId : null),
           profileEnabled: !!profileId,
           agentProfileId: profileId ? normalizedProfileId : null,
           toolMode: profileId ? profile.toolMode : null,
@@ -37032,8 +37058,10 @@
         // Keep selected sources/references intact; never relabel a capture.
         // u1: a room that still has its default name ("Codex 1") is named for the engine that will answer ("Claude 1")
         const engineLabel = ChatState.chatEngineChoices(state.codex.engines, state.codex.authStatus).find((choice) => choice.id === engineId)?.label;
+        if (ChatState.chatThreadEngineId(thread, state.codex) !== engineId) ChatState.invalidatePersistentPick(thread);
         updateThreadById(threadId, (current) => ({ ...current, engineId,
-          ...(ChatState.chatThreadEngineId(current, state.codex) !== engineId ? { engineProfileId: null } : {}),
+          ...(ChatState.chatThreadEngineId(current, state.codex) !== engineId ? { engineProfileId: null,
+            ...(current.persistentPick || current.effort === 'persistent' ? { persistentPick: null, effort: null, model: null } : {}) } : {}),
           ...(typeof relabelRoomPatch === 'function' ? relabelRoomPatch(current, engineLabel) : {}) }));
         // Round k 2nd lane (L83, EGDESK_REMEMBER_ENGINE): the person's own pick is also the next new room's default (kept in the Desk record's chat.recentEngineId).
         if (Array.isArray(state.codex.chatCapabilities) && state.codex.chatCapabilities.includes('remember-engine')) state.codex.recentEngineId = engineId;
@@ -37046,12 +37074,22 @@
         if (!thread) return;
         const pick = ChatState.chatModelPick(thread, model, { ...state.codex, auth: state.codex.authStatus });
         if (pick === undefined) return;
+        if ((thread.model || null) !== pick) ChatState.invalidatePersistentPick(thread);
         updateThreadById(threadId, (current) => ({ ...current, model: pick, effort: (current.model || null) === pick ? current.effort : null }));
         emit();
       },
-      setThreadEffort(threadId, effort) {
-        if (!getCodexThreadById(state.codex, threadId)) return;
-        updateThreadById(threadId, (current) => ({ ...current, effort: ChatState.chatEffortPick(current, effort, { ...state.codex, auth: state.codex.authStatus }) }));
+      setThreadPersistent(threadId, offer) {
+        if (!offer || !getCodexThreadById(state.codex, threadId)) return;
+        updateThreadById(threadId, current => ChatState.selectPersistent(current, state.codex, offer));
+        emit();
+      },
+      setThreadEffort(threadId, effort, explicit = false) {
+        const thread = getCodexThreadById(state.codex, threadId);
+        if (!thread) return;
+        // A delayed Talk response must not displace a live or invalid selection.
+        // After confirmed acceptance the room is ordinary again, including Talk.
+        if (!explicit && (thread.persistentPick || thread.effort === 'persistent') && !ChatState.chatModelView(thread, state.codex).restore) return;
+        updateThreadById(threadId, current => ChatState.chatAfterEffortPick(current, effort, { ...state.codex, auth: state.codex.authStatus }));
         emit();
       },
       continueInNewThread(threadId) {
@@ -37108,7 +37146,7 @@
         });
         // CHAT-10: the members' Agent links (faces) follow the fork.
         if (source.participantAgents) target.participantAgents = { ...source.participantAgents };
-        if (source.effort) target.effort = source.effort;
+        if (source.effort && source.effort !== 'persistent') target.effort = source.effort;
         if (source.model) target.model = source.model;
         if (source.sentModel) target.sentModel = source.sentModel;
         const body = ChatState.buildChatForkRequest(source, ChatState.clientThreadBinding(target), fromTurnId, source.engineId);
@@ -37850,8 +37888,8 @@
       // NEXT request. Cost: one decision call before a DM send that has another Board to name (not asked otherwise). A pick becomes this request's run project through the same verified
       // per-request target the panel sets; none, unsure, a failure or a timeout sends exactly as before. Nothing here opens a blocked room.
       async runProjectTalkSend(options = {}) {
-        const done = { ...options, runProjectTalkDone: true };
         const thread = getActiveCodexThread(state.codex);
+        const done = { ...options, runProjectTalkDone: true, initialPersistentPick: thread?.persistentPick };
         const Talk = runProjectTalkModule(), talk = runProjectTalkController();
         if (!thread || !Talk || !talk) return this.sendMessage(done);
         const threadId = thread.id;
@@ -38064,6 +38102,16 @@
         }
         if (!activeThread || ChatState.nativeBindingHeld(activeThread) || !content || threadBusy(activeThread) || !ChatState.chatThreadReadiness(activeThread, state.codex).ready
             || (activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, state.codex.authStatus, state.codex))) return;
+        // A selected mode belongs to one manual composer send, never a retry,
+        // memo, Board fan-out, or an earlier press still preparing its inputs.
+        const persistentSendCurrent = () => {
+          const current = getCodexThreadById(state.codex, activeThread.id);
+          if ((Object.hasOwn(options, 'initialPersistentPick') && options.initialPersistentPick !== activeThread.persistentPick)
+              || current?.persistentPick !== activeThread.persistentPick) return false;
+          const view = ChatState.chatModelView(current, { ...state.codex, engineId });
+          return !view.blocked && (!view.persistent || !!owner && !reservation && !groupSend);
+        };
+        if (!persistentSendCurrent()) return reportBoardBlock(ChatState.PERSISTENT_RESELECT);
         let submittedDraft;
         try { submittedDraft = ChatState.snapshotChatDraft(activeThread, draftText, state.codex.threadDraftRevisions[activeThread.id] || 0); }
         catch {
@@ -38244,6 +38292,7 @@
         if (!epochScope.valid(token) || !sendOwnerCurrent()) { epochScope.finish(token); return; }
         if (memoSendBlocked()) { epochScope.finish(token); return; }
         if (briefingProof && !briefingProof.current()) { failBriefingSend(); return; }
+        if (!persistentSendCurrent()) { epochScope.finish(token); return reportBoardBlock(ChatState.PERSISTENT_RESELECT); }
         const registerPending = () => {
           // The first send ties the room to its engine (D3) and makes it the app's recent one (D4).
           updateThreadById(activeThread.id, thread => ({ ...thread, engineId, sendError: null, ...(submittedBoard && { boardSubmitNotice: null }),
@@ -38268,7 +38317,7 @@
           state.codex.draft = getCodexThreadDraft(state.codex, state.codex.activeThreadId);
         };
         if (!briefingProof && !submittedBoard) { registerPending(); emit(); }
-        let receiptWatch = null, responseRoutingMismatch = false;
+        let receiptWatch = null, responseRoutingMismatch = false, restorePersistent = null;
         try {
           const runtimeConfig = codexThreadRuntimeConfig(activeThread);
           runtimeConfig.engineId = engineId;
@@ -38277,7 +38326,8 @@
           // The model and effort the panel shows: a listed model with its effort, or nothing for '기본 모델'.
           const sendingThread = getCodexThreadById(state.codex, activeThread.id) || activeThread;
           const modelFields = ChatState.chatModelSendFields(sendingThread, ChatState.chatModelView(sendingThread, {
-            engineId, engines: state.codex.engines, auth: state.codex.authStatus, engineConfiguration: state.codex.engineConfiguration }));
+            engineId, engines: state.codex.engines, auth: state.codex.authStatus, connected: state.codex.connected, engineConfiguration: state.codex.engineConfiguration,
+            profileEngines: state.codex.profileEngines, chatProtocol: state.codex.chatProtocol }));
           runtimeConfig.model = modelFields.model;
           runtimeConfig.effort = modelFields.effort;
           runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);
@@ -38344,6 +38394,14 @@
             if (boardPlan) boardEarlyEvents.open(requestId);
           }
           if (typeof postScreenSnapshot === 'function') postScreenSnapshot('turn');
+          const beforeDispatch = getCodexThreadById(state.codex, activeThread.id);
+          const currentSelection = persistentSendCurrent() && ChatState.persistentRuntimeMatches(beforeDispatch, runtimeConfig, state.codex);
+          if (currentSelection && chatRequest.effort === 'persistent') {
+            restorePersistent = ChatState.consumePersistent(beforeDispatch, state.codex, protocol.requests[requestId]);
+          }
+          if (!currentSelection || (chatRequest.effort === 'persistent' && !restorePersistent)) {
+            throw Object.assign(new Error(ChatState.PERSISTENT_RESELECT), { accepted: false, code: 'PERSISTENT_RESELECT' });
+          }
           const pendingSend = boardPlan
             ? fetchJson(boardPlan.path, { method: 'POST', signal: token.signal, body: JSON.stringify(boardPlan.body) })
               .then(answer => epochScope.valid(token) ? acceptBoardSend(activeThread.id, answer, requestId, boardRecipients) : answer)
@@ -38393,7 +38451,13 @@
             // Codex keeps a named model for later turns; going back to the default must name it.
             if (chatRequest.model) updateThreadById(activeThread.id, thread => ({ ...thread, sentModel: chatRequest.model, nameModelNext: false }));
             syncProtocolRun(run);
-            return { requestId, accepted: run.requestId === requestId && protocol.requests[requestId]?.status === 'accepted' };
+            const accepted = run.requestId === requestId && protocol.requests[requestId]?.status === 'accepted';
+            if (accepted && activeThread.persistentPick) {
+              if (restorePersistent) restorePersistent(getCodexThreadById(state.codex, activeThread.id));
+              else updateThreadById(activeThread.id, thread => thread.persistentPick === activeThread.persistentPick
+                ? { ...thread, persistentPick: null } : thread);
+            }
+            return { requestId, accepted };
           } else {
             const error = new Error(typeof result.error === 'string' ? result.error
               : typeof result.error?.message === 'string' ? result.error.message : '실행 접수 상태를 확인하지 못했습니다.');
@@ -38413,6 +38477,11 @@
             if (briefingProof && sendOwnerCurrent()) updateThreadById(activeThread.id, thread => ({ ...thread,
               sendError: thread.sendError || '고정 근거와 대화 연결을 확인하지 못해 전송하지 않았습니다.' }));
             return { requestId, accepted: false, status: 'failed' };
+          }
+          if (restorePersistent && ChatState.persistentEventAccepted(protocol, request, activeThread)) {
+            restorePersistent(getCodexThreadById(state.codex, activeThread.id));
+            clearBoardSubmittedDraft();
+            return { requestId, accepted: true, status: 'accepted' };
           }
           if (responseRoutingMismatch) {
             // A separately correlated same-engine SSE can already have proved
@@ -38449,9 +38518,12 @@
           const profileText = ChatState.profileSendErrorText(error.code) || ChatState.chatStatelessErrorText(error.code)
             || ChatState.computerControlSendErrorText(error.code) || ChatState.chatModelSendErrorText(error.code);
           if (profileText) error.message = profileText;
-          // A refused model or effort returns the room's choice to the default.
+          // A refused persistent request (or its explicit ordinary reset) never retries a default.
           const modelReset = ChatState.chatModelRejectionReset(error.code);
-          if (modelReset) updateThreadById(activeThread.id, thread => ({ ...thread, ...modelReset }));
+          if (activeThread.persistentPick) {
+            ChatState.invalidatePersistentPick(activeThread);
+            if (modelReset || error.code === 'ACCOUNT_CHANGED') error.message = ChatState.PERSISTENT_RESELECT;
+          } else if (modelReset) updateThreadById(activeThread.id, thread => thread.persistentPick ? thread : { ...thread, ...modelReset });
           // CTX-03: a refused suggestion choice says why in Korean; an expired list is
           // asked again and shown again, and the message is not resent.
           const resolverText = ChatState.contextResolverErrorText(error.code);
@@ -38467,7 +38539,8 @@
           const endedText = engineId === 'claude' && typeof ChatState.chatStatelessEndedText === 'function' ? ChatState.chatStatelessEndedText(error.code, activeThread) : null;
           if (endedText) error.message = endedText;
           if (error.code === 'RESOLUTION_EXPIRED') expireContextSuggestions(activeThread.id);
-          if (error.conversationId) {
+          // A failed or mismatched one-shot response is not a native binding.
+          if (error.conversationId && !restorePersistent) {
             request.conversationId = error.conversationId;
             updateThreadById(activeThread.id, thread => ({ ...thread, conversationId: error.conversationId, ...ChatState.nativeBindingForRun(thread, { conversationId: error.conversationId, accountKey: request.accountKey }) }));
           }
@@ -38498,7 +38571,10 @@
             }
           }
           return { requestId, accepted: request.status === 'accepted' && !!request.runId, status: request.status };
-        } finally { receiptWatch?.dispose(); epochScope.finish(token); if (epochScope.valid(token)) emit(); }
+        } finally {
+          if (restorePersistent) ChatState.finishPersistentPost(protocol.requests[requestId]);
+          receiptWatch?.dispose(); epochScope.finish(token); if (epochScope.valid(token)) emit();
+        }
         } finally { stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release(); }
       },
     };
