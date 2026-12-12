@@ -40315,7 +40315,11 @@
           if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
         }
         syncSideDockTriggers();
-        if (state.cardFullscreen) syncCardFullscreenLayout({ reframe: true });
+        if (state.cardFullscreen) {
+          syncCardFullscreenLayout({ reframe: true });
+        } else if (info?.visible && ['pin', 'expand', 'open-empty'].includes(info?.reason || '')) {
+          try { reframeActiveSpatialBriefForSideDock(); } catch {}
+        }
         try { refreshDeskMinimap?.(); } catch {}
         try { syncViewportAgendaRail?.(); } catch {}
         const reason = info?.reason || '';
@@ -40338,6 +40342,30 @@
   }
 
   let sideDockChatScrollRaf = 0;
+  function reframeActiveSpatialBriefForSideDock() {
+    if (state.cardFullscreen || !spatialBriefControllerInstance) return false;
+    const ctrlState = spatialBriefControllerInstance.getState?.();
+    const activeId = ctrlState?.activeBriefId;
+    const worldBounds = activeId ? ctrlState?.frameBounds?.[activeId] : null;
+    if (!worldBounds || !(worldBounds.width > 0) || !(worldBounds.height > 0)) return false;
+    const frameEl = document.querySelector?.(`.egd-brief-spatial-frame[data-brief-id="${activeId}"]`)
+      || document.querySelector?.('.egd-brief-spatial-frame:not([hidden])');
+    if (!frameEl || frameEl.hidden || typeof frameEl.getBoundingClientRect !== 'function') return false;
+    const frameRect = frameEl.getBoundingClientRect();
+    if (!(frameRect?.width > 0) || !(frameRect?.height > 0)) return false;
+    const safe = safeViewportRect({ margin: 20 });
+    if (!(safe?.width > 120) || !(safe?.height > 120)) return false;
+    const occluded = frameRect.right > safe.right || frameRect.left < safe.left || frameRect.bottom > safe.bottom || frameRect.top < safe.top;
+    if (!occluded) return false;
+    if (!PreziTour?.computeRectFramingCamera) return false;
+    const toCamera = PreziTour.computeRectFramingCamera(worldBounds, safe, {
+      paddingPx: 18,
+      maxZoom: Math.min(0.95, Math.max(0.5, state.zoom || 0.95)),
+    });
+    if (!toCamera) return false;
+    state.setCanvasViewportTarget?.(toCamera, { immediate: prefersReducedMotion() });
+    return true;
+  }
   function scheduleSideDockChatScrollToLatest() {
     const scrollNow = () => {
       sideDockChatScrollRaf = 0;

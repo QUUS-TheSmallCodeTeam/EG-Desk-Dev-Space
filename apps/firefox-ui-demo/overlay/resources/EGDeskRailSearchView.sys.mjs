@@ -149,10 +149,10 @@ function quickActionMatches(action, q) {
     .map(kw => cleanText(kw).toLowerCase())
     .filter(Boolean);
   if (title.includes(q)) return true;
-  if (keywords.some(kw => kw.includes(q) || q.includes(kw))) return true;
+  if (keywords.some(kw => kw === q || q.includes(kw) || (q.length >= 3 && kw.includes(q)))) return true;
   const tokens = q.split(' ').filter(Boolean);
   if (tokens.length > 1) {
-    return tokens.every(tok => tok.length >= 2 && (title.includes(tok) || keywords.some(kw => kw.includes(tok) || tok.includes(kw))));
+    return tokens.every(tok => tok.length >= 2 && (title.includes(tok) || keywords.some(kw => kw === tok || tok.includes(kw) || (tok.length >= 3 && kw.includes(tok)))));
   }
   return false;
 }

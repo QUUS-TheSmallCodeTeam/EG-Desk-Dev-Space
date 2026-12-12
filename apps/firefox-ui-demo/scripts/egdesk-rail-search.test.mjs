@@ -444,7 +444,7 @@ test('quick actions: matches Korean & English keywords cleanly and leaves empty 
   );
 
   // Non-matching queries & empty query never inject quick actions
-  for (const q of ['', '   ', 'ㅋ', '카드', '저장한 보드', '견적서 정리해줘', '프로젝트']) {
+  for (const q of ['', '   ', 'ㅋ', '카드', '메모', '저장한 보드', '견적서 정리해줘', '프로젝트']) {
     assert.deepEqual(RailSearchView.matchQuickActions(q), [], `query "${q}" must not inject quick actions`);
   }
 
