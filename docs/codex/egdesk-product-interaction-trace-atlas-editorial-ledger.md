@@ -122,7 +122,8 @@ HUM-DESK-001, HUM-AGENT-001, HUM-BRIEF-002는 결정됐고 HUM-READ-001은 별�
 - **왜 사용자 결정인가**: 단순 presentation과 재사용 가능한 산출물 사이의 수명주기를 결정한다.
 - **영향**: [Atlas AI-05](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-ai-05), [Contract §8](../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-answer-briefing)
 - **계속 가능한 작업**: [단계 이동·편집·댓글·원본 복귀](../references/design-synthesis/egdesk-ux-realization-proposals.md#ux-detail-briefing-comment)의 설계를 바탕으로 선택할 편집 정책별 구현과 주석·재진입 검사를 진행할 수 있다.
-- **상태**: `OPEN`
+- **2026-12-13 브리핑 원리 확정 반영**: 브리핑은 별도의 전용 슬라이드 시스템이 아니라 책상 본체의 1급 디자인 도구(실물 카드·개념 프레임·자석 커넥터·공용 시각 위젯 4종·옵트인 `Storyline`)를 조합하는 **표현 원리**로 확정했다. 생성된 책상 객체는 일반 카드처럼 사용자가 직접 편집·이동·삭제할 수 있으며, `Storyline` 삭제가 실물 카드나 답변 본문을 지우지 않는다. 공유·반출 정책만 Snapshot·협업의 같은 선택을 따른다. [Atlas BRIEF-01](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-briefing-principle), [Contract §8.1](../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-briefing-principle).
+- **상태**: `DECIDED (원리·책상 편집)` · 공유·반출 세부만 `HUM-SNAPSHOT-001` / `HUM-COLLAB-001` 연동
 
 <a id="hum-brief-002"></a>
 #### HUM-BRIEF-002 — 작은 화면에서 여러 근거를 보여주는 기본 방식
@@ -135,7 +136,8 @@ HUM-DESK-001, HUM-AGENT-001, HUM-BRIEF-002는 결정됐고 HUM-READ-001은 별�
 - **왜 사용자 결정인가**: 같은 단계에서 전체 맥락과 개별 근거의 가독성 중 무엇을 먼저 보여줄지, 다음 근거를 확인하는 사용 흐름이 달라진다. 편집·지속·공유 권한인 HUM-BRIEF-001과는 다른 선택이다.
 - **영향**: [Atlas AI-05](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-ai-05), [Contract §8](../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-answer-briefing), [다중 근거 가독성 점검](../../ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md#briefing-small-screen-reading).
 - **계속 가능한 작업**: 동일 대상을 유지한 카메라 맞춤의 좌표·가림 계산을 계측하고, 계산 오류가 확인된 부분만 보정한다. 근거의 정확한 범위·부분 재시도·키보드 진입·댓글 보존 검사는 선택과 독립적으로 진행한다.
-- **상태**: `DECIDED` — 2026-10-29 사용자 답변으로 기본 방향을 확정했다. 배율 계산과 실제 화면의 수용 검증은 별도다.
+- **2026-12-13 에이전트 자율 배치 결정 보완**: 작은 화면 개요 표시 자체는 기존 카드를 무단 복제하지 않되, 에이전트가 브리핑 연출을 구성할 때는 내용과 흐름에 따라 기존 카드 재배치까지 자율 판단해 수행하는 것을 허용한다(단, 모든 변경을 `undoGroupId`로 묶어 `⌘Z` 1회 일괄 원복을 보장). [Contract §8.1](../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-briefing-principle).
+- **상태**: `DECIDED` (2026-10-29 기본 방향 확정, 2026-12-13 자율 배치 + 1회 Undo 경계 보완)
 
 <a id="hum-read-001"></a>
 #### HUM-READ-001 — Smart Read 가시성과 사용자 개입 시점
@@ -283,6 +285,25 @@ HUM-DESK-001, HUM-AGENT-001, HUM-BRIEF-002는 결정됐고 HUM-READ-001은 별�
 - **영향**: [Atlas COL-01](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-col-01), [CU-01](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-cu-01), [DATA-01](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-data-01), [조직 실행 계약](../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-org-execution), [조직 전달 순서](../../ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md#org-delivery-priority)
 - **계속 가능한 작업**: [관찰·녹화·동기화·백업의 독립 구성](../references/design-synthesis/egdesk-ux-realization-proposals.md#ux-detail-e24-computer-use-observe)의 설계를 바탕으로 로컬 모의 구현·연결 계약 검사와 선택한 구성의 집행 승인 준비를 진행할 수 있다. 같은 Wi-Fi 접속 자체는 권한이 아니며, 등록·승인된 지원 PC의 역할과 최초 호스트의 백업·복구 및 미확인 결과의 재실행 방지는 설계·검사할 수 있다. 회사별 PC 목록과 직원·역할 조합은 배포 설정이지 제품 개발을 막는 공통 필수 질문이 아니다.
 - **상태**: `OPEN / OWNER-APPROVAL-REQUIRED`
+
+### 0.2 2026-12 확정 제품 철학 및 브리핑 원리 결정 (`DECIDED`)
+
+2026-12-10~13 소유자 대화 진행을 통해 확정되어 [Atlas](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-physical-space)와 [Contract §8.1·§10.1·§13](../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-2026-12-philosophies)에 반영된 핵심 결정 요약이다.
+
+1. **물리 공간 조작 (`1동작=1액션`) 및 비주얼 온톨로지 기본화 (`2026-12-10~11`)**: ERP 텍스트 버튼 제거, 단일 드래그 스냅(드래그 중 보조키 금지), Obsidian 스타일 시각 그래프 온톨로지 기본 화면, `캔버스에 묶기` 개념 프레임, 3단계 Semantic Zoom(`Macro/Meso/Micro`)과 인과 흐름 시각화(상표 중립 명칭).
+2. **기억·권한·포커스·자원 철학 (`2026-12-12`)**:
+   - 기억 쓰기: 객관 사건 자동 축적 vs 의도·선호·결정 해석 확인.
+   - 동적 권한: 세계 원물 자동 공유 vs 사적 경험 비공개 + 권한 승격·축소 시 매 조회 `Read-Time ACL` 재검사.
+   - 포커스 비탈취: 에이전트 백그라운드 작업 시 사용자 시선 비탈취, 작업중 표시/생각 버블 클릭으로 옵트인 따라보기, 사용자 입력 즉시 양보.
+   - 1인칭 승인 영수증: 불가역 외부 작업 전 일상 한국어 1인칭 확인 및 구체적 취소 문구.
+   - 연속 자원 활용: 물리 부하·소멸성 구독 할당량 연속 자가 조절, 유료 크레딧 영구 보호, No Busywork Rule.
+   - 보드 이동 일관성: 기억 주인은 Agent(인격체), 동일 담당 에이전트 연속성 vs 타 에이전트 스레드 분리.
+   - 시크릿 분리 & 소유별 망각: 기술 시크릿 OS Vault 전용(0바이트 노출), 개인 0바이트 완전 증발 vs 조직 본문 파기 + 최소 감사 흔적.
+   - 키 입력 표시: 기본 꺼짐(옵트인), 비밀번호·민감 입력 0-echo.
+3. **브리핑 = 원리(Principle) + 책상 공용 디자인 툴 통합 (`2026-12-13`)**:
+   - 별도 Visual Brief 시스템을 폐기·흡수하고 책상 본체 1급 디자인 도구(개념 프레임, 자석 커넥터, 공용 위젯 4종[비교·차트·도식·승인], 단일 `Storyline`)로 통합.
+   - 에이전트 `desk_arrange`의 내용 기반 자율 재배치 허용(`⌘Z` 1회 일괄 원복 보장).
+   - 문서·설계 정리는 구형 코드/문서 관성이 아닌 **소유자와의 실제 대화 진행 기반 기억 재구성**을 거쳐 충돌 문서를 삭제하되, 일시적 세션 운영 지시와 영구 제품 표준을 구별한다.
 
 <a id="gap-maintenance-appendix"></a>
 
