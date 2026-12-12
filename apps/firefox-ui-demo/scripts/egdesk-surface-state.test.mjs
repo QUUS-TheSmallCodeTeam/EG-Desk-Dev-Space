@@ -27344,3 +27344,614 @@ test('persistent: no pending choice crosses a refused, unconfirmed, unrelated, r
     assert.equal(f.posts.length, 1, fault);
   }
 });
+
+// The restored DM can have a known slot and a fresh client binding but no CID.
+// The bridge validates persistent's requested slot, then returns a profile binding
+// in HTTP and run.started without echoing the engine profile in either receipt.
+function restoredAgentTurn(mode, order, fault = '') {
+  const f = persistentSurfaceFixture(), { codex, thread } = f;
+  const slot = fault === 'explicit-default' ? f.profile : addPersistentSlot(f);
+  Object.assign(thread, { profileEnabled: true, agentProfileId: 'work', engineProfileId: slot.id, clientBindingId: 'restored', bindingState: 'fresh' });
+  const profiles = revision => Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: revision }]);
+  codex.roomAccountMode = mode; codex.profileEngines = profiles(3);
+  f.button().props.onclick();
+  const protocol = codex.chatProtocol, requestId = 'restored-send', clientThreadId = Chat.clientThreadBinding(f.room());
+  const owner = Chat.roomAccountScope(f.room(), codex).accountKey;
+  const slotOwner = Chat.codexRoomAccountKey(f.room(), codex.authStatus, codex);
+  const runtime = { profileId: 'work', profileRevision: 3, engineProfileId: slot.id };
+  assert.ok(Chat.persistentRuntimeMatches(f.room(), runtime, codex));
+  assert.equal(Chat.chatModelSendFields(f.room(), Chat.chatModelView(f.room(), codex)).effort, 'persistent');
+  Chat.registerChatRequest(protocol, { requestId, clientThreadId, localThreadId: thread.id }, codex.authStatus, 'codex', owner);
+  const request = protocol.requests[requestId], restore = Chat.consumePersistent(f.room(), codex, request);
+  assert.equal(typeof restore, 'function');
+  const identity = { requestId, clientThreadId, conversationId: 'native', runId: 'turn', answerId: 'native/turn' };
+  const profileBinding = { profileId: 'work', revision: 3, hash: 'verified-revision' };
+  switch (fault) {
+    case 'profile': profileBinding.profileId = 'other'; break;
+    case 'revision': profileBinding.revision++; break;
+    case 'missing': delete profileBinding.hash; break;
+    case 'revision-change': codex.profileEngines = profiles(4); break;
+    case 'owner': request.accountKey = 'codex:chatgpt:other'; break;
+    case 'account': slot.auth.account = 'different@example.test'; break;
+    case 'slot': identity.engineProfileId = 'codex-default'; break;
+    case 'lost-slot': codex.engines[0].profiles.pop(); break;
+    case 'not-owned': slot.owned = false; break;
+    case 'not-advertised': slot.models[0].supportedEfforts = ['low']; break;
+    case 'model': identity.model = 'other'; break;
+    case 'room': identity.clientThreadId = 'other'; break;
+    case 'request': identity.requestId = 'other'; break;
+    case 'cid': codex.threads.push({ id: 'other', conversationId: 'native' }); break;
+    case 'default-switch': codex.authStatus.accountId = 'changed'; break;
+  }
+  let run;
+  if (order !== 'http') {
+    const event = envelope('run.started', 1, { profileBinding }, identity);
+    run = Chat.reduceChatEvent(protocol, event);
+    if (run) f.deps.syncProtocolRun(run);
+  }
+  if (order !== 'sse-lost') {
+    if (fault === 'late-revision') profileBinding.revision++;
+    if (fault === 'late-hash') profileBinding.hash = 'other-hash';
+    if (fault === 'late-slot') identity.engineProfileId = 'codex-default';
+    if (fault === 'late-model') identity.model = 'other';
+    const response = Chat.acceptChatRequest(protocol, { accepted: true, ...identity, profileBinding }, requestId);
+    if (response) f.deps.syncProtocolRun(response);
+    run = response || (Chat.persistentEventAccepted(protocol, request, f.room()) ? run : null);
+  } else if (!Chat.persistentEventAccepted(protocol, request, f.room())) run = null;
+  if (run && request.status === 'accepted') restore(f.room());
+  Chat.finishPersistentPost(request);
+  return { f, run, request, owner, slotOwner, view: Chat.chatModelView(f.room(), codex) };
+}
+
+for (const mode of ['off', 'on']) for (const order of ['http', 'sse', 'sse-lost']) {
+  test(`persistent: restored Agent first CID returns to ordinary effort (${mode}, ${order})`, () => {
+    const plain = restoredAgentTurn(mode, order, 'explicit-default');
+    assert.ok(plain.view.restore && plain.view.effort === 'medium');
+    assert.equal(plain.f.room().bindingAccountKey, plain.owner);
+    const { f, run, request, owner, slotOwner, view } = restoredAgentTurn(mode, order);
+    assert.equal(slotOwner, Chat.codexSlotAccountKey(f.room().engineProfileId, f.codex));
+    assert.equal(owner === slotOwner, mode === 'on');
+    assert.equal(request.status, 'accepted'); assert.equal(f.room().conversationId, 'native');
+    assert.deepEqual(run.pinnedProfile, { id: 'work', revision: 3 });
+    assert.equal(request.accountKey, owner); assert.equal(run.accountKey, owner);
+    assert.equal(run.engineProfileId, undefined, 'the helper did not report a run slot');
+    assert.equal(f.room().bindingAccountKey, slotOwner);
+    assert.ok(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+    assert.equal(view.restore, true); assert.equal(Chat.chatModelSendFields(f.room(), view).effort, 'low');
+  });
+}
+
+test('persistent: restored Agent cannot borrow absent, stale or contradictory first-CID proof', () => {
+  for (const mode of ['off', 'on']) for (const order of ['http', 'sse-lost']) {
+    for (const fault of ['profile', 'revision', 'missing', 'revision-change', 'owner', 'account', 'slot', 'lost-slot', 'not-owned',
+      'not-advertised', 'model', 'room', 'request', 'cid', ...(mode === 'off' ? ['default-switch'] : [])]) {
+      const { f, view } = restoredAgentTurn(mode, order, fault);
+      assert.ok(view.blocked && !view.restore && !view.persistent, `${mode}/${order}/${fault}`);
+      assert.equal(f.room().conversationId, null, `${mode}/${order}/${fault}`);
+      assert.throws(() => Chat.chatModelSendFields(f.room(), view), /다시 선택/);
+    }
+  }
+});
+
+test('persistent: restored Agent requires continuous owner and first-receipt proof, including an HTTP reply after SSE', () => {
+  for (const mode of ['off', 'on']) {
+    for (const fault of ['late-revision', 'late-hash', 'late-slot', 'late-model']) {
+      const { f, view } = restoredAgentTurn(mode, 'sse', fault);
+      assert.equal(f.room().conversationId, 'native', 'a valid earlier event was already accepted');
+      assert.ok(!view.restore && view.blocked, mode + '/' + fault);
+      const reset = Chat.chatAfterEffortPick(f.room(), 'low', f.codex);
+      assert.equal(Chat.chatModelSendFields(reset, Chat.chatModelView(reset, f.codex)).effort, 'low');
+    }
+    for (const fault of ['missing-owner', 'wrong-owner', 'slot-removed']) {
+      const f = persistentSurfaceFixture(); addPersistentSlot(f);
+      Object.assign(f.thread, { profileEnabled: true, agentProfileId: 'work' });
+      f.codex.roomAccountMode = mode;
+      f.codex.profileEngines = Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: 3 }]);
+      f.button().props.onclick();
+      const accountKey = Chat.roomAccountScope(f.room(), f.codex).accountKey;
+      if (fault === 'slot-removed') delete f.room().engineProfileId;
+      const owner = fault === 'missing-owner' ? null : fault === 'wrong-owner' ? 'codex:chatgpt:other' : accountKey;
+      Chat.registerChatRequest(f.codex.chatProtocol, { requestId: 'test', localThreadId: 'fixture', clientThreadId: 'fixture' }, f.codex.authStatus, 'codex', owner);
+      assert.equal(Chat.consumePersistent(f.room(), f.codex, f.codex.chatProtocol.requests.test), null, fault);
+      assert.ok(!Chat.chatModelView(f.room(), f.codex).persistent);
+    }
+  }
+});
+
+// engine.status can be observed after the helper accepts but before either
+// receipt reaches this window. A spent UI selection is not ownership proof.
+function pendingSavedAgent(mode = 'off') {
+  const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), { codex, thread } = f;
+  Object.assign(thread, { profileEnabled: true, agentProfileId: 'work', clientBindingId: 'restored', bindingState: 'fresh' });
+  Object.defineProperty(codex, 'roomAccountMode', { enumerable: false, get: () => mode });
+  codex.profileEngines = Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: 3 }]);
+  const catalog = persistentEngineEvents(f), initial = structuredClone(codex.engines);
+  const owner = Chat.codexSlotAccountKey(slot.id, codex), protocol = codex.chatProtocol;
+  assert.notEqual(owner, codex.codexAccountKey);
+  f.button().props.onclick();
+  const identity = { requestId: 'first', clientThreadId: 'restored', conversationId: 'native', runId: 'run', answerId: 'native/run' };
+  const profileBinding = { profileId: 'work', revision: 3, hash: 'submitted' };
+  Chat.registerChatRequest(protocol, { requestId: identity.requestId, clientThreadId: identity.clientThreadId, localThreadId: thread.id },
+    codex.authStatus, 'codex', Chat.roomAccountScope(thread, codex).accountKey);
+  const request = protocol.requests.first, restore = Chat.consumePersistent(f.room(), codex, request);
+  assert.equal(typeof restore, 'function');
+  const sync = run => { if (run) f.deps.syncProtocolRun(run); return run; };
+  const event = (type, seq, patch = {}) => {
+    const frame = envelope(type, seq, type === 'run.started' ? { profileBinding } : {}, { ...identity, ...patch });
+    return Chat.canAdmitChatEvent(protocol, codex.threads, frame) ? sync(Chat.reduceChatEvent(protocol, frame)) : null;
+  };
+  const http = () => sync(Chat.acceptChatRequest(protocol, { ...identity, accepted: true, profileBinding }, identity.requestId));
+  const finish = () => { if (request.status === 'accepted') restore(f.room()); Chat.finishPersistentPost(request); };
+  return { f, catalog, initial, owner, event, http, finish, request, protocol };
+}
+
+for (const change of ['support', 'slot', 'rebound']) for (const order of ['http', 'sse-lost']) {
+  test(`persistent: catalog loss cannot reassign an accepted Agent turn (${change}, ${order})`, () => {
+    const { f, catalog, initial, owner, event, http, finish, request, protocol } = pendingSavedAgent();
+    const incoming = structuredClone(initial);
+    if (change === 'slot') incoming[0].profiles.pop();
+    else incoming[0].profiles[1].models[0].supportedEfforts = ['low', 'high'];
+    catalog.push(incoming);
+    if (change === 'rebound') catalog.push(initial);
+    const check = () => {
+      const room = f.room(), view = Chat.chatModelView(room, f.codex);
+      assert.notEqual(room.bindingAccountKey, f.codex.codexAccountKey);
+      if (room.conversationId) assert.equal(room.bindingAccountKey, owner);
+      assert.ok(view.blocked && !view.restore && !view.persistent);
+      assert.throws(() => Chat.chatModelSendFields(room, view), /다시 선택/);
+    };
+    if (order === 'http') http();
+    else { event('run.started', 1); assert.ok(Chat.persistentEventAccepted(protocol, request, f.room())); }
+    check(); finish(); check();
+    if (order === 'http') event('run.started', 1);
+    check(); event('run.configuration', 2); check(); event('run.completed', 3); check();
+    assert.equal(request.status, 'accepted'); assert.equal(request.accountKey, f.codex.codexAccountKey);
+    catalog.push(initial); check();
+    assert.equal(f.room().conversationId, 'native'); assert.equal(f.room().bindingAccountKey, owner);
+    assert.ok(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+    const reset = Chat.chatAfterEffortPick(f.room(), 'low', f.codex);
+    assert.equal(Chat.chatModelSendFields(reset, Chat.chatModelView(reset, f.codex)).effort, 'low');
+  });
+}
+
+test('persistent: a stale completion or foreign slot cannot establish an Agent CID after submission cleanup', () => {
+  const { f, catalog, initial, event, finish, request } = pendingSavedAgent();
+  const missing = structuredClone(initial); missing[0].profiles.pop(); catalog.push(missing);
+  request.status = 'unconfirmed'; finish();
+  event('run.completed', 1); assert.equal(f.room().conversationId, null);
+  event('run.started', 2, { engineProfileId: 'codex-default' });
+  event('run.completed', 3); catalog.push(initial);
+  assert.equal(f.room().conversationId, null); assert.ok(!f.room().bindingAccountKey);
+  assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+});
+
+for (const mode of ['off', 'on']) test(`persistent: explicit ordinary pick without persistent support needs its accepted Agent CID (${mode})`, () => {
+  const { f, catalog, initial, owner, http, finish } = pendingSavedAgent(mode);
+  const changed = structuredClone(initial); changed[0].profiles[1].models[0].supportedEfforts = ['low', 'high'];
+  catalog.push(changed); http(); finish();
+  assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+  f.bridge.setThreadEffort(f.room().id, 'high', true);
+  const reset = f.room();
+  assert.equal(reset.conversationId, 'native'); assert.equal(reset.bindingAccountKey, owner);
+  assert.equal(Chat.chatModelSendFields(reset, Chat.chatModelView(reset, f.codex)).effort, 'high');
+});
+
+test('persistent: stale run events never retarget a verified Agent room or an invalidated first receipt', () => {
+  for (const fault of ['foreign', 'different-slot', 'wrong-cid', 'old-client', 'account']) {
+    const { f, catalog, initial, event, owner, http, finish, protocol } = pendingSavedAgent();
+    const changed = structuredClone(initial); changed[0].profiles.pop(); catalog.push(changed);
+    http(); finish();
+    if (fault === 'account') {
+      const other = structuredClone(initial); other[0].profiles[1].auth.account = 'different@example.test';
+      catalog.push(other); catalog.push(initial); event('run.completed', 4);
+      assert.equal(f.room().conversationId, null); assert.ok(!f.room().bindingAccountKey);
+    } else {
+      catalog.push(initial);
+      const patch = { foreign: { requestId: 'foreign', engineProfileId: 'codex-default' },
+        'different-slot': { engineProfileId: 'codex-default' }, 'wrong-cid': { conversationId: 'other' },
+        'old-client': { clientThreadId: 'other' } }[fault];
+      event('run.completed', 4, patch);
+      assert.equal(f.room().conversationId, 'native'); assert.equal(f.room().bindingAccountKey, owner);
+      assert.equal(f.room().engineProfileId, 'codex-abcdef01');
+      assert.equal(protocol.runs[Chat.runKey('native', 'run')].requestId, 'first');
+    }
+    assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+  }
+});
+
+test('persistent: late completion during slot loss cannot downgrade an already verified Agent receipt', () => {
+  const { f, catalog, initial, owner, event, http, finish, request } = pendingSavedAgent();
+  http(); finish(); assert.equal(f.room().bindingAccountKey, owner);
+  const removed = structuredClone(initial); removed[0].profiles.pop(); catalog.push(removed);
+  event('run.started', 1); event('run.completed', 2);
+  assert.equal(request.status, 'accepted'); assert.equal(f.room().bindingAccountKey, owner);
+  assert.equal(f.room().conversationId, 'native'); assert.ok(!Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+  catalog.push(initial); assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+  assert.ok(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+});
+
+for (const mode of ['off', 'on']) for (const effort of ['high', 'low']) {
+  test(`persistent: a refused Agent turn requires an explicit new ordinary pick (${mode}, ${effort})`, () => {
+    const { f, request, event, finish } = pendingSavedAgent(mode);
+    Chat.invalidatePersistentPick(f.room());
+    request.status = Chat.submissionFailureStatus({ status: 400, accepted: false, code: 'EFFORT_UNSUPPORTED' });
+    finish();
+    assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+    assert.equal(event('run.started', 1), null, 'no late admission for a definite refusal');
+    assert.equal(request.status, 'failed');
+    const radio = persistentRadios(f).find(r => r.props.data.effort === effort);
+    assert.ok(!radio.props.disabled); radio.props.onclick();
+    const view = Chat.chatModelView(f.room(), f.codex);
+    assert.ok(view.restore && !view.blocked && !view.persistent);
+    assert.equal(Chat.chatModelSendFields(f.room(), view).effort, effort);
+    assert.equal(event('run.completed', 2), null);
+    assert.equal(f.room().conversationId, null); assert.equal(f.posts.length, 0);
+  });
+}
+
+test('persistent: unknown, contradictory or replaced Agent refusals cannot authorize a fresh ordinary send', () => {
+  for (const fault of ['unknown', 'resume', 'approval', 'replaced', 'account', 'slot', 'revision', 'conflict']) {
+    const { f, request, finish, protocol, event } = pendingSavedAgent();
+    if (fault === 'conflict') event('run.started', 1, { model: 'other' });
+    Chat.invalidatePersistentPick(f.room());
+    request.status = Chat.submissionFailureStatus({ accepted: false, dispatchStatus: fault === 'unknown' ? 'unknown' : undefined,
+      resumeRequired: fault === 'resume' });
+    if (fault === 'approval') request.runId = 'already-started';
+    if (fault === 'replaced') protocol.requests.first = { ...request };
+    if (fault === 'account') f.codex.authStatus.accountId = 'other';
+    if (fault === 'slot') f.room().engineProfileId = 'codex-default';
+    if (fault === 'revision') f.codex.profileEngines = Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: 4 }]);
+    finish(); f.bridge.setThreadEffort(f.room().id, 'high', true);
+    const view = Chat.chatModelView(f.room(), f.codex);
+    assert.ok(view.blocked && !view.restore && !view.persistent, fault);
+  }
+});
+
+test('persistent: only a correlated contradictory start cancels the restored ordinary effort after HTTP', () => {
+  for (const fault of ['hash', 'revision', 'profile', 'model', 'slot', 'same', 'unrelated', 'duplicate']) {
+    const { f, owner, request, http, event, finish } = pendingSavedAgent();
+    http(); finish();
+    const pin = { profileId: 'work', revision: 3, hash: 'submitted' }, patch = { details: { profileBinding: pin } };
+    if (fault === 'duplicate') event('run.started', 1);
+    if (['hash', 'unrelated', 'duplicate'].includes(fault)) pin.hash = 'other';
+    if (fault === 'unrelated') patch.runId = 'other';
+    if (fault === 'revision') pin.revision++;
+    if (fault === 'profile') pin.profileId = 'other';
+    if (fault === 'model') patch.model = 'other';
+    if (fault === 'slot') patch.engineProfileId = 'codex-default';
+    event('run.started', 1, patch);
+    assert.equal(request.status, 'accepted'); assert.equal(f.room().bindingAccountKey, owner);
+    assert.equal(f.room().conversationId, 'native');
+    const view = Chat.chatModelView(f.room(), f.codex);
+    if (['same', 'unrelated', 'duplicate'].includes(fault)) assert.ok(view.restore, fault);
+    else {
+      assert.ok(!view.restore && view.blocked, fault);
+      f.bridge.setThreadEffort(f.room().id, 'high', true);
+      assert.equal(Chat.chatModelSendFields(f.room(), Chat.chatModelView(f.room(), f.codex)).effort, 'high');
+    }
+  }
+});
+
+test('persistent: a changed window account cannot downgrade a verified Agent CID through a late event', () => {
+  const { f, request, event, owner, http, finish } = pendingSavedAgent();
+  http(); finish();
+  const prior = f.codex.authStatus;
+  const change = auth => Object.assign(f.codex, { authStatus: auth, codexAccountKey: Chat.codexAccountKey(auth) });
+  change({ ...prior, accountId: 'switched' });
+  event('run.started', 1); event('run.completed', 2);
+  assert.equal(request.status, 'accepted'); assert.equal(f.room().bindingAccountKey, owner);
+  assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+  f.bridge.setThreadEffort(f.room().id, 'high', true);
+  assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+  change(prior); assert.ok(Chat.canResumeNativeThread(f.room(), prior, f.codex));
+  f.bridge.setThreadEffort(f.room().id, 'high', true);
+  assert.equal(Chat.chatModelSendFields(f.room(), Chat.chatModelView(f.room(), f.codex)).effort, 'high');
+});
+
+test('persistent: after a definite refusal, ordinary acceptance needs its own actual slot, never the window fallback', () => {
+  for (const mode of ['off', 'on']) for (const again of [false, true]) {
+    const { f, request, owner, protocol, finish } = pendingSavedAgent(mode);
+    Chat.invalidatePersistentPick(f.room()); request.status = 'failed'; finish();
+    f.bridge.setThreadEffort(f.room().id, 'high', true);
+    if (again) {
+      // An intervening invalidation must not turn the next explicit choice
+      // into an unrelated ordinary send with the window's account as proof.
+      Chat.invalidatePersistentPick(f.room());
+      f.bridge.setThreadEffort(f.room().id, 'low', true);
+    }
+    const identity = { requestId: 'ordinary', clientThreadId: 'restored', conversationId: 'actual', runId: 'turn', answerId: 'actual/turn' };
+    const profileBinding = { profileId: 'work', revision: 3, hash: 'submitted' };
+    Chat.registerChatRequest(protocol, { requestId: identity.requestId, clientThreadId: identity.clientThreadId, localThreadId: f.room().id },
+      f.codex.authStatus, 'codex', Chat.roomAccountScope(f.room(), f.codex).accountKey);
+    const run = Chat.acceptChatRequest(protocol, { ...identity, accepted: true, profileBinding }, identity.requestId);
+    f.deps.syncProtocolRun(run);
+    assert.equal(f.room().conversationId, 'actual'); assert.equal(f.room().bindingAccountKey, null);
+    assert.equal(f.room().bindingState, 'live-unverified');
+    assert.ok(!Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+    f.room().persistentPick = null;
+    f.deps.syncProtocolRun(Chat.reduceChatEvent(protocol, envelope('run.started', 1, { profileBinding }, identity)));
+    assert.equal(f.room().bindingAccountKey, null);
+    const snapshot = { conversationId: 'actual', runs: [{ ...identity, profileBinding, status: 'completed',
+      engine: { id: 'codex', engineProfileId: 'codex-abcdef01' } }] };
+    for (const item of Chat.mergeChatSnapshot(protocol, snapshot, 'restored')) f.deps.syncProtocolRun(item, { liveEvent: false });
+    assert.equal(f.room().bindingAccountKey, owner);
+    assert.ok(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+  }
+});
+
+test('persistent: a verified Agent receipt survives revision drift without allowing a reset under a different revision', () => {
+  const { f, request, event, http, finish } = pendingSavedAgent();
+  http(); finish();
+  const profiles = f.codex.profileEngines;
+  f.codex.profileEngines = Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: 4 }]);
+  event('run.started', 1); event('run.completed', 2);
+  assert.equal(request.status, 'accepted');
+  f.bridge.setThreadEffort(f.room().id, 'high', true);
+  assert.ok(Chat.chatModelView(f.room(), f.codex).blocked);
+  f.codex.profileEngines = profiles;
+  f.bridge.setThreadEffort(f.room().id, 'high', true);
+  assert.equal(Chat.chatModelSendFields(f.room(), Chat.chatModelView(f.room(), f.codex)).effort, 'high');
+});
+
+// A plain first Agent send has no server-side persistent slot assertion.
+// Its submitted identity must survive marker replacement, removal and SSE.
+function ordinaryFirstAgent(mode, marker, unknown = false) {
+  const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), { codex, thread } = f;
+  Object.assign(thread, { profileEnabled: true, agentProfileId: 'work', clientBindingId: 'fresh', bindingState: 'fresh' });
+  if (unknown) delete thread.engineProfileId;
+  codex.roomAccountMode = mode;
+  codex.profileEngines = Chat.profileEngineMap([{ id: 'work', engine: 'codex', lifecycle: 'active', activeRevision: 3 }]);
+  if (marker) f.button().props.onclick();
+  if (!unknown) f.bridge.setThreadEffort(thread.id, 'high', true);
+  const protocol = codex.chatProtocol, room = f.room(), actor = Chat.roomAccountScope(room, codex).accountKey;
+  const runtime = { engineId: 'codex', engineProfileId: room.engineProfileId, profileId: 'work', profileRevision: 3,
+    ...Chat.chatModelSendFields(room, Chat.chatModelView(room, codex)) };
+  Chat.registerChatRequest(protocol, { requestId: 'ordinary', clientThreadId: 'fresh', localThreadId: thread.id }, codex.authStatus, 'codex', actor);
+  const body = Chat.buildChatRequest(room, '합성', 'ordinary', runtime);
+  assert.equal(body.engineProfileId, room.engineProfileId); assert.notEqual(body.effort, 'persistent');
+  assert.ok(Chat.persistentRuntimeMatches(room, runtime, codex));
+  const identity = { requestId: 'ordinary', clientThreadId: 'fresh', conversationId: 'native', runId: 'run', answerId: 'native/run' };
+  const profileBinding = { profileId: 'work', revision: 3, hash: 'revision-3' };
+  const http = () => f.deps.syncProtocolRun(Chat.acceptChatRequest(protocol, { accepted: true, ...identity, profileBinding }, identity.requestId));
+  const event = () => f.deps.syncProtocolRun(Chat.reduceChatEvent(protocol, envelope('run.started', 1, { profileBinding }, identity)));
+  const snapshot = (patch = {}) => {
+    const incoming = { ...identity, profileBinding, status: 'completed', engine: { id: 'codex', engineProfileId: slot.id }, ...patch };
+    const snap = { conversationId: identity.conversationId, runs: [incoming] };
+    for (const run of Chat.mergeChatSnapshot(protocol, snap, identity.clientThreadId)) f.deps.syncProtocolRun(run, { liveEvent: false });
+  };
+  return { f, slot, actor, event, http, snapshot, protocol };
+}
+
+for (const order of ['http', 'sse']) for (const kind of ['plain', 'replaced', 'unknown-slot']) {
+  test(`persistent: ordinary saved Agent waits for actual slot (${kind}, ${order})`, () => {
+    const { f, slot, actor, http, event, snapshot, protocol } = ordinaryFirstAgent('off', kind === 'replaced', kind === 'unknown-slot');
+    const source = Chat.codexSlotAccountKey(slot.id, f.codex);
+    assert.notEqual(actor, source);
+    const unverified = () => {
+      assert.equal(f.room().conversationId, 'native');
+      assert.equal(f.room().bindingAccountKey, null); assert.equal(f.room().bindingState, 'live-unverified');
+      assert.equal(protocol.requests.ordinary.accountKey, actor);
+      assert.ok(!Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+    };
+    (order === 'http' ? http : event)(); unverified();
+    f.room().persistentPick = null;
+    (order === 'http' ? event : http)(); unverified();
+    snapshot(); assert.equal(f.room().engineProfileId, slot.id); assert.equal(f.room().bindingAccountKey, source);
+    assert.ok(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+  });
+}
+
+test('persistent: ordinary first Agent binding rejects foreign snapshots and slot account substitution', () => {
+  for (const mode of ['off', 'on']) for (const fault of ['slot', 'client', 'request', 'revision', 'hash', 'cid', 'account', 'missing', 'unowned']) {
+    const { f, slot, http, snapshot } = ordinaryFirstAgent(mode, false);
+    http();
+    const patch = {};
+    if (fault === 'slot') patch.engine = { id: 'codex', engineProfileId: 'codex-default' };
+    if (fault === 'client') patch.clientThreadId = 'other';
+    if (fault === 'request') patch.requestId = 'other';
+    if (fault === 'cid') patch.conversationId = 'other';
+    if (fault === 'revision' || fault === 'hash') patch.profileBinding = { profileId: 'work', revision: fault === 'revision' ? 4 : 3, hash: 'other' };
+    if (fault === 'account') slot.auth.account = 'other@example.test';
+    if (fault === 'missing') f.row.profiles.pop();
+    if (fault === 'unowned') slot.owned = false;
+    snapshot(patch);
+    assert.equal(f.room().bindingAccountKey, null, mode + '/' + fault); assert.equal(f.room().engineProfileId, slot.id, fault);
+    assert.ok(!Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+  }
+});
+
+test('persistent: a replaced request or a CID-only error cannot prove the first ordinary Agent account', () => {
+  for (const fault of ['copy', 'error', 'unconfirmed']) {
+    const { f, actor, http, protocol, snapshot, slot } = ordinaryFirstAgent('off', false);
+    const request = protocol.requests.ordinary;
+    if (fault === 'error') {
+      request.conversationId = 'native';
+      const result = Chat.nativeBindingForRun(f.room(), { conversationId: 'native', accountKey: actor }, f.codex);
+      assert.equal(result.bindingAccountKey, null); assert.equal(result.bindingState, 'live-unverified');
+    } else if (fault === 'copy') {
+      protocol.requests.ordinary = { ...request };
+      http(); assert.equal(f.room().bindingAccountKey, null);
+      snapshot(); assert.equal(f.room().bindingAccountKey, null);
+    } else {
+      request.status = 'unconfirmed';
+      snapshot(); assert.equal(f.room().bindingAccountKey, Chat.codexSlotAccountKey(slot.id, f.codex));
+    }
+  }
+});
+
+test('persistent: an ordinary first Agent recovers only on a matching snapshot and keeps its proof on late SSE', () => {
+  for (const patch of [{ engine: null }, { profileBinding: null }, { answerId: 'other' }, { runId: 'different' },
+    { engineProfileId: 'codex-default' }, { accountIdentity: { status: 'unknown' } }]) {
+    const { f, http, event, snapshot, slot } = ordinaryFirstAgent('off', true);
+    const key = Chat.codexSlotAccountKey(slot.id, f.codex);
+    http(); f.room().persistentPick = null;
+    snapshot(patch); assert.equal(f.room().bindingAccountKey, null, JSON.stringify(patch));
+    snapshot(); assert.equal(f.room().bindingAccountKey, key);
+    f.row.profiles.pop(); event();
+    assert.equal(f.room().bindingAccountKey, key); assert.ok(!Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+    f.row.profiles.push(slot); assert.ok(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex));
+  }
+});
+
+test('persistent: late SSE cannot revalidate an ordinary snapshot refused under another account', () => {
+  const { f, http, event, snapshot, slot } = ordinaryFirstAgent('off', false);
+  const original = slot.auth.account;
+  http(); slot.auth.account = 'changed@example.test'; snapshot();
+  assert.equal(f.room().bindingAccountKey, null);
+  slot.auth.account = original; event();
+  assert.equal(f.room().bindingAccountKey, null);
+  snapshot(); assert.equal(f.room().bindingAccountKey, Chat.codexSlotAccountKey(slot.id, f.codex));
+});
+
+// Run the production catch path: it passes only the CID and the request
+// owner's key to nativeBindingForRun, without a protocol or profile catalog.
+async function ordinaryAgentHttpFailure(mode, order, fault) {
+  const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), { codex, thread } = f;
+  Object.assign(thread, { profileEnabled: true, agentProfileId: 'work', bindingState: 'fresh' });
+  const agent = { id: 'work', name: 'QA', server: true, revision: 3 };
+  codex.roomAccountMode = mode;
+  codex.profileEngines = Chat.profileEngineMap([{ ...agent, engine: 'codex', lifecycle: 'active', activeRevision: 3 }]);
+  const deps = { ...f.deps, codexThreadAgentProfile: () => agent,
+    codexThreadRuntimeConfig: room => productionRuntimeConfig(room, () => agent, () => 'test-tools', () => '') };
+  const start = surfaceSource.indexOf('      async sendMessage(options');
+  const bridge = compileFunction('return { ' + surfaceSource.slice(start, surfaceSource.indexOf('\n      },\n', start))
+    + '\n      } };', Object.keys(deps))(...Object.values(deps));
+  const send = () => bridge.sendMessage({ manualOwner: { threadId: thread.id, binding: thread.id, roomGeneration: 1 } });
+  f.button().props.onclick(); f.reply = { accepted: false, code: 'EFFORT_UNSUPPORTED' };
+  assert.equal((await send()).status, 'failed'); assert.equal(f.room().conversationId, null);
+  f.bridge.setThreadEffort(thread.id, 'high', true);
+  const protocol = codex.chatProtocol, profileBinding = { profileId: 'work', revision: 3, hash: 'submitted' };
+  let identity;
+  const event = () => f.deps.syncProtocolRun(Chat.reduceChatEvent(protocol, envelope('run.started', 1, { profileBinding }, identity)));
+  f.transport = () => {
+    const { requestId, clientThreadId } = f.posts.at(-1).body;
+    identity = { requestId, clientThreadId, conversationId: 'actual', runId: 'turn', answerId: 'actual/turn' };
+    if (order === 'sse') event();
+    if (fault === 'error') throw Object.assign(new Error('refused'), { accepted: false, status: 400, conversationId: 'actual' });
+    f.reply = { accepted: true, ...identity, profileBinding, ...(fault === 'slot' ? { engineProfileId: 'codex-default' }
+      : { profileBinding: { ...profileBinding, revision: 4 } }) };
+  };
+  const result = await send();
+  assert.deepEqual(f.posts.map(row => row.body.effort), ['persistent', 'high']);
+  assert.equal(result.accepted, order === 'sse');
+  assert.equal(f.room().conversationId, identity.conversationId);
+  const pending = () => {
+    assert.equal(f.room().bindingState, 'live-unverified'); assert.equal(f.room().bindingAccountKey, null);
+    assert.ok(!Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+  };
+  pending();
+  if (order === 'http') { event(); pending(); }
+  if (fault === 'error' && order === 'http') {
+    assert.equal(protocol.requests[identity.requestId].status, 'failed'); assert.ok(codex.threadDrafts[thread.id]);
+    return;
+  }
+  const snapshot = engineProfileId => {
+    const run = { ...identity, status: 'completed', profileBinding, engine: { id: 'codex', engineProfileId } };
+    for (const item of Chat.mergeChatSnapshot(protocol, { conversationId: 'actual', runs: [run] }, identity.clientThreadId)) {
+      f.deps.syncProtocolRun(item, { liveEvent: false });
+    }
+  };
+  snapshot('codex-default'); pending(); snapshot(slot.id);
+  assert.equal(f.room().bindingAccountKey, Chat.codexSlotAccountKey(slot.id, codex));
+  assert.ok(Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+  f.bridge.setThreadEffort(thread.id, 'low', true);
+  assert.equal(Chat.chatModelSendFields(f.room(), Chat.chatModelView(f.room(), codex)).effort, 'low');
+}
+for (const mode of ['off', 'on']) for (const order of ['http', 'sse']) for (const fault of ['revision', 'slot', 'error']) {
+  test(`persistent: ordinary Agent HTTP failure keeps request owner separate (${mode}, ${order}, ${fault})`,
+    () => ordinaryAgentHttpFailure(mode, order, fault));
+}
+
+test('persistent: a CID-only failure preserves only the same verified Agent conversation', () => {
+  const f = persistentSurfaceFixture(), slot = addPersistentSlot(f);
+  const old = { ...f.thread, profileEnabled: true, agentProfileId: 'work', conversationId: 'old',
+    bindingState: 'verified', bindingAccountKey: Chat.codexSlotAccountKey(slot.id, f.codex) };
+  const error = { conversationId: 'new', accountKey: f.codex.codexAccountKey };
+  assert.notEqual(old.bindingAccountKey, error.accountKey);
+  assert.deepEqual(Chat.nativeBindingForRun(old, { ...error, conversationId: 'old' }),
+    { bindingState: 'verified', bindingAccountKey: old.bindingAccountKey });
+  assert.deepEqual(Chat.nativeBindingForRun(old, error), { bindingState: 'live-unverified', bindingAccountKey: null });
+  assert.deepEqual(Chat.nativeBindingForRun({ type: 'dm', engineId: 'codex' }, error),
+    { bindingState: 'verified', bindingAccountKey: error.accountKey });
+});
+
+// A later turn reports where it ran, not who owns the existing conversation.
+for (const mode of ['off', 'on']) for (const fault of ['owner', 'http', 'sse', 'snapshot']) {
+  test(`persistent: continuation keeps its verified CID and slot (${mode}, ${fault})`, () => {
+    const { f, slot, http, snapshot, protocol } = ordinaryFirstAgent(mode, false);
+    const { codex } = f, email = slot.auth.account, key = Chat.codexSlotAccountKey(slot.id, codex);
+    const alt = { ...slot, id: 'codex-1234abcd', auth: { ...slot.auth, account: 'other@example.test' } };
+    f.row.profiles.push(alt);
+    http(); snapshot();
+    const check = resume => {
+      const room = f.room();
+      assert.equal(room.conversationId, 'native'); assert.equal(room.engineProfileId, slot.id);
+      assert.equal(room.bindingState, 'verified'); assert.equal(room.bindingAccountKey, key);
+      assert.equal(Chat.canResumeNativeThread(room, codex.authStatus, codex), resume);
+    };
+    check(true);
+    const history = [];
+    const apply = runs => {
+      for (const run of Chat.mergeChatSnapshot(protocol, { conversationId: 'native', runs }, 'fresh')) {
+        f.deps.syncProtocolRun(run, { liveEvent: false });
+      }
+    };
+    for (let turn = 2; turn <= 4; turn++) {
+      const room = f.room(), requestId = 'next-' + turn;
+      const identity = { conversationId: 'native', requestId, clientThreadId: 'fresh', runId: 'turn-' + turn, answerId: 'native/turn-' + turn };
+      const runtime = { engineId: 'codex', engineProfileId: slot.id, profileId: 'work', profileRevision: 3, effort: 'low' };
+      Chat.registerChatRequest(protocol, { requestId, conversationId: 'native', localThreadId: room.id, clientThreadId: 'fresh' },
+        codex.authStatus, 'codex', Chat.roomAccountScope(room, codex).accountKey);
+      Chat.buildChatRequest(room, '합성', requestId, runtime);
+      assert.ok(Chat.persistentRuntimeMatches(room, runtime, codex));
+      if (fault === 'owner') slot.auth.account = alt.auth.account;
+      const profileBinding = { profileId: 'work', revision: 3, hash: 'revision-3' };
+      const wrong = { ...identity, engineProfileId: alt.id };
+      if (fault === 'http') assert.equal(Chat.acceptChatRequest(protocol, { accepted: true, ...wrong }, requestId), null);
+      if (fault === 'sse') assert.equal(Chat.reduceChatEvent(protocol, envelope('run.started', turn, { profileBinding }, wrong)), null);
+      if (fault === 'snapshot') apply([{ ...wrong, engine: { id: 'codex', engineProfileId: alt.id }, profileBinding }]);
+      assert.equal(protocol.requests[requestId].status, 'submitting');
+      // An omitted route is not a conflicting route. An invalid envelope must
+      // not advance the checkpoint or make the matching turn disappear.
+      f.deps.syncProtocolRun(Chat.acceptChatRequest(protocol, { accepted: true, ...identity }, requestId));
+      const started = Chat.reduceChatEvent(protocol, envelope('run.started', turn, { profileBinding }, identity));
+      assert.equal(started?.requestId, requestId); f.deps.syncProtocolRun(started);
+      history.push({ ...identity, status: 'completed', profileBinding, engine: { id: 'codex', engineProfileId: slot.id } });
+      apply(history); check(fault !== 'owner');
+      if (fault === 'owner') {
+        apply([history[0]]); check(false); slot.auth.account = null; apply(history); check(false);
+        slot.auth.account = email; check(true); apply(history); check(true);
+      }
+    }
+  });
+}
+
+test('persistent: a restored verified Agent rejects a different slot before any subsequent send', () => {
+  const { f, slot, http, snapshot } = ordinaryFirstAgent('off', false);
+  http(); snapshot();
+  const protocol = f.codex.chatProtocol = Chat.createChatProtocolState();
+  const held = Chat.detachNativeThread(f.room(), null, 'restart');
+  const room = Chat.reconcileNativeThread(held, f.codex.authStatus, f.codex);
+  const run = { conversationId: room.conversationId, runId: 'late', requestId: 'history', clientThreadId: 'fresh',
+    engine: { id: 'codex', engineProfileId: 'codex-default' } };
+  const merge = () => Chat.mergeChatSnapshot(protocol, { conversationId: 'native', runs: [run] }, 'fresh');
+  assert.equal(merge().length, 0);
+  run.engine.engineProfileId = slot.id;
+  assert.equal(merge().length, 1);
+  assert.ok(Chat.canResumeNativeThread(room, f.codex.authStatus, f.codex));
+});
+
+test('persistent: a confirmed continuation cannot adopt an unrelated accepted CID; a fresh request can start one', () => {
+  const { f, slot, http, snapshot, protocol } = ordinaryFirstAgent('off', false);
+  http(); snapshot();
+  const request = { requestId: 'continuing', clientThreadId: 'fresh', localThreadId: f.thread.id, conversationId: 'native' };
+  Chat.registerChatRequest(protocol, request, f.codex.authStatus);
+  const reply = { ...request, accepted: true, conversationId: 'elsewhere', runId: 'later', engineProfileId: slot.id };
+  assert.throws(() => Chat.acceptChatRequest(protocol, reply, request.requestId), error =>
+    !error.conversationId && Chat.submissionFailureStatus(error) === 'unconfirmed');
+  assert.equal(protocol.requests.continuing.conversationId, 'native');
+  assert.equal(Chat.acceptChatRequest(protocol, { ...reply, conversationId: 'native' }, request.requestId).conversationId, 'native');
+  Chat.registerChatRequest(protocol, { requestId: 'fresh', clientThreadId: 'other', localThreadId: 'other' }, f.codex.authStatus);
+  const fresh = { accepted: true, requestId: 'fresh', clientThreadId: 'other', conversationId: 'elsewhere', runId: 'later' };
+  assert.equal(Chat.acceptChatRequest(protocol, fresh, 'fresh').conversationId, 'elsewhere');
+});

@@ -78,6 +78,10 @@ export function resetChatProtocol(state) {
 export function canAdmitChatEvent(state, threads, event) {
   const request = event?.requestId && state.requests[event.requestId];
   if (request && event.clientThreadId && request.clientThreadId !== event.clientThreadId) return false;
+  const post = firstAgentPosts.get(request);
+  if (post && !threads.some(thread => thread.id === request.localThreadId && clientThreadBinding(thread) === request.clientThreadId
+      && thread.engineProfileId === post.slot && (thread.conversationId ? thread.conversationId === event.conversationId
+        : thread.persistentPick === post.agent.marker))) return false;
   return !!request
     || threads.some(thread => thread.conversationId && thread.conversationId === event?.conversationId);
 }
@@ -758,6 +762,11 @@ export function reconcileNativeThread(thread, authStatus, context = {}) {
   if (thread?.persistentPick) chatModelView(thread, { ...context, auth: authStatus, engineId: chatThreadEngineId(thread, context) });
   if (thread.engineId === 'claude' || thread.engineId === 'antigravity') return thread.retainedNativeBinding?.conversationId
     ? detachNativeThread(thread, null, null) : thread;
+  // Restore only the checked CID, never the spent effort, when its exact
+  // account and catalog become observable again after the receipt.
+  if (firstAgentMarkers.get(thread.persistentPick)?.deferred && context.chatProtocol) {
+    thread = reconcileAgentReceipt(thread, context);
+  }
   const key = codexRoomAccountKey(thread, authStatus, context); // L1 c18: the room's own engine profile's account
   const retained = thread.retainedNativeBinding;
   if (!key || !retained || thread.conversationId) return thread;
@@ -766,6 +775,7 @@ export function reconcileNativeThread(thread, authStatus, context = {}) {
       && knownCodexAccountKey(retained.accountKey) && retained.accountKey === key) {
     // Matching local identity only permits the helper's ownership check. Its
     // durable resume contract requires the original client/native pair.
+    if (thread.type === 'dm') rememberContinuation(context, retained.conversationId, retained.clientThreadId, thread.engineProfileId);
     return { ...thread, conversationId: retained.conversationId, clientBindingId: retained.clientThreadId,
       bindingAccountKey: retained.accountKey, bindingState: 'verified' };
   }
@@ -795,9 +805,69 @@ export function nativeBindingForRun(thread, run, context = {}) {
   // Preserve proof for the same native conversation, never borrow it for a new CID.
   // L1 c18: a run on a non-default Codex engine profile binds the room to that profile's account (run.accountKey is the window's
   // default sign-in, which did not run it); unknown profile account -> unverified, never the default's.
-  const slot = codexSlotProfile(run.engineProfileId || run.engine?.engineProfileId, context) ? (run.engineProfileId || run.engine?.engineProfileId) : null;
-  const accountKey = slot ? (established && thread.bindingAccountKey === codexSlotAccountKey(slot, context) ? thread.bindingAccountKey : codexSlotAccountKey(slot, context))
-    : established ? thread.bindingAccountKey : run.accountKey ?? null;
+  // The first saved-Agent persistent receipt need not echo the slot. Only
+  // observePersistentBinding's checked run can carry its pre-dispatch proof.
+  // Unlike persistent, an ordinary send does not enforce the requested
+  // slot. Neither the failed POST nor the window owner proves this run's
+  // route. Wait for the helper's actual run slot (e.g. a state snapshot).
+  const request = context.chatProtocol?.requests?.[run.requestId];
+  const ordinary = ordinaryAgentPosts.get(request);
+  if (ordinary) {
+    const { confirmed, owners, actor, id, revision, client, room } = ordinary;
+    const slot = confirmed?.slot, key = owners.get(slot);
+    const matches = confirmed?.run === run && slot === run.engineProfileId && knownCodexAccountKey(key) && knownCodexAccountKey(actor)
+      && request.status === 'accepted' && request.requestId === ordinary.requestId && run.requestId === ordinary.requestId
+      && context.chatProtocol.runs[runKey(run.conversationId, run.runId)] === run
+      && request.accountKey === actor && run.accountKey === actor && run.submissionOwnerCaptured && !run.boardMember
+      && request.conversationId === run.conversationId && request.runId === run.runId && request.answerId === run.answerId
+      && thread.id === room && run.localThreadId === room && run.clientThreadId === client && clientThreadBinding(thread) === client
+      && (!thread.conversationId || thread.conversationId === run.conversationId) && (!thread.engineProfileId || thread.engineProfileId === slot)
+      && thread.profileEnabled === true && thread.agentProfileId === id && run.pinnedProfile?.id === id && run.pinnedProfile.revision === revision
+      && context.threads?.some(other => other.id !== room && other.conversationId === run.conversationId) === false;
+    if (matches && (established ? thread.bindingAccountKey === key : ordinaryAgentOwners(context).get(slot) === key
+        && storedAgentRevisions.get(context.profileEngines)?.get(id) === revision)) {
+      // After a conflicting HTTP receipt the ordinary choice remains spent.
+      // Its own verified snapshot permits a new explicit pick on this CID.
+      if (thread.persistentPick === ordinary.marker) refusedAgentResets.delete(ordinary.marker);
+      rememberContinuation(context, run.conversationId, client, slot);
+      return { bindingAccountKey: key, bindingState: 'verified' };
+    }
+    // Losing the account at snapshot time requires a fresh snapshot, not
+    // merely an SSE delivery after the former account reappears.
+    if (!established) ordinary.confirmed = null;
+    return { bindingAccountKey: null, bindingState: 'live-unverified' };
+  }
+  const retry = ordinaryAgentRuns.get(run);
+  if (retry) {
+    const slot = run.engineProfileId || run.engine?.engineProfileId;
+    const verified = slot === retry.slot && thread.engineProfileId === slot
+      && run.pinnedProfile?.id === retry.agent.id && run.pinnedProfile.revision === retry.agent.revision
+      && clientThreadBinding(thread) === run.clientThreadId && thread.id === run.localThreadId
+      && retry.agent.key === codexRoomAccountKey(thread, context.authStatus, context);
+    return verified ? { bindingAccountKey: retry.agent.key, bindingState: 'verified' }
+      : { bindingAccountKey: null, bindingState: 'live-unverified' };
+  }
+  const post = firstAgentPosts.get(request);
+  if (post && post.slot !== CODEX_DEFAULT_PROFILE) {
+    if (post.firstRun === run && thread.engineProfileId === post.slot && clientThreadBinding(thread) === post.request.clientThreadId
+        && (established ? thread.bindingAccountKey === post.agent.key : post.agent.key === codexSlotAccountKey(post.slot, context))) {
+      rememberContinuation(context, run.conversationId, run.clientThreadId, post.slot);
+      return { bindingAccountKey: post.agent.key, bindingState: 'verified' };
+    }
+    return { bindingAccountKey: null, bindingState: 'live-unverified' };
+  }
+  // The send error path passes only a CID and the request owner, without
+  // the protocol or catalog. Neither this nor a copied request proves the
+  // execution slot. Only the same verified CID can retain its binding.
+  if (!post && !established && thread.type === 'dm' && thread.profileEnabled === true
+      && ((!run.requestId && !run.runId) || run.pinnedProfile || storedAgentRevisions.get(context.profileEngines)?.has(thread.agentProfileId))) {
+    return { bindingAccountKey: null, bindingState: 'live-unverified' };
+  }
+  const id = run.engineProfileId || run.engine?.engineProfileId;
+  const slot = codexSlotProfile(id, context) ? id : null;
+  if (post && thread.type === 'dm' && post.firstRun === run) rememberContinuation(context, run.conversationId, run.clientThreadId, post.slot);
+  // Current login controls resume eligibility, not historical ownership.
+  const accountKey = established ? thread.bindingAccountKey : slot ? codexSlotAccountKey(slot, context) : run.accountKey ?? null;
   return { bindingAccountKey: accountKey, bindingState: knownCodexAccountKey(accountKey) ? 'verified' : 'live-unverified' };
 }
 export function submissionFailureStatus(error) {
@@ -829,6 +899,7 @@ export function registerChatRequest(state, request, authStatus, engineId = 'code
     ? ANTIGRAVITY_UI_TEXT.label : request.authorName;
   state.requests[request.requestId] = { ...request, ...(authorName !== undefined ? { authorName } : {}), ...(nonCodex ? { engineId } : {}),
     accountKey: nonCodex ? null : accountKey !== undefined ? accountKey : codexAccountKey(authStatus), status: 'submitting' };
+  if (!nonCodex && request.conversationId) submittedConversations.set(state.requests[request.requestId], request.conversationId);
 }
 const REQUEST_PROJECT_TARGET_IDS = ['boardId', 'projectId', 'rootId'];
 const REQUEST_PROJECT_TARGET_PRESENTATION = ['title', 'displayPath'];
@@ -951,6 +1022,12 @@ export function buildChatRequest(thread, message, requestId, runtime = {}) {
       if (thread.type === 'dm' && runtime.channelContext === true) body.replyDestination = 'direct';
       if (Number.isSafeInteger(runtime.profileRevision) && runtime.profileRevision > 0) body.profileRevision = runtime.profileRevision;
     } else for (const field of ['agentProfile', 'systemPrompt', 'toolMode']) if (runtime[field]) body[field] = runtime[field];
+  }
+  // The runtime object is local to this dispatch. Carry the request identity
+  // to the last pre-POST check without changing the wire or the room marker.
+  if (thread.type === 'dm' && !body.conversationId && body.engineId === 'codex' && body.profileId && body.effort !== 'persistent') {
+    ordinaryAgentDrafts.set(runtime, { requestId, client: body.clientThreadId, room: thread.id,
+      id: body.profileId, revision: body.profileRevision, slot: body.engineProfileId });
   }
   return body;
 }
@@ -1195,6 +1272,11 @@ function ensureRun(state, identity) {
   for (const field of ['requestId', 'clientThreadId', 'localThreadId', 'localMessageId', 'answerId', 'authorName', 'authorAvatar']) {
     if (identity[field] || request?.[field]) run[field] = identity[field] || request[field];
   }
+  const post = ordinaryAgentPosts.get(request);
+  if (post) {
+    const pin = identity.event === 'run.started' ? identity.details?.profileBinding : identity.profileBinding;
+    if (pin) post.hash ??= pin.hash;
+  }
   if (request && !run.submissionOwnerCaptured) {
     run.accountKey = request.accountKey;
     run.submissionOwnerCaptured = true;
@@ -1272,9 +1354,15 @@ function localRateLimitFields(run, event, thread) {
 }
 export function acceptChatRequest(state, response, requestId) {
   if (!response?.accepted) return null;
+  // Returning null here would forward the foreign CID into the send error
+  // path. Keep the original pair intact for a matching event or refresh.
+  const cid = submittedConversations.get(state.requests[requestId]);
+  if (cid && response.conversationId && response.conversationId !== cid && continuationSlots.get(state.requests)?.has(cid)) {
+    throw Object.assign(new Error('요청한 대화와 다른 연결 응답입니다. 기존 기록은 유지됩니다.'), { dispatchStatus: 'unknown' });
+  }
   if (!matchesPersistentReceipt(state, requestId, response)) return null;
   const run = ensureRun(state, { ...response, requestId: response.requestId || requestId });
-  const pending = pendingPersistentPosts.get(state.requests?.[requestId]);
+  const pending = persistentPost(state.requests?.[requestId]);
   if (pending && response.accepted === true && run) pending.receiptRun ??= run;
   recordRunToolCeiling(run, response.toolCeiling);
   recordRunSettings(run, { profileBinding: response.profileBinding });
@@ -1333,7 +1421,7 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
   run.seq = run.streamId === event.streamId ? Math.max(run.seq ?? -1, event.seq) : event.seq;
   run.streamId = event.streamId;
   if (event.event === 'run.started') {
-    const pending = pendingPersistentPosts.get(state.requests?.[event.requestId]);
+    const pending = persistentPost(state.requests?.[event.requestId]);
     if (pending) pending.receiptRun ??= run;
     recordRunToolCeiling(run, details.toolCeiling);
     recordRunComputerControl(run, details.computerControl);
@@ -1493,6 +1581,8 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
   // A refused envelope must not advance the checkpoint and swallow valid SSE.
   for (const incoming of snapshot.runs || []) {
     const previous = state.runs[runKey(snapshot.conversationId, incoming.runId)];
+    if (!matchesContinuation(state, incoming.requestId, incoming, snapshot, clientThreadId)) return [];
+    if (!ordinaryAgentReceipt(state, incoming.requestId, incoming, previous, snapshot, clientThreadId)) return [];
     const engineId = incoming.engineId ?? incoming.engine?.id ?? snapshot.engineId;
     if (engineId !== undefined && (!isEngineId(engineId) || !runEngineMatches(incoming, engineId)
       || !runEngineMatches(snapshot, engineId) || !runEngineMatches(previous, engineId))) return [];
@@ -1531,6 +1621,8 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
     recordRunComputerControl(run, incoming.computerControl);
     recordRunSettings(run, { configuration: incoming.parentTurnConfiguration, profileBinding: incoming.profileBinding });
     if (!preserve) {
+      const post = ordinaryAgentPosts.get(state.requests[incoming.requestId]);
+      if (post && historyCurrent) post.confirmed = { run, slot: incoming.engine.engineProfileId };
       const keepLive = options?.preserveLiveReadReceipts !== undefined ? options.preserveLiveReadReceipts === true : state?.preserveLiveReadReceipts === true;
       const liveCaptures = keepLive ? (run.contextCaptures || []).filter(isLiveReadCapture) : [];
       const livePackets = keepLive ? (run.contextPackets || []).filter(isLiveReadPacket) : []; // W10 live-read receipts are local; a re-received run keeps them when enabled
@@ -2739,20 +2831,136 @@ export function observePersistentCatalog(context, engines) {
 // run.started can accept the request before its HTTP response settles. Keep
 // that interval separate from both the protocol status and the user's pick.
 const pendingPersistentPosts = new WeakMap();
+// The transport lock ends with HTTP. These weak associations survive both
+// that cleanup and a revoked UI choice, without granting another send.
+const firstAgentPosts = new WeakMap();
+const firstAgentMarkers = new WeakMap();
+const refusedAgentResets = new WeakMap();
+const ordinaryAgentRuns = new WeakMap();
+const ordinaryAgentDrafts = new WeakMap();
+const ordinaryAgentPosts = new WeakMap();
+// The request owner may be the window, not the executor. Keep only unique,
+// signed-in slot owners observable at dispatch, including for an Agent whose
+// saved slot is not exposed in the profile catalog.
+function ordinaryAgentOwners(context) {
+  const rows = engineRows(context.engines).filter(row => row.id === 'codex');
+  const owners = new Map();
+  if (rows.length !== 1 || !Array.isArray(rows[0].profiles)) return owners;
+  const profiles = rows[0].profiles;
+  const signal = catalogSignals.get(context.chatProtocol);
+  const held = signal?.heldRow === rows[0];
+  const incoming = held ? engineRows(signal.incoming).filter(row => row.id === 'codex') : null;
+  for (const profile of profiles) {
+    const slot = profile?.id;
+    if (!slot || profiles.filter(row => row?.id === slot).length !== 1 || profile.status !== 'available'
+        || profile.auth?.status !== 'signedIn' || profile.auth.method !== 'chatgpt') continue;
+    if (held) {
+      const actual = Array.isArray(incoming[0]?.profiles) ? incoming[0].profiles.filter(row => row?.id === slot) : [];
+      if (slot === CODEX_DEFAULT_PROFILE || incoming.length !== 1 || actual.length !== 1
+          || JSON.stringify(actual[0]) !== JSON.stringify(profile)) continue;
+    }
+    if (slot === CODEX_DEFAULT_PROFILE) {
+      if (profile.active === true && profiles.filter(row => row?.active).length === 1
+          && identityText(profile.auth.account) && identityText(profile.auth.account).toLowerCase() === identityText(context.authStatus?.accountEmail).toLowerCase()) {
+        owners.set(slot, codexAccountKey(context.authStatus));
+      }
+    } else if (profile.owned === true) owners.set(slot, codexSlotAccountKey(slot, context));
+  }
+  return owners;
+}
+// Validate the raw envelope, before ensureRun can fill missing IDs or retain
+// a prior slot/pin. A different request cannot rewrite an already known run.
+function ordinaryAgentReceipt(state, requestId, data, previous, snapshot = null, client = null) {
+  const request = state.requests[requestId];
+  const post = ordinaryAgentPosts.get(request);
+  const prior = ordinaryAgentPosts.get(state.requests[previous?.requestId]);
+  if (prior && prior !== post) return false;
+  if (!post) return true;
+  const pin = data.event === 'run.started' ? data.details?.profileBinding : data.profileBinding;
+  const slot = data.engine?.engineProfileId ?? data.engineProfileId;
+  if (request.status === 'failed' || request.requestId !== post.requestId || data.requestId !== post.requestId
+      || request.localThreadId !== post.room || request.clientThreadId !== post.client || data.clientThreadId !== post.client
+      || request.accountKey !== post.actor || ![data.conversationId, data.runId, data.answerId].every(id => typeof id === 'string' && id.trim())
+      || request.conversationId && request.conversationId !== data.conversationId || request.runId && request.runId !== data.runId
+      || request.answerId && request.answerId !== data.answerId || previous && previous.requestId !== requestId
+      || !runEngineMatches(data, 'codex') || data.engine?.engineId != null && data.engine.engineId !== 'codex'
+      || slot && post.slot && slot !== post.slot
+      || data.engineProfileId && data.engineProfileId !== slot
+      || pin && (pin.profileId !== post.id || pin.revision !== post.revision || typeof pin.hash !== 'string' || !pin.hash.trim()
+        || post.hash && post.hash !== pin.hash)) return false;
+  if (snapshot) return snapshot.conversationId === data.conversationId && client === post.client
+    && data.engine?.id === 'codex' && !!data.engine.engineProfileId && !!pin
+    && (data.accountIdentity == null || data.accountIdentity.status === 'verified');
+  return true;
+}
+// A verified conversation can be resumed under a different window login.
+// Its slot, unlike the current catalog owner, is immutable. Scope the route
+// to this protocol generation; resetChatProtocol replaces requests.
+const continuationSlots = new WeakMap();
+const submittedConversations = new WeakMap();
+function rememberContinuation(context, cid, client, slot) {
+  const requests = context.chatProtocol?.requests;
+  if (!requests || !cid || !client || !slot) return;
+  if (!continuationSlots.has(requests)) continuationSlots.set(requests, new Map());
+  continuationSlots.get(requests).set(cid, { client, slot });
+}
+function matchesContinuation(state, requestId, data, snapshot = null, client = null) {
+  const request = state.requests[requestId];
+  const cid = submittedConversations.get(request) || snapshot?.conversationId || data.conversationId;
+  const route = continuationSlots.get(state.requests)?.get(cid);
+  if (!route) return true;
+  return [data.conversationId, snapshot?.conversationId].every(id => id == null || id === cid)
+    && [data.clientThreadId, client].every(id => id == null || id === route.client)
+    && [data.engineId, data.engine?.id, data.engine?.engineId].every(id => id == null || id === 'codex')
+    && [data.engineProfileId, data.engine?.engineProfileId, snapshot?.engineProfileId, snapshot?.engine?.engineProfileId]
+      .every(id => id == null || id === route.slot);
+}
+const persistentPost = request => pendingPersistentPosts.get(request) || firstAgentPosts.get(request);
 // Do not let ensureRun's legacy fallback supply missing identity evidence for
 // a pending one-shot send. Other requests keep their existing admission rules.
 function matchesPersistentReceipt(state, requestId, data) {
   const request = state.requests?.[requestId];
-  const pending = pendingPersistentPosts.get(request);
-  if (!pending) return true;
+  const pending = persistentPost(request);
   const existing = state.runs[runKey(data.conversationId, data.runId)];
-  return (data.accepted === undefined || data.accepted === true) && data.requestId === pending.requestId && data.clientThreadId === request.clientThreadId
+  const prior = firstAgentPosts.get(state.requests?.[existing?.requestId]);
+  if (prior && prior !== pending) return false;
+  if (!pending?.agent && !matchesContinuation(state, requestId, data)) return false;
+  if (!pending) return ordinaryAgentReceipt(state, requestId, data, existing);
+  if (pending.agent && (pending.agent.refused || pending.agent.rejected || !pending.receiptRun && data.event && data.event !== 'run.started')) return false;
+  const matches = (data.accepted === undefined || data.accepted === true) && data.requestId === pending.requestId && data.clientThreadId === request.clientThreadId
     && (data.model == null || data.model === ASTRA)
     && typeof data.conversationId === 'string' && !!data.conversationId.trim() && typeof data.runId === 'string' && !!data.runId.trim()
     && (!request.conversationId || request.conversationId === data.conversationId) && (!request.runId || request.runId === data.runId)
     && (!existing || existing.requestId === requestId && existing.clientThreadId === request.clientThreadId)
     && [data.engineId, data.engine?.id, data.engine?.engineId].every(id => id == null || id === 'codex')
     && [data.engineProfileId, data.engine?.engineProfileId].every(id => id == null || id === pending.slot);
+  // The reducer retains the first pin. A contradictory HTTP receipt after
+  // run.started is not a transport loss: keep the CID but require a new pick.
+  if (pending.agent && (data.accepted !== undefined || data.event === 'run.started')) {
+    const pin = data.event === 'run.started' ? data.details?.profileBinding : data.profileBinding;
+    if (!matches || pin?.profileId !== pending.agent.id || pin.revision !== pending.agent.revision
+        || typeof pin.hash !== 'string' || !pin.hash.trim() || pending.agent.hash && pin.hash !== pending.agent.hash) {
+      // The HTTP-first case has already spent the POST and restored the
+      // old effort. Only a fresh, contradictory receipt for that same run
+      // may revoke it. A foreign event or stream replay has no such power.
+      const stream = state.streams[data.streamId];
+      const contradiction = !matches || pin?.profileId != null && pin.profileId !== pending.agent.id
+        || pin?.revision != null && pin.revision !== pending.agent.revision
+        || !!pin?.hash && pin.hash !== pending.agent.hash;
+      if (contradiction && data.event === 'run.started' && pending.firstRun && pending.firstRun === existing
+          && data.requestId === pending.requestId && data.clientThreadId === request.clientThreadId
+          && data.conversationId === request.conversationId && data.runId === request.runId
+          && data.answerId === request.answerId && !stream?.seen[data.seq]
+          && data.seq > (stream?.checkpoints[data.conversationId] ?? -1)
+          && (!existing.streamId || !stream || state.streams[existing.streamId]?.generation <= stream.generation)) {
+        persistentPicks.delete(pending.agent.marker);
+      }
+      pending.agent.conflict = true;
+      return false;
+    }
+    pending.agent.hash ??= pin.hash;
+  }
+  return matches;
 }
 const persistentSubmitting = (thread, context) => !!thread?.preparingInput || Object.values(context.chatProtocol?.requests || {})
   .some(request => requestBelongsToThread(request, thread) && (pendingPersistentPosts.has(request) || ['submitting', 'unconfirmed'].includes(request.status)));
@@ -2867,6 +3075,7 @@ export function chatModelView(thread, context = {}) {
 }
 export function selectPersistent(thread, context, offer = null) {
   const current = modelViewContext(thread, context);
+  if (firstAgentMarkers.get(thread.persistentPick)?.deferred) return thread;
   const shown = persistentOffers.get(offer);
   if (persistentSubmitting(thread, context) || (offer && (!shown || shown.thread !== thread
       || shown.signal !== catalogSignals.get(context.chatProtocol) || shown.phase !== persistentPicks.get(thread.persistentPick)?.phase))) return thread;
@@ -2881,6 +3090,10 @@ export function selectPersistent(thread, context, offer = null) {
   persistentPicks.set(marker, { scope, phase: 'selected', effort: view.effort });
   return { ...base, persistentPick: marker, sendError: null };
 }
+function persistentAgentOwner(thread, context, key) {
+  const owner = roomAccountScope(thread, context);
+  return knownCodexAccountKey(key) && owner.accountKey === key && owner.cachedAccountKey === key;
+}
 // The selection is spent synchronously before dispatch. Restore the previous
 // ordinary effort only on confirmed acceptance in the same account and room.
 export function consumePersistent(thread, context, request) {
@@ -2889,11 +3102,28 @@ export function consumePersistent(thread, context, request) {
   const pick = persistentPicks.get(thread.persistentPick);
   const pending = { ...pick, phase: 'submitting', conversationId: thread.conversationId,
     request, requestId: request?.requestId, accountKey: request?.accountKey, slot: thread.engineProfileId || CODEX_DEFAULT_PROFILE };
+  if (!thread.conversationId && thread.profileEnabled === true) {
+    // A persistent POST is refused by the helper unless its named slot is
+    // the actual execution slot. Capture it separately from the request
+    // owner (the default sign-in when roomAccountMode is off).
+    if (!persistentAgentOwner(thread, context, request?.accountKey)) {
+      invalidatePersistentPick(thread);
+      return null;
+    }
+    pending.agent = { id: thread.agentProfileId, revision: storedAgentRevisions.get(context.profileEngines)?.get(thread.agentProfileId),
+      key: codexRoomAccountKey(thread, context.authStatus, context), marker: thread.persistentPick,
+      // setThreadEffort spreads the context, dropping the window's non-enumerable
+      // mode getter. Re-read its live value; do not cache an old mode as consent.
+      readMode: Object.getOwnPropertyDescriptor(context, 'roomAccountMode')?.get };
+    firstAgentPosts.set(request, pending);
+    firstAgentMarkers.set(thread.persistentPick, pending);
+  }
   persistentPicks.set(thread.persistentPick, pending);
   if (request) pendingPersistentPosts.set(request, pending);
   return accepted => {
     if (!accepted || accepted.persistentPick !== thread.persistentPick || !pick.effort || persistentPicks.get(thread.persistentPick) !== pending) return;
     if (!pending.conversationId && (!pending.firstRun || pending.firstRun.conversationId !== accepted.conversationId
+        || pending.agent && (pending.agent.conflict || !persistentAgentOwner(accepted, context, pending.accountKey))
         || !canResumeNativeThread(accepted, context.authStatus, context))) {
       invalidatePersistentPick(accepted);
       return;
@@ -2911,36 +3141,100 @@ export function consumePersistent(thread, context, request) {
 // Only the registered first run may introduce a CID. Check the *previous*
 // binding before syncProtocolRun replaces it, including SSE-before-HTTP.
 export function observePersistentBinding(thread, run, context) {
-  const pending = persistentPicks.get(thread?.persistentPick);
-  if (pending?.phase !== 'submitting' || pending.conversationId) return;
-  const { request, requestId, accountKey, firstRun } = pending;
+  return checkFirstBinding(thread, run, context, false);
+}
+function reconcileAgentReceipt(thread, context, ordinary = false) {
+  const run = firstAgentMarkers.get(thread.persistentPick)?.deferred;
+  if (!run || thread.conversationId || nativeBindingHeld(thread)
+      || checkFirstBinding(thread, run, context, ordinary) !== true) return thread;
+  return { ...thread, conversationId: run.conversationId, ...nativeBindingForRun(thread, run, context) };
+}
+function checkFirstBinding(thread, run, context, ordinary) {
   const protocol = context.chatProtocol;
+  const issued = firstAgentMarkers.get(thread?.persistentPick);
+  const post = firstAgentPosts.get(protocol?.requests?.[run.requestId]);
+  if (post && issued !== post) return post.firstRun === run && thread.conversationId === run.conversationId
+    && thread.bindingAccountKey === post.agent.key && thread.engineProfileId === post.slot && clientThreadBinding(thread) === run.clientThreadId;
+  if (issued && !issued.firstRun && run.requestId !== issued.requestId) return false;
+  const pending = issued && run.requestId === issued.requestId ? issued : persistentPicks.get(thread?.persistentPick);
+  const retry = refusedAgentResets.get(thread.persistentPick);
+  if (retry && !thread.conversationId && !ordinaryAgentPosts.has(protocol?.requests?.[run.requestId])) {
+    const next = protocol?.requests?.[run.requestId];
+    if (!next || next === retry.request || next.status !== 'accepted' || next.accountKey !== retry.accountKey
+        || next.requestId !== run.requestId || next.clientThreadId !== run.clientThreadId || next.localThreadId !== thread.id
+        || protocol.runs[runKey(run.conversationId, run.runId)] !== run || run.engineId && run.engineId !== 'codex'
+        || run.accountKey !== next.accountKey || !run.submissionOwnerCaptured || run.boardMember
+        || run.clientThreadId !== clientThreadBinding(thread) || run.localThreadId !== thread.id
+        || run.conversationId !== next.conversationId || run.runId !== next.runId || run.answerId !== next.answerId
+        || run.engineProfileId && run.engineProfileId !== retry.slot || thread.engineProfileId !== retry.slot
+        || run.pinnedProfile?.id !== retry.agent.id || run.pinnedProfile.revision !== retry.agent.revision
+        || context.threads.some(room => room.id !== thread.id && room.conversationId === run.conversationId)) return false;
+    ordinaryAgentRuns.set(run, retry);
+    return true;
+  }
+  if (pending?.phase !== 'submitting' || pending.conversationId) return;
+  const { request, requestId, accountKey, firstRun, agent } = pending;
   const slot = thread.engineProfileId || CODEX_DEFAULT_PROFILE;
-  const matches = pending.receiptRun === run && pendingPersistentPosts.get(request) === pending && protocol?.requests[requestId] === request
+  const absent = agent && slot !== CODEX_DEFAULT_PROFILE && !codexSlotProfile(slot, context);
+  const matches = pending.receiptRun === run && (agent ? post : pendingPersistentPosts.get(request)) === pending && protocol?.requests[requestId] === request
     && slot === pending.slot && !nativeBindingHeld(thread) && !thread.retainedNativeBinding
-    && (!thread.bindingAccountKey || thread.bindingAccountKey === codexRoomAccountKey(thread, context.authStatus, context))
+    && (!thread.bindingAccountKey || (absent && firstRun
+      ? thread.bindingState === 'verified' && thread.bindingAccountKey === agent.key
+      : thread.bindingAccountKey === codexRoomAccountKey(thread, context.authStatus, context)))
     && request.status === 'accepted' && request.requestId === requestId && run.requestId === requestId
     && request.localThreadId === thread.id && run.localThreadId === thread.id && request.clientThreadId === clientThreadBinding(thread)
     && run.clientThreadId === request.clientThreadId && run.submissionOwnerCaptured === true
     && request.accountKey === accountKey && run.accountKey === accountKey && !run.boardMember
     && (!run.engineId || run.engineId === 'codex') && (!run.engineProfileId || run.engineProfileId === slot)
-    && (!run.pinnedProfile || (thread.profileEnabled === true && run.pinnedProfile.profileId === thread.agentProfileId
-      && run.pinnedProfile.revision === storedAgentRevisions.get(context.profileEngines)?.get(thread.agentProfileId)))
+    && (!agent ? !run.pinnedProfile && thread.profileEnabled !== true
+      : !agent.rejected && thread.profileEnabled === true && thread.agentProfileId === agent.id && thread.engineProfileId === slot
+      && run.pinnedProfile?.id === agent.id && run.pinnedProfile.revision === agent.revision
+      && agent.revision === storedAgentRevisions.get(context.profileEngines)?.get(agent.id)
+      && (absent && roomAccountModeOn(context) ? agent.key === accountKey : persistentAgentOwner(thread, context, accountKey))
+      && (absent || agent.key === codexRoomAccountKey(thread, context.authStatus, context)))
     && run.conversationId && run.conversationId === request.conversationId && run.runId && request.runId === run.runId
     && request.answerId === run.answerId && protocol.runs[runKey(run.conversationId, run.runId)] === run
     && (firstRun ? firstRun === run && thread.conversationId === run.conversationId : !thread.conversationId)
     && !context.threads.some(other => other.id !== thread.id && other.conversationId === run.conversationId);
   if (!matches) {
+    if (agent && !firstRun) {
+      pending.deferred = null;
+      agent.rejected = true;
+    }
     invalidatePersistentPick(thread);
     // A contradictory first receipt is not permission to replace an existing
     // binding or submit again. Leave the original CID and draft handling alone.
-    if (run.requestId === requestId && protocol?.requests[requestId] === request) request.status = 'unconfirmed';
+    // An independently verified first CID stays accepted. A later event
+    // under the wrong window owner cannot authorize a reset or undo history.
+    const confirmed = agent && firstRun === run && thread.conversationId === run.conversationId
+      && thread.bindingState === 'verified' && thread.bindingAccountKey === agent.key && thread.engineProfileId === pending.slot
+      && request.clientThreadId === clientThreadBinding(thread) && run.clientThreadId === request.clientThreadId;
+    if (!confirmed && run.requestId === requestId && protocol?.requests[requestId] === request) request.status = 'unconfirmed';
     return false;
+  }
+  if (agent && !firstRun) {
+    const current = modelViewContext(thread, context);
+    const view = chatModelView(thread, current);
+    if (absent || persistentScope(thread, current, view.model, ordinary) !== pending.scope) {
+      // The receipt proves acceptance, not present-day availability. Never
+      // substitute the window owner, or re-arm consent on catalog recovery.
+      invalidatePersistentPick(thread);
+      pending.deferred = run;
+      return false;
+    }
+    pending.deferred = null;
   }
   pending.firstRun = run;
   return true;
 }
 export function finishPersistentPost(request) {
+  const post = pendingPersistentPosts.get(request);
+  // Only a definite pre-admission failure can release this marker for
+  // an explicit ordinary choice. Keep the failed request fenced from SSE.
+  if (post?.agent && request.status === 'failed' && !request.runId && !request.conversationId && !request.answerId
+      && !post.receiptRun && !post.firstRun && !post.deferred && !post.agent.conflict && !post.agent.rejected) {
+    post.agent.refused = true;
+  }
   pendingPersistentPosts.delete(request);
 }
 // A late transport failure cannot revoke an independently correlated SSE receipt.
@@ -2962,6 +3256,22 @@ export function persistentAgentChange(thread, profileId) {
   return ordinary && profileId && !thread.engineProfileId ? { persistentPick: null } : {};
 }
 export function persistentRuntimeMatches(thread, runtime, context) {
+  if (thread?.type === 'dm' && thread.bindingState === 'verified' && knownCodexAccountKey(thread.bindingAccountKey) && runtime.engineId === 'codex') {
+    rememberContinuation(context, thread.conversationId, clientThreadBinding(thread), thread.engineProfileId);
+  }
+  const draft = ordinaryAgentDrafts.get(runtime);
+  if (draft) {
+    ordinaryAgentDrafts.delete(runtime);
+    const request = context.chatProtocol?.requests?.[draft.requestId];
+    if (request && request.status === 'submitting' && !request.conversationId) {
+      const valid = thread?.id === draft.room && clientThreadBinding(thread) === draft.client && !thread.conversationId
+        && thread.profileEnabled === true && thread.agentProfileId === draft.id && !thread.retainedNativeBinding
+        && (thread.engineProfileId || null) === (draft.slot || null) && !!draft.revision
+        && storedAgentRevisions.get(context.profileEngines)?.get(draft.id) === draft.revision;
+      ordinaryAgentPosts.set(request, { ...draft, actor: request.accountKey, marker: thread.persistentPick,
+        owners: valid ? ordinaryAgentOwners(context) : new Map() });
+    }
+  }
   if (!thread?.persistentPick) return true;
   const revision = storedAgentRevisions.get(context.profileEngines)?.get(thread.agentProfileId);
   return (runtime.engineProfileId || null) === (thread.engineProfileId || null)
@@ -2970,6 +3280,36 @@ export function persistentRuntimeMatches(thread, runtime, context) {
 export function chatAfterEffortPick(thread, value, context) {
   if (value === 'persistent') return thread; // never a Talk, Agent or ordinary effort choice
   const effort = chatEffortPick(thread, value, context);
+  const issued = firstAgentMarkers.get(thread.persistentPick);
+  const refused = issued?.agent.refused ? issued : refusedAgentResets.get(thread.persistentPick);
+  const source = refused || issued;
+  const current = source?.agent.readMode && !Object.hasOwn(context, 'roomAccountMode')
+    ? { ...context, roomAccountMode: source.agent.readMode() } : context;
+  if (source && (!persistentAgentOwner(thread, current, source.accountKey)
+      || source.agent.key !== codexRoomAccountKey(thread, context.authStatus, context)
+      || thread.engineProfileId !== source.slot || source.agent.id !== thread.agentProfileId
+      || source.agent.revision !== storedAgentRevisions.get(context.profileEngines)?.get(source.agent.id)
+      || source.firstRun && (thread.conversationId !== source.firstRun.conversationId
+        || thread.bindingAccountKey !== source.agent.key || !canResumeNativeThread(thread, context.authStatus, context)))) {
+    invalidatePersistentPick(thread);
+    return { ...thread, sendError: PERSISTENT_RESELECT };
+  }
+  if (refused) {
+    const { request, requestId } = refused;
+    if (!effort || thread.conversationId || thread.retainedNativeBinding || !thread.engineProfileId
+        || context.chatProtocol?.requests[requestId] !== request || request.status !== 'failed'
+        || request.accountKey !== refused.accountKey || request.requestId !== requestId
+        || request.localThreadId !== thread.id || request.clientThreadId !== clientThreadBinding(thread)) {
+      return { ...thread, sendError: PERSISTENT_RESELECT };
+    }
+  } else if (issued && !thread.conversationId && !issued.firstRun) {
+    // A fresh marker must not send an unbound ordinary turn around a
+    // deferred receipt. Only the original account may reclaim that CID.
+    if (issued.deferred && effort) thread = reconcileAgentReceipt(thread, current, true);
+    if (!thread.conversationId && (issued.deferred || issued.agent.rejected || !persistentPicks.has(thread.persistentPick))) {
+      return { ...thread, sendError: PERSISTENT_RESELECT };
+    }
+  }
   if (!hasPersistentPick(thread)) return { ...thread, effort };
   if (unknownAgentSlot(thread) && (effort || value === null)) {
     invalidatePersistentPick(thread);
@@ -2977,7 +3317,7 @@ export function chatAfterEffortPick(thread, value, context) {
   }
   const view = chatModelView(thread, modelViewContext(thread, context));
   const scope = persistentScope(thread, modelViewContext(thread, context), view.model, true);
-  if (!scope || !lookup(EFFORT_LABELS, effort)) {
+  if (!scope || !lookup(EFFORT_LABELS, effort) || refused && refused.scope !== scope) {
     invalidatePersistentPick(thread);
     return { ...thread, sendError: PERSISTENT_RESELECT };
   }
@@ -2992,6 +3332,7 @@ export function chatAfterEffortPick(thread, value, context) {
   }
   invalidatePersistentPick(thread);
   const marker = {};
+  if (refused) refusedAgentResets.set(marker, refused);
   persistentPicks.set(marker, { scope, phase: 'restore', effort, explicitReset: true });
   return { ...thread, persistentPick: marker, effort, nameModelNext: true, sendError: null };
 }
