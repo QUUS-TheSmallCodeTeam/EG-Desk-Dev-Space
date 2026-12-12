@@ -2958,3 +2958,41 @@ test('Spatial Brief tour elevates frame/edges/nodes via data-tour-brief-active a
   assert.ok(upd.nodeEls.every(el => el.dataset.tourBriefActive === undefined));
   ctrl.dispose();
 });
+
+test('Flow 34 polish: attachExternalCardRef immediately mounts header link button with human title and detachExternalCardRef removes it', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const spotlightCalls = [];
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onSpotlightLiveCard: (ref) => spotlightCalls.push(ref),
+  });
+  const exp = ctrl.expand({
+    id: 'brief-live-cardref-btn',
+    title: '외부 카드 연결 즉시 동기화',
+    blocks: [{ id: 'h1', type: 'hero', headline: '발송 검토' }],
+  });
+  const nodeId = exp.plan.nodes[0].nodeId;
+  const nodeEl = worldLayer.querySelector('.egd-brief-spatial-node');
+  assert.equal(nodeEl.querySelector('.egd-brief-spatial-node-ref-btn'), null, 'no link button before attach');
+
+  const attached = ctrl.attachExternalCardRef('brief-live-cardref-btn', nodeId, {
+    id: 'egd-memo-card-2',
+    type: 'memo',
+    title: '메모 #1',
+    geometry: { x: 100, y: 120, width: 280, height: 190 },
+  });
+  assert.equal(attached.ok, true);
+  const btn = nodeEl.querySelector('.egd-brief-spatial-node-ref-btn');
+  assert.ok(btn, 'header link button mounts immediately after attachExternalCardRef');
+  assert.equal(btn.textContent, '↗ 메모 #1');
+  btn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(spotlightCalls.length, 1);
+  assert.equal(spotlightCalls[0].cardId, 'egd-memo-card-2');
+
+  const detached = ctrl.detachExternalCardRef('brief-live-cardref-btn', nodeId, 'egd-memo-card-2');
+  assert.equal(detached.ok, true);
+  assert.equal(nodeEl.querySelector('.egd-brief-spatial-node-ref-btn'), null, 'header link button removed immediately on detach');
+  ctrl.dispose();
+});

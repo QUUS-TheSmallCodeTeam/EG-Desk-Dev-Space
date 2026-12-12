@@ -2355,6 +2355,59 @@ export function createSpatialBriefController({
     }
   }
 
+  function createNodeRefButton(node) {
+    if (!node?.cardRef) return null;
+    const refBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-node-ref-btn',
+      attrs: {
+        type: 'button',
+        'data-no-spatial-drag': 'true',
+        title: `연결 카드로 이동: ${node.cardRef.label || node.cardRef.cardId || ''}`,
+      },
+      data: { testid: 'spatial-node-card-ref', noSpatialDrag: 'true' },
+      text: `↗ ${node.cardRef.label || '카드'}`,
+    });
+    refBtn.addEventListener('click', ev => {
+      ev?.stopPropagation?.();
+      if (typeof onSpotlightLiveCard === 'function' && node.cardRef) {
+        onSpotlightLiveCard(node.cardRef, node);
+      }
+    });
+    return refBtn;
+  }
+
+  function syncNodeCardRefBtn(entry, node) {
+    if (!entry || !node) return;
+    const nodeEl = entry.nodeEls?.get(node.nodeId);
+    if (!nodeEl || typeof nodeEl.querySelector !== 'function') return;
+    const head = nodeEl.querySelector('.egd-brief-spatial-node-header');
+    if (!head) return;
+    const existing = typeof head.querySelector === 'function'
+      ? head.querySelector('.egd-brief-spatial-node-ref-btn')
+      : null;
+    if (!node.cardRef) {
+      if (existing) removeDomNode(existing);
+      return;
+    }
+    const label = node.cardRef.label || '카드';
+    const title = `연결 카드로 이동: ${node.cardRef.label || node.cardRef.cardId || ''}`;
+    if (existing) {
+      existing.textContent = `↗ ${label}`;
+      existing.setAttribute?.('title', title);
+      return;
+    }
+    const refBtn = createNodeRefButton(node);
+    if (!refBtn) return;
+    const removeNoteBtn = typeof head.querySelector === 'function'
+      ? head.querySelector('.egd-brief-spatial-remove-note-btn')
+      : null;
+    if (removeNoteBtn && typeof head.insertBefore === 'function') {
+      head.insertBefore(refBtn, removeNoteBtn);
+    } else if (typeof head.appendChild === 'function') {
+      head.appendChild(refBtn);
+    }
+  }
+
   function getLinkableOpenCards(entry) {
     let rawList = null;
     if (typeof listOpenCanvasCards === 'function') {
@@ -3136,27 +3189,7 @@ export function createSpatialBriefController({
       ? '비교표'
       : (BLOCK_TYPE_LABELS[node.blockType] || node.blockType);
 
-    const refBtn = node.cardRef
-      ? createHtmlEl(doc, 'button', {
-          className: 'egd-brief-spatial-node-ref-btn',
-          attrs: {
-            type: 'button',
-            'data-no-spatial-drag': 'true',
-            title: `연결 카드로 이동: ${node.cardRef.label || node.cardRef.cardId || ''}`,
-          },
-          data: { testid: 'spatial-node-card-ref', noSpatialDrag: 'true' },
-          text: `↗ ${node.cardRef.label || '카드'}`,
-        })
-      : null;
-
-    if (refBtn) {
-      refBtn.addEventListener('click', ev => {
-        ev?.stopPropagation?.();
-        if (typeof onSpotlightLiveCard === 'function') {
-          onSpotlightLiveCard(node.cardRef, node);
-        }
-      });
-    }
+    const refBtn = createNodeRefButton(node);
 
     const isUserNoteCard = !node.isFlowSubNode && isUserNoteBlockId(node.blockId);
     const removeNoteBtn = isUserNoteCard
@@ -4903,6 +4936,7 @@ export function createSpatialBriefController({
 
     syncSvgCanvasBox(entry);
     syncNodePortState(entry, node.nodeId);
+    syncNodeCardRefBtn(entry, node);
     return {
       ok: true,
       briefId: entry.plan.briefId,
@@ -4962,6 +4996,7 @@ export function createSpatialBriefController({
       syncEdgeLabelPills(entry);
       syncSvgCanvasBox(entry);
       syncNodePortState(entry, node.nodeId);
+      syncNodeCardRefBtn(entry, node);
     }
 
     return {

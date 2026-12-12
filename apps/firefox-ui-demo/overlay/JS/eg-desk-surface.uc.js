@@ -40790,7 +40790,7 @@
               : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
                 : card.classList?.contains?.('egd-memo-card') ? 'memo'
                   : card.classList?.contains?.('egd-chat-card') ? 'chat' : 'card');
-      const titleEl = card.querySelector?.('.egd-desk-window-title, .egd-chat-card-title, .egd-card-title');
+      const titleEl = card.querySelector?.('.egd-card-page-title, .egd-memo-title, .egd-chat-card-title, .egdesk-file-title, .egd-file-card-title, .egd-terminal-title, .egd-ontology-title, .egd-settings-title, .egd-result-card-title, .egd-desk-window-title, .egd-card-title');
       const title = String(card._windowTitle || card._browserState?.title || titleEl?.textContent || card.dataset?.title || card.id).trim();
       const url = String(card._browserUrl || card._browserState?.uri || card.dataset?.url || '').trim();
       cards.push({ id: card.id, type: kind, kind, cardType: kind, title, url, geometry });
