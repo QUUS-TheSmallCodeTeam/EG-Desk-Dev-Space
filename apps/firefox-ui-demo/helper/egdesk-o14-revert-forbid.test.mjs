@@ -433,8 +433,16 @@ function scopedForbidFixture(t) {
   const about = { id: 'subject', label: 'Subject', type: 'concept_handle' }
   const { store } = fixture(t, { schemaVersion: 1, nodes: [about], edges: [], snapshots: [], occurrences: [], referenceEdges: [] })
   const scope = { agentProfileId: 'A' }
+  const creations = []
   for (const [value, owner] of [['common record', null], ['private record', scope]]) {
-    store.applyFactNote({ aboutConceptId: about.id, label: value, text: value, scope: owner, provenance: { confirmationId: value } })
+    // Keep the actual request and receipt, not IDs reconstructed from the graph.
+    const input = { aboutConceptId: about.id, label: value, text: value, scope: owner, provenance: { confirmationId: value } }
+    const request = structuredClone(input)
+    const random = t.mock.method(Math, 'random')
+    try {
+      const issued = structuredClone(store.applyFactNote(input))
+      creations.push({ request, issued, draws: random.mock.calls.map(call => call.result) })
+    } finally { random.mock.restore() }
   }
   const calls = [], writes = []
   const client = makeClient({ membrain_forbid_intent: () => choice('forbid'),
@@ -442,7 +450,7 @@ function scopedForbidFixture(t) {
   const seenStore = { readGraph: () => store.readGraph(), applyMemoryForbid: args => { writes.push(args); return store.applyMemoryForbid(args) } }
   const run = (agentScope, message, agent = { profileId: 'A' }) => createMembrainOntology({ enabled: true, auto: true,
     agentScope, agentOf: () => ({ profileId: 'A' }), store: seenStore, client }).handlePreTurn({ message, turn: turnN(1), agent })
-  return { store, scope, calls, writes, run }
+  return { store, scope, calls, writes, run, creations }
 }
 
 test('O-14 Agent forbid: an unlisted common choice is refused without a store write', async t => {
@@ -482,17 +490,89 @@ test('O-14 Agent forbid: the store refuses common, foreign and unowned writes in
 })
 
 test('O-14 Agent forbid: scope off preserves common-target choices and verified result bytes', async t => {
-  // Pin only the clock and randomness used for transaction IDs; compare every returned byte.
+  // Observe the real transaction draw. The historical 0.25 is only a golden input.
   t.mock.timers.enable({ apis: ['Date'], now: 1700000000000 })
-  t.mock.method(Math, 'random', () => 0.25)
-  const { store, calls, run } = scopedForbidFixture(t)
+  const { store, calls, writes, run, creations } = scopedForbidFixture(t)
   const before = store.readGraph(), fact = before.nodes.find(n => n.value === 'common record')
+  const random = t.mock.method(Math, 'random')
   const out = await run(false, 'forbid common')
   assert.equal(out.status, 'forbidden')
   assert.equal(out.targetId, fact.id)
   assert.ok(store.readGraph().nodes.some(n => n.value === 'private record'))
   assert.ok(!store.readGraph().nodes.some(n => n.id === fact.id))
-  const wire = JSON.stringify({ calls, result: out })
+
+  const after = store.readGraph(), [created, kept, forbidden] = after.membrainLog
+  const sha = text => createHash('sha256').update(text).digest('hex')
+  const transaction = (id, draw) => `chg-${sha(['forbid', id, Date.now(), draw].join('\0')).slice(0, 16)}`
+  assert.equal(random.mock.callCount(), 1)
+  assert.equal(out.changeId, transaction(fact.id, random.mock.calls[0].result))
+  assert.deepEqual(writes, [{ factId: fact.id, scope: null, provenance: { turn: turnN(1) } }])
+  assert.equal(creations.length, 2)
+  const seed = { schemaVersion: 1, snapshots: [], occurrences: [], referenceEdges: [] }
+  assert.deepEqual(before, { ...seed, nodes: before.nodes, edges: before.edges, membrainLog: before.membrainLog })
+  assert.deepEqual(after, { ...seed, nodes: after.nodes, edges: after.edges, membrainLog: after.membrainLog, prohibitions: after.prohibitions })
+  assert.equal(before.nodes.length, 3)
+  assert.notEqual(fact.id, before.nodes[2].id)
+  // A bad owner, target or body can agree across both reads. Anchor the
+  // creation records to scopedForbidFixture's two inputs before comparing them.
+  assert.deepEqual(before.nodes[0], { id: 'subject', label: 'Subject', type: 'concept_handle' })
+  assert.equal(before.edges.length, 2)
+  assert.equal(before.membrainLog.length, 2)
+  assert.equal(new Set([...before.membrainLog.map(row => row.changeId), out.changeId]).size, 3)
+  assert.deepEqual(before.nodes.map(node => node.scope), [undefined, undefined, { agentProfileId: 'A', agentLabel: null }])
+  assert.equal(before.nodes[2].scope.agentProfileId, 'A')
+  for (const [i, node] of before.nodes.slice(1).entries()) {
+    const value = i === 0 ? 'common record' : 'private record'
+    const provenance = i === 0 ? { confirmationId: value } : { confirmationId: value, scope: 'agent', agentProfileId: 'A' }
+    assert.deepEqual([node.label, node.value, node.summary, node.body], [value, value, value, `# ${value}\n\n${value}`])
+    const entry = before.membrainLog[i]
+    // Neither a coherent ID rewrite nor a matching pair of bad transactions
+    // may become the oracle for the two writes that preceded the forbid.
+    const { request, issued, draws } = creations[i]
+    assert.deepEqual(request, { aboutConceptId: 'subject', label: value, text: value,
+      scope: i === 0 ? null : { agentProfileId: 'A' }, provenance: { confirmationId: value } })
+    assert.equal(draws.length, 1)
+    const changeId = `chg-${sha([value, 'subject', Date.now(), draws[0]].join('\0')).slice(0, 16)}`
+    assert.deepEqual(issued, { changeId, kind: 'fact_note', aboutConceptId: 'subject', changed: 2, nodeId: node.id })
+    assert.equal(entry.changeId, issued.changeId)
+    assert.deepEqual(node, {
+      id: issued.nodeId, label: value, type: 'fact', layer: 'virtual', summary: value, aliases: [], abbreviations: {},
+      path: `ontology/facts/${issued.nodeId}.md`, ontologyPath: `facts/${issued.nodeId}.md`, relations: {}, relationEdges: [], viewCells: [],
+      subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null,
+      occurrences: [], referenceEdges: [], wikiLinks: [], body: `# ${value}\n\n${value}`, about: 'subject', value,
+      ...(i === 0 ? {} : { scope: { agentProfileId: 'A', agentLabel: null } }),
+    })
+    assert.deepEqual(before.edges[i], { id: `${issued.nodeId}:about:subject`, source: issued.nodeId, target: 'subject', relation: 'about', declaredBy: null, kind: 'fact' })
+    assert.match(entry.changeId, /^chg-[0-9a-f]{16}$/)
+    assert.deepEqual(entry, { changeId: entry.changeId, at: new Date().toISOString(), kind: 'fact_note', subjectId: null,
+      snapshotId: null, aboutConceptId: 'subject', provenance, changes: [], added: entry.added })
+    assert.match(node.id, /^fact-[0-9a-f]{32}$/)
+    assert.deepEqual([node.type, node.about], ['fact', 'subject'])
+    assert.equal(node.path, `ontology/facts/${node.id}.md`)
+    assert.equal(node.ontologyPath, `facts/${node.id}.md`)
+    const edge = before.edges[i]
+    assert.deepEqual([edge.kind, edge.declaredBy], ['fact', null])
+    assert.deepEqual([edge.id, edge.source, edge.target, edge.relation], [`${node.id}:about:subject`, node.id, 'subject', 'about'])
+    assert.deepEqual(before.membrainLog[i].added, [
+      { collection: 'nodes', key: node.id, record: node }, { collection: 'edges', key: edge.id, record: edge },
+    ])
+  }
+  assert.deepEqual(after.nodes, [before.nodes[0], before.nodes[2]])
+  assert.deepEqual(after.edges, [before.edges[1]])
+  assert.deepEqual(kept, before.membrainLog[1])
+  const removed = [{ collection: 'edges', key: `${fact.id}:about:subject` }, { collection: 'nodes', key: fact.id }]
+  assert.deepEqual(created, { ...before.membrainLog[0], added: [...removed].reverse(), redacted: true,
+    revertedAt: forbidden.at, revertedBy: { source: 'membrain-forbid', revertedAt: forbidden.at } })
+  assert.equal(after.membrainLog.length, 3)
+  assert.deepEqual(forbidden, { changeId: out.changeId, at: new Date().toISOString(), kind: 'forbid', subjectId: null,
+    snapshotId: null, aboutConceptId: 'subject', targetId: fact.id, prohibited: true,
+    provenance: { source: 'membrain-forbid', prohibited: true, turn: turnN(1) }, changes: [], removed })
+  const { salt } = after.prohibitions[0]
+  assert.match(salt, /^[0-9a-f]{32}$/)
+  assert.deepEqual(after.prohibitions, [{ factId: fact.id, salt, hashes: [sha(JSON.stringify([salt, null, 'subject', 'common record']))] }])
+
+  const targetId = 'fact-common-record'
+  const wire = JSON.stringify({ calls, result: { ...out, targetId, changeId: transaction(targetId, 0.25) } })
   assert.equal(createHash('sha256').update(wire).digest('hex'), '22c46d3eb2a38c9607e29116e84c42d9639245b23c8d644b892f4704378a64d4')
 })
 

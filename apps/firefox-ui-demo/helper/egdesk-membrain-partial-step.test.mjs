@@ -175,20 +175,73 @@ test('compound empty: a missing plan and target are never manufactured', async t
   assert.notEqual(p.status, 'proposal'); assert.deepEqual(client.calls, []); assert.deepEqual(store.readGraph(), before)
 })
 
+// The legacy trace contains one RAM fact. Check the issued identity against both
+// snapshots before projecting just its 5 live and 7 + 7 logged reference fields.
+function projectCompoundFact(trace, issued) {
+  assert.equal(trace.length, 6)
+  const [calls, proposal, prompts, current, undo, after] = trace
+  const [applied, restored] = structuredClone([current, after])
+  const { nodeId: id, changeId } = issued
+  assert.match(id, /^fact-[0-9a-f]{32}$/)
+  assert.match(changeId, /^chg-[0-9a-f]{16}$/)
+  const node = applied.nodes.at(-1), edge = applied.edges.at(-1)
+  assert.deepEqual(issued, { changeId, kind: 'fact_note', aboutConceptId: 'ram', changed: 2, nodeId: id })
+  const nodeRefs = key => ({ id: key, path: `ontology/facts/${key}.md`, ontologyPath: `facts/${key}.md` })
+  const edgeRefs = key => ({ id: `${key}:about:ram`, source: key })
+  assert.deepEqual(node, { ...node, ...nodeRefs(id), type: 'fact', label: 'RAM · 사실', about: 'ram' })
+  assert.deepEqual(edge, { ...edge, ...edgeRefs(id), target: 'ram', relation: 'about' })
+  const entry = applied.membrainLog.at(-1), reverted = restored.membrainLog.at(-1)
+  assert.equal(node.scope, undefined)
+  assert.equal(node.summary, node.value)
+  assert.equal(node.body, `# RAM · 사실\n\n${node.value}`)
+  assert.equal(entry.provenance.scope, undefined)
+  assert.equal(entry.provenance.agentProfileId, undefined)
+  assert.deepEqual([entry.kind, entry.changeId, entry.aboutConceptId], ['fact_note', changeId, 'ram'])
+  assert.equal(entry.provenance.proposalId, proposal.proposalId)
+  assert.deepEqual(entry.added, [
+    { collection: 'nodes', key: id, record: node },
+    { collection: 'edges', key: edge.id, record: edge },
+  ])
+  assert.deepEqual(undo, { status: 'reverted', changeId, reverted: true, changed: 2 })
+  assert.deepEqual(restored.nodes, applied.nodes.slice(0, -1))
+  assert.deepEqual(restored.edges, applied.edges.slice(0, -1))
+  assert.equal(new Date(reverted.revertedAt).toISOString(), reverted.revertedAt)
+  assert.deepEqual(reverted, { ...entry, revertedAt: reverted.revertedAt,
+    revertedBy: { source: 'membrain-revert', revertedAt: '2023-11-14T22:13:20.000Z' } })
+
+  const oldNode = nodeRefs('fact-ram-사실'), oldEdge = edgeRefs(oldNode.id)
+  Object.assign(node, oldNode)
+  Object.assign(edge, oldEdge)
+  for (const { added: [n, e] } of [entry, reverted]) {
+    n.key = oldNode.id; Object.assign(n.record, oldNode)
+    e.key = oldEdge.id; Object.assign(e.record, oldEdge)
+  }
+  return [calls, proposal, prompts, applied, undo, restored]
+}
+
 // Golden of JSON bytes replayed against git show e2f516c7:apps/firefox-ui-demo/helper/egdesk-membrain-ontology.mjs.
 // Normalize only random IDs and ISO timestamps as in the round-m off-path probe.
 test('compound off: requests, proposals, confirmations, stored graph and undo match e2f516c7', async t => {
+  const issuedIds = new Set()
   for (const flags of [{}, { partialStep: false, changeFact: false }]) {
     const output = []
     for (const seed of ['existing', 'empty']) for (const [plan, fact] of [[choice('completed'), choice('other')], [choice('none'), choice('fact')], [choice('completed', 0.4), choice('fact', 0.4)]]) {
       const store = compoundStore(t, seed), client = compoundClient(plan, fact), prompts = []
+      const writer = t.mock.method(store, 'applyFactNote')
       const m = createMembrainOntology({ enabled: true, factsEnabled: true, split: true, store, client, now: () => 1700000000000, writeText: async ({ prompt }) => { prompts.push(prompt); return '서버 이전을 완료했다.' }, ...flags })
       const p = await m.propose({ message: compound, turn: compoundTurn })
       const trace = [client.calls, p, prompts]
       if (p.status === 'proposal') {
         const changeId = await applyCompound(m, p); trace.push(store.readGraph(), await m.revert({ changeId }))
       }
-      trace.push(store.readGraph()); output.push(trace)
+      trace.push(store.readGraph())
+      if (p.kind === 'fact') {
+        assert.equal(writer.mock.callCount(), 1)
+        const issued = writer.mock.calls[0].result
+        assert.ok(!issuedIds.has(issued.nodeId))
+        issuedIds.add(issued.nodeId)
+        output.push(projectCompoundFact(trace, issued))
+      } else output.push(trace)
     }
     const bytes = JSON.stringify(output).replace(/chg-[0-9a-f]{16}\b/g, 'CHANGE').replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, 'UUID').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME')
     assert.equal(createHash('sha256').update(bytes).digest('hex'), 'e785d77c797988dc899e6b771123240801a9d7ff052aeaff46a93d336a50ae11')
