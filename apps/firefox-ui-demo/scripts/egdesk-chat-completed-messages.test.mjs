@@ -38,7 +38,7 @@ const ASK = '어느 환경에 배포할까요? 운영인지 스테이징인지 �
 const MID = '이 부분은 시간이 좀 걸립니다. 계속 확인하고 있어요.'
 const REPLY = '스테이징이요'
 const FINAL = '스테이징 환경에 배포했습니다. 결과는 세 단계로 정리했습니다.'
-const AUTH = { isLoggedIn: true, authMode: 'chatgpt', accountId: 'verified-account' }
+const AUTH = { isLoggedIn: true, authMode: 'chatgpt', accountId: 'verified-account', accountEmail: 'verified@example.test' }
 
 // ---- bridge side: real runtime + store + HTTP handlers over a scripted engine, virtual clock ---------------------------------
 function bridgeWorld(t, { held = true, flow = true, writer = {}, forkHangs = false, audience = null, inRunMessages = false } = {}) {
@@ -136,8 +136,10 @@ function screen(w, { capabilities = ['send', 'stream'] } = {}) {
   const protocol = ChatState.createChatProtocolState()
   const room = { id: DM, type: 'dm', title: '배포 담당', engineId: 'codex', profileEnabled: true, agentProfileId: A, messages: [], unreadCount: 0,
     conversationId: null, bindingState: 'fresh', bindingAccountKey: null }
-  const state = { codex: { threads: [room], activeThreadId: DM, hudView: 'conversation', authStatus: AUTH, connected: true, threadDrafts: {}, threadDraftRevisions: {},
+  const state = { codex: { threads: [room], activeThreadId: DM, hudView: 'conversation', authStatus: AUTH, codexAccountKey: ChatState.codexAccountKey(AUTH), connected: true, threadDrafts: {}, threadDraftRevisions: {},
     draft: '', liveRevision: 0, chatProtocol: protocol, messageThreadMap: {}, channelContextSupported: true, activityRoomGeneration: 0, chatCapabilities: capabilities,
+    engines: [{ id: 'codex', status: 'ready', profiles: [{ id: 'codex-default', status: 'available', active: true, owned: false, auth: { status: 'signedIn', method: 'chatgpt', account: AUTH.accountEmail } }] }],
+    profileEngines: ChatState.profileEngineMap([{ id: A, engine: 'codex', lifecycle: 'active', activeRevision: 1 }]),
     isSending: false, replyOpen: false }, contextSuggest: { byThread: {} } }
   const posts = [], notices = []
   const net = { order: 'http-first', fail: null }
@@ -195,14 +197,18 @@ function screen(w, { capabilities = ['send', 'stream'] } = {}) {
         frames.push({ event: event.event, bubbles: api.bubbles(), working: api.working()?.state ?? null, isSending: state.codex.isSending, replyOpen: state.codex.replyOpen })
       }
     },
-    // First prompt: accepted through the same ChatState calls the product's registerPending / acceptChatRequest path makes.
+    // First prompt: accepted through the same ChatState calls the product's buildChatRequest / registerPending / persistentRuntimeMatches / acceptChatRequest path makes.
     async firstPrompt(text = PROMPT, requestId = 'req-1') {
+      const runtime = { threadId: DM, engineId: 'codex', profileId: A, profileRevision: 1 }
+      ChatState.buildChatRequest(thread(), text, requestId, runtime)
       ChatState.registerChatRequest(protocol, { requestId, clientThreadId: DM, localThreadId: DM, conversationId: null, authorName: 'Agent' }, AUTH, 'codex')
+      ChatState.persistentRuntimeMatches(thread(), runtime, state.codex)
       mounted.appendMessageToThread(DM, mounted.createCodexMessage('user', text, 'submitting', { requestId }), { countUnread: false })
       const { status, data } = await w.http('POST', '/chat/send', { clientThreadId: DM, profileId: A, profileEnabled: true, replyDestination: 'direct', message: text, requestId })
       assert.equal(status, 202, JSON.stringify(data))
       w.timing = { threadId: data.conversationId, turnId: data.runId }
       mounted.syncProtocolRun(ChatState.acceptChatRequest(protocol, data, requestId))
+      for (const run of ChatState.mergeChatSnapshot(protocol, w.chat.snapshot(data.conversationId), DM)) mounted.syncProtocolRun(run)
       api.normalize(); api.pump()
       return data
     },

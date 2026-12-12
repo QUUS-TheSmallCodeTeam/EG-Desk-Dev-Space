@@ -702,7 +702,9 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
             ? first.replace('${board.title} Board로 이동', '${board.title} 보드로 이동')
             : name === 'buildPresetBag'
               ? first.replace("'aria-label': 'Desk 도구',", "'aria-label': '책상 도구',")
-              : first;
+              : name === 'syncBoardToStore'
+                ? '    // Claim before awaiting: another save (including one without a draw prior) can start meanwhile.'
+                : first;
     assert.equal(cand.get(name), expected, `${name} keeps its first body line`);
   }
   assert.ok(compared > 500, `functions compared: ${compared}`);

@@ -237,12 +237,120 @@ test('8: screen: with an inherited project the chip and its panel button are gon
   }
 })
 
+// errcid9 (baa60e01): approved first-ordinary-send CID isolation edits to sendMessage.
+function beforeErrCidSend(send) {
+  const edits = [
+    [22,
+      `        let briefingProof = null, stopBoardWatch = null;`,
+      `        let briefingProof = null, stopBoardWatch = null, priorCids = null;`],
+    [153,
+      `        let submittedDraft;`,
+      `        // Only a first send can recover a CID from a failure. An account switch
+        // or room replacement while it waits must not free a previously owned CID.
+        if (!activeThread.conversationId) {
+          priorCids = new Set(state.codex.threads.flatMap(thread => [thread.conversationId, thread.retainedNativeBinding?.conversationId]));
+          priorCids.clientThreadId = sendBinding;
+          // Hold only a reference for a load already in progress. Later pages
+          // feed this send directly, including loads that start after it.
+          if (state.codex.loadingHistoryCids) priorCids.loading = [...state.codex.loadingHistoryCids];
+          // Non-enumerable, scoped to preparation through settlement, never persisted.
+          if (!state.codex.pendingFirstSendCids) {
+            Object.defineProperty(state.codex, 'pendingFirstSendCids', { value: new Set(), configurable: true });
+          }
+          state.codex.pendingFirstSendCids.add(priorCids);
+        }
+        let submittedDraft;`],
+    [348,
+      `        const registerPending = () => {`,
+      `        let submittedRequest = null, boardPlan = null, roomsAtPost = null;
+        const registerPending = () => {`],
+    [359,
+      `          appendMessageToThread(activeThread.id, createCodexMessage('user', content, 'submitting', {`,
+      `          submittedRequest = protocol.requests[requestId];
+          appendMessageToThread(activeThread.id, createCodexMessage('user', content, 'submitting', {`],
+    [429,
+      `          let boardPlan = null, boardRecipients = [];`,
+      `          let boardRecipients = [];`],
+    [459,
+      `          const pendingSend = boardPlan`,
+      `          // Preparation may have admitted a neighbor since entry. The surface
+          // replaces room records; retain only the list of references for a
+          // first ordinary send, never copy messages or scan protocol history here.
+          if (priorCids && !boardPlan && !restorePersistent && state.codex.threads.length > 1) roomsAtPost = state.codex.threads.slice();
+          const pendingSend = boardPlan`],
+    [526,
+      `            error.accepted = result.accepted;`,
+      `            error.requestId = result.requestId;
+            error.clientThreadId = result.clientThreadId;
+            error.accepted = result.accepted;`],
+    [541,
+      `          if (restorePersistent && ChatState.persistentEventAccepted(protocol, request, activeThread)) {`,
+      `          if (request !== submittedRequest || request.requestId !== requestId || request.clientThreadId !== sendBinding || request.localThreadId !== activeThread.id) {
+            return { requestId, accepted: false, status: 'unconfirmed' };
+          }
+          if (restorePersistent && ChatState.persistentEventAccepted(protocol, request, activeThread)) {`],
+    [570,
+      `          // u5: only the 409 (a native thread that has no Browser tools) is "made before the tools"; the 503 (the engine's tool contract is not verified) keeps the runtime's own message`,
+      `          // A late HTTP error cannot change an already settled turn or the next selection.
+          if (request.runId) {
+            clearAcceptedClaudeDraft(); clearBoardSubmittedDraft();
+            return { requestId, accepted: request.status === 'accepted', status: request.status };
+          }
+          if (request.status === 'failed' || request.status === 'reconciled') return { requestId, accepted: false, status: request.status };
+          // u5: only the 409 (a native thread that has no Browser tools) is "made before the tools"; the 503 (the engine's tool contract is not verified) keeps the runtime's own message`],
+    [611,
+      `          // A failed or mismatched one-shot response is not a native binding.
+          if (error.conversationId && !restorePersistent) {
+            request.conversationId = error.conversationId;
+            updateThreadById(activeThread.id, thread => ({ ...thread, conversationId: error.conversationId, ...ChatState.nativeBindingForRun(thread, { conversationId: error.conversationId, accountKey: request.accountKey }) }));
+          }
+          // An event can prove acceptance before a failed/late HTTP response arrives.
+          if (request.runId) { clearAcceptedClaudeDraft(); clearBoardSubmittedDraft(); }`,
+      `          // A first ordinary send can learn its own CID even if turn/start failed.
+          // A failure cannot move an existing binding or import a Board member's CID.
+          const room = getCodexThreadById(state.codex, activeThread.id);
+          const cid = error.conversationId;
+          const occupies = other => other.conversationId === cid || other.retainedNativeBinding?.conversationId === cid;
+          // A neighbor may have been accepted and deleted entirely during the
+          // POST. Its request or run still identifies the original local/wire pair.
+          const foreign = record => record?.conversationId === cid && (
+            (record.localThreadId != null && record.localThreadId !== room.id) ||
+            (record.clientThreadId != null && record.clientThreadId !== sendBinding));
+          if (!restorePersistent && !boardPlan && typeof cid === 'string' && cid.trim()
+              && !activeThread.conversationId && !request.conversationId && room && !room.conversationId && !ChatState.nativeBindingHeld(room)
+              && (error.requestId == null || error.requestId === requestId) && (error.clientThreadId == null || error.clientThreadId === sendBinding)
+              && priorCids && !priorCids.has(cid)
+              && !priorCids.loading?.some(load => load.has(cid) && load.get(cid) !== sendBinding)
+              && !roomsAtPost?.some(occupies) && !state.codex.threads.some(occupies)
+              && !Object.values(protocol.requests).some(foreign) && !Object.values(protocol.runs).some(foreign)) {
+            request.conversationId = cid;
+            updateThreadById(activeThread.id, thread => ({ ...thread, conversationId: cid, ...ChatState.nativeBindingForRun(thread, { conversationId: cid, accountKey: request.accountKey }) }));
+          }`],
+    [660,
+      `        } finally { stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release(); }`,
+      `        } finally {
+          if (priorCids && state.codex.pendingFirstSendCids?.delete(priorCids)) {
+            if (!state.codex.pendingFirstSendCids.size) delete state.codex.pendingFirstSendCids;
+          }
+          stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release();
+        }`],
+  ]
+  const lines = send.split('\n')
+  for (const [line, original, approved] of edits.reverse()) {
+    const start = line - 1, size = approved.split('\n').length
+    assert.equal(lines.slice(start, start + size).join('\n'), approved, `errcid9: sendMessage line ${line}`)
+    lines.splice(start, size, ...original.split('\n'))
+  }
+  return lines.join('\n')
+}
+
 // 88b16b34: the ten approved persistent-mode edits to sendMessage, relative
 // to 8259bfc3 (identical here to b13d75e3). Each row is a 1-based method
 // line in the approved version, the exact original and its exact replacement.
 // One context line on either side pins insertions as well as replacements.
 // No new git dependency: the old BASE comparison below checks the result.
 function beforePersistentSend(send) {
+  send = beforeErrCidSend(send)
   const edits = [
     [142,
       `            || (activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, state.codex.authStatus, state.codex))) return;

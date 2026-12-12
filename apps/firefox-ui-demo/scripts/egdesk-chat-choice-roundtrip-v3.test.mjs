@@ -157,7 +157,7 @@ function createFixture(t, extraPhases = [], getDecisionStatus = decisionStatus, 
     switch (method) {
       case 'getAuthStatus': return { authMethod: 'chatgpt' }
 
-      case 'account/read': return { account: { type: 'chatgpt', id: PRIVATE.account, planType: 'plus' } }
+      case 'account/read': return { account: { type: 'chatgpt', id: PRIVATE.account, email: 'qa-v3@example.test', planType: 'plus' } }
       case 'thread/start': {
         const thread = { id: `qa-native-dm-${threads.size + 1}`, turns: [] }
         threads.set(thread.id, thread)
@@ -272,7 +272,10 @@ function createRoomProjection(f) {
   const account = ChatState.codexAccountKey(authStatus)
   assert.ok(account, 'same synthetic signed-in account used by HTTP/runtime')
   const codex = { authStatus, codexAccountKey: account, connected: true, threads: [], threadDrafts: {},
-    threadDraftRevisions: {}, activeThreadId: null, hudView: 'conversation', chatCapabilities: ['choice'] }
+    threadDraftRevisions: {}, activeThreadId: null, hudView: 'conversation', chatCapabilities: ['choice'],
+    chatProtocol: protocol,
+    engines: [{ id: 'codex', status: 'ready', profiles: [{ id: 'codex-default', status: 'available', active: true, owned: false, auth: { status: 'signedIn', method: 'chatgpt', account: authStatus.accountEmail } }] }],
+    profileEngines: ChatState.profileEngineMap(f.profileRows()) }
   const state = { codex }
   const projectDefaults = new Map()
   function projectRoom(accepted, clientThreadId, profile) {
@@ -287,15 +290,22 @@ function createRoomProjection(f) {
       profileEnabled: true, agentProfileId: stored.agent.profileId, agent: stored.agent,
     }
     if (!codex.threads.includes(room)) codex.threads.push(room)
-    // UI-side submission provenance from the same accepted HTTP request, not a server grant.
-    if (!protocol.requests[accepted.requestId]) ChatState.registerChatRequest(protocol, { requestId: accepted.requestId, clientThreadId,
-      localThreadId: room.id, conversationId: room.conversationId }, authStatus, stored.engineId)
+    codex.profileEngines = ChatState.profileEngineMap(f.profileRows())
+    // UI-side submission provenance from the same accepted HTTP request, matching sendMessage's buildChatRequest -> registerChatRequest -> persistentRuntimeMatches order.
+    if (!protocol.requests[accepted.requestId]) {
+      const runtime = { threadId: room.id, engineId: stored.engineId, profileId: profile.id, profileRevision: profile.activeRevision }
+      ChatState.buildChatRequest(room, 'projected', accepted.requestId, runtime)
+      ChatState.registerChatRequest(protocol, { requestId: accepted.requestId, clientThreadId,
+        localThreadId: room.id, conversationId: room.conversationId }, authStatus, stored.engineId)
+      ChatState.persistentRuntimeMatches(room, runtime, codex)
+      ChatState.acceptChatRequest(protocol, { ...accepted, accepted: true, clientThreadId }, accepted.requestId)
+    }
     const run = ChatState.mergeChatSnapshot(protocol, snapshot, clientThreadId).find(row => row.runId === accepted.runId)
     assert.ok(run, 'real runtime run must reach the ChatState projection')
     assert.equal(run.conversationId, accepted.conversationId)
     assert.equal(run.status, 'completed')
     assert.equal(run.accountKey, account)
-    Object.assign(room, ChatState.nativeBindingForRun(room, run), {
+    Object.assign(room, ChatState.nativeBindingForRun(room, run, codex), {
       conversationId: run.conversationId, engineProfileId: run.engineProfileId,
     })
     assert.equal(room.bindingState, 'verified')

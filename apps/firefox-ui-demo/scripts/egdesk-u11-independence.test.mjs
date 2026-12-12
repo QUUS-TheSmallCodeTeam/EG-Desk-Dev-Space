@@ -14,10 +14,13 @@ const engines = ({ slotAccount = 'b@example.test', slotSignedIn = true } = {}) =
   { id: 'codex-p1b2c3d4e5', active: false, owned: true, auth: slotSignedIn ? { status: 'signedIn', method: 'chatgpt', account: slotAccount } : { status: 'signedOut', method: null, account: null } }] }]
 const SLOT = 'codex-p1b2c3d4e5'
 const room = (id, engineProfileId, conversationId) => ({ id, type: 'dm', engineId: 'codex', engineProfileId, conversationId: null, clientBindingId: null, bindingAccountKey: null, bindingState: 'fresh', retainedNativeBinding: null, messages: [{ id: 'm', role: 'user', content: 'x' }], _cid: conversationId })
-// a run finishes in each room: the room's binding as the window records it (nativeBindingForRun after run.started)
+// a run finishes in each room: the room's binding as the window records it (nativeBindingForRun after run.started).
+// Non-default explicit slots require explicit room switch provenance (offslot3) rather than ambient binding.
 function bound(thread, context) {
-  const run = { conversationId: thread._cid, accountKey: Chat.codexAccountKey(context.authStatus), engineProfileId: thread.engineProfileId }
-  return { ...thread, conversationId: thread._cid, ...Chat.nativeBindingForRun({ ...thread, conversationId: thread._cid }, run, context) }
+  const isSlot = thread.engineProfileId && thread.engineProfileId !== 'codex-default';
+  const prepared = isSlot ? Chat.continueRoomOnAccount({ ...thread, engineProfileId: 'codex-default' }, thread.engineProfileId) : thread;
+  const run = { conversationId: prepared._cid, accountKey: Chat.codexAccountKey(context.authStatus), engineProfileId: prepared.engineProfileId };
+  return { ...prepared, conversationId: prepared._cid, ...Chat.nativeBindingForRun(prepared, run, context) };
 }
 // the window's update(patch) with a new default sign-in: resetThreadConversations detaches every Codex room, then every room is reconciled
 function defaultSignInChanged(threads, context, authStatus) {
@@ -68,11 +71,11 @@ test('the default sign-in is signed out; the room on the other profile stays rea
   assert.equal(Chat.chatThreadReadiness(onDefault, slotOut).ready, true)
 })
 
-test('a profile the window does not know keeps today\'s default-account rule; the room key never borrows the default for a known profile', () => {
+test('a profile the window does not know never borrows the default account for an explicit slot (offslot3); known signed-out slot stays unverified', () => {
   const context = { authStatus: signedIn('a@example.test'), engines: [{ id: 'codex', profiles: [] }], connected: true }
   const unknown = bound(room('r-u', 'codex-pzzzzzzzz', 'conv-u'), context)
-  assert.equal(unknown.bindingAccountKey, Chat.codexAccountKey(context.authStatus))
-  assert.equal(Chat.codexRoomAccountKey(unknown, context.authStatus, context), Chat.codexAccountKey(context.authStatus))
+  assert.deepEqual([unknown.bindingAccountKey, unknown.bindingState], [null, 'live-unverified'], 'unknown explicit slot never borrows default account')
+  assert.equal(Chat.canResumeNativeThread(unknown, context.authStatus, context), false)
   const known = { authStatus: signedIn('a@example.test'), engines: engines({ slotSignedIn: false }), connected: true }
   const r = bound(room('r-s', SLOT, 'conv-s'), known)
   assert.deepEqual([r.bindingAccountKey, r.bindingState], [null, 'live-unverified'], 'unverified, never the default account')

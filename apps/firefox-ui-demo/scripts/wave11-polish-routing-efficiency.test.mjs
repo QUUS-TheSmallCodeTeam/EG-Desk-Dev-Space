@@ -263,10 +263,19 @@ test('Wave 11 Minor #3: Behavioral DOM-rebuild double-click + drag-suppression +
     }
     querySelectorAll(sel) {
       const cls = sel.startsWith('.') ? sel.slice(1) : null;
+      const testidMatch = /^\[data-testid="([^"]+)"\]$/.exec(sel);
       const out = [];
-      const walk = (n) => { if (!n || typeof n !== 'object') return; if (cls && n.classList?.contains(cls)) out.push(n); for (const c of n.children || []) walk(c); };
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (cls && n.classList?.contains(cls)) out.push(n);
+        else if (testidMatch && n.dataset?.testid === testidMatch[1]) out.push(n);
+        for (const c of n.children || []) walk(c);
+      };
       walk(this);
       return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
     }
   }
   const findAll = (root, pred, out = []) => {

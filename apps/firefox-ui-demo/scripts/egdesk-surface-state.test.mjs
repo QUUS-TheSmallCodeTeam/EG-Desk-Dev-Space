@@ -7173,6 +7173,7 @@ test('Briefing room fence: real createThread/deleteThread ABA closes the old pre
   const method = signature => { const start = methodStart(signature), end = surfaceSource.indexOf('\n      },', start);
     assert.ok(start >= 0 && end > start); return surfaceSource.slice(start, end + 8); };
   const deps = { state: h.state, window: { confirm: () => true }, SELF_MEMBER: 'self', emit: h.emit,
+    ChatState: Chat, ForgetQueue: () => ({ enqueue: () => true }),
     createCodexThread: (type, title) => ({ id: 'new-room', type, title, messages: [] }),
     getCodexThreadById: (codex, id) => codex.threads.find(thread => thread.id === id) || null,
     getActiveCodexThread: codex => codex.threads.find(thread => thread.id === codex.activeThreadId) || codex.threads[0] || null,
@@ -20784,7 +20785,7 @@ test('Board saves keep versions: a 409 never overwrites, the list reads 직접 �
   assert.match(apply, /if \(body\?\.agenda\?\.id !== boardId\) return false;/);
   assert.match(apply, /const name = \(typeof title === 'string' && title\.trim\(\)\) \|\| meta\.title \|\| body\.agenda\.title \|\| '보드';/);
   assert.match(apply, /completeAgendaClose\(\{ projectionId: projection\.id, restoring: true \}\)/);
-  assert.match(apply, /switchAgenda\(boardId, \{ focus \}\)/);
+  assert.match(apply, /switchAgenda\(boardId, \{ focus(?:, preserveSelection, rebind)? \}\)/);
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
   for (const selector of ['.egd-store-panel {', '#egd-desk-history, #egd-board-history {', '#egd-board-conflict {', '.egd-store-panel button.egd-store-row[aria-pressed="true"]']) assert.ok(css.includes(selector), selector);
   assert.match(css, /#egd-desk-recovery,\n    #egd-desk-history, #egd-board-history, #egd-board-conflict,/, 'dark mode gives the panels the dark native controls');
@@ -23005,8 +23006,8 @@ test('Board selection revision detects A to B to A without changing same-Board s
     a: { id: 'a', boardId: 'board-a', title: 'A' }, b: { id: 'b', boardId: 'board-b', title: 'B' },
   } }, agenda: {} };
   const select = compileFunction(declaration('selectBoardProjection') + '\nreturn selectBoardProjection;',
-    ['state', 'coerceAgendaStore', 'recentBoardProjectionIds', 'syncViewportAgendaRail', 'invalidateReviewContext'])(
-    state, () => ({ agendas: {} }), [], () => {}, () => {});
+    ['state', 'coerceAgendaStore', 'recentBoardProjectionIds', 'syncViewportAgendaRail', 'invalidateReviewContext', 'bindActiveBoardProjection'])(
+    state, () => ({ agendas: {} }), [], () => {}, () => {}, p => { state.boards.activeProjectionId = p.id; });
   const getTarget = compileFunction(declaration('getProjectTarget') + '\nreturn getProjectTarget;',
     ['state', 'activeBoardProjection'])(state, () => state.boards.projections[state.boards.activeProjectionId] || null);
   select('a'); select('b'); select('a');
