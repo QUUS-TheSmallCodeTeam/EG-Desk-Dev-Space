@@ -40048,7 +40048,7 @@
     window.addEventListener?.('focusin', syncSplitPaneFromEventTarget, true);
     window.addEventListener?.('pointerdown', syncSplitPaneFromEventTarget, true);
     window.addEventListener?.('keydown', (ev) => {
-      if (ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process' || ev.repeat || ev.defaultPrevented) return;
       if (state.cardFullscreen?.mode === 'focus' && typeof FocusStage !== 'undefined' && typeof FocusStage.focusSplitPaneKeyTarget === 'function') {
         const paneTarget = FocusStage.focusSplitPaneKeyTarget(ev);
         if (paneTarget && (paneTarget === 'side-dock' || state.cardFullscreen?.split?.cardId)) {

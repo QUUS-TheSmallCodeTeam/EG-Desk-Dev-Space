@@ -978,6 +978,83 @@ test('Phase 10: Focus Split active-pane tracking, IME/macOS-safe Alt+1/Alt+2 key
   assert.equal(secondaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
 });
 
+// Exercise the registered capture listener, not just the two shortcut resolvers.
+function splitShortcutFixture(os) {
+  const { doc, canvas, el } = miniDOM();
+  const win = Object.assign(el('window'), { innerWidth: 1440, innerHeight: 900 });
+  const dock = SideDock.createSideDock({ window: win, document: doc, el });
+  const card = id => {
+    const input = el('textarea', { id: `${id}-edit`, class: 'egd-codex-input' });
+    const node = el('section', { id }, input);
+    node.contains = target => target === input || target === node;
+    return node;
+  };
+  const primary = canvas.appendChild(card('primary'));
+  const secondary = canvas.appendChild(card('secondary'));
+  for (const id of ['a', 'b', 'c']) dock.mountCustomTab({ id, node: card(id) });
+  const state = { cardFullscreen: { mode: 'focus', cardId: primary.id } };
+  const section = (start, end) => {
+    const a = surfaceSource.indexOf(start), b = surfaceSource.indexOf(end, a + 1);
+    assert.ok(a >= 0 && b > a, start);
+    return surfaceSource.slice(a, b);
+  };
+  const env = {
+    window: win, document: doc, state, FocusStage, SideDock, sideDockInstance: dock,
+    deskSideDock: () => dock, servicesRef: () => ({ appinfo: { OS: os } }),
+    getCardRect: () => ({}), applyCardRect() {}, syncCardFullscreenLayout() {}, setActiveEntity() {}, syncSideDockTriggers() {},
+  };
+  new Function(...Object.keys(env), [
+    section('  function enterFocusSplit(', '  function swapFocusSplit('),
+    section('  function setFocusSplitActivePane(', '  function ensureFocusSplitControls('),
+    section('  function toggleSideDockFromUserAction(', '  state.sideDock = {'),
+    section('  state.focusSplit = {', '  // ============ Visual Brief v2 Surface Host'),
+  ].join('\n'))(...Object.values(env));
+  assert.equal(state.focusSplit.enter(secondary), true);
+  const focus = id => {
+    const target = doc.getElementById(`${id}-edit`);
+    target.focus();
+    win.dispatch('focusin', { target });
+    assert.equal(state.focusSplit.getState().activePane, id);
+  };
+  const press = fields => {
+    let prevented = 0, stopped = 0;
+    win.dispatch('keydown', { target: doc.activeElement, ...fields,
+      preventDefault() { this.defaultPrevented = true; prevented++; }, stopPropagation() { stopped++; } });
+    return [state.focusSplit.getState().activePane, doc.activeElement.id, dock.activeEntry().id, dock.isVisible(), prevented, stopped];
+  };
+  return { focus, press, dispose() { state.focusSplit.exit(); dock.dispose(); } };
+}
+
+for (const [label, key, expected, os = 'Darwin'] of [
+  ['primary', { altKey: true, key: '1', code: 'Digit1' }, ['primary', 'primary-edit', 'c', true]],
+  ['secondary', { altKey: true, key: '™', code: 'Digit2' }, ['secondary', 'secondary-edit', 'c', true]],
+  ['dock', { altKey: true, key: '3', code: 'Digit3' }, ['side-dock', 'c-edit', 'c', true]],
+  ['previous tab', { altKey: true, key: '[', code: 'BracketLeft' }, ['primary', 'primary-edit', 'b', true]],
+  ['next tab', { altKey: true, key: '‘', code: 'BracketRight' }, ['primary', 'primary-edit', 'a', true]],
+  ['toggle Mac', { metaKey: true, shiftKey: true, key: '|', code: 'Backslash' }, ['primary', 'primary-edit', 'c', false]],
+  ['toggle PC', { ctrlKey: true, shiftKey: true, key: '|', code: 'Backslash' }, ['primary', 'primary-edit', 'c', false], 'WINNT'],
+]) {
+  for (const ime of [{ which: 229 }, { key: 'Process' }]) {
+    test(`Registered split shortcut preserves IME focus and consumption: ${label}, ${ime.key || 'which=229'}`, t => {
+      const fixture = splitShortcutFixture(os);
+      t.after(() => fixture.dispose());
+      const start = label === 'primary' ? 'secondary' : 'primary';
+      fixture.focus(start);
+      const unchanged = [start, `${start}-edit`, 'c', true, 0, 0];
+      for (const text of ['e', 'ㄷ', '한']) assert.deepEqual(fixture.press({ key: text, code: 'KeyE' }), unchanged);
+      for (const marker of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { defaultPrevented: true }, ime]) {
+        assert.deepEqual(fixture.press({ ...key, ...marker }), unchanged, JSON.stringify(marker));
+      }
+      assert.deepEqual(fixture.press(key), [...expected, 1, 1]);
+      assert.deepEqual(fixture.press({ ...key, repeat: true }), [...expected, 0, 0]);
+      if (label.startsWith('toggle')) {
+        assert.deepEqual(fixture.press({ ...key, ...ime }), [...expected, 0, 0]);
+        assert.deepEqual(fixture.press(key), ['primary', 'primary-edit', 'c', true, 1, 1]);
+      }
+    });
+  }
+}
+
 test('Phase 11 Studio Craft: unified #egd-focus-capsule clears child inline right offsets & Side-Dock actions stay icon-only', () => {
   const { doc, el } = miniDOM();
   const capsule = el('div', { id: FocusStage.FOCUS_CAPSULE_ID, class: 'egd-focus-capsule' });
