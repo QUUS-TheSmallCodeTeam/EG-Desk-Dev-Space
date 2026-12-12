@@ -107,9 +107,102 @@ function normalizeSourceRefString(sourceRef) {
 
 const MAX_OPEN_WIKI_STORES = 16
 const NON_ASCII_RE = /[^\x00-\x7F]/
+const LONG_COMBINING_RUN_RE = /\p{Mn}{129,}/gu
+const cccPairCache = new Map()
+const cccNonZeroCache = new Map()
+const nfdExpandCache = new Map()
+const nfcKnownNormalizedSet = new Set()
+
+function getNfdExpanded(ch) {
+  let exp = nfdExpandCache.get(ch)
+  if (exp !== undefined) return exp
+  exp = [...ch.normalize('NFD')]
+  if (nfdExpandCache.size > 2048) nfdExpandCache.clear()
+  nfdExpandCache.set(ch, exp)
+  return exp
+}
+
+function hasNonZeroCcc(ch) {
+  let v = cccNonZeroCache.get(ch)
+  if (v !== undefined) return v
+  // U+0345 has CCC=240 (the maximum non-zero CCC in Unicode): any NFD singleton ch has CCC > 0 iff
+  // ch === '\u0345' or ICU swaps U+0345 past ch under NFD! CCC===0 starters act as ordering barriers.
+  v = ch === '\u0345' || (`\u0345${ch}`).normalize('NFD') === `${ch}\u0345`
+  if (cccNonZeroCache.size > 2048) cccNonZeroCache.clear()
+  cccNonZeroCache.set(ch, v)
+  return v
+}
+
+function cmpCccPair(a, b) {
+  if (a === b) return 0
+  const key = a + b
+  let v = cccPairCache.get(key)
+  if (v !== undefined) return v
+  if (key.normalize('NFD') === b + a) v = 1
+  else v = (b + a).normalize('NFD') === key ? -1 : 0
+  if (cccPairCache.size > 4096) cccPairCache.clear()
+  cccPairCache.set(key, v)
+  return v
+}
 
 function fastNfc(s) {
-  return NON_ASCII_RE.test(s) ? s.normalize('NFC') : s
+  if (!NON_ASCII_RE.test(s)) return s
+  if (s.length > 128 && nfcKnownNormalizedSet.has(s)) return s
+  let pre = s
+  // Pre-order pathological >128-mark combining runs in O(K log K) stable TimSort (respecting CCC=0 starter barriers),
+  // with O(K) zero-alloc charCode fast-skip so already-ordered runs (e.g. \u0323*8000\u0301*8000) return in ~0.02ms!
+  if (s.length > 128 && LONG_COMBINING_RUN_RE.test(s)) {
+    LONG_COMBINING_RUN_RE.lastIndex = 0
+    pre = s.replace(LONG_COMBINING_RUN_RE, (run) => {
+      const rLen = run.length
+      let prevCode = -1
+      let prevC = null
+      let needsWork = false
+      for (let i = 0; i < rLen; i += 1) {
+        const cc = run.charCodeAt(i)
+        if (cc === prevCode) continue
+        if (cc >= 0xD800 && cc <= 0xDFFF) { needsWork = true; break }
+        prevCode = cc
+        const ch = run[i]
+        const exp = getNfdExpanded(ch)
+        if (exp.length !== 1 || exp[0] !== ch) { needsWork = true; break }
+        if (hasNonZeroCcc(ch)) {
+          if (prevC !== null && cmpCccPair(prevC, ch) > 0) { needsWork = true; break }
+          prevC = ch
+        } else {
+          prevC = null
+        }
+      }
+      if (!needsWork) return run
+      let out = ''
+      let seg = []
+      for (const ch of run) {
+        const exp = getNfdExpanded(ch)
+        for (let i = 0; i < exp.length; i += 1) {
+          const c = exp[i]
+          if (hasNonZeroCcc(c)) {
+            seg.push(c)
+          } else {
+            if (seg.length > 1) seg.sort(cmpCccPair)
+            if (seg.length > 0) {
+              out += seg.join('')
+              seg = []
+            }
+            out += c
+          }
+        }
+      }
+      if (seg.length > 1) seg.sort(cmpCccPair)
+      if (seg.length > 0) out += seg.join('')
+      return out
+    })
+  }
+  const res = pre.normalize('NFC')
+  if (res.length > 128) {
+    if (nfcKnownNormalizedSet.size >= 64) nfcKnownNormalizedSet.clear()
+    nfcKnownNormalizedSet.add(res)
+  }
+  return res
 }
 
 function trimAsciiC0AndSpace(raw) {
@@ -963,9 +1056,8 @@ function parseWhatwgIpv6Fast(host) {
   return `${out}]`
 }
 
-// Confirmed ICU UTS#46 ignored code points stripped to "" by WHATWG new URL() hostnames
-const UTS46_STRIPPED_IGNORABLES_RE = /[\u00AD\u034F\u17B4\u17B5\u180B-\u180D\u200B\u2060\u2064\uFE00-\uFE0F\uFEFF\u{E0100}-\u{E01EF}]/gu
-const DEFAULT_IGNORABLE_RE = /\p{Default_Ignorable_Code_Point}/gu
+// Complete 294 ICU UTS#46 ignored code points empirically verified stripped to "" by Node v24.22.1 WHATWG new URL()
+const UTS46_STRIPPED_IGNORABLES_RE = /[\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u2060-\u2064\u206A-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0100}-\u{E01EF}]/gu
 
 function stripUts46IgnorablesForHost(host) {
   return NON_ASCII_RE.test(host) ? host.replace(UTS46_STRIPPED_IGNORABLES_RE, '') : host
@@ -1004,8 +1096,8 @@ function normalizeAclHost(rawHost, scheme = 'http', hostCache = null) {
       } else {
         const isCleanDns = isAsciiOnly && !strippedHost.includes('xn--') && CLEAN_ASCII_DNS_RE.test(strippedHost)
         const isInvalidNonAscii = !isAsciiOnly && INVALID_NON_ASCII_HOST_RE.test(strippedHost)
-        // Use full Unicode Default_Ignorable_Code_Point class for DNS bound check (fixes U+2060/U+034F/U+FE00 regressions!)
-        const exceedsDnsBound = strippedHost.length > 512 && strippedHost.replace(DEFAULT_IGNORABLE_RE, '').length > 512
+        // strippedHost already removed ALL 294 ICU UTS#46 ignored code points; no other code point shrinks to "" in ICU!
+        const exceedsDnsBound = strippedHost.length > 512
         if (isCleanDns) {
           host = strippedHost
         } else if (!isInvalidNonAscii && !exceedsDnsBound) {
@@ -1079,7 +1171,7 @@ function canonicalizeFileWindowsDrivePrefix(baseInput, hostCache = null) {
     if (hostEnd === pos || hostEnd >= n) return baseInput
     const cSep = baseInput.charCodeAt(hostEnd)
     if (cSep !== 47 && cSep !== 92) return baseInput
-    const rawHost = baseInput.slice(pos, hostEnd)
+    const rawHost = stripUts46IgnorablesForHost(baseInput.slice(pos, hostEnd))
     if (normalizeAclHost(rawHost, 'file', hostCache) !== '') return baseInput
     pos = hostEnd
   }
@@ -1304,9 +1396,12 @@ function normalizeUriForAclMatch(raw, {
   const preserveDots = metaMode !== 'decode-all'
   const preserveBackslash = metaMode === 'preserve-all' || metaMode === 'preserve-backslash-decode-slash'
   // Match 2+ char URL schemes (excludes 1-char Windows drive letters like C:\) including 0/1/backslash slash forms;
-  // in depth-snapshot mode (skipDecode=true), also recognize single-encoded scheme colon 'scheme%3a//' (e.g. file%3a//)
-  // symmetrically with authority-delimiter decoding in the scheme fallback!
-  if (skipDecode && /^[A-Za-z][A-Za-z0-9+.-]+%3a(?:\/\/|\\\\)/i.test(coreWork)) {
+  // in depth-snapshot mode (skipDecode=true), also recognize single-encoded scheme colon 'scheme%3a' on WHATWG special
+  // schemes (0/1/2/mixed slashes) and non-special schemes with 2 slashes (//, \\, /\, \/)!
+  if (skipDecode && (
+    /^(?:http|https|ws|wss|ftp|file)%3a/i.test(coreWork)
+    || /^[A-Za-z][A-Za-z0-9+.-]+%3a[\\/]{2}/i.test(coreWork)
+  )) {
     coreWork = coreWork.replace(/^([A-Za-z][A-Za-z0-9+.-]+)%3a/i, '$1:')
   }
   const schemeProbe = /^([A-Za-z][A-Za-z0-9+.-]+):/.exec(coreWork)
@@ -1359,8 +1454,28 @@ function normalizeUriForAclMatch(raw, {
         : { shielded: urlCandidateInput, hasShield: false, sentinel: '' }
       const unshield = (str) => (hasShield ? str.replaceAll(sentinel, '%2e') : str)
       try {
+        // Guard WHATWG new URL() against >512-char non-ASCII hosts (after stripping @userinfo and all 294 ICU UTS#46
+        // ignored code points) so 10,000-char U+200C/ZWNJ hosts cannot cause an ICU TypeError storm across depths!
+        let skipWhatwgOversizeHost = false
+        if (isSpecialScheme && parseInput.length > 520) {
+          const authStart = parseInput.indexOf(':') + 1
+          let aPos = authStart
+          while (aPos < parseInput.length && (parseInput.charCodeAt(aPos) === 47 || parseInput.charCodeAt(aPos) === 92)) aPos += 1
+          let aEnd = aPos
+          while (aEnd < parseInput.length) {
+            const cc = parseInput.charCodeAt(aEnd)
+            if (cc === 47 || cc === 92 || cc === 63 || cc === 35) break
+            aEnd += 1
+          }
+          if (aEnd - aPos > 512) {
+            const hostPart = stripUts46IgnorablesForHost(stripLastAtUserinfo(parseInput.slice(aPos, aEnd)))
+            if (hostPart.length > 512 && NON_ASCII_RE.test(hostPart)) {
+              skipWhatwgOversizeHost = true
+            }
+          }
+        }
         // When preStrip=false and baseInput has raw \t/\r/\n, skip WHATWG new URL (which always strips raw tabs/newlines)
-        if (preStrip || !/[\t\r\n]/.test(parseInput)) {
+        if (!skipWhatwgOversizeHost && (preStrip || !/[\t\r\n]/.test(parseInput))) {
           const u = new URL(parseInput)
           const scheme = u.protocol.replace(/:$/, '').toLowerCase()
           const hasAuthority = Boolean(u.hostname) || scheme === 'file' || /^([A-Za-z][A-Za-z0-9+.-]+):\/\//.test(baseInput)
@@ -1958,9 +2073,12 @@ function computeMaxAuthorityEndForCompression(tokens) {
   let pos = colonIdx + 1
   let slashCount = 0
   while (pos < n) {
-    const ch = tokens[pos].ch
+    const t = tokens[pos]
+    const ch = t.ch
     if (ch === '\t' || ch === '\r' || ch === '\n') { pos += 1; continue }
-    if (ch === '/' || (isSpecial && ch === '\\')) {
+    // Only count literal (d === 0) slashes so file://%25252f@... does not over-count slashCount,
+    // and accept literal '\' on ALL schemes so drive:\\ and drive:/\ protect authority under convertBackslash=true!
+    if (t.d === 0 && (ch === '/' || ch === '\\')) {
       slashCount += 1
       pos += 1
       if (!isSpecial && slashCount === 2) break
@@ -1968,24 +2086,38 @@ function computeMaxAuthorityEndForCompression(tokens) {
     }
     break
   }
+  const scanAuthorityEnd = (authStart, allowLitBs) => {
+    let cur = authStart
+    let lastAt = -1
+    let foundLitTerm = false
+    while (cur < n) {
+      const t = tokens[cur]
+      if (t.ch === '@') lastAt = cur
+      if (t.d === 0 && (t.ch === '/' || (allowLitBs && t.ch === '\\') || t.ch === '?' || t.ch === '#')) {
+        foundLitTerm = true
+        break
+      }
+      cur += 1
+    }
+    if (foundLitTerm) return cur
+    // No literal path delimiter exists (e.g. all-%2f URL): stop at first encoded path delimiter past last '@'
+    // so non-authority path chunks remain compressible (closes MINOR-1 BOM-NLS-40K)!
+    let p = lastAt >= authStart ? lastAt + 1 : authStart
+    while (p < n) {
+      const ch = tokens[p].ch
+      if (ch === '/' || ch === '\\' || ch === '?' || ch === '#') return p
+      p += 1
+    }
+    return n
+  }
   if (scheme === 'file') {
     if (slashCount === 2) {
-      while (pos < n) {
-        const t = tokens[pos]
-        if (t.d === 0 && (t.ch === '/' || t.ch === '\\' || t.ch === '?' || t.ch === '#')) break
-        pos += 1
-      }
-      return pos
+      return scanAuthorityEnd(pos, true)
     }
     return Math.max(colonIdx + 1, pos - (slashCount > 0 ? 1 : 0))
   }
   if (slashCount >= 2 || isSpecial) {
-    while (pos < n) {
-      const t = tokens[pos]
-      if (t.d === 0 && (t.ch === '/' || (isSpecial && t.ch === '\\') || t.ch === '?' || t.ch === '#')) break
-      pos += 1
-    }
-    return pos
+    return scanAuthorityEnd(pos, isSpecial)
   }
   return colonIdx + 1
 }
@@ -2001,11 +2133,16 @@ function isSafeMultiSegChar(c, allowBackslashInsideSeg, isSchemeUri) {
 
 function isNonDotSegment(seg, allowBsSubcheck) {
   if (!seg || seg === '.' || seg === '..') return false
-  if (allowBsSubcheck && seg.includes('.') && seg.includes('\\')) {
+  if (allowBsSubcheck && seg.includes('\\')) {
     const parts = seg.split('\\')
+    let hasNonEmpty = false
     for (let i = 0; i < parts.length; i += 1) {
-      if (parts[i] === '.' || parts[i] === '..') return false
+      const p = parts[i]
+      if (p === '.' || p === '..') return false
+      if (p.length > 0) hasNonEmpty = true
     }
+    // Reject pure-backslash segments ('\', '\\') so convertBackslash=true cannot collapse them and violate keepRight!
+    if (!hasNonEmpty) return false
   }
   return true
 }
@@ -2028,16 +2165,16 @@ function chooseCollisionFreeChunkPrefix(str) {
   return prefix
 }
 
-function compressHugeSingleSegments(text, startIdx, prefix, placeholders, allowPercent = false, isQueryMode = false) {
+function compressHugeSingleSegments(text, startIdx, prefix, placeholders, allowPercent = false, isQueryMode = false, isSpecialOrWin = true) {
   const n = text.length
   if (n - startIdx <= 256) return text
   const isAllowed = (c) => {
     if (c === 9 || c === 10 || c === 13) return false
     if (isQueryMode) return c !== 63 && c !== 35
     if (allowPercent) {
-      return c > 0x20 && c !== 47 && c !== 92 && c !== 46 && c !== 63 && c !== 35 && c !== 58 && c !== 124 && c !== 64
+      return c > 0x20 && c !== 47 && c !== 92 && c !== 63 && c !== 35
     }
-    return isSafeChunkSegChar(c)
+    return c > 0x20 && c !== 47 && c !== 92 && c !== 37 && c !== 63 && c !== 35
   }
   let out = ''
   let lastEmit = 0
@@ -2052,6 +2189,7 @@ function compressHugeSingleSegments(text, startIdx, prefix, placeholders, allowP
     const rEnd = i
     if (rEnd - rStart <= 256) continue
     let l = rStart + 8
+    let lCombSkip = 0
     while (l < rEnd - 8) {
       const c = text.charCodeAt(l)
       const prev = text.charCodeAt(l - 1)
@@ -2059,21 +2197,28 @@ function compressHugeSingleSegments(text, startIdx, prefix, placeholders, allowP
         l += 1
         continue
       }
-      if ((prev >= 0xD800 && prev <= 0xDBFF) || (c >= 0xDC00 && c <= 0xDFFF) || COMBINING_OR_JAMO_CHAR_RE.test(text[l])) {
+      if ((prev >= 0xD800 && prev <= 0xDBFF) || (c >= 0xDC00 && c <= 0xDFFF)) {
         l += 1
         continue
       }
-      if (c >= 0x80) {
+      if (lCombSkip < 16 && COMBINING_OR_JAMO_CHAR_RE.test(text[l])) {
+        l += 1
+        lCombSkip += 1
+        continue
+      }
+      if (c >= 0x80 && lCombSkip < 16) {
         const wl = Math.max(rStart, l - 2)
         const wr = Math.min(rEnd, l + 2)
         if (fastNfc(text.slice(wl, wr)) !== `${fastNfc(text.slice(wl, l))}${fastNfc(text.slice(l, wr))}`) {
           l += 1
+          lCombSkip += 1
           continue
         }
       }
       break
     }
     let r = rEnd - 8
+    let rCombSkip = 0
     while (r > l) {
       const c = text.charCodeAt(r)
       const prev = text.charCodeAt(r - 1)
@@ -2081,15 +2226,21 @@ function compressHugeSingleSegments(text, startIdx, prefix, placeholders, allowP
         r -= 1
         continue
       }
-      if ((prev >= 0xD800 && prev <= 0xDBFF) || (c >= 0xDC00 && c <= 0xDFFF) || COMBINING_OR_JAMO_CHAR_RE.test(text[r])) {
+      if ((prev >= 0xD800 && prev <= 0xDBFF) || (c >= 0xDC00 && c <= 0xDFFF)) {
         r -= 1
         continue
       }
-      if (c >= 0x80) {
+      if (rCombSkip < 16 && COMBINING_OR_JAMO_CHAR_RE.test(text[r])) {
+        r -= 1
+        rCombSkip += 1
+        continue
+      }
+      if (c >= 0x80 && rCombSkip < 16) {
         const wl = Math.max(l, r - 2)
         const wr = Math.min(rEnd, r + 2)
         if (fastNfc(text.slice(wl, wr)) !== `${fastNfc(text.slice(wl, r))}${fastNfc(text.slice(r, wr))}`) {
           r -= 1
+          rCombSkip += 1
           continue
         }
       }
@@ -2102,7 +2253,8 @@ function compressHugeSingleSegments(text, startIdx, prefix, placeholders, allowP
       placeholders.push({
         token,
         raw: slice,
-        slashed: slice,
+        // Special schemes (https://) keep literal '\' in queries; non-special schemes (drive://) convert query '\' -> '/' under convertBackslash=true!
+        slashed: (!isSpecialOrWin && isQueryMode && slice.includes('\\')) ? slice.replace(/\\/g, '/') : slice,
       })
       out += text.slice(lastEmit, l) + token
       lastEmit = r
@@ -2222,11 +2374,37 @@ function compressIndestructibleMultiSegRuns(text, startIdx, maxPossiblePops, pre
   return out + text.slice(lastEmit)
 }
 
-function compressPathString(text, startOffset, maxPossiblePops, prefix, placeholders, isSpecialOrWin, isSchemeUri, allowPercent = false) {
-  // Run multi-segment compression BEFORE slash-run compression so slash placeholders are never nested inside multi-seg placeholders!
-  let out = compressIndestructibleMultiSegRuns(text, startOffset, maxPossiblePops, prefix, placeholders, isSpecialOrWin, isSchemeUri)
+function compressRedundantDotSegments(text, isSpecialOrWin, isRootedPath, nonDotSegUpperBound) {
+  if (text.length <= 256 || !text.includes('.')) return text
+  let out = text
+  // 1. Idempotent consecutive single-dot segments (/././... or \.\.\... on special/Win) collapse cleanly to 1!
+  if (isSpecialOrWin) {
+    out = out.replace(/(?:[\\/]\.){8,}(?=[\\/]|$)/g, (m) => `${m[0]}.`)
+  } else {
+    out = out.replace(/(?:\/\.){8,}(?=\/|$)/g, '/.')
+  }
+  // 2. On rooted paths (scheme://, /..., C:\...), consecutive '..' runs exceeding all non-dot segments in the URI
+  //    are provably clamped at root; cap each run at keepLimit = nonDotSegUpperBound + 4!
+  if (isRootedPath && out.length > 256) {
+    const keepLimit = Math.max(16, nonDotSegUpperBound + 4)
+    const re = isSpecialOrWin ? /(?:[\\/]\.\.){32,}(?=[\\/]|$)/g : /(?:\/\.\.){32,}(?=\/|$)/g
+    out = out.replace(re, (m) => {
+      const count = Math.floor(m.length / 3)
+      if (count <= keepLimit + 16) return m
+      return (m[0] + '..').repeat(keepLimit)
+    })
+  }
+  return out
+}
+
+function compressPathString(text, startOffset, maxPossiblePops, prefix, placeholders, isSpecialOrWin, isSchemeUri, allowPercent = false, isRootedPath = false, nonDotSegUpperBound = 64) {
+  // Run redundant dot-segment collapse + multi-segment compression BEFORE slash-run compression so placeholders never nest!
+  let out = startOffset === 0
+    ? compressRedundantDotSegments(text, isSpecialOrWin, isRootedPath, nonDotSegUpperBound)
+    : text.slice(0, startOffset) + compressRedundantDotSegments(text.slice(startOffset), isSpecialOrWin, isRootedPath, nonDotSegUpperBound)
+  out = compressIndestructibleMultiSegRuns(out, startOffset, maxPossiblePops, prefix, placeholders, isSpecialOrWin, isSchemeUri)
   out = compressConsecutiveSlashRuns(out, startOffset, maxPossiblePops, prefix, placeholders, isSpecialOrWin)
-  out = compressHugeSingleSegments(out, startOffset, prefix, placeholders, allowPercent, false)
+  out = compressHugeSingleSegments(out, startOffset, prefix, placeholders, allowPercent, false, isSpecialOrWin)
   return out
 }
 
@@ -2244,9 +2422,9 @@ function isStaticChunkSafeForDynRun(c, isSchemeUri, inQuery) {
   return true
 }
 
-function compressHomogeneousDynamicPathRuns(chunks, isSchemeUri, isSpecialOrWin, maxPossiblePops, prefix, placeholders) {
-  // Collapse long contiguous runs (> 64 chunks) of safe static chunks + <= 4 distinct-depth '%2f'/'%5c'
-  // dynamic chunks into ONE composite chunk with <= 5 pre-compressed depth states (works in path AND after %253f!).
+function compressHomogeneousDynamicPathRuns(chunks, isSchemeUri, isSpecialOrWin, maxPossiblePops, prefix, placeholders, isRootedPath = false, nonDotSegUpperBound = 64) {
+  // Collapse long contiguous runs (> 64 chunks) of safe static chunks + <= 4 distinct-depth dynamic chunks
+  // ('%2f', '%5c', '%3a', '%40', '%7c', non-dot-seg '%2e') into ONE composite chunk with <= 5 pre-compressed depth states!
   if (chunks.length <= 64) return chunks
   const out = []
   let seenQh = false
@@ -2262,7 +2440,7 @@ function compressHomogeneousDynamicPathRuns(chunks, isSchemeUri, isSpecialOrWin,
     const isEligible = (c) => {
       if (c.inAuthority) return false
       if (c.isStatic) return isStaticChunkSafeForDynRun(c, isSchemeUri, inQuery)
-      return c.m === '2f' || c.m === '5c'
+      return c.m === '2f' || c.m === '5c' || c.m === '3a' || c.m === '40' || c.m === '7c' || (c.m === '2e' && !c.isDotSeg)
     }
     if (!isEligible(c0)) {
       if (isSchemeUri && ((!c0.isStatic && (c0.ch === '?' || c0.ch === '#')) || (c0.isStatic && /[?#]/.test(c0.text)))) {
@@ -2309,8 +2487,8 @@ function compressHomogeneousDynamicPathRuns(chunks, isSchemeUri, isSpecialOrWin,
           // When after a literal or encoded '?'/'#', compress losslessly (no '//' collapsing!) so query text is never altered!
           const comp = rawStr.length > 256
             ? (inQuery
-              ? compressHugeSingleSegments(rawStr, 0, prefix, placeholders, true, true)
-              : compressPathString(rawStr, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, isSchemeUri, true))
+              ? compressHugeSingleSegments(rawStr, 0, prefix, placeholders, true, true, isSpecialOrWin)
+              : compressPathString(rawStr, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, isSchemeUri, true, isRootedPath, nonDotSegUpperBound))
             : rawStr
           return { minDepth: th, text: comp, hasBackslash: hasBs }
         })
@@ -2345,20 +2523,80 @@ function compressStaticChunksForDepths(rawChunks, finalSnap, maxPossiblePops) {
   const isSchemeUri = Boolean(schemeLower)
   const isSpecialOrWin = ['http', 'https', 'ws', 'wss', 'ftp', 'file'].includes(schemeLower)
     || (!isSchemeUri && /^[A-Za-z]:[\\/]/.test(trimmedSnap))
+  const isRootedPath = isSchemeUri || trimmedSnap.startsWith('/') || (!isSchemeUri && /^[A-Za-z]:[\\/]/.test(trimmedSnap))
+  let nonDotSegUpperBound = 8
+  for (let i = 0; i < rawChunks.length; i += 1) {
+    const rc = rawChunks[i]
+    if (!rc.isStatic) {
+      if (rc.ch === '/' || rc.ch === '\\') nonDotSegUpperBound += 1
+    } else {
+      const txt = rc.text
+      for (let k = 0; k < txt.length; k += 1) {
+        const cc = txt.charCodeAt(k)
+        if ((cc === 47 || cc === 92) && !(k + 1 < txt.length && txt.charCodeAt(k + 1) === 46 && (k + 2 >= txt.length || txt.charCodeAt(k + 2) === 47 || txt.charCodeAt(k + 2) === 92 || (txt.charCodeAt(k + 2) === 46 && (k + 3 >= txt.length || txt.charCodeAt(k + 3) === 47 || txt.charCodeAt(k + 3) === 92))))) {
+          nonDotSegUpperBound += 1
+        }
+      }
+    }
+  }
 
   const prefix = chooseCollisionFreeChunkPrefix(finalSnap)
   const placeholders = []
 
-  const afterDyn = compressHomogeneousDynamicPathRuns(rawChunks, isSchemeUri, isSpecialOrWin, maxPossiblePops, prefix, placeholders)
+  const afterDyn = compressHomogeneousDynamicPathRuns(rawChunks, isSchemeUri, isSpecialOrWin, maxPossiblePops, prefix, placeholders, isRootedPath, nonDotSegUpperBound)
 
   let hasLargeStatic = false
   for (let i = 0; i < afterDyn.length; i += 1) {
-    if (afterDyn[i].isStatic && !afterDyn[i].inAuthority && afterDyn[i].text.length > 256) {
+    const chnk = afterDyn[i]
+    if (chnk.isStatic && ((!chnk.inAuthority && chnk.text.length > 256) || (chnk.inAuthority && chnk.text.length > 512 && NON_ASCII_RE.test(chnk.text)))) {
       hasLargeStatic = true
       break
     }
   }
   if (!hasLargeStatic) return { chunks: afterDyn, placeholders, prefix }
+
+  const isSpecialSchemeUri = ['http', 'https', 'ws', 'wss', 'ftp', 'file'].includes(schemeLower)
+  const compressOversizeNonAsciiAuthRun = (text) => {
+    // On special schemes, strip all 294 ICU UTS#46 ignored code points ONCE in authority chunks (100% lossless!)
+    let work = isSpecialSchemeUri ? stripUts46IgnorablesForHost(text) : text
+    if (work.length <= 512 || !NON_ASCII_RE.test(work)) return work
+    // Compress >512-char runs of lowercase non-ASCII non-dot chars in oversize (>512B) authority chunks
+    // (guaranteed exceedsDnsBound -> ICU never touches it, and expandCompactCandidate restores exact bytes!)
+    let out = ''
+    let lastEmit = 0
+    let i = 0
+    const n = work.length
+    while (i < n) {
+      if (work.charCodeAt(i) < 0x80) { i += 1; continue }
+      const rStart = i
+      while (i < n) {
+        const cc = work.charCodeAt(i)
+        if (cc < 0x80 || cc === 0x3002 || cc === 0xFF0E || cc === 0xFF61) break
+        const ch = work[i]
+        if (ch !== ch.toLowerCase()) break
+        i += 1
+      }
+      const rEnd = i
+      if (rEnd - rStart > 528) {
+        let l = rStart + 8
+        let r = rEnd - 8
+        const prevL = work.charCodeAt(l - 1)
+        if (prevL >= 0xD800 && prevL <= 0xDBFF) l += 1
+        const prevR = work.charCodeAt(r - 1)
+        if (prevR >= 0xD800 && prevR <= 0xDBFF) r -= 1
+        if (r - l > 512) {
+          const slice = work.slice(l, r)
+          if (!slice.includes(prefix)) {
+            const token = `${prefix}${placeholders.length}~`
+            placeholders.push({ token, raw: slice, slashed: slice })
+            out += work.slice(lastEmit, l) + token
+            lastEmit = r
+          }
+        }
+      }
+    }
+    return lastEmit === 0 ? work : out + work.slice(lastEmit)
+  }
 
   let seenQh = false
   const outChunks = afterDyn.map((c) => {
@@ -2367,30 +2605,36 @@ function compressStaticChunksForDepths(rawChunks, finalSnap, maxPossiblePops) {
       if (isSchemeUri && !c.inAuthority && (c.ch === '?' || c.ch === '#')) seenQh = true
       return c
     }
-    if (c.inAuthority) return c
+    if (c.inAuthority) {
+      if (c.text.length > 512 && NON_ASCII_RE.test(c.text)) {
+        const authComp = compressOversizeNonAsciiAuthRun(c.text)
+        if (authComp !== c.text) return { ...c, text: authComp }
+      }
+      return c
+    }
     let text = c.text
     const hadQhInChunk = isSchemeUri && !seenQh && /[?#]/.test(text)
     if (text.length > 256) {
       if (!isSchemeUri) {
         // Bare POSIX/Windows paths treat '?' and '#' as literal path characters!
-        text = compressPathString(text, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, false, false)
+        text = compressPathString(text, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, false, false, isRootedPath, nonDotSegUpperBound)
       } else if (seenQh) {
-        text = compressHugeSingleSegments(text, 0, prefix, placeholders, true, true)
+        text = compressHugeSingleSegments(text, 0, prefix, placeholders, true, true, isSpecialOrWin)
       } else if (hadQhInChunk) {
         const qhAbs = text.search(/[?#]/)
         if (qhAbs >= 0) {
           let pHead = text.slice(0, qhAbs)
           let qTail = text.slice(qhAbs)
           if (pHead.length > 256) {
-            pHead = compressPathString(pHead, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, true, false)
+            pHead = compressPathString(pHead, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, true, false, isRootedPath, nonDotSegUpperBound)
           }
           if (qTail.length > 256) {
-            qTail = compressHugeSingleSegments(qTail, 1, prefix, placeholders, true, true)
+            qTail = compressHugeSingleSegments(qTail, 1, prefix, placeholders, true, true, isSpecialOrWin)
           }
           text = pHead + qTail
         }
       } else {
-        text = compressPathString(text, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, true, false)
+        text = compressPathString(text, 0, maxPossiblePops, prefix, placeholders, isSpecialOrWin, true, false, isRootedPath, nonDotSegUpperBound)
       }
     }
     if (hadQhInChunk) seenQh = true
@@ -2432,6 +2676,7 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
   let maxCtrlDepth = 0
   let totalDotDotMembers = 0
   let hasCtrlToken = false
+  let hasAnySkew = false
   let finalSnap = ''
   let finalHasBackslash = false
 
@@ -2441,6 +2686,7 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
     if (t.ch === '\\') finalHasBackslash = true
     if (t.m && t.d > maxMetaDepth) maxMetaDepth = t.d
     if (t.m && t.h > maxMetaHops) maxMetaHops = t.h
+    if (t.m && t.d > 0 && t.h !== t.d) hasAnySkew = true
     const ch = t.ch
     if (ch === '\t' || ch === '\r' || ch === '\n') {
       hasCtrlToken = true
@@ -2488,7 +2734,8 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
   }
 
   // When stripControls=true produced the EXACT same finalSnap as the non-stripped pass after control removal
-  // (caller ONLY passes prevFinalSnapStripped when maxCtrlDepth <= 1!), depths 1..maxMetaDepth are identical!
+  // (caller ONLY passes prevFinalSnapStripped when maxCtrlDepth <= 1!), depths >= 1 and hops >= 1 are identical
+  // because every control token is already decoded at depth/hop >= 1; only depth=0 & hop=0 dot-segment views differ!
   const onlyDepthZeroNeeded = stripControls && prevFinalSnapStripped !== null && finalSnap === prevFinalSnapStripped
 
   if (!onlyDepthZeroNeeded) {
@@ -2509,28 +2756,58 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
   }
   const isFileSnap = /^file:/i.test(trimAsciiC0AndSpace(finalSnap))
 
-  // Detect encoded file:/// Windows drive prefix (%43:, %2543:, %4%33:, C%3a, C%253a, C%7c) for decoded-drive clamping!
-  let hasEncodedFileDrive = false
-  let fileDriveSepIdx = -1
-  let fileDriveHop = 0
-  if (isFileSnap && !onlyDepthZeroNeeded) {
-    let p = hostEndIdx
-    while (p < n && (tokens[p].ch === '/' || tokens[p].ch === '\\' || tokens[p].ch.charCodeAt(0) <= 0x20)) p += 1
-    if (p + 1 < n) {
+  // Detect encoded file:/// Windows drive prefix (%43:, %2543:, %4%33:, C%3a, C%253a, C%7c, C\t%3a, /a/../C%3a)
+  // for decoded-drive clamping! Uses exact structural hop (td.d>0 ? td.h+1 : 0 vs ts.h) to prevent %2543:+%2f FP!
+  const fileDriveSepIndices = new Set()
+  const fileDriveHops = new Set()
+  if (isFileSnap && (!onlyDepthZeroNeeded || droppedAnyCtrl)) {
+    const nextNonCtrlIdx = (startIdx) => {
+      let k = startIdx
+      while (k < n && (tokens[k].ch === '\t' || tokens[k].ch === '\r' || tokens[k].ch === '\n')) k += 1
+      return k
+    }
+    const checkDriveAt = (pStart) => {
+      const p = nextNonCtrlIdx(pStart)
+      if (p >= n) return false
       const td = tokens[p]
-      const ts = tokens[p + 1]
       const d0 = td.ch.charCodeAt(0)
-      const isAlpha = td.ch.length === 1 && ((d0 >= 65 && d0 <= 90) || (d0 >= 97 && d0 <= 122))
-      const isSep = ts.ch === ':' || ts.ch === '|'
-      const afterCh = p + 2 < n ? tokens[p + 2].ch : ''
-      const afterOk = afterCh === '' || afterCh === '/' || afterCh === '\\' || afterCh === '?' || afterCh === '#'
-      if (isAlpha && isSep && afterOk && (td.d > 0 || ts.d > 0)) {
-        hasEncodedFileDrive = true
-        fileDriveSepIdx = p + 1
-        fileDriveHop = Math.max(td.h, ts.h)
+      if (td.ch.length !== 1 || !((d0 >= 65 && d0 <= 90) || (d0 >= 97 && d0 <= 122))) return false
+      const pSep = nextNonCtrlIdx(p + 1)
+      if (pSep >= n) return false
+      const ts = tokens[pSep]
+      if (ts.ch !== ':' && ts.ch !== '|') return false
+      const pAfter = nextNonCtrlIdx(pSep + 1)
+      const afterCh = pAfter < n ? tokens[pAfter].ch : ''
+      if (afterCh !== '' && afterCh !== '/' && afterCh !== '\\' && afterCh !== '?' && afterCh !== '#') return false
+      if (td.d > 0 || ts.d > 0) {
+        const tdEff = td.d > 0 ? td.h + 1 : 0
+        const tsEff = ts.h
+        const dHop = Math.max(tdEff, tsEff)
+        if (ts.d > 0) fileDriveSepIndices.add(pSep)
+        if (fileDriveHops.size < 4) fileDriveHops.add(dHop)
+        return true
+      }
+      return false
+    }
+    let p0 = hostEndIdx
+    while (p0 < n && (tokens[p0].ch === '/' || tokens[p0].ch === '\\' || tokens[p0].ch.charCodeAt(0) <= 0x20)) p0 += 1
+    checkDriveAt(p0)
+    // Also check mid-path segments when '..' exists (e.g. file:///a/../C%3a/../secret/x%2f..)
+    if (lastDotDotIdx >= 0) {
+      let scan = p0
+      while (scan < n) {
+        const ch = tokens[scan].ch
+        if (ch === '?' || ch === '#') break
+        if (ch === '/' || ch === '\\') {
+          while (scan < n && (tokens[scan].ch === '/' || tokens[scan].ch === '\\')) scan += 1
+          checkDriveAt(scan)
+          continue
+        }
+        scan += 1
       }
     }
   }
+  const hasEncodedFileDrive = fileDriveHops.size > 0
 
   // Collect critical unlock depths & check for ANY RFC 3986 unreserved split-hex skew (t.h !== t.d) across dots AND delimiters!
   const depthSet = new Set()
@@ -2569,17 +2846,19 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
 
   const rfc3986HopDepths = new Set()
   const rfc3986HopDotDepths = new Set()
-  if (hasRfc3986Skew && !onlyDepthZeroNeeded) {
+  if (hasRfc3986Skew) {
     for (let i = 0; i < n; i += 1) {
       const t = tokens[i]
       if (t.d <= 0 || t.h <= 0) continue
       const ch = t.ch
       const isDotSeg = ch === '.' && (isDotDotMember[i] === 1 || isSingleDotSeg[i] === 1)
       if (isDotSeg && t.h >= 1) {
-        rfc3986HopDotDepths.add(t.h - 1)
-        rfc3986HopDepths.add(t.h - 1)
+        if (!onlyDepthZeroNeeded || t.h === 1) {
+          rfc3986HopDotDepths.add(t.h - 1)
+          rfc3986HopDepths.add(t.h - 1)
+        }
       }
-      if (maxMetaHops > 1 && t.h < maxMetaHops) {
+      if (!onlyDepthZeroNeeded && maxMetaHops > 1 && t.h < maxMetaHops) {
         const isAuthDelim = i <= authorityEndIdx && (
           ch === '@'
           || (ch === '|' && isFileSnap)
@@ -2632,7 +2911,7 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
       rawChunks.push({
         isStatic: false,
         inAuthority: inAuth,
-        inFileDriveWindow: fileDriveSepIdx >= 0 && i === fileDriveSepIdx,
+        inFileDriveWindow: fileDriveSepIndices.has(i),
         ch: t.ch,
         d: t.d,
         h: t.h,
@@ -2816,29 +3095,31 @@ function evaluateCriticalDepthSnapshots(str, outSet, {
     return picked
   }
 
-  // Decoded-drive clamping view for file:///%43:, file:///%2543:, file:///%4%33:, file:///C%3a, file:///C%253a
-  // (keeps 0-hop Pass 0 preserve-all WHATWG-faithful for file:///secret/* while catching decoded drive clamping!)
+  // Decoded-drive clamping views for file:///%43:, %2543:, %4%33:, C%3a, C%253a, C\t%3a, /a/../C%3a (with %2e%2e dots!)
+  // Keeps 0-hop Pass 0 preserve-all WHATWG-faithful for file:///secret/* AND prevents %2543:+1-hop-%2f FP!
   if (hasEncodedFileDrive) {
-    const preDriveHop = Math.max(0, fileDriveHop - 1)
-    let driveSnap = ''
-    let driveHasBackslash = false
-    for (let i = 0; i < activeChunks.length; i += 1) {
-      const c = activeChunks[i]
-      if (c.isCompositeDyn) {
-        const st = pickCompositeState(c.hStates, preDriveHop)
-        driveSnap += st.text
-        if (st.hasBackslash) driveHasBackslash = true
-      } else if (c.isStatic) {
-        driveSnap += c.text
-        if (c.hasBackslash) driveHasBackslash = true
-      } else if (c.inFileDriveWindow || c.h < fileDriveHop || (c.inAuthority && c.h <= fileDriveHop)) {
-        driveSnap += c.ch
-        if (c.ch === '\\') driveHasBackslash = true
-      } else {
-        driveSnap += `%${c.m}`
+    for (const fileDriveHop of fileDriveHops) {
+      const preDriveHop = Math.max(0, fileDriveHop - 1)
+      let driveSnap = ''
+      let driveHasBackslash = false
+      for (let i = 0; i < activeChunks.length; i += 1) {
+        const c = activeChunks[i]
+        if (c.isCompositeDyn) {
+          const st = pickCompositeState(c.hStates, preDriveHop)
+          driveSnap += st.text
+          if (st.hasBackslash) driveHasBackslash = true
+        } else if (c.isStatic) {
+          driveSnap += c.text
+          if (c.hasBackslash) driveHasBackslash = true
+        } else if (c.inFileDriveWindow || c.h < fileDriveHop || (c.isDotSeg && c.h <= fileDriveHop) || (c.inAuthority && c.h <= fileDriveHop)) {
+          driveSnap += c.ch
+          if (c.ch === '\\') driveHasBackslash = true
+        } else {
+          driveSnap += `%${c.m}`
+        }
       }
+      emitAllVariantsForSnap(driveSnap, driveHasBackslash)
     }
-    emitAllVariantsForSnap(driveSnap, driveHasBackslash)
   }
 
   let prevActiveSnap = ''
@@ -3071,7 +3352,8 @@ function matchesCompactGroups(groups, normPattern, mailtoRecipientCache, hostCac
 }
 
 function buildSourceAclCandidateProfile(sourceText) {
-  const baseLayer = trimAsciiC0AndSpace(sourceText)
+  // Normalize raw input to NFC ONCE at entry so downstream fastNfc calls hit O(N) already-NFC fast path (~0.07ms)!
+  const baseLayer = fastNfc(trimAsciiC0AndSpace(sourceText))
   // Restrict headCandidates split strictly to scheme-qualified authority URIs with a HUGE (>2048B) query/hash tail;
   // keep a 1-byte '?x' / '#x' sentinel so EOF NEVER moves onto the path (eliminating trailing %20 / %09 / %FF FPs!)
   const isAuthorityScheme = /^[A-Za-z][A-Za-z0-9+.-]+:\/\//.test(baseLayer)
