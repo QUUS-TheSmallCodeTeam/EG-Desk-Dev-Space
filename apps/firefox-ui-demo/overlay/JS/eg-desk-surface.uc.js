@@ -12074,19 +12074,41 @@
     return results.slice(0, 6);
   }
 
+  function formatRailSearchFileLocation(filePath, fileName) {
+    const raw = String(filePath || '').trim();
+    if (!raw) return '';
+    const norm = raw.replace(/\\/g, '/');
+    const cleanName = String(fileName || '').trim();
+    let dir = norm;
+    if (cleanName && norm.endsWith(`/${cleanName}`)) {
+      dir = norm.slice(0, norm.length - cleanName.length - 1);
+    } else {
+      const idx = norm.lastIndexOf('/');
+      if (idx > 0) dir = norm.slice(0, idx);
+    }
+    return dir
+      .replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
+      .replace(/^\/home\/[^/]+(?=\/|$)/, '~')
+      .replace(/^[A-Za-z]:\/Users\/[^/]+(?=\/|$)/, '~');
+  }
+
   function buildRailSearchFileResults(query) {
     const q = railSearchQuery(query);
     if (q.length < 2 || railSearchQuery(state.railSearch.fileQuery) !== q) return [];
     return (state.railSearch.fileResults || []).filter((file) => railSearchMatches(q, [file.name, file.path]))
-      .slice(0, 6).map((file) => ({
-      key: `file:${file.path}`,
-      type: 'file',
-      section: SurfaceState.railSearchSectionLabel('file'),
-      title: file.name,
-      subtitle: `${file.root} · ${file.type === 'folder' ? '폴더' : '파일'} · ${file.path}`,
-      active: false,
-      execute: () => spawnBrowserCard(railSearchPathToFileUrl(file.path, file.type === 'folder'), { openMode: 'new' }),
-    }));
+      .slice(0, 6).map((file) => {
+      const loc = formatRailSearchFileLocation(file.path, file.name);
+      const kindLabel = file.type === 'folder' ? '폴더' : '파일';
+      return {
+        key: `file:${file.path}`,
+        type: 'file',
+        section: SurfaceState.railSearchSectionLabel('file'),
+        title: file.name,
+        subtitle: loc ? `${file.root} · ${kindLabel} · ${loc}` : `${file.root} · ${kindLabel}`,
+        active: false,
+        execute: () => spawnBrowserCard(railSearchPathToFileUrl(file.path, file.type === 'folder'), { openMode: 'new' }),
+      };
+    });
   }
 
   function openCodexThreadFromRailSearch(threadId) {

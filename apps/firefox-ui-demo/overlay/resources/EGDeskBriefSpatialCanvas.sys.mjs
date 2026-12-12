@@ -3440,11 +3440,13 @@ export function createSpatialBriefController({
         && node.block.body.trim() !== '새 메모'
         ? node.block.body.trim()
         : '';
+      const isMacPlatform = /mac/i.test(String(doc?.defaultView?.navigator?.platform || doc?.defaultView?.navigator?.userAgent || ''));
+      const saveKeyHint = isMacPlatform ? '⌘+Enter' : 'Ctrl+Enter';
       const textarea = createHtmlEl(doc, 'textarea', {
         className: 'egd-brief-spatial-note-input',
         attrs: {
           rows: isUserNoteCard ? '3' : '2',
-          placeholder: '이 카드에 메모 입력 (⌘/Ctrl+Enter 저장 · Esc 취소)',
+          placeholder: `이 카드에 메모 입력 (${saveKeyHint} 저장 · Esc 취소)`,
           'aria-label': `${node.title} 메모 입력`,
           'data-no-spatial-drag': 'true',
         },
