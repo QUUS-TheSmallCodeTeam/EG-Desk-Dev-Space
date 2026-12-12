@@ -28626,14 +28626,16 @@
   // Projections stay in their last committed mode until the exact render.
   function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse, detailWidth, detailHeight, viewport) {
     const { zoom, pan } = state, width = window.innerWidth, height = window.innerHeight;
-    const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map(), items = [];
-    const grouped = new Set();
+    const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map(), items = [], controls = [];
+    const grouped = new Set(), plannedFrames = new Set();
     for (const entry of entries.values()) {
       const { card, level } = entry;
       if (!card.isConnected || !level) continue;
       const r = screenRect(card, zoom, pan);
       const font = zoom * Math.max(entry.bodyFontPx, cameraBatchWorldFonts.get(entry) || 0);
       cameraBatchLevels.set(entry, cameraBatchLevel(entry, r, zoom, font, detailWidth, detailHeight));
+      const planControls = entry.zoomOutControls?._planMemberControls;
+      if (planControls) controls.push(planControls(r, zoom, plannedFrames));
       if (level === 'detail') continue;
       const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
       const marker = level === 'marker';
@@ -28678,6 +28680,7 @@
         node.hidden = hidden;
       }
       for (const args of writes) place(...args);
+      for (const paint of controls) paint();
     };
   }
   function cameraBatchTick(settled, renderDots, onStallSettle) {
@@ -53082,6 +53085,7 @@
       const coarse = coarsePointer?.matches || false;
       const markerSize = coarse ? 44 : 36;
       const visibleMarkers = [];
+      const frameControls = new Map();
       const entryById = new Map(Array.from(entries.values()).map(entry => [entry.card.id, entry]));
       // Only verified Views of the current presentation keep their individual
       // position proxies at marker zoom. Re-resolve each frame: no cached IDs
@@ -53195,7 +53199,8 @@
           if (!proxy.hidden) proxy.hidden = true;
           if (typeof zoomLandmarksDetailTick === 'function') zoomLandmarksDetailTick(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           if (typeof zoomTileRailCraftDetachFallbackMemoProxy === 'function') zoomTileRailCraftDetachFallbackMemoProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
-          if (typeof syncCardZoomOutControls === 'function') syncCardZoomOutControls(entry, zoom, { inView: true, level });
+          if (typeof syncCardZoomOutControls === 'function') syncCardZoomOutControls(entry, zoom,
+            { inView: true, level, pending: typeof frameControls === 'undefined' ? null : frameControls });
           continue;
         }
         const cx = rect.x + rect.width / 2;
@@ -53223,6 +53228,7 @@
         if (typeof zoomTileRailCraftSyncFallbackMemoProxy === 'function') zoomTileRailCraftSyncFallbackMemoProxy(entry, { level, marker, width: pw, height: ph }); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
         if (typeof syncCardZoomOutControls === 'function') syncCardZoomOutControls(entry, zoom, { inView, level });
       }
+      for (const prepare of frameControls.values()) prepare()();
       const clustered = new Set();
       const currentClusters = new Set();
       for (const memberIds of SurfaceState.surfaceProximityClusters(visibleMarkers.filter(marker => !briefingMarkers.has(marker.id)), coarse ? 56 : 42)) {
@@ -57534,7 +57540,7 @@
     return { active, scale, cssScaleValue: scaleStr };
   }
 
-  function syncCardZoomOutControls(entry, zoom, { inView = true } = {}) {
+  function syncCardZoomOutControls(entry, zoom, { inView = true, level = entry?.level, pending } = {}) {
     if (!entry?.card || !ZoomOutControls?.resolveZoomOutCardControls) return;
     const card = entry.card;
     const eligible = inView
@@ -57550,16 +57556,9 @@
       })
       : { active: false, scale: 1, cssScaleValue: '1', actions: [] };
 
-    if (!resolved.active || !resolved.actions.length) {
-      if (entry.zoomOutControls && !entry.zoomOutControls.hidden) {
-        entry.zoomOutControls.hidden = true;
-        entry.zoomOutControls.setAttribute('aria-hidden', 'true');
-      }
-      return;
-    }
-
+    const active = resolved.active && resolved.actions.length > 0;
     let bar = entry.zoomOutControls;
-    const sig = resolved.actions.map(a => a.id).join('|');
+    if (!active && !bar) return;
     if (!bar) {
       bar = el('div', {
         class: 'egd-zoom-out-controls',
@@ -57572,6 +57571,278 @@
       card.appendChild(bar);
       entry.zoomOutControls = bar;
     }
+    // Re-evaluate on projection, not just when the buttons change. Both boxes
+    // are in world units; only the quick controls cancel the camera scale.
+    const world = entry.rect?.world;
+    const memo = entry.kind === 'memo' || card.classList?.contains?.('egd-memo-card');
+    const owner = active && memo && world && !card.hidden && typeof state !== 'undefined'
+      ? state.entityFrames?.getFrameForCard?.(card.id) : null;
+    function overlapsHeader(inverse, w, frame) {
+      if (!frame?.bounds || frame.collapsed) return false;
+      const bounds = frame.bounds;
+      // W34: ~194 x 38 at top -40, scaled from bottom center. Both containing
+      // blocks have a 1px border. Estimate the header (12,10; height 36) from
+      // its capped title and badge/action row without measuring the live DOM.
+      const center = w.x + w.width / 2 - bounds.x;
+      const bottom = w.y - bounds.y - 40 + 38;
+      const titleWidth = Math.min(180, (frame.label?.length ?? 15) * 12);
+      const headerRight = Math.min(bounds.width, 12 + titleWidth + 240);
+      // Only the inverse scale changes during camera motion. Keep the strict
+      // edge comparisons in world units so touching alone is not a collision.
+      return center + 97 * inverse > 12 && center - 97 * inverse < headerRight
+        && bottom > 10 && bottom - 38 * inverse < 46;
+    }
+    // A glide can enter or leave overlap before the next exact render.
+    // A single member can skip planning when even maximum enlargement is clear.
+    const canOverlap = overlapsHeader(ZoomOutControls.ZOOM_OUT_CONTROL_MAX_SCALE, world, owner);
+    // The canvas is isolated below the fixed chrome. Raising a child z-index
+    // cannot clear it. Share one geometry read per visible obstacle per paint,
+    // including responsive dock/indicator positions and either side panel.
+    function obstacles(width, height, measure = true) {
+      const doc = card.ownerDocument || window.document;
+      if (!doc) return { boxes: [] };
+      const time = doc.timeline?.currentTime;
+      let cache = syncCardZoomOutControls._chrome;
+      if (time == null || cache?.time !== time || cache.width !== width || cache.height !== height || cache.doc !== doc) {
+        cache = syncCardZoomOutControls._chrome = { doc, time, width, height, rects: new WeakMap(), members: new Map() };
+      }
+      if (!measure) return { members: cache.members, doc };
+      const boxes = [];
+      for (const id of ['egd-dock', 'egd-zoom-indicator', 'egd-desk-rail', 'egd-preset-bag', 'egd-hud',
+        'egd-side-dock', 'egd-side-dock-collapsed-tab', 'egd-desk-minimap', 'egd-agenda-switcher']) {
+        const node = doc.getElementById(id);
+        if (!node || node.hidden || node.classList?.contains('egd-hud-hidden')) continue;
+        let box = cache.rects.get(node);
+        if (!box) {
+          box = node.getBoundingClientRect();
+          cache.rects.set(node, box);
+        }
+        if (box.right > box.left && box.bottom > box.top) boxes.push(box);
+      }
+      return { boxes };
+    }
+    // Batch motion skips the detail render. Plan against the incoming pose,
+    // then commit position/visibility in the same write phase as the proxies.
+    // Hover can expose another bar without a render. Reserve every eligible
+    // detail bar, but never a placeholder title, proxy, or detached node.
+    const plans = syncCardZoomOutControls._plans ??= new WeakMap();
+    const grouped = owner?.cardIds?.length > 1 && !owner.collapsed && (!level || level === 'detail');
+    if (grouped) plans.set(card, { bar, world, frameId: owner.frameId });
+    else plans.delete(card);
+    const changed = (a, b) => a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height;
+    function plan(rect, z, planned) {
+      if (grouped && planned) {
+        if (planned.has(owner.frameId)) return () => {};
+        planned.add(owner.frameId);
+      }
+      if (!grouped || !Number.isFinite(rect?.x) || !Number.isFinite(rect?.y)) {
+        const frame = canOverlap && changed(rect.world, world) ? state.entityFrames?.getFrameForCard?.(card.id) : owner;
+        return place(rect, z, frame, [], [], card, bar);
+      }
+      const { x, y, world: w } = rect;
+      const items = [{ x, y, world: w, card, bar }], peers = [], reserved = [];
+      // Focus can raise a sibling without another projection. Keep its body
+      // clear as well as its title. Cull once per frame, not once per bar.
+      const width = window.innerWidth, height = window.innerHeight;
+      const addPeer = (node, px, py, size) => {
+        const right = px + size.width * z, bottom = py + Math.max(64, size.height || 0) * z;
+        if (px < width && right > 0 && py < height && bottom > 0) {
+          peers.push({ card: node, left: px, right, top: py, bottom, titleBottom: py + 64 * z });
+        }
+      };
+      const { members, doc } = obstacles(width, height, false);
+      let moved = changed(w, world);
+      for (const id of owner.cardIds) {
+        if (id === card.id) continue;
+        let peer = members?.get(id);
+        if (!peer?.isConnected || peer.id !== id) {
+          peer = doc?.getElementById(id);
+          if (peer) members.set(id, peer);
+        }
+        if (!peer || peer.hidden || peer.classList.contains('egd-side-dock-card')) continue;
+        const p = { x: parseFloat(peer.style.left), y: parseFloat(peer.style.top),
+          width: parseFloat(peer.style.width), height: parseFloat(peer.style.height) };
+        const px = x + (p.x - w.x) * z, py = y + (p.y - w.y) * z;
+        const action = plans.get(peer);
+        if (action && action.frameId === owner.frameId && action.bar.isConnected
+          && !peer.classList.contains('egd-card-collapsed') && !isCardFullscreen(peer)) {
+          moved ||= changed(p, action.world);
+          items.push({ x: px, y: py, world: p, card: peer, bar: action.bar });
+        }
+        addPeer(peer, px, py, p);
+      }
+      // A drop can move the frame edge even for the stationary member. Do not
+      // use the last painted bar positions: motion can reverse before commit.
+      const frame = moved ? state.entityFrames?.getFrameForCard?.(card.id) : owner;
+      if (moved) {
+        if (frame?.frameId !== owner.frameId) return place(rect, z, frame, [], [], card, bar);
+        const current = new Set(frame.cardIds);
+        for (const list of [items, peers]) {
+          for (let i = list.length - 1; i >= 0; i--) if (!current.has(list[i].card.id)) list.splice(i, 1);
+        }
+      }
+      if (!card.hidden) addPeer(card, x, y, w);
+      items.sort((a, b) => a.y - b.y || a.x - b.x || a.card.id.localeCompare(b.card.id));
+      // Preserve every normal placement before allocating leftover room.
+      const retry = { others: [] };
+      const writes = items.map(item => place(item, z, frame, peers, reserved, item.card, item.bar, retry));
+      retry.first?.();
+      for (const recover of retry.others) recover();
+      return () => { for (const write of writes) write(); };
+    }
+    function place(rect, z, frame, peers, reserved, card, bar, retry) {
+      let left = '', top = '', show = active;
+      if (canOverlap || grouped) {
+        const inverse = z === zoom ? resolved.scale : ZoomOutControls.computeZoomOutControlScale(z);
+        const { x, y, world: w } = rect;
+        const below = overlapsHeader(inverse, w, frame);
+        if (below) top = '100%';
+        if (Number.isFinite(x) && Number.isFinite(y) && typeof window !== 'undefined') {
+          const width = window.innerWidth, height = window.innerHeight;
+          const bottom = y + w.height * z;
+          // Detail passes inView:true even for a selected card well off screen.
+          show = !card.hidden && x < width && y < height && x + w.width * z > 0 && bottom > 0;
+          const scale = z * inverse, cx = x + (1 + w.width / 2) * z, at = bottom + z;
+          const natural = y - z - 38 * scale;
+          const intersects = b => cx + 97 * scale > b.left && cx - 97 * scale < b.right
+            && natural < b.bottom && natural + 38 * scale > b.top;
+          if (show && frame?.bounds && (below || reserved.some(intersects) || peers.some(b => b.card !== card && intersects(b)))) {
+            top = '100%';
+            const half = 120 * scale, h = 40 * scale, gap = 4;
+            const insets = typeof sideDockReservedInsetsNow === 'function' ? sideDockReservedInsetsNow() : null;
+            const min = (insets?.left || 0) + half + gap, max = width - (insets?.right || 0) - half - gap;
+            const frameY = y + (frame.bounds.y - w.y) * z;
+            const { boxes } = obstacles(width, height);
+            const above = frameY - h - gap;
+            const cardLeft = Math.max(x, insets?.left || 0), cardRight = Math.min(x + w.width * z, width - (insets?.right || 0));
+            // A fully shielded card must not leave a detached close action.
+            show = cardLeft < cardRight && !boxes.some(b => b.left <= cardLeft && b.right >= cardRight
+              && b.top <= Math.max(y, 0) && b.bottom >= Math.min(bottom, height));
+            const outside = (b, px, py, end = b.bottom) => px <= b.left - half - gap || px >= b.right + half + gap
+              || py <= b.top - h - gap || py >= end + gap;
+            // Keep the title margin. Test the body against the actual projected
+            // pill after rounding its local offset inside the 1px border.
+            const local = delta => Math.round((delta / z - 1) * 100 + 1e-8) / 100;
+            const clearPeers = (px, py) => {
+              const center = px === cx ? cx : x + (1 + local(px - x)) * z;
+              const start = py === at ? at : y + (1 + local(py - y)) * z;
+              return peers.every(b => b.card === card || ((b.titleBottom <= 0 || outside(b, px, py, b.titleBottom))
+                && (center + 97 * scale <= b.left || center - 97 * scale >= b.right
+                  || start + 38 * scale <= b.top || start >= b.bottom)));
+            };
+            const clear = (px, py) => px >= min && px <= max && py >= gap && py <= height - h - gap
+              && reserved.every(b => px + 97 * scale <= b.left - 0.01 || px - 97 * scale >= b.right + 0.01
+                || py + 38 * scale <= b.top - 0.01 || py >= b.bottom + 0.01)
+              && boxes.every(b => outside(b, px, py))
+              && clearPeers(px, py);
+            let px = Math.max(min, Math.min(max, cx)), py = at;
+            const position = () => {
+              if (px !== cx) left = local(px - x) + 'px';
+              top = py === at ? '100%' : local(py - y) + 'px';
+              reserved.push({ left: px - 97 * scale, right: px + 97 * scale, top: py, bottom: py + 38 * scale });
+            };
+            if (show && !clear(px, py)) {
+              // Find the nearest clear slot at a frame or chrome edge.
+              // Never put the buttons on top of the memo or frame controls.
+              const xs = [px, ...boxes.flatMap(b => [b.left - half - gap, b.right + half + gap])];
+              const ys = [at, above, ...boxes.flatMap(b => [b.top - h - gap, b.bottom + gap])];
+              // Do not multiply the search grid by the number of siblings.
+              if (peers.length > 1 && !clear(px, above)) ys.push(frameY + frame.bounds.height * z + gap);
+              let best = Infinity;
+              for (const u of xs) for (const v of ys) {
+                const distance = (u - cx) ** 2 + (v - at) ** 2;
+                if (distance < best && (v >= at || v <= above) && clear(u, v)) { px = u; py = v; best = distance; }
+              }
+              if (best === Infinity) {
+                // Short window: only a slot wholly beside the frame can remain.
+                const frameX = x + (frame.bounds.x - w.x) * z;
+                const before = frameX - half - gap, after = frameX + frame.bounds.width * z + half + gap;
+                xs.push(before, after);
+                ys.push(gap, height - h - gap);
+                for (const u of xs) for (const v of ys) {
+                  const distance = (u - cx) ** 2 + (v - at) ** 2;
+                  if (distance < best && (u <= before || u >= after) && clear(u, v)) { px = u; py = v; best = distance; }
+                }
+                if (best === Infinity && retry && min <= max && height >= h + gap * 2) {
+                  // Carve out forbidden pill centers once per frame, only on a
+                  // miss. No pixel scan or Cartesian product of member edges.
+                  const recover = () => {
+                    const cut = (l, t, r, b) => {
+                      const free = retry.free;
+                      for (let i = free.length - 1; i >= 0; i--) {
+                        const [x0, y0, x1, y1] = free[i];
+                        if (x1 <= l || x0 >= r || y1 <= t || y0 >= b) continue;
+                        free[i] = free[free.length - 1];
+                        free.pop();
+                        if (x0 < l) free.push([x0, y0, l, y1]);
+                        if (x1 > r) free.push([r, y0, x1, y1]);
+                        if (y0 < t) free.push([Math.max(l, x0), y0, Math.min(r, x1), t]);
+                        if (y1 > b) free.push([Math.max(l, x0), b, Math.min(r, x1), y1]);
+                      }
+                    };
+                    const blockBar = b => cut(b.left - 97 * scale - 0.01, b.top - 38 * scale - 0.01,
+                      b.right + 97 * scale + 0.01, b.bottom + 0.01);
+                    if (!retry.free) {
+                      retry.free = [[min, gap, max, height - h - gap]];
+                      for (const b of boxes) cut(b.left - half - gap, b.top - h - gap, b.right + half + gap, b.bottom + gap);
+                      for (const b of peers) {
+                        if (b.titleBottom > 0) cut(b.left - half - gap, b.top - h - gap, b.right + half + gap, b.titleBottom + gap);
+                        cut(b.left - 97 * scale, b.top - 38 * scale, b.right + 97 * scale, b.bottom);
+                      }
+                      for (const b of reserved) blockBar(b);
+                    }
+                    // Allow for rounding to 0.01 world px, then check the exact
+                    // same predicate as the original placements before commit.
+                    const near = (p, lo, hi) => hi - lo < z / 100 ? (lo + hi) / 2
+                      : Math.max(lo + z / 200, Math.min(hi - z / 200, p));
+                    const consider = (l, t, r, b) => {
+                      if (l > r || t > b) return;
+                      const u = near(cx, l, r), v = near(at, t, b);
+                      const distance = (u - cx) ** 2 + (v - at) ** 2;
+                      if (distance < best && clear(u, v)) { px = u; py = v; best = distance; }
+                    };
+                    for (const [l, t, r, b] of retry.free) {
+                      consider(l, Math.max(t, at), r, b);
+                      consider(l, t, r, Math.min(b, above));
+                      consider(l, t, Math.min(r, before), b);
+                      consider(Math.max(l, after), t, r, b);
+                    }
+                    if (best < Infinity) {
+                      show = true;
+                      position();
+                      blockBar(reserved[reserved.length - 1]);
+                    }
+                  };
+                  if (card.classList.contains('egd-entity-active')) retry.first = recover;
+                  else retry.others.push(recover);
+                }
+              }
+              show = best < Infinity;
+            }
+            if (show) position();
+          } else if (show) {
+            reserved.push({ left: cx - 97 * scale, right: cx + 97 * scale, top: natural, bottom: natural + 38 * scale });
+          }
+        }
+      }
+      if (!show) left = top = '';
+      return () => {
+        if ((bar.style.left || '') !== left) bar.style.left = left;
+        if ((bar.style.top || '') !== top) {
+          bar.style.top = top;
+          bar.style.transformOrigin = top ? 'center top' : '';
+        }
+        if (bar.hidden !== !show) bar.hidden = !show;
+        if (bar.getAttribute('aria-hidden') !== String(!show)) bar.setAttribute('aria-hidden', String(!show));
+      };
+    }
+    // Keep one live planner even when no current member reaches the header.
+    const first = grouped && (pending ? !pending.has(owner.frameId) : owner.cardIds[0] === card.id);
+    bar._planMemberControls = canOverlap || first ? plan : null;
+    if (!grouped || !pending) plan(entry.rect, zoom)();
+    else if (first) pending.set(owner.frameId, () => plan(entry.rect, zoom));
+    if (!active) return;
+    const sig = resolved.actions.map(a => a.id).join('|');
     if (bar._egdActionsSig !== sig) {
       bar._egdActionsSig = sig;
       while (bar.firstChild) bar.removeChild(bar.firstChild);
@@ -57597,8 +57868,6 @@
         bar.appendChild(btn);
       }
     }
-    bar.hidden = false;
-    bar.setAttribute('aria-hidden', 'false');
   }
 
   // 3. Ontology-on-Canvas Entity Frames + Prezi Hierarchy SVG Connectors

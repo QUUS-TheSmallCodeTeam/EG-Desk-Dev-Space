@@ -587,6 +587,642 @@ test('3. Zoom-Out Usable Card Controls update --egd-zoom-control-scale and rende
   assert.equal(bar.hidden, true);
 });
 
+for (const zoom of [0.52, 0.58]) {
+  test(`3. Member memo quick controls clear the frame header at ${zoom} without moving either owner`, () => {
+    const { doc, el, win } = createFakeDom();
+    const card = el('article', { id: 'egd-memo-card-2', class: 'egd-canvas-card egd-memo-card' });
+    const world = { x: 192, y: 456, width: 240, height: 160 };
+    Object.assign(card.style, { left: '192px', top: '456px', width: '240px', height: '160px' });
+    const host = el('div');
+    doc.body.appendChild(host);
+    doc.body.appendChild(card);
+    const actions = [];
+    const store = EntityFrames.createEntityFrameStore();
+    const { frame } = store.promoteSubjectToFrame({ subjectId: 'minutes', label: '회의록 정리', factCount: 1,
+      cardIds: [card.id], cardRects: { [card.id]: world } });
+    const controller = EntityFrames.createEntityFrameController(doc, { store, container: host,
+      onCardVisibilityChange: (id, hidden) => { if (id === card.id) card.hidden = hidden; },
+      onInspectSubject: f => actions.push(f.subjectId),
+    });
+    controller.syncAll();
+    const header = host.querySelector('.egd-entity-frame-header');
+    const pin = header.querySelector('.egd-entity-frame-pin-open-btn');
+    const fire = button => button.dispatchEvent({ type: 'click' });
+    controller.syncZoomLod(0.52);
+    assert.equal(card.hidden, true, 'unpinned macro still hides its member');
+    if (zoom === 0.52) fire(pin);
+    else controller.syncZoomLod(zoom);
+    assert.equal(card.hidden, false);
+    const entry = { card, kind: 'memo', rect: { world } };
+    const sync = new Function('window', 'el', 'ZoomOutControls', 'state', 'isCardFullscreen', 'enterCardFocusView',
+      'pinCardToSideDock', 'closeCanvasCard', `${extractDeclaration('syncCardZoomOutControls')}\nreturn syncCardZoomOutControls;`)(
+      win, el, ZoomOutControls, { entityFrames: store }, () => false,
+      ...['focus', 'side-dock', 'close'].map(id => owner => { assert.equal(owner, card); actions.push(id); }));
+    sync(entry, zoom);
+    const bar = entry.zoomOutControls;
+    const buttons = [...bar.children];
+    assert.deepEqual(buttons.map(b => b.dataset.action), ['focus', 'side-dock', 'close']);
+    // Synthetic projection only: W34 uses a 38px pill, bottom-origin at top:-40px.
+    // Compare the painted interval, not just the presence of an inline override.
+    const scale = ZoomOutControls.computeZoomOutControlScale(zoom);
+    const headerBottom = (frame.bounds.y + 47) * zoom;
+    const top = bar.style.top === '100%' ? world.height : parseFloat(bar.style.top || '-40px');
+    const origin = bar.style.transformOrigin?.includes('top') ? 0 : 38;
+    const paintedTop = (world.y + 1 + top + origin * (1 - scale)) * zoom;
+    assert.ok(paintedTop >= headerBottom, `toolbar at ${paintedTop} overlaps header ending at ${headerBottom}`);
+    assert.equal(bar.hidden, false);
+    buttons.forEach(fire);
+    fire(header.querySelector('.egd-entity-frame-fact-badge'));
+    assert.deepEqual(actions, ['focus', 'side-dock', 'close', 'minutes']);
+    assert.equal(controller.isPinnedOpen(frame.frameId), zoom === 0.52);
+    const collapse = header.querySelector('.egd-entity-frame-collapse-btn');
+    fire(collapse); assert.equal(card.hidden, true);
+    fire(collapse); assert.equal(card.hidden, false);
+    assert.deepEqual(store.getFrameForCard(card.id).bounds, frame.bounds);
+    assert.deepEqual([card.style.left, card.style.top, card.style.width, card.style.height], ['192px', '456px', '240px', '160px']);
+    const check = (rect, z, below) => {
+      entry.rect = { world: rect };
+      sync(entry, z);
+      assert.equal(entry.zoomOutControls, bar);
+      assert.ok(buttons.every((button, i) => bar.children[i] === button));
+      assert.equal(bar.style.left || '', '');
+      assert.equal(bar.style.top || '', below ? '100%' : '');
+      assert.equal(bar.style.transformOrigin || '', below ? 'center top' : '');
+    };
+    // Reprojection cannot depend on the current layout, even while hovered.
+    for (const n of [card, bar, header]) {
+      n.getBoundingClientRect = () => assert.fail('unexpected layout query');
+      for (const key of ['offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight']) {
+        Object.defineProperty(n, key, { get() { assert.fail('unexpected layout query: ' + key); } });
+      }
+    }
+    // Project the same frame at viewport edges. Check the entire estimated pill,
+    // not only its center: all three buttons must remain usable after a pan.
+    const project = (x, y) => {
+      const { bounds } = store.getFrameForCard(card.id);
+      const panX = x - bounds.x * zoom, panY = y - bounds.y * zoom;
+      entry.rect = { world, x: panX + world.x * zoom, y: panY + world.y * zoom,
+        width: world.width * zoom, height: world.height * zoom };
+      sync(entry, zoom);
+      assert.equal(entry.zoomOutControls, bar);
+      assert.ok(!bar.hidden && buttons.every((button, i) => button === bar.children[i] && !button.hidden));
+      const localX = bar.style.left ? parseFloat(bar.style.left) : world.width / 2;
+      const localY = bar.style.top === '100%' ? world.height : parseFloat(bar.style.top || '-40px');
+      assert.equal(bar.style.transformOrigin, 'center top');
+      const cx = entry.rect.x + (1 + localX) * zoom;
+      const top = entry.rect.y + (1 + localY) * zoom;
+      const bottom = top + 38 * scale * zoom;
+      assert.ok(top >= 0 && bottom <= win.innerHeight,
+        `projected y=${top}..${bottom}, center=${(top + bottom) / 2} outside height ${win.innerHeight}`);
+      assert.ok(cx - 110 * scale * zoom >= 0 && cx + 110 * scale * zoom <= win.innerWidth);
+      assert.ok(top >= y + 47 * zoom || bottom <= y + 11 * zoom, 'frame title and actions stay clear');
+      assert.ok(top >= entry.rect.y + 64 * zoom || bottom <= entry.rect.y, 'memo header stays clear');
+    };
+    win.innerHeight = 920;
+    const right = win.innerWidth - frame.bounds.width * zoom - 2;
+    const low = 918 - frame.bounds.height * zoom;
+    project(400, low);
+    project(2, low);
+    project(right, low);
+    project(right, 2);
+    project(2, 2);
+    project(400, 2);
+    assert.equal(bar.style.left || '', '');
+    assert.equal(bar.style.top, '100%');
+    project(right, low);
+    win.innerWidth += 300; win.innerHeight += 150;
+    project(right, low);
+    assert.equal(bar.style.left || '', '');
+    assert.equal(bar.style.top, '100%');
+    win.innerWidth -= 300; win.innerHeight -= 150;
+    project(right, low);
+    project(right, win.innerHeight - 80); // partial memo, no room under its own header
+    project(2, -20);
+    project(2, low);
+    buttons.forEach(fire);
+    fire(header.querySelector('.egd-entity-frame-fact-badge'));
+    assert.deepEqual(actions.slice(4), ['focus', 'side-dock', 'close', 'minutes']);
+    fire(collapse);
+    assert.equal(card.hidden, true);
+    fire(collapse);
+    assert.equal(card.hidden, false);
+    project(2, low);
+    if (zoom === 0.52) {
+      fire(pin); assert.equal(card.hidden, true);
+      fire(pin); assert.equal(card.hidden, false);
+      project(2, low);
+    }
+    store.unbindCardFromFrame(frame.frameId, card.id);
+    sync(entry, zoom);
+    assert.equal(bar.style.left || '', '');
+    assert.equal(bar.style.top || '', '');
+    assert.equal(bar.style.transformOrigin || '', '');
+    store.bindCardToFrame(frame.frameId, card.id, { cardRect: world });
+    project(right, low);
+    // A switch between open frames can change header overlap without moving the card.
+    const above = { ...world, y: world.y - 240 };
+    const { frame: other } = store.promoteSubjectToFrame({ subjectId: 'other', label: '자료',
+      cardIds: ['above'], cardRects: { above } });
+    if (zoom === 0.52) controller.togglePinOpen(other.frameId, true);
+    const move = target => store.bindCardToFrame(target.frameId, card.id, { cardRect: world, cardRects: { above } });
+    assert.equal(move(other).previousFrameId, frame.frameId);
+    sync(entry, zoom);
+    assert.equal(card.hidden, false);
+    assert.equal(bar.style.left || '', '');
+    assert.equal(bar.style.top || '', '');
+    assert.equal(bar.style.transformOrigin || '', '');
+    assert.equal(move(frame).previousFrameId, other.frameId);
+    project(right, low);
+    // Fixed chrome is above the isolated canvas. Test the entire 240x40 budget,
+    // not just button centers. A new timeline tick represents another projection.
+    const fixed = new Map();
+    let reads = 0;
+    win.document = doc;
+    doc.timeline = { currentTime: 0 };
+    const block = (id, left, top, right, bottom) => {
+      const node = el('div', { id });
+      doc.body.appendChild(node);
+      node.getBoundingClientRect = () => { reads++; return fixed.get(node); };
+      fixed.set(node, { left, top, right, bottom, width: right - left, height: bottom - top });
+      return node;
+    };
+    const assertClear = (rect, frameTop) => {
+      const cx = rect.x + zoom * (1 + (bar.style.left ? parseFloat(bar.style.left) : world.width / 2));
+      const y = rect.y + zoom * (1 + (bar.style.top === '100%' ? world.height : parseFloat(bar.style.top)));
+      const l = cx - 120 * scale * zoom, r = cx + 120 * scale * zoom, b = y + 40 * scale * zoom;
+      assert.ok(!bar.hidden && l >= 0 && y >= 0 && r <= win.innerWidth && b <= win.innerHeight,
+        `projected bar ${[l, y, r, b]} outside viewport`);
+      for (const [node, box] of fixed) {
+        if (node.hidden || node.classList.contains('egd-hud-hidden')) continue;
+        assert.ok(r <= box.left || l >= box.right || b <= box.top || y >= box.bottom,
+          `${node.id} covers projected bar ${[l, y, r, b]}`);
+      }
+      assert.ok(b <= frameTop || y >= rect.y + world.height * zoom, 'keep header, body and resize targets clear');
+      assert.ok(buttons.every((button, i) => button === bar.children[i] && !button.hidden));
+    };
+    const clearAt = (x, bottom) => {
+      doc.timeline.currentTime++;
+      const y = bottom - frame.bounds.height * zoom;
+      project(x, y);
+      assertClear(entry.rect, y);
+    };
+    const middle = win.innerWidth / 2 - (world.x - frame.bounds.x + world.width / 2 + 1) * zoom;
+    const dock = block('egd-dock', 640, 862, 800, 908);
+    const indicator = block('egd-zoom-indicator', 15, 871, 172, 906);
+    clearAt(middle, 880);
+    clearAt(middle, 918);
+    clearAt(48, 918);
+    clearAt(48, 880); // inside the viewport, but directly behind the indicator
+    clearAt(middle, 798);
+    assert.equal(bar.style.top, '100%');
+    const hud = block('egd-hud', 1040, 72, 1430, 852);
+    clearAt(970, 590);
+    const covered = { ...entry.rect, x: 1180 };
+    entry.rect = covered;
+    sync(entry, zoom);
+    assert.ok(bar.hidden && bar.getAttribute('aria-hidden') === 'true', 'fully shielded card');
+    hud.classList.add('egd-hud-hidden');
+    clearAt(right, 590);
+    const panel = block('egd-side-dock', 0, 0, 360, 920);
+    clearAt(280, 610);
+    panel.hidden = true;
+    clearAt(280, 610);
+    assert.equal(bar.style.left || '', '');
+    win.innerWidth = 640; win.innerHeight = 480;
+    block('egd-desk-rail', 0, 0, 640, 52);
+    fixed.set(dock, { left: 16, top: 422, right: 624, bottom: 468, width: 608, height: 46 });
+    fixed.set(indicator, { left: 88, top: 377, right: 278, bottom: 412, width: 190, height: 35 });
+    clearAt(48, 478);
+    const baseline = reads;
+    for (let i = 0; i < 100; i++) project(48 + i, 478 - frame.bounds.height * zoom);
+    assert.equal(reads, baseline, 'no repeated fixed-chrome layout reads in a paint');
+    block('egd-preset-bag', 0, 0, 430, 480);
+    doc.timeline.currentTime++;
+    entry.rect = { ...entry.rect, x: 450 };
+    sync(entry, zoom);
+    assert.ok(bar.hidden && bar.getAttribute('aria-hidden') === 'true', 'never expose part of a toolbar');
+    for (const node of fixed.keys()) node.hidden = true;
+    win.innerWidth = 1440; win.innerHeight = 920;
+    clearAt(middle, 880);
+    assert.equal(bar.style.top, '100%', 'hidden chrome releases its space');
+    // Real detail projections pass inView:true. The batched camera skips the
+    // normal detail render, so both paths must account for the current card box.
+    const section = (a, b) => surfaceSource.slice(surfaceSource.indexOf(a), surfaceSource.indexOf(b, surfaceSource.indexOf(a)));
+    const detail = new Function('document', 'entry', 'zoom', 'syncCardZoomOutControls', 'frameControls', `
+      const level = 'detail', proxy = { hidden: false }, marker = null;
+      for (const item of [entry]) { ${section("        if (level === 'detail' && !marker?.identity) {\n          entry.wasProxyFocused", '        const cx = rect.x + rect.width / 2;')} }
+    `);
+    const pose = { zoom, pan: { x: 0, y: 0 } };
+    const plan = new Function('window', 'document', 'state', 'SurfaceState',
+      section('  let cameraBatchEnabled = false', '  // EGD-DESIGN-V9-CAMERABATCH-JS-END') + '\nreturn cameraBatchPlan;')(
+      win, doc, pose, { surfaceSemanticLevel: () => 'detail' });
+    entry.level = 'detail'; entry.bodyFontPx = 14;
+    const entries = new Map([[card, entry]]);
+    const draw = (x, bottom, batch, z = zoom, w = world) => {
+      pose.zoom = z;
+      const y = bottom - frame.bounds.height * z;
+      const r = { world: w, x: x + (w.x - frame.bounds.x) * z, y: y + (w.y - frame.bounds.y) * z,
+        width: w.width * z, height: w.height * z };
+      doc.timeline.currentTime++;
+      if (batch) {
+        const previous = [bar.hidden, bar.style.left, bar.style.top];
+        const paint = plan(entries, new Map(), () => r, () => assert.fail('detail has no proxy'), false, 240, 180, null);
+        assert.deepEqual([bar.hidden, bar.style.left, bar.style.top], previous, 'no writes during camera reads');
+        paint();
+      } else {
+        entry.rect = r;
+        detail(doc, entry, z, sync);
+      }
+      return r;
+    };
+    card.classList.add('egd-entity-active');
+    for (const batch of [true, false]) {
+      draw(1100, 860, false);
+      assertClear(draw(1100, 918, batch), low);
+      for (const [x, bottom] of [[-600, 400], [1800, 400], [400, 1250], [400, -50]]) {
+        draw(x, bottom, batch);
+        assert.ok(bar.hidden && bar.getAttribute('aria-hidden') === 'true', 'no detached close button');
+        assert.equal(bar.style.left || '', '');
+        assert.equal(bar.style.top || '', '');
+        assertClear(draw(500, 500, batch), 500 - frame.bounds.height * zoom);
+      }
+    }
+    // The card leaves too little vertical space; only the side slot is safe.
+    win.innerWidth = 640; win.innerHeight = 160;
+    const beside = draw(2, 150, false);
+    assert.ok(!bar.hidden);
+    const sideX = beside.x + zoom * (1 + parseFloat(bar.style.left));
+    assert.ok(sideX - 120 * scale * zoom >= 2 + frame.bounds.width * zoom);
+    assert.ok(sideX + 120 * scale * zoom <= win.innerWidth);
+    win.innerWidth = 1440; win.innerHeight = 920;
+    draw(500, 500, false);
+    assert.equal(bar.style.left || '', '');
+    assert.equal(bar.style.top, '100%');
+    // The same member clears the title at the larger zoom, then crosses it
+    // as the inverse scale grows. Reverse before settling and from rest.
+    const [large, small, dy] = zoom === 0.52 ? [0.58, 0.52, 54] : [0.64, 0.46, 44];
+    const member = { ...world, y: world.y + dy }, peer = { ...world, x: world.x + 360 };
+    controller.togglePinOpen(frame.frameId, true);
+    store.bindCardToFrame(frame.frameId, 'peer', { cardRect: peer, cardRects: { [card.id]: member } });
+    controller.syncAll();
+    assert.equal(member.y - store.getFrameForCard(card.id).bounds.y, 64 + dy);
+    const cssScale = new Function('document', 'ZoomOutControls', `let lastZoomControlScaleStr, lastZoomControlActive;
+      ${extractDeclaration('syncZoomOutControlScaleCss')} return syncZoomOutControlScaleCss;`)(doc, ZoomOutControls);
+    dock.hidden = false;
+    const step = (z, batch) => {
+      controller.syncZoomLod(z);
+      assert.ok(!card.hidden && controller.isPinnedOpen(frame.frameId));
+      const { scale: inverse } = cssScale(z);
+      const priorReads = reads;
+      const r = draw(500, 350 + frame.bounds.height * z, batch, z, member);
+      assert.equal(entry.zoomOutControls, bar);
+      assert.ok(!bar.hidden && buttons.every((b, i) => b === bar.children[i]));
+      const moved = bar.style.top === '100%';
+      const y = r.y + (1 + (moved ? member.height : -40)) * z + (moved ? 0 : 38 * z * (1 - inverse));
+      const cx = r.x + (1 + member.width / 2) * z;
+      const centerHit = Math.abs(cx - (500 + 120 * z)) < 97 * z * inverse
+        && y < 350 + 26 * z && y + 38 * z * inverse > 350 + 26 * z;
+      if (!moved) assert.equal(reads, priorReads, 'a clear projection needs no chrome layout');
+      return { top: bar.style.top || '', origin: bar.style.transformOrigin || '', overlap: y < 350 + 47 * z, centerHit };
+    };
+    for (const [start, end] of [[large, small], [small, large]]) {
+      const from = step(start, false);
+      const moving = step(end, true);
+      const reversed = step(start, true);
+      const settled = step(end, false);
+      assert.equal(from.top, start === small ? '100%' : '');
+      assert.equal(settled.top, end === small ? '100%' : '');
+      assert.ok(!from.overlap && !settled.overlap);
+      assert.deepEqual(moving, settled, `moving ${start} to ${end} must match exact projection`);
+      assert.deepEqual(reversed, from, 'reverse before settlement must not retain the other placement');
+    }
+    // A pan can take the entire memo out of view on the very tick that
+    // releases its header collision. The original toolbar would still peek in.
+    const outside = win.innerHeight + 1 + (frame.bounds.height - 64 - dy) * large;
+    for (const batch of [true, false]) {
+      step(small, false);
+      const away = draw(500, outside, batch, large, member);
+      assert.ok(away.y > win.innerHeight);
+      assert.ok(bar.hidden && bar.getAttribute('aria-hidden') === 'true', 'no close action after zoom and pan');
+      assert.equal(step(large, batch).top, '');
+      assert.equal(step(small, batch).top, '100%');
+    }
+    dock.hidden = true;
+    store.unbindCardFromFrame(frame.frameId, 'peer', { cardRects: { [card.id]: world } });
+    // The raised memo's relocated pill must not intercept its sibling's title.
+    const sibling = el('article', { id: 'memo-below', class: 'egd-canvas-card egd-memo-card' });
+    doc.body.appendChild(sibling);
+    const focus = new Function('state', 'document', 'isCardFullscreen', 'syncViewportAgendaRail',
+      `let cardZ = 10; ${extractDeclaration('setActiveEntity')} ${extractDeclaration('focusCanvasCard')} return focusCanvasCard;`)(
+      {}, doc, () => false, () => {});
+    sibling.contains = node => node === sibling;
+    card.contains = node => node === card;
+    sibling.getBoundingClientRect = () => assert.fail('sibling layout read');
+    for (const key of ['offsetWidth', 'offsetHeight', 'offsetLeft', 'offsetTop']) {
+      Object.defineProperty(sibling, key, { get() { assert.fail('sibling layout read: ' + key); } });
+    }
+    const near = { ...world, y: world.y + world.height + 24 };
+    const moveSibling = b => Object.assign(sibling.style, { left: b.x + 'px', top: b.y + 'px',
+      width: b.width + 'px', height: b.height + 'px' });
+    moveSibling(near);
+    store.bindCardToFrame(frame.frameId, sibling.id, { cardRect: near, cardRects: { [card.id]: world } });
+    controller.syncAll();
+    focus(sibling); focus(card);
+    assert.ok(Number(card.style.zIndex) > Number(sibling.style.zIndex));
+    const inspect = (z, batch, original = false) => {
+      controller.syncZoomLod(z);
+      const r = draw(500, 350 + frame.bounds.height * z, batch, z);
+      const mult = cssScale(z).scale * z;
+      const cx = r.x + z * (1 + (bar.style.left ? parseFloat(bar.style.left) : world.width / 2));
+      const y = r.y + z * (1 + (bar.style.top === '100%' ? world.height : parseFloat(bar.style.top)));
+      const x2 = r.x + (parseFloat(sibling.style.left) - world.x) * z;
+      const y2 = r.y + (parseFloat(sibling.style.top) - world.y) * z;
+      assert.ok(!bar.hidden && buttons.every((b, i) => b === bar.children[i]));
+      assert.ok(y + 40 * mult <= 350 || y >= r.y + world.height * z);
+      if (!original) {
+        assert.ok(y + 40 * mult <= y2 + z || y >= y2 + 33 * z || cx + 120 * mult <= x2 + z
+          || cx - 120 * mult >= x2 + (parseFloat(sibling.style.width) - 1) * z,
+          `raised memo pill at ${y} covers sibling title at ${y2 + z}`);
+      } else {
+        assert.equal(bar.style.left || '', '');
+        assert.equal(bar.style.top, '100%');
+      }
+      return [bar.style.left || '', bar.style.top];
+    };
+    const safe = inspect(zoom, false);
+    // A group drag changes world coordinates even without an exact paint.
+    const moved = { ...world, y: world.y + 80 }, movedPeer = { ...near, y: near.y + 80 };
+    store.moveFrameWithCards(frame.frameId, 0, 80, { cardRects: { [card.id]: world, [sibling.id]: near } });
+    moveSibling(movedPeer);
+    draw(500, 350 + frame.bounds.height * zoom, true, zoom, moved);
+    assert.deepEqual([bar.style.left || '', bar.style.top], safe, 'follow the moving frame, not its old screen position');
+    store.moveFrameWithCards(frame.frameId, 0, -80, { cardRects: { [card.id]: moved, [sibling.id]: movedPeer } });
+    moveSibling(near);
+    assert.deepEqual(inspect(zoom, false), safe);
+    assert.deepEqual(inspect(zoom, true), safe);
+    moveSibling({ ...near, y: near.y + 72 }); // 96 world px is already safe
+    inspect(zoom, true, true);
+    moveSibling({ ...near, x: near.x - 310, width: 128 });
+    inspect(zoom, true, true);
+    moveSibling({ ...near, x: near.x - 310, width: 420 });
+    inspect(zoom, true);
+    moveSibling({ ...near, y: near.y + 54 });
+    inspect(0.64, true, true);
+    inspect(0.46, true);
+    inspect(0.64, true, true);
+    moveSibling(near);
+    sibling.hidden = true; inspect(zoom, true, true);
+    sibling.hidden = false; assert.deepEqual(inspect(zoom, true), safe);
+    // Both bars can paint together (active + hover, or hover:none). Exercise
+    // the same two projections before and after the camera batch commits.
+    const second = { card: sibling, kind: 'memo', level: 'detail', bodyFontPx: 14 };
+    entries.set(sibling, second);
+    const together = (dy, batch, drop = true) => {
+      const other = { ...world, y: world.y + dy };
+      moveSibling(other);
+      if (drop) store.recomputeFrameBounds(frame.frameId, { [card.id]: world, [sibling.id]: other });
+      doc.timeline.currentTime++;
+      const projectBoth = c => {
+        const w = c === card ? world : other;
+        return { world: w, x: 500 + (w.x - frame.bounds.x) * zoom, y: 350 + (w.y - frame.bounds.y) * zoom,
+          width: w.width * zoom, height: w.height * zoom };
+      };
+      if (batch) plan(entries, new Map(), projectBoth, () => assert.fail('detail'), false, 240, 180, null)();
+      else {
+        const pending = new Map();
+        for (const item of entries.values()) {
+          item.rect = projectBoth(item.card);
+          detail(doc, item, zoom, sync, pending);
+        }
+        for (const prepare of pending.values()) prepare()();
+      }
+      const boxes = [...entries.values()].map(item => {
+        const b = item.zoomOutControls, r = projectBoth(item.card);
+        assert.ok(!b.hidden && b.children.length === 3);
+        const cx = r.x + (1 + (b.style.left ? parseFloat(b.style.left) : world.width / 2)) * zoom;
+        const t = r.y + (1 + (b.style.top === '100%' ? world.height : parseFloat(b.style.top || '-40px'))) * zoom
+          + (b.style.transformOrigin === 'center top' ? 0 : 38 * zoom * (1 - scale));
+        return [cx - 97 * zoom * scale, t, cx + 97 * zoom * scale, t + 38 * zoom * scale];
+      });
+      const y = 350 + (store.getFrameForCard(card.id).bounds.y - frame.bounds.y) * zoom;
+      const outside = ([l, t, r, b], [x, a, u, v]) => r <= x || l >= u || b <= a || t >= v;
+      for (const box of boxes) {
+        assert.ok(outside(box, [500 + 13 * zoom, y + 11 * zoom, 500 + 288 * zoom, y + 47 * zoom]), 'drop header');
+        for (const c of entries.keys()) {
+          const p = projectBoth(c);
+          assert.ok(outside(box, [p.x, p.y, p.x + p.width, p.y + 33 * zoom]), 'memo title');
+        }
+      }
+      assert.ok(outside(...boxes), `simultaneous controls overlap at ${dy - world.height}`);
+      if (dy === 256 || dy === 328) assert.equal(bar.style.top, '100%');
+      if (dy === 328) assert.equal(second.zoomOutControls.style.top || '', '');
+      return boxes;
+    };
+    together(184, false);
+    for (const dy of [256, 328, 256, 184, -184, 184, -184]) {
+      focus(dy < 0 ? sibling : card);
+      together(dy, true, false);
+      const dropped = together(dy, true);
+      assert.deepEqual(together(dy, false), dropped);
+    }
+    // A raised third memo can intercept all three actions even when its
+    // title and the other bars are clear. Exercise the dock-edge fallback.
+    const lower = el('article', { id: 'memo-last', class: 'egd-canvas-card egd-memo-card' });
+    doc.body.appendChild(lower);
+    lower.contains = node => node === lower;
+    lower.getBoundingClientRect = () => assert.fail('body layout read');
+    entries.set(lower, { card: lower, kind: 'memo', level: 'detail', bodyFontPx: 14 });
+    const middleRect = { ...world, y: world.y + 256 };
+    const last = { x: world.x - 40, y: world.y + 440, width: 320, height: 280 };
+    const geometry = { [card.id]: world, [sibling.id]: middleRect, [lower.id]: last };
+    moveSibling(middleRect);
+    store.bindCardToFrame(frame.frameId, lower.id, { cardRect: last, cardRects: geometry });
+    fixed.set(dock, { left: 640, top: 862, right: 800, bottom: 908, width: 160, height: 46 });
+    dock.hidden = false;
+    focus(sibling); focus(lower);
+    assert.ok(Number(lower.style.zIndex) > Number(sibling.style.zIndex));
+    const triple = (gap, batch, frameX = 400) => {
+      last.y = middleRect.y + middleRect.height + gap;
+      Object.assign(lower.style, { left: last.x + 'px', top: last.y + 'px', width: '320px', height: '280px' });
+      const bounds = store.recomputeFrameBounds(frame.frameId, geometry).bounds;
+      const project = c => {
+        const w = geometry[c.id];
+        return { world: w, x: frameX + (w.x - bounds.x) * zoom,
+          y: (zoom === 0.52 ? 496 : 464) + (w.y - bounds.y) * zoom, width: w.width * zoom, height: w.height * zoom };
+      };
+      doc.timeline.currentTime++;
+      if (batch) plan(entries, new Map(), project, () => assert.fail('detail'), false, 240, 180, null)();
+      else {
+        const pending = new Map();
+        for (const item of entries.values()) {
+          item.rect = project(item.card);
+          detail(doc, item, zoom, sync, pending);
+        }
+        for (const prepare of pending.values()) prepare()();
+      }
+      const painted = [];
+      for (const item of entries.values()) {
+        const r = project(item.card), b = item.zoomOutControls;
+        assert.ok(!b.hidden && b.children.length === 3 && b.getAttribute('aria-hidden') === 'false');
+        const cx = r.x + zoom * (1 + (b.style.left ? parseFloat(b.style.left) : r.world.width / 2));
+        const y = r.y + zoom * (1 + (b.style.top === '100%' ? r.world.height : parseFloat(b.style.top || '-40px')))
+          + (b.style.transformOrigin === 'center top' ? 0 : 38 * zoom * (1 - scale));
+        const box = [cx - 97 * zoom * scale, y, cx + 97 * zoom * scale, y + 38 * zoom * scale];
+        const clear = ([l, t, right, end]) => box[2] <= l || box[0] >= right || box[3] <= t || y >= end;
+        assert.ok(box[0] >= 0 && y >= 0 && box[2] <= win.innerWidth && box[3] <= win.innerHeight);
+        assert.ok(painted.every(clear), 'co-visible actions overlap');
+        for (const c of entries.keys()) if (c !== item.card) {
+          const p = project(c);
+          assert.ok(clear([p.x, p.y, p.x + p.width, p.y + p.height]), `${item.card.id} actions behind ${c.id} body`);
+        }
+        painted.push(box);
+      }
+      return painted;
+    };
+    fixed.set(indicator, { left: 15, top: 871, right: 172, bottom: 906, width: 157, height: 35 });
+    indicator.hidden = false;
+    const clearBody = triple(24, false);
+    triple(96, true);
+    assert.deepEqual(triple(24, true), clearBody);
+    focus(sibling); focus(lower);
+    assert.deepEqual(triple(24, false), clearBody);
+    // A dock-adjacent slot can cross the body edge after rounding to 0.01 world px.
+    triple(24, true, 172 + 4 + 217 * zoom * scale - 24 * zoom + 0.0001);
+    indicator.hidden = true;
+    dock.hidden = true;
+    entries.delete(lower);
+    store.unbindCardFromFrame(frame.frameId, lower.id, { cardRects: geometry });
+    lower.remove();
+    entries.delete(sibling);
+    store.unbindCardFromFrame(frame.frameId, sibling.id, { cardRects: { [card.id]: world } });
+    inspect(zoom, false, true);
+    sibling.remove();
+    // Previously hidden despite a clear slot between reserved bars and dock.
+    const grid = (n, fx, fy, activeIndex) => {
+      const width = win.innerWidth = n === 2 ? 640 : 1440;
+      const height = win.innerHeight = n === 2 ? 480 : 920;
+      const chrome = (id, left, top, right, bottom) => {
+        const node = doc.getElementById(id);
+        node.hidden = false;
+        fixed.set(node, { left, top, right, bottom, width: right - left, height: bottom - top });
+      };
+      chrome('egd-desk-rail', 0, 0, width, 52);
+      chrome('egd-preset-bag', 14, 79, 78, Math.min(495, height - 81));
+      chrome('egd-dock', width / 2 - 304, height - 58, width / 2 + 304, height - 12);
+      chrome('egd-zoom-indicator', 15, height - 49, 228, height - 14);
+      const rects = { [card.id]: world };
+      for (let i = 1; i < n * n; i++) {
+        const c = el('article', { id: `grid-${i}`, class: 'egd-canvas-card egd-memo-card' });
+        doc.body.appendChild(c);
+        c.contains = node => node === c;
+        c.getBoundingClientRect = () => assert.fail('grid member layout read');
+        const w = rects[c.id] = { ...world, x: world.x + i % n * 264, y: world.y + Math.floor(i / n) * 184 };
+        Object.assign(c.style, { left: w.x + 'px', top: w.y + 'px', width: '240px', height: '160px' });
+        entries.set(c, { card: c, kind: 'memo', level: 'detail', bodyFontPx: 14 });
+        store.bindCardToFrame(frame.frameId, c.id, { cardRect: w, cardRects: rects });
+      }
+      const bounds = store.recomputeFrameBounds(frame.frameId, rects).bounds;
+      const target = [...entries.values()][activeIndex];
+      const project = c => {
+        const w = rects[c.id];
+        return { world: w, x: fx + (w.x - bounds.x) * zoom, y: fy + (w.y - bounds.y) * zoom,
+          width: w.width * zoom, height: w.height * zoom };
+      };
+      const paint = (batch, selected = target) => {
+        doc.timeline.currentTime++;
+        if (batch) plan(entries, new Map(), project, () => assert.fail('detail'), false, 240, 180, null)();
+        else {
+          const pending = new Map();
+          for (const item of entries.values()) {
+            item.rect = project(item.card);
+            detail(doc, item, zoom, sync, pending);
+          }
+          for (const prepare of pending.values()) prepare()();
+        }
+        const painted = [];
+        for (const item of entries.values()) {
+          const pill = item.zoomOutControls, r = project(item.card);
+          if (pill.hidden) continue;
+          const cx = r.x + zoom * (1 + (pill.style.left ? parseFloat(pill.style.left) : world.width / 2));
+          const y = r.y + zoom * (1 + (pill.style.top === '100%' ? world.height : parseFloat(pill.style.top || '-40px')))
+            + (pill.style.transformOrigin === 'center top' ? 0 : 38 * zoom * (1 - scale));
+          const box = [cx - 97 * zoom * scale, y, cx + 97 * zoom * scale, y + 38 * zoom * scale];
+          const clear = ([l, t, right, end]) => box[2] <= l || box[0] >= right || box[3] <= t || y >= end;
+          assert.ok(box[0] >= 0 && y >= 0 && box[2] <= width && box[3] <= height && painted.every(clear));
+          for (const [node, rect] of fixed) if (!node.hidden) assert.ok(clear([rect.left, rect.top, rect.right, rect.bottom]));
+          for (const c of entries.keys()) {
+            const p = project(c);
+            assert.ok(clear([p.x, p.y, p.x + p.width, p.y + p.height]));
+          }
+          painted.push(box);
+        }
+        if (n === 5 || zoom === 0.58) assert.equal(painted.length, n * n);
+        const b = selected.zoomOutControls;
+        assert.ok(!b.hidden && b.getAttribute('aria-hidden') === 'false', `${n}x${n}: active controls hidden with space`);
+        return [b.style.left || '', b.style.top || ''];
+      };
+      focus(target.card);
+      const start = paint(false), buttons = [...target.zoomOutControls.children];
+      if (n === 2 && zoom === 0.52) {
+        // One free slot for two missing bars: selection owns it.
+        const other = [...entries.values()][3];
+        focus(other.card);
+        assert.deepEqual(paint(true, other), paint(false, other));
+      }
+      focus(card); paint(true); focus(target.card);
+      assert.deepEqual(paint(true), start);
+      assert.deepEqual(paint(false), start);
+      assert.ok(buttons.length === 3 && buttons.every((b, i) => b === target.zoomOutControls.children[i]));
+      focus(card);
+      for (const c of entries.keys()) if (c !== card) {
+        entries.delete(c);
+        store.unbindCardFromFrame(frame.frameId, c.id, { cardRects: rects });
+        c.remove();
+      }
+      for (const node of fixed.keys()) node.hidden = true;
+      win.innerWidth = 1440; win.innerHeight = 920;
+    };
+    if (zoom === 0.52) grid(5, 371, 204, 23);
+    if (zoom === 0.52) grid(2, 176, 128, 2);
+    else grid(2, 160, 115, 3);
+    controller.syncZoomLod(zoom);
+    controller.togglePinOpen(frame.frameId, zoom === 0.52);
+    draw(500, 500, false);
+    // Same button signature, different projected occupancy and membership.
+    check({ ...world, y: world.y + 128 }, zoom, false);
+    check({ ...world, y: world.y + 54 }, 0.52, true);
+    check({ ...world, y: world.y + 54 }, 0.58, false);
+    check(world, zoom, true);
+    const far = { ...world, x: world.x + 800 };
+    store.bindCardToFrame(frame.frameId, 'peer', { cardRect: world, cardRects: { [card.id]: far } });
+    check(far, zoom, false); // same top row, clear of the short header on the left
+    // At the 2.2 scale cap, the 324px header edge can touch without crossing.
+    const touchX = frame.bounds.x + 324 + 97 * ZoomOutControls.ZOOM_OUT_CONTROL_MAX_SCALE - world.width / 2;
+    check({ ...world, x: touchX }, 0.4, false);
+    check({ ...world, x: touchX - 0.01 }, 0.4, true);
+    store.unbindCardFromFrame(frame.frameId, 'peer', { cardRects: { [card.id]: world } });
+    store.moveFrameWithCards(frame.frameId, 80, 96);
+    check({ ...world, x: world.x + 80, y: world.y + 96 }, zoom, true);
+    store.moveFrameWithCards(frame.frameId, -80, -96);
+    check(world, 0.65, false);
+    assert.equal(bar.hidden, true);
+    check(world, zoom, true);
+    store.unbindCardFromFrame(frame.frameId, card.id);
+    check(world, zoom, false);
+    assert.equal(bar.hidden, false);
+    store.bindCardToFrame(frame.frameId, card.id, { cardRect: world });
+    check(world, zoom, true);
+    sync(entry, zoom, { inView: false });
+    assert.equal(bar.hidden, true);
+    assert.equal(bar.style.top, '');
+    check(world, zoom, true);
+    entry.kind = 'file';
+    card.className = 'egd-canvas-card egd-file-card';
+    check(world, zoom, false);
+    controller.destroy();
+  });
+}
+
 test('4. Side-Dock vertical stack methods & Browser-First clean launch contracts wired cleanly', () => {
   assert.match(surfaceSource, /setLayoutMode:\s*\(mode, opts\)\s*=>\s*\{[^}]*deskSideDock\(\)\.setLayoutMode\?\.\(mode, opts\)/);
   assert.match(surfaceSource, /getLayoutMode:\s*\(\)\s*=>\s*sideDockInstance\?\.getLayoutMode\?\.\(\)\s*\|\|\s*'tabs'/);
