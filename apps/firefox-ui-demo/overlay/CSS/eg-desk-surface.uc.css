@@ -37257,15 +37257,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: color-mix(in srgb, var(--egd-on-surface) 80%, var(--egd-on-surface-variant));
   opacity: 1;
 }
-:root.egd-design-virtual .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-outline) 62%, var(--egdv-edge)), var(--egdv-c-well-shade);
+:root.egd-design-virtual #egd-desk-rail .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
+  border-color: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+  background: color-mix(in srgb, var(--egd-on-surface) 6%, var(--egd-surface-elevated));
+  box-shadow: inset 0 1px 2px var(--egdv-ink-contact);
 }
-:root.egd-design-virtual:not([data-egd-theme="dark"]) .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
-  background: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-surface-elevated));
+/* Keep disabled dock action glyphs >= 3.5:1 WCAG 1.4.11 non-text contrast in both Light and Dark themes. */
+:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"] {
+  opacity: 1;
+  color: color-mix(in srgb, var(--egd-on-surface) 58%, var(--egd-surface-elevated));
 }
-/* Compact hidden progressive-disclosure dock controls so the bottom dock never displays empty 200px gaps. */
+/* Compact hidden progressive-disclosure dock controls and empty groups so the bottom dock stays symmetrical with zero blank gaps. */
 :root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock .egd-dock-btn[data-id="terminal"],
-:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider) {
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider),
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock .egd-dock-group:not(:has(.egd-dock-btn:not([data-id="select"], [data-id="hand"], [data-id="trash"]))) {
   display: none;
 }
 :root.egd-design-virtual .egd-widget-card-title {

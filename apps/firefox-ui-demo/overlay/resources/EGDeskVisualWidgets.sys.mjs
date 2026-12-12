@@ -527,7 +527,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
           y: cy,
           'text-anchor': i % 2 === 1 ? 'end' : 'start',
           class: 'egd-widget-quad-corner',
-        }, qLabel, { fill: 'var(--egd-on-surface-variant)', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
+        }, qLabel, { fill: 'color-mix(in srgb, var(--egd-on-surface) 74%, var(--egd-on-surface-variant))', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
       });
       for (const pt of widget.points) {
         const px = Math.round(padL + (pt.x / 100) * plotW);
