@@ -668,3 +668,109 @@ test('O2-5: Compact KakaoTalk Stack-Mode resilience keeps topic body scrollable 
     else globalThis.document = origDoc;
   }
 });
+
+for (const action of ['edit', 'forbid']) {
+  test(`undo: a delayed ${action} cannot target a new fact with the same label after reopen`, async t => {
+    let store;
+    t.after(() => store?.close());
+    store = openFixtureStore(t, {
+      schemaVersion: 3, nodes: [makeNode('a', '가상 문서함'), makeNode('b', '다른 자료')],
+      edges: [], snapshots: [], occurrences: [], referenceEdges: [], membrainLog: [],
+    });
+    const reopen = () => {
+      const { dbPath } = store;
+      store.close();
+      store = openOntologyStore({ dbPath });
+      assert.equal(store.integrity().ok, true);
+    };
+    const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) };
+    const post = async (route, body) => {
+      const url = new URL(`/ontology/${route}`, 'http://127.0.0.1:39641');
+      const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+      req.method = 'POST';
+      req.url = url.pathname;
+      req.headers = { host: url.host, 'content-type': 'application/json',
+        'x-egdesk-ontology-profile': binding.profileId, 'x-egdesk-ontology-token': binding.token };
+      req.socket = { remoteAddress: '127.0.0.1' };
+      let result;
+      await handleOntologyHttp(req, url, { binding, port: Number(url.port), store, runtime: {},
+        windowLog: () => true, mapV2: () => true, send: (status, data) => { result = { status, data }; } });
+      return result;
+    };
+    const undo = changeId => post('log/revert', { changeId });
+    const record = (factText, timeSlice) => post('fact/record', { subjectId: 'a', factText, timeSlice });
+    store.recordPersonFact({ subjectId: 'a', factText: '기존 기록' });
+    store.recordPersonFact({ subjectId: 'b', factText: '다른 기록' });
+    const before = store.readGraph();
+    const { data: old } = await record('지난주 일정', 'past');
+    assert.equal(old.status, 'recorded');
+    assert.equal((await undo(old.changeId)).data.status, 'reverted');
+    reopen();
+    const { data: next } = await record('다음주 계획', 'future');
+    assert.equal(next.status, 'recorded');
+    reopen();
+    const current = store.readGraph();
+    const fact = current.nodes.find(n => n.id === next.factId);
+    assert.match(fact.id, /^fact-/);
+    assert.equal(fact.label, '가상 문서함');
+    assert.equal(fact.path, 'ontology/facts/' + fact.id + '.md');
+    assert.equal(fact.ontologyPath, 'facts/' + fact.id + '.md');
+    assert.equal(fact.timeSlice, 'future');
+    const duplicate = await record('다음주 계획', 'future');
+    assert.deepEqual([duplicate.status, duplicate.data.code, duplicate.data.existingFactId],
+      [409, 'ONTOLOGY_DUPLICATE_FACT', next.factId]);
+    assert.equal((await undo(old.changeId)).data.reason, 'already_reverted');
+    const stale = await post(`fact/${action}`, { factId: old.factId, ...(action === 'edit' ? { newFactText: '지난주 정정' } : {}) });
+    assert.deepEqual([old.factId === next.factId, stale.status, stale.data.code ?? stale.data.status],
+      [false, 404, 'ONTOLOGY_CHANGE_REFUSED']);
+    reopen();
+    assert.deepEqual(store.readGraph(), current);
+    if (action === 'edit') {
+      const edit = () => post('fact/edit', { factId: next.factId, newFactText: '다음주 정정' });
+      const { data: first } = await edit();
+      assert.equal(first.status, 'edited');
+      assert.equal((await undo(first.changeId)).data.status, 'reverted');
+      reopen();
+      const { data: second } = await edit();
+      assert.equal(second.status, 'edited');
+      assert.notEqual(first.factId, second.factId);
+      assert.equal((await undo(second.changeId)).data.status, 'reverted');
+      assert.equal((await undo(next.changeId)).data.status, 'reverted');
+    } else {
+      assert.equal((await post('fact/forbid', { factId: next.factId })).data.status, 'forbidden');
+      reopen();
+      assert.ok(!JSON.stringify(store.readGraph()).includes('다음주 계획'));
+      assert.equal((await record('다음주 계획', 'future')).data.code, 'MEMORY_PROHIBITED');
+      assert.equal((await undo(next.changeId)).data.reason, 'already_reverted');
+    }
+    reopen();
+    assert.deepEqual(store.readGraph().nodes, before.nodes);
+    assert.deepEqual(store.readGraph().edges, before.edges);
+  });
+}
+
+test('undo: legacy ids stay editable and expired receipts do not let other fact writers recycle ids', t => {
+  const legacy = makeNode('fact-topic', 'Topic', { type: 'fact', about: 'a', value: '이전 기록' });
+  const store = openFixtureStore(t, {
+    schemaVersion: 3, nodes: [makeNode('a', 'Topic'), legacy],
+    edges: [{ id: 'fact-topic:about:a', source: legacy.id, target: 'a', relation: 'about', kind: 'fact' }],
+    snapshots: [], occurrences: [], referenceEdges: [], membrainLog: [],
+  });
+  const edit = store.editPersonFact({ factId: legacy.id, newFactText: '정정 내용' });
+  assert.equal(edit.previousFactId, legacy.id);
+  store.revertChange(edit.changeId);
+  const note = { aboutConceptId: 'a', label: 'Topic', text: '신규 기록' };
+  const single = store.applyFactNote({ ...note, provenance: { confirmationId: 'one' } });
+  store.revertChange(single.changeId);
+  store.applyPlaceObservationsBatch(Array.from({ length: 201 }, (_, i) => ({
+    boardId: 'b', boardTitle: '자료', topics: [{ conceptId: 'a' }], turnId: `turn-${i}`, at: i + 1,
+  })));
+  assert.ok(!store.changeLog().some(row => [edit.changeId, single.changeId].includes(row.changeId)));
+  const multi = store.applyFactNotes({ things: [note], provenance: { confirmationId: 'two' } });
+  const created = store.readGraph().nodes.find(n => n.value === note.text);
+  assert.equal(new Set([legacy.id, edit.factId, single.nodeId, created.id]).size, 4);
+  assert.throws(() => store.applyMemoryForbid({ factId: single.nodeId }), { httpStatus: 404 });
+  store.revertChange(multi.changeId);
+  assert.deepEqual(store.readGraph().nodes.filter(n => n.type === 'fact'), [legacy]);
+  assert.equal(store.integrity().ok, true);
+});

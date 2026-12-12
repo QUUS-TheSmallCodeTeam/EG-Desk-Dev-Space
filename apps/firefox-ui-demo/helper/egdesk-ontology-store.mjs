@@ -54,6 +54,9 @@ function conceptSlug(label, taken) {
   for (let index = 2; taken.has(id); index++) id = `${base}-${index}`;
   return id;
 }
+// A delayed edit/forbid addresses only the fact id. Undo removes the row and the
+// log is bounded, so a label (even with a free numeric suffix) is not an identity.
+const allocateFactId = taken => conceptSlug('fact-' + randomBytes(16).toString('hex'), taken);
 // Round l (L112 + L117): the time record of a plan (plannedTime) or of a past state (pastTime): { expression, basis, unit, start, end }.
 function validTimeRecord(value) {
   const day = text => text === null || (typeof text === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(text));
@@ -885,7 +888,7 @@ export class OntologyStore {
         if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
       }
       forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [text, cleanDisplayFact], taken);
-      const id = conceptSlug('fact-' + label, taken);
+      const id = allocateFactId(taken);
       const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
       const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
         aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
@@ -967,7 +970,7 @@ export class OntologyStore {
         }
         seen.add(aboutConceptId); aboutIds.push(aboutConceptId);
         forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [item.text, item.displayFact], taken);
-        const id = conceptSlug('fact-' + item.label, taken); taken.add(id);
+        const id = allocateFactId(taken); taken.add(id);
         const text = item.text.trim();
         const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? item.label;
         const record = { id, label: item.label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
@@ -1556,7 +1559,7 @@ export class OntologyStore {
       }
       forbidFactWrite(graph, null, resolvedSubjectId, [cleanFactText, cleanNote || null], taken);
       const factLabel = cleanCategoryRaw || target.label || cleanSubjectTitle || resolvedSubjectId;
-      const factId = conceptSlug('fact-' + factLabel, taken);
+      const factId = allocateFactId(taken);
       taken.add(factId);
       const firstLine = cleanFactText.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? factLabel;
       const factRecord = {
@@ -1700,7 +1703,7 @@ export class OntologyStore {
         || targetSubject?.label
         || resolvedSubjectId
         || 'fact';
-      const newFactId = conceptSlug('fact-' + factLabel, taken);
+      const newFactId = allocateFactId(taken);
       taken.add(newFactId);
       const firstLine = cleanFactText.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? factLabel;
       const nowIso = new Date().toISOString();
