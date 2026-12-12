@@ -421,7 +421,7 @@ export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
   function remapTargetIds(idMap, kind = 'card') {
     if (!idMap) return { remapped: 0 };
     const lookup = (id) => {
-      if (idMap instanceof Map) return idMap.get(id);
+      if (typeof idMap.get === 'function') return idMap.get(id);
       if (typeof idMap === 'object' && Object.hasOwn(idMap, id)) return idMap[id];
       return undefined;
     };

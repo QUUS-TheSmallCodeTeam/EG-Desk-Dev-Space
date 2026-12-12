@@ -50,7 +50,7 @@ const isDisabledSelector = selector => /:disabled\b|\[disabled(?:\s*=[^\]]+)?\]|
 // disabled button opacity values (1 / 0.65) scoped to :root.egd-design-virtual.
 // Every other rule across the base stylesheet and virtual look must retain the
 // single canonical var(--egd-opacity-disabled) DSN-03 invariant.
-const V9_DETAIL_POLISH_BLOCKS = ['V9-MEMOPOLISH', 'V9-SETTINGSUI', 'V9-CHROMECRAFT'];
+const V9_DETAIL_POLISH_BLOCKS = ['V9-MEMOPOLISH', 'V9-SETTINGSUI', 'V9-CHROMECRAFT', 'V9-CANVASTOOLS'];
 const V9_DETAIL_POLISH_APPROVED_DISABLED_OPACITIES = new Set(['1', '0.65']);
 
 function splitV9DetailPolishDisabledCss(css) {

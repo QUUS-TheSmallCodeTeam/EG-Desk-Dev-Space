@@ -5042,7 +5042,12 @@
 
     shell.root._renderWidgetRecord = renderIntoShell;
     renderIntoShell(widget);
-    if (!options.restore && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('card_created', { kind: 'widget' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (!options.restore && typeof progressiveDisclosureOnSignal === 'function') {
+      if (!document.documentElement?.classList?.contains?.('egd-initial-browser-focus')) {
+        progressiveDisclosureOnSignal('desk_entered');
+      }
+      progressiveDisclosureOnSignal('card_created', { kind: 'widget' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    }
     return shell.root;
   }
 
@@ -59711,9 +59716,9 @@
     const persistEntityFrames = () => {
       try {
         writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize());
-        servicesRef().prefs.savePrefFile(null);
+        if (typeof servicesRef === 'function') servicesRef().prefs?.savePrefFile?.(null);
       } catch {}
-      if (!state.agenda?.restoreInProgress && !state.surface?.restoring) {
+      if (!state.agenda?.restoreInProgress && !state.surface?.restoring && typeof scheduleDeskSessionSave === 'function') {
         scheduleDeskSessionSave();
       }
     };
@@ -60037,9 +60042,9 @@
     const persistConnectors = () => {
       try {
         writeSurfacePref(CANVAS_CONNECTORS_PREF_KEY, store.serialize());
-        servicesRef().prefs.savePrefFile(null);
+        if (typeof servicesRef === 'function') servicesRef().prefs?.savePrefFile?.(null);
       } catch {}
-      if (!state.agenda?.restoreInProgress && !state.surface?.restoring) {
+      if (!state.agenda?.restoreInProgress && !state.surface?.restoring && typeof scheduleDeskSessionSave === 'function') {
         scheduleDeskSessionSave();
       }
     };
