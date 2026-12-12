@@ -1025,17 +1025,19 @@ test('unbindCardFromFrame(null, cardId) removes card from any bound frame and co
   assert.equal(unboundExact.unbound, true);
   assert.deepEqual(store.getFrame('frm-audit-unbind').cardIds, []);
 
-  // Verify collapseBtn reads fresh collapsed state from store after programmatic update/hydrate
+  // Verify collapseBtn reads fresh collapsed state from store even when macro-folded at low zoom
   const ctrl = EntityFrames.createEntityFrameController(doc, { store, container: doc.body });
   ctrl.syncAll();
+  ctrl.syncZoomLod(0.42);
   const collapseBtn = doc.body.querySelector('[data-testid="entity-frame-collapse-toggle"]');
   assert.ok(collapseBtn, 'collapse button mounted');
   assert.equal(store.getFrame('frm-audit-unbind').collapsed, false);
   store.toggleFrameCollapsed('frm-audit-unbind', true);
   assert.equal(store.getFrame('frm-audit-unbind').collapsed, true);
-  // Clicking collapseBtn now MUST uncollapse (false), NOT stay stuck at true due to stale closure
+  // Clicking collapseBtn while macro-folded + collapsed MUST uncollapse (false), NOT take the pin-open branch
   collapseBtn.dispatchEvent({ type: 'click', bubbles: true });
   assert.equal(store.getFrame('frm-audit-unbind').collapsed, false);
+  ctrl.syncZoomLod(1.0);
   collapseBtn.dispatchEvent({ type: 'click', bubbles: true });
   assert.equal(store.getFrame('frm-audit-unbind').collapsed, true);
   ctrl.destroy();

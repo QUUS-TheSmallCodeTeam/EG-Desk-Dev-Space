@@ -1728,6 +1728,7 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
     if (!chosenClient) return { ok: false }
     if (!chosenClient.send(`data: ${JSON.stringify({ ...event, transportId: chosenId })}\n\n`)) {
       deskSurfaceClients.delete(chosenId)
+      handleDeskToolsHttp.onClientClose(chosenId)
       return { ok: false }
     }
     return { ok: true, transportId: chosenId }
@@ -1858,7 +1859,11 @@ async function dispatchBridgeRoute(req, res, url) {
         })
       }
     }
-    client.send(`retry: 1000\nevent: ready\ndata: ${JSON.stringify({ ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) })}\n\n`)
+    const readySent = client.send(`retry: 1000\nevent: ready\ndata: ${JSON.stringify({ ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) })}\n\n`)
+    if (browserTransportId && (!readySent || res.destroyed || res.writableEnded)) {
+      deskSurfaceClients.delete(browserTransportId)
+      handleDeskToolsHttp.onClientClose(browserTransportId)
+    }
     return
   }
 

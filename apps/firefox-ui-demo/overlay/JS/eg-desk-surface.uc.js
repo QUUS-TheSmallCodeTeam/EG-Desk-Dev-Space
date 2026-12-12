@@ -42582,7 +42582,7 @@
           }
         } else if (reqCard.kind === 'browser' && typeof reqCard.url === 'string' && /^https?:\/\//i.test(reqCard.url.trim())) {
           const url = reqCard.url.trim();
-          const card = spawnBrowserCard(url, { openMode: 'new', background: true, applySiteDefault: true });
+          const card = spawnBrowserCard(url, { openMode: 'new', background: true });
           if (card) {
             if (reqCard.geometry) applyPersistentEntityGeometry(card, reqCard.geometry);
             createdCards.push({ id: card.id, kind: 'browser', url, geometry: persistentEntityGeometry(card) });
@@ -55935,9 +55935,10 @@
               if (spec.geometry) applyPersistentEntityGeometry(memo, spec.geometry);
             }
           } else if (spec.kind === 'browser' && spec.url) {
-            const card = spawnBrowserCard(spec.url, { openMode: 'new', background: true, applySiteDefault: true });
+            const card = spawnBrowserCard(spec.url, { openMode: 'new', background: true });
             if (card) {
               if (typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(card, spec.id);
+              if (typeof registerSourceRefCard === 'function') registerSourceRefCard(card);
               if (spec.geometry) applyPersistentEntityGeometry(card, spec.geometry);
             }
           }
@@ -55959,33 +55960,33 @@
       return true;
     };
     const runHistoryStep = (result, verb) => {
-      if (result && result.status !== 'empty' && result.status !== 'stale' && result.extra?.atomicUndoGroup === true) {
-        for (const item of result.rects || []) {
-          const node = document.getElementById(item.id);
-          if (!node?.isConnected || isCardFullscreen(node)) continue;
-          applyPersistentEntityGeometry(node, { x: item.x, y: item.y, width: item.width, height: item.height });
-          if (node._memoRecord && typeof repinMemoCard === 'function') {
-            try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
+      if (!result || result.status === 'empty' || result.status === 'stale' || result.extra?.atomicUndoGroup !== true) {
+        const ok = applyHistoryStep(result, verb);
+        if (ok && result && result.status !== 'stale') {
+          for (const item of result.rects || []) {
+            const node = document.getElementById(item.id);
+            if (node?.isConnected && !isCardFullscreen(node) && node._memoRecord && typeof repinMemoCard === 'function') {
+              try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
+            }
           }
-          markAgendaDirty(result.label === 'resize' ? 'resize-card' : 'move-card', node);
+          state.canvasConnectors?.syncAll?.();
         }
-        state.applyAtomicUndoGroup(result.extra, verb);
-        scheduleGroupFrames();
-        if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations();
-        state.canvasConnectors?.syncAll?.();
-        return true;
+        return ok;
       }
-      const ok = applyHistoryStep(result, verb);
-      if (ok && result && result.status !== 'stale') {
-        for (const item of result.rects || []) {
-          const node = document.getElementById(item.id);
-          if (node?.isConnected && !isCardFullscreen(node) && node._memoRecord && typeof repinMemoCard === 'function') {
-            try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
-          }
+      for (const item of result.rects || []) {
+        const node = document.getElementById(item.id);
+        if (!node?.isConnected || isCardFullscreen(node)) continue;
+        applyPersistentEntityGeometry(node, { x: item.x, y: item.y, width: item.width, height: item.height });
+        if (node._memoRecord && typeof repinMemoCard === 'function') {
+          try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
         }
-        state.canvasConnectors?.syncAll?.();
+        markAgendaDirty(result.label === 'resize' ? 'resize-card' : 'move-card', node);
       }
-      return ok;
+      state.applyAtomicUndoGroup(result.extra, verb);
+      scheduleGroupFrames();
+      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      state.canvasConnectors?.syncAll?.();
+      return true;
     };
     const undoLayout = () => runHistoryStep(history.undo(readLiveRect), '되돌릴');
     const redoLayout = () => runHistoryStep(history.redo(readLiveRect), '다시 실행할');
