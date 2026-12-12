@@ -14592,10 +14592,12 @@
     };
     const onEscape = (ev, phase) => {
       if (ev.key !== 'Escape' || forwardingEscape) return;
+      // Leave IME cancellation to the input method, including the reveal and focus fallbacks.
+      if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229) return;
       const target = ev.target;
       const zone = zoneOf(target);
       const route = EscapeLayerStack.escapeRoute({
-        key: ev.key, composing: ev.isComposing === true || ev.keyCode === 229,
+        key: ev.key,
         defaultPrevented: ev.defaultPrevented, repeat: ev.repeat === true, phase, zone,
         fieldEnded: zone === 'field' && (!target.isConnected || document.activeElement !== target),
         kind: escapeLayers.top()?.kind ?? null,
@@ -14607,7 +14609,7 @@
       // unused ends the focus view, as Escape leaves a browser's full screen.
       if (phase !== 'bubble' || zone !== 'content') return;
       const focus = SurfaceKeys.focusViewEscapeRoute({
-        key: ev.key, composing: ev.isComposing === true || ev.keyCode === 229, defaultPrevented: ev.defaultPrevented,
+        key: ev.key, defaultPrevented: ev.defaultPrevented,
         repeat: ev.repeat === true, mode: fullscreenView() ? state.cardFullscreen.mode : null,
         initialBrowserFocus: !!state.surface?.initialBrowserFocus, topKind: escapeLayers.top()?.kind ?? null,
       });
@@ -44605,7 +44607,7 @@
             class: `egd-settings-account-confirm egd-settings-account-confirm-${confirm.tone}`, role: 'group', 'aria-label': confirm.title,
             data: { testid: 'settings-account-confirm', action: confirm.action, busyRuns: String(confirm.busyCount) },
             onkeydown: (ev) => {
-              if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229) return;
+              if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.repeat || ev.defaultPrevented) return;
               ev.preventDefault();
               ev.stopPropagation();
               cancelAccountConfirm();
@@ -44677,7 +44679,7 @@
           class: `egd-settings-account-confirm egd-settings-account-confirm-${claudeKeyConfirm.tone}`, role: 'group', 'aria-label': claudeKeyConfirm.title,
           data: { testid: 'settings-claude-key-confirm' },
           onkeydown: (ev) => {
-            if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || claudeBusy) return;
+            if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || claudeBusy || ev.which === 229 || ev.repeat || ev.defaultPrevented) return;
             ev.preventDefault();
             ev.stopPropagation();
             void runClaudeAction('keyDecline');
@@ -44939,7 +44941,12 @@
       const input = hideLegacySingleKey ? null : el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
         placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },
         'aria-describedby': !inlineGeminiProvider && decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
-        onkeydown: (event) => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void saveDecisionKey(input); } } });
+        onkeydown: (event) => {
+          if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && event.which !== 229 && !event.repeat && !event.defaultPrevented) {
+            event.preventDefault();
+            void saveDecisionKey(input);
+          }
+        } });
       const geminiTierNodes = !gt ? [] : [
         el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': gt.groupLabel, data: { testid: 'settings-decision-gemini-tier' } },
           ...gt.tiers.map(choice => el('button', { type: 'button', role: 'radio', 'aria-checked': String(choice.selected),
@@ -44961,7 +44968,12 @@
             placeholder: slot.placeholder, 'aria-label': slot.label, disabled: slotOff ? 'true' : null,
             data: { testid: 'settings-decision-gemini-key', provider: slot.provider },
             'aria-describedby': slotOutcome?.phase === 'error' ? slotOutcomeId : null,
-            onkeydown: (event) => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void saveDecisionKey(slotInput, slot.provider); } } });
+            onkeydown: (event) => {
+              if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && event.which !== 229 && !event.repeat && !event.defaultPrevented) {
+                event.preventDefault();
+                void saveDecisionKey(slotInput, slot.provider);
+              }
+            } });
           return [
             el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-gemini-slot', provider: slot.provider, saved: String(slot.saved), active: String(slot.active) } },
               el('span', { class: 'egd-settings-decision-hint' }, `${slot.label} · ${slot.statusText}`),
@@ -45627,7 +45639,7 @@
         'aria-label': `'${agents.confirmDelete.name}' Agent 삭제 확인`,
         data: { testid: 'settings-agent-delete-confirm', profileId: detail.id },
         onkeydown: (ev) => {
-          if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || agents.busy) return;
+          if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || agents.busy || ev.which === 229 || ev.repeat || ev.defaultPrevented) return;
           ev.preventDefault();
           ev.stopPropagation();
           agents.confirmDelete = null;
@@ -45826,7 +45838,10 @@
           agents.focusField = key;
           renderAgentsTab();
         };
-        input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); add(); } });
+        input.addEventListener('keydown', (ev) => {
+          if (ev.which === 229 || ev.repeat || ev.defaultPrevented) return;
+          if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); add(); }
+        });
         return el('div', { class: 'egd-settings-chip-editor' },
           form[key].length ? el('div', { class: 'egd-settings-chip-row' }, ...form[key].map((item, index) => el('span', { class: 'egd-settings-chip' }, item,
             el('button', { class: 'egd-settings-chip-remove', 'aria-label': `${item} 빼기`, onclick: () => {
@@ -46044,7 +46059,7 @@
           el('button', { class: 'egd-settings-btn egd-settings-btn-primary', data: { testid: 'settings-agent-save' },
             disabled: agents.busy ? 'true' : null, onclick: () => { void saveDraft(); } }, agents.busy ? '저장 확인 중…' : '초안 저장')));
       section.addEventListener('keydown', (ev) => {
-        if (ev.isComposing || ev.keyCode === 229 || ev.repeat) return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.repeat || ev.defaultPrevented) return;
         if (ev.key === 'Escape' && !agents.busy) {
           ev.preventDefault();
           ev.stopPropagation();

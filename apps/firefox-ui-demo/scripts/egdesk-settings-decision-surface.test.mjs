@@ -4,6 +4,8 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as AccountSettingsView from '../overlay/resources/EGDeskAccountSettingsView.sys.mjs';
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
+import * as EscapeLayerStack from '../overlay/resources/EGDeskLayerStack.sys.mjs';
+import * as SurfaceKeys from '../overlay/resources/surface/EGDeskSurfaceKeys.mjs';
 
 // No prebuilt Settings/control nodes: only the document, mount point and DM draft
 // are furnished. All account contents and shell actions come from Surface source.
@@ -63,6 +65,142 @@ function slice(start, end) {
   assert.ok(a >= 0 && b > a, start);
   return source.slice(a, b);
 }
+// Evaluate only the key handler. Its action names resolve to counters, never
+// to the account, provider or agent implementations in the surrounding form.
+function settingsKeyHandler(id, counters) {
+  const anchor = `testid: 'settings-${id}'`;
+  const start = source.indexOf(anchor);
+  assert.ok(start >= 0, anchor);
+  const block = source.slice(start, start + 1400);
+  const match = /(?:onkeydown: |\.addEventListener\('keydown', )(\(ev(?:ent)?\) => \{)/.exec(block);
+  assert.ok(match, anchor);
+  const body = block.slice(match.index + match[0].length - match[1].length);
+  let depth = 0;
+  for (let i = body.indexOf('{'); i < body.length; i++) {
+    if (body[i] === '{') depth++;
+    if (body[i] === '}' && --depth === 0) return runInNewContext(`(${body.slice(0, i + 1)})`, counters);
+  }
+  assert.fail(`missing key handler end: ${id}`);
+}
+
+for (const [id, key, action] of [
+  ['account-confirm', 'Escape', 'cancel'], ['claude-key-confirm', 'Escape', 'keyDecline'],
+  ['decision-key', 'Enter', 'single'], ['decision-gemini-key', 'Enter', 'slot'],
+  ['agent-delete-confirm', 'Escape', 'redraw'], ['agent-chip-input', 'Enter', 'add'],
+  ['agent-save', 'Escape', 'cancelForm'], ['agent-save', 's', 'saveDraft'],
+]) {
+  test(`settings ${id} ${key} acts once without consuming IME, repeat or handled keys`, () => {
+    const calls = [], input = {}, slotInput = {};
+    const counters = {
+      agents: { busy: false }, claudeBusy: false, input, slotInput, slot: { provider: 'slot' },
+      cancelAccountConfirm: () => calls.push('cancel'), runClaudeAction: name => calls.push(name),
+      saveDecisionKey: (field, provider) => {
+        assert.equal(field, provider ? slotInput : input);
+        calls.push(provider ?? 'single');
+      },
+      renderAgentsTab: () => calls.push('redraw'), add: () => calls.push('add'),
+      cancelAgentForm: () => calls.push('cancelForm'), saveDraft: () => calls.push('saveDraft'),
+      contentArea: { querySelector: selector => ({ focus: opts => {
+        assert.equal(selector, '[data-testid="settings-agent-delete"]');
+        assert.equal(opts.preventScroll, true);
+        calls.push('restoreFocus');
+      } }) },
+    };
+    const onKey = settingsKeyHandler(id, counters);
+    const press = flags => {
+      calls.length = 0;
+      counters.agents.confirmDelete = {};
+      onKey({ key, code: key === 's' ? 'KeyS' : key, metaKey: key === 's', ...flags,
+        preventDefault: () => calls.push('prevent'), stopPropagation: () => calls.push('stop') });
+      if (counters.agents.confirmDelete === null) calls.push('closed');
+      return [...calls];
+    };
+    const expected = key === 'Enter' ? ['prevent', action] : ['prevent', 'stop', action];
+    if (action === 'redraw') expected.push('restoreFocus', 'closed');
+    assert.deepEqual(press({}), expected);
+    if (key === 's') {
+      assert.deepEqual(press({ key: 'S', metaKey: false, ctrlKey: true }), expected);
+      assert.deepEqual(press({ metaKey: false }), []);
+      assert.deepEqual(press({ altKey: true }), []);
+    }
+    for (const flags of [{ key: 'Tab' }, { key: '한' }, { key: 'Process' }, { isComposing: true },
+      { keyCode: 229 }, { which: 229 }, { repeat: true }, { defaultPrevented: true }]) {
+      assert.deepEqual(press(flags), [], JSON.stringify(flags));
+    }
+    if (['keyDecline', 'redraw', 'cancelForm'].includes(action)) {
+      counters.claudeBusy = counters.agents.busy = true;
+      assert.deepEqual(press({}), []);
+    }
+  });
+}
+
+// Dispatch one event through the actual window listeners and local key handlers.
+// No real Settings actions, view transitions or browser objects are connected.
+function settingsEscapePath(mode, ids, localName, reveal) {
+  const calls = [], phases = {};
+  const target = { localName, isConnected: true };
+  const document = { activeElement: target, querySelector: () => null, getElementById: () => null };
+  target.ownerDocument = document;
+  const state = { cardFullscreen: { mode }, surface: {} };
+  const mark = name => () => calls.push(name);
+  const window = { addEventListener(type, fn, capture) {
+    if (type === 'keydown') phases[capture ? 'capture' : 'bubble'] = fn;
+  } };
+  const install = slice('  const escapeLayers = EscapeLayerStack.createLayerStack(', '  installEscapeLayers();');
+  const stack = runInNewContext(`${install}\ninstallEscapeLayers(); escapeLayers`, {
+    EscapeLayerStack, SurfaceKeys, window, document, state, boardRegionMenu: null, deskMenu: null, memoRelink: null,
+    exitCardFullscreen: mark('exit'), deskRevealHandleEscape: reveal && (() => { calls.push('reveal'); return true; }),
+  });
+  assert.equal(stack.top()?.kind, mode === 'focus' ? 'focus' : 'fullscreen');
+  const counters = {
+    cancelAccountConfirm: mark('account'), runClaudeAction: mark('decline'), claudeBusy: false,
+    agents: { busy: false }, renderAgentsTab: mark('redraw'), contentArea: { querySelector: () => null },
+    cancelAgentForm: mark('cancel'), saveDraft: mark('save'), add: mark('add'),
+  };
+  const locals = ids.map(id => settingsKeyHandler(id, counters));
+  function press(flags) {
+    calls.length = 0;
+    let stopped = false;
+    const ev = { key: 'Escape', target, ...flags,
+      preventDefault() { calls.push('prevent'); this.defaultPrevented = true; },
+      stopPropagation() { calls.push('stop'); stopped = true; } };
+    phases.capture(ev);
+    for (const fn of locals) if (!stopped) fn(ev);
+    if (!stopped) phases.bubble(ev);
+    return [...calls];
+  }
+  return { press, stack };
+}
+
+for (const mode of ['focus', 'maximized']) {
+  for (const [id, action] of [['account-confirm', 'account'], ['claude-key-confirm', 'decline'],
+    ['agent-delete-confirm', 'redraw'], ['agent-save', 'cancel']]) {
+    test(`settings ${id} composing Escape does not leave ${mode} on bubble`, () => {
+      const draft = id === 'agent-save';
+      const { press } = settingsEscapePath(mode, draft ? ['agent-chip-input', id] : [id], draft ? 'input' : 'button');
+      assert.deepEqual(press({}), ['prevent', 'stop', action]);
+      for (const flags of [{ which: 229 }, { keyCode: 229 }, { isComposing: true }, { key: 'Process' },
+        { repeat: true }, { defaultPrevented: true }, { key: 'Tab' }]) assert.deepEqual(press(flags), [], JSON.stringify(flags));
+    });
+  }
+}
+
+test('settings composing Escape leaves the capture menu, reveal and content fallback untouched', () => {
+  const menu = settingsEscapePath('focus', ['account-confirm'], 'button');
+  let dismissed = 0;
+  menu.stack.push({ id: 'outer-menu', kind: 'menu', dismiss: () => { dismissed++; } });
+  const reveal = settingsEscapePath('focus', [], 'browser', true);
+  const content = settingsEscapePath('focus', [], 'browser');
+  for (const flags of [{ which: 229 }, { keyCode: 229 }, { isComposing: true }]) {
+    for (const path of [menu, reveal, content]) assert.deepEqual(path.press(flags), []);
+  }
+  assert.equal(dismissed, 0);
+  assert.deepEqual(menu.press({}), ['prevent', 'stop']);
+  assert.equal(dismissed, 1);
+  assert.deepEqual(reveal.press({}), ['reveal', 'prevent']);
+  assert.deepEqual(content.press({}), ['prevent', 'exit']);
+});
+
 const fragments = [
   ['  function el(tag,', '  function svgEl('],
   ['  function normalizeSourcePart(', '\n  function '],
