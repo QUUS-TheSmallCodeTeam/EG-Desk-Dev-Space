@@ -7564,7 +7564,13 @@ export class CodexChatRuntime {
     const out = { heartbeat: false, postedNote: false, carriedMessages: 0, heldPointers: 0, memoryReceipts: 0, notes: 0, browserTasks: 0, modules: {}, interrupted: 0, history: null, engineHistory: [] }
     // The conversation's messages as memory refers to them (chat-message:<localMessageId>), read before the history goes (L2 c18).
     let messageRefs = []
-    try { messageRefs = (this.store?.localMessageIds?.(key) ?? []).map(id => `chat-message:${id}`) } catch { messageRefs = [] }
+    try {
+      const ids = this.store ? this.store.localMessageIds(key) : []
+      if (!Array.isArray(ids)) throw new TypeError('Missing message IDs')
+      messageRefs = ids.map(id => `chat-message:${id}`)
+    } catch {
+      if (this.conversationForgetters.has('conversation_memory')) throw chatError('CHAT_STORE_UNAVAILABLE', 'Could not read conversation memory references', 503)
+    }
     // Owner decision (L2 c17): deleting a conversation deletes it. A run still working in it is interrupted (as the stop button does, without
     // its events), and from now on nothing of its runs is stored or shown (emit). The interrupt is not awaited; a failure changes nothing here.
     this.hostCompaction?.forget(cid => native.has(cid))
@@ -7593,7 +7599,14 @@ export class CodexChatRuntime {
     for (const id of ids) if (this.turnMemoryNoted.delete(id)) out.notes++
     try { out.browserTasks = this.browserTaskStore?.forget?.(key) ?? 0 } catch { out.browserTasks = 0 }
     for (const [name, forget] of this.conversationForgetters) {
-      try { const n = forget({ clientThreadId: key, conversationIds: [...native], messageRefs }); out.modules[name] = Number.isSafeInteger(n) ? n : n === true ? 1 : 0 } catch { out.modules[name] = 'failed' }
+      try {
+        const n = forget({ clientThreadId: key, conversationIds: [...native], messageRefs })
+        out.modules[name] = Number.isSafeInteger(n) ? n : n === true ? 1 : 0
+      } catch {
+        // Keep the original message IDs in history for a retry of either memory operation.
+        if (name === 'pending_readings' || name === 'conversation_memory') throw chatError('CHAT_STORE_UNAVAILABLE', 'Could not clear conversation memory', 503)
+        out.modules[name] = 'failed'
+      }
     }
     // The engine's own history of each native thread (owner decision, L2 c18): thread/delete where the connected engine's schema has it;
     // otherwise, or when it fails, the result says that history remains with that engine.
