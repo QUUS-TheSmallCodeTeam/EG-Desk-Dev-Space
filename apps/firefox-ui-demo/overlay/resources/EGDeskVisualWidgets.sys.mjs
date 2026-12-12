@@ -534,7 +534,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         const py = Math.round(padT + ((100 - pt.y) / 100) * plotH);
         const labelBelow = py < padT + 46;
         const lx = Math.max(padL + 36, Math.min(padL + plotW - 36, px));
-        const ly = labelBelow ? py + 16 : py - 10;
+        const ly = labelBelow ? py + 20 : py - 10;
         svg.appendChild(svgEl(doc, 'circle', { cx: px, cy: py, r: 6, class: 'egd-widget-quad-dot', 'data-tone': pt.tone }, null, { fill: toneFillVar(pt.tone) }));
         svg.appendChild(svgEl(doc, 'text', {
           x: lx,

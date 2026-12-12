@@ -36381,9 +36381,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual {
   --egdv-conn-active: var(--egd-primary);
   --egdv-conn-done: color-mix(in srgb, var(--egd-success) 52%, var(--egd-on-surface));
-  --egdv-conn-blocked: color-mix(in srgb, var(--egd-danger) 74%, var(--egd-on-surface));
+  --egdv-conn-blocked: color-mix(in srgb, var(--egd-danger) 82%, var(--egd-on-surface));
   --egdv-conn-cancelled: color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-on-surface));
   --egdv-conn-idle: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
+}
+:root.egd-design-virtual[data-egd-theme="dark"] {
+  --egdv-conn-blocked: color-mix(in srgb, var(--egd-danger) 36%, var(--egd-on-surface));
 }
 
 :root.egd-design-virtual #egd-canvas-connectors-layer {
@@ -37254,8 +37257,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: color-mix(in srgb, var(--egd-on-surface) 80%, var(--egd-on-surface-variant));
   opacity: 1;
 }
-:root.egd-design-virtual[data-egd-theme="dark"] .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
-  box-shadow: inset 0 0 0 1px var(--egdv-edge), var(--egdv-c-well-shade);
+:root.egd-design-virtual .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-outline) 62%, var(--egdv-edge)), var(--egdv-c-well-shade);
+}
+:root.egd-design-virtual:not([data-egd-theme="dark"]) .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
+  background: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-surface-elevated));
+}
+/* Compact hidden progressive-disclosure dock controls so the bottom dock never displays empty 200px gaps. */
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock .egd-dock-btn[data-id="terminal"],
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider) {
+  display: none;
 }
 :root.egd-design-virtual .egd-widget-card-title {
   cursor: text;

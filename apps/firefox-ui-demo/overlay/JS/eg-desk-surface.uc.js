@@ -5042,6 +5042,7 @@
 
     shell.root._renderWidgetRecord = renderIntoShell;
     renderIntoShell(widget);
+    if (!options.restore && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('card_created', { kind: 'widget' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return shell.root;
   }
 
