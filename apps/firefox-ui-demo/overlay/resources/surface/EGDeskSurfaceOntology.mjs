@@ -1267,17 +1267,17 @@ export function createOntologyZone(deps) {
         ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
         : 'var(--egdv-onto-graph-quota-edge, var(--egd-warning-ink, #806735))';
     } else if (kind === 'part') {
-      stroke = isHl ? '#2E7D6B' : 'rgba(46, 125, 107, 0.28)';
+      stroke = isHl ? '#3D9E8A' : 'rgba(61, 158, 138, 0.82)';
     } else if (kind === 'fact') {
-      stroke = isHl ? '#63789C' : 'rgba(99, 120, 156, 0.26)';
+      stroke = isHl ? '#7A94BD' : 'rgba(122, 148, 189, 0.78)';
     } else {
-      stroke = isHl ? '#7E57C2' : 'rgba(126, 87, 194, 0.26)';
+      stroke = isHl ? '#9575CD' : 'rgba(149, 117, 205, 0.78)';
     }
     const dashArray = isMachineEdge ? '6 4' : (isQuotaEdge ? '4 4' : (isDup ? '5 4' : null));
     const strokeWidth = isHl
-      ? (kind === 'related' || isDup || isResourceEdge ? '2.5' : '1.9')
-      : (isResourceEdge ? '1.6' : '1.2');
-    const strokeOpacity = isHl ? '0.96' : (searchActive ? '0.18' : (isResourceEdge ? '0.78' : '0.35'));
+      ? (kind === 'related' || isDup || isResourceEdge ? '2.5' : '2.0')
+      : (isResourceEdge ? '1.8' : '1.45');
+    const strokeOpacity = isHl ? '0.96' : (searchActive ? '0.22' : (isResourceEdge ? '0.84' : '0.68'));
     return { stroke, dashArray, strokeWidth, strokeOpacity };
   }
   function extractResourceGraphPayload(rawRes) {
@@ -2037,15 +2037,15 @@ export function createOntologyZone(deps) {
         : (Number.isFinite(node.labelDy)
           ? node.labelDy
           : (node.radius + (node.kind === 'subject' ? 15 : (isLiveRes ? 16 : 14))));
-      const subLabelGap = Number.isFinite(layoutMetrics?.subLabelLineGap) ? layoutMetrics.subLabelLineGap : 19;
+      const subLabelGap = Number.isFinite(layoutMetrics?.subLabelLineGap) ? layoutMetrics.subLabelLineGap : 21;
       const labelAnchor = node.labelAnchor || 'middle';
       const labelFontSize = node.kind === 'subject'
         ? String(isSelected || isSearchMatch
-          ? (layoutMetrics?.subjectFontSize ?? 14)
-          : (layoutMetrics?.subjectRestFontSize ?? 13))
+          ? (layoutMetrics?.subjectFontSize ?? 15)
+          : (layoutMetrics?.subjectRestFontSize ?? 14))
         : String(isLiveRes
-          ? (layoutMetrics?.liveResourceFontSize ?? 12.5)
-          : (layoutMetrics?.defaultFontSize ?? 12));
+          ? (layoutMetrics?.liveResourceFontSize ?? 13.5)
+          : (layoutMetrics?.defaultFontSize ?? 13));
       const estimateTextPx = (text, fs) => {
         let px = 0;
         for (const ch of String(text || '')) {
@@ -2055,8 +2055,8 @@ export function createOntologyZone(deps) {
         }
         return px;
       };
-      const labelFsNum = Number(labelFontSize) || 12.5;
-      const subFsNum = Number(layoutMetrics?.subLabelFontSize ?? 11) || 11;
+      const labelFsNum = Number(labelFontSize) || 13.5;
+      const subFsNum = Number(layoutMetrics?.subLabelFontSize ?? 12.5) || 12.5;
       const hasSubLabel = Boolean(isLiveRes && node.subLabel);
       const primaryW = estimateTextPx(node.shortLabel, labelFsNum);
       const subW = hasSubLabel ? estimateTextPx(node.subLabel, subFsNum) : 0;
@@ -2100,7 +2100,7 @@ export function createOntologyZone(deps) {
           fill: isMachine
             ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
             : 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))',
-          'font-size': String(layoutMetrics?.subLabelFontSize ?? 11),
+          'font-size': String(layoutMetrics?.subLabelFontSize ?? 12.5),
           'font-weight': '600',
           style: { pointerEvents: 'none' },
           data: { resourceKind: node.kind },

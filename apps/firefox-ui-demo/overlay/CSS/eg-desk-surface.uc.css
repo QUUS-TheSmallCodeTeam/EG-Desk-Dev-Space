@@ -35720,17 +35720,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 8px;
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-target {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-status {
   display: inline-flex;
   align-items: center;
-  padding: 2px 9px;
+  padding: 3px 10px;
   border: 1px solid var(--egd-danger-line);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 680;
   background: var(--egd-danger-bg);
   color: var(--egd-danger-ink);
@@ -35757,13 +35757,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-line {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1.5;
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-consequence {
   margin: 0;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--egd-danger-ink);
@@ -36120,18 +36120,29 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-surface-elevated);
 }
 :root.egd-design-virtual #egd-focus-split-divider::after {
-  left: 2px;
-  width: 4px;
-  height: 56px;
-  background: color-mix(in srgb, var(--egd-on-surface-variant) 58%, var(--egd-surface-elevated));
-  box-shadow: 0 0 0 1px var(--egd-outline);
+  left: 1px;
+  width: 6px;
+  height: 30px;
+  border-radius: 0;
+  background:
+    radial-gradient(circle 1.7px at 50% 4px, var(--egd-on-surface-variant) 98%, transparent 100%),
+    radial-gradient(circle 1.7px at 50% 15px, var(--egd-on-surface-variant) 98%, transparent 100%),
+    radial-gradient(circle 1.7px at 50% 26px, var(--egd-on-surface-variant) 98%, transparent 100%);
+  box-shadow: none;
 }
 :root.egd-design-virtual #egd-focus-split-divider:is(:hover, :focus-visible, [data-resizing="true"])::after {
-  left: 2px;
-  width: 4px;
-  height: 68px;
-  background: var(--egd-primary);
-  box-shadow: 0 0 0 1px var(--egd-primary);
+  left: 1px;
+  width: 6px;
+  height: 34px;
+  background:
+    radial-gradient(circle 2px at 50% 5px, var(--egd-primary) 98%, transparent 100%),
+    radial-gradient(circle 2px at 50% 17px, var(--egd-primary) 98%, transparent 100%),
+    radial-gradient(circle 2px at 50% 29px, var(--egd-primary) 98%, transparent 100%);
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-btn {
+  font-size: 13.5px;
+  padding: 6px 14px;
 }
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-header {
   flex-wrap: wrap;
