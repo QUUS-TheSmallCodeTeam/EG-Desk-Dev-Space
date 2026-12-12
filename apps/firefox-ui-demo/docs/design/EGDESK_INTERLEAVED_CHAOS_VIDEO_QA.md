@@ -7,7 +7,6 @@
   - **Flows 24-28**: 라이트/다크 공간 캔버스(`Flow 24/26`), 철학 #5(옵트인 카메라 팔로우·H5 뮤텍스)/#8(유휴 쿼터 샌드박스 Lint)/#9(보드 전환 스레드 분리) 실 Gecko E2E(`Flow 27`, `allPassed: true`), 25-시드 350스텝 실 Gecko 카오스 내구 스위트(`Flow 28`, `allOk: true`).
   - **Flows 29-35**: Spatial Brief 매트릭스·투어 영속·승인 배지 동기화·포트 와이어 사람 제목·와이어 드롭 헤일로(`놓으면 연결`)·취소 문구 일상 한국어화·Macro-Fold 42% 흐름 라벨·Side-Dock 열림 시 캔버스 오프셋 자동 보정·Cmd+K 파일 검색 정확도(`Flow 35 v4 PASS_WITH_MINOR_NOTES`).
   - **Flows 36-37**: Drop-to-Discuss 고정 사이드독 안전 드롭·Focus Capsule 정중앙 정렬(`±0.5px`)·1프레임 다크모드 전환·Esc 크롬 완전 복원(`Flow 36 v3 PASS_WITH_MINOR_NOTES`), 파일 카드 폴더명 즉시 반영·활성 `이름` 필 고대비·CodeMirror 한글 어절 줄바꿈·비포커스 미저장 상태 고대비(`14.47:1` 라이트 / `9.91:1` 다크)·최소화 타일 `<wbr>` 하이픈 줄바꿈(`Flow 37 v4 PASS`, `P0/P1/P2 = 0`).
-- **Blind Visual Auditor Engine Fallback Policy (owner 2026-12-12)**: 영상 블라인드 검수 시 Codex 주간 사용량이 `30%` 이상이면 Codex CLI 영상 호출을 중단하고 **100% Antigravity 네이티브 멀티모달(`read_file` `.mp4`/PNG) + 독립 `research` 블라인드 시각 감사 서브에이전트**로 전환한다(유료 외부 API 호출 `0원`).
 - **Owner**: EG-Desk Surface Engineering & Visual QA
 - **Related Docs**:
   - [`../DESK_SPATIAL_AUDIT.md`](../DESK_SPATIAL_AUDIT.md)
