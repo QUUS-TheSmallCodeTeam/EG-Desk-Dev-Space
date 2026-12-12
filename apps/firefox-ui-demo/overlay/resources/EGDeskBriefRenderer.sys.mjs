@@ -2179,7 +2179,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       receipt.appendChild(previewBox);
       const consequenceTextFor = (s) => (
         s === 'approved'
-          ? '승인되어 실행 요청이 완료되었습니다.'
+          ? '승인되었습니다. 요청한 작업 실행을 시작했습니다.'
           : s === 'cancelled'
             ? '취소되었습니다. 외부 작업은 실행되지 않았습니다.'
             : (block.consequence || '')
