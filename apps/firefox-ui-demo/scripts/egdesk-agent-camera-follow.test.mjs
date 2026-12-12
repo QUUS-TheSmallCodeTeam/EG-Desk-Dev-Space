@@ -1548,3 +1548,228 @@ test('AgentCameraFollow: history arriving after projection removal shares the pe
     assert.equal(h.frames.size, 0);
   }
 });
+
+function pendingBoardMember(h, id, hook = '_beforeClose') {
+  const member = h.doc.body.appendChild(h.doc.createElement('article'));
+  member.id = 'member-' + id;
+  member.dataset.projectionId = id;
+  member.contains = () => false;
+  const gate = Promise.withResolvers();
+  member[hook] = () => gate.promise;
+  h.state.boards.projections[id].members = [{ viewId: member.id }];
+  return gate;
+}
+
+function restoreRegion(h, id, x) {
+  return { agenda: { ...h.agendas[id].agenda, region: { x, y: 150, width: 360, height: 260 } } };
+}
+
+function activeBoardAndRoom(h) {
+  const { boards, agenda, codex } = h.state;
+  return [boards.projections[boards.activeProjectionId]?.boardId, agenda.activeAgendaId, codex.activeThreadId];
+}
+
+for (const action of ['none', 'zoom', 'entity', 'followStop', 'veto']) {
+  test('AgentCameraFollow: older restore respects a later successful activation after ' + action, async t => {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    h.card.contains = () => false;
+    h.state.codex.boardDrawUi = true;
+    const a = pendingBoardMember(h, 'A');
+    const b = pendingBoardMember(h, 'B', '_closeOwnedRuntime');
+    const first = h.applyBoardBodyLocally('A', restoreRegion(h, 'A', 2320));
+    if (action === 'zoom' || action === 'veto') { h.key('='); h.key('0'); h.flush(); }
+    if (action === 'entity') { h.setActiveEntity(h.card); h.setActiveEntity(null); }
+    if (action === 'followStop') { h.follow(); h.ctrl.stopFollowing('manual'); }
+    const second = h.applyBoardBodyLocally('B', restoreRegion(h, 'B', -820));
+    b.resolve(action !== 'veto');
+    assert.equal(await second, action !== 'veto');
+    const revision = h.state.boardSelectionRevision;
+    const room = h.state.codex.activityRoomGeneration;
+    a.resolve(true);
+    assert.ok(await first);
+    h.flush();
+    const winner = action === 'veto' || action === 'none' ? 'A' : 'B';
+    assert.deepEqual(activeBoardAndRoom(h), [winner, winner, 'room-' + winner]);
+    assert.deepEqual(Object.values(h.state.boards.projections).map(p => p.boardId).sort(), ['A', 'B']);
+    assert.equal(h.state.pan.x, action === 'veto' ? 0 : winner === 'A' ? -1264 : 844);
+    if (winner === 'B') {
+      assert.equal(h.state.boardSelectionRevision, revision);
+      assert.equal(h.state.codex.activityRoomGeneration, room);
+    }
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+test('AgentCameraFollow: background history reopens a child without selecting child or parent', async t => {
+  const h = await followSurface();
+  t.after(() => h.ctrl.destroy());
+  h.state.codex.boardDrawUi = true;
+  h.agendas.C = { agenda: { id: 'C', title: 'C', parentBoardId: 'A', agents: [{ profileId: 'lead-C' }] } };
+  Object.assign(h.boardHistory, { boardId: 'A', record: { revision: 1, body: restoreRegion(h, 'A', 2320) } });
+  const pending = h.revertBoardVersion(1);
+  h.key('='); h.key('0'); h.flush();
+  assert.ok(await h.applyBoardBodyLocally('B', restoreRegion(h, 'B', -820)));
+  const camera = h.currentCameraTarget();
+  const revision = h.state.boardSelectionRevision;
+  const room = h.state.codex.activityRoomGeneration;
+  h.recovery.resolve({ reverted: true, revision: 3 });
+  assert.ok(await pending);
+  assert.deepEqual(activeBoardAndRoom(h), ['B', 'B', 'room-B']);
+  assert.deepEqual(Object.values(h.state.boards.projections).map(p => p.boardId).sort(), ['A', 'B', 'C']);
+  assert.equal(h.state.boardSelectionRevision, revision);
+  assert.equal(h.state.codex.activityRoomGeneration, room);
+  assert.deepEqual(h.currentCameraTarget(), camera);
+});
+
+test('AgentCameraFollow: activity panel generation alone is not a room selection', async t => {
+  const h = await followSurface({ storedRegion: true });
+  t.after(() => h.ctrl.destroy());
+  Object.assign(h.boardHistory, { boardId: 'B', record: { revision: 1, body: restoreRegion(h, 'B', 2320) } });
+  const pending = h.revertBoardVersion(1);
+  h.state.codex.activityRoomGeneration = (h.state.codex.activityRoomGeneration || 0) + 1;
+  h.state.codex.activityThreadId = 'room-A';
+  h.state.codexBridge.selectThread('room-A');
+  h.state.codexBridge.selectThread('missing');
+  h.recovery.resolve({ reverted: true, revision: 3 });
+  assert.ok(await pending);
+  assert.deepEqual(activeBoardAndRoom(h), ['B', 'B', 'room-B']);
+  assert.equal(h.state.pan.x, -1264);
+});
+
+for (const action of ['board', 'room', 'roomRound', 'sameBoardRoom', 'boardRoomFollow']) {
+  test('AgentCameraFollow: pending history keeps the chosen board and room: ' + action, async t => {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    const id = action === 'roomRound' || action === 'boardRoomFollow' ? 'B' : 'A';
+    if (action === 'boardRoomFollow') h.activate('B');
+    Object.assign(h.boardHistory, { boardId: id, record: { revision: 1, body: restoreRegion(h, id, 2320) } });
+    const pending = h.revertBoardVersion(1);
+    if (action === 'board') h.row('B', 'Enter');
+    if (action === 'room' || action === 'roomRound') h.state.codexBridge.selectThread('room-B');
+    if (action === 'roomRound') h.state.codexBridge.selectThread('room-A');
+    if (action === 'sameBoardRoom') { h.activate('B'); h.activate('A'); h.state.codexBridge.selectThread('room-B'); }
+    if (action === 'boardRoomFollow') { h.activate('A'); h.follow(); h.flush(4); }
+    const picked = activeBoardAndRoom(h);
+    const room = h.state.codex.activityRoomGeneration;
+    const requested = h.currentCameraTarget();
+    h.recovery.resolve({ reverted: true, revision: 3 });
+    assert.ok(await pending);
+    assert.deepEqual(activeBoardAndRoom(h), picked);
+    assert.equal(h.state.codex.activityRoomGeneration, room);
+    assert.deepEqual(h.currentCameraTarget(), requested);
+    assert.ok(Object.values(h.state.boards.projections).some(p => p.boardId === id && p.id !== id));
+    h.flush();
+    assert.equal(h.ctrl.isFollowing(), action === 'boardRoomFollow');
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+// Keep the real preference serialization and metadata sync. Only the backing
+// preference is in memory; the old fixture's no-op writes hide stale IDs.
+async function boardRestoreWithPrefs(h, activeAgendaId) {
+  const source = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const part = (first, last) => {
+    const start = source.indexOf(first), end = source.indexOf(last, start + 1);
+    assert.ok(start >= 0 && end > start, first);
+    return source.slice(start, end);
+  };
+  let raw = JSON.stringify({ version: 2, activeAgendaId, agendas: h.agendas, meta: {} });
+  const prefs = { getStringPref: () => raw, setStringPref: (_, value) => { raw = value; } };
+  const noop = () => {};
+  for (const p of Object.values(h.state.boards.projections)) p.title = p.boardId;
+  const env = { state: h.state, document: h.doc, servicesRef: () => ({ prefs }), AGENDA_STORAGE_PREF: 'memory',
+    SurfaceState: await import('../overlay/resources/EGDeskSurfaceState.sys.mjs'),
+    BoardLifecycle: await import('../overlay/resources/EGDeskBoardLifecycle.sys.mjs'),
+    BoardAgents: await import('../overlay/resources/EGDeskBoardAgents.sys.mjs'),
+    RecoveryState: await import('../overlay/resources/EGDeskRecoveryState.sys.mjs'),
+    BoardDraw: await import('../overlay/resources/EGDeskBoardDraw.sys.mjs'),
+    getActiveCodexThread: codex => codex.threads.find(t => t.id === codex.activeThreadId),
+    boardNotice: noop, invalidateReviewContext: noop, syncViewportAgendaRail: noop, scheduleBoardRailSync: noop,
+    isCardFullscreen: () => false, unregisterSourceRefCard: noop, setActiveEntity: h.setActiveEntity,
+    closeAgendaCloseGuard: noop, closeAgendaSwitcher: noop, syncAllDeskWindowBoardMetadata: noop,
+    safeViewportWorldRect: h.safeViewportRect, safeViewportRect: h.safeViewportRect, restoreBoardGroups: noop,
+    syncRestoredMemoReferences: noop, persistentEntityGeometry: r => r, refreshBoardRegion: p => p.source.agenda.region,
+    scheduleDeskSessionSave: noop, cardSeq: 0 };
+  return new Function(...Object.keys(env), `
+    ${part('  function readAgendaStore(', '  function clearAgendaStore(')}
+    ${part('  function currentViewportAgendaLabel(', '  // The top bar names')}
+    ${part('  function cloneJson(', '  function renameAgenda(')}
+    ${part('  function safeLocalBoardSnapshot(', '  function serializeAgendaSnapshot(')}
+    ${part('  const recentBoardProjectionIds =', '  // ── Round i (L65)')}
+    ${part('  function switchAgenda(', '  function canSaveLocalBoardView(')}
+    ${part('  function openBoardSnapshot(', '  function retargetRestoredEntityId(')}
+    ${part('  async function applyBoardBodyLocally(', '  function boardConflictView(')}
+    ${part('  const boardCloseRequests =', '  // What closes with this Board')}
+    return { applyBoardBodyLocally, captureBoardReveal, coerceAgendaStore };
+  `)(...Object.values(env));
+}
+
+for (const action of ['newer', 'beforeWrite', 'beforeClose', 'other', 'veto']) {
+  test('AgentCameraFollow: preference sync cannot displace the live Board: ' + action, async t => {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    const local = await boardRestoreWithPrefs(h, 'A');
+    const id = action === 'newer' || action === 'other' ? 'A' : 'B';
+    const gate = pendingBoardMember(h, id);
+    const reveal = local.captureBoardReveal();
+    if (action === 'beforeWrite' || action === 'veto') h.activate('B');
+    const pending = local.applyBoardBodyLocally(id, restoreRegion(h, id, 2320), { reveal });
+    if (action === 'newer') {
+      h.key('='); h.key('0'); h.flush();
+      assert.ok(await local.applyBoardBodyLocally('B', restoreRegion(h, 'B', -820)));
+      assert.equal(h.state.pan.x, 844);
+    } else if (action === 'beforeClose' || action === 'other') h.activate('B');
+    const picked = [h.state.boardSelectionRevision, h.state.boardRoomSelectionRevision, h.currentCameraTarget()];
+    assert.deepEqual(activeBoardAndRoom(h), ['B', 'B', 'room-B']);
+    gate.resolve(action !== 'veto');
+    assert.equal(await pending, action !== 'veto');
+    h.flush();
+    assert.deepEqual(activeBoardAndRoom(h), ['B', 'B', 'room-B']);
+    assert.equal(h.state.agenda.activeTitle, 'B');
+    assert.deepEqual([h.state.boardSelectionRevision, h.state.boardRoomSelectionRevision, h.currentCameraTarget()], picked);
+    const stored = local.coerceAgendaStore();
+    assert.equal(stored.activeAgendaId, 'A');
+    assert.equal(stored.meta[id].title, id);
+    assert.equal(stored.agendas[id].agenda.region.x, 2320);
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+test('AgentCameraFollow: simultaneous closes retain each stored title and the selected room', async t => {
+  const h = await followSurface({ storedRegion: true });
+  t.after(() => h.ctrl.destroy());
+  const local = await boardRestoreWithPrefs(h, 'B');
+  const a = pendingBoardMember(h, 'A'), b = pendingBoardMember(h, 'B');
+  const first = local.applyBoardBodyLocally('A', restoreRegion(h, 'A', 2320));
+  const second = local.applyBoardBodyLocally('B', restoreRegion(h, 'B', -820));
+  h.state.codexBridge.selectThread('room-B');
+  const revision = h.state.boardSelectionRevision;
+  a.resolve(true); b.resolve(true);
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  const { meta } = local.coerceAgendaStore();
+  assert.deepEqual([meta.A.title, meta.B.title], ['A', 'B']);
+  assert.deepEqual(activeBoardAndRoom(h), ['A', 'A', 'room-B']);
+  assert.equal(h.state.boardSelectionRevision, revision);
+  assert.equal(h.state.pan.x, 0);
+});
+
+test('AgentCameraFollow: background board write after closing last active Board does not revive closed or startup Board title', async t => {
+  const h = await followSurface({ storedRegion: true });
+  t.after(() => h.ctrl.destroy());
+  const local = await boardRestoreWithPrefs(h, 'A');
+  // Close active selection so no Board projection is currently active (user is on plain Desk '책상').
+  h.state.boards.activeProjectionId = null;
+  h.state.agenda.activeAgendaId = 'B';
+  h.state.agenda.activeTitle = '책상';
+  const gate = pendingBoardMember(h, 'A');
+  const pending = local.applyBoardBodyLocally('A', restoreRegion(h, 'A', 2320));
+  assert.equal(h.state.boards.activeProjectionId, null);
+  assert.equal(h.state.agenda.activeAgendaId, 'B');
+  assert.equal(h.state.agenda.activeTitle, '책상');
+  gate.resolve(false);
+  assert.equal(await pending, false);
+  assert.equal(h.state.boards.activeProjectionId, null);
+  assert.equal(h.state.agenda.activeAgendaId, 'B');
+  assert.equal(h.state.agenda.activeTitle, '책상');
+});

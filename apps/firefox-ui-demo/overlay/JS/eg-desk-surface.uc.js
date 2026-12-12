@@ -8397,7 +8397,21 @@
       meta: store?.meta || {},
     };
     if (!writeAgendaStore(nextStore, options)) return false;
-    updateAgendaMetaFromStore(nextStore);
+    // A background write must not turn the stored startup Board into a UI
+    // selection. Refresh saved metadata for the actual projection only; when
+    // no Board projection is active, update savedAgendaIds without reviving a
+    // closed or startup Board's title/current state.
+    if (options && Object.prototype.hasOwnProperty.call(options, 'activeProjection')) {
+      const active = options.activeProjection;
+      if (active) {
+        updateAgendaMetaFromStore({ ...nextStore, activeAgendaId: active.boardId });
+        if (active.title) state.agenda.activeTitle = active.title;
+      } else {
+        state.agenda.savedAgendaIds = Object.keys(nextStore.agendas || {});
+      }
+    } else {
+      updateAgendaMetaFromStore(nextStore);
+    }
     scheduleBoardRailSync();
     return true;
   }
@@ -8999,6 +9013,14 @@
   // Most recently activated Board projections, newest first (this session only).
   const recentBoardProjectionIds = [];
 
+  function bindActiveBoardProjection(projection) {
+    state.boards.activeProjectionId = projection.id;
+    state.agenda.activeAgendaId = projection.boardId;
+    state.agenda.activeTitle = projection.title;
+    state.agenda.dirty = !!projection.dirty;
+    state.agenda.hasSavedState = !!coerceAgendaStore().agendas[projection.boardId];
+  }
+
   function selectBoardProjection(projectionId, { focus = true } = {}) {
     const projection = state.boards.projections[projectionId];
     if (!projection) return false;
@@ -9011,11 +9033,7 @@
       invalidateReviewContext();
     }
     if(typeof jointDesk!=='undefined'&&jointDesk)jointDesk.structure.leave(projection);
-    state.boards.activeProjectionId = projection.id;
-    state.agenda.activeAgendaId = projection.boardId;
-    state.agenda.activeTitle = projection.title;
-    state.agenda.dirty = !!projection.dirty;
-    state.agenda.hasSavedState = !!coerceAgendaStore().agendas[projection.boardId];
+    bindActiveBoardProjection(projection);
     if (typeof BoardAgents !== 'undefined' && typeof BoardAgents?.resolveBoardSwitchAgentContinuity === 'function') {
       const activeThread = typeof getActiveCodexThread === 'function' ? getActiveCodexThread(state.codex) : null;
       // The room may have followed its lead across boards, or been picked directly.
@@ -9986,12 +10004,38 @@
 
   // A conflict never overwrites the stored head; the person chooses what happens next.
   async function syncBoardToStore(boardId, snapshot, title) {
-    const result = await BoardAgentAsk.trackBoardAskLifecycleSave(boardId, () => deskStoreSync().saveBoard(boardId, snapshot, { title }));
-    // Round i (L64): only a save started with the flag on is ever pending here.
-    if (typeof boardDrawPending !== 'undefined' && boardDrawPending.has(boardId)) { const pending = boardDrawPending.get(boardId); boardDrawPending.delete(boardId); boardDrawStoreRejected(boardId, result, pending.prior, pending.options); }
+    // Claim before awaiting: another save (including one without a draw prior) can start meanwhile.
+    let pending;
+    if (typeof boardDrawPending !== 'undefined' && boardDrawPending.has(boardId)) {
+      const entry = boardDrawPending.get(boardId);
+      if (!entry.claimed) { entry.claimed = true; pending = entry; }
+    }
+    let result;
+    try {
+      result = await BoardAgentAsk.trackBoardAskLifecycleSave(boardId, () => deskStoreSync().saveBoard(boardId, snapshot, { title }));
+    } catch {
+      // No acknowledgement is not a content refusal. The local copy remains saved.
+    }
+    const current = !pending || boardDrawPending.get(boardId) === pending;
+    if (pending) {
+      pending.settled = true;
+      if (!current) {
+        pending.refused = !!BoardDraw.storeRejection(result);
+        if (!pending.refused) pending.previous = null;
+      } else {
+        boardDrawPending.delete(boardId);
+        // Skip earlier refused copies. If an earlier save is still in flight, it owns the restored copy again.
+        let base = pending;
+        while (base.previous?.refused) base = base.previous;
+        const prior = base === pending ? base.prior : { ...base.prior, written: snapshot };
+        if (boardDrawStoreRejected(boardId, result, prior, base.options) && base.previous && !base.previous.settled) {
+          boardDrawPending.set(boardId, base.previous);
+        }
+      }
+    }
     syncBoardCanvasExport();
-    if (result.conflict && !BoardAgentAsk.boardAskLifecycleBusy(boardId)) showBoardConflict({ boardId, snapshot, title, headRevision: result.headRevision });
-    else if (result.stored === 'both' && document.getElementById('egd-board-history')?.dataset.boardId === boardId) void loadBoardHistory();
+    if (current && result?.conflict && !BoardAgentAsk.boardAskLifecycleBusy(boardId)) showBoardConflict({ boardId, snapshot, title, headRevision: result.headRevision });
+    else if (result?.stored === 'both' && document.getElementById('egd-board-history')?.dataset.boardId === boardId) void loadBoardHistory();
     return result;
   }
 
@@ -10006,7 +10050,8 @@
     snapshot.agenda = { ...snapshot.agenda, title: name };
     store.agendas[boardId] = snapshot;
     store.meta[boardId] = { ...meta, id: boardId, title: name, createdAt: meta.createdAt || snapshot.savedAt, updatedAt: snapshot.savedAt };
-    if (!writeAgendaStoreAndSync(store)) return false;
+    const activeProjection = state.boards.projections[state.boards.activeProjectionId];
+    if (!writeAgendaStoreAndSync(store, { activeProjection })) return false;
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardId);
     // A reply can arrive between projection deletion and the reopen microtask.
     // Only join an actual pending restore; a closed Board must stay closed.
@@ -10022,12 +10067,21 @@
     restore.result = closing.then(closed => {
       if (!closed) return false;
       const view = currentBoardRestoreView();
+      const { activation, order } = restore.reveal;
       const focus = restore.reveal.canReveal(view);
-      const opened = switchAgenda(boardId, { focus });
-      if (opened) {
+      // Unopposed reveals still follow completion order. A camera-only edit
+      // does not choose a Board, but an older suppressed reveal must not undo
+      // a newer successful activation. A direct Board/room switch always wins.
+      const preserveSelection = activation !== view.activation || (!focus && order < activation.order);
+      const rebind = boardCloseActiveRevision.get(projection) === (state.boardSelectionRevision || 0);
+      const opened = switchAgenda(boardId, { focus, preserveSelection, rebind });
+      if (opened && !preserveSelection) {
         // Another restore can still be waiting on its store reply or its own close.
         // Only this synchronous reselection and reveal belong to the same view.
+        activation.order = Math.max(activation.order, order);
         view.board = state.boardSelectionRevision;
+        view.room = state.codex?.activeThreadId;
+        view.roomRevision = state.boardRoomSelectionRevision;
         if (focus) { view.x = state.panTarget?.x; view.y = state.panTarget?.y; }
       }
       return !!opened;
@@ -10043,9 +10097,12 @@
   function currentBoardRestoreView() {
     const { boardSelectionRevision: board, canvasSelectionRevision: selection, zoomTarget: zoom } = state;
     const { x, y } = state.panTarget || {};
+    const room = state.codex?.activeThreadId, roomRevision = state.boardRoomSelectionRevision;
     const view = boardRestoreView;
-    if (!view || view.board !== board || view.selection !== selection || view.zoom !== zoom || view.x !== x || view.y !== y) {
-      boardRestoreView = { board, selection, zoom, x, y };
+    const switched = !view || view.board !== board || view.room !== room || view.roomRevision !== roomRevision;
+    if (switched || view.selection !== selection || view.zoom !== zoom || view.x !== x || view.y !== y) {
+      boardRestoreView = { board, room, roomRevision, selection, zoom, x, y,
+        activation: switched ? { order: 0 } : view.activation };
     }
     return boardRestoreView;
   }
@@ -10057,7 +10114,7 @@
     const canReveal = current => current === view && !following && !state.agentCameraFollow?.isFollowing?.()
       && state.cameraFollowRevision === cameraFollowRevision
       && state.canvasUserCameraRevision === canvasUserCameraRevision;
-    return { order: ++boardRevealOrder, canReveal };
+    return { order: ++boardRevealOrder, activation: view.activation, canReveal };
   }
 
   // '다른 곳에서 바뀌었습니다': [최신 보기] then [최신 버전으로 열기], or [내 것으로 새 버전 저장].
@@ -10492,8 +10549,13 @@
     syncRestoredMemoReferences(projection.members.map(member => document.getElementById(member.viewId))
       .filter(view => view?.dataset.projectionId === projection.id));
     const region = refreshBoardRegion(projection);
-    const focus = options.focus !== false;
-    selectBoardProjection(projection.id, { focus });
+    const focus = options.focus !== false && !options.preserveSelection;
+    if (options.preserveSelection) {
+      // Closing the user's current Board removed its projection, not their
+      // choice of room. Rebind the replacement without a thread transition.
+      if (options.rebind && !state.boards.activeProjectionId) bindActiveBoardProjection(projection);
+      syncViewportAgendaRail();
+    } else selectBoardProjection(projection.id, { focus });
     if (focus) {
       // A region already in view keeps the camera; otherwise the camera moves just enough.
       const settleBoardZoom = state.agentCameraFollow?.isFollowing?.() !== true;
@@ -10501,7 +10563,8 @@
         { pan: state.panTarget, zoom: state.zoomTarget }), { immediate: true, settleBoardZoom });
     }
     // Round i (L64): opening a Board also opens its direct child Boards where they were drawn (one step; the view is a cut, not the whole tree).
-    if (state.codex?.boardDrawUi === true && !options.boardDrawChild && !options.jointAccess) boardDrawOpenChildren(projection);
+    if (options.preserveSelection && state.codex?.boardDrawUi === true && !options.boardDrawChild && !options.jointAccess) boardDrawOpenChildren(projection, true);
+    else if (state.codex?.boardDrawUi === true && !options.boardDrawChild && !options.jointAccess) boardDrawOpenChildren(projection);
     scheduleDeskSessionSave();
     return projection;
   }
@@ -10785,10 +10848,21 @@
     const raw = serializeAgendaSnapshot(options);
     const snapshot = safeLocalBoardSnapshot(raw);
     if (!snapshot) { boardNotice('저장할 보드를 선택하거나 새 보드의 포함 범위를 지정하세요.'); return null; }
-    const store = coerceAgendaStore();
+    const previous = coerceAgendaStore();
     const agendaId = snapshot.agenda.id;
-    // Round i (L64): what this save replaces, kept only with the flag on so a refused save can be put back.
-    if (state.codex?.boardDrawUi === true) boardDrawPending.set(agendaId, { prior: boardDrawPriorState(store, agendaId), options });
+    // Publish only after the local write succeeds. A failed retry must not displace the older request.
+    function rememberSave(store) {
+      const older = state.codex?.boardDrawUi === true && boardDrawPending.get(agendaId);
+      if (state.codex?.boardDrawUi === true) boardDrawPending.set(agendaId, { prior: boardDrawPriorState(store, agendaId), options });
+      else {
+        if (typeof boardDrawPending !== 'undefined') boardDrawPending.delete(agendaId);
+        return;
+      }
+      const entry = boardDrawPending.get(agendaId);
+      entry.prior.written = snapshot;
+      if (older && JSON.stringify(older.prior.written) === JSON.stringify(entry.prior.snapshot)) entry.previous = older;
+    }
+    const store = { ...previous, agendas: { ...previous.agendas }, meta: { ...previous.meta } };
     store.activeAgendaId = agendaId;
     store.agendas[agendaId] = snapshot;
     store.meta[agendaId] = {
@@ -10802,7 +10876,7 @@
       ...(store.meta[agendaId]?.archivedAt ? { archivedAt: store.meta[agendaId].archivedAt } : {}),
     };
     if (!writeAgendaStoreAndSync(store)) return null;
-    // The preference value is saved; a ready Desk store also keeps it as a new Board version.
+    rememberSave(previous);
     void syncBoardToStore(agendaId, snapshot, store.meta[agendaId].title);
     const projection = !Array.isArray(options.memberIds) && state.boards.projections[options.projectionId || state.boards.activeProjectionId];
     if (projection) {
@@ -10862,6 +10936,7 @@
   // A restore may join a close already in flight. Share the automatic release
   // with every waiter on this projection, never with a later reopen of its ID.
   const boardCloseSelectionRevision = new WeakMap();
+  const boardCloseActiveRevision = new WeakMap();
   function completeAgendaClose(options = {}) {
     const projectionId = options.projectionId || state.boards.activeProjectionId;
     if (boardCloseInFlight.has(projectionId)) return boardCloseInFlight.get(projectionId);
@@ -10905,11 +10980,15 @@
     }
     document.getElementById(projection.id)?._disposeBoardCanvasExport?.();
     document.getElementById(projection.id)?.remove();
+    // The user may have switched while a member was closing. Capture the
+    // live projection here, before deleting it or syncing the stored ID.
+    const activeProjection = state.boards.projections[state.boards.activeProjectionId];
     delete state.boards.projections[projection.id];
     syncAllDeskWindowBoardMetadata();
     boardCloseRequests.delete(projection.id);
-    markAgendaClosed(projection.boardId);
+    markAgendaClosed(projection.boardId, activeProjection);
     if (state.boards.activeProjectionId === projection.id) {
+      boardCloseActiveRevision.set(projection, state.boardSelectionRevision || 0);
       state.boards.activeProjectionId = null;
       state.agenda.activeTitle = '책상';
       state.agenda.dirty = false;
@@ -11034,14 +11113,15 @@
     return writeAgendaStoreAndSync(store);
   }
 
-  function markAgendaClosed(agendaId = state.agenda.activeAgendaId) {
+  function markAgendaClosed(agendaId = state.agenda.activeAgendaId, activeProjection) {
     if (!agendaId) return false;
     const store = coerceAgendaStore();
     if (!store.agendas?.[agendaId] && !store.meta?.[agendaId]) return false;
-    const meta = ensureAgendaMeta(store, agendaId, { title: currentViewportAgendaLabel() });
+    // The viewport may already show a different Board or the empty Desk.
+    const meta = ensureAgendaMeta(store, agendaId, { title: store.meta[agendaId]?.title });
     meta.closedAt = Date.now();
     meta.updatedAt = Math.max(meta.updatedAt || 0, meta.closedAt);
-    return writeAgendaStoreAndSync(store);
+    return writeAgendaStoreAndSync(store, { activeProjection });
   }
 
   function renameAgenda(agendaId, nextTitle) {
@@ -12976,15 +13056,16 @@
     return true;
   }
 
-  const boardDrawPending = new Map(); // board id -> { prior, options } of the save now on its way to the Desk store (flag on only)
-  function boardDrawOpenChildren(parent) {
+  const boardDrawPending = new Map(); // board id -> newest locally saved request (flag on only)
+  function boardDrawOpenChildren(parent, preserveSelection = false) {
     boardDrawListCache.at = 0;
     const store = coerceAgendaStore();
     const open = Object.values(state.boards.projections).map(p => p.boardId);
     for (const id of BoardDraw.directChildBoardIds(boardDrawBoardList(), parent.boardId, { open })) {
-      if (store.agendas?.[id]) openBoardSnapshot(store.agendas[id], { focus: false, boardDrawChild: true });
+      if (store.agendas?.[id]) openBoardSnapshot(store.agendas[id], { focus: false, boardDrawChild: true,
+        ...(preserveSelection ? { preserveSelection } : {}) });
     }
-    selectBoardProjection(parent.id, { focus: false });
+    if (!preserveSelection) selectBoardProjection(parent.id, { focus: false });
   }
 
   function boardDrawPriorState(store, agendaId) {
@@ -12998,11 +13079,17 @@
   function boardDrawStoreRejected(agendaId, result, prior, options = {}) {
     if (!BoardDraw.storeRejection(result)) return false;
     const store = coerceAgendaStore();
+    // Preferences deserialize to fresh objects. A rename, removal or another writer may have replaced this copy.
+    if (prior.written && JSON.stringify(store.agendas[agendaId]) !== JSON.stringify(prior.written)) return false;
+    const projection = Object.values(state.boards.projections).find(item => item.boardId === agendaId);
+    const active = state.boards.projections[state.boards.activeProjectionId];
     if (prior.snapshot) { store.agendas[agendaId] = prior.snapshot; store.meta[agendaId] = prior.meta; }
     else { delete store.agendas[agendaId]; delete store.meta[agendaId]; }
-    store.activeAgendaId = prior.activeAgendaId;
-    writeAgendaStoreAndSync(store);
-    const projection = Object.values(state.boards.projections).find(item => item.boardId === agendaId);
+    // Writing preferences also updates the active agenda. A newer selection can exist only in memory.
+    const selectedId = active?.boardId || state.agenda.activeAgendaId;
+    if (selectedId && selectedId !== agendaId) store.activeAgendaId = selectedId;
+    else if (store.activeAgendaId === agendaId && (!prior.snapshot || !active)) store.activeAgendaId = prior.activeAgendaId;
+    if (!writeAgendaStoreAndSync(store)) { boardNotice(BoardDraw.BOARD_DRAW_TEXT.saveFailed); return false; }
     if (!prior.snapshot) {
       if (projection) {
         for (const viewId of projection.members.map(member => member.viewId)) {
@@ -13015,10 +13102,13 @@
         delete state.boards.projections[projection.id];
         document.getElementById(projection.id)?.remove();
       }
-      if (prior.activeProjectionId && state.boards.projections[prior.activeProjectionId]) selectBoardProjection(prior.activeProjectionId, { focus: false });
-      else { state.boards.activeProjectionId = null; state.agenda.dirty = false; }
+      if (projection && active === projection) {
+        if (prior.activeProjectionId && state.boards.projections[prior.activeProjectionId]) selectBoardProjection(prior.activeProjectionId, { focus: false });
+        else { state.boards.activeProjectionId = null; state.agenda.dirty = false; }
+      }
     } else if (projection) {
-      projection.dirty = true; state.agenda.dirty = true;
+      projection.dirty = true;
+      if (active === projection) state.agenda.dirty = true;
       refreshBoardRegion(projection);
     }
     syncViewportAgendaRail();
@@ -37770,6 +37860,9 @@
         if (!threadId) return;
         const previousActiveThreadId = state.codex.activeThreadId;
         if (!setActiveThread(threadId)) return;
+        // Opening the activity panel also advances activityRoomGeneration,
+        // but only a real room switch supersedes a pending Board activation.
+        if (previousActiveThreadId !== threadId) state.boardRoomSelectionRevision = (state.boardRoomSelectionRevision || 0) + 1;
         if (previousActiveThreadId && previousActiveThreadId !== threadId
             && typeof quietSuggestRetryOn === 'function' && quietSuggestRetryOn()
             && typeof quietSuggestRetryCancelThread === 'function') {

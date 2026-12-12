@@ -387,8 +387,10 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   const status = { mode: 'unknown', generation: null, lastSavedAt: null, lastError: null, imported: null };
   const heads = new Map();
   const noticed = new Set();
-  let available = false, handshake = null, lastHandshakeAt = -Infinity, lastLayout = null;
-  let inFlight = null, queued = null;
+  let available = false, lastHandshakeAt = -Infinity, lastLayout = null;
+  // A reconnect can report the same Desk generation but owns different pending work.
+  const newConnection = () => ({ boardSaves: new Map() });
+  let connection = newConnection();
   // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
   const notice413Option = arguments[0]?.notice413 === true;
   let notice413Enabled = notice413Option;
@@ -396,6 +398,10 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   // EGD-DESK-AUTOSAVE-413-NOTICE-END
   const snapshot = () => ({ ...status, ready: status.mode === 'ready', knownBoards: heads.size });
   const set = patch => {
+    if (patch.mode === 'offline' || patch.mode === 'unavailable') {
+      connection.closed = patch.mode;
+      connection = newConnection();
+    }
     Object.assign(status, patch);
     try { onChange(snapshot()); } catch { /* A screen listener never breaks saving. */ }
   };
@@ -416,16 +422,23 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   const ready = () => status.mode === 'ready';
   const notReady = () => ({ stored: 'prefs', mode: status.mode });
 
+  function rememberHead(owner, boardId, head) {
+    if (owner === connection && Number.isSafeInteger(head) && head > (heads.get(boardId) ?? -Infinity)) {
+      heads.set(boardId, head);
+    }
+  }
+
   function fallback(response) {
     const mode = response.status === 503 || response.status === 404 ? 'unavailable' : 'offline';
     set({ mode, lastError: codeOf(response) });
     return { ready: false, mode };
   }
 
-  async function connectStore() {
+  async function connectStore(owner) {
     lastHandshakeAt = now();
     set({ mode: 'connecting' });
     let current = await call('GET', '/v1/desk/current');
+    if (owner !== connection) return { ready: false, mode: owner.closed };
     if (!ok(current)) return fallback(current);
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     if (notice413Enabled && current.body?.generation == null && current.body?.lastImport == null) {
@@ -437,6 +450,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       const prepared = deskImportBody({ rawDesk: readRawDesk(), agendaStore: readAgendaStore() });
       if (prepared) {
         const imported = await call('POST', '/v1/desk/import', prepared.body, { timeoutMs: importTimeoutMs });
+        if (owner !== connection) return { ready: false, mode: owner.closed };
         if (!ok(imported)) {
           if (unreachable(imported)) return fallback(imported);
           // 413, 400 (unreadable, private field) or a Board limit: keep preferences only.
@@ -447,14 +461,16 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
         status.imported = { desk: imported.body?.desk?.status || null, boards: (imported.body?.boards || []).map(board => board.status) };
         if (prepared.skippedBoards > 0) notice('import-skipped', DESK_STORE_NOTICES.importSkipped(prepared.skippedBoards));
         current = await call('GET', '/v1/desk/current');
+        if (owner !== connection) return { ready: false, mode: owner.closed };
         if (!ok(current)) return fallback(current);
       }
     }
     const boards = await call('GET', '/v1/boards');
+    if (owner !== connection) return { ready: false, mode: owner.closed };
     if (!ok(boards)) return fallback(boards);
     heads.clear();
     for (const board of boards.body?.boards || []) {
-      if (DESK_STORE_BOARD_ID.test(board?.boardId) && Number.isSafeInteger(board.headRevision)) heads.set(board.boardId, board.headRevision);
+      if (DESK_STORE_BOARD_ID.test(board?.boardId)) rememberHead(owner, board.boardId, board.headRevision);
     }
     lastLayout = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
@@ -478,8 +494,9 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     }
     if (ready()) return Promise.resolve({ ready: true, mode: 'ready', connected: false });
     if (status.mode === 'import-failed') return Promise.resolve({ ready: false, mode: 'import-failed' });
-    if (!handshake) handshake = connectStore().finally(() => { handshake = null; });
-    return handshake;
+    const owner = connection;
+    if (!owner.handshake) owner.handshake = connectStore(owner).finally(() => { owner.handshake = null; });
+    return owner.handshake;
   }
 
   /** The bridge connection dropped: preferences only until the next handshake. */
@@ -489,6 +506,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   async function sendDesk(state, { reason = 'autosave' } = {}) {
     if (!ready()) return notReady();
+    const owner = connection;
     const safe = storeSafeCopy(state);
     const layout = deskLayoutKey(safe);
     if (reason === 'autosave' && layout === lastLayout) return { stored: 'prefs', skipped: 'same-layout' };
@@ -503,11 +521,12 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     }
     // EGD-DESK-AUTOSAVE-413-NOTICE-END
     let response = await call('PUT', '/v1/desk/current', body, { timeoutMs: saveTimeoutMs });
-    if (response.status === 409 && response.body?.code === 'DESK_GENERATION_CONFLICT') {
+    if (owner === connection && response.status === 409 && response.body?.code === 'DESK_GENERATION_CONFLICT') {
       // This window owns the Desk; the overwritten generation stays in the journal.
       response = await call('PUT', '/v1/desk/current', { ...body, parentGeneration: response.body.generation ?? null }, { timeoutMs: saveTimeoutMs });
     }
     if (ok(response)) {
+      if (owner !== connection) return { stored: 'both', generation: response.body?.generation ?? body.parentGeneration, unchanged: response.body?.unchanged === true };
       lastLayout = layout;
       // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
       if (notice413Enabled) {
@@ -521,14 +540,15 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       return { stored: 'both', generation: status.generation, unchanged: response.body?.unchanged === true };
     }
     if (unreachable(response)) {
-      set({ mode: 'offline', lastError: codeOf(response) });
+      if (owner === connection) set({ mode: 'offline', lastError: codeOf(response) });
       return { stored: 'prefs', offline: true };
     }
     const code = codeOf(response);
     if (response.status === 409) {
-      set({ generation: response.body?.generation ?? status.generation, lastError: code });
+      if (owner === connection) set({ generation: response.body?.generation ?? status.generation, lastError: code });
       return { stored: 'prefs', conflict: true };
     }
+    if (owner !== connection) return { stored: 'prefs', error: code };
     set({ lastError: code });
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     if (notice413Enabled && response.status === 413) {
@@ -551,36 +571,40 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
    * time; while one is out, only the newest waiting Desk is sent next.
    */
   async function saveDesk(state, options = {}) {
-    if (!ready() && available && status.mode === 'offline' && !handshake && now() - lastHandshakeAt >= retryAfterMs) {
+    const owner = connection;
+    if (!ready() && available && status.mode === 'offline' && !owner.handshake && now() - lastHandshakeAt >= retryAfterMs) {
       await observeBridge({ deskStorageReady: true });
+      if (owner !== connection) return { stored: 'prefs', mode: owner.closed };
     }
     if (!ready()) return notReady();
-    if (!inFlight) {
-      inFlight = sendDesk(state, options)
+    if (!owner.inFlight) {
+      owner.inFlight = sendDesk(state, options)
         .catch(() => ({ stored: 'prefs', error: 'DESK_STATE_UNREADABLE' }))
-        .finally(() => { inFlight = null; });
-      return inFlight;
+        .finally(() => { owner.inFlight = null; });
+      return owner.inFlight;
     }
-    if (queued) {
-      queued.state = state;
-      queued.options = options;
-      return queued.promise;
+    if (owner.queued) {
+      owner.queued.state = state;
+      owner.queued.options = options;
+      return owner.queued.promise;
     }
     const next = { state, options };
-    next.promise = inFlight.then(() => {
-      queued = null;
+    next.promise = owner.inFlight.then(() => {
+      owner.queued = null;
+      if (owner !== connection) return { stored: 'prefs', mode: owner.closed };
       return saveDesk(next.state, next.options);
     });
-    queued = next;
+    owner.queued = next;
     return next.promise;
   }
 
   const generationsPath = before => `/v1/desk/generations?limit=50${Number.isSafeInteger(before) ? `&before=${before}` : ''}`;
   async function generations({ before } = {}) {
     if (!ready()) return { unavailable: true, rows: [] };
+    const owner = connection;
     const response = await call('GET', generationsPath(before));
     if (!ok(response)) {
-      if (unreachable(response)) markOffline();
+      if (owner === connection && unreachable(response)) markOffline();
       return { error: codeOf(response), rows: [] };
     }
     return { ...response.body, rows: deskGenerationRows(response.body) };
@@ -599,32 +623,37 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   /** Publish an earlier generation as a new one (reason restore) and return the Desk to draw. */
   async function restoreGeneration(id) {
     if (!ready()) return { unavailable: true };
+    const owner = connection;
     const response = await call('POST', '/v1/desk/restore', { generation: id, parentGeneration: status.generation });
     if (response.status === 404) return { missing: true };
     if (response.status === 409) {
-      set({ generation: response.body?.generation ?? status.generation });
+      if (owner === connection) set({ generation: response.body?.generation ?? status.generation });
       return { conflict: true };
     }
     if (!ok(response)) return { error: codeOf(response) };
+    if (owner !== connection) return { unavailable: true };
     const current = await call('GET', '/v1/desk/current');
     if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
     const state = hydrateCompactedDeskSnapshot(current.body.state);
     if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
+    const result = { restored: true, generation: current.body.generation, unchanged: response.body?.unchanged === true, state };
+    if (owner !== connection) return result;
     lastLayout = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     lastTooLargeKey = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-END
     set({ generation: current.body.generation, lastSavedAt: now() });
-    return { restored: true, generation: current.body.generation, unchanged: response.body?.unchanged === true, state };
+    return result;
   }
 
   async function putBoard(boardId, body, title, expectedRevision) {
+    const owner = connection;
     const name = storeTitle(title);
     const payload = { body: storeSafeCopy(body), expectedRevision, ...(name ? { title: name } : {}) };
     const response = await call('PUT', `/v1/boards/${encodeURIComponent(boardId)}`, payload, { timeoutMs: saveTimeoutMs });
     if (ok(response)) {
       const head = response.body?.board?.headRevision ?? response.body?.revision;
-      if (Number.isSafeInteger(head)) heads.set(boardId, head);
+      rememberHead(owner, boardId, head);
       return { stored: 'both', revision: response.body?.revision ?? null, headRevision: head ?? null,
         unchanged: response.body?.unchanged === true, boardCreated: response.body?.boardCreated === true };
     }
@@ -632,9 +661,10 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       return { stored: 'prefs', conflict: true, headRevision: response.body.headRevision ?? null };
     }
     if (unreachable(response)) {
-      set({ mode: 'offline', lastError: codeOf(response) });
+      if (owner === connection) set({ mode: 'offline', lastError: codeOf(response) });
       return { stored: 'prefs', offline: true };
     }
+    if (owner !== connection) return { stored: 'prefs', error: codeOf(response) };
     set({ lastError: codeOf(response) });
     notice(`board-failed:${codeOf(response)}`, DESK_STORE_NOTICES.boardFailed);
     return { stored: 'prefs', error: codeOf(response) };
@@ -647,8 +677,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     try { return await putBoard(boardId, body, title, heads.has(boardId) ? heads.get(boardId) : null); }
     catch { return { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }; }
   }
-  const boardSaves = new Map();
   function saveBoard(boardId, body, options = {}) {
+    const { boardSaves } = connection;
     const pending = sendBoard(boardId, body, options);
     boardSaves.set(boardId, pending);
     void pending.then(() => { if (boardSaves.get(boardId) === pending) boardSaves.delete(boardId); });
@@ -656,7 +686,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   }
   /** RT-03: the newest save of this Board still on its way (null when none), so an export waits for it. */
   function pendingBoardSave(boardId) {
-    return boardSaves.get(boardId) || null;
+    return connection.boardSaves.get(boardId) || null;
   }
 
   /** After a conflict the person chose to keep theirs: a new version on top of the latest head. */
@@ -686,11 +716,12 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   async function boardRevisions(boardId, { before } = {}) {
     if (!ready()) return { unavailable: true, rows: [] };
+    const owner = connection;
     const query = `limit=50${Number.isSafeInteger(before) ? `&before=${before}` : ''}`;
     const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}/revisions?${query}`);
     if (response.status === 404) return { missing: true, rows: [], revisions: [], headRevision: null };
     if (!ok(response)) return { error: codeOf(response), rows: [] };
-    if (Number.isSafeInteger(response.body?.headRevision)) heads.set(boardId, response.body.headRevision);
+    rememberHead(owner, boardId, response.body?.headRevision);
     return { ...response.body, rows: boardRevisionRows(response.body) };
   }
 
@@ -705,16 +736,17 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   /** Publish an earlier version as a new version; the head moves forward, never back. */
   async function revertBoard(boardId, revision) {
     if (!ready()) return { unavailable: true };
+    const owner = connection;
     const expected = heads.get(boardId);
     const response = await call('POST', `/v1/boards/${encodeURIComponent(boardId)}/revert`,
       { revision, ...(Number.isSafeInteger(expected) ? { expectedRevision: expected } : {}) });
     if (response.status === 409 && response.body?.code === 'BOARD_REVISION_CONFLICT') {
-      if (Number.isSafeInteger(response.body.headRevision)) heads.set(boardId, response.body.headRevision);
+      rememberHead(owner, boardId, response.body.headRevision);
       return { conflict: true, headRevision: response.body.headRevision ?? null };
     }
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };
-    if (Number.isSafeInteger(response.body?.revision)) heads.set(boardId, response.body.revision);
+    rememberHead(owner, boardId, response.body?.revision);
     return { reverted: true, revision: response.body?.revision ?? null, revertedFrom: response.body?.revertedFrom ?? null,
       unchanged: response.body?.unchanged === true };
   }
@@ -726,24 +758,29 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
    */
   async function reloadAfterImport({ desk = true } = {}) {
     if (!ready()) return { unavailable: true };
+    const owner = connection;
+    let generation = status.generation;
     let state = null;
     if (desk) {
       const current = await call('GET', '/v1/desk/current');
       if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
       state = hydrateCompactedDeskSnapshot(current.body.state);
       if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
+      if (owner !== connection) return { unavailable: true };
       lastLayout = null;
       // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
       lastTooLargeKey = null;
       // EGD-DESK-AUTOSAVE-413-NOTICE-END
-      set({ generation: current.body.generation ?? status.generation, lastSavedAt: now() });
+      generation = current.body.generation ?? status.generation;
+      set({ generation, lastSavedAt: now() });
     }
+    if (owner !== connection) return { unavailable: true };
     const boards = await call('GET', '/v1/boards');
     if (!ok(boards)) return { error: codeOf(boards), state };
     for (const board of boards.body?.boards || []) {
-      if (DESK_STORE_BOARD_ID.test(board?.boardId) && Number.isSafeInteger(board.headRevision)) heads.set(board.boardId, board.headRevision);
+      if (DESK_STORE_BOARD_ID.test(board?.boardId)) rememberHead(owner, board.boardId, board.headRevision);
     }
-    return { reloaded: true, state, generation: status.generation };
+    return { reloaded: true, state, generation: owner === connection ? status.generation : generation };
   }
 
   return {

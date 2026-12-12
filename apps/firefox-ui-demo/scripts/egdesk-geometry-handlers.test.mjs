@@ -127,3 +127,140 @@ test('group depth is capped; valid deep graph round-trips with separate group an
   assert.equal(move.length, depth + 1);
   assert.equal(move.length, new Set(move).size);
 });
+
+function boardRequests() {
+  let sent = Promise.withResolvers();
+  const pending = [], notices = [];
+  const sync = RecoveryState.createDeskStoreSync({
+    onNotice: message => notices.push(message),
+    request(method, path, body) {
+      const reply = Promise.withResolvers();
+      sent.resolve();
+      sent = Promise.withResolvers();
+      pending.push({ route: `${method} ${path}`, body, ...reply });
+      return reply.promise;
+    },
+  });
+  const take = route => {
+    const request = pending.shift();
+    assert.equal(request?.route, route);
+    return request;
+  };
+  const next = async route => {
+    if (!pending.length) await sent.promise;
+    return take(route);
+  };
+  const observe = () => sync.observeBridge({ deskStorageReady: true });
+  const connect = async headRevision => {
+    const connecting = observe();
+    take('GET /v1/desk/current').resolve({ status: 200, body: { generation: 1 } });
+    const boards = [{ boardId: 'B', headRevision: 70 }];
+    if (headRevision != null) boards.push({ boardId: 'A', headRevision });
+    (await next('GET /v1/boards')).resolve({ status: 200, body: { boards } });
+    assert.equal((await connecting).connected, true);
+  };
+  return { sync, notices, pending, take, next, observe, connect };
+}
+
+test('Board head: late pages and import lists cannot lower the next save or revert', async () => {
+  const { sync, connect, take } = boardRequests();
+  await connect(4);
+  const history = sync.boardRevisions('A', { before: 3 });
+  const page = take('GET /v1/boards/A/revisions?limit=50&before=3');
+  const reload = sync.reloadAfterImport({ desk: false });
+  const list = take('GET /v1/boards');
+  const save = sync.saveBoard('A', {});
+  const put = take('PUT /v1/boards/A');
+  assert.equal(put.body.expectedRevision, 4);
+  put.resolve({ status: 200, body: { revision: 5 } });
+  assert.equal((await save).headRevision, 5);
+  page.resolve({ status: 200, body: { headRevision: 4, revisions: [{ revision: 2 }] } });
+  assert.equal((await history).headRevision, 4);
+  assert.equal(sync.knownHead('A'), 5);
+  list.resolve({ status: 200, body: { boards: [{ boardId: 'A', headRevision: 4 }, { boardId: 'B', headRevision: 71 }] } });
+  assert.equal((await reload).reloaded, true);
+  assert.equal(sync.knownHead('B'), 71);
+  const revert = sync.revertBoard('A', 2);
+  const post = take('POST /v1/boards/A/revert');
+  assert.deepEqual(post.body, { revision: 2, expectedRevision: 5 });
+  post.resolve({ status: 409, body: { code: 'BOARD_REVISION_CONFLICT', headRevision: 6 } });
+  assert.deepEqual(await revert, { conflict: true, headRevision: 6 });
+  const next = sync.saveBoard('A', {});
+  const follow = take('PUT /v1/boards/A');
+  assert.equal(follow.body.expectedRevision, 6);
+  follow.resolve({ status: 409, body: { code: 'BOARD_REVISION_CONFLICT', headRevision: 9 } });
+  assert.equal((await next).headRevision, 9);
+  assert.equal(sync.knownHead('A'), 6);
+});
+
+test('Board head: late writes keep their own results without replacing newer history', async () => {
+  const { sync, connect, take } = boardRequests();
+  await connect(4);
+  const save = sync.saveBoard('A', {}), put = take('PUT /v1/boards/A');
+  const explicit = sync.saveBoardAsNewVersion('A', {}, { headRevision: 5 });
+  const chosen = take('PUT /v1/boards/A');
+  assert.equal(chosen.body.expectedRevision, 5);
+  const revert = sync.revertBoard('A', 2), post = take('POST /v1/boards/A/revert');
+  const conflict = sync.revertBoard('A', 1), stale = take('POST /v1/boards/A/revert');
+  const history = sync.boardRevisions('A');
+  take('GET /v1/boards/A/revisions?limit=50').resolve({ status: 200, body: { headRevision: 7 } });
+  await history;
+  put.resolve({ status: 200, body: { revision: 4, unchanged: true } });
+  assert.equal((await save).unchanged, true);
+  chosen.resolve({ status: 200, body: { revision: 6 } });
+  assert.equal((await explicit).headRevision, 6);
+  post.resolve({ status: 200, body: { revision: 5, revertedFrom: 2 } });
+  assert.equal((await revert).revision, 5);
+  stale.resolve({ status: 409, body: { code: 'BOARD_REVISION_CONFLICT', headRevision: 5 } });
+  assert.deepEqual(await conflict, { conflict: true, headRevision: 5 });
+  assert.equal(sync.knownHead('A'), 7);
+});
+
+test('Board head: a new connection accepts lower or absent heads and ignores old save outcomes', async () => {
+  const { sync, connect, take, notices } = boardRequests();
+  await connect(4);
+  const save = sync.saveBoard('A', {}), old = take('PUT /v1/boards/A');
+  const error = sync.saveBoard('A', {}), bad = take('PUT /v1/boards/A');
+  const lost = sync.saveBoard('B', {}), reject = take('PUT /v1/boards/B');
+  sync.markOffline();
+  await connect(2);
+  const active = sync.saveBoard('A', {}), put = take('PUT /v1/boards/A');
+  assert.equal(put.body.expectedRevision, 2);
+  const before = sync.status();
+  old.resolve({ status: 200, body: { revision: 5 } });
+  bad.resolve({ status: 400, body: { code: 'INVALID' } });
+  reject.reject(new Error('offline'));
+  assert.equal((await save).revision, 5);
+  assert.equal((await error).error, 'INVALID');
+  assert.equal((await lost).offline, true);
+  assert.equal(sync.pendingBoardSave('A'), active);
+  assert.deepEqual(sync.status(), before);
+  assert.deepEqual(notices, []);
+  assert.equal(sync.knownHead('A'), 2);
+  put.resolve({ status: 200, body: { revision: 3 } });
+  await active;
+  await sync.observeBridge(null);
+  await connect(null);
+  assert.equal(sync.knownHead('A'), null);
+});
+
+test('Board head: obsolete handshake cannot publish ready or clear a replacement handshake', async () => {
+  const { sync, observe, take, next, pending } = boardRequests();
+  const old = observe(), current = take('GET /v1/desk/current');
+  await sync.observeBridge(null);
+  const fresh = observe();
+  assert.notEqual(fresh, old);
+  const replacement = take('GET /v1/desk/current');
+  current.resolve({ status: 200, body: { generation: 1 } });
+  assert.equal((await old).ready, false);
+  assert.equal(sync.status().mode, 'connecting');
+  assert.equal(observe(), fresh);
+  assert.equal(pending.length, 0);
+  replacement.resolve({ status: 200, body: { generation: 1 } });
+  const list = await next('GET /v1/boards');
+  sync.markOffline();
+  list.resolve({ status: 200, body: { boards: [{ boardId: 'A', headRevision: 8 }] } });
+  assert.equal((await fresh).ready, false);
+  assert.equal(sync.status().mode, 'offline');
+  assert.equal(sync.knownHead('A'), null);
+});

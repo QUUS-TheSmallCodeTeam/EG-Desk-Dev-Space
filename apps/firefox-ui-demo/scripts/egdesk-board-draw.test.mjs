@@ -487,3 +487,141 @@ test('round j review of round i: a drawn region stands its head above the drawn 
   assert.deepEqual(run({ boardAgentsUi: true }, { boardAgents: true }), { out: { boardAgentsUi: true }, synced: 0 })
   assert.deepEqual(run({}, {}), { out: { boardAgentsUi: false }, synced: 0 })
 })
+
+// Ordinary Board saves: run the real local write boundary and resolve store requests in either order.
+function boardSaveWorld() {
+  const snapshot = (id, title) => ({ agenda: { id, title }, savedAt: 10, cards: [] });
+  const projections = {}, pending = new Map(), requests = [], conflicts = [], notices = [];
+  let store = { activeAgendaId: 'a', agendas: {}, meta: {} }, writable = true;
+  for (const id of ['a', 'b']) {
+    store.agendas[id] = snapshot(id, `${id}0`);
+    store.meta[id] = { title: `${id}0` };
+    projections[id] = { id, boardId: id, members: [], dirty: false };
+  }
+  const state = { codex: { boardDrawUi: true }, boards: { activeProjectionId: 'a', projections },
+    agenda: { activeAgendaId: 'a', dirty: false }, boardSelectionRevision: 0 };
+  const select = id => {
+    if (state.boards.activeProjectionId !== id) state.boardSelectionRevision++;
+    state.boards.activeProjectionId = state.agenda.activeAgendaId = id;
+    state.agenda.dirty = projections[id].dirty;
+  };
+  const env = {
+    state, boardDrawPending: pending, BoardDraw: Draw, cloneJson: structuredClone,
+    serializeAgendaSnapshot: o => snapshot(o.projectionId, o.title), safeLocalBoardSnapshot: s => s,
+    coerceAgendaStore: () => structuredClone(store), writeAgendaStoreAndSync(next) {
+      if (!writable) return false;
+      store = structuredClone(next);
+      state.agenda.activeAgendaId = store.activeAgendaId;
+      return true;
+    },
+    BoardAgentAsk: { trackBoardAskLifecycleSave: (_id, run) => run(), boardAskLifecycleBusy: () => false },
+    deskStoreSync: () => ({ saveBoard: (id, body) => new Promise(resolve => requests.push({ id, body, resolve })) }),
+    selectBoardProjection: select, syncViewportAgendaRail() {}, scheduleDeskSessionSave() {}, refreshBoardRegion() {},
+    syncBoardCanvasExport() {}, showBoardConflict: c => conflicts.push(c), boardNotice: m => notices.push(m),
+    document: { getElementById: () => null },
+  };
+  const save = compile(['saveCurrentAgendaState', 'boardDrawPriorState', 'syncBoardToStore', 'boardDrawStoreRejected'],
+    'saveCurrentAgendaState', env);
+  return { state, pending, requests, projections, conflicts, notices, select, store: () => store,
+    save(id, title, ok = true) { writable = ok; try { return save({ projectionId: id, title }); } finally { writable = true; } },
+    async reply(i, result) { requests[i].resolve(result); await Promise.resolve(); },
+  };
+}
+
+const refusedSave = { stored: 'prefs', error: 'BOARD_DEPTH_LIMIT' };
+const acceptedSave = { stored: 'both', revision: 2 };
+
+test('a failed local write starts no store request and cannot displace an earlier pending save', async () => {
+  const w = boardSaveWorld();
+  assert.equal(w.save('a', 'a1', false), null);
+  assert.equal(w.requests.length, 0);
+  assert.equal(w.pending.size, 0);
+  w.save('a', 'a1');
+  const first = w.pending.get('a');
+  assert.equal(w.save('a', 'a2', false), null);
+  assert.equal(w.pending.get('a'), first);
+  assert.equal(w.requests.length, 1);
+  await w.reply(0, refusedSave);
+  assert.equal(w.store().meta.a.title, 'a0');
+  assert.equal(w.pending.size, 0);
+});
+
+for (const first of [refusedSave, acceptedSave]) {
+  test(`an earlier ${first.stored} reply cannot settle the newer save or consume its prior`, async () => {
+    const w = boardSaveWorld();
+    w.save('a', 'a1'); w.save('a', 'a2');
+    const second = w.pending.get('a');
+    await w.reply(0, first);
+    assert.equal(w.store().agendas.a.agenda.title, 'a2');
+    assert.equal(w.pending.get('a'), second);
+    assert.equal(w.notices.length, 0);
+    await w.reply(1, first === refusedSave ? acceptedSave : refusedSave);
+    assert.equal(w.store().meta.a.title, first === refusedSave ? 'a2' : 'a1');
+    assert.equal(w.pending.size, 0);
+  });
+}
+
+for (const order of [[0, 1], [1, 0]]) {
+  test(`two refused saves restore the last unrefused copy in order ${order}`, async () => {
+    const w = boardSaveWorld();
+    w.save('a', 'a1'); w.save('a', 'a2');
+    for (const i of order) await w.reply(i, refusedSave);
+    assert.equal(w.store().meta.a.title, 'a0');
+    assert.equal(w.store().agendas.a.agenda.title, 'a0');
+    assert.equal(w.pending.size, 0);
+  });
+}
+
+for (const saveB of [false, true]) {
+  test(`a delayed refusal leaves a later ${saveB ? 'save' : 'selection'} on another Board intact`, async () => {
+    const w = boardSaveWorld();
+    w.save('a', 'a1');
+    if (saveB) w.save('b', 'b1'); else w.select('b');
+    await w.reply(0, refusedSave);
+    assert.equal(w.store().meta.a.title, 'a0');
+    assert.equal(w.projections.a.dirty, true);
+    assert.equal(w.state.agenda.dirty, false);
+    assert.equal(w.state.boards.activeProjectionId, 'b');
+    assert.equal(w.state.agenda.activeAgendaId, 'b');
+    assert.equal(w.store().meta.b.title, saveB ? 'b1' : 'b0');
+    if (saveB) await w.reply(1, acceptedSave);
+    assert.equal(w.pending.size, 0);
+  });
+}
+
+test('offline, conflict, denied access and absent ACK keep the local copy; retry can still be refused', async () => {
+  for (const result of [{ stored: 'prefs', offline: true }, { stored: 'prefs', conflict: true, headRevision: 9 },
+    { stored: 'prefs', error: 'FORBIDDEN' }, { stored: 'local' }, {}, null, undefined]) {
+    const w = boardSaveWorld();
+    w.save('a', 'a1'); await w.reply(0, result);
+    assert.equal(w.store().meta.a.title, 'a1');
+    assert.equal(w.conflicts.length, result?.conflict ? 1 : 0);
+    assert.equal(w.notices.length, 0);
+    assert.equal(w.pending.size, 0);
+    w.save('a', 'a2'); await w.reply(1, refusedSave);
+    assert.equal(w.store().meta.a.title, 'a1');
+    assert.equal(w.notices.length, 1);
+  }
+});
+
+test('a refusal cannot replace the current selection with the last saved Board or bring back a closed one', async () => {
+  const w = boardSaveWorld();
+  w.projections.c = { id: 'c', boardId: 'c', members: [], dirty: false };
+  w.store().agendas.c = { agenda: { id: 'c', title: 'c0' } };
+  w.save('a', 'a1'); w.save('b', 'b1'); w.select('c');
+  await w.reply(0, refusedSave); await w.reply(1, acceptedSave);
+  assert.equal(w.state.agenda.activeAgendaId, 'c');
+  assert.equal(w.state.boards.activeProjectionId, 'c');
+  assert.equal(w.store().meta.b.title, 'b1');
+
+  const closed = boardSaveWorld();
+  delete closed.store().agendas.a; delete closed.store().meta.a;
+  closed.select('b'); closed.store().activeAgendaId = 'b';
+  closed.save('a', 'a1');
+  delete closed.projections.a;
+  closed.state.boards.activeProjectionId = null;
+  closed.state.agenda.activeAgendaId = 'agenda-default';
+  await closed.reply(0, refusedSave);
+  assert.equal(closed.state.boards.activeProjectionId, null);
+  assert.equal(closed.state.agenda.activeAgendaId, 'agenda-default');
+});
