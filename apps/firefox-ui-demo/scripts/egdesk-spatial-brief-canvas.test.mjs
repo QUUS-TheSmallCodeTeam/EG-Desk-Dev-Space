@@ -2996,3 +2996,31 @@ test('Flow 34 polish: attachExternalCardRef immediately mounts header link butto
   assert.equal(nodeEl.querySelector('.egd-brief-spatial-node-ref-btn'), null, 'header link button removed immediately on detach');
   ctrl.dispose();
 });
+
+test('Flow 34 P2 polish: cancelled approval receipt uses action-specific everyday Korean copy', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  ctrl.expand({
+    id: 'brief-cancel-copy',
+    title: '메일 발송 검토',
+    blocks: [
+      {
+        id: 'appr-mail',
+        type: 'approval-receipt',
+        requestId: 'req-mail-cancel',
+        actionType: 'send-email',
+        headline: '견적 메일 발송',
+        targetLabel: '대외 협력 담당자',
+        previewLines: ['첨부: 견적서.pdf'],
+        consequence: '승인하면 메일을 발송합니다.',
+        status: 'pending',
+      },
+    ],
+  });
+  const cancelBtn = worldLayer.querySelector('[data-testid="brief-approval-cancel"]');
+  assert.ok(cancelBtn);
+  cancelBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  const consequence = worldLayer.querySelector('[data-testid="brief-approval-consequence"]');
+  assert.equal(consequence.textContent, '발송을 취소했습니다. 메일은 전송되지 않았습니다.');
+  ctrl.dispose();
+});

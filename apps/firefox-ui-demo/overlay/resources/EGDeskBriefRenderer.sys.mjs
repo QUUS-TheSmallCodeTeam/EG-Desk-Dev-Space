@@ -2177,11 +2177,27 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         previewBox.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-approval-line', text: line }));
       }
       receipt.appendChild(previewBox);
+      const cancelledCopyForAction = (actionType) => {
+        const key = String(actionType || '').trim().toLowerCase();
+        if (key === 'send-email' || key === 'email' || key === 'mail') {
+          return '발송을 취소했습니다. 메일은 전송되지 않았습니다.';
+        }
+        if (key === 'send-message' || key === 'dm' || key === 'chat') {
+          return '전송을 취소했습니다. 메시지는 보내지 않았습니다.';
+        }
+        if (key === 'delete' || key === 'remove' || key === 'purge') {
+          return '삭제를 취소했습니다. 기존 내용은 그대로 유지됩니다.';
+        }
+        if (key === 'external-post' || key === 'publish' || key === 'post') {
+          return '게시를 취소했습니다. 외부로 전송되지 않았습니다.';
+        }
+        return '취소되었습니다. 요청한 작업은 실행되지 않았습니다.';
+      };
       const consequenceTextFor = (s) => (
         s === 'approved'
           ? '승인되었습니다. 요청한 작업 실행을 시작했습니다.'
           : s === 'cancelled'
-            ? '취소되었습니다. 외부 작업은 실행되지 않았습니다.'
+            ? cancelledCopyForAction(block.actionType)
             : (block.consequence || '')
       );
       const consequenceEl = createEl(doc, 'p', {
