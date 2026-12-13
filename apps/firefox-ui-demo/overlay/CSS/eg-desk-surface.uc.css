@@ -38597,6 +38597,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-dock .egd-dock-btn:not([aria-disabled="true"], :disabled) *|*.egd-ui-icon {
   stroke-width: 2;
 }
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock .egd-dock-btn[data-id="terminal"],
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider) {
+  display: none;
+}
 :root.egd-design-virtual #egd-focus-capsule > :is(#egd-focus-split-toggle, #egd-focus-side-dock-toggle)[aria-pressed="true"]:not(:focus-visible) {
   border: 2px solid var(--egd-primary);
 }
