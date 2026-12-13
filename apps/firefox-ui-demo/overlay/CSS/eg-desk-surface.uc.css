@@ -38303,6 +38303,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-style: solid;
   border-color: var(--egd-on-surface-variant);
 }
+:root.egd-design-virtual :is(.egd-browser-menu, .egd-browser-site-ask, .egd-browser-agent-timeline, .egd-codex-thread-menu, .egd-dock-menu, #egd-board-scope, #egd-placement-dialog, #egd-focus-switcher-menu),
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] :is(.egd-browser-menu, .egd-browser-site-ask, .egd-browser-agent-timeline, .egd-codex-thread-menu, .egd-dock-menu, #egd-board-scope, #egd-placement-dialog, #egd-focus-switcher-menu) {
+  border: 2px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-browser-site-ask :is(.egd-browser-site-ask-allow, .egd-browser-site-ask-refuse):not(:focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-browser-site-ask .egd-browser-site-ask-allow:not(:focus-visible) {
+  border-color: var(--egd-primary);
+}
+:root.egd-design-virtual #egd-placement-dialog input:not(:focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
 :root.egd-design-virtual .egd-entity-frame :is(.egd-entity-frame-inspect-btn, .egd-entity-frame-pin-open-btn, .egd-entity-frame-collapse-btn):not(:focus-visible) {
   border-color: var(--egd-on-surface-variant);
 }
