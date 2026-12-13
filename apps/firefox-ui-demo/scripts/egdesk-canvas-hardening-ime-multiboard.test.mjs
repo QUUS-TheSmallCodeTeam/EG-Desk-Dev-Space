@@ -982,4 +982,8 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'Empty-desk hint raises resting opacity so onboarding cues pass Dark Mode WCAG AA (>= 4.5:1)');
   assert.match(canvasToolsCss, /:root\.egd-design-virtual #egd-canvas-hint \.egd-canvas-hint-cue[\s\S]{0,180}color-mix\(in srgb, var\(--egd-on-surface\) 88%, var\(--egd-on-surface-variant\)\)/,
     'Empty-desk cue text uses high-contrast semantic token mix inside CANVASTOOLS');
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-file-card \.egdesk-file-search\s*\{\s*min-width: min\(100%, 288px\) !important;/,
+    'File Card search row forces clean wrap before search placeholder can be crushed to "파일 이"');
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-file-card \.egdesk-file-search-input\s*\{\s*min-width: 118px !important;/,
+    'File Card search input enforces minimum readable placeholder width');
 });

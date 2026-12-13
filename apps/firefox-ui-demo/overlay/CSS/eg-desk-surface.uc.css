@@ -37728,6 +37728,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: color-mix(in srgb, var(--egd-surface-elevated) 92%, transparent);
   color: color-mix(in srgb, var(--egd-on-surface) 88%, var(--egd-on-surface-variant));
 }
+/* Prevent File Card search input from collapsing below placeholder legibility ('파일 이름 검색') on compact cards; overrides inline min-width:4rem cleanly. */
+:root.egd-design-virtual .egd-file-card .egdesk-file-search {
+  min-width: min(100%, 288px) !important;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-label,
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-input {
+  min-width: 118px !important;
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
