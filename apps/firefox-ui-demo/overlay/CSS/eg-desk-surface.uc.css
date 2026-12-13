@@ -37878,6 +37878,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-store-panel .egd-portable-input {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
+/* Ensure Board Switcher (#egd-agenda-switcher), History (#egd-desk-history/#egd-board-history), and Conflict (#egd-board-conflict) boundaries and controls clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual #egd-desk-history#egd-desk-history,
+:root.egd-design-virtual #egd-board-history#egd-board-history,
+:root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-board-conflict#egd-board-conflict {
+  border-color: color-mix(in srgb, var(--egd-warning-ink) 72%, var(--egd-on-surface));
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search:not(:focus-within),
+:root.egd-design-virtual #egd-agenda-switcher :is(.egd-agenda-switch-action, .egd-switcher-calm-more):not(:disabled) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-row.egd-agenda-switch-row-current {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-switcher[aria-expanded="true"] {
+  border-color: var(--egd-primary);
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
