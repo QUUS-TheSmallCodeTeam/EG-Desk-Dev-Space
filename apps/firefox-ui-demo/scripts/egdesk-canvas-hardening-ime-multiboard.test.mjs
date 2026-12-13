@@ -945,8 +945,12 @@ test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCar
     'EntityFrame getCardRect preserves saved canvas snapshot for Side-Dock, Fullscreen, and verified Focus Split Secondary cards');
   assert.match(surfaceJs, /batchSyncing = true;[\s\S]{0,1200}if \(batchNeedsPersist\)/,
     'EntityFrame syncAll batches persistEntityFrames() once per pass');
-  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,3100}dismissTransientDeskPopovers\(\{ except: 'desk-menu' \}\)/,
+  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,3900}dismissTransientDeskPopovers\(\{ except: 'desk-menu' \}\)/,
     'toggleDeskMenu dismisses open Board Switcher and other transient popovers');
+  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,3900}getElementById\('egd-board-notice'\)\?\.remove\?\.\(\)/,
+    'toggleDeskMenu clears #egd-board-notice so toast never covers the Desk menu');
+  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,3900}hasLiveAnchorRect/,
+    'toggleDeskMenu guards against zero-rect anchors and clamps menu cleanly inside right viewport edge');
   assert.match(surfaceJs, /function openPortableExport[\s\S]{0,300}dismissTransientDeskPopovers\(\)/,
     'openPortableExport dismisses open popovers before showing #egd-portable-dialog');
   assert.match(surfaceJs, /setAttribute\?\.\('data-egd-rail-search-open', 'true'\)/,

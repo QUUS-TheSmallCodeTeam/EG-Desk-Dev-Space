@@ -36744,7 +36744,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 6px;
   border-radius: var(--egdv-radius-chrome);
   background: var(--egdv-glass);
-  border: 1px solid var(--egdv-edge);
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
   box-shadow: var(--egdv-shadow-hover);
   z-index: 100010;
 }
@@ -37790,14 +37790,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-settings-card .egd-settings-decision-key-row + .egd-settings-section-sub {
   margin-top: 8px;
 }
-:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input)::placeholder {
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input, input:not([type="checkbox"], [type="radio"]))::placeholder {
   color: color-mix(in srgb, var(--egd-on-surface) 45%, var(--egd-on-surface-variant));
   opacity: 1;
 }
-:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input):not(:focus, :focus-visible),
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input, input:not([type="checkbox"], [type="radio"])):not(:focus, :focus-visible),
 :root.egd-design-virtual .egd-settings-card :is(.egd-settings-segment-active, .egd-settings-decision-mode-on, .egd-settings-tab-active):not(:focus-visible),
-:root.egd-design-virtual .egd-settings-card .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger, :disabled, :focus-visible) {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+:root.egd-design-virtual .egd-settings-card .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger, :disabled, :focus-visible),
+:root.egd-design-virtual .egd-settings-card details[data-testid="settings-advanced-diagnostics-details"] {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-settings-card :is(p, .egd-settings-form-hint, .egd-settings-section-sub, .egd-settings-data-holds, .egd-settings-data-reset) {
+  word-break: keep-all;
 }
 :root.egd-design-virtual #egd-keycast-hud .egd-keycast-chip:not([data-held="true"]) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
@@ -37948,12 +37952,23 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-resource-detail :is(.egd-resource-utilization-settings-btn, .egd-resource-utilization-action):not(:disabled) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
-/* Ensure Unified Debug Drawer (#egd-unified-debug-drawer) outer boundary and action buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+/* Ensure Unified Debug Drawer (#egd-unified-debug-drawer) outer boundary and action buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes, and clear multi-chip Keycast HUD vertically. */
 :root.egd-design-virtual #egd-unified-debug-drawer {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
+:root.egd-design-virtual:has(#egd-keycast-hud) #egd-unified-debug-drawer {
+  bottom: 118px;
+}
 :root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-btn:not(:disabled, :focus-visible) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+}
+/* Ensure Side-Dock/Chat composer border, floating Board/Desk menus, Board Notices, and active Design Bar buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row:not(:focus-within),
+:root.egd-design-virtual :is(.egd-board-menu, #egd-board-notice#egd-board-notice) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-canvas-design-bar .egd-design-bar-btn.egd-design-tool-active {
+  border-color: var(--egd-primary);
 }
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-design-virtual #egd-desk-rail #egd-resource-detail.egd-resource-detail,

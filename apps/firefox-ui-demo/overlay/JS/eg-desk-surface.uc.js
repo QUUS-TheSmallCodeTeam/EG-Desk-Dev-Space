@@ -57339,7 +57339,20 @@
     ].filter(Boolean);
     const items = (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.()) ? rawItems.filter(node => node?.dataset?.testid !== 'desk-debug-drawer-open') : rawItems;
     if (!items.length) return null;
-    const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), reviewHandoffReady() ? 176 : 152, items.length * 36 + 4);
+    const rawAnchorRect = anchor.getBoundingClientRect?.();
+    const hasLiveAnchorRect = Boolean(rawAnchorRect && (rawAnchorRect.width > 0 || rawAnchorRect.height > 0));
+    const railRect = !hasLiveAnchorRect ? document.getElementById('egd-desk-rail')?.getBoundingClientRect?.() : null;
+    const anchorRect = hasLiveAnchorRect
+      ? rawAnchorRect
+      : {
+        left: Math.max(12, (window.innerWidth || 1280) - 44),
+        right: Math.max(44, (window.innerWidth || 1280) - 16),
+        top: 0,
+        bottom: Math.round(railRect?.bottom || 52),
+        width: 28,
+        height: 28,
+      };
+    const pos = resolveFloatingMenuPlacement(anchorRect, 192, items.length * 36 + 4);
     const menu = el('div', {
       class: 'egd-board-menu', role: 'menu', 'aria-label': '책상 작업', data: { testid: 'desk-menu-list' },
       style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px` },
@@ -57363,6 +57376,7 @@
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('desk-menu'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'desk-menu' });
+    document.getElementById('egd-board-notice')?.remove?.();
     items[0].focus();
     return menu;
   }
