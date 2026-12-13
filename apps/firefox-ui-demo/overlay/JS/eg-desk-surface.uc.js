@@ -8190,6 +8190,7 @@
       const text = DisplaySettings.serializeDisplaySettings(next);
       if (text != null) prefs.setStringPref(key, text);
       else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
+      try { prefs.savePrefFile?.(null); } catch {}
     } catch {}
     applyDisplaySettings(next);
     return next;
