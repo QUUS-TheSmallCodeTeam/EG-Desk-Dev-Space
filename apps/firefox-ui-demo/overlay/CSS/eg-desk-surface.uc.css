@@ -37898,8 +37898,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: var(--egd-primary);
 }
 /* Ensure File Card search input, code editor well, and active toolbar/action buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
 :root.egd-design-virtual .egd-file-card .egdesk-file-search-input:not(:focus-visible),
-:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor,
 :root.egd-design-virtual .egd-file-card .egdesk-file-actions button:not(:disabled, [aria-disabled="true"]),
 :root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar button:not([aria-pressed="true"], :disabled, [aria-disabled="true"]),
 :root.egd-design-virtual .egd-file-card .egdesk-file-view[data-file-state="empty"] .egdesk-file-toolbar button:not(.egdesk-file-connect, :disabled, [aria-disabled="true"]) {
