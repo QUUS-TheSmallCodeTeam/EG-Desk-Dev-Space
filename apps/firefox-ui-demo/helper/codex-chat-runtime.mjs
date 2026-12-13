@@ -698,7 +698,7 @@ function boardFailureStatus(result) {
 function validateBoardExpectation(value, room, route) {
   const invalid = () => boardFailure()
   if (!plainRecord(value) || Object.keys(value).length !== 8 || value.version !== 1 || value.clientThreadId !== room || value.route !== route ||
-      !['codex', 'claude'].includes(value.engine) || !['mentions', 'lead', 'room-engine'].includes(value.reason) ||
+      !['codex', 'claude', 'antigravity'].includes(value.engine) || !['mentions', 'lead', 'room-engine'].includes(value.reason) ||
       (value.leadProfileId !== null && !(typeof value.leadProfileId === 'string' && BOARD_PROFILE_ID.test(value.leadProfileId))) ||
       !Array.isArray(value.recipientIds) || value.recipientIds.length > MAX_BOARD_MEMBERS ||
       value.recipientIds.some(id => !(typeof id === 'string' && BOARD_PROFILE_ID.test(id))) ||
