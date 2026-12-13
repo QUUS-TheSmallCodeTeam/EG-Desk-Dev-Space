@@ -37558,16 +37558,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-primary) 50%, transparent);
   color: var(--egd-primary-strong);
 }
-:root.egd-design-virtual .egd-file-card .egd-card-header .egd-file-card-state,
+:root.egd-design-virtual #egd-canvas-layer .egd-file-card .egd-card-header .egd-file-card-state {
+  color: var(--egd-on-surface);
+  opacity: 0.86;
+}
 :root.egd-design-virtual #egd-zoom-indicator button {
   color: color-mix(in srgb, var(--egd-on-surface) 88%, var(--egd-on-surface-variant));
 }
-/* Ensure muted header metadata labels in Chat and Terminal cards pass WCAG AA (>= 4.5:1) in both Light and Dark themes. */
-:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-thread-kind-group) {
-  color: var(--egd-primary-strong, var(--egd-on-surface));
-}
-:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) .egd-codex-conversation-hud-badges > :is(span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed) {
+:root.egd-design-virtual .egd-file-card input::placeholder {
   color: color-mix(in srgb, var(--egd-on-surface) 84%, var(--egd-on-surface-variant));
+  opacity: 1;
+}
+/* Ensure awake Chat and Terminal header metadata labels pass WCAG AA (>= 4.5:1) in both Light and Dark themes. */
+:root.egd-design-virtual #egd-canvas-layer :is(.egd-chat-card, #egd-hud) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-thread-kind-group) {
+  color: color-mix(in srgb, var(--egd-primary-strong, var(--egd-primary)) 78%, var(--egd-on-surface));
+}
+:root.egd-design-virtual #egd-canvas-layer :is(.egd-chat-card, #egd-hud) .egd-codex-conversation-hud-badges > :is(span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed) {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-canvas-layer .egd-chat-card:is(:hover, :focus-within, :has([aria-haspopup][aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual #egd-canvas-layer .egd-codex-conversation-hud-head[data-kind="dm"]:is(:hover, :focus-within) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) {
+  opacity: 0.92;
 }
 :root.egd-design-virtual .egd-terminal-card > .egd-card-header .egd-terminal-session {
   color: color-mix(in srgb, var(--egd-terminal-ink) 80%, var(--egd-terminal-muted));
