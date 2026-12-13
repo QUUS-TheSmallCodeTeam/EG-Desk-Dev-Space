@@ -37721,8 +37721,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-resource-gadget .egd-resource-network.egd-resource-unmeasured {
   opacity: 1;
 }
-:root.egd-design-virtual #egd-desk-rail .egd-resource-ring:not(.egd-resource-unmeasured, .egd-resource-network) {
-  background: conic-gradient(var(--egdv-c-status) var(--egd-resource-fill, 0%), color-mix(in srgb, var(--egd-on-surface-variant) 74%, var(--egd-surface-elevated)) 0);
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring:not(.egd-resource-unmeasured, .egd-resource-network),
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring:is(.egd-resource-cpu, .egd-resource-memory):not(.egd-resource-unmeasured) {
+  background: conic-gradient(var(--egdv-c-status) var(--egd-resource-fill, 0%), color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated)) 0);
 }
 /* Ensure empty-desk onboarding cues clear WCAG AA (>= 4.5:1) in Dark and Light themes without sacrificing understated feel. */
 :root.egd-design-virtual #egd-canvas-hint[data-visible="true"] {
@@ -38437,8 +38438,30 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1px solid var(--egd-primary);
   box-shadow: inset 3px 0 0 var(--egd-primary);
 }
-:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):not(:hover, :focus-visible) {
-  color: var(--egd-on-surface-variant);
+:root.egd-design-virtual .egd-chat-card :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger, .egd-desk-window-pin-side):not(:disabled),
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger, .egd-desk-window-pin-side):not(:hover, :focus-visible, :disabled) {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-chat-card :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger, .egd-desk-window-pin-side):not(:disabled) *|*.egd-ui-icon {
+  stroke-width: 2;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn.egd-settings-btn-danger:not(:disabled, :focus-visible) {
+  border: 2px solid var(--egd-danger-ink);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-readiness {
+  border-color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-readiness-item:not(.egd-settings-readiness-item-done) .egd-settings-readiness-mark {
+  border: 2px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-status {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-form > button {
+  min-height: 34px;
+}
+:root.egd-design-virtual .egd-settings-content {
+  scrollbar-color: var(--egd-on-surface-variant) transparent;
 }
 :root.egd-design-virtual .egd-codex-send:not(:focus-visible),
 :root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-send:not(:focus-visible) {
