@@ -60124,8 +60124,14 @@
         if (!card?.isConnected) return null;
         if (card.classList?.contains?.('egd-card-focus-split-secondary')) {
           const sr = state.cardFullscreen?.split?.rect;
-          if (sr && Number.isFinite(sr.x) && Number.isFinite(sr.y) && Number.isFinite(sr.width) && Number.isFinite(sr.height)) {
-            return { x: sr.x, y: sr.y, width: sr.width, height: sr.height };
+          if (sr) {
+            const x = Number.isFinite(sr.x) ? sr.x : parsePxNumber(sr.left, NaN);
+            const y = Number.isFinite(sr.y) ? sr.y : parsePxNumber(sr.top, NaN);
+            const width = Number.isFinite(sr.width) ? sr.width : parsePxNumber(sr.width, NaN);
+            const height = Number.isFinite(sr.height) ? sr.height : parsePxNumber(sr.height, NaN);
+            if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)) {
+              return { x: Math.round(x), y: Math.round(y), width: Math.round(Math.max(12, width)), height: Math.round(Math.max(12, height)) };
+            }
           }
         }
         const g = persistentEntityGeometry(card);

@@ -941,7 +941,7 @@ test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCar
   const surfaceJs = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
   const surfaceCss = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
 
-  assert.match(surfaceJs, /egd-card-focus-split-secondary[\s\S]{0,400}egd-side-dock-card[\s\S]{0,200}egd-card-fullscreen/,
+  assert.match(surfaceJs, /egd-card-focus-split-secondary[\s\S]{0,850}egd-side-dock-card[\s\S]{0,200}egd-card-fullscreen/,
     'EntityFrame getCardRect preserves saved canvas snapshot for Side-Dock, Fullscreen, and Focus Split Secondary cards');
   assert.match(surfaceJs, /batchSyncing = true;[\s\S]{0,1200}if \(batchNeedsPersist\)/,
     'EntityFrame syncAll batches persistEntityFrames() once per pass');

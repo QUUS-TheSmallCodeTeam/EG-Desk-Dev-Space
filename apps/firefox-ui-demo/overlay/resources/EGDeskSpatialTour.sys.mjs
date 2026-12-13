@@ -560,6 +560,7 @@ export function createStorylineController({
     restoreAutoUnfoldedFrames(null);
     if (!keepHud) {
       activeStoryline = null;
+      lastHandledEscapeEv = null;
       unbindEscapeListener();
     }
     renderHud();
@@ -576,6 +577,7 @@ export function createStorylineController({
     if (disposed) return;
     disposed = true;
     stop({ reason: 'dispose', keepHud: false });
+    lastHandledEscapeEv = null;
     hudEl?.remove?.();
     hudEl = null;
   }
