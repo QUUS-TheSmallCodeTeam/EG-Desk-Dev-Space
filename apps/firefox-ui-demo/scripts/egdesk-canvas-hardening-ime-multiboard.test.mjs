@@ -22,6 +22,10 @@ import {
   validateDeskAnnotatePayload,
   validateDeskChoreographPayload,
 } from '../helper/egdesk-desk-tools-http.mjs';
+import {
+  SIDE_DOCK_TEXT,
+  formatSideDockStackHeaderTitle,
+} from '../overlay/resources/EGDeskSideDock.sys.mjs';
 
 function createFakeDom() {
   const makeNode = (tag, ns = null) => {
@@ -557,4 +561,18 @@ test('Staff Audit P1-1, P1-2, P1-4 & P2-4: quiet restoreFrame with canonical sub
   });
   assert.equal(krChoreo.ok, true);
   assert.equal(krChoreo.payload.steps[0].targetId, 'eframe:법인카드-정산script');
+});
+
+test('Visual Widget 1st-class integration: Side-Dock label/kind, Cmd+K subtitle, Edge Dots, Focus Switcher, and Drop-to-Discuss', () => {
+  assert.equal(SIDE_DOCK_TEXT.kindLabels.widget, '위젯');
+  assert.equal(formatSideDockStackHeaderTitle('위젯 · Q4 운송사 정산 비교', 'widget'), 'Q4 운송사 정산 비교');
+
+  const jsSrc = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  const sdSrc = fs.readFileSync(new URL('../overlay/resources/EGDeskSideDock.sys.mjs', import.meta.url), 'utf8');
+  assert.match(sdSrc, /widget: '위젯'/);
+  assert.match(sdSrc, /\.egd-widget-card-title/);
+  assert.match(jsSrc, /if \(card\.classList\.contains\('egd-widget-card'\)\) \{\s*\n\s*const wType =/);
+  assert.match(jsSrc, /\['egd-widget-card', 'widget'\]/);
+  assert.match(jsSrc, /if \(kind === 'widget'\)/);
+  assert.match(jsSrc, /card\._widgetRecord\?\.title/);
 });

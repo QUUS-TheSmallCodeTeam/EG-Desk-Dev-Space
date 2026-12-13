@@ -60,6 +60,7 @@ export const SIDE_DOCK_TEXT = Object.freeze({
     chat: '대화',
     brief: '브리프',
     memo: '메모',
+    widget: '위젯',
     ontology: '기억 지도',
     file: '파일',
     terminal: '터미널',
@@ -468,7 +469,11 @@ function defaultLabelForCard(card, kind) {
     const fileLabel = resolveLiveFileCardLabel(card);
     if (fileLabel) return fileLabel;
   }
-  const titleEl = card?.querySelector?.('.egd-chat-card-title, .egd-file-card-title, .egd-desk-window-title, .egd-memo-title, .egd-card-title');
+  if (kind === 'widget' || card?.classList?.contains?.('egd-widget-card')) {
+    const wTitle = String(card?._widgetRecord?.title || card?.querySelector?.('.egd-widget-card-title')?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (wTitle) return clipSideDockLabel(wTitle);
+  }
+  const titleEl = card?.querySelector?.('.egd-chat-card-title, .egd-widget-card-title, .egd-file-card-title, .egd-desk-window-title, .egd-memo-title, .egd-card-title');
   const raw = String(titleEl?.textContent || '').replace(/\s+/g, ' ').trim();
   if (!raw) return mapped;
   return clipSideDockLabel(raw);

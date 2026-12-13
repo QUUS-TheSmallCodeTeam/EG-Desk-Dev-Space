@@ -12373,6 +12373,11 @@
       return card._fileRecord?.root?.displayPath || card._fileRecord?.root?.name || card._sourceRef?.path || '파일 카드';
     }
     if (card.classList.contains('egd-memo-card')) return '메모 카드';
+    if (card.classList.contains('egd-widget-card')) {
+      const wType = card._widgetRecord?.widgetType || card.dataset?.widgetType || '';
+      const wLabel = typeof VisualWidgets !== 'undefined' ? VisualWidgets?.VISUAL_WIDGET_LABELS?.[wType] : '';
+      return wLabel ? `${wLabel} 위젯 카드` : '시각 위젯 카드';
+    }
     if (card.classList.contains('egd-terminal-card')) return '터미널 카드';
     if (card.classList.contains('egd-settings-card')) return '설정 카드';
     return card._sourceRef?.uri || card._sourceRef?.id || card.id || '캔버스 카드';
@@ -14952,6 +14957,9 @@
     if (card.classList.contains('egd-settings-card')) return '설정';
     if (card.classList.contains('egd-ontology-card')) return '기억 지도';
     if (card.classList.contains('egd-file-card')) return card._fileRecord?.root?.name || '파일';
+    if (card.classList.contains('egd-widget-card')) {
+      return card._widgetRecord?.title || card.querySelector?.('.egd-widget-card-title')?.textContent?.trim() || '위젯';
+    }
     if (card.classList.contains('egd-chat-card')) {
       return card.querySelector('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
@@ -40753,6 +40761,10 @@
       if (fileName) return fileName;
       return '파일';
     }
+    if (card.classList.contains('egd-widget-card')) {
+      const wTitle = String(card._widgetRecord?.title || card.querySelector?.('.egd-widget-card-title')?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (wTitle) return wTitle;
+    }
     if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
     const domTitleEl = card.querySelector?.('.egd-desk-window-title, .egd-result-card-title, .egd-desk-window-identity');
     if (domTitleEl) {
@@ -58689,11 +58701,12 @@
     const sanitizeChatDropFileLabel = (raw, maxLen = 90) => TextSanitizer.sanitizeChatDropFileLabel(raw, maxLen);
 
     const CHAT_DROP_TITLE_SELECTOR =
-      '.egd-card-page-title, .egd-file-card-title, .egd-memo-title, .egd-desk-window-title, .egd-ontology-title, .egd-terminal-title, .egd-result-card-title, .egd-card-title';
+      '.egd-card-page-title, .egd-widget-card-title, .egd-file-card-title, .egd-memo-title, .egd-desk-window-title, .egd-ontology-title, .egd-terminal-title, .egd-result-card-title, .egd-card-title';
     const CHAT_DROP_MEMBER_TITLE_SELECTOR =
-      '.egd-card-page-title, .egd-desk-window-title, .egd-file-card-title, .egd-memo-title, .egd-card-title';
+      '.egd-card-page-title, .egd-widget-card-title, .egd-desk-window-title, .egd-file-card-title, .egd-memo-title, .egd-card-title';
     const CHAT_DROP_CARD_CLASS_KINDS = [
       ['egd-browser-card', 'browser'],
+      ['egd-widget-card', 'widget'],
       ['egd-file-card', 'file'],
       ['egd-memo-card', 'memo'],
       ['egd-ontology-card', 'ontology'],
@@ -58712,6 +58725,7 @@
 
     const resolveCardDropTitle = (card, selector, fallback, maxLen) => sanitizeChatDropText(
       card._windowTitle
+      || card._widgetRecord?.title
       || card._fileTitle
       || card._browserState?.title
       || card.querySelector?.(selector)?.textContent
@@ -58827,6 +58841,15 @@
         );
         const bodyPart = memoText ? ` | 내용: ${memoText}` : '';
         return sanitizeChatDropText(`[메모: ${title}]${bodyPart} - 이 메모를 바탕으로 이어서 논의해 주세요.`, 560);
+      }
+      if (kind === 'widget') {
+        const wType = card._widgetRecord?.widgetType || card.dataset?.widgetType || '';
+        const wLabel = (typeof VisualWidgets !== 'undefined' && VisualWidgets?.VISUAL_WIDGET_LABELS?.[wType]) || '위젯';
+        const bits = [];
+        if (card._widgetRecord?.headline) bits.push(sanitizeChatDropText(card._widgetRecord.headline, 120));
+        if (card._widgetRecord?.subtitle) bits.push(sanitizeChatDropText(card._widgetRecord.subtitle, 100));
+        const detailPart = bits.length ? ` (${bits.join(' · ')})` : '';
+        return sanitizeChatDropText(`[${wLabel}: ${title}]${detailPart} - 이 시각 카드를 바탕으로 이어서 논의해 주세요.`, 520);
       }
       return sanitizeChatDropText(`[카드: ${title}] - 이 카드를 바탕으로 이어서 논의해 주세요.`, 520);
     };
