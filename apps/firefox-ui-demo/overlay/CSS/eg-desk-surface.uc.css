@@ -37764,8 +37764,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-width: 0;
   overflow: hidden;
 }
-/* Keep routine DM badges tucked inside 420px Side-Dock Chat while the AI Engine selector popover is expanded so the header never crushes into 1-char stubs, and cap multi-tab widths so dual-stack tabs never clip the active close button. */
-:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card:has(button.egd-codex-engine-chip[aria-expanded="true"]) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed, span.egd-codex-conversation-recipient) {
+/* Keep secondary DM kind/recipient chips tucked inside 420px Side-Dock Chat while the AI Engine selector popover is expanded so the session badge stays unclipped without crushing the header, and cap multi-tab widths so dual-stack tabs never clip the active close button. */
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card:has(button.egd-codex-engine-chip[aria-expanded="true"]) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-conversation-recipient) {
   max-width: 0;
   padding-inline: 0;
   border-width: 0;
