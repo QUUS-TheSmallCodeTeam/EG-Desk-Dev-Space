@@ -37519,6 +37519,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider) {
   display: none;
 }
+/* Give single-line Chat Card header badges clean breathing room and ellipsis fallback instead of mid-glyph clipping at standard 450-500px widths. */
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-badges {
+  max-width: 64%;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-badges > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 :root.egd-design-virtual .egd-storyline-target-active {
   outline: 2px solid var(--egd-primary);
   outline-offset: 2px;
