@@ -12383,7 +12383,12 @@
     }
     if (card.classList.contains('egd-ontology-card')) return '기억 지도';
     if (card.classList.contains('egd-file-card')) {
-      return card._fileRecord?.root?.displayPath || card._fileRecord?.root?.name || card._sourceRef?.path || '파일 카드';
+      const domFolderTitle = card.querySelector?.('.egd-file-card-title')?.textContent?.replace(/\s+/g, ' ').trim();
+      return card._fileRecord?.root?.displayPath
+        || card._fileRecord?.root?.name
+        || (domFolderTitle && domFolderTitle !== '파일' ? domFolderTitle : '')
+        || card._sourceRef?.path
+        || '파일 카드';
     }
     if (card.classList.contains('egd-memo-card')) return '메모 카드';
     if (card.classList.contains('egd-widget-card')) {
@@ -12449,12 +12454,16 @@
         const boardLabel = boardTitle ? (boardTitle.endsWith('보드') ? boardTitle : `${boardTitle} 보드`) : '';
         const subtitle = [cardSubtitleForRailSearch(card), boardLabel].filter(Boolean).join(' · ');
         const sourceRef = card._sourceRef || {};
-        return { card, title, fallbackTitle, subtitle, sourceRef };
+        const domCardTitle = card.querySelector?.('.egd-file-card-title, .egd-card-page-title, .egd-widget-card-title')?.textContent?.replace(/\s+/g, ' ').trim() || '';
+        return { card, title, fallbackTitle, subtitle, sourceRef, domCardTitle };
       })
-      .filter(({ card, title, fallbackTitle, subtitle, sourceRef }) => railSearchMatches(query, [
+      .filter(({ card, title, fallbackTitle, subtitle, sourceRef, domCardTitle }) => railSearchMatches(query, [
         title,
         fallbackTitle,
         subtitle,
+        domCardTitle,
+        card._fileRecord?.root?.name,
+        card._fileRecord?.root?.displayPath,
         card.id,
         sourceRef.kind,
         sourceRef.uri,
