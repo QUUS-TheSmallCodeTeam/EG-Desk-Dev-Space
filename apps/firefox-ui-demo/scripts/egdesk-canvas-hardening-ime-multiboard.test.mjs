@@ -636,7 +636,7 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.match(jsSrc, /onUnpinCard: \(card, \{ focus \}\) => \{[\s\S]*?state\.canvasConnectors\?\.syncAll\?\.\(\);/);
   assert.match(jsSrc, /function pinCardToSideDock\(card, options = \{\}\) \{[\s\S]*?state\.canvasConnectors\?\.syncAll\?\.\(\);/);
   assert.match(jsSrc, /const storylineHud = document\.getElementById\('egd-storyline-hud'\);[\s\S]*?top = Math\.max\(top, stRect\.bottom \+ margin\);/);
-  assert.match(canvasToolsCss, /\.egd-terminal-card:not\(\.egd-card-fullscreen, \.egd-card-collapsed, \.egd-side-dock-card\) \{\s*\n\s*overflow: visible;/);
+  assert.match(canvasToolsCss, /:is\(\.egd-terminal-card, \.egd-ontology-card\):not\(\.egd-card-fullscreen, \.egd-card-collapsed, \.egd-side-dock-card\) \{\s*\n\s*overflow: visible;/);
   assert.match(canvasToolsCss, /\[data-desk-connect-mode="true"\], \[data-desk-connecting="true"\][\s\S]*\.egd-zoom-out-controls \{\s*\n\s*display: none;/);
   assert.match(canvasToolsCss, /\.egd-side-dock-collapsed:not\(\.egd-side-dock-left\) #egd-canvas-design-bar \{\s*\n\s*right: 106px;/);
   assert.match(canvasToolsCss, /:root\.egd-design-virtual \*\|\*\.egd-canvas-connectors-svg \{\s*\n[\s\S]*?z-index: 4;/);
@@ -1006,6 +1006,8 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'Floating reopen-chip maintains crisp WCAG 1.4.11 and High-Contrast borders');
   assert.match(surfaceJs, /for \(const rightObstacleId of \['egd-side-dock', 'egd-canvas-design-bar'\]\)[\s\S]{0,1400}viewport: \{ width: effectiveViewportWidth, height: window\.innerHeight \}/,
     'ambientChromeNudgeFocusedCard caps effective viewport width at right-side #egd-side-dock / #egd-canvas-design-bar so focusing a narrow-window card never shoves it underneath side panels');
+  assert.match(surfaceJs, /function syncMemoCardPosition[\s\S]{0,2400}egd-card-focus-split-secondary/,
+    'syncMemoCardPosition skips attached-anchor repositioning while a memo is in Focus View or 50/50 Focus Split Secondary pane');
   assert.match(canvasToolsCss, /#egd-portable-dialog\.egd-store-panel\[role="dialog"\]\[data-testid="portable-dialog"\][\s\S]{0,180}100vmax var\(--egd-scrim\)/,
     'Portable Export modal dialog renders token-backed viewport scrim with high specificity above calm-surface');
   assert.match(canvasToolsCss, /#egd-dock \.egd-dock-btn\.egd-dock-btn-active\s*\{\s*box-shadow: inset 0 0 0 2px var\(--egd-primary\);/,

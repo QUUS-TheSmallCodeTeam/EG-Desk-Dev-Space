@@ -44882,7 +44882,9 @@
     const position = MemoState.memoPosition(memo, cards);
     const anchorState = memo.anchor.kind !== 'card' ? 'free' : !position || position.missing ? 'missing' : 'attached';
     root.dataset.memoAnchor = anchorState;
-    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true') {
+    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true'
+      && !(typeof isCardFullscreen === 'function' && isCardFullscreen(root))
+      && !root.classList?.contains?.('egd-card-focus-split-secondary')) {
       const left = `${Math.round(position.x)}px`, top = `${Math.round(position.y)}px`;
       if (root.style.left !== left) root.style.left = left;
       if (root.style.top !== top) root.style.top = top;

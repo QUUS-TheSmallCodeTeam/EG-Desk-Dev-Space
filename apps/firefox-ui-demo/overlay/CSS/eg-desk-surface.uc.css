@@ -36678,15 +36678,15 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-side-dock .egd-desk-port {
   display: none;
 }
-/* Prevent Terminal Card outer overflow:hidden from slicing protruding Magnetic Connector Ports in half while keeping rounded inner body clipped cleanly. */
-:root.egd-design-virtual .egd-terminal-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) {
+/* Prevent Terminal & Ontology Card outer overflow:hidden from slicing protruding Magnetic Connector Ports in half while keeping rounded inner body clipped cleanly. */
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card):not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) {
   overflow: visible;
 }
-:root.egd-design-virtual .egd-terminal-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) > .egd-card-header {
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card):not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) > .egd-card-header {
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
 }
-:root.egd-design-virtual .egd-terminal-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) > .egd-card-body {
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card):not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) > .egd-card-body {
   overflow: hidden;
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
@@ -37700,10 +37700,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 16px;
   font-weight: 660;
 }
-/* Yield floating canvas design bar whenever Cmd+K search popover, Topbar Resource detail popover, or Unified Debug Drawer is open (prevents right-edge chrome collision). */
+/* Yield floating canvas design bar whenever Cmd+K search popover, Topbar Resource detail popover, Unified Debug Drawer, or Codex Activity Panel is open (prevents right-edge chrome collision). */
 :root.egd-design-virtual[data-egd-rail-search-open="true"] #egd-canvas-design-bar,
 :root.egd-design-virtual:has(#egd-resource-detail:not([hidden])) #egd-canvas-design-bar,
-:root.egd-design-virtual:has(#egd-unified-debug-drawer:not([hidden])) #egd-canvas-design-bar {
+:root.egd-design-virtual:has(#egd-unified-debug-drawer:not([hidden])) #egd-canvas-design-bar,
+:root.egd-design-virtual:has(#egd-codex-activity-panel:not([hidden])) #egd-canvas-design-bar {
   display: none;
 }
 /* Ensure modal store checkboxes (e.g. Dark Portable Export) maintain crisp >= 4:1 UI component contrast without touching focus outline tokens. */
@@ -37798,10 +37799,22 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-settings-card :is(.egd-settings-segment-active, .egd-settings-decision-mode-on, .egd-settings-tab-active):not(:focus-visible),
 :root.egd-design-virtual .egd-settings-card .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger, :disabled, :focus-visible),
 :root.egd-design-virtual .egd-settings-card details[data-testid="settings-advanced-diagnostics-details"] {
-  border-width: 1.5px;
+  border-width: 2px;
   border-style: solid;
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
   box-shadow: none;
+}
+:root.egd-design-virtual .egd-settings-card .egd-settings-segmented {
+  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-settings-card .egd-settings-swatch:not(.egd-settings-swatch-active) {
+  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-settings-card .egd-settings-agent-form {
+  gap: 13px;
+}
+:root.egd-design-virtual .egd-settings-card .egd-settings-agent-form .egd-settings-form-actions {
+  border-top: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-settings-card :is(p, .egd-settings-form-hint, .egd-settings-section-sub, .egd-settings-data-holds, .egd-settings-data-reset) {
   word-break: keep-all;
@@ -37820,6 +37833,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-minimized-tile .egd-minimized-tile-actions,
 :root.egd-design-virtual #egd-focus-capsule {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-focus-capsule > button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 :root.egd-design-virtual #egd-dock > .egd-dock-btn.egd-reopen-chip {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
@@ -37973,13 +37990,30 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-canvas-design-bar .egd-design-bar-btn.egd-design-tool-active {
   border-color: var(--egd-primary);
 }
-/* Ensure Side-Dock seam border, Ontology human bar wrap (zero horizontal clip), and Ontology Quick-Add modal controls clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
-:root.egd-design-virtual #egd-side-dock {
-  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+/* Ensure Side-Dock seam border (right and left modes), Activity Panel (#egd-codex-activity-panel), Ontology human bar wrap (zero horizontal clip), and Ontology Quick-Add modal controls clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual #egd-side-dock#egd-side-dock,
+:root.egd-design-virtual #egd-codex-activity-panel#egd-codex-activity-panel {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-codex-activity-panel button:not(:disabled, :focus-visible) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-human-bar {
   flex-wrap: wrap;
   row-gap: 6px;
+}
+/* Ensure Ontology view-switcher track/active tab, inline banner undo button, Resource Timeline status badges, and inner graph zoom pill clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch,
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-controls {
+  --egd-outline: color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
+  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch > button.egd-ontology-view-switch-btn.egd-ontology-human-filter-btn:is([aria-pressed="true"], [aria-selected="true"], [data-active="true"], .egd-ontology-view-switch-active) {
+  border: 1.5px solid var(--egd-primary);
+}
+:root.egd-design-virtual .egd-ontology-card button:is(.egd-ontology-human-banner-undo, [data-testid="ontology-human-banner-undo"]):not(:disabled, :focus-visible),
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-resource-timeline-item :is(.egd-ontology-human-badge, .egd-ontology-resource-timeline-badge, .egd-ontology-cleanup-pill, span[class*="badge"], span[class*="tag"]) {
+  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog,
 :root.egd-design-virtual #egd-ontology-quick-add-modal :is(input.egd-ontology-quick-add-input, textarea.egd-ontology-quick-add-textarea):not(:focus, :focus-visible),
@@ -37997,6 +38031,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-design-virtual #egd-desk-rail #egd-resource-detail.egd-resource-detail,
   :root.egd-design-virtual #egd-unified-debug-drawer,
+  :root.egd-design-virtual #egd-codex-activity-panel#egd-codex-activity-panel,
   :root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog {
     border: 2px solid var(--egd-outline);
     box-shadow: none;
