@@ -37491,19 +37491,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-canvas-layer[data-desk-connecting="true"] > #egd-canvas-connectors-layer {
   z-index: 40010;
 }
-:root.egd-design-virtual #egd-canvas-layer :is(.egd-canvas-card, .egd-entity-frame).egd-desk-connect-target,
-:root.egd-design-virtual #egd-canvas-layer .egd-canvas-card.egd-entity-active.egd-desk-connect-target {
-  outline: 3px solid var(--egd-primary);
-  outline-offset: 3px;
-  box-shadow: 0 0 0 8px color-mix(in srgb, var(--egd-primary) 24%, transparent), var(--egdv-shadow-hover);
+:root.egd-design-virtual #egd-canvas-viewport #egd-canvas-layer[data-desk-connecting="true"] :is(.egd-canvas-card, .egd-entity-frame).egd-desk-connect-target[data-connect-target="true"] {
+  outline: calc(3.5px / var(--egd-camera-zoom, 1)) dashed var(--egd-primary);
+  outline-offset: calc(4px / var(--egd-camera-zoom, 1));
+  box-shadow: 0 0 0 calc(9px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-primary) 28%, transparent), var(--egdv-shadow-hover);
 }
-:root.egd-design-virtual #egd-canvas-layer .egd-desk-connect-target[data-connect-target-side="left"] > .egd-desk-port-left,
-:root.egd-design-virtual #egd-canvas-layer .egd-desk-connect-target[data-connect-target-side="right"] > .egd-desk-port-right,
-:root.egd-design-virtual #egd-canvas-layer .egd-desk-connect-target[data-connect-target-side="top"] > .egd-desk-port-top,
-:root.egd-design-virtual #egd-canvas-layer .egd-desk-connect-target[data-connect-target-side="bottom"] > .egd-desk-port-bottom {
+:root.egd-design-virtual #egd-canvas-viewport #egd-canvas-layer[data-desk-connecting="true"] .egd-desk-connect-target[data-connect-target-side="left"] > .egd-desk-port-left,
+:root.egd-design-virtual #egd-canvas-viewport #egd-canvas-layer[data-desk-connecting="true"] .egd-desk-connect-target[data-connect-target-side="right"] > .egd-desk-port-right,
+:root.egd-design-virtual #egd-canvas-viewport #egd-canvas-layer[data-desk-connecting="true"] .egd-desk-connect-target[data-connect-target-side="top"] > .egd-desk-port-top,
+:root.egd-design-virtual #egd-canvas-viewport #egd-canvas-layer[data-desk-connecting="true"] .egd-desk-connect-target[data-connect-target-side="bottom"] > .egd-desk-port-bottom {
   background: var(--egd-primary);
   border-color: var(--egd-surface-elevated);
-  transform: scale(1.3);
+  transform: scale(1.32);
 }
 :root.egd-design-virtual:has(#egd-storyline-hud[data-playing="true"]) .egd-zoom-out-controls {
   display: none;

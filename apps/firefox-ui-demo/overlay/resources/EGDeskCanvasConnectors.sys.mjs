@@ -734,7 +734,7 @@ export function createCanvasConnectorController({
         if (snapped) {
           pathD = snapped.d;
           endPt = snapped.to;
-          snappedSide = snapped.toSide || null;
+          snappedSide = snapped.to?.side || null;
         }
       }
       ensureSvgCovers(anchor, endPt);
