@@ -37507,6 +37507,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual:has(#egd-storyline-hud[data-playing="true"]) .egd-zoom-out-controls {
   display: none;
 }
+/* Prevent zoomed-out card quick-action toolbar from flashing over intra-frame connectors on merely resting active cards; keep it available on hover/focus above connectors. */
+:root.egd-design-virtual[data-egd-zoom-controls="active"] #egd-canvas-layer .egd-canvas-card[data-egd-entity-frame-id]:not(:hover, :focus-within) .egd-zoom-out-controls:not([hidden]) {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-zoom-controls="active"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed):is(:hover, :focus-within):has(> .egd-zoom-out-controls:not([hidden])) {
+  z-index: 60010;
+}
+/* Collapse hidden Progressive Disclosure dock slots cleanly so the floating bottom dock hugs its visible tools without blank voids. */
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock .egd-dock-btn[data-id="terminal"],
+:root.egd-design-virtual.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider) {
+  display: none;
+}
 :root.egd-design-virtual .egd-storyline-target-active {
   outline: 2px solid var(--egd-primary);
   outline-offset: 2px;

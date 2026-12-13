@@ -40421,8 +40421,17 @@
       if (drag && (card.offsetLeft !== drag.left || card.offsetTop !== drag.top)) state.offerBoardMembership?.(card, 'drop');
       drag = null;
       resize = null;
-      if (movedOrResized && typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
-        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      if (movedOrResized) {
+        try {
+          const ownerFrame = state.entityFrames?.getFrameForCard?.(card.id);
+          if (ownerFrame && !ownerFrame.collapsed && !state.entityFrames?.isMacroFolded?.(ownerFrame.frameId)) {
+            state.entityFrames.recomputeFrameBounds(ownerFrame.frameId);
+          }
+        } catch {}
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+          scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+        }
       }
     };
     window.addEventListener('mousemove', onMove);
@@ -44440,8 +44449,17 @@
       if (drag && (root.offsetLeft !== drag.left || root.offsetTop !== drag.top)) state.offerBoardMembership?.(root, 'drop');
       drag = null;
       resize = null;
-      if (movedOrResized && typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
-        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      if (movedOrResized) {
+        try {
+          const ownerFrame = state.entityFrames?.getFrameForCard?.(root.id);
+          if (ownerFrame && !ownerFrame.collapsed && !state.entityFrames?.isMacroFolded?.(ownerFrame.frameId)) {
+            state.entityFrames.recomputeFrameBounds(ownerFrame.frameId);
+          }
+        } catch {}
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+          scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+        }
       }
     };
     window.addEventListener('mousemove', onMove);
@@ -48255,8 +48273,17 @@
       if (resize) markAgendaDirty('resize-settings-card', card);
       drag = null;
       resize = null;
-      if (movedOrResized && typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
-        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      if (movedOrResized) {
+        try {
+          const ownerFrame = state.entityFrames?.getFrameForCard?.(card.id);
+          if (ownerFrame && !ownerFrame.collapsed && !state.entityFrames?.isMacroFolded?.(ownerFrame.frameId)) {
+            state.entityFrames.recomputeFrameBounds(ownerFrame.frameId);
+          }
+        } catch {}
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+          scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+        }
       }
     };
     document.addEventListener('mousemove', onMove);
@@ -60062,6 +60089,22 @@
       window.addEventListener('unload', flushEntityFramesPrefFile);
     }
 
+    const syncMemberFrameDataset = () => {
+      const ownerByCardId = new Map();
+      for (const f of store.listFrames()) {
+        for (const cid of f.cardIds || []) ownerByCardId.set(cid, f.frameId);
+      }
+      for (const cardEl of canvasLayer.querySelectorAll(':scope > .egd-canvas-card[data-egd-entity-frame-id]')) {
+        const ownerId = ownerByCardId.get(cardEl.id);
+        if (ownerId) cardEl.dataset.egdEntityFrameId = ownerId;
+        else delete cardEl.dataset.egdEntityFrameId;
+      }
+      for (const [cid, fid] of ownerByCardId.entries()) {
+        const cardEl = document.getElementById(cid);
+        if (cardEl?.isConnected && cardEl.dataset.egdEntityFrameId !== fid) cardEl.dataset.egdEntityFrameId = fid;
+      }
+    };
+
     const store = EntityFrames.createEntityFrameStore({
       getSafeMinLeft: typeof getEntityFrameSafeMinLeft === 'function' ? getEntityFrameSafeMinLeft : null,
       getCardRect: (cardId) => {
@@ -60094,6 +60137,7 @@
         markAgendaDirty('move-entity-frame-card', card);
       },
       onChange: (change) => {
+        try { syncMemberFrameDataset(); } catch {}
         persistEntityFrames();
         try {
           const payload = change?.frameId ? store.buildOntologySyncPayload(change.frameId) : null;
@@ -60421,12 +60465,19 @@
         controller.syncAll();
         return res;
       },
-      remapCardIds: (idMap) => {
-        const count = store.remapCardIds ? store.remapCardIds(idMap) : 0;
-        if (count > 0) controller.syncAll();
-        return count;
+      syncAll: () => {
+        for (const frame of store.listFrames()) {
+          if (!frame || frame.collapsed === true || controller.isMacroFolded?.(frame.frameId)) continue;
+          if (!Array.isArray(frame.cardIds) || !frame.cardIds.length) continue;
+          const allPresent = frame.cardIds.every((cid) => {
+            const cardEl = document.getElementById(cid);
+            return Boolean(cardEl?.isConnected && !cardEl.hidden);
+          });
+          if (allPresent) store.recomputeFrameBounds(frame.frameId);
+        }
+        try { syncMemberFrameDataset(); } catch {}
+        return controller.syncAll();
       },
-      syncAll: () => controller.syncAll(),
     };
 
     return entityFramesRuntime;

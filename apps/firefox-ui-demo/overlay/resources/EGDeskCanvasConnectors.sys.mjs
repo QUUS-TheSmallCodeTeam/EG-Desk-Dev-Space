@@ -951,7 +951,7 @@ export function createCanvasConnectorController({
       const spanDx = Math.abs(geom.to.x - geom.from.x);
       const spanDy = Math.abs(geom.to.y - geom.from.y);
       const spanDist = Math.hypot(spanDx, spanDy);
-      const isTightHoriz = spanDx < 175 && spanDy < 140 && spanDist < 210;
+      const isTightHoriz = spanDx >= spanDy && spanDx < 175 && spanDy < 140 && spanDist < 210;
       const pillPos = isTightHoriz
         ? { x: rawPillPos.x, y: rawPillPos.y - 24 }
         : rawPillPos;
@@ -964,9 +964,11 @@ export function createCanvasConnectorController({
       pillWrap.setAttribute('data-no-window-drag', 'true');
       pillWrap.style.left = `${round1(pillPos.x)}px`;
       pillWrap.style.top = `${round1(pillPos.y)}px`;
-      if (spanDist > 0 && spanDist < 260 && !isTightHoriz) {
-        const fitPx = Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38)));
-        pillWrap.style.maxWidth = `${fitPx}px`;
+      if (spanDist > 0 && spanDist < 260) {
+        const fitPx = isTightHoriz && spanDx >= spanDy
+          ? Math.max(64, Math.min(160, Math.floor((spanDx - 14) / 1.05)))
+          : (!isTightHoriz ? Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38))) : 0);
+        if (fitPx > 0) pillWrap.style.maxWidth = `${fitPx}px`;
       }
 
       const dotBtn = doc.createElement('button');

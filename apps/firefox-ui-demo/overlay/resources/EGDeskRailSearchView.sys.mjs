@@ -51,7 +51,7 @@ export function askRow(query, recipient) {
     section: 'Agent 요청',
     typeLabel: 'Agent',
     title: `${recipient.label}: ${text}`,
-    subtitle: '대화를 열고 입력칸에 초안으로 넣습니다 · 보내기는 직접 누릅니다',
+    subtitle: '대화 입력칸에 초안 넣기 · 보내기는 직접',
     hint: 'Ctrl/⌘ Enter',
     active: false,
     threadId: recipient.threadId,
