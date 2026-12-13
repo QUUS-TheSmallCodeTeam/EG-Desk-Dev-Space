@@ -59913,7 +59913,7 @@
       ).trim();
       const text = isChat
         ? chatTextParts.join(' ')
-        : String(memoEl?.value || memoEl?.textContent || card.dataset?.memoText || '').trim();
+        : String(card._memoRecord?.text || memoEl?.value || memoEl?.textContent || card.dataset?.memoText || '').trim();
       cards.push({ id: String(card.id), kind, title, url, filePath, text, className: cls });
     }
     return cards;
