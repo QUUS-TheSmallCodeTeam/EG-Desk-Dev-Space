@@ -37078,8 +37078,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual *|*.egd-widget-flow-box {
   fill: var(--egdv-well);
-  stroke: var(--egdv-edge);
-  stroke-width: 1.2;
+  stroke: var(--egd-on-surface-variant);
+  stroke-width: 1.6;
 }
 :root.egd-design-virtual *|*.egd-widget-flow-node[data-tone="primary"] *|*.egd-widget-flow-box {
   fill: var(--egd-primary-container);
@@ -37344,6 +37344,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-board-notice,
 :root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-desk-minimap {
   top: 114px;
+}
+:root.egd-design-virtual:has(#egd-desk-minimap:not([hidden])) #egd-board-notice {
+  right: 348px;
+  max-width: min(440px, calc(100vw - 380px));
 }
 :root.egd-design-virtual:has(#egd-rail-search-results, #egd-agenda-switcher) #egd-storyline-hud {
   display: none;
