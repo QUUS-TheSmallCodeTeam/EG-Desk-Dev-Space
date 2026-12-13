@@ -14182,6 +14182,11 @@
     const dockRect = dock?.getBoundingClientRect();
     const bagRect = bag?.getBoundingClientRect();
     if (railRect?.height > 0) top = Math.max(top, railRect.bottom + margin);
+    const storylineHud = document.getElementById('egd-storyline-hud');
+    if (options.avoidStorylineHud !== false && storylineHud && !storylineHud.hidden) {
+      const stRect = storylineHud.getBoundingClientRect?.();
+      if (stRect?.height > 0) top = Math.max(top, stRect.bottom + margin);
+    }
     if (dockRect?.height > 0) bottom = Math.min(bottom, dockRect.top - margin);
     if (bagRect?.width > 0) left = Math.max(left, bagRect.right + margin);
     if (options.avoidHud !== false && hud && !hud.classList.contains('egd-hud-hidden')) {

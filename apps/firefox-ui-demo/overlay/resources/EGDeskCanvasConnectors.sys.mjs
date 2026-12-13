@@ -541,6 +541,7 @@ export function createCanvasConnectorController({
       svgEl.style.position = 'absolute';
       svgEl.style.overflow = 'visible';
       svgEl.style.pointerEvents = 'none';
+      svgEl.style.zIndex = '4';
     }
     rubberPathEl = createSvgEl(doc, 'path', {
       class: 'egd-desk-connector-rubber',

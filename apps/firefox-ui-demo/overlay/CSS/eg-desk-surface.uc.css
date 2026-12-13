@@ -36397,45 +36397,45 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   height: 0;
   pointer-events: none;
 }
-:root.egd-design-virtual .egd-canvas-connectors-svg {
+:root.egd-design-virtual *|*.egd-canvas-connectors-svg {
   position: absolute;
   overflow: visible;
   pointer-events: none;
   z-index: 4;
 }
-:root.egd-design-virtual .egd-desk-connector-path {
+:root.egd-design-virtual *|*.egd-desk-connector-path {
   stroke: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
   stroke-width: 2.25px;
   stroke-linecap: round;
   transition: stroke var(--egdv-dur-fast) var(--egdv-ease), stroke-width var(--egdv-dur-fast) var(--egdv-ease);
 }
-:root.egd-design-virtual .egd-desk-connector-path[data-connector-state="active"] {
+:root.egd-design-virtual *|*.egd-desk-connector-path[data-connector-state="active"] {
   stroke: var(--egd-primary);
   stroke-width: 2.75px;
   stroke-dasharray: 8 6;
 }
-:root.egd-design-virtual .egd-desk-connector-path[data-connector-state="done"] {
+:root.egd-design-virtual *|*.egd-desk-connector-path[data-connector-state="done"] {
   stroke: var(--egdv-conn-done);
   stroke-width: 2.65px;
 }
-:root.egd-design-virtual .egd-desk-connector-path[data-connector-state="blocked"] {
+:root.egd-design-virtual *|*.egd-desk-connector-path[data-connector-state="blocked"] {
   stroke: var(--egd-danger);
   stroke-width: 2.5px;
   stroke-dasharray: 4 4;
 }
-:root.egd-design-virtual .egd-desk-connector-arrow {
+:root.egd-design-virtual *|*.egd-desk-connector-arrow {
   fill: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
 }
-:root.egd-design-virtual .egd-desk-connector-arrow[data-connector-state="active"] {
+:root.egd-design-virtual *|*.egd-desk-connector-arrow[data-connector-state="active"] {
   fill: var(--egd-primary);
 }
-:root.egd-design-virtual .egd-desk-connector-arrow[data-connector-state="done"] {
+:root.egd-design-virtual *|*.egd-desk-connector-arrow[data-connector-state="done"] {
   fill: var(--egdv-conn-done);
 }
-:root.egd-design-virtual .egd-desk-connector-arrow[data-connector-state="blocked"] {
+:root.egd-design-virtual *|*.egd-desk-connector-arrow[data-connector-state="blocked"] {
   fill: var(--egd-danger);
 }
-:root.egd-design-virtual .egd-desk-connector-rubber {
+:root.egd-design-virtual *|*.egd-desk-connector-rubber {
   stroke: var(--egd-primary);
   stroke-width: 2.25px;
   stroke-dasharray: 6 4;
@@ -36446,7 +36446,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   to { stroke-dashoffset: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-desk-connector-path[data-connector-state="active"] {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) *|*.egd-desk-connector-path[data-connector-state="active"] {
     animation-name: egdv-connector-pulse;
     animation-duration: 1.1s;
     animation-timing-function: linear;
@@ -36943,34 +36943,34 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-widget-matrix-cell[data-tone="warn"] { color: var(--egd-warning-ink); font-weight: 600; }
 :root.egd-design-virtual .egd-widget-matrix-cell[data-tone="bad"] { color: var(--egd-danger-ink); font-weight: 600; }
 
-:root.egd-design-virtual .egd-widget-quadrant-svg,
-:root.egd-design-virtual .egd-widget-flow-svg {
+:root.egd-design-virtual *|*.egd-widget-quadrant-svg,
+:root.egd-design-virtual *|*.egd-widget-flow-svg {
   width: 100%;
   height: auto;
   display: block;
 }
-:root.egd-design-virtual .egd-widget-quad-bg {
+:root.egd-design-virtual *|*.egd-widget-quad-bg {
   fill: var(--egdv-well);
   stroke: var(--egdv-edge);
   stroke-width: 1;
 }
-:root.egd-design-virtual .egd-widget-quad-axis {
+:root.egd-design-virtual *|*.egd-widget-quad-axis {
   stroke: var(--egdv-edge);
   stroke-dasharray: 4 4;
 }
-:root.egd-design-virtual .egd-widget-quad-corner,
-:root.egd-design-virtual .egd-widget-quad-axis-label {
+:root.egd-design-virtual *|*.egd-widget-quad-corner,
+:root.egd-design-virtual *|*.egd-widget-quad-axis-label {
   fill: var(--egd-on-surface-variant);
   font-size: 10px;
   font-family: var(--egd-font);
 }
-:root.egd-design-virtual .egd-widget-quad-dot {
+:root.egd-design-virtual *|*.egd-widget-quad-dot {
   fill: var(--egd-primary);
 }
-:root.egd-design-virtual .egd-widget-quad-dot[data-tone="good"] { fill: var(--egd-success); }
-:root.egd-design-virtual .egd-widget-quad-dot[data-tone="warn"] { fill: var(--egd-warning); }
-:root.egd-design-virtual .egd-widget-quad-dot[data-tone="bad"] { fill: var(--egd-danger); }
-:root.egd-design-virtual .egd-widget-quad-label {
+:root.egd-design-virtual *|*.egd-widget-quad-dot[data-tone="good"] { fill: var(--egd-success); }
+:root.egd-design-virtual *|*.egd-widget-quad-dot[data-tone="warn"] { fill: var(--egd-warning); }
+:root.egd-design-virtual *|*.egd-widget-quad-dot[data-tone="bad"] { fill: var(--egd-danger); }
+:root.egd-design-virtual *|*.egd-widget-quad-label {
   fill: var(--egd-on-surface);
   font-size: 11px;
   font-weight: 600;
@@ -37061,38 +37061,38 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface-variant);
 }
 
-:root.egd-design-virtual .egd-widget-flow-edge {
+:root.egd-design-virtual *|*.egd-widget-flow-edge {
   stroke: var(--egd-on-surface-variant);
   stroke-width: 1.8;
 }
-:root.egd-design-virtual .egd-widget-flow-arrow {
+:root.egd-design-virtual *|*.egd-widget-flow-arrow {
   fill: var(--egd-on-surface-variant);
 }
-:root.egd-design-virtual .egd-widget-flow-edge-label {
+:root.egd-design-virtual *|*.egd-widget-flow-edge-label {
   fill: var(--egd-on-surface-variant);
   font-size: 10px;
   font-family: var(--egd-font);
 }
-:root.egd-design-virtual .egd-widget-flow-box {
+:root.egd-design-virtual *|*.egd-widget-flow-box {
   fill: var(--egdv-well);
   stroke: var(--egdv-edge);
   stroke-width: 1.2;
 }
-:root.egd-design-virtual .egd-widget-flow-node[data-tone="primary"] .egd-widget-flow-box {
+:root.egd-design-virtual *|*.egd-widget-flow-node[data-tone="primary"] *|*.egd-widget-flow-box {
   fill: var(--egd-primary-container);
   stroke: var(--egd-primary);
 }
-:root.egd-design-virtual .egd-widget-flow-node[data-tone="good"] .egd-widget-flow-box {
+:root.egd-design-virtual *|*.egd-widget-flow-node[data-tone="good"] *|*.egd-widget-flow-box {
   fill: var(--egd-success-bg);
   stroke: var(--egd-success);
 }
-:root.egd-design-virtual .egd-widget-flow-label {
+:root.egd-design-virtual *|*.egd-widget-flow-label {
   fill: var(--egd-on-surface);
   font-size: 12px;
   font-weight: 700;
   font-family: var(--egd-font);
 }
-:root.egd-design-virtual .egd-widget-flow-sublabel {
+:root.egd-design-virtual *|*.egd-widget-flow-sublabel {
   fill: var(--egd-on-surface-variant);
   font-size: 10px;
   font-family: var(--egd-font);
