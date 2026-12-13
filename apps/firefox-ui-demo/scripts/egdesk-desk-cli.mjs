@@ -27,7 +27,7 @@ export function parseDeskCliArgs(argv = []) {
   const positional = [];
   const flags = Object.create(null);
   const start = args[0] && !args[0].startsWith('-') ? 1 : 0;
-  const boolFlags = new Set(['stdin', 'json', 'help', 'skill', 'install', 'apply', 'bidirectional']);
+  const boolFlags = new Set(['stdin', 'json', 'help', 'skill', 'install', 'apply', 'dry-run', 'bidirectional']);
   for (let i = start; i < args.length; i += 1) {
     const tok = args[i];
     if (!tok.startsWith('--')) {
@@ -158,7 +158,11 @@ export function buildDeskSetupInstructions({
 async function readJsonPayload(flags, stdin, readFile) {
   let raw = '';
   if (typeof flags.file === 'string' && flags.file.trim()) {
-    raw = readFile(flags.file.trim());
+    try {
+      raw = readFile(flags.file.trim());
+    } catch (err) {
+      return { ok: false, error: `Cannot read file "${flags.file.trim()}": ${err.message}` };
+    }
   } else if (flags.stdin) {
     raw = await readStreamText(stdin);
   } else {
@@ -214,20 +218,31 @@ export async function runDeskCli(argv = process.argv.slice(2), {
     const agent = typeof flags.agent === 'string' ? flags.agent.toLowerCase() : 'all';
     if (flags.install === true) {
       const outPath = typeof flags.out === 'string' && flags.out.trim() ? path.resolve(flags.out.trim()) : null;
-      const existingText = outPath && existsSync(outPath) ? readFile(outPath) : null;
-      const plan = buildDeskInstallPlan({
-        agent: agent === 'all' ? 'antigravity' : agent,
-        port: parsedPort,
-        skill: flags.skill === true,
-        existingText,
-      });
-      if (flags.apply === true) {
+      let plan;
+      try {
+        const existingText = outPath && existsSync(outPath) ? readFile(outPath) : null;
+        plan = buildDeskInstallPlan({
+          agent: agent === 'all' ? 'antigravity' : agent,
+          port: parsedPort,
+          skill: flags.skill === true,
+          existingText,
+        });
+      } catch (err) {
+        writeErr(`Setup install plan failed: ${err.message}`);
+        return 1;
+      }
+      if (flags.apply === true && flags['dry-run'] !== true) {
         if (!outPath) {
           writeErr('Refusing to write without explicit --out <path>');
           return 1;
         }
-        mkdirSync(path.dirname(outPath), { recursive: true });
-        writeFileSync(outPath, plan.content, 'utf8');
+        try {
+          mkdirSync(path.dirname(outPath), { recursive: true });
+          writeFileSync(outPath, plan.content, 'utf8');
+        } catch (err) {
+          writeErr(`Failed writing ${outPath}: ${err.message}`);
+          return 1;
+        }
         writeOut(`Wrote ${plan.format} configuration to ${outPath}`);
         return 0;
       }

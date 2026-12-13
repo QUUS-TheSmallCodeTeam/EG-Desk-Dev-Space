@@ -100,4 +100,23 @@ test('egdesk-desk-cli: executes health, inspect, connect, and choreograph agains
   const c6 = makeCapture();
   assert.equal(await runDeskCli(['setup', '--install', '--apply'], { ...c6 }), 1);
   assert.match(c6.getErr(), /Refusing to write without explicit --out/);
+
+  // Handles missing --file cleanly without uncaught stack trace, and honors --dry-run without writing
+  const c7 = makeCapture();
+  assert.equal(await runDeskCli(['annotate', '--file', '/nonexistent-desk-payload.json'], {
+    ...c7,
+    readFile: () => { throw new Error('ENOENT'); },
+  }), 1);
+  assert.match(c7.getErr(), /Cannot read file/);
+
+  const c8 = makeCapture();
+  assert.equal(await runDeskCli(['setup', '--install', '--apply', '--dry-run', '--skill'], { ...c8 }), 0);
+  assert.match(c8.getOut(), /egdesk-desk-briefing/);
+
+  const c9 = makeCapture();
+  assert.equal(await runDeskCli(['setup', '--install', '--out', 'package.json'], {
+    ...c9,
+    readFile: () => '{broken json',
+  }), 1);
+  assert.match(c9.getErr(), /Setup install plan failed/);
 });

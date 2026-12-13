@@ -10171,7 +10171,6 @@
     syncBoardRegionMarks(region, projection);
     syncBoardRegionProject(region, projection);
     const rects = projection.members.map(m => document.getElementById(m.viewId)).filter(Boolean).map(persistentEntityGeometry);
-    let hasEntityFrame = false;
     if (state?.entityFrames?.getFrameForCard) {
       const seenFrames = new Set();
       for (const m of projection.members) {
@@ -10179,7 +10178,6 @@
         const fid = ef?.frameId || ef?.id;
         if (fid && !seenFrames.has(fid) && ef.bounds) {
           seenFrames.add(fid);
-          hasEntityFrame = true;
           rects.push(ef.collapsed && ef.collapsedSize
             ? { x: ef.bounds.x, y: ef.bounds.y, width: ef.collapsedSize.width, height: ef.collapsedSize.height }
             : { x: ef.bounds.x, y: ef.bounds.y, width: ef.bounds.width, height: ef.bounds.height });
