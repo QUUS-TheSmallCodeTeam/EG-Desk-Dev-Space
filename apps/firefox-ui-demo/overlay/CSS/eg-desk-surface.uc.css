@@ -38507,7 +38507,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-memo-card:not([data-memo-anchor="missing"]) span.egd-memo-anchor {
   color: var(--egd-on-surface);
 }
-:root.egd-design-virtual .egd-canvas-card:not(.egd-entity-active, .egd-card-fullscreen, :hover, :focus-within) .egd-card-dot {
+:root.egd-design-virtual .egd-canvas-card:not(.egd-entity-active, .egd-card-fullscreen, :hover, :focus-within) .egd-card-dot,
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-dot:not(:focus-visible) {
   background-color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-canvas-card .egd-card-dot,
@@ -38543,6 +38544,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface-variant);
   opacity: 1;
 }
+:root.egd-design-virtual .egd-entity-frame,
+:root.egd-design-virtual .egd-entity-frame[data-prezi-active="true"] {
+  border: 2.5px solid var(--egd-primary);
+}
+:root.egd-design-virtual .egd-entity-frame .egd-entity-frame-card-badge,
 :root.egd-design-virtual .egd-entity-frame .egd-entity-frame-empty {
   color: var(--egd-on-surface);
 }
@@ -38553,18 +38559,30 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egd-on-surface-variant);
   color: var(--egd-on-surface);
 }
+:root.egd-design-virtual .egd-ontology-visual-graph *|g.egd-ontology-graph-node-dimmed {
+  opacity: 0.94;
+}
 :root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label,
 :root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine,
 :root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-quota {
   fill: var(--egdv-onto-on-surface);
   font-weight: 600;
 }
-:root.egd-design-virtual .egd-ontology-visual-graph *|path.egd-ontology-graph-edge-resource-quota {
-  stroke: var(--egdv-onto-on-surface-variant);
-  stroke-width: 2;
+:root.egd-design-virtual .egd-ontology-visual-graph *|path.egd-ontology-graph-edge-fact {
+  stroke: var(--egdv-onto-primary);
+  stroke-width: 2.2;
+  stroke-opacity: 1;
 }
-:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button {
-  color: color-mix(in srgb, var(--egd-on-surface) 82%, var(--egd-on-surface-variant));
+:root.egd-design-virtual .egd-ontology-visual-graph *|path.egd-ontology-graph-edge-resource-quota {
+  stroke: color-mix(in srgb, var(--egdv-onto-on-surface) 58%, var(--egdv-onto-on-surface-variant));
+  stroke-width: 2.6;
+  stroke-opacity: 1;
+}
+:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button,
+:root.egd-design-virtual .egd-codex-message-activity {
+  opacity: 1;
+  color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+  font-weight: 500;
 }
 :root.egd-design-virtual .egd-chat-input-tray .egd-chat-input-chip:not(:focus-visible) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
