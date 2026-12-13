@@ -112,6 +112,7 @@ export function createStorylineController({
   getEntityFrames = () => null,
   onStepChange = null,
   onStateChange = null,
+  hasHigherOverlay = null,
   reducedMotion = false,
 } = {}) {
   let activeStoryline = null;
@@ -122,6 +123,7 @@ export function createStorylineController({
   let disposed = false;
   let humanListenersBound = false;
   let escapeListenerBound = false;
+  let lastHandledEscapeEv = null;
   const autoUnfoldedFrameIds = new Set();
   const autoPinnedOpenFrameIds = new Set();
 
@@ -194,34 +196,101 @@ export function createStorylineController({
     stop({ reason: 'human-pointer', keepHud: true });
   };
 
-  const onHumanKeyDown = (ev) => {
-    if (!ev || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+  const FOCUS_HIDE_CLASSES = [
+    'egd-card-fullscreen-active',
+    'egd-card-focus-active',
+    'egd-card-focus-split',
+    'egd-initial-browser-focus',
+    'egd-card-focus-stage',
+  ];
+
+  function isProtectedEscapeNode(node) {
+    if (!node) return false;
+    const tag = String(node.localName || node.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'browser' || tag === 'iframe' || tag === 'webview') {
+      return true;
+    }
+    if (node.isContentEditable) return true;
+    if (typeof node.closest === 'function' && node.closest('input, textarea, select, [contenteditable], browser, iframe, webview, .xterm')) {
+      return true;
+    }
+    return false;
+  }
+
+  function isHudVisiblyShown() {
+    if (!hudEl || hudEl.isConnected === false || hudEl.hidden === true) return false;
+    const rootList = doc?.documentElement?.classList;
+    if (rootList && typeof rootList.contains === 'function') {
+      for (const cls of FOCUS_HIDE_CLASSES) {
+        if (rootList.contains(cls)) return false;
+      }
+    }
+    if (typeof win?.getComputedStyle === 'function') {
+      try {
+        const cs = win.getComputedStyle(hudEl);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      } catch {}
+    }
+    return true;
+  }
+
+  function hasBlockingOverlay() {
+    if (typeof hasHigherOverlay === 'function') {
+      try {
+        if (hasHigherOverlay()) return true;
+      } catch {}
+    }
+    if (!doc) return false;
+    const blockingIds = ['egd-agenda-switcher', 'egd-rail-search-results', 'egd-desk-minimap', 'egd-portable-dialog', 'egd-unified-debug-drawer'];
+    for (const id of blockingIds) {
+      const el = doc.getElementById?.(id);
+      if (el && !el.hidden) return true;
+    }
+    if (typeof doc.querySelector === 'function') {
+      const modal = doc.querySelector('.egd-board-menu:not([hidden]), [role="dialog"]:not([hidden]), [role="alertdialog"]:not([hidden]), [role="menu"]:not([hidden])');
+      if (modal) return true;
+    }
+    return false;
+  }
+
+  const onHumanKeyDownCapture = (ev) => {
+    if (!playing || !ev || ev.repeat || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
     if (ev.key !== 'Escape') return;
-    const activeEl = doc?.activeElement;
-    if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('input, textarea, [contenteditable]')) return;
-    if (playing) {
-      ev.preventDefault?.();
-      ev.stopPropagation?.();
-      stop({ reason: 'escape', keepHud: true });
+    if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(doc?.activeElement)) return;
+    if (hasBlockingOverlay()) return;
+    lastHandledEscapeEv = ev;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    stop({ reason: 'escape', keepHud: true });
+  };
+
+  const onPausedEscapeBubble = (ev) => {
+    if (playing || !ev || ev === lastHandledEscapeEv) return;
+    if (!activeStoryline || hudEl?.isConnected === false) {
+      unbindEscapeListener();
       return;
     }
-    if (activeStoryline && hudEl?.isConnected && !doc?.getElementById?.('egd-agenda-switcher') && !doc?.getElementById?.('egd-rail-search-results')) {
-      ev.preventDefault?.();
-      ev.stopPropagation?.();
-      dismiss();
-    }
+    if (ev.repeat || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+    if (ev.key !== 'Escape') return;
+    if (!isHudVisiblyShown()) return;
+    if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(doc?.activeElement)) return;
+    if (hasBlockingOverlay()) return;
+    lastHandledEscapeEv = ev;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    dismiss();
   };
 
   function bindEscapeListener() {
     if (escapeListenerBound || !win?.addEventListener) return;
     escapeListenerBound = true;
-    win.addEventListener('keydown', onHumanKeyDown, true);
+    win.addEventListener('keydown', onPausedEscapeBubble, false);
   }
 
   function unbindEscapeListener() {
     if (!escapeListenerBound || !win?.removeEventListener) return;
     escapeListenerBound = false;
-    win.removeEventListener('keydown', onHumanKeyDown, true);
+    win.removeEventListener('keydown', onPausedEscapeBubble, false);
   }
 
   function bindHumanInterrupts() {
@@ -230,6 +299,7 @@ export function createStorylineController({
     humanListenersBound = true;
     win.addEventListener('wheel', onHumanWheel, { capture: true, passive: true });
     win.addEventListener('pointerdown', onHumanPointerDown, true);
+    win.addEventListener('keydown', onHumanKeyDownCapture, true);
   }
 
   function unbindHumanInterrupts() {
@@ -237,6 +307,7 @@ export function createStorylineController({
     humanListenersBound = false;
     win.removeEventListener('wheel', onHumanWheel, true);
     win.removeEventListener('pointerdown', onHumanPointerDown, true);
+    win.removeEventListener('keydown', onHumanKeyDownCapture, true);
   }
 
   function ensureHud() {

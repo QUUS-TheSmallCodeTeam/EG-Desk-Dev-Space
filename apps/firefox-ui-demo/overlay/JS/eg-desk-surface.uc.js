@@ -12755,7 +12755,7 @@
     if (except !== 'dock-menu' && typeof closeDockMenu === 'function' && document.getElementById('egd-dock-menu')) {
       try { closeDockMenu({ restoreFocus: false }); } catch {}
     }
-    if (except !== 'desk-menu' && typeof closeDeskMenu === 'function' && document.getElementById('egd-desk-menu')) {
+    if (except !== 'desk-menu' && typeof closeDeskMenu === 'function' && (deskMenu || document.getElementById('egd-desk-menu'))) {
       try { closeDeskMenu({ restoreFocus: false }); } catch {}
     }
     if (except !== 'desk-history' && typeof closeDeskHistoryPanel === 'function' && document.getElementById('egd-desk-history')) {
@@ -12794,6 +12794,7 @@
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel) closeRailSearchPanel.cache = panel; // DRAWER-REUSE
     panel?.remove();
     state.railSearch.open = false;
+    document.documentElement?.removeAttribute?.('data-egd-rail-search-open');
     if (options.clearQuery) {
       state.railSearch.query = '';
       const input = document.querySelector?.('.egd-rail-search-input');
@@ -13013,6 +13014,7 @@
       window.addEventListener('resize', panel._resizeHandler);
     }
     state.railSearch.open = true;
+    document.documentElement?.setAttribute?.('data-egd-rail-search-open', 'true');
     document.querySelector('.egd-rail-search')?.classList.add('egd-rail-search-open');
     const searchField = document.querySelector?.('.egd-rail-search-input');
     const curActive = typeof document !== 'undefined' ? document.activeElement : null;
@@ -57306,6 +57308,7 @@
     const open = !!deskMenu;
     closeDeskMenu();
     if (open || !anchor?.isConnected) return null;
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'desk-menu' });
     const item = (label, title, testid, action) => el('button', {
       type: 'button', class: 'egd-board-menu-item', role: 'menuitem', title, 'aria-label': title, data: { testid },
       onclick: (ev) => { ev.stopPropagation(); closeDeskMenu(); action(); },
@@ -57347,6 +57350,8 @@
 
   function openPortableExport({ scope = 'desk', boardId = null, boardTitle = null } = {}) {
     if (!portableExportReady()) return null;
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
+    document.getElementById('egd-board-notice')?.remove?.();
     portableOpener = document.activeElement instanceof Element ? document.activeElement : null;
     return portableFlow().openExport({ scope, boardId, boardTitle,
       extras: { attachments: portableSupportState.attachments === true, fileDrafts: portableSupportState.fileDrafts === true } });
@@ -57354,6 +57359,8 @@
 
   function openPortableImport() {
     if (!portableImportReady()) return null;
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
+    document.getElementById('egd-board-notice')?.remove?.();
     portableOpener = document.activeElement instanceof Element ? document.activeElement : null;
     return portableFlow().openImport({ exportsList: portableSupportState.exportsList });
   }
@@ -60091,12 +60098,15 @@
       window.addEventListener('unload', flushEntityFramesPrefFile);
     }
 
+    let batchSyncing = false;
+    let batchNeedsPersist = false;
+
     const syncMemberFrameDataset = () => {
       const ownerByCardId = new Map();
       for (const f of store.listFrames()) {
         for (const cid of f.cardIds || []) ownerByCardId.set(cid, f.frameId);
       }
-      for (const cardEl of canvasLayer.querySelectorAll(':scope > .egd-canvas-card[data-egd-entity-frame-id]')) {
+      for (const cardEl of document.querySelectorAll('.egd-canvas-card[data-egd-entity-frame-id]')) {
         const ownerId = ownerByCardId.get(cardEl.id);
         if (ownerId) cardEl.dataset.egdEntityFrameId = ownerId;
         else delete cardEl.dataset.egdEntityFrameId;
@@ -60112,8 +60122,21 @@
       getCardRect: (cardId) => {
         const card = document.getElementById(cardId);
         if (!card?.isConnected) return null;
+        if (card.classList?.contains?.('egd-card-focus-split-secondary')) {
+          const sr = state.cardFullscreen?.split?.rect;
+          if (sr && Number.isFinite(sr.x) && Number.isFinite(sr.y) && Number.isFinite(sr.width) && Number.isFinite(sr.height)) {
+            return { x: sr.x, y: sr.y, width: sr.width, height: sr.height };
+          }
+        }
         const g = persistentEntityGeometry(card);
-        if (card.classList?.contains?.('egd-card-collapsed') && !card.classList?.contains?.('egd-card-fullscreen')) {
+        if (
+          card.classList?.contains?.('egd-side-dock-card') ||
+          card.dataset?.sideDockPinned === 'true' ||
+          card.classList?.contains?.('egd-card-fullscreen')
+        ) {
+          return { ...g };
+        }
+        if (card.classList?.contains?.('egd-card-collapsed')) {
           return {
             ...g,
             width: card.offsetWidth > 0 ? card.offsetWidth : 96,
@@ -60139,8 +60162,14 @@
         markAgendaDirty('move-entity-frame-card', card);
       },
       onChange: (change) => {
-        try { syncMemberFrameDataset(); } catch {}
-        persistEntityFrames();
+        if (change?.type !== 'bounds') {
+          try { syncMemberFrameDataset(); } catch {}
+        }
+        if (batchSyncing) {
+          batchNeedsPersist = true;
+        } else {
+          persistEntityFrames();
+        }
         try {
           const payload = change?.frameId ? store.buildOntologySyncPayload(change.frameId) : null;
           if (payload && typeof CustomEvent === 'function') {
@@ -60468,14 +60497,28 @@
         return res;
       },
       syncAll: () => {
-        for (const frame of store.listFrames()) {
-          if (!frame || frame.collapsed === true || controller.isMacroFolded?.(frame.frameId)) continue;
-          if (!Array.isArray(frame.cardIds) || !frame.cardIds.length) continue;
-          const allPresent = frame.cardIds.every((cid) => {
-            const cardEl = document.getElementById(cid);
-            return Boolean(cardEl?.isConnected && !cardEl.hidden);
-          });
-          if (allPresent) store.recomputeFrameBounds(frame.frameId);
+        batchSyncing = true;
+        batchNeedsPersist = false;
+        try {
+          for (const frame of store.listFrames()) {
+            if (!frame || frame.collapsed === true || controller.isMacroFolded?.(frame.frameId)) continue;
+            if (!Array.isArray(frame.cardIds) || !frame.cardIds.length) continue;
+            const allCanvasPresent = frame.cardIds.every((cid) => {
+              const cardEl = document.getElementById(cid);
+              if (!cardEl?.isConnected || cardEl.hidden) return false;
+              if (cardEl.classList?.contains?.('egd-card-fullscreen') || cardEl.classList?.contains?.('egd-card-focus-split-secondary')) {
+                return false;
+              }
+              return true;
+            });
+            if (allCanvasPresent) store.recomputeFrameBounds(frame.frameId);
+          }
+        } finally {
+          batchSyncing = false;
+        }
+        if (batchNeedsPersist) {
+          batchNeedsPersist = false;
+          persistEntityFrames();
         }
         try { syncMemberFrameDataset(); } catch {}
         return controller.syncAll();
@@ -61666,6 +61709,12 @@
           state.spatialStorylineBoardId = null;
         }
       },
+      hasHigherOverlay: () => Boolean(
+        state.cardFullscreen?.cardId ||
+        state.canvasConnectors?.isConnectMode?.() ||
+        (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function' && escapeLayers.top()) ||
+        document.querySelector('#egd-agenda-switcher, #egd-rail-search-results, #egd-desk-minimap, #egd-portable-dialog, #egd-unified-debug-drawer, .egd-board-menu:not([hidden]), [role="dialog"]:not([hidden]), [role="alertdialog"]:not([hidden]), [role="menu"]:not([hidden])')
+      ),
       reducedMotion: () => (typeof prefersReducedMotion === 'function'
         ? prefersReducedMotion()
         : document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce'),

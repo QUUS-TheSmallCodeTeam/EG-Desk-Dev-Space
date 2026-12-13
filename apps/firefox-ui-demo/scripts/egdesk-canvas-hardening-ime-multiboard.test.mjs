@@ -849,6 +849,7 @@ test('Flow 55/56 connectors: vertical intra-frame pills stay centered (no -24px 
   const vertPill = pills[0];
   const horizPill = pills[1];
   assert.equal(vertPill.getAttribute('data-connector-tight'), null, 'vertical connector never triggers isTightHoriz');
+  assert.equal(vertPill.style.maxWidth || '', '', 'vertical connector never clamps maxWidth to vertical gap distance');
   assert.equal(parseFloat(vertPill.style.top), 330, 'vertical connector pill centers at midpoint y=330 without -24px upper-border shift');
   assert.equal(horizPill.getAttribute('data-connector-tight'), 'true', 'narrow 90px horizontal corridor triggers tight pill layout');
   assert.ok(parseFloat(horizPill.style.maxWidth) >= 64 && parseFloat(horizPill.style.maxWidth) <= 80,
@@ -870,4 +871,94 @@ test('Flow 55/57/53 contracts: RailSearch Ask copy fits without truncation, Undo
     'both normal and atomic Undo/Redo branches sync EntityFrame bounds before connectors');
   assert.match(surfaceJs, /function moveCameraToMinimapNode[\s\S]{0,900}egd-desk-minimap/,
     'moveCameraToMinimapNode accounts for open #egd-desk-minimap width when framing target card');
+});
+
+test('Staff Audit P1-1: SpatialTour Escape respects repeat, Focus View, protected content targets, higher overlays, and detaches on HUD removal', () => {
+  const { doc, win, documentElement } = createFakeDom();
+  let higherOpen = false;
+  let keydownCount = 0;
+  const origAdd = win.addEventListener.bind(win);
+  const origRemove = win.removeEventListener.bind(win);
+  win.addEventListener = (t, fn, cap) => { if (t === 'keydown') keydownCount += 1; return origAdd(t, fn, cap); };
+  win.removeEventListener = (t, fn, cap) => { if (t === 'keydown') keydownCount = Math.max(0, keydownCount - 1); return origRemove(t, fn, cap); };
+
+  const cardA = doc.createElement('div');
+  cardA.id = 'wgt-p1-a';
+  doc.body.appendChild(cardA);
+
+  const tour = createStorylineController({
+    document: doc,
+    window: win,
+    mountHost: documentElement,
+    getViewport: () => ({ left: 0, top: 44, width: 1280, height: 756 }),
+    getCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+    applyCamera: () => {},
+    resolveTarget: (id) => (id === 'wgt-p1-a' ? { kind: 'card', id, rect: { x: 100, y: 100, width: 320, height: 220 } } : null),
+    hasHigherOverlay: () => higherOpen,
+    reducedMotion: () => true,
+  });
+
+  tour.register({ title: 'Staff P1-1', steps: [{ targetId: 'wgt-p1-a', caption: '1단계' }] });
+  tour.start(0);
+
+  // Key repeat Escape must not pause/dismiss
+  win.dispatch('keydown', { key: 'Escape', repeat: true });
+  assert.equal(tour.isPlaying(), true, 'repeated Escape ignored while playing');
+
+  // 1st Escape pauses playback cleanly
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tour.isPlaying(), false);
+  assert.equal(tour.isRegistered(), true);
+
+  // Higher overlay open -> paused Escape yields
+  higherOpen = true;
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tour.isRegistered(), true, 'paused Escape yields when hasHigherOverlay() is true');
+  higherOpen = false;
+
+  // Focus View root class active -> paused Escape yields
+  documentElement.classList.add('egd-card-fullscreen-active');
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tour.isRegistered(), true, 'paused Escape yields while Focus View hides Storyline HUD');
+  documentElement.classList.remove('egd-card-fullscreen-active');
+
+  // Embedded <browser> / .xterm target -> paused Escape yields
+  const browserEl = doc.createElement('browser');
+  win.dispatch('keydown', { key: 'Escape', target: browserEl });
+  assert.equal(tour.isRegistered(), true, 'paused Escape yields when target is <browser>');
+
+  // External HUD removal cleans up dangling window keydown listener without throwing
+  const hud = documentElement.children.find((n) => n.id === 'egd-storyline-hud');
+  assert.ok(hud);
+  hud.remove();
+  hud.isConnected = false;
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(keydownCount, 0, 'dangling window keydown listener unbound after external HUD detach');
+  tour.dispose();
+});
+
+test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCardRect isolation, batch syncAll, Desk Menu/Export popover dismissal, and Cmd+K design-bar yield', () => {
+  const surfaceJs = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  const surfaceCss = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+
+  assert.match(surfaceJs, /egd-card-focus-split-secondary[\s\S]{0,400}egd-side-dock-card[\s\S]{0,200}egd-card-fullscreen/,
+    'EntityFrame getCardRect preserves saved canvas snapshot for Side-Dock, Fullscreen, and Focus Split Secondary cards');
+  assert.match(surfaceJs, /batchSyncing = true;[\s\S]{0,1200}if \(batchNeedsPersist\)/,
+    'EntityFrame syncAll batches persistEntityFrames() once per pass');
+  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,400}dismissTransientDeskPopovers\(\{ except: 'desk-menu' \}\)/,
+    'toggleDeskMenu dismisses open Board Switcher and other transient popovers');
+  assert.match(surfaceJs, /function openPortableExport[\s\S]{0,300}dismissTransientDeskPopovers\(\)/,
+    'openPortableExport dismisses open popovers before showing #egd-portable-dialog');
+  assert.match(surfaceJs, /setAttribute\?\.\('data-egd-rail-search-open', 'true'\)/,
+    'openRailSearchPanel marks root with data-egd-rail-search-open');
+  assert.match(surfaceJs, /removeAttribute\?\.\('data-egd-rail-search-open'\)/,
+    'closeRailSearchPanel clears data-egd-rail-search-open');
+  assert.match(surfaceCss, /:root\.egd-design-virtual\[data-egd-rail-search-open="true"\] #egd-canvas-design-bar/,
+    'CSS yields #egd-canvas-design-bar when Cmd+K search popover is open');
+  assert.match(surfaceCss, /:root\.egd-design-virtual \.egd-store-panel input\[type="checkbox"\]:not\(:focus-visible\)/,
+    'CSS ensures high-contrast checkbox outline inside modal store panels');
+  const virtualStart = surfaceCss.indexOf('EGD-DESIGN-VIRTUAL-BEGIN');
+  assert.ok(virtualStart > 0);
+  assert.doesNotMatch(surfaceCss.slice(virtualStart), /prefers-color-scheme|data-egd-theme/,
+    'EGD-DESIGN-VIRTUAL block stays 100% zero-scheme-selector (tokens-only)');
 });

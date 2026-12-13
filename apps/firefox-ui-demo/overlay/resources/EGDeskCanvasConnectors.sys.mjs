@@ -964,10 +964,10 @@ export function createCanvasConnectorController({
       pillWrap.setAttribute('data-no-window-drag', 'true');
       pillWrap.style.left = `${round1(pillPos.x)}px`;
       pillWrap.style.top = `${round1(pillPos.y)}px`;
-      if (spanDist > 0 && spanDist < 260) {
-        const fitPx = isTightHoriz && spanDx >= spanDy
+      if (spanDx >= spanDy && spanDist > 0 && spanDist < 260) {
+        const fitPx = isTightHoriz
           ? Math.max(64, Math.min(160, Math.floor((spanDx - 14) / 1.05)))
-          : (!isTightHoriz ? Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38))) : 0);
+          : Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38)));
         if (fitPx > 0) pillWrap.style.maxWidth = `${fitPx}px`;
       }
 
