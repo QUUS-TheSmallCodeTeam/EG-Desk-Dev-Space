@@ -37754,11 +37754,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-primary-strong);
   color: var(--egd-on-primary);
 }
-/* Prioritize thread title legibility over resting hidden DM badges inside Side-Dock single-line chat headers. */
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges {
+/* Prioritize thread title legibility over ordinary resting hidden DM badges inside Side-Dock single-line chat headers (preserving non-ordinary badges and memory button). */
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed, span.egd-codex-conversation-recipient) {
   max-width: 0;
-  flex: 0 0 0;
-  gap: 0;
+  padding-inline: 0;
+  border-width: 0;
+  overflow: hidden;
 }
 /* Ensure selected/active canvas drawing shapes keep >= 3:1 WCAG 1.4.11 contrast on Light and Dark woodgrain, and true ellipse curvature. */
 :root.egd-design-virtual .egd-canvas-shape:is(.egd-entity-active, .egd-entity-selected)::after {
@@ -37867,7 +37868,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
   box-shadow: 0 0 0 100vmax var(--egd-scrim), var(--egd-shadow);
 }
-:root.egd-design-virtual .egd-store-panel button:not(.egd-store-primary, .egd-store-panel-close, .egd-store-row):not(:disabled),
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-portable-dialog.egd-store-panel[role="dialog"][data-testid="portable-dialog"] {
+    border: 2px solid var(--egd-outline);
+    box-shadow: none;
+  }
+}
+:root.egd-design-virtual .egd-store-panel button:not(.egd-store-primary, .egd-store-panel-close, .egd-store-row, .egd-store-link):not(:disabled),
 :root.egd-design-virtual .egd-store-panel .egd-portable-input {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }

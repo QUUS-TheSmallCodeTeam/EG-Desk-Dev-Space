@@ -990,8 +990,8 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'Default assistant avatar uses --egd-on-surface ink to clear Dark Mode WCAG AA');
   assert.match(canvasToolsCss, /:root\.egd-design-virtual #egd-side-dock-toggle \.egd-side-dock-count-badge\s*\{\s*background: var\(--egd-primary-strong\);/,
     'Side-Dock count badge uses strong primary fill for Light/Dark WCAG AA');
-  assert.match(canvasToolsCss, /:not\(:hover, :focus-within, :has\(\[aria-expanded="true"\]\)\) \.egd-codex-conversation-hud-head\[data-kind="dm"\] \.egd-codex-conversation-hud-badges\s*\{\s*max-width: 0;\s*flex: 0 0 0;/,
-    'Side-Dock single-line Chat collapses resting hidden DM badges so thread title keeps full width without squeezing awake badges');
+  assert.match(canvasToolsCss, /:not\(:hover, :focus-within, :has\(\[aria-expanded="true"\]\)\) \.egd-codex-conversation-hud-head\[data-kind="dm"\] \.egd-codex-conversation-hud-badges > :is\(span\.egd-codex-thread-kind-dm/,
+    'Side-Dock single-line Chat collapses only ordinary resting hidden DM badges so thread title keeps full width while preserving non-ordinary badges and memory button');
   assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-canvas-shape:is\(\.egd-entity-active, \.egd-entity-selected\)::after\s*\{\s*border: 1\.5px dashed var\(--egd-primary\);/,
     'Active/selected canvas shapes render >= 3:1 dashed primary outline in Dark and Light modes');
   assert.match(canvasToolsCss, /\.egd-ontology-human-search::placeholder[\s\S]{0,260}opacity: 1;/,
