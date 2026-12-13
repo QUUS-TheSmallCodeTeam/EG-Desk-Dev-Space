@@ -42,6 +42,9 @@ export function startPageDeskReveal({ initialBrowserFocus, browserCardId, cardId
 // boot default says 'not logged in', which is not a verdict: 'unknown'.
 export function codexConnectionState(codex) {
   if (codex?.connected !== true) return 'unknown';
+  if (Array.isArray(codex.engines) && codex.engines.some(e => e && e.isDefault === true && e.id && e.id !== 'codex' && e.status === 'ready')) {
+    return 'connected';
+  }
   const auth = codex.authStatus || {};
   const access = auth.access?.state;
   if (access === 'authFailed') return 'check';

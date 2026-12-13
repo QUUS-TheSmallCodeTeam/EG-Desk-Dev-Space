@@ -73,6 +73,14 @@ test('the first Desk entry shows one quiet connection line only when Codex needs
   assert.equal(FirstRun.firstEntryConnectionSettled({ connected: true, authStatus: { isLoggedIn: true } }), true);
   assert.equal(FirstRun.firstEntryConnectionSettled(needed), false);
   assert.equal(FirstRun.firstEntryConnectionSettled({ connected: false, authStatus: { isLoggedIn: true } }), false);
+  // When a non-Codex default engine (e.g. Antigravity Gemini 4 Neon) is already ready, never nag for Codex login.
+  const agyReady = { connected: true, authStatus: { isLoggedIn: false }, engines: [{ id: 'antigravity', isDefault: true, status: 'ready' }] };
+  assert.equal(FirstRun.codexConnectionState(agyReady), 'connected');
+  assert.equal(notice({ entered: true, closed: false, codex: agyReady }), null);
+  assert.equal(FirstRun.firstEntryConnectionSettled(agyReady), true);
+  // If Antigravity is default but not yet ready, Codex notice still follows auth state.
+  const agyBooting = { connected: true, authStatus: { isLoggedIn: false }, engines: [{ id: 'antigravity', isDefault: true, status: 'unavailable' }] };
+  assert.equal(FirstRun.codexConnectionState(agyBooting), 'needed');
 });
 
 // ---- Start page ----
