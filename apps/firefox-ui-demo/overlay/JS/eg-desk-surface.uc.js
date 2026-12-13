@@ -61600,7 +61600,7 @@
           state.spatialStorylineBoardId = null;
         }
       },
-      reducedMotion: document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce',
+      reducedMotion: () => document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce',
     });
 
     state.spatialStoryline = spatialStorylineInstance;

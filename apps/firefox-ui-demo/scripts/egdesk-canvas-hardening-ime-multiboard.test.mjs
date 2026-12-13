@@ -677,6 +677,37 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.equal(frameState.collapsed, false, 'targetKind=auto non-macro step targeting a frame MUST auto-unfold it');
   tourCtrl.dispose();
 
+  // Behavioral test: Storyline with reducedMotion=false MUST actually run multi-frame parabolic arc (fromCamera/toCamera contract!)
+  const { doc: arcDoc } = createFakeDom();
+  const appliedCameras = [];
+  let fakeNow = 1000;
+  const rafQueue = [];
+  const arcCtrl = SpatialTour.createStorylineController({
+    document: arcDoc,
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+      cancelAnimationFrame: () => {},
+      performance: { now: () => fakeNow },
+    },
+    mountHost: arcDoc.documentElement,
+    getCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 0.9 }),
+    applyCamera: (cam) => { appliedCameras.push(cam); },
+    resolveTarget: () => ({ kind: 'card', id: 'c-far', rect: { x: 1400, y: 600, width: 420, height: 260 }, element: null }),
+    reducedMotion: () => false,
+  });
+  arcCtrl.register({ title: '부드러운 곡선 이동', steps: [{ targetId: 'c-far', zoom: 'micro', caption: '원거리 이동' }] });
+  assert.equal(arcCtrl.start(0), true);
+  assert.ok(rafQueue.length >= 1, 'non-reducedMotion Storyline MUST schedule requestAnimationFrame arc instead of instant cut');
+  for (let step = 0; step < 8 && rafQueue.length > 0; step += 1) {
+    const cb = rafQueue.shift();
+    fakeNow += 120;
+    cb(fakeNow);
+  }
+  assert.ok(appliedCameras.length >= 4, `expected >= 4 animated arc frames, got ${appliedCameras.length}`);
+  arcCtrl.dispose();
+
   // Verify Macro-Fold hides redundant pinOpenBtn while collapseBtn shows '펼치기'
   const EntityFrames = await import('../overlay/resources/EGDeskEntityFrames.sys.mjs');
   const { doc } = createFakeDom();

@@ -386,8 +386,14 @@ export function createStorylineController({
     bindHumanInterrupts();
     renderHud();
 
-    const arc = planSpatialCameraArc({ from: fromCamera, to: goalCamera, viewport, reducedMotion });
-    if (reducedMotion || !arc || arc.durationMs <= 0) {
+    const isReducedMotion = typeof reducedMotion === 'function' ? Boolean(reducedMotion()) : Boolean(reducedMotion);
+    const arc = planSpatialCameraArc({
+      fromCamera,
+      toCamera: goalCamera,
+      viewport,
+      reducedMotion: isReducedMotion,
+    });
+    if (isReducedMotion || !arc || arc.durationMs <= 0) {
       applyCamera(goalCamera);
     } else {
       arcPlayer.play(arc);
