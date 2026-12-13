@@ -44991,13 +44991,15 @@
 
   function syncMemoCardFrame(root) {
     const frame = MemoState.memoFrame(root._memoRecord);
+    const nextExpanded = root._memoRecord?.expanded === true ? 'true' : 'false';
     if (root.dataset?.sideDockPinned !== 'true' && !(typeof isCardFullscreen === 'function' && isCardFullscreen(root))) {
       if (!root.classList?.contains?.('egd-card-focus-split-secondary')) {
-        root.style.width = `${frame.width}px`;
-        root.style.height = `${frame.height}px`;
+        const changed = root.dataset.memoExpanded !== nextExpanded;
+        if (changed || !root.style.width) root.style.width = `${frame.width}px`;
+        if (changed || !root.style.height) root.style.height = `${frame.height}px`;
       }
     }
-    root.dataset.memoExpanded = root._memoRecord?.expanded === true ? 'true' : 'false';
+    root.dataset.memoExpanded = nextExpanded;
   }
 
   // The thin line from a memo to the window it is pinned to, drawn in the
