@@ -37742,8 +37742,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: color-mix(in srgb, var(--egd-on-surface-variant) 85%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-side-dock .egd-chat-card :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger),
+:root.egd-design-virtual .egd-chat-card button.egd-codex-conversation-menu-trigger,
 :root.egd-design-virtual .egd-chat-card .egd-desk-window-pin-side[aria-pressed="true"] {
   color: var(--egd-on-surface);
+  opacity: 1;
 }
 /* Default assistant avatar uses --egd-on-surface ink (matching avatar-tone-0..5) so Dark Mode clears WCAG AA (>= 4.5:1). */
 :root.egd-design-virtual .egd-codex-message-avatar:not([class*="egd-profile-avatar-tone-"]) {
@@ -38036,8 +38038,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 3px 14px 3px 3px;
   scrollbar-gutter: stable;
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header :is(.egd-ontology-header-lens, .egd-window-grip) {
+:root.egd-design-virtual .egd-canvas-card .egd-window-grip {
+  color: var(--egd-on-surface);
+  opacity: 0.78;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header .egd-ontology-header-lens {
   color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header .egd-window-grip {
+  color: var(--egdv-onto-on-surface);
+  opacity: 0.78;
 }
 :root.egd-design-virtual .egd-ontology-card:not(:has(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header :is(.egd-ontology-header-lens, .egd-window-grip) {
   color: var(--egd-on-surface);
