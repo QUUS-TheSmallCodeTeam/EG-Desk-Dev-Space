@@ -36393,12 +36393,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   width: 0;
   height: 0;
   pointer-events: none;
-  z-index: 4;
 }
 :root.egd-design-virtual .egd-canvas-connectors-svg {
   position: absolute;
   overflow: visible;
   pointer-events: none;
+  z-index: 4;
 }
 :root.egd-design-virtual .egd-desk-connector-path {
   stroke: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
@@ -36458,6 +36458,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   width: 0;
   height: 0;
   pointer-events: none;
+  z-index: 60000;
 }
 :root.egd-design-virtual .egd-desk-connector-pill {
   position: absolute;
@@ -36563,7 +36564,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1px solid var(--egd-primary);
   box-shadow: var(--egdv-shadow-chrome);
   pointer-events: auto;
-  z-index: 20;
+  z-index: 60020;
 }
 :root.egd-design-virtual .egd-conn-inline-input {
   width: 150px;
@@ -36651,8 +36652,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-canvas-design-bar {
   right: calc(14px + var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)));
 }
-:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-collapsed:not(.egd-side-dock-left) #egd-canvas-design-bar {
-  right: 40px;
+:root.egd-design-virtual.egd-side-dock-collapsed:not(.egd-side-dock-left) #egd-canvas-design-bar {
+  right: 76px;
 }
 :root.egd-design-virtual #egd-canvas-design-bar:has(#egd-canvas-widget-menu) {
   z-index: 100095;
@@ -37283,6 +37284,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-storyline-hud {
   left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
   max-width: calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 96px);
+}
+:root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-board-notice {
+  top: 114px;
 }
 /* Ensure top-right menu 3-dot button keeps crisp AA contrast. */
 :root.egd-design-virtual #egd-desk-rail button:is([aria-label*="더보기"], [aria-label*="메뉴"], .egd-rail-more-btn) {

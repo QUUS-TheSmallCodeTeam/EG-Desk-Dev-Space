@@ -887,7 +887,7 @@ export function createCanvasConnectorController({
       const spanDx = Math.abs(geom.to.x - geom.from.x);
       const spanDy = Math.abs(geom.to.y - geom.from.y);
       const spanDist = Math.hypot(spanDx, spanDy);
-      const isTightHoriz = spanDx >= 40 && spanDx < 175 && spanDy < 140 && spanDist < 210;
+      const isTightHoriz = spanDx < 175 && spanDy < 140 && spanDist < 210;
       const pillPos = isTightHoriz
         ? { x: rawPillPos.x, y: rawPillPos.y - 24 }
         : rawPillPos;

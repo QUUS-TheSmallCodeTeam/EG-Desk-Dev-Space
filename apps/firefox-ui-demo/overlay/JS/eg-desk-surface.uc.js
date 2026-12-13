@@ -10163,6 +10163,19 @@
     syncBoardRegionMarks(region, projection);
     syncBoardRegionProject(region, projection);
     const rects = projection.members.map(m => document.getElementById(m.viewId)).filter(Boolean).map(persistentEntityGeometry);
+    if (state?.entityFrames?.getFrameForCard) {
+      const seenFrames = new Set();
+      for (const m of projection.members) {
+        const ef = state.entityFrames.getFrameForCard(m.viewId);
+        const fid = ef?.frameId || ef?.id;
+        if (fid && !seenFrames.has(fid) && ef.bounds) {
+          seenFrames.add(fid);
+          rects.push(ef.collapsed && ef.collapsedSize
+            ? { x: ef.bounds.x, y: ef.bounds.y, width: ef.collapsedSize.width, height: ef.collapsedSize.height }
+            : { x: ef.bounds.x, y: ef.bounds.y, width: ef.bounds.width, height: ef.bounds.height });
+        }
+      }
+    }
     const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });
     Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     if(projection.jointAccess&&jointDesk)jointDesk.structure.draw(projection);
@@ -17338,6 +17351,9 @@
       data: { tool: id, testid },
       onclick: (ev) => {
         ev.stopPropagation();
+        if (id !== 'memo') {
+          try { ev.currentTarget?.focus?.(); } catch {}
+        }
         onclick(ev);
         syncBarState();
       },
@@ -17352,7 +17368,7 @@
         closeWidgetMenu();
         const next = !(state.canvasConnectors?.isConnectMode?.() === true);
         state.canvasConnectors?.setConnectMode?.(next);
-        if (next) boardNotice('연결할 시작 카드나 프레임을 클릭하세요 (Esc 종료)');
+        if (next) (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)('연결할 시작 카드나 프레임을 클릭하세요 (Esc 종료)');
       },
     });
 
@@ -17371,7 +17387,7 @@
           state.activeTool = nextTool;
           document.getElementById('egd-canvas-viewport')?.setAttribute('data-active-tool', nextTool);
         }
-        if (nextTool === 'highlight') boardNotice('드래그해 강조 영역을 표시하세요 (Esc 선택 도구)');
+        if (nextTool === 'highlight') (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)('드래그해 강조 영역을 표시하세요 (Esc 선택 도구)');
       },
     });
 
@@ -17405,7 +17421,7 @@
         if (frameObj?.frameId || frameObj?.id) {
           state.canvasConnectors?.attachPortsToAll?.();
           state.canvasConnectors?.syncAll?.();
-          boardNotice(`개념 프레임 "${frameObj.label || '작업 묶음'}"을 만들었습니다.`);
+          (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)(`개념 프레임 "${frameObj.label || '작업 묶음'}"을 만들었습니다.`);
         }
       },
     });
@@ -60436,7 +60452,7 @@
         state.canvasDesignBar?.sync?.();
       },
       onLabelEdit: openInlineLabelEditor,
-      onNotify: (msg) => boardNotice(msg),
+      onNotify: (msg) => (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)(msg),
     });
 
     controller.ensureLayer();

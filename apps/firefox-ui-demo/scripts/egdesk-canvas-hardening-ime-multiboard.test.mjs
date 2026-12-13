@@ -385,7 +385,7 @@ test('Surface & CSS hardening contracts: IME guards, Korean Cmd+Z, board cleanup
   assert.match(jsSrc, /onCanvasConnectModeMouseDown/);
   assert.match(jsSrc, /if \(typeof reopenSpawnUndone === 'function'\) reopenSpawnUndone\(card\);/);
   assert.match(jsSrc, /try \{ state\.entityFrames\?\.unbindCard\?\.\(card\.id\); \} catch \{\}/);
-  assert.match(fileViewSrc, /flex: 1 1 7rem; min-width: 0;/);
+  assert.match(fileViewSrc, /flex: 1 1 6rem; min-width: 0;/);
 
   const canvasToolsStart = cssSrc.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */');
   assert.ok(canvasToolsStart > 0);
