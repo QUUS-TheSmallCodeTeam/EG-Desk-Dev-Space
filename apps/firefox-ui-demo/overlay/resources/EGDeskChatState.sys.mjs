@@ -2495,7 +2495,7 @@ export function profileReadinessView(body) {
  * thought text. A run held on 대표님 names what it waits for instead.
  */
 export function agentWorkingView(run, { connected = true } = {}) {
-  if (!isRunBusy(run) || !connected || run.stopUnconfirmed) return null;
+  if (!isRunBusy(run) || (!connected && run?.engine !== 'antigravity' && run?.engineId !== 'antigravity') || run.stopUnconfirmed) return null;
   if (run.pendingApprovals?.length) return { state: 'approval', text: '승인을 기다리는 중' };
   if (pendingUserInputCount(run)) return { state: 'question', text: '답변을 기다리는 중' };
   if (run.stopPending || run.stopRequested || run.status === 'stopping') return { state: 'stopping', text: '중지하는 중' };

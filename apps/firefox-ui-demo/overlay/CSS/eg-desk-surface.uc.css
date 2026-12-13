@@ -37885,7 +37885,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-rail-search-results .egd-rail-search-scope[aria-pressed="true"]:not(:focus-visible) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual #egd-desk-minimap#egd-desk-minimap .egd-minimap-map,
+:root.egd-design-virtual:not([data-egd-state-token-unification="1"]) #egd-desk-minimap#egd-desk-minimap .egd-minimap-map,
 :root.egd-design-virtual #egd-desk-minimap#egd-desk-minimap .egd-minimap-fit {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
@@ -37957,7 +37957,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-row.egd-agenda-switch-row-current {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual #egd-desk-rail#egd-desk-rail .egd-rail-switcher:is(.egd-rail-switcher-open, [aria-expanded="true"]) {
+:root.egd-design-virtual:not([data-egd-state-token-unification="1"]) #egd-desk-rail#egd-desk-rail .egd-rail-switcher:is(.egd-rail-switcher-open, [aria-expanded="true"]) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 /* Ensure File Card search input, code editor well (resting + focused), active toolbar/action buttons, and Left Rail / Bottom Dock active state indicators clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
@@ -38623,7 +38623,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   stroke-width: 2.6;
   stroke-opacity: 1;
 }
-:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button,
+:root.egd-design-virtual .egd-codex-messages [data-rest="done"] > button,
 :root.egd-design-virtual .egd-codex-message-activity {
   opacity: 1;
   color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
@@ -38650,6 +38650,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egd-on-surface-variant);
   opacity: 1;
 }
+:root.egd-design-virtual #egd-focus-capsule > #egd-focus-view-exit:not(:focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-focus-capsule > button[aria-expanded="true"],
+:root.egd-design-virtual #egd-dock .egd-dock-btn[data-id="create"][aria-expanded="true"],
+:root.egd-design-virtual .egd-codex-conversation-menu-trigger:is(.egd-codex-conversation-menu-trigger-active, [aria-expanded="true"]),
+:root.egd-design-virtual .egd-browser-card .egd-card-menu[aria-expanded="true"] {
+  border: 2px solid var(--egd-primary);
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+  box-shadow: none;
+}
 :root.egd-design-virtual #egd-focus-switcher-menu .egd-focus-switcher-item[aria-current="true"] {
   border: 2px solid var(--egd-primary);
   box-shadow: inset 3px 0 0 var(--egd-primary);
@@ -38657,8 +38669,60 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual :is(#egd-focus-split-menu, #egd-focus-switcher-menu) :is(.egd-focus-switcher-item, .egd-focus-menu-item)[data-active="true"]:not([aria-current="true"], :focus-visible) {
   border: 1.5px solid var(--egd-on-surface-variant);
 }
+:root.egd-design-virtual .egd-codex-thread-menu {
+  width: 312px;
+  max-width: min(328px, calc(100vw - 16px));
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item:not(:disabled, [aria-disabled="true"]):hover {
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item:is(:disabled, [aria-disabled="true"]) {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-profile {
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-profile > .egd-codex-thread-menu-avatar {
+  flex: 0 0 20px;
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-profile-label {
+  flex: 0 0 64px;
+  min-width: 64px;
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--egd-on-surface);
+  font-weight: 700;
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-profile-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
 :root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item-active {
   border: 2px solid var(--egd-primary);
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+  font-weight: 600;
   box-shadow: inset 3px 0 0 var(--egd-primary);
 }
 :root.egd-design-virtual #egd-chat-return#egd-chat-return {

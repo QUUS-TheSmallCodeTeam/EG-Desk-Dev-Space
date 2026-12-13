@@ -10129,41 +10129,56 @@
   // place so its .egd-board-region expands around the bound views and any
   // Entity Frames instead of staying stranded at empty-board geometry.
   function bindSavedBoardInPlace(snapshot) {
-    if (!snapshot?.agenda?.id) return null;
-    const existing = Object.values(state.boards.projections).find(item => item?.boardId === snapshot.agenda.id) || null;
-    if (existing?.jointAccess) return null;
-    let projectionId = existing?.id || null;
-    if (!projectionId) {
-      do { projectionId = `egd-board-${++cardSeq}`; }
-      while (document.getElementById(projectionId) || Object.hasOwn(state.boards.projections, projectionId)
-        || Object.values(state.boards.projections).some(item => item?.id === projectionId));
-    }
-    const next = BoardMembership.inPlaceBoardProjection(snapshot, projectionId);
-    if (existing) {
-      const nextIds = new Set(next.members.map(member => member.viewId));
-      for (const prevMember of existing.members || []) {
-        if (nextIds.has(prevMember.viewId)) continue;
-        const oldView = document.getElementById(prevMember.viewId);
-        if (oldView && oldView.dataset?.projectionId === existing.id) unbindViewFromBoard(oldView);
-      }
-    }
-    for (const member of next.members) {
+    if (!snapshot?.agenda?.id || Object.values(state.boards.projections).some(item => item?.boardId === snapshot.agenda.id)) return null;
+    let projectionId;
+    do { projectionId = `egd-board-${++cardSeq}`; }
+    while (document.getElementById(projectionId) || Object.hasOwn(state.boards.projections, projectionId)
+      || Object.values(state.boards.projections).some(item => item?.id === projectionId));
+    const projection = BoardMembership.inPlaceBoardProjection(snapshot, projectionId);
+    for (const member of projection.members) {
       const view = document.getElementById(member.viewId);
-      if (existing && view?.dataset?.projectionId === existing.id) continue;
       const change = view ? BoardMembership.planMembershipChange(state.boards.projections, { action: 'remove', viewId: view.id }) : null;
       if (!change?.changed) continue;
       applyBoardMembershipPatches(change);
       markBoardMembershipDirty(state.boards.projections[change.from], 'board-member-move', view);
     }
-    const projection = existing
-      ? Object.assign(existing, {
-        title: next.title,
-        source: next.source,
-        members: next.members,
-        offset: { x: 0, y: 0 },
-        dirty: false,
-      })
-      : next;
+    state.boards.projections[projection.id] = projection;
+    for (const member of projection.members) {
+      const view = document.getElementById(member.viewId);
+      if (!view) continue;
+      dismissBoardMembershipSuggestion(view);
+      bindViewToBoard(view, projection, member);
+    }
+    refreshBoardRegion(projection);
+    return projection;
+  }
+
+  function syncExistingBoardProjectionInPlace(snapshot) {
+    if (!snapshot?.agenda?.id) return null;
+    const existing = Object.values(state.boards.projections).find(item => item?.boardId === snapshot.agenda.id) || null;
+    if (!existing || existing.jointAccess) return null;
+    const next = BoardMembership.inPlaceBoardProjection(snapshot, existing.id);
+    const nextIds = new Set(next.members.map(member => member.viewId));
+    for (const prevMember of existing.members || []) {
+      if (nextIds.has(prevMember.viewId)) continue;
+      const oldView = document.getElementById(prevMember.viewId);
+      if (oldView && oldView.dataset?.projectionId === existing.id) unbindViewFromBoard(oldView);
+    }
+    for (const member of next.members) {
+      const view = document.getElementById(member.viewId);
+      if (view?.dataset?.projectionId === existing.id) continue;
+      const change = view ? BoardMembership.planMembershipChange(state.boards.projections, { action: 'remove', viewId: view.id }) : null;
+      if (!change?.changed) continue;
+      applyBoardMembershipPatches(change);
+      markBoardMembershipDirty(state.boards.projections[change.from], 'board-member-move', view);
+    }
+    const projection = Object.assign(existing, {
+      title: next.title,
+      source: next.source,
+      members: next.members,
+      offset: { x: 0, y: 0 },
+      dirty: false,
+    });
     state.boards.projections[projection.id] = projection;
     for (const member of projection.members) {
       const view = document.getElementById(member.viewId);
@@ -10988,7 +11003,11 @@
     // every member has its final live ID and ownership metadata.
     syncRestoredMemoReferences(projection.members.map(member => document.getElementById(member.viewId))
       .filter(view => view?.dataset.projectionId === projection.id));
-    if (projection.boardId && !projection.jointAccess) markAgendaOpened(projection.boardId);
+    if (projection.boardId && !projection.jointAccess && !options.preserveSelection
+        && typeof coerceAgendaStore === 'function' && typeof markAgendaOpened === 'function'
+        && coerceAgendaStore().meta?.[projection.boardId]?.closedAt != null) {
+      markAgendaOpened(projection.boardId, { preserveActiveAgendaId: true });
+    }
     const region = refreshBoardRegion(projection);
     const focus = options.focus !== false && !options.preserveSelection;
     if (options.preserveSelection) {
@@ -11378,7 +11397,8 @@
       }
     }
     // D-V4: a Board saved from open Views binds them where they are (CNV-03).
-    const bound = projection || (Array.isArray(options.memberIds) && (options.memberIds.length || options.region) ? bindSavedBoardInPlace(snapshot) : null);
+    const bound = projection || (Array.isArray(options.memberIds) && (options.memberIds.length || options.region)
+      ? (bindSavedBoardInPlace(snapshot) || syncExistingBoardProjectionInPlace(snapshot)) : null);
     state.agenda.dirty = false;
     state.agenda.dirtyReasons = [];
     state.agenda.hasSavedState = true;
@@ -11612,14 +11632,14 @@
     return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   }
 
-  function markAgendaOpened(agendaId = state.agenda.activeAgendaId) {
+  function markAgendaOpened(agendaId = state.agenda.activeAgendaId, { preserveActiveAgendaId = false } = {}) {
     if (!agendaId) return false;
     const store = coerceAgendaStore();
     if (!store.agendas?.[agendaId] && !store.meta?.[agendaId]) return false;
     const meta = ensureAgendaMeta(store, agendaId);
     meta.lastOpenedAt = Date.now();
     meta.closedAt = null;
-    store.activeAgendaId = agendaId;
+    if (!preserveActiveAgendaId) store.activeAgendaId = agendaId;
     return writeAgendaStoreAndSync(store);
   }
 
@@ -32626,6 +32646,8 @@
               class: `egd-codex-conversation-menu-trigger${threadMenuOpen ? ' egd-codex-conversation-menu-trigger-active' : ''}`,
               title: '대화방 메뉴',
               'aria-label': '대화방 메뉴',
+              'aria-haspopup': 'menu',
+              'aria-expanded': threadMenuOpen ? 'true' : 'false',
               onclick: (ev) => {
                 ev.stopPropagation();
                 codexBridge.toggleThreadMenu(activeThread.id, ev.currentTarget);
@@ -32811,8 +32833,10 @@
             renderEngineChip(activeThread),
             chatHeadUsageRing(activeEngine, codex),
             el('button', {
-              class: 'egd-codex-conversation-menu-trigger',
+              class: `egd-codex-conversation-menu-trigger${codex.threadMenu?.threadId === activeThread.id ? ' egd-codex-conversation-menu-trigger-active' : ''}`,
               'aria-label': '대화방 메뉴',
+              'aria-haspopup': 'menu',
+              'aria-expanded': codex.threadMenu?.threadId === activeThread.id ? 'true' : 'false',
               onclick: (ev) => {
                 ev.stopPropagation();
                 codexBridge.toggleThreadMenu(activeThread.id, ev.currentTarget);
@@ -32898,8 +32922,6 @@
           const workingRun = codexCurrentRun(activeThread);
           const working = ChatState.nativeBindingHeld(activeThread) ? null : ChatState.agentWorkingView(workingRun,
             { connected: activeEngine.engineId === 'claude' ? activeEngine.ready : codex.connected });
-          const workingEffective = activeEngine.engineId === 'antigravity' && !ChatState.nativeBindingHeld(activeThread)
-            ? ChatState.agentWorkingView(workingRun, { connected: activeEngine.ready }) : working;
           // CHAT-07: an answer's face and name open the profile peek; focus moves into it.
           const peekOpenFor = (message) => codex.agentPeek?.threadId === activeThread.id && codex.agentPeek.answerKey === ChatState.answerPeekKey(message);
           const togglePeek = (message, ev) => {
@@ -32954,10 +32976,10 @@
             roomName: roomProfile?.name || activeEngineLabel, roomAvatar: roomProfile?.avatar || null, group: activeThread.type === 'group',
           });
           const workingKey = displayKey(workingRun);
-          const currentWorkingRow = workingEffective && workingKey ? workingRows.find(row => displayKey(row) === workingKey) || null : null;
+          const currentWorkingRow = working && workingKey ? workingRows.find(row => displayKey(row) === workingKey) || null : null;
           const otherWorkingRows = workingRows.filter(row => displayKey(row) && displayKey(row) !== workingKey);
           const workingKeys = new Set(otherWorkingRows.map(displayKey));
-          if (workingEffective && workingKey) workingKeys.add(workingKey);
+          if (working && workingKey) workingKeys.add(workingKey);
           const computerUseLine = (run) => {
             const view = run ? ChatState.computerUseView(run, { formatTime: formatMessageTime }) : null;
             if (!view) return null;
@@ -33271,19 +33293,19 @@
           });
           appendPlanCards(planPlacement.trailing);
           appendControlNotices();
-          if (workingEffective) {
-            messages.appendChild(codexAgentWorkingRow(workingEffective, {
+          if (working) {
+            messages.appendChild(codexAgentWorkingRow(working, {
               conversationId: workingRun.conversationId, runId: workingRun.runId || '', name: workingRun.authorName || roomProfile?.name || activeEngineLabel,
               avatar: workingRun.authorAvatar || roomProfile?.avatar || null, showName: !!currentWorkingRow?.showName,
               // The record opens on this run's head (CHAT-07 activity record, AGENT-05).
               onOpen: () => codexBridge.openActivity(activeThread.id, { conversationId: workingRun.conversationId, runId: workingRun.runId }),
               onFollow: typeof toggleAgentCameraFollow === 'function'
-                ? () => toggleAgentCameraFollow({ agentName: workingRun.authorName || roomProfile?.name || activeEngineLabel, runId: workingRun.runId || '', label: workingEffective.text })
+                ? () => toggleAgentCameraFollow({ agentName: workingRun.authorName || roomProfile?.name || activeEngineLabel, runId: workingRun.runId || '', label: working.text })
                 : null,
               following: state.agentCameraFollow?.isFollowing?.() === true
                 && (!state.agentCameraFollow?.getState?.()?.session?.runId || !workingRun.runId || state.agentCameraFollow?.getState?.()?.session?.runId === workingRun.runId),
               workScreen: typeof codexRunWorkScreenButton === 'function' ? codexRunWorkScreenButton(workingRun, { testid: 'chat-agent-work-screen' }) : null,
-              ...workingAskProps(workingEffective, workingRun),
+              ...workingAskProps(working, workingRun),
             }));
             if (typeof appendEngineWait === 'function') appendEngineWait(messages, workingRun);
           }
@@ -35012,6 +35034,7 @@
       }
       state.codex.threads = state.codex.threads.map(thread => ChatState.reconcileNativeThread(thread, state.codex.authStatus, state.codex));
       emit();
+      if (Object.hasOwn(patch, 'engines')) syncPristineDefaultRoomTitle();
     };
 
     const findThreadIndexById = (threadId) => state.codex.threads.findIndex((thread) => thread.id === threadId);
@@ -35833,10 +35856,7 @@
     // right after connecting is held so the panel does not flicker.
     const engineStatus = ChatState.createEngineStatusDebouncer({
       current: () => state.codex.engines,
-      apply: (engines) => {
-        update({ engines, ...syncNativeContextFromEngines(engines, state.codex) });
-        syncPristineDefaultRoomTitle();
-      },
+      apply: (engines) => update({ engines, ...syncNativeContextFromEngines(engines, state.codex) }),
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: (id) => window.clearTimeout(id),
     });
@@ -39759,7 +39779,7 @@
           // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process; L84: a publish-only send carries the scope too
           runtimeConfig.contextCapabilities = engineId === 'antigravity' ? null
             : engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
-            : ChatState.contextCapabilitiesForRequest(sendingThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
+            : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
           runtimeConfig.contextResolution = (engineId === 'claude' || engineId === 'antigravity') ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
             { now: Date.now(), accountKey: ChatState.roomAccountScope(activeThread, state.codex).accountKey || null }); // L1 c24: the room's own account
@@ -44223,8 +44243,12 @@
     const shellStyle = { ...(options.style || {}) };
     const requestedZ = Number(shellStyle.zIndex);
     if (!Number.isFinite(requestedZ) || requestedZ < 2) {
-      if (cardZ < 1) cardZ = 1;
-      shellStyle.zIndex = String(++cardZ);
+      if (typeof cardZ === 'number') {
+        if (cardZ < 1) cardZ = 1;
+        shellStyle.zIndex = String(++cardZ);
+      } else {
+        shellStyle.zIndex = '2';
+      }
     }
     const root = el('div', {
       id: options.id,
@@ -57479,12 +57503,12 @@
     if (!items.length) return null;
     const rawRect = anchor.getBoundingClientRect?.();
     const hasLiveAnchorRect = Boolean(rawRect && (rawRect.width > 0 || rawRect.height > 0));
-    const pos = resolveFloatingMenuPlacement(hasLiveAnchorRect ? rawRect : fallbackDeskMenuRect(), 192, items.length * 36 + 4);
+    const pos = resolveFloatingMenuPlacement(hasLiveAnchorRect ? rawRect : (typeof fallbackDeskMenuRect === 'function' ? fallbackDeskMenuRect() : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }), 192, items.length * 36 + 4);
     const menu = el('div', {
       class: 'egd-board-menu', role: 'menu', 'aria-label': '책상 작업', data: { testid: 'desk-menu-list' },
       style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px` },
     }, ...items);
-    bindDeskMenuKeydown(menu, items);
+    if (typeof bindDeskMenuKeydown === 'function') bindDeskMenuKeydown(menu, items);
     const onOutside = (ev) => { if (!menu.contains(ev.target) && !anchor.contains(ev.target)) closeDeskMenu(); };
     window.addEventListener('mousedown', onOutside, true);
     menu._anchor = anchor;

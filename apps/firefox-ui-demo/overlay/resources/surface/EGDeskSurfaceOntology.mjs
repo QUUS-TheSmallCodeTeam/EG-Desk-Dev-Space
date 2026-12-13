@@ -697,13 +697,22 @@ export function createOntologyZone(deps) {
     try { if (root?.getAttribute?.('data-egd-motion') === 'reduce') return 0; } catch { /* the default */ }
     try { const ms = parseFloat(stage.ownerDocument.defaultView.getComputedStyle(root).getPropertyValue('--egdv-dur')); return Number.isFinite(ms) && ms > 0 ? ms : 190; } catch { return 190; }
   }
-  const ONTO_SINCE_BOX = 'g.egd-ontology-v2-box[data-ref-id], button[data-item-key]:not(.egd-ontology-loop-talk-btn, .egd-ontology-human-prov-copy, .egd-ontology-loop-prov-history-row, .egd-ontology-loop-prov-conflict, .egd-ontology-loop-used-item), button[data-subject-id]:is(.egd-ontology-human-topic, .egd-ontology-mapv2-subj-btn)';
+  const ONTO_SINCE_BOX = 'g.egd-ontology-v2-box[data-ref-id], button[data-item-key], button[data-subject-id]';
   function ontoSinceNodeId(node) {
     const d = node?.dataset;
     if (!d) return '';
+    const cls = node?.classList;
     if (d.refId) return d.refId;
-    if (d.itemKey) return d.itemKey;
-    if (d.subjectId && d.subjectId !== 'all') return 'subject:' + d.subjectId;
+    if (d.itemKey) {
+      if (cls?.contains('egd-ontology-loop-talk-btn') || cls?.contains('egd-ontology-human-prov-copy')
+        || cls?.contains('egd-ontology-loop-prov-history-row') || cls?.contains('egd-ontology-loop-prov-conflict')
+        || cls?.contains('egd-ontology-loop-used-item')) return '';
+      return d.itemKey;
+    }
+    if (d.subjectId && d.subjectId !== 'all') {
+      if (cls && !cls.contains('egd-ontology-human-topic') && !cls.contains('egd-ontology-mapv2-subj-btn')) return '';
+      return 'subject:' + d.subjectId;
+    }
     return '';
   }
   function ontoSinceRing(stage, item, flashMs) {

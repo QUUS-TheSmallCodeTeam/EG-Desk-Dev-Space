@@ -72,10 +72,12 @@ test('4. Surface working bubble & Agent Peek recognize Antigravity natively even
       && surfaceJs.includes("activeEngine.engineId === 'antigravity' ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity') : 'Codex'"),
     'activeEngineLabel resolves Antigravity for working rows and camera follow',
   )
+  const chatStateJs = readFileSync(path.join(REPO_ROOT, 'overlay/resources/EGDeskChatState.sys.mjs'), 'utf8')
   assert.ok(
-    surfaceJs.includes('if (workingEffective) {')
-      && surfaceJs.includes('messages.appendChild(codexAgentWorkingRow(workingEffective, {'),
-    'working indicator uses workingEffective so Antigravity renders while Codex is disconnected',
+    chatStateJs.includes("(!connected && run?.engine !== 'antigravity' && run?.engineId !== 'antigravity')")
+      && surfaceJs.includes('if (working) {')
+      && surfaceJs.includes('messages.appendChild(codexAgentWorkingRow(working, {'),
+    'working indicator recognizes busy Antigravity runs natively even while Codex is disconnected',
   )
   assert.ok(
     surfaceJs.includes("!['Claude', 'Codex', ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity'].includes(author)"),
@@ -198,8 +200,9 @@ test('6. Antigravity Board Threads allow @CustomAgent mentions and Lead routing 
 
 test('7. openBoardSnapshot calls markAgendaOpened for non-joint reopened boards so stale closedAt clears', () => {
   assert.ok(
-    surfaceJs.includes('if (projection.boardId && !projection.jointAccess) markAgendaOpened(projection.boardId);'),
-    'reopening a previously closed saved board clears closedAt via markAgendaOpened',
+    surfaceJs.includes("coerceAgendaStore().meta?.[projection.boardId]?.closedAt != null")
+      && surfaceJs.includes('markAgendaOpened(projection.boardId, { preserveActiveAgendaId: true });'),
+    'reopening a previously closed saved board clears closedAt via markAgendaOpened without displacing stored activeAgendaId',
   )
 })
 
