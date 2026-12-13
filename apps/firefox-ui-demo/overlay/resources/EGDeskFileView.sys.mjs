@@ -1057,6 +1057,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     else changeDiffPanel.append(...hunkSections(diff.hunks, { before: '커밋된 내용', after: '지금 내용', heading: hunk => `커밋 ${hunk.baseStartLine}행 ↔ 지금 ${hunk.currentStartLine}행` }))
     if (diff.truncated && !diff.tooLarge) changeDiffPanel.append(el('p', 'egdesk-file-change-truncated', '비교가 길어 앞부분만 보여 줍니다.'))
     changeDiffPanel.hidden = false
+    try { changeDiffPanel.scrollIntoView?.({ block: 'start' }) } catch {}
     announce(`변경 보기 · ${diff.relativePath}`)
   }
 

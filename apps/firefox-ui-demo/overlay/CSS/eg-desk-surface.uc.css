@@ -38400,6 +38400,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 2px 8px;
   border-radius: 999px;
 }
+/* Ensure File Card Git tree status badges (M/U/A/D) never glue onto filenames, File Git controls & Chat Attachment/Evidence floating panels (#egd-codex-input-panel, #egd-memory-evidence) clear WCAG 1.4.11 (>= 3.0:1). */
+:root.egd-design-virtual .egd-file-card .egdesk-file-tree-item > .egdesk-file-tree-state:not([hidden]) {
+  display: inline-block;
+  margin-inline-start: 6px;
+  font-weight: 700;
+  color: var(--egd-warning-ink);
+}
+:root.egd-design-virtual .egd-file-card :is(.egdesk-file-changes-controls button, .egdesk-file-change-open):not(:disabled, [aria-disabled="true"], :focus-visible) {
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual :is(#egd-codex-input-panel#egd-codex-input-panel, #egd-memory-evidence#egd-memory-evidence) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-codex-input-panel button:not(:disabled, :focus-visible) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-focus-capsule#egd-focus-capsule {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
