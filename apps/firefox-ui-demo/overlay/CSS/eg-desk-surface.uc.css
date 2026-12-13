@@ -38098,6 +38098,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     border: 2px solid var(--egd-outline);
     box-shadow: none;
   }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) div.egd-ontology-human-more-menu > button.egd-ontology-human-more-item {
+    border: 1.5px solid var(--egdv-onto-outline);
+    background: var(--egdv-onto-surface-elevated);
+    color: var(--egdv-onto-on-surface);
+  }
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
