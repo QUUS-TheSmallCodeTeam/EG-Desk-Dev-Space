@@ -36,7 +36,18 @@ export function parseDeskCliArgs(argv = []) {
     }
     const eq = tok.indexOf('=');
     if (eq > 2) {
-      flags[tok.slice(2, eq)] = tok.slice(eq + 1);
+      const key = tok.slice(2, eq);
+      const rawVal = tok.slice(eq + 1);
+      if (boolFlags.has(key)) {
+        const lower = rawVal.trim().toLowerCase();
+        if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') {
+          flags[key] = false;
+        } else {
+          flags[key] = true;
+        }
+      } else {
+        flags[key] = rawVal;
+      }
     } else {
       const key = tok.slice(2);
       const next = args[i + 1];

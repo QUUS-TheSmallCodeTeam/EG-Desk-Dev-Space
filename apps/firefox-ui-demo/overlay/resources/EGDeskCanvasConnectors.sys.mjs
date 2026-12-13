@@ -591,6 +591,7 @@ export function createCanvasConnectorController({
       else canvasLayer.removeAttribute?.('data-desk-connect-mode');
     }
     if (!connectMode) {
+      cancelPortDrag();
       setConnectSource(null);
       clearDropTargets();
     }

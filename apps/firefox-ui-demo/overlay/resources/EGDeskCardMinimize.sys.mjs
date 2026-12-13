@@ -376,14 +376,14 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
   }
 
   if (kind === 'widget') {
-    const widgetTypeMap = {
+    const widgetTypeMap = Object.assign(Object.create(null), {
       approval: '승인 위젯',
       compare: '비교 위젯',
       chart: '차트 위젯',
-      progress: '진행도 위젯',
-    };
+      diagram: '도식 위젯',
+    });
     const wType = String(card?._widgetRecord?.widgetType || card?.dataset?.widgetType || '').trim().toLowerCase();
-    const subtitle = widgetTypeMap[wType] || meta.kindLabel;
+    const subtitle = Object.hasOwn(widgetTypeMap, wType) ? widgetTypeMap[wType] : meta.kindLabel;
     const candidates = [
       card?._widgetRecord?.title,
       queryText(card, '.egd-widget-card-title, .egd-card-title, .egd-window-title, .egd-desk-window-title'),

@@ -600,6 +600,22 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.equal(model.title, 'Q4 배차 확정 승인');
   assert.equal(model.subtitle, '승인 위젯');
 
+  const diagramCard = {
+    id: 'w-diag-min',
+    classList: { contains: (c) => c === 'egd-widget-card' },
+    dataset: { widgetType: 'diagram' },
+    _widgetRecord: { title: '발주 프로세스 도식', widgetType: 'diagram' },
+  };
+  assert.equal(CardMinimize.resolveMinimizedCardTile(diagramCard).subtitle, '도식 위젯');
+
+  const protoCard = {
+    id: 'w-proto-min',
+    classList: { contains: (c) => c === 'egd-widget-card' },
+    dataset: { widgetType: 'constructor' },
+    _widgetRecord: { title: '안전 폴백 위젯', widgetType: 'constructor' },
+  };
+  assert.equal(CardMinimize.resolveMinimizedCardTile(protoCard).subtitle, '위젯');
+
   // Verify surface collapsed rect & setCollapsed connector/frame sync wiring + Connect Mode Design Bar sync + Terminal port unclipping
   const jsSrc = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
   const cssSrc = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
@@ -608,12 +624,12 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.match(jsSrc, /try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
   assert.match(jsSrc, /setConnectMode: \(active\) => \{\s*\n\s*const res = controller\.setConnectMode\(active\);\s*\n\s*try \{ state\.canvasDesignBar\?\.sync\?\.\(\); \} catch \{\}/);
   assert.match(jsSrc, /moveFrameWithCards: \(frameId, dx, dy, opts\) => \{\s*\n\s*const res = store\.moveFrameWithCards\(frameId, dx, dy, opts\);\s*\n\s*controller\.syncAll\(\);\s*\n\s*try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
-  assert.match(jsSrc, /const created = state\.entityFrames\.promoteSubject\?\.\(\{\s*\n\s*frameId: fOp\.frameId \|\| null,/);
+  assert.match(jsSrc, /const safeSubjectId = sanitizeDeskSafeId\(fOp\.subjectId, 96\)\s*\n\s*\|\| \(safeFrameId \? `subj:\$\{safeFrameId\}` : `desk-frame-\$\{Date\.now\(\)\.toString\(36\)\}-\$\{frameCreateSeq\}`\);/);
+  assert.match(jsSrc, /state\.spatialStoryline\?\.stop\?\.\(\{ reason: 'board-restore', keepHud: false \}\);/);
+  assert.match(jsSrc, /state\.spatialStoryline\.stop\(\{ reason: 'board-switch', keepHud: false \}\);/);
   assert.match(jsSrc, /onUnpinCard: \(card, \{ focus \}\) => \{[\s\S]*?state\.canvasConnectors\?\.syncAll\?\.\(\);/);
   assert.match(jsSrc, /function pinCardToSideDock\(card, options = \{\}\) \{[\s\S]*?state\.canvasConnectors\?\.syncAll\?\.\(\);/);
   assert.match(jsSrc, /const storylineHud = document\.getElementById\('egd-storyline-hud'\);[\s\S]*?top = Math\.max\(top, stRect\.bottom \+ margin\);/);
-  const tourSrc = fs.readFileSync(new URL('../overlay/resources/EGDeskSpatialTour.sys.mjs', import.meta.url), 'utf8');
-  assert.match(tourSrc, /step\.targetKind === 'frame'\s*\n\s*\? \(step\.level !== 'macro' \? frames\.getFrame\?\.\(step\.targetId\) : null\)/);
   assert.match(canvasToolsCss, /\.egd-terminal-card:not\(\.egd-card-fullscreen, \.egd-card-collapsed, \.egd-side-dock-card\) \{\s*\n\s*overflow: visible;/);
   assert.match(canvasToolsCss, /\[data-desk-connect-mode="true"\], \[data-desk-connecting="true"\][\s\S]*\.egd-zoom-out-controls \{\s*\n\s*display: none;/);
   assert.match(canvasToolsCss, /\.egd-side-dock-collapsed:not\(\.egd-side-dock-left\) #egd-canvas-design-bar \{\s*\n\s*right: 106px;/);
@@ -621,6 +637,45 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.match(canvasToolsCss, /:has\(#egd-storyline-hud:not\(\[hidden\]\)\) #egd-desk-minimap \{\s*\n\s*top: 114px;/);
   assert.match(canvasToolsCss, /:has\(#egd-rail-search-results, #egd-agenda-switcher\) #egd-storyline-hud \{\s*\n\s*display: none;/);
   assert.match(canvasToolsCss, /#egd-side-dock\[data-layout="stack"\] :is\(\.egd-widget-card, \.egd-file-card\)\.egd-side-dock-card > \.egd-card-header \{\s*\n\s*display: none;/);
+
+  // Behavioral test: EGDeskSpatialTour goToStep auto-unfold for meso/auto vs preserve folded for macro overview
+  const SpatialTour = await import('../overlay/resources/EGDeskSpatialTour.sys.mjs');
+  const { doc: tourDoc } = createFakeDom();
+  const frameState = { id: 'eframe:test-tour', collapsed: true, pinnedOpen: false };
+  const toggleCalls = [];
+  const fakeFrames = {
+    getFrame: (id) => (id === frameState.id ? frameState : null),
+    getFrameForCard: () => null,
+    toggleCollapse: (id, next) => { toggleCalls.push(['collapse', id, next]); frameState.collapsed = next; },
+    isMacroFolded: () => false,
+    isPinnedOpen: () => frameState.pinnedOpen,
+    togglePinOpen: (id, next) => { toggleCalls.push(['pin', id, next]); frameState.pinnedOpen = next; },
+  };
+  const tourCtrl = SpatialTour.createStorylineController({
+    document: tourDoc,
+    window: { addEventListener() {}, removeEventListener() {}, performance: { now: () => 0 } },
+    mountHost: tourDoc.documentElement,
+    getEntityFrames: () => fakeFrames,
+    resolveTarget: (id) => (id === frameState.id ? { kind: 'frame', id, rect: { x: 100, y: 100, width: 400, height: 260 }, element: null } : null),
+    reducedMotion: true,
+  });
+  tourCtrl.register({
+    title: '프레임 줌 검증',
+    steps: [
+      { targetId: frameState.id, targetKind: 'frame', zoom: 'macro', caption: '거시 조감' },
+      { targetId: frameState.id, targetKind: 'frame', zoom: 'meso', caption: '중간 펼침' },
+      { targetId: frameState.id, zoom: 'micro', caption: '자동 종류 펼침' },
+    ],
+  });
+  assert.equal(tourCtrl.goToStep(0), true);
+  assert.equal(frameState.collapsed, true, 'macro overview step MUST NOT unfold a collapsed Entity Frame');
+  assert.equal(tourCtrl.goToStep(1), true);
+  assert.equal(frameState.collapsed, false, 'meso frame step MUST auto-unfold a collapsed Entity Frame');
+  tourCtrl.stop({ reason: 'reset', keepHud: true });
+  assert.equal(frameState.collapsed, true, 'stop MUST restore auto-unfolded Entity Frame');
+  assert.equal(tourCtrl.goToStep(2), true);
+  assert.equal(frameState.collapsed, false, 'targetKind=auto non-macro step targeting a frame MUST auto-unfold it');
+  tourCtrl.dispose();
 
   // Verify Macro-Fold hides redundant pinOpenBtn while collapseBtn shows '펼치기'
   const EntityFrames = await import('../overlay/resources/EGDeskEntityFrames.sys.mjs');

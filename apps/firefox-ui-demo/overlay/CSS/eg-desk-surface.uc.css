@@ -37093,9 +37093,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-family: var(--egd-font);
 }
 :root.egd-design-virtual *|*.egd-widget-flow-sublabel {
-  fill: var(--egd-on-surface-variant);
+  fill: color-mix(in srgb, var(--egd-on-surface) 84%, var(--egd-on-surface-variant));
   font-size: 10px;
   font-family: var(--egd-font);
+}
+:root.egd-design-virtual *|*.egd-widget-flow-node[data-tone="primary"] *|*.egd-widget-flow-sublabel {
+  fill: var(--egd-on-surface);
 }
 
 :root.egd-design-virtual .egd-widget-timeline {
@@ -37107,11 +37110,24 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 10px;
 }
 :root.egd-design-virtual .egd-widget-timeline-item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
 }
+:root.egd-design-virtual .egd-widget-timeline-item:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 15px;
+  bottom: -15px;
+  width: 1.5px;
+  background: var(--egdv-edge);
+  border-radius: 1px;
+}
 :root.egd-design-virtual .egd-widget-timeline-dot {
+  position: relative;
+  z-index: 1;
   width: 9px;
   height: 9px;
   margin-top: 5px;
@@ -37332,7 +37348,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual:has(#egd-rail-search-results, #egd-agenda-switcher) #egd-storyline-hud {
   display: none;
 }
-/* Side-Dock Stack Mode: remove duplicate inner titlebars on stacked Visual Widgets & File Cards so CTAs and file rows stay visible, and ensure stacked widget bodies scroll cleanly instead of hard-clipping. */
+/* Side-Dock Stack Mode: compact stack header, remove duplicate inner titlebars on stacked Visual Widgets & File Cards so CTAs and file rows stay unclipped even at 1024x680, and boost stack chevron legibility. */
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-head {
+  box-sizing: border-box;
+  min-height: 36px;
+  height: 36px;
+  padding: 4px 8px 4px 10px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-toggle {
+  font-size: 15px;
+  color: var(--egd-on-surface);
+}
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] :is(.egd-widget-card, .egd-file-card).egd-side-dock-card > .egd-card-header {
   display: none;
 }
@@ -37343,24 +37369,83 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   scrollbar-gutter: stable;
 }
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card > .egd-widget-card-body {
-  padding: 6px 10px;
+  padding: 5px 10px 6px;
 }
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval {
-  gap: 4px;
+  gap: 3px;
 }
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-headline {
   font-size: 13px;
-  line-height: 1.3;
+  line-height: 1.25;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-target {
+  line-height: 1.25;
 }
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-preview {
-  padding: 5px 8px;
+  padding: 4px 8px;
   gap: 2px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-line {
+  line-height: 1.25;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-consequence {
+  line-height: 1.3;
 }
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-actions {
   margin-top: 2px;
 }
-:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card :is(.egd-widget-approve-btn, .egd-widget-cancel-btn) {
-  padding: 5px 10px;
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card :is(.egd-widget-approval-approve, .egd-widget-approval-cancel) {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-file-card.egd-side-dock-card .egdesk-file-toolbar {
+  padding: 4px 6px;
+  gap: 6px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-file-card.egd-side-dock-card .egdesk-file-search-input {
+  min-height: 24px;
+  padding: 2px 7px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-file-card.egd-side-dock-card .egdesk-file-tabs {
+  margin: 0 -6px 4px;
+  padding: 2px 6px 0;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-file-card.egd-side-dock-card .egdesk-file-view .egdesk-file-tab {
+  min-height: 24px;
+  padding: 2px 8px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-file-card.egd-side-dock-card .egdesk-file-tree-panel {
+  padding: 0 6px 4px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-file-card.egd-side-dock-card .egdesk-file-tree-item {
+  padding: 2px 6px;
+  line-height: 1.3;
+}
+/* Board Switcher Trash destructive affordance separation & Korean toast word-break polish. */
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-trash-row {
+  gap: 8px;
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-trash-action {
+  padding: 3px 9px;
+  border: 1px solid var(--egdv-edge);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-weight: 600;
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-trash-action-danger {
+  border-color: color-mix(in srgb, var(--egd-danger) 44%, transparent);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-trash-action-danger:hover {
+  border-color: var(--egd-danger);
+  background: color-mix(in srgb, var(--egd-danger-bg) 82%, var(--egd-danger));
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual #egd-board-notice {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 /* Ensure top-right menu 3-dot button keeps crisp AA contrast. */
 :root.egd-design-virtual #egd-desk-rail button:is([aria-label*="더보기"], [aria-label*="메뉴"], .egd-rail-more-btn) {

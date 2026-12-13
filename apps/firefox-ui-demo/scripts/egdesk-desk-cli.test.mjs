@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import {
   parseDeskCliArgs,
   buildDeskInstallPlan,
@@ -113,8 +114,17 @@ test('egdesk-desk-cli: executes health, inspect, connect, and choreograph agains
   assert.equal(await runDeskCli(['setup', '--install', '--apply', '--dry-run', '--skill'], { ...c8 }), 0);
   assert.match(c8.getOut(), /egdesk-desk-briefing/);
 
+  // Explicit --dry-run=true MUST coerce boolean and NEVER write to disk
+  const c8b = makeCapture();
+  let wroteDuringDryRun = false;
+  assert.equal(await runDeskCli(['setup', '--install', '--apply', '--dry-run=true', '--out', '/tmp/should-never-write.json'], {
+    ...c8b,
+    writeFile: () => { wroteDuringDryRun = true; },
+  }), 0);
+  assert.equal(wroteDuringDryRun, false, '--dry-run=true must block writeFile');
+
   const c9 = makeCapture();
-  assert.equal(await runDeskCli(['setup', '--install', '--out', 'package.json'], {
+  assert.equal(await runDeskCli(['setup', '--install', '--out', fileURLToPath(import.meta.url)], {
     ...c9,
     readFile: () => '{broken json',
   }), 1);

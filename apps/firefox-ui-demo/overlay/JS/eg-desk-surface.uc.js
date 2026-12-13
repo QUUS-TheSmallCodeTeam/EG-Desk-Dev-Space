@@ -9386,6 +9386,9 @@
       // Keyboard activation has no pointerdown. Opening children and restoring their parent are not focus requests.
       if (focus) state.agentCameraFollow?.onUserInput?.('focus');
       invalidateReviewContext();
+      if (state.spatialStoryline?.isRegistered?.() && state.spatialStorylineBoardId !== projection.boardId) {
+        try { state.spatialStoryline.stop({ reason: 'board-switch', keepHud: false }); } catch {}
+      }
     }
     if(typeof jointDesk!=='undefined'&&jointDesk)jointDesk.structure.leave(projection);
     bindActiveBoardProjection(projection);
@@ -11011,6 +11014,7 @@
     state.codex.chatDockMode = 'hud';
     try { state.entityFrames?.hydrate?.({ version: 1, frames: [] }); } catch {}
     try { state.canvasConnectors?.hydrate?.({ version: 1, connectors: [] }); } catch {}
+    try { state.spatialStoryline?.stop?.({ reason: 'board-restore', keepHud: false }); } catch {}
     return true;
   }
 
@@ -12374,8 +12378,9 @@
     }
     if (card.classList.contains('egd-memo-card')) return '메모 카드';
     if (card.classList.contains('egd-widget-card')) {
-      const wType = card._widgetRecord?.widgetType || card.dataset?.widgetType || '';
-      const wLabel = typeof VisualWidgets !== 'undefined' ? VisualWidgets?.VISUAL_WIDGET_LABELS?.[wType] : '';
+      const wType = String(card._widgetRecord?.widgetType || card.dataset?.widgetType || '').trim();
+      const labels = typeof VisualWidgets !== 'undefined' ? VisualWidgets?.VISUAL_WIDGET_LABELS : null;
+      const wLabel = labels && Object.hasOwn(labels, wType) ? labels[wType] : '';
       return wLabel ? `${wLabel} 위젯 카드` : '시각 위젯 카드';
     }
     if (card.classList.contains('egd-terminal-card')) return '터미널 카드';
@@ -28586,7 +28591,7 @@
         el('div', { class: 'egd-agenda-switch-actions egd-switcher-calm-drawer-actions' }, ...secondary),
         filters,
         trash);
-        panel.insertBefore(drawer, byClass('egd-agenda-switch-search'));
+        panel.appendChild(drawer);
         // These legacy handlers redraw the controls. Restore focus to the corresponding new button.
         for (const button of drawer.querySelectorAll('[data-testid="board-save"], .egd-agenda-switch-filter')) {
           button.addEventListener('click', () => {
@@ -42925,11 +42930,16 @@
         markAgendaDirty('move-card', card);
       }
 
+      const sanitizeDeskSafeId = (raw, maxLen = 96) => (typeof raw === 'string'
+        ? raw.trim().replace(/[^\p{L}\p{N}_:./-]/gu, '').slice(0, maxLen)
+        : '');
       const touchedFrames = [];
+      let frameCreateSeq = 0;
       for (const fOp of payload.frames || []) {
         if (!fOp || typeof fOp !== 'object' || !state.entityFrames) continue;
         const action = fOp.action || 'create';
         if (action === 'create') {
+          frameCreateSeq += 1;
           const validCardIds = [];
           for (const cid of Array.isArray(fOp.cardIds) ? fOp.cardIds : []) {
             const c = document.getElementById(cid);
@@ -42937,9 +42947,12 @@
             validCardIds.push(cid);
             if (!beforeRectById.has(cid)) beforeRectById.set(cid, persistentEntityGeometry(c));
           }
+          const safeFrameId = sanitizeDeskSafeId(fOp.frameId, 96) || null;
+          const safeSubjectId = sanitizeDeskSafeId(fOp.subjectId, 96)
+            || (safeFrameId ? `subj:${safeFrameId}` : `desk-frame-${Date.now().toString(36)}-${frameCreateSeq}`);
           const created = state.entityFrames.promoteSubject?.({
-            frameId: fOp.frameId || null,
-            subjectId: fOp.subjectId || `desk-frame-${Date.now().toString(36)}`,
+            frameId: safeFrameId,
+            subjectId: safeSubjectId,
             label: fOp.label || '작업 묶음',
             cardIds: validCardIds,
           });
@@ -43394,6 +43407,8 @@
         document.documentElement.classList.remove('egd-initial-browser-focus');
       }
       syncViewportAgendaRail();
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
       return;
     }
     // Focus is a camera pose on the unchanged world Card, never a rectangle
@@ -58868,8 +58883,9 @@
         return sanitizeChatDropText(`[메모: ${title}]${bodyPart} - 이 메모를 바탕으로 이어서 논의해 주세요.`, 560);
       }
       if (kind === 'widget') {
-        const wType = card._widgetRecord?.widgetType || card.dataset?.widgetType || '';
-        const wLabel = (typeof VisualWidgets !== 'undefined' && VisualWidgets?.VISUAL_WIDGET_LABELS?.[wType]) || '위젯';
+        const wType = String(card._widgetRecord?.widgetType || card.dataset?.widgetType || '').trim();
+        const labels = typeof VisualWidgets !== 'undefined' ? VisualWidgets?.VISUAL_WIDGET_LABELS : null;
+        const wLabel = (labels && Object.hasOwn(labels, wType) && labels[wType]) || '위젯';
         const bits = [];
         if (card._widgetRecord?.headline) bits.push(sanitizeChatDropText(card._widgetRecord.headline, 120));
         if (card._widgetRecord?.subtitle) bits.push(sanitizeChatDropText(card._widgetRecord.subtitle, 100));
@@ -61572,6 +61588,15 @@
         return null;
       },
       getEntityFrames: () => state.entityFrames,
+      onStateChange: (ev) => {
+        if (ev?.reason === 'registered') {
+          state.spatialStorylineBoardId = state.boards?.projections?.[state.boards?.activeProjectionId]?.boardId
+            || state.agenda?.activeAgendaId
+            || null;
+        } else if (!ev?.registered) {
+          state.spatialStorylineBoardId = null;
+        }
+      },
       reducedMotion: document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce',
     });
 

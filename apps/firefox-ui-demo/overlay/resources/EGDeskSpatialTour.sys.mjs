@@ -325,8 +325,9 @@ export function createStorylineController({
     let newlyPinnedOpenId = null;
     if (frames) {
       const ownerFrame = step.targetKind === 'frame'
-        ? (step.level !== 'macro' ? frames.getFrame?.(step.targetId) : null)
-        : frames.getFrameForCard?.(step.targetId);
+        ? (step.zoom !== 'macro' ? frames.getFrame?.(step.targetId) : null)
+        : (frames.getFrameForCard?.(step.targetId)
+          || (step.targetKind === 'auto' && step.zoom !== 'macro' ? frames.getFrame?.(step.targetId) : null));
       if (ownerFrame) {
         enclosingFrameId = ownerFrame.id || ownerFrame.frameId;
         if (ownerFrame.collapsed) {
