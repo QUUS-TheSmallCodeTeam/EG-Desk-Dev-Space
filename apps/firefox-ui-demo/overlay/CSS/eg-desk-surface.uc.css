@@ -37794,11 +37794,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: color-mix(in srgb, var(--egd-on-surface) 45%, var(--egd-on-surface-variant));
   opacity: 1;
 }
-:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input, input:not([type="checkbox"], [type="radio"])):not(:focus, :focus-visible),
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input, input:not([type="checkbox"], [type="radio"]), textarea):not(:focus, :focus-visible),
 :root.egd-design-virtual .egd-settings-card :is(.egd-settings-segment-active, .egd-settings-decision-mode-on, .egd-settings-tab-active):not(:focus-visible),
 :root.egd-design-virtual .egd-settings-card .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger, :disabled, :focus-visible),
 :root.egd-design-virtual .egd-settings-card details[data-testid="settings-advanced-diagnostics-details"] {
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+  border-width: 1.5px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+  box-shadow: none;
 }
 :root.egd-design-virtual .egd-settings-card :is(p, .egd-settings-form-hint, .egd-settings-section-sub, .egd-settings-data-holds, .egd-settings-data-reset) {
   word-break: keep-all;
@@ -37970,9 +37973,31 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-canvas-design-bar .egd-design-bar-btn.egd-design-tool-active {
   border-color: var(--egd-primary);
 }
+/* Ensure Side-Dock seam border, Ontology human bar wrap (zero horizontal clip), and Ontology Quick-Add modal controls clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual #egd-side-dock {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-human-bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog,
+:root.egd-design-virtual #egd-ontology-quick-add-modal :is(input.egd-ontology-quick-add-input, textarea.egd-ontology-quick-add-textarea):not(:focus, :focus-visible),
+:root.egd-design-virtual #egd-ontology-quick-add-modal :is(button.egd-ontology-quick-add-chip, button.egd-ontology-quick-add-slice):not([aria-pressed="true"], :focus-visible),
+:root.egd-design-virtual #egd-ontology-quick-add-modal button.egd-ontology-quick-add-cancel:not(:focus-visible) {
+  border-width: 1.5px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal :is(button.egd-ontology-quick-add-chip, button.egd-ontology-quick-add-slice)[aria-pressed="true"] {
+  border-width: 1.5px;
+  border-style: solid;
+  border-color: var(--egd-primary);
+}
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-design-virtual #egd-desk-rail #egd-resource-detail.egd-resource-detail,
-  :root.egd-design-virtual #egd-unified-debug-drawer {
+  :root.egd-design-virtual #egd-unified-debug-drawer,
+  :root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog {
     border: 2px solid var(--egd-outline);
     box-shadow: none;
   }

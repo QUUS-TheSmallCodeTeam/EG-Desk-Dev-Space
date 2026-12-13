@@ -7954,6 +7954,7 @@ export function createOntologyZone(deps) {
     const host = document.documentElement || document.body;
     if (!host || typeof host.appendChild !== 'function') return null;
     closeQuickAddModal(false);
+    try { document.querySelector?.('.egd-resource-gadget')?._closeDetail?.(false); } catch { /* ignore */ }
     const v2 = ensureMapV2State(localState);
     const A = mapV2?.ONTOLOGY_AGENCY_TEXT || {};
     const H = mapV2?.ONTOLOGY_HUMAN_MAP_TEXT || {};
