@@ -1940,9 +1940,8 @@ export function createEntityFrameController(doc, options = {}) {
     factBadgeEl.textContent = ENTITY_FRAME_COPY.factCountBadge(frame.factCount);
     factBadgeEl.hidden = frame.factCount <= 0;
     inspectBtn.hidden = !onInspectSubject || frame.factCount > 0;
-    if (pinOpenBtn) pinOpenBtn.hidden = collapsed;
-
     const isMacroFolded = macroFoldedByFrame.has(frame.frameId);
+    if (pinOpenBtn) pinOpenBtn.hidden = collapsed || isMacroFolded;
     collapseBtn.textContent = (collapsed || isMacroFolded) ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
     collapseBtn.setAttribute('aria-expanded', (collapsed || isMacroFolded) ? 'false' : 'true');
 
@@ -2347,6 +2346,7 @@ export function createEntityFrameController(doc, options = {}) {
         }
         entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
         entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinAttr);
+        if (entry.pinOpenBtn) entry.pinOpenBtn.hidden = frame.collapsed || shouldMacroFold;
 
         // Two-pass visibility reconciliation: compute desired hidden cards across ALL frames
         // so moving a card between macro-folded/collapsed frames never leaves it unhidden.

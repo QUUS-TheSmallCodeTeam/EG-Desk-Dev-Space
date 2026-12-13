@@ -40151,6 +40151,9 @@
       card.classList.toggle('egd-card-collapsed', next);
       if (!next || wasFullscreen) syncTile();
       syncWindowControls();
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      try { if (typeof refreshDeskMinimap === 'function') refreshDeskMinimap(); } catch {}
       if (!quiet) markAgendaDirty(next ? 'collapse-chat-window' : 'expand-chat-window', card);
       return next;
     };
@@ -44172,6 +44175,9 @@
       syncWindowControls();
       // Adapters hear nothing while folded; they get the real size back on open.
       if (!next) notifyResize();
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      try { if (typeof refreshDeskMinimap === 'function') refreshDeskMinimap(); } catch {}
       if (!quiet) markAgendaDirty(next ? `collapse-${kind}-window` : `expand-${kind}-window`, root);
       return next;
     };
@@ -45867,6 +45873,9 @@
       minimizeControl.setAttribute('title', label);
       minimizeControl.setAttribute('aria-label', label);
       minimizeControl.setAttribute('aria-expanded', String(!next));
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      try { if (typeof refreshDeskMinimap === 'function') refreshDeskMinimap(); } catch {}
       if (!quiet) markAgendaDirty(next ? 'collapse-settings-window' : 'expand-settings-window', card);
       return next;
     };
@@ -60015,6 +60024,13 @@
         const card = document.getElementById(cardId);
         if (!card?.isConnected) return null;
         const g = persistentEntityGeometry(card);
+        if (card.classList?.contains?.('egd-card-collapsed') && !card.classList?.contains?.('egd-card-fullscreen')) {
+          return {
+            ...g,
+            width: card.offsetWidth > 0 ? card.offsetWidth : 96,
+            height: card.offsetHeight > 0 ? card.offsetHeight : 96,
+          };
+        }
         return {
           ...g,
           width: Math.max(g.width, card.offsetWidth || 0),
@@ -60450,6 +60466,13 @@
         return null;
       }
       const g = persistentEntityGeometry(card);
+      if (card.classList?.contains?.('egd-card-collapsed') && !card.classList?.contains?.('egd-card-fullscreen')) {
+        return {
+          ...g,
+          width: card.offsetWidth > 0 ? card.offsetWidth : 96,
+          height: card.offsetHeight > 0 ? card.offsetHeight : 96,
+        };
+      }
       return {
         ...g,
         width: Math.max(g.width, card.offsetWidth || 0),
@@ -60461,7 +60484,8 @@
       const out = [];
       for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
         if (!card.id || card.hidden || card.classList?.contains?.('egd-side-dock-card')) continue;
-        out.push({ kind: 'card', id: card.id, element: card, rect: persistentEntityGeometry(card) });
+        const rect = getTargetRect('card', card.id) || persistentEntityGeometry(card);
+        out.push({ kind: 'card', id: card.id, element: card, rect });
       }
       for (const frameEl of document.querySelectorAll('#egd-entity-frames-layer > .egd-entity-frame')) {
         const fid = frameEl.dataset?.frameId || frameEl.id;
@@ -60670,9 +60694,17 @@
         persistConnectors();
         return n;
       },
-      setConnectMode: (active) => controller.setConnectMode(active),
+      setConnectMode: (active) => {
+        const res = controller.setConnectMode(active);
+        try { state.canvasDesignBar?.sync?.(); } catch {}
+        return res;
+      },
       isConnectMode: () => controller.isConnectMode(),
-      handleTargetClickInConnectMode: (kind, id) => controller.handleTargetClickInConnectMode(kind, id),
+      handleTargetClickInConnectMode: (kind, id) => {
+        const res = controller.handleTargetClickInConnectMode(kind, id);
+        try { state.canvasDesignBar?.sync?.(); } catch {}
+        return res;
+      },
       dispose: () => {
         closeInlineLabelEditor();
         flushConnectorsPrefFile();

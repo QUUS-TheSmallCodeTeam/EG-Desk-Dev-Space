@@ -36380,7 +36380,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 
 :root.egd-design-virtual {
   --egdv-conn-active: var(--egd-primary);
-  --egdv-conn-done: color-mix(in srgb, var(--egd-success) 52%, var(--egd-on-surface));
+  --egdv-conn-done: color-mix(in srgb, var(--egd-success-ink, var(--egd-success)) 68%, var(--egd-on-surface));
   --egdv-conn-blocked: color-mix(in srgb, var(--egd-danger-ink) 88%, var(--egd-on-surface));
   --egdv-conn-cancelled: color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-on-surface));
   --egdv-conn-idle: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
@@ -36412,8 +36412,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   stroke-dasharray: 8 6;
 }
 :root.egd-design-virtual .egd-desk-connector-path[data-connector-state="done"] {
-  stroke: var(--egd-success);
-  stroke-width: 2.4px;
+  stroke: var(--egdv-conn-done);
+  stroke-width: 2.5px;
 }
 :root.egd-design-virtual .egd-desk-connector-path[data-connector-state="blocked"] {
   stroke: var(--egd-danger);
@@ -36427,7 +36427,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   fill: var(--egd-primary);
 }
 :root.egd-design-virtual .egd-desk-connector-arrow[data-connector-state="done"] {
-  fill: var(--egd-success);
+  fill: var(--egdv-conn-done);
 }
 :root.egd-design-virtual .egd-desk-connector-arrow[data-connector-state="blocked"] {
   fill: var(--egd-danger);
@@ -36663,12 +36663,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-canvas-design-bar:has(#egd-canvas-widget-menu) {
   z-index: 100095;
 }
-:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-canvas-design-bar,
-:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-canvas-connectors-layer,
-:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-entity-frames-layer,
-:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-storyline-hud,
-:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active, .egd-initial-browser-focus, .egd-card-focus-stage) .egd-desk-port {
+:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-canvas-design-bar,
+:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-canvas-connectors-layer,
+:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-entity-frames-layer,
+:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-storyline-hud,
+:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) .egd-desk-port,
+:root.egd-design-virtual .egd-side-dock-card > .egd-desk-port,
+:root.egd-design-virtual #egd-side-dock .egd-desk-port {
   display: none;
+}
+/* Prevent Terminal Card outer overflow:hidden from slicing protruding Magnetic Connector Ports in half while keeping rounded inner body clipped cleanly. */
+:root.egd-design-virtual .egd-terminal-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) {
+  overflow: visible;
+}
+:root.egd-design-virtual .egd-terminal-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) > .egd-card-header {
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+}
+:root.egd-design-virtual .egd-terminal-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) > .egd-card-body {
+  overflow: hidden;
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
 }
 :root.egd-design-virtual .egd-design-bar-btn {
   display: inline-flex;
@@ -36906,10 +36921,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-success-bg);
 }
 :root.egd-design-virtual .egd-widget-matrix-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   font-weight: 600;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+:root.egd-design-virtual .egd-widget-matrix-label > .egd-widget-badge {
+  margin-left: 6px;
+  vertical-align: middle;
 }
 :root.egd-design-virtual .egd-widget-matrix-cell[data-tone="good"] { color: var(--egd-success-ink); font-weight: 600; }
 :root.egd-design-virtual .egd-widget-matrix-cell[data-tone="warn"] { color: var(--egd-warning-ink); font-weight: 600; }
@@ -37179,6 +37197,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-success-bg);
   color: var(--egd-success-ink);
 }
+:root.egd-design-virtual[data-egd-theme="dark"] .egd-widget-approval[data-status="approved"] .egd-widget-approval-status {
+  color: color-mix(in srgb, var(--egd-success-ink) 68%, var(--egd-on-surface));
+}
 :root.egd-design-virtual .egd-widget-approval[data-status="cancelled"] .egd-widget-approval-status {
   background: var(--egd-danger-bg);
   color: var(--egd-danger-ink);
@@ -37191,7 +37212,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-widget-approval-target {
   font-size: var(--egd-text-sm);
-  color: var(--egd-on-surface-variant);
+  color: color-mix(in srgb, var(--egd-on-surface) 74%, var(--egd-on-surface-variant));
 }
 :root.egd-design-virtual .egd-widget-approval-preview {
   padding: 8px 10px;

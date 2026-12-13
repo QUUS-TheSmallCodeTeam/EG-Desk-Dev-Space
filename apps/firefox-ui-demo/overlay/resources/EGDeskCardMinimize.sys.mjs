@@ -15,6 +15,7 @@ export const MINIMIZED_CARD_KINDS = Object.freeze({
   terminal: Object.freeze({ iconName: 'terminal', kindLabel: '터미널', fallbackTitle: '터미널' }),
   ontology: Object.freeze({ iconName: 'ontology', kindLabel: '기억 지도', fallbackTitle: '기억 지도' }),
   brief: Object.freeze({ iconName: 'brief', kindLabel: '브리프', fallbackTitle: '비주얼 브리프' }),
+  widget: Object.freeze({ iconName: 'square', kindLabel: '위젯', fallbackTitle: '시각 위젯' }),
   settings: Object.freeze({ iconName: 'settings', kindLabel: '설정', fallbackTitle: '환경 설정' }),
   result: Object.freeze({ iconName: 'result', kindLabel: '결과', fallbackTitle: '작업 결과' }),
   card: Object.freeze({ iconName: 'square', kindLabel: '카드', fallbackTitle: '작업 카드' }),
@@ -148,6 +149,7 @@ export function detectMinimizedCardKind(card) {
   if (hasClass('egd-terminal-card')) return 'terminal';
   if (hasClass('egd-ontology-card')) return 'ontology';
   if (hasClass('egd-brief-card') || hasClass('egd-vbrief-card')) return 'brief';
+  if (hasClass('egd-widget-card')) return 'widget';
   if (hasClass('egd-settings-card')) return 'settings';
   if (hasClass('egd-result-card')) return 'result';
   return 'card';
@@ -371,6 +373,30 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
       }
     }
     return { title: meta.fallbackTitle, subtitle: meta.kindLabel };
+  }
+
+  if (kind === 'widget') {
+    const widgetTypeMap = {
+      approval: '승인 위젯',
+      compare: '비교 위젯',
+      chart: '차트 위젯',
+      progress: '진행도 위젯',
+    };
+    const wType = String(card?._widgetRecord?.widgetType || card?.dataset?.widgetType || '').trim().toLowerCase();
+    const subtitle = widgetTypeMap[wType] || meta.kindLabel;
+    const candidates = [
+      card?._widgetRecord?.title,
+      queryText(card, '.egd-widget-card-title, .egd-card-title, .egd-window-title, .egd-desk-window-title'),
+      card?.title,
+      card?.dataset?.title,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(candidate);
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle };
   }
 
   const fallbackCandidates = [

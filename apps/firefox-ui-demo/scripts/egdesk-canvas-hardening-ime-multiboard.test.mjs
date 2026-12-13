@@ -579,9 +579,60 @@ test('Visual Widget 1st-class integration: Side-Dock label/kind, Cmd+K subtitle,
   // Focus Mode / 2-Pane Split isolation: hide connectors/frames/storyline/ports/design-bar on focus enter and sync back on exit
   const cssSrc = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
   const canvasToolsCss = cssSrc.slice(cssSrc.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */'));
-  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*#egd-canvas-connectors-layer/);
-  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*#egd-entity-frames-layer/);
-  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*#egd-storyline-hud/);
-  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*\.egd-desk-port/);
+  assert.match(canvasToolsCss, /\.egd-card-focus-split[\s\S]*#egd-canvas-connectors-layer/);
+  assert.match(canvasToolsCss, /\.egd-card-focus-split[\s\S]*#egd-entity-frames-layer/);
+  assert.match(canvasToolsCss, /\.egd-card-focus-split[\s\S]*#egd-storyline-hud/);
+  assert.match(canvasToolsCss, /\.egd-card-focus-split[\s\S]*\.egd-desk-port/);
+  assert.match(canvasToolsCss, /#egd-side-dock \.egd-desk-port/);
   assert.match(jsSrc, /try \{ state\.canvasConnectors\?\.setConnectMode\?\.\(false\); \} catch \{\}/);
+});
+
+test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use collapsed 96x96 rect, and Macro-Fold hides duplicate pinOpen button', async () => {
+  const CardMinimize = await import('../overlay/resources/EGDeskCardMinimize.sys.mjs');
+  const widgetCard = {
+    classList: { contains: (c) => c === 'egd-widget-card' || c === 'egd-canvas-card' },
+    dataset: { widgetType: 'approval' },
+    _widgetRecord: { title: 'Q4 배차 확정 승인', widgetType: 'approval' },
+  };
+  assert.equal(CardMinimize.detectMinimizedCardKind(widgetCard), 'widget');
+  const model = CardMinimize.resolveMinimizedCardTile(widgetCard);
+  assert.equal(model.kind, 'widget');
+  assert.equal(model.title, 'Q4 배차 확정 승인');
+  assert.equal(model.subtitle, '승인 위젯');
+
+  // Verify surface collapsed rect & setCollapsed connector/frame sync wiring + Connect Mode Design Bar sync + Terminal port unclipping
+  const jsSrc = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  const cssSrc = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const canvasToolsCss = cssSrc.slice(cssSrc.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */'));
+  assert.match(jsSrc, /if \(card\.classList\?\.contains\?\.\('egd-card-collapsed'\) && !card\.classList\?\.contains\?\.\('egd-card-fullscreen'\)\)/);
+  assert.match(jsSrc, /try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
+  assert.match(jsSrc, /setConnectMode: \(active\) => \{\s*\n\s*const res = controller\.setConnectMode\(active\);\s*\n\s*try \{ state\.canvasDesignBar\?\.sync\?\.\(\); \} catch \{\}/);
+  assert.match(canvasToolsCss, /\.egd-terminal-card:not\(\.egd-card-fullscreen, \.egd-card-collapsed, \.egd-side-dock-card\) \{\s*\n\s*overflow: visible;/);
+
+  // Verify Macro-Fold hides redundant pinOpenBtn while collapseBtn shows '펼치기'
+  const EntityFrames = await import('../overlay/resources/EGDeskEntityFrames.sys.mjs');
+  const { doc } = createFakeDom();
+  const container = doc.createElement('div');
+  const store = EntityFrames.createEntityFrameStore({
+    getCardRect: () => ({ x: 100, y: 100, width: 320, height: 220 }),
+  });
+  const ctrl = EntityFrames.createEntityFrameController(doc, { store, container });
+  const promoted = store.promoteSubjectToFrame({
+    subjectId: 'subj-macro-btn',
+    label: '거시 버튼 테스트',
+    cardIds: ['c1', 'c2'],
+    bounds: { x: 100, y: 100, width: 520, height: 280 },
+  });
+  ctrl.syncAll();
+  const frameNode = container.querySelector('.egd-entity-frame');
+  const pinBtn = frameNode.querySelector('[data-testid="entity-frame-pin-open"]');
+  const collapseBtn = frameNode.querySelector('[data-testid="entity-frame-collapse-toggle"]');
+  assert.equal(pinBtn.hidden, false, 'expanded frame shows pinOpenBtn');
+  assert.equal(collapseBtn.textContent, '접기');
+  ctrl.syncZoomLod(0.42);
+  assert.equal(pinBtn.hidden, true, 'macro-folded frame hides redundant pinOpenBtn beside 펼치기');
+  assert.equal(collapseBtn.textContent, '펼치기');
+  ctrl.togglePinOpen(promoted.frame.frameId, true);
+  assert.equal(pinBtn.hidden, false, 'pinned-open frame restores pinOpenBtn so user can unpin');
+  ctrl.destroy();
 });
