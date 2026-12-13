@@ -697,7 +697,7 @@ export function createOntologyZone(deps) {
     try { if (root?.getAttribute?.('data-egd-motion') === 'reduce') return 0; } catch { /* the default */ }
     try { const ms = parseFloat(stage.ownerDocument.defaultView.getComputedStyle(root).getPropertyValue('--egdv-dur')); return Number.isFinite(ms) && ms > 0 ? ms : 190; } catch { return 190; }
   }
-  const ONTO_SINCE_BOX = 'g.egd-ontology-v2-box[data-ref-id], button[data-item-key], button[data-subject-id]';
+  const ONTO_SINCE_BOX = 'g.egd-ontology-v2-box[data-ref-id], button[data-item-key]:not(.egd-ontology-loop-talk-btn, .egd-ontology-human-prov-copy, .egd-ontology-loop-prov-history-row, .egd-ontology-loop-prov-conflict, .egd-ontology-loop-used-item), button[data-subject-id]:is(.egd-ontology-human-topic, .egd-ontology-mapv2-subj-btn)';
   function ontoSinceNodeId(node) {
     const d = node?.dataset;
     if (!d) return '';
@@ -2258,7 +2258,7 @@ export function createOntologyZone(deps) {
         gap: '4px',
         padding: '4px',
         borderRadius: '999px',
-        border: '1px solid var(--egd-outline, rgba(128,128,128,0.28))',
+        border: '1px solid color-mix(in srgb, var(--egd-on-surface-variant, #646a61) 86%, var(--egd-surface-elevated, #ffffff))',
         background: 'var(--egd-surface-elevated, var(--egd-surface, #ffffff))',
       },
     },
@@ -2603,6 +2603,7 @@ export function createOntologyZone(deps) {
   function renderOntologyMapV2(stage, graph, localState) {
     const mapV2 = recordLinks?.mapV2Module?.() || null;
     if (!mapV2 || typeof mapV2.buildOntologyWorldModel !== 'function' || !mapV2.ONTOLOGY_MAP_V2_TEXT) return false;
+    try { recordLinks?.syncEntityFramesFromOntology?.(graph, mapV2); } catch { /* ignore */ }
     const T = mapV2.ONTOLOGY_MAP_V2_TEXT;
     const v2 = ensureMapV2State(localState);
     if (v2._lastGraphClickNodeId && (v2.debugMode || v2.viewMode !== 'graph' || !v2.graphCardOpen
@@ -3995,7 +3996,7 @@ export function createOntologyZone(deps) {
               flexShrink: '0',
               padding: '2px',
               borderRadius: '999px',
-              border: '2px solid var(--egd-outline, rgba(128,128,128,0.24))',
+              border: '1px solid color-mix(in srgb, var(--egd-on-surface-variant, #646a61) 86%, var(--egd-surface-elevated, #ffffff))',
               background: 'var(--egd-surface-elevated, transparent)',
             },
           },

@@ -37453,13 +37453,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-trash-action {
   padding: 3px 9px;
-  border: 1px solid var(--egdv-edge);
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
   background: var(--egdv-well);
   color: var(--egd-on-surface);
   font-weight: 600;
 }
 :root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-trash-action-danger {
-  border-color: color-mix(in srgb, var(--egd-danger) 44%, transparent);
+  border-color: var(--egd-danger-ink);
   background: var(--egd-danger-bg);
   color: var(--egd-danger-ink);
 }
@@ -37875,9 +37875,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-rail-search-results .egd-rail-search-scope[aria-pressed="true"]:not(:focus-visible) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual #egd-desk-minimap .egd-minimap-map,
-:root.egd-design-virtual #egd-desk-minimap .egd-minimap-fit {
-  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
+:root.egd-design-virtual #egd-desk-minimap#egd-desk-minimap .egd-minimap-map,
+:root.egd-design-virtual #egd-desk-minimap#egd-desk-minimap .egd-minimap-fit {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-desk-minimap .egd-minimap-viewport {
   border-color: var(--egd-primary);
@@ -37947,8 +37947,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-row.egd-agenda-switch-row-current {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual #egd-desk-rail .egd-rail-switcher[aria-expanded="true"] {
-  border-color: var(--egd-primary);
+:root.egd-design-virtual #egd-desk-rail#egd-desk-rail .egd-rail-switcher:is(.egd-rail-switcher-open, [aria-expanded="true"]) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 /* Ensure File Card search input, code editor well (resting + focused), active toolbar/action buttons, and Left Rail / Bottom Dock active state indicators clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
 :root.egd-design-virtual .egd-file-card .egdesk-file-code-editor {
@@ -37976,7 +37976,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 /* Ensure floating global chrome containers (#egd-preset-bag, #egd-dock, #egd-zoom-indicator), Left Rail + dashed button, and Entity Frame header pill clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
-:root.egd-design-virtual :is(#egd-dock#egd-dock, #egd-preset-bag#egd-preset-bag, #egd-zoom-indicator#egd-zoom-indicator),
+:root.egd-design-virtual :is(#egd-dock#egd-dock, #egd-preset-bag#egd-preset-bag, #egd-zoom-indicator#egd-zoom-indicator, #egd-desk-minimap#egd-desk-minimap),
 :root.egd-design-virtual .egd-entity-frame .egd-entity-frame-header {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
@@ -38366,6 +38366,39 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   opacity: 1;
   color: var(--egd-on-surface);
   font-weight: 700;
+}
+/* Ensure Chat per-message overflow (...) buttons, Board Switcher active filter tabs & search magnifier, Memo detached-target buttons, and Ontology provenance action pills / linked-topic chips / reverted ring clear WCAG 2.1 AA (SC 1.4.11 >= 3.0:1). */
+:root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-message-row:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-message-menu-trigger:not(.egd-codex-message-menu-trigger-active, :focus-visible, [aria-expanded="true"]) {
+  opacity: 1;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]),
+:root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]):hover {
+  border-color: var(--egd-primary);
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search-icon > *|*.egd-ui-icon {
+  stroke-width: 2;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-missing button:not([aria-pressed="true"]) {
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human [data-ontology-since="true"][data-record-mark="reverted"] {
+  outline-offset: 3px;
+  outline-color: var(--egdv-onto-primary);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-loop-talk-btn, .egd-ontology-human-log-btn):not(.egd-ontology-loop-forbid-btn, [data-ontology-since="true"], :focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egdv-onto-on-surface-variant) 82%, var(--egdv-onto-surface-elevated));
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-loop-forbid-btn:not([data-ontology-since="true"], :focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--egdv-onto-danger-ink);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-related-chip:not(:focus-visible) {
+  border: 1px solid color-mix(in srgb, var(--egdv-onto-on-surface-variant) 82%, var(--egdv-onto-surface-elevated));
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-human-log-btn[data-testid="ontology-human-log-revert"] {
+  padding: 2px 8px;
+  border-radius: 999px;
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 

@@ -9779,6 +9779,7 @@
     syncCalmEmptyStates: scope => { if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(scope); }, // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     promoteEntityFrame: detail => (typeof promoteEntityFrameFromDetail === 'function' ? promoteEntityFrameFromDetail(detail) : null),
     syncGraphFrameLinks: edges => syncGraphFrameLinks(edges),
+    syncEntityFramesFromOntology: (graph, mapV2) => (typeof syncEntityFramesFromOntologyGraph === 'function' ? syncEntityFramesFromOntologyGraph(graph, mapV2) : 0),
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -60195,6 +60196,59 @@
       glideCameraWithPreziArc(result.frame.bounds, { paddingPx: 64, maxZoom: 1.05 });
     }
     return result ? { ...result, autoMatchedCardIds } : result;
+  }
+
+  let lastSyncedOntologyGraphRef = null;
+  let lastSyncedOntologyFrameCount = -1;
+  function syncEntityFramesFromOntologyGraph(graph, mapV2) {
+    if (!entityFramesRuntime?.store || !entityFramesRuntime?.controller) return 0;
+    if (!graph || graph.mapV2 !== true) return 0;
+    const frames = entityFramesRuntime.store.listFrames();
+    if (!frames.length) {
+      lastSyncedOntologyGraphRef = null;
+      lastSyncedOntologyFrameCount = 0;
+      return 0;
+    }
+    if (lastSyncedOntologyGraphRef === graph && lastSyncedOntologyFrameCount === frames.length) return 0;
+    const countsById = new Map();
+    const countsByLabel = new Map();
+    try {
+      const model = typeof mapV2?.buildOntologyHumanModel === 'function'
+        ? mapV2.buildOntologyHumanModel(graph, { subjectId: null, _skipNearDuplicates: true })
+        : null;
+      const topics = Array.isArray(model?.topics) ? model.topics : [];
+      for (const topic of topics) {
+        const id = String(topic?.id || '').trim();
+        const label = String(topic?.label || '').trim().toLowerCase();
+        const activeCount = Number.isFinite(Number(topic?.activeFactCount))
+          ? Math.max(0, Math.floor(Number(topic.activeFactCount)))
+          : 0;
+        if (id) countsById.set(id, activeCount);
+        if (label) countsByLabel.set(label, activeCount);
+      }
+    } catch {
+      return 0;
+    }
+    lastSyncedOntologyGraphRef = graph;
+    lastSyncedOntologyFrameCount = frames.length;
+    let updated = 0;
+    for (const frame of frames) {
+      const sid = String(frame?.subjectId || '').trim();
+      const lbl = String(frame?.label || '').trim().toLowerCase();
+      let nextCount = null;
+      if (sid && countsById.has(sid)) nextCount = countsById.get(sid);
+      else if (lbl && countsByLabel.has(lbl)) nextCount = countsByLabel.get(lbl);
+      else if (sid) nextCount = 0;
+      if (nextCount !== null && nextCount !== frame.factCount) {
+        if (entityFramesRuntime.store.updateFrameMetadata(frame.frameId, { factCount: nextCount })) {
+          updated += 1;
+        }
+      }
+    }
+    if (updated > 0) {
+      try { entityFramesRuntime.controller.syncAll(); } catch {}
+    }
+    return updated;
   }
 
   function installEntityFrames(canvasLayer) {
