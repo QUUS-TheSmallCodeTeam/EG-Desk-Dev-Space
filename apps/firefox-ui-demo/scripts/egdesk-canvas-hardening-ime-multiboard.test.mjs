@@ -485,6 +485,49 @@ test('Macro-Fold connector sync & Storyline playback auto-pin-open from 0.42x Ma
   assert.ok(layoutEvents.length > countBeforeCollapse);
   assert.equal(layoutEvents[layoutEvents.length - 1].reason, 'toggle-collapse');
 
-  tour.dispose();
+  // Staff Audit P1-3: destroying controller while frame is collapsed MUST unhide all collapsed member cards!
+  assert.equal(hiddenByCard.get('card-m1'), true);
+  assert.equal(hiddenByCard.get('card-m2'), true);
   frameCtrl.destroy();
+  assert.equal(hiddenByCard.get('card-m1'), false);
+  assert.equal(hiddenByCard.get('card-m2'), false);
+
+  tour.dispose();
+});
+
+test('Staff Audit P1-1, P1-2, P1-4 & P2-4: quiet restoreFrame with canonical subjectId, post-hydrate board refresh, memo tether dedup, and anti-text-dump shadow defense', () => {
+  // P1-1: allowDuplicateSubject lets two projections share canonical subjectId with distinct frameIds
+  const store = createEntityFrameStore();
+  const r1 = store.promoteSubjectToFrame({ frameId: 'ef-q4-egd-board-1', subjectId: 'subj-q4', label: 'Q4', cardIds: ['c1'], allowDuplicateSubject: true });
+  const r2 = store.promoteSubjectToFrame({ frameId: 'ef-q4-egd-board-2', subjectId: 'subj-q4', label: 'Q4', cardIds: ['c2'], allowDuplicateSubject: true });
+  assert.equal(r1.created, true);
+  assert.equal(r2.created, true);
+  assert.equal(r1.frame.subjectId, 'subj-q4');
+  assert.equal(r2.frame.subjectId, 'subj-q4');
+  assert.notEqual(r1.frame.frameId, r2.frame.frameId);
+  // P2-1: remapCardIds ignores non-string / blank mapped values
+  assert.equal(store.remapCardIds({ c1: '   ', c2: 42 }), 0);
+
+  // P2-4: empty top-level string cannot shadow oversized spec.headline in Anti-Text-Dump
+  const shadowed = validateDeskAnnotatePayload({
+    kind: 'widget',
+    headline: '',
+    spec: {
+      widgetType: 'approval',
+      headline: '가'.repeat(500),
+      targetLabel: '운영팀',
+      previewLines: ['1'],
+    },
+  });
+  assert.equal(shadowed.ok, false);
+  assert.equal(shadowed.reason, 'anti-text-dump');
+
+  // P1-1, P1-2, P1-4, P2-2, P2-3 source contracts
+  const jsSrc = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  assert.match(jsSrc, /const restoreFn = state\?\.entityFrames\?\.restoreFrame;/);
+  assert.match(jsSrc, /allowDuplicateSubject: true/);
+  assert.match(jsSrc, /state\.entityFrames\?\.syncAll\?\.\(\);\s*\n\s*for \(const projection of Object\.values\(state\.boards\.projections \|\| \{\}\)\) \{\s*\n\s*try \{ refreshBoardRegion\(projection\); \}/);
+  assert.match(jsSrc, /const syncMemoTethers = \(\) =>/);
+  assert.match(jsSrc, /if \(ev\.target\?\.closest\?\.\('button, input, a'\)\) return;\s*\n\s*if \(state\.canvasConnectors\?\.isConnectMode\?\.\(\)\) return;/);
+  assert.match(jsSrc, /ev\.which === 229 \|\| ev\.key === 'Process'/);
 });

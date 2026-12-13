@@ -4983,7 +4983,7 @@
       input.addEventListener('pointerdown', (e) => e.stopPropagation());
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (e.isComposing || e.keyCode === 229) return;
+        if (e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process') return;
         if (e.key === 'Enter') { e.preventDefault(); finish(true); }
         else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
       });
@@ -9071,7 +9071,9 @@
   }
 
   function restoreBoardEntityFrames(projection) {
-    if (projection?.jointAccess || !Array.isArray(projection?.source?.entityFrames) || !state?.entityFrames?.promoteSubject) return;
+    if (projection?.jointAccess || !Array.isArray(projection?.source?.entityFrames)) return;
+    const restoreFn = state?.entityFrames?.restoreFrame;
+    if (typeof restoreFn !== 'function') return;
     const viewMap = new Map((projection.members || []).map(member => [member.sourceId, member.viewId]));
     const ox = projection?.offset?.x || 0;
     const oy = projection?.offset?.y || 0;
@@ -9079,14 +9081,18 @@
       if (!raw || !Array.isArray(raw.cardIds)) continue;
       const liveIds = raw.cardIds.map(sid => viewMap.get(sid)).filter(Boolean);
       if (!liveIds.length) continue;
-      const created = state.entityFrames.promoteSubject({
-        subjectId: `${raw.subjectId || 'board-frame'}-${projection.id}`,
+      const canonicalSubject = String(raw.subjectId || 'board-frame').replace(/(?:-egd-board-\d+)+$/g, '');
+      const baseFrameId = String(raw.frameId || `eframe:${canonicalSubject}`).replace(/(?:-egd-board-\d+)+$/g, '');
+      const created = restoreFn({
+        frameId: `${baseFrameId}-${projection.id}`,
+        subjectId: canonicalSubject,
         label: raw.label || '작업 묶음',
         cardIds: liveIds,
         bounds: raw.bounds ? { ...raw.bounds, x: (raw.bounds.x || 0) + ox, y: (raw.bounds.y || 0) + oy } : undefined,
         factCount: raw.factCount || 0,
         factSummary: raw.factSummary || '',
         colorTone: raw.colorTone || null,
+        allowDuplicateSubject: true,
       });
       const fid = created?.frame?.frameId || created?.frameId || null;
       if (fid && raw.collapsed === true) {
@@ -11267,8 +11273,14 @@
           state.canvasConnectors.hydrate(rawConns);
         } catch {}
       }
-      if (restoredIds.size) state.canvasConnectors?.remapTargets?.(restoredIds);
+      if (restoredIds.size) {
+        if (options.merge) state.entityFrames?.remapCardIds?.(restoredIds);
+        state.canvasConnectors?.remapTargets?.(restoredIds);
+      }
       state.entityFrames?.syncAll?.();
+      for (const projection of Object.values(state.boards.projections || {})) {
+        try { refreshBoardRegion(projection); } catch {}
+      }
       state.canvasConnectors?.syncAll?.();
       if (!options.merge) queueMicrotask(() => state.codexBridge?.resumeVerifiedThreads?.());
       return true;
@@ -56282,7 +56294,7 @@
     state.undoCanvasLayout = undoLayout;
     state.redoCanvasLayout = redoLayout;
     window.addEventListener('keydown', ev => {
-      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
+      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
       if (!(ev.code === 'KeyZ' || String(ev.key || '').toLowerCase() === 'z')) return;
       if (placementMenu || placementDialog || !viewBarHasFocus()) return;
       if (!(ev.shiftKey ? redoLayout() : undoLayout())) return;
@@ -60060,18 +60072,8 @@
     };
     const onFramePointerDown = (ev) => {
       if (ev.button !== 0) return;
-      if (state.canvasConnectors?.isConnectMode?.() && !ev.target?.closest?.('.egd-desk-port')) {
-        const targetFrameEl = ev.target?.closest?.('.egd-entity-frame');
-        const targetFrameId = targetFrameEl?.getAttribute?.('data-frame-id');
-        if (targetFrameId) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          state.canvasConnectors.handleTargetClickInConnectMode('frame', targetFrameId);
-          state.canvasDesignBar?.sync?.();
-          return;
-        }
-      }
       if (ev.target?.closest?.('button, input, a')) return;
+      if (state.canvasConnectors?.isConnectMode?.()) return;
       const header = ev.target?.closest?.('.egd-entity-frame-header');
       const frameEl = header?.closest?.('.egd-entity-frame');
       const frameId = frameEl?.getAttribute?.('data-frame-id');
@@ -60213,6 +60215,11 @@
       controller,
       layer: framesLayer,
       promoteSubject: (detail) => promoteEntityFrameFromDetail(detail),
+      restoreFrame: (spec) => {
+        const res = store.promoteSubjectToFrame(spec);
+        controller.syncAll();
+        return res;
+      },
       bindCardByDrop: (cardId, cardRect, opts) => {
         const res = store.bindCardByDrop(cardId, cardRect, opts);
         controller.syncAll();
@@ -60490,6 +60497,12 @@
       inlineEditorEl = form;
     };
 
+    const syncMemoTethers = () => {
+      if (typeof memoCards === 'function' && typeof syncMemoTether === 'function') {
+        for (const m of memoCards()) { try { syncMemoTether(m); } catch {} }
+      }
+    };
+
     const controller = CanvasConnectors.createCanvasConnectorController({
       document,
       window,
@@ -60511,9 +60524,7 @@
       onChange: () => {
         persistConnectors();
         state.canvasDesignBar?.sync?.();
-        if (typeof memoCards === 'function' && typeof syncMemoTether === 'function') {
-          for (const m of memoCards()) { try { syncMemoTether(m); } catch {} }
-        }
+        syncMemoTethers();
       },
       onLabelEdit: openInlineLabelEditor,
       onNotify: (msg) => (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)(msg),
@@ -60566,15 +60577,14 @@
       syncAll: () => {
         attachPortsToAll();
         const count = controller.syncAll();
-        if (typeof memoCards === 'function' && typeof syncMemoTether === 'function') {
-          for (const m of memoCards()) { try { syncMemoTether(m); } catch {} }
-        }
+        syncMemoTethers();
         return count;
       },
       add: (spec) => {
         const res = store.addConnector(spec);
         if (res.ok) {
           controller.syncAll();
+          syncMemoTethers();
           persistConnectors();
         }
         return res;
@@ -60583,6 +60593,7 @@
         const res = store.updateConnector(id, patch);
         if (res.ok) {
           controller.syncAll();
+          syncMemoTethers();
           persistConnectors();
         }
         return res;
@@ -60591,6 +60602,7 @@
         const ok = store.removeConnector(id);
         if (ok) {
           controller.syncAll();
+          syncMemoTethers();
           persistConnectors();
         }
         return ok;
@@ -60599,6 +60611,7 @@
         const removed = store.removeConnectorsForTarget(kind, id);
         if (removed > 0) {
           controller.syncAll();
+          syncMemoTethers();
           persistConnectors();
         }
         return removed;
@@ -60607,6 +60620,7 @@
         const res = store.remapTargetIds(idMap, kind);
         if (res.remapped > 0) {
           controller.syncAll();
+          syncMemoTethers();
           persistConnectors();
         }
         return res;
@@ -60616,6 +60630,7 @@
       hydrate: (data) => {
         const n = store.hydrate(data);
         controller.syncAll();
+        syncMemoTethers();
         persistConnectors();
         return n;
       },

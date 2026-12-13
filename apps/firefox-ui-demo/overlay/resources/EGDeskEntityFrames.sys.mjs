@@ -530,6 +530,7 @@ export function createEntityFrameStore(options = {}) {
     bounds = null,
     frameId = null,
     colorTone = null,
+    allowDuplicateSubject = false,
   } = {}) => {
     const factSummary = typeof rawFactSummary === 'string'
       ? rawFactSummary
@@ -541,7 +542,9 @@ export function createEntityFrameStore(options = {}) {
     const ts = now();
 
     const existing = cleanString(frameId)
-      ? frames.get(cleanString(frameId)) || findInternalBySubject(normalizedSubject)
+      ? (allowDuplicateSubject
+          ? frames.get(cleanString(frameId))
+          : (frames.get(cleanString(frameId)) || findInternalBySubject(normalizedSubject)))
       : findInternalBySubject(normalizedSubject);
 
     if (existing) {
@@ -1027,7 +1030,8 @@ export function createEntityFrameStore(options = {}) {
       const next = [];
       const seen = new Set();
       for (const cid of frame.cardIds) {
-        const mapped = lookup(cid) || cid;
+        const rawMapped = lookup(cid);
+        const mapped = (typeof rawMapped === 'string' && rawMapped.trim()) ? rawMapped.trim() : cid;
         if (mapped !== cid) {
           changed = true;
           remapped += 1;
@@ -2210,8 +2214,19 @@ export function createEntityFrameController(doc, options = {}) {
     dragSession = null;
     activeDropFrameId = null;
     activePreziFrameId = null;
-    for (const frameId of Array.from(macroFoldedByFrame.keys())) {
-      releaseRemovedFrame(frameId);
+    const hiddenCardsToRelease = new Set();
+    for (const set of macroFoldedByFrame.values()) {
+      for (const cid of set) hiddenCardsToRelease.add(cid);
+    }
+    for (const set of collapsedHiddenByFrame.values()) {
+      for (const cid of set) hiddenCardsToRelease.add(cid);
+    }
+    macroFoldedByFrame.clear();
+    collapsedHiddenByFrame.clear();
+    if (onCardVisibilityChange) {
+      for (const cid of hiddenCardsToRelease) {
+        try { onCardVisibilityChange(cid, false, null); } catch {}
+      }
     }
     lodByFrameId.clear();
     pinnedOpenIds.clear();
@@ -2294,6 +2309,12 @@ export function createEntityFrameController(doc, options = {}) {
       const frames = store.listFrames();
       const liveIds = new Set(frames.map((f) => f.frameId));
       for (const staleId of Array.from(macroFoldedByFrame.keys())) {
+        if (!liveIds.has(staleId)) {
+          releaseRemovedFrame(staleId);
+          anyLayoutOrLodChanged = true;
+        }
+      }
+      for (const staleId of Array.from(collapsedHiddenByFrame.keys())) {
         if (!liveIds.has(staleId)) {
           releaseRemovedFrame(staleId);
           anyLayoutOrLodChanged = true;

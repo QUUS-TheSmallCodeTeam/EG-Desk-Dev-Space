@@ -131,11 +131,11 @@ function isAntiTextDump(val) {
 
 function normalizeEndpoint(raw) {
   if (typeof raw === 'string') {
-    const id = cleanText(raw, 96)
+    const id = cleanSafeId(raw, 96)
     return id || null
   }
   if (!isPlainObject(raw)) return null
-  const id = cleanText(raw.id || '', 96)
+  const id = cleanSafeId(raw.id || '', 96)
   if (!id) return null
   const out = {
     kind: raw.kind === 'frame' || raw.type === 'frame' ? 'frame' : 'card',
@@ -161,8 +161,8 @@ function redactLocalPathsAndSecrets(raw) {
     .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]')
 }
 
-function sanitizeOfflineContextDeep(ctx) {
-  if (!isPlainObject(ctx)) return {}
+function sanitizeOfflineContextDeep(ctx, depth = 0) {
+  if (depth > 8 || !isPlainObject(ctx)) return {}
   const out = {}
   for (const [k, v] of Object.entries(ctx)) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
@@ -171,11 +171,11 @@ function sanitizeOfflineContextDeep(ctx) {
     } else if (Array.isArray(v)) {
       out[k] = v.slice(0, 48).map((item) => {
         if (typeof item === 'string') return cleanText(redactLocalPathsAndSecrets(item), 160)
-        if (isPlainObject(item)) return sanitizeOfflineContextDeep(item)
+        if (isPlainObject(item)) return sanitizeOfflineContextDeep(item, depth + 1)
         return item
       })
     } else if (isPlainObject(v)) {
-      out[k] = sanitizeOfflineContextDeep(v)
+      out[k] = sanitizeOfflineContextDeep(v, depth + 1)
     } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
       out[k] = v
     }
@@ -192,7 +192,7 @@ export function validateDeskArrangePayload(body) {
   if (Array.isArray(body.placements)) {
     for (const raw of body.placements.slice(0, 32)) {
       if (!isPlainObject(raw)) continue
-      const cardId = cleanText(raw.cardId || '', 96)
+      const cardId = cleanSafeId(raw.cardId || '', 96)
       if (!cardId) continue
       const geom = normalizeGeometry(raw)
       if (!geom) continue
@@ -206,14 +206,14 @@ export function validateDeskArrangePayload(body) {
       if (!isPlainObject(raw)) continue
       const action = ALLOWED_FRAME_ACTIONS.has(raw.action) ? raw.action : 'create'
       const item = { action }
-      if (typeof raw.subjectId === 'string' && raw.subjectId.trim()) item.subjectId = cleanText(raw.subjectId, 96)
-      if (typeof raw.frameId === 'string' && raw.frameId.trim()) item.frameId = cleanText(raw.frameId, 96)
-      if (typeof raw.cardId === 'string' && raw.cardId.trim()) item.cardId = cleanText(raw.cardId, 96)
+      if (typeof raw.subjectId === 'string' && raw.subjectId.trim()) item.subjectId = cleanSafeId(raw.subjectId, 96)
+      if (typeof raw.frameId === 'string' && raw.frameId.trim()) item.frameId = cleanSafeId(raw.frameId, 96)
+      if (typeof raw.cardId === 'string' && raw.cardId.trim()) item.cardId = cleanSafeId(raw.cardId, 96)
       if (typeof raw.label === 'string' && raw.label.trim()) item.label = cleanText(raw.label, 80)
       if (Array.isArray(raw.cardIds)) {
         item.cardIds = raw.cardIds
           .slice(0, 32)
-          .map(cid => cleanText(cid, 96))
+          .map(cid => cleanSafeId(cid, 96))
           .filter(Boolean)
       }
       frames.push(item)
@@ -272,12 +272,12 @@ export function validateDeskConnectPayload(body) {
   const action = body.action === 'remove' || body.action === 'update' ? body.action : 'add'
   const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
   if (action === 'remove') {
-    const id = cleanText(body.id || '', 64)
+    const id = cleanSafeId(body.id || '', 64)
     if (!id) return { ok: false, error: '삭제할 커넥터 id가 필요합니다.' }
     return { ok: true, payload: { action, id, undoGroupId } }
   }
   if (action === 'update') {
-    const id = cleanText(body.id || '', 64)
+    const id = cleanSafeId(body.id || '', 64)
     if (!id) return { ok: false, error: '수정할 커넥터 id가 필요합니다.' }
     const patch = {}
     if (body.label !== undefined) {
@@ -352,10 +352,9 @@ export function validateDeskAnnotatePayload(body) {
     }
   }
 
-  // Bridge-level Anti-Text-Dump guard
+  // Bridge-level Anti-Text-Dump guard (check both top-level and spec fields independently so empty top-level strings never shadow spec dumps)
   for (const field of ['text', 'body', 'summary', 'verdict', 'headline', 'subtitle']) {
-    const val = body[field] ?? body.spec?.[field]
-    if (isAntiTextDump(val)) {
+    if (isAntiTextDump(body[field]) || isAntiTextDump(body.spec?.[field])) {
       return {
         ok: false,
         reason: 'anti-text-dump',
@@ -442,7 +441,7 @@ export function validateDeskChoreographPayload(body) {
   }
   const steps = []
   for (const raw of rawSteps.slice(0, 12)) {
-    const targetId = cleanText(raw?.targetId || raw?.id || '', 96)
+    const targetId = cleanSafeId(raw?.targetId || raw?.id || '', 96)
     if (!targetId) continue
     steps.push({
       targetId,
