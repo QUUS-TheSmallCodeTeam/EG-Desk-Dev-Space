@@ -17,7 +17,7 @@ export function windowLogProvenance({ roomName, message } = {}) {
 export function windowLogRoomName({ title, engineId } = {}) {
   const own = oneLine(title, ROOM_MAX)
   if (own) return own
-  return engineId === 'claude' ? 'Claude' : engineId === 'codex' ? 'Codex' : ''
+  return engineId === 'claude' ? 'Claude' : engineId === 'antigravity' ? 'Antigravity' : engineId === 'codex' ? 'Codex' : ''
 }
 
 /** L135: the room name for a run. A Board member run (run.board.roomClientThreadId) uses the room conversation's title, because the member's own thread has none; without one it is windowLogRoomName of the run's own conversation, as before. → string ('' when unknown) */

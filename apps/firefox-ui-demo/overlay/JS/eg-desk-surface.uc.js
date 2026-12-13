@@ -30603,7 +30603,7 @@
       Object.values(codex.chatProtocol?.runs || {}).filter(run => run.localThreadId === thread.id
         && run.conversationId === thread.conversationId && !run.boardMember));
     const browserScope = inheritedBounded || selectedBrowserInputs.length > 0;
-    const contextResolution = engine === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[thread.id], inputSources,
+    const contextResolution = (engine === 'claude' || engine === 'antigravity') ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[thread.id], inputSources,
       { now: Date.now(), accountKey: ChatState.roomAccountScope(thread, codex).accountKey || null }); // L1 c24: the room's own account
     const options = {
       clientThreadId: ChatState.clientThreadBinding(thread), engine, browserScope,
@@ -32176,7 +32176,7 @@
         const peek = codex.agentPeek || {};
         const author = codexMessageAuthorLabel(message);
         const profile = thread.type === 'dm' && thread.profileEnabled === true ? codexThreadAgentProfile(thread) : null;
-        const recordedOnly = thread.type === 'group' || (profile ? profile.name !== author : !['Claude', 'Codex'].includes(author));
+        const recordedOnly = thread.type === 'group' || (profile ? profile.name !== author : !['Claude', 'Codex', ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity'].includes(author));
         const entry = !recordedOnly && profile?.server === true ? codexBridge.agentProfileDetail(profile.id, profile.revision) : null;
         const view = ChatState.agentPeekView({
           author, authorAvatar: message.authorAvatar || null, profile, recordedOnly, boardMemberProfileId: message.boardMemberProfileId,
@@ -32888,9 +32888,11 @@
           // with several Agents at work shows each of them. The current run keeps
           // the bubble below; the other runs' bubbles follow it, and their
           // streaming answers drop the dots inside the bubble the same way.
+          const activeEngineLabel = activeEngine.engineId === 'claude' ? 'Claude'
+            : activeEngine.engineId === 'antigravity' ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity') : 'Codex';
           const workingRows = AgentIdentityView.agentWorkingRows(roomRuns, {
             connected: activeEngine.engineId !== 'codex' ? activeEngine.ready : codex.connected, held: ChatState.nativeBindingHeld(activeThread),
-            roomName: roomProfile?.name || 'Codex', roomAvatar: roomProfile?.avatar || null, group: activeThread.type === 'group',
+            roomName: roomProfile?.name || activeEngineLabel, roomAvatar: roomProfile?.avatar || null, group: activeThread.type === 'group',
           });
           const workingKey = displayKey(workingRun);
           const currentWorkingRow = workingEffective && workingKey ? workingRows.find(row => displayKey(row) === workingKey) || null : null;
@@ -33210,19 +33212,19 @@
           });
           appendPlanCards(planPlacement.trailing);
           appendControlNotices();
-          if (working) {
-            messages.appendChild(codexAgentWorkingRow(working, {
-              conversationId: workingRun.conversationId, runId: workingRun.runId || '', name: workingRun.authorName || roomProfile?.name || 'Codex',
+          if (workingEffective) {
+            messages.appendChild(codexAgentWorkingRow(workingEffective, {
+              conversationId: workingRun.conversationId, runId: workingRun.runId || '', name: workingRun.authorName || roomProfile?.name || activeEngineLabel,
               avatar: workingRun.authorAvatar || roomProfile?.avatar || null, showName: !!currentWorkingRow?.showName,
               // The record opens on this run's head (CHAT-07 activity record, AGENT-05).
               onOpen: () => codexBridge.openActivity(activeThread.id, { conversationId: workingRun.conversationId, runId: workingRun.runId }),
               onFollow: typeof toggleAgentCameraFollow === 'function'
-                ? () => toggleAgentCameraFollow({ agentName: workingRun.authorName || roomProfile?.name || 'Codex', runId: workingRun.runId || '', label: working.text })
+                ? () => toggleAgentCameraFollow({ agentName: workingRun.authorName || roomProfile?.name || activeEngineLabel, runId: workingRun.runId || '', label: workingEffective.text })
                 : null,
               following: state.agentCameraFollow?.isFollowing?.() === true
                 && (!state.agentCameraFollow?.getState?.()?.session?.runId || !workingRun.runId || state.agentCameraFollow?.getState?.()?.session?.runId === workingRun.runId),
               workScreen: typeof codexRunWorkScreenButton === 'function' ? codexRunWorkScreenButton(workingRun, { testid: 'chat-agent-work-screen' }) : null,
-              ...workingAskProps(working, workingRun),
+              ...workingAskProps(workingEffective, workingRun),
             }));
             if (typeof appendEngineWait === 'function') appendEngineWait(messages, workingRun);
           }
@@ -39363,7 +39365,7 @@
         const content = draftText.trim();
         const groupSend = activeThread?.type === 'group';
         const engineId = groupSend ? chatSendEngineId(activeThread, state.codex)
-          : ['codex', 'claude'].includes(activeThread?.engineId) ? activeThread.engineId
+          : ['codex', 'claude', 'antigravity'].includes(activeThread?.engineId) ? activeThread.engineId
             : ChatState.chatThreadEngineId(activeThread, { recentEngineId: state.codex.recentEngineId, engines: state.codex.engines, profileEngines: state.codex.profileEngines });
         const boardChanged = '답변 대상이나 포함 범위가 바뀌어 보내지 않았습니다. 초안을 확인하고 다시 보내세요.';
         const reportBoardBlock = (message = boardChanged) => {
@@ -39662,7 +39664,7 @@
           const authorProfile = activeThread.profileEnabled ? codexThreadAgentProfile(activeThread) : null;
           ChatState.registerChatRequest(protocol, { requestId, clientThreadId: ChatState.clientThreadBinding(activeThread), localThreadId: activeThread.id, conversationId: activeThread.conversationId,
             ...(engineId === 'claude' ? { engineProfileId: token.profile } : {}),
-            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
+            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : engineId === 'antigravity' ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity') : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
             ChatState.roomAccountScope(activeThread, state.codex).accountKey); // L1 c24: the request carries the room's own account (the default's with the flag off)
           submittedRequest = protocol.requests[requestId];
           appendMessageToThread(activeThread.id, createCodexMessage('user', content, 'submitting', {
@@ -39695,10 +39697,11 @@
           runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);
           if (engineId === 'claude' && (inputReferences.length || token.claudePublishOnly === true)) runtimeConfig.expectedContextScope = token.expectedContextScope;
           // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process; L84: a publish-only send carries the scope too
-          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
-            : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
+          runtimeConfig.contextCapabilities = engineId === 'antigravity' ? null
+            : engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
+            : ChatState.contextCapabilitiesForRequest(sendingThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
-          runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
+          runtimeConfig.contextResolution = (engineId === 'claude' || engineId === 'antigravity') ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
             { now: Date.now(), accountKey: ChatState.roomAccountScope(activeThread, state.codex).accountKey || null }); // L1 c24: the room's own account
           if (runtimeConfig.contextResolution?.chosen.length && !runtimeConfig.contextCapabilities) {
             runtimeConfig.contextCapabilities = { read: true, reader: true, publishBriefing: true };

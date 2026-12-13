@@ -274,7 +274,7 @@ export function boardHasScopedResources(input) {
 
 /** Shared route classification from concrete room inputs, not authentication. */
 export function classifyBoardDelivery({ message, members, leadProfileId = null, engine = 'codex', browserBounded = false, stateless = false, claudeBoard = false }) {
-  const roomEngine = engine === 'claude' ? 'Claude' : 'Codex';
+  const roomEngine = engine === 'claude' ? 'Claude' : engine === 'antigravity' ? 'Antigravity' : 'Codex';
   const candidates = members.some(member => member.label === roomEngine) ? members : [...members, { kind: 'agent', label: roomEngine }];
   const { mentioned, invalid } = boardAddresses(message, candidates);
   const named = mentioned.filter(agent => agent.profileId);
@@ -314,7 +314,7 @@ export function boardDeliveryIntent(thread, message, options = {}) {
   if (!code && plan.route === 'board' && boardHasScopedResources(options) && !(plan.recipientIds.length === 1 && plan.recipientIds[0] === leadProfileId)) code = 'BOARD_CONTEXT_SCOPE';
   const recipients = (plan.recipientIds ?? []).map(profileId => ({ profileId, engine, kind: 'agent',
     label: members.find(member => member.profileId === profileId)?.label || label(options.profiles?.find?.(profile => profile?.id === profileId)?.name) || (profileId === leadProfileId && label(options.roomAgentName)) || 'Agent' }));
-  if (!code && !recipients.length) recipients.push({ profileId: null, engine, kind: 'room-engine', label: engine === 'claude' ? 'Claude' : 'Codex' });
+  if (!code && !recipients.length) recipients.push({ profileId: null, engine, kind: 'room-engine', label: engine === 'claude' ? 'Claude' : engine === 'antigravity' ? 'Antigravity' : 'Codex' });
   const roomBlock = !code && plan.route === 'board' ? { memberCount: members.filter(member => member.kind === 'user' || member.profileId).length + (leadProfileId && !members.some(member => member.profileId === leadProfileId) ? 1 : 0), recentTurnCount: boardRecentMessages(thread).length } : null;
   const expectedBoardDelivery = !code && options.supportsBoardDelivery !== false ? {
     version: 1, clientThreadId, engine, route: plan.route, reason: plan.reason, leadProfileId,
