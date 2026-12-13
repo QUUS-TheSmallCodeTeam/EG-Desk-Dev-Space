@@ -38637,20 +38637,24 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-memo-card .egd-memo-ask-question {
   flex: 1 1 128px;
 }
-:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send {
+:root.egd-design-virtual #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send {
   margin-left: auto;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-canvas-card.egd-chat-card:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed, span.egd-codex-conversation-recipient) {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-canvas-card.egd-chat-card:not(.egd-card-collapsed, :hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed, span.egd-codex-conversation-recipient) {
   max-width: 0;
   padding-inline: 0;
   border-width: 0;
   overflow: hidden;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"]) {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed, :hover, :focus-within, :has([aria-expanded="true"])):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"]) {
   flex: 0 0 auto;
+  max-width: none;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] {
+  padding: 0 4px;
 }
 :root.egd-design-virtual .egd-entity-frame,
 :root.egd-design-virtual .egd-entity-frame[data-prezi-active="true"] {
