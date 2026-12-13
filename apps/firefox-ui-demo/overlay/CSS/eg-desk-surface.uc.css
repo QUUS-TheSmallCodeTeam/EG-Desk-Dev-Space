@@ -37955,6 +37955,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-file-card .egdesk-file-code-editor:focus-within,
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor:has(.cm-focused),
 :root.egd-design-virtual .egd-file-card .egdesk-file-search-input:focus-visible {
   border-color: var(--egd-primary);
 }
