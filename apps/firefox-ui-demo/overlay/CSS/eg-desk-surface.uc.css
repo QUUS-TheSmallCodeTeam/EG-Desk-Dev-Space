@@ -38667,6 +38667,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] {
   padding: 0 3px;
 }
+:root.egd-design-virtual[data-egd-zoom-controls="active"] .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed) .egd-zoom-out-controls {
+  border: 2px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-zoom-out-controls .egd-zoom-out-control-btn:not(:focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
 :root.egd-design-virtual .egd-entity-frame,
 :root.egd-design-virtual .egd-entity-frame[data-prezi-active="true"] {
   border: 2.5px solid var(--egd-primary);
