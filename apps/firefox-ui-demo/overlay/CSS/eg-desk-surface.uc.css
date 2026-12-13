@@ -37534,13 +37534,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-entity-frame .egd-entity-frame-pin-open-btn[aria-pressed="false"] {
   background: transparent;
-  border-color: var(--egdv-edge-soft);
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
   color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-entity-frame .egd-entity-frame-pin-open-btn[aria-pressed="true"] {
   background: var(--egd-primary-container);
-  border-color: color-mix(in srgb, var(--egd-primary) 50%, transparent);
-  color: var(--egd-primary-strong);
+  border-color: var(--egd-primary);
+  box-shadow: inset 0 0 0 1px var(--egd-primary);
+  color: var(--egd-on-surface);
 }
 :root.egd-design-virtual #egd-canvas-layer .egd-file-card .egd-card-header .egd-file-card-state:not([data-egd-dirty="true"]) {
   color: var(--egd-on-surface);
@@ -37581,7 +37582,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   opacity: 1;
 }
 :root.egd-design-virtual #egd-desk-rail .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
-  border-color: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
   background: color-mix(in srgb, var(--egd-on-surface) 6%, var(--egd-surface-elevated));
   box-shadow: inset 0 1px 2px var(--egdv-ink-contact);
 }
@@ -37754,12 +37755,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-primary);
 }
 /* Prioritize thread title legibility over resting hidden DM badges inside Side-Dock single-line chat headers. */
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-title {
-  flex: 1 1 auto;
-  min-width: min(100%, 140px);
-}
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges {
-  flex: 0 10 auto;
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges {
+  max-width: 0;
+  flex: 0 0 0;
+  gap: 0;
 }
 /* Ensure selected/active canvas drawing shapes keep >= 3:1 WCAG 1.4.11 contrast on Light and Dark woodgrain, and true ellipse curvature. */
 :root.egd-design-virtual .egd-canvas-shape:is(.egd-entity-active, .egd-entity-selected)::after {
@@ -37826,6 +37825,42 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     border-width: 1px;
     border-color: var(--egd-outline);
   }
+}
+/* Ensure Cmd+K active scope tab, Minimap thumbnails/viewport, and resting/pin-open Entity Frame boundaries clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes (including 42% semantic zoom). */
+:root.egd-design-virtual #egd-rail-search-results .egd-rail-search-scope[aria-pressed="true"]:not(:focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-map,
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-fit {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-viewport {
+  border-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 6%, transparent);
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity {
+  opacity: 1;
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity-card {
+  border-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 24%, transparent);
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity-shape {
+  border-color: var(--egd-warning-ink);
+  background: color-mix(in srgb, var(--egd-warning-ink) 24%, transparent);
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity-active {
+  border-color: var(--egd-primary-strong);
+  background: color-mix(in srgb, var(--egd-primary) 46%, transparent);
+  box-shadow: inset 0 0 0 1px var(--egd-primary-strong);
+}
+:root.egd-design-virtual .egd-entity-frame:not(.egd-entity-frame-macro-folded, .egd-entity-frame-drop-target, [data-drop-active="true"], [data-drop-target="true"], [data-prezi-active="true"], [data-pin-open="true"]) {
+  border-width: 1.5px;
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 94%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-entity-frame[data-pin-open="true"]:not(.egd-entity-frame-macro-folded) {
+  border-width: 2.5px;
+  border-color: var(--egd-primary);
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
