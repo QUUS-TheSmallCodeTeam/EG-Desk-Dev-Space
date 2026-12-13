@@ -36993,6 +36993,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 8px;
 }
+:root.egd-design-virtual .egd-widget-metrics-grid:has(> .egd-widget-metric-tile:nth-child(4):last-child) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 :root.egd-design-virtual .egd-widget-metric-tile {
   display: flex;
   flex-direction: column;
