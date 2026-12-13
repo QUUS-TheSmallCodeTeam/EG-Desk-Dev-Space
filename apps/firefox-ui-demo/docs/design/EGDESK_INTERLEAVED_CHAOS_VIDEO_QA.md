@@ -1,6 +1,6 @@
 # EG-Desk Realistic Simulation & Video Design Review Philosophy (실사용 맥락 기반 시뮬 · 영상 검수 철학)
 
-- **Status**: Active QA & Design Review Philosophy · Certified Flows 17-37 + 6-Cell Viewport Matrix + 25-Seed Chaos Endurance Blind-Audited PASS (2026-12-12, `3fad9fb4`)
+- **Status**: Active QA & Design Review Philosophy · Certified Flows 17-84 + 6-Cell Viewport Matrix + 25-Seed Chaos Endurance Blind-Audited PASS (2026-12-13)
 - **Empirical A/B Decision (철학 4 · Focus/Split Tour HUD 수명주기)**: 실헤드리스 Gecko A/B 시뮬레이션(`Option A suspend-restore` vs `Option B stop-on-focus`) 결과, 두 안 모두 Focus Split 누수 `0건` 및 `Esc 1회` 탈출을 달성하되 **Option A (`suspendTour` / `resumeTour({ reframe: true })`)**가 책상 복귀 시 직전 투어 단계와 카메라 초점을 무손실 복원하므로 최종 채택 확정.
 - **Verified Chaos & Matrix Coverage (`2026-12-12`)**:
   - **Flows 17-20 + 6-Cell Matrix**: 교차 충돌 6건 해결, `1024x768`/`1280x800`/`1440x900` 라이트·다크 6셀(`overlaps=0`), 기억 탭 실시간 검색·원문 근거·인라인 수정·시크릿 0바이트 차단·영구 승인 영수증·46% 비축소 개념 흐름 화살표.
@@ -160,9 +160,9 @@ AI 검수 에이전트는 코드를 읽을 수 있고 인지 피로도가 0에 �
 
 ---
 
-## 6. 2026-12-13 집중 블라인드 시각 · 카오스 경화 요약 (`Flows 42-74`)
+## 6. 2026-12-13 집중 블라인드 시각 · 카오스 · 온톨로지 · Gemini 4 Neon 경화 요약 (`Flows 42-84`)
 
-위 5가지 사고 렌즈와 독립 블라인드 시각/모션 검수(`P0=0, P1=0` 픽셀 실측 게이트 + H.264/yuv420p `.mp4` 무결성)를 실제 Headless Gecko 런타임에 연속 적용해 **26회 연속 독립 블라인드 검수 `PASS`**(`Flows 42-74`)와 **25-seed 라이브 Gecko 카오스 내구(`350 steps / 270 interruptions / 0 violations`)**를 달성했다. 이 과정에서 반복적으로 포착되어 구조적으로 잠긴 핵심 교훈은 다음과 같다:
+위 5가지 사고 렌즈와 독립 블라인드 시각/모션 검수(`P0=0, P1=0` 픽셀 실측 게이트 + H.264/yuv420p `.mp4` 무결성)를 실제 Headless Gecko 런타임에 연속 적용해 **34회+ 연속 독립 블라인드 검수 `PASS`**(`Flows 42-82` + Light-Mode Core E2E `Flow 84`)와 **25-seed 라이브 Gecko 카오스 내구(`350 steps / 270 interruptions / 0 violations`)**를 달성했다. 이 과정에서 반복적으로 포착되어 구조적으로 잠긴 핵심 교훈은 다음과 같다:
 
 - **실화면 캡처 경로 (`WebDriver:TakeScreenshot` vs `drawWindow`)**: OOP `<browser>` 원격 웹뷰(Browser Card ERP 페이지, Terminal xterm.js)가 포함된 흐름에서는 `ctx.drawWindow`가 부모 크롬만 그려 원격 콘텐츠를 누락한다. 실제 OS 고대비(`window.browsingContext.prefersContrastOverride = 'more'`)와 OOP 콘텐츠를 함께 검수할 때는 반드시 크롬 컨텍스트 `WebDriver:TakeScreenshot`으로 픽셀 원본을 캡처한다.
 - **토큰 기반 WCAG AA (4.5:1) · 1.4.11 (3.0:1) 전수 경화 (`EGD-DESIGN-V9-CANVASTOOLS`)**:
@@ -172,4 +172,6 @@ AI 검수 에이전트는 코드를 읽을 수 있고 인지 피로도가 0에 �
   - `0.42x` 축소 배율에서는 `1px` 테두리가 서브픽셀로 희석되므로 `[펼쳐두기]` 핀-오픈 프레임(`2.5px`)과 활성 토글(`1px border + 1px inset box-shadow`)을 배율 내성 구조로 보강했다.
   - `#egd-portable-dialog`에 전체 뷰포트 `--egd-scrim` 백드롭과 `1회 Esc` 완전 해제를 잠갔고, 입력 키캐스트 HUD(`Flow 68`)는 비밀번호/민감 입력에서 `0` 픽셀 에코 프라이버시 게이트를 실측 확인했다.
   - `1024x700` 좁은 창 + 우측 사이드독 스택 조합(`Flow 74`)에서 포커스 여백 보정(`ambientChromeEnsureCardClearance`)이 우측 사이드독·디자인 바를 무시하고 카드를 우측으로 밀어 넣던 실전 P0 충돌을 포착해, 우측 장애물 좌측 경계를 가용 뷰포트 폭 상한으로 잠가 근본 해결했다.
-  - 온톨로지 맵 V2(`Flow 67`) 전 4개 탭(`그래프 | 목록 | 실물 · 시간축 | 기억`)과 실시간 SQLite 에이전트 기억, Live Browser/Terminal + 50/50 Focus Split(`Flows 69-70`), `⌘K`/미니맵/시맨틱 폴드(`Flow 71`), 비교/승인 영수증 + 휴대용 내보내기(`Flow 72`), 보드 스위처/버전 기록/실 `409` 충돌 다이얼로그(`Flow 73`), 좁은 창 리사이즈 + 파일 편집기 + 사이드독 스택(`Flow 74`)까지 복합 교차 시나리오 전 구간이 `P0=0, P1=0`으로 통과했다.
+  - 온톨로지 맵 V2(`Flow 67`, `Flows 77-84`) 전 4개 탭(`그래프 | 목록 | 실물 · 시간축 | 기억`)과 실시간 SQLite 에이전트 기억, 직접 추가/수정/2단계 잊기/최근 변경 되돌리기(`Flow 78`, `Flow 80`, `Flow 82`), `420px` 사이드독 핀 고정·이중 스택·언핀 복원(`Flow 81`), 근사 중복 주제 `합치기` + `캔버스에 묶기` 공간 프레임 연동 + 멀티보드 생성 + Firefox 콜드 재시작 영속성(`Flow 84`), Live Browser/Terminal + 50/50 Focus Split(`Flows 69-70`, `Flow 79`), `⌘K`/미니맵/시맨틱 폴드(`Flow 71`), 비교/승인 영수증 + 휴대용 내보내기(`Flow 72`), 보드 스위처/버전 기록/실 `409` 충돌 다이얼로그(`Flow 73`), 좁은 창 리사이즈 + 파일 편집기 + 사이드독 스택(`Flow 74`)까지 복합 교차 시나리오 전 구간이 `P0=0, P1=0`으로 통과했다.
+- **기본 엔진 Antigravity Gemini 4 Neon 및 Gemini 전용 결정 모델 라우팅 (`EGDESK_DEFAULT_ENGINE=antigravity`, `EGDESK_ANTIGRAVITY_MODEL=gemini-4-neon-high`, `EGDESK_DECISION_PROVIDER=gemini`, `EGDESK_DECISION_FALLBACK=off`)**:
+  - 브리지 `/v1/state`가 기본 엔진(`isDefault: true`)과 기본 모델(`gemini-4-neon-high`)을 선언하면 별도 수동 전환 없이 초기 대화방 헤더(`Antigravity`)와 `[AI 설정]` 팝오버가 즉시 Antigravity `Gemini 4 Neon (High)`로 정렬되며, 결정 모델은 OpenAI 대체 없이 `gemini-decision-1` 단독(`대체 꺼짐`)으로 동작함을 라이브 브리지 및 콜드 재시작 E2E(`Flow 80`, `Flow 81`, `Flow 82`, `Flow 84`)로 실측 확인했다.
