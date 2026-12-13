@@ -3948,6 +3948,7 @@ export function createOntologyZone(deps) {
           }
           cancelAgentWikiPending();
           exitResourceTimelineToMode(v2, nextMode, { cancelGraphEnrich: cancelGraphResourceEnrich });
+          if (nextMode === 'graph') v2.humanSelectedKey = null;
           v2.humanMoreOpen = false;
           v2.resetHumanScroll = true;
           humanRerender();
