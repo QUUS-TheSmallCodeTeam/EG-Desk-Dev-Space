@@ -36800,10 +36800,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex-wrap: wrap;
   gap: 6px;
 }
-:root.egd-design-virtual .egd-file-card .egdesk-file-search,
-:root.egd-design-virtual .egd-file-card .egdesk-file-search-label {
-  min-width: 0;
-}
 :root.egd-design-virtual .egd-file-card .egdesk-file-toolbar button {
   flex: 0 0 auto;
   white-space: nowrap;
@@ -37507,7 +37503,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-zoom-controls="active"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed):is(:hover, :focus-within):has(> .egd-zoom-out-controls:not([hidden])) {
   z-index: 60010;
 }
-/* Collapse hidden Progressive Disclosure dock slots cleanly so the floating bottom dock hugs its visible tools without blank voids. */
 /* Give single-line Chat Card header badges clean breathing room and ellipsis fallback instead of mid-glyph clipping at standard 450-500px widths. */
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-badges {
   max-width: 64%;
@@ -37809,7 +37804,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual #egd-canvas-layer > .egd-canvas-card[id]:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
 :root.egd-design-virtual .egd-canvas-card:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
-:root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen, .egd-entity-active) {
+:root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-minimized-tile .egd-minimized-tile-actions,
@@ -37825,7 +37820,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     background: var(--egd-surface-elevated);
     box-shadow: none;
   }
-  :root.egd-design-virtual #egd-canvas-layer > .egd-canvas-card[id]:not(.egd-card-fullscreen, .egd-entity-active, .egd-side-dock-card),
+  :root.egd-design-virtual #egd-canvas-layer > .egd-canvas-card[id]:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
   :root.egd-design-virtual .egd-canvas-card.egd-memo-card :is(.egd-memo-editor, textarea, .egd-desk-window-actions button.egd-memo-resolve, .egd-desk-window-actions button.egd-memo-links, .egd-desk-window-actions button.egd-memo-toggle) {
     border-style: solid;
     border-width: 1px;

@@ -29274,7 +29274,7 @@
         || root?.classList?.contains?.('egd-initial-browser-focus'),
       );
       const briefingMode = root?.getAttribute?.('data-egd-chrome-mode') === 'briefing'
-        || Boolean(typeof spatialStorylineInstance !== 'undefined' && spatialStorylineInstance?.isPlaying?.());
+        || Boolean(state.spatialStoryline?.isPlaying?.());
       const activeEl = info?.fromFocusOut ? null : document.activeElement;
       const focusedNow = zoomRailClearanceFocused || Boolean(activeEl && typeof bag.contains === 'function' && bag.contains(activeEl));
       const hoveredNow = zoomRailClearanceHovered || (typeof bag.matches === 'function' && (() => { try { return bag.matches(':hover'); } catch { return false; } })());
@@ -45560,7 +45560,7 @@
       createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
       style: {
         left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px`,
-        ...(typeof cardZ === 'number' ? { zIndex: String(++cardZ) } : {}),
+        ...(typeof cardZ === 'number' && Number.isFinite(cardZ) ? { zIndex: String(++cardZ) } : {}),
       },
     });
     const root = shell.root;
@@ -60132,7 +60132,7 @@
       getCardRect: (cardId) => {
         const card = document.getElementById(cardId);
         if (!card?.isConnected) return null;
-        if (card.classList?.contains?.('egd-card-focus-split-secondary')) {
+        if (card.classList?.contains?.('egd-card-focus-split-secondary') && state.cardFullscreen?.split?.cardId === card.id) {
           const sr = state.cardFullscreen?.split?.rect;
           if (sr) {
             const x = Number.isFinite(sr.x) ? sr.x : parsePxNumber(sr.left, NaN);

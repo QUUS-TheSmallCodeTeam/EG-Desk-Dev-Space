@@ -941,8 +941,8 @@ test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCar
   const surfaceJs = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
   const surfaceCss = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
 
-  assert.match(surfaceJs, /egd-card-focus-split-secondary[\s\S]{0,850}egd-side-dock-card[\s\S]{0,200}egd-card-fullscreen/,
-    'EntityFrame getCardRect preserves saved canvas snapshot for Side-Dock, Fullscreen, and Focus Split Secondary cards');
+  assert.match(surfaceJs, /egd-card-focus-split-secondary[\s\S]{0,60}split\?\.cardId === card\.id[\s\S]{0,920}egd-side-dock-card[\s\S]{0,200}egd-card-fullscreen/,
+    'EntityFrame getCardRect preserves saved canvas snapshot for Side-Dock, Fullscreen, and verified Focus Split Secondary cards');
   assert.match(surfaceJs, /batchSyncing = true;[\s\S]{0,1200}if \(batchNeedsPersist\)/,
     'EntityFrame syncAll batches persistEntityFrames() once per pass');
   assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,3100}dismissTransientDeskPopovers\(\{ except: 'desk-menu' \}\)/,
@@ -973,8 +973,8 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'openBoardHistoryPanel dismisses open #egd-agenda-switcher and other popovers before mounting #egd-board-history');
   assert.match(surfaceJs, /async function openDeskHistoryPanel[\s\S]{0,220}dismissTransientDeskPopovers\(\{ except: 'desk-history' \}\)/,
     'openDeskHistoryPanel dismisses open #egd-agenda-switcher and other popovers before mounting #egd-desk-history');
-  assert.match(surfaceJs, /data-egd-chrome-mode.*briefing[\s\S]{0,160}spatialStorylineInstance\?\.isPlaying\?\.\(\)/,
-    'zoomRailCardClearanceSync treats active Storyline playback as focusMode so #egd-preset-bag never amputates mid-tour');
+  assert.match(surfaceJs, /data-egd-chrome-mode.*briefing[\s\S]{0,160}state\.spatialStoryline\?\.isPlaying\?\.\(\)/,
+    'zoomRailCardClearanceSync treats active Storyline playback as focusMode without lexical TDZ coupling so #egd-preset-bag never amputates mid-tour');
   assert.match(surfaceJs, /spatialStorylineBoardId = null;[\s\S]{0,160}zoomRailCardClearanceSync\(\)/,
     'installSpatialStoryline re-syncs zoomRailCardClearance on playback state transitions');
   const canvasToolsCss = surfaceCss.slice(surfaceCss.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */'));
@@ -994,4 +994,10 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'Side-Dock single-line Chat title keeps generous width over hidden resting DM badges');
   assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-canvas-shape:is\(\.egd-entity-active, \.egd-entity-selected\)::after\s*\{\s*border: 1\.5px dashed var\(--egd-primary\);/,
     'Active/selected canvas shapes render >= 3:1 dashed primary outline in Dark and Light modes');
+  assert.match(canvasToolsCss, /\.egd-ontology-human-search::placeholder[\s\S]{0,260}opacity: 1;/,
+    'Ontology V2 search placeholder clears WCAG AA in Light and Dark themes');
+  assert.match(canvasToolsCss, /\.egd-widget-timeline-item\[data-status="done"\] \.egd-widget-timeline-dot\s*\{\s*background: var\(--egd-success-ink\);/,
+    'Timeline completed status dot uses adaptive --egd-success-ink for Dark Mode WCAG 1.4.11');
+  assert.match(canvasToolsCss, /#egd-dock > \.egd-dock-btn\.egd-reopen-chip[\s\S]{0,220}prefers-contrast: more[\s\S]{0,200}#egd-dock > \.egd-dock-btn\.egd-reopen-chip/,
+    'Floating reopen-chip maintains crisp WCAG 1.4.11 and High-Contrast borders');
 });
