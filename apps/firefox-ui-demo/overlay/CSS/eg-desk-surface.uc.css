@@ -38003,6 +38003,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-btn:not(:disabled, :focus-visible) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
 }
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-tab.egd-ud-tab-active:not(:focus-visible) {
+  border: 1.5px solid var(--egd-primary);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-empty {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-surface-elevated));
+}
 /* Ensure Side-Dock/Chat composer border, floating Board/Desk menus, Board Notices, and active Design Bar buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
 :root.egd-design-virtual .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row:not(:focus-within),
 :root.egd-design-virtual :is(.egd-board-menu, #egd-board-notice#egd-board-notice, .egd-codex-engine-panel) {
@@ -38430,6 +38436,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-file-card .egdesk-file-change-row[aria-current="true"]:not(:focus-visible) {
   border: 1px solid var(--egd-primary);
   box-shadow: inset 3px 0 0 var(--egd-primary);
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):not(:hover, :focus-visible) {
+  color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-codex-send:not(:focus-visible),
 :root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-send:not(:focus-visible) {

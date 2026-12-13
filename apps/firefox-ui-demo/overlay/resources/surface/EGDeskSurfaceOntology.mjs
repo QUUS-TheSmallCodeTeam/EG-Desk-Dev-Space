@@ -4062,13 +4062,13 @@ export function createOntologyZone(deps) {
         },
           ...(viewSwitchEl ? [viewSwitchEl] : []),
           ...(wikiViewActive ? [] : [topicsEl]),
-          ...(overviewSummaryEl ? [overviewSummaryEl] : []),
+          ...(!wikiViewActive && overviewSummaryEl ? [overviewSummaryEl] : []),
           ...(duplicateJumpBtn ? [duplicateJumpBtn] : []),
           headerActionsEl,
         );
 
         const mainChildren = [];
-        if (v2.bannerNote?.text) {
+        if (!wikiViewActive && v2.bannerNote?.text) {
           const bannerChangeId = v2.bannerNote.changeId || null;
           const bannerCanUndo = Boolean(
             bannerChangeId
