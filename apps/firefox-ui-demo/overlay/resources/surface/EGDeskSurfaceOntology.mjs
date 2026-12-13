@@ -3996,7 +3996,7 @@ export function createOntologyZone(deps) {
               flexShrink: '0',
               padding: '2px',
               borderRadius: '999px',
-              border: '1px solid color-mix(in srgb, var(--egd-on-surface-variant, #646a61) 86%, var(--egd-surface-elevated, #ffffff))',
+              border: '2px solid var(--egd-on-surface-variant, #646a61)',
               background: 'var(--egd-surface-elevated, transparent)',
             },
           },
