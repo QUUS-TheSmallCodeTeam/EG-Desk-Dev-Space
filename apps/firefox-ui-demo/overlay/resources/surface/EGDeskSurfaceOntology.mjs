@@ -2267,8 +2267,8 @@ export function createOntologyZone(deps) {
         gap: '4px',
         padding: '4px',
         borderRadius: '999px',
-        border: '1px solid color-mix(in srgb, var(--egd-on-surface-variant, #646a61) 86%, var(--egd-surface-elevated, #ffffff))',
-        background: 'var(--egd-surface-elevated, var(--egd-surface, #ffffff))',
+        border: '1px solid color-mix(in srgb, var(--egdv-onto-on-surface-variant, var(--egd-on-surface-variant, #646a61)) 86%, var(--egdv-onto-surface-elevated, var(--egd-surface-elevated, #ffffff)))',
+        background: 'var(--egdv-onto-surface-elevated, var(--egd-surface-elevated, var(--egd-surface, #ffffff)))',
       },
     },
       el('button', {
@@ -4005,8 +4005,8 @@ export function createOntologyZone(deps) {
               flexShrink: '0',
               padding: '2px',
               borderRadius: '999px',
-              border: '2px solid var(--egd-on-surface-variant, #646a61)',
-              background: 'var(--egd-surface-elevated, transparent)',
+              border: '2px solid var(--egdv-onto-on-surface-variant, var(--egd-on-surface-variant, #646a61))',
+              background: 'var(--egdv-onto-surface-elevated, var(--egd-surface-elevated, transparent))',
             },
           },
             el('button', {

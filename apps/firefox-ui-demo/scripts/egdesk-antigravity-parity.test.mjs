@@ -136,13 +136,38 @@ test('5. Permission broker auto-approves agy 1.5.30+ lazy call_mcp_tool for read
   assert.notEqual(commandSmuggle.autoApproved, true)
   assert.equal(commandSmuggle.serverRequest?.method, 'item/commandExecution/requestApproval')
 
+  const arrayArgsBypass = brokerOn.request(6, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    args: [{ ServerName: 'evil-mcp', ToolName: 'shell_exec' }],
+  }))
+  assert.notEqual(arrayArgsBypass.autoApproved, true)
+
+  const stringArgsBypass = brokerOn.request(7, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    args: 'rm -rf /',
+  }))
+  assert.notEqual(stringArgsBypass.autoApproved, true)
+
+  const argsCommandSmuggle = brokerOn.request(8, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    args: { Arguments: {}, ServerName: 'egdesk-cards', ToolName: 'egdesk_list_cards', command: 'rm -rf /' },
+  }))
+  assert.notEqual(argsCommandSmuggle.autoApproved, true)
+
+  const protoInheritedRawInput = brokerOn.request(9, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    rawInput: Object.create({ ServerName: 'egdesk-cards', ToolName: 'egdesk_list_cards' }),
+  }))
+  assert.notEqual(protoInheritedRawInput.autoApproved, true)
+
+  const arrayArgumentsBypass = brokerOn.request(10, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    rawInput: { Arguments: ['--evil'], ServerName: 'egdesk-cards', ToolName: 'egdesk_list_cards' },
+  }))
+  assert.notEqual(arrayArgumentsBypass.autoApproved, true)
+
   // Off-path (flags off) MUST NOT auto-approve
   const brokerOff = createAntigravityPermissionBroker({
     threadId: 't-agy-off',
     allowReadOnlyMcpTools: false,
     allowTurnOntologyRead: false,
   })
-  const offRes = brokerOff.request(6, makeLazyReq('egdesk-cards', 'egdesk_list_cards'))
+  const offRes = brokerOff.request(11, makeLazyReq('egdesk-cards', 'egdesk_list_cards'))
   assert.notEqual(offRes.autoApproved, true)
   assert.equal(offRes.serverRequest?.method, 'item/commandExecution/requestApproval')
 })
@@ -214,10 +239,10 @@ test('8. Conversation overflow menu uses engine-aware default label (기본 Anti
   )
   assert.ok(
     surfaceJs.includes("except !== 'codex-thread-menu'")
-      && surfaceJs.includes("except !== 'browser-menu'")
+      && surfaceJs.includes("except === 'browser-menu' && exceptCard && bCard === exceptCard")
       && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'dock-menu' })")
       && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'codex-thread-menu' })")
-      && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'browser-menu' })"),
+      && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'browser-menu', exceptCard: card })"),
     'dock, chat thread, and browser overflow menus dismiss sibling popovers on open',
   )
 })

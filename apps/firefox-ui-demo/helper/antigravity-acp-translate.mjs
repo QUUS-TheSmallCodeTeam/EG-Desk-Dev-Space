@@ -27,6 +27,11 @@ export const ANTIGRAVITY_USER_MESSAGES = Object.freeze({
 })
 
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
+const strictPlainObject = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null ? value : null
+}
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const shortText = (value, max) => typeof value === 'string' && value.trim() ? publicText(value.trim(), max) || null : null
 
@@ -325,14 +330,24 @@ const READ_ONLY_CARD_TOOL_NAMES = new Set(['egdesk_list_cards', 'egdesk_read_car
 function isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
   if (!allowCardTools && !allowTurnOntologyRead) return false
   if (kind !== 'execute' && !READ_ONLY_PERMISSION_KINDS.has(kind)) return false
-  if (rawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
+  const safeRawInput = strictPlainObject(rawInput)
+  if (!safeRawInput) return false
+  if (safeRawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
   if (toolCall.name !== 'call_mcp_tool') return false
   if (toolCall.toolName !== undefined && toolCall.toolName !== 'call_mcp_tool') return false
-  if (rawInput.ServerName !== 'egdesk-cards' || typeof rawInput.ToolName !== 'string') return false
-  const args = plainObject(toolCall.args)
-  if (args && (args.ServerName !== rawInput.ServerName || args.ToolName !== rawInput.ToolName)) return false
-  if (allowCardTools && READ_ONLY_CARD_TOOL_NAMES.has(rawInput.ToolName)) return true
-  if (allowTurnOntologyRead && rawInput.ToolName === TURN_READ_TOOL) return true
+  if (!Object.hasOwn(safeRawInput, 'ServerName') || !Object.hasOwn(safeRawInput, 'ToolName')) return false
+  if (safeRawInput.ServerName !== 'egdesk-cards' || typeof safeRawInput.ToolName !== 'string') return false
+  if (Object.hasOwn(safeRawInput, 'Arguments') && safeRawInput.Arguments !== undefined && !strictPlainObject(safeRawInput.Arguments)) return false
+  if (toolCall.args !== undefined) {
+    const args = strictPlainObject(toolCall.args)
+    if (!args) return false
+    if (args.command) return false
+    if (!Object.hasOwn(args, 'ServerName') || !Object.hasOwn(args, 'ToolName')) return false
+    if (args.ServerName !== safeRawInput.ServerName || args.ToolName !== safeRawInput.ToolName) return false
+    if (Object.hasOwn(args, 'Arguments') && args.Arguments !== undefined && !strictPlainObject(args.Arguments)) return false
+  }
+  if (allowCardTools && READ_ONLY_CARD_TOOL_NAMES.has(safeRawInput.ToolName)) return true
+  if (allowTurnOntologyRead && safeRawInput.ToolName === TURN_READ_TOOL) return true
   return false
 }
 

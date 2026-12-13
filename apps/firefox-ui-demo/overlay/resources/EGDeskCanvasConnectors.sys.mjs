@@ -924,6 +924,10 @@ export function createCanvasConnectorController({
           to: { ...entry.geom.to, x: round1(p2.x), y: round1(p2.y) },
           midpoint: { x: round1(midX), y: round1(midY) },
         };
+        minX = Math.min(minX, p1.x - 120, p2.x - 120, c1x - 120, c2x - 120, midX - 120);
+        minY = Math.min(minY, p1.y - 120, p2.y - 120, c1y - 120, c2y - 120, midY - 120);
+        maxX = Math.max(maxX, p1.x + 120, p2.x + 120, c1x + 120, c2x + 120, midX + 120);
+        maxY = Math.max(maxY, p1.y + 120, p2.y + 120, c1y + 120, c2y + 120, midY + 120);
       });
     }
 

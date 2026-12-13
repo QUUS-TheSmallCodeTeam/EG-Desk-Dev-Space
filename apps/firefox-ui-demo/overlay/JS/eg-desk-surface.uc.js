@@ -12805,7 +12805,7 @@
     }
   }
 
-  function dismissTransientDeskPopovers({ except = null } = {}) {
+  function dismissTransientDeskPopovers({ except = null, exceptCard = null } = {}) {
     if (except !== 'resource-detail' && typeof resourceGadget !== 'undefined') {
       try { resourceGadget?._closeDetail?.(false); } catch {}
     }
@@ -12838,10 +12838,10 @@
     if (except !== 'codex-thread-menu' && state.codex?.threadMenu) {
       try { state.codexBridge?.closeThreadMenu?.(); } catch {}
     }
-    if (except !== 'browser-menu') {
-      for (const bCard of document.querySelectorAll('.egd-browser-card')) {
-        try { bCard._browserControls?.closeMenu?.(); } catch {}
-      }
+    for (const bCard of document.querySelectorAll('.egd-browser-card')) {
+      if (except === 'browser-menu' && exceptCard && bCard === exceptCard) continue;
+      if (except === 'browser-menu' && !exceptCard) continue;
+      try { bCard._browserControls?.closeMenu?.(); } catch {}
     }
   }
 
@@ -44243,7 +44243,7 @@
     const shellStyle = { ...(options.style || {}) };
     const requestedZ = Number(shellStyle.zIndex);
     if (!Number.isFinite(requestedZ) || requestedZ < 2) {
-      if (typeof cardZ === 'number') {
+      if (typeof cardZ === 'number' && Number.isFinite(cardZ)) {
         if (cardZ < 1) cardZ = 1;
         shellStyle.zIndex = String(++cardZ);
       } else {
@@ -52451,7 +52451,7 @@
         closeBrowserMenu();
         return null;
       }
-      if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'browser-menu' });
+      if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'browser-menu', exceptCard: card });
       const anchorRect = anchor.getBoundingClientRect();
       const cookieImportSupport = typeof browserCookieImportSupport === 'function' ? browserCookieImportSupport(card) : { supported: false };
       const cookieImportSupported = cookieImportSupport.supported;
@@ -58994,23 +58994,27 @@
     };
 
     const resolveCardDropTitle = (card, selector, fallback, maxLen) => sanitizeChatDropText(
-      card._windowTitle
-      || card._widgetRecord?.title
-      || card._fileTitle
-      || card._browserState?.title
-      || card.querySelector?.(selector)?.textContent
-      || card.dataset?.title
-      || fallback,
+      TextSanitizer.redactLocalPathsInSnippet(
+        card._windowTitle
+        || card._widgetRecord?.title
+        || card._fileTitle
+        || card._browserState?.title
+        || card.querySelector?.(selector)?.textContent
+        || card.dataset?.title
+        || fallback,
+      ),
       maxLen,
     );
 
     const buildEntityFrameChatPrompt = (card, opts) => {
       const frameId = opts.frameId || card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '';
       const frameTitle = sanitizeChatDropText(
-        card.querySelector?.('.egd-entity-frame-title')?.textContent
-        || card.getAttribute?.('aria-label')
-        || card.dataset?.title
-        || '선택한 영역',
+        TextSanitizer.redactLocalPathsInSnippet(
+          card.querySelector?.('.egd-entity-frame-title')?.textContent
+          || card.getAttribute?.('aria-label')
+          || card.dataset?.title
+          || '선택한 영역',
+        ),
         80,
       );
       const frameRecord = frameId ? state.entityFrames?.getFrame?.(frameId) : null;
@@ -59022,7 +59026,10 @@
         })
         .filter(Boolean);
       const membersPart = memberTitles.length ? ` (포함 카드: ${memberTitles.join(', ')})` : '';
-      return sanitizeChatDropText(`[주제 프레임: ${frameTitle}]${membersPart} - 이 주제 그룹을 바탕으로 이어서 논의해 주세요.`, 520);
+      return sanitizeChatDropText(
+        TextSanitizer.redactLocalPathsInSnippet(`[주제 프레임: ${frameTitle}]${membersPart} - 이 주제 그룹을 바탕으로 이어서 논의해 주세요.`),
+        520,
+      );
     };
 
     const buildFileCardChatPrompt = (card, fallbackTitle) => {
@@ -61995,6 +62002,8 @@
   let wave34UnloadBound = false;
   function teardownWave34Runtimes() {
     wave34UnloadBound = false;
+    lastSyncedOntologyGraphRef = null;
+    lastSyncedOntologyFrameCount = 0;
     if (spatialCardEdgeRefreshRaf) {
       try { window.cancelAnimationFrame?.(spatialCardEdgeRefreshRaf); } catch {}
       spatialCardEdgeRefreshRaf = 0;
