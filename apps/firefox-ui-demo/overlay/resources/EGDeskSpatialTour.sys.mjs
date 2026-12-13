@@ -121,6 +121,7 @@ export function createStorylineController({
   let hudEl = null;
   let disposed = false;
   let humanListenersBound = false;
+  let escapeListenerBound = false;
   const autoUnfoldedFrameIds = new Set();
   const autoPinnedOpenFrameIds = new Set();
 
@@ -194,7 +195,7 @@ export function createStorylineController({
   };
 
   const onHumanKeyDown = (ev) => {
-    if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+    if (!ev || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
     if (ev.key !== 'Escape') return;
     const activeEl = doc?.activeElement;
     if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('input, textarea, [contenteditable]')) return;
@@ -202,15 +203,33 @@ export function createStorylineController({
       ev.preventDefault?.();
       ev.stopPropagation?.();
       stop({ reason: 'escape', keepHud: true });
+      return;
+    }
+    if (activeStoryline && hudEl?.isConnected && !doc?.getElementById?.('egd-agenda-switcher') && !doc?.getElementById?.('egd-rail-search-results')) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      dismiss();
     }
   };
 
+  function bindEscapeListener() {
+    if (escapeListenerBound || !win?.addEventListener) return;
+    escapeListenerBound = true;
+    win.addEventListener('keydown', onHumanKeyDown, true);
+  }
+
+  function unbindEscapeListener() {
+    if (!escapeListenerBound || !win?.removeEventListener) return;
+    escapeListenerBound = false;
+    win.removeEventListener('keydown', onHumanKeyDown, true);
+  }
+
   function bindHumanInterrupts() {
+    bindEscapeListener();
     if (humanListenersBound || !win?.addEventListener) return;
     humanListenersBound = true;
     win.addEventListener('wheel', onHumanWheel, { capture: true, passive: true });
     win.addEventListener('pointerdown', onHumanPointerDown, true);
-    win.addEventListener('keydown', onHumanKeyDown, true);
   }
 
   function unbindHumanInterrupts() {
@@ -218,7 +237,6 @@ export function createStorylineController({
     humanListenersBound = false;
     win.removeEventListener('wheel', onHumanWheel, true);
     win.removeEventListener('pointerdown', onHumanPointerDown, true);
-    win.removeEventListener('keydown', onHumanKeyDown, true);
   }
 
   function ensureHud() {
@@ -445,6 +463,7 @@ export function createStorylineController({
     restoreAutoUnfoldedFrames(null);
     if (!keepHud) {
       activeStoryline = null;
+      unbindEscapeListener();
     }
     renderHud();
     if (wasPlaying || !keepHud) emitState(reason);
