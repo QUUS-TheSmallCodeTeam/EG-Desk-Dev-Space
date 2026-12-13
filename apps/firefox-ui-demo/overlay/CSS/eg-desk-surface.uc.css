@@ -38211,8 +38211,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 11px;
 }
 :root.egd-design-virtual :is(.egdesk-file-review, .egdesk-file-change-diff) .egdesk-diff-lines {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   margin: 0;
   padding: 0;
@@ -38233,7 +38233,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   text-align: center;
 }
 :root.egd-design-virtual :is(.egdesk-file-review, .egdesk-file-change-diff) .egdesk-diff-text {
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font: inherit;
   text-decoration: none;
 }
@@ -38370,15 +38371,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 /* Ensure Chat per-message overflow (...) buttons, Board Switcher active filter tabs & search magnifier, Memo detached-target buttons, and Ontology provenance action pills / linked-topic chips / reverted ring clear WCAG 2.1 AA (SC 1.4.11 >= 3.0:1). */
 :root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-message-row:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-codex-message-menu-trigger:not(.egd-codex-message-menu-trigger-active, :focus-visible, [aria-expanded="true"]) {
   opacity: 1;
-  color: var(--egd-on-surface-variant);
+  color: var(--egd-on-surface);
+  font-size: 14px;
+  font-weight: 700;
+}
+:root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-switcher-calm-more:not(:disabled) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]),
 :root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]):hover {
   border-color: var(--egd-primary);
 }
-:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search-icon > *|*.egd-ui-icon {
-  stroke-width: 2;
-  color: var(--egd-on-surface-variant);
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search-icon {
+  color: var(--egd-on-surface);
+  font-weight: 700;
 }
 :root.egd-design-virtual .egd-memo-card .egd-memo-missing button:not([aria-pressed="true"]) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
@@ -38407,8 +38413,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 700;
   color: var(--egd-warning-ink);
 }
-:root.egd-design-virtual .egd-file-card :is(.egdesk-file-changes-controls button, .egdesk-file-change-open):not(:disabled, [aria-disabled="true"], :focus-visible) {
+:root.egd-design-virtual .egd-file-card :is(.egdesk-file-changes button, .egdesk-file-change-open):not(.egdesk-file-change-row, :disabled, [aria-disabled="true"], :focus-visible) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-tree-item[aria-selected="true"] {
+  border: 1px solid var(--egd-primary);
+  box-shadow: inset 3px 0 0 var(--egd-primary);
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-change-row:not(:focus-visible) {
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 80%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-change-row[aria-current="true"]:not(:focus-visible) {
+  border: 1px solid var(--egd-primary);
+  box-shadow: inset 3px 0 0 var(--egd-primary);
+}
+:root.egd-design-virtual .egd-codex-send:not(:focus-visible),
+:root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-send:not(:focus-visible) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-chat-input-tray .egd-chat-input-chip:not(:focus-visible) {
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
+  border-radius: 999px;
 }
 :root.egd-design-virtual :is(#egd-codex-input-panel#egd-codex-input-panel, #egd-memory-evidence#egd-memory-evidence) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));

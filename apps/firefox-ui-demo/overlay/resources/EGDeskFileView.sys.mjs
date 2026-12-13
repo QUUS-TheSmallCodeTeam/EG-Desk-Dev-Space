@@ -1032,7 +1032,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       const counts = file.binary ? '이진 파일' : Number.isInteger(file.additions) ? `+${file.additions} −${file.deletions}` : ''
       const row = el('li', 'egdesk-file-change-item')
       row.dataset.status = file.status
-      const open = button('', 'egdesk-file-change-row', () => act(() => showChangeDiff(file)))
+      const open = button('', 'egdesk-file-change-row', () => act(() => showChangeDiff(file, open)))
       const letter = el('span', 'egdesk-file-change-state', label.letter)
       letter.setAttribute('aria-hidden', 'true')
       open.append(letter, el('span', 'egdesk-file-change-path', file.previousPath ? `${file.previousPath} → ${file.relativePath}` : file.relativePath), el('span', 'egdesk-file-change-counts', counts))
@@ -1042,11 +1042,15 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     }
   }
 
-  async function showChangeDiff(file) {
+  async function showChangeDiff(file, rowButton = null) {
     const currentToken = ++diffToken
     const generation = treeGeneration
     const diff = await service.gitFileDiff({ changeId: file.changeId })
     if (disposed || generation !== treeGeneration || currentToken !== diffToken) return
+    for (const prev of changeList.querySelectorAll('.egdesk-file-change-row[aria-current="true"]')) {
+      prev.removeAttribute('aria-current')
+    }
+    if (rowButton && rowButton.isConnected !== false) rowButton.setAttribute('aria-current', 'true')
     const label = EGDESK_GIT_STATE_LABELS[diff.status] || EGDESK_GIT_STATE_LABELS.modified
     changeDiffPanel.replaceChildren(el('h3', 'egdesk-file-change-diff-heading', `${diff.relativePath} · ${label.label}`))
     if (diff.previousPath) changeDiffPanel.append(el('p', 'egdesk-file-change-previous', `이전 이름: ${diff.previousPath}`))
