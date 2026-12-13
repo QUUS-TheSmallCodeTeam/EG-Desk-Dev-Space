@@ -38090,6 +38090,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: none;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-log-drawer {
+  flex: 0 0 auto;
+  min-height: 52px;
   border: 2px solid color-mix(in srgb, var(--egdv-onto-on-surface-variant) 82%, var(--egdv-onto-surface-elevated));
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-human-log-revert:not(:disabled, :focus-visible),
@@ -38315,6 +38317,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-desk-connector-pill {
   border-width: calc(1.25px / max(var(--egd-camera-zoom, 1), 0.55));
   border-color: var(--egd-on-surface-variant);
+}
+/* Ensure Ontology active filter pills (e.g. '충돌 2') and conflict/history rows clear WCAG 1.4.11 (>= 3.0:1) while preserving Studio Craft borderless tonal provenance action pills. */
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-filter-btn[aria-pressed="true"]:not(:focus-visible) {
+  border: 1.5px solid var(--egdv-onto-primary);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(button.egd-ontology-loop-prov-conflict-row, button.egd-ontology-loop-prov-history-row):not(:focus-visible) {
+  border: 1px solid color-mix(in srgb, var(--egdv-onto-on-surface-variant) 78%, var(--egdv-onto-surface-elevated));
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
