@@ -61709,12 +61709,21 @@
           state.spatialStorylineBoardId = null;
         }
       },
-      hasHigherOverlay: () => Boolean(
-        state.cardFullscreen?.cardId ||
-        state.canvasConnectors?.isConnectMode?.() ||
-        (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function' && escapeLayers.top()) ||
-        document.querySelector('#egd-agenda-switcher, #egd-rail-search-results, #egd-desk-minimap, #egd-portable-dialog, #egd-unified-debug-drawer, .egd-board-menu:not([hidden]), [role="dialog"]:not([hidden]), [role="alertdialog"]:not([hidden]), [role="menu"]:not([hidden])')
-      ),
+      hasHigherOverlay: () => {
+        if (state.cardFullscreen?.cardId || state.canvasConnectors?.isConnectMode?.()) return true;
+        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function' && escapeLayers.top()) return true;
+        const candidates = document.querySelectorAll(
+          '#egd-agenda-switcher, #egd-rail-search-results, #egd-desk-minimap, #egd-portable-dialog, #egd-unified-debug-drawer, .egd-board-menu, .egd-browser-menu, .egd-store-panel, .egd-review-dialog, .egd-placement-dialog, .egd-board-agent-ask-dialog'
+        );
+        for (const el of candidates) {
+          if (!el?.isConnected || el.hidden) continue;
+          const cs = window.getComputedStyle?.(el);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
+          const r = el.getBoundingClientRect?.();
+          if (r && r.width > 0 && r.height > 0) return true;
+        }
+        return false;
+      },
       reducedMotion: () => (typeof prefersReducedMotion === 'function'
         ? prefersReducedMotion()
         : document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce'),

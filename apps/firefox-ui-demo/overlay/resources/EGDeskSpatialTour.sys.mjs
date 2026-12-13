@@ -207,12 +207,19 @@ export function createStorylineController({
   function isProtectedEscapeNode(node) {
     if (!node) return false;
     const tag = String(node.localName || node.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'browser' || tag === 'iframe' || tag === 'webview') {
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+    if (tag === 'browser' || tag === 'iframe' || tag === 'webview') {
+      if (typeof node.closest === 'function' && node.closest('#tabbrowser-tabbox, #tabbrowser-tabpanels')) {
+        return false;
+      }
       return true;
     }
     if (node.isContentEditable) return true;
-    if (typeof node.closest === 'function' && node.closest('input, textarea, select, [contenteditable], browser, iframe, webview, .xterm')) {
-      return true;
+    if (typeof node.closest === 'function') {
+      if (node.closest('#tabbrowser-tabbox, #tabbrowser-tabpanels')) return false;
+      if (node.closest('input, textarea, select, [contenteditable], browser, iframe, webview, .xterm')) {
+        return true;
+      }
     }
     return false;
   }
@@ -234,6 +241,23 @@ export function createStorylineController({
     return true;
   }
 
+  function isOverlayActuallyVisible(el) {
+    if (!el || el.isConnected === false || el.hidden === true) return false;
+    if (typeof win?.getComputedStyle === 'function') {
+      try {
+        const cs = win.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return false;
+      } catch {}
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r && (r.width <= 0 || r.height <= 0)) return false;
+      } catch {}
+    }
+    return true;
+  }
+
   function hasBlockingOverlay() {
     if (typeof hasHigherOverlay === 'function') {
       try {
@@ -244,11 +268,13 @@ export function createStorylineController({
     const blockingIds = ['egd-agenda-switcher', 'egd-rail-search-results', 'egd-desk-minimap', 'egd-portable-dialog', 'egd-unified-debug-drawer'];
     for (const id of blockingIds) {
       const el = doc.getElementById?.(id);
-      if (el && !el.hidden) return true;
+      if (isOverlayActuallyVisible(el)) return true;
     }
-    if (typeof doc.querySelector === 'function') {
-      const modal = doc.querySelector('.egd-board-menu:not([hidden]), [role="dialog"]:not([hidden]), [role="alertdialog"]:not([hidden]), [role="menu"]:not([hidden])');
-      if (modal) return true;
+    if (typeof doc.querySelectorAll === 'function') {
+      const modals = doc.querySelectorAll('.egd-board-menu, .egd-browser-menu, .egd-store-panel, .egd-review-dialog, .egd-placement-dialog, .egd-board-agent-ask-dialog');
+      for (const modal of modals) {
+        if (isOverlayActuallyVisible(modal)) return true;
+      }
     }
     return false;
   }
