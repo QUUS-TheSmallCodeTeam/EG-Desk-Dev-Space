@@ -109,9 +109,10 @@
   1. `helper/`에 `desk_inspect / desk_arrange / desk_connect / desk_annotate / desk_choreograph / desk_resource_posture` HTTP + MCP 브리지를 추가한다.
   2. `EGDeskAgentCameraFollow.sys.mjs`와 `Entity Frame` Semantic Zoom이 `Storyline`을 직접 재생하도록 통합하고, 상표 중립 명칭(`EGDeskSpatialTour`)으로 정리한다.
   3. `undoGroupId` 기반 1-클릭/단축키 일괄 되돌리기와 실 헤드리스 Gecko + Blind Visual Auditor 검증을 통과시킨다.
-- **Phase 3 · 구 `Visual Brief` 별도 시스템 완전 삭제 (약 `-11,000줄` 순감)**
+- **Phase 3 · 구 `Visual Brief` 별도 시스템 완전 삭제 (약 `-11,000줄` 이상 순감 · 소유자 승인 대기)**
   1. `EGDeskBriefSpatialCanvas.sys.mjs`, `EGDeskBriefSchema.sys.mjs`, `EGDeskBriefRenderer.sys.mjs` 잔여분, `egdesk-brief-store.mjs`, `egdesk-brief-http.mjs`, `sb-frame`/`sb-node` CSS·DOM·별도 `briefs.json`을 제거한다.
   2. 구 브리프 전용 테스트·가이드·스킬을 정리하고, 새 `egdesk-desk-briefing` 스킬(원리 + `desk_*` 6도구)로 교체한다.
+  3. 상세 의존성·공유 유틸 추출(`sanitizeCanvasContext`, `briefFetchJson`)·54개 테스트 영향 범위·4커밋 롤백 계획은 [`EGDESK_PHASE3_LEGACY_BRIEF_DECOMMISSION_PLAN.md`](./EGDESK_PHASE3_LEGACY_BRIEF_DECOMMISSION_PLAN.md) 참조.
 
 ---
 
