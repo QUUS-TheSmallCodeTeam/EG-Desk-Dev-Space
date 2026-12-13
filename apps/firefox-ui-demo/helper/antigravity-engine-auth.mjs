@@ -23,6 +23,7 @@ import { publicModelRows } from './codex-model-catalog.mjs'
 import { buildAcpChildEnv } from './antigravity-acp-client.mjs'
 
 export const ANTIGRAVITY_ENGINE_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY'
+export const ANTIGRAVITY_MODEL_FLAG = 'EGDESK_ANTIGRAVITY_MODEL'
 export const ANTIGRAVITY_RESUME_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_RESUME'
 export const ANTIGRAVITY_MCP_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_MCP'
 export const ANTIGRAVITY_MCP_LIVE_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE'
@@ -62,6 +63,14 @@ export function isAntigravityMcpEnabled(env = process.env) {
 
 export function isAntigravityMcpLiveEnabled(env = process.env) {
   return isAntigravityMcpEnabled(env) && env?.[ANTIGRAVITY_MCP_LIVE_FLAG] === 'on'
+}
+
+const ANTIGRAVITY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+
+/** Bounded default model pin from EGDESK_ANTIGRAVITY_MODEL (e.g. gemini-4-neon-high), or null. */
+export function antigravityDefaultModelFromEnv(env = process.env) {
+  const raw = typeof env?.[ANTIGRAVITY_MODEL_FLAG] === 'string' ? env[ANTIGRAVITY_MODEL_FLAG].trim() : ''
+  return raw && ANTIGRAVITY_MODEL_ID.test(raw) ? raw : null
 }
 
 export function parseAntigravityVersion(stdout) {

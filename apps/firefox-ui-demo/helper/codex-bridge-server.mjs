@@ -645,6 +645,12 @@ const claudeEngineStatus = createClaudeEngineStatus({
 antigravityBridge = isAntigravityEngineEnabled(process.env)
   ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor })
   : null
+// Optional default engine override (EGDESK_DEFAULT_ENGINE=codex|claude|antigravity):
+// applies only when the requested engine is registered and runnable; default stays PROVIDER_ID ('codex').
+const requestedDefaultEngine = String(process.env.EGDESK_DEFAULT_ENGINE ?? '').trim().toLowerCase()
+if (requestedDefaultEngine && engineRegistry.has(requestedDefaultEngine)) {
+  engineRegistry.defaultEngineId = requestedDefaultEngine
+}
 // CU-01/02/05: this Mac's control lease behind the fail-closed input gate,
 // the observe-only host helper (started when the host-activity view first
 // asks) and the activity timeline. Lease events reach chat.noteHostControl.

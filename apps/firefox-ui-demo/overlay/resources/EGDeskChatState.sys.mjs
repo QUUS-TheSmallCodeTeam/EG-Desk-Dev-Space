@@ -2713,10 +2713,18 @@ export function chatEngineChoices(engines, auth = null) {
 /** A room is tied to its engine once it has a conversation, a held record, or any message (D3). */
 export const chatThreadEngineLocked = thread => !!thread && (!!thread.conversationId || !!thread.retainedNativeBinding
   || (Array.isArray(thread.messages) && thread.messages.length > 0));
+/** Bridge-declared default engine when selectable, else Codex. */
+export function defaultChatEngineId(engines) {
+  const choices = chatEngineChoices(engines);
+  const declared = engineRows(engines).find(row => row.isDefault === true)?.id;
+  if (declared && choices.some(choice => choice.id === declared && choice.selectable)) return declared;
+  return DEFAULT_CHAT_ENGINE_ID;
+}
+
 /**
  * The room's engine: its locked one (older rooms are Codex), else its pick,
  * else the engine its selected Agent saved (AGENT-08), else the app-wide
- * recent engine (D4). profileEngines maps a catalog profile id to its engine.
+ * recent engine (D4), else the bridge's default engine. profileEngines maps a catalog profile id to its engine.
  */
 export function chatThreadEngineId(thread, { recentEngineId = null, engines = null, profileEngines = null } = {}) {
   // An unavailable explicit choice still expresses intent; the server refuses it.
@@ -2727,7 +2735,7 @@ export function chatThreadEngineId(thread, { recentEngineId = null, engines = nu
   const agentEngine = chatThreadAgentEngineId(thread, profileEngines);
   if (agentEngine) return agentEngine;
   const choices = chatEngineChoices(engines);
-  return [thread?.engineId, recentEngineId].find(id => choices.some(choice => choice.id === id && choice.selectable)) || DEFAULT_CHAT_ENGINE_ID;
+  return [thread?.engineId, recentEngineId, defaultChatEngineId(engines)].find(id => choices.some(choice => choice.id === id && choice.selectable)) || DEFAULT_CHAT_ENGINE_ID;
 }
 
 // Routing hints, never an owner grant. A recorded slot wins over today's active
@@ -3110,7 +3118,7 @@ export function chatModelView(thread, context = {}) {
   const unknownSlot = engineId === 'codex' && unknownAgentSlot(thread);
   const models = unknownSlot ? null : slotId ? chatModelCatalog([{ id: engineId, models: codexSlotProfile(slotId, context)?.models }], engineId)
     : chatModelCatalog(engines, engineId);
-  const launched = !slotId && typeof engineConfiguration?.effectiveModel === 'string' ? engineConfiguration.effectiveModel.trim() : '';
+  const launched = engineId === 'codex' && !slotId && typeof engineConfiguration?.effectiveModel === 'string' ? engineConfiguration.effectiveModel.trim() : '';
   const defaultModel = models?.find(row => row.id === launched) || models?.find(row => row.isDefault) || null;
   const model = models?.find(row => row.id === thread?.model) || defaultModel;
   const efforts = (model?.supportedEfforts || []).filter(value => value !== 'persistent');

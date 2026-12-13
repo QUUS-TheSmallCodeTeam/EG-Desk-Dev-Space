@@ -900,10 +900,11 @@
       showDiagnostics: false,
       chatProtocol: ChatState.createChatProtocolState(),
       // /v1/state engines[] and engineConfiguration (null on older bridges);
-      // a new room starts on the engine last used anywhere in the app (D4).
+      // a new room starts on the engine last used anywhere in the app (D4),
+      // or the bridge-declared default engine before any room has sent.
       engines: null,
       engineConfiguration: null,
-      recentEngineId: ChatState.DEFAULT_CHAT_ENGINE_ID,
+      recentEngineId: null,
       engineMenu: null,
       // CHAT-07: the open profile peek { threadId, messageId, left, top, returnFocusKey }.
       agentPeek: null,
@@ -25249,7 +25250,7 @@
     const selected = pin && activeThread && pin.runId && pin.conversationId ? runs.filter(r => r?.localThreadId === pin.threadId
       && r.conversationId === pin.conversationId && r.runId === pin.runId) : [];
     if (activeThread) {
-      const engineId = activeThread.engineId || codex.recentEngineId || '';
+      const engineId = activeThread.engineId || codex.recentEngineId || ChatState.defaultChatEngineId(codex.engines) || '';
       const sources = !pin && Array.isArray(activeThread.inputSources) ? activeThread.inputSources : [];
       for (const src of sources) {
         if (!src || typeof src !== 'object') continue;
@@ -25385,7 +25386,7 @@
         roomName: activeThread?.title || (!pin && activeBoardName) || null,
         boardName: pin ? null : activeBoardName,
         boardAttached: !pin && activeThread?.type === 'group' && Boolean(activeBoardName),
-        engineId: pin ? selected[0]?.engineId : activeThread?.engineId || codex.recentEngineId || null,
+        engineId: pin ? selected[0]?.engineId : activeThread?.engineId || codex.recentEngineId || ChatState.defaultChatEngineId(codex.engines) || null,
         attached,
         excluded,
         decisions,
@@ -30569,7 +30570,7 @@
   // so the list and its highlighted row come back with the caret.
   function chatSendEngineId(thread, codex) {
     // Keep explicit intent even when the engine's live availability changes.
-    return ['codex', 'claude'].includes(thread?.engineId) ? thread.engineId
+    return ['codex', 'claude', 'antigravity'].includes(thread?.engineId) ? thread.engineId
       : ChatState.chatThreadEngineId(thread, { recentEngineId: codex.recentEngineId, engines: codex.engines, profileEngines: codex.profileEngines });
   }
 

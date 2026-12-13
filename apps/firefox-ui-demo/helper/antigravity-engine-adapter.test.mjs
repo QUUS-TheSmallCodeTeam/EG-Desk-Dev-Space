@@ -9,6 +9,8 @@ import readline from 'node:readline'
 import {
   ANTIGRAVITY_ENGINE_ID,
   ANTIGRAVITY_MIN_VERSION,
+  ANTIGRAVITY_MODEL_FLAG,
+  antigravityDefaultModelFromEnv,
   antigravityLoginTerminalCommand,
   createAntigravityEngineStatus,
   isAntigravityEngineEnabled,
@@ -29,6 +31,9 @@ import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { createCodexEngineAdapter } from './codex-engine-adapter.mjs'
 import { EngineRegistry } from './engine-registry.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
+import { decisionProviderFromEnv } from './egdesk-decision-client.mjs'
+import { decisionFallbackEnabled } from './egdesk-decision-provider-fallback.mjs'
+import { chatModelView, chatThreadEngineId, defaultChatEngineId } from '../overlay/resources/EGDeskChatState.sys.mjs'
 
 const NODE_BIN = process.execPath
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
@@ -1018,4 +1023,64 @@ test('CodexChatRuntime + Antigravity: default chat uses empty neutral folder (ow
   assert.ok(callMatch, 'codex-bridge-server.mjs calls createAntigravityBridgeWiring')
   assert.equal(callMatch[0].includes('process.cwd()'), false, 'must not pass process.cwd() as Antigravity defaultCwd')
   assert.match(callMatch[0], /\bdataDir\b/, 'passes bridge dataDir for empty neutral folder isolation')
+})
+
+test('EGDESK_DEFAULT_ENGINE=antigravity + EGDESK_ANTIGRAVITY_MODEL=gemini-4-neon-high + strict Gemini-only Decision Model', async t => {
+  const dir = makeTempDir('agy-default-neon-')
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  // 1. Bounded EGDESK_ANTIGRAVITY_MODEL validation
+  assert.equal(ANTIGRAVITY_MODEL_FLAG, 'EGDESK_ANTIGRAVITY_MODEL')
+  assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: 'gemini-4-neon-high' }), 'gemini-4-neon-high')
+  assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: '  gemini-4-neon-xhigh  ' }), 'gemini-4-neon-xhigh')
+  assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: '' }), null)
+  assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: 'bad model with spaces' }), null)
+  assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: '../escape' }), null)
+
+  // 2. Adapter promotes EGDESK_ANTIGRAVITY_MODEL to isDefault and switches session to it on startThread
+  const snapWithOtherFirst = () => ({
+    ...readySnapshot(),
+    models: [
+      { id: 'gemini-4-carbon-medium', displayName: 'Gemini 4 Carbon (Medium)', isDefault: true, supportedEfforts: [], defaultEffort: null },
+      { id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', isDefault: false, supportedEfforts: [], defaultEffort: null },
+    ],
+  })
+  const adapter = createAntigravityEngineAdapter({
+    snapshot: snapWithOtherFirst,
+    env: { EGDESK_ANTIGRAVITY_MODEL: 'gemini-4-neon-high' },
+    defaultCwd: dir,
+    resolveExecutable: () => NODE_BIN,
+    clientOptions: { spawnImpl: createStubAcpSpawn() },
+  })
+  t.after(() => adapter.dispose())
+
+  const advertised = adapter.models()
+  assert.equal(advertised.find(m => m.id === 'gemini-4-neon-high')?.isDefault, true)
+  assert.equal(advertised.find(m => m.id === 'gemini-4-carbon-medium')?.isDefault, false)
+
+  const started = await adapter.startThread({ cwd: dir })
+  assert.equal(started.model, 'gemini-4-neon-high')
+
+  // 3. UI ChatState honors bridge-declared isDefault engine & isolates Codex engineConfiguration.effectiveModel
+  const engines = [
+    { id: 'codex', label: 'Codex', status: 'ready', isDefault: false, models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra', isDefault: true }] },
+    { id: 'antigravity', label: 'Antigravity', status: 'ready', isDefault: true, models: advertised },
+  ]
+  assert.equal(defaultChatEngineId(engines), 'antigravity')
+  assert.equal(chatThreadEngineId({}, { recentEngineId: null, engines }), 'antigravity')
+  assert.equal(chatThreadEngineId({}, { recentEngineId: 'codex', engines }), 'codex')
+  const modelView = chatModelView({}, {
+    recentEngineId: null,
+    engines,
+    engineConfiguration: { effectiveModel: 'gpt-6.2-astra' },
+  })
+  assert.equal(modelView.defaultModel?.id, 'gemini-4-neon-high')
+  assert.equal(modelView.model?.id, 'gemini-4-neon-high')
+
+  // 4. Bridge server wires EGDESK_DEFAULT_ENGINE and strict Gemini-only Decision Model has zero OpenAI fallback
+  const bridgeSrc = fs.readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(bridgeSrc, /EGDESK_DEFAULT_ENGINE/, 'codex-bridge-server reads EGDESK_DEFAULT_ENGINE')
+  const strictGeminiEnv = { EGDESK_DECISION_PROVIDER: 'gemini', EGDESK_DECISION_FALLBACK: 'off' }
+  assert.equal(decisionProviderFromEnv(strictGeminiEnv), 'gemini')
+  assert.equal(decisionFallbackEnabled(strictGeminiEnv), false)
 })

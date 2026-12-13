@@ -217,6 +217,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_AMBIGUITY_HINT', // pre-turn ontology multi-candidate ambiguity hint, default off; read by the bridge's decisionContext and collect
            'EGDESK_CLAUDE_PLAIN_DRAFT_CHECK', // round k 5th lane (L99): a plain Claude conversation left out of the draft check as Codex's is; the check's Codex path is unaffected, default off
            'EGDESK_ENGINE_ANTIGRAVITY', // Google Antigravity third chat engine via official `agy acp` stdio server; D2 default on (opt out =off/0/false), never used for DREAM/Decision internal calls
+           'EGDESK_DEFAULT_ENGINE', // Optional default runnable engine override (codex | claude | antigravity); default stays codex
+           'EGDESK_ANTIGRAVITY_MODEL', // Optional bounded default model pin for Antigravity sessions (e.g. gemini-4-neon-high)
            'EGDESK_ENGINE_ANTIGRAVITY_RESUME', // Cross-restart session continuation for Antigravity (`session/load` with bounded history-summary fallback); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP', // Read-only EG-Desk card tools exposed to Antigravity sessions via local MCP server (`session/new.mcpServers`); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE', // Read-only live Browser Card DOM observation (`egdesk_browser_observe`) wired into Antigravity card MCP (`listLiveCards`/`observeLiveCard`); default off

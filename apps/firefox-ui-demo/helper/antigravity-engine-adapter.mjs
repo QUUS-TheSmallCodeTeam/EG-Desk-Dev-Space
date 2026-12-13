@@ -21,6 +21,8 @@ import {
   ANTIGRAVITY_ENGINE_ID,
   ANTIGRAVITY_ENGINE_PROFILE_ID,
   ANTIGRAVITY_MIN_VERSION,
+  ANTIGRAVITY_MODEL_FLAG,
+  antigravityDefaultModelFromEnv,
   isAntigravityResumeEnabled,
   resolveAntigravityExecutable,
 } from './antigravity-engine-auth.mjs'
@@ -33,7 +35,7 @@ import {
   createAntigravityTranslator,
 } from './antigravity-acp-translate.mjs'
 
-export { ANTIGRAVITY_ENGINE_ID, ANTIGRAVITY_ENGINE_PROFILE_ID, ANTIGRAVITY_USER_MESSAGES }
+export { ANTIGRAVITY_ENGINE_ID, ANTIGRAVITY_ENGINE_PROFILE_ID, ANTIGRAVITY_MODEL_FLAG, ANTIGRAVITY_USER_MESSAGES }
 
 // Capabilities exposed to CodexChatRuntime and the UI:
 //   - No dynamicTools (MCP server is the next phase)
@@ -269,6 +271,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     resolveExecutable = resolveAntigravityExecutable,
     createClient = createAcpClient,
     clientOptions = {},
+    defaultModel = antigravityDefaultModelFromEnv(env),
     resumeFallbackEnabled = isAntigravityResumeEnabled(env),
     readPriorMessages = null,
     mcpServer = null,
@@ -482,7 +485,15 @@ export function createAntigravityEngineAdapter(options = {}) {
     }
     return live.size
   }
-  const effectiveModels = () => status().models || discoveredModels || null
+  const configuredDefaultModel = typeof defaultModel === 'string' && MODEL_ID.test(defaultModel.trim())
+    ? defaultModel.trim()
+    : null
+  const effectiveModels = () => {
+    const raw = status().models || discoveredModels || null
+    if (!Array.isArray(raw) || !raw.length || !configuredDefaultModel) return raw
+    if (!raw.some(row => row?.id === configuredDefaultModel)) return raw
+    return raw.map(row => ({ ...row, isDefault: row?.id === configuredDefaultModel }))
+  }
 
   function nextRpcId(threadId) {
     if (rpcCounter >= MAX_RPC_COUNTER) throw new RangeError('Antigravity RPC id space exhausted')
@@ -904,7 +915,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           cwd = resolveDefaultSessionCwd()
         }
       }
-      const requestedModel = checkedModel(params?.model)
+      const requestedModel = checkedModel(params?.model) || configuredDefaultModel
       const flight = { proc: null, cwd, threadId: null, aborted: false }
       let committed = false
 
@@ -1006,7 +1017,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       assertUsable()
       const threadId = typeof params?.threadId === 'string' ? params.threadId.trim() : ''
       if (!SESSION_ID.test(threadId)) throw definite(chatError('THREAD_NOT_FOUND', 'Invalid Antigravity session id', 404))
-      const requestedModel = checkedModel(params?.model)
+      const explicitModel = checkedModel(params?.model)
 
       while (resumeInFlight.has(threadId)) {
         await resumeInFlight.get(threadId).catch(() => {})
@@ -1035,6 +1046,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           : (session?.clientThreadId ?? null)
         const { boardId, roomScope } = resolveLockedSessionScope(session, params)
 
+        const requestedModel = explicitModel || (!session?.spec?.model ? configuredDefaultModel : null)
         if (session && !session.evicting && !session.closingPromise && isProcUsable(session.proc)) {
           if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
           if (boardId && !session.boardId) session.boardId = boardId
