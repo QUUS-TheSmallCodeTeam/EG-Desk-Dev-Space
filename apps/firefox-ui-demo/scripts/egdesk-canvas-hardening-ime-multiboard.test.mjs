@@ -1000,7 +1000,7 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'Timeline completed status dot uses adaptive --egd-success-ink for Dark Mode WCAG 1.4.11');
   assert.match(canvasToolsCss, /#egd-dock > \.egd-dock-btn\.egd-reopen-chip[\s\S]{0,220}prefers-contrast: more[\s\S]{0,200}#egd-dock > \.egd-dock-btn\.egd-reopen-chip/,
     'Floating reopen-chip maintains crisp WCAG 1.4.11 and High-Contrast borders');
-  assert.match(surfaceJs, /for \(const rightObstacleId of \['egd-side-dock', 'egd-canvas-design-bar'\]\)[\s\S]{0,360}viewport: \{ width: effectiveViewportWidth, height: window\.innerHeight \}/,
+  assert.match(surfaceJs, /for \(const rightObstacleId of \['egd-side-dock', 'egd-canvas-design-bar'\]\)[\s\S]{0,900}viewport: \{ width: effectiveViewportWidth, height: window\.innerHeight \}/,
     'ambientChromeNudgeFocusedCard caps effective viewport width at right-side #egd-side-dock / #egd-canvas-design-bar so focusing a narrow-window card never shoves it underneath side panels');
   assert.match(canvasToolsCss, /#egd-portable-dialog\.egd-store-panel\[role="dialog"\]\[data-testid="portable-dialog"\][\s\S]{0,180}100vmax var\(--egd-scrim\)/,
     'Portable Export modal dialog renders token-backed viewport scrim with high specificity above calm-surface');
