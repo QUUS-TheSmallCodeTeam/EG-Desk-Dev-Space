@@ -37682,9 +37682,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
-  :root.egd-design-virtual :is(#egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud, .egd-desk-connector-pill) {
+  :root.egd-design-virtual :is(#egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud, .egd-desk-connector-pill),
+  :root.egd-design-virtual #egd-desk-rail .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
     background: var(--egd-surface-elevated);
     border-color: var(--egd-outline);
+    box-shadow: none;
   }
   :root.egd-design-virtual .egd-desk-port {
     clip-path: none;
