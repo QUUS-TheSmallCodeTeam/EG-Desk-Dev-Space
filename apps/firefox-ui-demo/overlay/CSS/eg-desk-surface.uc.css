@@ -38290,6 +38290,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-codex-agent-peek {
   border: 2px solid var(--egd-on-surface-variant);
 }
+:root.egd-design-virtual .egd-codex-agent-peek .egd-codex-agent-peek-role {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
 :root.egd-design-virtual .egd-codex-agent-peek .egd-codex-chip:not(:focus-visible) {
   border-width: 1.5px;
   border-style: solid;
@@ -38476,6 +38480,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egd-danger-ink);
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-readiness {
+  border-width: 1.5px;
   border-color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-readiness-item:not(.egd-settings-readiness-item-done) .egd-settings-readiness-mark {
@@ -38499,6 +38504,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-width: 2px;
   border-color: var(--egd-on-surface-variant);
   box-shadow: 0 0 0 1.5px var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-side-dock) .egd-codex-input-row:focus-within {
+  border-width: 2px;
+  border-color: var(--egd-primary);
+  box-shadow: 0 0 0 1.5px var(--egd-primary);
 }
 :root.egd-design-virtual #egd-preset-bag .egd-bag-add:not(:focus-visible) {
   box-shadow: inset 0 0 0 1.5px var(--egd-on-surface-variant);
