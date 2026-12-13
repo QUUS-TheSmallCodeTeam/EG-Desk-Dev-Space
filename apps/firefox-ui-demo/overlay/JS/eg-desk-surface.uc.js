@@ -45553,7 +45553,10 @@
       toolbar: true,
       minWidth: frame.width, minHeight: frame.height, activate: !options.restore && options.keepFocus !== true,
       createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
-      style: { left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px`, zIndex: String(++cardZ) },
+      style: {
+        left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px`,
+        ...(typeof cardZ === 'number' ? { zIndex: String(++cardZ) } : {}),
+      },
     });
     const root = shell.root;
     root._memoRecord = memo;
@@ -57308,7 +57311,6 @@
     const open = !!deskMenu;
     closeDeskMenu();
     if (open || !anchor?.isConnected) return null;
-    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'desk-menu' });
     const item = (label, title, testid, action) => el('button', {
       type: 'button', class: 'egd-board-menu-item', role: 'menuitem', title, 'aria-label': title, data: { testid },
       onclick: (ev) => { ev.stopPropagation(); closeDeskMenu(); action(); },
@@ -57344,6 +57346,7 @@
     deskMenu = menu;
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('desk-menu'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'desk-menu' });
     items[0].focus();
     return menu;
   }

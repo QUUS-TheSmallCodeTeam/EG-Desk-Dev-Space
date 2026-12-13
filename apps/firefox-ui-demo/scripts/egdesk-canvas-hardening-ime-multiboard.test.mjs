@@ -945,7 +945,7 @@ test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCar
     'EntityFrame getCardRect preserves saved canvas snapshot for Side-Dock, Fullscreen, and Focus Split Secondary cards');
   assert.match(surfaceJs, /batchSyncing = true;[\s\S]{0,1200}if \(batchNeedsPersist\)/,
     'EntityFrame syncAll batches persistEntityFrames() once per pass');
-  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,400}dismissTransientDeskPopovers\(\{ except: 'desk-menu' \}\)/,
+  assert.match(surfaceJs, /function toggleDeskMenu[\s\S]{0,3100}dismissTransientDeskPopovers\(\{ except: 'desk-menu' \}\)/,
     'toggleDeskMenu dismisses open Board Switcher and other transient popovers');
   assert.match(surfaceJs, /function openPortableExport[\s\S]{0,300}dismissTransientDeskPopovers\(\)/,
     'openPortableExport dismisses open popovers before showing #egd-portable-dialog');
@@ -955,8 +955,8 @@ test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCar
     'closeRailSearchPanel clears data-egd-rail-search-open');
   assert.match(surfaceCss, /:root\.egd-design-virtual\[data-egd-rail-search-open="true"\] #egd-canvas-design-bar/,
     'CSS yields #egd-canvas-design-bar when Cmd+K search popover is open');
-  assert.match(surfaceCss, /:root\.egd-design-virtual \.egd-store-panel input\[type="checkbox"\]:not\(:focus-visible\)/,
-    'CSS ensures high-contrast checkbox outline inside modal store panels');
+  assert.match(surfaceCss, /:root\.egd-design-virtual \.egd-store-panel input\[type="checkbox"\][\s\S]{0,180}box-shadow: inset 0 0 0 1\.5px/,
+    'CSS ensures high-contrast checkbox inner border inside modal store panels without violating focus outline tokens');
   const virtualStart = surfaceCss.indexOf('EGD-DESIGN-VIRTUAL-BEGIN');
   assert.ok(virtualStart > 0);
   assert.doesNotMatch(surfaceCss.slice(virtualStart), /prefers-color-scheme|data-egd-theme/,
