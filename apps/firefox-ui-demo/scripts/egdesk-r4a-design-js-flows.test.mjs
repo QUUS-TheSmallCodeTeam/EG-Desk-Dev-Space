@@ -891,6 +891,16 @@ test('Fix 5: Entity Frame promotion and card adoption respect safe left-rail ins
     /function spawnDeskWindowShell\(options = \{\}\)[\s\S]{0,420}if\s*\(!Number\.isFinite\(requestedZ\) \|\| requestedZ < 2\)\s*\{[\s\S]{0,120}shellStyle\.zIndex = String\(\+\+cardZ\);/,
     'spawnDeskWindowShell always assigns zIndex >= 2 so File and other newly mounted cards never paint behind #egd-entity-frames-layer (z-index: 1)',
   );
+  assert.match(
+    SURFACE_JS,
+    /for\s*\(const member of missing\)[\s\S]{0,220}if\s*\(missing\.length > 0\)\s*\{\s*if\s*\(typeof restoreBoardEntityFrames === 'function'\) restoreBoardEntityFrames\(projection\);\s*if\s*\(typeof restoreBoardConnectors === 'function'\) restoreBoardConnectors\(projection\);\s*\}/,
+    'openBoardSnapshot re-mounting missing projection members also restores board entity frames and connectors',
+  );
+  assert.match(
+    SURFACE_JS,
+    /function restoreBoardConnectors\(projection\)[\s\S]{0,900}existing\.some\(c => c\?\.from\?\.id === fromId && c\?\.to\?\.id === toId && \(c\.label \|\| ''\) === label\)/,
+    'restoreBoardConnectors deduplicates existing edges so re-mount restoration is idempotent',
+  );
 });
 
 // ============================================================================

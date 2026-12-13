@@ -9030,15 +9030,18 @@
   function restoreBoardConnectors(projection) {
     if (projection?.jointAccess || !Array.isArray(projection?.source?.canvasConnectors) || !state?.canvasConnectors?.add) return;
     const viewMap = new Map((projection.members || []).map(member => [member.sourceId, member.viewId]));
+    const existing = Array.isArray(state.canvasConnectors.list?.()) ? state.canvasConnectors.list() : [];
     for (const raw of projection.source.canvasConnectors) {
       if (!raw || raw.from?.kind !== 'card' || raw.to?.kind !== 'card') continue;
       const fromId = viewMap.get(raw.from.id);
       const toId = viewMap.get(raw.to.id);
       if (!fromId || !toId || fromId === toId) continue;
+      const label = raw.label || '';
+      if (existing.some(c => c?.from?.id === fromId && c?.to?.id === toId && (c.label || '') === label)) continue;
       state.canvasConnectors.add({
         from: { kind: 'card', id: fromId, side: raw.from.side || null },
         to: { kind: 'card', id: toId, side: raw.to.side || null },
-        label: raw.label || '',
+        label,
         state: raw.state || 'idle',
         direction: raw.direction || 'forward',
         kind: raw.kind || 'causal',
@@ -10945,7 +10948,13 @@
         && !canRemapRestoredBoardMember(projection, member));
       if (unsafe) { boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.'); return false; }
       state.agenda.suppressDirty = true;
-      try { for (const member of missing) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member); }
+      try {
+        for (const member of missing) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member);
+        if (missing.length > 0) {
+          if (typeof restoreBoardEntityFrames === 'function') restoreBoardEntityFrames(projection);
+          if (typeof restoreBoardConnectors === 'function') restoreBoardConnectors(projection);
+        }
+      }
       finally { state.agenda.suppressDirty = false; }
     }
     // A memo may have mounted before its target; refresh only this Board once
