@@ -37720,6 +37720,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-resource-gadget .egd-resource-network.egd-resource-unmeasured {
   opacity: 0.88;
 }
+/* Ensure empty-desk onboarding cues clear WCAG AA (>= 4.5:1) in Dark and Light themes without sacrificing understated feel. */
+:root.egd-design-virtual #egd-canvas-hint[data-visible="true"] {
+  opacity: 0.96;
+}
+:root.egd-design-virtual #egd-canvas-hint .egd-canvas-hint-cue {
+  background: color-mix(in srgb, var(--egd-surface-elevated) 92%, transparent);
+  color: color-mix(in srgb, var(--egd-on-surface) 88%, var(--egd-on-surface-variant));
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */

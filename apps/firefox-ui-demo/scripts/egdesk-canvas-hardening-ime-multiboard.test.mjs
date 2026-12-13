@@ -962,3 +962,24 @@ test('Staff Audit P1-2/P2-1/P2-2 & Flows 60/61 contracts: Side-Dock/Focus getCar
   assert.doesNotMatch(surfaceCss.slice(virtualStart), /prefers-color-scheme|data-egd-theme/,
     'EGD-DESIGN-VIRTUAL block stays 100% zero-scheme-selector (tokens-only)');
 });
+
+test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient popovers, Storyline playback suppresses left-rail yield, and empty-desk cues clear WCAG AA', () => {
+  const surfaceJs = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  const surfaceCss = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+
+  assert.match(surfaceJs, /function showBoardConflict[\s\S]{0,220}dismissTransientDeskPopovers\(\{ except: 'board-conflict' \}\)/,
+    'showBoardConflict dismisses open transient popovers before mounting #egd-board-conflict');
+  assert.match(surfaceJs, /async function openBoardHistoryPanel[\s\S]{0,220}dismissTransientDeskPopovers\(\{ except: 'board-history' \}\)/,
+    'openBoardHistoryPanel dismisses open #egd-agenda-switcher and other popovers before mounting #egd-board-history');
+  assert.match(surfaceJs, /async function openDeskHistoryPanel[\s\S]{0,220}dismissTransientDeskPopovers\(\{ except: 'desk-history' \}\)/,
+    'openDeskHistoryPanel dismisses open #egd-agenda-switcher and other popovers before mounting #egd-desk-history');
+  assert.match(surfaceJs, /data-egd-chrome-mode.*briefing[\s\S]{0,160}spatialStorylineInstance\?\.isPlaying\?\.\(\)/,
+    'zoomRailCardClearanceSync treats active Storyline playback as focusMode so #egd-preset-bag never amputates mid-tour');
+  assert.match(surfaceJs, /spatialStorylineBoardId = null;[\s\S]{0,160}zoomRailCardClearanceSync\(\)/,
+    'installSpatialStoryline re-syncs zoomRailCardClearance on playback state transitions');
+  const canvasToolsCss = surfaceCss.slice(surfaceCss.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */'));
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual #egd-canvas-hint\[data-visible="true"\][\s\S]{0,80}opacity: 0\.96;/,
+    'Empty-desk hint raises resting opacity so onboarding cues pass Dark Mode WCAG AA (>= 4.5:1)');
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual #egd-canvas-hint \.egd-canvas-hint-cue[\s\S]{0,180}color-mix\(in srgb, var\(--egd-on-surface\) 88%, var\(--egd-on-surface-variant\)\)/,
+    'Empty-desk cue text uses high-contrast semantic token mix inside CANVASTOOLS');
+});

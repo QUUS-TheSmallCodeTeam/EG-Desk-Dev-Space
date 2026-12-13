@@ -10525,6 +10525,8 @@
   }
 
   function showBoardConflict({ boardId, snapshot, title, headRevision }) {
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'board-conflict' });
+    document.getElementById('egd-board-notice')?.remove();
     document.getElementById('egd-board-conflict')?.remove();
     const conflict = { boardId, snapshot, title: title || boardTitleFor(boardId), headRevision, latest: null, busy: false, message: null };
     const panel = el('section', { id: 'egd-board-conflict', class: 'egd-store-panel', role: 'alertdialog', 'aria-label': '다른 곳에서 바뀐 보드', data: { testid: 'board-conflict', boardId } });
@@ -10590,6 +10592,8 @@
 
   async function openBoardHistoryPanel(boardId) {
     closeBoardHistoryPanel();
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'board-history' });
+    document.getElementById('egd-board-notice')?.remove();
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(boardHistory, { boardId, title: boardTitleFor(boardId), rows: [], page: null, selected: null, record: null,
       confirming: false, busy: false, loading: false, message: '버전 기록을 불러오는 중입니다…', failed: false });
@@ -29269,7 +29273,8 @@
         || root?.classList?.contains?.('egd-card-focus-active')
         || root?.classList?.contains?.('egd-initial-browser-focus'),
       );
-      const briefingMode = root?.getAttribute?.('data-egd-chrome-mode') === 'briefing';
+      const briefingMode = root?.getAttribute?.('data-egd-chrome-mode') === 'briefing'
+        || Boolean(typeof spatialStorylineInstance !== 'undefined' && spatialStorylineInstance?.isPlaying?.());
       const activeEl = info?.fromFocusOut ? null : document.activeElement;
       const focusedNow = zoomRailClearanceFocused || Boolean(activeEl && typeof bag.contains === 'function' && bag.contains(activeEl));
       const hoveredNow = zoomRailClearanceHovered || (typeof bag.matches === 'function' && (() => { try { return bag.matches(':hover'); } catch { return false; } })());
@@ -57699,6 +57704,8 @@
 
   async function openDeskHistoryPanel() {
     closeDeskHistoryPanel();
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'desk-history' });
+    document.getElementById('egd-board-notice')?.remove();
     if (typeof closeUnifiedDebugDrawer === 'function') closeUnifiedDebugDrawer({ restoreFocus: false });
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(deskHistory, { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false,
@@ -61717,6 +61724,7 @@
         } else if (!ev?.registered) {
           state.spatialStorylineBoardId = null;
         }
+        if (typeof zoomRailCardClearanceSync === 'function') zoomRailCardClearanceSync();
       },
       hasHigherOverlay: () => {
         if (state.cardFullscreen?.cardId || state.canvasConnectors?.isConnectMode?.()) return true;
