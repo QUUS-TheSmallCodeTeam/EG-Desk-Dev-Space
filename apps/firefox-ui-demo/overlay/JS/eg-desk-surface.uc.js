@@ -56374,6 +56374,7 @@
               try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
             }
           }
+          state.entityFrames?.syncAll?.();
           state.canvasConnectors?.syncAll?.();
         }
         return ok;
@@ -56390,6 +56391,7 @@
       state.applyAtomicUndoGroup(result.extra, verb);
       scheduleGroupFrames();
       if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      state.entityFrames?.syncAll?.();
       state.canvasConnectors?.syncAll?.();
       return true;
     };

@@ -37529,6 +37529,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Keep Ontology Map error banners readable in Korean (no mid-word breaks or two-line '다시 시\n도' retry button). */
+:root.egd-design-virtual .egd-ontology-error {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-ontology-error > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: keep-all;
+}
+:root.egd-design-virtual .egd-ontology-error > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 :root.egd-design-virtual .egd-storyline-target-active {
   outline: 2px solid var(--egd-primary);
   outline-offset: 2px;
@@ -37546,7 +37560,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-file-card .egd-card-header .egd-file-card-state,
 :root.egd-design-virtual #egd-zoom-indicator button {
-  color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+  color: color-mix(in srgb, var(--egd-on-surface) 88%, var(--egd-on-surface-variant));
+}
+/* Ensure muted header metadata labels in Chat and Terminal cards pass WCAG AA (>= 4.5:1) in both Light and Dark themes. */
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-thread-kind-group) {
+  color: var(--egd-primary-strong, var(--egd-on-surface));
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) .egd-codex-conversation-hud-badges > :is(span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed) {
+  color: color-mix(in srgb, var(--egd-on-surface) 84%, var(--egd-on-surface-variant));
+}
+:root.egd-design-virtual .egd-terminal-card > .egd-card-header .egd-terminal-session {
+  color: color-mix(in srgb, var(--egd-terminal-ink) 80%, var(--egd-terminal-muted));
 }
 :root.egd-design-virtual .egd-rail-search-input::placeholder,
 :root.egd-design-virtual .egd-rail-kbd,
