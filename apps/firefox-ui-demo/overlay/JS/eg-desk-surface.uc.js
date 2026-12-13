@@ -41045,6 +41045,8 @@
           focusCanvasCard(card);
           revealOpenCanvasCard?.(card);
         }
+        try { state.entityFrames?.syncAll?.(); } catch {}
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
         markAgendaDirty('unpin-side-dock', card);
       },
       onLayoutChange: (info = {}) => {
@@ -41173,6 +41175,10 @@
     if (state.cardFullscreen?.split?.cardId === card.id) exitFocusSplit({ reframe: true });
     if (isCardFullscreen(card)) exitCardFullscreen(card, { immediate: true, skipFocusRestore: true });
     const ok = deskSideDock().pinCard(card, options);
+    if (ok) {
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+    }
     syncSideDockTriggers();
     return ok;
   }
@@ -42927,6 +42933,7 @@
             if (!beforeRectById.has(cid)) beforeRectById.set(cid, persistentEntityGeometry(c));
           }
           const created = state.entityFrames.promoteSubject?.({
+            frameId: fOp.frameId || null,
             subjectId: fOp.subjectId || `desk-frame-${Date.now().toString(36)}`,
             label: fOp.label || '작업 묶음',
             cardIds: validCardIds,

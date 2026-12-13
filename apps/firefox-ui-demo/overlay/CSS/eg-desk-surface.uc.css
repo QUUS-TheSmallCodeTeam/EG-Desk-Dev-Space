@@ -36380,10 +36380,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 
 :root.egd-design-virtual {
   --egdv-conn-active: var(--egd-primary);
-  --egdv-conn-done: color-mix(in srgb, var(--egd-success-ink, var(--egd-success)) 68%, var(--egd-on-surface));
+  --egdv-conn-done: color-mix(in srgb, var(--egd-success-ink, var(--egd-success)) 55%, var(--egd-on-surface));
   --egdv-conn-blocked: color-mix(in srgb, var(--egd-danger-ink) 88%, var(--egd-on-surface));
   --egdv-conn-cancelled: color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-on-surface));
   --egdv-conn-idle: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
+}
+:root.egd-design-virtual[data-egd-theme="dark"] {
+  --egdv-conn-done: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface));
 }
 
 :root.egd-design-virtual #egd-canvas-connectors-layer {
@@ -36413,7 +36416,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-desk-connector-path[data-connector-state="done"] {
   stroke: var(--egdv-conn-done);
-  stroke-width: 2.5px;
+  stroke-width: 2.65px;
 }
 :root.egd-design-virtual .egd-desk-connector-path[data-connector-state="blocked"] {
   stroke: var(--egd-danger);
@@ -36653,7 +36656,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   right: calc(14px + var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)));
 }
 :root.egd-design-virtual.egd-side-dock-collapsed:not(.egd-side-dock-left) #egd-canvas-design-bar {
-  right: 76px;
+  right: 106px;
 }
 :root.egd-design-virtual:has(#egd-desk-minimap:not([hidden])) #egd-canvas-design-bar {
   top: auto;
@@ -36684,6 +36687,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow: hidden;
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
+}
+/* Lift zoomed-out floating card action bar cleanly above the top selection border and yield during Connect Mode so TOP connector ports stay 100% unoccluded. */
+:root.egd-design-virtual[data-egd-zoom-controls="active"] .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed) .egd-zoom-out-controls {
+  transform: translateX(-50%) translateY(-10px) scale(var(--egd-zoom-control-scale, 1));
+}
+:root.egd-design-virtual #egd-canvas-layer:is([data-desk-connect-mode="true"], [data-desk-connecting="true"]) .egd-zoom-out-controls {
+  display: none;
 }
 :root.egd-design-virtual .egd-design-bar-btn {
   display: inline-flex;

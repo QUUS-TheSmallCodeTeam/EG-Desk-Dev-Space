@@ -857,7 +857,7 @@ export function createCanvasConnectorController({
       if (pathEl.style) {
         pathEl.style.fill = 'none';
         pathEl.style.stroke = strokeColor;
-        pathEl.style.strokeWidth = item.state === 'active' ? '2.75px' : (item.state === 'cancelled' ? '1.85px' : '2.25px');
+        pathEl.style.strokeWidth = item.state === 'active' ? '2.75px' : (item.state === 'done' ? '2.65px' : (item.state === 'cancelled' ? '1.85px' : '2.25px'));
         pathEl.style.strokeLinecap = 'round';
         if (item.state === 'active') pathEl.style.strokeDasharray = '8 6';
         else if (item.state === 'blocked' || item.state === 'cancelled') pathEl.style.strokeDasharray = '4 4';

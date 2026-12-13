@@ -608,7 +608,14 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.match(jsSrc, /try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
   assert.match(jsSrc, /setConnectMode: \(active\) => \{\s*\n\s*const res = controller\.setConnectMode\(active\);\s*\n\s*try \{ state\.canvasDesignBar\?\.sync\?\.\(\); \} catch \{\}/);
   assert.match(jsSrc, /moveFrameWithCards: \(frameId, dx, dy, opts\) => \{\s*\n\s*const res = store\.moveFrameWithCards\(frameId, dx, dy, opts\);\s*\n\s*controller\.syncAll\(\);\s*\n\s*try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
+  assert.match(jsSrc, /const created = state\.entityFrames\.promoteSubject\?\.\(\{\s*\n\s*frameId: fOp\.frameId \|\| null,/);
+  assert.match(jsSrc, /onUnpinCard: \(card, \{ focus \}\) => \{[\s\S]*?state\.canvasConnectors\?\.syncAll\?\.\(\);/);
+  assert.match(jsSrc, /function pinCardToSideDock\(card, options = \{\}\) \{[\s\S]*?state\.canvasConnectors\?\.syncAll\?\.\(\);/);
+  const tourSrc = fs.readFileSync(new URL('../overlay/resources/EGDeskSpatialTour.sys.mjs', import.meta.url), 'utf8');
+  assert.match(tourSrc, /step\.targetKind === 'frame'\s*\n\s*\? \(step\.level !== 'macro' \? frames\.getFrame\?\.\(step\.targetId\) : null\)/);
   assert.match(canvasToolsCss, /\.egd-terminal-card:not\(\.egd-card-fullscreen, \.egd-card-collapsed, \.egd-side-dock-card\) \{\s*\n\s*overflow: visible;/);
+  assert.match(canvasToolsCss, /\[data-desk-connect-mode="true"\], \[data-desk-connecting="true"\][\s\S]*\.egd-zoom-out-controls \{\s*\n\s*display: none;/);
+  assert.match(canvasToolsCss, /\.egd-side-dock-collapsed:not\(\.egd-side-dock-left\) #egd-canvas-design-bar \{\s*\n\s*right: 106px;/);
 
   // Verify Macro-Fold hides redundant pinOpenBtn while collapseBtn shows '펼치기'
   const EntityFrames = await import('../overlay/resources/EGDeskEntityFrames.sys.mjs');

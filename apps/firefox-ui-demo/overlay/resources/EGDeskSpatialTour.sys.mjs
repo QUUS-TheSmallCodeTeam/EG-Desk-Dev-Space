@@ -319,12 +319,14 @@ export function createStorylineController({
     const step = activeStoryline.steps[index];
     const frames = typeof getEntityFrames === 'function' ? getEntityFrames() : null;
 
-    // Auto-unfold enclosing Entity Frame if target card is inside a collapsed or Macro-Folded frame.
+    // Auto-unfold enclosing or directly targeted Entity Frame if collapsed or Macro-Folded (except explicit macro overview steps).
     let enclosingFrameId = null;
     let newlyUnfoldedId = null;
     let newlyPinnedOpenId = null;
-    if (frames && step.targetKind !== 'frame') {
-      const ownerFrame = frames.getFrameForCard?.(step.targetId);
+    if (frames) {
+      const ownerFrame = step.targetKind === 'frame'
+        ? (step.level !== 'macro' ? frames.getFrame?.(step.targetId) : null)
+        : frames.getFrameForCard?.(step.targetId);
       if (ownerFrame) {
         enclosingFrameId = ownerFrame.id || ownerFrame.frameId;
         if (ownerFrame.collapsed) {
