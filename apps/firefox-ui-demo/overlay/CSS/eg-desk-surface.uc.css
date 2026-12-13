@@ -37782,14 +37782,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-canvas-shape-ellipse:is(.egd-entity-active, .egd-entity-selected)::after {
   border-radius: 50%;
 }
-/* Ensure Ontology V2 / Human search inputs keep >= 3:1 WCAG 1.4.11 boundary and >= 4.5:1 WCAG AA placeholder contrast in Light and Dark themes. */
+/* Ensure Ontology V2 / Human search inputs keep >= 3:1 WCAG 1.4.11 4-sided boundary (2px inset avoids DPR=1 zoom bottom-edge drops while preserving borderless Studio Craft contract) and >= 4.5:1 WCAG AA placeholder contrast in Light and Dark themes. */
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-mapv2 .egd-ontology-mapv2-search:not(:focus-visible) {
-  border-width: 1px;
+  border-width: 2px;
   border-style: solid;
-  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-human-search, .egd-ontology-human-search-input):not(:focus-visible) {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-mapv2 input.egd-ontology-mapv2-search::placeholder,
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-human-search::placeholder,
@@ -37814,8 +37814,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
   box-shadow: none;
 }
-:root.egd-design-virtual .egd-settings-card .egd-settings-segmented {
-  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-segmented, .egd-settings-decision-modes) {
+  border: 2px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual .egd-settings-card .egd-settings-swatch:not(.egd-settings-swatch-active) {
   border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
@@ -38059,8 +38059,23 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human:not([data-resource-timeline-active="true"]) button.egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]) {
   border: 1.5px solid var(--egd-primary);
 }
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-human-entry:not(:focus-visible) {
+  border: 2px solid color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-human-entry:is(.egd-ontology-human-selected, .egd-ontology-loop-highlight):not(:focus-visible) {
+  border: 2px solid var(--egd-primary);
+  border-radius: var(--egdv-radius-card);
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-log-drawer {
+  border: 2px solid color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-human-log-revert:not(:disabled, :focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
 :root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-resource-entry, .egd-ontology-human-banner) {
-  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 55%, var(--egd-surface-elevated));
+  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog,
 :root.egd-design-virtual #egd-ontology-quick-add-modal :is(input.egd-ontology-quick-add-input, textarea.egd-ontology-quick-add-textarea):not(:focus, :focus-visible),
