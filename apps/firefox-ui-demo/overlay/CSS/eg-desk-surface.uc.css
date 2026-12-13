@@ -38129,6 +38129,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     color: var(--egdv-onto-on-surface);
   }
 }
+/* Keep inset Agent on-site presence pill (working/done) cleanly below card titlebars so it never collides with Chat 'Antigravity' / 'AI 설정' or card headers, and reserve matching top breathing room inside the message scroller. */
+:root.egd-design-virtual.egd-agent-onsite-presence .egd-canvas-card:not(.egd-card-collapsed) > .egd-agent-onsite[data-egd-onsite-inset="true"] {
+  top: max(var(--egd-onsite-inset-top, 6px), 44px);
+}
+:root.egd-design-virtual.egd-agent-onsite-presence .egd-chat-card:not(.egd-card-collapsed):has(> .egd-agent-onsite[data-egd-onsite-inset="true"]) .egd-codex-messages {
+  padding-top: 34px;
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
