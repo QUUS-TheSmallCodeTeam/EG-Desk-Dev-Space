@@ -26,6 +26,12 @@ import {
   SIDE_DOCK_TEXT,
   formatSideDockStackHeaderTitle,
 } from '../overlay/resources/EGDeskSideDock.sys.mjs';
+import {
+  resolveMinimizedCardTile as describeMinimizedCard,
+} from '../overlay/resources/EGDeskCardMinimize.sys.mjs';
+import {
+  askRow as buildRailSearchAskRow,
+} from '../overlay/resources/EGDeskRailSearchView.sys.mjs';
 
 function createFakeDom() {
   const makeNode = (tag, ns = null) => {
@@ -734,4 +740,134 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   ctrl.togglePinOpen(promoted.frame.frameId, true);
   assert.equal(pinBtn.hidden, false, 'pinned-open frame restores pinOpenBtn so user can unpin');
   ctrl.destroy();
+});
+
+test('Flow 58 a11y: SpatialTour 1st Escape pauses playback, 2nd Escape yields to open overlays, and dismisses paused HUD when clear', () => {
+  const { doc, win, documentElement } = createFakeDom();
+  doc.getElementById = (id) => {
+    const walk = (n) => {
+      if (!n) return null;
+      if (n.id === id) return n;
+      for (const c of n.children || []) {
+        const hit = walk(c);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    return walk(documentElement) || walk(doc.body);
+  };
+  const cardA = doc.createElement('div');
+  cardA.id = 'wgt-esc-a';
+  doc.body.appendChild(cardA);
+
+  const tour = createStorylineController({
+    document: doc,
+    window: win,
+    mountHost: documentElement,
+    getViewport: () => ({ left: 0, top: 44, width: 1280, height: 756 }),
+    getCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+    applyCamera: () => {},
+    resolveTarget: (id) => (id === 'wgt-esc-a' ? { kind: 'card', id, rect: { x: 100, y: 100, width: 320, height: 220 } } : null),
+    reducedMotion: () => true,
+  });
+
+  tour.register({ title: 'ESC 검수', steps: [{ targetId: 'wgt-esc-a', caption: '1단계' }] });
+  assert.equal(tour.start(0), true);
+  assert.equal(tour.isPlaying(), true);
+
+  // 1st Escape pauses playback while keeping HUD mounted
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tour.isPlaying(), false, '1st Escape pauses active Storyline playback');
+  assert.equal(tour.isRegistered(), true, '1st Escape keeps paused HUD registered');
+  const hud = doc.getElementById('egd-storyline-hud');
+  assert.equal(hud.hidden, false, 'paused HUD stays visible after 1st Escape');
+
+  // When a higher overlay (#egd-agenda-switcher) is open, 2nd Escape yields without dismissing Storyline
+  const switcher = doc.createElement('div');
+  switcher.id = 'egd-agenda-switcher';
+  doc.body.appendChild(switcher);
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tour.isRegistered(), true, 'Escape yields while #egd-agenda-switcher is open');
+
+  // Once overlay closes, 2nd Escape dismisses the paused Storyline HUD cleanly
+  switcher.remove();
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tour.isRegistered(), false, '2nd Escape dismisses paused Storyline HUD');
+  assert.equal(hud.hidden, true, 'dismissed Storyline HUD is hidden');
+  tour.dispose();
+});
+
+test('Flow 56 minimize: Idle Terminal card uses "터미널" instead of "세션 없음", while active session keeps its name', () => {
+  const { doc } = createFakeDom();
+  const idleTerm = doc.createElement('div');
+  idleTerm.className = 'egd-canvas-card egd-terminal-card';
+  idleTerm.dataset.deskWindowKind = 'terminal';
+  const idleSession = doc.createElement('span');
+  idleSession.className = 'egd-terminal-session';
+  idleSession.setAttribute('data-egd-empty', 'true');
+  idleSession.textContent = '세션 없음';
+  idleTerm.appendChild(idleSession);
+  const idleDesc = describeMinimizedCard(idleTerm);
+  assert.equal(idleDesc.title, '터미널', 'idle minimized Terminal falls back to 터미널 instead of 세션 없음');
+
+  const liveTerm = doc.createElement('div');
+  liveTerm.className = 'egd-canvas-card egd-terminal-card';
+  liveTerm.dataset.deskWindowKind = 'terminal';
+  const liveSession = doc.createElement('span');
+  liveSession.className = 'egd-terminal-session';
+  liveSession.textContent = 'deploy-prod';
+  liveTerm.appendChild(liveSession);
+  const liveDesc = describeMinimizedCard(liveTerm);
+  assert.equal(liveDesc.title, 'deploy-prod', 'active minimized Terminal preserves real session name');
+});
+
+test('Flow 55/56 connectors: vertical intra-frame pills stay centered (no -24px straddle), while narrow horizontal gaps clamp maxWidth', () => {
+  const { doc, win } = createFakeDom();
+  const layer = doc.createElement('div');
+  layer.id = 'egd-canvas-layer';
+  doc.body.appendChild(layer);
+
+  const rects = new Map([
+    ['card-top', { x: 100, y: 100, width: 400, height: 200 }],
+    ['card-bot', { x: 100, y: 360, width: 400, height: 200 }],
+    ['card-left', { x: 700, y: 100, width: 300, height: 200 }],
+    ['card-right', { x: 1090, y: 100, width: 300, height: 200 }],
+  ]);
+  const ctrl = createCanvasConnectorController({
+    document: doc,
+    window: win,
+    canvasLayer: layer,
+    getTargetRect: (_kind, id) => rects.get(id) || null,
+    listTargets: () => [],
+  });
+  ctrl.store.addConnector({ from: 'card-top', to: 'card-bot', label: '수주 실적', state: 'done' });
+  ctrl.store.addConnector({ from: 'card-left', to: 'card-right', label: '문서 → 도식 정리', state: 'active' });
+  ctrl.syncAll();
+
+  const pills = layer.querySelectorAll('.egd-desk-connector-pill');
+  assert.equal(pills.length, 2);
+  const vertPill = pills[0];
+  const horizPill = pills[1];
+  assert.equal(vertPill.getAttribute('data-connector-tight'), null, 'vertical connector never triggers isTightHoriz');
+  assert.equal(parseFloat(vertPill.style.top), 330, 'vertical connector pill centers at midpoint y=330 without -24px upper-border shift');
+  assert.equal(horizPill.getAttribute('data-connector-tight'), 'true', 'narrow 90px horizontal corridor triggers tight pill layout');
+  assert.ok(parseFloat(horizPill.style.maxWidth) >= 64 && parseFloat(horizPill.style.maxWidth) <= 80,
+    `narrow horizontal corridor clamps pill maxWidth inside gap (got ${horizPill.style.maxWidth})`);
+  ctrl.dispose();
+});
+
+test('Flow 55/57/53 contracts: RailSearch Ask copy fits without truncation, Undo/Redo syncs EntityFrames, and Minimap jump clears open Minimap', () => {
+  const askRow = buildRailSearchAskRow('물류', { threadId: 'dm-1', label: 'Codex에게 요청' });
+  assert.ok(askRow, 'Agent ask row exists for non-empty Korean query');
+  assert.match(askRow.subtitle, /초안/);
+  assert.match(askRow.subtitle, /보내기는 직접/);
+  assert.ok(askRow.subtitle.length <= 28, `Agent ask subtitle stays compact to avoid Cmd+K truncation (len=${askRow.subtitle.length})`);
+
+  const surfaceJs = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  const undoMatch = surfaceJs.match(/const runHistoryStep = \(result, verb\) => \{[\s\S]*?const undoLayout =/);
+  assert.ok(undoMatch, 'runHistoryStep located in surface runtime');
+  assert.equal((undoMatch[0].match(/state\.entityFrames\?\.syncAll\?\.\(\)/g) || []).length, 2,
+    'both normal and atomic Undo/Redo branches sync EntityFrame bounds before connectors');
+  assert.match(surfaceJs, /function moveCameraToMinimapNode[\s\S]{0,900}egd-desk-minimap/,
+    'moveCameraToMinimapNode accounts for open #egd-desk-minimap width when framing target card');
 });

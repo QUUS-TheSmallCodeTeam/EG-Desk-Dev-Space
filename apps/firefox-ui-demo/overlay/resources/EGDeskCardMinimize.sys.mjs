@@ -344,7 +344,10 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
   }
 
   if (kind === 'terminal') {
-    const rawSession = queryText(card, '.egd-terminal-session:not([data-egd-empty="true"])');
+    const sessionEl = card?.querySelector?.('.egd-terminal-session') || null;
+    const isEmptySession = sessionEl?.dataset?.egdEmpty === 'true'
+      || sessionEl?.getAttribute?.('data-egd-empty') === 'true';
+    const rawSession = isEmptySession ? '' : cleanLine(sessionEl?.textContent || '');
     const sessionName = rawSession && rawSession !== '세션 없음' ? rawSession : '';
     const candidates = [
       card?._terminalTitle,
