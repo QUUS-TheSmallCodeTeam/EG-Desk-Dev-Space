@@ -38462,8 +38462,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-memo-card .egd-memo-missing button:not([aria-pressed="true"]) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human [data-ontology-since="true"][data-record-mark="reverted"]:not(:focus-visible) {
-  outline-offset: 3px;
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human [data-ontology-since="true"][data-record-mark="reverted"] {
   outline-color: var(--egdv-onto-primary);
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-loop-talk-btn, .egd-ontology-human-log-btn, .egd-ontology-human-prov-copy):not(.egd-ontology-loop-forbid-btn, [data-ontology-since="true"], :focus-visible) {
@@ -38548,8 +38547,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite:not([data-egd-onsite-inset="true"]) {
   top: -42px;
 }
-:root.egd-design-virtual.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite {
+:root.egd-design-virtual.egd-agent-onsite-presence .egd-canvas-card:not(.egd-ontology-card) > .egd-agent-onsite {
   border: 2px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual.egd-agent-onsite-presence .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-agent-onsite {
+  border: 2px solid var(--egdv-onto-on-surface-variant);
 }
 :root.egd-design-virtual .egd-canvas-card:not(.egd-ontology-card) .egd-card-header .egd-desk-window-pin-side:not(:disabled) {
   color: var(--egd-on-surface);
@@ -38688,7 +38690,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   width: 312px;
   max-width: min(328px, calc(100vw - 16px));
 }
-:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item {
+:root.egd-design-virtual .egd-codex-thread-menu > .egd-codex-thread-menu-item {
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
@@ -38696,10 +38698,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-family: var(--egd-font);
   cursor: pointer;
 }
-:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item:not(:disabled, [aria-disabled="true"]):hover {
+:root.egd-design-virtual .egd-codex-thread-menu > .egd-codex-thread-menu-item.egd-codex-thread-menu-item-danger:not(:disabled, [aria-disabled="true"]) {
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual .egd-codex-thread-menu > .egd-codex-thread-menu-item:not(:disabled, [aria-disabled="true"]):hover {
   background: var(--egd-hover);
 }
-:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item:is(:disabled, [aria-disabled="true"]) {
+:root.egd-design-virtual .egd-codex-thread-menu > .egd-codex-thread-menu-item:is(:disabled, [aria-disabled="true"]) {
   border-color: transparent;
   background: transparent;
   cursor: default;

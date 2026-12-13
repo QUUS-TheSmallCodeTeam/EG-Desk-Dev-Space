@@ -903,8 +903,8 @@ test('Fix 5: Entity Frame promotion and card adoption respect safe left-rail ins
   );
   assert.match(
     SURFACE_JS,
-    /function bindSavedBoardInPlace\(snapshot\)[\s\S]{0,600}const existing = Object\.values\(state\.boards\.projections\)\.find\(item => item\?\.boardId === snapshot\.agenda\.id\) \|\| null;[\s\S]{0,1600}const projection = existing\s*\?\s*Object\.assign\(existing,/,
-    'bindSavedBoardInPlace updates an already-open local board projection in place when saved with explicit memberIds so .egd-board-region expands around bound cards & frames',
+    /function syncExistingBoardProjectionInPlace\(snapshot\)[\s\S]{0,600}const existing = Object\.values\(state\.boards\.projections\)\.find\(item => item\?\.boardId === snapshot\.agenda\.id\) \|\| null;[\s\S]{0,1600}const projection = Object\.assign\(existing,/,
+    'syncExistingBoardProjectionInPlace updates an already-open local board projection in place when saved with explicit memberIds so .egd-board-region expands around bound cards & frames',
   );
   assert.match(
     SURFACE_JS,
