@@ -36465,6 +36465,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-desk-connector-pill {
   position: absolute;
+  box-sizing: border-box;
   transform: translate(-50%, -50%) scale(clamp(1, calc(1 / var(--egd-camera-zoom, 1)), 1.32));
   display: inline-flex;
   align-items: center;
@@ -36482,7 +36483,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-tight="true"] {
   padding: 2px 6px;
   gap: 4px;
-  max-width: 148px;
+  max-width: 116px;
   transform: translate(-50%, -50%) scale(clamp(1, calc(1 / var(--egd-camera-zoom, 1)), 1.12));
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-tight="true"] .egd-desk-connector-label-btn {
@@ -37487,6 +37488,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
 }
 /* Storyline active target highlight & Entity Frame pin-open clarity + AA muted contrast polish. */
+:root.egd-design-virtual #egd-canvas-layer[data-desk-connecting="true"] > #egd-canvas-connectors-layer {
+  z-index: 40010;
+}
+:root.egd-design-virtual :is(.egd-canvas-card, .egd-entity-frame).egd-desk-connect-target {
+  outline: 3px solid var(--egd-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 7px var(--egdv-glow-soft), var(--egdv-shadow-hover);
+}
+:root.egd-design-virtual .egd-desk-connect-target[data-connect-target-side="left"] > .egd-desk-port-left,
+:root.egd-design-virtual .egd-desk-connect-target[data-connect-target-side="right"] > .egd-desk-port-right,
+:root.egd-design-virtual .egd-desk-connect-target[data-connect-target-side="top"] > .egd-desk-port-top,
+:root.egd-design-virtual .egd-desk-connect-target[data-connect-target-side="bottom"] > .egd-desk-port-bottom {
+  background: var(--egd-primary);
+  border-color: var(--egd-surface-elevated);
+  transform: scale(1.28);
+}
+:root.egd-design-virtual:has(#egd-storyline-hud[data-playing="true"]) .egd-zoom-out-controls {
+  display: none;
+}
 :root.egd-design-virtual .egd-storyline-target-active {
   outline: 2px solid var(--egd-primary);
   outline-offset: 2px;

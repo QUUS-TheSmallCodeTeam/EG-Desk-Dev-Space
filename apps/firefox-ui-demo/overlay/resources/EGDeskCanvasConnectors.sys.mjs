@@ -519,6 +519,7 @@ export function createCanvasConnectorController({
   let svgEl = null;
   let labelsLayerEl = null;
   let rubberPathEl = null;
+  let rubberSnapDotEl = null;
   let connectMode = false;
   let connectSource = null;
   let dragState = null;
@@ -556,6 +557,18 @@ export function createCanvasConnectorController({
       rubberPathEl.style.strokeLinecap = 'round';
     }
     svgEl.appendChild(rubberPathEl);
+    rubberSnapDotEl = createSvgEl(doc, 'circle', {
+      class: 'egd-desk-connector-rubber-dot',
+      cx: '0',
+      cy: '0',
+      r: '0',
+    });
+    if (rubberSnapDotEl.style) {
+      rubberSnapDotEl.style.fill = 'var(--egd-primary)';
+      rubberSnapDotEl.style.stroke = 'var(--egd-surface-elevated)';
+      rubberSnapDotEl.style.strokeWidth = '2px';
+    }
+    svgEl.appendChild(rubberSnapDotEl);
 
     labelsLayerEl = doc.createElement('div');
     labelsLayerEl.className = 'egd-canvas-connectors-labels';
@@ -570,6 +583,7 @@ export function createCanvasConnectorController({
     for (const target of listTargets() || []) {
       target?.element?.classList?.remove?.('egd-desk-connect-target');
       target?.element?.removeAttribute?.('data-connect-target');
+      target?.element?.removeAttribute?.('data-connect-target-side');
     }
   }
 
@@ -648,6 +662,8 @@ export function createCanvasConnectorController({
     const prev = dragState;
     dragState = null;
     if (rubberPathEl) rubberPathEl.setAttribute('d', '');
+    if (rubberSnapDotEl) rubberSnapDotEl.setAttribute('r', '0');
+    if (svgEl?.style) svgEl.style.zIndex = '4';
     canvasLayer?.removeAttribute?.('data-desk-connecting');
     clearDropTargets();
     if (win?.removeEventListener) {
@@ -674,6 +690,7 @@ export function createCanvasConnectorController({
     let hoveredTarget = null;
 
     canvasLayer?.setAttribute?.('data-desk-connecting', 'true');
+    if (svgEl?.style) svgEl.style.zIndex = '40010';
 
     const ensureSvgCovers = (p1, p2) => {
       if (!svgEl) return;
@@ -702,19 +719,37 @@ export function createCanvasConnectorController({
 
     const updateHover = (clientX, clientY) => {
       const worldPt = clientToWorld(clientX, clientY);
-      ensureSvgCovers(anchor, worldPt);
-      if (rubberPathEl) {
-        rubberPathEl.setAttribute('d', computeRubberBandPath(anchor, worldPt, from.side || 'right'));
-      }
       const nextTarget = hitTestTargetAtWorld(worldPt, from);
       if (hoveredTarget?.element && hoveredTarget.element !== nextTarget?.element) {
         hoveredTarget.element.classList?.remove?.('egd-desk-connect-target');
         hoveredTarget.element.removeAttribute?.('data-connect-target');
+        hoveredTarget.element.removeAttribute?.('data-connect-target-side');
       }
       hoveredTarget = nextTarget;
+      let snappedSide = null;
+      let endPt = worldPt;
+      let pathD = computeRubberBandPath(anchor, worldPt, from.side || 'right');
+      if (hoveredTarget?.rect) {
+        const snapped = computeCanvasConnectorPath(rect, hoveredTarget.rect, { fromSide: from.side || 'right' });
+        if (snapped) {
+          pathD = snapped.d;
+          endPt = snapped.to;
+          snappedSide = snapped.toSide || null;
+        }
+      }
+      ensureSvgCovers(anchor, endPt);
+      if (rubberPathEl) {
+        rubberPathEl.setAttribute('d', pathD);
+      }
+      if (rubberSnapDotEl) {
+        rubberSnapDotEl.setAttribute('cx', String(round1(endPt.x)));
+        rubberSnapDotEl.setAttribute('cy', String(round1(endPt.y)));
+        rubberSnapDotEl.setAttribute('r', hoveredTarget ? '5.5' : '4');
+      }
       if (hoveredTarget?.element) {
         hoveredTarget.element.classList?.add?.('egd-desk-connect-target');
         hoveredTarget.element.setAttribute?.('data-connect-target', 'true');
+        if (snappedSide) hoveredTarget.element.setAttribute?.('data-connect-target-side', snappedSide);
       }
     };
 
@@ -811,10 +846,10 @@ export function createCanvasConnectorController({
     const host = ensureLayer();
     if (!host || !svgEl || !labelsLayerEl) return 0;
 
-    // Clear previous edges while preserving rubberPathEl.
+    // Clear previous edges while preserving rubberPathEl and rubberSnapDotEl.
     const existingSvgChildren = Array.from(svgEl.children || []);
     for (const child of existingSvgChildren) {
-      if (child !== rubberPathEl) child.remove?.();
+      if (child !== rubberPathEl && child !== rubberSnapDotEl) child.remove?.();
     }
     if (typeof labelsLayerEl.replaceChildren === 'function') {
       labelsLayerEl.replaceChildren();
@@ -929,7 +964,7 @@ export function createCanvasConnectorController({
       pillWrap.style.left = `${round1(pillPos.x)}px`;
       pillWrap.style.top = `${round1(pillPos.y)}px`;
       if (spanDist > 0 && spanDist < 260 && !isTightHoriz) {
-        const fitPx = Math.max(88, Math.min(184, Math.floor((spanDist - 24) / 1.25)));
+        const fitPx = Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38)));
         pillWrap.style.maxWidth = `${fitPx}px`;
       }
 
@@ -996,6 +1031,7 @@ export function createCanvasConnectorController({
     svgEl = null;
     labelsLayerEl = null;
     rubberPathEl = null;
+    rubberSnapDotEl = null;
   }
 
   return {

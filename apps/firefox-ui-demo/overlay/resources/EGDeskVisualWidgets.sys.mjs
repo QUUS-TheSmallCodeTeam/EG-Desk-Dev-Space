@@ -737,7 +737,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
             y: my - 9,
             'text-anchor': 'middle',
             class: 'egd-widget-flow-edge-label',
-          }, fitLabel(edge.label, 12), { fill: 'var(--egd-on-surface-variant)', fontSize: '10.5px', fontWeight: '600', fontFamily: 'var(--egd-font)' }));
+          }, fitLabel(edge.label, 12), { fill: 'var(--egd-on-surface)', fontSize: '10.5px', fontWeight: '600', fontFamily: 'var(--egd-font)' }));
         }
       }
 
@@ -757,7 +757,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
             y: pos.cy + 14,
             'text-anchor': 'middle',
             class: 'egd-widget-flow-sublabel',
-          }, fitLabel(node.sublabel, 14), { fill: 'var(--egd-on-surface-variant)', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
+          }, fitLabel(node.sublabel, 14), { fill: 'var(--egd-on-surface)', fontSize: '11px', fontWeight: '600', fontFamily: 'var(--egd-font)' }));
         }
         if (node.cardId && typeof onSpotlightCard === 'function') {
           g.addEventListener('click', () => onSpotlightCard(node.cardId));
