@@ -37736,6 +37736,42 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-file-card .egdesk-file-search-input {
   min-width: 118px !important;
 }
+/* Keep Chat Card header controls (>= 3:1 WCAG 1.4.11) and active Side-Dock controls legible in both Light and Dark themes. */
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):not(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--egd-on-surface-variant) 85%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-side-dock .egd-chat-card :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger),
+:root.egd-design-virtual .egd-chat-card .egd-desk-window-pin-side[aria-pressed="true"] {
+  color: var(--egd-on-surface);
+}
+/* Default assistant avatar uses --egd-on-surface ink (matching avatar-tone-0..5) so Dark Mode clears WCAG AA (>= 4.5:1). */
+:root.egd-design-virtual .egd-codex-message-avatar:not([class*="egd-profile-avatar-tone-"]) {
+  color: var(--egd-on-surface);
+}
+/* Keep active Side-Dock toggle & count badge at full opacity and strong primary fill so badge contrast clears WCAG AA (>= 4.5:1) in Light & Dark. */
+:root.egd-design-virtual #egd-desk-rail #egd-side-dock-toggle:is(.egd-rail-side-dock-active, [aria-pressed="true"]) {
+  opacity: 1;
+}
+:root.egd-design-virtual #egd-side-dock-toggle .egd-side-dock-count-badge {
+  background: var(--egd-primary-strong);
+  color: var(--egd-on-primary);
+}
+/* Prioritize thread title legibility over resting hidden DM badges inside Side-Dock single-line chat headers. */
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-title {
+  flex: 1 1 auto;
+  min-width: min(100%, 140px);
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges {
+  flex: 0 10 auto;
+}
+/* Ensure selected/active canvas drawing shapes keep >= 3:1 WCAG 1.4.11 contrast on Light and Dark woodgrain, and true ellipse curvature. */
+:root.egd-design-virtual .egd-canvas-shape:is(.egd-entity-active, .egd-entity-selected)::after {
+  border: 1.5px dashed var(--egd-primary);
+}
+:root.egd-design-virtual .egd-canvas-shape-ellipse,
+:root.egd-design-virtual .egd-canvas-shape-ellipse:is(.egd-entity-active, .egd-entity-selected)::after {
+  border-radius: 50%;
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */

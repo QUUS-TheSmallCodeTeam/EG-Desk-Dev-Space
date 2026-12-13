@@ -986,4 +986,12 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'File Card search row forces clean wrap before search placeholder can be crushed to "파일 이"');
   assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-file-card \.egdesk-file-search-input\s*\{\s*min-width: 118px !important;/,
     'File Card search input enforces minimum readable placeholder width');
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-codex-message-avatar:not\(\[class\*="egd-profile-avatar-tone-"\]\)\s*\{\s*color: var\(--egd-on-surface\);/,
+    'Default assistant avatar uses --egd-on-surface ink to clear Dark Mode WCAG AA');
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual #egd-side-dock-toggle \.egd-side-dock-count-badge\s*\{\s*background: var\(--egd-primary-strong\);/,
+    'Side-Dock count badge uses strong primary fill for Light/Dark WCAG AA');
+  assert.match(canvasToolsCss, /\.egd-codex-conversation-hud-title\s*\{\s*flex: 1 1 auto;\s*min-width: min\(100%, 140px\);/,
+    'Side-Dock single-line Chat title keeps generous width over hidden resting DM badges');
+  assert.match(canvasToolsCss, /:root\.egd-design-virtual \.egd-canvas-shape:is\(\.egd-entity-active, \.egd-entity-selected\)::after\s*\{\s*border: 1\.5px dashed var\(--egd-primary\);/,
+    'Active/selected canvas shapes render >= 3:1 dashed primary outline in Dark and Light modes');
 });
