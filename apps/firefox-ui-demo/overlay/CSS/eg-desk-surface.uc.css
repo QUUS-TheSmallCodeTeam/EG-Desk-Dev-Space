@@ -37700,9 +37700,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 16px;
   font-weight: 660;
 }
-/* Yield floating canvas design bar whenever Cmd+K search popover or Topbar Resource detail popover is open (prevents right-edge chrome collision). */
+/* Yield floating canvas design bar whenever Cmd+K search popover, Topbar Resource detail popover, or Unified Debug Drawer is open (prevents right-edge chrome collision). */
 :root.egd-design-virtual[data-egd-rail-search-open="true"] #egd-canvas-design-bar,
-:root.egd-design-virtual:has(#egd-resource-detail:not([hidden])) #egd-canvas-design-bar {
+:root.egd-design-virtual:has(#egd-resource-detail:not([hidden])) #egd-canvas-design-bar,
+:root.egd-design-virtual:has(#egd-unified-debug-drawer:not([hidden])) #egd-canvas-design-bar {
   display: none;
 }
 /* Ensure modal store checkboxes (e.g. Dark Portable Export) maintain crisp >= 4:1 UI component contrast without touching focus outline tokens. */
@@ -37794,7 +37795,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   opacity: 1;
 }
 :root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input):not(:focus, :focus-visible),
-:root.egd-design-virtual .egd-settings-card :is(.egd-settings-segment-active, .egd-settings-decision-mode-on, .egd-settings-tab-active):not(:focus-visible) {
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-segment-active, .egd-settings-decision-mode-on, .egd-settings-tab-active):not(:focus-visible),
+:root.egd-design-virtual .egd-settings-card .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger, :disabled, :focus-visible) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-keycast-hud .egd-keycast-chip:not([data-held="true"]) {
@@ -37937,8 +37939,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-resource-detail :is(.egd-resource-utilization-settings-btn, .egd-resource-utilization-action):not(:disabled) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
+/* Ensure Unified Debug Drawer (#egd-unified-debug-drawer) outer boundary and action buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+:root.egd-design-virtual #egd-unified-debug-drawer {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-btn:not(:disabled, :focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+}
 @media (prefers-contrast: more), (forced-colors: active) {
-  :root.egd-design-virtual #egd-desk-rail #egd-resource-detail.egd-resource-detail {
+  :root.egd-design-virtual #egd-desk-rail #egd-resource-detail.egd-resource-detail,
+  :root.egd-design-virtual #egd-unified-debug-drawer {
     border: 2px solid var(--egd-outline);
     box-shadow: none;
   }
