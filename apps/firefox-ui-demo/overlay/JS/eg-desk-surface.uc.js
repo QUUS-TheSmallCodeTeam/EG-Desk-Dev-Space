@@ -41060,6 +41060,44 @@
         retryDelaysMs: [150, 500, 1200, 2500],
       });
       syncSideDockTriggers();
+      const ensureCanvasClearsRestoredSideDock = () => {
+        try {
+          if (!sideDockInstance?.isVisible?.() || typeof safeViewportRect !== 'function') return;
+          if (state.cardFullscreen?.mode === 'focus' || state.surface?.initialBrowserFocus) return;
+          const cards = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card:not(.egd-side-dock-card, .egd-card-fullscreen)'))
+            .filter(node => node.isConnected && !node.hidden && node.getBoundingClientRect().width > 20);
+          if (!cards.length) return;
+          const safe = safeViewportRect({ margin: 16 });
+          let minLeft = Infinity;
+          let maxRight = -Infinity;
+          for (const card of cards) {
+            const r = card.getBoundingClientRect();
+            if (r.left < minLeft) minLeft = r.left;
+            if (r.right > maxRight) maxRight = r.right;
+          }
+          let deltaScreenX = 0;
+          if (minLeft < safe.left) {
+            const neededRight = safe.left - minLeft;
+            const roomRight = Math.max(0, safe.right - maxRight);
+            deltaScreenX = Math.min(neededRight, Math.max(roomRight, neededRight));
+          } else if (maxRight > safe.right) {
+            const neededLeft = maxRight - safe.right;
+            const roomLeft = Math.max(0, minLeft - safe.left);
+            deltaScreenX = -Math.min(neededLeft, roomLeft);
+          }
+          if (Math.abs(deltaScreenX) >= 4 && typeof state.setCanvasViewportTarget === 'function') {
+            const curPan = state.panTarget || state.pan || { x: 0, y: 0 };
+            const curZoom = state.zoomTarget || state.zoom || 1;
+            state.setCanvasViewportTarget({ pan: { x: Math.round(curPan.x + deltaScreenX), y: curPan.y }, zoom: curZoom }, { immediate: true });
+          }
+        } catch {}
+      };
+      if (typeof window?.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => ensureCanvasClearsRestoredSideDock());
+      }
+      if (typeof window?.setTimeout === 'function') {
+        window.setTimeout(() => ensureCanvasClearsRestoredSideDock(), 320);
+      }
       return result;
     } catch {
       return { restored: 0, restoredIds: [], pending: 0 };

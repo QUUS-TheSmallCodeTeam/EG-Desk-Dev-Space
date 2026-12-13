@@ -1005,6 +1005,13 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     searchInput.placeholder = searchLabelText.textContent
   }
 
+  const formatHunkLineSpan = (startLine, lines) => {
+    const count = Array.isArray(lines) ? lines.length : 0
+    if (count <= 0) return `${startLine}번째 줄 (0줄)`
+    if (count === 1) return `${startLine}번째 줄 (1줄)`
+    return `${startLine}~${startLine + count - 1}번째 줄 (${count}줄)`
+  }
+
   function hunkSections(hunks, { before, after, heading }) {
     return hunks.map(hunk => {
       const section = el('section', 'egdesk-file-hunk')
@@ -1075,7 +1082,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (diff.binary) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', '이진 파일은 줄 비교를 보여 주지 않습니다.'))
     else if (diff.tooLarge) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', '파일이 1MB보다 커서 비교를 보여 주지 않습니다.'))
     else if (!diff.hunks.length) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', diff.status === 'renamed' ? '이름만 바뀌었습니다.' : '내용 변경이 없습니다.'))
-    else changeDiffPanel.append(...hunkSections(diff.hunks, { before: '커밋된 내용', after: '지금 내용', heading: hunk => `커밋 ${hunk.baseStartLine}행 ↔ 지금 ${hunk.currentStartLine}행` }))
+    else changeDiffPanel.append(...hunkSections(diff.hunks, { before: '커밋된 내용', after: '지금 내용', heading: hunk => `커밋 ${formatHunkLineSpan(hunk.baseStartLine, hunk.baseLines)} ↔ 지금 ${formatHunkLineSpan(hunk.currentStartLine, hunk.currentLines)}` }))
     if (diff.truncated && !diff.tooLarge) changeDiffPanel.append(el('p', 'egdesk-file-change-truncated', '비교가 길어 앞부분만 보여 줍니다.'))
     changeDiffPanel.hidden = false
     if (activeTab === 'changes') workspace.dataset.changeDiffActive = 'true'
@@ -1344,7 +1351,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       : `${unavailable} 작업사본에 보관된 기준본과 비교하며, 디스크 변경 여부는 이 비교로 알 수 없습니다.`
     const before = live ? live.text : draft.baseText
     let changes = []
-    const renderHunks = hunks => hunkSections(hunks, { before: label, after: '현재 작업사본', heading: hunk => `${label} ${hunk.baseStartLine}행 ↔ 작업사본 ${hunk.currentStartLine}행` })
+    const renderHunks = hunks => hunkSections(hunks, { before: label, after: '현재 작업사본', heading: hunk => `${label} ${formatHunkLineSpan(hunk.baseStartLine, hunk.baseLines)} ↔ 작업사본 ${formatHunkLineSpan(hunk.currentStartLine, hunk.currentLines)}` })
     if (typeof before !== 'string' || before !== draft.text) {
       if (diffView) {
         const file = diffView.fileDiffFromTexts({ path: draft.name || readReceipt?.name || '', oldText: before, newText: draft.text, change: 'update' })
