@@ -20682,13 +20682,22 @@
           projectedRect = { left, top, right: left + width, bottom: top + height, width, height };
         }
       }
+      let effectiveViewportWidth = window.innerWidth;
+      for (const rightObstacleId of ['egd-side-dock', 'egd-canvas-design-bar']) {
+        const obsEl = document.getElementById(rightObstacleId);
+        if (!obsEl || obsEl.hidden) continue;
+        const obsRect = obsEl.getBoundingClientRect?.();
+        if (obsRect && obsRect.width > 0 && obsRect.height > 0 && obsRect.left > window.innerWidth / 2) {
+          effectiveViewportWidth = Math.min(effectiveViewportWidth, obsRect.left);
+        }
+      }
       const nextPan = ambientChromeComputeClearancePan({
         cardRect: projectedRect,
         railRect: document.getElementById('egd-desk-rail')?.getBoundingClientRect?.() || null,
         bagRect: document.getElementById('egd-preset-bag')?.getBoundingClientRect?.() || null,
         dockRect: document.getElementById('egd-dock')?.getBoundingClientRect?.() || null,
         zoomRect: document.getElementById('egd-zoom-indicator')?.getBoundingClientRect?.() || null,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
+        viewport: { width: effectiveViewportWidth, height: window.innerHeight },
         pan: targetPan,
       });
       if (nextPan && typeof state.setCanvasPanTarget === 'function') {
