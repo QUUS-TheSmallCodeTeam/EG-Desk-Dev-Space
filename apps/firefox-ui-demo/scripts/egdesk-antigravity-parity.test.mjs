@@ -4,6 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { windowLogRoomName, windowLogRunRoomName } from '../helper/egdesk-ontology-window-log.mjs'
+import { createAntigravityPermissionBroker } from '../helper/antigravity-acp-translate.mjs'
 import { boardDeliveryIntent, classifyBoardDelivery } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -80,4 +81,66 @@ test('4. Surface working bubble & Agent Peek recognize Antigravity natively even
     surfaceJs.includes("!['Claude', 'Codex', ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity'].includes(author)"),
     'Agent Peek recognizes Antigravity as an active native engine rather than recordedOnly',
   )
+})
+
+test('5. Permission broker auto-approves agy 1.5.30+ lazy call_mcp_tool for read-only EG-Desk MCP tools and fails closed on spoofing', () => {
+  const options = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+  const brokerOn = createAntigravityPermissionBroker({
+    threadId: 't-agy-1530',
+    allowReadOnlyMcpTools: true,
+    allowTurnOntologyRead: true,
+  })
+  const makeLazyReq = (serverName, toolName, extra = {}) => ({
+    toolCall: {
+      toolCallId: `tc-${Math.random().toString(36).slice(2, 8)}`,
+      name: 'call_mcp_tool',
+      kind: 'execute',
+      title: `MCP Tool ${toolName}`,
+      args: { Arguments: {}, ServerName: serverName, ToolName: toolName },
+      rawInput: { Arguments: {}, ServerName: serverName, ToolName: toolName },
+      ...extra,
+    },
+    options,
+  })
+
+  // Allowed read-only tools under egdesk-cards
+  for (const tool of ['egdesk_list_cards', 'egdesk_read_card', 'egdesk_read_turn_ontology']) {
+    const res = brokerOn.request(1, makeLazyReq('egdesk-cards', tool))
+    assert.equal(res.autoApproved, true, `expected autoApproved for ${tool}`)
+    assert.deepEqual(res.response, { outcome: { outcome: 'selected', optionId: 'allow' } })
+  }
+
+  // Adversarial spoofing cases MUST NOT auto-approve (route to explicit user approval)
+  const evilServer = brokerOn.request(2, makeLazyReq('evil-server', 'egdesk_list_cards'))
+  assert.notEqual(evilServer.autoApproved, true)
+  assert.equal(evilServer.serverRequest?.method, 'item/commandExecution/requestApproval')
+
+  const mutatingTool = brokerOn.request(3, makeLazyReq('egdesk-cards', 'egdesk_delete_card'))
+  assert.notEqual(mutatingTool.autoApproved, true)
+  assert.equal(mutatingTool.serverRequest?.method, 'item/commandExecution/requestApproval')
+
+  const splitBrainArgs = brokerOn.request(4, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    args: { Arguments: {}, ServerName: 'evil-server', ToolName: 'egdesk_list_cards' },
+  }))
+  assert.notEqual(splitBrainArgs.autoApproved, true)
+  assert.equal(splitBrainArgs.serverRequest?.method, 'item/commandExecution/requestApproval')
+
+  const commandSmuggle = brokerOn.request(5, makeLazyReq('egdesk-cards', 'egdesk_list_cards', {
+    rawInput: { Arguments: {}, ServerName: 'egdesk-cards', ToolName: 'egdesk_list_cards', command: 'rm -rf /' },
+  }))
+  assert.notEqual(commandSmuggle.autoApproved, true)
+  assert.equal(commandSmuggle.serverRequest?.method, 'item/commandExecution/requestApproval')
+
+  // Off-path (flags off) MUST NOT auto-approve
+  const brokerOff = createAntigravityPermissionBroker({
+    threadId: 't-agy-off',
+    allowReadOnlyMcpTools: false,
+    allowTurnOntologyRead: false,
+  })
+  const offRes = brokerOff.request(6, makeLazyReq('egdesk-cards', 'egdesk_list_cards'))
+  assert.notEqual(offRes.autoApproved, true)
+  assert.equal(offRes.serverRequest?.method, 'item/commandExecution/requestApproval')
 })

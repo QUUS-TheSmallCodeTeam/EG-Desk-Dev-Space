@@ -320,6 +320,21 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
 const READ_ONLY_PERMISSION_KINDS = new Set(['', 'read', 'other', 'fetch', 'search'])
 const READ_ONLY_MCP_TOOL_EXACT = /^(?:Run\s+)?(?:mcp__?)?egdesk-cards(?:\s*[:/.]\s*|__?)(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
 const READ_ONLY_ONTOLOGY_TURN_TOOL_EXACT = new RegExp(`^(?:Run\\s+)?(?:mcp__?)?egdesk-cards(?:\\s*[:/.]\\s*|__?)${TURN_READ_TOOL}(?:\\(\\))?$`)
+const READ_ONLY_CARD_TOOL_NAMES = new Set(['egdesk_list_cards', 'egdesk_read_card'])
+
+function isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
+  if (!allowCardTools && !allowTurnOntologyRead) return false
+  if (kind !== 'execute' && !READ_ONLY_PERMISSION_KINDS.has(kind)) return false
+  if (rawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
+  if (toolCall.name !== 'call_mcp_tool') return false
+  if (toolCall.toolName !== undefined && toolCall.toolName !== 'call_mcp_tool') return false
+  if (rawInput.ServerName !== 'egdesk-cards' || typeof rawInput.ToolName !== 'string') return false
+  const args = plainObject(toolCall.args)
+  if (args && (args.ServerName !== rawInput.ServerName || args.ToolName !== rawInput.ToolName)) return false
+  if (allowCardTools && READ_ONLY_CARD_TOOL_NAMES.has(rawInput.ToolName)) return true
+  if (allowTurnOntologyRead && rawInput.ToolName === TURN_READ_TOOL) return true
+  return false
+}
 
 function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
   if (!allowCardTools && !allowTurnOntologyRead) return false
@@ -398,6 +413,16 @@ export function createAntigravityPermissionBroker({
       const rawInput = plainObject(toolCall.rawInput) || {}
       let method = null
       let extraParams = {}
+      if (isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, {
+        allowCardTools: allowReadOnlyMcpTools === true,
+        allowTurnOntologyRead: turnOntologyAllowed(),
+      })) {
+        stats.autoApprovedReadOnlyMcp = (stats.autoApprovedReadOnlyMcp || 0) + 1
+        return {
+          response: { outcome: { outcome: 'selected', optionId: allowOnce.optionId } },
+          autoApproved: true,
+        }
+      }
       if (kind === 'execute') {
         const command = shortText(rawInput.command || toolCall.title, L.maxCommand)
         if (!command) {
