@@ -166,6 +166,11 @@ export function createStorylineController({
       autoPinnedOpenFrameIds.clear();
       return;
     }
+    for (const fid of Array.from(autoPinnedOpenFrameIds)) {
+      if (keepFrameId && fid === keepFrameId) continue;
+      try { frames.togglePinOpen?.(fid, false); } catch {}
+      autoPinnedOpenFrameIds.delete(fid);
+    }
     for (const fid of Array.from(autoUnfoldedFrameIds)) {
       if (keepFrameId && fid === keepFrameId) continue;
       const frame = frames.getFrame?.(fid);
@@ -174,11 +179,6 @@ export function createStorylineController({
         try { frames.toggleCollapse?.(fid, true); } catch {}
       }
       autoUnfoldedFrameIds.delete(fid);
-    }
-    for (const fid of Array.from(autoPinnedOpenFrameIds)) {
-      if (keepFrameId && fid === keepFrameId) continue;
-      try { frames.togglePinOpen?.(fid, false); } catch {}
-      autoPinnedOpenFrameIds.delete(fid);
     }
   }
 

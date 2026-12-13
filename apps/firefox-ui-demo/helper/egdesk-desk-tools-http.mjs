@@ -47,7 +47,7 @@ function cleanSafeId(raw, maxLen = 64) {
   if (typeof raw !== 'string') return ''
   const trimmed = raw.trim()
   if (!trimmed) return ''
-  return trimmed.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, maxLen)
+  return trimmed.replace(/[^A-Za-z0-9\uAC00-\uD7A3_.:-]/g, '').slice(0, maxLen)
 }
 
 function stripDangerousKeysDeep(val, depth = 0) {
@@ -206,9 +206,12 @@ export function validateDeskArrangePayload(body) {
       if (!isPlainObject(raw)) continue
       const action = ALLOWED_FRAME_ACTIONS.has(raw.action) ? raw.action : 'create'
       const item = { action }
-      if (typeof raw.subjectId === 'string' && raw.subjectId.trim()) item.subjectId = cleanSafeId(raw.subjectId, 96)
-      if (typeof raw.frameId === 'string' && raw.frameId.trim()) item.frameId = cleanSafeId(raw.frameId, 96)
-      if (typeof raw.cardId === 'string' && raw.cardId.trim()) item.cardId = cleanSafeId(raw.cardId, 96)
+      const subjectId = cleanSafeId(raw.subjectId || '', 96)
+      const frameId = cleanSafeId(raw.frameId || '', 96)
+      const cardId = cleanSafeId(raw.cardId || '', 96)
+      if (subjectId) item.subjectId = subjectId
+      if (frameId) item.frameId = frameId
+      if (cardId) item.cardId = cardId
       if (typeof raw.label === 'string' && raw.label.trim()) item.label = cleanText(raw.label, 80)
       if (Array.isArray(raw.cardIds)) {
         item.cardIds = raw.cardIds

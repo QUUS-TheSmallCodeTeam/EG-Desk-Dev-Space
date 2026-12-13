@@ -17,8 +17,10 @@ import {
 } from '../overlay/resources/EGDeskVisualWidgets.sys.mjs';
 import {
   createDeskToolsHttpHandler,
+  validateDeskArrangePayload,
   validateDeskConnectPayload,
   validateDeskAnnotatePayload,
+  validateDeskChoreographPayload,
 } from '../helper/egdesk-desk-tools-http.mjs';
 
 function createFakeDom() {
@@ -530,4 +532,29 @@ test('Staff Audit P1-1, P1-2, P1-4 & P2-4: quiet restoreFrame with canonical sub
   assert.match(jsSrc, /const syncMemoTethers = \(\) =>/);
   assert.match(jsSrc, /if \(ev\.target\?\.closest\?\.\('button, input, a'\)\) return;\s*\n\s*if \(state\.canvasConnectors\?\.isConnectMode\?\.\(\)\) return;/);
   assert.match(jsSrc, /ev\.which === 229 \|\| ev\.key === 'Process'/);
+  assert.match(jsSrc, /if \(Number\.isFinite\(geometry\.zIndex\) && geometry\.zIndex > 0\)/);
+
+  // Staff Re-Audit P1-1: Korean Hangul Entity Frame IDs MUST survive cleanSafeId intact while XSS chars are stripped
+  const krArrange = validateDeskArrangePayload({
+    frames: [{ action: 'collapse', frameId: 'eframe:법인카드-정산', subjectId: 'subject:결재-승인' }],
+  });
+  assert.equal(krArrange.ok, true);
+  assert.equal(krArrange.payload.frames[0].frameId, 'eframe:법인카드-정산');
+  assert.equal(krArrange.payload.frames[0].subjectId, 'subject:결재-승인');
+
+  const krConnect = validateDeskConnectPayload({
+    from: { kind: 'frame', id: 'eframe:법인카드-정산' },
+    to: { kind: 'frame', id: 'eframe:결재-승인' },
+    label: '정산 전달',
+  });
+  assert.equal(krConnect.ok, true);
+  assert.equal(krConnect.payload.from.id, 'eframe:법인카드-정산');
+  assert.equal(krConnect.payload.to.id, 'eframe:결재-승인');
+
+  const krChoreo = validateDeskChoreographPayload({
+    title: '한글 프레임 투어',
+    steps: [{ targetId: 'eframe:법인카드-정산<script>', targetKind: 'frame', zoom: 'meso', caption: '1단계' }],
+  });
+  assert.equal(krChoreo.ok, true);
+  assert.equal(krChoreo.payload.steps[0].targetId, 'eframe:법인카드-정산script');
 });

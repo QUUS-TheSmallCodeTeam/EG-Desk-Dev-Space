@@ -8709,9 +8709,10 @@
     if (Number.isFinite(geometry.y)) entity.style.top = Math.round(geometry.y) + 'px';
     if (Number.isFinite(geometry.width)) entity.style.width = Math.max(12, Math.round(geometry.width)) + 'px';
     if (Number.isFinite(geometry.height)) entity.style.height = Math.max(12, Math.round(geometry.height)) + 'px';
-    if (Number.isFinite(geometry.zIndex)) {
-      entity.style.zIndex = String(Math.round(geometry.zIndex));
-      cardZ = Math.max(cardZ, Math.round(geometry.zIndex));
+    if (Number.isFinite(geometry.zIndex) && geometry.zIndex > 0) {
+      const z = Math.round(geometry.zIndex);
+      entity.style.zIndex = String(Math.max(10, z));
+      cardZ = Math.max(cardZ, z);
     }
   }
 
@@ -10187,7 +10188,7 @@
     }
     const titleHeightOpt = projection.jointAccess && jointDesk?.structure.is(projection)
       ? { titleHeight: 82 }
-      : (hasEntityFrame ? { titleHeight: 74 } : {});
+      : {};
     const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset, ...titleHeightOpt });
     Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     if(projection.jointAccess&&jointDesk)jointDesk.structure.draw(projection);
@@ -10911,7 +10912,6 @@
       }
       const saved = SurfaceState.boardRegionRect(savedRects, {
         fallback: { x: 0, y: 0 },
-        ...(savedFrames.length ? { titleHeight: 74 } : {}),
       });
       const spot = SurfaceState.placeCanvasView({ size: saved, safe: safeViewportWorldRect(), occupied, gap: 24 });
       projection.offset = { x: spot.x - saved.x, y: spot.y - saved.y };
@@ -14183,6 +14183,11 @@
     if (bagRect?.width > 0) left = Math.max(left, bagRect.right + margin);
     if (options.avoidHud !== false && hud && !hud.classList.contains('egd-hud-hidden')) {
       right = Math.min(right, hud.getBoundingClientRect().left - margin);
+    }
+    const designBar = document.getElementById('egd-canvas-design-bar');
+    if (options.avoidDesignBar !== false && designBar && !designBar.hidden) {
+      const dbRect = designBar.getBoundingClientRect?.();
+      if (dbRect?.width > 0) right = Math.min(right, dbRect.left - margin);
     }
     if (options.avoidSideDock !== false && typeof sideDockReservedInsetsNow === 'function') {
       const insets = sideDockReservedInsetsNow();
@@ -45465,7 +45470,7 @@
       toolbar: true,
       minWidth: frame.width, minHeight: frame.height, activate: !options.restore && options.keepFocus !== true,
       createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
-      style: { left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px` },
+      style: { left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px`, zIndex: String(++cardZ) },
     });
     const root = shell.root;
     root._memoRecord = memo;
@@ -55341,18 +55346,24 @@
       const cards = Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
         .filter(card => card.isConnected && !card.hidden && card.getClientRects().length
           && window.getComputedStyle(card).visibility === 'visible');
+      const rects = cards.map(persistentEntityGeometry);
+      for (const frame of (state.entityFrames?.listFrames?.() || [])) {
+        if (!frame?.bounds) continue;
+        rects.push(frame.collapsed && frame.collapsedSize
+          ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
+          : frame.bounds);
+      }
+      if (typeof document !== 'undefined') {
+        for (const proj of Object.values(state.boards?.projections || {})) {
+          const regionEl = proj?.id ? document.getElementById(proj.id) : null;
+          if (regionEl && !regionEl.hidden) rects.push(persistentEntityGeometry(regionEl));
+        }
+      }
       state.rememberCanvasReturnView?.();
-      if (!cards.length) {
+      if (!rects.length) {
         setCanvasViewportTarget({ pan: { x: 0, y: 0 }, zoom: 1 });
         recordChange();
         return;
-      }
-      const rects = cards.map(persistentEntityGeometry);
-      for (const frame of (state.entityFrames?.listFrames?.() || [])) {
-        if (frame?.bounds) rects.push(frame.bounds);
-      }
-      for (const proj of Object.values(state.boards?.projections || {})) {
-        if (proj?.regionEl && !proj.regionEl.hidden) rects.push(persistentEntityGeometry(proj.regionEl));
       }
       const left = Math.min(...rects.map(rect => rect.x));
       const top = Math.min(...rects.map(rect => rect.y));
