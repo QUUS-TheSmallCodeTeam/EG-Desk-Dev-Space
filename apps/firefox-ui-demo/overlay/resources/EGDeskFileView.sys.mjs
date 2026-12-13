@@ -1006,10 +1006,11 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   }
 
   const formatHunkLineSpan = (startLine, lines) => {
+    const start = Number.isFinite(Number(startLine)) ? Math.max(1, Math.trunc(Number(startLine))) : 1
     const count = Array.isArray(lines) ? lines.length : 0
-    if (count <= 0) return `${startLine}번째 줄 (0줄)`
-    if (count === 1) return `${startLine}번째 줄 (1줄)`
-    return `${startLine}~${startLine + count - 1}번째 줄 (${count}줄)`
+    if (count <= 0) return `${start}번째 줄 (0줄)`
+    if (count === 1) return `${start}번째 줄 (1줄)`
+    return `${start}~${start + count - 1}번째 줄 (${count}줄)`
   }
 
   function hunkSections(hunks, { before, after, heading }) {

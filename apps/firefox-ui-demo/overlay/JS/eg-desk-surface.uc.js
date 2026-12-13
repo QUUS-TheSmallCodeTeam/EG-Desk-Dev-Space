@@ -41075,12 +41075,11 @@
             if (r.left < minLeft) minLeft = r.left;
             if (r.right > maxRight) maxRight = r.right;
           }
+          const dockSide = typeof sideDockInstance?.getSide === 'function' ? sideDockInstance.getSide() : 'right';
           let deltaScreenX = 0;
-          if (minLeft < safe.left) {
-            const neededRight = safe.left - minLeft;
-            const roomRight = Math.max(0, safe.right - maxRight);
-            deltaScreenX = Math.min(neededRight, Math.max(roomRight, neededRight));
-          } else if (maxRight > safe.right) {
+          if (dockSide === 'left' && minLeft < safe.left) {
+            deltaScreenX = safe.left - minLeft;
+          } else if (dockSide !== 'left' && maxRight > safe.right) {
             const neededLeft = maxRight - safe.right;
             const roomLeft = Math.max(0, minLeft - safe.left);
             deltaScreenX = -Math.min(neededLeft, roomLeft);
