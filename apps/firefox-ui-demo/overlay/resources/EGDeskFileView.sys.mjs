@@ -453,6 +453,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   reviewPanel.setAttribute('aria-label', '변경 비교')
   const changeDiffPanel = el('section', 'egdesk-file-change-diff')
   changeDiffPanel.hidden = true
+  changeDiffPanel.dataset.diffView = 'git'
   changeDiffPanel.setAttribute('aria-label', '커밋 안 한 변경 보기')
   const checkPanel = el('section', 'egdesk-file-check-result')
   layout(checkPanel, 'flex: 0 0 auto; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere;')
@@ -950,7 +951,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
     tree.replaceChildren()
     searchResults.replaceChildren()
-    changeList.replaceChildren(); changesSummary.textContent = ''; changeDiffPanel.hidden = true
+    changeList.replaceChildren(); changesSummary.textContent = ''; changeDiffPanel.hidden = true; delete workspace.dataset.changeDiffActive
     if (!preserveDraft) { setTitle(rootHandle.name || '연결된 폴더'); setEditable(false); viewer.textContent = '트리에서 파일을 선택하세요.' }
     await appendDirectory(rootHandle.directoryId, tree, 0, treeGeneration, '', scope ? { generation, rootId: rootHandle.rootId, scope } : null)
     if (openCurrent(generation, rootHandle.rootId, scope)) {
@@ -976,7 +977,20 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     }
     tree.hidden = activeTab !== 'files'
     changesPanel.hidden = activeTab !== 'changes'
-    if (activeTab === 'changes') act(refreshChanges)
+    if (activeTab === 'files') {
+      if (!changeDiffPanel.hidden) {
+        changeDiffPanel.hidden = true
+        for (const prev of changeList.querySelectorAll('.egdesk-file-change-row[aria-current="true"]')) {
+          prev.removeAttribute('aria-current')
+        }
+        if (draft) announce(draft.name || draft.relativePath || '파일')
+      }
+      delete workspace.dataset.changeDiffActive
+      try { workspace.scrollTop = 0 } catch {}
+    } else if (activeTab === 'changes') {
+      if (!changeDiffPanel.hidden) workspace.dataset.changeDiffActive = 'true'
+      act(refreshChanges)
+    }
   }
 
   function setSearchMode(mode) {
@@ -999,7 +1013,10 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       baseText.setAttribute('aria-label', before)
       const currentText = el('pre', 'egdesk-file-hunk-after', hunk.currentLines.join('\n'))
       currentText.setAttribute('aria-label', after)
-      section.append(baseText, currentText)
+      if (hunk.baseLines.length) section.append(el('div', 'egd-hunk-band egd-hunk-band-del', `− ${before}`))
+      section.append(baseText)
+      if (hunk.currentLines.length) section.append(el('div', 'egd-hunk-band egd-hunk-band-add', `+ ${after}`))
+      section.append(currentText)
       return section
     })
   }
@@ -1061,6 +1078,9 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     else changeDiffPanel.append(...hunkSections(diff.hunks, { before: '커밋된 내용', after: '지금 내용', heading: hunk => `커밋 ${hunk.baseStartLine}행 ↔ 지금 ${hunk.currentStartLine}행` }))
     if (diff.truncated && !diff.tooLarge) changeDiffPanel.append(el('p', 'egdesk-file-change-truncated', '비교가 길어 앞부분만 보여 줍니다.'))
     changeDiffPanel.hidden = false
+    if (activeTab === 'changes') workspace.dataset.changeDiffActive = 'true'
+    else delete workspace.dataset.changeDiffActive
+    try { workspace.scrollTop = 0 } catch {}
     try { changeDiffPanel.scrollIntoView?.({ block: 'start' }) } catch {}
     announce(`변경 보기 · ${diff.relativePath}`)
   }
@@ -1206,6 +1226,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     hideDiskCheckConfirmation()
     checkPanel.hidden = true
     if (!keepChangeDiff) changeDiffPanel.hidden = true
+    delete workspace.dataset.changeDiffActive
+    try { workspace.scrollTop = 0 } catch {}
     if (read.kind === 'text') {
       draft = nextDraft
       draftsByFile.set(fileId, draft)

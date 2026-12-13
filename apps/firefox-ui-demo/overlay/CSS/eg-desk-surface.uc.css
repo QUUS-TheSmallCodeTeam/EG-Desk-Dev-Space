@@ -38457,6 +38457,24 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-loop-used-chip:not(.egd-ontology-loop-used-chip-active, :focus-visible) {
   border-color: color-mix(in srgb, var(--egdv-onto-on-surface-variant) 82%, var(--egdv-onto-surface-elevated));
 }
+:root.egd-design-virtual .egd-file-card .egdesk-file-workspace {
+  scrollbar-color: var(--egd-on-surface-variant) transparent;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-workspace[data-change-diff-active="true"] > :not([data-diff-view="git"]) {
+  display: none;
+}
+:root.egd-design-virtual .egd-file-card .egd-hunk-band {
+  margin: 6px 0 2px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+:root.egd-design-virtual .egd-file-card .egd-hunk-band-del {
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual .egd-file-card .egd-hunk-band-add {
+  color: var(--egd-primary-strong);
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
