@@ -38259,6 +38259,24 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   grid-template-columns: 4ch minmax(0, 1fr) 4ch minmax(0, 1fr);
   padding-inline: 4px 8px;
 }
+/* Ensure disabled Settings controls (e.g. file-backed '키 변경'), Settings bottom scroll clearance, Agent Peek action chips, and Entity Frame header buttons ('기억'/'접기') maintain crisp >= 3:1 WCAG 1.4.11 boundaries. */
+:root.egd-design-virtual .egd-settings-card .egd-settings-btn:disabled:not(:focus-visible),
+:root.egd-design-virtual .egd-settings-card .egd-settings-btn-primary:disabled:not(:focus-visible) {
+  border-width: 1.5px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-settings-card .egd-settings-content {
+  padding-bottom: 28px;
+}
+:root.egd-design-virtual .egd-codex-agent-peek .egd-codex-chip:not(:focus-visible) {
+  border-width: 1.5px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-entity-frame :is(.egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn):not(:focus-visible) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
