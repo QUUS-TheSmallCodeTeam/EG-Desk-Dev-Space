@@ -37489,7 +37489,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* Storyline active target highlight & Entity Frame pin-open clarity + AA muted contrast polish. */
 :root.egd-design-virtual #egd-canvas-layer[data-desk-connecting="true"] > #egd-canvas-connectors-layer {
-  z-index: 40010;
+  z-index: 59990;
 }
 :root.egd-design-virtual #egd-canvas-viewport #egd-canvas-layer[data-desk-connecting="true"] :is(.egd-canvas-card, .egd-entity-frame).egd-desk-connect-target[data-connect-target="true"] {
   outline: calc(3.5px / var(--egd-camera-zoom, 1)) dashed var(--egd-primary);

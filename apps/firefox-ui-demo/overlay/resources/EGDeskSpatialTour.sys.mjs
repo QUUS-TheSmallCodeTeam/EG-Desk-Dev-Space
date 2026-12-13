@@ -394,6 +394,7 @@ export function createStorylineController({
       reducedMotion: isReducedMotion,
     });
     if (isReducedMotion || !arc || arc.durationMs <= 0) {
+      arcPlayer.cancel();
       applyCamera(goalCamera);
     } else {
       arcPlayer.play(arc);

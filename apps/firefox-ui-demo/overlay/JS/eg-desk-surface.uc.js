@@ -15807,10 +15807,22 @@
     const rect = persistentEntityGeometry(node);
     if (typeof ontologyFitCardWidthToViewport === 'function' && ontologyFitCardWidthToViewport(node)) rect.width = persistentEntityGeometry(node).width; // EGDESK_ONTOLOGY_HUMAN_MAP (default on)
     const safe = safeViewportRect();
+    let navSafe = safe;
+    const minimapEl = document.getElementById?.('egd-desk-minimap');
+    if (minimapEl && !minimapEl.hidden && typeof minimapEl.getBoundingClientRect === 'function') {
+      const mmRect = minimapEl.getBoundingClientRect();
+      if (mmRect && mmRect.width > 0 && mmRect.height > 0 && mmRect.left > safe.left + 260) {
+        const nextRight = Math.min(safe.right, Math.floor(mmRect.left - 16));
+        const nextWidth = nextRight - safe.left;
+        if (nextWidth >= 260) {
+          navSafe = { ...safe, right: nextRight, width: nextWidth };
+        }
+      }
+    }
     const currentZoom = state.zoomTarget || state.zoom || 1;
     // Do not change zoom: semantic zoom can otherwise transfer keyboard focus
     // out of a currently active View during a pointer-only navigation.
-    const pan = SurfaceState.revealRectPan(rect, safe, { pan: state.panTarget, zoom: currentZoom });
+    const pan = SurfaceState.revealRectPan(rect, navSafe, { pan: state.panTarget, zoom: currentZoom });
     if (pan && typeof state.setCanvasPanTarget === 'function'
         && (pan.x !== state.panTarget.x || pan.y !== state.panTarget.y)) {
       state.rememberCanvasReturnView?.();
@@ -61601,7 +61613,9 @@
           state.spatialStorylineBoardId = null;
         }
       },
-      reducedMotion: () => document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce',
+      reducedMotion: () => (typeof prefersReducedMotion === 'function'
+        ? prefersReducedMotion()
+        : document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce'),
     });
 
     state.spatialStoryline = spatialStorylineInstance;

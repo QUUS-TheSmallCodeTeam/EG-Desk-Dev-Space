@@ -690,10 +690,11 @@ export function createCanvasConnectorController({
     let hoveredTarget = null;
 
     canvasLayer?.setAttribute?.('data-desk-connecting', 'true');
-    if (svgEl?.style) svgEl.style.zIndex = '40010';
+    if (svgEl?.style) svgEl.style.zIndex = '59990';
 
     const ensureSvgCovers = (p1, p2) => {
       if (!svgEl) return;
+      if (!p1 || !p2 || !Number.isFinite(p1.x) || !Number.isFinite(p1.y) || !Number.isFinite(p2.x) || !Number.isFinite(p2.y)) return;
       const curVb = String(svgEl.getAttribute?.('viewBox') || '').trim().split(/\s+/).map(Number);
       let vx = curVb.length === 4 && Number.isFinite(curVb[0]) ? curVb[0] : 0;
       let vy = curVb.length === 4 && Number.isFinite(curVb[1]) ? curVb[1] : 0;
