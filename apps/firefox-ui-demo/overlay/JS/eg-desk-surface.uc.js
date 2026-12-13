@@ -40978,6 +40978,11 @@
         sideDockOffsetPx: rightInset,
         leftOffsetPx: leftInset,
       });
+      if (inFocus && focusCardSwitcherInstance.menuEl?.style) {
+        focusCardSwitcherInstance.menuEl.style.left = `calc(${leftInset}px + (100vw - ${leftInset + rightInset}px) / 2)`;
+        focusCardSwitcherInstance.menuEl.style.right = 'auto';
+        focusCardSwitcherInstance.menuEl.style.transform = 'translateX(-50%)';
+      }
     }
     if (focusSplitControlsInstance) {
       const split = inFocus ? state.cardFullscreen?.split || null : null;
@@ -40990,6 +40995,11 @@
         rightOffsetPx: rightInset,
         leftOffsetPx: leftInset,
       });
+      if (inFocus && focusSplitControlsInstance.menuEl?.style) {
+        focusSplitControlsInstance.menuEl.style.left = `calc(${leftInset}px + (100vw - ${leftInset + rightInset}px) / 2)`;
+        focusSplitControlsInstance.menuEl.style.right = 'auto';
+        focusSplitControlsInstance.menuEl.style.transform = 'translateX(-50%)';
+      }
     }
   }
 

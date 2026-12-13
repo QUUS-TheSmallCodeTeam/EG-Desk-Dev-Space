@@ -38647,7 +38647,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-focus-capsule#egd-focus-capsule {
-  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+  border: 2px solid var(--egd-on-surface-variant);
+  opacity: 1;
+}
+:root.egd-design-virtual #egd-focus-switcher-menu .egd-focus-switcher-item[aria-current="true"] {
+  border: 2px solid var(--egd-primary);
+  box-shadow: inset 3px 0 0 var(--egd-primary);
+}
+:root.egd-design-virtual :is(#egd-focus-split-menu, #egd-focus-switcher-menu) :is(.egd-focus-switcher-item, .egd-focus-menu-item)[data-active="true"]:not([aria-current="true"], :focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-codex-thread-menu .egd-codex-thread-menu-item-active {
+  border: 2px solid var(--egd-primary);
+  box-shadow: inset 3px 0 0 var(--egd-primary);
 }
 :root.egd-design-virtual #egd-chat-return#egd-chat-return {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
