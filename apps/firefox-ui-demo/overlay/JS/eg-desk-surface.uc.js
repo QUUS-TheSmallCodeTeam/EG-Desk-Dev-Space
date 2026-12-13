@@ -60081,6 +60081,7 @@
       },
       onFrameMove: () => {
         state.refreshSemanticProjections?.();
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
         refreshDeskMinimap?.();
         if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
           scheduleSpatialBriefCardEdgesRefresh();
@@ -60291,6 +60292,8 @@
       moveFrameWithCards: (frameId, dx, dy, opts) => {
         const res = store.moveFrameWithCards(frameId, dx, dy, opts);
         controller.syncAll();
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+        try { refreshDeskMinimap?.(); } catch {}
         return res;
       },
       setConceptLinks: (links) => controller.setConceptLinks(links),

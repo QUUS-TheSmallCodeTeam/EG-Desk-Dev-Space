@@ -607,6 +607,7 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.match(jsSrc, /if \(card\.classList\?\.contains\?\.\('egd-card-collapsed'\) && !card\.classList\?\.contains\?\.\('egd-card-fullscreen'\)\)/);
   assert.match(jsSrc, /try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
   assert.match(jsSrc, /setConnectMode: \(active\) => \{\s*\n\s*const res = controller\.setConnectMode\(active\);\s*\n\s*try \{ state\.canvasDesignBar\?\.sync\?\.\(\); \} catch \{\}/);
+  assert.match(jsSrc, /moveFrameWithCards: \(frameId, dx, dy, opts\) => \{\s*\n\s*const res = store\.moveFrameWithCards\(frameId, dx, dy, opts\);\s*\n\s*controller\.syncAll\(\);\s*\n\s*try \{ state\.canvasConnectors\?\.syncAll\?\.\(\); \} catch \{\}/);
   assert.match(canvasToolsCss, /\.egd-terminal-card:not\(\.egd-card-fullscreen, \.egd-card-collapsed, \.egd-side-dock-card\) \{\s*\n\s*overflow: visible;/);
 
   // Verify Macro-Fold hides redundant pinOpenBtn while collapseBtn shows '펼치기'
