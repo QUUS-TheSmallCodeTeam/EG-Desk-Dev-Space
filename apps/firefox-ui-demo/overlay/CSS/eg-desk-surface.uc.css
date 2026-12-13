@@ -37988,8 +37988,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* Ensure Side-Dock/Chat composer border, floating Board/Desk menus, Board Notices, and active Design Bar buttons clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
 :root.egd-design-virtual .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row:not(:focus-within),
-:root.egd-design-virtual :is(.egd-board-menu, #egd-board-notice#egd-board-notice) {
+:root.egd-design-virtual :is(.egd-board-menu, #egd-board-notice#egd-board-notice, .egd-codex-engine-panel) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-codex-engine-panel {
+  border-width: 1.5px;
+}
+:root.egd-design-virtual .egd-codex-engine-panel .egd-codex-engine-choice:not(.egd-codex-engine-choice-selected, :focus-visible) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-canvas-design-bar .egd-design-bar-btn.egd-design-tool-active {
   border-color: var(--egd-primary);
