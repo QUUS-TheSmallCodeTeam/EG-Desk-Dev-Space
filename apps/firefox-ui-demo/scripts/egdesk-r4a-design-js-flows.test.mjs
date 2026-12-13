@@ -849,6 +849,43 @@ test('Fix 5: Entity Frame promotion and card adoption respect safe left-rail ins
   assert.equal(promotedWithCard.created, true);
   assert.equal(promotedWithCard.frame.bounds.x, 112, 'promoted frame with initial cards clamps cleanly to x >= 112');
   assert.equal(cardRects.get('card-memo-left').x, 136, 'initial bound card shifts right in lockstep (+76px -> 136px)');
+
+  // Multi-frame desk_arrange regression: when skipLeftNudge: true is passed for explicitly placed cards,
+  // a panned viewport (getSafeMinLeft returning +972) must NOT teleport left-side cards into neighboring frames!
+  const wideCardRects = new Map([
+    ['card-left-1', { x: 50, y: 820, width: 415, height: 290 }],
+    ['card-left-2', { x: 490, y: 820, width: 680, height: 470 }],
+  ]);
+  const pannedStore = createEntityFrameStore({
+    getSafeMinLeft: () => 972,
+    getCardRect: (id) => wideCardRects.get(id) || null,
+    setCardPosition: (id, x, y) => {
+      const cur = wideCardRects.get(id);
+      if (cur) wideCardRects.set(id, { ...cur, x, y });
+    },
+  });
+  const arrangedFrame = pannedStore.promoteSubjectToFrame({
+    subjectId: 'subj-arranged-left',
+    label: '현장 지원 및 기억',
+    cardIds: ['card-left-1', 'card-left-2'],
+    skipLeftNudge: true,
+  });
+  assert.equal(arrangedFrame.created, true);
+  assert.equal(wideCardRects.get('card-left-1').x, 50, 'skipLeftNudge preserves exact placed world x without teleporting');
+  assert.equal(wideCardRects.get('card-left-2').x, 490, 'skipLeftNudge preserves exact peer world x without colliding into right-side cards');
+  assert.equal(arrangedFrame.frame.bounds.x, 26, 'frame wraps placed cards in place (50 - 24 pad = 26)');
+
+  // Verify surface executeDeskToolCommand('arrange') forwards skipLeftNudge + skipCameraGlide to promoteSubject
+  assert.match(
+    SURFACE_JS,
+    /state\.entityFrames\.promoteSubject\?\.\(\{[\s\S]{0,260}skipLeftNudge:\s*validCardIds\.length > 0,\s*skipCameraGlide:\s*true,/,
+    'desk_arrange passes skipLeftNudge & skipCameraGlide so batch frame creation neither hijacks camera nor teleports frames',
+  );
+  assert.match(
+    SURFACE_JS,
+    /if\s*\(detail\.skipCameraGlide !== true && result\?\.frame\?\.bounds\)\s*\{\s*glideCameraWithPreziArc/,
+    'promoteEntityFrameFromDetail honors skipCameraGlide opt-out',
+  );
 });
 
 // ============================================================================

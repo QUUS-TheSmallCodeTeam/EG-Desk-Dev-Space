@@ -43035,6 +43035,8 @@
             subjectId: safeSubjectId,
             label: fOp.label || '작업 묶음',
             cardIds: validCardIds,
+            skipLeftNudge: validCardIds.length > 0,
+            skipCameraGlide: true,
           });
           const frameId = created?.frame?.frameId || created?.frameId || created?.id || null;
           if (frameId) touchedFrames.push(frameId);
@@ -60118,6 +60120,7 @@
       bounds: detail.bounds || null,
       frameId: detail.frameId || null,
       colorTone: detail.colorTone || null,
+      skipLeftNudge: detail.skipLeftNudge === true,
     });
     if (visualPromotion && result?.frame) syncGraphFrameLinks(detail.subjectEdges, result.frame);
     controller.syncAll();
@@ -60127,7 +60130,7 @@
     if (result?.frame?.frameId) {
       try { controller.setPreziActive?.(result.frame.frameId, { durationMs: 2400 }); } catch {}
     }
-    if (result?.frame?.bounds) {
+    if (detail.skipCameraGlide !== true && result?.frame?.bounds) {
       glideCameraWithPreziArc(result.frame.bounds, { paddingPx: 64, maxZoom: 1.05 });
     }
     return result ? { ...result, autoMatchedCardIds } : result;
