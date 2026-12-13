@@ -38035,8 +38035,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1.5px solid var(--egd-on-surface-variant);
   box-shadow: none;
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-prov-actions > .egd-ontology-loop-talk-actions {
-  padding-top: 0;
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-prov-actions:has(> .egd-ontology-loop-talk-actions) > button:is(.egd-ontology-human-prov-copy, .egd-ontology-human-log-btn) {
+  margin-top: 8px;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human:not([data-resource-timeline-active="true"]) button.egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]) {
   border: 1.5px solid var(--egd-primary);
