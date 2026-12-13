@@ -8294,7 +8294,7 @@
     stop: [['rect', { x: '5', y: '5', width: '14', height: '14', rx: '1.5' }]],
     home: [['path', { d: 'm3 11 9-8 9 8M5 10v11h14V10m-10 11v-7h6v7' }]],
     duplicate: [['rect', { x: '8', y: '8', width: '12', height: '12', rx: '1' }], ['path', { d: 'M16 8V4H4v12h4' }]],
-    menu: [['circle', { cx: '5', cy: '12', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '12', cy: '12', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '19', cy: '12', r: '1.4', fill: 'currentColor', stroke: 'none' }]],
+    menu: [['circle', { cx: '5', cy: '12', r: '1.8', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '12', cy: '12', r: '1.8', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '19', cy: '12', r: '1.8', fill: 'currentColor', stroke: 'none' }]],
     grip: [['circle', { cx: '8', cy: '6', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '16', cy: '6', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '8', cy: '12', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '16', cy: '12', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '8', cy: '18', r: '1.4', fill: 'currentColor', stroke: 'none' }], ['circle', { cx: '16', cy: '18', r: '1.4', fill: 'currentColor', stroke: 'none' }]],
     lock: [['rect', { x: '5', y: '10', width: '14', height: '11', rx: '2' }], ['path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' }]],
     close: [['path', { d: 'M5 5 19 19M19 5 5 19' }]],
