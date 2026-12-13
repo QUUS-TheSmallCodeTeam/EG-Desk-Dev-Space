@@ -38284,8 +38284,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-focus-split-divider::before {
   background: color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual #egd-rail-search-results {
-  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+:root.egd-design-virtual #egd-rail-search-results,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-rail-search-results {
+  border: 1.5px solid var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual #egd-rail-search-results .egd-rail-search-scope:not([aria-pressed="true"], :focus-visible) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
@@ -38296,6 +38297,24 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual #egd-rail-search-results :is(.egd-rail-search-type, .egd-rail-search-hint) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+/* Ensure Agent Follow HUD pill + stop button, Macro-Folded Entity Frame action buttons, and Canvas Connector pills maintain crisp >= 3:1 WCAG 1.4.11 borders at both 1.0x and 0.42x zoom. */
+:root.egd-design-virtual #egd-agent-follow-pill {
+  min-height: 36px;
+  padding: 4px 8px 4px 12px;
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-agent-follow-pill .egd-agent-follow-stop-btn:not(:focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded :is(.egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn):not(:focus-visible) {
+  border-width: calc(1.5px / max(var(--egd-camera-zoom, 1), 0.38));
+  border-style: solid;
+  border-color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-desk-connector-pill {
+  border-width: calc(1.25px / max(var(--egd-camera-zoom, 1), 0.55));
+  border-color: var(--egd-on-surface-variant);
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 

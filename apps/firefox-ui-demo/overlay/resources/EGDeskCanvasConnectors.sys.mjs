@@ -270,17 +270,18 @@ export function layoutConnectorLabelPills(entries = []) {
   for (const entry of entries) {
     if (!entry?.id || !entry?.label || !entry?.midpoint) continue;
     const estWidth = Math.max(44, Math.min(180, entry.label.length * 9 + 20));
-    const estHeight = 24;
+    const estHeight = 36;
     let x = round1(entry.midpoint.x);
     let y = round1(entry.midpoint.y);
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
       const collides = placed.some(box => (
-        Math.abs(box.x - x) < (box.w + estWidth) * 0.5 + 6 &&
-        Math.abs(box.y - y) < (box.h + estHeight) * 0.5 + 4
+        Math.abs(box.x - x) < (box.w + estWidth) * 0.5 + 8 &&
+        Math.abs(box.y - y) < (box.h + estHeight) * 0.5 + 8
       ));
       if (!collides) break;
-      const step = Math.ceil((attempt + 1) / 2) * 28;
-      y = round1(entry.midpoint.y + (attempt % 2 === 0 ? -step : step));
+      const step = Math.ceil((attempt + 1) / 2) * 48;
+      // Push colliding later pills downward first so top-to-bottom source order stays preserved even under 0.42x macro-fold counter-scaling.
+      y = round1(entry.midpoint.y + (attempt % 2 === 0 ? step : -step));
     }
     placed.push({ x, y, w: estWidth, h: estHeight });
     out.set(entry.id, { x, y });
@@ -881,7 +882,49 @@ export function createCanvasConnectorController({
       minY = Math.min(minY, fromRect.y - 120, toRect.y - 120, geom.midpoint.y - 120);
       maxX = Math.max(maxX, fromRect.x + fromRect.width + 120, toRect.x + toRect.width + 120, geom.midpoint.x + 120);
       maxY = Math.max(maxY, fromRect.y + fromRect.height + 120, toRect.y + toRect.height + 120, geom.midpoint.y + 120);
-      activeItems.push({ item, geom });
+      activeItems.push({ item, geom, fromRect, toRect });
+    }
+
+    // Fan out co-anchored parallel connectors (e.g., when a Macro-Folded Entity Frame collapses multiple source cards to one proxy rect)
+    // so curves and label pills stay vertically separated in exact source order without touching.
+    const coAnchorGroups = new Map();
+    for (const entry of activeItems) {
+      const gKey = `${entry.geom.from.side}:${Math.round(entry.geom.from.x)},${Math.round(entry.geom.from.y)}->${entry.geom.to.side}:${Math.round(entry.geom.to.x)},${Math.round(entry.geom.to.y)}`;
+      const list = coAnchorGroups.get(gKey) || [];
+      list.push(entry);
+      coAnchorGroups.set(gKey, list);
+    }
+    for (const group of coAnchorGroups.values()) {
+      if (group.length < 2) continue;
+      const count = group.length;
+      const horiz = group[0].geom.axis === 'horizontal';
+      const spread = horiz ? 56 : 72;
+      group.forEach((entry, idx) => {
+        const offset = (idx - (count - 1) / 2) * spread;
+        const p1 = { x: entry.geom.from.x + (horiz ? 0 : offset * 0.5), y: entry.geom.from.y + (horiz ? offset * 0.5 : 0) };
+        const p2 = { x: entry.geom.to.x + (horiz ? 0 : offset * 0.5), y: entry.geom.to.y + (horiz ? offset * 0.5 : 0) };
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const span = Math.hypot(dx, dy);
+        const ctrl = Math.max(36, Math.min(180, span * 0.4));
+        const dir1X = entry.geom.from.side === 'left' ? -1 : entry.geom.from.side === 'right' ? 1 : 0;
+        const dir1Y = entry.geom.from.side === 'top' ? -1 : entry.geom.from.side === 'bottom' ? 1 : 0;
+        const dir2X = entry.geom.to.side === 'left' ? -1 : entry.geom.to.side === 'right' ? 1 : 0;
+        const dir2Y = entry.geom.to.side === 'top' ? -1 : entry.geom.to.side === 'bottom' ? 1 : 0;
+        const c1x = p1.x + dir1X * ctrl;
+        const c1y = p1.y + dir1Y * ctrl + (horiz ? offset * 0.45 : 0);
+        const c2x = p2.x + dir2X * ctrl;
+        const c2y = p2.y + dir2Y * ctrl + (horiz ? offset * 0.45 : 0);
+        const midX = 0.125 * p1.x + 0.375 * c1x + 0.375 * c2x + 0.125 * p2.x;
+        const midY = 0.125 * p1.y + 0.375 * c1y + 0.375 * c2y + 0.125 * p2.y;
+        entry.geom = {
+          ...entry.geom,
+          d: `M ${round1(p1.x)} ${round1(p1.y)} C ${round1(c1x)} ${round1(c1y)}, ${round1(c2x)} ${round1(c2y)}, ${round1(p2.x)} ${round1(p2.y)}`,
+          from: { ...entry.geom.from, x: round1(p1.x), y: round1(p1.y) },
+          to: { ...entry.geom.to, x: round1(p2.x), y: round1(p2.y) },
+          midpoint: { x: round1(midX), y: round1(midY) },
+        };
+      });
     }
 
     const width = Math.max(1600, Math.ceil(maxX - minX));
