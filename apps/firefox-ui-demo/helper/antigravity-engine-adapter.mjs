@@ -202,7 +202,7 @@ export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.
 }
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
-const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+const MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 const RPC_ID = /^antigravity:([A-Za-z0-9][A-Za-z0-9._-]{0,127}):perm:\d{1,12}$/
 const MAX_RPC_COUNTER = 999_999_999_999
 const DATA_IMAGE = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/
