@@ -37890,7 +37890,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 /* Ensure Board Switcher (#egd-agenda-switcher), History (#egd-desk-history/#egd-board-history), and Conflict (#egd-board-conflict) boundaries and controls clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
 :root.egd-design-virtual #egd-desk-history#egd-desk-history,
 :root.egd-design-virtual #egd-board-history#egd-board-history,
-:root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher {
+:root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher:is([data-egd-switcher-calm="1"], [data-egd-place-switcher]) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-board-conflict#egd-board-conflict {
