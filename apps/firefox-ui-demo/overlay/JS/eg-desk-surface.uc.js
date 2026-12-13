@@ -6913,15 +6913,16 @@
     if (!view?.isConnected) return false;
     s.stack.pop(); reopenClearChip();
     const memos = memoCards().filter(memo => memo._memoRecord.anchor?.kind === 'card' && memo._memoRecord.anchor.cardId === view.id);
-    if (memos.length) {
-      // A scoped memo tests both the recorded owner and the restored element's projection id.
-      const { owners, projections } = deskWindowBoardIndex();
-      const owner = projections.get(owners.get(view.id));
-      const member = owner?.members?.find(row => row.viewId === view.id);
-      if (member && !owner.jointAccess && !view.dataset.projectionId) bindViewToBoard(view, owner, member);
-      else syncRestoredMemoReferences(memos);
-      for (const memo of memos) syncMemoLinkUi(memo);
+    const { owners, projections } = typeof deskWindowBoardIndex === 'function' ? deskWindowBoardIndex() : { owners: new Map(), projections: new Map() };
+    const owner = projections.get(owners.get(view.id));
+    const member = owner?.members?.find(row => row.viewId === view.id);
+    if (member && !owner.jointAccess && !view.dataset.projectionId) {
+      bindViewToBoard(view, owner, member);
+    } else if (memos.length) {
+      syncRestoredMemoReferences(memos);
     }
+    if (owner?.id && typeof refreshBoardRegion === 'function') refreshBoardRegion(owner);
+    for (const memo of memos) syncMemoLinkUi(memo);
     const rect = persistentEntityGeometry(view), safe = safeViewportWorldRect();
     const moved = rect.x + rect.width <= safe.left || rect.y + rect.height <= safe.top || rect.x >= safe.right || rect.y >= safe.bottom;
     if (moved) {
@@ -10163,6 +10164,7 @@
     syncBoardRegionMarks(region, projection);
     syncBoardRegionProject(region, projection);
     const rects = projection.members.map(m => document.getElementById(m.viewId)).filter(Boolean).map(persistentEntityGeometry);
+    let hasEntityFrame = false;
     if (state?.entityFrames?.getFrameForCard) {
       const seenFrames = new Set();
       for (const m of projection.members) {
@@ -10170,13 +10172,17 @@
         const fid = ef?.frameId || ef?.id;
         if (fid && !seenFrames.has(fid) && ef.bounds) {
           seenFrames.add(fid);
+          hasEntityFrame = true;
           rects.push(ef.collapsed && ef.collapsedSize
             ? { x: ef.bounds.x, y: ef.bounds.y, width: ef.collapsedSize.width, height: ef.collapsedSize.height }
             : { x: ef.bounds.x, y: ef.bounds.y, width: ef.bounds.width, height: ef.bounds.height });
         }
       }
     }
-    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });
+    const titleHeightOpt = projection.jointAccess && jointDesk?.structure.is(projection)
+      ? { titleHeight: 82 }
+      : (hasEntityFrame ? { titleHeight: 74 } : {});
+    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset, ...titleHeightOpt });
     Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     if(projection.jointAccess&&jointDesk)jointDesk.structure.draw(projection);
     scheduleViewportBoardSync();
@@ -10888,8 +10894,19 @@
       // The whole Board region keeps its saved layout and takes the closest
       // empty spot of the view, 24px clear of open Views and Boards.
       const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).map(persistentEntityGeometry);
-      const saved = SurfaceState.boardRegionRect(projection.members.map(member => member.record.geometry
-        || { x: 40, y: 80, width: 340, height: 180 }), { fallback: { x: 0, y: 0 } });
+      const savedRects = projection.members.map(member => member.record.geometry || { x: 40, y: 80, width: 340, height: 180 });
+      const savedFrames = Array.isArray(projection.source?.entityFrames) ? projection.source.entityFrames : [];
+      for (const ef of savedFrames) {
+        if (ef?.bounds && Number.isFinite(ef.bounds.x) && Number.isFinite(ef.bounds.y)) {
+          savedRects.push(ef.collapsed && ef.collapsedSize
+            ? { x: ef.bounds.x, y: ef.bounds.y, width: ef.collapsedSize.width, height: ef.collapsedSize.height }
+            : { x: ef.bounds.x, y: ef.bounds.y, width: ef.bounds.width, height: ef.bounds.height });
+        }
+      }
+      const saved = SurfaceState.boardRegionRect(savedRects, {
+        fallback: { x: 0, y: 0 },
+        ...(savedFrames.length ? { titleHeight: 74 } : {}),
+      });
       const spot = SurfaceState.placeCanvasView({ size: saved, safe: safeViewportWorldRect(), occupied, gap: 24 });
       projection.offset = { x: spot.x - saved.x, y: spot.y - saved.y };
       // Round i (L64): a drawn Board opens at its saved place (inside its parent when that is open), not at the closest empty spot.
@@ -11162,6 +11179,10 @@
       for (const shapeState of records.shapes || []) rememberRestoredId(shapeState.id, restoreShapeFromState(shapeState, { reservedIds }));
       if (typeof surfaceZones !== 'undefined') surfaceZones.annotation?.restoreCanvasAnnotations(records.annotations);
       if (!options.merge) {
+        for (const regionEl of Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-board-region'))) {
+          try { regionEl._disposeBoardCanvasExport?.(); } catch {}
+          regionEl.remove();
+        }
         state.boards = snapshot.boardProjections
           ? (restoredIds.size ? cloneJson(snapshot.boardProjections) : snapshot.boardProjections)
           : { projections: {}, activeProjectionId: null };
@@ -44781,7 +44802,19 @@
     const memo = root._memoRecord;
     const target = !root.hidden && root.dataset.memoAnchor === 'attached' && memo?.anchor?.kind === 'card'
       ? document.getElementById(memo.anchor.cardId) : null;
-    const segment = target?.isConnected && target.parentNode === layer && !target.hidden
+    let supersededByConnector = false;
+    if (target && typeof state !== 'undefined' && typeof state?.canvasConnectors?.list === 'function') {
+      const targetFrame = state.entityFrames?.getFrameForCard?.(target.id);
+      const targetFrameId = targetFrame?.frameId || targetFrame?.id || null;
+      const conns = state.canvasConnectors.list({ targetId: root.id }) || [];
+      supersededByConnector = conns.some((c) => {
+        const other = c.from?.kind === 'card' && c.from.id === root.id ? c.to : c.from;
+        if (!other) return false;
+        return (other.kind === 'card' && other.id === target.id)
+          || (targetFrameId && other.kind === 'frame' && other.id === targetFrameId);
+      });
+    }
+    const segment = !supersededByConnector && target?.isConnected && target.parentNode === layer && !target.hidden
       ? MemoState.memoTetherSegment(persistentEntityGeometry(root), persistentEntityGeometry(target)) : null;
     syncMemoExtraLinkLines(root, layer);
     if (typeof deskPhysicsOnMemoTetherSync === 'function') deskPhysicsOnMemoTetherSync(root); // EGDESK_DESK_OBJECT_PHYSICS (default off)
@@ -60450,6 +60483,9 @@
       onChange: () => {
         persistConnectors();
         state.canvasDesignBar?.sync?.();
+        if (typeof memoCards === 'function' && typeof syncMemoTether === 'function') {
+          for (const m of memoCards()) { try { syncMemoTether(m); } catch {} }
+        }
       },
       onLabelEdit: openInlineLabelEditor,
       onNotify: (msg) => (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)(msg),
@@ -60501,7 +60537,11 @@
       attachPortsToAll,
       syncAll: () => {
         attachPortsToAll();
-        return controller.syncAll();
+        const count = controller.syncAll();
+        if (typeof memoCards === 'function' && typeof syncMemoTether === 'function') {
+          for (const m of memoCards()) { try { syncMemoTether(m); } catch {} }
+        }
+        return count;
       },
       add: (spec) => {
         const res = store.addConnector(spec);

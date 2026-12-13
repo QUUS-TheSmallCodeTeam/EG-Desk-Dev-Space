@@ -36655,6 +36655,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-side-dock-collapsed:not(.egd-side-dock-left) #egd-canvas-design-bar {
   right: 76px;
 }
+:root.egd-design-virtual:has(#egd-desk-minimap:not([hidden])) #egd-canvas-design-bar {
+  top: auto;
+  bottom: 86px;
+  transform: none;
+}
 :root.egd-design-virtual #egd-canvas-design-bar:has(#egd-canvas-widget-menu) {
   z-index: 100095;
 }
@@ -36796,7 +36801,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
 }
 :root.egd-design-virtual .egd-widget-card-body {
-  padding: 13px 14px;
+  padding: 11px 14px;
   overflow: auto;
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
@@ -37005,8 +37010,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   width: 100%;
   height: 9px;
   border-radius: var(--egdv-radius-pill);
-  background: var(--egdv-well);
-  border: 1px solid var(--egdv-edge-soft);
+  background: color-mix(in srgb, var(--egd-on-surface) 14%, var(--egd-surface-elevated));
+  border: 1px solid var(--egdv-edge);
   overflow: hidden;
 }
 :root.egd-design-virtual .egd-widget-bar-fill {
@@ -37282,8 +37287,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   max-width: calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 96px);
 }
 :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-storyline-hud {
-  left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
-  max-width: calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 96px);
+  left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 44px + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 88px) / 2);
+  max-width: calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 120px);
 }
 :root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-board-notice {
   top: 114px;
