@@ -841,6 +841,44 @@ export function createAntigravityEngineAdapter(options = {}) {
     syncStatus()
   }
 
+  function resolveModelRequest(explicitModel, { allowDefault = false, catalog = null } = {}) {
+    if (explicitModel) return { modelId: explicitModel, explicit: true }
+    if (!allowDefault || !configuredDefaultModel) return { modelId: null, explicit: false }
+    const rows = Array.isArray(catalog) && catalog.length > 0 ? catalog : effectiveModels()
+    if (Array.isArray(rows) && rows.length > 0 && !rows.some((row) => row?.id === configuredDefaultModel)) {
+      return { modelId: null, explicit: false }
+    }
+    return { modelId: configuredDefaultModel, explicit: false }
+  }
+
+  async function applyModelSelection({ client, sessionId, configOptions, modelId, explicit, currentModelId, flight = null, session = null }) {
+    if (!modelId || modelId === currentModelId) return currentModelId
+    try {
+      await client.setModel({ sessionId, modelId, configOptions })
+      if (flight) assertStillUsable(flight)
+      else assertStillUsable()
+      return modelId
+    } catch (error) {
+      if (explicit) {
+        handleSetModelError(error, { flight, session })
+      }
+      if (disposed || flight?.aborted || !isReady()) {
+        assertStillUsable(flight)
+      }
+      if (session) {
+        session.lastUsedAt = now()
+        scheduleIdle(session)
+      }
+      const classified = classifyAntigravityError(error)
+      if (classified.kind === 'auth') {
+        markAuthRequired()
+        throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+      }
+      emitLog(`[egdesk-codex-bridge] antigravity default model fallback code=${classified.code || 'MODEL_UNAVAILABLE'}`)
+      return currentModelId
+    }
+  }
+
   function handleSetModelError(error, { flight = null, session = null } = {}) {
     if (disposed || flight?.aborted || !isReady()) {
       assertStillUsable(flight)
@@ -915,7 +953,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           cwd = resolveDefaultSessionCwd()
         }
       }
-      const requestedModel = checkedModel(params?.model) || configuredDefaultModel
+      const explicitModel = checkedModel(params?.model)
       const flight = { proc: null, cwd, threadId: null, aborted: false }
       let committed = false
 
@@ -951,15 +989,16 @@ export function createAntigravityEngineAdapter(options = {}) {
         if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
         let currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : null
         const configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
-        if (requestedModel && requestedModel !== currentModelId) {
-          try {
-            await proc.client.setModel({ sessionId, modelId: requestedModel, configOptions })
-            assertStillUsable(flight)
-            currentModelId = requestedModel
-          } catch (error) {
-            handleSetModelError(error, { flight })
-          }
-        }
+        const modelReq = resolveModelRequest(explicitModel, { allowDefault: true, catalog: sessionModels })
+        currentModelId = await applyModelSelection({
+          client: proc.client,
+          sessionId,
+          configOptions,
+          modelId: modelReq.modelId,
+          explicit: modelReq.explicit,
+          currentModelId,
+          flight,
+        })
 
         assertStillUsable(flight)
         proc.broker = createAntigravityPermissionBroker({
@@ -1046,7 +1085,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           : (session?.clientThreadId ?? null)
         const { boardId, roomScope } = resolveLockedSessionScope(session, params)
 
-        const requestedModel = explicitModel || (!session?.spec?.model ? configuredDefaultModel : null)
+        const allowEnvDefaultOnResume = !session?.spec?.model
         if (session && !session.evicting && !session.closingPromise && isProcUsable(session.proc)) {
           if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
           if (boardId && !session.boardId) session.boardId = boardId
@@ -1058,15 +1097,19 @@ export function createAntigravityEngineAdapter(options = {}) {
               ...(clientThreadId ? { clientThreadId } : {}),
             })
           }
-          if (requestedModel && requestedModel !== session.currentModelId) {
-            try {
-              await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
-              assertStillUsable()
-              session.currentModelId = requestedModel
-              session.spec.model = requestedModel
-            } catch (error) {
-              handleSetModelError(error, { session })
-            }
+          const modelReq = resolveModelRequest(explicitModel, { allowDefault: allowEnvDefaultOnResume })
+          const nextModelId = await applyModelSelection({
+            client: session.proc.client,
+            sessionId: session.acpSessionId || threadId,
+            configOptions: session.configOptions,
+            modelId: modelReq.modelId,
+            explicit: modelReq.explicit,
+            currentModelId: session.currentModelId,
+            session,
+          })
+          if (nextModelId !== session.currentModelId) {
+            session.currentModelId = nextModelId
+            session.spec.model = nextModelId
           }
           session.loaded = true
           session.lastUsedAt = now()
@@ -1124,8 +1167,8 @@ export function createAntigravityEngineAdapter(options = {}) {
                 clientThreadId,
                 boardId,
                 roomScope,
-                spec: { cwd, model: requestedModel },
-                currentModelId: requestedModel,
+                spec: { cwd, model: explicitModel },
+                currentModelId: explicitModel,
                 configOptions: null,
                 loaded: true,
                 replaying,
@@ -1198,15 +1241,16 @@ export function createAntigravityEngineAdapter(options = {}) {
               if (session) session.replaying = false
             }
             if (loadSucceeded) {
-              if (requestedModel && requestedModel !== session.currentModelId) {
-                try {
-                  await proc.client.setModel({ sessionId: targetAcpSessionId, modelId: requestedModel, configOptions: session.configOptions })
-                  assertStillUsable(flight)
-                  session.currentModelId = requestedModel
-                } catch (error) {
-                  handleSetModelError(error, { flight })
-                }
-              }
+              const modelReq = resolveModelRequest(explicitModel, { allowDefault: allowEnvDefaultOnResume })
+              session.currentModelId = await applyModelSelection({
+                client: proc.client,
+                sessionId: targetAcpSessionId,
+                configOptions: session.configOptions,
+                modelId: modelReq.modelId,
+                explicit: modelReq.explicit,
+                currentModelId: session.currentModelId,
+                flight,
+              })
               session.spec.model = session.currentModelId
               session.resumeMode = 'session_load'
               session.fallbackReason = null
@@ -1253,15 +1297,16 @@ export function createAntigravityEngineAdapter(options = {}) {
             if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
             session.currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : session.currentModelId
             session.configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
-            if (requestedModel && requestedModel !== session.currentModelId) {
-              try {
-                await proc.client.setModel({ sessionId: newSessionId, modelId: requestedModel, configOptions: session.configOptions })
-                assertStillUsable(flight)
-                session.currentModelId = requestedModel
-              } catch (error) {
-                handleSetModelError(error, { flight })
-              }
-            }
+            const modelReq = resolveModelRequest(explicitModel, { allowDefault: allowEnvDefaultOnResume, catalog: sessionModels })
+            session.currentModelId = await applyModelSelection({
+              client: proc.client,
+              sessionId: newSessionId,
+              configOptions: session.configOptions,
+              modelId: modelReq.modelId,
+              explicit: modelReq.explicit,
+              currentModelId: session.currentModelId,
+              flight,
+            })
             session.spec.model = session.currentModelId
             session.resumeMode = 'summary_fallback'
             session.fallbackReason = fallbackReason

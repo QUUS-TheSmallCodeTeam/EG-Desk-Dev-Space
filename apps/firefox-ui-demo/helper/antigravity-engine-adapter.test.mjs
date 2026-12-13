@@ -1035,6 +1035,7 @@ test('EGDESK_DEFAULT_ENGINE=antigravity + EGDESK_ANTIGRAVITY_MODEL=gemini-4-neon
   assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: '' }), null)
   assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: 'bad model with spaces' }), null)
   assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: '../escape' }), null)
+  assert.equal(antigravityDefaultModelFromEnv({ EGDESK_ANTIGRAVITY_MODEL: 'a/../b' }), null)
 
   // 2. Adapter promotes EGDESK_ANTIGRAVITY_MODEL to isDefault and switches session to it on startThread
   const snapWithOtherFirst = () => ({
@@ -1080,4 +1081,25 @@ test('EGDESK_DEFAULT_ENGINE=antigravity + EGDESK_ANTIGRAVITY_MODEL=gemini-4-neon
   const bridgeSrc = fs.readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(bridgeSrc, /EGDESK_DEFAULT_ENGINE/, 'codex-bridge-server reads EGDESK_DEFAULT_ENGINE')
   assert.equal(decisionProviderFromEnv({ EGDESK_DECISION_PROVIDER: 'gemini', EGDESK_DECISION_FALLBACK: 'off' }), 'gemini')
+
+  // 5. Staff Audit P1-1: Unlisted/retired EGDESK_ANTIGRAVITY_MODEL falls back cleanly to session currentModelId,
+  // while explicit caller params.model stays fail-closed (MODEL_UNAVAILABLE).
+  const retiredAdapter = createAntigravityEngineAdapter({
+    snapshot: snapWithOtherFirst,
+    env: { EGDESK_ANTIGRAVITY_MODEL: 'gemini-4-neon-retired' },
+    defaultCwd: dir,
+    resolveExecutable: () => NODE_BIN,
+    clientOptions: { spawnImpl: createStubAcpSpawn() },
+  })
+  t.after(() => retiredAdapter.dispose())
+  const retiredAdvertised = retiredAdapter.models()
+  assert.equal(retiredAdvertised.find(m => m.id === 'gemini-4-carbon-medium')?.isDefault, true)
+  const fallbackStarted = await retiredAdapter.startThread({ cwd: dir })
+  assert.ok(fallbackStarted.thread?.id, 'unlisted EGDESK_ANTIGRAVITY_MODEL falls back cleanly on startThread')
+  assert.notEqual(fallbackStarted.model, 'gemini-4-neon-retired')
+  await assert.rejects(
+    () => retiredAdapter.startThread({ cwd: dir, model: 'gemini-4-neon-retired' }),
+    (err) => err?.code === 'MODEL_UNAVAILABLE',
+    'explicit unlisted params.model remains fail-closed',
+  )
 })

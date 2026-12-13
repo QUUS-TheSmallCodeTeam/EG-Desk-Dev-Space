@@ -65,7 +65,7 @@ export function isAntigravityMcpLiveEnabled(env = process.env) {
   return isAntigravityMcpEnabled(env) && env?.[ANTIGRAVITY_MCP_LIVE_FLAG] === 'on'
 }
 
-const ANTIGRAVITY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+const ANTIGRAVITY_MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 
 /** Bounded default model pin from EGDESK_ANTIGRAVITY_MODEL (e.g. gemini-4-neon-high), or null. */
 export function antigravityDefaultModelFromEnv(env = process.env) {

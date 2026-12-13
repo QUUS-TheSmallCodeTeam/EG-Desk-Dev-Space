@@ -10526,9 +10526,9 @@
   }
 
   function showBoardConflict({ boardId, snapshot, title, headRevision }) {
+    document.getElementById('egd-board-conflict')?.remove();
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'board-conflict' });
     document.getElementById('egd-board-notice')?.remove();
-    document.getElementById('egd-board-conflict')?.remove();
     const conflict = { boardId, snapshot, title: title || boardTitleFor(boardId), headRevision, latest: null, busy: false, message: null };
     const panel = el('section', { id: 'egd-board-conflict', class: 'egd-store-panel', role: 'alertdialog', 'aria-label': '다른 곳에서 바뀐 보드', data: { testid: 'board-conflict', boardId } });
     const close = () => panel.remove();
@@ -25250,7 +25250,8 @@
     const selected = pin && activeThread && pin.runId && pin.conversationId ? runs.filter(r => r?.localThreadId === pin.threadId
       && r.conversationId === pin.conversationId && r.runId === pin.runId) : [];
     if (activeThread) {
-      const engineId = activeThread.engineId || codex.recentEngineId || ChatState.defaultChatEngineId(codex.engines) || '';
+      const engineId = activeThread.engineId || codex.recentEngineId
+        || (typeof ChatState !== 'undefined' && typeof ChatState.defaultChatEngineId === 'function' ? ChatState.defaultChatEngineId(codex.engines) : 'codex');
       const sources = !pin && Array.isArray(activeThread.inputSources) ? activeThread.inputSources : [];
       for (const src of sources) {
         if (!src || typeof src !== 'object') continue;
@@ -25386,7 +25387,8 @@
         roomName: activeThread?.title || (!pin && activeBoardName) || null,
         boardName: pin ? null : activeBoardName,
         boardAttached: !pin && activeThread?.type === 'group' && Boolean(activeBoardName),
-        engineId: pin ? selected[0]?.engineId : activeThread?.engineId || codex.recentEngineId || ChatState.defaultChatEngineId(codex.engines) || null,
+        engineId: pin ? selected[0]?.engineId : activeThread?.engineId || codex.recentEngineId
+          || (typeof ChatState !== 'undefined' && typeof ChatState.defaultChatEngineId === 'function' ? ChatState.defaultChatEngineId(codex.engines) : 'codex'),
         attached,
         excluded,
         decisions,
@@ -35770,7 +35772,10 @@
     // right after connecting is held so the panel does not flicker.
     const engineStatus = ChatState.createEngineStatusDebouncer({
       current: () => state.codex.engines,
-      apply: (engines) => update({ engines, ...syncNativeContextFromEngines(engines, state.codex) }),
+      apply: (engines) => {
+        update({ engines, ...syncNativeContextFromEngines(engines, state.codex) });
+        syncPristineDefaultRoomTitle();
+      },
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: (id) => window.clearTimeout(id),
     });
@@ -44909,12 +44914,13 @@
     const position = MemoState.memoPosition(memo, cards);
     const anchorState = memo.anchor.kind !== 'card' ? 'free' : !position || position.missing ? 'missing' : 'attached';
     root.dataset.memoAnchor = anchorState;
-    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true'
-      && !(typeof isCardFullscreen === 'function' && isCardFullscreen(root))
-      && !root.classList?.contains?.('egd-card-focus-split-secondary')) {
-      const left = `${Math.round(position.x)}px`, top = `${Math.round(position.y)}px`;
-      if (root.style.left !== left) root.style.left = left;
-      if (root.style.top !== top) root.style.top = top;
+    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true') {
+      if (!(typeof isCardFullscreen === 'function' && isCardFullscreen(root))
+        && !root.classList?.contains?.('egd-card-focus-split-secondary')) {
+        const left = `${Math.round(position.x)}px`, top = `${Math.round(position.y)}px`;
+        if (root.style.left !== left) root.style.left = left;
+        if (root.style.top !== top) root.style.top = top;
+      }
     }
     const badge = root.querySelector('.egd-memo-anchor');
     if (badge) {
@@ -57353,6 +57359,24 @@
   }
 
   // The rail's Desk menu, built like the Board [⋯] menu.
+  function fallbackDeskMenuRect() {
+    const r = document.getElementById('egd-desk-rail')?.getBoundingClientRect?.();
+    const w = window.innerWidth || 1280;
+    return { left: Math.max(12, w - 44), right: Math.max(44, w - 16), top: 0, bottom: Math.round(r?.bottom || 52), width: 28, height: 28 };
+  }
+
+  function bindDeskMenuKeydown(menu, items) {
+    menu.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeDeskMenu({ restoreFocus: true }); return; }
+      const current = items.indexOf(document.activeElement);
+      const next = ev.key === 'ArrowDown' ? (current + 1) % items.length : ev.key === 'ArrowUp' ? (current - 1 + items.length) % items.length
+        : ev.key === 'Home' ? 0 : ev.key === 'End' ? items.length - 1 : -1;
+      if (next < 0) return;
+      ev.preventDefault();
+      items[next].focus();
+    });
+  }
+
   function toggleDeskMenu(anchor) {
     const open = !!deskMenu;
     closeDeskMenu();
@@ -57369,33 +57393,14 @@
     ].filter(Boolean);
     const items = (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.()) ? rawItems.filter(node => node?.dataset?.testid !== 'desk-debug-drawer-open') : rawItems;
     if (!items.length) return null;
-    const rawAnchorRect = anchor.getBoundingClientRect?.();
-    const hasLiveAnchorRect = Boolean(rawAnchorRect && (rawAnchorRect.width > 0 || rawAnchorRect.height > 0));
-    const railRect = !hasLiveAnchorRect ? document.getElementById('egd-desk-rail')?.getBoundingClientRect?.() : null;
-    const anchorRect = hasLiveAnchorRect
-      ? rawAnchorRect
-      : {
-        left: Math.max(12, (window.innerWidth || 1280) - 44),
-        right: Math.max(44, (window.innerWidth || 1280) - 16),
-        top: 0,
-        bottom: Math.round(railRect?.bottom || 52),
-        width: 28,
-        height: 28,
-      };
-    const pos = resolveFloatingMenuPlacement(anchorRect, 192, items.length * 36 + 4);
+    const rawRect = anchor.getBoundingClientRect?.();
+    const hasLiveAnchorRect = Boolean(rawRect && (rawRect.width > 0 || rawRect.height > 0));
+    const pos = resolveFloatingMenuPlacement(hasLiveAnchorRect ? rawRect : fallbackDeskMenuRect(), 192, items.length * 36 + 4);
     const menu = el('div', {
       class: 'egd-board-menu', role: 'menu', 'aria-label': '책상 작업', data: { testid: 'desk-menu-list' },
       style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px` },
     }, ...items);
-    menu.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeDeskMenu({ restoreFocus: true }); return; }
-      const current = items.indexOf(document.activeElement);
-      const next = ev.key === 'ArrowDown' ? (current + 1) % items.length : ev.key === 'ArrowUp' ? (current - 1 + items.length) % items.length
-        : ev.key === 'Home' ? 0 : ev.key === 'End' ? items.length - 1 : -1;
-      if (next < 0) return;
-      ev.preventDefault();
-      items[next].focus();
-    });
+    bindDeskMenuKeydown(menu, items);
     const onOutside = (ev) => { if (!menu.contains(ev.target) && !anchor.contains(ev.target)) closeDeskMenu(); };
     window.addEventListener('mousedown', onOutside, true);
     menu._anchor = anchor;

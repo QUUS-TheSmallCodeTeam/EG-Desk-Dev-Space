@@ -37978,7 +37978,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-preset-bag .egd-bag-add:not(:hover, :focus-visible) {
-  --egd-outline: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-resource-detail :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn):not(:disabled) {
   border-color: var(--egd-primary);
@@ -38031,10 +38031,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex: 1 1 140px;
 }
 /* Ensure Ontology view-switcher track/active tab, graph node inspector, inline banner undo button, Resource Timeline status badges, and inner graph zoom pill clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes without subpixel drops. */
+:root.egd-design-virtual .egd-codex-engine-panel .egd-codex-engine-models {
+  max-height: 156px;
+  padding: 3px 14px 3px 3px;
+  scrollbar-gutter: stable;
+}
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) > .egd-card-header .egd-ontology-header-lens,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-header .egd-ontology-header-lens {
+  color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+}
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch,
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-node-card,
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-controls {
-  --egd-outline: var(--egd-on-surface-variant);
   border-width: 2px;
   border-style: solid;
   border-color: var(--egd-on-surface-variant);

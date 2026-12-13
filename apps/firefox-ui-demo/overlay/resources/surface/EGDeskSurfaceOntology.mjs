@@ -1516,12 +1516,16 @@ export function createOntologyZone(deps) {
     if (!Number.isFinite(cam.x)) cam.x = 0;
     if (!Number.isFinite(cam.y)) cam.y = 0;
 
-    const rawVb = (gvm.viewBox && Number.isFinite(gvm.viewBox.width) && Number.isFinite(gvm.viewBox.height))
+    const rawVb = (gvm.viewBox
+      && Number.isFinite(gvm.viewBox.x)
+      && Number.isFinite(gvm.viewBox.y)
+      && Number.isFinite(gvm.viewBox.width)
+      && Number.isFinite(gvm.viewBox.height))
       ? gvm.viewBox
       : { x: 0, y: 0, width: gvm.width, height: gvm.height };
     let vb = rawVb;
     // Narrow Side-Dock panes (e.g. 420px): tighten SVG viewBox around actual node bounds so Korean Hangul labels stay legible (>= 10px) instead of shrinking to 5px inside a wide horizontal box.
-    if (narrowGraphCard && stageW > 0 && stageW < 520 && stageH > 0 && rawVb.width > stageW * 1.15 && gvm.contentBounds) {
+    if (narrowGraphCard && stageW > 0 && stageW < 520 && stageH > 0 && rawVb.height > 0 && rawVb.width > stageW * 1.15 && gvm.contentBounds) {
       const cb = gvm.contentBounds;
       if (Number.isFinite(cb.minX) && Number.isFinite(cb.maxX) && Number.isFinite(cb.minY) && Number.isFinite(cb.maxY)) {
         const cbW = Math.max(180, cb.maxX - cb.minX);
