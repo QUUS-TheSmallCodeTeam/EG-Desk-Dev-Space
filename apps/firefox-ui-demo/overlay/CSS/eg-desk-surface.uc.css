@@ -38036,11 +38036,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 3px 14px 3px 3px;
   scrollbar-gutter: stable;
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header .egd-ontology-header-lens {
-  color: color-mix(in srgb, var(--egdv-onto-on-surface) 78%, var(--egdv-onto-on-surface-variant));
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header :is(.egd-ontology-header-lens, .egd-window-grip) {
+  color: var(--egdv-onto-on-surface);
 }
-:root.egd-design-virtual .egd-ontology-card:not(:has(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header .egd-ontology-header-lens {
-  color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+:root.egd-design-virtual .egd-ontology-card:not(:has(.egd-ontology-mapv2, .egd-ontology-human)) > .egd-card-header :is(.egd-ontology-header-lens, .egd-window-grip) {
+  color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch,
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-node-card,
