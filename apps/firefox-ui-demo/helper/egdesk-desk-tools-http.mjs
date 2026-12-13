@@ -43,6 +43,58 @@ function cleanText(raw, maxLen = 160) {
   return s.length <= maxLen ? s : `${s.slice(0, maxLen - 1).trimEnd()}…`
 }
 
+function cleanSafeId(raw, maxLen = 64) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  return trimmed.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, maxLen)
+}
+
+function stripDangerousKeysDeep(val, depth = 0) {
+  if (depth > 8) return null
+  if (Array.isArray(val)) {
+    return val.slice(0, 64).map(item => stripDangerousKeysDeep(item, depth + 1))
+  }
+  if (isPlainObject(val)) {
+    const out = {}
+    for (const [k, v] of Object.entries(val)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      out[k] = stripDangerousKeysDeep(v, depth + 1)
+    }
+    return out
+  }
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || val === null) {
+    return val
+  }
+  return undefined
+}
+
+function redactLiveInspectDeep(val, depth = 0) {
+  if (depth > 8) return null
+  if (typeof val === 'string') return redactLocalPathsAndSecrets(val)
+  if (Array.isArray(val)) {
+    return val.slice(0, 256).map(item => redactLiveInspectDeep(item, depth + 1))
+  }
+  if (isPlainObject(val)) {
+    const out = {}
+    for (const [k, v] of Object.entries(val)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      out[k] = redactLiveInspectDeep(v, depth + 1)
+    }
+    return out
+  }
+  if (typeof val === 'number' || typeof val === 'boolean' || val === null) return val
+  return null
+}
+
+function canonicalEndpointKey(ep) {
+  if (typeof ep === 'string') {
+    const kind = ep.startsWith('ef-') || ep.startsWith('frame:') ? 'frame' : 'card'
+    return `${kind}:${ep.replace(/^(card|frame):/, '')}`
+  }
+  return `${ep.kind === 'frame' ? 'frame' : 'card'}:${ep.id}`
+}
+
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 }
@@ -201,7 +253,7 @@ export function validateDeskArrangePayload(body) {
   if (!placements.length && !frames.length && !openCards.length) {
     return { ok: false, error: 'placements, frames, openCards 중 유효한 항목이 최소 하나 이상 필요합니다.' }
   }
-  const undoGroupId = cleanText(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
+  const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
   return {
     ok: true,
     payload: {
@@ -218,7 +270,7 @@ export function validateDeskConnectPayload(body) {
     return { ok: false, error: 'connect 요청 본문 객체가 필요합니다.' }
   }
   const action = body.action === 'remove' || body.action === 'update' ? body.action : 'add'
-  const undoGroupId = cleanText(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
+  const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
   if (action === 'remove') {
     const id = cleanText(body.id || '', 64)
     if (!id) return { ok: false, error: '삭제할 커넥터 id가 필요합니다.' }
@@ -245,6 +297,9 @@ export function validateDeskConnectPayload(body) {
     if (body.direction === 'forward' || body.direction === 'bidirectional') {
       patch.direction = body.direction
     }
+    if (!Object.keys(patch).length) {
+      return { ok: false, error: '수정할 필드(label, state, direction)가 최소 하나 이상 필요합니다.' }
+    }
     return { ok: true, payload: { action, id, patch, undoGroupId } }
   }
 
@@ -252,9 +307,7 @@ export function validateDeskConnectPayload(body) {
   const from = normalizeEndpoint(body.from ?? body.fromId)
   const to = normalizeEndpoint(body.to ?? body.toId)
   if (!from || !to) return { ok: false, error: '서로 다른 두 대상(from, to)이 필요합니다.' }
-  const fromKey = typeof from === 'string' ? `card:${from}` : `${from.kind}:${from.id}`
-  const toKey = typeof to === 'string' ? `card:${to}` : `${to.kind}:${to.id}`
-  if (fromKey === toKey) {
+  if (canonicalEndpointKey(from) === canonicalEndpointKey(to)) {
     return { ok: false, error: '서로 다른 두 카드 또는 프레임 ID가 필요합니다.' }
   }
   const label = cleanText(body.label || '', 32)
@@ -275,7 +328,7 @@ export function validateDeskConnectPayload(body) {
     ok: true,
     payload: {
       action: 'add',
-      id: cleanText(body.id || '', 64) || undefined,
+      id: cleanSafeId(body.id || '', 64) || undefined,
       from,
       to,
       label,
@@ -300,7 +353,7 @@ export function validateDeskAnnotatePayload(body) {
   }
 
   // Bridge-level Anti-Text-Dump guard
-  for (const field of ['text', 'body', 'summary', 'verdict']) {
+  for (const field of ['text', 'body', 'summary', 'verdict', 'headline', 'subtitle']) {
     const val = body[field] ?? body.spec?.[field]
     if (isAntiTextDump(val)) {
       return {
@@ -311,10 +364,11 @@ export function validateDeskAnnotatePayload(body) {
     }
   }
 
-  const undoGroupId = cleanText(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
+  const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
 
   if (kind === 'widget') {
-    const spec = isPlainObject(body.spec) ? body.spec : body
+    const rawSpec = isPlainObject(body.spec) ? body.spec : body
+    const spec = stripDangerousKeysDeep(rawSpec) || {}
     const widgetType = String(spec.widgetType || spec.type || '').trim().toLowerCase()
     if (!ALLOWED_WIDGET_TYPES.has(widgetType)) {
       return {
@@ -328,7 +382,7 @@ export function validateDeskAnnotatePayload(body) {
       ok: true,
       payload: {
         kind: 'widget',
-        id: cleanText(body.id || '', 64) || undefined,
+        id: cleanSafeId(body.id || '', 64) || undefined,
         spec: { ...spec, widgetType },
         geometry,
         undoGroupId,
@@ -344,7 +398,7 @@ export function validateDeskAnnotatePayload(body) {
       ok: true,
       payload: {
         kind: 'memo',
-        id: cleanText(body.id || '', 64) || undefined,
+        id: cleanSafeId(body.id || '', 64) || undefined,
         text,
         geometry,
         undoGroupId,
@@ -365,7 +419,7 @@ export function validateDeskAnnotatePayload(body) {
     ok: true,
     payload: {
       kind,
-      id: cleanText(body.id || '', 64) || undefined,
+      id: cleanSafeId(body.id || '', 64) || undefined,
       label: cleanText(body.label || '', 60),
       geometry: {
         x,
@@ -403,7 +457,7 @@ export function validateDeskChoreographPayload(body) {
   return {
     ok: true,
     payload: {
-      id: cleanText(body.id || '', 64) || `story-${crypto.randomBytes(4).toString('hex')}`,
+      id: cleanSafeId(body.id || '', 64) || `story-${crypto.randomBytes(4).toString('hex')}`,
       title: cleanText(body.title || '', 72) || '책상 흐름 보기',
       steps,
     },
@@ -576,7 +630,7 @@ export function createDeskToolsHttpHandler({
         send(res, 200, { ...offline, ok: true, live: false, fallbackReason: reply.code || reply.error })
         return true
       }
-      const safeResult = isPlainObject(reply.result) ? reply.result : {}
+      const safeResult = isPlainObject(reply.result) ? redactLiveInspectDeep(reply.result) : {}
       send(res, 200, { ...safeResult, ok: true, live: true })
       return true
     }

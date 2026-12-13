@@ -4963,11 +4963,12 @@
       const finish = (commit) => {
         if (settled) return;
         settled = true;
-        const nextTitle = commit ? String(input.value || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) : '';
+        const canCommit = commit && shell.root.isConnected;
+        const nextTitle = canCommit ? String(input.value || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) : '';
         input.remove();
         titleEditInput = null;
         titleEl.hidden = false;
-        if (commit && nextTitle && nextTitle !== currentTitle) {
+        if (canCommit && nextTitle && nextTitle !== currentTitle) {
           if (shell.root._widgetRecord) {
             shell.root._widgetRecord.title = nextTitle;
             shell.root._widgetRecord.updatedAt = Date.now();
@@ -5015,7 +5016,9 @@
             for (const conn of attached) {
               if (conn.state === 'blocked' || conn.state === 'active') {
                 const nextState = decision.status === 'approved' ? 'done' : 'cancelled';
-                const nextLabel = decision.status === 'approved' ? '승인 완료' : '발송 취소';
+                const nextLabel = decision.status === 'approved'
+                  ? '승인 완료'
+                  : (decision.actionType === 'send-email' ? '발송 취소' : '실행 취소');
                 state.canvasConnectors.update(conn.id, { state: nextState, label: nextLabel });
               }
             }
@@ -8999,6 +9002,101 @@
     state.restoreCanvasGroups(CanvasLayout.remapCanvasGroups(groups, viewMap, id => groupMap.get(id)), new Map(), { merge: true });
   }
 
+  function boardConnectorsForMembers(ids, projection = null) {
+    const list = state?.canvasConnectors?.list?.();
+    if (!Array.isArray(list) || !list.length) return [];
+    const allowed = new Set(ids);
+    const viewMap = new Map((projection?.members || []).map(member => [member.viewId, member.sourceId]));
+    const out = [];
+    for (const conn of list) {
+      if (conn?.from?.kind !== 'card' || conn?.to?.kind !== 'card') continue;
+      if (!allowed.has(conn.from.id) || !allowed.has(conn.to.id)) continue;
+      const fromId = viewMap.get(conn.from.id) || conn.from.id;
+      const toId = viewMap.get(conn.to.id) || conn.to.id;
+      if (fromId === toId) continue;
+      out.push({
+        ...cloneJson(conn),
+        from: { ...conn.from, kind: 'card', id: fromId },
+        to: { ...conn.to, kind: 'card', id: toId },
+      });
+    }
+    return out;
+  }
+
+  function restoreBoardConnectors(projection) {
+    if (projection?.jointAccess || !Array.isArray(projection?.source?.canvasConnectors) || !state?.canvasConnectors?.add) return;
+    const viewMap = new Map((projection.members || []).map(member => [member.sourceId, member.viewId]));
+    for (const raw of projection.source.canvasConnectors) {
+      if (!raw || raw.from?.kind !== 'card' || raw.to?.kind !== 'card') continue;
+      const fromId = viewMap.get(raw.from.id);
+      const toId = viewMap.get(raw.to.id);
+      if (!fromId || !toId || fromId === toId) continue;
+      state.canvasConnectors.add({
+        from: { kind: 'card', id: fromId, side: raw.from.side || null },
+        to: { kind: 'card', id: toId, side: raw.to.side || null },
+        label: raw.label || '',
+        state: raw.state || 'idle',
+        direction: raw.direction || 'forward',
+        kind: raw.kind || 'causal',
+      });
+    }
+    state.canvasConnectors.syncAll?.();
+  }
+
+  function boardEntityFramesForMembers(ids, projection = null) {
+    const list = state?.entityFrames?.listFrames?.();
+    if (!Array.isArray(list) || !list.length) return [];
+    const allowed = new Set(ids);
+    const viewMap = new Map((projection?.members || []).map(member => [member.viewId, member.sourceId]));
+    const ox = projection?.offset?.x || 0;
+    const oy = projection?.offset?.y || 0;
+    const out = [];
+    for (const frame of list) {
+      const cardIds = Array.isArray(frame?.cardIds) ? frame.cardIds : [];
+      if (!cardIds.length || !cardIds.every(cid => allowed.has(cid))) continue;
+      const mappedIds = [...new Set(cardIds.map(cid => viewMap.get(cid) || cid))];
+      const copy = cloneJson(frame);
+      copy.cardIds = mappedIds;
+      if (copy.bounds) {
+        copy.bounds = {
+          ...copy.bounds,
+          x: Math.round((copy.bounds.x || 0) - ox),
+          y: Math.round((copy.bounds.y || 0) - oy),
+        };
+      }
+      out.push(copy);
+    }
+    return out;
+  }
+
+  function restoreBoardEntityFrames(projection) {
+    if (projection?.jointAccess || !Array.isArray(projection?.source?.entityFrames) || !state?.entityFrames?.promoteSubject) return;
+    const viewMap = new Map((projection.members || []).map(member => [member.sourceId, member.viewId]));
+    const ox = projection?.offset?.x || 0;
+    const oy = projection?.offset?.y || 0;
+    for (const raw of projection.source.entityFrames) {
+      if (!raw || !Array.isArray(raw.cardIds)) continue;
+      const liveIds = raw.cardIds.map(sid => viewMap.get(sid)).filter(Boolean);
+      if (!liveIds.length) continue;
+      const created = state.entityFrames.promoteSubject({
+        subjectId: `${raw.subjectId || 'board-frame'}-${projection.id}`,
+        label: raw.label || '작업 묶음',
+        cardIds: liveIds,
+        bounds: raw.bounds ? { ...raw.bounds, x: (raw.bounds.x || 0) + ox, y: (raw.bounds.y || 0) + oy } : undefined,
+        factCount: raw.factCount || 0,
+        factSummary: raw.factSummary || '',
+        colorTone: raw.colorTone || null,
+      });
+      const fid = created?.frame?.frameId || created?.frameId || null;
+      if (fid && raw.collapsed === true) {
+        try { state.entityFrames.toggleCollapse?.(fid, true); } catch {}
+      }
+    }
+    state.entityFrames.syncAll?.();
+    state.canvasConnectors?.attachPortsToAll?.();
+    state.canvasConnectors?.syncAll?.();
+  }
+
   // Board saves are arrangements/references, not Desk continuity. Reuse the
   // local store scrubber before either the preference write or version write.
   function safeLocalBoardSnapshot(raw) {
@@ -9030,8 +9128,16 @@
     }
     // These scopes only occur in Desk snapshots, never in a Saved Board.
     const groups = Array.isArray(copy.groups) ? CanvasLayout.pruneCanvasGroups(copy.groups, [...ids]).groups : null;
+    const canvasConnectors = Array.isArray(copy.canvasConnectors)
+      ? copy.canvasConnectors.filter(c => c?.from?.kind === 'card' && c?.to?.kind === 'card' && ids.has(c.from.id) && ids.has(c.to.id) && c.from.id !== c.to.id)
+      : null;
+    const entityFrames = Array.isArray(copy.entityFrames)
+      ? copy.entityFrames.filter(f => Array.isArray(f?.cardIds) && f.cardIds.length > 0 && f.cardIds.every(cid => ids.has(cid)))
+      : null;
     return { version: copy.version, savedAt: copy.savedAt, agenda: copy.agenda,
-      cards: copy.cards, shapes: copy.shapes, ...(groups ? { groups } : {}) };
+      cards: copy.cards, shapes: copy.shapes, ...(groups ? { groups } : {}),
+      ...(canvasConnectors && canvasConnectors.length ? { canvasConnectors } : {}),
+      ...(entityFrames && entityFrames.length ? { entityFrames } : {}) };
   }
 
   function serializeAgendaSnapshot(options = {}) {
@@ -9051,6 +9157,14 @@
       }
       const snapshot = SurfaceState.snapshotBoardProjection(projection, records);
       snapshot.groups = boardGroupsForMembers(projection.members.map(member => member.viewId), projection);
+      if (typeof boardConnectorsForMembers === 'function') {
+        const boardConns = boardConnectorsForMembers(projection.members.map(member => member.viewId), projection);
+        if (boardConns.length) snapshot.canvasConnectors = boardConns;
+      }
+      if (typeof boardEntityFramesForMembers === 'function') {
+        const boardFrames = boardEntityFramesForMembers(projection.members.map(member => member.viewId), projection);
+        if (boardFrames.length) snapshot.entityFrames = boardFrames;
+      }
       return snapshot;
     }
     // A new Board requires an explicit member set, including an explicit empty set.
@@ -9067,6 +9181,14 @@
       cards: views.map(serializeCardState).filter(Boolean),
       shapes: [],
       groups: boardGroupsForMembers(memberIds),
+      ...(typeof boardConnectorsForMembers === 'function' ? (() => {
+        const boardConns = boardConnectorsForMembers(memberIds);
+        return boardConns.length ? { canvasConnectors: boardConns } : {};
+      })() : {}),
+      ...(typeof boardEntityFramesForMembers === 'function' ? (() => {
+        const boardFrames = boardEntityFramesForMembers(memberIds);
+        return boardFrames.length ? { entityFrames: boardFrames } : {};
+      })() : {}),
     };
   }
 
@@ -9160,6 +9282,9 @@
       } else if (record.type === 'ontology') view = spawnOntologyMapCard(record.runtimeState || {});
       else if (record.type === 'input-evidence' && record.runtimeState?.reference) view = spawnInputEvidence(record.runtimeState.reference, null, { restore: true });
       else if (record.type === 'result') view = spawnResultCard({ restore: true, record: record.runtimeState });
+      else if (record.type === 'widget' && typeof spawnVisualWidgetCard === 'function') {
+        view = spawnVisualWidgetCard({ restore: true, record: record.runtimeState, geometry, id: member.viewId, quietReveal: true });
+      }
       else if (record.type === 'memo') view = spawnMemoCard({ restore: true, record: record.runtimeState });
       else if (record.type === 'settings') view = spawnSettingsCard({ openMode: 'new' });
       else if (record.type === 'file') view = spawnFileCard({ openMode: 'new', restore: true, record: record.runtimeState });
@@ -10732,22 +10857,6 @@
   }
 
   function mountBoardMemberOrWidget(projection, member, options = {}) {
-    if (member?.record?.type === 'widget') {
-      const record = cloneJson(member.record);
-      const geometry = { ...(record.geometry || { x: 40, y: 80, width: 460, height: 320 }) };
-      geometry.x = (geometry.x || 0) + (projection?.offset?.x || 0);
-      geometry.y = (geometry.y || 0) + (projection?.offset?.y || 0);
-      const view = spawnVisualWidgetCard({ restore: true, record: record.runtimeState, geometry, id: member.viewId, quietReveal: true });
-      if (view) {
-        retargetRestoredEntityId(view, member.viewId, options.reservedIds);
-        applyPersistentEntityGeometry(view, geometry);
-        if (projection?.id) {
-          view.dataset.projectionId = projection.id;
-          view.dataset.boardId = projection.boardId;
-        }
-      }
-      return view;
-    }
     return mountBoardMember(projection, member, options);
   }
 
@@ -10782,6 +10891,8 @@
       try {
         for (const member of projection.members) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member);
         restoreBoardGroups(projection);
+        if (typeof restoreBoardEntityFrames === 'function') restoreBoardEntityFrames(projection);
+        if (typeof restoreBoardConnectors === 'function') restoreBoardConnectors(projection);
       }
       finally { state.agenda.suppressDirty = false; }
     } else {
@@ -10864,6 +10975,8 @@
     state.activeEntityId = null;
     state.codex.chatCardEntityId = null;
     state.codex.chatDockMode = 'hud';
+    try { state.entityFrames?.hydrate?.({ version: 1, frames: [] }); } catch {}
+    try { state.canvasConnectors?.hydrate?.({ version: 1, connectors: [] }); } catch {}
     return true;
   }
 
@@ -10893,6 +11006,8 @@
       card = spawnTerminalCard({ idle: true });
     } else if (cardState.type === 'result') {
       card = spawnResultCard({ restore: true, record: runtime });
+    } else if (cardState.type === 'widget' && typeof spawnVisualWidgetCard === 'function') {
+      card = spawnVisualWidgetCard({ restore: true, record: runtime, geometry: cardState.geometry, id: cardState.id, quietReveal: true });
     } else if (cardState.type === 'memo') {
       card = spawnMemoCard({ restore: true, record: runtime });
     }
@@ -11095,11 +11210,28 @@
       }
       syncViewportAgendaRail();
       refreshDeskMinimap();
-      if (!options.merge && snapshot.entityFrames && state.entityFrames?.hydrate) {
-        try { state.entityFrames.hydrate(snapshot.entityFrames); } catch {}
+      if (!options.merge && state.entityFrames?.hydrate) {
+        try {
+          const rawFrames = snapshot.entityFrames && typeof snapshot.entityFrames === 'object'
+            ? cloneJson(snapshot.entityFrames)
+            : { version: 1, frames: [] };
+          if (restoredIds.size && Array.isArray(rawFrames.frames)) {
+            for (const f of rawFrames.frames) {
+              if (Array.isArray(f?.cardIds)) {
+                f.cardIds = [...new Set(f.cardIds.map(cid => restoredIds.get(cid) || cid))];
+              }
+            }
+          }
+          state.entityFrames.hydrate(rawFrames);
+        } catch {}
       }
-      if (!options.merge && snapshot.canvasConnectors && state.canvasConnectors?.hydrate) {
-        try { state.canvasConnectors.hydrate(snapshot.canvasConnectors); } catch {}
+      if (!options.merge && state.canvasConnectors?.hydrate) {
+        try {
+          const rawConns = snapshot.canvasConnectors && typeof snapshot.canvasConnectors === 'object'
+            ? snapshot.canvasConnectors
+            : { version: 1, connectors: [] };
+          state.canvasConnectors.hydrate(rawConns);
+        } catch {}
       }
       if (restoredIds.size) state.canvasConnectors?.remapTargets?.(restoredIds);
       state.entityFrames?.syncAll?.();
@@ -11222,6 +11354,14 @@
     const ownedIds = SurfaceState.ownedProjectionMembers(projection, Object.fromEntries(
       projection.members.map(member => [member.viewId, document.getElementById(member.viewId)?.dataset.projectionId])
     ));
+    const ownedSet = new Set(ownedIds);
+    const boardFramesToPrune = [];
+    for (const f of state.entityFrames?.listFrames?.() || []) {
+      const fCards = Array.isArray(f?.cardIds) ? f.cardIds : [];
+      if (fCards.length > 0 && fCards.every(cid => ownedSet.has(cid))) {
+        boardFramesToPrune.push(f.frameId || f.id);
+      }
+    }
     for (const id of ownedIds) {
       const view = document.getElementById(id);
       if (!view) continue;
@@ -11237,9 +11377,12 @@
           return false;
         }
         if (isCardFullscreen(view)) exitCardFullscreen(view, { restoreRect: false });
+        try { if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(view)) sideDockInstance.removeTab(view, { restoreCard: false }); } catch {}
         view._cleanup?.();
         unregisterSourceRefCard(view);
         view.remove();
+        try { state.entityFrames?.unbindCard?.(id); } catch {}
+        try { state.canvasConnectors?.removeForTarget?.('card', id); } catch {}
       } catch (error) {
         boardNotice(`보드 구성원을 닫지 못했습니다: ${error.message}`);
         refreshBoardRegion(projection);
@@ -11248,6 +11391,11 @@
     }
     document.getElementById(projection.id)?._disposeBoardCanvasExport?.();
     document.getElementById(projection.id)?.remove();
+    for (const fid of boardFramesToPrune) {
+      try { state.entityFrames?.removeFrame?.(fid); } catch {}
+    }
+    try { state.entityFrames?.syncAll?.(); } catch {}
+    try { state.canvasConnectors?.syncAll?.(); } catch {}
     // The user may have switched while a member was closing. Capture the
     // live projection here, before deleting it or syncing the stored ID.
     const activeProjection = state.boards.projections[state.boards.activeProjectionId];
@@ -16857,6 +17005,7 @@
     // Drawing while marks are hidden would leave nothing to see.
     if (DockLayout.dockCurrentDrawTool(toolId) && dockAnnotationsHidden()) setDockAnnotationsHidden(false);
     else syncDockState();
+    state.canvasDesignBar?.sync?.();
   }
 
   function dockEyeIcon(hidden) {
@@ -17216,8 +17365,12 @@
         closeWidgetMenu();
         state.canvasConnectors?.setConnectMode?.(false);
         const nextTool = state.activeTool === 'highlight' ? 'select' : 'highlight';
-        state.activeTool = nextTool;
-        document.getElementById('egd-canvas-viewport')?.setAttribute('data-active-tool', nextTool);
+        if (typeof setDockTool === 'function') {
+          setDockTool(nextTool);
+        } else {
+          state.activeTool = nextTool;
+          document.getElementById('egd-canvas-viewport')?.setAttribute('data-active-tool', nextTool);
+        }
         if (nextTool === 'highlight') boardNotice('드래그해 강조 영역을 표시하세요 (Esc 선택 도구)');
       },
     });
@@ -17265,7 +17418,8 @@
       onclick: () => {
         closeWidgetMenu();
         state.canvasConnectors?.setConnectMode?.(false);
-        spawnMemoCard({ focus: true });
+        if (typeof spawnMemoFromDock === 'function') spawnMemoFromDock();
+        else spawnMemoCard({ focus: true });
       },
     });
 
@@ -17318,6 +17472,7 @@
           closeWidgetMenu();
         };
         const onKey = (e) => {
+          if (!e || e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process') return;
           if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
@@ -17345,17 +17500,26 @@
     bar.appendChild(widgetBtn);
 
     const onDesignBarKeyDown = (ev) => {
+      if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
       if (ev.key !== 'Escape') return;
       if (closeWidgetMenu()) {
         ev.preventDefault();
         ev.stopPropagation();
         return;
       }
+      const activeEl = document.activeElement;
+      if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('input, textarea, [contenteditable]')) return;
       if (state.canvasConnectors?.isConnectMode?.()) {
         state.canvasConnectors.setConnectMode(false);
         syncBarState();
         ev.preventDefault();
         ev.stopPropagation();
+        return;
+      }
+      if (state.activeTool === 'highlight') {
+        if (typeof setDockTool === 'function') setDockTool('select');
+        else state.activeTool = 'select';
+        syncBarState();
       }
     };
     window.addEventListener('keydown', onDesignBarKeyDown, true);
@@ -43688,6 +43852,7 @@
     if (typeof multiAgentConflictOnCardClose === 'function') multiAgentConflictOnCardClose(card); // EGDESK_MULTI_AGENT_CONFLICT (default off)
     try { if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) sideDockInstance.removeTab(card, { restoreCard: false }); } catch {}
     card.remove();
+    try { state.entityFrames?.unbindCard?.(card.id); } catch {}
     try { state.canvasConnectors?.removeForTarget?.('card', card.id); } catch {}
     if (typeof deskPhysicsOnCardClose === 'function') deskPhysicsOnCardClose(card); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     syncOntologyPresentationState();
@@ -55976,6 +56141,7 @@
         for (const cid of payload.removeCardIds || []) {
           const card = document.getElementById(cid);
           if (isDeskCanvasCard(card)) {
+            if (typeof reopenSpawnUndone === 'function') reopenSpawnUndone(card);
             card._closeApproved = true;
             closeCanvasCard(card);
           }
@@ -56061,8 +56227,8 @@
     state.undoCanvasLayout = undoLayout;
     state.redoCanvasLayout = redoLayout;
     window.addEventListener('keydown', ev => {
-      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.isComposing || ev.keyCode === 229) return;
-      if (String(ev.key || '').toLowerCase() !== 'z') return;
+      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
+      if (!(ev.code === 'KeyZ' || String(ev.key || '').toLowerCase() === 'z')) return;
       if (placementMenu || placementDialog || !viewBarHasFocus()) return;
       if (!(ev.shiftKey ? redoLayout() : undoLayout())) return;
       ev.preventDefault();
@@ -59713,15 +59879,29 @@
       framesLayer.after(preziConnectorsLayer);
     }
 
+    let entityFramesPrefFlushTimer = null;
+    const flushEntityFramesPrefFile = () => {
+      if (entityFramesPrefFlushTimer) {
+        clearTimeout(entityFramesPrefFlushTimer);
+        entityFramesPrefFlushTimer = null;
+      }
+      try { if (typeof servicesRef === 'function') servicesRef().prefs?.savePrefFile?.(null); } catch {}
+    };
     const persistEntityFrames = () => {
       try {
         writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize());
-        if (typeof servicesRef === 'function') servicesRef().prefs?.savePrefFile?.(null);
+        if (!entityFramesPrefFlushTimer) {
+          entityFramesPrefFlushTimer = setTimeout(flushEntityFramesPrefFile, 120);
+        }
       } catch {}
       if (!state.agenda?.restoreInProgress && !state.surface?.restoring && typeof scheduleDeskSessionSave === 'function') {
         scheduleDeskSessionSave();
       }
     };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', flushEntityFramesPrefFile);
+      window.addEventListener('unload', flushEntityFramesPrefFile);
+    }
 
     const store = EntityFrames.createEntityFrameStore({
       getSafeMinLeft: typeof getEntityFrameSafeMinLeft === 'function' ? getEntityFrameSafeMinLeft : null,
@@ -59818,6 +59998,17 @@
     };
     const onFramePointerDown = (ev) => {
       if (ev.button !== 0) return;
+      if (state.canvasConnectors?.isConnectMode?.() && !ev.target?.closest?.('.egd-desk-port')) {
+        const targetFrameEl = ev.target?.closest?.('.egd-entity-frame');
+        const targetFrameId = targetFrameEl?.getAttribute?.('data-frame-id');
+        if (targetFrameId) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          state.canvasConnectors.handleTargetClickInConnectMode('frame', targetFrameId);
+          state.canvasDesignBar?.sync?.();
+          return;
+        }
+      }
       if (ev.target?.closest?.('button, input, a')) return;
       const header = ev.target?.closest?.('.egd-entity-frame-header');
       const frameEl = header?.closest?.('.egd-entity-frame');
@@ -59849,6 +60040,7 @@
       draggingFrame.lastClientX = ev.clientX;
       draggingFrame.lastClientY = ev.clientY;
       controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: state.zoom || 1 });
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
       if (!draggingFrame.moved) {
         const dx = ev.clientX - draggingFrame.startX;
         const dy = ev.clientY - draggingFrame.startY;
@@ -59895,6 +60087,7 @@
         state.cardDragToChat?.discussCardInChat?.(drag.frameEl, drag.chatDropTarget, { frameId: drag.frameId });
       }
       persistEntityFrames();
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
       if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
         scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
       }
@@ -59937,6 +60130,7 @@
           controller.endFrameDrag();
         }
         framesLayer.removeEventListener('pointerdown', onFramePointerDown);
+        flushEntityFramesPrefFile();
         if (typeof window !== 'undefined') {
           window.removeEventListener('pointermove', onFramePointerMove, true);
           window.removeEventListener('keydown', onFrameKeyEvent, true);
@@ -59944,6 +60138,8 @@
           window.removeEventListener('pointerup', onFramePointerUp, true);
           window.removeEventListener('pointercancel', onFramePointerUp, true);
           window.removeEventListener('blur', onFramePointerUp);
+          window.removeEventListener('pagehide', flushEntityFramesPrefFile);
+          window.removeEventListener('unload', flushEntityFramesPrefFile);
           window.removeEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
         }
         controller.destroy();
@@ -60007,18 +60203,62 @@
       bindCard: (frameId, cardId) => {
         const res = store.bindCardToFrame(frameId, cardId);
         controller.syncAll();
-        persistEntityFrames();
         return res;
+      },
+      remapCardIds: (idMap) => {
+        const count = store.remapCardIds ? store.remapCardIds(idMap) : 0;
+        if (count > 0) controller.syncAll();
+        return count;
       },
       unbindCard: (cardId, frameId = null) => {
         const res = store.unbindCardFromFrame(frameId || null, cardId);
         controller.syncAll();
-        persistEntityFrames();
         return res;
       },
-      removeFrame: (frameId) => { const ok = store.removeFrame(frameId); controller.syncAll(); persistEntityFrames(); return ok; },
+      remapCardIds: (idMap) => {
+        const count = store.remapCardIds ? store.remapCardIds(idMap) : 0;
+        if (count > 0) controller.syncAll();
+        return count;
+      },
+      removeFrame: (frameId) => {
+        const prevFrame = store.getFrame(frameId);
+        const prevCardIds = Array.isArray(prevFrame?.cardIds) ? [...prevFrame.cardIds] : [];
+        if (prevFrame?.collapsed) {
+          try { controller.toggleCollapse(frameId, false); } catch {}
+        }
+        const ok = store.removeFrame(frameId);
+        for (const cid of prevCardIds) {
+          const cardEl = document.getElementById(cid);
+          if (cardEl && cardEl.dataset?.egdEntityFrameHidden === 'true' && !store.getFrameForCard(cid)) {
+            cardEl.hidden = false;
+            delete cardEl.dataset.egdEntityFrameHidden;
+            delete cardEl.dataset.egdEntityFrameId;
+          }
+        }
+        controller.syncAll();
+        try { state.canvasConnectors?.removeForTarget?.('frame', frameId); } catch {}
+        persistEntityFrames();
+        return ok;
+      },
       serialize: () => store.serialize(),
-      hydrate: (snapshot) => { const res = store.hydrate(snapshot); controller.syncAll(); persistEntityFrames(); return res; },
+      hydrate: (snapshot) => {
+        const res = store.hydrate(snapshot);
+        for (const cardEl of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card[data-egd-entity-frame-hidden="true"]')) {
+          const owner = store.getFrameForCard(cardEl.id);
+          if (!owner || !owner.collapsed) {
+            cardEl.hidden = false;
+            delete cardEl.dataset.egdEntityFrameHidden;
+            delete cardEl.dataset.egdEntityFrameId;
+          }
+        }
+        controller.syncAll();
+        return res;
+      },
+      remapCardIds: (idMap) => {
+        const count = store.remapCardIds ? store.remapCardIds(idMap) : 0;
+        if (count > 0) controller.syncAll();
+        return count;
+      },
       syncAll: () => controller.syncAll(),
     };
 
@@ -60039,15 +60279,29 @@
       if (saved && typeof saved === 'object') store.hydrate(saved);
     } catch {}
 
+    let connectorsPrefFlushTimer = null;
+    const flushConnectorsPrefFile = () => {
+      if (connectorsPrefFlushTimer) {
+        clearTimeout(connectorsPrefFlushTimer);
+        connectorsPrefFlushTimer = null;
+      }
+      try { if (typeof servicesRef === 'function') servicesRef().prefs?.savePrefFile?.(null); } catch {}
+    };
     const persistConnectors = () => {
       try {
         writeSurfacePref(CANVAS_CONNECTORS_PREF_KEY, store.serialize());
-        if (typeof servicesRef === 'function') servicesRef().prefs?.savePrefFile?.(null);
+        if (!connectorsPrefFlushTimer) {
+          connectorsPrefFlushTimer = setTimeout(flushConnectorsPrefFile, 120);
+        }
       } catch {}
       if (!state.agenda?.restoreInProgress && !state.surface?.restoring && typeof scheduleDeskSessionSave === 'function') {
         scheduleDeskSessionSave();
       }
     };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', flushConnectorsPrefFile);
+      window.addEventListener('unload', flushConnectorsPrefFile);
+    }
 
     const getTargetRect = (kind, id) => {
       if (kind === 'frame') {
@@ -60109,10 +60363,15 @@
       closeInlineLabelEditor();
       const pill = document.querySelector(`.egd-desk-connector-pill[data-connector-id="${CSS.escape(connector.id)}"]`);
       if (!pill) return;
+      const hostLayer = controller.ensureLayer?.() || pill;
       const form = el('div', {
         class: 'egd-conn-inline-edit',
-        data: { noWindowDrag: 'true', testid: 'conn-inline-edit' },
+        data: { noWindowDrag: 'true', testid: 'conn-inline-edit', connectorId: connector.id },
       });
+      if (hostLayer !== pill) {
+        form.style.left = pill.style.left || '0px';
+        form.style.top = `${Math.round((parseFloat(pill.style.top) || 0) + 18)}px`;
+      }
       const input = el('input', {
         type: 'text',
         class: 'egd-conn-inline-input',
@@ -60130,20 +60389,25 @@
       const commit = () => {
         if (settled) return;
         settled = true;
+        const stillExists = Boolean(store.getConnector(connector.id));
         const nextLabel = input.value.trim();
         closeInlineLabelEditor();
+        if (!stillExists) return;
         store.updateConnector(connector.id, { label: nextLabel });
         controller.syncAll();
         persistConnectors();
       };
+      input.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      input.addEventListener('pointerdown', (ev) => ev.stopPropagation());
       input.addEventListener('keydown', (ev) => {
         ev.stopPropagation();
+        if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
         if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
         else if (ev.key === 'Escape') { ev.preventDefault(); cancel(); }
       });
       input.addEventListener('blur', commit);
       form.appendChild(input);
-      pill.appendChild(form);
+      hostLayer.appendChild(form);
       input.focus();
       input.select();
       inlineEditorEl = form;
@@ -60176,6 +60440,29 @@
     });
 
     controller.ensureLayer();
+
+    // Capture-phase Connect Mode handler on canvasLayer covers ALL cards (including Chat, Settings, Ontology, Terminal) and Entity Frames.
+    const onCanvasConnectModeMouseDown = (ev) => {
+      if (ev.button !== 0 || !controller.isConnectMode()) return;
+      if (ev.target?.closest?.('.egd-desk-port, .egd-card-dot, .egd-desk-connector-pill, .egd-conn-inline-edit')) return;
+      const cardEl = ev.target?.closest?.('#egd-canvas-layer > .egd-canvas-card');
+      if (cardEl && cardEl.id && !cardEl.hidden && !cardEl.classList?.contains?.('egd-side-dock-card')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        controller.handleTargetClickInConnectMode('card', cardEl.id);
+        state.canvasDesignBar?.sync?.();
+        return;
+      }
+      const frameEl = ev.target?.closest?.('#egd-entity-frames-layer > .egd-entity-frame');
+      const frameId = frameEl?.getAttribute?.('data-frame-id') || frameEl?.id;
+      if (frameId && !ev.target?.closest?.('button, input, a')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        controller.handleTargetClickInConnectMode('frame', frameId);
+        state.canvasDesignBar?.sync?.();
+      }
+    };
+    canvasLayer.addEventListener('mousedown', onCanvasConnectModeMouseDown, true);
 
     const attachPortsToAll = () => {
       for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
@@ -60253,6 +60540,12 @@
       handleTargetClickInConnectMode: (kind, id) => controller.handleTargetClickInConnectMode(kind, id),
       dispose: () => {
         closeInlineLabelEditor();
+        flushConnectorsPrefFile();
+        canvasLayer.removeEventListener('mousedown', onCanvasConnectModeMouseDown, true);
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('pagehide', flushConnectorsPrefFile);
+          window.removeEventListener('unload', flushConnectorsPrefFile);
+        }
         controller.dispose();
         canvasConnectorsRuntime = null;
       },
@@ -61072,7 +61365,6 @@
           state.zoom = targetZoom;
         }
         state.refreshSemanticProjections?.();
-        state.canvasConnectors?.syncAll?.();
         refreshDeskMinimap?.();
       },
       getViewport: () => {

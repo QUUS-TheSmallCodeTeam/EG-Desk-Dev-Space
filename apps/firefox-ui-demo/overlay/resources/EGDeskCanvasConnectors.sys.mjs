@@ -717,6 +717,7 @@ export function createCanvasConnectorController({
     };
 
     const onKeyDown = (ev) => {
+      if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
       if (ev.key === 'Escape') {
         ev.preventDefault?.();
         ev.stopPropagation?.();

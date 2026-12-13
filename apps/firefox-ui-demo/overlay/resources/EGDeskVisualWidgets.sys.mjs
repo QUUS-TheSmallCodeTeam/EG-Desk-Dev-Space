@@ -153,6 +153,8 @@ export function detectTextDumpViolation(raw) {
   return null;
 }
 
+let widgetSeq = 0;
+
 /**
  * Validate and normalize any of the 4 elite visual widget specifications.
  */
@@ -172,7 +174,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
     return { ok: false, reason: 'anti-text-dump', error: dumpViolation };
   }
 
-  const id = cleanStr(raw.id || '', 64) || `widget-${widgetType}-${now.toString(36)}`;
+  const id = cleanStr(raw.id || '', 64) || `widget-${widgetType}-${now.toString(36)}-${++widgetSeq}`;
   const title = cleanStr(raw.title || '', 80) || VISUAL_WIDGET_LABELS[widgetType];
   const subtitle = cleanStr(raw.subtitle || '', 120);
 
@@ -817,8 +819,9 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         testid: 'wgt-approval-approve',
         ...(status === 'approved' ? { chosen: 'true' } : {}),
       },
-      text: status === 'approved' ? '승인 완료됨' : widget.approveLabel,
+      text: status === 'approved' ? '✓ 승인 완료됨' : widget.approveLabel,
     });
+    if (status === 'cancelled') approveBtn.hidden = true;
     const cancelBtn = el(doc, 'button', {
       className: 'egd-widget-approval-cancel',
       attrs: { type: 'button', ...(status !== 'pending' ? { disabled: '' } : {}) },
@@ -828,6 +831,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       },
       text: status === 'cancelled' ? '실행 취소됨' : widget.cancelLabel,
     });
+    if (status === 'approved') cancelBtn.hidden = true;
     const actionsRow = el(doc, 'div', {
       className: 'egd-widget-approval-actions',
       data: { settled: status !== 'pending' ? 'true' : 'false' },
@@ -848,11 +852,13 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       cancelBtn.setAttribute('disabled', '');
       actionsRow.setAttribute('data-settled', 'true');
       if (status === 'approved') {
-        approveBtn.textContent = '승인 완료됨';
+        approveBtn.textContent = '✓ 승인 완료됨';
         approveBtn.setAttribute('data-chosen', 'true');
+        cancelBtn.hidden = true;
       } else {
         cancelBtn.textContent = '실행 취소됨';
         cancelBtn.setAttribute('data-chosen', 'true');
+        approveBtn.hidden = true;
       }
       if (typeof onDecision === 'function') {
         try {

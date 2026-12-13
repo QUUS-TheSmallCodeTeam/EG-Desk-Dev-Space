@@ -383,7 +383,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   changesPanel.append(scopeGroup, refreshChangesButton, changesSummary, changeList)
   treePanel.append(treeHeading, tabs, tree, changesPanel)
   const searchForm = el('form', 'egdesk-file-search')
-  layout(searchForm, 'flex: 1 1 24rem; flex-wrap: wrap; min-width: 0; max-width: 100%;')
+  layout(searchForm, 'flex: 1 1 16rem; flex-wrap: wrap; min-width: 0; max-width: 100%;')
   const modeGroup = el('div', 'egdesk-file-search-modes')
   layout(modeGroup, 'display: flex; gap: 5px; flex: 0 0 auto;')
   modeGroup.setAttribute('role', 'radiogroup')
@@ -401,7 +401,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   modeGroup.append(nameModeButton, contentModeButton)
   bindRovingKeys(modeGroup, () => [nameModeButton, contentModeButton], node => setSearchMode(node.dataset.mode))
   const searchLabel = el('label', 'egdesk-file-search-label')
-  layout(searchLabel, 'flex: 1 1 14rem; min-width: 0;')
+  layout(searchLabel, 'flex: 1 1 7rem; min-width: 0;')
   // The input's placeholder prints this label; the text stays as its accessible name.
   const searchLabelText = el('span', 'egdesk-file-search-label-text egdesk-file-visually-hidden', '파일 이름 검색')
   layout(searchLabelText, 'white-space: nowrap; flex: 0 0 auto;')
@@ -411,6 +411,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   searchInput.maxLength = 256
   searchLabel.append(searchLabelText, searchInput)
   const searchButton = button('검색', 'egdesk-file-search-button', () => {})
+  layout(searchButton, 'flex: 0 0 auto; white-space: nowrap;')
   searchButton.type = 'submit'
   searchForm.append(modeGroup, searchLabel, searchButton)
   const searchResults = el('div', 'egdesk-file-search-results')

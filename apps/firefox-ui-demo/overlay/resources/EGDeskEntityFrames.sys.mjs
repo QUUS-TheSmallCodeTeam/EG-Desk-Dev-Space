@@ -1015,6 +1015,34 @@ export function createEntityFrameStore(options = {}) {
     };
   };
 
+  const remapCardIds = (idMap) => {
+    if (!idMap || typeof idMap !== 'object') return 0;
+    const lookup = typeof idMap.get === 'function'
+      ? (k) => idMap.get(k)
+      : (k) => (Object.prototype.hasOwnProperty.call(idMap, k) ? idMap[k] : undefined);
+    let remapped = 0;
+    for (const frame of frames.values()) {
+      if (!Array.isArray(frame.cardIds) || !frame.cardIds.length) continue;
+      let changed = false;
+      const next = [];
+      const seen = new Set();
+      for (const cid of frame.cardIds) {
+        const mapped = lookup(cid) || cid;
+        if (mapped !== cid) {
+          changed = true;
+          remapped += 1;
+        }
+        if (mapped && !seen.has(mapped)) {
+          seen.add(mapped);
+          next.push(mapped);
+        }
+      }
+      if (changed) frame.cardIds = next;
+    }
+    if (remapped > 0) emit({ type: 'remap', remapped });
+    return remapped;
+  };
+
   const getFrame = (frameId) => cloneFrame(frames.get(cleanString(frameId)) || null);
   const getFrameBySubject = (subjectId) => cloneFrame(findInternalBySubject(subjectId));
   const getFrameForCard = (cardId) => cloneFrame(findInternalForCard(cardId));
@@ -1031,6 +1059,7 @@ export function createEntityFrameStore(options = {}) {
     recomputeFrameBounds,
     updateFrameMetadata,
     removeFrame,
+    remapCardIds,
     setConceptLinks,
     setGraphConceptLinks,
     listConceptLinks,
@@ -1508,6 +1537,7 @@ export function createEntityFrameController(doc, options = {}) {
   const pinnedOpenIds = new Set();
   const lodByFrameId = new Map();
   const macroFoldedByFrame = new Map();
+  const collapsedHiddenByFrame = new Map();
   const lastMacroRenderKeyByFrame = new Map();
   let conceptLinks = [];
   let flowSvg = null;
@@ -1920,13 +1950,22 @@ export function createEntityFrameController(doc, options = {}) {
 
   const releaseRemovedFrame = (frameId) => {
     const prevFolded = macroFoldedByFrame.get(frameId);
+    const prevCollapsed = collapsedHiddenByFrame.get(frameId);
     macroFoldedByFrame.delete(frameId);
+    collapsedHiddenByFrame.delete(frameId);
     lodByFrameId.delete(frameId);
     pinnedOpenIds.delete(frameId);
     lastMacroRenderKeyByFrame.delete(frameId);
-    if (prevFolded && prevFolded.size > 0 && onCardVisibilityChange) {
-      for (const cid of prevFolded) {
-        try { onCardVisibilityChange(cid, false, null); } catch {}
+    if (onCardVisibilityChange) {
+      const toCheck = new Set([...(prevFolded || []), ...(prevCollapsed || [])]);
+      for (const cid of toCheck) {
+        const otherOwner = store.getFrameForCard(cid);
+        const stillHidden = Boolean(
+          otherOwner && (otherOwner.collapsed === true || macroFoldedByFrame.get(otherOwner.frameId)?.has(cid))
+        );
+        if (!stillHidden) {
+          try { onCardVisibilityChange(cid, false, null); } catch {}
+        }
       }
     }
   };
@@ -1961,8 +2000,40 @@ export function createEntityFrameController(doc, options = {}) {
     for (const id of Array.from(macroFoldedByFrame.keys())) {
       if (!keepIds.has(id)) releaseRemovedFrame(id);
     }
+    for (const id of Array.from(collapsedHiddenByFrame.keys())) {
+      if (!keepIds.has(id)) releaseRemovedFrame(id);
+    }
+    const desiredCollapsedHidden = new Map();
+    const candidateUnhide = new Set();
     for (const frame of currentFrames) {
       applyFrameToDom(frame);
+      const prevCollapsed = collapsedHiddenByFrame.get(frame.frameId);
+      if (frame.collapsed === true) {
+        const nextSet = new Set(frame.cardIds);
+        collapsedHiddenByFrame.set(frame.frameId, nextSet);
+        for (const cid of nextSet) desiredCollapsedHidden.set(cid, frame);
+        if (prevCollapsed) {
+          for (const cid of prevCollapsed) {
+            if (!nextSet.has(cid)) candidateUnhide.add(cid);
+          }
+        }
+      } else if (prevCollapsed && prevCollapsed.size > 0) {
+        collapsedHiddenByFrame.delete(frame.frameId);
+        for (const cid of prevCollapsed) candidateUnhide.add(cid);
+      }
+    }
+    if (onCardVisibilityChange) {
+      for (const cid of candidateUnhide) {
+        if (desiredCollapsedHidden.has(cid)) continue;
+        const owner = store.getFrameForCard(cid);
+        const macroHidden = Boolean(owner && macroFoldedByFrame.get(owner.frameId)?.has(cid));
+        if (!macroHidden) {
+          try { onCardVisibilityChange(cid, false, owner || null); } catch {}
+        }
+      }
+      for (const [cid, ownerFrame] of desiredCollapsedHidden.entries()) {
+        try { onCardVisibilityChange(cid, true, ownerFrame); } catch {}
+      }
     }
     syncFlowEdges();
     return currentFrames.length;
@@ -2043,6 +2114,11 @@ export function createEntityFrameController(doc, options = {}) {
     const result = store.toggleFrameCollapsed(frameId, forceCollapsed);
     if (!result.frame) return result;
     macroFoldedByFrame.delete(frameId);
+    if (result.collapsed) {
+      collapsedHiddenByFrame.set(frameId, new Set(result.frame.cardIds));
+    } else {
+      collapsedHiddenByFrame.delete(frameId);
+    }
     lastMacroRenderKeyByFrame.delete(frameId);
     const entry = nodes.get(frameId);
     if (entry) {

@@ -1,0 +1,397 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  createEntityFrameStore,
+  createEntityFrameController,
+} from '../overlay/resources/EGDeskEntityFrames.sys.mjs';
+import {
+  createStorylineController,
+} from '../overlay/resources/EGDeskSpatialTour.sys.mjs';
+import {
+  createCanvasConnectorController,
+} from '../overlay/resources/EGDeskCanvasConnectors.sys.mjs';
+import {
+  validateVisualWidgetSpec,
+  renderVisualWidget,
+} from '../overlay/resources/EGDeskVisualWidgets.sys.mjs';
+import {
+  createDeskToolsHttpHandler,
+  validateDeskConnectPayload,
+  validateDeskAnnotatePayload,
+} from '../helper/egdesk-desk-tools-http.mjs';
+
+function createFakeDom() {
+  const makeNode = (tag, ns = null) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: String(tag || 'div').toUpperCase(),
+      namespaceURI: ns,
+      id: '',
+      type: '',
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      style: {},
+      dataset: {},
+      children: [],
+      parentNode: null,
+      isConnected: true,
+      get firstChild() { return node.children[0] || null; },
+      get className() { return Array.from(classes).join(' '); },
+      set className(val) {
+        classes.clear();
+        for (const cls of String(val || '').split(/\s+/).filter(Boolean)) classes.add(cls);
+      },
+      classList: {
+        add(...list) { for (const c of list) classes.add(c); },
+        remove(...list) { for (const c of list) classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          const next = force !== undefined ? Boolean(force) : !classes.has(c);
+          if (next) classes.add(c); else classes.delete(c);
+          return next;
+        },
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'class') node.className = String(v);
+        if (k === 'id') node.id = String(v);
+      },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      closest(sel) {
+        if (sel.includes('input') && ['INPUT', 'TEXTAREA'].includes(node.tagName)) return node;
+        return node.parentNode ? node.parentNode.closest(sel) : null;
+      },
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some(c => c.contains(target));
+      },
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = node;
+        node.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = node;
+        const idx = node.children.indexOf(ref);
+        if (idx >= 0) node.children.splice(idx, 0, child);
+        else node.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = node.children.indexOf(child);
+        if (idx >= 0) node.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      replaceChildren(...items) {
+        for (const c of node.children) c.parentNode = null;
+        node.children = [];
+        for (const item of items) node.appendChild(item);
+      },
+      remove() {
+        if (node.parentNode) node.parentNode.removeChild(node);
+        node.isConnected = false;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatch(type, ev = {}) {
+        const event = { type, button: 0, preventDefault() {}, stopPropagation() {}, ...ev };
+        for (const fn of [...(listeners.get(type) || [])]) fn(event);
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (sel.startsWith('.') && c.classList.contains(sel.slice(1))) out.push(c);
+            else if (sel.startsWith('[data-testid="') && c.getAttribute('data-testid') === sel.slice(14, -2)) out.push(c);
+            else if (c.tagName.toLowerCase() === sel.toLowerCase()) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
+    };
+    return node;
+  };
+
+  const winListeners = new Map();
+  const win = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, ev = {}) {
+      const event = { type, preventDefault() {}, stopPropagation() {}, ...ev };
+      for (const fn of [...(winListeners.get(type) || [])]) fn(event);
+    },
+  };
+  const documentElement = makeNode('html');
+  const doc = {
+    createElement: (tag) => makeNode(tag),
+    createElementNS: (ns, tag) => makeNode(tag, ns),
+    documentElement,
+    body: documentElement,
+    activeElement: null,
+  };
+  return { doc, win, documentElement };
+}
+
+test('P0-3: EntityFrame controller reconciles collapsed card visibility across hydrate() undo/redo/restart and frame removal', () => {
+  const { doc } = createFakeDom();
+  const container = doc.createElement('div');
+  const hiddenByCard = new Map([['card-a', false], ['card-b', false]]);
+  const store = createEntityFrameStore({
+    getCardRect: (id) => (id === 'card-a'
+      ? { x: 100, y: 120, width: 320, height: 200 }
+      : { x: 460, y: 120, width: 320, height: 200 }),
+  });
+  const ctrl = createEntityFrameController(doc, {
+    store,
+    container,
+    onCardVisibilityChange: (cid, hidden) => {
+      hiddenByCard.set(cid, Boolean(hidden));
+    },
+  });
+
+  const promoted = store.promoteSubjectToFrame({
+    subjectId: 'subj-q4',
+    label: 'Q4 정산',
+    cardIds: ['card-a', 'card-b'],
+  });
+  const fid = promoted.frame.frameId;
+  ctrl.syncAll();
+  const expandedSnapshot = store.serialize();
+
+  // Collapse hides both cards
+  ctrl.toggleCollapse(fid, true);
+  assert.equal(hiddenByCard.get('card-a'), true);
+  assert.equal(hiddenByCard.get('card-b'), true);
+  const collapsedSnapshot = store.serialize();
+
+  // Simulate Cmd+Z Undo hydrating expanded snapshot -> cards MUST unhide immediately!
+  store.hydrate(expandedSnapshot);
+  ctrl.syncAll();
+  assert.equal(hiddenByCard.get('card-a'), false);
+  assert.equal(hiddenByCard.get('card-b'), false);
+
+  // Simulate Cmd+Shift+Z Redo or Cold Restart hydrating collapsed snapshot -> cards MUST hide!
+  store.hydrate(collapsedSnapshot);
+  ctrl.syncAll();
+  assert.equal(hiddenByCard.get('card-a'), true);
+  assert.equal(hiddenByCard.get('card-b'), true);
+
+  // Removing a collapsed frame MUST unhide its cards!
+  store.removeFrame(fid);
+  ctrl.syncAll();
+  assert.equal(hiddenByCard.get('card-a'), false);
+  assert.equal(hiddenByCard.get('card-b'), false);
+
+  // Cross-realm duck-typed remapCardIds works with both Map and plain Object
+  store.hydrate(expandedSnapshot);
+  assert.equal(store.remapCardIds(new Map([['card-a', 'card-a-restored']])), 1);
+  assert.deepEqual(store.getFrame(fid).cardIds, ['card-a-restored', 'card-b']);
+  assert.equal(store.remapCardIds({ 'card-b': 'card-b-restored' }), 1);
+  assert.deepEqual(store.getFrame(fid).cardIds, ['card-a-restored', 'card-b-restored']);
+
+  ctrl.destroy();
+});
+
+test('P1-1 & P2-1: Storyline guards Korean IME Escape, yields to focused input, and skips closed target cards without leaving frames unfolded', () => {
+  const { doc, win, documentElement } = createFakeDom();
+  let camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const frameState = { id: 'ef-1', frameId: 'ef-1', collapsed: true, bounds: { x: 80, y: 80, width: 640, height: 360 } };
+  const targets = {
+    'card-1': { kind: 'card', id: 'card-1', rect: { x: 100, y: 120, width: 320, height: 220 } },
+    // card-2 is closed (missing from targets) even though still listed in frameState
+    'card-3': { kind: 'card', id: 'card-3', rect: { x: 800, y: 120, width: 320, height: 220 } },
+  };
+  const ctrl = createStorylineController({
+    document: doc,
+    window: win,
+    mountHost: documentElement,
+    getCamera: () => camera,
+    applyCamera: (next) => { camera = next; },
+    getViewport: () => ({ left: 0, top: 44, width: 1280, height: 766 }),
+    resolveTarget: (id) => targets[id] || null,
+    getEntityFrames: () => ({
+      getFrameForCard: (cid) => (cid === 'card-2' ? frameState : null),
+      toggleCollapse: (id, force) => { if (id === 'ef-1') frameState.collapsed = Boolean(force); },
+    }),
+    reducedMotion: true,
+  });
+
+  ctrl.register({
+    title: '닫힌 카드 건너뛰기',
+    steps: [
+      { targetId: 'card-1', zoom: 'micro', caption: '1단계' },
+      { targetId: 'card-2', zoom: 'micro', caption: '닫힌 카드' },
+      { targetId: 'card-3', zoom: 'micro', caption: '3단계' },
+    ],
+  });
+  assert.equal(ctrl.start(0), true);
+  assert.equal(ctrl.getStepIndex(), 0);
+
+  // Korean IME composing Escape MUST NOT stop storyline
+  win.dispatch('keydown', { key: 'Escape', isComposing: true });
+  assert.equal(ctrl.isPlaying(), true);
+  win.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+  assert.equal(ctrl.isPlaying(), true);
+
+  // Focused inline input Escape MUST yield to the input, not stop storyline
+  doc.activeElement = doc.createElement('input');
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(ctrl.isPlaying(), true);
+  doc.activeElement = null;
+
+  // Next skips closed card-2, rolls back ef-1 collapsed state, and lands cleanly on step 2 (card-3)!
+  assert.equal(ctrl.next(), true);
+  assert.equal(ctrl.getStepIndex(), 2);
+  assert.equal(frameState.collapsed, true);
+
+  // Normal Escape stops cleanly
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(ctrl.isPlaying(), false);
+  ctrl.dispose();
+});
+
+test('P1-1, P2-2 & Flow 41 P2: Connectors ignore IME Escape during drag; VisualWidgets generate unique same-ms IDs and settle Approval cleanly', () => {
+  const { doc, win } = createFakeDom();
+  const canvasLayer = doc.createElement('div');
+  const cardA = doc.createElement('div');
+  const ctrl = createCanvasConnectorController({
+    document: doc,
+    window: win,
+    canvasLayer,
+    getTargetRect: () => ({ x: 80, y: 120, width: 240, height: 140 }),
+    listTargets: () => [{ kind: 'card', id: 'card-a', element: cardA, rect: { x: 80, y: 120, width: 240, height: 140 } }],
+    clientToWorld: (x, y) => ({ x, y }),
+  });
+  ctrl.attachMagneticPorts(cardA, 'card', 'card-a');
+  cardA.querySelector('[data-testid="desk-port-right"]').dispatch('pointerdown', { clientX: 320, clientY: 190 });
+  assert.equal(ctrl.isDragging(), true);
+  win.dispatch('keydown', { key: 'Escape', isComposing: true });
+  assert.equal(ctrl.isDragging(), true);
+  win.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+  assert.equal(ctrl.isDragging(), true);
+  win.dispatch('keydown', { key: 'Escape' });
+  assert.equal(ctrl.isDragging(), false);
+  ctrl.dispose();
+
+  // Same-millisecond widget specs produce unique IDs & approval requestIds
+  const w1 = validateVisualWidgetSpec({ widgetType: 'approval', headline: '건 A', targetLabel: '팀 A', previewLines: ['1'] }, { now: 1700000000000 });
+  const w2 = validateVisualWidgetSpec({ widgetType: 'approval', headline: '건 B', targetLabel: '팀 B', previewLines: ['2'] }, { now: 1700000000000 });
+  assert.equal(w1.ok, true);
+  assert.equal(w2.ok, true);
+  assert.notEqual(w1.widget.id, w2.widget.id);
+  assert.notEqual(w1.widget.requestId, w2.widget.requestId);
+
+  // Settled approval hides the unchosen button cleanly while preserving actionsRow and DOM idempotence
+  const rendered = renderVisualWidget(doc, w1.widget);
+  const approveBtn = rendered.element.querySelector('[data-testid="wgt-approval-approve"]');
+  const cancelBtn = rendered.element.querySelector('[data-testid="wgt-approval-cancel"]');
+  assert.equal(approveBtn.hidden, false);
+  assert.equal(cancelBtn.hidden, false);
+  approveBtn.dispatch('click');
+  assert.equal(approveBtn.hidden, false);
+  assert.equal(approveBtn.getAttribute('data-chosen'), 'true');
+  assert.match(approveBtn.textContent, /승인 완료됨/);
+  assert.equal(cancelBtn.hidden, true);
+  assert.equal(cancelBtn.disabled, true);
+  assert.equal(rendered.element.querySelector('.egd-widget-approval-actions').hidden, false);
+});
+
+test('Bridge Defense-in-Depth: empty update patch rejected, frame self-loop caught, prototype keys stripped, safe IDs enforced, live inspect redacted', async () => {
+  // Reject empty connect update patch
+  assert.equal(validateDeskConnectPayload({ action: 'update', id: 'c1' }).ok, false);
+
+  // Reject mixed string/object frame self-loop ("ef-1" vs { kind: 'frame', id: 'ef-1' })
+  assert.equal(validateDeskConnectPayload({ from: 'ef-1', to: { kind: 'frame', id: 'ef-1' }, label: '순환' }).ok, false);
+
+  // Strip prototype pollution keys & sanitize malicious DOM ID characters
+  const polluted = JSON.parse('{"kind":"widget","id":"bad\\"][<script>","undoGroupId":"u 1<x>","spec":{"widgetType":"chart","__proto__":{"polluted":true},"items":[{"label":"A","value":10}]}}');
+  const checked = validateDeskAnnotatePayload(polluted);
+  assert.equal(checked.ok, true);
+  assert.equal(checked.payload.id, 'badscript');
+  assert.equal(checked.payload.undoGroupId, 'u1x');
+  assert.equal(Object.prototype.hasOwnProperty.call(checked.payload.spec, '__proto__'), false);
+
+  // Live /v1/desk/inspect redacts local paths, emails, and secrets even if overlay returns raw strings
+  let lastEvent = null;
+  const handler = createDeskToolsHttpHandler({
+    enabled: () => true,
+    send: (res, status, data) => { res.status = status; res.data = data; },
+    readBody: async (req) => req._body || {},
+    clientCount: () => 1,
+    dispatchEvent: (ev) => { lastEvent = ev; return { ok: true, transportId: 't-1' }; },
+    rpcTimeoutMs: 2000,
+  });
+  const fakePath = '/Users/' + 'corp/private/salary.xlsx';
+  const fakeEmail = ['ceo', 'corp.example'].join('@');
+  const fakeSecret = 'sk-' + 'LiveLeakSecretToken123456';
+  const rRes = {};
+  const p = handler({ method: 'GET' }, rRes, new URL('http://127.0.0.1:39218/v1/desk/inspect'));
+  await handler({
+    method: 'POST',
+    _body: {
+      requestId: lastEvent.requestId,
+      transportId: 't-1',
+      ok: true,
+      result: {
+        cards: [{ id: 'c1', title: `file=${fakePath} mail=${fakeEmail} tok=${fakeSecret}` }],
+      },
+    },
+  }, {}, new URL('http://127.0.0.1:39218/v1/desk/respond'));
+  await p;
+  assert.equal(rRes.status, 200);
+  const title = rRes.data.cards[0].title;
+  assert.equal(title.includes('salary.xlsx'), false);
+  assert.equal(title.includes(fakeEmail), false);
+  assert.equal(title.includes(fakeSecret), false);
+  handler.dispose();
+});
+
+test('Surface & CSS hardening contracts: IME guards, Korean Cmd+Z, board cleanup, narrow Side-Dock HUD/Menu, curved resize grip', () => {
+  const jsSrc = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  const cssSrc = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const fileViewSrc = fs.readFileSync(new URL('../overlay/resources/EGDeskFileView.sys.mjs', import.meta.url), 'utf8');
+
+  assert.match(jsSrc, /ev\.code === 'KeyZ' \|\| String\(ev\.key \|\| ''\)\.toLowerCase\(\) === 'z'/);
+  assert.match(jsSrc, /function boardConnectorsForMembers\(/);
+  assert.match(jsSrc, /function boardEntityFramesForMembers\(/);
+  assert.match(jsSrc, /function restoreBoardEntityFrames\(/);
+  assert.match(jsSrc, /onCanvasConnectModeMouseDown/);
+  assert.match(jsSrc, /if \(typeof reopenSpawnUndone === 'function'\) reopenSpawnUndone\(card\);/);
+  assert.match(jsSrc, /try \{ state\.entityFrames\?\.unbindCard\?\.\(card\.id\); \} catch \{\}/);
+  assert.match(fileViewSrc, /flex: 1 1 7rem; min-width: 0;/);
+
+  const canvasToolsStart = cssSrc.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */');
+  assert.ok(canvasToolsStart > 0);
+  const canvasToolsCss = cssSrc.slice(canvasToolsStart);
+  assert.match(canvasToolsCss, /\.egd-side-dock-collapsed:not\(\.egd-side-dock-left\) #egd-canvas-design-bar/);
+  assert.match(canvasToolsCss, /#egd-canvas-design-bar:has\(#egd-canvas-widget-menu\)/);
+  assert.match(canvasToolsCss, /\.egd-side-dock-left:not\(\.egd-side-dock-collapsed\) #egd-storyline-hud[\s\S]*max-width:/);
+  assert.match(canvasToolsCss, /\.egd-card-resize-hit-se::after[\s\S]*border-bottom-right-radius: 10px/);
+});

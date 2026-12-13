@@ -7118,12 +7118,12 @@ export function buildOntologyVisualGraphModel(graph, {
 
   const hubPositions = new Map();
   const radiusXInner = denseSatHub
-    ? Math.max(Math.min(W * 0.34, 310), outerSatOrbit + 78)
-    : Math.min(W * 0.27, 240);
+    ? Math.max(Math.min(W * 0.36, 330), outerSatOrbit + 78)
+    : Math.min(W * 0.33, 310);
   const radiusYInner = denseSatHub
     ? Math.max(Math.min(H * 0.38, 195), outerSatOrbit * 0.86 + 66)
     : Math.min(H * 0.31, 138);
-  const radiusXOuter = Math.max(Math.min(W * 0.42, 395), radiusXInner + 76);
+  const radiusXOuter = Math.max(Math.min(W * 0.44, 430), radiusXInner + 76);
   const radiusYOuter = Math.max(Math.min(H * 0.42, 235), radiusYInner + 50);
 
   if (focusedId) hubPositions.set(focusedId, { x: cx, y: cy });

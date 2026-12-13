@@ -186,7 +186,10 @@ export function createStorylineController({
   };
 
   const onHumanKeyDown = (ev) => {
-    if (ev?.key !== 'Escape') return;
+    if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+    if (ev.key !== 'Escape') return;
+    const activeEl = doc?.activeElement;
+    if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('input, textarea, [contenteditable]')) return;
     if (playing) {
       ev.preventDefault?.();
       ev.stopPropagation?.();
@@ -310,6 +313,7 @@ export function createStorylineController({
 
     // Auto-unfold enclosing Entity Frame if target card is inside a collapsed frame.
     let enclosingFrameId = null;
+    let newlyUnfoldedId = null;
     if (frames && step.targetKind !== 'frame') {
       const ownerFrame = frames.getFrameForCard?.(step.targetId);
       if (ownerFrame) {
@@ -318,14 +322,21 @@ export function createStorylineController({
           try {
             frames.toggleCollapse?.(enclosingFrameId, false);
             autoUnfoldedFrameIds.add(enclosingFrameId);
+            newlyUnfoldedId = enclosingFrameId;
           } catch {}
         }
       }
     }
-    restoreAutoUnfoldedFrames(enclosingFrameId);
 
     const resolved = resolveTarget(step.targetId, step.targetKind);
-    if (!resolved?.rect) return false;
+    if (!resolved?.rect) {
+      if (newlyUnfoldedId) {
+        try { frames?.toggleCollapse?.(newlyUnfoldedId, true); } catch {}
+        autoUnfoldedFrameIds.delete(newlyUnfoldedId);
+      }
+      return false;
+    }
+    restoreAutoUnfoldedFrames(enclosingFrameId);
 
     const fromCamera = getCamera();
     const viewport = getViewport();
@@ -369,18 +380,30 @@ export function createStorylineController({
 
   function start(index = 0) {
     if (!activeStoryline) return false;
-    return goToStep(index);
+    const total = activeStoryline.steps.length;
+    for (let i = Math.max(0, index); i < total; i += 1) {
+      if (goToStep(i)) return true;
+    }
+    return false;
   }
 
   function next() {
     if (!activeStoryline) return false;
     if (!playing) return start(0);
-    return goToStep(stepIndex + 1);
+    const total = activeStoryline.steps.length;
+    for (let i = stepIndex + 1; i < total; i += 1) {
+      if (goToStep(i)) return true;
+    }
+    stop({ reason: 'target-missing', keepHud: true });
+    return false;
   }
 
   function prev() {
     if (!activeStoryline || !playing) return false;
-    return goToStep(stepIndex - 1);
+    for (let i = stepIndex - 1; i >= 0; i -= 1) {
+      if (goToStep(i)) return true;
+    }
+    return false;
   }
 
   function stop({ reason = 'stop', keepHud = true } = {}) {
