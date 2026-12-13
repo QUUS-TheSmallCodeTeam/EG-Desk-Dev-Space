@@ -38644,25 +38644,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-canvas-card.egd-chat-card:not(.egd-card-collapsed):not(:hover, :focus-within):not(:has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed, span.egd-codex-conversation-recipient) {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed):not(:hover, :focus-within):not(:has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-fresh, span.egd-codex-session-badge-resumed, span.egd-codex-conversation-recipient) {
   max-width: 0;
   padding-inline: 0;
   border-width: 0;
   overflow: hidden;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-canvas-card.egd-chat-card:not(.egd-card-collapsed):not(:hover, :focus-within):not(:has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"]) {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed):not(:hover, :focus-within):not(:has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"]) {
   gap: 0;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(:has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-center:has(.egd-codex-conversation-hud-badges > button[data-eg-memory="open"]) > .egd-codex-conversation-hud-title {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-center:has(button[data-eg-memory="open"]) > .egd-codex-conversation-hud-title {
   min-width: 0;
   flex: 1 1 0;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(:has([aria-expanded="true"])) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"]) {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"]) {
   flex: 0 0 auto;
   max-width: none;
   overflow: visible;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] {
   padding: 0 3px;
 }
 :root.egd-design-virtual .egd-entity-frame,
