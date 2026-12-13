@@ -575,4 +575,13 @@ test('Visual Widget 1st-class integration: Side-Dock label/kind, Cmd+K subtitle,
   assert.match(jsSrc, /\['egd-widget-card', 'widget'\]/);
   assert.match(jsSrc, /if \(kind === 'widget'\)/);
   assert.match(jsSrc, /card\._widgetRecord\?\.title/);
+
+  // Focus Mode / 2-Pane Split isolation: hide connectors/frames/storyline/ports/design-bar on focus enter and sync back on exit
+  const cssSrc = fs.readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const canvasToolsCss = cssSrc.slice(cssSrc.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */'));
+  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*#egd-canvas-connectors-layer/);
+  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*#egd-entity-frames-layer/);
+  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*#egd-storyline-hud/);
+  assert.match(canvasToolsCss, /\.egd-focus-split-active[\s\S]*\.egd-desk-port/);
+  assert.match(jsSrc, /try \{ state\.canvasConnectors\?\.setConnectMode\?\.\(false\); \} catch \{\}/);
 });

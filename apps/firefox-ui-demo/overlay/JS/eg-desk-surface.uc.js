@@ -8711,7 +8711,7 @@
     if (Number.isFinite(geometry.height)) entity.style.height = Math.max(12, Math.round(geometry.height)) + 'px';
     if (Number.isFinite(geometry.zIndex) && geometry.zIndex > 0) {
       const z = Math.round(geometry.zIndex);
-      entity.style.zIndex = String(Math.max(10, z));
+      entity.style.zIndex = String(z);
       cardZ = Math.max(cardZ, z);
     }
   }
@@ -43416,6 +43416,8 @@
     if (!card || !card.isConnected) return;
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
+    try { state.canvasConnectors?.setConnectMode?.(false); } catch {}
+    try { if (state.spatialStoryline?.isPlaying?.()) state.spatialStoryline.stop({ reason: 'focus-enter', keepHud: true }); } catch {}
     try { document.getElementById('egd-board-notice')?.remove(); } catch {}
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(card);
@@ -43558,6 +43560,8 @@
       }
     }
     syncViewportAgendaRail();
+    try { state.entityFrames?.syncAll?.(); } catch {}
+    try { state.canvasConnectors?.syncAll?.(); } catch {}
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
