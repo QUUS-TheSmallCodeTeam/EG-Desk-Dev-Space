@@ -10123,20 +10123,46 @@
   // D-V4: a Board saved from open Views becomes a region right there; the
   // Views are bound as they stand and nothing opens anew. A View that was in
   // another Board leaves it (D-V1), and that Board shows '저장 안 됨'.
+  // If this Board already has an open local projection (for example, an empty
+  // Board just populated and saved with explicit memberIds), synchronize it in
+  // place so its .egd-board-region expands around the bound views and any
+  // Entity Frames instead of staying stranded at empty-board geometry.
   function bindSavedBoardInPlace(snapshot) {
-    if (!snapshot?.agenda?.id || Object.values(state.boards.projections).some(item => item?.boardId === snapshot.agenda.id)) return null;
-    let projectionId;
-    do { projectionId = `egd-board-${++cardSeq}`; }
-    while (document.getElementById(projectionId) || Object.hasOwn(state.boards.projections, projectionId)
-      || Object.values(state.boards.projections).some(item => item?.id === projectionId));
-    const projection = BoardMembership.inPlaceBoardProjection(snapshot, projectionId);
-    for (const member of projection.members) {
+    if (!snapshot?.agenda?.id) return null;
+    const existing = Object.values(state.boards.projections).find(item => item?.boardId === snapshot.agenda.id) || null;
+    if (existing?.jointAccess) return null;
+    let projectionId = existing?.id || null;
+    if (!projectionId) {
+      do { projectionId = `egd-board-${++cardSeq}`; }
+      while (document.getElementById(projectionId) || Object.hasOwn(state.boards.projections, projectionId)
+        || Object.values(state.boards.projections).some(item => item?.id === projectionId));
+    }
+    const next = BoardMembership.inPlaceBoardProjection(snapshot, projectionId);
+    if (existing) {
+      const nextIds = new Set(next.members.map(member => member.viewId));
+      for (const prevMember of existing.members || []) {
+        if (nextIds.has(prevMember.viewId)) continue;
+        const oldView = document.getElementById(prevMember.viewId);
+        if (oldView && oldView.dataset?.projectionId === existing.id) unbindViewFromBoard(oldView);
+      }
+    }
+    for (const member of next.members) {
       const view = document.getElementById(member.viewId);
+      if (existing && view?.dataset?.projectionId === existing.id) continue;
       const change = view ? BoardMembership.planMembershipChange(state.boards.projections, { action: 'remove', viewId: view.id }) : null;
       if (!change?.changed) continue;
       applyBoardMembershipPatches(change);
       markBoardMembershipDirty(state.boards.projections[change.from], 'board-member-move', view);
     }
+    const projection = existing
+      ? Object.assign(existing, {
+        title: next.title,
+        source: next.source,
+        members: next.members,
+        offset: { x: 0, y: 0 },
+        dirty: false,
+      })
+      : next;
     state.boards.projections[projection.id] = projection;
     for (const member of projection.members) {
       const view = document.getElementById(member.viewId);
@@ -60146,6 +60172,19 @@
     });
     if (visualPromotion && result?.frame) syncGraphFrameLinks(detail.subjectEdges, result.frame);
     controller.syncAll();
+    if (result?.frame && typeof refreshBoardRegion === 'function') {
+      const refreshedBoards = new Set();
+      for (const cid of result.frame.cardIds || []) {
+        const cardEl = document.getElementById(cid);
+        const pid = cardEl?.dataset?.projectionId;
+        if (!pid || refreshedBoards.has(pid)) continue;
+        const proj = state.boards?.projections?.[pid];
+        if (proj) {
+          refreshedBoards.add(pid);
+          try { refreshBoardRegion(proj); } catch {}
+        }
+      }
+    }
     if (result?.frame?.collapsed === true) {
       try { controller.toggleCollapse(result.frame.frameId, false); } catch {}
     }

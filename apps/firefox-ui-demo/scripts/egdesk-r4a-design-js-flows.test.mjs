@@ -901,6 +901,16 @@ test('Fix 5: Entity Frame promotion and card adoption respect safe left-rail ins
     /function restoreBoardConnectors\(projection\)[\s\S]{0,900}existing\.some\(c => c\?\.from\?\.id === fromId && c\?\.to\?\.id === toId && \(c\.label \|\| ''\) === label\)/,
     'restoreBoardConnectors deduplicates existing edges so re-mount restoration is idempotent',
   );
+  assert.match(
+    SURFACE_JS,
+    /function bindSavedBoardInPlace\(snapshot\)[\s\S]{0,600}const existing = Object\.values\(state\.boards\.projections\)\.find\(item => item\?\.boardId === snapshot\.agenda\.id\) \|\| null;[\s\S]{0,1600}const projection = existing\s*\?\s*Object\.assign\(existing,/,
+    'bindSavedBoardInPlace updates an already-open local board projection in place when saved with explicit memberIds so .egd-board-region expands around bound cards & frames',
+  );
+  assert.match(
+    SURFACE_JS,
+    /if\s*\(result\?\.frame && typeof refreshBoardRegion === 'function'\)\s*\{[\s\S]{0,420}refreshBoardRegion\(proj\)/,
+    'promoteEntityFrameFromDetail refreshes affected board regions immediately so board backdrops wrap newly created Entity Frames',
+  );
 });
 
 // ============================================================================
