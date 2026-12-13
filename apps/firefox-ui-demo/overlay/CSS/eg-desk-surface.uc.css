@@ -38509,6 +38509,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-focus-capsule > button[aria-pressed="true"]:not(:focus-visible) {
   border: 1.5px solid var(--egd-on-surface-variant);
 }
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"] .egd-memo-text {
+  min-height: 112px;
+  max-height: 220px;
+}
+:root.egd-design-virtual .egd-memo-reply > .egd-memo-reply-revision:not([hidden]) {
+  display: block;
+  margin: 4px 0 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--egd-warning-ink);
+}
+:root.egd-design-virtual .egd-memo-reply > .egd-memo-reply-revision:not([hidden]) + .egd-memo-reply-text {
+  display: block;
+}
+:root.egd-design-virtual .egd-memo-card :is(.egd-memo-reply-input, .egd-memo-ask-agent, .egd-memo-ask-question, button.egd-memo-ask-send:not(:disabled)):not(:focus, :focus-visible) {
+  border: 1.5px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-memo-card :is(.egd-memo-reply-input, .egd-memo-ask-question)::placeholder {
+  color: var(--egd-on-surface-variant);
+  opacity: 1;
+}
 :root.egd-design-virtual .egd-chat-input-tray .egd-chat-input-chip:not(:focus-visible) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
   border-radius: 999px;
