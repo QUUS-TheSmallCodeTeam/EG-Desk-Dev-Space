@@ -38671,7 +38671,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-zoom-out-controls .egd-zoom-out-control-btn:not(:focus-visible) {
-  border: 1.5px solid var(--egd-on-surface-variant);
+  border: 2px solid var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-entity-frame,
 :root.egd-design-virtual .egd-entity-frame[data-prezi-active="true"] {
