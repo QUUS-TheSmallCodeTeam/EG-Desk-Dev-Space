@@ -37828,7 +37828,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-canvas-layer > .egd-canvas-card[id]:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
 :root.egd-design-virtual .egd-canvas-card:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
 :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected) {
-  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+  border-width: 1.5px;
+  border-color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-canvas-card:is(.egd-card-fullscreen, .egd-card-focus-split-secondary) {
+  border-radius: 0;
 }
 :root.egd-design-virtual .egd-minimized-tile .egd-minimized-tile-actions,
 :root.egd-design-virtual #egd-focus-capsule {
@@ -38002,18 +38006,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex-wrap: wrap;
   row-gap: 6px;
 }
-/* Ensure Ontology view-switcher track/active tab, inline banner undo button, Resource Timeline status badges, and inner graph zoom pill clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes. */
+/* Ensure Ontology view-switcher track/active tab, graph node inspector, inline banner undo button, Resource Timeline status badges, and inner graph zoom pill clear WCAG 1.4.11 (>= 3:1) in Light & Dark themes without subpixel drops. */
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch,
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-node-card,
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-controls {
-  --egd-outline: color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
-  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 90%, var(--egd-surface-elevated));
+  --egd-outline: var(--egd-on-surface-variant);
+  border-width: 2px;
+  border-style: solid;
+  border-color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch > button.egd-ontology-view-switch-btn.egd-ontology-human-filter-btn:is([aria-pressed="true"], [aria-selected="true"], [data-active="true"], .egd-ontology-view-switch-active) {
-  border: 1.5px solid var(--egd-primary);
+  border: 2px solid var(--egd-primary);
+  box-shadow: none;
 }
 :root.egd-design-virtual .egd-ontology-card button:is(.egd-ontology-human-banner-undo, [data-testid="ontology-human-banner-undo"]):not(:disabled, :focus-visible),
-:root.egd-design-virtual .egd-ontology-card .egd-ontology-resource-timeline-item :is(.egd-ontology-human-badge, .egd-ontology-resource-timeline-badge, .egd-ontology-cleanup-pill, span[class*="badge"], span[class*="tag"]) {
-  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) span.egd-ontology-human-owner-badge,
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-human-more-menu {
+  border: 2px solid var(--egd-on-surface-variant);
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-resource-entry, .egd-ontology-human-banner) {
+  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 55%, var(--egd-surface-elevated));
 }
 :root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog,
 :root.egd-design-virtual #egd-ontology-quick-add-modal :is(input.egd-ontology-quick-add-input, textarea.egd-ontology-quick-add-textarea):not(:focus, :focus-visible),

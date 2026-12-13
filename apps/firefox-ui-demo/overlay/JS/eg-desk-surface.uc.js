@@ -44837,12 +44837,19 @@
         const target = record.target;
         if (record.type === 'childList') all = true;
         else if (target?.parentNode !== layer || target.classList?.contains('egd-memo-tether')) continue;
+        else if (record.attributeName === 'class') {
+          const wasCollapsed = typeof record.oldValue === 'string' && record.oldValue.split(/\s+/).includes('egd-card-collapsed');
+          const isCollapsed = target.classList?.contains('egd-card-collapsed') === true;
+          if (wasCollapsed === isCollapsed) continue;
+          if (target.classList?.contains('egd-memo-card')) moved.add(target);
+          else all = true;
+        }
         else if (target.classList?.contains('egd-memo-card')) moved.add(target);
         else all = true;
       }
       if (!queued && (all || moved.size)) queued = requestAnimationFrame(flush);
     });
-    memoAnchorObserver.observe(layer, { childList: true, attributes: true, attributeFilter: ['style'], subtree: true });
+    memoAnchorObserver.observe(layer, { childList: true, attributes: true, attributeFilter: ['style', 'class'], attributeOldValue: true, subtree: true });
     // '답 기다리는 중 · N분째' keeps counting without re-rendering the memo.
     window.setInterval?.(() => {
       for (const node of document.querySelectorAll('.egd-memo-ask-elapsed')) {
@@ -44933,7 +44940,8 @@
           || (targetFrameId && other.kind === 'frame' && other.id === targetFrameId);
       });
     }
-    const segment = !supersededByConnector && target?.isConnected && target.parentNode === layer && !target.hidden
+    const segment = !supersededByConnector && !root.classList?.contains?.('egd-card-collapsed')
+      && target?.isConnected && target.parentNode === layer && !target.hidden && !target.classList?.contains?.('egd-card-collapsed')
       ? MemoState.memoTetherSegment(persistentEntityGeometry(root), persistentEntityGeometry(target)) : null;
     syncMemoExtraLinkLines(root, layer);
     if (typeof deskPhysicsOnMemoTetherSync === 'function') deskPhysicsOnMemoTetherSync(root); // EGDESK_DESK_OBJECT_PHYSICS (default off)
@@ -44960,12 +44968,12 @@
   function syncMemoExtraLinkLines(root, layer) {
     const lines = root._memoLinkLines || (root._memoLinkLines = new Map());
     const memo = root._memoRecord;
-    const wanted = typeof MemoLink === 'undefined' || root.hidden || !memo?.links?.length ? []
+    const wanted = typeof MemoLink === 'undefined' || root.hidden || root.classList?.contains?.('egd-card-collapsed') || !memo?.links?.length ? []
       : MemoLink.memoLinkLines({ ...memo, anchor: null }, {
         memoRect: persistentEntityGeometry(root), segment: MemoState.memoTetherSegment,
         rectOf: id => {
           const card = document.getElementById(id);
-          return card?.isConnected && card.parentNode === layer && !card.hidden && !card.classList.contains('egd-memo-card')
+          return card?.isConnected && card.parentNode === layer && !card.hidden && !card.classList.contains('egd-memo-card') && !card.classList.contains('egd-card-collapsed')
             ? persistentEntityGeometry(card) : null;
         },
       });

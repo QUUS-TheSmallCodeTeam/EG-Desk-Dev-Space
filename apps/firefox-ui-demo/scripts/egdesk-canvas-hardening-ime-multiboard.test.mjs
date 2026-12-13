@@ -1008,6 +1008,10 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'ambientChromeNudgeFocusedCard caps effective viewport width at right-side #egd-side-dock / #egd-canvas-design-bar so focusing a narrow-window card never shoves it underneath side panels');
   assert.match(surfaceJs, /function syncMemoCardPosition[\s\S]{0,2400}egd-card-focus-split-secondary/,
     'syncMemoCardPosition skips attached-anchor repositioning while a memo is in Focus View or 50/50 Focus Split Secondary pane');
+  assert.match(surfaceJs, /function syncMemoTether[\s\S]{0,1600}egd-card-collapsed/,
+    'syncMemoTether hides memo tethers when either the memo or its anchored card is minimized to a 96x96 tile');
+  assert.match(surfaceJs, /memoAnchorObserver\.observe\(layer,\s*\{[^}]*attributeFilter:\s*\['style',\s*'class'\][^}]*attributeOldValue:\s*true/,
+    'memoAnchorObserver tracks egd-card-collapsed class toggles so memo tethers disappear cleanly on card minimize');
   assert.match(canvasToolsCss, /#egd-portable-dialog\.egd-store-panel\[role="dialog"\]\[data-testid="portable-dialog"\][\s\S]{0,180}100vmax var\(--egd-scrim\)/,
     'Portable Export modal dialog renders token-backed viewport scrim with high specificity above calm-surface');
   assert.match(canvasToolsCss, /#egd-dock \.egd-dock-btn\.egd-dock-btn-active\s*\{\s*box-shadow: inset 0 0 0 2px var\(--egd-primary\);/,
