@@ -11398,7 +11398,7 @@
     }
     // D-V4: a Board saved from open Views binds them where they are (CNV-03).
     const bound = projection || (Array.isArray(options.memberIds) && (options.memberIds.length || options.region)
-      ? (bindSavedBoardInPlace(snapshot) || syncExistingBoardProjectionInPlace(snapshot)) : null);
+      ? (bindSavedBoardInPlace(snapshot) || (typeof syncExistingBoardProjectionInPlace === 'function' ? syncExistingBoardProjectionInPlace(snapshot) : null)) : null);
     state.agenda.dirty = false;
     state.agenda.dirtyReasons = [];
     state.agenda.hasSavedState = true;
@@ -35034,7 +35034,7 @@
       }
       state.codex.threads = state.codex.threads.map(thread => ChatState.reconcileNativeThread(thread, state.codex.authStatus, state.codex));
       emit();
-      if (Object.hasOwn(patch, 'engines')) syncPristineDefaultRoomTitle();
+      if (Object.hasOwn(patch, 'engines') && typeof syncPristineDefaultRoomTitle === 'function') syncPristineDefaultRoomTitle();
     };
 
     const findThreadIndexById = (threadId) => state.codex.threads.findIndex((thread) => thread.id === threadId);
