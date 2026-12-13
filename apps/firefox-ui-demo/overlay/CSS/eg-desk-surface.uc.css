@@ -38070,6 +38070,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-width: 2px;
   border-style: solid;
   border-color: var(--egdv-onto-on-surface-variant);
+  box-shadow: 0 0 0 2px var(--egdv-onto-on-surface-variant);
 }
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch > button.egd-ontology-view-switch-btn.egd-ontology-human-filter-btn:is([aria-pressed="true"], [aria-selected="true"], [data-active="true"], .egd-ontology-view-switch-active) {
   border: 2px solid var(--egdv-onto-primary);
@@ -38531,6 +38532,29 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-memo-card :is(.egd-memo-reply-input, .egd-memo-ask-question)::placeholder {
   color: var(--egd-on-surface-variant);
   opacity: 1;
+}
+:root.egd-design-virtual .egd-entity-frame .egd-entity-frame-empty {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-entity-frame:not(.egd-entity-frame-collapsed, [data-collapsed="true"]) .egd-entity-frame-header {
+  border: 2px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-entity-frame :is(.egd-entity-frame-pin-open-btn, .egd-entity-frame-collapse-btn, .egd-entity-frame-inspect-btn):not(:focus-visible) {
+  border: 2px solid var(--egd-on-surface-variant);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label,
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine,
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-quota {
+  fill: var(--egdv-onto-on-surface);
+  font-weight: 600;
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|path.egd-ontology-graph-edge-resource-quota {
+  stroke: var(--egdv-onto-on-surface-variant);
+  stroke-width: 2;
+}
+:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button {
+  color: color-mix(in srgb, var(--egd-on-surface) 82%, var(--egd-on-surface-variant));
 }
 :root.egd-design-virtual .egd-chat-input-tray .egd-chat-input-chip:not(:focus-visible) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
