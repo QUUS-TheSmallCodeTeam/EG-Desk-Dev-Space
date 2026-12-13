@@ -38339,7 +38339,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1.5px solid var(--egdv-onto-primary);
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(button.egd-ontology-loop-prov-conflict-row, button.egd-ontology-loop-prov-history-row):not(:focus-visible) {
-  border: 1px solid color-mix(in srgb, var(--egdv-onto-on-surface-variant) 78%, var(--egdv-onto-surface-elevated));
+  border: 2px solid var(--egdv-onto-on-surface-variant);
 }
 /* Ensure Chat thread-list search input and new-thread (+) trigger meet WCAG 1.4.11 (>= 3.0:1) on both Canvas and Side-Dock. */
 :root.egd-design-virtual .egd-codex-thread-search:not(:focus-visible),
@@ -38365,7 +38365,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-canvas-card .egd-desk-window-board-menu[data-egd-head-glyph] {
   color: var(--egd-on-surface);
 }
-:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card, .egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header .egd-window-grip {
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card, .egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) :is(.egd-card-header, .egd-chat-card-header) .egd-window-grip {
   opacity: 1;
   color: var(--egd-on-surface);
 }
@@ -38551,6 +38551,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button[data-testid="ontology-agent-wiki-forget"]:not(:disabled, :focus-visible) {
   border: 2px solid var(--egdv-onto-danger-ink);
+  box-shadow: none;
   color: var(--egdv-onto-danger-ink);
 }
 :root.egd-design-virtual .egd-file-card .egdesk-file-workspace {
