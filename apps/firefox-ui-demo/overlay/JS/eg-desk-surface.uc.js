@@ -34768,6 +34768,23 @@
       }
     }
 
+    const syncPristineDefaultRoomTitle = () => {
+      try {
+        if (state.codex.recentEngineId != null || !Array.isArray(state.codex.engines) || !Array.isArray(state.codex.threads) || state.codex.threads.length !== 1) return;
+        const defaultEngineId = typeof ChatState.defaultChatEngineId === 'function' ? ChatState.defaultChatEngineId(state.codex.engines) : 'codex';
+        if (!defaultEngineId || defaultEngineId === 'codex') return;
+        const sole = state.codex.threads[0];
+        if (!sole || sole.type !== 'dm' || sole.profileEnabled === true || sole.conversationId || sole.engineId || (Array.isArray(sole.messages) && sole.messages.length > 0) || sole.title !== 'Codex') return;
+        const label = typeof ChatState.defaultRoomEngineLabel === 'function' ? ChatState.defaultRoomEngineLabel(defaultEngineId, state.codex.engines) : null;
+        if (!label || label === 'Codex') return;
+        const patch = relabelRoomPatch(sole, label);
+        if (patch && patch.title) {
+          updateThreadById(sole.id, current => ({ ...current, ...patch }));
+          emit();
+        }
+      } catch {}
+    };
+
     const normalizeThreads = () => {
       if (!Array.isArray(state.codex.threads) || state.codex.threads.length === 0) {
         // L92 (EGDESK_REMEMBER_ENGINE): a fresh starting room is named for the remembered engine ('Claude'); flag off or Codex: 'Codex' as before
@@ -36267,6 +36284,7 @@
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
         });
+        syncPristineDefaultRoomTitle();
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
       } catch (error) {
@@ -39078,6 +39096,7 @@
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           });
+          syncPristineDefaultRoomTitle();
           portableBridgeObserved(bridgeState);
         } catch (error) {
           if (!epochScope.valid(token)) return;
