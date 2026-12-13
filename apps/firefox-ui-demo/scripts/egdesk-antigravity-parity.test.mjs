@@ -202,3 +202,19 @@ test('7. openBoardSnapshot calls markAgendaOpened for non-joint reopened boards 
     'reopening a previously closed saved board clears closedAt via markAgendaOpened',
   )
 })
+
+test('8. Conversation overflow menu uses engine-aware default label (기본 Antigravity) and floating menus enforce mutual exclusion', () => {
+  assert.ok(
+    surfaceJs.includes('const menuDefaultEngineLabel = menuEngine.engineId === \'antigravity\'')
+      && surfaceJs.includes('`기본 ${menuDefaultEngineLabel}`'),
+    'thread menu displays 기본 Antigravity / 기본 Claude / 기본 Codex matching room engine',
+  )
+  assert.ok(
+    surfaceJs.includes("except !== 'codex-thread-menu'")
+      && surfaceJs.includes("except !== 'browser-menu'")
+      && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'dock-menu' })")
+      && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'codex-thread-menu' })")
+      && surfaceJs.includes("dismissTransientDeskPopovers({ except: 'browser-menu' })"),
+    'dock, chat thread, and browser overflow menus dismiss sibling popovers on open',
+  )
+})

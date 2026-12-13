@@ -12815,6 +12815,14 @@
     if (except !== 'board-history' && typeof closeBoardHistoryPanel === 'function' && document.getElementById('egd-board-history')) {
       try { closeBoardHistoryPanel({ restoreFocus: false }); } catch {}
     }
+    if (except !== 'codex-thread-menu' && state.codex?.threadMenu) {
+      try { state.codexBridge?.closeThreadMenu?.(); } catch {}
+    }
+    if (except !== 'browser-menu') {
+      for (const bCard of document.querySelectorAll('.egd-browser-card')) {
+        try { bCard._browserControls?.closeMenu?.(); } catch {}
+      }
+    }
   }
 
   function updateRailSearchPanelPlacement(panel = document.getElementById('egd-rail-search-results')) {
@@ -17305,6 +17313,7 @@
     const menuItems = menu => Array.from(menu.querySelectorAll('.egd-dock-menu-item, .egd-dock-menu-tool'));
 
     function openDockMenu({ focusTool = false } = {}) {
+      if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'dock-menu' });
       closeDockMenu();
       const anchor = dock.querySelector('.egd-dock-btn[data-id="create"]');
       if (!anchor) return;
@@ -31967,6 +31976,10 @@
             ? (SideDock.SIDE_DOCK_TEXT?.popToCanvasButton || '캔버스로 꺼내기')
             : (SideDock.SIDE_DOCK_TEXT?.sendToSideStackButton || '사이드 스택으로 보내기'))
           : null;
+        const menuEngine = ChatState.chatThreadReadiness(thread, codex);
+        const menuDefaultEngineLabel = menuEngine.engineId === 'antigravity'
+          ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity')
+          : menuEngine.engineId === 'claude' ? 'Claude' : 'Codex';
         const menuChildren = [
           el('button', {
             class: `egd-codex-thread-menu-item${thread.pinned ? ' egd-codex-thread-menu-item-active' : ''}`,
@@ -31982,9 +31995,9 @@
           }, '대화방 이름 변경'),
           el('div', { class: 'egd-codex-thread-menu-label' }, 'Agent'),
           ...(lockedLead ? [el('div', { class: 'egd-codex-thread-menu-note' }, '다른 Agent는 @로 부르세요. 대표 Agent를 바꾸려면 새 보드 대화에서 시작하세요.')] : [el('button', {
-            class: `egd-codex-thread-menu-item${thread.profileEnabled !== true ? ' egd-codex-thread-menu-item-active' : ''}`, 'aria-label': '기본 Codex 선택',
+            class: `egd-codex-thread-menu-item${thread.profileEnabled !== true ? ' egd-codex-thread-menu-item-active' : ''}`, 'aria-label': `기본 ${menuDefaultEngineLabel} 선택`,
             onclick: () => codexBridge.setThreadAgentProfile(thread.id, null),
-          }, '기본 Codex'),
+          }, `기본 ${menuDefaultEngineLabel}`),
           ...codexAgentProfileChoices().map((profile) => el('button', {
             class: `egd-codex-thread-menu-item egd-codex-thread-menu-profile${thread.profileEnabled === true && profile.id === activeProfile.id ? ' egd-codex-thread-menu-item-active' : ''}`,
             title: profile.summary,
@@ -38296,6 +38309,7 @@
         if (alreadyOpen) {
           state.codex.threadMenu = null;
         } else {
+          if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'codex-thread-menu' });
           const rect = anchorEl?.getBoundingClientRect?.();
           const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
           const placement = rect
@@ -52403,6 +52417,7 @@
         closeBrowserMenu();
         return null;
       }
+      if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'browser-menu' });
       const anchorRect = anchor.getBoundingClientRect();
       const cookieImportSupport = typeof browserCookieImportSupport === 'function' ? browserCookieImportSupport(card) : { supported: false };
       const cookieImportSupported = cookieImportSupport.supported;

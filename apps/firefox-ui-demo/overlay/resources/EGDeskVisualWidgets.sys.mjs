@@ -117,18 +117,18 @@ function toneFillVar(tone) {
 
 function nodeBoxStyle(tone) {
   if (tone === 'primary') {
-    return { fill: 'var(--egd-primary-container)', stroke: 'var(--egd-primary)', strokeWidth: '2.2px' };
+    return { fill: 'var(--egd-primary-container)', stroke: 'var(--egd-primary)', strokeWidth: '2.5px' };
   }
   if (tone === 'good') {
-    return { fill: 'var(--egd-success-bg)', stroke: 'var(--egd-success-ink, var(--egd-success))', strokeWidth: '2.2px' };
+    return { fill: 'var(--egd-success-bg)', stroke: 'var(--egd-success-ink, var(--egd-success))', strokeWidth: '2.5px' };
   }
   if (tone === 'warn') {
-    return { fill: 'var(--egd-note-soft)', stroke: 'var(--egd-warning-ink, var(--egd-warning))', strokeWidth: '2.2px' };
+    return { fill: 'var(--egd-note-soft)', stroke: 'var(--egd-warning-ink, var(--egd-warning))', strokeWidth: '2.5px' };
   }
   if (tone === 'bad') {
-    return { fill: 'var(--egd-danger-bg)', stroke: 'var(--egd-danger-ink, var(--egd-danger))', strokeWidth: '2.2px' };
+    return { fill: 'var(--egd-danger-bg)', stroke: 'var(--egd-danger-ink, var(--egd-danger))', strokeWidth: '2.5px' };
   }
-  return { fill: 'var(--egdv-well)', stroke: 'var(--egd-on-surface-variant)', strokeWidth: '2.2px' };
+  return { fill: 'var(--egdv-well)', stroke: 'var(--egd-on-surface-variant)', strokeWidth: '2.5px' };
 }
 
 /**
@@ -744,7 +744,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       for (const node of widget.nodes) {
         const pos = coords.get(node.id);
         const g = svgEl(doc, 'g', { class: 'egd-widget-flow-node', 'data-tone': node.tone });
-        g.appendChild(svgEl(doc, 'rect', { x: pos.x, y: pos.y, width: boxW, height: boxH, rx: 10, class: 'egd-widget-flow-box' }, null, nodeBoxStyle(node.tone)));
+        g.appendChild(svgEl(doc, 'rect', { x: pos.x, y: pos.y, width: boxW, height: boxH, rx: 10, class: 'egd-widget-flow-box', 'vector-effect': 'non-scaling-stroke' }, null, nodeBoxStyle(node.tone)));
         g.appendChild(svgEl(doc, 'text', {
           x: pos.cx,
           y: node.sublabel ? pos.cy - 4 : pos.cy + 4,
