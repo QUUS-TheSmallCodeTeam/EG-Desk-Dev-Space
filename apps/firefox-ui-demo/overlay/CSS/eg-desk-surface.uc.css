@@ -38065,8 +38065,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-ontology-card .egd-ontology-view-switch,
-:root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-node-card,
-:root.egd-design-virtual .egd-ontology-card .egd-ontology-graph-controls {
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-view-switch) .egd-ontology-graph-node-card,
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-view-switch) .egd-ontology-graph-controls {
   border-width: 2px;
   border-style: solid;
   border-color: var(--egdv-onto-on-surface-variant);
@@ -38081,8 +38081,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egdv-onto-on-surface-variant);
   box-shadow: none;
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-graph-card-action:not(:disabled, :focus-visible) {
-  border: 1.5px solid var(--egdv-onto-on-surface-variant);
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(button.egd-ontology-graph-card-action, button.egd-ontology-human-dup-jump-btn):not(:disabled, :focus-visible) {
+  border: 2px solid var(--egdv-onto-on-surface-variant);
   box-shadow: none;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-prov-actions:has(> .egd-ontology-loop-talk-actions) > button:is(.egd-ontology-human-prov-copy, .egd-ontology-human-log-btn) {
