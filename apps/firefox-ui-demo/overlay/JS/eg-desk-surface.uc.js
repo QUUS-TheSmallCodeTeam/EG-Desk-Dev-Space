@@ -55336,6 +55336,12 @@
         return;
       }
       const rects = cards.map(persistentEntityGeometry);
+      for (const frame of (state.entityFrames?.listFrames?.() || [])) {
+        if (frame?.bounds) rects.push(frame.bounds);
+      }
+      for (const proj of Object.values(state.boards?.projections || {})) {
+        if (proj?.regionEl && !proj.regionEl.hidden) rects.push(persistentEntityGeometry(proj.regionEl));
+      }
       const left = Math.min(...rects.map(rect => rect.x));
       const top = Math.min(...rects.map(rect => rect.y));
       const right = Math.max(...rects.map(rect => rect.x + rect.width));
@@ -57865,6 +57871,9 @@
     // also keeps this Desk as a recovery point (offline, 503 or timeout: preferences only).
     const saved = writeSurfacePref(DESK_SESSION_PREF, snapshot);
     noteDeskRecord(saved);
+    if (saved && typeof servicesRef === 'function') {
+      try { servicesRef().prefs?.savePrefFile?.(null); } catch {}
+    }
     if (saved && typeof DeskPhoto !== 'undefined') for (const card of snapshot.cards) {
       if (card.type !== 'memo') continue;
       const root = document.getElementById(card.id);

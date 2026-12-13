@@ -37432,6 +37432,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     display: inline-flex;
   }
 }
+/* Ensure every canvas card (including quiet-spawned or restored memos) stays above Entity Frame background scrim (z:1) and SVG wires (z:4). */
+:root.egd-design-virtual #egd-canvas-layer > .egd-canvas-card {
+  z-index: 10;
+}
+/* Match Macro-Folded fact-count badge legibility to adjacent header pills at 42% zoom. */
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-fact-badge {
+  min-height: 30px;
+  padding: 4px 10px;
+  color: var(--egd-on-surface);
+  font-size: 16px;
+  font-weight: 660;
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
