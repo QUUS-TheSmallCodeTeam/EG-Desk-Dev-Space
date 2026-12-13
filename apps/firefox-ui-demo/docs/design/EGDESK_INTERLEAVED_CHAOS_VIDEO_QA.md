@@ -157,3 +157,18 @@ AI 검수 에이전트는 코드를 읽을 수 있고 인지 피로도가 0에 �
 4. **[P0 · 모드 경계 누수]** 50/50 Focus Split 위로 보드 스위처(분할선이 관통)와 Spatial Flow 투어 HUD(채팅 입력창 차단)가 누수됨
 5. **[P1 · 입력 스택 오염]** 누수된 오버레이 2개가 `Esc`를 가로채어 Focus Split 종료에 `Esc` 3회 필요
 6. **[P2 · 오프셋 & 부분 복구]** 투어 HUD가 520px 사이드독을 `3px` 침범; 브리지 재시작 후 터미널 수동 재연결 필요 및 일부 자원 링 복구 지연
+
+---
+
+## 6. 2026-12-13 집중 블라인드 시각 · 카오스 경화 요약 (`Flows 42-72`)
+
+위 5가지 사고 렌즈와 독립 블라인드 시각/모션 검수(`P0=0, P1=0` 픽셀 실측 게이트 + H.264/yuv420p `.mp4` 무결성)를 실제 Headless Gecko 런타임에 연속 적용해 **24회 연속 독립 블라인드 검수 `PASS`**(`Flows 42-72`)와 **25-seed 라이브 Gecko 카오스 내구(`350 steps / 270 interruptions / 0 violations`)**를 달성했다. 이 과정에서 반복적으로 포착되어 구조적으로 잠긴 핵심 교훈은 다음과 같다:
+
+- **실화면 캡처 경로 (`WebDriver:TakeScreenshot` vs `drawWindow`)**: OOP `<browser>` 원격 웹뷰(Browser Card ERP 페이지, Terminal xterm.js)가 포함된 흐름에서는 `ctx.drawWindow`가 부모 크롬만 그려 원격 콘텐츠를 누락한다. 실제 OS 고대비(`window.browsingContext.prefersContrastOverride = 'more'`)와 OOP 콘텐츠를 함께 검수할 때는 반드시 크롬 컨텍스트 `WebDriver:TakeScreenshot`으로 픽셀 원본을 캡처한다.
+- **토큰 기반 WCAG AA (4.5:1) · 1.4.11 (3.0:1) 전수 경화 (`EGD-DESIGN-V9-CANVASTOOLS`)**:
+  - 다크 모드에서 라이트 전용 토큰(`--egd-success`, `--egd-danger`, `--egd-outline` 등)을 그대로 쓰면 완료 도트(`1.94:1`), 모달 외곽(`1.38:1`), 비활성 컨트롤(`1.29-1.97:1`)이 3:1 미만으로 무너진다. 적응형 잉크 토큰(`--egd-success-ink`, `--egd-danger-ink`, `--egd-on-surface-variant`, `--egd-primary`)과 공식 스크림 토큰(`--egd-scrim`)으로 라이트/다크/고대비 전 구간 `>= 3.0:1` 경계와 `0` 화이트 누수를 확보했다.
+  - CSS 특이도 충돌(`L14161` 정지 카드 테두리, `L21708` calm-surface 스토어 패널, `L30716` 독 버튼)은 소스 읽기만으로 놓치기 쉬우며, 실제 렌더링 픽셀 실측을 통해서만 확정적으로 탐지·교정되었다.
+- **시맨틱 42% 줌 · 모달 스크림 · 입력 키캐스트 프라이버시**:
+  - `0.42x` 축소 배율에서는 `1px` 테두리가 서브픽셀로 희석되므로 `[펼쳐두기]` 핀-오픈 프레임(`2.5px`)과 활성 토글(`1px border + 1px inset box-shadow`)을 배율 내성 구조로 보강했다.
+  - `#egd-portable-dialog`에 전체 뷰포트 `--egd-scrim` 백드롭과 `1회 Esc` 완전 해제를 잠갔고, 입력 키캐스트 HUD(`Flow 68`)는 비밀번호/민감 입력에서 `0` 픽셀 에코 프라이버시 게이트를 실측 확인했다.
+  - 온톨로지 맵 V2(`Flow 67`) 전 4개 탭(`그래프 | 목록 | 실물 · 시간축 | 기억`)과 실시간 SQLite 에이전트 기억, Live Browser/Terminal + 50/50 Focus Split(`Flows 69-70`), 비교/승인 영수증 + 휴대용 내보내기(`Flow 72`), `⌘K`/미니맵/시맨틱 폴드(`Flow 71`)까지 복합 교차 시나리오 전 구간이 `P0=0, P1=0`으로 통과했다.
