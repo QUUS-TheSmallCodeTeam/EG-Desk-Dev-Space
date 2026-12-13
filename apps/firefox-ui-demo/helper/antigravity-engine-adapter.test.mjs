@@ -32,7 +32,6 @@ import { createCodexEngineAdapter } from './codex-engine-adapter.mjs'
 import { EngineRegistry } from './engine-registry.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
 import { decisionProviderFromEnv } from './egdesk-decision-client.mjs'
-import { decisionFallbackEnabled } from './egdesk-decision-provider-fallback.mjs'
 import { chatModelView, chatThreadEngineId, defaultChatEngineId } from '../overlay/resources/EGDeskChatState.sys.mjs'
 
 const NODE_BIN = process.execPath
@@ -1077,10 +1076,8 @@ test('EGDESK_DEFAULT_ENGINE=antigravity + EGDESK_ANTIGRAVITY_MODEL=gemini-4-neon
   assert.equal(modelView.defaultModel?.id, 'gemini-4-neon-high')
   assert.equal(modelView.model?.id, 'gemini-4-neon-high')
 
-  // 4. Bridge server wires EGDESK_DEFAULT_ENGINE and strict Gemini-only Decision Model has zero OpenAI fallback
+  // 4. Bridge server wires EGDESK_DEFAULT_ENGINE and EGDESK_DECISION_PROVIDER=gemini routes unconditionally to Gemini
   const bridgeSrc = fs.readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(bridgeSrc, /EGDESK_DEFAULT_ENGINE/, 'codex-bridge-server reads EGDESK_DEFAULT_ENGINE')
-  const strictGeminiEnv = { EGDESK_DECISION_PROVIDER: 'gemini', EGDESK_DECISION_FALLBACK: 'off' }
-  assert.equal(decisionProviderFromEnv(strictGeminiEnv), 'gemini')
-  assert.equal(decisionFallbackEnabled(strictGeminiEnv), false)
+  assert.equal(decisionProviderFromEnv({ EGDESK_DECISION_PROVIDER: 'gemini', EGDESK_DECISION_FALLBACK: 'off' }), 'gemini')
 })

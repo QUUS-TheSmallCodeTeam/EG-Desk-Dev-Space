@@ -3940,6 +3940,7 @@ export function createOntologyZone(deps) {
           }
           if (nextMode === 'wiki') {
             exitResourceTimelineToMode(v2, 'wiki', { cancelGraphEnrich: cancelGraphResourceEnrich });
+            v2.humanSelectedKey = null;
             v2.humanMoreOpen = false;
             v2.resetHumanScroll = true;
             void triggerAgentWikiLoad();

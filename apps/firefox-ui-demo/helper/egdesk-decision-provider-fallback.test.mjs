@@ -296,3 +296,8 @@ test('both provider keys are read at once from their own files, and a key value 
   const failed = await createFallbackDecisionClient({ main: { provider: 'gemini', client: mainClient, hasKey: () => true }, other: { provider: 'openai', client: otherClient, hasKey: () => false } }).decide(request).catch(e => e)
   assert.equal(failed.code, 'rate_limited'); assert.equal(JSON.stringify([failed.message, failed.apiCode, failed.provider]).includes(GKEY), false)
 })
+
+test('strict Gemini-only mode: EGDESK_DECISION_FALLBACK=off disables OpenAI fallback completely', () => {
+  assert.equal(decisionFallbackEnabled({ EGDESK_DECISION_PROVIDER: 'gemini', EGDESK_DECISION_FALLBACK: 'off' }), false)
+  assert.equal(decisionFallbackEnabled({ EGDESK_DECISION_PROVIDER: 'gemini' }), false)
+})
