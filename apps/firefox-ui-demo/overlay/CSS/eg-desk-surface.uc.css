@@ -37708,7 +37708,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: none;
 }
 /* Ensure modal store checkboxes (e.g. Dark Portable Export) maintain crisp >= 4:1 UI component contrast without touching focus outline tokens. */
-:root.egd-design-virtual :is(.egd-store-panel, #egd-codex-input-panel, .egd-settings-card) input[type="checkbox"] {
+:root.egd-design-virtual #egd-codex-input-panel input[type="checkbox"],
+:root.egd-design-virtual .egd-settings-card input[type="checkbox"],
+:root.egd-design-virtual .egd-store-panel input[type="checkbox"] {
   accent-color: var(--egd-primary);
   border-radius: 3px;
   box-shadow: inset 0 0 0 1.5px var(--egd-on-surface-variant);
@@ -38403,6 +38405,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-switcher-calm-more:not(:disabled) {
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
 }
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-row .egd-agenda-switch-row-dot {
+  background: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-row.egd-agenda-switch-row-current .egd-agenda-switch-row-dot {
+  background: var(--egd-primary);
+}
 :root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]),
 :root.egd-design-virtual #egd-agenda-switcher#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]):hover {
   border-color: var(--egd-primary);
@@ -38589,6 +38597,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   opacity: 1;
   color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
   font-weight: 500;
+}
+:root.egd-design-virtual :is(.egd-codex-thread-member, .egd-codex-thread-invite-trigger, .egd-codex-thread-member-menu, .egd-codex-mention-menu, .egd-codex-mention-chip):not(:focus-visible) {
+  border: 2px solid var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-codex-mention-chip-agent {
+  border-color: var(--egd-primary);
+  color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-chat-input-tray .egd-chat-input-chip:not(:focus-visible) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));

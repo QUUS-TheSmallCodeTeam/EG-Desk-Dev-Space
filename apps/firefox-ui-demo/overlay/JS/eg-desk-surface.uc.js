@@ -10988,6 +10988,7 @@
     // every member has its final live ID and ownership metadata.
     syncRestoredMemoReferences(projection.members.map(member => document.getElementById(member.viewId))
       .filter(view => view?.dataset.projectionId === projection.id));
+    if (projection.boardId && !projection.jointAccess) markAgendaOpened(projection.boardId);
     const region = refreshBoardRegion(projection);
     const focus = options.focus !== false && !options.preserveSelection;
     if (options.preserveSelection) {
