@@ -37767,7 +37767,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow: hidden;
 }
 /* Keep secondary DM kind/recipient chips tucked inside Chat cards (both Side-Dock and floating Canvas Chat) while the AI Engine selector popover is expanded so the session badge stays unclipped without crushing the header, and cap multi-tab widths so dual-stack tabs never clip the active close button. */
-:root.egd-design-virtual .egd-chat-card:has(button.egd-codex-engine-chip[aria-expanded="true"]) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-conversation-recipient) {
+:root.egd-design-virtual .egd-chat-card:has(button.egd-codex-engine-chip[aria-expanded="true"]) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual .egd-chat-card .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges:has(> span.egd-codex-session-badge) > span.egd-codex-thread-kind-dm {
   max-width: 0;
   padding-inline: 0;
   border-width: 0;
