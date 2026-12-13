@@ -37828,7 +37828,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-canvas-layer > .egd-canvas-card[id]:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
 :root.egd-design-virtual .egd-canvas-card:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected, .egd-side-dock-card),
 :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen, .egd-entity-active, .egd-entity-selected) {
-  border-width: 1.5px;
+  border-width: 2px;
   border-color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-canvas-card:is(.egd-card-fullscreen, .egd-card-focus-split-secondary) {
@@ -38028,9 +38028,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-graph-card-action:not(:disabled, :focus-visible) {
   border: 1.5px solid var(--egd-on-surface-variant);
   box-shadow: none;
-}
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-loop-forbid-btn:not(:disabled, :focus-visible) {
-  color: var(--egd-danger-ink);
 }
 :root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-resource-entry, .egd-ontology-human-banner) {
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 55%, var(--egd-surface-elevated));
