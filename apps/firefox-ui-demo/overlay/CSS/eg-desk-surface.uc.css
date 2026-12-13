@@ -38298,7 +38298,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-browser-card .egd-card-omnibox:not(:focus-within),
 :root.egd-design-virtual .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) .egd-card-omnibox:not(:focus-within) {
-  border: 1.5px solid var(--egd-on-surface-variant);
+  border: 2px solid var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual #egd-focus-split-divider::before {
   background: color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
@@ -38331,9 +38331,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-style: solid;
   border-color: var(--egd-on-surface-variant);
 }
-:root.egd-design-virtual .egd-desk-connector-pill {
-  border-width: calc(1.25px / max(var(--egd-camera-zoom, 1), 0.55));
+:root.egd-design-virtual .egd-desk-connector-pill,
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-state] {
+  border-width: calc(2px / max(var(--egd-camera-zoom, 1), 0.55));
   border-color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="active"] {
+  border-color: var(--egdv-conn-active);
+}
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="done"] {
+  border-color: var(--egdv-conn-done);
+}
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="blocked"] {
+  border-color: var(--egdv-conn-blocked);
 }
 /* Ensure Ontology active filter pills (e.g. '충돌 2') and conflict/history rows clear WCAG 1.4.11 (>= 3.0:1) while preserving Studio Craft borderless tonal provenance action pills. */
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-filter-btn[aria-pressed="true"]:not(:focus-visible) {
