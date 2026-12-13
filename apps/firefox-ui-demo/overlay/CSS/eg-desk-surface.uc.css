@@ -38134,7 +38134,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   top: max(var(--egd-onsite-inset-top, 6px), 44px);
 }
 :root.egd-design-virtual.egd-agent-onsite-presence .egd-chat-card:not(.egd-card-collapsed):has(> .egd-agent-onsite[data-egd-onsite-inset="true"]) .egd-codex-messages {
-  padding-top: 34px;
+  margin-top: 32px;
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
