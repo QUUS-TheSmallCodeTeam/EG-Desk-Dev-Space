@@ -38345,7 +38345,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-omnibox-icon {
   color: var(--egd-on-surface-variant);
 }
-:root.egd-design-virtual :is(.egd-desk-window-board-menu > *|*.egd-ui-icon, .egd-codex-engine-chip > *|*.egd-codex-engine-chip-icon) {
+:root.egd-design-virtual .egd-desk-window-board-menu > *|*.egd-ui-icon,
+:root.egd-design-virtual .egd-codex-engine-chip > *|*.egd-codex-engine-chip-icon {
   stroke-width: 2.4;
   color: var(--egd-on-surface);
 }
