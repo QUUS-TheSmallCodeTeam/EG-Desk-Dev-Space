@@ -38524,7 +38524,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-memo-reply > .egd-memo-reply-revision:not([hidden]) + .egd-memo-reply-text {
   display: block;
 }
-:root.egd-design-virtual .egd-memo-card :is(.egd-memo-reply-input, .egd-memo-ask-agent, .egd-memo-ask-question, button.egd-memo-ask-send:not(:disabled), .egd-desk-window-actions button:not(:disabled)):not(:focus, :focus-visible) {
+:root.egd-design-virtual .egd-memo-card :is(.egd-memo-reply-input, .egd-memo-ask-agent, .egd-memo-ask-question, .egd-desk-window-actions button:not(:disabled)):not(:focus, :focus-visible),
+:root.egd-design-virtual #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send:not(:disabled, :focus, :focus-visible) {
   border: 2px solid var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-memo-card :is(.egd-memo-reply-input, .egd-memo-ask-question)::placeholder {
