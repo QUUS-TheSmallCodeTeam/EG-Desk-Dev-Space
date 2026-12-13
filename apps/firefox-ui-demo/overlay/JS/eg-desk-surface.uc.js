@@ -20682,12 +20682,14 @@
           projectedRect = { left, top, right: left + width, bottom: top + height, width, height };
         }
       }
+      const sideDockOnLeft = Boolean(document.documentElement?.classList?.contains?.('egd-side-dock-left'));
       let effectiveViewportWidth = window.innerWidth;
       for (const rightObstacleId of ['egd-side-dock', 'egd-canvas-design-bar']) {
+        if (rightObstacleId === 'egd-side-dock' && sideDockOnLeft) continue;
         const obsEl = document.getElementById(rightObstacleId);
         if (!obsEl || obsEl.hidden) continue;
         const obsRect = obsEl.getBoundingClientRect?.();
-        if (obsRect && obsRect.width > 0 && obsRect.height > 0 && obsRect.left > window.innerWidth / 2) {
+        if (obsRect && obsRect.width > 0 && obsRect.height > 0 && obsRect.left > 0) {
           effectiveViewportWidth = Math.min(effectiveViewportWidth, obsRect.left);
         }
       }
