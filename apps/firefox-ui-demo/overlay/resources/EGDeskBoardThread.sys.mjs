@@ -282,8 +282,8 @@ export function classifyBoardDelivery({ message, members, leadProfileId = null, 
   const explicitEngine = !leadProfileId && unlinked.length === 1 && !named.length && unlinked[0].name === roomEngine;
   if (invalid || (unlinked.length && !explicitEngine)) return { code: 'BOARD_UNRESOLVED_ADDRESS' };
   if (named.length && browserBounded) return { code: 'BOARD_BROWSER_BOUNDED' };
-  // Round k (L80, flag EGDESK_CLAUDE_BOARD, bridge capability 'claude-board'): a Claude room routes @Agent and its Lead like a Codex room; off, only Codex does.
-  if ((named.length || leadProfileId) && engine !== 'codex' && !(engine === 'claude' && claudeBoard === true)) return { code: 'BOARD_ENGINE_UNSUPPORTED' };
+  // Round k (L80, flag EGDESK_CLAUDE_BOARD, bridge capability 'claude-board'): a Claude room routes @Agent and its Lead like a Codex/Antigravity room; off, Codex and Antigravity do.
+  if ((named.length || leadProfileId) && engine !== 'codex' && engine !== 'antigravity' && !(engine === 'claude' && claudeBoard === true)) return { code: 'BOARD_ENGINE_UNSUPPORTED' };
   const route = !browserBounded && (named.length || leadProfileId) ? 'board' : 'room';
   if (route === 'board' && stateless) return { code: 'BOARD_STATELESS_UNSUPPORTED' };
   return { route, reason: named.length ? 'mentions' : leadProfileId ? 'lead' : 'room-engine', explicitEngine,
