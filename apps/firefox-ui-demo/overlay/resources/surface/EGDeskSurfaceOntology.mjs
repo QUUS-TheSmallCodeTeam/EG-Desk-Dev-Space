@@ -1483,9 +1483,11 @@ export function createOntologyZone(deps) {
     const stageW = Number(stage?.clientWidth) || Number(humanCard?.clientWidth) || 920;
     const stageH = Number(stage?.clientHeight) || Number(humanCard?.clientHeight) || 0;
     const narrowGraphCard = Boolean(hvm?.compact || stageW < 560);
-    const graphW = Math.max(520, Math.min(1080, hvm?.compact ? 560 : Math.round(stageW - 32)));
-    const graphH = hvm?.compact
-      ? 290
+    const graphW = narrowGraphCard
+      ? Math.max(420, Math.min(520, Math.round(stageW > 0 ? stageW - 16 : 420)))
+      : Math.max(520, Math.min(1080, Math.round(stageW - 32)));
+    const graphH = narrowGraphCard
+      ? (stageH > 0 ? Math.max(320, Math.min(540, Math.round(stageH - 80))) : 360)
       : (stageH > 0 ? Math.max(280, Math.min(620, Math.round(stageH - 96))) : 440);
     const searchQuery = String(v2.searchQuery || '').trim();
     // Keep the old hub and its satellites during click recognition. Selection,
@@ -1514,9 +1516,32 @@ export function createOntologyZone(deps) {
     if (!Number.isFinite(cam.x)) cam.x = 0;
     if (!Number.isFinite(cam.y)) cam.y = 0;
 
-    const vb = (gvm.viewBox && Number.isFinite(gvm.viewBox.width) && Number.isFinite(gvm.viewBox.height))
+    const rawVb = (gvm.viewBox && Number.isFinite(gvm.viewBox.width) && Number.isFinite(gvm.viewBox.height))
       ? gvm.viewBox
       : { x: 0, y: 0, width: gvm.width, height: gvm.height };
+    let vb = rawVb;
+    // Narrow Side-Dock panes (e.g. 420px): tighten SVG viewBox around actual node bounds so Korean Hangul labels stay legible (>= 10px) instead of shrinking to 5px inside a wide horizontal box.
+    if (narrowGraphCard && stageW > 0 && stageW < 520 && stageH > 0 && rawVb.width > stageW * 1.15 && gvm.contentBounds) {
+      const cb = gvm.contentBounds;
+      if (Number.isFinite(cb.minX) && Number.isFinite(cb.maxX) && Number.isFinite(cb.minY) && Number.isFinite(cb.maxY)) {
+        const cbW = Math.max(180, cb.maxX - cb.minX);
+        const cbH = Math.max(180, cb.maxY - cb.minY);
+        const padX = 58;
+        const padY = 58;
+        const availW = Math.max(300, stageW - 24);
+        const availH = Math.max(300, stageH - 120);
+        const targetW = Math.min(rawVb.width, Math.max(availW, Math.round(cbW + padX * 2)));
+        const targetH = Math.min(rawVb.height, Math.max(Math.round(targetW * (availH / availW)), Math.round(cbH + padY * 2)));
+        const midX = (cb.minX + cb.maxX) * 0.5;
+        const midY = (cb.minY + cb.maxY) * 0.5;
+        vb = {
+          x: Math.round(midX - targetW * 0.5),
+          y: Math.round(midY - targetH * 0.5),
+          width: targetW,
+          height: targetH,
+        };
+      }
+    }
     const vbCx = vb.x + vb.width * 0.5;
     const vbCy = vb.y + vb.height * 0.5;
     const viewBoxAttr = (vb.x === 0 && vb.y === 0)
