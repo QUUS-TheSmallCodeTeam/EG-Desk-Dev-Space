@@ -38580,8 +38580,22 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-desk-rail .egd-rail-desk-dot {
   background: var(--egd-on-surface-variant);
 }
-:root.egd-design-virtual #egd-side-dock button:is([data-testid="side-dock-unpin"], .egd-side-dock-stack-pop):not(:disabled, :focus-visible) {
+:root.egd-design-virtual #egd-side-dock button[data-testid="side-dock-unpin"]:not(:disabled, :focus-visible),
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] button.egd-side-dock-stack-pop:not(:disabled, :focus-visible) {
   border: 1.5px solid var(--egd-on-surface-variant);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-desk-rail #egd-side-dock-toggle:is(.egd-rail-side-dock-active, [aria-pressed="true"]) {
+  opacity: 1;
+  box-sizing: border-box;
+  border: 2px solid var(--egd-primary);
+}
+:root.egd-design-virtual #egd-dock .egd-dock-btn:is([data-id="memo"], [data-id="terminal"], [data-kind="center"]:not(.egd-dock-btn-active), [data-id="trash"]):not([aria-disabled="true"], :disabled),
+:root.egd-design-virtual.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn:is([data-id="memo"], [data-id="terminal"], [data-kind="center"]:not(.egd-dock-btn-active), [data-id="trash"]):not([aria-disabled="true"], :disabled) {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-dock .egd-dock-btn:not([aria-disabled="true"], :disabled) *|*.egd-ui-icon {
+  stroke-width: 2;
 }
 :root.egd-design-virtual #egd-focus-capsule > :is(#egd-focus-split-toggle, #egd-focus-side-dock-toggle)[aria-pressed="true"]:not(:focus-visible) {
   border: 2px solid var(--egd-primary);
