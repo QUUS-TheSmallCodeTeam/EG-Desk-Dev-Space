@@ -60002,6 +60002,10 @@
         }
         state.refreshSemanticProjections?.();
       },
+      onLayoutOrVisibilityChange: () => {
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+        refreshDeskMinimap?.();
+      },
       onFrameMove: () => {
         state.refreshSemanticProjections?.();
         refreshDeskMinimap?.();
@@ -60245,6 +60249,10 @@
       setPreziActive: (frameOrRef, opts) => controller.setPreziActive(frameOrRef, opts),
       inspectSubject: (frameOrSubjectId, subjectLabel) => inspectOntologySubjectFromEntityFrame(frameOrSubjectId, subjectLabel),
       toggleCollapse: (frameId, force) => controller.toggleCollapse(frameId, force),
+      togglePinOpen: (frameId, force) => controller.togglePinOpen(frameId, force),
+      isPinnedOpen: (frameId) => controller.isPinnedOpen(frameId),
+      isMacroFolded: (frameId) => controller.isMacroFolded(frameId),
+      getZoomLod: (frameId) => controller.getZoomLod(frameId),
       listFrames: () => store.listFrames(),
       getFrame: (frameId) => store.getFrame(frameId),
       getFrameBySubject: (subjectId) => store.getFrameBySubject(subjectId),
@@ -60263,11 +60271,6 @@
         const res = store.unbindCardFromFrame(frameId || null, cardId);
         controller.syncAll();
         return res;
-      },
-      remapCardIds: (idMap) => {
-        const count = store.remapCardIds ? store.remapCardIds(idMap) : 0;
-        if (count > 0) controller.syncAll();
-        return count;
       },
       removeFrame: (frameId) => {
         const prevFrame = store.getFrame(frameId);
@@ -60356,9 +60359,19 @@
       if (kind === 'frame') {
         const frame = state.entityFrames?.getFrame?.(id);
         if (!frame) return null;
-        return frame.collapsed && frame.collapsedSize
-          ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
-          : frame.bounds;
+        if (frame.collapsed && frame.collapsedSize) {
+          return { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height };
+        }
+        const frameEl = document.querySelector(`#egd-entity-frames-layer > .egd-entity-frame[data-frame-id="${CSS.escape(frame.frameId || frame.id)}"]`);
+        if (frameEl) {
+          return {
+            x: parseFloat(frameEl.style.left) || frame.bounds.x,
+            y: parseFloat(frameEl.style.top) || frame.bounds.y,
+            width: Math.max(parseFloat(frameEl.style.width) || frame.bounds.width, frameEl.offsetWidth || 0),
+            height: Math.max(parseFloat(frameEl.style.height) || frame.bounds.height, frameEl.offsetHeight || 0),
+          };
+        }
+        return frame.bounds;
       }
       const card = document.getElementById(id);
       if (!isDeskCanvasCard(card)) return null;
@@ -60367,13 +60380,19 @@
         if (card.dataset?.egdEntityFrameHidden === 'true') {
           const ownerFrame = state.entityFrames?.getFrameForCard?.(id);
           if (ownerFrame) {
-            const frameEl = document.querySelector(`#egd-entity-frames-layer > .egd-entity-frame[data-frame-id="${CSS.escape(ownerFrame.frameId || ownerFrame.id)}"]`);
-            const fRect = frameEl
-              ? { x: parseFloat(frameEl.style.left) || ownerFrame.bounds.x, y: parseFloat(frameEl.style.top) || ownerFrame.bounds.y, width: parseFloat(frameEl.style.width) || ownerFrame.bounds.width, height: parseFloat(frameEl.style.height) || ownerFrame.bounds.height }
-              : (ownerFrame.collapsed && ownerFrame.collapsedSize
-                  ? { x: ownerFrame.bounds.x, y: ownerFrame.bounds.y, width: ownerFrame.collapsedSize.width, height: ownerFrame.collapsedSize.height }
-                  : ownerFrame.bounds);
-            return { ...fRect, _collapsedProxyFrameId: ownerFrame.frameId || ownerFrame.id };
+            const fid = ownerFrame.frameId || ownerFrame.id;
+            const frameEl = document.querySelector(`#egd-entity-frames-layer > .egd-entity-frame[data-frame-id="${CSS.escape(fid)}"]`);
+            const fRect = ownerFrame.collapsed && ownerFrame.collapsedSize
+              ? { x: ownerFrame.bounds.x, y: ownerFrame.bounds.y, width: ownerFrame.collapsedSize.width, height: ownerFrame.collapsedSize.height }
+              : frameEl
+                ? {
+                    x: parseFloat(frameEl.style.left) || ownerFrame.bounds.x,
+                    y: parseFloat(frameEl.style.top) || ownerFrame.bounds.y,
+                    width: Math.max(parseFloat(frameEl.style.width) || ownerFrame.bounds.width, frameEl.offsetWidth || 0),
+                    height: Math.max(parseFloat(frameEl.style.height) || ownerFrame.bounds.height, frameEl.offsetHeight || 0),
+                  }
+                : ownerFrame.bounds;
+            return { ...fRect, _collapsedProxyFrameId: fid };
           }
         }
         return null;

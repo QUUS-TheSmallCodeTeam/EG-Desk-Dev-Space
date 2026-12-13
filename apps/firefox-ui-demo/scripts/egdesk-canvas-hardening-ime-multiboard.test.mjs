@@ -395,3 +395,96 @@ test('Surface & CSS hardening contracts: IME guards, Korean Cmd+Z, board cleanup
   assert.match(canvasToolsCss, /\.egd-side-dock-left:not\(\.egd-side-dock-collapsed\) #egd-storyline-hud[\s\S]*max-width:/);
   assert.match(canvasToolsCss, /\.egd-card-resize-hit-se::after[\s\S]*border-bottom-right-radius: 10px/);
 });
+
+test('Macro-Fold connector sync & Storyline playback auto-pin-open from 0.42x Macro zoom', () => {
+  const { doc, win, documentElement } = createFakeDom();
+  const container = doc.createElement('div');
+  const hiddenByCard = new Map([['card-m1', false], ['card-m2', false]]);
+  const layoutEvents = [];
+  const store = createEntityFrameStore({
+    getCardRect: (id) => (id === 'card-m1'
+      ? { x: 100, y: 120, width: 320, height: 200 }
+      : { x: 460, y: 120, width: 320, height: 200 }),
+  });
+  const frameCtrl = createEntityFrameController(doc, {
+    store,
+    container,
+    onCardVisibilityChange: (cid, hidden) => {
+      hiddenByCard.set(cid, Boolean(hidden));
+    },
+    onLayoutOrVisibilityChange: (ev) => {
+      layoutEvents.push(ev);
+    },
+  });
+
+  const promoted = store.promoteSubjectToFrame({
+    subjectId: 'subj-macro',
+    label: '거시 접기 주제',
+    cardIds: ['card-m1', 'card-m2'],
+  });
+  const fid = promoted.frame.frameId;
+  frameCtrl.syncAll();
+
+  // Zoom out to Macro (0.42x) -> frame macro-folds, cards hide, onLayoutOrVisibilityChange fires once for connector rerouting
+  frameCtrl.syncZoomLod(0.42);
+  assert.equal(frameCtrl.isMacroFolded(fid), true);
+  assert.equal(hiddenByCard.get('card-m1'), true);
+  assert.equal(hiddenByCard.get('card-m2'), true);
+  assert.equal(layoutEvents.some((e) => e.reason === 'zoom-lod'), true);
+
+  // Storyline starting from Macro-Folded state auto-pins-open the frame so hidden member card becomes visible & resolvable!
+  let camera = { pan: { x: 0, y: 0 }, zoom: 0.42 };
+  const tour = createStorylineController({
+    document: doc,
+    window: win,
+    mountHost: documentElement,
+    getCamera: () => camera,
+    applyCamera: (next) => { camera = next; },
+    getViewport: () => ({ left: 0, top: 44, width: 1280, height: 766 }),
+    resolveTarget: (id) => {
+      if (id === 'card-ext') return { kind: 'card', id, rect: { x: 960, y: 120, width: 320, height: 220 } };
+      if ((id === 'card-m1' || id === 'card-m2') && !hiddenByCard.get(id)) {
+        return { kind: 'card', id, rect: { x: 100, y: 120, width: 320, height: 200 } };
+      }
+      return null;
+    },
+    getEntityFrames: () => ({
+      getFrame: (id) => store.getFrame(id),
+      getFrameForCard: (cid) => store.getFrameForCard(cid),
+      toggleCollapse: (id, force) => frameCtrl.toggleCollapse(id, force),
+      togglePinOpen: (id, force) => frameCtrl.togglePinOpen(id, force),
+      isPinnedOpen: (id) => frameCtrl.isPinnedOpen(id),
+      isMacroFolded: (id) => frameCtrl.isMacroFolded(id),
+    }),
+    reducedMotion: true,
+  });
+
+  tour.register({
+    title: '거시 접기에서 카드 진입',
+    steps: [
+      { targetId: 'card-m1', zoom: 'micro', caption: '거시 접기 안쪽 카드' },
+      { targetId: 'card-ext', zoom: 'micro', caption: '바깥 카드' },
+    ],
+  });
+  assert.equal(tour.start(0), true);
+  assert.equal(tour.getStepIndex(), 0);
+  assert.equal(frameCtrl.isPinnedOpen(fid), true);
+  assert.equal(frameCtrl.isMacroFolded(fid), false);
+  assert.equal(hiddenByCard.get('card-m1'), false);
+
+  // Moving to external card unpins the frame cleanly so it returns to Macro-Fold at 0.42x!
+  assert.equal(tour.next(), true);
+  assert.equal(tour.getStepIndex(), 1);
+  assert.equal(frameCtrl.isPinnedOpen(fid), false);
+  assert.equal(frameCtrl.isMacroFolded(fid), true);
+  assert.equal(hiddenByCard.get('card-m1'), true);
+
+  // Manual toggleCollapse also triggers onLayoutOrVisibilityChange
+  const countBeforeCollapse = layoutEvents.length;
+  frameCtrl.toggleCollapse(fid, true);
+  assert.ok(layoutEvents.length > countBeforeCollapse);
+  assert.equal(layoutEvents[layoutEvents.length - 1].reason, 'toggle-collapse');
+
+  tour.dispose();
+  frameCtrl.destroy();
+});

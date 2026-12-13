@@ -122,6 +122,7 @@ export function createStorylineController({
   let disposed = false;
   let humanListenersBound = false;
   const autoUnfoldedFrameIds = new Set();
+  const autoPinnedOpenFrameIds = new Set();
 
   const arcPlayer = createSpatialArcPlayer({
     setCamera: (pose) => applyCamera({ pan: pose.pan, zoom: pose.zoom }),
@@ -162,15 +163,22 @@ export function createStorylineController({
     const frames = typeof getEntityFrames === 'function' ? getEntityFrames() : null;
     if (!frames) {
       autoUnfoldedFrameIds.clear();
+      autoPinnedOpenFrameIds.clear();
       return;
     }
     for (const fid of Array.from(autoUnfoldedFrameIds)) {
       if (keepFrameId && fid === keepFrameId) continue;
       const frame = frames.getFrame?.(fid);
-      if (frame && !frame.collapsed && !frame.pinnedOpen) {
+      const isPinned = Boolean(frame?.pinnedOpen || frames.isPinnedOpen?.(fid));
+      if (frame && !frame.collapsed && !isPinned) {
         try { frames.toggleCollapse?.(fid, true); } catch {}
       }
       autoUnfoldedFrameIds.delete(fid);
+    }
+    for (const fid of Array.from(autoPinnedOpenFrameIds)) {
+      if (keepFrameId && fid === keepFrameId) continue;
+      try { frames.togglePinOpen?.(fid, false); } catch {}
+      autoPinnedOpenFrameIds.delete(fid);
     }
   }
 
@@ -311,9 +319,10 @@ export function createStorylineController({
     const step = activeStoryline.steps[index];
     const frames = typeof getEntityFrames === 'function' ? getEntityFrames() : null;
 
-    // Auto-unfold enclosing Entity Frame if target card is inside a collapsed frame.
+    // Auto-unfold enclosing Entity Frame if target card is inside a collapsed or Macro-Folded frame.
     let enclosingFrameId = null;
     let newlyUnfoldedId = null;
+    let newlyPinnedOpenId = null;
     if (frames && step.targetKind !== 'frame') {
       const ownerFrame = frames.getFrameForCard?.(step.targetId);
       if (ownerFrame) {
@@ -324,6 +333,12 @@ export function createStorylineController({
             autoUnfoldedFrameIds.add(enclosingFrameId);
             newlyUnfoldedId = enclosingFrameId;
           } catch {}
+        } else if (frames.isMacroFolded?.(enclosingFrameId) && !frames.isPinnedOpen?.(enclosingFrameId)) {
+          try {
+            frames.togglePinOpen?.(enclosingFrameId, true);
+            autoPinnedOpenFrameIds.add(enclosingFrameId);
+            newlyPinnedOpenId = enclosingFrameId;
+          } catch {}
         }
       }
     }
@@ -333,6 +348,10 @@ export function createStorylineController({
       if (newlyUnfoldedId) {
         try { frames?.toggleCollapse?.(newlyUnfoldedId, true); } catch {}
         autoUnfoldedFrameIds.delete(newlyUnfoldedId);
+      }
+      if (newlyPinnedOpenId) {
+        try { frames?.togglePinOpen?.(newlyPinnedOpenId, false); } catch {}
+        autoPinnedOpenFrameIds.delete(newlyPinnedOpenId);
       }
       return false;
     }

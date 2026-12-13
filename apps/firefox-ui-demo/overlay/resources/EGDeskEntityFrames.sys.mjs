@@ -1527,6 +1527,7 @@ export function createEntityFrameController(doc, options = {}) {
   const container = options.container || null;
   const onToggleCollapse = typeof options.onToggleCollapse === 'function' ? options.onToggleCollapse : null;
   const onCardVisibilityChange = typeof options.onCardVisibilityChange === 'function' ? options.onCardVisibilityChange : null;
+  const onLayoutOrVisibilityChange = typeof options.onLayoutOrVisibilityChange === 'function' ? options.onLayoutOrVisibilityChange : null;
   const onFrameMove = typeof options.onFrameMove === 'function' ? options.onFrameMove : null;
   const onOpenSubject = typeof options.onOpenSubject === 'function' ? options.onOpenSubject : null;
   const onInspectSubject = typeof options.onInspectSubject === 'function'
@@ -2151,6 +2152,9 @@ export function createEntityFrameController(doc, options = {}) {
         /* listener isolation */
       }
     }
+    if (onLayoutOrVisibilityChange) {
+      try { onLayoutOrVisibilityChange({ reason: 'toggle-collapse', frameId, collapsed: result.collapsed }); } catch {}
+    }
     return result;
   };
 
@@ -2428,6 +2432,9 @@ export function createEntityFrameController(doc, options = {}) {
       }
       if (anyLayoutOrLodChanged || !flowEdgesSyncedOnce) {
         syncFlowEdges();
+        if (anyLayoutOrLodChanged && onLayoutOrVisibilityChange) {
+          try { onLayoutOrVisibilityChange({ reason: 'zoom-lod', zoom: lastZoom }); } catch {}
+        }
       } else if (priorScale !== flowLabelScale(lastZoom)) {
         positionFlowLabels?.();
       }
@@ -2444,6 +2451,7 @@ export function createEntityFrameController(doc, options = {}) {
     syncFlowEdges,
     togglePinOpen,
     isPinnedOpen: (frameId) => pinnedOpenIds.has(frameId),
+    isMacroFolded: (frameId) => Boolean(macroFoldedByFrame.get(frameId)?.size),
     getZoomLod: (frameId) => lodByFrameId.get(frameId) || 'meso',
     setDropTarget,
     setDropHighlight,
