@@ -59009,7 +59009,8 @@
         return buildEntityFrameChatPrompt(card, opts);
       }
       const kind = resolveCardDropKind(card);
-      const title = resolveCardDropTitle(card, CHAT_DROP_TITLE_SELECTOR, '선택한 카드', 90);
+      const rawTitle = resolveCardDropTitle(card, CHAT_DROP_TITLE_SELECTOR, '선택한 카드', 90);
+      const title = sanitizeChatDropText(TextSanitizer.redactLocalPathsInSnippet(rawTitle), 90) || '선택한 카드';
       if (kind === 'browser') {
         const rawUrl = card._browserUrl
           || card._browserState?.url
@@ -59027,7 +59028,9 @@
       if (kind === 'memo') {
         const memoEl = card.querySelector?.('.egd-memo-text');
         const memoText = sanitizeChatDropText(
-          card._memoRecord?.text || memoEl?.value || memoEl?.textContent || '',
+          TextSanitizer.redactLocalPathsInSnippet(
+            card._memoRecord?.text || memoEl?.value || memoEl?.textContent || '',
+          ),
           240,
         );
         const bodyPart = memoText ? ` | 내용: ${memoText}` : '';
@@ -59038,8 +59041,12 @@
         const labels = typeof VisualWidgets !== 'undefined' ? VisualWidgets?.VISUAL_WIDGET_LABELS : null;
         const wLabel = (labels && Object.hasOwn(labels, wType) && labels[wType]) || '위젯';
         const bits = [];
-        if (card._widgetRecord?.headline) bits.push(sanitizeChatDropText(card._widgetRecord.headline, 120));
-        if (card._widgetRecord?.subtitle) bits.push(sanitizeChatDropText(card._widgetRecord.subtitle, 100));
+        if (card._widgetRecord?.headline) {
+          bits.push(sanitizeChatDropText(TextSanitizer.redactLocalPathsInSnippet(card._widgetRecord.headline), 120));
+        }
+        if (card._widgetRecord?.subtitle) {
+          bits.push(sanitizeChatDropText(TextSanitizer.redactLocalPathsInSnippet(card._widgetRecord.subtitle), 100));
+        }
         const detailPart = bits.length ? ` (${bits.join(' · ')})` : '';
         return sanitizeChatDropText(`[${wLabel}: ${title}]${detailPart} - 이 시각 카드를 바탕으로 이어서 논의해 주세요.`, 520);
       }

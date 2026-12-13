@@ -940,6 +940,29 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
   assert.equal(sanitizedPrompt.includes('ops.admin@corp.example'), false, 'never leaks email PII');
   assert.equal(sanitizedPrompt.includes('secret_tok_999'), false, 'never leaks secret token');
 
+  // 5. Memo and Widget cards dropped into Chat MUST also redact /Users/ host paths, emails, and tokens!
+  const leakyMemoCard = doc.createElement('div');
+  leakyMemoCard.className = 'egd-canvas-card egd-memo-card';
+  leakyMemoCard._memoRecord = {
+    text: '점검 요약: 수도권 출고 142건 · 경로 /Users/alice/.ssh/id_rsa 문의 ops.admin@corp.example token=secret_tok_999',
+  };
+  const memoPrompt = state.cardDragToChat.buildCardPrompt(leakyMemoCard);
+  assert.ok(memoPrompt.includes('수도권 출고 142건'), 'keeps safe Korean memo content');
+  assert.equal(memoPrompt.includes('/Users/alice'), false, 'memo drop never leaks /Users/ host path');
+  assert.equal(memoPrompt.includes('ops.admin@corp.example'), false, 'memo drop never leaks email PII');
+  assert.equal(memoPrompt.includes('secret_tok_999'), false, 'memo drop never leaks secret token');
+
+  const leakyWidgetCard = doc.createElement('div');
+  leakyWidgetCard.className = 'egd-canvas-card egd-widget-card';
+  leakyWidgetCard._widgetRecord = {
+    widgetType: 'approval',
+    headline: '승인 요청 /Users/alice/private/ledger.csv',
+    subtitle: '문의 ops.admin@corp.example',
+  };
+  const widgetPrompt = state.cardDragToChat.buildCardPrompt(leakyWidgetCard);
+  assert.equal(widgetPrompt.includes('/Users/alice'), false, 'widget drop never leaks /Users/ host path');
+  assert.equal(widgetPrompt.includes('ops.admin@corp.example'), false, 'widget drop never leaks email PII');
+
   // Install real installEntityFrames and verify Alt/Escape + .egd-card-dragging-over-chat z-index lift
   const safeMinLeftSrc = extractFunctionSource(surfaceJs, 'getEntityFrameSafeMinLeft');
   const entityFramesSrc = extractFunctionSource(surfaceJs, 'installEntityFrames');
