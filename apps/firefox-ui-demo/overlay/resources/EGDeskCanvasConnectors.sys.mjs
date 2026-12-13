@@ -675,8 +675,34 @@ export function createCanvasConnectorController({
 
     canvasLayer?.setAttribute?.('data-desk-connecting', 'true');
 
+    const ensureSvgCovers = (p1, p2) => {
+      if (!svgEl) return;
+      const curVb = String(svgEl.getAttribute?.('viewBox') || '').trim().split(/\s+/).map(Number);
+      let vx = curVb.length === 4 && Number.isFinite(curVb[0]) ? curVb[0] : 0;
+      let vy = curVb.length === 4 && Number.isFinite(curVb[1]) ? curVb[1] : 0;
+      let vw = curVb.length === 4 && Number.isFinite(curVb[2]) && curVb[2] > 0 ? curVb[2] : 1600;
+      let vh = curVb.length === 4 && Number.isFinite(curVb[3]) && curVb[3] > 0 ? curVb[3] : 1200;
+      const pad = 160;
+      const needMinX = Math.min(vx, Math.floor(Math.min(p1.x, p2.x) - pad));
+      const needMinY = Math.min(vy, Math.floor(Math.min(p1.y, p2.y) - pad));
+      const needMaxX = Math.max(vx + vw, Math.ceil(Math.max(p1.x, p2.x) + pad));
+      const needMaxY = Math.max(vy + vh, Math.ceil(Math.max(p1.y, p2.y) + pad));
+      const nextW = Math.max(1600, needMaxX - needMinX);
+      const nextH = Math.max(1200, needMaxY - needMinY);
+      if (curVb.length !== 4 || needMinX !== vx || needMinY !== vy || nextW !== vw || nextH !== vh) {
+        svgEl.setAttribute('viewBox', `${needMinX} ${needMinY} ${nextW} ${nextH}`);
+        if (svgEl.style) {
+          svgEl.style.left = `${needMinX}px`;
+          svgEl.style.top = `${needMinY}px`;
+          svgEl.style.width = `${nextW}px`;
+          svgEl.style.height = `${nextH}px`;
+        }
+      }
+    };
+
     const updateHover = (clientX, clientY) => {
       const worldPt = clientToWorld(clientX, clientY);
+      ensureSvgCovers(anchor, worldPt);
       if (rubberPathEl) {
         rubberPathEl.setAttribute('d', computeRubberBandPath(anchor, worldPt, from.side || 'right'));
       }

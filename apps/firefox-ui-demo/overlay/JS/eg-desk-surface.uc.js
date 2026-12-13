@@ -11444,6 +11444,9 @@
     }
     try { state.entityFrames?.syncAll?.(); } catch {}
     try { state.canvasConnectors?.syncAll?.(); } catch {}
+    if (state.spatialStoryline?.isRegistered?.() && state.spatialStorylineBoardId === projection.boardId) {
+      try { state.spatialStoryline.stop({ reason: 'board-close', keepHud: false }); } catch {}
+    }
     // The user may have switched while a member was closing. Capture the
     // live projection here, before deleting it or syncing the stored ID.
     const activeProjection = state.boards.projections[state.boards.activeProjectionId];

@@ -197,6 +197,10 @@ export async function runDeskCli(argv = process.argv.slice(2), {
   env = process.env,
   fetchImpl = fetch,
   readFile = (p) => readFileSync(p, 'utf8'),
+  writeFile = (p, data) => {
+    mkdirSync(path.dirname(p), { recursive: true });
+    writeFileSync(p, data, 'utf8');
+  },
 } = {}) {
   const writeOut = (text) => stdout.write(`${text}\n`);
   const writeErr = (text) => stderr.write(`${text}\n`);
@@ -248,8 +252,7 @@ export async function runDeskCli(argv = process.argv.slice(2), {
           return 1;
         }
         try {
-          mkdirSync(path.dirname(outPath), { recursive: true });
-          writeFileSync(outPath, plan.content, 'utf8');
+          writeFile(outPath, plan.content);
         } catch (err) {
           writeErr(`Failed writing ${outPath}: ${err.message}`);
           return 1;
