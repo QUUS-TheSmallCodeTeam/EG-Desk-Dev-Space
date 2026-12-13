@@ -558,7 +558,7 @@ export function createCanvasConnectorController({
     }
     svgEl.appendChild(rubberPathEl);
     rubberSnapDotEl = createSvgEl(doc, 'circle', {
-      class: 'egd-desk-connector-rubber-dot',
+      class: 'egd-conn-rubber-dot',
       cx: '0',
       cy: '0',
       r: '0',
