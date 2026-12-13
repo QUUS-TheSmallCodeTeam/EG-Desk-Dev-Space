@@ -618,6 +618,9 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   assert.match(canvasToolsCss, /\[data-desk-connect-mode="true"\], \[data-desk-connecting="true"\][\s\S]*\.egd-zoom-out-controls \{\s*\n\s*display: none;/);
   assert.match(canvasToolsCss, /\.egd-side-dock-collapsed:not\(\.egd-side-dock-left\) #egd-canvas-design-bar \{\s*\n\s*right: 106px;/);
   assert.match(canvasToolsCss, /:root\.egd-design-virtual \*\|\*\.egd-canvas-connectors-svg \{\s*\n[\s\S]*?z-index: 4;/);
+  assert.match(canvasToolsCss, /:has\(#egd-storyline-hud:not\(\[hidden\]\)\) #egd-desk-minimap \{\s*\n\s*top: 114px;/);
+  assert.match(canvasToolsCss, /:has\(#egd-rail-search-results, #egd-agenda-switcher\) #egd-storyline-hud \{\s*\n\s*display: none;/);
+  assert.match(canvasToolsCss, /#egd-side-dock\[data-layout="stack"\] :is\(\.egd-widget-card, \.egd-file-card\)\.egd-side-dock-card > \.egd-card-header \{\s*\n\s*display: none;/);
 
   // Verify Macro-Fold hides redundant pinOpenBtn while collapseBtn shows '펼치기'
   const EntityFrames = await import('../overlay/resources/EGDeskEntityFrames.sys.mjs');

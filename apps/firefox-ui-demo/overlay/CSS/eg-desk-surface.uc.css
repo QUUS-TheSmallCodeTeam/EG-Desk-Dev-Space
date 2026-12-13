@@ -37325,8 +37325,42 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 44px + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 88px) / 2);
   max-width: calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 120px);
 }
-:root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-board-notice {
+:root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-board-notice,
+:root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-desk-minimap {
   top: 114px;
+}
+:root.egd-design-virtual:has(#egd-rail-search-results, #egd-agenda-switcher) #egd-storyline-hud {
+  display: none;
+}
+/* Side-Dock Stack Mode: remove duplicate inner titlebars on stacked Visual Widgets & File Cards so CTAs and file rows stay visible, and ensure stacked widget bodies scroll cleanly instead of hard-clipping. */
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] :is(.egd-widget-card, .egd-file-card).egd-side-dock-card > .egd-card-header {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-widget-card.egd-side-dock-card > .egd-widget-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card > .egd-widget-card-body {
+  padding: 6px 10px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval {
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-headline {
+  font-size: 13px;
+  line-height: 1.3;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-preview {
+  padding: 5px 8px;
+  gap: 2px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card .egd-widget-approval-actions {
+  margin-top: 2px;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-widget-card.egd-side-dock-card :is(.egd-widget-approve-btn, .egd-widget-cancel-btn) {
+  padding: 5px 10px;
 }
 /* Ensure top-right menu 3-dot button keeps crisp AA contrast. */
 :root.egd-design-virtual #egd-desk-rail button:is([aria-label*="더보기"], [aria-label*="메뉴"], .egd-rail-more-btn) {
