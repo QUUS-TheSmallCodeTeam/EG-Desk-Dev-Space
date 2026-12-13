@@ -37789,6 +37789,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: color-mix(in srgb, var(--egd-on-surface) 45%, var(--egd-on-surface-variant));
   opacity: 1;
 }
+/* Ensure Settings password focus ring clears helper text below, and Settings inputs/placeholders/active pills + Keycast HUD + resting cards/tiles meet WCAG AA & 1.4.11 in Light and Dark themes. */
+:root.egd-design-virtual .egd-settings-card .egd-settings-decision-key-row + .egd-settings-section-sub {
+  margin-top: 8px;
+}
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input)::placeholder {
+  color: color-mix(in srgb, var(--egd-on-surface) 45%, var(--egd-on-surface-variant));
+  opacity: 1;
+}
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-decision-input, .egd-settings-quota-input):not(:focus, :focus-visible),
+:root.egd-design-virtual .egd-settings-card :is(.egd-settings-segment-active, .egd-settings-decision-mode-on, .egd-settings-tab-active):not(:focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-keycast-hud .egd-keycast-chip:not([data-held="true"]) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual #egd-keycast-hud .egd-keycast-key {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-canvas-card:not(.egd-card-fullscreen, .egd-entity-active, .egd-side-dock-card),
+:root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen, .egd-entity-active) {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-minimized-tile .egd-minimized-tile-actions,
+:root.egd-design-virtual #egd-focus-capsule {
+  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 88%, var(--egd-surface-elevated));
+}
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
