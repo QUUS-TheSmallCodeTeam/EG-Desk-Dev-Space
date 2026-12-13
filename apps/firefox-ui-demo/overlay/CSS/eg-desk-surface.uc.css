@@ -38334,15 +38334,37 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-codex-thread-home-new:not(:focus-visible) {
   border: 1px solid var(--egd-on-surface-variant);
 }
-/* Ensure owned resting card header board-picker labels (>= 4.5:1), Browser omnibox icons, and 12px header chevrons (>= 3.0:1 after sub-pixel anti-aliasing) meet WCAG 2.1 AA without altering quiet empty [data-owned="none"] rules. */
+/* Ensure owned resting card header board-picker labels (>= 4.5:1), Browser omnibox icons, SVG chevrons (*|* namespace for XHTML sheet!), File attach/expand action, Board region menu dots, card drag grips, and Side-Dock stack resizer & inactive tab close meet WCAG 2.1 AA without altering quiet empty [data-owned="none"] rules. */
 :root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card, .egd-memo-card, .egd-widget-card, .egd-file-card, .egd-terminal-card, .egd-ontology-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-desk-window-board, .egd-desk-window-board-menu:not([data-owned="none"]):not(:focus-visible)) {
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card):not(:is(.egd-entity-active, :hover, :focus-within)) .egd-card-header :is(.egd-desk-window-board, .egd-desk-window-board-menu:not([data-owned="none"]), .egd-file-chat-attach:not(:disabled)) {
+  opacity: 1;
   color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-omnibox-icon {
   color: var(--egd-on-surface-variant);
 }
-:root.egd-design-virtual :is(.egd-desk-window-board-menu .egd-ui-icon, .egd-codex-engine-chip-icon) {
-  stroke-width: 2.2;
+:root.egd-design-virtual :is(.egd-desk-window-board-menu > *|*.egd-ui-icon, .egd-codex-engine-chip > *|*.egd-codex-engine-chip-icon) {
+  stroke-width: 2.4;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card, .egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header .egd-window-grip {
+  opacity: 1;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-menu-button {
+  opacity: 1;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-resizer:not(:hover, :focus-visible, [data-resizing="true"])::after {
+  height: 3px;
+  background: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-tab .egd-side-dock-tab-close {
+  opacity: 1;
+  color: var(--egd-on-surface);
+  font-weight: 700;
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 
