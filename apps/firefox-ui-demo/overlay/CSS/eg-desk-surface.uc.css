@@ -36469,6 +36469,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 204px;
   padding: 2px 8px 2px 7px;
   border-radius: var(--egdv-radius-pill);
   background: var(--egdv-glass);
@@ -36524,6 +36525,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-conn-cancelled);
 }
 :root.egd-design-virtual .egd-desk-connector-label-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 0;
   background: transparent;
   color: var(--egd-on-surface);
@@ -36913,6 +36918,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-widget-matrix {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--egd-text-base);
 }
@@ -36920,6 +36926,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 7px 9px;
   border-bottom: 1px solid var(--egdv-edge-soft);
   text-align: left;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
 }
 :root.egd-design-virtual .egd-widget-matrix thead th {
   font-size: var(--egd-text-sm);
@@ -36931,8 +36939,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-success-bg);
 }
 :root.egd-design-virtual .egd-widget-matrix-label {
+  width: 42%;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   vertical-align: middle;
 }
 :root.egd-design-virtual .egd-widget-matrix-label > .egd-widget-badge {

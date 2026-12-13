@@ -928,6 +928,10 @@ export function createCanvasConnectorController({
       pillWrap.setAttribute('data-no-window-drag', 'true');
       pillWrap.style.left = `${round1(pillPos.x)}px`;
       pillWrap.style.top = `${round1(pillPos.y)}px`;
+      if (spanDist > 0 && spanDist < 260 && !isTightHoriz) {
+        const fitPx = Math.max(88, Math.min(184, Math.floor((spanDist - 24) / 1.25)));
+        pillWrap.style.maxWidth = `${fitPx}px`;
+      }
 
       const dotBtn = doc.createElement('button');
       dotBtn.type = 'button';
