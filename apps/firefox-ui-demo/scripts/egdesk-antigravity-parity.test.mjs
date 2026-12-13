@@ -144,3 +144,61 @@ test('5. Permission broker auto-approves agy 1.5.30+ lazy call_mcp_tool for read
   assert.notEqual(offRes.autoApproved, true)
   assert.equal(offRes.serverRequest?.method, 'item/commandExecution/requestApproval')
 })
+
+test('6. Antigravity Board Threads allow @CustomAgent mentions and Lead routing across classifyBoardDelivery, boardDeliveryIntent, and validateBoardExpectation', () => {
+  const customProfileId = 'prof-a1b2c3d4-e5f6-4789-abcd-1234567890ef'
+  const members = [
+    { kind: 'user', label: '나', role: 'owner' },
+    { kind: 'agent', profileId: customProfileId, label: '물류반장', role: 'member' },
+  ]
+  const mentionClassified = classifyBoardDelivery({
+    message: '@물류반장 부산항 3부두 출차 마감 보고해줘',
+    members,
+    engine: 'antigravity',
+  })
+  assert.equal(mentionClassified.code, undefined)
+  assert.equal(mentionClassified.route, 'board')
+  assert.equal(mentionClassified.reason, 'mentions')
+  assert.deepEqual(mentionClassified.recipientIds, [customProfileId])
+
+  const leadClassified = classifyBoardDelivery({
+    message: '야간 배차 현황 요약해줘',
+    members,
+    leadProfileId: customProfileId,
+    engine: 'antigravity',
+  })
+  assert.equal(leadClassified.code, undefined)
+  assert.equal(leadClassified.route, 'board')
+  assert.equal(leadClassified.reason, 'lead')
+  assert.deepEqual(leadClassified.recipientIds, [customProfileId])
+
+  const intent = boardDeliveryIntent(
+    {
+      id: 'room-agy-board-1',
+      type: 'group',
+      engineId: 'antigravity',
+      participants: ['나', '물류반장'],
+      participantAgents: { 물류반장: { profileId: customProfileId } },
+    },
+    '@물류반장 도크 7번 점검해줘',
+    { engine: 'antigravity' },
+  )
+  assert.equal(intent.ok, true)
+  assert.equal(intent.route, 'board')
+  assert.equal(intent.recipients.length, 1)
+  assert.equal(intent.recipients[0].profileId, customProfileId)
+  assert.equal(intent.recipients[0].engine, 'antigravity')
+
+  const runtimeJs = readFileSync(path.join(REPO_ROOT, 'helper/codex-chat-runtime.mjs'), 'utf8')
+  assert.ok(
+    runtimeJs.includes("!['codex', 'claude', 'antigravity'].includes(value.engine)"),
+    'validateBoardExpectation accepts antigravity engine for Board Thread sends',
+  )
+})
+
+test('7. openBoardSnapshot calls markAgendaOpened for non-joint reopened boards so stale closedAt clears', () => {
+  assert.ok(
+    surfaceJs.includes('if (projection.boardId && !projection.jointAccess) markAgendaOpened(projection.boardId);'),
+    'reopening a previously closed saved board clears closedAt via markAgendaOpened',
+  )
+})
