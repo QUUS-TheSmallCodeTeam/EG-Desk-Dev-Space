@@ -38276,12 +38276,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-style: solid;
   border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
 }
-:root.egd-design-virtual .egd-entity-frame :is(.egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn):not(:focus-visible) {
-  border-color: color-mix(in srgb, var(--egd-on-surface-variant) 86%, var(--egd-surface-elevated));
+:root.egd-design-virtual .egd-entity-frame :is(.egd-entity-frame-inspect-btn, .egd-entity-frame-pin-open-btn, .egd-entity-frame-collapse-btn):not(:focus-visible) {
+  border-color: var(--egd-on-surface-variant);
 }
-/* Ensure Browser URL omnibox, Focus Split divider line, and Cmd+K search popover / filter pills / active row / badges meet WCAG 1.4.11 (>= 3.0:1). */
+/* Ensure Browser URL omnibox (resting text >= 4.5:1 & full/compact border >= 3.0:1), Focus Split divider line, and Cmd+K search popover / filter pills / active row / badges meet WCAG 2.1 AA. */
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-url:not(:focus) {
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-browser-card .egd-card-omnibox:not(:focus-within),
 :root.egd-design-virtual .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) .egd-card-omnibox:not(:focus-within) {
-  border: 1.5px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
+  border: 1.5px solid var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual #egd-focus-split-divider::before {
   background: color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));

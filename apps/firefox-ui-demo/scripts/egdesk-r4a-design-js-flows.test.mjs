@@ -886,6 +886,11 @@ test('Fix 5: Entity Frame promotion and card adoption respect safe left-rail ins
     /if\s*\(detail\.skipCameraGlide !== true && result\?\.frame\?\.bounds\)\s*\{\s*glideCameraWithPreziArc/,
     'promoteEntityFrameFromDetail honors skipCameraGlide opt-out',
   );
+  assert.match(
+    SURFACE_JS,
+    /function spawnDeskWindowShell\(options = \{\}\)[\s\S]{0,420}if\s*\(!Number\.isFinite\(requestedZ\) \|\| requestedZ < 2\)\s*\{[\s\S]{0,120}shellStyle\.zIndex = String\(\+\+cardZ\);/,
+    'spawnDeskWindowShell always assigns zIndex >= 2 so File and other newly mounted cards never paint behind #egd-entity-frames-layer (z-index: 1)',
+  );
 });
 
 // ============================================================================

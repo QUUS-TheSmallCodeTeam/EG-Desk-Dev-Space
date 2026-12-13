@@ -44159,6 +44159,12 @@
     const className = ['egd-canvas-card', 'egd-desk-window', options.className]
       .filter(Boolean)
       .join(' ');
+    const shellStyle = { ...(options.style || {}) };
+    const requestedZ = Number(shellStyle.zIndex);
+    if (!Number.isFinite(requestedZ) || requestedZ < 2) {
+      if (cardZ < 1) cardZ = 1;
+      shellStyle.zIndex = String(++cardZ);
+    }
     const root = el('div', {
       id: options.id,
       class: className,
@@ -44166,7 +44172,7 @@
         deskWindowKind: kind,
         deskWindowInputPolicy: options.inputPolicy || 'document-ui',
       },
-      style: options.style || {},
+      style: shellStyle,
     });
     const cleanupStack = [];
     const resizeListeners = new Set();
