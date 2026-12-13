@@ -37280,7 +37280,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-widget-approval-cancel {
   min-height: 32px;
   padding: 6px 12px;
-  border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 92%, var(--egd-surface-elevated));
+  border: 2px solid var(--egd-on-surface-variant);
   border-radius: var(--egdv-radius-control);
   background: var(--egdv-well);
   color: var(--egd-on-surface);
@@ -38484,7 +38484,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egd-danger-ink);
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-readiness {
-  border-width: 1.5px;
+  border-width: 2px;
   border-color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-readiness-item:not(.egd-settings-readiness-item-done) .egd-settings-readiness-mark {

@@ -117,18 +117,18 @@ function toneFillVar(tone) {
 
 function nodeBoxStyle(tone) {
   if (tone === 'primary') {
-    return { fill: 'var(--egd-primary-container)', stroke: 'var(--egd-primary)', strokeWidth: '1.4px' };
+    return { fill: 'var(--egd-primary-container)', stroke: 'var(--egd-primary)', strokeWidth: '2.2px' };
   }
   if (tone === 'good') {
-    return { fill: 'var(--egd-success-bg)', stroke: 'var(--egd-success)', strokeWidth: '1.4px' };
+    return { fill: 'var(--egd-success-bg)', stroke: 'var(--egd-success-ink, var(--egd-success))', strokeWidth: '2.2px' };
   }
   if (tone === 'warn') {
-    return { fill: 'var(--egd-note-soft)', stroke: 'var(--egd-warning)', strokeWidth: '1.4px' };
+    return { fill: 'var(--egd-note-soft)', stroke: 'var(--egd-warning-ink, var(--egd-warning))', strokeWidth: '2.2px' };
   }
   if (tone === 'bad') {
-    return { fill: 'var(--egd-danger-bg)', stroke: 'var(--egd-danger)', strokeWidth: '1.4px' };
+    return { fill: 'var(--egd-danger-bg)', stroke: 'var(--egd-danger-ink, var(--egd-danger))', strokeWidth: '2.2px' };
   }
-  return { fill: 'var(--egdv-well)', stroke: 'var(--egdv-edge)', strokeWidth: '1.2px' };
+  return { fill: 'var(--egdv-well)', stroke: 'var(--egd-on-surface-variant)', strokeWidth: '2.2px' };
 }
 
 /**
