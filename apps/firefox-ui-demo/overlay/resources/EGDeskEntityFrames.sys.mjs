@@ -531,6 +531,7 @@ export function createEntityFrameStore(options = {}) {
     frameId = null,
     colorTone = null,
     allowDuplicateSubject = false,
+    skipLeftNudge = false,
   } = {}) => {
     const factSummary = typeof rawFactSummary === 'string'
       ? rawFactSummary
@@ -564,7 +565,7 @@ export function createEntityFrameStore(options = {}) {
       const rects = collectRectsForFrame(existing, cardRects);
       if (rects.length) {
         existing.bounds = computeEntityFrameBounds(rects, pad);
-        if (addedAnyCard && !explicitUpdateBounds) {
+        if (addedAnyCard && !explicitUpdateBounds && !skipLeftNudge) {
           nudgeFrameRightOfLeftRail(existing, cardRects);
         }
       } else if (explicitUpdateBounds) {
@@ -617,7 +618,7 @@ export function createEntityFrameStore(options = {}) {
       createdAt: ts,
       updatedAt: ts,
     };
-    if (!explicitBounds) {
+    if (!explicitBounds && !skipLeftNudge) {
       nudgeFrameRightOfLeftRail(record, cardRects);
     }
     frames.set(id, record);

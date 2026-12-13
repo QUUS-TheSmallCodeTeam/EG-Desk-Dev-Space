@@ -60248,7 +60248,7 @@
       layer: framesLayer,
       promoteSubject: (detail) => promoteEntityFrameFromDetail(detail),
       restoreFrame: (spec) => {
-        const res = store.promoteSubjectToFrame(spec);
+        const res = store.promoteSubjectToFrame({ skipLeftNudge: true, ...(spec || {}) });
         controller.syncAll();
         return res;
       },
