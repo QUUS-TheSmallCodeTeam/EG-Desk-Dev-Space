@@ -1583,3 +1583,167 @@ test('4. OVERLAYOCC x SAMEFRAME: syncCameraNow recomputes ring, quickbar, and sc
   overlays.destroy();
   chromeLayer.destroy();
 });
+
+// 임시 이름 (Lane R6M1FIX, R6 M1): 줌 아웃 장면에서 시맨틱 축약(outline·marker) 카드는 크롬 대상이 아니라 가림 목록에만 들어간다.
+// 이 카드들도 월드 사각형 캐시를 써서 apply() 안 syncCameraNow 가 getBoundingClientRect 를 부르지 않는지, 가림 결과가 전체 실측과 같은지 본다.
+test('5. R6 M1: outline/marker 카드가 섞인 줌 아웃 장면에서 syncCameraNow 는 getBoundingClientRect 0회·강제 레이아웃 0이고 가림 결과는 전체 실측과 같다', async () => {
+  const env = createInstrumentedDom();
+  const { doc, win, viewport, layer, activeObservers } = env;
+  const camera = { pan: { x: 240, y: 180 }, zoom: 0.4 };
+  const state = { pan: camera.pan, zoom: 0.4, activeEntityId: 'card-back', cardFullscreen: null, surface: {} };
+
+  layer.style.transform = `translate(${camera.pan.x}px, ${camera.pan.y}px) scale(${camera.zoom})`;
+
+  const back = makeCard(doc, camera, { id: 'card-back', left: 100, top: 150, width: 472, height: 390, active: true, title: '뒤 활성 카드' });
+  back.card.style.zIndex = '40015';
+  back.card.dataset.egdSemanticLevel = 'detail';
+  const side = makeCard(doc, camera, { id: 'card-side', left: 1000, top: 200, width: 360, height: 300, title: '옆 카드' });
+  side.card.style.zIndex = '40012';
+  side.card.dataset.egdSemanticLevel = 'detail';
+  // outline 카드: 뒤 활성 카드의 바·링·퀵바·레일 영역을 위에서 가린다.
+  const outlined = makeCard(doc, camera, { id: 'card-outline', left: 350, top: 20, width: 470, height: 420, title: '요약 카드' });
+  outlined.card.style.zIndex = '40050';
+  outlined.card.dataset.egdSemanticLevel = 'outline';
+  // marker 카드: 옆 카드의 왼쪽 위를 가린다.
+  const marked = makeCard(doc, camera, { id: 'card-marker', left: 940, top: 120, width: 200, height: 200, title: '표식 카드' });
+  marked.card.style.zIndex = '40060';
+  marked.card.dataset.egdSemanticLevel = 'marker';
+  layer.append(back.card, side.card, outlined.card, marked.card);
+
+  let overlays = null;
+  const railCtrl = createDeskCardScrollRailController({
+    document: doc, window: win, layer, state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (card) => overlays?.computeRailGeometry?.(card) || null,
+  });
+
+  const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state,
+    getCamera: () => camera,
+  });
+
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer,
+    chromeLayerHost: chromeLayer.host,
+    state,
+    getCamera: () => camera,
+    pinToSideDock: () => {},
+    onRailHostChange: () => { railCtrl.syncGeometry(); },
+    onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+      outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+      attr: CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR,
+    },
+  });
+
+  overlays.setFrameCoordinator?.(chromeLayer);
+  chromeLayer.setSyncPartner?.(overlays);
+
+  win.flushRaf();
+  await railCtrl.syncImmediate();
+  chromeLayer.syncNow();
+  assert.equal(chromeLayer.getItemForCard('card-outline'), null, 'outline card is not a chrome-bar candidate (occluder list only)');
+  assert.equal(chromeLayer.getItemForCard('card-marker'), null, 'marker card is not a chrome-bar candidate (occluder list only)');
+  assert.ok(chromeLayer.getItemForCard('card-back'), 'detail card keeps its chrome bar');
+
+  const OCC = CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR;
+  const describe = (node, keys) => (node ? keys.map(k => String(node.style[k] ?? '')).concat(String(node.hidden), String(node.getAttribute(OCC))).join('|') : 'none');
+  const snapshotOcclusion = () => ({
+    barBack: describe(chromeLayer.getItemForCard('card-back'), ['left', 'top', 'width', 'clipPath']),
+    barSide: describe(chromeLayer.getItemForCard('card-side'), ['left', 'top', 'width', 'clipPath']),
+    ring: describe(overlays.getRingForCard('card-back'), ['left', 'top', 'width', 'height', 'clipPath']),
+    quickbar: describe(overlays.quickbar, ['left', 'top', 'clipPath']),
+    railSlot: describe(overlays.railSlot, ['clipPath']),
+  });
+  const setPose = (pose) => {
+    camera.pan.x = pose.pan.x;
+    camera.pan.y = pose.pan.y;
+    camera.zoom = pose.zoom;
+    state.zoom = pose.zoom;
+    layer.style.transform = `translate(${camera.pan.x}px, ${camera.pan.y}px) scale(${camera.zoom})`;
+  };
+  const triggerLayerStyleObservers = () => {
+    for (const obs of activeObservers) {
+      if (obs._targets.some(t => t.target === layer)) {
+        obs.trigger([{ type: 'attributes', attributeName: 'style', target: layer }]);
+      }
+    }
+  };
+
+  // 줌 아웃 연속 카메라 틱(소수 pan 포함). 첫 실측(0.4x) 캐시만으로 모든 틱을 처리한다.
+  // 끝의 두 포즈는 0.05 미만 극저배율(보드 전체 보기)이다.
+  const poses = [
+    { zoom: 0.4, pan: { x: 260, y: 190 } },
+    { zoom: 0.35, pan: { x: 300.4, y: 220.6 } },
+    { zoom: 0.45, pan: { x: 200, y: 150 } },
+    { zoom: 0.3, pan: { x: 330, y: 250 } },
+    { zoom: 0.22, pan: { x: 380.2, y: 270.8 } },
+    { zoom: 0.03, pan: { x: 610.5, y: 340.25 } },
+    { zoom: 0.012, pan: { x: 630, y: 352.4 } },
+  ];
+  const fastSnapshots = [];
+  for (const pose of poses) {
+    env.resetCounters();
+    setPose(pose);
+    chromeLayer.syncCameraNow();
+    triggerLayerStyleObservers();
+
+    assert.equal(win.pendingRafCount(), 0, `zoom ${pose.zoom}: 0 follow-up rAFs`);
+    assert.equal(env.getCardGbcrCalls('card-outline'), 0, `zoom ${pose.zoom}: outline card is projected from the world-rect cache (0 gBCR)`);
+    assert.equal(env.getCardGbcrCalls('card-marker'), 0, `zoom ${pose.zoom}: marker card is projected from the world-rect cache (0 gBCR)`);
+    assert.equal(env.getTotalGbcrCalls(), 0, `zoom ${pose.zoom}: apply-path syncCameraNow performs 0 getBoundingClientRect calls`);
+    assert.equal(env.getForcedLayouts(), 0, `zoom ${pose.zoom}: apply-path syncCameraNow incurs 0 forced layouts`);
+    assert.equal(env.getComputedStyleCalls(), 0, `zoom ${pose.zoom}: 0 getComputedStyle calls`);
+    fastSnapshots.push(snapshotOcclusion());
+  }
+
+  // 같은 포즈를 전체 실측(getBoundingClientRect)으로 다시 계산해 가림·위치 결과가 같은지 비교한다.
+  let ringOccludedPoses = 0;
+  let barSideOccludedPoses = 0;
+  poses.forEach((pose, i) => {
+    env.resetCounters();
+    setPose(pose);
+    chromeLayer.syncNow();
+    assert.ok(env.getCardGbcrCalls('card-outline') > 0, `zoom ${pose.zoom}: reference sync really measures the outline card`);
+    assert.ok(env.getCardGbcrCalls('card-marker') > 0, `zoom ${pose.zoom}: reference sync really measures the marker card`);
+    const reference = snapshotOcclusion();
+    assert.deepEqual(fastSnapshots[i], reference, `zoom ${pose.zoom}: fast-frame occlusion and positions equal the fully measured result`);
+    if (reference.ring.endsWith('|1')) ringOccludedPoses += 1;
+    if (reference.barSide.endsWith('|1')) barSideOccludedPoses += 1;
+  });
+  assert.ok(ringOccludedPoses >= 1, 'the outline card really occludes the active selection ring in at least one pose');
+  assert.ok(barSideOccludedPoses >= 1, 'the marker card really occludes the side card chrome bar in at least one pose');
+
+  // 단계 전환(marker -> outline): 바뀐 프레임에서는 그 카드만 다시 재고(서명에 시맨틱 단계 포함), 관찰자 전체 동기화 뒤에는 다시 0회.
+  setPose({ zoom: 0.4, pan: { x: 250, y: 185 } });
+  chromeLayer.syncNow();
+  env.resetCounters();
+  marked.card.dataset.egdSemanticLevel = 'outline';
+  setPose({ zoom: 0.42, pan: { x: 245, y: 182 } });
+  chromeLayer.syncCameraNow();
+  assert.ok(env.getCardGbcrCalls('card-marker') <= 1, 'level-change frame re-measures only the changed card');
+  assert.equal(env.getCardGbcrCalls('card-outline'), 0, 'level-change frame keeps the unchanged outline card on the cache');
+  assert.equal(env.getCardGbcrCalls('card-back'), 0, 'level-change frame keeps detail cards on the cache');
+  for (const obs of activeObservers) {
+    if (obs._targets.some(t => t.target === marked.card)) {
+      obs.trigger([{ type: 'attributes', attributeName: 'data-egd-semantic-level', target: marked.card }]);
+    }
+  }
+  win.flushRaf();
+  const afterPose = { zoom: 0.38, pan: { x: 270.6, y: 200.2 } };
+  env.resetCounters();
+  setPose(afterPose);
+  chromeLayer.syncCameraNow();
+  triggerLayerStyleObservers();
+  assert.equal(env.getTotalGbcrCalls(), 0, 'after the level change settles, apply-path syncCameraNow is back to 0 getBoundingClientRect calls');
+  assert.equal(env.getForcedLayouts(), 0, 'after the level change settles, apply-path syncCameraNow is back to 0 forced layouts');
+  const afterFast = snapshotOcclusion();
+  chromeLayer.syncNow();
+  assert.deepEqual(afterFast, snapshotOcclusion(), 'after the level change, fast-frame occlusion equals the fully measured result');
+
+  railCtrl.dispose();
+  overlays.destroy();
+  chromeLayer.destroy();
+});
