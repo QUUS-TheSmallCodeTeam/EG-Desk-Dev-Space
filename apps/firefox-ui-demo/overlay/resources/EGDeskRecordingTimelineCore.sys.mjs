@@ -642,12 +642,12 @@ export function sanitizeHeaders(headers) {
 //      closing delimiter (unless interrupted by another URL scheme or newline).
 //   2) Unquoted: bare file:// or file:/// stops immediately; balanced (...) inside a path/filename (e.g. a(1).txt,
 //      a (1).txt) stays inside the match while unmatched ) ends it; across spaces within the same clause (stopping
-//      at quotes/brackets/;/comma-space/unmatched )/another URL scheme), consumes subsequent path-separator (/ or \)
+//      at quotes/brackets/comma-or-semicolon before space, closer or end/unmatched )/another URL scheme), consumes subsequent path-separator (/ or \)
 //      segments and, before any extension/query/fragment/:line terminator, a subsequent extension-bearing filename
 //      token (at parenDepth 0). Trailing sentence punctuation stays outside [local-file...].
 const EMBEDDED_FILE_PREFIX_RE = /(?:\b(?:blob|view-source|jar):)?\bfile:\/\//gi;
 const EMBEDDED_ANY_SCHEME_RE = /^(?:(?:blob|view-source|jar):)?[a-z][a-z0-9+.-]*:\/\//i;
-const EMBEDDED_FILE_HARD_STOP_RE = /[\s"'<>\]};]/;
+const EMBEDDED_FILE_HARD_STOP_RE = /[\s"'<>\]}]/; // R8-M1: ';' is no longer a hard stop; like ',' it stops only before whitespace/closer/end
 const EMBEDDED_FILE_TRAIL_PUNCT_RE = /(?:[,.;!?]+|:(?!\d))+$/;
 const EMBEDDED_FILE_MAX_LOOKAHEAD_TOKENS = 6;
 
@@ -698,7 +698,7 @@ function scanEmbeddedFileToken(str, startPos, initialParenDepth) {
       hitHardDelimiter = true;
       break;
     }
-    if (ch === ',' && (i + 1 >= str.length || /[\s)\]}]/.test(str[i + 1]))) {
+    if ((ch === ',' || ch === ';') && (i + 1 >= str.length || /[\s)\]}]/.test(str[i + 1]))) {
       hitHardDelimiter = true;
       break;
     }

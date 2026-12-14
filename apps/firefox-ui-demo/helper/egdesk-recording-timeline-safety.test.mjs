@@ -1838,3 +1838,23 @@ test('TLPIN-4: end-to-end element description, key coalescing, default-off flag,
   assert.deepEqual(Object.keys(entry).sort(), ['cardId', 'data', 'kind', 'source', 'stepId', 'tMs', 'wallMs'])
   assert.equal(entry.data.sensitiveField, false)
 })
+
+test('R8-M1: a semicolon inside an unquoted embedded file:// path does not stop redaction (only a trailing or space-followed semicolon ends the path)', () => {
+  const cases = [
+    ['see file:///Users/me/a;b/secret.txt now', 'see [local-file:.txt] now'],
+    ['see file:///Users/Kim Minsoo/My Docs/a;b/secret plan.pdf now', 'see [local-file:.pdf] now'],
+    ['at f (file:///Users/me/a;b/app.js:1:2)', 'at f ([local-file:.js])'],
+    ['opened file:///Users/me/plan.pdf; then closed', 'opened [local-file:.pdf]; then closed'],
+    ['opened file:///Users/me/plan.pdf;', 'opened [local-file:.pdf];'],
+  ]
+  for (const [input, expected] of cases) {
+    const res = sanitizeText(input)
+    assert.equal(res.text, expected, input)
+    assert.equal(res.redacted, true, input)
+    assert.doesNotMatch(res.text, /file:\/\/|Users|secret|app\.js|;b\//, input)
+  }
+  // js.error stack is kept by default; the path inside it must still be fully masked
+  const e = buildTimelineEntry({ startedAtMs: 0, wallMs: 1, source: 'browser', kind: 'js.error', data: { level: 'error', stack: 'Error: Boom\n    at f (file:///Users/me/a;b/app.js:1:2)' } })
+  const json = JSON.stringify(e)
+  assert.doesNotMatch(json, /;b\/app\.js|Users\/me|file:\/\//, json)
+})
