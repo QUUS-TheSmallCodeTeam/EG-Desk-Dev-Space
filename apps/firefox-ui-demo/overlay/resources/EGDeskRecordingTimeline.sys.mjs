@@ -2,13 +2,21 @@
 // Temporary module/flag names (임시 이름).
 //
 // Lifecycle:
-//   - Requires BOTH EGDESK_SCREEN_RECORDING (master gate) AND the temporary timeline flag.
+//   - Requires BOTH the master flag EGDESK_SCREEN_RECORDING (env 'on' or bridge capability
+//     screenRecording === true; the egdesk.screenRecording pref alone is NOT enough) AND the
+//     temporary timeline flag. When off, nothing is attached: no JSWindowActor, no
+//     NetworkObserver, no listeners.
 //   - Dormant until a P6a recording session starts via:
 //       * window CustomEvent('egdesk-recording-state', { detail: { state, id, startedAtMs, dir } })
 //       * OR bridge broadcast { type: 'recording', state, id, startedAtMs, dir }
+//     Only state/status 'started' starts; every other value stops (Lane P6S-b contract).
 //   - No standalone enable/start option exists independent of recording.
-//   - Immediately detaches actors, NetworkObserver, DOM listeners, flushes pending events,
-//     and closes any fallback writer when recording stops.
+//   - Single writer: the bridge. Entries are POSTed to the bridge ingest route; while the bridge
+//     session is not open yet (409) they wait briefly in memory, then are dropped. Nothing is
+//     written locally. A bridge 404 (timeline off at the bridge) stops the session.
+//   - On stop (or window unload): detaches desk listeners from the exact object they were
+//     attached to, destroys the NetworkObserver, tells content actors to stop, and unregisters
+//     the JSWindowActor once no session in any window still needs it.
 
 import {
   RECORDING_STATE_DOM_EVENT,
@@ -17,13 +25,10 @@ import {
   RECORDING_TIMELINE_INGEST_PATH,
   RECORDING_TIMELINE_PREF,
   SCREEN_RECORDING_FLAG,
-  SCREEN_RECORDING_PREF,
   buildTimelineEntry,
   describeTouchedElement,
-  formatTimelineJsonlLine,
   isPrefFlagOn,
   isRecordingActiveState,
-  isRecordingStopState,
   isSafeAbsoluteDir,
   isSafeRecordingId,
   normalizeRecordingSessionEvent,
@@ -34,30 +39,39 @@ import { registerTimelineParentController } from './EGDeskRecordingTimelineParen
 
 const FLUSH_INTERVAL_MS = 250;
 const FLUSH_BATCH_SIZE = 40;
+const FLUSH_MAX_POST_BATCH = 200; // Matches bridge INGEST_MAX_EVENTS
 const CHANNEL_ATTR_LIMIT = 1500;
+// 임시 이름 (Lane P6S-b): in-memory wait while the bridge session is not open yet (409 / unreachable).
+export const PENDING_MAX_ENTRIES = 400;
+export const PENDING_MAX_AGE_MS = 10_000;
+const PENDING_RETRY_MS = 500;
 
+// Module-wide actor registration shared by every window's controller (ref-counted).
+let actorUsers = 0;
 let actorRegistered = false;
 
-function ensureTimelineActor() {
+function actorOptions() {
+  return {
+    parent: {
+      esModuleURI: 'chrome://userchrome/content/EGDeskRecordingTimelineParent.sys.mjs',
+    },
+    child: {
+      esModuleURI: 'chrome://userchrome/content/EGDeskRecordingTimelineChild.sys.mjs',
+      events: {
+        DOMWindowCreated: {},
+      },
+    },
+    allFrames: false,
+    remoteTypes: ['web', 'file'],
+    safeForUntrustedWebProcess: true,
+  };
+}
+
+function registerTimelineActor() {
   if (actorRegistered) return true;
   try {
     const { ActorManagerParent } = ChromeUtils.importESModule('resource://gre/modules/ActorManagerParent.sys.mjs');
-    ActorManagerParent.addJSWindowActors({
-      [RECORDING_TIMELINE_ACTOR_NAME]: {
-        parent: {
-          esModuleURI: 'chrome://userchrome/content/EGDeskRecordingTimelineParent.sys.mjs',
-        },
-        child: {
-          esModuleURI: 'chrome://userchrome/content/EGDeskRecordingTimelineChild.sys.mjs',
-          events: {
-            DOMWindowCreated: {},
-          },
-        },
-        allFrames: false,
-        remoteTypes: ['web', 'file'],
-        safeForUntrustedWebProcess: true,
-      },
-    });
+    ActorManagerParent.addJSWindowActors({ [RECORDING_TIMELINE_ACTOR_NAME]: actorOptions() });
     actorRegistered = true;
     return true;
   } catch (err) {
@@ -68,6 +82,26 @@ function ensureTimelineActor() {
     }
     return false;
   }
+}
+
+function unregisterTimelineActor() {
+  if (!actorRegistered) return;
+  try { ChromeUtils.unregisterWindowActor(RECORDING_TIMELINE_ACTOR_NAME); } catch {}
+  actorRegistered = false;
+}
+
+/** Default acquire: registers the actor for the first active session in any window. */
+function acquireTimelineActor() {
+  actorUsers += 1;
+  if (registerTimelineActor()) return true;
+  actorUsers = Math.max(0, actorUsers - 1);
+  return false;
+}
+
+/** Default release: unregisters the actor when the last active session ends. */
+function releaseTimelineActor() {
+  actorUsers = Math.max(0, actorUsers - 1);
+  if (actorUsers === 0) unregisterTimelineActor();
 }
 
 function readPrefValue(prefs, name) {
@@ -117,11 +151,6 @@ function safeChromeTargetInfo(target, event) {
   };
 }
 
-function joinPath(dir, fileName) {
-  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
-  return `${dir.replace(/[\\/]+$/, '')}${sep}${fileName}`;
-}
-
 function readEnvValue(env, name) {
   if (!env) return '';
   try {
@@ -133,55 +162,66 @@ function readEnvValue(env, name) {
 
 /**
  * Checks whether chrome-side timeline logging is allowed by BOTH:
- *   1) EGDESK_SCREEN_RECORDING (master gate: env or pref)
- *   2) Temporary timeline flag (EGDESK_RECORDING_TIMELINE env or egdesk.recordingTimeline pref)
+ *   1) Master flag EGDESK_SCREEN_RECORDING (default off): env 'on' OR bridge capability
+ *      screenRecording === true. The egdesk.screenRecording pref alone does NOT count.
+ *   2) Temporary timeline flag (EGDESK_RECORDING_TIMELINE env, egdesk.recordingTimeline pref,
+ *      or bridge capability recordingTimeline === true).
  */
 export function isChromeRecordingTimelineEnabled({
   prefs = globalThis.Services?.prefs,
   env = globalThis.Services?.env,
   bridgeCapabilities = null,
 } = {}) {
-  const timelineOn = isPrefFlagOn(readPrefValue(prefs, RECORDING_TIMELINE_PREF))
+  const masterOn = readEnvValue(env, SCREEN_RECORDING_FLAG) === 'on'
+    || bridgeCapabilities?.screenRecording === true;
+  if (!masterOn) return false;
+  return isPrefFlagOn(readPrefValue(prefs, RECORDING_TIMELINE_PREF))
     || readEnvValue(env, RECORDING_TIMELINE_FLAG) === 'on'
     || bridgeCapabilities?.recordingTimeline === true;
-  if (!timelineOn) return false;
-  const screenRecordingOn = isPrefFlagOn(readPrefValue(prefs, SCREEN_RECORDING_PREF))
-    || readEnvValue(env, SCREEN_RECORDING_FLAG) === 'on'
-    || bridgeCapabilities?.screenRecording === true;
-  return screenRecordingOn;
 }
 
 /**
  * Creates a chrome-side timeline controller bound to a single Desk window.
  *
  * deps:
- *   window, document, IOUtils?, fetch?, bridgeUrl?, prefs?,
+ *   window, document, fetch?, bridgeUrl?, prefs?, env?, bridgeCapabilities?() -> object,
  *   now?, setTimeout?, clearTimeout?,
  *   isEnabled?() -> boolean,
- *   ensureActor?() -> boolean,
+ *   ensureActor?() -> boolean      (acquire; default ref-counted JSWindowActor registration)
+ *   releaseActor?() -> void        (release; default unregisters when the last session ends)
  *   createNetworkObserver?(opts) -> { setSaveRequestAndResponseBodies?, destroy() }
+ * (deps.IOUtils is ignored: the chrome side never writes the timeline file itself.)
  */
 export function createRecordingTimelineController(deps = {}) {
   const win = deps.window;
   const doc = deps.document;
-  const io = deps.IOUtils ?? globalThis.IOUtils ?? null;
-  const fetchFn = deps.fetch ?? (typeof win?.fetch === 'function' ? win.fetch.bind(win) : globalThis.fetch);
+  const fetchFn = Object.hasOwn(deps, 'fetch')
+    ? deps.fetch
+    : (typeof win?.fetch === 'function' ? win.fetch.bind(win) : globalThis.fetch);
   const resolveBridgeUrl = deps.bridgeUrl || (u => u);
   const now = deps.now || (() => Date.now());
   const setTimer = deps.setTimeout || (win?.setTimeout ? win.setTimeout.bind(win) : setTimeout);
   const clearTimer = deps.clearTimeout || (win?.clearTimeout ? win.clearTimeout.bind(win) : clearTimeout);
-  const checkEnabled = deps.isEnabled || (() => isChromeRecordingTimelineEnabled({ prefs: deps.prefs, env: deps.env }));
-  const registerActor = deps.ensureActor || ensureTimelineActor;
+  const checkEnabled = deps.isEnabled || (() => isChromeRecordingTimelineEnabled({
+    prefs: deps.prefs,
+    env: deps.env,
+    bridgeCapabilities: typeof deps.bridgeCapabilities === 'function' ? deps.bridgeCapabilities() : null,
+  }));
+  const acquireActor = deps.ensureActor || acquireTimelineActor;
+  const releaseActor = deps.releaseActor || (deps.ensureActor ? () => {} : releaseTimelineActor);
 
-  let session = null; // { id, dir, filePath, startedAtMs, stepSeq, cardSeq, cardPrefixes, bcToCard, channelAttribution, queue, flushTimer, writeChain, writerMode, closed }
+  let session = null; // { id, dir, startedAtMs, stepSeq, cardSeq, cardPrefixes, bcToCard, channelAttribution, queue, pending, pendingSinceMs, flushTimer, writeChain, writerMode, closed, actorHeld }
   let unregisterParent = null;
   let networkObserver = null;
   let canvasObserver = null;
   let deskPointerListener = null;
   let deskKeyListener = null;
+  let deskListenerTarget = null;
   let domRecordingListener = null;
   let unloadListener = null;
+  let sessionUnloadListener = null;
   let lastActiveCardId = null;
+  let bridgeOffId = null;
 
   const isActive = () => Boolean(session && !session.closed);
 
@@ -283,15 +323,36 @@ export function createRecordingTimelineController(deps = {}) {
     }
   }
 
-  async function writeLocalJsonl(s, entries) {
-    if (!io || !entries.length) return;
-    const text = entries.map(formatTimelineJsonlLine).join('');
-    const bytes = new TextEncoder().encode(text);
-    if (!s.dirEnsured) {
-      await io.makeDirectory(s.dir, { createAncestors: true, ignoreExisting: true });
-      s.dirEnsured = true;
+  /**
+   * Keeps entries the bridge could not take yet (session not open: 409, or unreachable) in memory
+   * for a short while. Bounded by PENDING_MAX_ENTRIES and PENDING_MAX_AGE_MS; past either bound
+   * (or when the session ends) they are dropped. Never written anywhere else.
+   */
+  function holdPending(s, failedBatch, { drainQueue = false } = {}) {
+    if (!s.pendingSinceMs) s.pendingSinceMs = now();
+    // Preserve exact order: failedBatch (oldest) -> existing s.pending -> queued newer entries.
+    if (failedBatch.length) s.pending.unshift(...failedBatch);
+    if (drainQueue && s.queue.length) s.pending.push(...s.queue.splice(0, s.queue.length));
+    if (s.pending.length > PENDING_MAX_ENTRIES) {
+      s.droppedCount += s.pending.length - PENDING_MAX_ENTRIES;
+      s.pending.splice(0, s.pending.length - PENDING_MAX_ENTRIES);
     }
-    await io.write(s.filePath, bytes, { mode: 'appendOrCreate' });
+    if (now() - s.pendingSinceMs > PENDING_MAX_AGE_MS) {
+      dropPending(s);
+      return;
+    }
+    if (!s.closed && !s.flushTimer) {
+      s.flushTimer = setTimer(() => {
+        s.flushTimer = null;
+        void flushSession(s);
+      }, PENDING_RETRY_MS);
+    }
+  }
+
+  function dropPending(s) {
+    s.droppedCount += s.pending.length;
+    s.pending = [];
+    s.pendingSinceMs = 0;
   }
 
   function flushSession(s, { allowWhenClosing = false } = {}) {
@@ -301,46 +362,58 @@ export function createRecordingTimelineController(deps = {}) {
       clearTimer(s.flushTimer);
       s.flushTimer = null;
     }
-    if (!s.queue.length) return s.writeChain;
-    const batch = s.queue.splice(0, s.queue.length);
+    if (!s.queue.length && !s.pending.length) return s.writeChain;
     s.writeChain = s.writeChain.then(async () => {
-      if (s.writerMode === 'off') return;
-      if (s.writerMode === 'local') {
-        await writeLocalJsonl(s, batch);
-        return;
-      }
-      if (typeof fetchFn === 'function') {
+      while (s.pending.length || s.queue.length) {
+        // Pending (older) entries go first so order is kept; cap each POST at FLUSH_MAX_POST_BATCH.
+        const fromPending = s.pending.splice(0, FLUSH_MAX_POST_BATCH);
+        const room = FLUSH_MAX_POST_BATCH - fromPending.length;
+        const fromQueue = room > 0 ? s.queue.splice(0, room) : [];
+        const batch = fromPending.length && fromQueue.length
+          ? [...fromPending, ...fromQueue]
+          : (fromPending.length ? fromPending : fromQueue);
+        if (!batch.length) return;
+        if (s.writerMode === 'off') {
+          s.droppedCount += batch.length;
+          continue;
+        }
+        if (typeof fetchFn !== 'function') {
+          // No bridge: nothing records (single writer is the bridge).
+          s.droppedCount += batch.length;
+          continue;
+        }
+        let resp = null;
         try {
           const url = resolveBridgeUrl(`http://127.0.0.1:39218${RECORDING_TIMELINE_INGEST_PATH}`);
-          const resp = await fetchFn(url, {
+          resp = await fetchFn(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: s.id, events: batch }),
           });
-          if (resp.ok) {
-            s.writerMode = 'bridge';
-            return;
-          }
-          if (resp.status === 404) {
-            // Bridge has EGDESK_SCREEN_RECORDING or EGDESK_RECORDING_TIMELINE OFF -> do nothing!
-            s.writerMode = 'off';
-            return;
-          }
-          if (resp.status === 409 && s.triggerOrigin === 'dom') {
-            // Standalone P6a CustomEvent fixture without bridge recording session -> local IOUtils fallback
-            s.writerMode = 'local';
-            await writeLocalJsonl(s, batch);
-            return;
-          }
         } catch {
-          if (s.triggerOrigin === 'dom' && io) {
-            s.writerMode = 'local';
-            await writeLocalJsonl(s, batch);
-          }
+          resp = null;
         }
-      } else if (s.triggerOrigin === 'dom' && io) {
-        s.writerMode = 'local';
-        await writeLocalJsonl(s, batch);
+        if (resp?.ok) {
+          s.writerMode = 'bridge';
+          if (!s.pending.length) s.pendingSinceMs = 0;
+          continue;
+        }
+        if (resp?.status === 404) {
+          // Timeline (or the master flag) is off at the bridge: stop observing entirely.
+          // Not awaited: stopSession's final flush chains after this callback.
+          s.writerMode = 'off';
+          s.droppedCount += batch.length;
+          if (!s.closed) void stopSession(s.id, 'bridge-off');
+          return;
+        }
+        if (s.closed) {
+          // Final flush after stop: whatever the bridge refuses now is dropped.
+          s.droppedCount += batch.length;
+          continue;
+        }
+        // 409 (bridge session not open yet), other errors, or unreachable: wait briefly in memory.
+        holdPending(s, batch, { drainQueue: true });
+        return;
       }
     }).catch(() => {});
     return s.writeChain;
@@ -484,6 +557,8 @@ export function createRecordingTimelineController(deps = {}) {
   function attachDeskListeners(s) {
     const layer = doc?.getElementById?.('egd-canvas-layer') || doc;
     if (!layer) return;
+    // Remember the exact object: detach must use it, not a fresh lookup (the layer can be replaced).
+    deskListenerTarget = layer;
 
     deskPointerListener = event => {
       if (!isActive() || session !== s || event.isTrusted !== true) return;
@@ -552,13 +627,14 @@ export function createRecordingTimelineController(deps = {}) {
   }
 
   function detachDeskListeners() {
-    const layer = doc?.getElementById?.('egd-canvas-layer') || doc;
+    const layer = deskListenerTarget;
     if (layer && deskPointerListener) {
       try { layer.removeEventListener('pointerdown', deskPointerListener, { capture: true }); } catch {}
     }
     if (layer && deskKeyListener) {
       try { layer.removeEventListener('keydown', deskKeyListener, { capture: true }); } catch {}
     }
+    deskListenerTarget = null;
     deskPointerListener = null;
     deskKeyListener = null;
     if (canvasObserver) {
@@ -606,6 +682,7 @@ export function createRecordingTimelineController(deps = {}) {
   };
 
   async function startSession(detail, triggerOrigin = 'dom') {
+    // Flag off: return before anything is attached (no actor, no observer, no listeners).
     if (!checkEnabled()) return { ok: false, reason: 'disabled' };
     if (!isSafeRecordingId(detail.id) || !isSafeAbsoluteDir(detail.dir)) {
       return { ok: false, reason: 'invalid-session' };
@@ -613,27 +690,34 @@ export function createRecordingTimelineController(deps = {}) {
     if (session && !session.closed && session.id === detail.id) {
       return { ok: true, id: session.id, deduplicated: true };
     }
+    if (bridgeOffId && bridgeOffId === detail.id) {
+      // The bridge already answered 404 for this recording: do not observe it again.
+      return { ok: false, reason: 'bridge-off' };
+    }
     if (session && !session.closed) {
       await stopSession(session.id, 'replaced');
     }
 
-    registerActor();
+    const actorHeld = acquireActor() === true;
     const s = {
       id: detail.id,
       dir: detail.dir,
-      filePath: joinPath(detail.dir, `${detail.id}.timeline.jsonl`),
       startedAtMs: detail.startedAtMs,
       triggerOrigin,
+      ...(typeof detail.userInitiated === 'boolean' ? { userInitiated: detail.userInitiated } : {}),
       stepSeq: 0,
       cardSeq: 0,
       cardPrefixes: new Map(),
       bcToCard: new Map(),
       channelAttribution: new Map(),
       queue: [],
+      pending: [],
+      pendingSinceMs: 0,
+      droppedCount: 0,
       flushTimer: null,
       writeChain: Promise.resolve(),
-      writerMode: 'auto', // 'auto' | 'bridge' | 'local' | 'off'
-      dirEnsured: false,
+      writerMode: 'auto', // 'auto' | 'bridge' | 'off' (single writer: the bridge)
+      actorHeld,
       closed: false,
     };
     session = s;
@@ -643,30 +727,58 @@ export function createRecordingTimelineController(deps = {}) {
     scanBrowserCards(s);
     startParentNetworkObserver(s);
     attachDeskListeners(s);
+    attachSessionUnload(s);
 
     queueEntry(s, {
       wallMs: s.startedAtMs,
       source: 'desk',
       cardId: null,
       kind: 'recording.start',
-      data: { recordingId: s.id, startedAtMs: s.startedAtMs },
+      data: {
+        recordingId: s.id,
+        startedAtMs: s.startedAtMs,
+        ...(typeof detail.userInitiated === 'boolean' ? { userInitiated: detail.userInitiated } : {}),
+      },
     });
 
-    return { ok: true, id: s.id, filePath: s.filePath };
+    return { ok: true, id: s.id };
+  }
+
+  /** Closing the Desk window stops the session (NetworkObserver, actor, listeners released). */
+  function attachSessionUnload(s) {
+    if (!win || typeof win.addEventListener !== 'function') return;
+    sessionUnloadListener = () => {
+      if (session === s && !s.closed) void stopSession(s.id, 'window-unload');
+      else detachSessionUnload();
+    };
+    try { win.addEventListener('unload', sessionUnloadListener, { once: true }); } catch {}
+  }
+
+  function detachSessionUnload() {
+    if (win && sessionUnloadListener) {
+      try { win.removeEventListener('unload', sessionUnloadListener); } catch {}
+    }
+    sessionUnloadListener = null;
   }
 
   async function stopSession(id = null, reason = 'stopped') {
     const s = session;
     if (!s || s.closed) return { ok: false, reason: 'not-recording' };
     if (id && s.id !== id) return { ok: false, reason: 'id-mismatch' };
+    if (reason === 'bridge-off') bridgeOffId = s.id;
 
     // Stop all listeners & actors immediately before flushing final bookend line
     detachDeskListeners();
     stopParentNetworkObserver();
     deactivateBrowserCards();
+    detachSessionUnload();
     if (unregisterParent) {
       unregisterParent();
       unregisterParent = null;
+    }
+    if (s.actorHeld) {
+      s.actorHeld = false;
+      try { releaseActor(); } catch {}
     }
 
     queueEntry(s, {
@@ -679,24 +791,29 @@ export function createRecordingTimelineController(deps = {}) {
 
     s.closed = true;
     await flushSession(s, { allowWhenClosing: true });
+    if (s.flushTimer) {
+      clearTimer(s.flushTimer);
+      s.flushTimer = null;
+    }
+    dropPending(s);
     if (session === s) session = null;
-    return { ok: true, id: s.id, filePath: s.filePath, writerMode: s.writerMode };
+    return { ok: true, id: s.id, writerMode: s.writerMode, dropped: s.droppedCount };
   }
 
   function handleRecordingState(raw, triggerOrigin = 'dom') {
     const ev = normalizeRecordingSessionEvent(raw, now());
     if (!ev) return Promise.resolve({ ok: false, reason: 'invalid-event' });
+    // Contract: only 'started' starts; every other value stops.
     if (isRecordingActiveState(ev.state)) {
       return startSession(ev, triggerOrigin);
     }
-    if (isRecordingStopState(ev.state)) {
-      return stopSession(ev.id || null, ev.state);
-    }
-    return Promise.resolve({ ok: false, reason: 'ignored-state' });
+    return stopSession(ev.id || null, ev.state);
   }
 
   function attachWindowListeners() {
     if (!win || domRecordingListener) return;
+    // Flag off: attach nothing at all.
+    if (!checkEnabled()) return;
     domRecordingListener = event => {
       void handleRecordingState(event?.detail, 'dom');
     };
@@ -725,7 +842,15 @@ export function createRecordingTimelineController(deps = {}) {
     onBrowserActorEvent: (info, payload) => parentControllerCallbacks.onBrowserActorEvent(info, payload),
     notifyCardExternalStep,
     active: isActive,
-    status: () => (session ? { id: session.id, filePath: session.filePath, closed: session.closed, writerMode: session.writerMode } : null),
+    status: () => (session ? { id: session.id, closed: session.closed, writerMode: session.writerMode, pending: session.pending.length } : null),
+    /** Test/diagnostic view of what is attached right now (all zero when idle or flag off). */
+    attachments: () => ({
+      networkObserver: networkObserver ? 1 : 0,
+      deskListeners: (deskPointerListener ? 1 : 0) + (deskKeyListener ? 1 : 0),
+      canvasObserver: canvasObserver ? 1 : 0,
+      parentController: unregisterParent ? 1 : 0,
+      sessionUnload: sessionUnloadListener ? 1 : 0,
+    }),
     flush: () => (session ? flushSession(session) : Promise.resolve()),
     destroy,
   };

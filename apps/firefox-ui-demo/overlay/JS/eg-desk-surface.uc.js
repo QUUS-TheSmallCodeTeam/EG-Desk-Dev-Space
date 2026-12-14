@@ -258,19 +258,40 @@
   }
   // Lane P6c (임시 이름: egdesk.recordingTimeline / EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off):
   // Lazily imports EGDeskRecordingTimeline.sys.mjs only when enabled and a recording session starts.
+  // Lane P6S-b: the master flag is the env value or the bridge capability (the pref alone is not enough); when it is off nothing is attached and the module is not imported.
   let recordingTimelineController = null;
+  let recordingTimelineBridgeCaps = null; // 임시 이름 (Lane P6S-b): last bridge /v1/state capabilities
+  let recordingTimelineDomBound = false;
+  function isRecordingTimelineMasterOn() {
+    let envMaster = '';
+    try { envMaster = String(globalThis.Services?.env?.get?.('EGDESK_SCREEN_RECORDING') || ''); } catch {}
+    return envMaster === 'on' || recordingTimelineBridgeCaps?.screenRecording === true;
+  }
+  function bindRecordingTimelineDomListener() {
+    if (recordingTimelineDomBound || !isRecordingTimelineMasterOn()) return;
+    recordingTimelineDomBound = true;
+    window.addEventListener('egdesk-recording-state', (ev) => {
+      try { void ensureRecordingTimeline()?.onRecordingEvent(ev?.detail, 'dom'); } catch {}
+    });
+  }
+  function bridgeRecordingTimelineField(bridgeState) {
+    recordingTimelineBridgeCaps = bridgeState?.capabilities && typeof bridgeState.capabilities === 'object' ? bridgeState.capabilities : null;
+    if (recordingTimelineBridgeCaps?.screenRecording === true) bindRecordingTimelineDomListener();
+    return {};
+  }
   function ensureRecordingTimeline() {
     if (recordingTimelineController) return recordingTimelineController;
+    if (!isRecordingTimelineMasterOn()) return null;
     const Timeline = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingTimeline.sys.mjs');
-    if (!Timeline.isChromeRecordingTimelineEnabled({ prefs: globalThis.Services?.prefs, env: globalThis.Services?.env })) return null;
+    const bridgeCapabilities = () => recordingTimelineBridgeCaps;
+    if (!Timeline.isChromeRecordingTimelineEnabled({ prefs: globalThis.Services?.prefs, env: globalThis.Services?.env, bridgeCapabilities: bridgeCapabilities() })) return null;
     recordingTimelineController = Timeline.createRecordingTimelineController({
-      window, document, IOUtils, bridgeUrl, prefs: globalThis.Services?.prefs, env: globalThis.Services?.env,
+      window, document, bridgeUrl, prefs: globalThis.Services?.prefs, env: globalThis.Services?.env, bridgeCapabilities,
     });
+    window.addEventListener('unload', () => { try { void recordingTimelineController?.destroy?.(); } catch {} }, { once: true });
     return recordingTimelineController;
   }
-  window.addEventListener('egdesk-recording-state', (ev) => {
-    try { void ensureRecordingTimeline()?.onRecordingEvent(ev?.detail, 'dom'); } catch {}
-  });
+  bindRecordingTimelineDomListener();
 
   function ensureBrowserAgentActor() {
     if (browserAgentActorReady) return true;
@@ -36704,6 +36725,7 @@
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
+          ...(typeof bridgeRecordingTimelineField === 'function' ? bridgeRecordingTimelineField(bridgeState) : {}), // Lane P6S-b: remembers capabilities for the step log master-flag check (임시 이름)
         });
         syncPristineDefaultRoomTitle();
         portableBridgeObserved(bridgeState);
@@ -39520,6 +39542,7 @@
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
+          ...(typeof bridgeRecordingTimelineField === 'function' ? bridgeRecordingTimelineField(bridgeState) : {}), // Lane P6S-b: remembers capabilities for the step log master-flag check (임시 이름)
           });
           syncPristineDefaultRoomTitle();
           portableBridgeObserved(bridgeState);

@@ -162,6 +162,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   #consoleListenersReady = false;
   #captureHandler = null;
   #bubbleHandler = null;
+  #inputListenerWin = null;
   #httpObserver = null;
   #altStacks = new Map();
   #seenOpeningChannels = new Set();
@@ -270,6 +271,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   }
 
   #attachInputListeners(win) {
+    this.#inputListenerWin = win;
     this.#captureHandler = event => {
       if (!this.#active || !event) return;
       // Only trusted user/WebDriver inputs open human steps; page scripts calling el.click() do not.
@@ -394,7 +396,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   }
 
   #detachInputListeners() {
-    const win = this.contentWindow;
+    // Lane P6S-b: detach from the exact window the listeners were attached to.
+    const win = this.#inputListenerWin || this.contentWindow;
+    this.#inputListenerWin = null;
     if (win) {
       for (const type of INPUT_EVENTS) {
         if (this.#captureHandler) {

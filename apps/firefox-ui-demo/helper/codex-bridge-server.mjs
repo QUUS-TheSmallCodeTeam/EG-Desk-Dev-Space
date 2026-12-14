@@ -1680,7 +1680,7 @@ const terminalRunWatch = createTerminalRunWatch({ bus: workflow?.bus ?? null, ow
 const terminalStateWatch = createTerminalStateWatch({ runWatch: terminalRunWatch, flag: () => process.env.EGDESK_TERMINAL_JUDGE,
   decision: { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured(), client: decisionClient, calibrationLog: decisionCalibrationLog },
   egressFor: () => null, isAgentOwned: () => false, sendKey: (id, key) => terminalRegistry.write(id, key) })
-const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt); recordingTimeline?.onTerminalExit?.(receipt) }, runWatch: recordingTimeline ? recordingTimeline.wrapTerminalRunWatch(terminalStateWatch) : terminalStateWatch })
+const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt); recordingTimeline?.onTerminalExit?.(receipt) }, runWatch: recordingTimeline?.enabled?.() ? recordingTimeline.wrapTerminalRunWatch(terminalStateWatch) : terminalStateWatch }) // Lane P6S-b: flag off -> the original runWatch, no Proxy
 
 // npm 설치 과정에서 node-pty spawn-helper의 실행 비트가 소실되는 경우가 있어
 // (posix_spawnp failed → 조용히 child_process fallback 강등) 기동 시 복구한다.

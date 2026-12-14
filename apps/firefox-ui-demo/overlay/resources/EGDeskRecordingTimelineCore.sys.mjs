@@ -23,14 +23,20 @@ export const RECORDING_TIMELINE_INGEST_PATH = '/v1/recording/timeline/events';
 export const RECORDING_TIMELINE_ACTOR_NAME = 'EGDeskRecordingTimeline';
 
 export const TIMELINE_SOURCES = Object.freeze(['browser', 'terminal', 'agent', 'file', 'desk']);
-export const TIMELINE_ACTIVE_STATES = Object.freeze(['recording', 'started']);
-export const TIMELINE_STOP_STATES = Object.freeze(['stopped', 'finished', 'idle', 'failed', 'error', 'cancelled']);
+// Lane P6S-b recording state contract (shared with P6S-a): a session event carries only
+// 'started' or 'stopped'. ONLY 'started' starts; every other value (recording, failed, error,
+// cancelled, idle, finished, stopped, unknown, missing) is treated as stop.
+export const TIMELINE_ACTIVE_STATES = Object.freeze(['started']);
+/** Documentation only: known non-start values. Any value that is not 'started' stops. */
+export const TIMELINE_STOP_STATES = Object.freeze(['stopped', 'recording', 'finished', 'idle', 'failed', 'error', 'cancelled']);
 
 export const TIMELINE_LIMITS = Object.freeze({
   consoleMaxChars: 512,
   errorMaxChars: 512,
   terminalMaxChars: 512,
   urlMaxChars: 1024,
+  dataStringMaxChars: 1024,
+  pendingLineMaxChars: 4096,
   stackMaxFrames: 8,
   labelMaxChars: 120,
   stepIdMaxChars: 80,
@@ -43,7 +49,6 @@ export const REDACTED_VALUE = '[REDACTED]';
 
 const VALID_SOURCES = new Set(TIMELINE_SOURCES);
 const ACTIVE_STATES = new Set(TIMELINE_ACTIVE_STATES);
-const STOP_STATES = new Set(TIMELINE_STOP_STATES);
 
 /**
  * Gate rule: both EGDESK_SCREEN_RECORDING and the temporary timeline flag must be enabled.
@@ -65,8 +70,9 @@ export function isRecordingActiveState(state) {
   return typeof state === 'string' && ACTIVE_STATES.has(state.trim().toLowerCase());
 }
 
+/** Contract: everything that is not 'started' (including unknown or missing values) means stop. */
 export function isRecordingStopState(state) {
-  return typeof state === 'string' && STOP_STATES.has(state.trim().toLowerCase());
+  return !isRecordingActiveState(state);
 }
 
 export function isSafeRecordingId(id) {
@@ -85,19 +91,30 @@ export function isSafeAbsoluteDir(dir) {
  */
 export function normalizeRecordingSessionEvent(raw, fallbackNowMs = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
-  const state = typeof raw.state === 'string' ? raw.state.trim().toLowerCase() : '';
-  if (!state) return null;
+  // Shared P6S-a/P6S-b contract names the field `status` ('started' | 'stopped').
+  // Prefer `status` whenever present; fall back to legacy `state` only when `status` is absent.
+  const hasStatus = Object.hasOwn(raw, 'status') && raw.status !== undefined;
+  const rawState = hasStatus
+    ? (typeof raw.status === 'string' ? raw.status : '')
+    : (typeof raw.state === 'string' ? raw.state : '');
+  // Missing or unknown values normalize to a stop value (contract: only 'started' starts).
+  const state = rawState.trim().toLowerCase() || 'unknown';
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
   const dir = typeof raw.dir === 'string' ? raw.dir.trim() : '';
   const startedAtMs = Number.isFinite(Number(raw.startedAtMs))
     ? Math.round(Number(raw.startedAtMs))
     : Math.round(fallbackNowMs);
-  return { state, id, dir, startedAtMs };
+  return {
+    state,
+    id,
+    dir,
+    startedAtMs,
+    ...(typeof raw.userInitiated === 'boolean' ? { userInitiated: raw.userInitiated } : {}),
+  };
 }
 
 // ── Privacy & Redaction ────────────────────────────────────────────────────
 
-const SENSITIVE_QUERY_KEY_RE = /(?:^|[_.-])(token|key|code|session|auth|secret|pass(?:word)?|pwd|jwt|bearer|cookie|sid|ssid|sig(?:nature)?|cred(?:ential)?|oauth|nonce|otp|totp|pin|csrf|xsrf|ticket|hmac|pat)(?:$|[_.-])|token|secret|apikey|api_key|passwd|password|auth|session|bearer|jwt|credential|cookie/i;
 
 const SENSITIVE_HEADER_RE = /^(?:cookie|cookie2|set-cookie|authorization|proxy-authorization|www-authenticate|proxy-authenticate)$|(?:auth|token|secret|key|session|cookie|csrf|xsrf|signature|credential|pass)/i;
 
@@ -167,39 +184,11 @@ function looksLikeSecretValue(value) {
   return false;
 }
 
-function sanitizeParamSegment(rawSegment) {
-  let redacted = false;
-  if (!rawSegment) return { value: '', redacted: false };
-  const parts = rawSegment.split('&').map(part => {
-    const eq = part.indexOf('=');
-    if (eq === -1) {
-      let decoded = part;
-      try { decoded = decodeURIComponent(part); } catch {}
-      if (looksLikeSecretValue(decoded)) {
-        redacted = true;
-        return REDACTED_VALUE;
-      }
-      return part;
-    }
-    const rawKey = part.slice(0, eq);
-    const rawVal = part.slice(eq + 1);
-    let key = rawKey;
-    let val = rawVal;
-    try { key = decodeURIComponent(rawKey); } catch {}
-    try { val = decodeURIComponent(rawVal); } catch {}
-    if (SENSITIVE_QUERY_KEY_RE.test(key) || looksLikeSecretValue(val)) {
-      redacted = true;
-      return `${rawKey}=${REDACTED_VALUE}`;
-    }
-    return part;
-  });
-  return { value: parts.join('&'), redacted };
-}
-
 /**
- * Sanitizes a URL: strips userinfo credentials, redacts sensitive query/hash params
- * (token, key, code, session, auth, etc.) and token-shaped values, masks data: payloads,
- * and caps length.
+ * Sanitizes a URL (Lane P6S-b): keeps ONLY the origin plus the path with token-shaped
+ * segments masked. Userinfo, query, and fragment are dropped entirely (`queryRedacted: true`
+ * says something was dropped). file:// URLs mask the user's home directory as `~`.
+ * data: payloads are masked; length is capped.
  */
 export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
@@ -214,6 +203,16 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
       origin: 'data:',
       path: null,
       queryRedacted: true,
+    };
+  }
+  if (/^blob:/i.test(input)) {
+    const inner = sanitizeUrl(input.slice(5), Math.max(16, maxChars - 5));
+    return {
+      url: `blob:${inner.url}`,
+      origin: inner.origin,
+      path: inner.path,
+      queryRedacted: inner.queryRedacted,
+      ...(inner.pathRedacted ? { pathRedacted: true } : {}),
     };
   }
   let parsed = null;
@@ -231,41 +230,96 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
     queryRedacted = true;
   }
 
-  const rawSearch = parsed.search ? parsed.search.slice(1) : '';
-  let cleanSearch = '';
-  if (rawSearch) {
-    const s = sanitizeParamSegment(rawSearch);
-    cleanSearch = `?${s.value}`;
-    if (s.redacted) queryRedacted = true;
-  }
+  // Lane P6S-b: query and fragment are never kept (not even their keys); only a flag says one was dropped.
+  if (parsed.search || parsed.hash) queryRedacted = true;
 
-  const rawHash = parsed.hash ? parsed.hash.slice(1) : '';
-  let cleanHash = '';
-  if (rawHash) {
-    if (rawHash.includes('=')) {
-      const h = sanitizeParamSegment(rawHash);
-      cleanHash = `#${h.value}`;
-      if (h.redacted) queryRedacted = true;
-    } else if (looksLikeSecretValue(rawHash)) {
-      cleanHash = `#${REDACTED_VALUE}`;
-      queryRedacted = true;
-    } else {
-      cleanHash = `#${rawHash}`;
-    }
-  }
-
+  const isFile = parsed.protocol === 'file:';
+  const masked = maskUrlPath(parsed.pathname || '/', { isFile });
   const origin = parsed.origin && parsed.origin !== 'null' ? parsed.origin : `${parsed.protocol}//${parsed.host}`;
-  const base = parsed.protocol === 'file:' ? `${parsed.protocol}//${parsed.pathname}` : `${origin}${parsed.pathname}`;
-  let out = `${base}${cleanSearch}${cleanHash}`;
+  const base = isFile ? `file://${masked.path}` : `${origin}${masked.path}`;
+  let out = base;
   if (out.length > maxChars) {
     out = `${out.slice(0, Math.max(16, maxChars - 1))}…`;
   }
   return {
     url: out,
-    origin: parsed.protocol === 'file:' ? 'file://' : origin,
-    path: parsed.pathname || '/',
+    origin: isFile ? 'file://' : origin,
+    path: masked.path,
     queryRedacted,
+    ...(masked.redacted ? { pathRedacted: true } : {}),
   };
+}
+
+// 임시 이름 (Lane P6S-b): path segment shapes that are treated as tokens/ids and masked.
+const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function shannonEntropyBits(str) {
+  if (!str) return 0;
+  const counts = new Map();
+  for (const ch of str) counts.set(ch, (counts.get(ch) || 0) + 1);
+  let bits = 0;
+  for (const n of counts.values()) {
+    const p = n / str.length;
+    bits -= p * Math.log2(p);
+  }
+  return bits;
+}
+
+/** True for path segments that look like secrets, ids, reset/webhook tokens, or emails. */
+export function looksLikeTokenSegment(segment) {
+  if (typeof segment !== 'string') return false;
+  const seg = segment.trim();
+  if (!seg || seg === REDACTED_VALUE) return false;
+  if (seg.includes('@')) return true; // email-shaped
+  if (looksLikeSecretValue(seg)) return true;
+  if (UUID_SEGMENT_RE.test(seg)) return true;
+  if (/^\d{6,}$/.test(seg)) return true; // numeric codes / long ids
+  if (/^[A-Fa-f0-9]{16,}$/.test(seg)) return true;
+  const letters = (seg.match(/[A-Za-z]/g) || []).length;
+  const digits = (seg.match(/\d/g) || []).length;
+  // Upper+digit ids such as webhook workspace/channel ids (T024BE7LD)
+  if (/^[A-Z0-9]{8,}$/.test(seg) && letters >= 2 && digits >= 2) return true;
+  // Joined letters+digits with no word separators (reset/invite tokens)
+  if (/^[A-Za-z0-9_]{12,}$/.test(seg) && letters >= 3 && digits >= 3) return true;
+  // Mixed-case + digit opaque tokens
+  if (seg.length >= 16 && /^[A-Za-z0-9._~+=-]+$/.test(seg) && /[A-Z]/.test(seg) && /[a-z]/.test(seg) && /\d/.test(seg)) return true;
+  // High-entropy opaque strings
+  if (seg.length >= 20 && /^[A-Za-z0-9._~+=-]+$/.test(seg) && shannonEntropyBits(seg) >= 4) return true;
+  return false;
+}
+
+const HOME_DIR_RE = /^\/(Users|home)\/[^/]+(?=\/|$)/;
+const WIN_HOME_DIR_RE = /^\/([A-Za-z]:)\/(Users|Documents and Settings)\/[^/]+(?=\/|$)/i;
+
+/**
+ * Masks token-shaped path segments. For file:// the user's home directory part is replaced by `~`.
+ * Idempotent: an already-masked segment stays `[REDACTED]` (never percent-encoded).
+ */
+export function maskUrlPath(pathname, { isFile = false } = {}) {
+  let path = typeof pathname === 'string' && pathname ? pathname : '/';
+  let redacted = false;
+  let prefix = '';
+  if (isFile) {
+    const m = HOME_DIR_RE.exec(path) || WIN_HOME_DIR_RE.exec(path);
+    if (m) {
+      prefix = '/~';
+      path = path.slice(m[0].length) || '';
+      redacted = true;
+    }
+  }
+  const segments = path.split('/').map(raw => {
+    if (!raw) return raw;
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch {}
+    if (decoded === REDACTED_VALUE) return REDACTED_VALUE;
+    if (looksLikeTokenSegment(decoded)) {
+      redacted = true;
+      return REDACTED_VALUE;
+    }
+    return raw;
+  });
+  const joined = segments.join('/');
+  return { path: `${prefix}${joined}` || '/', redacted };
 }
 
 /**
@@ -304,13 +358,38 @@ const TEXT_SECRET_PATTERNS = [
   },
   // Known API/provider key prefixes
   {
-    re: /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+    re: /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
     replace: () => REDACTED_VALUE,
   },
-  // URLs with query strings embedded inside console/terminal text
+  // URLs embedded inside text (http/https, file://, and DB/remote schemes): origin + masked path only,
+  // so userinfo (user:password@), file:// home dir, query, and fragment never survive.
   {
-    re: /\bhttps?:\/\/[^\s"'<>]+/gi,
-    replace: match => sanitizeUrl(match).url,
+    re: /\b(?:https?|file|wss?|ftp|sftp|ssh|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|jdbc:[a-z0-9]+):\/\/[^\s"'<>]+/gi,
+    replace: match => {
+      const jdbc = /^jdbc:/i.test(match);
+      const cleaned = sanitizeUrl(jdbc ? match.slice(5) : match).url;
+      return jdbc ? `jdbc:${cleaned}` : cleaned;
+    },
+  },
+  // Any remaining scheme://user:password@ credentials
+  {
+    re: /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/@:"'<>]+:[^\s/@"'<>]+@/gi,
+    replace: (_, scheme) => `${scheme}${REDACTED_VALUE}@`,
+  },
+  // DB CLI inline password flag (mysql/mariadb/mysqldump -p<secret> with no space)
+  {
+    re: /(\b(?:mysql|mariadb|mysqldump)\b[^\n]*?\s-p)(?!\[REDACTED\])([^\s"']+)/gi,
+    replace: (_, prefix) => `${prefix}${REDACTED_VALUE}`,
+  },
+  // CLI flags carrying secrets (--password xx, --token=xx)
+  {
+    re: /(--(?:password|passwd|pass|token|secret|api-key|apikey|auth-token|access-key|secret-key|private-key)(?:\s+|=))(?!\[REDACTED\])([^\s"']+)/gi,
+    replace: (_, prefix) => `${prefix}${REDACTED_VALUE}`,
+  },
+  // Compound env/config keys (DB_PASSWORD=, PGPASSWORD=, aws_secret_access_key =, MYSQL_PWD=, GITHUB_TOKEN:)
+  {
+    re: /(\b[A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]*\s*["']?\s*[:=]\s*["']?)(?!\[REDACTED\])([^\s"',;&)}\]]{2,})(["']?)/gi,
+    replace: (_, prefix, _val, suffix) => `${prefix}${REDACTED_VALUE}${suffix}`,
   },
   // Sensitive key=value or "key": "value" patterns (skip already-redacted values)
   {
@@ -322,7 +401,49 @@ const TEXT_SECRET_PATTERNS = [
     re: /\b[A-Fa-f0-9]{32,}\b/g,
     replace: () => REDACTED_VALUE,
   },
+  // High-entropy opaque tokens (AWS secret access keys, random API keys, base64 secrets)
+  {
+    re: /[A-Za-z0-9+/=_-]{20,}/g,
+    replace: match => redactHighEntropyRun(match),
+  },
 ];
+
+// PEM / PGP private key blocks, complete or cut off at the end of the text.
+const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const PRIVATE_KEY_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/;
+const PRIVATE_KEY_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/;
+
+/** True for an opaque token that is very likely a secret (not a word, path, or slug). */
+export function looksLikeHighEntropyToken(token) {
+  if (typeof token !== 'string') return false;
+  const t = token.replace(/^[-_=]+|[-_]+$/g, '');
+  if (t.length < 20) return false;
+  // Hyphen/underscore separated words (Q3-Revenue-Report-2026-Final) are not tokens.
+  const words = t.split(/[-_]+/).filter(Boolean);
+  if (words.length >= 3 && words.every(w => w.length <= 10)) return false;
+  if (/[A-Z]/.test(t) && /[a-z]/.test(t) && /\d/.test(t)) return true;
+  if (t.length >= 32 && shannonEntropyBits(t) >= 4) return true;
+  return false;
+}
+
+const COMMON_PATH_ROOT_RE = /^\/(?:Users|home|var|tmp|etc|usr|opt|private|Applications|Library|System|api|v\d+)\//i;
+
+function redactHighEntropyRun(run) {
+  if (!run.includes('/') || !/^[/~.]/.test(run)) {
+    return looksLikeHighEntropyToken(run) ? REDACTED_VALUE : run;
+  }
+  // Base64 / AWS secret access key (40 chars) that happens to begin with '/': redact whole token.
+  if (
+    run.length === 40 &&
+    /^[A-Za-z0-9+/]{40}$/.test(run) &&
+    !COMMON_PATH_ROOT_RE.test(run) &&
+    looksLikeHighEntropyToken(run)
+  ) {
+    return REDACTED_VALUE;
+  }
+  // Path-like run (/Users/x/...): judge each segment on its own.
+  return run.split('/').map(seg => (looksLikeHighEntropyToken(seg) ? REDACTED_VALUE : seg)).join('/');
+}
 
 /**
  * Redacts token/secret patterns and enforces a strict character limit.
@@ -330,9 +451,23 @@ const TEXT_SECRET_PATTERNS = [
  */
 export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars } = {}) {
   let str = typeof raw === 'string' ? raw : String(raw ?? '');
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : TIMELINE_LIMITS.consoleMaxChars;
+  let truncated = false;
+  // Bound regex work. Anything cut here lies far beyond the output limit, so a secret split by
+  // this cut is truncated away below and never shown in part.
+  const workCap = Math.max(limit * 4, 4096);
+  if (str.length > workCap) {
+    str = str.slice(0, workCap);
+    truncated = true;
+  }
+  let redacted = false;
+  // Multi-line blocks first (before newlines are folded).
+  str = str.replace(PRIVATE_KEY_BLOCK_RE, () => {
+    redacted = true;
+    return REDACTED_VALUE;
+  });
   // Normalize control chars (except single space) so JSONL stays single-line readable
   str = str.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
-  let redacted = false;
   for (const { re, replace } of TEXT_SECRET_PATTERNS) {
     const next = str.replace(re, (...args) => {
       const out = replace(...args);
@@ -341,13 +476,73 @@ export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars }
     });
     str = next;
   }
-  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : TIMELINE_LIMITS.consoleMaxChars;
-  let truncated = false;
   if (str.length > limit) {
     str = `${str.slice(0, Math.max(1, limit - 1))}…`;
     truncated = true;
   }
   return { text: str, truncated, redacted };
+}
+
+/**
+ * Lane P6S-b (임시 이름): collects streamed text chunks into whole lines before redacting,
+ * so a secret split across chunk boundaries is still caught. Multi-line private key blocks
+ * are tracked across lines. `onLine({ text, redacted, truncated })` receives only sanitized text.
+ * A line longer than `maxPendingChars` without a newline is cut at its last whitespace.
+ * Nothing in this round writes terminal text to disk; this is the redaction primitive for
+ * text sources that arrive in pieces.
+ */
+export function createLineRedactionBuffer({
+  onLine,
+  maxChars = TIMELINE_LIMITS.consoleMaxChars,
+  maxPendingChars = TIMELINE_LIMITS.pendingLineMaxChars,
+} = {}) {
+  let pending = '';
+  let inPrivateKey = false;
+  const emit = typeof onLine === 'function' ? onLine : () => {};
+
+  function emitLine(line) {
+    if (inPrivateKey) {
+      if (PRIVATE_KEY_END_RE.test(line)) inPrivateKey = false;
+      emit({ text: REDACTED_VALUE, redacted: true, truncated: false });
+      return;
+    }
+    if (PRIVATE_KEY_BEGIN_RE.test(line) && !PRIVATE_KEY_END_RE.test(line)) {
+      inPrivateKey = true;
+      const before = line.slice(0, line.search(PRIVATE_KEY_BEGIN_RE));
+      const head = before ? sanitizeText(before, { maxChars }).text : '';
+      emit({ text: `${head}${REDACTED_VALUE}`, redacted: true, truncated: false });
+      return;
+    }
+    emit(sanitizeText(line, { maxChars }));
+  }
+
+  return {
+    push(chunk) {
+      const text = typeof chunk === 'string' ? chunk : String(chunk ?? '');
+      if (!text) return;
+      pending += text;
+      let nl = pending.search(/\r?\n/);
+      while (nl !== -1) {
+        const line = pending.slice(0, nl);
+        pending = pending.slice(pending[nl] === '\r' ? nl + 2 : nl + 1);
+        emitLine(line);
+        nl = pending.search(/\r?\n/);
+      }
+      while (pending.length > maxPendingChars) {
+        const window = pending.slice(0, maxPendingChars);
+        const cut = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\t'));
+        const at = cut > 0 ? cut + 1 : maxPendingChars;
+        emitLine(pending.slice(0, at));
+        pending = pending.slice(at);
+      }
+    },
+    flush() {
+      if (pending) emitLine(pending);
+      pending = '';
+      inPrivateKey = false;
+    },
+    pendingChars: () => pending.length,
+  };
 }
 
 /**
@@ -602,7 +797,9 @@ function sanitizeDataValue(value, depth = 0) {
   if (typeof value === 'boolean' || typeof value === 'number') {
     return Number.isFinite(value) || typeof value === 'boolean' ? value : null;
   }
-  if (typeof value === 'string') return value;
+  // Lane P6S-b: every string is sanitized again here, so events arriving through the bridge
+  // ingest route (chrome/content collected) get the same redaction as locally built ones.
+  if (typeof value === 'string') return sanitizeText(value, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
   if (Array.isArray(value)) {
     return value.slice(0, 32).map(item => sanitizeDataValue(item, depth + 1));
   }
