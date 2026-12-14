@@ -1,0 +1,1010 @@
+// EGDeskCardChromeLayer.sys.mjs (임시 이름: Lane P1 card chrome layer module)
+//
+// Separates Card Chrome (Layer 2) from Card Content (Layer 1) inside
+// #egd-canvas-viewport:
+//   - Layer 1 (#egd-canvas-layer): card content, scales with camera zoom.
+//   - Layer 2 (#egd-card-chrome-layer): fixed screen-size card chrome
+//     (move handle, title, window buttons, resize hit zones) tracking each
+//     visible card's screen rectangle via a single coalesced rAF.
+//   - Layer 3 (Desk HUD siblings): topbar, dock, rail, side-dock, minimap.
+//
+// Gecko ChromeUtils.importESModule + Node.js ESM dual-compatible.
+
+// 임시 이름: capability, env flag, root attribute, and host element ID.
+export const CARD_CHROME_LAYER_FLAG = 'EGDESK_CARD_CHROME_LAYER';
+export const CARD_CHROME_LAYER_CAPABILITY = 'cardChromeLayer';
+export const CARD_CHROME_LAYER_ROOT_ATTR = 'data-egd-card-chrome-layer';
+export const CARD_CHROME_LAYER_ID = 'egd-card-chrome-layer';
+
+export const CARD_CHROME_BAR_HEIGHT_PX = 32;
+export const CARD_CHROME_NARROW_WIDTH_PX = 120;
+export const CARD_CHROME_MIN_RESIZE_SCREEN_PX = 48;
+export const CARD_CHROME_TOPBAR_HEIGHT_PX = 52;
+export const CARD_CHROME_OFFSCREEN_MARGIN_PX = 64;
+
+export const CARD_CHROME_RESIZE_SPECS = Object.freeze([
+  Object.freeze({ name: 'n', cls: 'egd-card-chrome-resize-n', edges: Object.freeze({ top: true }) }),
+  Object.freeze({ name: 'e', cls: 'egd-card-chrome-resize-e', edges: Object.freeze({ right: true }) }),
+  Object.freeze({ name: 's', cls: 'egd-card-chrome-resize-s', edges: Object.freeze({ bottom: true }) }),
+  Object.freeze({ name: 'w', cls: 'egd-card-chrome-resize-w', edges: Object.freeze({ left: true }) }),
+  Object.freeze({ name: 'nw', cls: 'egd-card-chrome-resize-nw', edges: Object.freeze({ top: true, left: true }) }),
+  Object.freeze({ name: 'ne', cls: 'egd-card-chrome-resize-ne', edges: Object.freeze({ top: true, right: true }) }),
+  Object.freeze({ name: 'se', cls: 'egd-card-chrome-resize-se', edges: Object.freeze({ bottom: true, right: true }) }),
+  Object.freeze({ name: 'sw', cls: 'egd-card-chrome-resize-sw', edges: Object.freeze({ bottom: true, left: true }) }),
+]);
+
+const KIND_ICON_BY_CARD_KIND = Object.freeze({
+  chat: 'chat',
+  browser: 'browser',
+  terminal: 'terminal',
+  file: 'file',
+  'input-evidence': 'file',
+  memo: 'note',
+  ontology: 'ontology',
+  settings: 'settings',
+  result: 'result',
+  brief: 'brief',
+});
+
+const FALLBACK_TITLE_BY_KIND = Object.freeze({
+  chat: '대화',
+  browser: '브라우저',
+  terminal: '터미널',
+  file: '파일',
+  memo: '메모',
+  ontology: '온톨로지',
+  settings: '설정',
+  result: '결과',
+  brief: '브리프',
+});
+
+const CHROME_BUTTON_SPECS = Object.freeze([
+  Object.freeze({
+    key: 'maximize',
+    icon: 'fit',
+    selector: '.egd-card-dot-max',
+    cls: 'egd-card-chrome-btn egd-card-chrome-btn-max',
+    testid: 'card-chrome-maximize',
+    defaultLabel: '카드 최대화',
+  }),
+  Object.freeze({
+    key: 'pin',
+    icon: 'pin',
+    selector: '.egd-desk-window-pin-side, [data-testid="window-pin-side-dock"]',
+    cls: 'egd-card-chrome-btn egd-card-chrome-btn-pin',
+    testid: 'card-chrome-pin-side',
+    defaultLabel: '사이드에 고정',
+  }),
+  Object.freeze({
+    key: 'sidepanel',
+    icon: 'sidepanel',
+    selector: '[data-testid="chat-move-to-panel"]',
+    cls: 'egd-card-chrome-btn egd-card-chrome-btn-sidepanel',
+    testid: 'card-chrome-move-to-panel',
+    defaultLabel: '오른쪽 패널로 옮기기',
+  }),
+  Object.freeze({
+    key: 'minimize',
+    icon: 'minimize',
+    selector: '.egd-card-dot-min',
+    cls: 'egd-card-chrome-btn egd-card-chrome-btn-min',
+    testid: 'card-chrome-minimize',
+    defaultLabel: '카드 접기',
+  }),
+  Object.freeze({
+    key: 'close',
+    icon: 'close',
+    selector: '.egd-card-dot-close',
+    cls: 'egd-card-chrome-btn egd-card-chrome-btn-close',
+    testid: 'card-chrome-close',
+    defaultLabel: '카드 닫기',
+  }),
+]);
+
+export function isCardChromeLayerCapEnabled(bridgeState) {
+  if (!bridgeState || typeof bridgeState !== 'object' || !bridgeState.capabilities || typeof bridgeState.capabilities !== 'object') {
+    return true;
+  }
+  return bridgeState.capabilities[CARD_CHROME_LAYER_CAPABILITY] === true;
+}
+
+export function detectCardKind(card) {
+  if (!card) return 'card';
+  const declared = card.dataset?.deskWindowKind;
+  if (declared) return String(declared);
+  const cl = card.classList;
+  if (cl?.contains?.('egd-chat-card')) return 'chat';
+  if (cl?.contains?.('egd-browser-card')) return 'browser';
+  if (cl?.contains?.('egd-terminal-card')) return 'terminal';
+  if (cl?.contains?.('egd-file-card')) return 'file';
+  if (cl?.contains?.('egd-memo-card')) return 'memo';
+  if (cl?.contains?.('egd-ontology-card')) return 'ontology';
+  if (cl?.contains?.('egd-settings-card')) return 'settings';
+  if (cl?.contains?.('egd-result-card')) return 'result';
+  if (cl?.contains?.('egd-brief-card')) return 'brief';
+  return 'card';
+}
+
+export function isCardEligibleForChromeLayer(card, { layerId = 'egd-canvas-layer', fullscreenCardId = null } = {}) {
+  if (!card || card.isConnected === false || !card.id || card.hidden) return false;
+  const cl = card.classList;
+  if (!cl?.contains?.('egd-canvas-card')) return false;
+  if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
+  if (cl.contains('egd-card-collapsed')) return false;
+  if (card.dataset?.egdSemanticLevel === 'outline') return false;
+  if (card.dataset?.chromeless === 'true' || cl.contains('egd-widget-chromeless')) return false;
+  const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
+  const parentId = card.parentElement?.id || card.parentNode?.id || '';
+  if (!isFullscreen && parentId !== layerId) return false;
+  const hasHeader = Boolean(
+    card.querySelector?.('.egd-chat-card-header, .egd-card-header'),
+  );
+  if (!hasHeader) return false;
+  return true;
+}
+
+function parseNum(value, fallback = 0) {
+  const n = typeof value === 'number' ? value : parseFloat(String(value ?? ''));
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function computeCardScreenRect(card, viewportRect = { left: 0, top: 0 }, camera = { pan: { x: 0, y: 0 }, zoom: 1 }) {
+  if (!card) return null;
+  const vpLeft = parseNum(viewportRect?.left, 0);
+  const vpTop = parseNum(viewportRect?.top, 0);
+  if (typeof card.getBoundingClientRect === 'function') {
+    try {
+      const r = card.getBoundingClientRect();
+      if (r && Number.isFinite(r.left) && Number.isFinite(r.top) && r.width > 0 && r.height > 0) {
+        const left = r.left - vpLeft;
+        const top = r.top - vpTop;
+        return {
+          left,
+          top,
+          width: r.width,
+          height: r.height,
+          right: left + r.width,
+          bottom: top + r.height,
+        };
+      }
+    } catch { /* fall through to camera math */ }
+  }
+  const zoom = Math.max(0.01, parseNum(camera?.zoom, 1));
+  const panX = parseNum(camera?.pan?.x, 0);
+  const panY = parseNum(camera?.pan?.y, 0);
+  const worldLeft = parseNum(card.style?.left, parseNum(card.offsetLeft, NaN));
+  const worldTop = parseNum(card.style?.top, parseNum(card.offsetTop, NaN));
+  const worldWidth = parseNum(card.offsetWidth, 0) || parseNum(card.style?.width, 0);
+  const worldHeight = parseNum(card.offsetHeight, 0) || parseNum(card.style?.height, 0);
+  if (!Number.isFinite(worldLeft) || !Number.isFinite(worldTop) || worldWidth <= 0 || worldHeight <= 0) {
+    return null;
+  }
+  const left = panX + worldLeft * zoom;
+  const top = panY + worldTop * zoom;
+  const width = worldWidth * zoom;
+  const height = worldHeight * zoom;
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+  };
+}
+
+export function computeChromeLayoutState(screenRect, {
+  viewportWidth = 1280,
+  viewportHeight = 720,
+  fullscreen = false,
+  focusMode = false,
+  resizable = true,
+  narrowThreshold = CARD_CHROME_NARROW_WIDTH_PX,
+  barHeight = CARD_CHROME_BAR_HEIGHT_PX,
+  topbarHeight = CARD_CHROME_TOPBAR_HEIGHT_PX,
+  margin = CARD_CHROME_OFFSCREEN_MARGIN_PX,
+} = {}) {
+  if (!screenRect || screenRect.width <= 0 || screenRect.height <= 0) {
+    return {
+      visible: false,
+      narrow: false,
+      dockInsideTop: false,
+      showResize: false,
+      barHeight,
+    };
+  }
+  const vpW = Math.max(1, parseNum(viewportWidth, 1280));
+  const vpH = Math.max(1, parseNum(viewportHeight, 720));
+  const topEdgeWithBar = screenRect.top - barHeight;
+  const visible = screenRect.right >= -margin
+    && screenRect.left <= vpW + margin
+    && screenRect.bottom >= -margin
+    && topEdgeWithBar <= vpH + margin;
+  const narrow = screenRect.width < narrowThreshold;
+  const dockInsideTop = Boolean(
+    fullscreen && screenRect.top < (focusMode ? barHeight + 2 : topbarHeight + barHeight + 2),
+  );
+  const showResize = Boolean(
+    resizable
+    && !fullscreen
+    && screenRect.width >= CARD_CHROME_MIN_RESIZE_SCREEN_PX
+    && screenRect.height >= CARD_CHROME_MIN_RESIZE_SCREEN_PX,
+  );
+  return {
+    visible,
+    narrow,
+    dockInsideTop,
+    showResize,
+    barHeight,
+  };
+}
+
+export function extractCardTitle(card, kind = detectCardKind(card)) {
+  if (!card || typeof card.querySelector !== 'function') {
+    return FALLBACK_TITLE_BY_KIND[kind] || '';
+  }
+  const readText = (sel) => {
+    const node = card.querySelector(sel);
+    return node ? String(node.textContent || '').trim() : '';
+  };
+  if (kind === 'chat') {
+    return readText('.egd-chat-card-title')
+      || readText('.egd-codex-conversation-hud-title')
+      || readText('.egd-codex-thread-active-title')
+      || FALLBACK_TITLE_BY_KIND.chat;
+  }
+  if (kind === 'browser') {
+    const pageTitle = readText('.egd-card-page-title');
+    if (pageTitle) return pageTitle;
+    const urlInput = card.querySelector('.egd-card-url');
+    const urlVal = urlInput ? String(urlInput.value || '').trim() : '';
+    return urlVal || FALLBACK_TITLE_BY_KIND.browser;
+  }
+  if (kind === 'terminal') {
+    const title = readText('.egd-terminal-title') || FALLBACK_TITLE_BY_KIND.terminal;
+    const session = readText('.egd-terminal-session');
+    return session && session !== title ? `${title} · ${session}` : title;
+  }
+  if (kind === 'file') {
+    return readText('.egd-file-card-title') || FALLBACK_TITLE_BY_KIND.file;
+  }
+  if (kind === 'memo') {
+    return readText('.egd-memo-title') || FALLBACK_TITLE_BY_KIND.memo;
+  }
+  if (kind === 'ontology') {
+    return readText('.egd-ontology-title') || FALLBACK_TITLE_BY_KIND.ontology;
+  }
+  if (kind === 'settings') {
+    return readText('.egd-settings-title') || FALLBACK_TITLE_BY_KIND.settings;
+  }
+  return readText('.egd-desk-window-identity strong, .egd-desk-window-identity')
+    || String(card.getAttribute?.('aria-label') || '').trim()
+    || FALLBACK_TITLE_BY_KIND[kind]
+    || '창';
+}
+
+export function cardHasResizableHits(card) {
+  if (!card) return false;
+  const shellHits = card._deskWindowShell?.resizeHits;
+  if (Array.isArray(shellHits)) {
+    return shellHits.some(hit => hit && hit.isConnected !== false);
+  }
+  if (typeof card.querySelector === 'function') {
+    return Boolean(card.querySelector('.egd-card-resize-hit'));
+  }
+  return false;
+}
+
+export function resolveCardFromChromeTarget(target, doc) {
+  if (!target || typeof target.closest !== 'function') return null;
+  const item = target.closest('.egd-card-chrome-item');
+  if (!item) return null;
+  const cardId = item.dataset?.cardId || item.getAttribute?.('data-card-id') || '';
+  if (!cardId) return null;
+  const card = doc?.getElementById?.(cardId) || null;
+  if (!card || card.isConnected === false) return null;
+  const resizeHit = target.closest('.egd-card-chrome-resize');
+  const bar = target.closest('.egd-card-chrome-bar');
+  const button = target.closest('button, [role="button"], .egd-card-chrome-actions');
+  return {
+    card,
+    item,
+    bar,
+    resizeHit,
+    isBar: Boolean(bar),
+    isDragHandle: Boolean(bar && !button),
+    isButton: Boolean(button),
+    isResize: Boolean(resizeHit),
+  };
+}
+
+export function isCardContentMoveBlocked({ enabled, target }) {
+  if (!enabled) return false;
+  if (!target || typeof target.closest !== 'function') return true;
+  if (target.closest('.egd-card-chrome-bar')) return false;
+  if (target.closest('.egd-minimized-tile')) return false;
+  if (target.closest('.egd-semantic-proxy')) return false;
+  return true;
+}
+
+export function computeResizedWorldRect(start, edges, dx, dy, limits = { minWidth: 320, minHeight: 250 }) {
+  const minW = Math.max(120, parseNum(limits?.minWidth, 320));
+  const minH = Math.max(120, parseNum(limits?.minHeight, 250));
+  let { left, top, width, height } = start;
+  if (edges?.right) width = Math.max(minW, start.width + dx);
+  if (edges?.bottom) height = Math.max(minH, start.height + dy);
+  if (edges?.left) {
+    width = Math.max(minW, start.width - dx);
+    left = start.left + (start.width - width);
+  }
+  if (edges?.top) {
+    height = Math.max(minH, start.height - dy);
+    top = start.top + (start.height - height);
+  }
+  return { left, top, width, height };
+}
+
+function makeFallbackIcon(doc, name, className = 'egd-ui-icon') {
+  const span = doc.createElement('span');
+  span.className = className;
+  span.setAttribute('aria-hidden', 'true');
+  span.dataset.icon = name;
+  return span;
+}
+
+export function createCardChromeLayerController({
+  window: win,
+  document: doc,
+  viewport,
+  layer,
+  state,
+  getCamera = null,
+  focusCard = null,
+  toggleFullscreen = null,
+  startPanDrag = null,
+  markAgendaDirty = null,
+  onGeometryMutated = null,
+  createIcon = null,
+  initialEnabled = true,
+} = {}) {
+  if (!doc || !viewport || !layer) return null;
+
+  const iconOf = (name, className = 'egd-ui-icon') => {
+    if (typeof createIcon === 'function') {
+      try {
+        const node = createIcon(name, className);
+        if (node) return node;
+      } catch { /* fallback below */ }
+    }
+    return makeFallbackIcon(doc, name, className);
+  };
+
+  let host = doc.getElementById?.(CARD_CHROME_LAYER_ID) || null;
+  if (!host) {
+    host = doc.createElement('div');
+    host.id = CARD_CHROME_LAYER_ID;
+    host.className = 'egd-card-chrome-layer';
+    host.setAttribute('data-testid', 'card-chrome-layer');
+    host.setAttribute('aria-label', '카드 창 제어 층');
+    viewport.appendChild(host);
+  }
+
+  let enabled = false;
+  let everEnabled = false;
+  let rafId = 0;
+  let destroyed = false;
+  const entries = new Map(); // cardId -> entry
+
+  // Active drag/resize initiated from Layer 2 chrome.
+  let activeDrag = null;
+  let activeResize = null;
+
+  const readCamera = () => {
+    if (typeof getCamera === 'function') {
+      const c = getCamera();
+      if (c) return c;
+    }
+    return {
+      pan: { x: parseNum(state?.pan?.x, 0), y: parseNum(state?.pan?.y, 0) },
+      zoom: Math.max(0.01, parseNum(state?.zoom, 1)),
+    };
+  };
+
+  const MutationObserverCtor = win?.MutationObserver || (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
+
+  const applyRootAttr = (active) => {
+    const root = doc.documentElement;
+    if (!root) return;
+    if (active) {
+      everEnabled = true;
+      try { if (root.dataset) root.dataset.egdCardChromeLayer = '1'; } catch {}
+      try { root.setAttribute?.(CARD_CHROME_LAYER_ROOT_ATTR, '1'); } catch {}
+    } else if (everEnabled) {
+      try {
+        if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
+          delete root.dataset.egdCardChromeLayer;
+        }
+      } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_LAYER_ROOT_ATTR); } catch {}
+    }
+  };
+
+  const endActivePointerOp = (commit = true) => {
+    if (activeDrag) {
+      const { card, moved } = activeDrag;
+      activeDrag = null;
+      if (card) {
+        delete card._egdLayerChromeDragActive;
+        if (commit && moved) {
+          try { markAgendaDirty?.('move-card', card); } catch {}
+        }
+      }
+      scheduleSync();
+    }
+    if (activeResize) {
+      const { card, moved } = activeResize;
+      activeResize = null;
+      if (card) {
+        delete card._egdLayerChromeResizeActive;
+        if (commit && moved) {
+          try { markAgendaDirty?.('resize-card', card); } catch {}
+          try { card._deskWindowShell?.notifyResize?.(); } catch {}
+        }
+      }
+      scheduleSync();
+    }
+  };
+
+  const onWindowMouseMove = (ev) => {
+    if (!activeDrag && !activeResize) return;
+    const zoom = Math.max(0.01, parseNum(readCamera().zoom, 1));
+    if (activeDrag) {
+      const { card } = activeDrag;
+      if (!card?.isConnected) { endActivePointerOp(false); return; }
+      const dx = (ev.clientX - activeDrag.startX) / zoom;
+      const dy = (ev.clientY - activeDrag.startY) / zoom;
+      if (Math.abs(ev.clientX - activeDrag.startX) > 1 || Math.abs(ev.clientY - activeDrag.startY) > 1) {
+        activeDrag.moved = true;
+      }
+      card.style.left = `${activeDrag.left + dx}px`;
+      card.style.top = `${activeDrag.top + dy}px`;
+      try { onGeometryMutated?.(card, 'move'); } catch {}
+      scheduleSync();
+      return;
+    }
+    if (activeResize) {
+      const { card, edges, limits } = activeResize;
+      if (!card?.isConnected) { endActivePointerOp(false); return; }
+      const dx = (ev.clientX - activeResize.startX) / zoom;
+      const dy = (ev.clientY - activeResize.startY) / zoom;
+      if (Math.abs(ev.clientX - activeResize.startX) > 1 || Math.abs(ev.clientY - activeResize.startY) > 1) {
+        activeResize.moved = true;
+      }
+      const next = computeResizedWorldRect(activeResize, edges, dx, dy, limits);
+      card.style.left = `${next.left}px`;
+      card.style.top = `${next.top}px`;
+      card.style.width = `${next.width}px`;
+      card.style.height = `${next.height}px`;
+      try { card._deskWindowShell?.notifyResize?.(); } catch {}
+      try { onGeometryMutated?.(card, 'resize'); } catch {}
+      scheduleSync();
+    }
+  };
+
+  const onWindowMouseUp = () => {
+    if (activeDrag || activeResize) endActivePointerOp(true);
+  };
+
+  const onWindowBlur = () => {
+    if (activeDrag || activeResize) endActivePointerOp(true);
+  };
+
+  const startDragForCard = (card, ev) => {
+    if (!enabled || !card?.isConnected) return;
+    if (ev.button !== 0) return;
+    if (state?.panModifier) {
+      startPanDrag?.(ev);
+      return;
+    }
+    if (ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey) return;
+    if (card.classList?.contains?.('egd-card-fullscreen') || state?.cardFullscreen?.cardId === card.id) {
+      focusCard?.(card, { skipClearance: true });
+      return;
+    }
+    focusCard?.(card, { skipClearance: true });
+    const left = parseNum(card.offsetLeft, parseNum(card.style?.left, 0));
+    const top = parseNum(card.offsetTop, parseNum(card.style?.top, 0));
+    activeDrag = {
+      card,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      left,
+      top,
+      moved: false,
+    };
+    card._egdLayerChromeDragActive = true;
+    const prevAddDelta = card._egdAddDragOriginDelta;
+    if (!card._egdLayerChromeOrigAddDelta) {
+      card._egdLayerChromeOrigAddDelta = typeof prevAddDelta === 'function' ? prevAddDelta : null;
+      card._egdAddDragOriginDelta = (dx, dy) => {
+        if (activeDrag && activeDrag.card === card) {
+          if (Number.isFinite(dx)) activeDrag.left += dx;
+          if (Number.isFinite(dy)) activeDrag.top += dy;
+        }
+        try { card._egdLayerChromeOrigAddDelta?.(dx, dy); } catch {}
+      };
+    }
+    const prevCancel = card._egdCancelDrag;
+    if (!card._egdLayerChromeOrigCancel) {
+      card._egdLayerChromeOrigCancel = typeof prevCancel === 'function' ? prevCancel : null;
+      card._egdCancelDrag = () => {
+        if (activeDrag && activeDrag.card === card) activeDrag = null;
+        if (activeResize && activeResize.card === card) activeResize = null;
+        try { card._egdLayerChromeOrigCancel?.(); } catch {}
+      };
+    }
+    ev.preventDefault?.();
+  };
+
+  const startResizeForCard = (card, edges, ev) => {
+    if (!enabled || !card?.isConnected || !edges) return;
+    if (ev.button !== 0) return;
+    if (state?.panModifier) {
+      startPanDrag?.(ev);
+      return;
+    }
+    if (card.classList?.contains?.('egd-card-fullscreen') || state?.cardFullscreen?.cardId === card.id) return;
+    if (card.classList?.contains?.('egd-card-collapsed')) return;
+    focusCard?.(card, { skipClearance: true });
+    const style = typeof win?.getComputedStyle === 'function' ? win.getComputedStyle(card) : null;
+    const height = parseNum(card.offsetHeight, parseNum(card.style?.height, 250));
+    const width = parseNum(card.offsetWidth, parseNum(card.style?.width, 320));
+    if (card.style?.maxHeight) {
+      card.style.height = `${height}px`;
+      card.style.maxHeight = '';
+    }
+    activeResize = {
+      card,
+      edges,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      left: parseNum(card.offsetLeft, parseNum(card.style?.left, 0)),
+      top: parseNum(card.offsetTop, parseNum(card.style?.top, 0)),
+      width,
+      height,
+      moved: false,
+      limits: {
+        minWidth: parseNum(style?.minWidth, 320) || 320,
+        minHeight: parseNum(style?.minHeight, 250) || 250,
+      },
+    };
+    card._egdLayerChromeResizeActive = true;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+  };
+
+  const buildEntry = (card, kind) => {
+    const item = doc.createElement('div');
+    item.className = 'egd-card-chrome-item';
+    item.dataset.cardId = card.id;
+    item.dataset.cardKind = kind;
+    item.setAttribute('data-card-id', card.id);
+    item.setAttribute('data-card-kind', kind);
+    item.setAttribute('data-testid', 'card-chrome-item');
+
+    const bar = doc.createElement('div');
+    bar.className = 'egd-card-chrome-bar';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', '창 제어');
+    bar.setAttribute('data-testid', 'card-chrome-bar');
+
+    const grip = doc.createElement('div');
+    grip.className = 'egd-card-chrome-grip';
+    grip.setAttribute('data-chrome-drag', '1');
+    grip.setAttribute('data-testid', 'card-chrome-grip');
+    grip.setAttribute('title', '카드 이동');
+    grip.setAttribute('aria-label', '카드 이동');
+    grip.setAttribute('tabindex', '0');
+    grip.appendChild(iconOf('grip', 'egd-ui-icon egd-card-chrome-grip-icon'));
+
+    const kindIconWrap = doc.createElement('span');
+    kindIconWrap.className = 'egd-card-chrome-kind-icon';
+    kindIconWrap.setAttribute('aria-hidden', 'true');
+    kindIconWrap.appendChild(iconOf(KIND_ICON_BY_CARD_KIND[kind] || 'square', 'egd-ui-icon'));
+
+    const titleEl = doc.createElement('div');
+    titleEl.className = 'egd-card-chrome-title';
+    titleEl.setAttribute('data-chrome-drag', '1');
+    titleEl.setAttribute('data-testid', 'card-chrome-title');
+
+    const actionsEl = doc.createElement('div');
+    actionsEl.className = 'egd-card-chrome-actions';
+    actionsEl.setAttribute('data-no-window-drag', 'true');
+
+    const buttons = new Map();
+    for (const spec of CHROME_BUTTON_SPECS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = spec.cls;
+      btn.setAttribute('data-chrome-action', spec.key);
+      btn.setAttribute('data-testid', spec.testid);
+      btn.setAttribute('data-no-window-drag', 'true');
+      btn.setAttribute('title', spec.defaultLabel);
+      btn.setAttribute('aria-label', spec.defaultLabel);
+      btn.hidden = true;
+      btn.appendChild(iconOf(spec.icon, 'egd-ui-icon'));
+      btn.addEventListener('mousedown', (ev) => {
+        ev.stopPropagation?.();
+      });
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation?.();
+        const liveCard = doc.getElementById?.(card.id) || card;
+        if (!liveCard?.isConnected) return;
+        const source = liveCard.querySelector?.(spec.selector);
+        if (source && typeof source.click === 'function') {
+          source.click();
+          scheduleSync();
+        }
+      });
+      actionsEl.appendChild(btn);
+      buttons.set(spec.key, { btn, spec });
+    }
+
+    bar.appendChild(grip);
+    bar.appendChild(kindIconWrap);
+    bar.appendChild(titleEl);
+    bar.appendChild(actionsEl);
+
+    bar.addEventListener('mousedown', (ev) => {
+      if (ev.target?.closest?.('button, .egd-card-chrome-actions, [data-no-window-drag]')) return;
+      const liveCard = doc.getElementById?.(card.id) || card;
+      startDragForCard(liveCard, ev);
+    });
+    bar.addEventListener('dblclick', (ev) => {
+      if (ev.target?.closest?.('button, .egd-card-chrome-actions, [data-no-window-drag]')) return;
+      const liveCard = doc.getElementById?.(card.id) || card;
+      if (!liveCard?.isConnected) return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      toggleFullscreen?.(liveCard);
+      scheduleSync();
+    });
+
+    item.appendChild(bar);
+
+    const resizeEls = [];
+    for (const spec of CARD_CHROME_RESIZE_SPECS) {
+      const hit = doc.createElement('div');
+      hit.className = `egd-card-chrome-resize ${spec.cls}`;
+      hit.dataset.edges = JSON.stringify(spec.edges);
+      hit.setAttribute('data-edges', JSON.stringify(spec.edges));
+      hit.setAttribute('data-resize-edge', spec.name);
+      hit.setAttribute('data-testid', `card-chrome-resize-${spec.name}`);
+      hit.addEventListener('mousedown', (ev) => {
+        const liveCard = doc.getElementById?.(card.id) || card;
+        startResizeForCard(liveCard, spec.edges, ev);
+      });
+      item.appendChild(hit);
+      resizeEls.push(hit);
+    }
+
+    host.appendChild(item);
+
+    return {
+      cardId: card.id,
+      card,
+      kind,
+      item,
+      bar,
+      grip,
+      titleEl,
+      actionsEl,
+      buttons,
+      resizeEls,
+      cache: {},
+    };
+  };
+
+  const syncEntryMetadata = (entry, card) => {
+    const title = extractCardTitle(card, entry.kind);
+    if (entry.cache.title !== title) {
+      entry.cache.title = title;
+      entry.titleEl.textContent = title;
+      entry.titleEl.title = title;
+    }
+    for (const { btn, spec } of entry.buttons.values()) {
+      const source = card.querySelector?.(spec.selector) || null;
+      const show = Boolean(source && !source.hidden);
+      if (btn.hidden !== !show) btn.hidden = !show;
+      if (!show) continue;
+      const label = source.getAttribute?.('aria-label') || source.title || spec.defaultLabel;
+      const tooltip = source.title || label;
+      if (btn.getAttribute?.('aria-label') !== label) btn.setAttribute('aria-label', label);
+      if (btn.title !== tooltip) btn.title = tooltip;
+      const pressed = source.getAttribute?.('aria-pressed');
+      if (pressed != null) {
+        if (btn.getAttribute?.('aria-pressed') !== pressed) btn.setAttribute('aria-pressed', pressed);
+      } else if (btn.hasAttribute?.('aria-pressed')) {
+        btn.removeAttribute('aria-pressed');
+      }
+      const expanded = source.getAttribute?.('aria-expanded');
+      if (expanded != null) {
+        if (btn.getAttribute?.('aria-expanded') !== expanded) btn.setAttribute('aria-expanded', expanded);
+      } else if (btn.hasAttribute?.('aria-expanded')) {
+        btn.removeAttribute('aria-expanded');
+      }
+    }
+  };
+
+  const collectCandidateCards = () => {
+    const out = [];
+    const seen = new Set();
+    const fullscreenCardId = state?.cardFullscreen?.cardId || null;
+    const directCards = layer.querySelectorAll
+      ? Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
+      : Array.from(layer.children || []).filter(n => n?.classList?.contains?.('egd-canvas-card'));
+    for (const card of directCards) {
+      if (!isCardEligibleForChromeLayer(card, { layerId: layer.id || 'egd-canvas-layer', fullscreenCardId })) continue;
+      seen.add(card.id);
+      out.push(card);
+    }
+    if (fullscreenCardId && !seen.has(fullscreenCardId)) {
+      const fsCard = doc.getElementById?.(fullscreenCardId);
+      if (fsCard && isCardEligibleForChromeLayer(fsCard, { layerId: layer.id || 'egd-canvas-layer', fullscreenCardId })) {
+        seen.add(fsCard.id);
+        out.push(fsCard);
+      }
+    }
+    return out;
+  };
+
+  const cardObservers = new Map(); // cardId -> { card, observer }
+
+  const syncCardObservers = (cards) => {
+    if (typeof MutationObserverCtor !== 'function') return;
+    const keepIds = new Set();
+    for (const card of cards) {
+      keepIds.add(card.id);
+      const existing = cardObservers.get(card.id);
+      if (existing && existing.card === card) continue;
+      if (existing) {
+        try { existing.observer.disconnect(); } catch {}
+      }
+      let observer = null;
+      try {
+        observer = new MutationObserverCtor(() => scheduleSync());
+        observer.observe(card, {
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'data-egd-semantic-level'],
+        });
+        const headerNode = card.querySelector?.('.egd-chat-card-header, .egd-desk-window-titlebar, .egd-card-header');
+        if (headerNode && headerNode !== card) {
+          observer.observe(headerNode, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['hidden', 'title', 'aria-label', 'aria-pressed', 'aria-expanded'],
+          });
+        }
+      } catch { /* ignore in mock DOMs */ }
+      if (observer) cardObservers.set(card.id, { card, observer });
+    }
+    for (const [id, rec] of cardObservers) {
+      if (keepIds.has(id)) continue;
+      try { rec.observer.disconnect(); } catch {}
+      cardObservers.delete(id);
+    }
+  };
+
+  const clearAllEntries = () => {
+    for (const entry of entries.values()) {
+      try { entry.item.remove(); } catch {}
+    }
+    entries.clear();
+    for (const rec of cardObservers.values()) {
+      try { rec.observer.disconnect(); } catch {}
+    }
+    cardObservers.clear();
+  };
+
+  const flushSync = () => {
+    rafId = 0;
+    if (destroyed) return;
+    if (!enabled) {
+      if (entries.size > 0) clearAllEntries();
+      if (!host.hidden) host.hidden = true;
+      return;
+    }
+    if (host.hidden) host.hidden = false;
+
+    const camera = readCamera();
+    const fullscreenState = state?.cardFullscreen || null;
+    const fullscreenCardId = fullscreenState?.cardId || null;
+    const focusMode = fullscreenState?.mode === 'focus';
+    const candidates = collectCandidateCards();
+    syncCardObservers(candidates);
+
+    // Phase 1: READ geometry in one pass to avoid layout thrashing.
+    const vpRect = typeof viewport.getBoundingClientRect === 'function'
+      ? (viewport.getBoundingClientRect() || { left: 0, top: 0, width: win?.innerWidth || 1280, height: win?.innerHeight || 720 })
+      : { left: 0, top: 0, width: win?.innerWidth || 1280, height: win?.innerHeight || 720 };
+    const viewportWidth = vpRect.width > 0 ? vpRect.width : (win?.innerWidth || 1280);
+    const viewportHeight = vpRect.height > 0 ? vpRect.height : (win?.innerHeight || 720);
+
+    const measured = [];
+    for (const card of candidates) {
+      const screenRect = computeCardScreenRect(card, vpRect, camera);
+      if (!screenRect) continue;
+      const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
+      const resizable = cardHasResizableHits(card);
+      const layout = computeChromeLayoutState(screenRect, {
+        viewportWidth,
+        viewportHeight,
+        fullscreen: isFullscreen,
+        focusMode,
+        resizable,
+      });
+      const zVal = parseInt(card.style?.zIndex, 10);
+      const zIndex = Number.isFinite(zVal) ? zVal : 1;
+      const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
+      const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
+      measured.push({ card, screenRect, layout, zIndex, isFullscreen, active, selected });
+    }
+
+    // Phase 2: WRITE chrome DOM in one pass (dirty-checked).
+    const activeIds = new Set();
+    for (const m of measured) {
+      const { card, screenRect, layout, zIndex, isFullscreen, active, selected } = m;
+      activeIds.add(card.id);
+      let entry = entries.get(card.id);
+      if (!entry || entry.card !== card || !entry.item.isConnected) {
+        if (entry) { try { entry.item.remove(); } catch {} }
+        entry = buildEntry(card, detectCardKind(card));
+        entries.set(card.id, entry);
+      }
+
+      if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
+      if (!layout.visible) continue;
+
+      const leftPx = `${Math.round(screenRect.left * 10) / 10}px`;
+      const topPx = `${Math.round(screenRect.top * 10) / 10}px`;
+      const widthPx = `${Math.round(screenRect.width * 10) / 10}px`;
+      const heightPx = `${Math.round(screenRect.height * 10) / 10}px`;
+      const zStr = String(zIndex);
+
+      if (entry.cache.left !== leftPx) { entry.cache.left = leftPx; entry.item.style.left = leftPx; }
+      if (entry.cache.top !== topPx) { entry.cache.top = topPx; entry.item.style.top = topPx; }
+      if (entry.cache.width !== widthPx) { entry.cache.width = widthPx; entry.item.style.width = widthPx; }
+      if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
+      if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
+
+      const activeAttr = active ? '1' : '0';
+      const selectedAttr = selected ? '1' : '0';
+      const narrowAttr = layout.narrow ? '1' : '0';
+      const fullscreenAttr = isFullscreen ? '1' : '0';
+      const dockTopAttr = layout.dockInsideTop ? '1' : '0';
+      const resizableAttr = layout.showResize ? '1' : '0';
+
+      if (entry.cache.active !== activeAttr) {
+        entry.cache.active = activeAttr;
+        entry.item.dataset.active = activeAttr;
+        entry.item.setAttribute('data-active', activeAttr);
+      }
+      if (entry.cache.selected !== selectedAttr) {
+        entry.cache.selected = selectedAttr;
+        entry.item.dataset.selected = selectedAttr;
+        entry.item.setAttribute('data-selected', selectedAttr);
+      }
+      if (entry.cache.narrow !== narrowAttr) {
+        entry.cache.narrow = narrowAttr;
+        entry.item.dataset.narrow = narrowAttr;
+        entry.item.setAttribute('data-narrow', narrowAttr);
+      }
+      if (entry.cache.fullscreen !== fullscreenAttr) {
+        entry.cache.fullscreen = fullscreenAttr;
+        entry.item.dataset.fullscreen = fullscreenAttr;
+        entry.item.setAttribute('data-fullscreen', fullscreenAttr);
+      }
+      if (entry.cache.dockInsideTop !== dockTopAttr) {
+        entry.cache.dockInsideTop = dockTopAttr;
+        entry.item.dataset.dockInsideTop = dockTopAttr;
+        entry.item.setAttribute('data-dock-inside-top', dockTopAttr);
+      }
+      if (entry.cache.resizable !== resizableAttr) {
+        entry.cache.resizable = resizableAttr;
+        entry.item.dataset.resizable = resizableAttr;
+        entry.item.setAttribute('data-resizable', resizableAttr);
+        for (const hit of entry.resizeEls) {
+          hit.hidden = !layout.showResize;
+        }
+      }
+
+      syncEntryMetadata(entry, card);
+    }
+
+    for (const [id, entry] of entries) {
+      if (activeIds.has(id)) continue;
+      try { entry.item.remove(); } catch {}
+      entries.delete(id);
+    }
+  };
+
+  const scheduleSync = () => {
+    if (destroyed || !enabled) return;
+    if (rafId) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(flushSync);
+    } else {
+      flushSync();
+    }
+  };
+
+  let layerObserver = null;
+  if (typeof MutationObserverCtor === 'function') {
+    try {
+      layerObserver = new MutationObserverCtor(() => scheduleSync());
+      layerObserver.observe(layer, { childList: true, attributes: true, attributeFilter: ['style'] });
+    } catch {
+      layerObserver = null;
+    }
+  }
+
+  const onResize = () => scheduleSync();
+  win?.addEventListener?.('mousemove', onWindowMouseMove);
+  win?.addEventListener?.('mouseup', onWindowMouseUp);
+  win?.addEventListener?.('blur', onWindowBlur);
+  win?.addEventListener?.('resize', onResize);
+
+  const setEnabled = (next) => {
+    const target = Boolean(next);
+    if (target === enabled) return enabled;
+    enabled = target;
+    applyRootAttr(enabled);
+    if (!enabled) {
+      endActivePointerOp(false);
+      if (rafId && typeof win?.cancelAnimationFrame === 'function') {
+        win.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      clearAllEntries();
+      host.hidden = true;
+    } else {
+      host.hidden = false;
+      scheduleSync();
+    }
+    return enabled;
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    endActivePointerOp(false);
+    if (rafId && typeof win?.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    try { layerObserver?.disconnect(); } catch {}
+    clearAllEntries();
+    win?.removeEventListener?.('mousemove', onWindowMouseMove);
+    win?.removeEventListener?.('mouseup', onWindowMouseUp);
+    win?.removeEventListener?.('blur', onWindowBlur);
+    win?.removeEventListener?.('resize', onResize);
+    applyRootAttr(false);
+    try { host.remove(); } catch {}
+  };
+
+  setEnabled(initialEnabled);
+
+  return {
+    host,
+    isEnabled: () => enabled,
+    setEnabled,
+    scheduleSync,
+    syncNow: flushSync,
+    getItemForCard: (cardId) => entries.get(cardId)?.item || null,
+    getEntryCount: () => entries.size,
+    isPendingRaf: () => Boolean(rafId),
+    destroy,
+  };
+}

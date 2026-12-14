@@ -2126,6 +2126,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF) ? { visualBrief: true } : {}),
         // Viewport Side-Dock (EGDESK_SIDE_DOCK, default on; opt out with =off/0/false/no/disabled): fixed 1x right-side viewport dock for pinning Chat, Visual Brief, Memo, Ontology, or Tool cards alongside Canvas and Focus Mode.
         ...(isDefaultOnFlag(process.env.EGDESK_SIDE_DOCK) ? { sideDock: true } : {}),
+        // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER, default on; opt out with =off/0/false/no/disabled): fixed screen-size card chrome layer outside #egd-canvas-layer transform.
+        ...(isDefaultOnFlag(process.env.EGDESK_CARD_CHROME_LAYER) ? { cardChromeLayer: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

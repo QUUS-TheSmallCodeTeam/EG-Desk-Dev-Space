@@ -39357,4 +39357,273 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface-variant);
 }
 
+/* EGD-DESIGN-V9-CHROMELAYER-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-CHROMELAYER (Lane P1, EGDESK_CARD_CHROME_LAYER / data-egd-card-chrome-layer="1").
+   Layer 2 fixed screen-size card chrome inside #egd-canvas-viewport, outside #egd-canvas-layer.
+   Uses --egd-* design tokens only. */
+:root.egd-design-virtual #egd-card-chrome-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+}
+:root.egd-design-virtual #egd-card-chrome-layer[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-item {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-card-chrome-item[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-bar {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  width: 100%;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  border: 1px solid var(--egd-outline);
+  border-bottom: none;
+  border-radius: var(--egd-radius-md) var(--egd-radius-md) 0 0;
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  line-height: 1.2;
+  pointer-events: auto;
+  user-select: none;
+  cursor: grab;
+}
+:root.egd-design-virtual .egd-card-chrome-bar:active {
+  cursor: grabbing;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
+  background: var(--egd-window);
+  border-color: var(--egd-outline);
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-selected="1"] > .egd-card-chrome-bar {
+  border-color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-dock-inside-top="1"] > .egd-card-chrome-bar {
+  top: 0;
+  bottom: auto;
+  border-bottom: 1px solid var(--egd-outline);
+  border-radius: 0;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-narrow="1"] > .egd-card-chrome-bar {
+  width: auto;
+  min-width: 32px;
+  max-width: max(32px, 100%);
+  padding: 0 6px;
+  justify-content: center;
+  border-bottom: 1px solid var(--egd-outline);
+  border-radius: var(--egd-radius-sm);
+  margin-bottom: 2px;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-narrow="1"] > .egd-card-chrome-bar > :is(.egd-card-chrome-kind-icon, .egd-card-chrome-title, .egd-card-chrome-actions) {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 22px;
+  flex: 0 0 auto;
+  color: var(--egd-on-surface-variant);
+  border-radius: var(--egd-radius-xs);
+}
+:root.egd-design-virtual .egd-card-chrome-grip:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-card-chrome-kind-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-card-chrome-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-card-chrome-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual .egd-card-chrome-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--egd-radius-xs);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-card-chrome-btn[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-btn:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-card-chrome-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-card-chrome-btn-close:hover {
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual .egd-card-chrome-bar *|*.egd-ui-icon {
+  width: 13px;
+  height: 13px;
+}
+:root.egd-design-virtual .egd-card-chrome-resize {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 2;
+}
+:root.egd-design-virtual .egd-card-chrome-resize[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-n {
+  top: -37px;
+  left: 12px;
+  right: 12px;
+  height: 10px;
+  cursor: ns-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-e {
+  top: 12px;
+  right: -5px;
+  bottom: 12px;
+  width: 10px;
+  cursor: ew-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-s {
+  left: 12px;
+  right: 12px;
+  bottom: -5px;
+  height: 10px;
+  cursor: ns-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-w {
+  top: 12px;
+  left: -5px;
+  bottom: 12px;
+  width: 10px;
+  cursor: ew-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-nw {
+  top: -37px;
+  left: -5px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-ne {
+  top: -37px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-se {
+  right: -5px;
+  bottom: -5px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-resize-sw {
+  left: -5px;
+  bottom: -5px;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+:root.egd-design-virtual .egd-card-chrome-item:is([data-active="1"], :hover) > .egd-card-chrome-resize-se::after {
+  content: "";
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--egd-outline);
+  border-bottom: 2px solid var(--egd-outline);
+  border-bottom-right-radius: 2px;
+  pointer-events: none;
+}
+
+/* Hide duplicated in-card window chrome & resize hits while Layer 2 card chrome is active. */
+:root.egd-design-virtual.egd-initial-browser-focus #egd-card-chrome-layer {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-chat-card-head > .egd-chat-card-header {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)),
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])),
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):has(> .egd-chat-card-head .egd-proc-toolbar),
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])):has(> .egd-chat-card-head .egd-proc-toolbar),
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):not(:has(> .egd-chat-card-head .egd-desk-window-board:not([hidden]))):has(> .egd-chat-card-head .egd-desk-window-board-menu[data-owned="none"]):not(:has(> .egd-chat-card-head .egd-proc-toolbar)),
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):not(:has(> .egd-chat-card-head .egd-desk-window-board:not([hidden]))):has(> .egd-chat-card-head .egd-desk-window-board-menu[data-owned="none"]):has(> .egd-chat-card-head .egd-proc-toolbar) {
+  --egdv-ch1-pad-start: 10px;
+  --egdv-ch1-pad-end: 10px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-titlebar {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header:not(:has(> .egd-desk-window-toolbar)) {
+  min-height: 0;
+  padding: 0;
+  border-bottom: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card) > :is(.egd-card-header, .egd-chat-card-body) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-resize-hit {
+  display: none;
+  pointer-events: none;
+}
+:root.egd-design-virtual[data-egd-zoom-controls="active"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed) .egd-zoom-out-controls,
+:root.egd-design-virtual[data-egd-zoom-controls="active"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed):is(:hover, :focus-within, .egd-entity-active) .egd-zoom-out-controls:not([hidden]) {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card, .egd-widget-chromeless):has(> .egd-card-header, > .egd-chat-card-head) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* EGD-DESIGN-V9-CHROMELAYER-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

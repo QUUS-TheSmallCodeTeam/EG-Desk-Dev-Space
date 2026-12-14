@@ -34,6 +34,18 @@ The viewport layer decides what the user sees now, what controls are allowed to 
 
 It must not rewrite the saved canvas layout unless the user explicitly commits a layout change.
 
+### 3층 화면 구조 (Layer Principle)
+
+```text
+층 1 캔버스(줌 따라감)             // #egd-canvas-layer: 카드 내용(대화 메시지·채팅 자체 메뉴·브라우저 주소창/본문·터미널·파일·메모·온톨로지)과 보드·주석
+층 2 카드 크롬(화면 고정 크기, 카드 위치 추적) // #egd-card-chrome-layer (#egd-canvas-viewport 안, #egd-canvas-layer 밖): 이동 손잡이·카드 제목·창 버튼(집중 보기·핀·사이드 스택·닫기)·크기 조절 손잡이
+층 3 데스크 HUD(화면 고정)          // #egd-desk-rail, #egd-dock, #egd-preset-bag, #egd-side-dock, #egd-zoom-indicator, #egd-hud
+```
+
+- 층 1(카드 내용)은 캔버스 카메라 줌을 그대로 따르며, 내용 영역(기존 헤더 줄 포함)의 `mousedown`은 카드 이동을 시작하지 않는다.
+- 층 2(카드 크롬)는 `#egd-canvas-layer`의 `scale` 변환 밖에 두어 줌 배율(40%·100%·200% 등)과 무관하게 화면 기준 고정 높이·글자·버튼·크기 조절 히트 영역을 유지하고, 카드의 화면 사각형 위치만 따라간다. 카드 화면 폭이 120px 미만으로 작아지면 이동 손잡이만 남기고 접는다.
+- 층 3(데스크 HUD)은 항상 층 2 위에 화면 고정으로 머물며, 사이드 독과 집중 보기 상태에서도 층 2와 충돌하지 않는다.
+
 ---
 
 ## Top Bar Meaning
