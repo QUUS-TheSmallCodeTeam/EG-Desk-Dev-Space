@@ -52,6 +52,8 @@ export const CARD_CHROME_RAIL_MIN_HEIGHT_PX = 80;
 export const CARD_CHROME_BAR_HEIGHT_PX = 32;
 export const CARD_CHROME_QUICKBAR_HEIGHT_PX = 36;
 export const CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX = 212;
+// 임시 이름 (Lane OVERLAYOCC): 사이드 고정 단추가 숨겨진 2단추(jointManaged 등) 빠른 작업 막대 기본 폭 추정치.
+export const CARD_CHROME_QUICKBAR_COMPACT_FALLBACK_WIDTH_PX = 132;
 export const CARD_CHROME_QUICKBAR_GAP_PX = 8;
 export const CARD_CHROME_TOPBAR_SAFE_Y_PX = 56;
 export const CARD_CHROME_BOTTOM_SAFE_MARGIN_PX = 12;
@@ -476,7 +478,15 @@ export function createCardChromeOverlaysController({
   const railSlotCache = {}; // 임시 이름 (Lane P1FE): 스크롤 레일 자리 가림 clip-path·z-index 캐시
   let dockRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached dock rect for zero-read camera frames
   let quickbarSizeCache = null; // 임시 이름 (Lane SAMEFRAME): cached quickbar dimensions for zero-read camera frames
-  let lastQuickbarSize = null; // 임시 이름 (Lane SAMEFRAME): last measured visible quickbar size reused on hidden->visible transition
+  // 임시 이름 (Lane OVERLAYOCC): 단추 구성(2단추/3단추)별 마지막 실측 크기 캐시 및 레이아웃별 최초 실측 후속 rAF 1회 제한
+  const lastQuickbarSizeByLayout = { '2': null, '3': null };
+  const quickbarMeasureAttempted = new Set();
+  const clearQuickbarSizeCaches = () => {
+    quickbarSizeCache = null;
+    lastQuickbarSizeByLayout['2'] = null;
+    lastQuickbarSizeByLayout['3'] = null;
+    quickbarMeasureAttempted.clear();
+  };
 
   const readCamera = () => {
     if (typeof getCamera === 'function') {
@@ -688,10 +698,19 @@ export function createCardChromeOverlaysController({
         dockRectCache = { node: dockNode, hidden: dockHidden, cls: dockCls, vpKey, rect: dockRect };
       }
     }
-    let measuredBarW = lastQuickbarSize?.w || CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
-    let measuredBarH = lastQuickbarSize?.h || CARD_CHROME_QUICKBAR_HEIGHT_PX;
-    if (showQuickbar && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
-      if (fastCamera && quickbarSizeCache && quickbarSizeCache.wasVisible) {
+    const quickbarCanSideDock = Boolean(
+      showQuickbar && activeQuickbarTarget && !activeQuickbarTarget.card.dataset?.jointManaged && typeof pinToSideDock === 'function',
+    );
+    const quickbarLayoutKey = quickbarCanSideDock ? '3' : '2';
+    const sideDockBtn = quickbarButtons.get('side-dock') || null;
+    const sideDockMatchesDom = !sideDockBtn || sideDockBtn.hidden === !quickbarCanSideDock;
+    const fallbackBarW = quickbarCanSideDock ? CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX : CARD_CHROME_QUICKBAR_COMPACT_FALLBACK_WIDTH_PX;
+    const cachedLayoutSize = lastQuickbarSizeByLayout[quickbarLayoutKey] || null;
+    let measuredBarW = cachedLayoutSize?.w || fallbackBarW;
+    let measuredBarH = cachedLayoutSize?.h || CARD_CHROME_QUICKBAR_HEIGHT_PX;
+    let needsQuickbarMeasure = false;
+    if (showQuickbar && !quickbar.hidden && sideDockMatchesDom && typeof quickbar.getBoundingClientRect === 'function') {
+      if (fastCamera && quickbarSizeCache && quickbarSizeCache.wasVisible && quickbarSizeCache.layoutKey === quickbarLayoutKey) {
         measuredBarW = quickbarSizeCache.w;
         measuredBarH = quickbarSizeCache.h;
       } else {
@@ -699,11 +718,21 @@ export function createCardChromeOverlaysController({
           const qb = quickbar.getBoundingClientRect();
           if (qb && qb.width >= 60) measuredBarW = qb.width;
           if (qb && qb.height >= 24) measuredBarH = qb.height;
-          quickbarSizeCache = { w: measuredBarW, h: measuredBarH, wasVisible: true };
-          lastQuickbarSize = { w: measuredBarW, h: measuredBarH };
+          quickbarSizeCache = { w: measuredBarW, h: measuredBarH, wasVisible: true, layoutKey: quickbarLayoutKey };
+          lastQuickbarSizeByLayout[quickbarLayoutKey] = { w: measuredBarW, h: measuredBarH };
+          quickbarMeasureAttempted.delete(quickbarLayoutKey);
         } catch {}
       }
-    } else if (!showQuickbar || quickbar.hidden) {
+    } else if (showQuickbar) {
+      if (cachedLayoutSize) {
+        quickbarSizeCache = { w: cachedLayoutSize.w, h: cachedLayoutSize.h, wasVisible: true, layoutKey: quickbarLayoutKey };
+      } else {
+        quickbarSizeCache = null;
+        if (!fastCamera && !quickbarMeasureAttempted.has(quickbarLayoutKey) && typeof quickbar.getBoundingClientRect === 'function') {
+          needsQuickbarMeasure = true;
+        }
+      }
+    } else {
       quickbarSizeCache = null;
     }
 
@@ -839,6 +868,9 @@ export function createCardChromeOverlaysController({
       activeQuickbarTarget,
       quickbarHiddenByZoom,
       quickbarPlacement,
+      quickbarCanSideDock,
+      quickbarLayoutKey,
+      needsQuickbarMeasure,
       railGeometry,
       occlusionEnabled,
       occAttr,
@@ -869,6 +901,9 @@ export function createCardChromeOverlaysController({
       activeQuickbarTarget,
       quickbarHiddenByZoom,
       quickbarPlacement,
+      quickbarCanSideDock,
+      quickbarLayoutKey,
+      needsQuickbarMeasure,
       railGeometry,
       occlusionEnabled,
       occAttr,
@@ -985,7 +1020,9 @@ export function createCardChromeOverlaysController({
     }
 
     const { card: activeCard, zIndex: activeZ } = activeQuickbarTarget;
-    const canSideDock = !activeCard.dataset?.jointManaged && typeof pinToSideDock === 'function';
+    const canSideDock = quickbarCanSideDock !== undefined
+      ? Boolean(quickbarCanSideDock)
+      : (!activeCard.dataset?.jointManaged && typeof pinToSideDock === 'function');
     const sideDockBtn = quickbarButtons.get('side-dock');
     if (sideDockBtn && sideDockBtn.hidden !== !canSideDock) {
       sideDockBtn.hidden = !canSideDock;
@@ -1023,6 +1060,11 @@ export function createCardChromeOverlaysController({
       }
     }
     try { onSyncGeometry?.(railGeometry); } catch {}
+    // 임시 이름 (Lane OVERLAYOCC): 처음 보이는 단추 구성(2단추/3단추)은 실제 폭을 1회 실측해 가림 clip-path·배치를 정확히 맞춘다.
+    if (needsQuickbarMeasure && typeof win?.requestAnimationFrame === 'function') {
+      quickbarMeasureAttempted.add(quickbarLayoutKey);
+      scheduleSync();
+    }
   };
 
   const flushSync = () => {
@@ -1087,8 +1129,7 @@ export function createCardChromeOverlaysController({
 
   const onResize = () => {
     dockRectCache = null;
-    quickbarSizeCache = null;
-    lastQuickbarSize = null;
+    clearQuickbarSizeCaches();
     scheduleSync();
   };
   win?.addEventListener?.('resize', onResize);
@@ -1101,8 +1142,7 @@ export function createCardChromeOverlaysController({
       cancelLocalRaf();
       disconnectLayerObserver();
       dockRectCache = null;
-      quickbarSizeCache = null;
-      lastQuickbarSize = null;
+      clearQuickbarSizeCaches();
       clearRings();
       clearCardObservers();
       clearRailSlotOcclusion();
