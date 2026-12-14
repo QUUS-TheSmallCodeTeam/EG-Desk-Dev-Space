@@ -147,6 +147,8 @@ export function createDeskCardScrollRailController({
   queryBrowserScroll = null,
   driveBrowserScroll = null,
   onWheelPassthrough = null,
+  getChromeHost = null, // 임시 이름: Lane P1F-b screen-fixed chrome host slot
+  computeChromeGeometry = null, // 임시 이름: Lane P1F-b screen-fixed rail geometry
 } = {}) {
   if (!document || !layer) return null;
 
@@ -284,7 +286,28 @@ export function createDeskCardScrollRailController({
     }
   };
 
+  // 임시 이름: reparent rail between Layer 2 chrome slot (when ON) and Layer 1 canvas (when OFF).
+  const ensureRailHost = () => {
+    let chromeHost = null;
+    if (typeof getChromeHost === 'function') {
+      try { chromeHost = getChromeHost() || null; } catch { chromeHost = null; }
+    }
+    if (chromeHost && chromeHost.isConnected !== false) {
+      if (rail.parentNode !== chromeHost) {
+        try { chromeHost.appendChild(rail); } catch {}
+      }
+      if (rail.dataset.chromeFixed !== '1') rail.dataset.chromeFixed = '1';
+      return chromeHost;
+    }
+    if (rail.parentNode !== layer) {
+      try { layer.appendChild(rail); } catch {}
+    }
+    if ('chromeFixed' in rail.dataset) delete rail.dataset.chromeFixed;
+    return null;
+  };
+
   const hide = () => {
+    ensureRailHost();
     rail.dataset.visible = '0';
     rail.removeAttribute('data-card-id');
     detachScrollerListener();
@@ -310,6 +333,20 @@ export function createDeskCardScrollRailController({
   }
 
   function applyPosition(card) {
+    const chromeHost = ensureRailHost();
+    if (chromeHost && typeof computeChromeGeometry === 'function') {
+      const screenGeom = computeChromeGeometry(card);
+      if (!screenGeom) {
+        hide();
+        return false;
+      }
+      rail.style.left = `${screenGeom.left}px`;
+      rail.style.top = `${screenGeom.top}px`;
+      rail.style.height = `${screenGeom.height}px`;
+      rail.style.zIndex = String(screenGeom.zIndex);
+      rail.style.setProperty('--egd-rail-counter-scale', '1');
+      return true;
+    }
     const geom = computeRailWorldGeometry(card);
     if (!geom) {
       hide();
@@ -618,6 +655,7 @@ export function createDeskCardScrollRailController({
     sync: scheduleSync,
     syncImmediate: syncNow,
     syncGeometry: () => {
+      ensureRailHost();
       if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard);
     },
     hide,
