@@ -81,6 +81,9 @@
   const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
   const SideDock = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSideDock.sys.mjs');
   const FocusStage = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusStage.sys.mjs');
+  // 임시 이름: EGDeskCameraFocus (레인 P2 카메라 전용 집중 보기)
+  let CameraFocus = null;
+  try { CameraFocus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCameraFocus.sys.mjs'); } catch (error) { console.warn(TAG, 'p2.cameraFocus', error); }
   const TextSanitizer = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTextSanitizer.sys.mjs');
   let DragSnap = null;
   try { DragSnap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDragSnap.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.dragSnap', error); }
@@ -7266,6 +7269,12 @@
   }
   function deskRevealCaptureFocusCamera() {
     if (!deskRevealTransitionOn() || !deskRevealInFocusContext()) return;
+    const fc = state.cardFullscreen?.focusCamera;
+    if (fc && Number.isFinite(fc.zoom) && fc.zoom > 0) {
+      deskReveal.focusCamera = { pan: { x: Number(fc.pan?.x) || 0, y: Number(fc.pan?.y) || 0 }, zoom: fc.zoom };
+      deskReveal.focusZoom = fc.zoom;
+      return;
+    }
     const z = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
     deskReveal.focusCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: z };
     deskReveal.focusZoom = z;
@@ -7367,7 +7376,12 @@
       : (state.surface?.browserCardId ? document.getElementById(state.surface.browserCardId) : null);
     deskRevealResetState();
     if (fullscreen) {
-      return exitCardFullscreen(card, { preserveCamera, deskRevealCommit: true, deskRevealReduced: reduced });
+      return exitCardFullscreen(card, {
+        preserveCamera,
+        deskRevealCommit: true,
+        deskRevealReduced: reduced,
+        ...(preserveCamera ? { skipFocusRestore: true } : {}),
+      });
     }
     if (state.surface?.initialBrowserFocus) {
       state.surface.initialBrowserFocus = false;
@@ -7392,12 +7406,45 @@
     const isInitial = !!(state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
     const deskFit = card?.isConnected ? SurfaceState.fitSurfaceCamera(persistentEntityGeometry(card), safe) : null;
     const preferred = !isInitial && fullscreen?.previousCamera ? fullscreen.previousCamera : null;
-    return DeskReveal.computeRevealTargetCamera({
+    const fallback = DeskReveal.computeRevealTargetCamera({
       focusCamera: focusCam,
       deskFitCamera: deskFit,
       preferredCamera: preferred,
       viewport,
     });
+    if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeZoomExitTargetCamera === 'function') {
+      return CameraFocus.computeZoomExitTargetCamera({ isInitial, previousCamera: preferred, fallbackCamera: fallback });
+    }
+    if (!isInitial && preferred && Number.isFinite(preferred.zoom) && preferred.zoom > 0) {
+      return { pan: { x: Number(preferred.pan?.x) || 0, y: Number(preferred.pan?.y) || 0 }, zoom: preferred.zoom };
+    }
+    return fallback;
+  }
+  function deskRevealTargetForZoomOut({ settleOnly = false } = {}) {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const currentCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: Number(state.zoom) || 1 };
+    const focusZoom = deskReveal.focusZoom || currentCamera.zoom || 1;
+    if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeZoomOutStepCamera === 'function') {
+      return CameraFocus.computeZoomOutStepCamera({
+        currentCamera,
+        focusZoom,
+        viewport,
+        minZoom: ZOOM_MIN,
+        settleOnly,
+      });
+    }
+    const curZ = Math.max(ZOOM_MIN, currentCamera.zoom);
+    const capZ = focusZoom * DeskReveal.REVEAL_TARGET_MAX_RATIO;
+    const nextZ = settleOnly
+      ? Math.max(ZOOM_MIN, Math.min(curZ, capZ))
+      : Math.max(ZOOM_MIN, Math.min(curZ / 1.25, capZ));
+    const cx = (viewport.width || 1280) / 2;
+    const cy = (viewport.height || 776) / 2;
+    const ratio = nextZ / curZ;
+    return {
+      pan: { x: cx - (cx - currentCamera.pan.x) * ratio, y: cy - (cy - currentCamera.pan.y) * ratio },
+      zoom: nextZ,
+    };
   }
   function deskRevealAnimateTo(toCamera, { durationMs = DeskReveal.REVEAL_DURATION_MS, commitOnDone = true, returnToFocus = false } = {}) {
     if (!deskRevealTransitionOn() || !toCamera) return false;
@@ -7450,6 +7497,11 @@
   function deskRevealZoomStep(factor, cx, cy, nextZoom, prevZoom) {
     if (!deskRevealTransitionOn()) return false;
     if (!deskRevealInFocusContext() && !deskReveal.active) return false;
+    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
+      focusStageAnimator.cancel();
+      prevZoom = state.zoom;
+      nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, prevZoom * factor));
+    }
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     if (deskReveal.animFrame) {
       deskRevealClearTimers();
@@ -7461,7 +7513,7 @@
     if (factor < 1 && !deskReveal.active && nextZoom >= focusZoom) return false;
     if (prefersReducedMotion()) {
       if (factor < 1) {
-        const target = deskRevealTargetForExit(state.cardFullscreen);
+        const target = deskRevealTargetForZoomOut();
         state.setCanvasViewportTarget?.(target, { immediate: true });
         deskRevealCommit({ preserveCamera: true, reduced: true });
         return true;
@@ -7505,7 +7557,7 @@
         }
         const progress = DeskReveal.revealProgress(curZoom, fz);
         if (progress >= 0.5) {
-          const target = deskRevealTargetForExit(state.cardFullscreen);
+          const target = deskRevealTargetForZoomOut({ settleOnly: true });
           deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_RETURN_DURATION_MS, commitOnDone: true });
         } else {
           const back = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: fz };
@@ -7522,9 +7574,12 @@
   function deskRevealHandleKeyZoom(zoomOut) {
     if (!deskRevealTransitionOn()) return false;
     if (!deskRevealInFocusContext() && !deskReveal.active) return false;
+    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
+      focusStageAnimator.cancel();
+    }
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     if (zoomOut) {
-      const target = deskRevealTargetForExit(state.cardFullscreen);
+      const target = deskRevealTargetForZoomOut();
       return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
     }
     if (deskReveal.active && deskReveal.focusCamera) {
@@ -7554,6 +7609,9 @@
       revealing: deskReveal.active,
     });
     if (!ok) return false;
+    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
+      focusStageAnimator.cancel();
+    }
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     const target = deskRevealTargetForExit(state.cardFullscreen);
     return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
@@ -7567,6 +7625,9 @@
     }
     const isFocus = fullscreen?.mode === 'focus' || (!!state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
     if (!isFocus) return false;
+    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
+      focusStageAnimator.cancel();
+    }
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     const target = deskRevealTargetForExit(fullscreen);
     return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
@@ -40718,11 +40779,15 @@
 
   function applyCardRect(card, rect) {
     if (!card || !rect) return;
-    card.style.left = rect.left;
-    card.style.top = rect.top;
-    card.style.width = rect.width;
-    card.style.height = rect.height;
-    card.style.zIndex = rect.zIndex;
+    if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.applyCardRectIfChanged === 'function') {
+      CameraFocus.applyCardRectIfChanged(card, rect);
+      return;
+    }
+    if (card.style.left !== rect.left) card.style.left = rect.left;
+    if (card.style.top !== rect.top) card.style.top = rect.top;
+    if (card.style.width !== rect.width) card.style.width = rect.width;
+    if (card.style.height !== rect.height) card.style.height = rect.height;
+    if (card.style.zIndex !== rect.zIndex) card.style.zIndex = rect.zIndex;
   }
 
   function setHudPresentationHidden(hidden) {
@@ -43575,22 +43640,24 @@
     if (!FocusStage.shouldUseCrispFocusStage({ mode: fullscreen.mode, initialBrowserFocus: !!state.surface?.initialBrowserFocus })) {
       return false;
     }
-    const worldOrigin = { x: parsePxNumber(fullscreen.rect?.left), y: parsePxNumber(fullscreen.rect?.top) };
     const isEdgeFocus = fullscreen.mode === 'focus';
     const split = isEdgeFocus && fullscreen.split?.cardId ? fullscreen.split : null;
     const secondCard = split ? document.getElementById(split.cardId) : null;
     if (split && (!secondCard || !secondCard.isConnected)) {
       exitFocusSplit({ reframe: false, restoreRect: false });
     }
-    if (!fullscreen._focusStageApplied) {
-      fullscreen._savedMaxWidth = card.style.maxWidth || '';
-      fullscreen._savedMaxHeight = card.style.maxHeight || '';
-    }
-    card.style.maxWidth = '';
-    card.style.maxHeight = '';
+    const hasLiveSplit = Boolean(split && secondCard && secondCard.isConnected);
 
     let targetCamera;
-    if (split && secondCard && secondCard.isConnected) {
+    if (hasLiveSplit) {
+      const worldOrigin = { x: parsePxNumber(fullscreen.rect?.left), y: parsePxNumber(fullscreen.rect?.top) };
+      if (!fullscreen._splitPrimaryResized) {
+        fullscreen._savedMaxWidth = card.style.maxWidth || '';
+        fullscreen._savedMaxHeight = card.style.maxHeight || '';
+        fullscreen._splitPrimaryResized = true;
+      }
+      card.style.maxWidth = '';
+      card.style.maxHeight = '';
       const splitFrames = FocusStage.computeCrispFocusSplitFrames(worldOrigin, safe, split.ratio);
       card.style.width = `${splitFrames.primary.width}px`;
       card.style.height = `${splitFrames.primary.height}px`;
@@ -43613,26 +43680,50 @@
       document.documentElement.style?.setProperty?.('--egd-focus-height', `${splitFrames.primary.height}px`);
       targetCamera = splitFrames.camera;
     } else {
-      const frame = FocusStage.computeCrispFocusFrame(worldOrigin, safe);
-      card.style.width = `${frame.width}px`;
-      card.style.height = `${frame.height}px`;
+      // Lane P2: single-card Focus / Maximize zooms & pans the camera only;
+      // card world rect stays immutable (computeCrispFocusFrame disconnected).
+      if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.restoreSplitPrimaryIfNeeded === 'function') {
+        CameraFocus.restoreSplitPrimaryIfNeeded(card, fullscreen, applyCardRect);
+      } else if (fullscreen._splitPrimaryResized) {
+        applyCardRect(card, fullscreen.rect);
+        if ('_savedMaxWidth' in fullscreen) card.style.maxWidth = fullscreen._savedMaxWidth;
+        if ('_savedMaxHeight' in fullscreen) card.style.maxHeight = fullscreen._savedMaxHeight;
+        fullscreen._splitPrimaryResized = false;
+      }
       document.documentElement.classList.remove(FocusStage.FOCUS_SPLIT_CLASS);
       if (typeof FocusStage.syncFocusSplitActivePane === 'function') {
         const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
         FocusStage.syncFocusSplitActivePane(card, null, null, sideDockPanel);
       }
-      document.documentElement.style?.setProperty?.('--egd-focus-width', `${frame.width}px`);
-      document.documentElement.style?.setProperty?.('--egd-focus-height', `${frame.height}px`);
-      targetCamera = frame.camera;
+      const world = typeof CameraFocus !== 'undefined' && typeof CameraFocus?.extractWorldRectFromCardRect === 'function'
+        ? CameraFocus.extractWorldRectFromCardRect(fullscreen.rect)
+        : {
+          x: parsePxNumber(fullscreen.rect?.left),
+          y: parsePxNumber(fullscreen.rect?.top),
+          width: parsePxNumber(fullscreen.rect?.width),
+          height: parsePxNumber(fullscreen.rect?.height),
+        };
+      targetCamera = typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeCameraFocusPose === 'function'
+        ? CameraFocus.computeCameraFocusPose(world, safe, ZOOM_MAX)
+        : SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX);
     }
 
-    card.classList.toggle(FocusStage.FOCUS_FRAMED_CLASS, isEdgeFocus);
-    document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, isEdgeFocus);
+    fullscreen.focusCamera = { pan: { ...targetCamera.pan }, zoom: targetCamera.zoom };
+    if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.syncCameraFocusClasses === 'function') {
+      CameraFocus.syncCameraFocusClasses({ document, card, active: true, splitActive: hasLiveSplit, FocusStage });
+    } else {
+      card.classList.toggle(FocusStage.FOCUS_FRAMED_CLASS, hasLiveSplit);
+      document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, hasLiveSplit);
+    }
     const animator = ensureFocusStageAnimator();
     if (!fullscreen._focusStageApplied) {
       fullscreen._focusStageApplied = true;
       const fromCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: Number(state.zoom) || 1 };
-      animator.animate(fromCamera, targetCamera);
+      animator.animate(fromCamera, targetCamera, {
+        onComplete: () => {
+          if (typeof deskRevealOnFocusReframe === 'function') deskRevealOnFocusReframe();
+        },
+      });
     } else {
       animator.cancel();
       state.setCanvasViewportTarget?.(targetCamera, { immediate: true });
@@ -43661,14 +43752,20 @@
         restoreSavedMaxBounds(splitSecondCard, split);
       }
     }
-    if (fullscreen?._focusStageApplied) {
+    if (fullscreen?._splitPrimaryResized) {
       restoreSavedMaxBounds(card, fullscreen);
+      fullscreen._splitPrimaryResized = false;
     }
     if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
       const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
       FocusStage.syncFocusSplitActivePane(card, splitSecondCard, null, sideDockPanel);
     }
-    card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
+    if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.syncCameraFocusClasses === 'function') {
+      CameraFocus.syncCameraFocusClasses({ document, card, active: false, FocusStage });
+    } else {
+      card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
+      document.documentElement?.classList?.remove?.('egd-camera-focus-active');
+    }
     const rootClasses = document.documentElement?.classList;
     for (const cls of [FocusStage.FOCUS_STAGE_CLASS, FocusStage.FOCUS_SPLIT_CLASS, FocusStage.FOCUS_TRANSITION_CLASS]) {
       rootClasses?.remove?.(cls);
@@ -55718,6 +55815,12 @@
           state.canvasUserCameraRevision = (state.canvasUserCameraRevision || 0) + 1;
         }
       };
+      if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
+        focusStageAnimator.cancel();
+        state.panTarget.x = state.pan.x;
+        state.panTarget.y = state.pan.y;
+        state.zoomTarget = state.zoom;
+      }
       let prevZoom = state.zoomTarget;
       let nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, prevZoom * factor));
       let anchorX = cx;
