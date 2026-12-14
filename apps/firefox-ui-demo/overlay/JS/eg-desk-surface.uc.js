@@ -55810,7 +55810,9 @@
     };
     state.startCanvasPanDrag = beginCanvasPan;
 
-    // Pan: 빈 캔버스 영역 mousedown + drag (카드 위에서는 pan 안 함)
+    // Pan / marquee: 빈 캔버스 영역 mousedown + drag (카드 위에서는 pan/marquee 안 함)
+    let canvasMarquee = null; // 임시 이름
+    try { canvasMarquee = typeof ChromeUtils !== 'undefined' ? ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasMarquee.sys.mjs') : null; } catch {}
     let pan = null;
     let marqueeSel = null;
     let shapeDraw = null;
@@ -55825,8 +55827,9 @@
       ) {
         return;
       }
-      const isDeskBackground = ev.target === viewport || ev.target === layer
-        || !!ev.target?.classList?.contains?.('egd-board-region');
+      const isDeskBackground = canvasMarquee?.isEmptyDeskTarget
+        ? canvasMarquee.isEmptyDeskTarget(ev.target, { viewport, layer })
+        : (ev.target === viewport || ev.target === layer || !!ev.target?.classList?.contains?.('egd-board-region'));
       if (!isDeskBackground) return;   // 카드/오버레이 클릭은 별도 처리
       if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       const closedLabel = finishCanvasLabelEdits();
@@ -55838,15 +55841,21 @@
       // Round i (L64): Option+drag on the select tool, or the next drag after '+' / 'Board로 저장', draws a Board.
       if (state.codex?.boardDrawUi === true && boardDrawBegins(ev)) return;
       if (typeof placeOntologyTryBoardDraw === 'function' && placeOntologyTryBoardDraw(ev)) return; // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
-      if (ev.metaKey) {        // Cmd+드래그 = 팬 (Cmd+휠 팬과 일관된 modifier)
+      const canvasAction = canvasMarquee?.resolveEmptyCanvasMouseDownAction // 임시 이름
+        ? canvasMarquee.resolveEmptyCanvasMouseDownAction(ev, {
+          panModifier: !!state.panModifier,
+          activeTool: state.activeTool,
+          isShapeTool: activeToolIsShape(),
+        })
+        : (ev.metaKey || state.panModifier || state.activeTool === 'hand' ? 'pan'
+          : state.activeTool === 'label' ? 'label'
+          : state.activeTool === 'pencil' ? 'pencil'
+          : activeToolIsShape() ? 'shape' : 'marquee');
+      if (canvasAction === 'pan') {
         beginCanvasPan(ev);
         return;
       }
-      if (state.panModifier || state.activeTool === 'hand' || state.activeTool === 'select') {
-        beginCanvasPan(ev);
-        return;
-      }
-      if (state.activeTool === 'label') {
+      if (canvasAction === 'label') {
         // A click while a label is open only closes it; the next click adds one.
         ev.preventDefault();
         if (closedLabel) return;
@@ -55859,7 +55868,7 @@
         beginCanvasLabelEdit(shape, { created: true });
         return;
       }
-      if (state.activeTool === 'pencil') {
+      if (canvasAction === 'pencil') {
         const start = viewportToCanvasPoint(ev.clientX, ev.clientY);
         const shape = createCanvasShape('path');
         shape.classList.add('egd-canvas-shape-drawing');
@@ -55871,7 +55880,7 @@
         ev.preventDefault();
         return;
       }
-      if (activeToolIsShape()) {
+      if (canvasAction === 'shape') {
         const start = viewportToCanvasPoint(ev.clientX, ev.clientY);
         const shape = createCanvasShape(shapeTypeForTool());
         shape.classList.add('egd-canvas-shape-drawing');
@@ -55882,6 +55891,7 @@
         ev.preventDefault();
         return;
       }
+      if (canvasAction !== 'marquee') return;
       setActiveEntity(null);
       marqueeSel = { x: ev.clientX, y: ev.clientY, lastX: ev.clientX, lastY: ev.clientY };
       marquee.style.display = 'block';
@@ -55961,16 +55971,27 @@
       }
       if (!marqueeSel) return;
       marquee.style.display = 'none';
-      const left = Math.min(marqueeSel.x, marqueeSel.lastX);
-      const top = Math.min(marqueeSel.y, marqueeSel.lastY);
-      const right = Math.max(marqueeSel.x, marqueeSel.lastX);
-      const bottom = Math.max(marqueeSel.y, marqueeSel.lastY);
-      const hasArea = Math.abs(right - left) > 4 && Math.abs(bottom - top) > 4;
-      if (hasArea) {
-        const hits = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape')).filter((entity) => {
-          const rect = entity.getBoundingClientRect();
-          return rect.right >= left && rect.left <= right && rect.bottom >= top && rect.top <= bottom;
-        });
+      const box = canvasMarquee?.computeMarqueeRect
+        ? canvasMarquee.computeMarqueeRect(marqueeSel.x, marqueeSel.y, marqueeSel.lastX, marqueeSel.lastY)
+        : (() => {
+          const left = Math.min(marqueeSel.x, marqueeSel.lastX);
+          const top = Math.min(marqueeSel.y, marqueeSel.lastY);
+          const right = Math.max(marqueeSel.x, marqueeSel.lastX);
+          const bottom = Math.max(marqueeSel.y, marqueeSel.lastY);
+          return { left, top, right, bottom, hasArea: Math.abs(right - left) > 4 && Math.abs(bottom - top) > 4 };
+        })();
+      if (box.hasArea) {
+        const candidates = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape'));
+        const hits = canvasMarquee?.collectMarqueeHits
+          ? canvasMarquee.collectMarqueeHits(box, candidates, {
+            layer,
+            isCardFullscreen,
+            isHiddenAnnotation: (entity) => typeof dockAnnotationsHidden === 'function' && dockAnnotationsHidden() && !!entity.matches?.(DOCK_ANNOTATION_SELECTOR),
+          })
+          : candidates.filter((entity) => {
+            const rect = entity.getBoundingClientRect();
+            return rect.right >= box.left && rect.left <= box.right && rect.bottom >= box.top && rect.top <= box.bottom;
+          });
         // A grouped View brings the rest of its group along (UX-05).
         setSelectedEntities(state.expandCanvasSelection ? state.expandCanvasSelection(hits) : hits, hits[0] || null);
       }
@@ -56162,6 +56183,10 @@
     });
     window.addEventListener('blur', () => {
       resetWheelSession();
+      if (marqueeSel) {
+        marqueeSel = null;
+        marquee.style.display = 'none';
+      }
       state.panModifier = false;
       if (!pan) delete document.documentElement.dataset.egdPanDragging;
       syncPanModeCursor();
@@ -56215,6 +56240,8 @@
   // the card's group by the same delta, and records the gesture for undo. The
   // math lives in EGDeskCanvasLayout.sys.mjs; this only measures and applies.
   function installCanvasPlacementOps(viewport, layer) {
+    let canvasMarquee = null; // 임시 이름
+    try { canvasMarquee = typeof ChromeUtils !== 'undefined' ? ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasMarquee.sys.mjs') : null; } catch {}
     const HEADER_SELECTOR = '.egd-card-header, .egd-chat-card-header';
     const NO_DRAG_SELECTOR = 'input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar';
     const history = CanvasLayout.createLayoutHistory();
@@ -56347,7 +56374,13 @@
     let suppressShiftClick = null;
     window.addEventListener('mousedown', ev => {
       if (ev.button !== 0 || state.panModifier) return;
-      selectGroupMembers(cardOf(ev.target));
+      const card = cardOf(ev.target);
+      selectGroupMembers(card);
+      if (gesture?.mode === 'move' && card && gesture.card === card) {
+        for (const member of gesture.members) {
+          if (member.node?.isConnected) member.node.classList.add('egd-entity-selected');
+        }
+      }
     });
 
     // --- the pointer gesture: snap while dragging, one undo step on release ---
@@ -56388,7 +56421,12 @@
       if (gesture) endGesture(null);
       const start = rectOf(card);
       if (!start) return;
-      const memberIds = mode === 'move' ? CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id]) : [card.id];
+      const moveSeeds = mode === 'move'
+        ? (canvasMarquee?.resolveMoveSeedIds
+          ? canvasMarquee.resolveMoveSeedIds(card, selectedCards().map(node => node.id))
+          : (card.classList?.contains?.('egd-entity-selected') ? Array.from(new Set([card.id, ...selectedCards().map(node => node.id)])) : [card.id]))
+        : [card.id];
+      const memberIds = mode === 'move' ? CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, moveSeeds) : [card.id];
       const members = memberIds.map(id => document.getElementById(id))
         .filter(node => node !== card && mayGroup(node) && !isCardFullscreen(node))
         .map(node => ({ node, start: rectOf(node) })).filter(member => member.start);
@@ -56405,6 +56443,7 @@
     const endGesture = ev => {
       const g = gesture;
       if (!g) return;
+      if (gestureObserver.takeRecords?.().length) applyGestureSnap();
       gesture = null;
       gestureObserver.disconnect();
       const after = [g.card, ...g.members.map(member => member.node)].filter(node => node.isConnected)
@@ -57123,7 +57162,9 @@
       if (card) {
         // Card contents keep their own menus; only the View bar opens this one.
         if (!card.id || !ev.target.closest(HEADER_SELECTOR)) return;
-      } else if (ev.target !== viewport && ev.target !== layer) return;
+      } else if (!(canvasMarquee?.isEmptyDeskTarget
+        ? canvasMarquee.isEmptyDeskTarget(ev.target, { viewport, layer })
+        : (ev.target === viewport || ev.target === layer || !!ev.target?.classList?.contains?.('egd-board-region')))) return;
       if (card && preservedSelection?.includes(card)) {
         for (const node of preservedSelection) if (node.isConnected) node.classList.add('egd-entity-selected');
       }
