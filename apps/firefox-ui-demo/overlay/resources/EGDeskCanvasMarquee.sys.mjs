@@ -86,7 +86,13 @@ export function collectMarqueeHits(marqueeRect, candidates, options = {}) {
   for (const entity of candidates) {
     if (!entity || entity.isConnected === false || entity.hidden === true) continue;
     if (entity.classList?.contains?.('egd-side-dock-card')) continue;
-    if (layer && entity.parentNode && entity.parentNode !== layer) continue;
+    if (layer && entity.parentNode && entity.parentNode !== layer) {
+      const isNestedCanvasShape = !!entity.classList?.contains?.('egd-canvas-shape')
+        && typeof layer.contains === 'function'
+        && layer.contains(entity)
+        && !entity.closest?.('.egd-canvas-card, .egd-side-dock-card');
+      if (!isNestedCanvasShape) continue;
+    }
     if (entity.classList?.contains?.('egd-card-fullscreen')) continue;
     if (typeof isCardFullscreen === 'function' && isCardFullscreen(entity)) continue;
     if (typeof isHiddenAnnotation === 'function' && isHiddenAnnotation(entity)) continue;
@@ -102,6 +108,61 @@ export function collectMarqueeHits(marqueeRect, candidates, options = {}) {
     }
   }
   return hits;
+}
+
+// 임시 이름
+export function isMarqueeCancelKey(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229) return false;
+  return ev.key === 'Escape' || ev.code === 'Escape';
+}
+
+// 임시 이름
+export function snapshotMarqueeSelection(doc, activeEntityId = null) {
+  const raw = Array.from(doc?.querySelectorAll?.('.egd-entity-selected') || []);
+  const entities = [];
+  const seen = new Set();
+  for (const node of raw) {
+    if (!node || node.isConnected === false || seen.has(node)) continue;
+    seen.add(node);
+    entities.push(node);
+  }
+  let active = null;
+  if (activeEntityId && typeof doc?.getElementById === 'function') {
+    const byId = doc.getElementById(activeEntityId);
+    if (byId && byId.isConnected !== false) active = byId;
+  }
+  if (!active && typeof doc?.querySelector === 'function') {
+    const byClass = doc.querySelector('.egd-entity-active');
+    if (byClass && byClass.isConnected !== false) active = byClass;
+  }
+  if (!active && activeEntityId) {
+    active = entities.find((n) => n.id === activeEntityId) || null;
+  }
+  if (!active) {
+    active = entities.find((n) => n.classList?.contains?.('egd-entity-active')) || null;
+  }
+  if (active && !seen.has(active)) {
+    seen.add(active);
+    entities.push(active);
+  }
+  return { entities, active };
+}
+
+// 임시 이름
+export function restoreMarqueeSelectionSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return { entities: [], active: null };
+  const entities = [];
+  const seen = new Set();
+  for (const node of Array.isArray(snapshot.entities) ? snapshot.entities : []) {
+    if (!node || node.isConnected === false || seen.has(node)) continue;
+    seen.add(node);
+    entities.push(node);
+  }
+  const active = snapshot.active && snapshot.active.isConnected !== false && seen.has(snapshot.active)
+    ? snapshot.active
+    : (entities[0] || null);
+  return { entities, active };
 }
 
 // 임시 이름

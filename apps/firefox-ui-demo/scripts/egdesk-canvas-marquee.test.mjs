@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as CanvasMarquee from '../overlay/resources/EGDeskCanvasMarquee.sys.mjs';
 import * as CanvasLayout from '../overlay/resources/EGDeskCanvasLayout.sys.mjs';
+import * as CardChromeLayer from '../overlay/resources/EGDeskCardChromeLayer.sys.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
@@ -57,6 +58,7 @@ function makeFakeNode(tag, props = {}, ...children) {
     remove() { this.isConnected = false; },
     focus() {},
     setAttribute(k, v) { this.props[k] = v; },
+    getAttribute(k) { return Object.hasOwn(this.props, k) ? this.props[k] : null; },
     removeAttribute(k) { delete this.props[k]; },
     hasAttribute(k) { return Object.hasOwn(this.props, k); },
     addEventListener(type, fn) {
@@ -77,6 +79,15 @@ function makeFakeNode(tag, props = {}, ...children) {
     matches(selector) {
       return selector.split(',').map(s => s.trim().replace(':scope > ', '')).some(part => {
         if (!part) return false;
+        const attrMatch = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        if (attrMatch) {
+          const [, attrName, attrVal] = attrMatch;
+          if (!Object.hasOwn(this.props, attrName)) return false;
+          return attrVal === undefined ? true : String(this.props[attrName]) === attrVal;
+        }
+        if (/^[a-z][a-z0-9-]*$/i.test(part)) {
+          return String(this.tag).toLowerCase() === part.toLowerCase();
+        }
         const classes = part.split('.').slice(1);
         return classes.length > 0 && classes.every(c => this.classList.contains(c));
       });
@@ -467,4 +478,410 @@ test('marquee-selected cards move together on header drag and open multi-card pl
   assert.ok(arrangeBtn, 'placement menu shows arrange action');
   assert.equal(arrangeBtn.props.disabled, null, 'arrange action is enabled for 3 selected cards');
   assert.ok(groupBtn, 'placement menu shows group action for 3 selected cards');
+});
+
+// =========================================================================
+// 4. Shapes in marquee selection (direct child of layer & nested shape host)
+// =========================================================================
+
+test('collectMarqueeHits includes live canvas shapes on layer (and nested non-card shape hosts) while skipping card-internal, side-dock, and hidden shapes', () => {
+  const layer = makeFakeNode('div', { id: 'egd-canvas-layer' });
+  const sideDock = makeFakeNode('div', { id: 'egd-side-dock' });
+  const shapeHost = makeFakeNode('div', { id: 'egd-shape-subhost', class: 'egd-shape-host' });
+  layer.appendChild(shapeHost);
+
+  const card1 = makeFakeNode('div', { id: 'card-1', class: 'egd-canvas-card', rect: { left: 100, top: 100, right: 280, bottom: 240, width: 180, height: 140 } });
+  const rectShape = makeFakeNode('div', { id: 'egd-shape-1', class: 'egd-canvas-shape egd-canvas-shape-rect', rect: { left: 320, top: 120, right: 440, bottom: 200, width: 120, height: 80 } });
+  const labelShape = makeFakeNode('div', { id: 'egd-shape-2', class: 'egd-canvas-shape egd-canvas-shape-label', rect: { left: 460, top: 130, right: 560, bottom: 170, width: 100, height: 40 } });
+  const nestedShape = makeFakeNode('div', { id: 'egd-shape-nested', class: 'egd-canvas-shape egd-canvas-shape-ellipse', rect: { left: 200, top: 260, right: 300, bottom: 340, width: 100, height: 80 } });
+  const shapeInsideCard = makeFakeNode('div', { id: 'egd-shape-in-card', class: 'egd-canvas-shape egd-canvas-shape-rect', rect: { left: 120, top: 120, right: 200, bottom: 180, width: 80, height: 60 } });
+  const shapeOutsideLayer = makeFakeNode('div', { id: 'egd-shape-docked', class: 'egd-canvas-shape egd-canvas-shape-rect', rect: { left: 150, top: 150, right: 240, bottom: 210, width: 90, height: 60 } });
+
+  layer.appendChild(card1);
+  layer.appendChild(rectShape);
+  layer.appendChild(labelShape);
+  shapeHost.appendChild(nestedShape);
+  card1.appendChild(shapeInsideCard);
+  sideDock.appendChild(shapeOutsideLayer);
+
+  const box = CanvasMarquee.computeMarqueeRect(80, 80, 600, 360);
+  const candidates = [card1, rectShape, labelShape, nestedShape, shapeInsideCard, shapeOutsideLayer];
+
+  const hits = CanvasMarquee.collectMarqueeHits(box, candidates, {
+    layer,
+    isCardFullscreen: () => false,
+    isHiddenAnnotation: () => false,
+  });
+  assert.deepEqual(hits.map(n => n.id), ['card-1', 'egd-shape-1', 'egd-shape-2', 'egd-shape-nested']);
+
+  // When annotations are hidden, shapes are filtered out while regular canvas cards stay selectable.
+  const hitsHidden = CanvasMarquee.collectMarqueeHits(box, candidates, {
+    layer,
+    isCardFullscreen: () => false,
+    isHiddenAnnotation: (entity) => entity.classList.contains('egd-canvas-shape'),
+  });
+  assert.deepEqual(hitsHidden.map(n => n.id), ['card-1']);
+});
+
+// =========================================================================
+// 5. Escape cancels an in-progress marquee and restores prior selection
+// =========================================================================
+
+test('isMarqueeCancelKey, snapshotMarqueeSelection, and restoreMarqueeSelectionSnapshot preserve prior selection cleanly', () => {
+  assert.equal(CanvasMarquee.isMarqueeCancelKey({ key: 'Escape' }), true);
+  assert.equal(CanvasMarquee.isMarqueeCancelKey({ code: 'Escape' }), true);
+  assert.equal(CanvasMarquee.isMarqueeCancelKey({ key: 'Escape', isComposing: true }), false);
+  assert.equal(CanvasMarquee.isMarqueeCancelKey({ key: 'Escape', keyCode: 229 }), false);
+  assert.equal(CanvasMarquee.isMarqueeCancelKey({ key: 'Enter' }), false);
+
+  const layer = makeFakeNode('div', { id: 'egd-canvas-layer' });
+  const c1 = makeFakeNode('div', { id: 'c1', class: 'egd-canvas-card egd-entity-selected' });
+  const c2 = makeFakeNode('div', { id: 'c2', class: 'egd-canvas-card egd-entity-selected egd-entity-active' });
+  const s1 = makeFakeNode('div', { id: 's1', class: 'egd-canvas-shape egd-entity-selected' });
+  for (const n of [c1, c2, s1]) layer.appendChild(n);
+  const doc = {
+    querySelectorAll: (sel) => layer.querySelectorAll(sel),
+    querySelector: (sel) => layer.querySelector(sel),
+    getElementById: (id) => [c1, c2, s1].find(n => n.id === id) || null,
+  };
+
+  const snap = CanvasMarquee.snapshotMarqueeSelection(doc, 'c2');
+  assert.deepEqual(snap.entities.map(n => n.id), ['c1', 'c2', 's1']);
+  assert.equal(snap.active?.id, 'c2');
+
+  // If a previously selected node disconnects before restore, it is dropped safely.
+  c2.remove();
+  const restored = CanvasMarquee.restoreMarqueeSelectionSnapshot(snap);
+  assert.deepEqual(restored.entities.map(n => n.id), ['c1', 's1']);
+  assert.equal(restored.active?.id, 'c1');
+});
+
+test('production marquee selects live shapes with cards and cancels cleanly on Escape restoring previous selection', () => {
+  const start = surfaceJs.indexOf('    const beginCanvasPan = (ev) => {');
+  const end = surfaceJs.indexOf('\n    // Global wheel capture:', start);
+  assert.ok(start > 0 && end > start, 'viewport pointer block must be locatable');
+  const block = surfaceJs.slice(start, end);
+
+  const viewport = makeFakeNode('div', { id: 'egd-canvas-viewport' });
+  const layer = makeFakeNode('div', { id: 'egd-canvas-layer' });
+  viewport.appendChild(layer);
+
+  const card1 = makeFakeNode('div', { id: 'card-1', class: 'egd-canvas-card', rect: { left: 100, top: 100, right: 260, bottom: 220, width: 160, height: 120 } });
+  const card2 = makeFakeNode('div', { id: 'card-2', class: 'egd-canvas-card', rect: { left: 300, top: 100, right: 460, bottom: 220, width: 160, height: 120 } });
+  const shape1 = makeFakeNode('div', { id: 'egd-shape-1', class: 'egd-canvas-shape egd-canvas-shape-rect', rect: { left: 500, top: 110, right: 620, bottom: 210, width: 120, height: 100 } });
+  const card3 = makeFakeNode('div', { id: 'card-3', class: 'egd-canvas-card', rect: { left: 720, top: 100, right: 880, bottom: 220, width: 160, height: 120 } });
+  const allNodes = [card1, card2, shape1, card3];
+  for (const n of allNodes) layer.appendChild(n);
+
+  const marquee = makeFakeNode('div', { id: 'egd-selection-marquee', style: { display: 'none' } });
+  const winListeners = new Map();
+  const win = {
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    fire(type, ev = {}) {
+      const event = {
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; },
+        ...ev,
+      };
+      for (const fn of winListeners.get(type) || []) fn(event);
+      return event;
+    },
+  };
+  const doc = {
+    documentElement: { dataset: {} },
+    querySelectorAll: (sel) => layer.querySelectorAll(sel),
+    querySelector: (sel) => layer.querySelector(sel),
+    getElementById: (id) => allNodes.find(n => n.id === id) || null,
+  };
+
+  const state = {
+    activeTool: 'select',
+    panModifier: false,
+    panTarget: { x: 0, y: 0 },
+    zoomTarget: 1,
+    activeEntityId: null,
+    codex: { boardDrawUi: true },
+    expandCanvasSelection: (hits) => hits,
+  };
+
+  const selectedLog = [];
+  const setSelectedEntities = (entities, active) => {
+    for (const n of allNodes) n.classList.remove('egd-entity-selected', 'egd-entity-active');
+    for (const e of entities) e.classList.add('egd-entity-selected');
+    const resolvedActive = active && entities.includes(active) ? active : (entities[0] || null);
+    if (resolvedActive) resolvedActive.classList.add('egd-entity-active');
+    state.activeEntityId = resolvedActive?.id || null;
+    selectedLog.push({ ids: entities.map(e => e.id), activeId: state.activeEntityId });
+  };
+  const setActiveEntity = (entity) => {
+    for (const n of allNodes) n.classList.remove('egd-entity-selected', 'egd-entity-active');
+    if (entity) {
+      entity.classList.add('egd-entity-selected', 'egd-entity-active');
+      state.activeEntityId = entity.id;
+    } else {
+      state.activeEntityId = null;
+    }
+  };
+
+  const deps = {
+    viewport,
+    layer,
+    marquee,
+    window: win,
+    document: doc,
+    state,
+    ChromeUtils: { importESModule: () => CanvasMarquee },
+    SurfaceState: { CANVAS_PATH_MAX_POINTS: 500, simplifyCanvasPath: (pts) => pts },
+    DOCK_ANNOTATION_SELECTOR: '.egd-canvas-shape, .egd-memo-card',
+    dockAnnotationsHidden: () => false,
+    isCardFullscreen: () => false,
+    syncPanModeCursor: () => {},
+    scheduleAnimate: () => {},
+    finishCanvasLabelEdits: () => false,
+    setActiveEntity,
+    setSelectedEntities,
+    boardDrawBegins: () => false,
+    activeToolIsShape: () => false,
+    shapeTypeForTool: () => 'rect',
+    viewportToCanvasPoint: (x, y) => ({ x, y }),
+    createCanvasShape: () => makeFakeNode('div', { id: 'new-shape', class: 'egd-canvas-shape' }),
+    beginCanvasLabelEdit: () => {},
+    updateCanvasPathGeometry: () => {},
+    updateCanvasShapeGeometry: () => {},
+    markAgendaDirty: () => {},
+  };
+
+  new Function(...Object.keys(deps), block)(...Object.values(deps));
+
+  // 1) Marquee drag across card-1, card-2, and live shape egd-shape-1 selects all three!
+  viewport.fire('mousedown', { target: viewport, button: 0, clientX: 80, clientY: 80 });
+  win.fire('mousemove', { clientX: 640, clientY: 250 });
+  win.fire('mouseup', {});
+  assert.deepEqual(selectedLog.at(-1), { ids: ['card-1', 'card-2', 'egd-shape-1'], activeId: 'card-1' });
+  assert.equal(shape1.classList.contains('egd-entity-selected'), true, 'live shape is selected by marquee');
+
+  // 2) Set a specific prior selection (card-2 active + egd-shape-1 selected), start a new marquee over card-3, and cancel with Escape!
+  setSelectedEntities([card2, shape1], card2);
+  viewport.fire('mousedown', { target: viewport, button: 0, clientX: 700, clientY: 80 });
+  assert.equal(marquee.style.display, 'block', 'marquee is active');
+  assert.equal(state.activeEntityId, null, 'active selection cleared while dragging marquee');
+  win.fire('mousemove', { clientX: 900, clientY: 250 });
+
+  // IME-composing Escape must not cancel the marquee.
+  const composingEsc = win.fire('keydown', { key: 'Escape', isComposing: true });
+  assert.equal(composingEsc.defaultPrevented, false);
+  assert.equal(marquee.style.display, 'block', 'composing Escape keeps marquee open');
+
+  // Real Escape cancels the marquee and restores previous selection (card-2 active + egd-shape-1 selected).
+  const escEv = win.fire('keydown', { key: 'Escape' });
+  assert.equal(escEv.defaultPrevented, true, 'Escape consumes event while cancelling marquee');
+  assert.equal(escEv.propagationStopped, true, 'Escape stops propagation while cancelling marquee');
+  assert.equal(marquee.style.display, 'none', 'Escape hides marquee box');
+  assert.deepEqual(selectedLog.at(-1), { ids: ['card-2', 'egd-shape-1'], activeId: 'card-2' });
+  assert.equal(card2.classList.contains('egd-entity-selected'), true);
+  assert.equal(card2.classList.contains('egd-entity-active'), true);
+  assert.equal(shape1.classList.contains('egd-entity-selected'), true);
+  assert.equal(card3.classList.contains('egd-entity-selected'), false);
+
+  // Subsequent mousemove and mouseup after Escape cancel must NOT re-open or re-select card-3.
+  const logLenAfterCancel = selectedLog.length;
+  win.fire('mousemove', { clientX: 920, clientY: 260 });
+  win.fire('mouseup', {});
+  assert.equal(marquee.style.display, 'none');
+  assert.equal(selectedLog.length, logLenAfterCancel, 'mouseup after Esc cancel does not commit marquee');
+  assert.equal(card3.classList.contains('egd-entity-selected'), false);
+
+  // Escape when NO marquee is active must not preventDefault or alter selection.
+  const idleEsc = win.fire('keydown', { key: 'Escape' });
+  assert.equal(idleEsc.defaultPrevented, false);
+  assert.equal(selectedLog.length, logLenAfterCancel);
+});
+
+// =========================================================================
+// 6. Card Chrome Layer (P1) data-card-id lookup & board-region contextmenu
+// =========================================================================
+
+test('P1 card chrome layer resolves cards via data-card-id for group drag, preserves selection, ignores chrome buttons, and board-region header avoids placement menu overlap', () => {
+  const fnStart = surfaceJs.indexOf('  function installCanvasPlacementOps(');
+  const fnEnd = surfaceJs.indexOf('\n  }', fnStart) + 4;
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnSrc = surfaceJs.slice(fnStart, fnEnd);
+
+  const root = makeFakeNode('root');
+  const viewport = makeFakeNode('div', { id: 'egd-canvas-viewport' });
+  const layer = makeFakeNode('div', { id: 'egd-canvas-layer' });
+  const chromeLayer = makeFakeNode('div', { id: 'egd-card-chrome-layer' });
+
+  const regionMenuBtn = makeFakeNode('button', { type: 'button', class: 'egd-board-region-menu-button' });
+  const regionHead = makeFakeNode('div', { class: 'egd-board-region-head' }, regionMenuBtn);
+  const region = makeFakeNode('section', { id: 'egd-board-region-1', class: 'egd-board-region' }, regionHead);
+  layer.appendChild(region);
+  viewport.appendChild(layer);
+  root.appendChild(viewport);
+  root.appendChild(chromeLayer);
+
+  const poses = new Map();
+  const makeCard = (id, x, y) => {
+    const header = makeFakeNode('div', { class: 'egd-card-header' });
+    const card = makeFakeNode('div', { id, class: 'egd-canvas-card egd-memo-card egd-entity-selected' }, header);
+    layer.appendChild(card);
+    poses.set(id, { x, y, width: 240, height: 180 });
+    return { card, header };
+  };
+  const a = makeCard('card-a', 100, 100);
+  const b = makeCard('card-b', 400, 100);
+  const c = makeCard('card-c', 700, 100);
+
+  // Build P1 Layer 2 chrome item OUTSIDE #egd-canvas-layer linked ONLY via data-card-id.
+  const chromeTitle = makeFakeNode('span', { class: 'egd-card-chrome-title' });
+  const chromeCloseBtn = makeFakeNode('button', { type: 'button', class: 'egd-card-chrome-btn' });
+  const chromeBar = makeFakeNode('div', { class: 'egd-card-chrome-bar' }, chromeTitle, chromeCloseBtn);
+  const chromeItemA = makeFakeNode('div', {
+    class: 'egd-card-chrome-item',
+    'data-card-id': 'card-a',
+  }, chromeBar);
+  chromeLayer.appendChild(chromeItemA);
+
+  // Pure P1 resolveCardFromChromeTarget verification using getAttribute('data-card-id') (without dataset.cardId) and dataset.cardId.
+  const allCards = [a.card, b.card, c.card];
+  const doc = {
+    documentElement: root,
+    activeElement: null,
+    getElementById: (id) => allCards.find(n => n.id === id) || null,
+    querySelectorAll: (sel) => layer.querySelectorAll(sel),
+  };
+  const titleHit = CardChromeLayer.resolveCardFromChromeTarget(chromeTitle, doc);
+  assert.equal(titleHit?.card, a.card, 'resolveCardFromChromeTarget resolves card-a via data-card-id attribute');
+  assert.equal(titleHit?.isDragHandle, true, 'chrome title inside chrome bar is a drag handle');
+  assert.equal(titleHit?.isButton, false);
+
+  const btnHit = CardChromeLayer.resolveCardFromChromeTarget(chromeCloseBtn, doc);
+  assert.equal(btnHit?.card, a.card, 'chrome button still resolves owning card via data-card-id');
+  assert.equal(btnHit?.isDragHandle, false, 'chrome action button is NOT a drag handle');
+  assert.equal(btnHit?.isButton, true);
+
+  // Also test dataset.cardId lookup path.
+  const chromeTitleB = makeFakeNode('span', { class: 'egd-card-chrome-title' });
+  const chromeBarB = makeFakeNode('div', { class: 'egd-card-chrome-bar' }, chromeTitleB);
+  const chromeItemB = makeFakeNode('div', {
+    class: 'egd-card-chrome-item',
+    data: { cardId: 'card-b' },
+  }, chromeBarB);
+  chromeLayer.appendChild(chromeItemB);
+  assert.equal(CardChromeLayer.resolveCardFromChromeTarget(chromeTitleB, doc)?.card, b.card, 'dataset.cardId resolves card-b');
+
+  // Install production installCanvasPlacementOps with P1 cardChromeLayerOn + cardChromeLayerModule active.
+  const observers = [];
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.target = null; observers.push(this); }
+    observe(target) { this.target = target; }
+    disconnect() { this.target = null; }
+    takeRecords() { return []; }
+    trigger() { if (this.target) this.cb([{ target: this.target }]); }
+  }
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      winListeners.set(type, list.filter(f => f !== fn));
+    },
+    fire(type, ev = {}) {
+      for (const fn of winListeners.get(type) || []) {
+        fn({ preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, ...ev });
+      }
+    },
+    getComputedStyle: () => ({ minWidth: '320px', minHeight: '250px' }),
+    requestAnimationFrame: () => 1,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  };
+
+  const state = {
+    boards: { projections: {} },
+    canvasGroups: [],
+    canvasSnapEnabled: false,
+    pan: { x: 0, y: 0 },
+    zoom: 1,
+    panTarget: { x: 0, y: 0 },
+    zoomTarget: 1,
+    panModifier: false,
+    activeEntityId: 'card-a',
+  };
+
+  const dirty = [];
+  const install = new Function(
+    'el', 'document', 'window', 'state', 'CanvasLayout', 'ChromeUtils', 'MutationObserver',
+    'registerEscapeLayer', 'isCardFullscreen', 'cardLabelForViewportRail', 'markAgendaDirty',
+    'scheduleDeskSessionSave', 'boardNotice', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
+    'viewportToCanvasPoint', 'safeViewportRect', 'canvasZoom', 'parsePxNumber', 'ViewportExtras', 'SurfaceKeys',
+    'cardChromeLayerOn', 'cardChromeLayerModule',
+    `${fnSrc}\nreturn installCanvasPlacementOps;`
+  )(
+    makeFakeNode, doc, win, state, CanvasLayout,
+    { importESModule: () => CanvasMarquee },
+    FakeMutationObserver,
+    () => {}, () => false, n => n.id, (reason, node) => dirty.push([reason, node?.id]),
+    () => {}, () => {},
+    n => ({ ...poses.get(n.id) }),
+    (n, next) => { poses.set(n.id, { ...poses.get(n.id), ...next }); },
+    (x, y) => ({ x, y }),
+    () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    () => 1,
+    (v, fallback) => Number.parseFloat(v) || fallback,
+    { snapToggleView: () => ({ menuLabel: '맞춤 끄기', menuTitle: '맞춤' }) },
+    { windowHeaderKeyAction: () => null },
+    () => true,
+    CardChromeLayer
+  );
+
+  install(viewport, layer);
+
+  // 1) Pressing a chrome action button must NOT start a move gesture.
+  const obsCountBeforeBtn = observers.length;
+  win.fire('pointerdown', { target: chromeCloseBtn, button: 0, isPrimary: true, pointerId: 1, clientX: 200, clientY: 90 });
+  assert.equal(observers.find(o => o.target === a.card), undefined, 'chrome action button does not start move gesture');
+  assert.equal(observers.length, obsCountBeforeBtn);
+
+  // 2) Dragging from chromeTitle (outside #egd-canvas-layer, linked via data-card-id) moves all 3 marquee-selected cards together!
+  win.fire('pointerdown', { target: chromeTitle, button: 0, isPrimary: true, pointerId: 2, clientX: 140, clientY: 90 });
+  // Simulate card activation clearing sibling selections before bubble window mousedown restores them via cardOf(chromeTitle) -> data-card-id:
+  b.card.classList.remove('egd-entity-selected');
+  c.card.classList.remove('egd-entity-selected');
+  win.fire('mousedown', { target: chromeTitle, button: 0 });
+  assert.equal(b.card.classList.contains('egd-entity-selected'), true, 'chrome-bar group drag keeps card-b selected via data-card-id cardOf');
+  assert.equal(c.card.classList.contains('egd-entity-selected'), true, 'chrome-bar group drag keeps card-c selected via data-card-id cardOf');
+
+  poses.set('card-a', { ...poses.get('card-a'), x: 180, y: 160 });
+  const gestureObs = observers.find(o => o.target === a.card);
+  assert.ok(gestureObs, 'gesture observer watches card-a resolved from chrome element data-card-id');
+  gestureObs.trigger();
+  assert.deepEqual({ x: poses.get('card-b').x, y: poses.get('card-b').y }, { x: 480, y: 160 }, 'card-b moves with chrome-bar drag of card-a');
+  assert.deepEqual({ x: poses.get('card-c').x, y: poses.get('card-c').y }, { x: 780, y: 160 }, 'card-c moves with chrome-bar drag of card-a');
+  win.fire('pointerup', { button: 0, pointerId: 2 });
+  assert.equal(dirty.some(([reason, id]) => reason === 'move-group-member' && id === 'card-b'), true);
+  assert.equal(dirty.some(([reason, id]) => reason === 'move-group-member' && id === 'card-c'), true);
+
+  // 3) Board-region header / menu-button right-click does NOT overlap with placement menu; empty board-region right-click without selection also does not open it.
+  viewport.fire('contextmenu', { target: regionHead, clientX: 150, clientY: 60 });
+  assert.equal(root.children.find(n => n.id === 'egd-placement-menu'), undefined, 'board-region header does not open placement menu');
+  viewport.fire('contextmenu', { target: regionMenuBtn, clientX: 180, clientY: 60 });
+  assert.equal(root.children.find(n => n.id === 'egd-placement-menu'), undefined, 'board-region menu button does not open placement menu');
+
+  // Clear selection -> right-clicking empty board-region must NOT open placement menu.
+  for (const card of allCards) card.classList.remove('egd-entity-selected');
+  viewport.fire('contextmenu', { target: region, clientX: 200, clientY: 200 });
+  assert.equal(root.children.find(n => n.id === 'egd-placement-menu'), undefined, 'empty board-region without selection does not open placement menu');
 });

@@ -56074,6 +56074,22 @@
     let pan = null;
     let marqueeSel = null;
     let shapeDraw = null;
+    const cancelActiveMarquee = ({ restore = false } = {}) => { // 임시 이름
+      if (!marqueeSel) return false;
+      const prevSelection = marqueeSel.prevSelection || null;
+      marqueeSel = null;
+      marquee.style.display = 'none';
+      if (restore && prevSelection) {
+        const restored = canvasMarquee?.restoreMarqueeSelectionSnapshot
+          ? canvasMarquee.restoreMarqueeSelectionSnapshot(prevSelection)
+          : {
+            entities: (prevSelection.entities || []).filter((n) => n && n.isConnected !== false),
+            active: prevSelection.active && prevSelection.active.isConnected !== false ? prevSelection.active : null,
+          };
+        setSelectedEntities(restored.entities, restored.active);
+      }
+      return true;
+    };
     viewport.addEventListener('mousedown', (ev) => {
       if (
         ev.target?.closest?.('.egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-node, .egd-brief-spatial-port')
@@ -56150,8 +56166,15 @@
         return;
       }
       if (canvasAction !== 'marquee') return;
+      const prevSelection = canvasMarquee?.snapshotMarqueeSelection
+        ? canvasMarquee.snapshotMarqueeSelection(document, state.activeEntityId)
+        : {
+          entities: Array.from(document.querySelectorAll('.egd-entity-selected')),
+          active: (state.activeEntityId && document.getElementById?.(state.activeEntityId))
+            || document.querySelector?.('.egd-entity-active') || null,
+        };
       setActiveEntity(null);
-      marqueeSel = { x: ev.clientX, y: ev.clientY, lastX: ev.clientX, lastY: ev.clientY };
+      marqueeSel = { x: ev.clientX, y: ev.clientY, lastX: ev.clientX, lastY: ev.clientY, prevSelection };
       marquee.style.display = 'block';
       marquee.style.left = ev.clientX + 'px';
       marquee.style.top = ev.clientY + 'px';
@@ -56255,6 +56278,16 @@
       }
       marqueeSel = null;
     });
+    window.addEventListener('keydown', (ev) => {
+      if (!marqueeSel) return;
+      const isCancel = canvasMarquee?.isMarqueeCancelKey
+        ? canvasMarquee.isMarqueeCancelKey(ev)
+        : (ev.key === 'Escape' && ev.isComposing !== true && ev.keyCode !== 229 && ev.which !== 229);
+      if (!isCancel) return;
+      cancelActiveMarquee({ restore: true });
+      ev.preventDefault();
+      ev.stopPropagation();
+    }, true);
 
     // Global wheel capture:
     // - gesture start on active card body: native page scroll for that session
