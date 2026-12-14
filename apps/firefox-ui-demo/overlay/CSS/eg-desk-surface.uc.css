@@ -39731,4 +39731,68 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-CHROMELAYER-END */
 
+/* EGD-DESIGN-V9-RECBUTTON-BEGIN */
+/* Lane P6a (임시 이름: EGD-DESIGN-V9-RECBUTTON, .egd-recording-hud-btn): Desk HUD (Layer 3, screen-fixed) screen recording button & elapsed indicator. Token-only, scoped to :root.egd-design-virtual, hidden when EGDESK_SCREEN_RECORDING is off. */
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  margin-right: 4px;
+  border-radius: var(--egd-radius-md);
+  border: 1px solid var(--egd-outline);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-sm);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn[hidden] {
+  display: none;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn:hover:not(:disabled) {
+  background: var(--egd-hover);
+  border-color: var(--egd-line-strong);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn:disabled {
+  color: var(--egd-on-surface-variant);
+  border-color: var(--egd-outline-variant);
+  cursor: default;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--egd-danger);
+  flex-shrink: 0;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn[data-recording="true"] {
+  background: var(--egd-danger-bg);
+  border-color: var(--egd-danger-line);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-btn[data-recording="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--egd-danger) 14%, var(--egd-surface-elevated));
+  border-color: var(--egd-danger);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-elapsed {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--egd-danger-ink);
+  padding-left: 2px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-recording-hud-elapsed[hidden] {
+  display: none;
+}
+/* EGD-DESIGN-V9-RECBUTTON-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

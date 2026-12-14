@@ -432,8 +432,9 @@ test('2. 3-layer principle is fixed in VIEWPORT_LAYOUT_INTERACTION_MODEL.md and 
   const j = surfaceCss.indexOf(end);
   const vEnd = surfaceCss.indexOf(virtualEnd);
   assert.ok(i > 0 && j > i, 'EGD-DESIGN-V9-CHROMELAYER CSS block markers must exist');
-  assert.ok(j < vEnd, 'block stays right before EGD-DESIGN-VIRTUAL-END');
-  assert.equal(surfaceCss.slice(j + end.length, vEnd).trim(), '', 'block sits immediately before EGD-DESIGN-VIRTUAL-END');
+  assert.ok(j < vEnd, 'block stays before EGD-DESIGN-VIRTUAL-END');
+  // Round 20261215 (Main): several lanes add V9 blocks before the look end, so CHROMELAYER is followed only by other V9 marked blocks.
+  assert.equal(surfaceCss.slice(j + end.length, vEnd).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'only V9 marked blocks sit between CHROMELAYER and EGD-DESIGN-VIRTUAL-END');
   const block = surfaceCss.slice(i, j + end.length);
   const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(bare, /#[0-9a-fA-F]{3,8}\b/, 'no raw #hex in V9-CHROMELAYER CSS');

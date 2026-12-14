@@ -693,7 +693,8 @@ const handlePresenceMirrorHttp = createPresenceMirrorHttpHandler({ mirror: prese
 // Whose task a conversation's run is (another member's presence alias, told by the window; memory only). Same flag, default off.
 const runRequesters = createRunRequesters({ presence: presenceMirror })
 // Screen recording v1 (round d, L37; temporary flag name EGDESK_SCREEN_RECORDING, read inside the module, default off): control line for the window's recorder. See helper/egdesk-screen-recording.mjs.
-const screenRecording = createScreenRecordingService({ broadcast: event => broadcast(event), dataDir, port: BRIDGE_PORT })
+// Lane P6a: emitSessionEvent broadcasts { type:'recording', state:'started'|'stopped', id, startedAtMs, dir } over SSE.
+const screenRecording = createScreenRecordingService({ broadcast: event => broadcast(event), emitSessionEvent: event => broadcast(event), dataDir, port: BRIDGE_PORT })
 // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off): recording-synchronized timeline writer.
 recordingTimeline = createRecordingTimelineService({ env: process.env, port: BRIDGE_PORT })
 decisionCallLog?.onCall?.((key, row) => recordingTimeline.onDecisionCall(key, row))
@@ -2047,6 +2048,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_BOARD_CHAT_RESTORE) ? { boardChatRestore: true } : {}),
         // Round m (L162): the screen sends its summary only while this is listed (EGDESK_SCREEN_MAP=on, default off).
         ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
+        // Lane P6a (임시 이름: screenRecording): EGDESK_SCREEN_RECORDING=on 일 때만 데스크 HUD 녹화 버튼을 표시 (기본 꺼짐).
+        ...(process.env.EGDESK_SCREEN_RECORDING === 'on' ? { screenRecording: true } : {}),
         // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
         ...(process.env.EGDESK_DESIGN_QUIET_EMPTY === 'on' ? { designQuietEmpty: true } : {}),
         // Flag EGDESK_LONG_WAIT_LINE (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled, round p lane LONGWAIT): after 10 seconds of waiting a File or Terminal card shows the facts it knows and the elapsed time.
