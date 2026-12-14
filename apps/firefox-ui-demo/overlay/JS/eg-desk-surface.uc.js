@@ -134,34 +134,91 @@
   console.warn(TAG, 'loaded, readyState =', document.readyState);
 
   // Screen recording v1 (round d, L37; temporary names; bridge flag EGDESK_SCREEN_RECORDING, default off). Nothing here runs until the
-  // bridge sends a 'recording.command' start; the recorder module is imported then, not at load. See EGDeskScreenRecorder.sys.mjs.
+  // bridge sends a 'recording.command' start or advertises capabilities.screenRecording; modules are imported lazily. See EGDeskScreenRecorder.sys.mjs,
+  // EGDeskRecordingMask.sys.mjs, and EGDeskRecordingHud.sys.mjs (Lane P6a).
   let screenRecorder = null;
+  let screenRecordingMaskProducer = null; // 임시 이름 (Lane P6a)
+  let screenRecordingHud = null; // 임시 이름 (Lane P6a)
+  let screenRecordingRailTarget = null; // 임시 이름 (Lane P6a)
+  const recordingRectOf = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
+  const recordingInWindow = (r) => r.width > 0 && r.height > 0 && r.left < window.innerWidth && r.top < window.innerHeight && r.left + r.width > 0 && r.top + r.height > 0;
+  function recordingMaskFrames() {
+    ensureBrowserAgentActor();
+    const out = [];
+    for (const card of document.querySelectorAll('.egd-browser-card')) {
+      const browser = card._xulBrowser;
+      if (!browser?.isConnected) continue;
+      const rect = recordingRectOf(browser);
+      if (!recordingInWindow(rect)) continue;
+      let cover = null;
+      if (card.dataset?.codexRole === 'auth') cover = 'signin';
+      else if (browser.browsingContext?.originAttributes?.privateBrowsingId > 0) cover = 'private';
+      else if (browser.fullZoom !== undefined && browser.fullZoom !== 1) cover = 'zoom';
+      out.push({ id: card.id, rect, cover, query: () => browser.browsingContext.currentWindowGlobal.getActor(BROWSER_AGENT_ACTOR_NAME).sendQuery('screenshotMask', {}) });
+    }
+    return out;
+  }
+  const recordingChromeCovers = () => Array.from(document.querySelectorAll('input[type="password"], [data-sensitive], [data-private]'), recordingRectOf).filter(recordingInWindow);
+  const recordingReportPost = (body) => fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  function recordingMaskProducer() {
+    if (screenRecordingMaskProducer) return screenRecordingMaskProducer;
+    const MaskMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingMask.sys.mjs');
+    screenRecordingMaskProducer = MaskMod.createRecordingMaskProducer({
+      window,
+      frames: recordingMaskFrames,
+      chromeCovers: recordingChromeCovers,
+      report: recordingReportPost,
+    });
+    window.addEventListener('unload', () => { try { screenRecordingMaskProducer?.stop(); } catch {} }, { once: true });
+    return screenRecordingMaskProducer;
+  }
+  function recordingHud() {
+    if (screenRecordingHud) return screenRecordingHud;
+    const HudMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingHud.sys.mjs');
+    screenRecordingHud = HudMod.createRecordingHudController({
+      window,
+      document,
+      requestUrl: (path) => bridgeUrl(`http://127.0.0.1:39218${path}`),
+      fetch: window.fetch.bind(window),
+      notify: (message) => { try { boardNotice(message); } catch {} },
+    });
+    if (screenRecordingRailTarget) screenRecordingHud.mount(screenRecordingRailTarget);
+    window.addEventListener('unload', () => { try { screenRecordingHud?.destroy(); } catch {} }, { once: true });
+    return screenRecordingHud;
+  }
+  function mountScreenRecordingHudTrigger(target) {
+    screenRecordingRailTarget = target;
+    if (screenRecordingHud && target) screenRecordingHud.mount(target);
+  }
+  function bridgeScreenRecordingField(bridgeState) {
+    const on = bridgeState?.capabilities?.screenRecording === true;
+    try {
+      if (on) {
+        const hud = recordingHud();
+        if (screenRecordingRailTarget) hud.mount(screenRecordingRailTarget);
+        hud.setEnabled(true);
+      } else if (screenRecordingHud) {
+        screenRecordingHud.setEnabled(false);
+      }
+    } catch {}
+    return {};
+  }
+  function handleRecordingSessionEvent(event) {
+    if (!document.getElementById('egd-canvas-layer')) return;
+    try {
+      if (event?.state === 'stopped') screenRecordingMaskProducer?.stop();
+      recordingHud().onSessionEvent(event);
+    } catch (error) { console.warn(TAG, 'screen recording session event failed', error); }
+  }
   function screenRecording() {
     if (screenRecorder) return screenRecorder;
     const Recorder = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenRecorder.sys.mjs');
-    const rectOf = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
-    const inWindow = (r) => r.width > 0 && r.height > 0 && r.left < window.innerWidth && r.top < window.innerHeight && r.left + r.width > 0 && r.top + r.height > 0;
     screenRecorder = Recorder.createScreenRecorder({
       window, document, IOUtils, MediaRecorder: window.MediaRecorder, crypto: window.crypto,
       capture: (rect, scale) => window.browsingContext.currentWindowGlobal.drawSnapshot(new window.DOMRect(rect.x, rect.y, rect.width, rect.height), scale, 'white'),
-      frames: () => {
-        ensureBrowserAgentActor();
-        const out = [];
-        for (const card of document.querySelectorAll('.egd-browser-card')) {
-          const browser = card._xulBrowser;
-          if (!browser?.isConnected) continue;
-          const rect = rectOf(browser);
-          if (!inWindow(rect)) continue;
-          let cover = null;
-          if (card.dataset?.codexRole === 'auth') cover = 'signin';
-          else if (browser.browsingContext?.originAttributes?.privateBrowsingId > 0) cover = 'private';
-          else if (browser.fullZoom !== undefined && browser.fullZoom !== 1) cover = 'zoom';
-          out.push({ id: card.id, rect, cover, query: () => browser.browsingContext.currentWindowGlobal.getActor(BROWSER_AGENT_ACTOR_NAME).sendQuery('screenshotMask', {}) });
-        }
-        return out;
-      },
-      chromeCovers: () => Array.from(document.querySelectorAll('input[type="password"], [data-sensitive], [data-private]'), rectOf).filter(inWindow),
-      report: (body) => fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      frames: recordingMaskFrames,
+      chromeCovers: recordingChromeCovers,
+      report: recordingReportPost,
       runtime: () => {
         const info = globalThis.Services?.appinfo;
         return { app: 'EG-Desk', appVersion: info?.version ?? null, platform: info?.OS ?? null, pid: info?.processID ?? null,
@@ -178,11 +235,15 @@
     try {
       if (event.command === 'locate') {
         // Window-set capture (the bridge runs the ScreenCaptureKit tool): the bridge needs this Firefox process id; only windows of this process are recorded. The geometry is informational.
-        const g = { screenX: window.screenX, screenY: window.screenY, outerWidth: window.outerWidth, outerHeight: window.outerHeight, dpr: window.devicePixelRatio,
+        const g = { screenX: window.screenX, screenY: window.screenY, mozInnerScreenX: window.mozInnerScreenX, mozInnerScreenY: window.mozInnerScreenY, outerWidth: window.outerWidth, outerHeight: window.outerHeight, innerWidth: window.innerWidth, innerHeight: window.innerHeight, dpr: window.devicePixelRatio,
           screen: { left: window.screen.left, top: window.screen.top, width: window.screen.width, height: window.screen.height } };
-        await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'located', geometry: g, pid: globalThis.Services?.appinfo?.processID ?? null }) });
+        let initialMask = null;
+        try { initialMask = await recordingMaskProducer().collectInitialMask(); } catch { initialMask = { boxes: [], fallback: true, reason: 'initial-mask-failed' }; }
+        await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'located', geometry: g, pid: globalThis.Services?.appinfo?.processID ?? null, initialMask }) });
       } else if (event.command === 'indicator') {
         ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenRecorder.sys.mjs').setRecordingDot(document, event.on === true);
+        if (event.on === true) recordingMaskProducer().start({ id: event.id, display: event.display ?? null, fps: event.fps });
+        else screenRecordingMaskProducer?.stop();
       } else if (event.command === 'start') {
         const result = await screenRecording().start(event);
         if (!result.ok && result.reason !== 'exists') await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'failed', reason: result.reason }) });
@@ -17148,6 +17209,7 @@
       el('button', { class: 'egd-rail-icon egd-rail-notice-btn', title: '알림', 'aria-label': '알림', hidden: true, disabled: 'true' }, deskIcon('alert')),
       buildResourceGadget(),
     );
+    if (typeof mountScreenRecordingHudTrigger === 'function') mountScreenRecordingHudTrigger(right); // Lane P6a (임시 이름, EGDESK_SCREEN_RECORDING 기본 꺼짐)
     if (typeof unifiedDebugMountRailTrigger === 'function') unifiedDebugMountRailTrigger(right); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
 
     rail.appendChild(left);
@@ -36241,6 +36303,9 @@
         case 'recording.command':
           void handleRecordingCommand(event);
           return;
+        case 'recording':
+          handleRecordingSessionEvent(event);
+          return;
         // CU-01: the computer control policy or its check changed.
         case 'computer.control':
           update({ computerControl: ChatState.normalizeComputerControl(event.computerControl) });
@@ -36464,6 +36529,7 @@
           ...bridgeStructHeaderOneField(bridgeState),
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
+          ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
         });
         syncPristineDefaultRoomTitle();
         portableBridgeObserved(bridgeState);
@@ -39277,6 +39343,7 @@
           ...bridgeStructHeaderOneField(bridgeState),
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
+          ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
           });
           syncPristineDefaultRoomTitle();
           portableBridgeObserved(bridgeState);

@@ -33,6 +33,18 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const WINDOW_CAPTURE = Object.freeze({ recorder: process.env.EGDESK_SCREEN_RECORDER_BIN || path.join(HERE, '..', '.tmp', 'bin', 'egdesk-screen-recorder'), defaultFps: 5, maxFps: 30, minScale: 0.1, maxScale: 2, startupMs: 12000, quitMs: 10000, intMs: 4000 })
 export const DEFAULT_SOURCE = 'egdesk-windows'
 const LABEL = /^[\p{L}\p{N} ._:/#()+-]{0,120}$/u
+const FALLBACK_COVER_PT = 32768 // 임시 이름 (Lane P6a)
+
+/** Shared recording session broadcast payload (Lane P6a; P6b camera & P6c step log attach to this). */
+export function buildRecordingSessionEvent(state, rec, dir) {
+  return {
+    type: 'recording',
+    state,
+    id: rec.id,
+    startedAtMs: Math.trunc(rec.startedMs),
+    dir,
+  }
+}
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -121,7 +133,7 @@ function execFileJson(bin, args, timeout) {
  * createScreenRecordingService({ enabled, broadcast, dataDir, now?, verify?, setTimer?, clearTimer?, pid? })
  * -> { start(options), stop(), report(body), snapshot(), handle(req, res, url) }
  */
-export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs } = {}) {
+export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
@@ -131,9 +143,25 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const timer = setTimer(() => { rec.waiters[key] = null; resolve(null) }, ms)
     rec.waiters[key] = value => { clearTimer(timer); rec.waiters[key] = null; resolve(value) }
   })
-  const publicOf = rec => rec && ({ id: rec.id, label: rec.label, state: rec.state, requestedAt: rec.requestedAt, file: path.join(dir, rec.fileName || `${rec.id}.webm`), source: rec.source, sidecar: path.join(dir, `${rec.id}.json`),
+  const publicOf = rec => rec && ({ id: rec.id, label: rec.label, state: rec.state, requestedAt: rec.requestedAt, ...(Number.isFinite(rec.startedMs) ? { startedAtMs: Math.trunc(rec.startedMs) } : {}), file: path.join(dir, rec.fileName || `${rec.id}.webm`), source: rec.source, sidecar: path.join(dir, `${rec.id}.json`),
     ...(rec.info ? { window: rec.info } : {}), ...(rec.verification ? { verification: rec.verification } : {}), ...(rec.error ? { error: rec.error } : {}) })
   const command = (rec, name, extra = {}) => broadcast({ type: 'recording.command', v: 1, provider: 'codex', command: name, id: rec.id, ts: now(), ...extra })
+  // Lane P6a: emit { type:'recording', state:'started'|'stopped', id, startedAtMs, dir } via emitSessionEvent
+  // (wired to broadcast in codex-bridge-server.mjs) so existing recording.command unit tests stay untouched.
+  const emitSession = (rec, state) => {
+    if (typeof emitSessionEvent !== 'function' || !rec) return
+    if (state === 'started') {
+      if (rec.sessionStartedEmitted) return
+      rec.sessionStartedEmitted = true
+    } else if (state === 'stopped') {
+      if (!rec.sessionStartedEmitted || rec.sessionStoppedEmitted) return
+      rec.sessionStoppedEmitted = true
+    } else {
+      return
+    }
+    if (!Number.isFinite(rec.startedMs)) rec.startedMs = now()
+    try { emitSessionEvent(buildRecordingSessionEvent(state, rec, dir)) } catch {}
+  }
 
   async function start(body = {}) {
     if (current && ['starting', 'recording', 'stopping'].includes(current.state)) return { code: 409, body: { status: 'busy', recording: publicOf(current) } }
@@ -232,20 +260,32 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       return fail(422, 'refused', reason)
     }
     rec.state = 'recording'
-    command(rec, 'indicator', { on: true })  // the text-free red dot is in the picture, so nothing records unseen
+    if (where.initialMask && typeof where.initialMask === 'object') {
+      setMask(where.initialMask.boxes, { fallback: where.initialMask.fallback === true, reason: where.initialMask.reason })
+    }
+    command(rec, 'indicator', { on: true, display: rec.recorderInfo?.display ?? null, fps: rec.fps, scale })  // the text-free red dot is in the picture, so nothing records unseen; display/fps start the window mask producer
+    emitSession(rec, 'started')
     await writeSidecar(rec).catch(() => {})
     rec.maxTimer = setTimer(() => { if (rec.state === 'recording') { rec.stopReason = 'max-length'; stopWindows(rec) } }, rec.maxMs + SCREEN_RECORDING_HTTP.graceMs)
     return { code: 200, body: { status: 'recording', recording: publicOf(rec) } }
   }
 
   /** Boxes in display points: [{x, y, width, height}]. Forwarded to the recorder, which paints them black before encoding. */
-  function setMask(boxes) {
+  function setMask(boxes, meta = {}) {
     const rec = current
     if (!rec || rec.state !== 'recording' || !rec.proc || !alive(rec.proc)) return false
     const n = v => typeof v === 'number' && Number.isFinite(v)
-    const list = (Array.isArray(boxes) ? boxes : []).slice(0, 200).filter(b => b && [b.x, b.y, b.width, b.height].every(n)).map(b => ({ x: b.x, y: b.y, w: b.width, h: b.height }))
+    let list = (Array.isArray(boxes) ? boxes : []).slice(0, 200).filter(b => b && [b.x, b.y, b.width, b.height].every(n)).map(b => ({ x: b.x, y: b.y, w: b.width, h: b.height }))
+    const fallback = meta?.fallback === true
+    if (fallback && list.length === 0) {
+      const d = rec.recorderInfo?.display
+      const fw = d && n(d.width) && d.width > 0 ? Math.ceil(d.width) : FALLBACK_COVER_PT
+      const fh = d && n(d.height) && d.height > 0 ? Math.ceil(d.height) : FALLBACK_COVER_PT
+      list = [{ x: 0, y: 0, w: fw, h: fh }]
+    }
     rec.maskRev = (rec.maskRev ?? 0) + 1
-    rec.maskRevisions.push({ revision: rec.maskRev, atMs: now() - rec.startedMs, boxes: list.length }); if (rec.maskRevisions.length > 200) rec.maskRevisions.splice(1, 1)
+    const entry = { revision: rec.maskRev, atMs: now() - rec.startedMs, boxes: list.length, ...(fallback ? { fallback: true, ...(meta?.reason ? { reason: String(meta.reason).slice(0, 60) } : {}) } : {}) }
+    rec.maskRevisions.push(entry); if (rec.maskRevisions.length > 200) rec.maskRevisions.splice(1, 1)
     try { rec.proc.stdin.write(JSON.stringify({ mask: list, rev: rec.maskRev }) + '\n') } catch { return false }
     return true
   }
@@ -282,6 +322,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     } catch {}
     if (rec.verification && rec.verification.ok === false && rec.state === 'finished') rec.state = 'failed', rec.error ||= `verify-${rec.verification.error || 'mismatch'}`
     last = rec
+    emitSession(rec, 'stopped')
   }
 
   async function stop() {
@@ -302,9 +343,9 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   async function report(body) {
     const rec = current
     if (!rec || !body || typeof body !== 'object' || body.id !== rec.id) return false
-    if (body.state === 'started') { rec.state = 'recording'; rec.info = body.info ?? null; rec.waiters.started?.({ state: 'started' }); return true }
-    if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid }); return true }
-    if (body.state === 'mask') return setMask(body.boxes)
+    if (body.state === 'started') { rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true }
+    if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask }); return true }
+    if (body.state === 'mask') return setMask(body.boxes, { fallback: body.fallback === true, reason: body.reason })
     if (body.state === 'failed') { const reason = String(body.reason || 'failed').slice(0, 60); rec.waiters.started?.({ state: 'failed', reason }); rec.waiters.located?.({ failed: reason }); return true }
     if (body.state === 'stopped') {
       if (rec.waiters.stopped) rec.waiters.stopped({ info: body.info })
