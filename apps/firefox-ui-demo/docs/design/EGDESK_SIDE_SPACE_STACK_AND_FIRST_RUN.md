@@ -115,6 +115,7 @@ When the user exits Focus Mode onto the Desk for the first time (clicking `책�
 - **무엇이 바뀌었나** (커밋 `0ce18955`):
   - 선택 pref `egdesk.sideDockWheel`(`SIDE_DOCK_WHEEL_PREF`, `임시 이름(승인 전)`, 기본 꺼짐)이 켜져 있고 `egdesk.deskWheelUnified`(기본 켜짐)도 켜진 동안, `eg-desk-surface.uc.js`의 `fullscreenPaneTakesWheel(card)`가 에이전트 잠금(`data-egd-card-lease="agent"`)이 아닌 사이드 독 고정 카드(`.egd-side-dock-card` 또는 `data-side-dock-pinned="true"`)에도 적용된다.
   - 이에 따라 비활성 사이드 독 카드의 본문·머리줄·크롬 바 위 일반 휠이 캔버스를 팬하지 않고 해당 카드를 스크롤한다. 비활성 브라우저 카드 위의 클릭 가로채기 방패(`.egd-card-body-capture`)에서 발생한 휠은 `deltaMode`를 픽셀로 환산해 `driveBrowserCardScroll(card, { mode: 'by', value })`로 원격 `<browser>` 스크롤을 전달하며, 스택 보기의 카드 바깥 형제 노드인 스택 머리줄(`.egd-side-dock-stack-head`, `.egd-side-dock-stack-item`) 위 휠도 같은 규칙으로 캔버스 팬을 막는다.
+  - `r7fix`(R7-M1, 커밋 `3f5f171d`): 위 `driveBrowserCardScroll` 전달은 `egdesk.sideDockWheel`이 꺼져 있으면 전체화면 창·집중 보기·2분할 칸에서도 하지 않는다. 플래그를 켜지 않은 동작은 옛 경로와 같다.
   - `installSideDockWheelPrefObserver`(`임시 이름(승인 전)`)가 pref 변경을 즉시 반영하고 창 `unload` 시 관찰자를 해제한다. 상세 휠 매트릭스는 [`../VIEWPORT_LAYOUT_INTERACTION_MODEL.md`](../VIEWPORT_LAYOUT_INTERACTION_MODEL.md) 참조.
 - **켜고 끄는 플래그와 기본값**:
 
