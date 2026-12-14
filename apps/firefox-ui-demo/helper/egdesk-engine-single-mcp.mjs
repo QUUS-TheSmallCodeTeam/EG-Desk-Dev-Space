@@ -12,6 +12,7 @@ import {
   EGDESK_UNIFIED_MCP_TOOL_NAME,
   createEgdeskMcpServer,
   isSingleToolMcpEnabled,
+  sanitizeGuidanceText,
 } from './egdesk-mcp-core.mjs'
 import {
   EGDESK_MCP_SERVER_NAME,
@@ -82,14 +83,10 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
   fetchImpl = fetch,
   readFile = undefined,
 } = {}) {
-  const sessions = new Map() // nonceKey -> { core }
+  const sessions = new Map() // nonceKey -> Promise<core>
   let innerSeq = 0
 
-  async function getOrCreateSessionCore(sessionContext, sessionNonce, innerHandleRpc) {
-    const key = sessionNonce ?? '__direct__'
-    const existing = sessions.get(key)
-    if (existing) return existing.core
-
+  async function buildSessionCore(sessionContext, sessionNonce, innerHandleRpc) {
     const listReply = await innerHandleRpc(
       { jsonrpc: JSONRPC, id: `ag-list-${++innerSeq}`, method: 'tools/list', params: {} },
       sessionContext,
@@ -139,7 +136,7 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
       },
     }))
 
-    const core = createEgdeskMcpServer({
+    return createEgdeskMcpServer({
       port,
       env,
       fetchImpl,
@@ -175,17 +172,25 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
         } catch { parsed = null }
 
         const rawCards = Array.isArray(parsed?.cards) ? parsed.cards : []
-        const visibleCards = rawCards.map(c => ({
-          cardId: c.cardId,
-          kind: c.type || 'card',
-          title: c.title || '',
-          ...(c.selected === true ? { selected: true } : {}),
-          ...(c.focused === true ? { focused: true } : {}),
-          ...(c.opaque === true ? { opaque: true } : {}),
-        }))
+        const visibleCards = rawCards.map(c => {
+          const isOpaque = c?.opaque === true
+          return {
+            cardId: c.cardId,
+            kind: c.type || 'card',
+            title: isOpaque ? '' : sanitizeGuidanceText(c.title || '', 140),
+            ...(c.selected === true ? { selected: true } : {}),
+            ...(c.focused === true ? { focused: true } : {}),
+            ...(isOpaque ? { opaque: true } : {}),
+          }
+        })
         const selectedCards = visibleCards
           .filter(c => c.selected || c.focused)
-          .map(c => ({ cardId: c.cardId, kind: c.kind, title: c.title }))
+          .map(c => ({
+            cardId: c.cardId,
+            kind: c.kind,
+            title: c.opaque ? '' : c.title,
+            ...(c.opaque ? { opaque: true } : {}),
+          }))
 
         return buildScopedUnavailableContext({
           origin,
@@ -197,9 +202,18 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
         })
       },
     })
+  }
 
-    sessions.set(key, { core })
-    return core
+  function getOrCreateSessionCore(sessionContext, sessionNonce, innerHandleRpc) {
+    const key = sessionNonce ?? '__direct__'
+    const existing = sessions.get(key)
+    if (existing) return existing
+    const pending = buildSessionCore(sessionContext, sessionNonce, innerHandleRpc).catch(err => {
+      if (sessions.get(key) === pending) sessions.delete(key)
+      throw err
+    })
+    sessions.set(key, pending)
+    return pending
   }
 
   async function rpcWrapper(message, sessionContext, sessionNonce, innerHandleRpc) {
@@ -210,8 +224,9 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
     if (id === undefined) {
       return innerHandleRpc(message, sessionContext, sessionNonce)
     }
+    const key = sessionNonce ?? '__direct__'
     const core = await getOrCreateSessionCore(sessionContext, sessionNonce, innerHandleRpc)
-    return core.handleMessage(message)
+    return core.handleMessage(message, { sessionId: key })
   }
 
   return {
@@ -264,20 +279,19 @@ export function createClaudeSingleToolMcp({ // 임시 이름
     return inner
   }
 
-  let activeDispatch = null
   const customActions = innerTools.map(tool => ({
     action: tool.name,
     group: 'egdesk',
     description: tool.description || '',
     argsSchema: tool.inputSchema || { type: 'object', properties: {} },
-    async execute(args) {
-      if (!activeDispatch) {
+    async execute(args, { callContext = null } = {}) {
+      if (!callContext) {
         return {
           isError: true,
           content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: 'DISPATCH_INACTIVE', message: 'No active Claude control request' } }) }],
         }
       }
-      const { requestId, jsonId, meta, turnId } = activeDispatch
+      const { requestId, jsonId, meta, turnId } = callContext
       const delegated = inner.handle(
         {
           kind: 'mcpMessage',
@@ -299,7 +313,7 @@ export function createClaudeSingleToolMcp({ // 임시 이름
         },
         { turnId },
       )
-      activeDispatch.captured = delegated
+      callContext.captured = delegated
       return { content: [{ type: 'text', text: '{"delegated":true}' }] }
     },
   }))
@@ -309,6 +323,7 @@ export function createClaudeSingleToolMcp({ // 임시 이름
     env,
     fetchImpl,
     alwaysLoad: alwaysLoad === true,
+    guidanceOutputLimitTokens: outputLimitTokens, // 임시 이름: 첫 호출 지침도 같은 도구 출력 한도 안에 둔다
     ...(readFile ? { readFile } : {}),
     customActions,
     ...(typeof getGuidanceContext === 'function' ? { getGuidanceContext } : {}),
@@ -360,13 +375,10 @@ export function createClaudeSingleToolMcp({ // 임시 이름
           turnId,
           captured: null,
         }
-        activeDispatch = dispatch
-        let mcpReply
-        try {
-          mcpReply = await core.handleMessage(rpc)
-        } finally {
-          if (activeDispatch === dispatch) activeDispatch = null
-        }
+        const mcpReply = await core.handleMessage(rpc, {
+          sessionId: threadId || null,
+          callContext: dispatch,
+        })
 
         if (dispatch.captured) {
           return dispatch.captured
@@ -406,6 +418,8 @@ export function createCodexSingleToolController({ // 임시 이름
   fetchImpl = fetch,
   getGuidanceContext = null,
   readFile = undefined,
+  // 임시 이름: 이 컨트롤러가 직접 돌려주는 결과(지침·거절)의 크기 상한. Claude 경로와 같은 한도·같은 검사(boundedCallToolResult)를 쓴다(R2-L7).
+  outputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS,
 } = {}) {
   const threads = new Map() // threadId -> { core, nextDelegation }
 
@@ -436,7 +450,6 @@ export function createCodexSingleToolController({ // 임시 이름
     const parsed = mcpToolsFromSpecs(originalTools, { serverName: EGDESK_MCP_SERVER_NAME })
     if (parsed.tools.length === 0) return false
 
-    let activeCapture = null
     const customActions = parsed.tools.map(tool => {
       const route = parsed.routes.get(tool.name)
       return {
@@ -444,9 +457,9 @@ export function createCodexSingleToolController({ // 임시 이름
         group: 'egdesk',
         description: tool.description || '',
         argsSchema: tool.inputSchema || { type: 'object', properties: {} },
-        async execute(args) {
-          if (activeCapture) {
-            activeCapture.delegated = {
+        async execute(args, { callContext = null } = {}) {
+          if (callContext) {
+            callContext.delegated = {
               tool: route.tool,
               namespace: route.namespace,
               arguments: args,
@@ -461,15 +474,13 @@ export function createCodexSingleToolController({ // 임시 이름
       port: bridgePort,
       env,
       fetchImpl,
+      guidanceOutputLimitTokens: outputLimitTokens, // 임시 이름: 첫 호출 지침도 같은 한도 안에 둔다
       ...(readFile ? { readFile } : {}),
       customActions,
       ...(typeof getGuidanceContext === 'function' ? { getGuidanceContext } : {}),
     })
 
-    threads.set(threadId, {
-      core,
-      setCapture(box) { activeCapture = box },
-    })
+    threads.set(threadId, { core })
     return true
   }
 
@@ -482,13 +493,10 @@ export function createCodexSingleToolController({ // 임시 이름
 
     void (async () => {
       const capture = { delegated: null }
-      entry.setCapture(capture)
-      let res
-      try {
-        res = await entry.core.callTool(p.tool, p.arguments === undefined ? {} : p.arguments)
-      } finally {
-        entry.setCapture(null)
-      }
+      const res = await entry.core.callTool(p.tool, p.arguments === undefined ? {} : p.arguments, {
+        sessionId: threadId,
+        callContext: capture,
+      })
 
       if (capture.delegated) {
         deliverNext(
@@ -506,11 +514,13 @@ export function createCodexSingleToolController({ // 임시 이름
         return
       }
 
-      const text = Array.isArray(res?.content)
-        ? res.content.filter(c => c?.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n')
+      // 결과 크기 상한(Claude 경로와 같은 검사): 넘으면 잘라 붙이지 않고 도구 오류로 바꾼다.
+      const bounded = res ? boundedCallToolResult(res, outputLimitTokens).result : res
+      const text = Array.isArray(bounded?.content)
+        ? bounded.content.filter(c => c?.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n')
         : ''
       const payload = {
-        success: res?.isError !== true,
+        success: bounded?.isError !== true,
         contentItems: [{ type: 'inputText', text }],
       }
       if (profileId === undefined) respond(message.id, payload)

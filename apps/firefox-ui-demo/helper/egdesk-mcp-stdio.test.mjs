@@ -6,17 +6,31 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
+import { guardBridgeRequest } from './codex-bridge-http.mjs'
 import { createVisualBriefStore } from './egdesk-brief-store.mjs'
 import { createVisualBriefHttpHandler } from './egdesk-brief-http.mjs'
 import { createDeskToolsHttpHandler } from './egdesk-desk-tools-http.mjs'
 import { createResourceUtilizationHttpHandler } from './resource-utilization.mjs'
 import {
+  EGDESK_MCP_MAX_RESPONSE_BYTES,
   EGDESK_UNIFIED_MCP_TOOL_NAME,
   createEgdeskMcpServer,
 } from './egdesk-mcp-core.mjs'
 import { startEgdeskStdioMcp } from './egdesk-mcp-stdio.mjs'
 
-const FAKE_BRIDGE_PORT = 39451 // 지정 가짜 브리지 포트 (라이브 39218 접근 금지)
+// 임시 이름: 고정 포트(39601) 대신 동적 포트를 쓴다(병렬 실행 충돌 방지, 라이브 39218 접근 금지).
+// 실제로 듣는 가짜 브리지는 포트 0 으로 열어 받은 포트를 쓰고, 듣지 않는 시험의 "닫힌 포트"는 잠깐 열었다 닫아 얻는다.
+async function reserveClosedLoopbackPort() {
+  const probe = createServer()
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', resolve)
+  })
+  const { port } = probe.address()
+  await new Promise(resolve => probe.close(resolve))
+  return port
+}
+const FAKE_BRIDGE_PORT = await reserveClosedLoopbackPort() // 듣는 서버 없음: fetchImpl 가짜 또는 연결 거부 시험용
 
 async function readJsonBody(req) {
   const chunks = []
@@ -30,7 +44,15 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload))
 }
 
-async function startFakeBridge(port = FAKE_BRIDGE_PORT) {
+async function startFakeBridge(requestedPort = 0) {
+  // 핸들러가 실제 포트를 알아야 하므로, 먼저 위임 서버를 열어 포트를 받고 요청 처리는 아래에서 채운다.
+  let delegate = (req, res) => { res.writeHead(503); res.end() }
+  const server = createServer((req, res) => delegate(req, res))
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(requestedPort, '127.0.0.1', resolve)
+  })
+  const port = server.address().port
   const briefStore = createVisualBriefStore()
   const requestLog = []
   let respondUrl = ''
@@ -153,7 +175,7 @@ async function startFakeBridge(port = FAKE_BRIDGE_PORT) {
     },
   }
 
-  const server = createServer(async (req, res) => {
+  delegate = async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${port}`)
     requestLog.push(`${req.method} ${url.pathname}`)
 
@@ -189,12 +211,8 @@ async function startFakeBridge(port = FAKE_BRIDGE_PORT) {
     if (await resourceHandler(req, res, url)) return
 
     sendJson(res, 404, { ok: false, error: 'Not found' })
-  })
+  }
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', resolve)
-  })
   respondUrl = `http://127.0.0.1:${port}`
 
   return {
@@ -272,9 +290,9 @@ async function openUnifiedStdioTransport(port) {
   }
 }
 
-test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guidance reject -> guidance -> desk/brief/card routing -> invalid args reject', async () => {
-  const bridge = await startFakeBridge(FAKE_BRIDGE_PORT)
-  const mcp = await openUnifiedStdioTransport(FAKE_BRIDGE_PORT)
+test('P5 stdio round-trip (fake bridge, dynamic port): initialize -> 1 tool -> pre-guidance reject -> guidance -> desk/brief/card routing -> invalid args reject', async () => {
+  const bridge = await startFakeBridge()
+  const mcp = await openUnifiedStdioTransport(bridge.port)
 
   try {
     // 1. initialize includes instructions directing action-less first call
@@ -331,6 +349,11 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
     assert.equal(guideBody.context.board.title, 'P5 단일 MCP 보드')
     assert.ok(guideBody.context.visibleCards.some(c => c.cardId === 'card-memo-1'))
     assert.ok(guideBody.context.visibleCards.some(c => c.cardId === 'card-br-1'))
+    const guideAuthCard = guideBody.context.visibleCards.find(c => c.cardId === 'card-auth-1')
+    assert.equal(guideAuthCard?.opaque, true)
+    assert.equal(guideAuthCard?.title, '')
+    assert.equal(guideAuthCard?.host, undefined)
+    assert.doesNotMatch(guide.result.content[0].text, /Google Login|accounts\.google\.com|NEVER_EXPOSE/)
     assert.ok(guideBody.context.selectedCards.some(c => c.cardId === 'card-memo-1'))
     assert.ok(guideBody.context.ongoingWork.activeRuns.some(r => r.id === 'thread-p5'))
     assert.equal(guideBody.context.ongoingWork.activeWorkers, 2)
@@ -386,6 +409,7 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
               right: { heading: '단일 egdesk', points: ['도구 1개 + 훅 지침'] },
             },
           },
+          sessionToken: token,
         },
       },
     })
@@ -470,7 +494,7 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
       jsonrpc: '2.0',
       id: 12,
       method: 'tools/call',
-      params: { name: 'egdesk', arguments: { action: 'does_not_exist', args: {} } },
+      params: { name: 'egdesk', arguments: { action: 'does_not_exist', args: {}, sessionToken: token } },
     })
     assert.equal(unknownAction.result.isError, true)
     const unknownBody = JSON.parse(unknownAction.result.content[0].text)
@@ -483,7 +507,7 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
       jsonrpc: '2.0',
       id: 13,
       method: 'tools/call',
-      params: { name: 'egdesk', arguments: { action: 'egdesk_read_card', args: {} } },
+      params: { name: 'egdesk', arguments: { action: 'egdesk_read_card', args: {}, sessionToken: token } },
     })
     assert.equal(missingCardId.result.isError, true)
     const missingCardIdBody = JSON.parse(missingCardId.result.content[0].text)
@@ -494,7 +518,7 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
       jsonrpc: '2.0',
       id: 14,
       method: 'tools/call',
-      params: { name: 'egdesk', arguments: { action: 'desk_annotate', args: { kind: 'bogus-kind' } } },
+      params: { name: 'egdesk', arguments: { action: 'desk_annotate', args: { kind: 'bogus-kind' }, sessionToken: token } },
     })
     assert.equal(badAnnotateKind.result.isError, true)
     const badAnnotateBody = JSON.parse(badAnnotateKind.result.content[0].text)
@@ -505,7 +529,7 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
       jsonrpc: '2.0',
       id: 15,
       method: 'tools/call',
-      params: { name: 'egdesk', arguments: { action: 'egdesk_brief_list', args: { limit: 'ten' } } },
+      params: { name: 'egdesk', arguments: { action: 'egdesk_brief_list', args: { limit: 'ten' }, sessionToken: token } },
     })
     assert.equal(badBriefLimit.result.isError, true)
     const badBriefLimitBody = JSON.parse(badBriefLimit.result.content[0].text)
@@ -516,14 +540,25 @@ test('P5 stdio round-trip (fake bridge :39451): initialize -> 1 tool -> pre-guid
       jsonrpc: '2.0',
       id: 16,
       method: 'tools/call',
-      params: { name: 'egdesk', arguments: { action: 'desk_inspect', args: { unexpected: true } } },
+      params: { name: 'egdesk', arguments: { action: 'desk_inspect', args: { unexpected: true }, sessionToken: token } },
     })
     assert.equal(extraInspectProp.result.isError, true)
     const extraInspectBody = JSON.parse(extraInspectProp.result.content[0].text)
     assert.equal(extraInspectBody.error.code, 'INVALID_ARGS')
     assert.equal(extraInspectBody.error.argsSchema.additionalProperties, false)
 
-    // 8. Reject wrong sessionToken
+    // 8a. Reject missing sessionToken on action call after guidance
+    const missingToken = await mcp.rpc({
+      jsonrpc: '2.0',
+      id: 170,
+      method: 'tools/call',
+      params: { name: 'egdesk', arguments: { action: 'desk_inspect', args: {} } },
+    })
+    assert.equal(missingToken.result.isError, true)
+    const missingTokenBody = JSON.parse(missingToken.result.content[0].text)
+    assert.equal(missingTokenBody.error.code, 'SESSION_TOKEN_REQUIRED')
+
+    // 8b. Reject wrong sessionToken
     const badToken = await mcp.rpc({
       jsonrpc: '2.0',
       id: 17,
@@ -652,4 +687,417 @@ test('P5 guidance reports partial availability when only some bridge routes resp
   assert.equal(domainErrBody.reason, 'decorative-arrow-blocked')
   assert.equal(domainErrBody.action, 'desk_connect')
   assert.ok(domainErrBody.argsSchema?.properties?.label)
+})
+
+test('P5S-1: sessionToken is mandatory on single-tool action calls (missing or blank rejected before execution)', async () => {
+  let executed = 0
+  const server = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    customActions: [
+      {
+        action: 'egdesk_list_cards',
+        group: 'card',
+        description: 'list',
+        argsSchema: { type: 'object', additionalProperties: false, properties: {} },
+        async execute() {
+          executed++
+          return { content: [{ type: 'text', text: '{"ok":true}' }] }
+        },
+      },
+    ],
+    getGuidanceContext: async ({ origin }) => ({
+      bridgeOrigin: origin,
+      reachable: true,
+      status: 'ok',
+      note: 'ok',
+      board: { id: 'b1', title: 'B1' },
+      boardRead: true,
+      visibleCards: [],
+      visibleCardsCount: 0,
+      visibleCardsRead: true,
+      selectedCards: [],
+      selectedCardsRead: true,
+      ongoingWork: null,
+      ongoingWorkRead: true,
+    }),
+  })
+
+  const guide = await server.callTool('egdesk', {})
+  const { sessionToken } = JSON.parse(guide.content[0].text)
+  assert.ok(sessionToken)
+
+  // Missing sessionToken must be rejected without calling executor
+  const missing = await server.callTool('egdesk', { action: 'egdesk_list_cards', args: {} })
+  assert.equal(missing.isError, true)
+  assert.equal(JSON.parse(missing.content[0].text).error.code, 'SESSION_TOKEN_REQUIRED')
+  assert.equal(executed, 0)
+
+  // Blank sessionToken must be rejected without calling executor
+  const blank = await server.callTool('egdesk', { action: 'egdesk_list_cards', args: {}, sessionToken: '   ' })
+  assert.equal(blank.isError, true)
+  assert.equal(JSON.parse(blank.content[0].text).error.code, 'SESSION_TOKEN_REQUIRED')
+  assert.equal(executed, 0)
+
+  // Valid sessionToken succeeds
+  const ok = await server.callTool('egdesk', { action: 'egdesk_list_cards', args: {}, sessionToken })
+  assert.equal(ok.isError, undefined)
+  assert.equal(executed, 1)
+})
+
+test('P5S-2: guided flips only AFTER bridge query finishes (concurrent {} + action rejects action) and is isolated per session', async () => {
+  let releaseBridge
+  const bridgeGate = new Promise(resolve => { releaseBridge = resolve })
+  let bridgeStartedCount = 0
+  let inspectActionCalls = 0
+
+  const fetchImpl = async (url) => {
+    const pathname = new URL(url).pathname
+    if (pathname === '/v1/desk/inspect') {
+      bridgeStartedCount++
+      await bridgeGate
+      return new Response(JSON.stringify({ ok: true, live: true, board: { id: 'b1', title: 'B1' }, cards: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'Not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  const server = createEgdeskMcpServer({ port: FAKE_BRIDGE_PORT, fetchImpl })
+  const otherServer = createEgdeskMcpServer({ port: FAKE_BRIDGE_PORT, fetchImpl })
+
+  // Start guidance {} without awaiting bridge completion yet
+  const guidancePromise = server.callTool('egdesk', {}, { sessionId: 'sess-a' })
+  // Wait a microtask so guidance fetch is definitely in-flight
+  await new Promise(r => setImmediate(r))
+  assert.ok(bridgeStartedCount >= 1, 'Guidance bridge query should be in-flight')
+  assert.equal(server.isGuided('sess-a'), false, 'guided must stay false while bridge query is in-flight')
+  assert.equal(server.currentSessionToken('sess-a'), null, 'sessionToken must not be issued before bridge query finishes')
+
+  // Concurrent action call while guidance is still awaiting bridge MUST be rejected
+  const concurrentAction = await server.callTool(
+    'egdesk',
+    { action: 'egdesk_brief_templates', args: {} },
+    { sessionId: 'sess-a' },
+  )
+  assert.equal(concurrentAction.isError, true)
+  assert.equal(JSON.parse(concurrentAction.content[0].text).error.code, 'GUIDANCE_REQUIRED')
+
+  // Release bridge so guidance completes
+  releaseBridge()
+  const guideA = await guidancePromise
+  assert.equal(guideA.isError, undefined)
+  const tokenA = JSON.parse(guideA.content[0].text).sessionToken
+  assert.equal(server.isGuided('sess-a'), true)
+
+  // Session isolation on SAME server instance: sess-b is NOT guided by sess-a
+  assert.equal(server.isGuided('sess-b'), false)
+  assert.equal(server.currentSessionToken('sess-b'), null)
+  const sessBPre = await server.callTool(
+    'egdesk',
+    { action: 'egdesk_brief_templates', args: {}, sessionToken: tokenA },
+    { sessionId: 'sess-b' },
+  )
+  assert.equal(sessBPre.isError, true)
+  assert.equal(JSON.parse(sessBPre.content[0].text).error.code, 'GUIDANCE_REQUIRED')
+
+  // Separate server instance is ALSO NOT guided (no process-global state)
+  assert.equal(otherServer.isGuided(), false)
+  const otherPre = await otherServer.callTool('egdesk', {
+    action: 'egdesk_brief_templates',
+    args: {},
+    sessionToken: tokenA,
+  })
+  assert.equal(otherPre.isError, true)
+  assert.equal(JSON.parse(otherPre.content[0].text).error.code, 'GUIDANCE_REQUIRED')
+
+  // Guiding sess-b issues a distinct token; sess-a's token cannot be reused on sess-b
+  const guideB = await server.callTool('egdesk', {}, { sessionId: 'sess-b' })
+  const tokenB = JSON.parse(guideB.content[0].text).sessionToken
+  assert.notEqual(tokenB, tokenA)
+  const crossToken = await server.callTool(
+    'egdesk',
+    { action: 'egdesk_brief_templates', args: {}, sessionToken: tokenA },
+    { sessionId: 'sess-b' },
+  )
+  assert.equal(crossToken.isError, true)
+  assert.equal(JSON.parse(crossToken.content[0].text).error.code, 'INVALID_SESSION_TOKEN')
+
+  // sess-b succeeds with its own token
+  const okB = await server.callTool(
+    'egdesk',
+    { action: 'egdesk_brief_templates', args: {}, sessionToken: tokenB },
+    { sessionId: 'sess-b' },
+  )
+  assert.equal(okB.isError, undefined)
+  assert.equal(inspectActionCalls, 0)
+
+  // Aborted guidance call does NOT mark a new session guided
+  const abortCtrl = new AbortController()
+  abortCtrl.abort()
+  const abortedGuide = await server.callTool('egdesk', {}, { sessionId: 'sess-aborted', signal: abortCtrl.signal })
+  assert.equal(abortedGuide.isError, true)
+  assert.equal(server.isGuided('sess-aborted'), false)
+})
+
+test('P5S-3: guidance sanitizer redacts password=..., private keys, and PII (RRN, phone, card number) in titles', async () => {
+  const secretTitle =
+    '배포 메모 password=TopSecretPass99! api_key=my_secret_key_12345 900101-1234567 010-9876-5432 4111-2222-3333-4444 alice@example.com'
+  const pemTitle = '인증서 -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY----- 끝'
+
+  const server = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    fetchImpl: async (url) => {
+      const pathname = new URL(url).pathname
+      if (pathname === '/v1/desk/inspect') {
+        return new Response(JSON.stringify({
+          ok: true,
+          live: true,
+          board: { id: 'b-sec', title: '보드 password=BoardPass123' },
+          selectedCardIds: ['c-kv'],
+          cards: [
+            { id: 'c-kv', kind: 'memo', title: secretTitle, selected: true },
+            { id: 'c-pem', kind: 'memo', title: pemTitle },
+          ],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (pathname === '/v1/state') {
+        return new Response(JSON.stringify({
+          chat: {
+            threads: [{ id: 'th-1', title: '작업 010-1111-2222 password=ThreadSecret!', status: 'running' }],
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+    },
+  })
+
+  const guide = await server.callTool('egdesk', {})
+  assert.equal(guide.isError, undefined)
+  const rawText = guide.content[0].text
+  assert.doesNotMatch(rawText, /TopSecretPass99/)
+  assert.doesNotMatch(rawText, /my_secret_key_12345/)
+  assert.doesNotMatch(rawText, /BoardPass123/)
+  assert.doesNotMatch(rawText, /ThreadSecret/)
+  assert.doesNotMatch(rawText, /MIIEpAIBAAKCAQEA1234567890/)
+  assert.doesNotMatch(rawText, /BEGIN RSA PRIVATE KEY/)
+  assert.doesNotMatch(rawText, /900101-1234567/)
+  assert.doesNotMatch(rawText, /010-9876-5432/)
+  assert.doesNotMatch(rawText, /010-1111-2222/)
+  assert.doesNotMatch(rawText, /4111-2222-3333-4444/)
+  assert.doesNotMatch(rawText, /alice@example\.com/)
+  assert.match(rawText, /\[redacted\]/)
+})
+
+test('P5S-4: guidance applies read-only card masking policy (never exposes login/private card title or host, including card-auth-1 Google Login)', async () => {
+  const server = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    fetchImpl: async (url) => {
+      const pathname = new URL(url).pathname
+      if (pathname === '/v1/desk/inspect') {
+        return new Response(JSON.stringify({
+          ok: true,
+          live: true,
+          board: { id: 'board-p5', title: 'P5 Masking Board' },
+          selectedCardIds: ['card-auth-1', 'card-priv-1', 'card-public-1'],
+          cards: [
+            // Even when inspect reports title/host for auth/private cards, masking must wipe them
+            { id: 'card-auth-1', kind: 'browser', title: 'Google Login', host: 'accounts.google.com', selected: true },
+            { id: 'card-priv-1', kind: 'browser', title: 'Private Tab Secret', host: 'example.org', selected: true },
+            { id: 'card-local-1', kind: 'browser', title: 'Local Admin Console', host: '127.0.0.1:8080' },
+            { id: 'card-public-1', kind: 'browser', title: 'Public Spec', host: 'example.org', selected: true },
+          ],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (pathname === '/v1/desk/current') {
+        return new Response(JSON.stringify({
+          generation: 1,
+          state: {
+            activeBoardId: 'board-p5',
+            cards: [
+              {
+                id: 'card-auth-1',
+                type: 'browser',
+                title: 'Google Login',
+                runtimeState: { uri: 'https://accounts.google.com/signin', visibleText: ['NEVER_EXPOSE'] },
+              },
+              {
+                id: 'card-priv-1',
+                type: 'browser',
+                title: 'Private Tab Secret',
+                privateBrowsing: true,
+                runtimeState: { uri: 'https://example.org/private' },
+              },
+              {
+                id: 'card-priv-oa',
+                type: 'browser',
+                title: 'OriginAttr Private',
+                originAttributes: { privateBrowsingId: 1 },
+                runtimeState: { uri: 'https://example.org/oa' },
+              },
+              {
+                id: 'card-excl-1',
+                type: 'memo',
+                title: 'User Excluded Memo',
+                userExcluded: true,
+              },
+              {
+                id: 'card-public-1',
+                type: 'browser',
+                title: 'Public Spec',
+                runtimeState: { uri: 'https://example.org/spec' },
+              },
+            ],
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+    },
+  })
+
+  const guide = await server.callTool('egdesk', {})
+  assert.equal(guide.isError, undefined)
+  const rawText = guide.content[0].text
+  const body = JSON.parse(rawText)
+
+  // None of the sensitive titles or hosts may appear anywhere in the guidance response
+  assert.doesNotMatch(rawText, /Google Login/)
+  assert.doesNotMatch(rawText, /accounts\.google\.com/)
+  assert.doesNotMatch(rawText, /Private Tab Secret/)
+  assert.doesNotMatch(rawText, /OriginAttr Private/)
+  assert.doesNotMatch(rawText, /Local Admin Console/)
+  assert.doesNotMatch(rawText, /127\.0\.0\.1:8080/)
+  assert.doesNotMatch(rawText, /User Excluded Memo/)
+  assert.doesNotMatch(rawText, /NEVER_EXPOSE/)
+
+  for (const maskedId of ['card-auth-1', 'card-priv-1', 'card-priv-oa', 'card-local-1', 'card-excl-1']) {
+    const card = body.context.visibleCards.find(c => c.cardId === maskedId)
+    assert.ok(card, `${maskedId} should still be listed as opaque`)
+    assert.equal(card.opaque, true)
+    assert.equal(card.title, '')
+    assert.equal(Object.hasOwn(card, 'host'), false)
+  }
+
+  // Selected cards also mask opaque card titles
+  const selAuth = body.context.selectedCards.find(c => c.cardId === 'card-auth-1')
+  assert.equal(selAuth?.title, '')
+  assert.equal(selAuth?.opaque, true)
+  const selPriv = body.context.selectedCards.find(c => c.cardId === 'card-priv-1')
+  assert.equal(selPriv?.title, '')
+  assert.equal(selPriv?.opaque, true)
+
+  // Ordinary public card remains visible with title & public host
+  const pubCard = body.context.visibleCards.find(c => c.cardId === 'card-public-1')
+  assert.equal(pubCard?.title, 'Public Spec')
+  assert.equal(pubCard?.host, 'example.org')
+  assert.equal(pubCard?.opaque, undefined)
+})
+
+test('P5S-5: bridge response body size cap cancels oversized streams and enforces 4 MiB default limit', async () => {
+  assert.equal(EGDESK_MCP_MAX_RESPONSE_BYTES, 4 * 1024 * 1024)
+
+  // 1) Custom small cap cancels streaming body early without reading all chunks
+  let chunksPulled = 0
+  let streamCancelled = false
+  const serverSmall = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    maxResponseBytes: 1024,
+    fetchImpl: async (url) => {
+      const pathname = new URL(url).pathname
+      if (pathname === '/v1/desk/current') {
+        const stream = new ReadableStream({
+          pull(controller) {
+            chunksPulled++
+            if (chunksPulled > 20) {
+              controller.close()
+              return
+            }
+            controller.enqueue(new Uint8Array(512).fill(65))
+          },
+          cancel() {
+            streamCancelled = true
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (pathname === '/v1/desk/inspect') {
+        return new Response(JSON.stringify({ ok: true, board: { id: 'b1', title: 'OK' }, cards: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+    },
+  })
+
+  const guide = await serverSmall.callTool('egdesk', {})
+  assert.equal(guide.isError, undefined)
+  assert.equal(streamCancelled, true, 'Oversized response stream must be cancelled')
+  assert.ok(chunksPulled <= 4, `Expected early abort after >1024 bytes, pulled ${chunksPulled} chunks`)
+  const guideBody = JSON.parse(guide.content[0].text)
+  assert.equal(guideBody.context.reachable, true)
+  assert.equal(guideBody.context.board.id, 'b1')
+
+  // 2) Default 4 MiB cap rejects oversized >4 MiB payload on card snapshot refresh
+  const oversizedPayload = `{"ok":true,"pad":"${'x'.repeat(EGDESK_MCP_MAX_RESPONSE_BYTES + 128)}"}`
+  const serverDefault = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    fetchImpl: async () => new Response(oversizedPayload, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  })
+  const guideDef = await serverDefault.callTool('egdesk', {})
+  const tokenDef = JSON.parse(guideDef.content[0].text).sessionToken
+  const listOversized = await serverDefault.callTool('egdesk', {
+    action: 'egdesk_list_cards',
+    args: {},
+    sessionToken: tokenDef,
+  })
+  assert.equal(listOversized.isError, true)
+  assert.equal(JSON.parse(listOversized.content[0].text).error.code, 'EGDESK_BRIDGE_RESPONSE_TOO_LARGE')
+})
+
+test('P5S-6: bridge calls match existing local helper headers (no forged Origin/Sec-Fetch-Site) and pass guardBridgeRequest', async () => {
+  const observedHeaders = []
+  const guardResults = []
+
+  let boundPort = 0
+  const server = createServer((req, res) => {
+    observedHeaders.push({
+      pathname: new URL(req.url, `http://127.0.0.1:${boundPort}`).pathname,
+      origin: req.headers.origin,
+      secFetchSite: req.headers['sec-fetch-site'],
+    })
+    const allowed = guardBridgeRequest(req, boundPort)
+    guardResults.push(allowed)
+    if (!allowed) {
+      sendJson(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED' })
+      return
+    }
+    sendJson(res, 200, { ok: true, board: { id: 'b-hdr', title: 'Header Check' }, cards: [] })
+  })
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  boundPort = server.address().port
+
+  try {
+    const mcpServer = createEgdeskMcpServer({ port: boundPort })
+    const guide = await mcpServer.callTool('egdesk', {})
+    assert.equal(guide.isError, undefined)
+    assert.equal(observedHeaders.length, 6)
+    for (const h of observedHeaders) {
+      assert.equal(h.origin, undefined, `${h.pathname} must not forge Origin header`)
+      assert.equal(h.secFetchSite, undefined, `${h.pathname} must not forge Sec-Fetch-Site header`)
+    }
+    assert.ok(guardResults.every(Boolean), 'guardBridgeRequest must accept all local helper requests')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
 })
