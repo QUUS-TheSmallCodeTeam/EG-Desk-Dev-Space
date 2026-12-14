@@ -2798,8 +2798,13 @@
         const packet = await response.json().catch(() => null);
         if (!current()) throw new Error('보드의 프로젝트 폴더 연결 결과를 다시 확인하세요.');
         if (!response.ok || packet?.ok !== true) {
-          throw Object.assign(new Error(typeof packet?.error === 'string' ? packet.error : '프로젝트 폴더 요청을 완료하지 못했습니다.'),
-            { code: typeof packet?.code === 'string' ? packet.code : null, status: response.status });
+          const rawError = packet?.error;
+          const clean = v => typeof v === 'string' && v.trim() && v.trim() !== '[object Object]' ? v.trim() : '';
+          const errorText = typeof rawError === 'string' ? clean(rawError)
+            : rawError && typeof rawError === 'object' ? (clean(rawError.message) || clean(rawError.code)) : '';
+          const errorCode = clean(packet?.code) || (rawError && typeof rawError === 'object' ? clean(rawError.code) : '') || null;
+          throw Object.assign(new Error(errorText || '프로젝트 폴더 요청을 완료하지 못했습니다.'),
+            { code: errorCode, status: response.status });
         }
         return packet;
       } catch (error) {
@@ -2944,7 +2949,10 @@
       } else boardNotice('프로젝트 폴더 연결을 다시 확인하지 못했습니다. 보드 메뉴에서 다시 선택하세요.');
       return presentation;
     } catch (error) {
-      if (current()) boardNotice(error?.message || '프로젝트 폴더를 연결하지 못했습니다.');
+      const detail = typeof error === 'string' ? error.trim()
+        : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
+          : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+      if (current()) boardNotice(detail || '프로젝트 폴더를 연결하지 못했습니다.');
       return null;
     } finally { boardProjectActionBusy = false; }
   }
@@ -2964,7 +2972,10 @@
       boardDoneNotice(`보드 ‘${projection.title}’의 프로젝트 폴더 연결을 해제했습니다. 폴더와 파일은 그대로입니다.`);
       return true;
     } catch (error) {
-      if (current()) boardNotice(error?.message || '프로젝트 폴더 연결을 해제하지 못했습니다.');
+      const detail = typeof error === 'string' ? error.trim()
+        : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
+          : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+      if (current()) boardNotice(detail || '프로젝트 폴더 연결을 해제하지 못했습니다.');
       return false;
     } finally { boardProjectActionBusy = false; }
   }
@@ -9359,11 +9370,17 @@
 
   function boardNotice(message) {
     let notice = document.getElementById('egd-board-notice');
+    const text = typeof message === 'string' ? message
+      : message && typeof message === 'object'
+        ? (typeof message.message === 'string' && message.message.trim() && message.message.trim() !== '[object Object]' ? message.message.trim()
+          : typeof message.code === 'string' && message.code.trim() ? message.code.trim() : '')
+        : message == null ? '' : String(message);
+    if (!text || text === '[object Object]') return;
     if (!notice) {
       notice = el('div', { id: 'egd-board-notice', role: 'status', class: 'egd-edge egd-frosted' });
       document.documentElement.appendChild(notice);
     }
-    notice.replaceChildren(document.createTextNode(message), el('button', {
+    notice.replaceChildren(document.createTextNode(text), el('button', {
       'aria-label': '안내 닫기', onclick: () => notice.remove(),
     }, deskIcon('close')));
   }
@@ -11450,7 +11467,10 @@
           return false;
         }
       } catch (error) {
-        boardNotice(`화면을 유지했습니다: ${error.message}`);
+        const detail = typeof error === 'string' ? error.trim()
+          : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
+            : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+        boardNotice(detail ? `화면을 유지했습니다: ${detail}` : '화면을 유지했습니다.');
         return false;
       }
       if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === card.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
@@ -11889,7 +11909,10 @@
         try { state.entityFrames?.unbindCard?.(id); } catch {}
         try { state.canvasConnectors?.removeForTarget?.('card', id); } catch {}
       } catch (error) {
-        boardNotice(`보드 구성원을 닫지 못했습니다: ${error.message}`);
+        const detail = typeof error === 'string' ? error.trim()
+          : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
+            : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+        boardNotice(detail ? `보드 구성원을 닫지 못했습니다: ${detail}` : '보드 구성원을 닫지 못했습니다.');
         refreshBoardRegion(projection);
         return false;
       }
@@ -38481,7 +38504,12 @@
               const identity = options.briefingScope ? state.codex.briefingSession?.identity : options.historyReceipt;
               invalidateInputReadOnDenial(thread.id, reference, identity, inputPanel);
             }
-            if (!options.silent) boardNotice(`당시 입력을 열지 못했습니다: ${error.message}`);
+            if (!options.silent) {
+              const detail = typeof error === 'string' ? error.trim()
+                : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
+                  : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+              boardNotice(detail ? `당시 입력을 열지 못했습니다: ${detail}` : '당시 입력을 열지 못했습니다.');
+            }
           }
         }
         finally { cleanup(); }
@@ -44816,7 +44844,10 @@
         // A53: the notice names the kind of window that was kept, not always a File.
         const kept = { __proto__: null, file: '파일 창', 'input-evidence': '자료 창', terminal: '터미널 창', memo: '메모 창',
           browser: '브라우저 창', result: '결과 창' }[card.dataset?.deskWindowKind] || '창';
-        boardNotice(`${kept}을 유지했습니다: ${error.message}`);
+        const detail = typeof error === 'string' ? error.trim()
+          : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
+            : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+        boardNotice(detail ? `${kept}을 유지했습니다: ${detail}` : `${kept}을 유지했습니다.`);
         return false;
       });
     }
@@ -52731,7 +52762,15 @@
           agentBridgePending.delete(data.requestId);
           window.clearTimeout(pending.timer);
           if (data.ok) pending.resolve(data.payload);
-          else pending.reject(new Error(data.error || 'Browser agent bridge failed'));
+          else {
+            const rawError = data.error;
+            const errText = typeof rawError === 'string' && rawError.trim() ? rawError.trim()
+              : rawError && typeof rawError === 'object'
+                ? (typeof rawError.message === 'string' && rawError.message.trim() ? rawError.message.trim()
+                  : typeof rawError.code === 'string' && rawError.code.trim() ? rawError.code.trim() : '')
+                : '';
+            pending.reject(new Error(errText || 'Browser agent bridge failed'));
+          }
         });
         manager.loadFrameScript(
           'data:application/javascript;charset=utf-8,' + encodeURIComponent(browserAgentFrameScriptSource()),
@@ -54036,7 +54075,13 @@
         // The actor's own phase claim and counts; dispatch decides with its lease.
         showAgentActivity(result.dispatchPhase === 'not-dispatched'
           ? '조작을 보내지 않음 · 다시 관찰 필요' : '조작 결과 미확인 · 다시 관찰 필요');
-        throw Object.assign(new Error(String(result.error || 'Browser action was refused').slice(0, 500)),
+        const rawError = result.error;
+        const refusedText = typeof rawError === 'string' && rawError.trim() ? rawError.trim()
+          : rawError && typeof rawError === 'object'
+            ? (typeof rawError.message === 'string' && rawError.message.trim() ? rawError.message.trim()
+              : typeof rawError.code === 'string' && rawError.code.trim() ? rawError.code.trim() : '')
+            : '';
+        throw Object.assign(new Error((refusedText || 'Browser action was refused').slice(0, 500)),
           { browserToolActor: { dispatchPhase: result.dispatchPhase, timing: result.timing,
             obscuredBy: result.obscuredBy, ...(dialog ? { dialog } : {}),
             ...(modal.seen && !dialog ? { dialogUnverified: true } : {}) } });
