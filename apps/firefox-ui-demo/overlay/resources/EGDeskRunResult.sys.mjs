@@ -27,6 +27,8 @@
 // text; secrets that look like tokens are masked in what the card shows.
 // Model or user strings are never used as object keys.
 
+export { extractErrorText } from './EGDeskErrorText.sys.mjs';
+
 export const RUN_RESULT_LIMITS = Object.freeze({
   maxScanChars: 256 * 1024,
   keepHeadChars: 16 * 1024,

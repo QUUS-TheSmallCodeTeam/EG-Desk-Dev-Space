@@ -269,10 +269,12 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
       queryRedacted: true,
     };
   }
-  if (/^blob:/i.test(input)) {
-    const inner = sanitizeUrl(input.slice(5), Math.max(16, maxChars - 5));
+  const wrappedScheme = /^(blob|view-source|jar):/i.exec(input);
+  if (wrappedScheme && (wrappedScheme[1].toLowerCase() === 'blob' || /^file:/i.test(input.slice(wrappedScheme[0].length)))) {
+    const prefix = wrappedScheme[1].toLowerCase();
+    const inner = sanitizeUrl(input.slice(wrappedScheme[0].length), Math.max(16, maxChars - wrappedScheme[0].length));
     return {
-      url: `blob:${inner.url}`,
+      url: `${prefix}:${inner.url}`,
       origin: inner.origin,
       path: inner.path,
       queryRedacted: inner.queryRedacted,
@@ -464,6 +466,186 @@ export function sanitizeHeaders(headers) {
   return out;
 }
 
+// 임시 이름 (Lane TLOBJ3): explicit boundary scanner for embedded file:// (and blob:/view-source:/jar:file://)
+// URLs inside free text. Boundary rules:
+//   1) Immediately quoted/angle-bracketed ("file://...", 'file://...', <file://...>) extends to the matching
+//      closing delimiter (unless interrupted by another URL scheme or newline).
+//   2) Unquoted: bare file:// or file:/// stops immediately; balanced (...) inside a path/filename (e.g. a(1).txt,
+//      a (1).txt) stays inside the match while unmatched ) ends it; across spaces within the same clause (stopping
+//      at quotes/brackets/;/comma-space/unmatched )/another URL scheme), consumes subsequent path-separator (/ or \)
+//      segments and, before any extension/query/fragment/:line terminator, a subsequent extension-bearing filename
+//      token (at parenDepth 0). Trailing sentence punctuation stays outside [local-file...].
+const EMBEDDED_FILE_PREFIX_RE = /(?:\b(?:blob|view-source|jar):)?\bfile:\/\//gi;
+const EMBEDDED_ANY_SCHEME_RE = /^(?:(?:blob|view-source|jar):)?[a-z][a-z0-9+.-]*:\/\//i;
+const EMBEDDED_FILE_HARD_STOP_RE = /[\s"'<>\]};]/;
+const EMBEDDED_FILE_TRAIL_PUNCT_RE = /(?:[,.;!?]+|:(?!\d))+$/;
+const EMBEDDED_FILE_MAX_LOOKAHEAD_TOKENS = 6;
+
+function tokenEndsWithFileExt(rawToken) {
+  if (!rawToken) return false;
+  let s = rawToken.replace(EMBEDDED_FILE_TRAIL_PUNCT_RE, '');
+  const qIdx = s.search(/[?#]/);
+  if (qIdx !== -1) s = s.slice(0, qIdx);
+  s = s.replace(/:\d+(?::\d+)?$/, '');
+  if (!s || s.endsWith('/') || s.endsWith('\\')) return false;
+  const slashIdx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  const base = slashIdx === -1 ? s : s.slice(slashIdx + 1);
+  if (!base) return false;
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx <= 0) return false;
+  return LOCAL_FILE_EXT_RE.test(base.slice(dotIdx));
+}
+
+function filePathSpanLooksComplete(pathPart) {
+  if (!pathPart) return false;
+  if (/[?#]/.test(pathPart)) return true;
+  if (/:\d+(?::\d+)?$/.test(pathPart)) return true;
+  if (pathPart.endsWith('/') || pathPart.endsWith('\\')) return true;
+  return tokenEndsWithFileExt(pathPart);
+}
+
+function scanEmbeddedFileToken(str, startPos, initialParenDepth) {
+  let i = startPos;
+  let parenDepth = initialParenDepth;
+  let hitHardDelimiter = false;
+  while (i < str.length) {
+    const ch = str[i];
+    if (EMBEDDED_FILE_HARD_STOP_RE.test(ch)) {
+      if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') hitHardDelimiter = true;
+      break;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+        i += 1;
+        continue;
+      }
+      hitHardDelimiter = true;
+      break;
+    }
+    if (ch === ',' && (i + 1 >= str.length || /[\s)\]}]/.test(str[i + 1]))) {
+      hitHardDelimiter = true;
+      break;
+    }
+    i += 1;
+  }
+  const text = str.slice(startPos, i);
+  const hasSlash = (text.includes('/') || text.includes('\\')) && text !== '/' && text !== '\\';
+  const hasExt = parenDepth === 0 && tokenEndsWithFileExt(text);
+  const endsClause = hitHardDelimiter || /[,.;!?]$/.test(text);
+  return { start: startPos, end: i, text, parenDepth, hitHardDelimiter, endsClause, hasSlash, hasExt };
+}
+
+function findQuotedEmbeddedFileEnd(str, prefixEnd, closeChar) {
+  let i = prefixEnd;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === closeChar) return i;
+    if (ch === '\r' || ch === '\n') return -1;
+    if (ch === ' ' && EMBEDDED_ANY_SCHEME_RE.test(str.slice(i + 1))) return -1;
+    i += 1;
+  }
+  return -1;
+}
+
+function redactEmbeddedFileUrls(str) {
+  if (!/file:\/\//i.test(str)) return str;
+  EMBEDDED_FILE_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let lastIndex = 0;
+  let match;
+  while ((match = EMBEDDED_FILE_PREFIX_RE.exec(str)) !== null) {
+    const start = match.index;
+    const prefixEnd = start + match[0].length;
+    if (start < lastIndex) continue;
+
+    let end = -1;
+    let isQuoted = false;
+    const prevChar = start > 0 ? str[start - 1] : '';
+    const closeChar = prevChar === '"' ? '"' : prevChar === "'" ? "'" : prevChar === '<' ? '>' : '';
+    if (closeChar) {
+      const quotedEnd = findQuotedEmbeddedFileEnd(str, prefixEnd, closeChar);
+      if (quotedEnd >= prefixEnd) {
+        end = quotedEnd;
+        isQuoted = true;
+      }
+    }
+
+    if (end === -1) {
+      const first = scanEmbeddedFileToken(str, prefixEnd, 0);
+      end = first.end;
+      let parenDepth = first.parenDepth;
+      // Bare file:// or file:/// never consumes following prose across spaces.
+      if (first.text && first.text !== '/') {
+        let hitClauseEnd = first.endsClause;
+        while (!hitClauseEnd && end < str.length && str[end] === ' ') {
+          const currentPath = str.slice(prefixEnd, end);
+          const alreadyComplete = filePathSpanLooksComplete(currentPath);
+          const hasQueryOrLine = /[?#]/.test(currentPath) || /:\d+(?::\d+)?$/.test(currentPath);
+
+          let cursor = end;
+          let depth = parenDepth;
+          const lookahead = [];
+          while (lookahead.length < EMBEDDED_FILE_MAX_LOOKAHEAD_TOKENS && cursor < str.length && str[cursor] === ' ') {
+            while (cursor < str.length && str[cursor] === ' ') cursor += 1;
+            if (cursor >= str.length) break;
+            if (EMBEDDED_ANY_SCHEME_RE.test(str.slice(cursor))) break;
+            const tok = scanEmbeddedFileToken(str, cursor, depth);
+            if (!tok.text) break;
+            lookahead.push(tok);
+            depth = tok.parenDepth;
+            cursor = tok.end;
+            if (tok.endsClause) break;
+          }
+          if (!lookahead.length) break;
+
+          // If already terminated by an extension, only continue when the immediate next token continues a directory path.
+          if (alreadyComplete) {
+            if (!hasQueryOrLine && !currentPath.endsWith('/') && !currentPath.endsWith('\\') && lookahead[0].hasSlash) {
+              end = lookahead[0].end;
+              parenDepth = lookahead[0].parenDepth;
+              hitClauseEnd = lookahead[0].endsClause;
+              continue;
+            }
+            break;
+          }
+
+          const slashIdx = lookahead.findIndex(tok => tok.hasSlash);
+          if (slashIdx !== -1) {
+            end = lookahead[slashIdx].end;
+            parenDepth = lookahead[slashIdx].parenDepth;
+            hitClauseEnd = lookahead[slashIdx].endsClause;
+            continue;
+          }
+
+          const extIdx = lookahead.findIndex(tok => tok.hasExt);
+          if (extIdx !== -1) {
+            end = lookahead[extIdx].end;
+            parenDepth = lookahead[extIdx].parenDepth;
+            break;
+          }
+
+          break;
+        }
+      }
+    }
+
+    const rawMatch = str.slice(start, end);
+    const trailMatch = isQuoted ? null : EMBEDDED_FILE_TRAIL_PUNCT_RE.exec(rawMatch);
+    const trail = trailMatch ? trailMatch[0] : '';
+    const core = trail ? rawMatch.slice(0, -trail.length) : rawMatch;
+    out += str.slice(lastIndex, start) + sanitizeUrl(core).url + trail;
+    lastIndex = end;
+    EMBEDDED_FILE_PREFIX_RE.lastIndex = end;
+  }
+  return lastIndex === 0 ? str : out + str.slice(lastIndex);
+}
+
 const TEXT_SECRET_PATTERNS = [
   // Authorization / Bearer / Basic headers or tokens
   {
@@ -479,17 +661,6 @@ const TEXT_SECRET_PATTERNS = [
   {
     re: /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
     replace: () => REDACTED_VALUE,
-  },
-  // Local file:// (and blob:file://) URLs embedded inside text: never keep 'file://', directory path,
-  // or filename — only a local-file marker and safe extension. Matches bare 'file://' as well.
-  {
-    re: /(?:\bblob:)?\bfile:\/\/[^\s"'<>)\]}]*/gi,
-    replace: match => {
-      const trailMatch = /[,.;!?]+$/.exec(match);
-      const trail = trailMatch ? trailMatch[0] : '';
-      const core = trail ? match.slice(0, -trail.length) : match;
-      return `${sanitizeUrl(core).url}${trail}`;
-    },
   },
   // URLs embedded inside text (http/https and DB/remote schemes): origin + masked path only,
   // so userinfo (user:password@), query, and fragment never survive.
@@ -598,6 +769,12 @@ export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars }
   });
   // Normalize control chars (except single space) so JSONL stays single-line readable
   str = str.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+  // Local file:// (and blob:/view-source:/jar:file://) URLs embedded inside text, including spaces & balanced parens.
+  const afterFileUrls = redactEmbeddedFileUrls(str);
+  if (afterFileUrls !== str) {
+    redacted = true;
+    str = afterFileUrls;
+  }
   for (const { re, replace } of TEXT_SECRET_PATTERNS) {
     const next = str.replace(re, (...args) => {
       const out = replace(...args);
@@ -1186,7 +1363,32 @@ function sanitizeOriginValue(raw) {
 }
 
 const URL_DATA_KEYS = new Set(['url', 'filename', 'href', 'uri', 'sourceurl', 'sourcename']);
-const CONSOLE_TEXT_KINDS = new Set(['console', 'js.error']);
+// 임시 이름 (Lane TLOBJ3): keys stripped recursively from console / js.error payloads when includeConsoleText !== true.
+const CONSOLE_BODY_DATA_KEYS = new Set(['text', 'message', 'args', 'arguments']);
+
+function isConsoleTextKind(kind) {
+  if (typeof kind !== 'string') return false;
+  return kind === 'console' || kind === 'js.error' || kind.startsWith('console.') || kind.startsWith('js.error.');
+}
+
+function stripConsoleBodyValues(value, depth = 0) {
+  if (depth > 6 || !value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const item of value) stripConsoleBodyValues(item, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    const normKey = key.replace(/[_-]/g, '').toLowerCase();
+    if (CONSOLE_BODY_DATA_KEYS.has(normKey)) {
+      if (depth === 0 && (normKey === 'text' || normKey === 'message') && typeof value[key] === 'string' && typeof value.textLength !== 'number') {
+        value.textLength = value[key].length;
+      }
+      delete value[key];
+      continue;
+    }
+    stripConsoleBodyValues(value[key], depth + 1);
+  }
+}
 
 function sanitizeDataValue(value, depth = 0) {
   if (depth > 5) return '[truncated]';
@@ -1197,7 +1399,7 @@ function sanitizeDataValue(value, depth = 0) {
   // Lane P6S-b / TLREDACT2: every string is sanitized again here, so events arriving through the bridge
   // ingest route (chrome/content collected) get the same redaction as locally built ones.
   if (typeof value === 'string') {
-    if (/^(?:blob:)?file:/i.test(value.trim())) {
+    if (/^(?:(?:blob|view-source|jar):)?file:/i.test(value.trim())) {
       return sanitizeUrl(value, TIMELINE_LIMITS.dataStringMaxChars).url;
     }
     return sanitizeText(value, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
@@ -1220,7 +1422,7 @@ function sanitizeDataValue(value, depth = 0) {
         const cleanedOrigin = sanitizeOriginValue(v);
         if (cleanedOrigin === LOCAL_FILE_ORIGIN) isLocalFileObj = true;
         out[k] = cleanedOrigin;
-      } else if (URL_DATA_KEYS.has(normKey) && typeof v === 'string' && /^(?:blob:)?file:/i.test(v.trim())) {
+      } else if (URL_DATA_KEYS.has(normKey) && typeof v === 'string' && /^(?:(?:blob|view-source|jar):)?file:/i.test(v.trim())) {
         isLocalFileObj = true;
         out[k] = sanitizeUrl(v, TIMELINE_LIMITS.dataStringMaxChars).url;
       } else {
@@ -1240,8 +1442,8 @@ function sanitizeDataValue(value, depth = 0) {
  * Builds one schema-compliant timeline entry object:
  *   { tMs, wallMs, source, cardId, stepId?, kind, data }
  * When stepId is absent/empty, the `stepId` key is omitted (background event).
- * Defense-in-depth (Lane TLREDACT2): strips `text` / `message` from `console` and `js.error`
- * entries unless `includeConsoleText === true` (opt-in temporary debug flag, default off).
+ * Defense-in-depth (Lane TLREDACT2 / TLOBJ3): strips top-level and nested `text` / `message` / `args`
+ * from `console` and `js.error` entries unless `includeConsoleText === true` (opt-in debug flag, default off).
  */
 export function buildTimelineEntry({
   startedAtMs,
@@ -1266,19 +1468,8 @@ export function buildTimelineEntry({
     : null;
   const safeKind = typeof kind === 'string' && kind.trim() ? kind.trim().slice(0, 80) : 'event';
   const sanitizedData = sanitizeDataValue(data && typeof data === 'object' ? data : { value: data });
-  if (CONSOLE_TEXT_KINDS.has(safeKind) && includeConsoleText !== true && sanitizedData && typeof sanitizedData === 'object') {
-    if (Object.hasOwn(sanitizedData, 'text')) {
-      if (typeof sanitizedData.text === 'string' && typeof sanitizedData.textLength !== 'number') {
-        sanitizedData.textLength = sanitizedData.text.length;
-      }
-      delete sanitizedData.text;
-    }
-    if (Object.hasOwn(sanitizedData, 'message')) {
-      if (typeof sanitizedData.message === 'string' && typeof sanitizedData.textLength !== 'number') {
-        sanitizedData.textLength = sanitizedData.message.length;
-      }
-      delete sanitizedData.message;
-    }
+  if (isConsoleTextKind(safeKind) && includeConsoleText !== true && sanitizedData && typeof sanitizedData === 'object') {
+    stripConsoleBodyValues(sanitizedData, 0);
   }
   const entry = {
     tMs: Math.round(safeWallMs - safeStartMs),

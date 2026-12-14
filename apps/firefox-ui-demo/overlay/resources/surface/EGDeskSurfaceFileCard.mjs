@@ -57,23 +57,9 @@ export function createFileCardZone(deps) {
     return (await Promise.all(pending)).filter(Boolean).length;
   }
 
-  // 임시 이름 (OBJFIX): 응답 error 객체·문자열·null에서 쓸 수 있는 message/code 문자열만 꺼낸다.
-  function formatErrorText(value) {
-    if (typeof value === 'string') {
-      const text = value.trim();
-      return text && text !== '[object Object]' ? text : '';
-    }
-    if (!value || typeof value !== 'object') return '';
-    if (typeof value.message === 'string') {
-      const message = value.message.trim();
-      if (message && message !== '[object Object]') return message;
-    }
-    if (typeof value.code === 'string') {
-      const code = value.code.trim();
-      if (code && code !== '[object Object]' && !(Object.prototype.toString.call(value) === '[object Error]' && code === 'FILE_REQUEST_FAILED')) return code;
-    }
-    return '';
-  }
+  // 임시 이름 (TLOBJ3 / R4-L9): 공유 오류 문구 해석기(EGDeskErrorText.sys.mjs)를 FileCardState 경유로 재사용한다.
+  const FILE_ERROR_TEXT_OPTIONS = Object.freeze({ ignoreErrorCodes: Object.freeze(['FILE_REQUEST_FAILED']) });
+  const formatErrorText = value => FileCardState.extractErrorText(value, FILE_ERROR_TEXT_OPTIONS);
 
   async function requestLocalFilePacket(path, body, requestOptions = {}) {
     if (!/^\/v1\/files\//.test(path)) throw new Error('허용되지 않은 파일 서비스 경로입니다.');
@@ -103,13 +89,14 @@ export function createFileCardZone(deps) {
         };
         const details = packet?.details && typeof packet.details === 'object' && !Array.isArray(packet.details)
           ? sanitizeDetails(packet.details) : undefined;
-        // 임시 이름 (OBJFIX): 단독 컴파일 시험 호환을 위해 객체/문자열/null error 해석을 함수 안에 둔다.
-        const rawError = packet?.error;
-        const cleanText = v => typeof v === 'string' && v.trim() && v.trim() !== '[object Object]' ? v.trim() : '';
-        const errorText = typeof rawError === 'string' ? cleanText(rawError)
-          : rawError && typeof rawError === 'object' ? (cleanText(rawError.message) || cleanText(rawError.code))
-            : '';
-        const errorCode = cleanText(packet?.code) || (rawError && typeof rawError === 'object' ? cleanText(rawError.code) : '') || undefined;
+        // 임시 이름 (TLOBJ3 / R4-L9): 공유 오류 해석기 호출(단독 컴파일 시험에서는 FileCardState가 없으므로 가드).
+        const hasSharedErrorText = typeof FileCardState !== 'undefined' && typeof FileCardState?.extractErrorText === 'function';
+        const errorText = hasSharedErrorText
+          ? FileCardState.extractErrorText(packet?.error, { ignoreErrorCodes: ['FILE_REQUEST_FAILED'] })
+          : (typeof packet?.error === 'string' && packet.error.trim() && packet.error.trim() !== '[object Object]' ? packet.error.trim() : '');
+        const errorCode = (typeof FileCardState !== 'undefined' && typeof FileCardState?.extractErrorCode === 'function'
+          ? FileCardState.extractErrorCode(packet)
+          : (typeof packet?.code === 'string' && packet.code.trim() ? packet.code.trim() : '')) || undefined;
         throw Object.assign(new Error(errorText),
           { code: errorCode, status: response.status, ...(details ? { details } : {}) });
       }
