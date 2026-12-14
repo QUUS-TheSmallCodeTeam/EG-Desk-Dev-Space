@@ -1,0 +1,327 @@
+// EGDeskCardChromeA11y.sys.mjs (임시 이름: Lane A11Y card chrome bar keyboard and ARIA module)
+//
+// Side module for #egd-card-chrome-layer (EGDeskCardChromeLayer.sys.mjs). It only reads and decorates the
+// chrome layer's own DOM; it never starts a move or a resize and never touches card content:
+//   - the move grip is a named button with the same role description and key hint the in-card window header
+//     carried at 2732dac1; its arrow keys are handled by the surface's window-header keys (UX-05),
+//   - each bar is one toolbar named with the card title; its window buttons are one Tab stop with arrow keys
+//     (EGDeskFocusNavigation.bindToolbar, the project's own roving toolbar),
+//   - the layer sits before the canvas layer in the document and its items follow the cards' document order,
+//     so Tab reaches every card's bar in card order,
+//   - when a control the keyboard just used leaves the layer (card folded, pinned, closed), focus is handed
+//     on to the control that took its place instead of falling back to the page, and goes back to the bar
+//     when a folded card is opened again by keyboard,
+//   - when a focus view that the keyboard opened with the bar's maximize button ends by keyboard, focus
+//     returns to that button (the in-card dot got it back at 2732dac1; the camera exit skips the surface's own restore).
+//
+// Gecko ChromeUtils.importESModule + Node.js ESM dual-compatible.
+
+import { bindToolbar } from './EGDeskFocusNavigation.sys.mjs';
+
+// 임시 이름: A11Y constants. '창 머리' and the key hint are the strings the in-card window header already had at
+// 2732dac1 (SurfaceKeys.WINDOW_HEADER_KEY_HINT; a test pins them equal); '창 제어' is the bar's existing label.
+export const CHROME_A11Y_GRIP_ROLE_DESCRIPTION = '창 머리';
+export const CHROME_A11Y_GRIP_KEY_HINT = '방향키: 24px씩 옮기기 · Shift+방향키: 120px · Option+방향키: 1px(격자 해제) · Shift+Space: 선택에 더하기/빼기 · ⌘Z: 되돌리기';
+export const CHROME_A11Y_BAR_LABEL = '창 제어';
+export const CHROME_A11Y_GRIP_LABEL = '카드 이동';
+export const CHROME_A11Y_FOCUS_MEMORY_MS = 3000;
+export const CHROME_A11Y_RETURN_MEMORY_MS = 120000;
+
+const ITEM_SELECTOR = '.egd-card-chrome-item';
+const BUTTON_SELECTOR = '.egd-card-chrome-btn';
+const GRIP_SELECTOR = '.egd-card-chrome-grip';
+
+/** The toolbar name: the card title first, so several cards' bars are told apart. */
+export function chromeBarLabel(title) {
+  const clean = String(title ?? '').replace(/\s+/g, ' ').trim();
+  return clean ? `${clean} ${CHROME_A11Y_BAR_LABEL}` : CHROME_A11Y_BAR_LABEL;
+}
+
+/**
+ * Document order of the cards the layer serves: ids of the layer's direct card children, then any extra ids
+ * (a card shown full screen outside the layer) in the order given.
+ */
+export function cardOrderIds(layer, extraIds = []) {
+  const ids = [];
+  for (const child of Array.from(layer?.children || [])) {
+    if (child?.classList?.contains?.('egd-canvas-card') && child.id) ids.push(child.id);
+  }
+  for (const id of extraIds) if (id && !ids.includes(id)) ids.push(id);
+  return ids;
+}
+
+/**
+ * Items sorted by card order; items of cards the order does not know keep their relative place at the end.
+ * `firstId` (the card shown full screen) goes in front of all the others.
+ */
+export function sortChromeItems(items, orderIds, { firstId = null } = {}) {
+  const rank = new Map(orderIds.map((id, index) => [id, index]));
+  const keyed = items.map((item, index) => ({
+    item,
+    index,
+    rank: firstId && item.dataset?.cardId === firstId ? -1
+      : rank.has(item.dataset?.cardId) ? rank.get(item.dataset.cardId) : Number.MAX_SAFE_INTEGER,
+  }));
+  keyed.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return keyed.map(entry => entry.item);
+}
+
+function shown(node) {
+  return Boolean(node) && node.isConnected !== false && !node.closest?.('[hidden]');
+}
+
+/**
+ * True when keyboard focus has no home: nothing focused, the page body, a detached node, or the very control
+ * the layer has just hidden (the layer hides before the browser moves focus away).
+ */
+export function focusIsLost(doc, lastControl = null) {
+  const active = doc?.activeElement;
+  if (!active || active === doc.body || active === doc.documentElement) return true;
+  if (active.isConnected === false) return true;
+  return Boolean(lastControl) && active === lastControl && !shown(lastControl);
+}
+
+/**
+ * Where keyboard focus goes when the control it was on left the layer. Pure decision over the live DOM:
+ *   1. the same control, still (or again) in the layer,
+ *   2. a folded card: its tile (a focusable group; Enter on it opens the card again),
+ *   3. a card pinned beside the canvas: its own pin control,
+ *   4. a card that is gone: the grip of the nearest bar that is left (the one after it first).
+ * `key` is a data-chrome-action value or 'grip'. Returns { element, via, returnKey? } or null.
+ */
+export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
+  if (!doc || !host || !cardId) return null;
+  const items = Array.from(host.querySelectorAll(ITEM_SELECTOR));
+  const itemOf = id => items.find(item => item.dataset?.cardId === id && item.hidden !== true) || null;
+  const own = itemOf(cardId);
+  if (own) {
+    const same = key === 'grip'
+      ? own.querySelector(GRIP_SELECTOR)
+      : Array.from(own.querySelectorAll(BUTTON_SELECTOR)).find(btn => btn.dataset?.chromeAction === key && shown(btn));
+    if (same) return { element: same, via: 'same-control' };
+  }
+  const card = doc.getElementById?.(cardId) || null;
+  if (card && card.isConnected !== false && card.hidden !== true) {
+    if (card.classList?.contains?.('egd-card-collapsed')) {
+      const tile = card.querySelector?.('.egd-minimized-tile') || null;
+      return shown(tile) ? { element: tile, via: 'tile', returnKey: 'minimize' } : null;
+    }
+    if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') {
+      const pin = card.querySelector?.('.egd-desk-window-pin-side, [data-testid="window-pin-side-dock"]') || null;
+      if (shown(pin)) return { element: pin, via: 'side-dock-pin' };
+    }
+    return null;
+  }
+  const at = order.indexOf(cardId);
+  if (at < 0) return null;
+  for (const id of [...order.slice(at + 1), ...order.slice(0, at).reverse()]) {
+    const grip = itemOf(id)?.querySelector?.(GRIP_SELECTOR) || null;
+    if (grip) return { element: grip, via: 'neighbor-grip' };
+  }
+  return null;
+}
+
+function setAttr(node, name, value) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+}
+
+/** Role, name and key hint of one move grip (idempotent). */
+export function decorateChromeGrip(grip) {
+  if (!grip) return;
+  setAttr(grip, 'role', 'button');
+  setAttr(grip, 'aria-roledescription', CHROME_A11Y_GRIP_ROLE_DESCRIPTION);
+  setAttr(grip, 'aria-description', CHROME_A11Y_GRIP_KEY_HINT);
+  if (!grip.getAttribute('aria-label')) grip.setAttribute('aria-label', CHROME_A11Y_GRIP_LABEL);
+}
+
+function tryFocus(element) {
+  try { element.focus({ preventScroll: true }); } catch { try { element.focus(); } catch { /* not focusable now */ } }
+}
+
+/**
+ * Attach the A11Y module to the chrome layer host. Returns { runPass, getState, destroy } or null.
+ * options: window, document, host (#egd-card-chrome-layer), layer (#egd-canvas-layer),
+ *          bindToolbar (test seam), now (test seam).
+ */
+export function attachCardChromeA11y({
+  window: win,
+  document: doc,
+  host,
+  layer,
+  bindToolbar: bind = bindToolbar,
+  now = () => Date.now(),
+} = {}) {
+  if (!doc || !host || !layer) return null;
+
+  let destroyed = false;
+  let queued = false;
+  let running = false;
+  let lastInputKeyboard = false;
+  let focusMemory = null; // { cardId, key, element, at, order } the chrome control that last had focus
+  let returnMemory = null; // { cardId, key, element, at } where a hand-off went to a place that the person may leave again
+  let focusViewOpener = null; // { cardId } a focus view that the keyboard opened with the bar's maximize button
+  const pressedByCard = new Map(); // cardId -> the maximize button was pressed at the last pass
+  const handoffLog = [];
+
+  const ObserverCtor = win?.MutationObserver || (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
+  const itemList = () => Array.from(host.querySelectorAll(ITEM_SELECTOR));
+  const focusInHost = () => Boolean(doc.activeElement) && host.contains?.(doc.activeElement) === true;
+
+  const decorateHost = () => {
+    setAttr(host, 'role', 'group');
+    // The layer comes before the canvas layer in the document: bars are the first Tab stops, in card order.
+    const parent = host.parentNode;
+    if (parent && layer.parentNode === parent && !focusInHost()) {
+      const kids = Array.from(parent.children || []);
+      if (kids.indexOf(host) > kids.indexOf(layer)) parent.insertBefore(host, layer);
+    }
+  };
+
+  const reorderItems = () => {
+    const items = itemList();
+    if (items.length < 2) return;
+    const fullscreenId = items.find(item => item.dataset?.fullscreen === '1')?.dataset?.cardId || null;
+    const sorted = sortChromeItems(items, cardOrderIds(layer, fullscreenId ? [fullscreenId] : []), { firstId: fullscreenId });
+    if (sorted.every((item, index) => item === items[index])) return;
+    // The item that holds focus is never moved (moving a node drops its focus): the others are put before or after it.
+    const pivot = items.find(item => item.contains?.(doc.activeElement)) || null;
+    let afterPivot = false;
+    for (const item of sorted) {
+      if (item === pivot) { afterPivot = true; continue; }
+      if (pivot && !afterPivot) host.insertBefore(item, pivot); else host.appendChild(item);
+    }
+  };
+
+  const decorateItems = () => {
+    for (const item of itemList()) {
+      decorateChromeGrip(item.querySelector(GRIP_SELECTOR));
+      const bar = item.querySelector('.egd-card-chrome-bar');
+      if (!bar) continue;
+      const title = item.querySelector('.egd-card-chrome-title')?.textContent || '';
+      try {
+        bind(bar, { label: chromeBarLabel(title), selector: BUTTON_SELECTOR });
+      } catch { /* a stand-in document without what the toolbar binder needs */ }
+    }
+  };
+
+  const handOffFocus = () => {
+    const t = now();
+    if (!lastInputKeyboard) return;
+    if (focusMemory && t - focusMemory.at <= CHROME_A11Y_FOCUS_MEMORY_MS && focusIsLost(doc, focusMemory.element)) {
+      const memory = focusMemory;
+      const plan = planFocusHandoff({ doc, host, cardId: memory.cardId, key: memory.key, order: memory.order });
+      if (plan?.element) {
+        focusMemory = null;
+        tryFocus(plan.element);
+        handoffLog.push({ cardId: memory.cardId, key: memory.key, via: plan.via });
+        returnMemory = plan.returnKey ? { cardId: memory.cardId, key: plan.returnKey, element: plan.element, at: t } : null;
+        return;
+      }
+    }
+    if (returnMemory && t - returnMemory.at <= CHROME_A11Y_RETURN_MEMORY_MS && focusIsLost(doc, returnMemory.element)) {
+      const memory = returnMemory;
+      const plan = planFocusHandoff({ doc, host, cardId: memory.cardId, key: memory.key, order: [] });
+      if (plan?.via === 'same-control') {
+        returnMemory = null;
+        tryFocus(plan.element);
+        handoffLog.push({ cardId: memory.cardId, key: memory.key, via: 'return-to-bar' });
+      }
+    }
+  };
+
+  // The surface's camera exit skips its own focus restore, so keyboard focus is put back on the opener here.
+  const trackFocusView = () => {
+    const seen = new Set();
+    for (const item of itemList()) {
+      const cardId = item.dataset?.cardId;
+      const button = item.querySelector('[data-chrome-action="maximize"]');
+      if (!cardId || !button) continue;
+      seen.add(cardId);
+      const pressed = button.getAttribute('aria-pressed') === 'true';
+      const was = pressedByCard.get(cardId) === true;
+      pressedByCard.set(cardId, pressed);
+      if (pressed && !was) {
+        focusViewOpener = lastInputKeyboard && focusMemory?.cardId === cardId && focusMemory.key === 'maximize' ? { cardId } : null;
+      } else if (!pressed && was && focusViewOpener?.cardId === cardId) {
+        focusViewOpener = null;
+        if (lastInputKeyboard && doc.activeElement !== button) {
+          tryFocus(button);
+          handoffLog.push({ cardId, key: 'maximize', via: 'focus-view-exit' });
+        }
+      }
+    }
+    for (const id of Array.from(pressedByCard.keys())) if (!seen.has(id)) pressedByCard.delete(id);
+  };
+
+  const runPass = () => {
+    queued = false;
+    if (destroyed || running) return;
+    running = true;
+    try {
+      decorateHost();
+      reorderItems();
+      decorateItems();
+      trackFocusView();
+      handOffFocus();
+    } finally {
+      running = false;
+    }
+  };
+
+  const schedule = () => {
+    if (destroyed || queued) return;
+    queued = true;
+    Promise.resolve().then(runPass);
+  };
+
+  const onFocusIn = (ev) => {
+    const target = ev.target;
+    const item = target?.closest?.(ITEM_SELECTOR);
+    if (item && host.contains?.(target)) {
+      const cardId = item.dataset?.cardId || '';
+      const key = target.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : (target.dataset?.chromeAction || '');
+      if (cardId && key) focusMemory = { cardId, key, element: target, at: now(), order: cardOrderIds(layer) };
+      return;
+    }
+    // Focus went somewhere that is not the layer: the way back to the bar is only for a hand-off that is still untouched.
+    if (returnMemory && target !== returnMemory.element && !returnMemory.element?.contains?.(target)) returnMemory = null;
+  };
+  const onKeyDown = () => {
+    lastInputKeyboard = true;
+    // The memory is the last use of the control, not the moment it got focus.
+    if (focusMemory && doc.activeElement === focusMemory.element) focusMemory.at = now();
+  };
+  const onPointer = () => { lastInputKeyboard = false; };
+
+  doc.addEventListener?.('focusin', onFocusIn, true);
+  win?.addEventListener?.('keydown', onKeyDown, true);
+  win?.addEventListener?.('mousedown', onPointer, true);
+  win?.addEventListener?.('pointerdown', onPointer, true);
+
+  let observer = null;
+  if (typeof ObserverCtor === 'function') {
+    try {
+      observer = new ObserverCtor(schedule);
+      // What changes which controls exist or show; the style writes of every camera frame are not watched.
+      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-pressed'], characterData: true });
+    } catch {
+      observer = null;
+    }
+  }
+
+  runPass();
+
+  return {
+    runPass,
+    getState: () => ({ handoffs: handoffLog.slice(), hasFocusMemory: Boolean(focusMemory), hasReturnMemory: Boolean(returnMemory) }),
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      try { observer?.disconnect(); } catch { /* already gone */ }
+      doc.removeEventListener?.('focusin', onFocusIn, true);
+      win?.removeEventListener?.('keydown', onKeyDown, true);
+      win?.removeEventListener?.('mousedown', onPointer, true);
+      win?.removeEventListener?.('pointerdown', onPointer, true);
+    },
+  };
+}
