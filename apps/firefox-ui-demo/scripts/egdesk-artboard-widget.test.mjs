@@ -5,10 +5,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  ARTBOARD_LOOK_CLASS,
+  isArtboardLookOn,
   renderVisualWidget,
   sanitizeArtboardSvg,
   validateVisualWidgetSpec,
 } from '../overlay/resources/EGDeskVisualWidgets.sys.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 function makeMockDocument() {
   const mk = (tag, ns = null) => {
@@ -675,4 +678,375 @@ test('the annotate answer adds warnings only when the artboard check refused som
   const src = fs.readFileSync(path.join(APP_ROOT, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
   assert.match(src, /if \(Array\.isArray\(validated\.warnings\)\) widgetWarnings = validated\.warnings;/);
   assert.match(src, /kind: payload\.kind, createdId, \.\.\.\(widgetWarnings\.length \? \{ warnings: widgetWarnings \} : \{\}\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Lane ABLOFF: look-off structural inline fallback, runtime look toggle,
+// negative control, and real Headless Gecko computed layout verification.
+// ---------------------------------------------------------------------------
+
+function makeLookObservableDocument({ lookOn = false } = {}) {
+  const classes = new Set(lookOn ? [ARTBOARD_LOOK_CLASS] : []);
+  const observers = [];
+  class FakeMutationObserver {
+    constructor(cb) {
+      this._cb = cb;
+      this.target = null;
+      this.options = null;
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target, options) {
+      this.target = target;
+      this.options = options;
+      this.disconnected = false;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+  }
+  const notifyClassChange = () => {
+    for (const obs of [...observers]) {
+      if (!obs.disconnected && obs.target === documentElement) {
+        obs._cb([{ type: 'attributes', attributeName: 'class', target: documentElement }], obs);
+      }
+    }
+  };
+  const makeStyle = () => {
+    const map = new Map();
+    return {
+      _map: map,
+      setProperty(k, v) { map.set(k, String(v)); },
+      removeProperty(k) { const prev = map.get(k) ?? ''; map.delete(k); return prev; },
+      getPropertyValue(k) { return map.get(k) ?? ''; },
+      keys() { return [...map.keys()]; },
+    };
+  };
+  const mk = (tag, ns = null) => {
+    const attrs = new Map();
+    const style = makeStyle();
+    const node = {
+      tagName: tag,
+      namespaceURI: ns,
+      className: '',
+      textContent: '',
+      isConnected: false,
+      attrs,
+      style,
+      children: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      appendChild(child) { node.children.push(child); return child; },
+      addEventListener() {},
+    };
+    return node;
+  };
+  const documentElement = {
+    classList: {
+      contains: (c) => classes.has(c),
+      add: (c) => { classes.add(c); notifyClassChange(); },
+      remove: (c) => { classes.delete(c); notifyClassChange(); },
+    },
+  };
+  return {
+    documentElement,
+    defaultView: { MutationObserver: FakeMutationObserver },
+    observers,
+    createElement: (tag) => mk(tag),
+    createElementNS: (ns, tag) => mk(tag, ns),
+  };
+}
+
+function threePanelArtboardSpec() {
+  const panelSvg = (label) => ({
+    viewBox: '0 0 260 216',
+    children: [
+      { tag: 'rect', attrs: { x: '16', y: '12', width: '228', height: '188', rx: '10', fill: 'var(--egd-surface-elevated)', stroke: 'var(--egd-primary)', 'stroke-width': '2' } },
+      { tag: 'text', attrs: { x: '130', y: '110', 'text-anchor': 'middle', fill: 'var(--egd-on-surface)', 'font-size': '12', 'font-weight': '700' }, text: label },
+    ],
+  });
+  return {
+    widgetType: 'diagram',
+    variant: 'artboard',
+    title: '룩 꺼짐 구조 시험',
+    subtitle: '3열 격자 구조 확인',
+    badge: '3패널',
+    badgeTone: 'primary',
+    panels: [
+      { step: '1', eyebrow: '첫째', title: '패널 1', tone: 'neutral', svg: panelSvg('패널 1'), rules: [{ key: '항목 A', value: '값 1', tone: 'primary' }] },
+      { step: '2', eyebrow: '둘째', title: '패널 2', tone: 'primary', svg: panelSvg('패널 2'), rules: [{ key: '항목 B', value: '값 2', tone: 'good' }] },
+      { step: '3', eyebrow: '셋째', title: '패널 3', tone: 'good', svg: panelSvg('패널 3'), rules: [{ key: '항목 C', value: '값 3', tone: 'warn' }] },
+    ],
+    footer: '꼬리 안내 문구',
+    footerTone: 'primary',
+  };
+}
+
+const FORBIDDEN_APPEARANCE_PROPS = new Set([
+  'color', 'background', 'background-color', 'border', 'border-color', 'border-width',
+  'border-style', 'border-radius', 'box-shadow', 'font', 'font-family', 'font-size',
+  'font-weight', 'letter-spacing', 'outline',
+]);
+
+test('ABLOFF: look-off applies structure-only inline styles; look-on strips them and preserves --egd-artboard-cols', () => {
+  const docOff = makeLookObservableDocument({ lookOn: false });
+  assert.equal(isArtboardLookOn(docOff), false);
+  const off = renderVisualWidget(docOff, threePanelArtboardSpec());
+  assert.equal(off.ok, true);
+
+  const htmlNodesOff = allNodes(off.element).filter(n => !n.namespaceURI);
+  const gridOff = htmlNodesOff.find(n => n.className === 'egd-artboard-grid');
+  const panelsOff = htmlNodesOff.filter(n => n.className === 'egd-artboard-panel');
+  assert.ok(gridOff);
+  assert.equal(panelsOff.length, 3);
+  assert.equal(gridOff.style.getPropertyValue('--egd-artboard-cols'), '3');
+  assert.equal(gridOff.style.getPropertyValue('display'), 'grid');
+  assert.equal(gridOff.style.getPropertyValue('grid-template-columns'), 'repeat(3, minmax(0, 1fr))');
+  assert.equal(gridOff.style.getPropertyValue('gap'), '10px');
+  assert.equal(off.element.style.getPropertyValue('overflow'), 'auto');
+  for (const panel of panelsOff) {
+    assert.equal(panel.style.getPropertyValue('display'), 'flex');
+    assert.equal(panel.style.getPropertyValue('min-width'), '0');
+    assert.equal(panel.style.getPropertyValue('overflow'), 'hidden');
+  }
+  // Structure ONLY: no HTML node receives appearance properties (colors, borders, fonts, shadows).
+  for (const node of htmlNodesOff) {
+    for (const prop of node.style.keys()) {
+      assert.equal(FORBIDDEN_APPEARANCE_PROPS.has(prop), false, `unexpected appearance prop "${prop}" on .${node.className}`);
+    }
+  }
+
+  // Look ON: zero structural inline styles on any HTML/SVG container; only --egd-artboard-cols stays on grid.
+  const docOn = makeLookObservableDocument({ lookOn: true });
+  assert.equal(isArtboardLookOn(docOn), true);
+  const on = renderVisualWidget(docOn, threePanelArtboardSpec());
+  assert.equal(on.ok, true);
+  const htmlNodesOn = allNodes(on.element).filter(n => !n.namespaceURI);
+  const gridOn = htmlNodesOn.find(n => n.className === 'egd-artboard-grid');
+  assert.deepEqual(gridOn.style.keys(), ['--egd-artboard-cols'], 'only --egd-artboard-cols stays when look is on');
+  assert.equal(gridOn.style.getPropertyValue('--egd-artboard-cols'), '3');
+  for (const node of htmlNodesOn) {
+    if (node === gridOn) continue;
+    assert.deepEqual(node.style.keys(), [], `expected no inline styles on .${node.className} when look is on`);
+  }
+});
+
+test('ABLOFF: runtime root class toggle adds/removes structural inline styles and prunes disconnected artboards', () => {
+  const doc = makeLookObservableDocument({ lookOn: true });
+  const first = renderVisualWidget(doc, threePanelArtboardSpec());
+  const second = renderVisualWidget(doc, threePanelArtboardSpec());
+  first.element.isConnected = true;
+  second.element.isConnected = true;
+
+  // Negative control: non-artboard widget is never given artboard structural inline styles even when look turns off.
+  const compare = renderVisualWidget(doc, {
+    widgetType: 'compare',
+    title: '비교',
+    left: { heading: 'A', points: ['p1'] },
+    right: { heading: 'B', points: ['p2'] },
+  });
+  assert.equal(compare.ok, true);
+  assert.equal(doc.observers.length, 1, 'multiple artboards share one document MutationObserver');
+
+  const grid1 = allNodes(first.element).find(n => n.className === 'egd-artboard-grid');
+  const grid2 = allNodes(second.element).find(n => n.className === 'egd-artboard-grid');
+  assert.equal(grid1.style.getPropertyValue('display'), '');
+  assert.equal(grid2.style.getPropertyValue('display'), '');
+
+  // Toggle ON -> OFF: both artboards gain inline structural styles; compare widget stays untouched.
+  doc.documentElement.classList.remove(ARTBOARD_LOOK_CLASS);
+  assert.equal(grid1.style.getPropertyValue('display'), 'grid');
+  assert.equal(grid1.style.getPropertyValue('grid-template-columns'), 'repeat(3, minmax(0, 1fr))');
+  assert.equal(grid2.style.getPropertyValue('display'), 'grid');
+  assert.deepEqual(compare.element.style.keys(), [], 'non-artboard widget receives no artboard fallback');
+
+  // Toggle OFF -> ON: both artboards strip inline structural styles while keeping --egd-artboard-cols.
+  doc.documentElement.classList.add(ARTBOARD_LOOK_CLASS);
+  assert.deepEqual(grid1.style.keys(), ['--egd-artboard-cols']);
+  assert.deepEqual(grid2.style.keys(), ['--egd-artboard-cols']);
+  assert.deepEqual(first.element.style.keys(), []);
+  assert.deepEqual(second.element.style.keys(), []);
+
+  // Unmount both artboards -> next root class change prunes them and disconnects the shared observer.
+  first.element.isConnected = false;
+  second.element.isConnected = false;
+  doc.documentElement.classList.remove(ARTBOARD_LOOK_CLASS);
+  assert.equal(doc.observers[0].disconnected, true, 'observer disconnects once all artboards are removed');
+  assert.deepEqual(grid1.style.keys(), ['--egd-artboard-cols'], 'disconnected artboard is no longer mutated');
+});
+
+test('ABLOFF headless Gecko: look-off 3-col layout fits inside card, runtime toggle hands off cleanly to CSS, and negative control proves failure without fallback', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'abloff-artboard-gecko-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  const cssSource = fs.readFileSync(path.join(APP_ROOT, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
+  const modSource = fs.readFileSync(path.join(APP_ROOT, 'overlay/resources/EGDeskVisualWidgets.sys.mjs'), 'utf8');
+  const spec = threePanelArtboardSpec();
+
+  await gecko.setViewport(1280, 720);
+  const result = await gecko.call(async (cssText, moduleText, artboardSpec) => {
+    const style = document.createElement('style');
+    style.textContent = cssText;
+    document.head.append(style);
+
+    // Start with look OFF (no egd-design-virtual class on :root).
+    document.documentElement.classList.remove('egd-design-virtual');
+    document.body.style.margin = '0';
+
+    const card = document.createElement('div');
+    card.className = 'egd-canvas-card egd-desk-window egd-widget-card egd-widget-card-diagram egd-widget-card-artboard';
+    card.style.cssText = 'position: fixed; left: 100px; top: 60px; width: 860px; height: 540px;';
+    const header = document.createElement('div');
+    header.className = 'egd-card-header egd-desk-window-header';
+    header.style.height = '34px';
+    const body = document.createElement('div');
+    body.className = 'egd-card-body egd-desk-window-body egd-widget-card-body';
+    card.append(header, body);
+    document.body.append(card);
+
+    const blob = new Blob([moduleText], { type: 'text/javascript' });
+    const url = URL.createObjectURL(blob);
+    const mod = await import(url);
+    URL.revokeObjectURL(url);
+
+    const rendered = mod.renderVisualWidget(document, artboardSpec);
+    if (!rendered.ok) throw new Error(rendered.error || 'render failed');
+    body.append(rendered.element);
+
+    const measure = () => {
+      const cardRect = card.getBoundingClientRect();
+      const grid = card.querySelector('.egd-artboard-grid');
+      const footer = card.querySelector('.egd-artboard-footer');
+      const panels = [...card.querySelectorAll('.egd-artboard-panel')];
+      const gridCS = getComputedStyle(grid);
+      const cols = gridCS.gridTemplateColumns && gridCS.gridTemplateColumns !== 'none'
+        ? gridCS.gridTemplateColumns.trim().split(/\s+/).filter(Boolean)
+        : [];
+      const panelRects = panels.map(p => {
+        const r = p.getBoundingClientRect();
+        const cs = getComputedStyle(p);
+        return {
+          left: Math.round(r.left * 100) / 100,
+          top: Math.round(r.top * 100) / 100,
+          right: Math.round(r.right * 100) / 100,
+          bottom: Math.round(r.bottom * 100) / 100,
+          width: Math.round(r.width * 100) / 100,
+          height: Math.round(r.height * 100) / 100,
+          backgroundColor: cs.backgroundColor,
+          borderTopWidth: cs.borderTopWidth,
+          borderRadius: cs.borderRadius,
+          inlineStyle: p.getAttribute('style') || '',
+        };
+      });
+      const footerRect = footer.getBoundingClientRect();
+      const maxPanelBottom = Math.max(...panelRects.map(r => r.bottom));
+      return {
+        rootHasLook: document.documentElement.classList.contains('egd-design-virtual'),
+        cardBottom: Math.round(cardRect.bottom * 100) / 100,
+        cardRight: Math.round(cardRect.right * 100) / 100,
+        gridDisplay: gridCS.display,
+        gridTemplateColumns: gridCS.gridTemplateColumns,
+        columnCount: cols.length,
+        gridGap: gridCS.gap,
+        gridInlineStyle: grid.getAttribute('style') || '',
+        widgetBodyInlineStyle: rendered.element.getAttribute('style') || '',
+        artboardInlineStyle: card.querySelector('.egd-artboard').getAttribute('style') || '',
+        panelsHorizontal: panelRects.length === 3 && panelRects.every((r, i) => (
+          Math.abs(r.top - panelRects[0].top) <= 2 && (i === 0 || r.left > panelRects[i - 1].right - 1)
+        )),
+        allPanelsFitCard: panelRects.every(r => r.bottom <= cardRect.bottom + 1.5 && r.right <= cardRect.right + 1.5),
+        footerFitsCard: footerRect.bottom <= cardRect.bottom + 1.5,
+        footerOverlapsPanel: maxPanelBottom > footerRect.top + 1.5,
+        panelRects,
+      };
+    };
+
+    const waitTick = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    await waitTick();
+    const lookOffInitial = measure();
+
+    // Runtime toggle OFF -> ON
+    document.documentElement.classList.add('egd-design-virtual');
+    await waitTick();
+    const lookOnAfterToggle = measure();
+
+    // Runtime toggle ON -> OFF
+    document.documentElement.classList.remove('egd-design-virtual');
+    await waitTick();
+    const lookOffAfterToggle = measure();
+
+    // Negative control: strip inline structural fallback from grid while look is OFF
+    const grid = card.querySelector('.egd-artboard-grid');
+    grid.style.removeProperty('display');
+    grid.style.removeProperty('grid-template-columns');
+    grid.style.removeProperty('grid-auto-rows');
+    grid.style.removeProperty('gap');
+    await waitTick();
+    const gridCS = getComputedStyle(grid);
+    const negRects = [...card.querySelectorAll('.egd-artboard-panel')].map(p => p.getBoundingClientRect());
+    const negCardRect = card.getBoundingClientRect();
+    const negativeControl = {
+      rootHasLook: document.documentElement.classList.contains('egd-design-virtual'),
+      gridDisplay: gridCS.display,
+      gridTemplateColumns: gridCS.gridTemplateColumns,
+      panelsStacked: negRects.length === 3 && negRects[1].top > negRects[0].top + 20 && negRects[2].top > negRects[1].top + 20,
+      overflowsCardBottomPx: Math.round((Math.max(...negRects.map(r => r.bottom)) - negCardRect.bottom) * 100) / 100,
+    };
+
+    return { lookOffInitial, lookOnAfterToggle, lookOffAfterToggle, negativeControl };
+  }, cssSource, modSource, spec);
+
+  // 1) Look OFF initial: 3 columns, horizontal, fits inside card, no footer overlap, look-off default appearance.
+  assert.equal(result.lookOffInitial.rootHasLook, false);
+  assert.equal(result.lookOffInitial.gridDisplay, 'grid');
+  assert.equal(result.lookOffInitial.columnCount, 3);
+  assert.equal(result.lookOffInitial.gridGap, '10px');
+  assert.equal(result.lookOffInitial.panelsHorizontal, true);
+  assert.equal(result.lookOffInitial.allPanelsFitCard, true);
+  assert.equal(result.lookOffInitial.footerFitsCard, true);
+  assert.equal(result.lookOffInitial.footerOverlapsPanel, false);
+  assert.equal(result.lookOffInitial.panelRects[0].backgroundColor, 'rgba(0, 0, 0, 0)');
+  assert.equal(result.lookOffInitial.panelRects[0].borderTopWidth, '0px');
+  assert.equal(result.lookOffInitial.panelRects[0].borderRadius, '0px');
+
+  // 2) Toggle OFF -> ON: inline structural styles removed, CSS wins (border/radius/bg restored, still 3-col inside card).
+  assert.equal(result.lookOnAfterToggle.rootHasLook, true);
+  assert.equal(result.lookOnAfterToggle.gridDisplay, 'grid');
+  assert.equal(result.lookOnAfterToggle.columnCount, 3);
+  assert.equal(result.lookOnAfterToggle.gridInlineStyle, '--egd-artboard-cols: 3;');
+  assert.equal(result.lookOnAfterToggle.widgetBodyInlineStyle, '');
+  assert.equal(result.lookOnAfterToggle.artboardInlineStyle, '');
+  assert.equal(result.lookOnAfterToggle.panelRects[0].inlineStyle, '');
+  assert.equal(result.lookOnAfterToggle.panelsHorizontal, true);
+  assert.equal(result.lookOnAfterToggle.allPanelsFitCard, true);
+  assert.equal(result.lookOnAfterToggle.footerFitsCard, true);
+  assert.equal(result.lookOnAfterToggle.footerOverlapsPanel, false);
+  assert.equal(result.lookOnAfterToggle.panelRects[0].borderRadius, '12px');
+  assert.notEqual(result.lookOnAfterToggle.panelRects[0].borderTopWidth, '0px');
+
+  // 3) Toggle ON -> OFF: inline structural styles return cleanly, 3-col inside card, default appearance returns.
+  assert.equal(result.lookOffAfterToggle.rootHasLook, false);
+  assert.equal(result.lookOffAfterToggle.gridDisplay, 'grid');
+  assert.equal(result.lookOffAfterToggle.columnCount, 3);
+  assert.equal(result.lookOffAfterToggle.panelsHorizontal, true);
+  assert.equal(result.lookOffAfterToggle.allPanelsFitCard, true);
+  assert.equal(result.lookOffAfterToggle.footerFitsCard, true);
+  assert.equal(result.lookOffAfterToggle.footerOverlapsPanel, false);
+  assert.equal(result.lookOffAfterToggle.panelRects[0].borderRadius, '0px');
+
+  // 4) Negative control: without inline structural fallback in look-off, grid collapses to 1-col block and overflows card.
+  assert.equal(result.negativeControl.rootHasLook, false);
+  assert.equal(result.negativeControl.gridDisplay, 'block');
+  assert.equal(result.negativeControl.gridTemplateColumns, 'none');
+  assert.equal(result.negativeControl.panelsStacked, true);
+  assert.ok(result.negativeControl.overflowsCardBottomPx > 0, `expected bottom overflow without fallback, got ${result.negativeControl.overflowsCardBottomPx}`);
 });

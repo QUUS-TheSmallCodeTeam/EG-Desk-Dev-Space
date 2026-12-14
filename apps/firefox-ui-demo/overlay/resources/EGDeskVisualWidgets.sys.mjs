@@ -51,6 +51,133 @@ const TIMELINE_STATUS_LABELS = Object.freeze({
 const VALID_TONES = new Set(['neutral', 'primary', 'good', 'warn', 'bad']);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// 임시 이름 (Lane ABLOFF): 룩 켜짐 기준 루트 class. 아트보드 CSS(.egd-artboard-*)는 모두 이 class 아래로 한정된다.
+export const ARTBOARD_LOOK_CLASS = 'egd-design-virtual';
+
+// 임시 이름 (Lane ABLOFF): 문서 루트에 룩 class 가 붙어 있는지 확인한다.
+export function isArtboardLookOn(doc) {
+  try {
+    return doc?.documentElement?.classList?.contains?.(ARTBOARD_LOOK_CLASS) === true;
+  } catch {
+    return false;
+  }
+}
+
+// 임시 이름 (Lane ABLOFF): 룩 꺼짐 구조 스타일만 인라인으로 주고, 룩이 켜지면 같은 속성만 걷어내 CSS 가 그대로 이기게 한다.
+function setArtboardStyleProp(style, prop, value) {
+  if (!style) return;
+  try {
+    if (typeof style.setProperty === 'function') style.setProperty(prop, value);
+    else style[prop.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
+  } catch {}
+}
+
+function removeArtboardStyleProp(style, prop) {
+  if (!style) return;
+  try {
+    if (typeof style.removeProperty === 'function') style.removeProperty(prop);
+    else {
+      const camel = prop.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      if (prop in style) delete style[prop];
+      if (camel in style) style[camel] = '';
+    }
+  } catch {}
+}
+
+// 임시 이름 (Lane ABLOFF): 문서별 루트 class 관찰기. 아트보드 여러 개가 열려도 관찰기는 문서당 1개만 둔다.
+const artboardLookRegistries = new WeakMap();
+
+function resolveArtboardMutationObserver(doc, callbacks) {
+  if (typeof callbacks?.MutationObserver === 'function') return callbacks.MutationObserver;
+  if (typeof doc?.defaultView?.MutationObserver === 'function') return doc.defaultView.MutationObserver;
+  if (typeof doc?.ownerGlobal?.MutationObserver === 'function') return doc.ownerGlobal.MutationObserver;
+  if (typeof globalThis.MutationObserver === 'function') return globalThis.MutationObserver;
+  return null;
+}
+
+function syncArtboardStructuralFallback(structuralNodes, lookOn) {
+  for (const [node, props] of structuralNodes) {
+    const style = node?.style;
+    if (!style) continue;
+    for (const [prop, value] of Object.entries(props)) {
+      if (lookOn) removeArtboardStyleProp(style, prop);
+      else setArtboardStyleProp(style, prop, value);
+    }
+  }
+}
+
+function bindArtboardLookFallback(doc, root, structuralNodes, callbacks) {
+  const sync = () => {
+    syncArtboardStructuralFallback(structuralNodes, isArtboardLookOn(doc));
+  };
+  sync();
+
+  const rootEl = doc?.documentElement;
+  const ObserverCtor = resolveArtboardMutationObserver(doc, callbacks);
+  if (!rootEl || typeof ObserverCtor !== 'function') return;
+
+  let registry = artboardLookRegistries.get(doc);
+  if (!registry || registry.ObserverCtor !== ObserverCtor) {
+    if (registry?.observer) {
+      try { registry.observer.disconnect(); } catch {}
+    }
+    const entries = new Set();
+    const runAll = () => {
+      for (const ref of [...entries]) {
+        const item = typeof ref?.deref === 'function' ? ref.deref() : ref;
+        if (!item) {
+          entries.delete(ref);
+          continue;
+        }
+        if (item.root?.isConnected === true) item.seenConnected = true;
+        if (item.seenConnected && item.root?.isConnected === false) {
+          entries.delete(ref);
+          continue;
+        }
+        try { item.sync(); } catch {}
+      }
+      if (entries.size === 0) {
+        try { registry.observer?.disconnect?.(); } catch {}
+        artboardLookRegistries.delete(doc);
+      }
+    };
+    let observer = null;
+    try {
+      observer = new ObserverCtor(runAll);
+      observer.observe(rootEl, { attributes: true, attributeFilter: ['class'] });
+    } catch {
+      observer = null;
+    }
+    if (!observer) return;
+    registry = { entries, observer, ObserverCtor };
+    artboardLookRegistries.set(doc, registry);
+    try {
+      doc?.defaultView?.addEventListener?.('unload', () => {
+        try { observer.disconnect(); } catch {}
+        entries.clear();
+        artboardLookRegistries.delete(doc);
+      }, { once: true });
+    } catch {}
+  }
+
+  const entry = {
+    root,
+    seenConnected: root?.isConnected === true,
+    sync,
+  };
+  let storedWeak = false;
+  if (typeof WeakRef === 'function') {
+    try {
+      root._egdArtboardLookEntry = entry;
+      registry.entries.add(new WeakRef(entry));
+      storedWeak = true;
+    } catch {
+      storedWeak = false;
+    }
+  }
+  if (!storedWeak) registry.entries.add(entry);
+}
+
 // Strict allowlist for Figma-style declarative vector artboard SVG (zero innerHTML, zero script/foreignObject/external URLs).
 const ARTBOARD_SVG_TAGS = new Set([
   'g', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path',
@@ -754,8 +881,10 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
     },
   });
 
+  let subtitleEl = null;
   if (widget.subtitle) {
-    root.appendChild(el(doc, 'p', { className: 'egd-widget-subtitle', text: widget.subtitle }));
+    subtitleEl = el(doc, 'p', { className: 'egd-widget-subtitle', text: widget.subtitle });
+    root.appendChild(subtitleEl);
   }
 
   if (widget.widgetType === 'compare') {
@@ -937,56 +1066,194 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
     if (widget.variant === 'artboard') {
       // One id scope per rendered widget instance; each svg (the full-canvas one and every panel) gets its own slot in it.
       const idScope = nextArtboardIdScope(doc);
+      // 임시 이름 (Lane ABLOFF): 룩 꺼짐 시 읽을 수 있는 최소 구조 스타일 목록(색·글꼴 등 겉모습은 제외). 룩 켜짐 시 모두 제거한다.
+      const structuralNodes = [
+        [root, {
+          'box-sizing': 'border-box',
+          width: '100%',
+          height: '100%',
+          'min-height': '0',
+          padding: '12px 14px',
+          display: 'flex',
+          'flex-direction': 'column',
+          gap: '8px',
+          overflow: 'auto',
+        }],
+      ];
+      if (subtitleEl) {
+        structuralNodes.push([subtitleEl, {
+          margin: '0',
+          flex: '0 0 auto',
+        }]);
+      }
       const board = el(doc, 'div', {
         className: 'egd-artboard',
         data: { testid: 'wgt-diagram-artboard', cols: String(Math.max(1, widget.panels.length || 1)) },
       });
+      structuralNodes.push([board, {
+        flex: '1 1 auto',
+        'min-height': '0',
+        display: 'flex',
+        'flex-direction': 'column',
+        gap: '10px',
+      }]);
       if (widget.badge) {
-        board.appendChild(el(doc, 'div', { className: 'egd-artboard-head-row' }, [
-          el(doc, 'span', {
-            className: 'egd-artboard-badge',
-            data: { tone: widget.badgeTone },
-            text: widget.badge,
-          }),
-        ]));
+        const badgeEl = el(doc, 'span', {
+          className: 'egd-artboard-badge',
+          data: { tone: widget.badgeTone },
+          text: widget.badge,
+        });
+        const headRow = el(doc, 'div', { className: 'egd-artboard-head-row' }, [badgeEl]);
+        structuralNodes.push([headRow, {
+          display: 'flex',
+          'align-items': 'center',
+          'justify-content': 'flex-end',
+          flex: '0 0 auto',
+        }]);
+        structuralNodes.push([badgeEl, {
+          display: 'inline-flex',
+          'align-items': 'center',
+        }]);
+        board.appendChild(headRow);
       }
       if (widget.svg) {
         const stage = el(doc, 'div', { className: 'egd-artboard-canvas-stage' });
-        stage.appendChild(renderArtboardSvgTree(doc, widget.svg, 'egd-artboard-svg egd-artboard-svg-full', `${idScope}-s0-`));
+        const fullSvg = renderArtboardSvgTree(doc, widget.svg, 'egd-artboard-svg egd-artboard-svg-full', `${idScope}-s0-`);
+        stage.appendChild(fullSvg);
+        structuralNodes.push([stage, {
+          flex: '1 1 0',
+          'min-height': widget.panels.length ? '0' : '160px',
+          padding: '8px',
+          display: 'flex',
+          'align-items': 'center',
+          'justify-content': 'center',
+          overflow: 'hidden',
+          'box-sizing': 'border-box',
+        }]);
+        structuralNodes.push([fullSvg, {
+          width: '100%',
+          height: '100%',
+          'max-width': '100%',
+          'max-height': '100%',
+          display: 'block',
+        }]);
         board.appendChild(stage);
       }
       if (widget.panels.length) {
         const grid = el(doc, 'div', { className: 'egd-artboard-grid' });
         grid.style.setProperty('--egd-artboard-cols', String(widget.panels.length));
+        structuralNodes.push([grid, {
+          flex: '1 1 auto',
+          'min-height': '0',
+          display: 'grid',
+          'grid-template-columns': `repeat(${widget.panels.length}, minmax(0, 1fr))`,
+          'grid-auto-rows': 'minmax(0, 1fr)',
+          gap: '10px',
+        }]);
         for (const [panelIdx, panel] of widget.panels.entries()) {
           const card = el(doc, 'section', {
             className: 'egd-artboard-panel',
             data: { tone: panel.tone, testid: 'artboard-panel' },
           });
+          structuralNodes.push([card, {
+            'min-width': '0',
+            'min-height': '0',
+            'box-sizing': 'border-box',
+            padding: '8px',
+            display: 'flex',
+            'flex-direction': 'column',
+            gap: '6px',
+            overflow: 'hidden',
+          }]);
           if (panel.step || panel.eyebrow) {
-            card.appendChild(el(doc, 'div', { className: 'egd-artboard-panel-eyebrow' }, [
-              panel.step ? el(doc, 'span', { className: 'egd-artboard-step', text: panel.step }) : null,
-              panel.eyebrow ? el(doc, 'span', { text: panel.eyebrow }) : null,
-            ]));
+            const stepEl = panel.step ? el(doc, 'span', { className: 'egd-artboard-step', text: panel.step }) : null;
+            const eyebrowTextEl = panel.eyebrow ? el(doc, 'span', { text: panel.eyebrow }) : null;
+            const eyebrowRow = el(doc, 'div', { className: 'egd-artboard-panel-eyebrow' }, [stepEl, eyebrowTextEl]);
+            structuralNodes.push([eyebrowRow, {
+              display: 'flex',
+              'align-items': 'center',
+              gap: '6px',
+              'min-width': '0',
+              flex: '0 0 auto',
+            }]);
+            if (stepEl) {
+              structuralNodes.push([stepEl, {
+                display: 'inline-flex',
+                'align-items': 'center',
+                'justify-content': 'center',
+                flex: '0 0 auto',
+              }]);
+            }
+            card.appendChild(eyebrowRow);
           }
           if (panel.title) {
-            card.appendChild(el(doc, 'h4', { className: 'egd-artboard-panel-title', text: panel.title }));
+            const titleEl = el(doc, 'h4', { className: 'egd-artboard-panel-title', text: panel.title });
+            structuralNodes.push([titleEl, {
+              margin: '0',
+              'min-width': '0',
+              flex: '0 0 auto',
+            }]);
+            card.appendChild(titleEl);
           }
           if (panel.svg) {
             const stage = el(doc, 'div', { className: 'egd-artboard-panel-stage' });
-            stage.appendChild(renderArtboardSvgTree(doc, panel.svg, 'egd-artboard-svg', `${idScope}-s${panelIdx + 1}-`));
+            const panelSvg = renderArtboardSvgTree(doc, panel.svg, 'egd-artboard-svg', `${idScope}-s${panelIdx + 1}-`);
+            stage.appendChild(panelSvg);
+            structuralNodes.push([stage, {
+              flex: '1 1 0',
+              'min-height': '96px',
+              padding: '4px',
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'center',
+              overflow: 'hidden',
+              'box-sizing': 'border-box',
+            }]);
+            structuralNodes.push([panelSvg, {
+              width: '100%',
+              height: '100%',
+              'max-width': '100%',
+              'max-height': '100%',
+              display: 'block',
+            }]);
             card.appendChild(stage);
           }
           if (panel.rules.length) {
             const rulesWrap = el(doc, 'div', { className: 'egd-artboard-rules' });
+            structuralNodes.push([rulesWrap, {
+              display: 'flex',
+              'flex-direction': 'column',
+              gap: '4px',
+              flex: '0 0 auto',
+              'min-width': '0',
+            }]);
             for (const rule of panel.rules) {
-              rulesWrap.appendChild(el(doc, 'div', {
+              const ruleKeyEl = el(doc, 'span', { className: 'egd-artboard-rule-k', text: rule.key });
+              const ruleValEl = el(doc, 'span', { className: 'egd-artboard-rule-v', text: rule.value });
+              const ruleEl = el(doc, 'div', {
                 className: 'egd-artboard-rule',
                 data: { tone: rule.tone },
-              }, [
-                el(doc, 'span', { className: 'egd-artboard-rule-k', text: rule.key }),
-                el(doc, 'span', { className: 'egd-artboard-rule-v', text: rule.value }),
-              ]));
+              }, [ruleKeyEl, ruleValEl]);
+              structuralNodes.push([ruleEl, {
+                display: 'flex',
+                'align-items': 'center',
+                'justify-content': 'space-between',
+                gap: '6px',
+                'min-width': '0',
+              }]);
+              structuralNodes.push([ruleKeyEl, {
+                'min-width': '0',
+                overflow: 'hidden',
+                'text-overflow': 'ellipsis',
+                'white-space': 'nowrap',
+              }]);
+              structuralNodes.push([ruleValEl, {
+                'min-width': '0',
+                overflow: 'hidden',
+                'text-overflow': 'ellipsis',
+                'white-space': 'nowrap',
+              }]);
+              rulesWrap.appendChild(ruleEl);
             }
             card.appendChild(rulesWrap);
           }
@@ -995,13 +1262,20 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         board.appendChild(grid);
       }
       if (widget.footer) {
-        board.appendChild(el(doc, 'div', {
+        const footerEl = el(doc, 'div', {
           className: 'egd-artboard-footer',
           data: { tone: widget.footerTone },
           text: widget.footer,
-        }));
+        });
+        structuralNodes.push([footerEl, {
+          flex: '0 0 auto',
+          padding: '4px 8px',
+          'min-width': '0',
+        }]);
+        board.appendChild(footerEl);
       }
       root.appendChild(board);
+      bindArtboardLookFallback(doc, root, structuralNodes, callbacks);
     } else if (widget.variant === 'timeline') {
       const ol = el(doc, 'ol', { className: 'egd-widget-timeline' });
       for (const item of widget.items) {
