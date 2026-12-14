@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell Documentation Index
 
-- **Updated**: 2026-12-14 (Unified Desk Canvas Design Tools Phases 1-2 + 12 Locked Philosophies + Live Agent Wiki + Semantic Zoom + Keycast HUD + POV/Chaos Harness + Default Antigravity Gemini 4 Neon & Strict Gemini-Only Decision Routing + Light-Mode Core Priority + Flows 17-114 65x Consecutive Blind Visual Audits)
+- **Updated**: 2026-12-15 (Round 2026-12-15 active spec updates: Layer 2 card chrome & screen-fixed overlays/labels, camera-only Focus View zoom, empty-desk marquee multi-select, dev board script + safety guards, single-tool `egdesk` MCP + auto-injection, screen/camera recording + step timeline, artboard SVG ID isolation + CSS scoping, unified Desk wheel matrix + iframe wheel lock, Desk code wrap, forget-queue pre-request persistence; plus Unified Desk Canvas Design Tools Phases 1-2 + 12 Locked Philosophies + Live Agent Wiki + Semantic Zoom + Keycast HUD + POV/Chaos Harness + Default Antigravity Gemini 4 Neon & Strict Gemini-Only Decision Routing + Light-Mode Core Priority + Flows 17-114 65x Consecutive Blind Visual Audits)
 - **Scope**: Authoritative map of active architecture specs, runtime contracts, test-pinned doc guardrails, and remaining reference docs under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 
@@ -88,5 +88,8 @@ Before editing any document below, run its paired regression test with pinned No
 | `docs/design/EGDESK_AGENT_CAMERA_FOLLOW.md` & `EGDESK_SIDE_SPACE_STACK_AND_FIRST_RUN.md` | `scripts/egdesk-agent-camera-follow.test.mjs` |
 | `docs/design/VIRTUAL_DESIGN.md` | `scripts/egdesk-design-virtual.test.mjs` |
 | `docs/EGDESK_DESIGN_CONTRAST.md` | `scripts/egdesk-palette-tokens.test.mjs` |
-| `docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md` | `scripts/egdesk-surface-keys.test.mjs` |
-| `docs/skills/egdesk-visual-brief/SKILL.md` | `scripts/egdesk-brief-cli.test.mjs` |
+| `docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md` | `scripts/egdesk-surface-keys.test.mjs`, `scripts/egdesk-card-chrome-layer.test.mjs` |
+| `docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md` | `scripts/wave8-audit-hardening.test.mjs` |
+| `docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md` | `helper/egdesk-mcp-stdio.test.mjs` |
+| `docs/skills/egdesk-desk-briefing/SKILL.md` | `scripts/egdesk-artboard-widget.test.mjs`, `helper/egdesk-mcp-stdio.test.mjs` |
+| `docs/skills/egdesk-visual-brief/SKILL.md` | `scripts/egdesk-brief-cli.test.mjs`, `scripts/wave13-formal-uri-lattice-and-ux.test.mjs`, `scripts/wave14-visual-approval-contrast-and-ergonomics.test.mjs`, `helper/egdesk-mcp-stdio.test.mjs` |

@@ -802,3 +802,37 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 대상: 가장자리 점, 윤곽 타일의 종류 꼬리표(6차), 카드 머리의 빈 Board 단추, 채팅의 엔진 칩과 절차, 브라우저 카드의 이동 단추와 메뉴(7차), CHATHEAD, COMPOSER, CHIPS, TILES(주소 줄), TOPBAR, MEMOCARD, BOARDROW, UNSAVED. 표는 시험 파일의 `TABLE`이고, 겉모습 구간에 새 '쉴 때 숨김' 규칙이 표 밖에 생기면 시험이 실패한다.
 - 손대지 않은 것: 상태로 숨는 것(TITLEDUP, TERM, STATUS, MEMOWAIT, SECURE), 흐리게만 하는 것(손잡이 .35, 도구 카드 머리 .68). 먼 타일의 창 점과 손잡이는 TILES가 `display: none`으로 빼서 포인터가 오면 제목이 옆으로 밀린다. 자리를 남기면 쉬는 제목의 폭이 줄어서 이 블록에서 덮지 않았다.
 - 겉모습 끔: 규칙이 모두 `:root.egd-design-virtual` 아래라 적용되지 않는다. V9 블록을 빼면 스타일시트는 기준 커밋과 같다.
+
+## 데스크 카드 코드 줄바꿈 (라운드 2026-12-15, 레인 D5A)
+
+- **무엇이 바뀌었나** (커밋 `bb8e73c4`):
+  - 데스크 모드 파일 카드 안의 CodeMirror 코드 줄(`.egdesk-file-code-editor .cm-content`)이 카드 폭에서 자동으로 줄바꿈되도록 CSS 규칙(`EGD-DESIGN-V9-DESKCODEWRAP-BEGIN` ~ `END`, `임시 이름(승인 전)`)을 추가했다.
+  - 규칙은 `:root.egd-design-virtual.egd-desk-code-wrap:not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card) .egdesk-file-code-editor .cm-content` 아래에서만 적용(`white-space: break-spaces; word-break: break-word; overflow-wrap: anywhere; flex-shrink: 1; min-width: 0;`)되어, 집중 보기·최대화 카드·사이드 독은 기존 `white-space: pre`와 가로 스크롤을 유지한다.
+  - `EGDeskCodeEditor.sys.mjs`의 `shouldSoftWrapLanguage`는 바꾸지 않는다. 대신 `EGDeskDeskCodeWrap.sys.mjs`(`임시 이름(승인 전)`)가 capability 변경 시 루트 클래스 `egd-desk-code-wrap`(`임시 이름(승인 전)`)을 토글하고, `eg-desk-surface.uc.js`가 `documentElement`의 `class` 변화를 관찰해 열린 CodeMirror 인스턴스에 `EditorView.findFromDOM(host)?.requestMeasure()`를 요청한다.
+- **켜고 끄는 플래그와 기본값**:
+  - 환경변수 `EGDESK_DESIGN_DESK_CODE_WRAP`(`임시 이름(승인 전)`): **기본 꺼짐(`off`)**. 정확히 `'on'`일 때만 브리지가 `/v1/state` `capabilities.designDeskCodeWrap: true`(`임시 이름(승인 전)`)를 내보낸다.
+  - `:root.egd-design-virtual` 겉모습이 함께 켜져 있어야 CSS 규칙이 적용된다. 꺼져 있으면 루트를 건드리지 않고, `MutationObserver`를 만들지 않으며, `codemirror.bundle.mjs`를 불러오지 않는다.
+- **관련 모듈·시험 파일**:
+  - 모듈: `overlay/resources/EGDeskDeskCodeWrap.sys.mjs`(`임시 이름(승인 전)`), `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-DESKCODEWRAP`), `helper/codex-bridge-server.mjs`, `helper/egdesk-real-engine-check.mjs`.
+  - 시험: `scripts/egdesk-desk-code-wrap.test.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-round-m-off-path.test.mjs`.
+- **알려진 한계**:
+  - 긴 비분절 문자열(예: lock 파일의 95자 해시)의 줄바꿈은 `min-width: 0`, `flex-shrink: 1`과 기존 `PASSC` 블록의 `.cm-line { overflow-wrap: break-word }` 조합에 의존한다.
+  - 집중 보기 진입/해제 시 줄바꿈 재계산은 `MutationObserver`의 `requestMeasure()` 호출에 의존하며, 단위 시험만으로는 실제 Gecko 레이아웃 렌더 결과를 증명할 수 없다.
+  - 첫 활성화 때 등록된 `deskCodeWrapObserver`는 이후 해제되지 않으나 `deskCodeWrapSignature` 변화가 없으면 아무 동작도 하지 않는다.
+- **대표님 결정 대기 항목**:
+  - D5 시안 A 채택 및 기본 켜짐 여부, `EGDESK_DESIGN_DESK_CODE_WRAP` / `designDeskCodeWrap` / `egd-desk-code-wrap` / `DESKCODEWRAP` 임시 이름 확정 여부.
+
+## 라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑
+
+- **무엇이 바뀌었나** (커밋 `7eee4b06`, `939f09d6`, `1e4fe373` 및 각 레인 머지 커밋):
+  - `overlay/CSS/eg-desk-surface.uc.css`의 `EGD-DESIGN-VIRTUAL-BEGIN` ~ `END` 안에 라운드 2026-12-15의 모든 신규 CSS를 `:root.egd-design-virtual`(또는 `:where(:root.egd-design-virtual)`) 스코프·`--egd-*` 토큰 전용 V9 표식 블록으로 배치하고, `scripts/egdesk-design-v9-detail-polish.test.mjs`의 `EXTRA_STRIP_BLOCK_NAMES`에 등록했다(`L1..L17856` 동결 구간 무수정).
+  - 추가 등록된 9개 블록(`임시 이름(승인 전)`): `DESKTAIL`(기존 `V9-REVEAL-END` ~ `VIRTUAL-END` 사이 미표식 360줄을 감싸고 `fx1-rail-css`·`d1b-artboard-scope`에서 스코프/토큰 정리), `RECCAM`(원형 녹화 카메라, `VIRTUAL-END` 밖에서 안으로 이동하며 자체 reduced-motion 규칙 제거), `CAMFOCUS`(카메라 전용 집중 보기), `CHROMELAYER`(층 2 카드 크롬), `RECBUTTON`(데스크 HUD 녹화 버튼), `DESKCODEWRAP`(데스크 코드 줄바꿈), `SCREENLABELS`(보드 이름표·연결선 라벨·집중 보기 자원 가젯), `CHROMEOVERLAYS`(선택 링·스크롤 레일 슬롯·빠른 작업 막대), `CHROMEBROWSER`(브라우저 카드 헤더 줌 보정 중화).
+- **켜고 끄는 플래그와 기본값**:
+  - 9개 블록 모두 `:root.egd-design-virtual` 아래에 있으므로 Virtual 겉모습(`egdesk.design.virtual` pref 기본 켜짐 / `EGDESK_DESIGN_VIRTUAL` 브리지 플래그 기본 꺼짐)이 꺼져 있으면 적용되지 않는다. 각 기능의 개별 플래그는 해당 절과 `VIEWPORT_LAYOUT_INTERACTION_MODEL.md`를 따른다.
+- **관련 모듈·시험 파일**:
+  - CSS: `overlay/CSS/eg-desk-surface.uc.css` (`EGD-DESIGN-V9-DESKTAIL` ~ `EGD-DESIGN-V9-CHROMEBROWSER`).
+  - 시험: `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-design-virtual.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/egdesk-card-scroll-rail.test.mjs`, `scripts/egdesk-artboard-widget.test.mjs`.
+- **알려진 한계**:
+  - `DESKTAIL` 블록 안의 데스크 스크롤바 숨김 규칙(`scrollbar-width: none !important`)은 `egdesk.deskWheelUnified = off` 상태를 CSS에서 직접 감지하지 못한다(`scripts/egdesk-desk-wheel-card-matrix.test.mjs` `test.todo` 12).
+- **대표님 결정 대기 항목**:
+  - 9개 V9 표식 블록 이름(`DESKTAIL`, `RECCAM`, `CAMFOCUS`, `CHROMELAYER`, `RECBUTTON`, `DESKCODEWRAP`, `SCREENLABELS`, `CHROMEOVERLAYS`, `CHROMEBROWSER`)은 모두 `임시 이름(승인 전)`이다.

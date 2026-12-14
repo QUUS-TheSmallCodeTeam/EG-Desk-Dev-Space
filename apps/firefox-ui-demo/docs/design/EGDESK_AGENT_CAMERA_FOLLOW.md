@@ -147,3 +147,22 @@ When navigating between two sibling cards inside different Entity Frames, `planH
 3. Call `followController.attachInputListeners(viewport)` (or call `followController.onUserInput(reason)` inside existing wheel/pointerdown/drag/Escape handlers) so user camera ownership is unconditional.
 4. Forward live `browser.task.step` / agent step frames to `followController.onAgentStep(step)`.
 5. Add styling for `#egd-agent-follow-pill` and `[data-agent-follow-target="true"]` strictly inside the `EGD-DESIGN-VIRTUAL` CSS block (L25208+) with zero `!important` and zero raw hex/rgb literals.
+
+---
+
+## 8. Focus-View Camera-Only Zoom Coexistence & Harness Note (2026-12-15)
+
+- **What changed**:
+  - Single-card Focus View (`mode === 'focus'`) and Maximize (`mode === 'maximized'`) now use pure camera pan/zoom framing via `EGDeskCameraFocus.sys.mjs` (temporary name, pending approval; commits `cb4d0455`, `b5a20327`) rather than resizing the card to 1x viewport size, keeping card world coordinates immutable and surrounding cards visible. When Layer 2 card chrome (`EGDESK_CARD_CHROME_LAYER`, temporary name, default ON) is enabled, `computeCameraFocusPose` reserves top clearance (`32px` bar + `4px` top gap) via `applyChromeBarTopClearance`. In-flight `focusStageAnimator` glides cancel immediately on user wheel, key, `Escape`, or exit actions (matching Section 1 user camera ownership). See [`../VIEWPORT_LAYOUT_INTERACTION_MODEL.md`](../VIEWPORT_LAYOUT_INTERACTION_MODEL.md) for the full camera-only focus contract.
+  - Test harness alignment (`f1-camera-follow`, commit `6059c606`): `apps/firefox-ui-demo/scripts/egdesk-agent-camera-follow.test.mjs` now supplies `TAG: '[eg-desk-surface]'` and a no-op `ChromeUtils: { importESModule: () => ({}) }` stub inside `followSurface()` so sliced zoom/pan tests run cleanly alongside the card scroll rail `importESModule` call.
+- **Flags & defaults**:
+  - `EGDeskCameraFocus` has no standalone feature flag (always active for single-card focus/maximize; excludes `initialBrowserFocus` and 2-pane Focus Split).
+  - Top clearance reads `EGDESK_CARD_CHROME_LAYER` (temporary name, pending approval; default ON, opt out `=off/0/false/no/disabled`).
+- **Related modules & tests**:
+  - Modules: `apps/firefox-ui-demo/overlay/resources/EGDeskCameraFocus.sys.mjs` (temporary name, pending approval), `apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`, `apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css` (`EGD-DESIGN-V9-CAMFOCUS`, temporary name, pending approval).
+  - Tests: `apps/firefox-ui-demo/scripts/egdesk-camera-focus.test.mjs`, `apps/firefox-ui-demo/scripts/egdesk-agent-camera-follow.test.mjs`.
+- **Known limitations**:
+  - `EGDeskCameraFocus` is excluded for `initialBrowserFocus === true` and 2-pane Focus Split (`hasSplit === true`, which continues to resize cards via `EGDeskFocusStage.sys.mjs`).
+  - Inside `egdesk-agent-camera-follow.test.mjs`, `ChromeUtils.importESModule` returns `{}` so scroll rail behavior is not exercised by that suite (covered separately by `scripts/egdesk-card-scroll-rail.test.mjs`).
+- **Pending owner decisions**:
+  - Final naming approval for temporary identifiers (`EGDeskCameraFocus`, `egd-camera-focus-active`, `EGD-DESIGN-V9-CAMFOCUS`).
