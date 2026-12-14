@@ -24,7 +24,11 @@ import {
 } from './antigravity-card-mcp-server.mjs'
 import { createAntigravityLiveBrowserObserver } from './antigravity-live-browser-observer.mjs'
 import { TURN_READ_FLAG } from './egdesk-ontology-turn-read.mjs'
-import { EGDESK_UNIFIED_MCP_SERVER_NAME } from './egdesk-mcp-core.mjs'
+import {
+  EGDESK_UNIFIED_MCP_SERVER_NAME,
+  createLegacyToolRedactor,
+  isLegacyToolRedactEnabled,
+} from './egdesk-mcp-core.mjs'
 import { createAntigravitySingleToolRpcWrapper, resolveSingleToolMcpFlag } from './egdesk-engine-single-mcp.mjs'
 
 export function createAntigravityBridgeWiring({
@@ -63,6 +67,11 @@ export function createAntigravityBridgeWiring({
   const singleToolOn = resolveSingleToolMcpFlag({ singleToolMcp, env })
   const singleToolWrapper = singleToolOn && (mcpEnabled || turnOntologyReadEnabled)
     ? createAntigravitySingleToolRpcWrapper({ port: bridgePort, env, fetchImpl })
+    : null
+  // 임시 이름: EGDESK_LEGACY_TOOL_REDACT(기본 꺼짐). EGDESK_SINGLE_TOOL_MCP=off 일 때 agy 가 직접 쓰는 카드 MCP 서버에도
+  // egdesk-mcp-core.mjs 의 기존 가림(createLegacyToolRedactor)을 재사용한다. 꺼짐이면 훅 미전달로 응답 바이트 동일.
+  const legacyCardRedactor = !singleToolWrapper && mcpEnabled && isLegacyToolRedactEnabled(env)
+    ? createLegacyToolRedactor()
     : null
   let attachedChat = null
   const liveBrowserObserver = mcpLiveEnabled
@@ -186,6 +195,22 @@ export function createAntigravityBridgeWiring({
           serverName: EGDESK_UNIFIED_MCP_SERVER_NAME,
           rpcWrapper: singleToolWrapper.rpcWrapper,
           onSessionClosed: singleToolWrapper.onSessionClosed,
+        } : {}),
+        ...(legacyCardRedactor ? {
+          redactToolResult: (toolName, result) => {
+            let deskState = null
+            try {
+              const store = typeof getDeskStore === 'function' ? getDeskStore() : getDeskStore
+              const current = store?.current?.()
+              if (current?.state && typeof current.state === 'object') deskState = current.state
+            } catch {}
+            let screenSnapshot = null
+            try {
+              const snap = typeof getScreenSnapshot === 'function' ? getScreenSnapshot() : getScreenSnapshot
+              if (snap && typeof snap === 'object') screenSnapshot = snap
+            } catch {}
+            return legacyCardRedactor.redactResult(toolName, result, { deskState, screenSnapshot })
+          },
         } : {}),
         onEvent: event => {
           const parts = ['[egdesk-codex-bridge] antigravity mcp', `event=${event?.kind || 'unknown'}`, `outcome=${event?.outcome || 'unknown'}`]

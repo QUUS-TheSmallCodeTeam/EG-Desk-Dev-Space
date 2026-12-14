@@ -1375,6 +1375,7 @@ export function createAntigravityCardMcpServer({
   onEvent = null,
   rpcWrapper = null, // 임시 이름: 단일 도구 MCP 래퍼 훅
   onSessionClosed = null, // 임시 이름: 세션 종료 정리 훅
+  redactToolResult = null, // 임시 이름: EGDESK_LEGACY_TOOL_REDACT(기본 꺼짐) 켜짐 시 카드 도구 결과 가림 훅
   limits = {},
 } = {}) {
   if (host !== '127.0.0.1') {
@@ -1510,9 +1511,15 @@ export function createAntigravityCardMcpServer({
           stats.allowed++
           notify({ kind: 'tool_call', outcome: 'allowed', tool: toolName })
           const listed = await cardReader.listCards(sessionContext)
-          return rpcOk(id, {
+          const result = {
             content: [{ type: 'text', text: JSON.stringify(listed) }],
-          })
+          }
+          return rpcOk(
+            id,
+            typeof redactToolResult === 'function'
+              ? await redactToolResult(toolName, result, sessionContext)
+              : result,
+          )
         }
         if (toolName === 'egdesk_read_card') {
           const keys = Object.keys(args)
@@ -1526,10 +1533,16 @@ export function createAntigravityCardMcpServer({
           const read = await cardReader.readCard(args.cardId, sessionContext)
           const body = read && Object.hasOwn(read, 'body') ? read.body : read
           const isError = read?.isError === true
-          return rpcOk(id, {
+          const result = {
             content: [{ type: 'text', text: JSON.stringify(body) }],
             ...(isError ? { isError: true } : {}),
-          })
+          }
+          return rpcOk(
+            id,
+            typeof redactToolResult === 'function'
+              ? await redactToolResult(toolName, result, sessionContext)
+              : result,
+          )
         }
       } catch {
         if (isTurnOntologyTool) {
