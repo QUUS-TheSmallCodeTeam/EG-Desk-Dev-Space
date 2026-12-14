@@ -189,6 +189,21 @@
       } else if (event.command === 'stop' && screenRecorder?.status()?.id === event.id) await screenRecorder.stop(event.reason || 'requested');
     } catch (error) { console.warn(TAG, 'screen recording command failed', error); }
   }
+  // Lane P6c (임시 이름: egdesk.recordingTimeline / EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off):
+  // Lazily imports EGDeskRecordingTimeline.sys.mjs only when enabled and a recording session starts.
+  let recordingTimelineController = null;
+  function ensureRecordingTimeline() {
+    if (recordingTimelineController) return recordingTimelineController;
+    const Timeline = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingTimeline.sys.mjs');
+    if (!Timeline.isChromeRecordingTimelineEnabled({ prefs: globalThis.Services?.prefs, env: globalThis.Services?.env })) return null;
+    recordingTimelineController = Timeline.createRecordingTimelineController({
+      window, document, IOUtils, bridgeUrl, prefs: globalThis.Services?.prefs, env: globalThis.Services?.env,
+    });
+    return recordingTimelineController;
+  }
+  window.addEventListener('egdesk-recording-state', (ev) => {
+    try { void ensureRecordingTimeline()?.onRecordingEvent(ev?.detail, 'dom'); } catch {}
+  });
 
   function ensureBrowserAgentActor() {
     if (browserAgentActorReady) return true;
@@ -36240,6 +36255,9 @@
           return;
         case 'recording.command':
           void handleRecordingCommand(event);
+          return;
+        case 'recording':
+          try { void ensureRecordingTimeline()?.onRecordingEvent(event, 'bridge'); } catch {}
           return;
         // CU-01: the computer control policy or its check changed.
         case 'computer.control':

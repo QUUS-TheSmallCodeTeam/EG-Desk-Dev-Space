@@ -1,0 +1,653 @@
+// Lane P6c: bridge-side recording-synchronized timeline writer.
+// Flag EGDESK_RECORDING_TIMELINE and names here are temporary names (임시 이름).
+//
+// Contract:
+//   - Inactive unless BOTH EGDESK_SCREEN_RECORDING === 'on' AND EGDESK_RECORDING_TIMELINE === 'on'.
+//   - No independent enable/start toggle: opens <dir>/<id>.timeline.jsonl ONLY when a P6a
+//     recording session starts (broadcast type 'recording' with state 'recording'|'started'),
+//     and flushes & closes the file immediately when recording stops.
+//   - Writes one JSONL line per event across all 5 sources:
+//       { tMs, wallMs, source: 'browser'|'terminal'|'agent'|'file'|'desk', cardId, stepId?, kind, data }
+//   - Re-applies privacy redaction & forbidden-key stripping as defense-in-depth.
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import {
+  RECORDING_STATE_BRIDGE_TYPE,
+  RECORDING_TIMELINE_FLAG,
+  RECORDING_TIMELINE_INGEST_PATH,
+  SCREEN_RECORDING_FLAG,
+  TIMELINE_LIMITS,
+  buildTimelineEntry,
+  formatTimelineJsonlLine,
+  isRecordingActiveState,
+  isRecordingStopState,
+  isRecordingTimelineEnabled,
+  isSafeAbsoluteDir,
+  isSafeRecordingId,
+  normalizeRecordingSessionEvent,
+  sanitizeText,
+} from '../overlay/resources/EGDeskRecordingTimelineCore.sys.mjs'
+
+export {
+  RECORDING_STATE_BRIDGE_TYPE,
+  RECORDING_TIMELINE_FLAG,
+  RECORDING_TIMELINE_INGEST_PATH,
+  SCREEN_RECORDING_FLAG,
+  isRecordingTimelineEnabled,
+}
+
+const INGEST_BODY_LIMIT = 256 * 1024
+const INGEST_MAX_EVENTS = 200
+
+const FILE_OPEN_ROUTES = new Map([
+  ['/v1/files/read', 'readFile'],
+  ['/v1/files/drafts/read', 'readDraft'],
+  ['/v1/files/drafts/create', 'createDraft'],
+  ['/v1/files/projects/open', 'openProject'],
+])
+
+const FILE_SAVE_ROUTES = new Map([
+  ['/v1/files/drafts/save', 'saveDraft'],
+  ['/v1/files/drafts/save-original', 'saveOriginal'],
+  ['/v1/files/save-as', 'saveAs'],
+])
+
+function safeShortString(value, max = 120) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed.slice(0, max) : null
+}
+
+function safeFilePathMeta(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const cleaned = sanitizeText(raw.trim(), { maxChars: 240 }).text
+  return cleaned || null
+}
+
+function extractActivity(details) {
+  if (!details || typeof details !== 'object') return null
+  const act = details.activity && typeof details.activity === 'object' ? details.activity : details
+  return act && typeof act === 'object' ? act : null
+}
+
+function extractCardId(obj) {
+  if (!obj || typeof obj !== 'object') return null
+  for (const key of ['cardId', 'browserCardId', 'terminalCardId', 'fileCardId']) {
+    if (typeof obj[key] === 'string' && obj[key].trim()) return obj[key].trim().slice(0, 120)
+  }
+  if (obj.detail && typeof obj.detail === 'object') {
+    for (const key of ['cardId', 'browserCardId']) {
+      if (typeof obj.detail[key] === 'string' && obj.detail[key].trim()) return obj.detail[key].trim().slice(0, 120)
+    }
+  }
+  return null
+}
+
+function closeWriteStream(stream) {
+  if (!stream) return Promise.resolve()
+  return new Promise(resolve => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    stream.once('finish', done)
+    stream.once('close', done)
+    stream.once('error', done)
+    try {
+      if (stream.writableEnded || stream.closed || stream.destroyed) done()
+      else stream.end()
+    } catch {
+      done()
+    }
+  })
+}
+
+/**
+ * Creates the bridge-side recording timeline service.
+ *
+ * Options:
+ *   env?: process.env (checked via EGDESK_SCREEN_RECORDING && EGDESK_RECORDING_TIMELINE)
+ *   enabled?: () => boolean
+ *   port?: number (for loopback HTTP guard)
+ *   now?: () => number
+ *   onAgentStepStart?: ({ stepId, cardId, tool, runId }) => void
+ */
+export function createRecordingTimelineService({
+  env = process.env,
+  enabled = () => isRecordingTimelineEnabled(env),
+  port = 39218,
+  now = Date.now,
+  onAgentStepStart = null,
+} = {}) {
+  let session = null // { id, dir, filePath, startedAtMs, stream, closed, closePromise, agentStepSeq, activitySteps, lineCount }
+  let lastFinished = null
+
+  const isOn = () => {
+    try { return enabled() === true } catch { return false }
+  }
+  const isActive = () => Boolean(session && !session.closed && isOn())
+
+  function writeLine(s, raw) {
+    if (!s || s.closed || !s.stream || s.stream.destroyed || s.stream.writableEnded) return false
+    let entry
+    try {
+      entry = buildTimelineEntry({
+        startedAtMs: s.startedAtMs,
+        wallMs: raw.wallMs ?? now(),
+        source: raw.source,
+        cardId: raw.cardId ?? null,
+        stepId: raw.stepId,
+        kind: raw.kind,
+        data: raw.data,
+      })
+    } catch {
+      return false
+    }
+    try {
+      s.stream.write(formatTimelineJsonlLine(entry))
+      s.lineCount += 1
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function nextAgentStepId(s) {
+    s.agentStepSeq += 1
+    return `step-a-${s.agentStepSeq}`
+  }
+
+  function openSession(ev) {
+    if (!isOn()) return { ok: false, reason: 'disabled' }
+    if (!isSafeRecordingId(ev.id) || !isSafeAbsoluteDir(ev.dir)) {
+      return { ok: false, reason: 'invalid-session' }
+    }
+    if (session && !session.closed && session.id === ev.id) {
+      return { ok: true, id: session.id, filePath: session.filePath, deduplicated: true }
+    }
+    if (session && !session.closed) {
+      void closeSession(session.id, 'replaced')
+    }
+
+    try {
+      fs.mkdirSync(ev.dir, { recursive: true })
+    } catch {
+      return { ok: false, reason: 'dir-unwritable' }
+    }
+    const filePath = path.join(ev.dir, `${ev.id}.timeline.jsonl`)
+    let stream
+    try {
+      stream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf8' })
+      stream.on('error', () => {})
+    } catch {
+      return { ok: false, reason: 'file-unwritable' }
+    }
+
+    const s = {
+      id: ev.id,
+      dir: ev.dir,
+      filePath,
+      startedAtMs: ev.startedAtMs,
+      stream,
+      closed: false,
+      closePromise: null,
+      agentStepSeq: 0,
+      activitySteps: new Map(),
+      lineCount: 0,
+    }
+    session = s
+    writeLine(s, {
+      wallMs: s.startedAtMs,
+      source: 'desk',
+      cardId: null,
+      kind: 'recording.start',
+      data: { recordingId: s.id, startedAtMs: s.startedAtMs },
+    })
+    return { ok: true, id: s.id, filePath }
+  }
+
+  function closeSession(id = null, reason = 'stopped') {
+    const s = session
+    if (!s) return Promise.resolve({ ok: false, reason: 'not-recording' })
+    if (id && s.id !== id) return Promise.resolve({ ok: false, reason: 'id-mismatch' })
+    if (s.closePromise) return s.closePromise
+
+    writeLine(s, {
+      wallMs: now(),
+      source: 'desk',
+      cardId: null,
+      kind: 'recording.stop',
+      data: { recordingId: s.id, reason: safeShortString(reason, 64) || 'stopped', lines: s.lineCount + 1 },
+    })
+    s.closed = true
+    const stream = s.stream
+    s.closePromise = closeWriteStream(stream).then(() => {
+      lastFinished = { id: s.id, filePath: s.filePath, lineCount: s.lineCount, closed: true }
+      if (session === s) session = null
+      return { ok: true, id: s.id, filePath: s.filePath, lineCount: s.lineCount }
+    })
+    return s.closePromise
+  }
+
+  /**
+   * Handles P6a recording session events (bridge broadcast type 'recording' or fixture payload).
+   */
+  function onRecordingEvent(raw) {
+    if (!raw || typeof raw !== 'object') return Promise.resolve({ ok: false, reason: 'invalid' })
+    if (raw.type !== undefined && raw.type !== RECORDING_STATE_BRIDGE_TYPE) {
+      return Promise.resolve({ ok: false, reason: 'not-recording-event' })
+    }
+    if (!isOn()) return Promise.resolve({ ok: false, reason: 'disabled' })
+    const ev = normalizeRecordingSessionEvent(raw, now())
+    if (!ev) return Promise.resolve({ ok: false, reason: 'invalid' })
+    if (isRecordingActiveState(ev.state)) {
+      return Promise.resolve(openSession(ev))
+    }
+    if (isRecordingStopState(ev.state)) {
+      return closeSession(ev.id || null, ev.state)
+    }
+    return Promise.resolve({ ok: false, reason: 'ignored-state' })
+  }
+
+  /** Records sanitized terminal output chunks while recording is active. */
+  function onTerminalOutput(sessionId, chunk, { cardId = null, wallMs = now() } = {}) {
+    if (!isActive()) return false
+    const rawText = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
+    if (!rawText) return false
+    const clean = sanitizeText(rawText, { maxChars: TIMELINE_LIMITS.terminalMaxChars })
+    return writeLine(session, {
+      wallMs,
+      source: 'terminal',
+      cardId: safeShortString(cardId, 120) || safeShortString(sessionId, 120),
+      kind: 'terminal.output',
+      data: {
+        sessionId: safeShortString(sessionId, 120),
+        bytes: Buffer.byteLength(rawText, 'utf8'),
+        text: clean.text,
+        truncated: clean.truncated,
+        redacted: clean.redacted,
+      },
+    })
+  }
+
+  function onTerminalExit(receipt, { cardId = null, wallMs = now() } = {}) {
+    if (!isActive() || !receipt || typeof receipt !== 'object') return false
+    const sid = safeShortString(receipt.sessionId, 120)
+    return writeLine(session, {
+      wallMs,
+      source: 'terminal',
+      cardId: safeShortString(cardId, 120) || sid,
+      kind: 'terminal.exit',
+      data: {
+        sessionId: sid,
+        exitCode: Number.isInteger(receipt.exitCode) ? receipt.exitCode : null,
+        signal: typeof receipt.signal === 'string' || Number.isInteger(receipt.signal) ? receipt.signal : null,
+        exitSource: safeShortString(receipt.exitSource, 64),
+      },
+    })
+  }
+
+  /**
+   * Transparently wraps a TerminalSessionRegistry runWatch so all terminal output
+   * flows to the timeline while recording without modifying terminal-sessions.mjs.
+   */
+  function wrapTerminalRunWatch(inner) {
+    if (!inner || typeof inner !== 'object') {
+      return { observeOutput: (id, chunk) => { onTerminalOutput(id, chunk) } }
+    }
+    return new Proxy(inner, {
+      get(target, prop, receiver) {
+        if (prop === 'observeOutput') {
+          return (id, chunk, ...rest) => {
+            try { onTerminalOutput(id, chunk) } catch {}
+            return typeof target.observeOutput === 'function'
+              ? target.observeOutput(id, chunk, ...rest)
+              : undefined
+          }
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
+
+  /**
+   * Records agent tool calls, tool results, and approval lifecycle events from chat runtime
+   * and browserSteps frames. Agent tool calls open a new stepId.
+   */
+  function onChatEvent(event) {
+    if (!isActive() || !event || typeof event !== 'object') return false
+    const s = session
+    const wallMs = Number.isFinite(Number(event.ts)) ? Math.round(Number(event.ts)) : now()
+
+    // Live Browser task step frame (EGDESK_BROWSER_STEPS_UI / egdesk-browser-steps-channel.mjs)
+    if (event.type === 'browser.task.step') {
+      const stepId = nextAgentStepId(s)
+      const cardId = safeShortString(event.cardId, 120)
+      const op = safeShortString(event.op, 64) || 'browser-step'
+      writeLine(s, {
+        wallMs,
+        source: 'desk',
+        cardId,
+        stepId,
+        kind: 'step.start',
+        data: {
+          actor: 'agent',
+          trigger: 'agent-tool',
+          tool: `browser.${op}`,
+          ...(safeShortString(event.runId, 120) ? { runId: safeShortString(event.runId, 120) } : {}),
+        },
+      })
+      try { onAgentStepStart?.({ stepId, cardId, tool: `browser.${op}`, runId: event.runId ?? null }) } catch {}
+      return writeLine(s, {
+        wallMs,
+        source: 'agent',
+        cardId,
+        stepId,
+        kind: 'agent.tool.call',
+        data: {
+          ...(safeShortString(event.runId, 120) ? { runId: safeShortString(event.runId, 120) } : {}),
+          ...(safeShortString(event.taskId, 120) ? { taskId: safeShortString(event.taskId, 120) } : {}),
+          op,
+          ...(Number.isSafeInteger(event.seq) ? { seq: event.seq } : {}),
+          ...(safeShortString(event.target, 120) ? { target: sanitizeText(event.target, { maxChars: 120 }).text } : {}),
+          ...(typeof event.ok === 'boolean' ? { ok: event.ok } : {}),
+          ...(Number.isFinite(Number(event.ms)) ? { ms: Math.round(Number(event.ms)) } : {}),
+          ...(safeShortString(event.by, 32) ? { by: safeShortString(event.by, 32) } : {}),
+          ...(safeShortString(event.status, 32) ? { status: safeShortString(event.status, 32) } : {}),
+          ...(safeShortString(event.reason, 80) ? { reason: safeShortString(event.reason, 80) } : {}),
+        },
+      })
+    }
+
+    if (event.type !== 'chat.event') return false
+    const evName = String(event.event || '')
+    const runId = safeShortString(event.runId, 120)
+    const details = event.details && typeof event.details === 'object' ? event.details : {}
+
+    if (evName === 'activity.started' || evName === 'tool.started' || evName === 'tool.call') {
+      const act = extractActivity(details)
+      const callId = safeShortString(act?.id || details.callId || event.itemId, 120)
+      const tool = safeShortString(act?.tool || act?.name || act?.kind || details.tool, 120) || 'tool'
+      const cardId = extractCardId(act) || extractCardId(details)
+      const stepId = nextAgentStepId(s)
+      if (callId) {
+        s.activitySteps.set(callId, stepId)
+        if (s.activitySteps.size > 500) {
+          s.activitySteps.delete(s.activitySteps.keys().next().value)
+        }
+      }
+      writeLine(s, {
+        wallMs,
+        source: 'desk',
+        cardId,
+        stepId,
+        kind: 'step.start',
+        data: { actor: 'agent', trigger: 'agent-tool', tool, ...(runId ? { runId } : {}) },
+      })
+      try { onAgentStepStart?.({ stepId, cardId, tool, runId }) } catch {}
+      return writeLine(s, {
+        wallMs,
+        source: 'agent',
+        cardId,
+        stepId,
+        kind: 'agent.tool.call',
+        data: {
+          ...(runId ? { runId } : {}),
+          ...(callId ? { callId } : {}),
+          tool,
+          ...(safeShortString(act?.kind, 64) ? { activityKind: safeShortString(act.kind, 64) } : {}),
+          ...(safeShortString(act?.status, 32) ? { status: safeShortString(act.status, 32) } : {}),
+        },
+      })
+    }
+
+    if (evName === 'activity.completed' || evName === 'tool.completed' || evName === 'tool.failed' || evName === 'tool.result') {
+      const act = extractActivity(details)
+      const callId = safeShortString(act?.id || details.callId || event.itemId, 120)
+      const tool = safeShortString(act?.tool || act?.name || act?.kind || details.tool, 120) || 'tool'
+      const cardId = extractCardId(act) || extractCardId(details)
+      const stepId = (callId && s.activitySteps.get(callId)) || undefined
+      if (callId) s.activitySteps.delete(callId)
+      const status = safeShortString(act?.status || details.status, 32) || (evName === 'tool.failed' ? 'failed' : 'completed')
+      const ok = typeof act?.ok === 'boolean'
+        ? act.ok
+        : typeof details.ok === 'boolean'
+          ? details.ok
+          : !['failed', 'error', 'cancelled', 'refused'].includes(status)
+      const errRaw = act?.error?.message || act?.error || details.error?.message || details.error
+      const errorText = errRaw ? sanitizeText(String(errRaw), { maxChars: 200 }).text : null
+      return writeLine(s, {
+        wallMs,
+        source: 'agent',
+        cardId,
+        ...(stepId ? { stepId } : {}),
+        kind: 'agent.tool.result',
+        data: {
+          ...(runId ? { runId } : {}),
+          ...(callId ? { callId } : {}),
+          tool,
+          status,
+          ok,
+          ...(Number.isFinite(Number(act?.ms ?? details.ms)) ? { ms: Math.round(Number(act?.ms ?? details.ms)) } : {}),
+          ...(errorText ? { error: errorText } : {}),
+        },
+      })
+    }
+
+    if (evName === 'approval.required' || evName === 'approval.requested') {
+      const approvalId = safeShortString(details.approvalId || details.id, 120)
+      const cardId = extractCardId(details)
+      return writeLine(s, {
+        wallMs,
+        source: 'agent',
+        cardId,
+        kind: 'agent.approval.request',
+        data: {
+          ...(runId ? { runId } : {}),
+          ...(approvalId ? { approvalId } : {}),
+          ...(safeShortString(details.kind, 64) ? { approvalKind: safeShortString(details.kind, 64) } : {}),
+          ...(safeShortString(details.tool, 120) ? { tool: safeShortString(details.tool, 120) } : {}),
+        },
+      })
+    }
+
+    if (evName === 'approval.resolved' || evName === 'approval.answered') {
+      const approvalId = safeShortString(details.approvalId || details.id, 120)
+      const cardId = extractCardId(details)
+      return writeLine(s, {
+        wallMs,
+        source: 'agent',
+        cardId,
+        kind: 'agent.approval.result',
+        data: {
+          ...(runId ? { runId } : {}),
+          ...(approvalId ? { approvalId } : {}),
+          ...(safeShortString(details.outcome || details.decision, 40) ? { outcome: safeShortString(details.outcome || details.decision, 40) } : {}),
+        },
+      })
+    }
+
+    if (evName === 'browserTask.step') {
+      const stepId = nextAgentStepId(s)
+      const cardId = extractCardId(details)
+      return writeLine(s, {
+        wallMs,
+        source: 'agent',
+        cardId,
+        stepId,
+        kind: 'agent.tool.call',
+        data: {
+          ...(runId ? { runId } : {}),
+          op: safeShortString(details.op, 64) || 'browser-step',
+          ...(typeof details.ok === 'boolean' ? { ok: details.ok } : {}),
+          ...(Number.isFinite(Number(details.ms)) ? { ms: Math.round(Number(details.ms)) } : {}),
+        },
+      })
+    }
+
+    return false
+  }
+
+  /**
+   * Records numbers-only decision model call metrics (egdesk-decision-call-log.mjs contract).
+   */
+  function onDecisionCall(requestId, row) {
+    if (!isActive() || !row || typeof row !== 'object') return false
+    return writeLine(session, {
+      wallMs: now(),
+      source: 'agent',
+      cardId: null,
+      kind: 'agent.decision.call',
+      data: {
+        ...(safeShortString(requestId, 120) ? { requestId: safeShortString(requestId, 120) } : {}),
+        kind: safeShortString(row.kind, 40) || 'other',
+        startMs: Number.isFinite(row.startMs) ? Math.round(row.startMs) : null,
+        endMs: Number.isFinite(row.endMs) ? Math.round(row.endMs) : null,
+        inputTokens: Number.isFinite(row.inputTokens) ? Math.round(row.inputTokens) : null,
+        cachedTokens: Number.isFinite(row.cachedTokens) ? Math.round(row.cachedTokens) : null,
+        outcome: safeShortString(row.outcome, 32) || 'ok',
+        ...(safeShortString(row.provider, 32) ? { provider: safeShortString(row.provider, 32) } : {}),
+      },
+    })
+  }
+
+  /**
+   * Records file card open/save metadata (NEVER file contents).
+   */
+  function onFileOperation({
+    operation,
+    kind = null,
+    ok = true,
+    status = 200,
+    cardId = null,
+    fileId = null,
+    draftId = null,
+    rootId = null,
+    name = null,
+    filePath = null,
+    savedRevision = null,
+    bytes = null,
+    wallMs = now(),
+  } = {}) {
+    if (!isActive()) return false
+    const resolvedKind = kind || (
+      ['saveDraft', 'saveOriginal', 'saveAs'].includes(operation) ? 'file.save' : 'file.open'
+    )
+    return writeLine(session, {
+      wallMs,
+      source: 'file',
+      cardId: safeShortString(cardId, 120),
+      kind: resolvedKind,
+      data: {
+        operation: safeShortString(operation, 48) || resolvedKind,
+        ok: ok === true,
+        ...(Number.isInteger(status) ? { status } : {}),
+        ...(safeShortString(fileId, 120) ? { fileId: safeShortString(fileId, 120) } : {}),
+        ...(safeShortString(draftId, 120) ? { draftId: safeShortString(draftId, 120) } : {}),
+        ...(safeShortString(rootId, 120) ? { rootId: safeShortString(rootId, 120) } : {}),
+        ...(safeFilePathMeta(name) ? { name: safeFilePathMeta(name) } : {}),
+        ...(safeFilePathMeta(filePath) ? { path: safeFilePathMeta(filePath) } : {}),
+        ...(safeShortString(savedRevision, 80) ? { savedRevision: safeShortString(savedRevision, 80) } : {}),
+        ...(Number.isFinite(Number(bytes)) ? { bytes: Math.round(Number(bytes)) } : {}),
+      },
+    })
+  }
+
+  /**
+   * Non-invasive HTTP observer for /v1/files/* open/save routes.
+   * Zero overhead when inactive; does not touch request or response bodies.
+   */
+  function observeFileHttp(req, res, url) {
+    if (!isActive() || !url?.pathname) return
+    const openOp = FILE_OPEN_ROUTES.get(url.pathname)
+    const saveOp = FILE_SAVE_ROUTES.get(url.pathname)
+    if (!openOp && !saveOp) return
+    const operation = openOp || saveOp
+    const kind = saveOp ? 'file.save' : 'file.open'
+    const cardId = safeShortString(req?.headers?.['x-egdesk-card-id'], 120)
+    res?.once?.('finish', () => {
+      if (!isActive()) return
+      const status = Number.isInteger(res.statusCode) ? res.statusCode : 200
+      onFileOperation({ operation, kind, ok: status >= 200 && status < 400, status, cardId })
+    })
+  }
+
+  /**
+   * Bridge HTTP route for chrome-collected browser/desk events ONLY while recording is active.
+   * Never enables or starts recording independently.
+   */
+  async function handleHttp(req, res, url) {
+    if (url.pathname !== RECORDING_TIMELINE_INGEST_PATH) return false
+    const reply = (code, body) => {
+      if (!res.destroyed && !res.writableEnded) sendJson(res, code, body)
+      return true
+    }
+    if (!isOn()) return reply(404, { status: 'off' })
+    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST')
+      return reply(405, { status: 'refused', reason: 'post-required' })
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+      return reply(415, { status: 'refused', reason: 'json-required' })
+    }
+    let body
+    try {
+      body = await readJsonBody(req, { maxBytes: INGEST_BODY_LIMIT })
+    } catch {
+      return reply(400, { status: 'invalid' })
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return reply(400, { status: 'invalid' })
+    }
+    if (!isActive() || !session || body.id !== session.id) {
+      return reply(409, { ok: false, reason: 'not-recording' })
+    }
+    const events = Array.isArray(body.events) ? body.events.slice(0, INGEST_MAX_EVENTS) : []
+    let accepted = 0
+    for (const item of events) {
+      if (!item || typeof item !== 'object') continue
+      // Bridge owns recording.start / recording.stop bookends when bridge is the single writer
+      if (item.source === 'desk' && (item.kind === 'recording.start' || item.kind === 'recording.stop')) continue
+      if (writeLine(session, {
+        wallMs: item.wallMs,
+        source: item.source,
+        cardId: item.cardId,
+        stepId: item.stepId,
+        kind: item.kind,
+        data: item.data,
+      })) {
+        accepted += 1
+      }
+    }
+    return reply(200, { ok: true, writer: 'bridge', accepted })
+  }
+
+  function closing() {
+    if (!session) return Promise.resolve({ ok: false, reason: 'not-recording' })
+    return closeSession(session.id, 'bridge-closing')
+  }
+
+  return {
+    enabled: isOn,
+    active: isActive,
+    status: () => (session
+      ? { active: !session.closed, id: session.id, filePath: session.filePath, lineCount: session.lineCount }
+      : { active: false, last: lastFinished }),
+    onRecordingEvent,
+    onTerminalOutput,
+    onTerminalExit,
+    wrapTerminalRunWatch,
+    onChatEvent,
+    onDecisionCall,
+    onFileOperation,
+    observeFileHttp,
+    handleHttp,
+    closing,
+  }
+}

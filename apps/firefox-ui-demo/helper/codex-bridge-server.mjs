@@ -55,6 +55,7 @@ import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-de
 import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient as modeGatedClientBase } from './egdesk-upper-bundle.mjs'
 import { createQaTalkLog, qaTalkLogOn, qaTimedClient } from './egdesk-qa-talk-log.mjs'
 import { createScreenRecordingService } from './egdesk-screen-recording.mjs'
+import { createRecordingTimelineService } from './egdesk-recording-timeline.mjs' // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off)
 import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
@@ -224,9 +225,12 @@ const authState = {
   accessFailure: null,
 }
 
+let recordingTimeline = null // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off)
 function broadcast(event, chatProtocol = 0) {
   // a1 (L1): a Browser step frame goes out only while EGDESK_BROWSER_STEPS_UI=on, checked again here (display only)
   if (event?.type === BROWSER_STEP_FRAME_TYPE && !(event = browserSteps.gate(event))) return
+  if (event?.type === 'recording') void recordingTimeline?.onRecordingEvent?.(event)
+  else if (event?.type === BROWSER_STEP_FRAME_TYPE) recordingTimeline?.onChatEvent?.(event)
   const payload = `event: codex\ndata: ${JSON.stringify(event)}\n\n`
   for (const client of clients) {
     if (chatProtocol && client.chatProtocol !== chatProtocol) continue
@@ -690,6 +694,9 @@ const handlePresenceMirrorHttp = createPresenceMirrorHttpHandler({ mirror: prese
 const runRequesters = createRunRequesters({ presence: presenceMirror })
 // Screen recording v1 (round d, L37; temporary flag name EGDESK_SCREEN_RECORDING, read inside the module, default off): control line for the window's recorder. See helper/egdesk-screen-recording.mjs.
 const screenRecording = createScreenRecordingService({ broadcast: event => broadcast(event), dataDir, port: BRIDGE_PORT })
+// Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off): recording-synchronized timeline writer.
+recordingTimeline = createRecordingTimelineService({ env: process.env, port: BRIDGE_PORT })
+decisionCallLog?.onCall?.((key, row) => recordingTimeline.onDecisionCall(key, row))
 const handleRunRequesterHttp = createRunRequesterHttpHandler({ requesters: runRequesters, enabled: () => process.env.EGDESK_PRESENCE === 'on', port: BRIDGE_PORT })
 // L1 c21 (5): a second Desk window reads a run's requester here
 const handleRunRequesterReadHttp = createRunRequesterReadHttpHandler({ requesters: runRequesters, presence: presenceMirror, enabled: () => process.env.EGDESK_PRESENCE === 'on', port: BRIDGE_PORT })
@@ -730,7 +737,7 @@ const chat = new CodexChatRuntime({
   qaReady: slot => slotReadiness.qaReady(slot),
   getNativeContractFingerprint: () => nativeCapabilities.contractFingerprint,
   profiles: profileStore,
-  emit: event => { broadcast(event, 2); workflow?.onChatEvent(event); hostControl.onChatEvent(event) },
+  emit: event => { broadcast(event, 2); workflow?.onChatEvent(event); hostControl.onChatEvent(event); recordingTimeline?.onChatEvent?.(event) },
   emitLegacy: event => broadcast(event, 1),
   // CU-01: an MCP call's controlKind also reads the inherited classification
   // (declared below; a Computer Use marker makes node_repl 'computer').
@@ -1665,7 +1672,7 @@ const terminalRunWatch = createTerminalRunWatch({ bus: workflow?.bus ?? null, ow
 const terminalStateWatch = createTerminalStateWatch({ runWatch: terminalRunWatch, flag: () => process.env.EGDESK_TERMINAL_JUDGE,
   decision: { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured(), client: decisionClient, calibrationLog: decisionCalibrationLog },
   egressFor: () => null, isAgentOwned: () => false, sendKey: (id, key) => terminalRegistry.write(id, key) })
-const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt) }, runWatch: terminalStateWatch })
+const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt); recordingTimeline?.onTerminalExit?.(receipt) }, runWatch: recordingTimeline ? recordingTimeline.wrapTerminalRunWatch(terminalStateWatch) : terminalStateWatch })
 
 // npm 설치 과정에서 node-pty spawn-helper의 실행 비트가 소실되는 경우가 있어
 // (posix_spawnp failed → 조용히 child_process fallback 강등) 기동 시 복구한다.
@@ -1836,6 +1843,7 @@ const bridgeServer = createServer(async (req, res) => {
 
 async function dispatchBridgeRoute(req, res, url) {
   const route = url.pathname
+  recordingTimeline?.observeFileHttp?.(req, res, url)
   if (await localFiles.handle(req, res, url)) return
 
   if (req.method === 'GET' && route === '/events') {
@@ -2287,6 +2295,7 @@ async function dispatchBridgeRoute(req, res, url) {
   if (await handleRoomAccountHttp(req, res, url)) return
   if (await handleUserGuidanceHttp(req, res, url)) return
   if (await handlePresenceMirrorHttp(req, res, url)) return
+  if (await recordingTimeline?.handleHttp?.(req, res, url)) return
   if (await screenRecording.handle(req, res, url)) return
   if (await procedureHttp.handle(req, res, url)) return
   if (await handleRunRequesterReadHttp(req, res, url)) return
@@ -2341,6 +2350,7 @@ async function shutdown() {
   if (typeof loginPollTimer !== 'undefined' && loginPollTimer) { clearInterval(loginPollTimer); loginPollTimer = null }
   if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
+  try { await recordingTimeline?.closing?.() } catch {}
   boardAgentAsk.close()
   try { terminalRegistry.requestStopAll() } catch {}
   acceptingFileRoots = false
