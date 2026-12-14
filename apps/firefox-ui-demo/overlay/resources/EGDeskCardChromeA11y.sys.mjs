@@ -55,6 +55,38 @@ export function chromeBarRovingKey(el) {
   return el?.dataset?.chromeAction || (el?.classList?.contains?.(BOARD_MENU_CLASS) ? 'board-menu' : '');
 }
 
+// 임시 이름 (Lane A11YFOCUSKEEP): 크롬 바 roving 묶음에 속하는 제어(창 단추 또는 옮겨 온 보드 메뉴) 판별.
+const isRovingControl = (el) => Boolean(el?.classList?.contains?.('egd-card-chrome-btn') || el?.classList?.contains?.(BOARD_MENU_CLASS));
+const isDisabledControl = (el) => el?.disabled === true || el?.hasAttribute?.('disabled') === true;
+
+/**
+ * 임시 이름 (Lane A11YFOCUSKEEP): 포커스가 있던 바 단추가 밀도 변경(compact/tight/narrow) 등으로 그려지지 않게 되었을 때,
+ * 같은 바에서 가장 가까운 그려진 roving 단추(모두 숨은 narrow 에서는 그려진 이동 손잡이)를 고른다.
+ */
+export function findNearestDrawnBarControl(bar, lostControl) {
+  if (!bar || !lostControl) return null;
+  const item = bar.closest?.(ITEM_SELECTOR);
+  if (item && (item.hidden === true || item.getAttribute?.('data-chrome-focus-excluded') === '1')) return null;
+  const all = [
+    ...Array.from(bar.querySelectorAll?.('.' + BOARD_MENU_CLASS) || []),
+    ...Array.from(bar.querySelectorAll?.(BUTTON_SELECTOR) || []),
+  ].filter(el => el === lostControl || (shown(el) && !isDisabledControl(el)));
+  const isCandidate = (el) => Boolean(el) && el !== lostControl && shown(el) && isDrawnControl(el) && !isDisabledControl(el);
+  const at = all.indexOf(lostControl);
+  if (at >= 0) {
+    for (let d = 1; d < all.length; d += 1) {
+      if (at + d < all.length && isCandidate(all[at + d])) return all[at + d];
+      if (at - d >= 0 && isCandidate(all[at - d])) return all[at - d];
+    }
+  } else {
+    const first = all.find(isCandidate);
+    if (first) return first;
+  }
+  const grip = bar.querySelector?.(GRIP_SELECTOR) || null;
+  if (grip && grip !== lostControl && shown(grip) && isDrawnControl(grip) && grip.tabIndex >= 0) return grip;
+  return null;
+}
+
 /** The toolbar name: the card title first, so several cards' bars are told apart. */
 export function chromeBarLabel(title) {
   const clean = String(title ?? '').replace(/\s+/g, ' ').trim();
@@ -102,7 +134,7 @@ export function focusIsLost(doc, lastControl = null) {
   const active = doc?.activeElement;
   if (!active || active === doc.body || active === doc.documentElement) return true;
   if (active.isConnected === false) return true;
-  return Boolean(lastControl) && active === lastControl && !shown(lastControl);
+  return Boolean(lastControl) && active === lastControl && (!shown(lastControl) || !isDrawnControl(lastControl));
 }
 
 /**
@@ -121,8 +153,8 @@ export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
   if (own) {
     const same = key === 'grip'
       ? own.querySelector(GRIP_SELECTOR)
-      : Array.from(own.querySelectorAll(BUTTON_SELECTOR)).find(btn => btn.dataset?.chromeAction === key && shown(btn));
-    if (same) return { element: same, via: 'same-control' };
+      : Array.from(own.querySelectorAll(BUTTON_SELECTOR)).find(btn => btn.dataset?.chromeAction === key && shown(btn) && isDrawnControl(btn));
+    if (same && shown(same) && isDrawnControl(same)) return { element: same, via: 'same-control' };
   }
   const card = doc.getElementById?.(cardId) || null;
   if (card && card.isConnected !== false && card.hidden !== true) {
@@ -181,6 +213,7 @@ export function attachCardChromeA11y({
   let queued = false;
   let running = false;
   let lastInputKeyboard = false;
+  let activeBarFocus = null; // 임시 이름 (Lane A11YFOCUSKEEP): { item, bar, element } 현재 바 roving 안에 포커스가 있던 제어
   let focusMemory = null; // { cardId, key, element, at, order } the chrome control that last had focus
   let returnMemory = null; // { cardId, key, element, at } where a hand-off went to a place that the person may leave again
   let focusViewOpener = null; // { cardId } a focus view that the keyboard opened with the bar's maximize button
@@ -242,6 +275,55 @@ export function attachCardChromeA11y({
     }
   };
 
+  // 임시 이름 (Lane A11YFOCUSKEEP): 포커스가 있던 바 단추가 밀도 변경(display:none) 등으로 그려지지 않게 되면,
+  // 포커스가 그 바 안에 있었고 키보드 사용자일 때만 같은 바의 가장 가까운 그려진 단추(새 정지점)로 옮긴다.
+  const keepBarFocus = () => {
+    const active = doc.activeElement;
+    let candidate = activeBarFocus;
+    if (!candidate && active && host.contains?.(active) && isRovingControl(active)) {
+      const item = active.closest?.(ITEM_SELECTOR);
+      const bar = active.closest?.('.egd-card-chrome-bar');
+      if (item && bar) candidate = { item, bar, element: active };
+    }
+    if (!candidate) return;
+    const { item, bar, element } = candidate;
+    if (!lastInputKeyboard) {
+      if (!shown(element) || !isDrawnControl(element)) activeBarFocus = null;
+      return;
+    }
+    if (!item?.isConnected || !bar?.isConnected || !host.contains?.(bar)) {
+      activeBarFocus = null;
+      return;
+    }
+    if (item.hidden === true || item.getAttribute?.('data-chrome-focus-excluded') === '1' || !shown(bar) || !isDrawnControl(bar)) {
+      activeBarFocus = null;
+      return;
+    }
+    const stillOnElement = active === element;
+    const dropped = !active || active === doc.body || active === doc.documentElement || active.isConnected === false;
+    if (!stillOnElement && !dropped) {
+      activeBarFocus = null;
+      return;
+    }
+    if (shown(element) && isDrawnControl(element)) {
+      if (dropped) activeBarFocus = null;
+      return;
+    }
+    const next = findNearestDrawnBarControl(bar, element);
+    activeBarFocus = null;
+    if (!next) return;
+    if (isRovingControl(next)) {
+      for (const ctrl of chromeBarRovingItems(bar)) {
+        try { ctrl.tabIndex = ctrl === next ? 0 : -1; } catch {}
+      }
+    }
+    tryFocus(next);
+    const cardId = item.dataset?.cardId || '';
+    const fromKey = chromeBarRovingKey(element);
+    const toKey = next.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : chromeBarRovingKey(next);
+    handoffLog.push({ cardId, key: fromKey, to: toKey, via: 'bar-density-keep' });
+  };
+
   const handOffFocus = () => {
     const t = now();
     if (!lastInputKeyboard) return;
@@ -299,6 +381,7 @@ export function attachCardChromeA11y({
       decorateHost();
       reorderItems();
       decorateItems();
+      keepBarFocus();
       trackFocusView();
       handOffFocus();
     } finally {
@@ -316,13 +399,28 @@ export function attachCardChromeA11y({
     const target = ev.target;
     const item = target?.closest?.(ITEM_SELECTOR);
     if (item && host.contains?.(target)) {
+      const bar = target.closest?.('.egd-card-chrome-bar') || null;
+      activeBarFocus = bar && isRovingControl(target) ? { item, bar, element: target } : null;
       const cardId = item.dataset?.cardId || '';
-      const key = target.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : (target.dataset?.chromeAction || '');
+      const key = target.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : chromeBarRovingKey(target);
       if (cardId && key) focusMemory = { cardId, key, element: target, at: now(), order: cardOrderIds(layer) };
       return;
     }
+    activeBarFocus = null;
     // Focus went somewhere that is not the layer: the way back to the bar is only for a hand-off that is still untouched.
     if (returnMemory && target !== returnMemory.element && !returnMemory.element?.contains?.(target)) returnMemory = null;
+  };
+  // 임시 이름 (Lane A11YFOCUSKEEP): 그려지지 않게 된 단추에서 브라우저가 포커스를 먼저 뺐을 때만 바 안 포커스 기록을 유지하고 패스를 예약한다.
+  const onFocusOut = (ev) => {
+    const target = ev.target;
+    const stillVisible = shown(target) && isDrawnControl(target);
+    if (!ev.relatedTarget && stillVisible && focusMemory?.element === target) focusMemory = null;
+    if (!activeBarFocus || target !== activeBarFocus.element) return;
+    if (ev.relatedTarget || stillVisible) {
+      activeBarFocus = null;
+      return;
+    }
+    schedule();
   };
   const onKeyDown = () => {
     lastInputKeyboard = true;
@@ -332,6 +430,7 @@ export function attachCardChromeA11y({
   const onPointer = () => { lastInputKeyboard = false; };
 
   doc.addEventListener?.('focusin', onFocusIn, true);
+  doc.addEventListener?.('focusout', onFocusOut, true);
   win?.addEventListener?.('keydown', onKeyDown, true);
   win?.addEventListener?.('mousedown', onPointer, true);
   win?.addEventListener?.('pointerdown', onPointer, true);
@@ -355,8 +454,10 @@ export function attachCardChromeA11y({
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      activeBarFocus = null;
       try { observer?.disconnect(); } catch { /* already gone */ }
       doc.removeEventListener?.('focusin', onFocusIn, true);
+      doc.removeEventListener?.('focusout', onFocusOut, true);
       win?.removeEventListener?.('keydown', onKeyDown, true);
       win?.removeEventListener?.('mousedown', onPointer, true);
       win?.removeEventListener?.('pointerdown', onPointer, true);
