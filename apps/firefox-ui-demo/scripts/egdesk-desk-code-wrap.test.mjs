@@ -28,12 +28,13 @@ const ROOT = ':root.egd-design-virtual.egd-desk-code-wrap';
 const DESK_ONLY = ':not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card)';
 const decls = rule => Object.fromEntries(rule.declarations);
 
-test('the change is one marked block that ends right before the look ends, and nothing follows the look', () => {
+test('the change is one marked block at the end of the look (only later V9 blocks follow it), and nothing follows the look', () => {
   assert.ok(begin > 0 && end > begin, 'both markers, in order');
   assert.equal(css.split(BEGIN).length - 1, 1); assert.equal(css.split(END).length - 1, 1);
   const lookEnd = css.indexOf(LOOK_END);
   assert.ok(lookEnd > end, 'the block ends before the look ends');
-  assert.equal(css.slice(end + END.length, lookEnd).trim(), '', 'the block sits directly before EGD-DESIGN-VIRTUAL-END');
+  // Round 20261215 Main: later lanes add their own marked V9 blocks after this one (the rule the other V9 block tests use).
+  assert.equal(css.slice(end + END.length, lookEnd).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'only later V9 blocks sit between this block and EGD-DESIGN-VIRTUAL-END');
   assert.equal(css.slice(lookEnd + LOOK_END.length).trim(), '', 'nothing follows the look');
   assert.ok(block.split('\n').some(line => /^\/\* .*임시 이름/.test(line)), 'a comment line of its own says it is a place holder name');
 });
@@ -116,7 +117,7 @@ test('wiring: the bridge key sits behind the flag, the screen applies it on both
   assert.ok(script.indexOf('let DeskCodeWrap = null;') > 0 && script.indexOf('let DeskCodeWrap = null;') < script.indexOf('function bridgeDeskCodeWrapField'), 'declared before the function that reads it');
   assert.match(read('../helper/egdesk-real-engine-check.mjs'), /'EGDESK_DESIGN_DESK_CODE_WRAP'/);
   assert.match(read('./egdesk-round-m-off-path.test.mjs'), /'designDeskCodeWrap'/);
-  assert.match(read('./egdesk-design-v9-detail-polish.test.mjs'), /EXTRA_STRIP_BLOCK_NAMES = \[[^\]]*'DESKCODEWRAP'\]/);
+  assert.match(read('./egdesk-design-v9-detail-polish.test.mjs'), /EXTRA_STRIP_BLOCK_NAMES = \[[^\]]*'DESKCODEWRAP'[^\]]*\]/);
 });
 
 test('signature: the flag class and Focus view / maximized decide it; nothing else on the root counts', () => {

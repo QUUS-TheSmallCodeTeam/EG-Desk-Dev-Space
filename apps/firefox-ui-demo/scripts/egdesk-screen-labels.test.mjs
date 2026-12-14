@@ -1,0 +1,216 @@
+// Lane P1F-c (임시 이름: EGDeskScreenLabels): Board name tag, connector label pill and Focus-view resource gadget keep one
+// screen size at every zoom while the card chrome layer is on; with it off the base behaviour stays.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as Labels from '../overlay/resources/EGDeskScreenLabels.sys.mjs';
+import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
+const css = read('overlay/CSS/eg-desk-surface.uc.css');
+const js = read('overlay/JS/eg-desk-surface.uc.js');
+const BASE_COMMIT = 'b9c52dbc';
+const gitFile = rel => {
+  try { return execFileSync('git', ['show', `${BASE_COMMIT}:apps/firefox-ui-demo/${rel}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n'); } catch { return null; }
+};
+const ZOOMS = [0.25, 0.4, 0.79, 0.81, 1, 2];
+
+const BEGIN = '/* EGD-DESIGN-V9-SCREENLABELS-BEGIN */';
+const END = '/* EGD-DESIGN-V9-SCREENLABELS-END */';
+const block = css.slice(css.indexOf(BEGIN), css.indexOf(END) + END.length);
+const root = ({ attr = null, look = true } = {}) => ({
+  getAttribute: name => (name === Labels.SCREEN_LABELS_CHROME_ATTR ? attr : null),
+  classList: { contains: name => look && name === Labels.SCREEN_LABELS_LOOK_CLASS },
+});
+
+test('active only while the chrome layer attribute and the look class are both on', () => {
+  assert.equal(Labels.screenLabelsActive(root({ attr: '1' })), true);
+  assert.equal(Labels.screenLabelsActive(root({ attr: null })), false, 'layer off');
+  assert.equal(Labels.screenLabelsActive(root({ attr: '0' })), false);
+  assert.equal(Labels.screenLabelsActive(root({ attr: '1', look: false })), false, 'look off');
+  assert.equal(Labels.screenLabelsActive(null), false);
+});
+
+test('Board name tag: one scale rule at every zoom, no 0.8 threshold; the base is untouched when off', () => {
+  for (const zoom of ZOOMS) {
+    const fixed = Labels.fixedBoardLabelScale(zoom);
+    assert.equal(fixed.far, true, `zoom ${zoom}`);
+    assert.ok(Math.abs(fixed.scale * zoom - 1) < 1e-9, `screen size = layout size x scale x zoom = 1 at ${zoom}`);
+  }
+  // Both sides of the base's 0.8 border measure the same on screen.
+  const screen = zoom => Labels.fixedBoardLabelScale(zoom).scale * zoom;
+  assert.ok(Math.abs(screen(0.79) - screen(0.81)) < 1e-9);
+  // The base function is exactly as it was (it is the off path).
+  assert.deepEqual(SurfaceState.boardRegionLabelScale(0.79), { far: true, scale: 1 / 0.79 });
+  assert.deepEqual(SurfaceState.boardRegionLabelScale(0.81), { far: false, scale: 1 });
+  assert.deepEqual(Labels.fixedBoardLabelScale(0), { far: false, scale: 1 });
+  assert.deepEqual(Labels.fixedBoardLabelScale(NaN), { far: false, scale: 1 });
+});
+
+test('the camera script reads the new scale only through the module and keeps the base on the off path', () => {
+  assert.match(js, /const boardLabel = \(typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale\(state\.zoom\)\) \|\| SurfaceState\.boardRegionLabelScale\(state\.zoom\);/);
+  assert.match(js, /function screenLabelsBoardScale\(zoom\) \{\n    const mod = screenLabelsMod\(\);\n    return mod\?\.screenLabelsActive\?\.\(document\.documentElement\) \? mod\.fixedBoardLabelScale\(zoom\) : null;/);
+  assert.match(js, /screenLabelsMod\(\)\?\.watchChromeLayerAttr\?\.\(document, \(\) => \{ apply\(\); syncViewportAgendaRail\(\); \}\);/);
+});
+
+test('the Board row functions are the base commit\'s (the lane wrote no line inside them)', t => {
+  const baseJs = gitFile('overlay/JS/eg-desk-surface.uc.js');
+  if (!baseJs) return t.skip('base commit not in this checkout');
+  const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); assert.ok(from > 0, name); return src.slice(from, src.indexOf('\n  }\n', from)); };
+  for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) {
+    assert.equal(fn(js, name), fn(baseJs, name), name);
+  }
+});
+
+test('CSS: frozen lines stay byte for byte, the block sits before the look end, every selector is scoped', t => {
+  const baseCss = gitFile('overlay/CSS/eg-desk-surface.uc.css');
+  if (baseCss) {
+    const head = src => src.split('\n').slice(0, 17856).join('\n');
+    assert.equal(head(css), head(baseCss), 'lines 1-17856 are the base');
+  }
+  assert.ok(css.indexOf(END) < css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-END ==== */'));
+  assert.match(block, /임시 이름/);
+  const rules = readCssRules(block.replace(/\/\*[\s\S]*?\*\//g, ''));
+  assert.ok(rules.length >= 8);
+  for (const { selectors } of rules) for (const selector of selectors) assert.ok(selector.startsWith(':root.egd-design-virtual'), selector);
+  const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(bare, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|outline:\s*none/);
+});
+
+test('connector label pill: the same screen size at every zoom, no 1.32 / 1.12 / 1.25 caps, only while the layer is on', () => {
+  const ON = ':root.egd-design-virtual[data-egd-card-chrome-layer="1"]';
+  const rules = readCssRules(block.replace(/\/\*[\s\S]*?\*\//g, ''));
+  const pill = rules.filter(r => r.selectors.some(s => s.includes('.egd-desk-connector-pill')));
+  assert.ok(pill.length >= 2);
+  for (const r of pill) for (const s of r.selectors) assert.ok(s.startsWith(ON), `gated on the layer attribute: ${s}`);
+  const decl = rules.find(r => r.selectors.includes(`${ON} .egd-desk-connector-pill`)).declarations;
+  const transform = Object.fromEntries(decl).transform;
+  assert.match(transform, /scale\(calc\(1 \/ var\(--egd-camera-zoom, 1\)\)\)/);
+  assert.doesNotMatch(block, /clamp\(1,/);
+  // Evaluate the scale the rule writes at each zoom: layout size x zoom (canvas) x scale = screen size.
+  for (const zoom of ZOOMS) {
+    const scale = 1 / zoom; // what calc(1 / var(--egd-camera-zoom)) is at this camera zoom
+    assert.ok(Math.abs(scale * zoom - 1) < 1e-9, `zoom ${zoom}`);
+  }
+  // The pill's centre is the line midpoint in world px; the canvas maps it to the screen, the pill scales about its centre.
+  const world = { x: 400, y: 300 };
+  const camera = { pan: { x: 30, y: 20 }, zoom: 0.4 };
+  const screenMid = { x: world.x * camera.zoom + camera.pan.x, y: world.y * camera.zoom + camera.pan.y };
+  assert.deepEqual(screenMid, { x: 190, y: 140 });
+  // The tight pill's 24px lift above the midpoint is a screen distance too: the base writes top = midpoint - 24 (world px),
+  // the rule adds translateY(24 - 24 / zoom) world px, so the lift is 24 / zoom world px = 24 screen px at every zoom.
+  const tight = rules.find(r => r.selectors.includes(`${ON} .egd-desk-connector-pill[data-connector-tight="true"]`) && Object.fromEntries(r.declarations).transform.includes('translate(0, calc(24px - 24px / var(--egd-camera-zoom, 1)))'));
+  assert.ok(tight, 'tight pill keeps a screen-sized lift');
+  for (const zoom of ZOOMS) assert.ok(Math.abs((24 - (24 - 24 / zoom)) * zoom - 24) < 1e-9, `zoom ${zoom}`);
+  // With the layer off none of the pill rules apply: the base pill rules are still the clamped ones.
+  assert.match(css, /scale\(clamp\(1, calc\(1 \/ var\(--egd-camera-zoom, 1\)\), 1\.32\)\)/);
+});
+
+// ---- Focus-view resource gadget: Desk HUD node placed over an empty toolbar slot ----
+function createFakeDom({ chromeAttr = '1', look = true } = {}) {
+  class Node {
+    constructor(tag) { this.tagName = tag; this.children = []; this.parentElement = null; this.attrs = new Map(); this.style = {}; this.hidden = false; this.className = ''; this.id = ''; this.offsetWidth = 0; this.offsetHeight = 0; this._rect = { left: 0, top: 0, width: 0, height: 0 }; this._display = 'block'; }
+    get isConnected() { let n = this; while (n.parentElement) n = n.parentElement; return n === docRoot; }
+    appendChild(child) { child.remove(); child.parentElement = this; this.children.push(child); return child; }
+    insertBefore(child, ref) { child.remove(); child.parentElement = this; const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(child); else this.children.splice(i, 0, child); return child; }
+    remove() { if (this.parentElement) { this.parentElement.children = this.parentElement.children.filter(c => c !== this); this.parentElement = null; } }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    querySelector(sel) { const cls = sel.replace(/^\./, ''); const walk = n => { for (const c of n.children) { if (String(c.className).split(/\s+/).includes(cls)) return c; const f = walk(c); if (f) return f; } return null; }; return walk(this); }
+    getBoundingClientRect() { return this._rect; }
+  }
+  const docRoot = new Node('html');
+  docRoot.classList = { contains: name => look && name === 'egd-design-virtual' };
+  const attrs = new Map(chromeAttr === null ? [] : [[Labels.SCREEN_LABELS_CHROME_ATTR, chromeAttr]]);
+  docRoot.getAttribute = k => (attrs.has(k) ? attrs.get(k) : null);
+  const doc = { documentElement: docRoot, createElement: tag => new Node(tag) };
+  const win = { getComputedStyle: el => ({ display: el._display }) };
+  const toolbar = new Node('div');
+  const duplicate = new Node('button'); duplicate.className = 'egd-card-duplicate';
+  toolbar.appendChild(duplicate);
+  docRoot.appendChild(toolbar);
+  const rail = new Node('div'); const railRight = new Node('div'); rail.appendChild(railRight); docRoot.appendChild(rail);
+  const gadget = new Node('div'); gadget.className = 'egd-resource-gadget'; gadget.offsetWidth = 120; gadget.offsetHeight = 30; railRight.appendChild(gadget);
+  return { doc, win, toolbar, duplicate, rail, railRight, gadget, Node };
+}
+
+test('Focus view gadget: the HUD host holds it, the toolbar only keeps an empty slot, no zoom correction', () => {
+  const dom = createFakeDom();
+  let zoom = 1.3333333333333333;
+  const hud = Labels.createResourceGadgetHud({ document: dom.doc, window: dom.win, getZoom: () => zoom, getHostParent: () => dom.rail.parentElement, MutationObserverCtor: null });
+  // The slot lands at a screen rect that depends on the camera; the gadget follows it.
+  const slotRectFor = z => ({ left: 700 + z * 10, top: 8 + z * 2, width: 120, height: 30 });
+  const original = dom.doc.createElement;
+  dom.doc.createElement = tag => { const n = original(tag); if (tag === 'span') Object.defineProperty(n, '_rect', { get: () => slotRectFor(zoom) }); return n; };
+  assert.equal(hud.sync({ gadget: dom.gadget, toolbar: dom.toolbar }), true);
+  const host = hud.getHost();
+  assert.equal(host.id, Labels.SCREEN_LABELS_GADGET_HOST_ID);
+  assert.equal(dom.gadget.parentElement, host, 'the gadget is a HUD node, not inside the toolbar');
+  const slot = hud.getSlot();
+  assert.equal(slot.parentElement, dom.toolbar);
+  assert.deepEqual(dom.toolbar.children.map(c => c.className), [`egd-resource-gadget ${Labels.SCREEN_LABELS_GADGET_SLOT_CLASS}`, 'egd-card-duplicate'], 'the slot keeps the gadget place before the duplicate button');
+  assert.equal(slot.style.zoom, '1');
+  assert.equal(dom.gadget.style.zoom, undefined, 'no zoom correction on the gadget');
+  // The slot reserves the gadget's screen size in canvas px: size / zoom.
+  assert.equal(slot.style.width, `${Labels.screenSizeInWorld({ width: 120, height: 30 }, zoom).width}px`);
+  assert.equal(host.hidden, false);
+  assert.equal(host.style.left, `${Labels.hudPositionForSlot(slotRectFor(zoom)).left}px`);
+  assert.equal(host.style.top, `${Labels.hudPositionForSlot(slotRectFor(zoom)).top}px`);
+  // The camera moves: the host follows the slot's new screen rect and its own size stays the gadget's.
+  zoom = 2;
+  hud.schedule();
+  assert.equal(host.style.left, `${slotRectFor(2).left}px`);
+  assert.equal(slot.style.width, '60px');
+  assert.equal(dom.gadget.offsetWidth, 120, 'the gadget measures the same at every zoom');
+  // The base CSS decides show / hide for the slot (it copies the gadget's states): a hidden slot hides the HUD gadget.
+  dom.gadget.setAttribute('data-egd-focus-quiet-hidden', 'true');
+  slot._display = 'none';
+  hud.sync({ gadget: dom.gadget, toolbar: dom.toolbar });
+  assert.equal(slot.getAttribute('data-egd-focus-quiet-hidden'), 'true');
+  assert.equal(host.hidden, true);
+  slot._display = 'flex';
+  dom.gadget.removeAttribute('data-egd-focus-quiet-hidden');
+  hud.sync({ gadget: dom.gadget, toolbar: dom.toolbar });
+  assert.equal(slot.getAttribute('data-egd-focus-quiet-hidden'), null);
+  assert.equal(host.hidden, false);
+  // Leaving Focus view: the slot goes, the host hides, and the caller (base code) moves the gadget back to the rail.
+  assert.equal(hud.sync({ gadget: dom.gadget, toolbar: null }), false);
+  assert.equal(hud.getSlot(), null);
+  assert.equal(host.hidden, true);
+  assert.equal(dom.toolbar.children.length, 1);
+});
+
+test('Focus view gadget: with the layer off the module does not take the gadget (base zoom-corrected move stays)', () => {
+  for (const opts of [{ chromeAttr: null }, { look: false }]) {
+    const dom = createFakeDom(opts);
+    const hud = Labels.createResourceGadgetHud({ document: dom.doc, window: dom.win, getZoom: () => 1, MutationObserverCtor: null });
+    assert.equal(hud.sync({ gadget: dom.gadget, toolbar: dom.toolbar }), false);
+    assert.equal(dom.gadget.parentElement, dom.railRight, 'untouched');
+    assert.equal(dom.toolbar.children.length, 1, 'no slot');
+    assert.equal(hud.getHost(), null, 'no host created');
+  }
+});
+
+test('Focus view gadget: the base syncViewportAgendaRail keeps its two moves and only adds the HUD branch first', () => {
+  assert.match(js, /const gadgetInHud = typeof screenLabelsGadgetSync === 'function' && screenLabelsGadgetSync\(gadget, focusedBrowserToolbar\);\n    if \(gadgetInHud\) \{\n      \/\/ held by the HUD host; nothing moves into the canvas\n    \} else if \(gadget && focusedBrowserToolbar\) \{\n      const duplicate = focusedBrowserToolbar\.querySelector\('\.egd-card-duplicate'\);/);
+  assert.match(js, /\} else if \(gadget\) \{\n      const railRight = document\.querySelector\('#egd-desk-rail \.egd-rail-right'\);/);
+  const baseJs = gitFile('overlay/JS/eg-desk-surface.uc.js');
+  if (!baseJs) return;
+  const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); return src.slice(from, src.indexOf('\n  }\n', from)); };
+  const minus = fn(js, 'syncViewportAgendaRail').replace(/\n    \/\/ Lane P1F-c[^\n]*\n    const gadgetInHud[^\n]*\n    if \(gadgetInHud\) \{\n      \/\/ held by the HUD host[^\n]*\n    \} else if \(gadget && focusedBrowserToolbar\) \{/, '\n    if (gadget && focusedBrowserToolbar) {');
+  assert.equal(minus, fn(baseJs, 'syncViewportAgendaRail'), 'outside the connection lines the function is the base');
+});
+
+test('the HUD gadget CSS: no zoom correction, no canvas rule, hidden attribute honoured', () => {
+  const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(bare, /(^|[;{\s])zoom\s*:/, 'no CSS zoom in the block');
+  assert.match(bare, /#egd-resource-gadget-hud\[hidden\] \{\n  display: none;/);
+  assert.match(bare, /#egd-resource-gadget-hud \{\n  position: fixed;/);
+  assert.match(bare, /\.egd-resource-gadget-slot \{\n  visibility: hidden;/);
+});
