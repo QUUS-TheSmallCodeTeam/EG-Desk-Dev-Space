@@ -59,6 +59,84 @@ export const CARD_CHROME_TOPBAR_SAFE_Y_PX = 56;
 export const CARD_CHROME_BOTTOM_SAFE_MARGIN_PX = 12;
 export const CARD_CHROME_OFFSCREEN_MARGIN_PX = 64;
 
+// 임시 이름 (Lane R6CACHE): #egd-dock 의 위치·크기·표시에 영향을 주는 :root class 목록.
+// 무관한 루트 class(예: 드래그 활성·물리 플래그 등) 토글로 불필요한 Dock 재측정이 생기지 않도록 영향 범위만 추린다.
+const DOCK_AFFECTING_ROOT_CLASSES = Object.freeze([
+  'egd-design-virtual',
+  'egd-side-dock-open',
+  'egd-side-dock-collapsed',
+  'egd-side-dock-left',
+  'egd-initial-browser-focus',
+  'egd-browser-fullscreen-active',
+  'egd-card-focus-active',
+  'egd-desk-chrome-enter-from',
+  'egd-desk-chrome-entering',
+  'egd-progressive-disclosure',
+]);
+
+// 임시 이름 (Lane R6CACHE): Dock 사각형 캐시 무효화 서명(레이아웃 읽기 0).
+// class·hidden 외에 브리핑 모드(data-egd-chrome-mode="briefing" scale: 0.9 / :hover·:focus-within 복귀),
+// Dock 기하에 영향을 주는 루트 class(사이드 독·단계적 공개 등), 루트 사이드 독 폭 CSS 변수, Dock 인라인 스타일·자식 구성 변화를 반영한다.
+export function computeDockGeometrySignature(dockNode, doc) {
+  if (!dockNode) return 'none';
+  const hidden = Boolean(dockNode.hidden || dockNode.classList?.contains?.('egd-hud-hidden'));
+  if (hidden) return 'hidden';
+  const s = dockNode.style || {};
+  const root = doc?.documentElement || null;
+  let rootMask = 0;
+  const rootCl = root?.classList;
+  if (rootCl && typeof rootCl.contains === 'function') {
+    for (let i = 0; i < DOCK_AFFECTING_ROOT_CLASSES.length; i += 1) {
+      if (rootCl.contains(DOCK_AFFECTING_ROOT_CLASSES[i])) rootMask |= (1 << i);
+    }
+  }
+  const readRootAttr = (attr, dsKey) => {
+    if (!root) return '';
+    const v = typeof root.getAttribute === 'function' ? root.getAttribute(attr) : null;
+    if (v != null) return String(v);
+    const dv = root.dataset?.[dsKey];
+    return dv != null ? String(dv) : '';
+  };
+  const chromeMode = readRootAttr('data-egd-chrome-mode', 'egdChromeMode');
+  const pdMode = readRootAttr('data-egd-pd', 'egdPd');
+  const pdWs = readRootAttr('data-egd-pd-workspace', 'egdPdWorkspace');
+  const pdManip = readRootAttr('data-egd-pd-manipulation', 'egdPdManipulation');
+  const rootStyle = root?.style || null;
+  const readRootVar = (name) => {
+    if (!rootStyle) return '';
+    if (typeof rootStyle.getPropertyValue === 'function') return String(rootStyle.getPropertyValue(name) || '');
+    return String(rootStyle[name] || '');
+  };
+  const sideDockVars = `${readRootVar('--egd-side-dock-width')}|${readRootVar('--egd-side-dock-left-offset')}|${readRootVar('--egd-side-dock-right-offset')}`;
+  let briefingExpanded = '';
+  if (chromeMode === 'briefing' && typeof dockNode.matches === 'function') {
+    try {
+      briefingExpanded = dockNode.matches(':hover, :focus-within') ? '1' : '0';
+    } catch {}
+  }
+  let childSig = '';
+  const kids = dockNode.children;
+  if (kids && kids.length > 0) {
+    let visibleDirect = 0;
+    let visibleNested = 0;
+    for (let i = 0; i < kids.length; i += 1) {
+      const ch = kids[i];
+      if (!ch || ch.hidden || ch.style?.display === 'none') continue;
+      visibleDirect += 1;
+      const grand = ch.children;
+      if (grand && grand.length > 0) {
+        for (let j = 0; j < grand.length; j += 1) {
+          const g = grand[j];
+          if (g && !g.hidden && g.style?.display !== 'none') visibleNested += 1;
+        }
+      }
+    }
+    childSig = `${kids.length}:${visibleDirect}:${visibleNested}`;
+  }
+  const styleSig = `${s.left || ''}|${s.right || ''}|${s.top || ''}|${s.bottom || ''}|${s.width || ''}|${s.height || ''}|${s.transform || ''}|${s.scale || ''}|${s.display || ''}`;
+  return `${String(dockNode.className || '')}|${styleSig}|${childSig}|${rootMask}|${chromeMode}|${briefingExpanded}|${pdMode}:${pdWs}:${pdManip}|${sideDockVars}`;
+}
+
 // 임시 이름: behavior-describing labels for quick-action buttons (no new feature names).
 export const CARD_CHROME_QUICKBAR_ACTIONS = Object.freeze([
   Object.freeze({
@@ -693,17 +771,15 @@ export function createCardChromeOverlaysController({
     let dockRect = null;
     if (showQuickbar) {
       const dockNode = doc.getElementById?.('egd-dock') || null;
-      const dockHidden = !dockNode || Boolean(dockNode.hidden || dockNode.classList?.contains?.('egd-hud-hidden'));
-      const dockCls = dockNode ? String(dockNode.className || '') : '';
+      const dockSig = computeDockGeometrySignature(dockNode, doc); // 임시 이름 (Lane R6CACHE)
       if (fastCamera && dockRectCache
         && dockRectCache.node === dockNode
-        && dockRectCache.hidden === dockHidden
-        && dockRectCache.cls === dockCls
+        && dockRectCache.sig === dockSig
         && dockRectCache.vpKey === vpKey) {
         dockRect = dockRectCache.rect;
       } else {
         dockRect = readDockRect(vpRect);
-        dockRectCache = { node: dockNode, hidden: dockHidden, cls: dockCls, vpKey, rect: dockRect };
+        dockRectCache = { node: dockNode, sig: dockSig, vpKey, rect: dockRect };
       }
     }
     const quickbarCanSideDock = Boolean(
