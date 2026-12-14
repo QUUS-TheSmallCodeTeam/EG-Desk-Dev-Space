@@ -38996,4 +38996,106 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-REVEAL-END */
 
+/* Option A: Unified Desk Wheel + Active-Only Right-Side Card Scroll Rail */
+#egd-card-scroll-rail.egd-card-scroll-rail {
+  position: absolute;
+  width: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border-radius: 999px;
+  background: var(--egd-surface-elevated);
+  border: 2px solid var(--egd-on-surface-variant);
+  box-shadow: var(--egd-chrome-shadow);
+  box-sizing: border-box;
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: left center;
+  transform: translateX(-6px) scale(var(--egd-rail-counter-scale, 1));
+  transition: opacity 140ms ease, transform 160ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  user-select: none;
+  -moz-user-select: none;
+}
+#egd-card-scroll-rail.egd-card-scroll-rail[data-visible="1"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0) scale(var(--egd-rail-counter-scale, 1));
+}
+#egd-card-scroll-rail.egd-card-scroll-rail[data-dragging="1"],
+#egd-card-scroll-rail.egd-card-scroll-rail:hover,
+#egd-card-scroll-rail.egd-card-scroll-rail:focus-within {
+  border-color: var(--egd-primary);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--egd-primary) 24%, transparent);
+}
+:root.egd-card-fullscreen-active #egd-card-scroll-rail.egd-card-scroll-rail,
+:root.egd-initial-browser-focus #egd-card-scroll-rail.egd-card-scroll-rail {
+  display: none;
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-btn {
+  appearance: none;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--egd-on-surface-variant);
+  background: var(--egd-window-alt);
+  color: var(--egd-on-surface);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-btn:hover:not(:disabled) {
+  background: var(--egd-primary-container);
+  border-color: var(--egd-primary);
+  color: var(--egd-primary);
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-track {
+  flex: 1 1 auto;
+  min-height: 44px;
+  width: 14px;
+  border-radius: 999px;
+  background: var(--egd-window-alt);
+  border: 1px solid var(--egd-outline);
+  position: relative;
+  cursor: pointer;
+  outline: none;
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-track:focus-visible {
+  box-shadow: 0 0 0 2px var(--egd-primary);
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-thumb {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  top: 0;
+  min-height: 28px;
+  border-radius: 999px;
+  background: var(--egd-primary);
+  cursor: grab;
+  transition: background-color 120ms ease;
+  will-change: transform;
+}
+#egd-card-scroll-rail .egd-card-scroll-rail-thumb:hover,
+#egd-card-scroll-rail[data-dragging="1"] .egd-card-scroll-rail-thumb {
+  background: var(--egd-primary-hover, var(--egd-primary));
+}
+#egd-card-scroll-rail[data-dragging="1"] .egd-card-scroll-rail-thumb {
+  cursor: grabbing;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] #egd-card-scroll-rail.egd-card-scroll-rail {
+  transition: none;
+}
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

@@ -223,6 +223,95 @@
     }
   }
 
+  // Option A (Unified Desk Wheel + Active-Only Right-Side Scroll Rail):
+  // Default ON (opt out via pref egdesk.deskWheelUnified = "off").
+  // In Desk Mode (non-Focus, non-Side-Dock), wheel/trackpad gestures ALWAYS pan/zoom
+  // the Desk canvas without getting trapped in active cards; active scrollable cards
+  // reveal a docked right-side scroll rail for intentional drag/click scrolling.
+  const CARD_SCROLL_ACTOR_NAME = 'EGDeskCardScroll';
+  let cardScrollActorReady = false;
+  let deskWheelUnifiedCacheAt = -Infinity;
+  let deskWheelUnifiedCached = true;
+  function deskCanvasWheelUnifiedOn() {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - deskWheelUnifiedCacheAt > 1500) {
+      deskWheelUnifiedCacheAt = now;
+      try {
+        const prefVal = typeof readSurfacePref === 'function' ? readSurfacePref('egdesk.deskWheelUnified') : '';
+        deskWheelUnifiedCached = prefVal !== 'off' && prefVal !== '0' && prefVal !== 'false';
+      } catch {
+        deskWheelUnifiedCached = true;
+      }
+    }
+    return deskWheelUnifiedCached;
+  }
+  function isCardInFocusOrSideDock(card) {
+    if (!card) return false;
+    if (card.classList?.contains?.('egd-card-fullscreen') || card.classList?.contains?.('egd-side-dock-card')) return true;
+    if (state.cardFullscreen?.cardId && state.cardFullscreen.cardId === card.id) return true;
+    return false;
+  }
+  function ensureCardScrollActor() {
+    if (cardScrollActorReady) return true;
+    try {
+      const { ActorManagerParent } = ChromeUtils.importESModule('resource://gre/modules/ActorManagerParent.sys.mjs');
+      ActorManagerParent.addJSWindowActors({
+        [CARD_SCROLL_ACTOR_NAME]: {
+          parent: {
+            esModuleURI: 'chrome://userchrome/content/EGDeskCardScrollParent.sys.mjs',
+          },
+          child: {
+            esModuleURI: 'chrome://userchrome/content/EGDeskCardScrollChild.sys.mjs',
+          },
+          allFrames: false,
+          remoteTypes: ['web', 'file'],
+          safeForUntrustedWebProcess: true,
+        },
+      });
+      cardScrollActorReady = true;
+      return true;
+    } catch (err) {
+      const message = err?.message || String(err);
+      if (/already|duplicate|exists/i.test(message)) {
+        cardScrollActorReady = true;
+        return true;
+      }
+      console.warn(TAG, 'card scroll actor registration failed', err);
+      return false;
+    }
+  }
+  function getCardScrollActor(card) {
+    if (!card?.isConnected || !ensureCardScrollActor()) return null;
+    const browser = card.querySelector?.('browser');
+    const cwg = browser?.browsingContext?.currentWindowGlobal;
+    if (!cwg) return null;
+    try { return cwg.getActor(CARD_SCROLL_ACTOR_NAME); } catch { return null; }
+  }
+  async function queryBrowserCardScroll(card) {
+    const actor = getCardScrollActor(card);
+    if (!actor) return null;
+    try { return await actor.sendQuery('EGDeskCardScroll:Metrics', {}); } catch { return null; }
+  }
+  async function driveBrowserCardScroll(card, payload) {
+    const actor = getCardScrollActor(card);
+    if (!actor) return null;
+    try { return await actor.sendQuery('EGDeskCardScroll:Scroll', payload || {}); } catch { return null; }
+  }
+  function syncBrowserCardWheelLock(card) {
+    if (!card?.isConnected || !card.classList?.contains?.('egd-browser-card')) return;
+    const actor = getCardScrollActor(card);
+    if (!actor) return;
+    const locked = deskCanvasWheelUnifiedOn() && !isCardInFocusOrSideDock(card);
+    try { actor.sendAsyncMessage('EGDeskCardScroll:SetWheelLock', { locked }); } catch {}
+  }
+  function syncAllBrowserCardWheelLocks() {
+    try {
+      for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-browser-card, .egd-browser-card.egd-card-fullscreen, .egd-browser-card.egd-side-dock-card')) {
+        syncBrowserCardWheelLock(card);
+      }
+    } catch {}
+  }
+
   const SELF_MEMBER = '나';
   const THREAD_KIND_META = {
     dm: {
@@ -14181,6 +14270,7 @@
     if (!entity || !entity.isConnected) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
+      try { state.cardScrollRail?.sync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -14189,6 +14279,7 @@
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
+    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -14206,6 +14297,7 @@
     if (!active) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
+      try { state.cardScrollRail?.sync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -14214,6 +14306,7 @@
     active.classList.add('egd-entity-active');
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
+    try { syncBrowserCardWheelLock(active); state.cardScrollRail?.sync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -43705,6 +43798,7 @@
     if (previousMinimapOpen) closeDeskMinimap();
     syncCardFullscreenLayout({ reframe: true });
     syncViewportAgendaRail();
+    try { state.cardScrollRail?.hide?.(); syncAllBrowserCardWheelLocks(); } catch {}
     if (typeof deskRevealOnFocusStart === 'function') deskRevealOnFocusStart(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
@@ -43792,6 +43886,7 @@
     syncViewportAgendaRail();
     try { state.entityFrames?.syncAll?.(); } catch {}
     try { state.canvasConnectors?.syncAll?.(); } catch {}
+    try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); } catch {}
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
@@ -52293,6 +52388,7 @@
     };
     const syncBrowserStateFromBrowser = (options = {}) => {
       reportBrowserLocation(readArrivedBrowserUri());
+      try { syncBrowserCardWheelLock(card); } catch {}
       const previousUri = browserState.uri;
       const nextUri = normalizeBrowserNavigationUri(readBrowserUri());
       const requestedUri = readRequestedBrowserUri();
@@ -53699,7 +53795,13 @@
       xulBrowser.addEventListener(eventName, onBrowserPageZoom, true);
     }
     setBrowserLoading(true);
-    window.setTimeout(() => syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }), 400);
+    window.setTimeout(() => {
+      syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false });
+      try { syncBrowserCardWheelLock(card); if (state.activeEntityId === card.id) state.cardScrollRail?.sync?.(); } catch {}
+    }, 400);
+    window.setTimeout(() => {
+      try { syncBrowserCardWheelLock(card); if (state.activeEntityId === card.id) state.cardScrollRail?.sync?.(); } catch {}
+    }, 1400);
 
     const activateCard = () => {
       if (state.panModifier) return;
@@ -53719,7 +53821,7 @@
       // L54 (round f): a locked card (lease 'agent') scrolls nothing for the person, so its wheel pans the board.
       const allowCardScroll = state.activeEntityId === card.id && card.dataset.egdCardLease !== 'agent'
         && (ev.target === xulBrowser || ev.target === wrap || ev.target === body || body.contains(ev.target));
-      if (allowCardScroll) return;
+      if (allowCardScroll && (typeof deskCanvasWheelUnifiedOn !== 'function' || !deskCanvasWheelUnifiedOn() || isCardInFocusOrSideDock(card))) return;
       if (typeof state.panCanvasByWheel !== 'function') return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -55188,6 +55290,7 @@
     function apply() {
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
+      try { state.cardScrollRail?.syncGeometry?.(); } catch {}
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
       if (typeof focusViewQuietChromeOnZoomApply === 'function') focusViewQuietChromeOnZoomApply(state.zoom); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
@@ -55521,6 +55624,27 @@
     };
     state.panCanvasByWheel = panCanvasByWheel;
     installSelectionHum(); // the selection hum is canvas input feedback: wired with the canvas wheel routing
+    try {
+      const ScrollRailMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollRail.sys.mjs');
+      if (typeof ScrollRailMod?.createDeskCardScrollRailController === 'function') {
+        state.cardScrollRail = ScrollRailMod.createDeskCardScrollRailController({
+          document,
+          window,
+          layer,
+          state,
+          isEnabled: () => deskCanvasWheelUnifiedOn(),
+          isCardInFocusOrSideDock,
+          queryBrowserScroll: queryBrowserCardScroll,
+          driveBrowserScroll: driveBrowserCardScroll,
+          onWheelPassthrough: (ev) => {
+            if (ev.ctrlKey) { zoomCanvasByWheel(ev); return; }
+            panCanvasByWheel(ev);
+          },
+        });
+      }
+    } catch (err) {
+      console.warn(TAG, 'card scroll rail init failed', err);
+    }
     apply();
 
     const shouldAllowActiveEntityScroll = (target) => {
@@ -55530,6 +55654,8 @@
       if (!activeEntity || !activeEntity.contains(target)) return false;
       // L54 (round f): while the Agent holds this card (card lease 'agent') its page takes no scroll from the person, so the wheel moves the board instead of doing nothing.
       if (activeEntity.dataset?.egdCardLease === 'agent') return false;
+      // Option A unified Desk wheel: outside Focus Mode / Side-Dock, wheel always moves the canvas (card scrolls via right-side rail).
+      if (typeof deskCanvasWheelUnifiedOn === 'function' && deskCanvasWheelUnifiedOn() && typeof isCardInFocusOrSideDock === 'function' && !isCardInFocusOrSideDock(activeEntity)) return false;
       const chatBody = activeEntity.querySelector('.egd-chat-card-body');
       if (chatBody && chatBody.contains(target)) return true;
       const body = activeEntity.querySelector('.egd-card-body');
@@ -55863,7 +55989,11 @@
     };
     const routeCanvasWheel = (ev) => {
       if (ev.target instanceof Element && ev.target.closest('.egd-ontology-stage')) {
-        return false;
+        const ontoCard = ev.target.closest('.egd-ontology-card');
+        if (typeof deskCanvasWheelUnifiedOn !== 'function' || !deskCanvasWheelUnifiedOn()
+            || (typeof isCardInFocusOrSideDock === 'function' && isCardInFocusOrSideDock(ontoCard))) {
+          return false;
+        }
       }
       const now = performance.now();
       if (wheelSession.nativeActive && (now - wheelSession.lastTs) > 800) {

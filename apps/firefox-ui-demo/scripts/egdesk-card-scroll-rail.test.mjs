@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  computeRailThumbMetrics,
+  computeRailWorldGeometry,
+  createDeskCardScrollRailController,
+  findPrimaryScrollableElement,
+} from '../overlay/resources/EGDeskCardScrollRail.sys.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SURFACE_JS = fs.readFileSync(path.resolve(HERE, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+const SURFACE_CSS = fs.readFileSync(path.resolve(HERE, '../overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
+
+function makeMockNode(tag, { id = '', className = '', style = {}, scrollHeight = 0, clientHeight = 0, clientWidth = 0, offsetWidth = 0, offsetHeight = 0 } = {}) {
+  const classes = new Set(className.split(/\s+/).filter(Boolean));
+  const listeners = new Map();
+  const children = [];
+  const attrs = new Map();
+  const node = {
+    localName: tag,
+    tagName: tag.toUpperCase(),
+    id,
+    get className() { return [...classes].join(' '); },
+    set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
+    classList: {
+      contains: c => classes.has(c),
+      add: (...cs) => cs.forEach(c => classes.add(c)),
+      remove: (...cs) => cs.forEach(c => classes.delete(c)),
+    },
+    dataset: {},
+    style: {
+      ...style,
+      setProperty(k, v) { this[k] = v; },
+    },
+    isConnected: true,
+    hidden: false,
+    disabled: false,
+    scrollTop: 0,
+    scrollHeight,
+    clientHeight,
+    clientWidth,
+    offsetWidth: offsetWidth || clientWidth,
+    offsetHeight: offsetHeight || clientHeight,
+    textContent: '',
+    children,
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(child) { children.push(child); child.parentNode = node; return child; },
+    append(...kids) { kids.forEach(k => node.appendChild(k)); },
+    remove() { node.isConnected = false; },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, ev = {}) {
+      const event = {
+        type,
+        button: 0,
+        target: node,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; },
+        ...ev,
+      };
+      for (const fn of [...(listeners.get(type) || [])]) fn(event);
+      return event;
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: node.clientWidth || 14, height: node.clientHeight || 200 };
+    },
+    querySelector(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : null;
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (cls && c.classList.contains(cls)) return c;
+          if (!cls && sel === `${c.localName}.${c.className.split(/\s+/).join('.')}`) return c;
+          const found = walk(c);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(node);
+    },
+    querySelectorAll() {
+      const out = [];
+      const walk = (n) => { for (const c of n.children) { out.push(c); walk(c); } };
+      walk(node);
+      return out;
+    },
+  };
+  return node;
+}
+
+test('computeRailThumbMetrics computes proportional thumb and hides when no overflow', () => {
+  const flat = computeRailThumbMetrics({ scrollTop: 0, scrollHeight: 400, clientHeight: 400, trackHeight: 200 });
+  assert.equal(flat.scrollable, false);
+  assert.equal(flat.thumbHeight, 0);
+
+  const mid = computeRailThumbMetrics({ scrollTop: 500, scrollHeight: 1500, clientHeight: 500, trackHeight: 210 });
+  assert.equal(mid.scrollable, true);
+  assert.equal(mid.maxScroll, 1000);
+  assert.equal(mid.ratio, 0.5);
+  assert.equal(mid.thumbHeight, 70);
+  assert.equal(mid.thumbTop, 70);
+
+  const huge = computeRailThumbMetrics({ scrollTop: 99999, scrollHeight: 50000, clientHeight: 400, trackHeight: 200 });
+  assert.equal(huge.thumbHeight, 28, 'respects minimum thumb height for ultra-long pages');
+  assert.equal(huge.thumbTop, 172, 'clamps bottom travel cleanly');
+});
+
+test('Option A scroll rail hides when inactive, appears only when active & scrollable, and passes wheel through to canvas', async () => {
+  const cards = new Map();
+  const layer = makeMockNode('div', { id: 'egd-canvas-layer' });
+  const doc = {
+    createElement: (tag) => makeMockNode(tag),
+    getElementById: (id) => cards.get(id) || null,
+  };
+  const win = {
+    getComputedStyle: () => ({ overflowY: 'auto', display: 'block', visibility: 'visible' }),
+  };
+
+  // Scrollable chat card
+  const chatCard = makeMockNode('section', {
+    id: 'card-chat',
+    className: 'egd-canvas-card egd-chat-card',
+    style: { left: '120px', top: '100px', width: '420px', height: '480px', zIndex: '40010' },
+    offsetWidth: 420,
+    offsetHeight: 480,
+  });
+  const chatLog = makeMockNode('div', {
+    className: 'egd-codex-messages',
+    scrollHeight: 1400,
+    clientHeight: 350,
+    clientWidth: 400,
+  });
+  chatCard.appendChild(chatLog);
+  cards.set('card-chat', chatCard);
+
+  // Non-scrollable short widget card
+  const shortCard = makeMockNode('section', {
+    id: 'card-short',
+    className: 'egd-canvas-card egd-widget-card',
+    style: { left: '600px', top: '100px', width: '420px', height: '240px', zIndex: '40011' },
+    offsetWidth: 420,
+    offsetHeight: 240,
+  });
+  shortCard.appendChild(makeMockNode('div', { className: 'egd-widget-body', scrollHeight: 180, clientHeight: 180, clientWidth: 400 }));
+  cards.set('card-short', shortCard);
+
+  const state = { activeEntityId: null, zoom: 1, cardFullscreen: null, surface: {} };
+  let canvasPans = 0;
+  const ctrl = createDeskCardScrollRailController({
+    document: doc,
+    window: win,
+    layer,
+    state,
+    onWheelPassthrough: () => { canvasPans += 1; },
+  });
+
+  // 1. Inactive state -> completely hidden
+  await ctrl.syncImmediate();
+  assert.equal(ctrl.element.dataset.visible, '0');
+
+  // 2. Active non-scrollable card -> stays hidden (no useless empty rail!)
+  state.activeEntityId = 'card-short';
+  await ctrl.syncImmediate();
+  assert.equal(ctrl.element.dataset.visible, '0');
+
+  // 3. Active scrollable card -> visible right beside card's right outer edge!
+  state.activeEntityId = 'card-chat';
+  await ctrl.syncImmediate();
+  assert.equal(ctrl.element.dataset.visible, '1');
+  assert.equal(ctrl.element.dataset.cardId, 'card-chat');
+  assert.equal(ctrl.element.style.left, `${120 + 420 + 10}px`);
+
+  // 4. Wheel over the rail STILL pans canvas (0% accidental trackpad glide scroll!)
+  const wheelEv = ctrl.element.dispatch('wheel', { deltaY: 80 });
+  assert.equal(wheelEv.defaultPrevented, true);
+  assert.equal(canvasPans, 1);
+  assert.equal(chatLog.scrollTop, 0, 'wheel on rail never scrolls card');
+
+  // 5. Clicking ▼ step button scrolls card deliberately
+  const downBtn = ctrl.element.children[2];
+  downBtn.dispatch('click');
+  assert.ok(chatLog.scrollTop > 200, 'deliberate step click scrolls card downward');
+
+  // 6. Entering Focus Mode hides rail cleanly
+  state.cardFullscreen = { cardId: 'card-chat' };
+  await ctrl.syncImmediate();
+  assert.equal(ctrl.element.dataset.visible, '0');
+
+  ctrl.dispose();
+});
+
+test('surface JS wires Option A unified canvas wheel, Focus exemption, actor registration, and CSS rail contract', () => {
+  assert.match(SURFACE_JS, /function deskCanvasWheelUnifiedOn\(\)/);
+  assert.match(SURFACE_JS, /EGDeskCardScrollRail\.sys\.mjs/);
+  assert.match(SURFACE_JS, /EGDeskCardScrollChild\.sys\.mjs/);
+  assert.match(SURFACE_JS, /EGDeskCardScrollParent\.sys\.mjs/);
+  assert.match(SURFACE_JS, /isCardInFocusOrSideDock/);
+  assert.match(SURFACE_CSS, /#egd-card-scroll-rail\.egd-card-scroll-rail\[data-visible="1"\]/);
+  assert.match(SURFACE_CSS, /:root\.egd-card-fullscreen-active #egd-card-scroll-rail\.egd-card-scroll-rail/);
+
+  const geom = computeRailWorldGeometry({ style: { left: '100px', top: '80px', zIndex: '40005' }, offsetWidth: 500, offsetHeight: 400 });
+  assert.deepEqual(geom, { left: 610, top: 126, height: 342, zIndex: 40050 });
+  assert.equal(findPrimaryScrollableElement(null), null);
+});

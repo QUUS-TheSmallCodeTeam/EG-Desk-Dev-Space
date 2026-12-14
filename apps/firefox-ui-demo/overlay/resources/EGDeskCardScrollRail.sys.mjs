@@ -1,0 +1,503 @@
+/**
+ * EGDeskCardScrollRail.sys.mjs
+ *
+ * Option A Right-Side Card Scroll Rail for EG-Desk (Desk Mode).
+ *
+ * Interaction contract:
+ *  - Inactive / resting Desk cards: rail completely hidden (zero visual noise).
+ *  - Focus Mode / Side-Dock cards: rail hidden; native wheel scrolls card normally.
+ *  - Active Desk card (non-Focus, non-Side-Dock, non-collapsed, non-agent-locked):
+ *      - Only shown when the card actually has vertical overflow (`maxScroll > 4`).
+ *      - Docked cleanly outside the right outer edge of the card inside
+ *        `#egd-canvas-layer` (never clipped by card `overflow: hidden`).
+ *      - Deliberate pointer drag on thumb, click on track, or ▲/▼ step clicks
+ *        scroll the card smoothly.
+ *      - Wheel / trackpad glide over the rail STILL pans the canvas (0% accidental
+ *        scroll when gliding across the Desk with a trackpad).
+ */
+
+export const SCROLL_OVERFLOW_EPSILON = 4;
+export const RAIL_MIN_THUMB_PX = 28;
+export const RAIL_OFFSET_X = 10;
+export const RAIL_TOP_INSET = 46;
+export const RAIL_BOTTOM_INSET = 12;
+export const RAIL_STEP_RATIO = 0.72;
+
+const PREFERRED_SCROLL_SELECTORS = Object.freeze([
+  '.egd-codex-messages',
+  '.egdesk-file-workspace',
+  '.egdesk-file-viewer',
+  '.egdesk-file-tree',
+  'textarea.egd-memo-textarea',
+  '.egd-memo-body',
+  '.egd-widget-body',
+  '.egd-result-body',
+  '.egd-settings-body',
+  '.egd-card-body',
+]);
+
+export function clampScrollRatio(ratio) {
+  const n = Number(ratio);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, n));
+}
+
+export function computeRailThumbMetrics({
+  scrollTop = 0,
+  scrollHeight = 0,
+  clientHeight = 0,
+  trackHeight = 0,
+  minThumbPx = RAIL_MIN_THUMB_PX,
+} = {}) {
+  const safeClient = Math.max(0, Number(clientHeight) || 0);
+  const safeScroll = Math.max(safeClient, Number(scrollHeight) || 0);
+  const maxScroll = Math.max(0, safeScroll - safeClient);
+  const scrollable = maxScroll > SCROLL_OVERFLOW_EPSILON;
+  const ratio = scrollable ? clampScrollRatio((Number(scrollTop) || 0) / maxScroll) : 0;
+  const safeTrack = Math.max(0, Number(trackHeight) || 0);
+  if (!scrollable || safeTrack <= 0) {
+    return { scrollable: false, maxScroll: 0, ratio: 0, thumbHeight: 0, thumbTop: 0 };
+  }
+  const visibleFraction = safeScroll > 0 ? Math.min(1, safeClient / safeScroll) : 1;
+  const thumbHeight = Math.min(safeTrack, Math.max(minThumbPx, Math.round(safeTrack * visibleFraction)));
+  const maxThumbTop = Math.max(0, safeTrack - thumbHeight);
+  const thumbTop = Math.round(ratio * maxThumbTop);
+  return { scrollable: true, maxScroll, ratio, thumbHeight, thumbTop };
+}
+
+export function findPrimaryScrollableElement(card, getComputedStyleFn = null) {
+  if (!card || typeof card.querySelector !== 'function') return null;
+  const isScrollable = (node) => {
+    if (!node) return false;
+    const ch = Number(node.clientHeight) || 0;
+    const sh = Number(node.scrollHeight) || 0;
+    if (ch <= 0 || (sh - ch) <= SCROLL_OVERFLOW_EPSILON) return false;
+    if (typeof getComputedStyleFn === 'function') {
+      try {
+        const st = getComputedStyleFn(node);
+        if (st?.display === 'none' || st?.visibility === 'hidden') return false;
+        const ov = st?.overflowY || '';
+        if (ov && ov !== 'auto' && ov !== 'scroll' && ov !== 'overlay' && node.localName !== 'textarea') {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  };
+  for (const sel of PREFERRED_SCROLL_SELECTORS) {
+    const candidate = card.querySelector(sel);
+    if (isScrollable(candidate)) return candidate;
+  }
+  // Fallback: largest visible scrollable descendant inside card
+  if (typeof card.querySelectorAll === 'function') {
+    let best = null;
+    let bestArea = 0;
+    const nodes = card.querySelectorAll('*');
+    const limit = Math.min(nodes.length, 160);
+    for (let i = 0; i < limit; i += 1) {
+      const node = nodes[i];
+      if (!isScrollable(node)) continue;
+      const area = (Number(node.clientWidth) || 0) * (Number(node.clientHeight) || 0);
+      if (area > bestArea) {
+        bestArea = area;
+        best = node;
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+export function computeRailWorldGeometry(card) {
+  if (!card) return null;
+  const left = parseFloat(card.style?.left);
+  const top = parseFloat(card.style?.top);
+  const width = card.offsetWidth || parseFloat(card.style?.width) || 0;
+  const height = card.offsetHeight || parseFloat(card.style?.height) || 0;
+  if (!Number.isFinite(left) || !Number.isFinite(top) || width <= 20 || height <= 80) return null;
+  const railHeight = Math.max(116, Math.round(height - RAIL_TOP_INSET - RAIL_BOTTOM_INSET));
+  return {
+    left: Math.round(left + width + RAIL_OFFSET_X),
+    top: Math.round(top + RAIL_TOP_INSET),
+    height: railHeight,
+    zIndex: Math.max(40050, (parseInt(card.style?.zIndex, 10) || 40000) + 2),
+  };
+}
+
+export function createDeskCardScrollRailController({
+  document,
+  window,
+  layer,
+  state,
+  isEnabled = () => true,
+  isCardInFocusOrSideDock = () => false,
+  queryBrowserScroll = null,
+  driveBrowserScroll = null,
+  onWheelPassthrough = null,
+} = {}) {
+  if (!document || !layer) return null;
+
+  const rail = document.createElement('div');
+  rail.id = 'egd-card-scroll-rail';
+  rail.className = 'egd-card-scroll-rail';
+  rail.setAttribute('role', 'region');
+  rail.setAttribute('aria-label', '활성 카드 스크롤 조절');
+  rail.dataset.testid = 'card-scroll-rail';
+  rail.dataset.visible = '0';
+
+  const btnUp = document.createElement('button');
+  btnUp.type = 'button';
+  btnUp.className = 'egd-card-scroll-rail-btn';
+  btnUp.setAttribute('aria-label', '카드 위로 스크롤');
+  btnUp.dataset.testid = 'card-scroll-rail-up';
+  btnUp.textContent = '▲';
+
+  const track = document.createElement('div');
+  track.className = 'egd-card-scroll-rail-track';
+  track.setAttribute('role', 'scrollbar');
+  track.setAttribute('aria-orientation', 'vertical');
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', '100');
+  track.setAttribute('aria-valuenow', '0');
+  track.setAttribute('tabindex', '0');
+  track.dataset.testid = 'card-scroll-rail-track';
+
+  const thumb = document.createElement('div');
+  thumb.className = 'egd-card-scroll-rail-thumb';
+  thumb.dataset.testid = 'card-scroll-rail-thumb';
+  track.appendChild(thumb);
+
+  const btnDown = document.createElement('button');
+  btnDown.type = 'button';
+  btnDown.className = 'egd-card-scroll-rail-btn';
+  btnDown.setAttribute('aria-label', '카드 아래로 스크롤');
+  btnDown.dataset.testid = 'card-scroll-rail-down';
+  btnDown.textContent = '▼';
+
+  rail.append(btnUp, track, btnDown);
+  layer.appendChild(rail);
+
+  let boundCard = null;
+  let boundScroller = null;
+  let boundCardObserver = null;
+  let lastMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
+  let syncSeq = 0;
+  let dragging = false;
+  let dragStartY = 0;
+  let dragStartScrollTop = 0;
+  let dragMaxScroll = 0;
+  let dragTrackTravel = 1;
+  let pollTimer = 0;
+  let rafId = 0;
+
+  const isBrowserCard = (card) => Boolean(card?.classList?.contains?.('egd-browser-card'));
+
+  const detachCardObserver = () => {
+    if (boundCardObserver) {
+      try { boundCardObserver.disconnect(); } catch {}
+      boundCardObserver = null;
+    }
+  };
+
+  const attachCardObserver = (card) => {
+    detachCardObserver();
+    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    if (!card || typeof MO !== 'function') return;
+    try {
+      boundCardObserver = new MO(() => {
+        if (!cardEligibleForRail(card)) {
+          hide();
+          return;
+        }
+        if (rail.dataset.visible === '1') applyPosition(card);
+        scheduleSync();
+      });
+      boundCardObserver.observe(card, {
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden', 'data-egd-card-lease'],
+      });
+    } catch {
+      boundCardObserver = null;
+    }
+  };
+
+  const hide = () => {
+    rail.dataset.visible = '0';
+    rail.removeAttribute('data-card-id');
+    detachScrollerListener();
+  };
+
+  const onNativeScrollerScroll = () => {
+    if (dragging) return;
+    if (!boundCard || !boundScroller) return;
+    applyMetricsToDom({
+      scrollTop: boundScroller.scrollTop || 0,
+      scrollHeight: boundScroller.scrollHeight || 0,
+      clientHeight: boundScroller.clientHeight || 0,
+      maxScroll: Math.max(0, (boundScroller.scrollHeight || 0) - (boundScroller.clientHeight || 0)),
+      scrollable: ((boundScroller.scrollHeight || 0) - (boundScroller.clientHeight || 0)) > SCROLL_OVERFLOW_EPSILON,
+    });
+  };
+
+  function detachScrollerListener() {
+    if (boundScroller) {
+      try { boundScroller.removeEventListener('scroll', onNativeScrollerScroll); } catch {}
+      boundScroller = null;
+    }
+  }
+
+  function applyPosition(card) {
+    const geom = computeRailWorldGeometry(card);
+    if (!geom) {
+      hide();
+      return false;
+    }
+    const zoom = Math.max(0.25, Number(state?.zoom || state?.zoomTarget || 1));
+    const counterScale = zoom < 0.85 ? Math.min(1.4, 0.85 / zoom) : 1;
+    const adjustedHeight = Math.max(112, Math.min(360, Math.round(geom.height / counterScale)));
+    const centerTop = geom.top + Math.round((geom.height - adjustedHeight) / 2);
+    rail.style.left = `${geom.left}px`;
+    rail.style.top = `${centerTop}px`;
+    rail.style.height = `${adjustedHeight}px`;
+    rail.style.zIndex = String(geom.zIndex);
+    rail.style.setProperty('--egd-rail-counter-scale', counterScale.toFixed(3));
+    return true;
+  }
+
+  function applyMetricsToDom(metrics) {
+    lastMetrics = metrics || { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
+    if (!boundCard || !lastMetrics.scrollable) {
+      rail.dataset.visible = '0';
+      return;
+    }
+    if (!applyPosition(boundCard)) return;
+    rail.dataset.cardId = boundCard.id || '';
+    rail.dataset.visible = '1';
+    const trackH = track.clientHeight || Math.max(60, (parseFloat(rail.style.height) || 200) - 68);
+    const computed = computeRailThumbMetrics({
+      scrollTop: lastMetrics.scrollTop,
+      scrollHeight: lastMetrics.scrollHeight,
+      clientHeight: lastMetrics.clientHeight,
+      trackHeight: trackH,
+    });
+    if (!computed.scrollable) {
+      rail.dataset.visible = '0';
+      return;
+    }
+    thumb.style.height = `${computed.thumbHeight}px`;
+    thumb.style.transform = `translateY(${computed.thumbTop}px)`;
+    const pct = Math.round(computed.ratio * 100);
+    track.setAttribute('aria-valuenow', String(pct));
+    btnUp.disabled = computed.ratio <= 0.001;
+    btnDown.disabled = computed.ratio >= 0.999;
+  }
+
+  async function driveScroll(mode, value) {
+    const card = boundCard;
+    if (!card || !card.isConnected) return;
+    if (isBrowserCard(card)) {
+      if (typeof driveBrowserScroll === 'function') {
+        const updated = await driveBrowserScroll(card, { mode, value });
+        if (updated && boundCard === card) applyMetricsToDom(updated);
+      }
+      return;
+    }
+    const scroller = boundScroller || findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window));
+    if (!scroller) return;
+    const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
+    const nextTop = mode === 'by' ? (scroller.scrollTop || 0) + value : value;
+    scroller.scrollTop = Math.max(0, Math.min(maxScroll, Math.round(nextTop)));
+    applyMetricsToDom({
+      scrollTop: scroller.scrollTop || 0,
+      scrollHeight: scroller.scrollHeight || 0,
+      clientHeight: scroller.clientHeight || 0,
+      maxScroll,
+      scrollable: maxScroll > SCROLL_OVERFLOW_EPSILON,
+    });
+  }
+
+  function cardEligibleForRail(card) {
+    if (!isEnabled()) return false;
+    if (!card || !card.isConnected) return false;
+    if (!card.classList?.contains?.('egd-canvas-card')) return false;
+    if (card.classList.contains('egd-card-collapsed') || card.classList.contains('egd-card-minimized')) return false;
+    if (card.dataset?.egdCardLease === 'agent') return false;
+    if (card.hidden) return false;
+    if (isCardInFocusOrSideDock(card)) return false;
+    if (state?.cardFullscreen?.cardId || state?.surface?.initialBrowserFocus) return false;
+    if (card.classList.contains('egd-ontology-card')) return false;
+    return true;
+  }
+
+  async function syncNow() {
+    const seq = ++syncSeq;
+    const activeId = state?.activeEntityId || null;
+    const card = activeId ? document.getElementById(activeId) : null;
+    if (!cardEligibleForRail(card)) {
+      boundCard = null;
+      detachCardObserver();
+      hide();
+      stopBrowserPoll();
+      return;
+    }
+    if (boundCard !== card) {
+      detachScrollerListener();
+      boundCard = card;
+      attachCardObserver(card);
+    }
+    if (isBrowserCard(card)) {
+      detachScrollerListener();
+      startBrowserPoll();
+      if (typeof queryBrowserScroll !== 'function') {
+        hide();
+        return;
+      }
+      let metrics = null;
+      try { metrics = await queryBrowserScroll(card); } catch { metrics = null; }
+      if (seq !== syncSeq || boundCard !== card || !cardEligibleForRail(card)) return;
+      applyMetricsToDom(metrics);
+      return;
+    }
+    stopBrowserPoll();
+    const scroller = findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window));
+    if (!scroller) {
+      detachScrollerListener();
+      hide();
+      return;
+    }
+    if (boundScroller !== scroller) {
+      detachScrollerListener();
+      boundScroller = scroller;
+      try { scroller.addEventListener('scroll', onNativeScrollerScroll, { passive: true }); } catch {}
+    }
+    const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
+    applyMetricsToDom({
+      scrollTop: scroller.scrollTop || 0,
+      scrollHeight: scroller.scrollHeight || 0,
+      clientHeight: scroller.clientHeight || 0,
+      maxScroll,
+      scrollable: maxScroll > SCROLL_OVERFLOW_EPSILON,
+    });
+  }
+
+  function scheduleSync() {
+    if (rafId) return;
+    const schedule = typeof window?.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : (fn) => setTimeout(fn, 0);
+    rafId = schedule(() => {
+      rafId = 0;
+      syncNow();
+    });
+  }
+
+  function startBrowserPoll() {
+    if (pollTimer || typeof window?.setInterval !== 'function') return;
+    pollTimer = window.setInterval(() => {
+      if (dragging || !boundCard || !isBrowserCard(boundCard)) return;
+      syncNow();
+    }, 650);
+  }
+
+  function stopBrowserPoll() {
+    if (pollTimer && typeof window?.clearInterval === 'function') {
+      window.clearInterval(pollTimer);
+      pollTimer = 0;
+    }
+  }
+
+  // CRITICAL: Wheel / trackpad glide over the rail STILL pans canvas (0% accidental scroll!)
+  rail.addEventListener('wheel', (ev) => {
+    if (typeof onWheelPassthrough === 'function') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onWheelPassthrough(ev);
+    }
+  }, { passive: false });
+
+  // Prevent canvas marquee/deselect when interacting with the rail
+  rail.addEventListener('mousedown', (ev) => {
+    ev.stopPropagation();
+  });
+
+  btnUp.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const step = Math.max(80, Math.round((lastMetrics.clientHeight || 360) * RAIL_STEP_RATIO));
+    driveScroll('by', -step);
+  });
+
+  btnDown.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const step = Math.max(80, Math.round((lastMetrics.clientHeight || 360) * RAIL_STEP_RATIO));
+    driveScroll('by', step);
+  });
+
+  track.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || ev.target === thumb) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = track.getBoundingClientRect();
+    if (rect.height <= 0 || lastMetrics.maxScroll <= 0) return;
+    const ratio = clampScrollRatio((ev.clientY - rect.top) / rect.height);
+    driveScroll('to', Math.round(ratio * lastMetrics.maxScroll));
+  });
+
+  thumb.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = track.getBoundingClientRect();
+    const thumbRect = thumb.getBoundingClientRect();
+    dragging = true;
+    rail.dataset.dragging = '1';
+    dragStartY = ev.clientY;
+    dragStartScrollTop = lastMetrics.scrollTop || 0;
+    dragMaxScroll = lastMetrics.maxScroll || 0;
+    dragTrackTravel = Math.max(1, rect.height - thumbRect.height);
+    try { thumb.setPointerCapture(ev.pointerId); } catch {}
+  });
+
+  thumb.addEventListener('pointermove', (ev) => {
+    if (!dragging || dragMaxScroll <= 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const dy = ev.clientY - dragStartY;
+    const nextTop = dragStartScrollTop + (dy / dragTrackTravel) * dragMaxScroll;
+    driveScroll('to', nextTop);
+  });
+
+  const endDrag = (ev) => {
+    if (!dragging) return;
+    dragging = false;
+    delete rail.dataset.dragging;
+    try { thumb.releasePointerCapture(ev.pointerId); } catch {}
+  };
+  thumb.addEventListener('pointerup', endDrag);
+  thumb.addEventListener('pointercancel', endDrag);
+
+  track.addEventListener('keydown', (ev) => {
+    const page = Math.max(80, Math.round((lastMetrics.clientHeight || 360) * RAIL_STEP_RATIO));
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); driveScroll('by', -64); }
+    else if (ev.key === 'ArrowDown') { ev.preventDefault(); driveScroll('by', 64); }
+    else if (ev.key === 'PageUp') { ev.preventDefault(); driveScroll('by', -page); }
+    else if (ev.key === 'PageDown') { ev.preventDefault(); driveScroll('by', page); }
+    else if (ev.key === 'Home') { ev.preventDefault(); driveScroll('to', 0); }
+    else if (ev.key === 'End') { ev.preventDefault(); driveScroll('to', lastMetrics.maxScroll || 0); }
+  });
+
+  return {
+    element: rail,
+    sync: scheduleSync,
+    syncImmediate: syncNow,
+    syncGeometry: () => {
+      if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard);
+    },
+    hide,
+    dispose: () => {
+      stopBrowserPoll();
+      detachCardObserver();
+      detachScrollerListener();
+      try { rail.remove(); } catch {}
+    },
+  };
+}
