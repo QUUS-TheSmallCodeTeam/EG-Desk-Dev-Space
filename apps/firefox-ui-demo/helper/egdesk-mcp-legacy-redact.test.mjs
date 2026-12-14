@@ -328,3 +328,182 @@ test('agy engine path (card MCP server + single-tool wrapper): off equals the re
   assert.equal(JSON.parse(results.on.list.content[0].text).cards.some(c => c.cardId === 'card-lr-other'), false)
   for (const label of ['off', 'on']) assert.equal(JSON.parse(results[label].readAuth.content[0].text).status, 'refused')
 })
+
+function makeGraphInspectBridge() {
+  const base = makeBridge()
+  const state = base.state
+  const board = { id: BOARD_ID, title: 'LR 합성 보드' }
+  const frames = [
+    { id: 'frame-lr-normal', subjectId: 'subj:roadmap', label: '로드맵 프레임', cardIds: ['card-lr-memo', 'card-lr-browser'] },
+    {
+      id: 'frame-lr-mixed',
+      subjectId: `subj:${CANARY.localPath}`,
+      label: `비밀 password=${CANARY.kvSecret} 메일 ${CANARY.email} 프레임`,
+      cardIds: ['card-lr-memo', 'card-lr-other'],
+    },
+    { id: 'frame-lr-other-cards', subjectId: 'subj:other-room', label: '다른 방 카드 프레임 LR-OTHERFRAME-LABEL', cardIds: ['card-lr-other'] },
+    { id: 'frame-lr-other-board', boardId: OTHER_BOARD_ID, label: '다른 방 보드 프레임 LR-OTHERBOARD-FRAME', cardIds: [] },
+  ]
+  const connections = [
+    { id: 'conn-lr-normal', from: 'card-lr-memo', to: 'card-lr-browser', label: '정상 전달물' },
+    { id: 'conn-lr-pii', from: 'card-lr-memo', to: 'card-lr-browser', label: `연락처 ${CANARY.phone} 주민번호 ${CANARY.rrn}` },
+    { id: 'conn-lr-other-card', from: 'card-lr-memo', to: 'card-lr-other', label: '다른 방 카드 연결 LR-OTHERCONN-LABEL' },
+    { id: 'conn-lr-other-frame', from: 'frame:frame-lr-other-cards', to: 'card-lr-memo', label: '다른 방 프레임 연결 LR-OTHERFRAME-CONN' },
+    { id: 'conn-lr-other-board', boardId: OTHER_BOARD_ID, from: 'card-lr-memo', to: 'card-lr-browser', label: '다른 방 보드 연결 LR-OTHERBOARD-CONN' },
+  ]
+  const connectors = [
+    { id: 'ctr-lr-normal', from: { kind: 'card', id: 'card-lr-memo', side: 'right' }, to: { kind: 'card', id: 'card-lr-browser', side: 'left' }, label: '정상 커넥터' },
+    {
+      id: 'ctr-lr-pii',
+      from: { kind: 'card', id: 'card-lr-memo', side: 'right' },
+      to: { kind: 'frame', id: 'frame-lr-normal', side: 'left' },
+      label: `경로 ${CANARY.localPath} password=${CANARY.kvSecret}`,
+    },
+    { id: 'ctr-lr-other-card', from: { kind: 'card', id: 'card-lr-memo', side: 'right' }, to: { kind: 'card', id: 'card-lr-other', side: 'left' }, label: '다른 방 커넥터 LR-OTHERCTR-LABEL' },
+    { id: 'ctr-lr-other-frame', from: { kind: 'frame', id: 'frame-lr-other-cards', side: 'right' }, to: { kind: 'card', id: 'card-lr-memo', side: 'left' }, label: '다른 방 프레임 커넥터 LR-OTHERFRAME-CTR' },
+  ]
+  const inspectPayload = {
+    ok: true,
+    available: true,
+    board,
+    cards: reportCards(state),
+    frames,
+    connections,
+    connectors,
+    capturedAt: 1797000000000,
+    live: true,
+    selectedCardIds: ['card-lr-memo', 'card-lr-other'],
+    selectedFrameIds: ['frame-lr-normal', 'frame-lr-other-cards'],
+  }
+  const requests = []
+  const fetchImpl = async (url, init = {}) => {
+    const { pathname } = new URL(url)
+    requests.push(`${init.method || 'GET'} ${pathname}`)
+    if (pathname === '/v1/desk/inspect') {
+      return new Response(JSON.stringify(inspectPayload), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return base.fetchImpl(url, init)
+  }
+  return { fetchImpl, requests, state, inspectPayload }
+}
+
+function graphLeaksIn(text) {
+  const found = [...leaksIn(text)]
+  const extra = {
+    '다른 방 카드 프레임 라벨': 'LR-OTHERFRAME-LABEL',
+    '다른 방 보드 프레임 라벨': 'LR-OTHERBOARD-FRAME',
+    '다른 방 카드 연결 라벨': 'LR-OTHERCONN-LABEL',
+    '다른 방 프레임 연결 라벨': 'LR-OTHERFRAME-CONN',
+    '다른 방 보드 연결 라벨': 'LR-OTHERBOARD-CONN',
+    '다른 방 카드 커넥터 라벨': 'LR-OTHERCTR-LABEL',
+    '다른 방 프레임 커넥터 라벨': 'LR-OTHERFRAME-CTR',
+    '다른 방 카드 id': 'card-lr-other',
+    '다른 방 프레임 id': 'frame-lr-other-cards',
+    '다른 방 보드 프레임 id': 'frame-lr-other-board',
+  }
+  for (const [label, needle] of Object.entries(extra)) {
+    if (text.includes(needle)) found.push(label)
+  }
+  return found
+}
+
+function assertNoGraphLeaks(text) {
+  assert.deepEqual(graphLeaksIn(text), [], 'graph hidden values must not appear')
+  assertNoLegacyLeaks(text)
+  assert.ok(text.includes('로드맵 프레임'), 'normal frame label stays visible')
+  assert.ok(text.includes('정상 전달물'), 'normal connection label stays visible')
+  assert.ok(text.includes('정상 커넥터'), 'normal connector label stays visible')
+}
+
+test('R5 frames & connections/connectors: flag off is byte-identical; flag on redacts labels and drops out-of-room frames, connections, connectors, and cardIds (single tool + old desk stdio) with negative control', async () => {
+  // 1) 꺼짐(unset / off): 바이트 동일 유지 + 추가 브리지 요청 없음
+  for (const offEnv of [{}, { EGDESK_LEGACY_TOOL_REDACT: 'off' }]) {
+    const bridge = makeGraphInspectBridge()
+    const direct = makeGraphInspectBridge()
+    const core = createEgdeskMcpServer({ baseUrl: BASE, env: offEnv, fetchImpl: bridge.fetchImpl, readFile: () => '' })
+    const call = await guided(core)
+    bridge.requests.length = 0
+    const res = await call('desk_inspect')
+    const expected = await createDeskMcpServer({ baseUrl: BASE, env: offEnv, fetchImpl: direct.fetchImpl }).callTool('desk_inspect', {})
+    assert.equal(JSON.stringify(res), JSON.stringify(expected))
+    assert.deepEqual(bridge.requests, ['GET /v1/desk/inspect'])
+
+    // 음성 대조: 가림이 없는(꺼짐) 응답에 같은 검사기를 대면 실패한다.
+    assert.throws(() => assertNoGraphLeaks(res.content[0].text), /graph hidden values must not appear/)
+    const offLeaks = graphLeaksIn(res.content[0].text)
+    for (const cls of [
+      '다른 방 카드 프레임 라벨', '다른 방 보드 프레임 라벨',
+      '다른 방 카드 연결 라벨', '다른 방 프레임 연결 라벨', '다른 방 보드 연결 라벨',
+      '다른 방 카드 커넥터 라벨', '다른 방 프레임 커넥터 라벨',
+      '다른 방 카드 id', '다른 방 프레임 id', '다른 방 보드 프레임 id',
+    ]) {
+      assert.ok(offLeaks.includes(cls), `negative control must detect ${cls}`)
+    }
+  }
+
+  // 2) 켜짐(단일 도구 desk_inspect): frames·connections·connectors 가림 + 방 범위 적용
+  const onBridge = makeGraphInspectBridge()
+  const onCore = createEgdeskMcpServer({ baseUrl: BASE, env: { EGDESK_LEGACY_TOOL_REDACT: 'on' }, fetchImpl: onBridge.fetchImpl, readFile: () => '' })
+  const onCall = await guided(onCore)
+  const onRes = await onCall('desk_inspect')
+  const onText = onRes.content[0].text
+  assertNoGraphLeaks(onText)
+
+  const payload = JSON.parse(onText)
+  assert.deepEqual(payload.frames.map(f => f.id), ['frame-lr-normal', 'frame-lr-mixed'])
+  const mixed = payload.frames.find(f => f.id === 'frame-lr-mixed')
+  assert.deepEqual(mixed.cardIds, ['card-lr-memo'])
+  assert.match(mixed.label, /password=\[redacted\]/)
+  assert.equal(mixed.label.includes(CANARY.email), false)
+  assert.equal(mixed.subjectId.includes(CANARY.localPath), false)
+
+  assert.deepEqual(payload.connections.map(c => c.id), ['conn-lr-normal', 'conn-lr-pii'])
+  assert.deepEqual(payload.connectors.map(c => c.id), ['ctr-lr-normal', 'ctr-lr-pii'])
+  assert.deepEqual(payload.selectedFrameIds, ['frame-lr-normal'])
+
+  // 3) 켜짐(옛 egdesk-desk-mcp-stdio): 같은 규칙 적용
+  const msg = { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'desk_inspect', arguments: {} } }
+  const stdioOffLine = await stdioRoundTrip(startDeskStdioMcp, {}, makeGraphInspectBridge().fetchImpl, msg)
+  const directStdioRef = JSON.stringify(await createDeskMcpServer({ baseUrl: BASE, env: {}, fetchImpl: makeGraphInspectBridge().fetchImpl }).handleMessage(msg))
+  assert.equal(stdioOffLine, directStdioRef)
+
+  const stdioOnLine = await stdioRoundTrip(startDeskStdioMcp, { EGDESK_LEGACY_TOOL_REDACT: 'on' }, makeGraphInspectBridge().fetchImpl, msg)
+  const stdioOnText = JSON.parse(stdioOnLine).result.content[0].text
+  assertNoGraphLeaks(stdioOnText)
+})
+
+test('R5 frames & connections: unknown current board drops board-marked frames/connections and card-linked items; deskState fallback still masks labels', () => {
+  const deskState = {
+    cards: [
+      { id: 'c-marked', type: 'memo', boardId: 'board-x', title: '표시 있는 카드' },
+      { id: 'c-free', type: 'memo', title: '표시 없는 카드' },
+    ],
+  }
+  const payload = {
+    ok: true,
+    cards: [
+      { cardId: 'c-marked', kind: 'memo', title: '표시 있는 카드' },
+      { cardId: 'c-free', kind: 'memo', title: '표시 없는 카드' },
+    ],
+    frames: [
+      { id: 'f-marked', label: '표시 있는 프레임', cardIds: ['c-marked'] },
+      { id: 'f-free', label: `표시 없는 프레임 password=${CANARY.kvSecret}`, cardIds: ['c-free'] },
+    ],
+    connections: [
+      { id: 'cn-marked', from: 'c-free', to: 'c-marked', label: '표시 있는 연결' },
+      { id: 'cn-free', from: 'c-free', to: 'c-free', label: `표시 없는 연결 ${CANARY.email}` },
+    ],
+  }
+  const out = redactLegacyToolPayload(payload, { deskState, roomScoped: true })
+  assert.deepEqual(out.frames.map(f => f.id), ['f-free'])
+  assert.deepEqual(out.connections.map(c => c.id), ['cn-free'])
+  assert.equal(JSON.stringify(out).includes(CANARY.kvSecret), false)
+  assert.equal(JSON.stringify(out).includes(CANARY.email), false)
+  assert.equal(JSON.stringify(out).includes('c-marked'), false)
+
+  // deskState 를 못 읽은 폴백에서도 라벨의 비밀/PII 는 여전히 가려진다.
+  const fallback = redactLegacyToolPayload(payload, { deskState: null, roomScoped: true })
+  assert.equal(fallback.frames.length, 2)
+  assert.equal(JSON.stringify(fallback).includes(CANARY.kvSecret), false)
+  assert.equal(JSON.stringify(fallback).includes(CANARY.email), false)
+})
