@@ -5,6 +5,7 @@
 //   Layer 3: Desk HUD (screen-fixed)
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1810,6 +1811,290 @@ test('16. P7FIX (N-1): memo & all cards follow identical monotonic semantic chro
   overlays.setEnabled(false);
   assert.equal(ctrl.getEntryCount(), 0);
   assert.equal(overlays.quickbar.hidden, true);
+  overlays.destroy();
+  ctrl.destroy();
+});
+
+// ---------------------------------------------------------------------------
+// Lane PERFOCC (임시 이름): byte-for-byte occlusion equivalence against 36cf3046 (P1F-d + P1FE) reference.
+// ---------------------------------------------------------------------------
+
+test('17. PERFOCC: optimized occlusion produces byte-identical holes, clip-path, SHA-256 digest and controller/overlay attributes as 36cf3046 reference across pan/zoom/drag/stacking changes and edge cases', () => {
+  const refParseNum = (v, fb = 0) => {
+    const n = typeof v === 'number' ? v : parseFloat(String(v ?? ''));
+    return Number.isFinite(n) ? n : fb;
+  };
+  const refRound = (v) => Math.round(v * 10) / 10;
+  const refHoles = (region, rects) => {
+    if (!region || !Array.isArray(rects) || rects.length === 0) return [];
+    const clipped = [];
+    for (const r of rects) {
+      if (!r) continue;
+      const left = Math.max(refParseNum(r.left, NaN), region.left);
+      const top = Math.max(refParseNum(r.top, NaN), region.top);
+      const right = Math.min(refParseNum(r.right, NaN), region.right);
+      const bottom = Math.min(refParseNum(r.bottom, NaN), region.bottom);
+      if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) continue;
+      if (right - left < 0.5 || bottom - top < 0.5) continue;
+      clipped.push({ left, top, right, bottom });
+    }
+    if (clipped.length === 0) return [];
+    const xs = [...new Set(clipped.flatMap(r => [r.left, r.right]))].sort((a, b) => a - b);
+    const holes = [];
+    let prevSlab = null;
+    for (let i = 0; i < xs.length - 1; i += 1) {
+      const x0 = xs[i];
+      const x1 = xs[i + 1];
+      if (x1 - x0 < 0.01) continue;
+      const spans = clipped
+        .filter(r => r.left <= x0 && r.right >= x1)
+        .map(r => [r.top, r.bottom])
+        .sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const [t, b] of spans) {
+        const last = merged[merged.length - 1];
+        if (last && t <= last[1]) last[1] = Math.max(last[1], b);
+        else merged.push([t, b]);
+      }
+      if (merged.length === 0) { prevSlab = null; continue; }
+      const sameAsPrev = prevSlab
+        && prevSlab.right === x0
+        && prevSlab.intervals.length === merged.length
+        && prevSlab.intervals.every((iv, k) => iv[0] === merged[k][0] && iv[1] === merged[k][1]);
+      if (sameAsPrev) {
+        for (const rect of prevSlab.rects) rect.right = x1;
+        prevSlab.right = x1;
+        continue;
+      }
+      const slabRects = merged.map(([t, b]) => ({ left: x0, top: t, right: x1, bottom: b }));
+      holes.push(...slabRects);
+      prevSlab = { intervals: merged, rects: slabRects, right: x1 };
+    }
+    return holes;
+  };
+  const refClipPath = (region, holes) => {
+    if (!region || !Array.isArray(holes) || holes.length === 0) return '';
+    const p = (x, y) => `${refRound(x)}px ${refRound(y)}px`;
+    const pts = [
+      p(region.left, region.top), p(region.right, region.top), p(region.right, region.bottom),
+      p(region.left, region.bottom), p(region.left, region.top),
+    ];
+    for (const h of holes) {
+      pts.push(p(h.left, h.top), p(h.right, h.top), p(h.right, h.bottom), p(h.left, h.bottom), p(h.left, h.top), p(region.left, region.top));
+    }
+    return `polygon(evenodd, ${pts.join(', ')})`;
+  };
+  const refOcclusion = (target, occluders, { outset = CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX, region: customRegion = null, origin = null } = {}) => {
+    const rect = target?.screenRect;
+    const empty = { region: null, holes: [], clipPath: '', occluded: false };
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return empty;
+    let region;
+    if (customRegion) {
+      const rl = refParseNum(customRegion.left, NaN);
+      const rt = refParseNum(customRegion.top, NaN);
+      const rr = refParseNum(customRegion.right, NaN);
+      const rb = refParseNum(customRegion.bottom, NaN);
+      if (!Number.isFinite(rl) || !Number.isFinite(rt) || !Number.isFinite(rr) || !Number.isFinite(rb) || rr <= rl || rb <= rt) return empty;
+      region = { left: rl, top: rt, right: rr, bottom: rb };
+    } else {
+      region = {
+        left: -outset,
+        top: -(CardChromeLayer.CARD_CHROME_BAR_HEIGHT_PX + outset),
+        right: Math.max(rect.width, CardChromeLayer.CARD_CHROME_BAR_HEIGHT_PX) + outset,
+        bottom: rect.height + outset,
+      };
+    }
+    const originLeft = origin ? refParseNum(origin.left, rect.left) : rect.left;
+    const originTop = origin ? refParseNum(origin.top, rect.top) : rect.top;
+    const tz = refParseNum(target.z, 0);
+    const torder = refParseNum(target.order, -1);
+    const rel = [];
+    for (const o of occluders || []) {
+      if (!o || o === target || (o.card && o.card === target.card)) continue;
+      const oz = refParseNum(o.z, 0);
+      const above = oz > tz || (oz === tz && refParseNum(o.order, -1) > torder);
+      if (!above) continue;
+      const r = o.screenRect;
+      if (!r) continue;
+      rel.push({
+        left: r.left - originLeft,
+        top: r.top - originTop,
+        right: r.left + r.width - originLeft,
+        bottom: r.top + r.height - originTop,
+      });
+    }
+    const holes = refHoles(region, rel);
+    if (holes.length === 0) return { region, holes, clipPath: '', occluded: false };
+    return { region, holes, clipPath: refClipPath(region, holes), occluded: true };
+  };
+  const sha256 = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+  let seed = 20261215;
+  const rand = () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // (a) Adversarial geometry edge cases: NaN, <0.5px slivers, <0.01px vertical gaps, full cover, custom P1FE region/origin.
+  const advRegions = [
+    { region: { left: -16, top: -48, right: 316, bottom: 216 }, rects: [null, { left: NaN, top: 0, right: 100, bottom: 100 }, { left: 10, top: 10, right: 10.49, bottom: 50 }, { left: 10, top: 10, right: 10.5, bottom: 50 }] },
+    { region: { left: -16, top: -48, right: 316, bottom: 216 }, rects: [{ left: -100, top: -100, right: 500, bottom: 500 }, { left: 50, top: 0, right: 50.005, bottom: 100 }, { left: 50.005, top: 0, right: 100, bottom: 100 }] },
+    { region: { left: -16, top: -48, right: 316, bottom: 216 }, rects: [{ left: -16, top: -48, right: 316, bottom: 216 }, { left: 20, top: 20, right: 80, bottom: 80 }, { left: 20.004, top: 10, right: 20.6, bottom: 90 }] },
+    { region: { left: NaN, top: 0, right: 100, bottom: 100 }, rects: [{ left: 0, top: 0, right: 50, bottom: 50 }] },
+  ];
+  for (const c of advRegions) {
+    const actualHoles = CardChromeLayer.computeChromeOcclusionHoles(c.region, c.rects);
+    const expectedHoles = refHoles(c.region, c.rects);
+    assert.deepEqual(actualHoles, expectedHoles);
+    assert.equal(CardChromeLayer.buildChromeOcclusionClipPath(c.region, actualHoles), refClipPath(c.region, expectedHoles));
+  }
+
+  // (b) Pure helper + SHA-256 digest equivalence across 10/30/60/100-card desks (default chrome & P1FE custom region/origin).
+  for (const count of [10, 30, 60, 100]) {
+    const recs = [];
+    for (let i = 0; i < count; i += 1) {
+      const w = rand() < 0.08 ? (8 + rand() * 24) : (180 + rand() * 320);
+      const h = 140 + rand() * 260;
+      const x = -300 + rand() * 1700;
+      const y = -200 + rand() * 1100;
+      recs.push({
+        card: { id: `c-${count}-${i}` },
+        screenRect: { left: x, top: y, width: w, height: h, right: x + w, bottom: y + h },
+        z: 40010 + Math.floor(i / 2) * 2,
+        order: i,
+      });
+    }
+    const sorted = [...recs].sort((a, b) => (a.z - b.z) || (a.order - b.order));
+    const expectedList = [];
+    const actualUnsortedList = [];
+    const actualSortedList = [];
+    for (const target of recs) {
+      const expected = refOcclusion(target, recs);
+      const actualUnsorted = CardChromeLayer.computeChromeOcclusion(target, recs);
+      const actualSorted = CardChromeLayer.computeChromeOcclusion(target, sorted, { sorted: true });
+      assert.equal(actualUnsorted.clipPath, expected.clipPath, `unsorted clipPath exact match (n=${count})`);
+      assert.deepEqual(actualUnsorted.holes, expected.holes);
+      assert.equal(actualSorted.clipPath, expected.clipPath, `sorted clipPath exact match (n=${count})`);
+      assert.deepEqual(actualSorted.holes, expected.holes);
+      expectedList.push([target.card.id, expected.occluded, expected.clipPath]);
+      actualUnsortedList.push([target.card.id, actualUnsorted.occluded, actualUnsorted.clipPath]);
+      actualSortedList.push([target.card.id, actualSorted.occluded, actualSorted.clipPath]);
+
+      // P1FE custom region + viewport origin { left: 0, top: 0 } parity
+      const ovRegion = { left: target.screenRect.left - 8, top: target.screenRect.top - 40, right: target.screenRect.right + 8, bottom: target.screenRect.bottom + 8 };
+      const ovOrigin = { left: 0, top: 0 };
+      const expOv = refOcclusion(target, recs, { outset: 0, region: ovRegion, origin: ovOrigin });
+      const actOv = CardChromeLayer.computeChromeOcclusion(target, recs, { outset: 0, region: ovRegion, origin: ovOrigin });
+      const actOvSorted = CardChromeLayer.computeChromeOcclusion(target, sorted, { outset: 0, region: ovRegion, origin: ovOrigin, sorted: true });
+      assert.equal(actOv.clipPath, expOv.clipPath, `P1FE custom region/origin clipPath match (n=${count})`);
+      assert.equal(actOvSorted.clipPath, expOv.clipPath, `P1FE custom region/origin sorted clipPath match (n=${count})`);
+    }
+    assert.equal(sha256(actualUnsortedList), sha256(expectedList), `SHA-256 digest match unsorted (n=${count})`);
+    assert.equal(sha256(actualSortedList), sha256(expectedList), `SHA-256 digest match sorted (n=${count})`);
+  }
+
+  // (c) End-to-end controller + P1FE overlay partner equivalence across pan, zoom, 8-step drag, z-index swap/drop, hide/unhide, chromeless & invisible cards.
+  const { doc, win, viewport, layer } = createMiniDom({ viewportWidth: 1280, viewportHeight: 720 });
+  doc.documentElement.classList.add('egd-design-virtual');
+  const invisibleCards = new Set();
+  win.getComputedStyle = (el) => (
+    invisibleCards.has(el)
+      ? { minWidth: '320px', minHeight: '250px', visibility: 'hidden', opacity: '1' }
+      : { minWidth: '320px', minHeight: '250px', visibility: 'visible', opacity: '1' }
+  );
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'eq-card-10', cardFullscreen: null, surface: {} };
+  const cards = [];
+  for (let i = 0; i < 60; i += 1) {
+    const left = i < 40 ? Math.round(20 + rand() * 980) : Math.round(1350 + rand() * 400);
+    const top = Math.round(64 + rand() * 460);
+    const width = 260 + Math.floor(rand() * 200);
+    const height = 200 + Math.floor(rand() * 160);
+    const zIndex = 40010 + Math.floor(i / 2) * 2;
+    const { card } = makeMockCard(doc, { id: `eq-card-${i}`, kind: 'memo', title: `M${i}`, left, top, width, height, zIndex });
+    if (i === 10) card.classList.add('egd-entity-active');
+    layer.appendChild(card);
+    cards.push(card);
+  }
+  invisibleCards.add(cards[50]);
+
+  const ctrl = CardChromeLayer.createCardChromeLayerController({ window: win, document: doc, viewport, layer, state, getCamera: () => camera });
+  const overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer, chromeLayerHost: ctrl.host, state, getCamera: () => camera, initialEnabled: true,
+  });
+  overlays.setFrameCoordinator?.(ctrl);
+  ctrl.setSyncPartner?.(overlays);
+
+  const assertControllerMatchesReference = (stage) => {
+    ctrl.syncNow();
+    const direct = Array.from(layer.children).filter(c => c.classList.contains('egd-canvas-card'));
+    const refOccluders = [];
+    const stackMap = new Map();
+    direct.forEach((card, order) => {
+      if (card.hidden) return;
+      const z = parseInt(card.style.zIndex, 10) || 0;
+      stackMap.set(card, { z, order });
+      if (invisibleCards.has(card)) return;
+      const sr = CardChromeLayer.computeCardScreenRect(card, { left: 0, top: 0 }, camera);
+      if (sr) refOccluders.push({ card, screenRect: sr, z, order });
+    });
+    const actualRows = [];
+    const expectedRows = [];
+    let occludedChecked = 0;
+    for (const card of cards) {
+      const item = ctrl.getItemForCard(card.id);
+      if (!item || item.hidden) continue;
+      const sr = CardChromeLayer.computeCardScreenRect(card, { left: 0, top: 0 }, camera);
+      const st = stackMap.get(card);
+      const expected = st ? refOcclusion({ card, screenRect: sr, z: st.z, order: st.order }, refOccluders) : { clipPath: '', occluded: false };
+      actualRows.push([card.id, item.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), item.style.clipPath || '']);
+      expectedRows.push([card.id, expected.occluded ? '1' : '0', expected.clipPath]);
+      assert.equal(item.style.clipPath || '', expected.clipPath, `${stage}: clipPath mismatch for ${card.id}`);
+      assert.equal(item.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), expected.occluded ? '1' : '0', `${stage}: occluded attr mismatch for ${card.id}`);
+      if (expected.occluded) occludedChecked += 1;
+    }
+    assert.ok(actualRows.length > 0 && occludedChecked > 0, `${stage}: checked visible & occluded cards`);
+    assert.equal(sha256(actualRows), sha256(expectedRows), `${stage}: SHA-256 clip-path digest must match reference`);
+  };
+
+  assertControllerMatchesReference('initial');
+  camera.pan.x = -120; camera.pan.y = -40;
+  assertControllerMatchesReference('pan-1');
+  camera.pan.x = -380; camera.pan.y = -80;
+  assertControllerMatchesReference('pan-2-scroll-in');
+  camera.zoom = 0.55;
+  assertControllerMatchesReference('zoom-0.55');
+  camera.zoom = 1.35;
+  assertControllerMatchesReference('zoom-1.35');
+  camera.pan.x = 0; camera.pan.y = 0; camera.zoom = 1;
+  assertControllerMatchesReference('reset');
+  cards[5].style.left = '340px';
+  cards[5].style.top = '180px';
+  cards[5].style.zIndex = '40999';
+  assertControllerMatchesReference('move-and-raise');
+  for (let step = 1; step <= 8; step += 1) {
+    cards[5].style.left = `${340 + step * 55}px`;
+    cards[5].style.top = `${180 + (step % 3) * 40}px`;
+    assertControllerMatchesReference(`drag-step-${step}`);
+  }
+  cards[5].style.zIndex = '40001';
+  assertControllerMatchesReference('lower-z');
+  cards[20].hidden = true;
+  assertControllerMatchesReference('hide-mid-card');
+  cards[20].hidden = false;
+  assertControllerMatchesReference('unhide-mid-card');
+  const widget = doc.createElement('div');
+  widget.id = 'eq-chromeless';
+  widget.className = 'egd-canvas-card egd-widget-chromeless';
+  widget.dataset.chromeless = 'true';
+  Object.assign(widget.style, { left: '220px', top: '120px', width: '320px', height: '240px', zIndex: '41000' });
+  layer.appendChild(widget);
+  assertControllerMatchesReference('chromeless-added');
+  camera.pan.x = -60; camera.pan.y = -30;
+  assertControllerMatchesReference('pan-with-chromeless');
   overlays.destroy();
   ctrl.destroy();
 });
