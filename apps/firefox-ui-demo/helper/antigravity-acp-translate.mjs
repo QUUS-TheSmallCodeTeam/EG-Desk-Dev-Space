@@ -325,9 +325,24 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
 const READ_ONLY_PERMISSION_KINDS = new Set(['', 'read', 'other', 'fetch', 'search'])
 const READ_ONLY_MCP_TOOL_EXACT = /^(?:Run\s+)?(?:mcp__?)?egdesk-cards(?:\s*[:/.]\s*|__?)(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
 const READ_ONLY_ONTOLOGY_TURN_TOOL_EXACT = new RegExp(`^(?:Run\\s+)?(?:mcp__?)?egdesk-cards(?:\\s*[:/.]\\s*|__?)${TURN_READ_TOOL}(?:\\(\\))?$`)
+const READ_ONLY_SINGLE_TOOL_EXACT = /^(?:Run\s+)?(?:mcp__?)?egdesk(?:\s*[:/.]\s*|__?)egdesk(?:\(\))?$/ // 임시 이름
 const READ_ONLY_CARD_TOOL_NAMES = new Set(['egdesk_list_cards', 'egdesk_read_card'])
 
-function isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
+function isSingleToolReadOnlyArguments(rawArgs, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
+  if (rawArgs === undefined || rawArgs === null) return true
+  const obj = strictPlainObject(rawArgs)
+  if (!obj) return false
+  if (obj.action === undefined || obj.action === null || (typeof obj.action === 'string' && obj.action.trim() === '')) {
+    return true
+  }
+  if (typeof obj.action !== 'string') return false
+  const action = obj.action.trim()
+  if (allowCardTools && READ_ONLY_CARD_TOOL_NAMES.has(action)) return true
+  if (allowTurnOntologyRead && action === TURN_READ_TOOL) return true
+  return false
+}
+
+function isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false, allowSingleToolReadOnlyMcp = false } = {}) {
   if (!allowCardTools && !allowTurnOntologyRead) return false
   if (kind !== 'execute' && !READ_ONLY_PERMISSION_KINDS.has(kind)) return false
   const safeRawInput = strictPlainObject(rawInput)
@@ -336,7 +351,7 @@ function isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, { allowCardTools 
   if (toolCall.name !== 'call_mcp_tool') return false
   if (toolCall.toolName !== undefined && toolCall.toolName !== 'call_mcp_tool') return false
   if (!Object.hasOwn(safeRawInput, 'ServerName') || !Object.hasOwn(safeRawInput, 'ToolName')) return false
-  if (safeRawInput.ServerName !== 'egdesk-cards' || typeof safeRawInput.ToolName !== 'string') return false
+  if (typeof safeRawInput.ToolName !== 'string') return false
   if (Object.hasOwn(safeRawInput, 'Arguments') && safeRawInput.Arguments !== undefined && !strictPlainObject(safeRawInput.Arguments)) return false
   if (toolCall.args !== undefined) {
     const args = strictPlainObject(toolCall.args)
@@ -346,12 +361,16 @@ function isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, { allowCardTools 
     if (args.ServerName !== safeRawInput.ServerName || args.ToolName !== safeRawInput.ToolName) return false
     if (Object.hasOwn(args, 'Arguments') && args.Arguments !== undefined && !strictPlainObject(args.Arguments)) return false
   }
+  if (allowSingleToolReadOnlyMcp && safeRawInput.ServerName === 'egdesk' && safeRawInput.ToolName === 'egdesk') {
+    return isSingleToolReadOnlyArguments(safeRawInput.Arguments, { allowCardTools, allowTurnOntologyRead })
+  }
+  if (safeRawInput.ServerName !== 'egdesk-cards') return false
   if (allowCardTools && READ_ONLY_CARD_TOOL_NAMES.has(safeRawInput.ToolName)) return true
   if (allowTurnOntologyRead && safeRawInput.ToolName === TURN_READ_TOOL) return true
   return false
 }
 
-function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
+function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false, allowSingleToolReadOnlyMcp = false } = {}) {
   if (!allowCardTools && !allowTurnOntologyRead) return false
   if (!READ_ONLY_PERMISSION_KINDS.has(kind)) return false
   if (rawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
@@ -360,6 +379,9 @@ function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, { allowCardTool
     .map(v => v.trim())
     .filter(Boolean)
   if (explicit.length === 0) return false
+  if (allowSingleToolReadOnlyMcp && explicit.every(name => READ_ONLY_SINGLE_TOOL_EXACT.test(name))) {
+    return isSingleToolReadOnlyArguments(rawInput, { allowCardTools, allowTurnOntologyRead })
+  }
   if (allowCardTools && explicit.every(name => READ_ONLY_MCP_TOOL_EXACT.test(name))) return true
   if (allowTurnOntologyRead && explicit.every(name => READ_ONLY_ONTOLOGY_TURN_TOOL_EXACT.test(name))) return true
   return false
@@ -372,6 +394,7 @@ export function createAntigravityPermissionBroker({
   now = Date.now,
   allowReadOnlyMcpTools = false,
   allowTurnOntologyRead = false,
+  allowSingleToolReadOnlyMcp = false, // 임시 이름
 } = {}) {
   if (!idText(threadId)) throw new TypeError('createAntigravityPermissionBroker requires threadId')
   const L = { ...ANTIGRAVITY_TRANSLATE_LIMITS, ...limits }
@@ -431,6 +454,7 @@ export function createAntigravityPermissionBroker({
       if (isReadOnlyEgdeskLazyMcpCall(toolCall, kind, rawInput, {
         allowCardTools: allowReadOnlyMcpTools === true,
         allowTurnOntologyRead: turnOntologyAllowed(),
+        allowSingleToolReadOnlyMcp: allowSingleToolReadOnlyMcp === true,
       })) {
         stats.autoApprovedReadOnlyMcp = (stats.autoApprovedReadOnlyMcp || 0) + 1
         return {
@@ -451,6 +475,7 @@ export function createAntigravityPermissionBroker({
       } else if (isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, {
         allowCardTools: allowReadOnlyMcpTools === true,
         allowTurnOntologyRead: turnOntologyAllowed(),
+        allowSingleToolReadOnlyMcp: allowSingleToolReadOnlyMcp === true,
       })) {
         // Strictly allow-once for EG-Desk's own read-only MCP tools when their
         // respective flags are on (`egdesk_list_cards`/`egdesk_read_card` under

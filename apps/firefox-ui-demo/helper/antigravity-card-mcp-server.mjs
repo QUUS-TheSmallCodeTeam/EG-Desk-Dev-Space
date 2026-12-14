@@ -1373,6 +1373,8 @@ export function createAntigravityCardMcpServer({
   nodePath = process.execPath,
   stdioScriptPath = DEFAULT_STDIO_SCRIPT,
   onEvent = null,
+  rpcWrapper = null, // 임시 이름: 단일 도구 MCP 래퍼 훅
+  onSessionClosed = null, // 임시 이름: 세션 종료 정리 훅
   limits = {},
 } = {}) {
   if (host !== '127.0.0.1') {
@@ -1427,7 +1429,7 @@ export function createAntigravityCardMcpServer({
     return null
   }
 
-  async function handleRpc(message, sessionContext = {}, sessionNonce = null) {
+  async function innerHandleRpc(message, sessionContext = {}, sessionNonce = null) {
     stats.requests++
     if (!plainObject(message) || message.jsonrpc !== JSONRPC || typeof message.method !== 'string') {
       stats.rejected++
@@ -1550,6 +1552,13 @@ export function createAntigravityCardMcpServer({
     return rpcErr(id, METHOD_NOT_FOUND, `Method not found: ${publicText(method, 64)}`)
   }
 
+  function handleRpc(message, sessionContext = {}, sessionNonce = null) {
+    if (typeof rpcWrapper === 'function') {
+      return rpcWrapper(message, sessionContext, sessionNonce, innerHandleRpc)
+    }
+    return innerHandleRpc(message, sessionContext, sessionNonce)
+  }
+
   async function ensureStarted() {
     if (closed) throw new Error('Antigravity card MCP server is closed')
     if (listeningPort !== null) return { host, port: listeningPort, url: `http://${host}:${listeningPort}/mcp` }
@@ -1600,6 +1609,7 @@ export function createAntigravityCardMcpServer({
           if (req.method === 'DELETE') {
             sessions.delete(matched.nonce)
             sessionTurns.delete(matched.nonce)
+            try { onSessionClosed?.(matched.nonce) } catch {}
             send(200, { closed: true })
             return
           }
@@ -1727,6 +1737,7 @@ export function createAntigravityCardMcpServer({
     if (nonce) {
       sessions.delete(nonce)
       sessionTurns.delete(nonce)
+      try { onSessionClosed?.(nonce) } catch {}
     }
   }
 
@@ -1802,6 +1813,7 @@ export function createAntigravityCardMcpServer({
   return {
     serverName,
     cardToolsEnabled: cardToolsEnabled === true,
+    ...(typeof rpcWrapper === 'function' ? { singleToolMode: true } : {}),
     ...(readTurnOntology ? { turnOntologyEnabled } : {}),
     ensureStarted,
     registerSession,

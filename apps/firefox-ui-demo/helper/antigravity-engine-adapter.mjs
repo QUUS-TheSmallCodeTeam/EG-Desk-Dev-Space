@@ -786,6 +786,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     if (!mcpServer) return {}
     const opts = {}
     if (mcpServer.cardToolsEnabled !== false) opts.allowReadOnlyMcpTools = true
+    if (mcpServer.singleToolMode === true) opts.allowSingleToolReadOnlyMcp = true // 임시 이름
     if (typeof mcpServer.turnOntologyEnabled === 'function') {
       opts.allowTurnOntologyRead = () => mcpServer.turnOntologyEnabled() === true
     }

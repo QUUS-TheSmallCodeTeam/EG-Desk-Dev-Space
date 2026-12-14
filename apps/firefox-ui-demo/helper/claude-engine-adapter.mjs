@@ -50,6 +50,7 @@ import {
 } from './claude-engine-transport.mjs'
 import { createClaudePermissionBroker } from './claude-engine-permissions.mjs'
 import { EGDESK_MCP_SERVER_NAME, createEgdeskClaudeMcp, egdeskAllowedToolsRule, egdeskMcpConfig } from './egdesk-claude-mcp.mjs'
+import { createClaudeSingleToolMcp, resolveSingleToolMcpFlag } from './egdesk-engine-single-mcp.mjs'
 import { applyClaudeRateLimit, createClaudeTranslator } from './claude-stream-translate.mjs'
 import { CLAUDE_BOUNDED_MIN_VERSION, CLAUDE_BOUNDED_POLICIES, claudeBoundedInitDiagnosis, claudeBoundedLaunch } from './egdesk-claude-bounded.mjs'
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, claudeParentLimitEnv, createClaudeProcessBudget } from './egdesk-claude-limits.mjs'
@@ -192,6 +193,10 @@ export function createClaudeEngineAdapter(options = {}) {
     clearTimer = timer => clearTimeout(timer),
     mcpOutputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, collectContextUsage = true,
     profiles = null,
+    singleToolMcp = undefined, // 임시 이름: 단일 도구 egdesk MCP 주입 플래그
+    bridgePort = null,
+    getGuidanceContext = null,
+    fetchImpl = fetch,
     // Deleting a conversation also removes the session files Claude Code keeps for it (claude-session-files.mjs). Developer flag, default off.
     deleteSessionFiles = () => false, claudeHome = null,
     forkEphemeral = () => false,
@@ -580,8 +585,11 @@ export function createClaudeEngineAdapter(options = {}) {
         flags: { cwd: spec.cwd, model: spec.model, effort: spec.effort, appendPrompt: spec.appendPrompt, tools: spec.tools, bounded: spec.bounded || null, boundedRelaxed: spec.boundedRelaxed === true, disallowed: spec.disallowed ?? null, builtin: spec.builtin ?? null, alwaysLoad: spec.alwaysLoad === true },
         broker: createClaudePermissionBroker({ threadId, egdeskServer: EGDESK_MCP_SERVER_NAME, offerSessionGrant: true,
           nextRpcId: () => nextRpcId(threadId, 'perm') }),
-        mcp: createEgdeskClaudeMcp({ alwaysLoad: spec.alwaysLoad === true, threadId, tools: spec.tools, serverName: EGDESK_MCP_SERVER_NAME,
-          nextRpcId: () => nextRpcId(threadId, 'mcp'), outputLimitTokens: mcpOutputLimitTokens }),
+        mcp: resolveSingleToolMcpFlag({ singleToolMcp, env })
+          ? createClaudeSingleToolMcp({ alwaysLoad: spec.alwaysLoad === true, threadId, tools: spec.tools, serverName: EGDESK_MCP_SERVER_NAME,
+              nextRpcId: () => nextRpcId(threadId, 'mcp'), outputLimitTokens: mcpOutputLimitTokens, bridgePort, env, fetchImpl, getGuidanceContext })
+          : createEgdeskClaudeMcp({ alwaysLoad: spec.alwaysLoad === true, threadId, tools: spec.tools, serverName: EGDESK_MCP_SERVER_NAME,
+              nextRpcId: () => nextRpcId(threadId, 'mcp'), outputLimitTokens: mcpOutputLimitTokens }),
       }
       const hasTools = proc.mcp.listTools().length > 0
       const turnOf = () => session.activeTurn?.turnId ?? null
@@ -616,9 +624,9 @@ export function createClaudeEngineAdapter(options = {}) {
             if (routed.serverRequest) { clearIdle(session); deliver('serverRequest', routed.serverRequest) }
             return undefined
           },
-          mcp_message: (request, { requestId }) => {
+          mcp_message: async (request, { requestId }) => {
             if (proc.blocked) return { error: 'This Claude process failed its bounded policy check' }
-            const routed = proc.mcp.handle({ kind: 'mcpMessage', requestId, request }, { turnId: turnOf() })
+            const routed = await proc.mcp.handle({ kind: 'mcpMessage', requestId, request }, { turnId: turnOf() })
             if (routed.write) return { write: routed.write }
             if (routed.serverRequest) {
               proc.mcpPending.set(routed.serverRequest.id, requestId)

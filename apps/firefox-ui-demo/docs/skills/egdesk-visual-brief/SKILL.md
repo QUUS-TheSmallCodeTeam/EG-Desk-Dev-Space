@@ -9,6 +9,15 @@ description: Express complex explanations, architectures, code diffs, trade-off 
 
 Use this skill following **Philosophy #12**: keep simple `<= 3` line replies quietly in Chat; whenever explaining a system architecture, comparing options, showing causal flows, summarizing multi-file/card work, or requesting a 1st-person irreversible approval, proactively open an interactive EG-Desk Visual Brief and leave a concise 1-line Chat pointer.
 
+## 0. Preferred Single-Tool MCP Entry (`egdesk`)
+
+When connected via the unified single-tool MCP server (`apps/firefox-ui-demo/helper/egdesk-mcp-stdio.mjs`), use the single `egdesk` tool first:
+1. Call `egdesk` with `{}` (no `action`) to receive live EG-Desk context, working rules, available actions (`desk_*` preferred, plus read-only card actions and legacy `egdesk_*_brief` actions) with `argsSchema`, and a `sessionToken`. Calling any `action` before this step is rejected by the server (`GUIDANCE_REQUIRED`).
+2. Call `egdesk` with `{ "action": "<action_name>", "args": { ... }, "sessionToken": "<token>" }`.
+
+The direct 8-tool server (`egdesk-brief-mcp-stdio.mjs`) instructions below remain intact for legacy compatibility.
+EG-Desk 채팅 카드의 에이전트는 브리지 기본 설정으로 단일 도구(`egdesk`)를 자동으로 받습니다(`EGDESK_SINGLE_TOOL_MCP=off`로 끌 수 있습니다).
+
 ## 1. 3-Step Workflow
 
 1. **Inspect Live Desk Context & Resource Posture (Optional but Recommended)**
