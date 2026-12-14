@@ -249,7 +249,19 @@
     if (!card) return false;
     if (card.classList?.contains?.('egd-card-fullscreen') || card.classList?.contains?.('egd-side-dock-card')) return true;
     if (state.cardFullscreen?.cardId && state.cardFullscreen.cardId === card.id) return true;
+    // Focus 2분할의 보조 칸도 Focus 면이다: 휠은 카드를 스크롤하고 스크롤바는 보인다 (D2 휠 매트릭스).
+    if (card.classList?.contains?.('egd-card-focus-split-secondary')) return true;
+    if (state.cardFullscreen?.split?.cardId && state.cardFullscreen.split.cardId === card.id) return true;
     return false;
+  }
+  // D2 휠 매트릭스 (임시 이름: fullscreenPaneTakesWheel): 카드 전체화면(Focus 포함)에서는 일반 휠이 무대를 끌지 않는다. 휠이 놓인 창은 활성이
+  // 아니어도(Focus 2분할의 반대쪽 창, 머리줄) 스스로 스크롤하게 둔다. 에이전트가 잠근 카드와 통일 휠 off 는 이전 동작(무대 팬).
+  function fullscreenPaneTakesWheel(card) {
+    const fs = state.cardFullscreen;
+    if (!card || !fs?.cardId) return false;
+    if (card.id !== fs.cardId && card.id !== fs.split?.cardId) return false;
+    if (card.dataset?.egdCardLease === 'agent') return false;
+    return deskCanvasWheelUnifiedOn();
   }
   function ensureCardScrollActor() {
     if (cardScrollActorReady) return true;
@@ -40538,6 +40550,7 @@
 
     const routeWheelToCanvas = (ev) => {
       if (ev.ctrlKey || ev.metaKey) return;
+      if (typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(card)) return; // D2 휠 매트릭스: 전체화면 창은 활성 여부와 무관하게 스스로 스크롤
       const allowCardScroll = state.activeEntityId === card.id && body.contains(ev.target);
       if (allowCardScroll && (typeof deskCanvasWheelUnifiedOn !== 'function' || !deskCanvasWheelUnifiedOn() || isCardInFocusOrSideDock(card))) return;
       if (typeof state.panCanvasByWheel !== 'function') return;
@@ -40800,6 +40813,7 @@
       fullscreen.split.ratio = FocusStage.clampFocusSplitRatio(ratio);
     }
     syncCardFullscreenLayout({ reframe: true });
+    try { syncAllBrowserCardWheelLocks(); } catch {} // 보조 칸이 된 Browser 카드의 휠 잠금·스크롤바 숨김을 Focus 면 기준으로 다시 맞춘다 (D2).
     return true;
   }
 
@@ -40831,6 +40845,7 @@
     } else {
       syncSideDockTriggers();
     }
+    try { syncAllBrowserCardWheelLocks(); } catch {} // 보조 칸에서 내려온 Browser 카드를 Desk 면 기준으로 다시 잠근다 (D2).
     return true;
   }
 
@@ -40875,6 +40890,7 @@
     document.documentElement.classList.toggle('egd-browser-fullscreen-active', oldSecondary.classList.contains('egd-browser-card'));
     setActiveEntity(prevActivePane === 'secondary' ? oldPrimary : oldSecondary);
     syncCardFullscreenLayout({ reframe: true });
+    try { syncAllBrowserCardWheelLocks(); } catch {} // 두 칸의 역할이 바뀐 뒤 Browser 카드 잠금을 다시 맞춘다 (D2).
     return true;
   }
 
@@ -41355,6 +41371,12 @@
       onLayoutChange: (info = {}) => {
         if (info?.visible && ['pin', 'expand', 'open-empty'].includes(info?.reason || '')) {
           if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
+        }
+        // 고정·해제로 Browser 카드가 Focus/사이드 면을 드나들면 페이지 쪽 휠 잠금과 스크롤바 숨김도 함께 따라간다 (D2).
+        // 카드를 옮기면 Browser 페이지가 새로 만들어져 잠금이 풀린 채 뜨므로, 카드 생성 직후의 재동기(400·1400ms)와 같은 간격으로 한 번씩 더 맞춘다.
+        if (['pin', 'unpin', 'remove', 'restore-session'].includes(info?.reason || '')) {
+          try { syncAllBrowserCardWheelLocks(); } catch {}
+          for (const delay of [400, 1400]) window.setTimeout(() => { try { syncAllBrowserCardWheelLocks(); } catch {} }, delay);
         }
         syncSideDockTriggers();
         if (state.cardFullscreen) {
@@ -53820,6 +53842,7 @@
     };
     const routeWheelToCanvas = (ev) => {
       if (ev.ctrlKey || ev.metaKey) return;
+      if (typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(card)) return; // D2 휠 매트릭스: 전체화면 창은 활성 여부와 무관하게 스스로 스크롤 (잠긴 카드는 아래 L54 그대로)
       // L54 (round f): a locked card (lease 'agent') scrolls nothing for the person, so its wheel pans the board.
       const allowCardScroll = state.activeEntityId === card.id && card.dataset.egdCardLease !== 'agent'
         && (ev.target === xulBrowser || ev.target === wrap || ev.target === body || body.contains(ev.target));
@@ -56067,6 +56090,8 @@
         // switch to canvas pan mid-flight when the pointer grazes another overlay.
         return true;
       }
+      // D2 휠 매트릭스: 카드 전체화면(Focus 2분할 포함)의 창 위에서는 일반 휠이 무대를 끌고 가지 않는다 (docs: 전체화면 휠 = 카드 스크롤).
+      if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(ev.target.closest('.egd-canvas-card'))) return false;
       panCanvasByWheel(ev);
       return true;
     };

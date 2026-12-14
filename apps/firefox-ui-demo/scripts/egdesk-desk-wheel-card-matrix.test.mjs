@@ -1,0 +1,444 @@
+// Desk wheel / scrollbar matrix (round 20261215, lane D2; Q11).
+//
+// Pins the Desk-mode wheel and scrollbar rules for EVERY card kind, so a kind that misses the unified
+// rule (the 2732dac1 chat-card miss) fails here:
+//   1. Desk mode: a wheel over a card pans the canvas (ctrl zooms, meta pans); the card never scrolls
+//      and its scrollbars are hidden (the right-side rail takes over).
+//   2. Focus, Side-Dock and the Focus split's second pane: the card scrolls and its scrollbars are back.
+//      In Focus (both panes of a Focus split) a plain wheel never pans the canvas: the pane under the pointer
+//      scrolls itself, active or not.
+//   3. `egdesk.deskWheelUnified = off` restores the old wheel behaviour.
+// The wheel half runs the real routing code cut out of the loaded surface source against a fake DOM;
+// the scrollbar half runs the real stylesheet in an isolated headless Gecko page. Card kinds are read
+// from the source: a new kind has to be classified below before the suite passes again.
+// 임시 이름: 이 파일과 support 파일의 이름(데스크 휠 매트릭스)·도우미 함수 이름은 모두 임시 이름이다.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as M from './egdesk-desk-wheel-card-matrix.support.mjs';
+import { geckoSkipReason, withHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (relative) => readFileSync(path.join(appDir, relative), 'utf8').replace(/\r\n/g, '\n');
+const src = M.surfaceSource();
+const core = M.cutWheelCore(src);
+const roots = M.collectCardRoots(src);
+const css = read('overlay/CSS/eg-desk-surface.uc.css');
+
+// How each card kind takes the wheel. `router` kinds rely on the document-level router alone; the rest add
+// their own listener or surface, which must follow the same rule.
+const KINDS = {
+  'egd-host-activity-card': 'router',
+  'egd-input-evidence-card': 'router',
+  'egd-result-card': 'router',
+  'egd-widget-card': 'router',
+  'egd-joint-window': 'router',
+  'egd-visual-brief-card': 'router',
+  'egd-memo-card': 'router',
+  'egd-file-card': 'router',
+  'egd-settings-card': 'router',
+  'egd-board-missing': 'router',
+  'egd-chat-card': 'own listener (routeWheelToCanvas)',
+  'egd-browser-card': 'own listener (routeWheelToCanvas) + page actor lock',
+  'egd-terminal-card': 'iframe frame route (routeTerminalFrameWheel)',
+  'egd-ontology-card': 'stage prefilter in the router',
+};
+
+const mismatchReport = (rows) => rows.slice(0, 25).map(r => `  ${r}`).join('\n') + (rows.length > 25 ? `\n  ... +${rows.length - 25}` : '');
+
+const observe = (consumed, calls) => (!consumed ? 'native' : calls.zoom ? 'zoom' : calls.pan ? 'pan' : 'swallowed');
+
+test('1. every card kind in the source is classified in the wheel matrix', () => {
+  const found = roots.map(r => r.rootClass).sort();
+  assert.deepEqual(found, Object.keys(KINDS).sort(),
+    'a card kind was added or removed: classify it in KINDS (and give it a scroller chain below) so the Desk wheel rule covers it');
+});
+
+test('2. every per-card wheel handler carries the unified Desk wheel gate, and the document router does too', () => {
+  assert.ok(core.cardHandlers.length >= 2, 'Chat and Browser define their own routeWheelToCanvas');
+  for (const text of core.cardHandlers) {
+    assert.match(text, /deskCanvasWheelUnifiedOn/, 'per-card wheel handler consults the unified wheel pref');
+    assert.match(text, /isCardInFocusOrSideDock\(card\)/, 'per-card wheel handler lets Focus/Side-Dock cards scroll');
+    assert.match(text, /fullscreenPaneTakesWheel\(card\)/, 'per-card wheel handler lets a Focus pane scroll itself, active or not');
+  }
+  assert.match(core.router, /fullscreenPaneTakesWheel\(ev\.target\.closest\('\.egd-canvas-card'\)\)/, 'the document router leaves a Focus pane its own wheel instead of panning the stage');
+  assert.match(core.allowActive, /deskCanvasWheelUnifiedOn\(\)[\s\S]*isCardInFocusOrSideDock\(activeEntity\)/, 'router gate in shouldAllowActiveEntityScroll');
+  // The right-side rail takes over exactly where the native scrollbar is hidden: same pref, same Focus-surface predicate.
+  assert.match(src, /createDeskCardScrollRailController\(\{[\s\S]*?isEnabled: \(\) => deskCanvasWheelUnifiedOn\(\),\s*isCardInFocusOrSideDock,/, 'rail is gated by the unified pref and the Focus-surface predicate');
+  assert.match(core.browserLock.sync, /deskCanvasWheelUnifiedOn\(\) && !isCardInFocusOrSideDock\(card\)/, 'Browser page lock uses the same predicate');
+  assert.match(core.browserLock.query, /deskCanvasWheelUnifiedOn\(\) && !isCardInFocusOrSideDock\(card\)/, 'Browser page scrollbar hiding uses the same predicate');
+  // Any other named wheel router would need the same treatment: only the known ones may exist.
+  const names = new Set([...src.matchAll(/\bconst (route\w*Wheel\w*) = /g)].map(m => m[1]));
+  assert.deepEqual([...names].sort(), ['routeCanvasWheel', 'routeWheelToCanvas'],
+    'a new wheel router exists: add it to this matrix (gate it with deskCanvasWheelUnifiedOn / isCardInFocusOrSideDock)');
+});
+
+test('3. the unified pref reads on unless it is off / 0 / false', () => {
+  const card = M.buildCard('egd-memo-card', 'c1');
+  const read = (pref) => M.makeRouter(core, { pref, state: { activeEntityId: 'c1' }, cards: [card.root] }).deskCanvasWheelUnifiedOn();
+  for (const on of ['', 'on', '1', 'true', 'anything']) assert.equal(read(on), true, `pref "${on}"`);
+  for (const off of ['off', '0', 'false']) assert.equal(read(off), false, `pref "${off}"`);
+});
+
+test('3b. the stored pref is a JSON string: "off" / "0" / "false" turn the unified wheel off; unset or "on" keep it on', () => {
+  const card = M.buildCard('egd-memo-card', 'c1');
+  const read = (rawPref) => M.makeRouter(core, { rawPref, state: { activeEntityId: 'c1' }, cards: [card.root] }).deskCanvasWheelUnifiedOn();
+  assert.equal(read(null), true, 'unset reads on');
+  assert.equal(read(JSON.stringify('on')), true);
+  for (const off of ['off', '0', 'false']) assert.equal(read(JSON.stringify(off)), false, `stored ${JSON.stringify(off)}`);
+});
+
+test('4. isCardInFocusOrSideDock: Focus, Side-Dock and the Focus split second pane are Focus surfaces; the Desk is not', () => {
+  const rows = [];
+  for (const { rootClass } of roots) {
+    for (const mode of M.MODES) {
+      const card = M.buildCard(rootClass, 'card');
+      const other = M.buildCard('egd-memo-card', 'other');
+      M.classesFor(mode).forEach(c => card.root.classList.add(c));
+      const r = M.makeRouter(core, { state: { activeEntityId: 'card', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+      const got = r.isCardInFocusOrSideDock(card.root);
+      if (got !== (mode !== 'desk')) rows.push(`${rootClass} ${mode}: isCardInFocusOrSideDock=${got}`);
+      // state alone (class not yet applied) must classify the split second pane too
+      if (mode === 'split-secondary') {
+        card.root._classes.delete('egd-card-focus-split-secondary');
+        if (!r.isCardInFocusOrSideDock(card.root)) rows.push(`${rootClass} split state without class: not a Focus surface`);
+      }
+    }
+  }
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+});
+
+test('5. document router: wheel result for every card kind x mode x pref x active x modifier', () => {
+  const rows = [];
+  let cases = 0;
+  for (const { rootClass } of roots) {
+    for (const mode of M.MODES) {
+      for (const pref of ['', 'off']) {
+        for (const active of [true, false]) {
+          for (const mods of [{}, { ctrl: true }, { meta: true }]) {
+            for (const where of ['content', 'header']) {
+              const card = M.buildCard(rootClass, 'card');
+              const other = M.buildCard('egd-memo-card', 'other');
+              M.classesFor(mode).forEach(c => card.root.classList.add(c));
+              const r = M.makeRouter(core, {
+                pref,
+                state: { activeEntityId: active ? 'card' : 'other', ...M.stateFor(mode, card.root, other.root) },
+                cards: [card.root, other.root],
+              });
+              const target = where === 'content' ? card.content : card.header;
+              const got = observe(r.routeCanvasWheel(M.wheelEvent(target, mods)), r.calls);
+              const want = M.expectedWheel({ mode, unified: pref !== 'off', active, mods, onBody: where === 'content', ontologyStage: rootClass === 'egd-ontology-card' && where === 'content' });
+              cases++;
+              if (got !== want) rows.push(`${rootClass} ${mode} pref=${pref || 'default'} ${active ? 'active' : 'inactive'} ${Object.keys(mods)[0] || 'plain'} ${where}: got ${got}, want ${want}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(cases >= roots.length * M.MODES.length * 2 * 2 * 3 * 2, 'the whole matrix ran');
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+});
+
+test('6. an agent-leased card hands its wheel to the canvas in every mode', () => {
+  const rows = [];
+  for (const { rootClass } of roots) {
+    for (const mode of M.MODES) {
+      const card = M.buildCard(rootClass, 'card');
+      const other = M.buildCard('egd-memo-card', 'other');
+      card.root.dataset.egdCardLease = 'agent';
+      M.classesFor(mode).forEach(c => card.root.classList.add(c));
+      const r = M.makeRouter(core, { state: { activeEntityId: 'card', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+      const got = observe(r.routeCanvasWheel(M.wheelEvent(card.content)), r.calls);
+      const want = M.expectedWheel({ mode, unified: true, active: true, leased: true, ontologyStage: rootClass === 'egd-ontology-card' });
+      if (got !== want) rows.push(`${rootClass} ${mode}: got ${got}, want ${want}`);
+    }
+  }
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+});
+
+test('7. own wheel listeners (Chat, Browser) follow the same rule as the router', () => {
+  const rows = [];
+  const handlers = core.cardHandlers.map(text => ({ text, kind: /xulBrowser/.test(text) ? 'egd-browser-card' : 'egd-chat-card' }));
+  assert.deepEqual(handlers.map(h => h.kind).sort(), ['egd-browser-card', 'egd-chat-card']);
+  for (const { text, kind } of handlers) {
+    for (const mode of M.MODES) {
+      for (const pref of ['', 'off']) {
+        for (const active of [true, false]) {
+          for (const mods of [{}, { ctrl: true }, { meta: true }]) {
+            for (const where of ['body', 'header']) {
+              for (const leased of kind === 'egd-browser-card' ? [false, true] : [false]) {
+                const card = M.buildCard(kind, 'card');
+                const other = M.buildCard('egd-memo-card', 'other');
+                if (leased) card.root.dataset.egdCardLease = 'agent';
+                M.classesFor(mode).forEach(c => card.root.classList.add(c));
+                const { handler, calls } = M.makeCardHandler(text, {
+                  core, pref, card: card.root, body: card.body, wrap: card.wrap, page: card.page,
+                  state: { activeEntityId: active ? 'card' : 'other', ...M.stateFor(mode, card.root, other.root) },
+                });
+                const ev = M.wheelEvent(where === 'body' ? card.content : card.header, mods);
+                handler(ev);
+                const got = (mods.ctrl || mods.meta) ? (calls.pan || ev.defaultPrevented ? 'consumed' : 'defer')
+                  : (calls.pan && ev.defaultPrevented ? 'pan' : (!calls.pan && !ev.defaultPrevented ? 'native' : 'half'));
+                const wantRaw = M.expectedWheel({ mode, unified: pref !== 'off', active, mods: {}, onBody: where === 'body', leased });
+                const want = (mods.ctrl || mods.meta) ? 'defer' : wantRaw;
+                if (got !== want) rows.push(`${kind} ${mode} pref=${pref || 'default'} ${active ? 'active' : 'inactive'} ${Object.keys(mods)[0] || 'plain'} ${where}${leased ? ' leased' : ''}: got ${got}, want ${want}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+});
+
+test('8. Terminal frame wheel goes through the same router, then the same rule', () => {
+  assert.match(core.terminalRoute, /routeCanvasWheel\(\{\s*target: terminalFrame/, 'frame events enter routeCanvasWheel with the iframe as target');
+  assert.match(core.terminalRoute, /ctrlKey: ev\.ctrlKey, metaKey: ev\.metaKey/, 'frame events keep their modifiers');
+  const init = read('overlay/resources/egdesk-terminal-init.js');
+  assert.match(init, /window\.addEventListener\('wheel'/, 'the Terminal page forwards its wheel');
+  const terminalSurface = read('overlay/resources/surface/EGDeskSurfaceTerminal.mjs');
+  assert.match(terminalSurface, /routeTerminalFrameWheel/, 'the Terminal surface hands frame wheel to the router');
+  // the iframe is just the target of the generic router rule: Desk pans, Focus / Side-Dock scroll
+  const rows = [];
+  for (const mode of M.MODES) {
+    const card = M.buildCard('egd-terminal-card', 'card');
+    const other = M.buildCard('egd-memo-card', 'other');
+    M.classesFor(mode).forEach(c => card.root.classList.add(c));
+    const r = M.makeRouter(core, { state: { activeEntityId: 'card', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+    const got = observe(r.routeCanvasWheel(M.wheelEvent(card.content)), r.calls);
+    const want = mode === 'desk' ? 'pan' : 'native';
+    if (got !== want) rows.push(`terminal iframe ${mode}: got ${got}, want ${want}`);
+  }
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+});
+
+test('9. Browser page: wheel lock and hidden scrollbar follow the Desk / Focus surface (page actor payloads)', async () => {
+  const rows = [];
+  for (const mode of M.MODES) {
+    for (const pref of ['', 'off']) {
+      const card = M.buildCard('egd-browser-card', 'card');
+      const other = M.buildCard('egd-memo-card', 'other');
+      card.root.classList.add('egd-browser-card');
+      M.classesFor(mode).forEach(c => card.root.classList.add(c));
+      card.root.isConnected = true;
+      const sent = [];
+      const actor = { sendAsyncMessage: (name, data) => sent.push({ name, ...data }), sendQuery: async (name, data) => { sent.push({ name, ...data }); return {}; } };
+      const router = M.makeRouter(core, { pref, state: { activeEntityId: 'card', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+      const env = { getCardScrollActor: () => actor, deskCanvasWheelUnifiedOn: router.deskCanvasWheelUnifiedOn, isCardInFocusOrSideDock: router.isCardInFocusOrSideDock };
+      const lock = M.compileInEnv('', `${core.browserLock.sync}\n${core.browserLock.query}\nreturn { syncBrowserCardWheelLock, queryBrowserCardScroll };`, env);
+      lock.syncBrowserCardWheelLock(card.root);
+      await lock.queryBrowserCardScroll(card.root);
+      const want = pref !== 'off' && mode === 'desk';
+      const lockMsg = sent.find(s => s.name === 'EGDeskCardScroll:SetWheelLock');
+      const metricsMsg = sent.find(s => s.name === 'EGDeskCardScroll:Metrics');
+      if (lockMsg?.locked !== want) rows.push(`${mode} pref=${pref || 'default'}: SetWheelLock.locked=${lockMsg?.locked}, want ${want}`);
+      if (metricsMsg?.hideNativeScrollbar !== want) rows.push(`${mode} pref=${pref || 'default'}: Metrics.hideNativeScrollbar=${metricsMsg?.hideNativeScrollbar}, want ${want}`);
+    }
+  }
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+  // the page actor couples the wheel lock and the scrollbar sheet: both on in Desk mode, both off otherwise
+  const child = read('overlay/resources/EGDeskCardScrollChild.sys.mjs');
+  assert.match(child, /#syncWheelLock\(locked\)\s*\{\s*const next = locked === true;\s*this\.#syncHideNativeScrollbar\(next\);/);
+  assert.match(child, /ev\.preventDefault\(\)/, 'a locked page refuses the remote wheel scroll');
+  assert.match(child, /if \(ev\.ctrlKey \|\| ev\.metaKey\) return;/, 'ctrl/meta stay with the canvas zoom/pan');
+});
+
+// Everything that changes whether a card is a Desk card or a Focus/Side-Dock card must re-sync the
+// Browser page's wheel lock; the page is re-created when a card moves in or out of the Side-Dock.
+test('10. surface transitions re-sync the Browser page lock (Focus, Focus split, Side-Dock pin/unpin, activation)', () => {
+  const body = (header) => M.cutBlock(src, header).text;
+  for (const header of ['function enterCardFullscreen(card) {', 'function exitCardFullscreen(card = null, options = {}) {']) {
+    assert.match(body(header), /syncAllBrowserCardWheelLocks\(\)/, `${header} re-syncs the page locks`);
+  }
+  for (const header of ['function enterFocusSplit(secondCard, { ratio } = {}) {', 'function exitFocusSplit({ reframe = true, restoreRect = true } = {}) {', 'function swapFocusSplit() {']) {
+    assert.match(body(header), /syncAllBrowserCardWheelLocks\(\)/, `${header} re-syncs the page locks`);
+  }
+  assert.match(body('function setActiveEntity(entity) {'), /syncBrowserCardWheelLock\(entity\)/, 'activation re-syncs the page lock');
+  const dock = M.cutBlock(src, 'onLayoutChange: (info = {}) => {').text;
+  assert.match(dock, /\['pin', 'unpin'[^\]]*\]\.includes\(info\?\.reason/, 'Side-Dock pin / unpin re-sync the page locks');
+  assert.match(dock, /syncAllBrowserCardWheelLocks\(\)/);
+  assert.match(dock, /\[400, 1400\]/, 'the moved page is re-created: sync again after it exists');
+  assert.match(dock, /setTimeout/, 'the later syncs are timed');
+  assert.match(src, /function syncAllBrowserCardWheelLocks\(\) \{[\s\S]*egd-browser-card\.egd-card-fullscreen[\s\S]*egd-browser-card\.egd-side-dock-card/, 'the sweep reaches Focus and Side-Dock browser cards');
+});
+
+// The Focus split's other pane: before this, a wheel over the pane that was not active handed its wheel to the
+// canvas and dragged the whole stage away (both panes slid up 276px per notch in the isolated window). The rule is
+// written out here on its own, not through `expectedWheel`, so a wrong oracle cannot hide it.
+test('10b. Focus: a plain wheel over a pane never pans the canvas, even over the pane that is not active', () => {
+  const rows = [];
+  const focusModes = ['focus', 'split-primary', 'split-secondary'];
+  for (const { rootClass } of roots) {
+    for (const mode of focusModes) {
+      for (const active of [true, false]) {
+        for (const where of ['content', 'header']) {
+          if (rootClass === 'egd-ontology-card' && where === 'content') continue; // the map stage keeps its own wheel (test 5)
+          const card = M.buildCard(rootClass, 'card');
+          const other = M.buildCard('egd-memo-card', 'other');
+          M.classesFor(mode).forEach(c => card.root.classList.add(c));
+          const r = M.makeRouter(core, { state: { activeEntityId: active ? 'card' : 'other', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+          const got = observe(r.routeCanvasWheel(M.wheelEvent(where === 'content' ? card.content : card.header)), r.calls);
+          if (got !== 'native' || r.calls.pan) rows.push(`router ${rootClass} ${mode} ${active ? 'active' : 'inactive'} ${where}: got ${got}, canvas pans ${r.calls.pan}`);
+        }
+      }
+    }
+  }
+  const handlers = core.cardHandlers.map(text => ({ text, kind: /xulBrowser/.test(text) ? 'egd-browser-card' : 'egd-chat-card' }));
+  for (const { text, kind } of handlers) {
+    for (const mode of focusModes) {
+      for (const active of [true, false]) {
+        for (const where of ['body', 'header']) {
+          const card = M.buildCard(kind, 'card');
+          const other = M.buildCard('egd-memo-card', 'other');
+          M.classesFor(mode).forEach(c => card.root.classList.add(c));
+          const { handler, calls } = M.makeCardHandler(text, {
+            core, card: card.root, body: card.body, wrap: card.wrap, page: card.page,
+            state: { activeEntityId: active ? 'card' : 'other', ...M.stateFor(mode, card.root, other.root) },
+          });
+          const ev = M.wheelEvent(where === 'body' ? card.content : card.header);
+          handler(ev);
+          if (calls.pan || ev.defaultPrevented) rows.push(`own listener ${kind} ${mode} ${active ? 'active' : 'inactive'} ${where}: canvas pans ${calls.pan}, prevented ${!!ev.defaultPrevented}`);
+        }
+      }
+    }
+  }
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+
+  // what stays as it was: unified wheel off, a card the Agent holds, and a pane outside the Focus split
+  const kept = [];
+  for (const mode of ['split-primary', 'split-secondary']) {
+    const card = M.buildCard('egd-result-card', 'card');
+    const other = M.buildCard('egd-memo-card', 'other');
+    M.classesFor(mode).forEach(c => card.root.classList.add(c));
+    const off = M.makeRouter(core, { pref: 'off', state: { activeEntityId: 'other', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+    if (observe(off.routeCanvasWheel(M.wheelEvent(card.content)), off.calls) !== 'pan') kept.push(`${mode} inactive, unified wheel off: the old canvas pan is gone`);
+    card.root.dataset.egdCardLease = 'agent';
+    const leased = M.makeRouter(core, { state: { activeEntityId: 'card', ...M.stateFor(mode, card.root, other.root) }, cards: [card.root, other.root] });
+    if (observe(leased.routeCanvasWheel(M.wheelEvent(card.content)), leased.calls) !== 'pan') kept.push(`${mode} agent-leased: the canvas pan is gone`);
+  }
+  {
+    const card = M.buildCard('egd-result-card', 'card');
+    const dockedOnly = M.makeRouter(core, { state: { activeEntityId: 'other', cardFullscreen: { cardId: 'unrelated', mode: 'focus', split: null } }, cards: [card.root] });
+    if (observe(dockedOnly.routeCanvasWheel(M.wheelEvent(card.content)), dockedOnly.calls) !== 'pan') kept.push('a card that is not in the Focus view lost its canvas pan');
+  }
+  assert.equal(kept.length, 0, `\n${mismatchReport(kept)}`);
+});
+
+// ---------------------------------------------------------------- scrollbars (real stylesheet, headless Gecko)
+
+// Scrollers inside each kind, outer to inner, as seen in the live Desk (the class chain from the card body down).
+const SCROLLERS = {
+  'egd-file-card': { chain: [['egd-file-card-mount'], ['egdesk-file-view'], ['egdesk-file-tree-panel']] },
+  'egd-chat-card': { body: ['egd-chat-card-body'], chain: [['egd-codex-chat-shell', 'egd-codex-chat-shell-canvas'], ['egd-codex-chat-main', 'egd-codex-chat-main-conversation'], ['egd-codex-conversation-pane'], ['egd-codex-messages']] },
+  'egd-memo-card': { chain: [['egd-memo-body']], leaf: 'textarea', leafClass: 'egd-memo-text' },
+  'egd-settings-card': { body: ['egd-card-body'], chain: [['egd-settings-shell'], ['egd-settings-content']] },
+  'egd-result-card': { chain: [['egd-result-card-text']] },
+  'egd-ontology-card': { chain: [['egd-ontology-stage']] },
+  'egd-browser-card': { chain: [['egd-card-wrap']] },
+};
+const DEFAULT_ROOT = ['egd-design-virtual'];
+// The flags a default profile turns on at mount (live capture of the isolated Desk).
+const LIVE_ROOT = ['egd-design-virtual', 'egd-agent-onsite-presence', 'egd-ambient-desk-chrome', 'egd-zoom-content-landmarks', 'egd-progressive-disclosure',
+  'egd-state-token-unification', 'egd-canvas-answer-briefing', 'egd-unified-debug-drawer', 'egd-first-run-calm-onboarding', 'egd-chat-first-composer',
+  'egd-focus-view-quiet-chrome', 'egd-zoom-tile-rail-craft', 'egd-board-switcher-calm', 'egd-accent-role-discipline', 'egd-zoom-rail-card-clearance',
+  'egd-perf-zoom-composite', 'egd-type-scale-integer', 'egd-desk-reveal-transition', 'egd-desk-object-physics'];
+
+function scrollbarCases() {
+  const out = [];
+  for (const [variant, rootBase] of [['minimal', DEFAULT_ROOT], ['live-default', LIVE_ROOT]]) {
+    for (const { rootClass } of roots) {
+      const cardBase = ['egd-canvas-card', ...(rootClass === 'egd-settings-card' || rootClass === 'egd-board-missing' ? [] : ['egd-desk-window']),
+        rootClass, ...(rootClass === 'egd-widget-card' ? ['egd-widget-card-compare'] : [])];
+      const spec = SCROLLERS[rootClass] || { chain: [] };
+      const base = { variant, kind: rootClass, body: spec.body || ['egd-card-body', 'egd-desk-window-body'], chain: spec.chain, leaf: spec.leaf || 'div', leafClass: spec.leafClass || '' };
+      out.push({ ...base, mode: 'desk', rootClasses: rootBase, cardClasses: cardBase, dock: false, want: 'none' });
+      out.push({ ...base, mode: 'focus', rootClasses: [...rootBase, 'egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-stage'],
+        cardClasses: [...cardBase, 'egd-card-fullscreen', 'egd-card-focus-framed'], dock: false, want: 'visible' });
+      out.push({ ...base, mode: 'split-secondary', rootClasses: [...rootBase, 'egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-stage', 'egd-card-focus-split'],
+        cardClasses: [...cardBase, 'egd-card-focus-split-secondary'], dock: false, want: 'visible' });
+      out.push({ ...base, mode: 'side-dock', rootClasses: [...rootBase, 'egd-side-dock-open'],
+        cardClasses: [...cardBase, 'egd-side-dock-card', 'egd-side-dock-active-pane'], dock: true, want: 'visible' });
+    }
+  }
+  return out;
+}
+
+async function computedScrollbarWidths(cases) {
+  return withHeadlessGecko(session => session.call(fixture, css, cases), { prefix: 'desk-wheel-matrix-', timeoutMs: 60000 });
+}
+
+// Runs inside the isolated Gecko page (serialized by session.call): no closure over the module.
+async function fixture(sheetText, cases) {
+  const style = document.createElement('style');
+  style.textContent = sheetText;
+  document.head.append(style);
+  const node = (tag, classes = [], attrs = {}) => {
+    const n = document.createElement(tag);
+    if (classes.length) n.className = classes.join(' ');
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    return n;
+  };
+  const results = [];
+  for (const c of cases) {
+    document.documentElement.className = c.rootClasses.join(' ');
+    document.body.innerHTML = '';
+    const viewport = node('div', [], { id: 'egd-canvas-viewport' });
+    const layer = node('div', [], { id: 'egd-canvas-layer' });
+    viewport.append(layer);
+    document.body.append(viewport);
+    let host = layer;
+    if (c.dock) {
+      const dock = node('aside', ['egd-edge', 'egd-frosted'], { id: 'egd-side-dock' });
+      const stage = node('div', ['egd-side-dock-stage']);
+      dock.append(stage);
+      document.body.append(dock);
+      host = stage;
+    }
+    const card = node('div', c.cardClasses, { id: 'card-under-test' });
+    host.append(card);
+    const body = node('div', c.body);
+    card.append(node('div', ['egd-card-header']), body);
+    const scrollers = [body];
+    let at = body;
+    for (const classes of c.chain) {
+      const n = node('div', classes);
+      at.append(n);
+      scrollers.push(n);
+      at = n;
+    }
+    if (c.leaf !== 'div') { const n = node(c.leaf, c.leafClass ? [c.leafClass] : []); at.append(n); scrollers.push(n); }
+    // a deep, unclassed scroller as well: the hide rule must reach any depth
+    const deep = node('div'); deep.style.overflowY = 'auto'; at.append(deep); scrollers.push(deep);
+    results.push({ variant: c.variant, kind: c.kind, mode: c.mode, want: c.want, widths: scrollers.map(n => getComputedStyle(n).scrollbarWidth), cardWidth: getComputedStyle(card).scrollbarWidth });
+  }
+  return results;
+}
+
+test('11. scrollbars: hidden on the Desk, back in Focus / the Focus split second pane / Side-Dock, for every card kind (real stylesheet)', async (t) => {
+  let rows;
+  try {
+    rows = await computedScrollbarWidths(scrollbarCases());
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) { t.skip(reason); return; }
+    throw error;
+  }
+  const bad = [];
+  for (const r of rows) {
+    const widths = [...r.widths, r.cardWidth];
+    const ok = r.want === 'none' ? widths.every(w => w === 'none') : widths.every(w => w !== 'none');
+    if (!ok) bad.push(`${r.variant} ${r.kind} ${r.mode}: scrollbar-width ${JSON.stringify(widths)} (want ${r.want === 'none' ? 'all none' : 'none of them none'})`);
+  }
+  assert.equal(rows.length, scrollbarCases().length, 'every case measured');
+  assert.equal(bad.length, 0, `\n${mismatchReport(bad)}`);
+});
+
+// Known gap, owned by the scrollbar-hide rule (FX lane): the stylesheet cannot see `egdesk.deskWheelUnified`,
+// so with the pref off a Desk card keeps its hidden scrollbar while the rail that replaces it is disabled.
+// The pref-off wheel half is pinned in tests 5 and 7. Not asserted here: it needs a hook from the pref into
+// the stylesheet, which the hide rule's owner has to define first.
+test.todo('12. pref off restores the Desk scrollbars (known gap: the hide rule is not pref-aware)');
