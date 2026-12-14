@@ -39280,13 +39280,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10.5px;
+  font-size: var(--egd-text-xs, 11px);
   font-weight: 800;
   flex: 0 0 auto;
 }
 .egd-artboard-panel-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--egd-text-lg, 13px);
   font-weight: 800;
   color: var(--egd-on-surface);
   line-height: 1.28;
@@ -39348,7 +39348,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-primary-container);
   border: 1px solid var(--egd-primary);
   color: var(--egd-primary);
-  font-size: 11.5px;
+  font-size: var(--egd-text-md, 12px);
   font-weight: 700;
   text-align: center;
   line-height: 1.35;

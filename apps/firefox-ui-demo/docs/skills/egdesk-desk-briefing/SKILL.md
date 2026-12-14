@@ -54,6 +54,9 @@ If none apply, **do not touch the canvas**; reply in 1–3 crisp lines in chat.
 1. **Chromeless Native Artboards — Never Fake `file://` Browser Slides**
    - **Good**: Use `desk_annotate` with `widgetType: "diagram", variant: "artboard"` to draw crisp, infinite-zoom native vector SVG schematics (`panels[]` or full-canvas `svg` AST using semantic `var(--egd-*)` tokens) with ZERO URL bar or browser chrome.
    - **Bad**: Opening temporary `.html` files inside `browser` cards just to draw a diagram (exposes ugly `file:///...` URL bars and back/forward toolbars). Reserve `browser` cards strictly for real web pages.
+   - **Colors**: `fill`, `stroke` and `stop-color` take only `var(--egd-*)` / `var(--egdv-*)` tokens, `none`, `transparent`, `currentColor`, or a `url(#id)` that points into the same `svg`. A raw `#hex`, `rgb()` or color name is dropped (the shape then inherits its color) and listed under `warnings` in the `desk_annotate` answer, so read that list and send the spec again with tokens.
+   - **Ids and references**: every artboard and every panel gets its own id prefix when it is drawn, so two artboards can both define `id="arrow"` for `marker-end="url(#arrow)"` without touching each other or the Desk's own elements. Define each referenced id inside the same `svg`: a `url(#...)` with no definition there is dropped (and listed under `warnings`), and a repeated id keeps the first one.
+   - **Size**: one artboard (its `svg` and all `panels[]` together) holds at most 240 SVG nodes and 8 levels of nesting; anything past that is cut without a warning.
 2. **Cohesion vs Separation (No Arbitrary Island Fragmentation)**
    - **Good**: Keep tightly coupled stages (`① 평소 → ② 클릭 → ③ 집중 보기`) or side-by-side design variants (`A / B / C`) inside **ONE cohesive Artboard** so the eye compares them in one glance. Split into separate Desk cards ONLY when each object is an independently interactive workspace (e.g., an Artboard beside a live File, Chat, or Approval receipt).
    - **Bad**: Splitting 3 options into 5 identical island cards connected with filler arrows.
@@ -103,7 +106,13 @@ If none apply, **do not touch the canvas**; reply in 1–3 crisp lines in chat.
         "svg": {
           "viewBox": "0 0 240 160",
           "children": [
-            { "tag": "rect", "attrs": { "x": "30", "y": "20", "width": "140", "height": "120", "rx": "12", "fill": "var(--egd-surface-elevated)", "stroke": "var(--egd-on-surface-variant)", "stroke-width": "2.5" } }
+            { "tag": "defs", "children": [
+              { "tag": "marker", "attrs": { "id": "arrow", "refX": "6", "refY": "3", "markerWidth": "6", "markerHeight": "6", "orient": "auto" }, "children": [
+                { "tag": "path", "attrs": { "d": "M0 0 L6 3 L0 6 Z", "fill": "var(--egd-on-surface-variant)" } }
+              ] }
+            ] },
+            { "tag": "rect", "attrs": { "x": "30", "y": "20", "width": "140", "height": "120", "rx": "12", "fill": "var(--egd-surface-elevated)", "stroke": "var(--egd-on-surface-variant)", "stroke-width": "2.5" } },
+            { "tag": "line", "attrs": { "x1": "170", "y1": "80", "x2": "226", "y2": "80", "stroke": "var(--egd-on-surface-variant)", "stroke-width": "3", "marker-end": "url(#arrow)" } }
           ]
         },
         "rules": [{ "key": "우측 레일", "value": "완전 숨김" }]
