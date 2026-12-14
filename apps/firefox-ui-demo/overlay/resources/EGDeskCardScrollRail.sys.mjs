@@ -16,6 +16,9 @@
  *        scroll when gliding across the Desk with a trackpad).
  */
 
+// Firefox's system scope has no bare setTimeout; fall back to the shared system timer (EGDeskSystemTimer).
+import { setSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
+
 export const SCROLL_OVERFLOW_EPSILON = 4;
 export const RAIL_MIN_THUMB_PX = 24;
 export const RAIL_OFFSET_X = 8;
@@ -446,7 +449,7 @@ export function createDeskCardScrollRailController({
     if (rafId) return;
     const schedule = typeof window?.requestAnimationFrame === 'function'
       ? window.requestAnimationFrame.bind(window)
-      : (fn) => setTimeout(fn, 0);
+      : (fn) => setSystemTimeout(fn, 0);
     rafId = schedule(() => {
       rafId = 0;
       syncNow();
@@ -473,7 +476,7 @@ export function createDeskCardScrollRailController({
     if (wheelActiveTimer && typeof window?.clearTimeout === 'function') {
       window.clearTimeout(wheelActiveTimer);
     }
-    const setT = typeof window?.setTimeout === 'function' ? window.setTimeout.bind(window) : setTimeout;
+    const setT = typeof window?.setTimeout === 'function' ? window.setTimeout.bind(window) : setSystemTimeout;
     wheelActiveTimer = setT(() => {
       wheelActiveTimer = 0;
       delete rail.dataset.wheelActive;
