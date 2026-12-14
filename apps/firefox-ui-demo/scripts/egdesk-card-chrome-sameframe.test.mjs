@@ -758,3 +758,107 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
   // Negative control proves the harness genuinely catches 1-frame lag when rAF scheduling is used inside rAF
   assert.ok(maxOf(result.laggedZoom, 'barBottomErr') > 20, `negative control must detect 1-frame lag (got ${maxOf(result.laggedZoom, 'barBottomErr')})`);
 });
+
+test('4. OVERLAYOCC x SAMEFRAME: syncCameraNow recomputes ring, quickbar, and scroll rail occlusion across zoom 0.4/1/2 with 0 forced layouts, 0 gBCR, and 0 follow-up rAFs', async () => {
+  const env = createInstrumentedDom();
+  const { doc, win, viewport, layer, activeObservers } = env;
+  const camera = { pan: { x: 60, y: 110 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-back', cardFullscreen: null, surface: {} };
+
+  layer.style.transform = `translate(${camera.pan.x}px, ${camera.pan.y}px) scale(${camera.zoom})`;
+
+  const back = makeCard(doc, camera, { id: 'card-back', left: 100, top: 150, width: 472, height: 390, active: true, title: '뒤 활성 카드' });
+  back.card.style.zIndex = '40015';
+  const front = makeCard(doc, camera, { id: 'card-front', left: 350, top: 20, width: 470, height: 420, active: false, title: '앞 카드' });
+  front.card.style.zIndex = '40050';
+  layer.append(back.card, front.card);
+
+  let overlays = null;
+  const railCtrl = createDeskCardScrollRailController({
+    document: doc, window: win, layer, state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (card) => overlays?.computeRailGeometry?.(card) || null,
+  });
+
+  const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state,
+    getCamera: () => camera,
+  });
+
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer,
+    chromeLayerHost: chromeLayer.host,
+    state,
+    getCamera: () => camera,
+    pinToSideDock: () => {},
+    onRailHostChange: () => { railCtrl.syncGeometry(); },
+    onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+      outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+      attr: CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR,
+    },
+  });
+
+  overlays.setFrameCoordinator?.(chromeLayer);
+  chromeLayer.setSyncPartner?.(overlays);
+
+  // Settle initial mount + quickbar width measurement once.
+  win.flushRaf();
+  await railCtrl.syncImmediate();
+  chromeLayer.syncNow();
+  assert.equal(overlays.quickbar.hidden, false);
+  assert.equal(railCtrl.element.dataset.visible, '1');
+
+  const poses = [
+    { zoom: 0.4, pan: { x: 240, y: 180 } },
+    { zoom: 1.0, pan: { x: 60, y: 110 } },
+    { zoom: 2.0, pan: { x: -240, y: -110 } },
+  ];
+  const seenQbClips = new Set();
+  const seenRailClips = new Set();
+  const seenRingClips = new Set();
+
+  for (const pose of poses) {
+    env.resetCounters();
+    camera.pan.x = pose.pan.x;
+    camera.pan.y = pose.pan.y;
+    camera.zoom = pose.zoom;
+    state.zoom = pose.zoom;
+    layer.style.transform = `translate(${camera.pan.x}px, ${camera.pan.y}px) scale(${camera.zoom})`;
+
+    chromeLayer.syncCameraNow();
+
+    for (const obs of activeObservers) {
+      if (obs._targets.some(t => t.target === layer)) {
+        obs.trigger([{ type: 'attributes', attributeName: 'style', target: layer }]);
+      }
+    }
+
+    assert.equal(win.pendingRafCount(), 0, `zoom ${pose.zoom}: 0 follow-up rAFs`);
+    assert.equal(env.getForcedLayouts(), 0, `zoom ${pose.zoom}: 0 forced layouts`);
+    assert.equal(env.getTotalGbcrCalls(), 0, `zoom ${pose.zoom}: 0 gBCR calls`);
+    assert.equal(env.getComputedStyleCalls(), 0, `zoom ${pose.zoom}: 0 getComputedStyle calls`);
+
+    const ring = overlays.getRingForCard('card-back');
+    assert.equal(ring.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', `zoom ${pose.zoom}: ring occluded`);
+    assert.match(ring.style.clipPath, /^polygon\(evenodd, /, `zoom ${pose.zoom}: ring clipPath updated`);
+    assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', `zoom ${pose.zoom}: quickbar occluded`);
+    assert.match(overlays.quickbar.style.clipPath, /^polygon\(evenodd, /, `zoom ${pose.zoom}: quickbar clipPath updated`);
+    assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', `zoom ${pose.zoom}: railSlot occluded`);
+    assert.match(overlays.railSlot.style.clipPath, /^polygon\(evenodd, /, `zoom ${pose.zoom}: railSlot clipPath updated`);
+
+    seenRingClips.add(ring.style.clipPath);
+    seenQbClips.add(overlays.quickbar.style.clipPath);
+    seenRailClips.add(overlays.railSlot.style.clipPath);
+  }
+
+  assert.equal(seenRingClips.size, 3, 'ring clip-path recomputes distinct geometry across 0.4x / 1x / 2x');
+  assert.equal(seenQbClips.size, 3, 'quickbar clip-path recomputes distinct geometry across 0.4x / 1x / 2x');
+  assert.equal(seenRailClips.size, 3, 'railSlot clip-path recomputes distinct geometry across 0.4x / 1x / 2x');
+
+  railCtrl.dispose();
+  overlays.destroy();
+  chromeLayer.destroy();
+});

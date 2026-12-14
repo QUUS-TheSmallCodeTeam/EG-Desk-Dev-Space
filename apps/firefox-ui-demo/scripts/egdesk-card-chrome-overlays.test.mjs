@@ -1262,3 +1262,272 @@ test('7. P1FE Headless Gecko proof + negative control: overlapping points hit fr
   assert.equal(result.revertedFix.qbOwner, 'quickbar', 'negative control: removing quickbar clip-path reproduces click theft');
   assert.equal(result.revertedFix.railOwner, 'rail', 'negative control: removing railSlot clip-path reproduces click theft');
 });
+
+test('8. OVERLAYOCC: quickbar 2-button (jointManaged) <-> 3-button layout transitions preserve exact occlusion clip-path (0 click theft, 0 uncovered close-btn clipping) and bound unmeasured follow-up rAF to 1', async (t) => {
+  // Part A: Unit / mock DOM verification of per-layout width cache & bounded 1-shot follow-up rAF
+  const { doc, win, viewport, layer, chromeLayer } = createMockDom();
+  const camera = { pan: { x: 60, y: 110 }, zoom: 1 };
+  const state = { activeEntityId: 'card-back', zoom: 1, pan: camera.pan, cardFullscreen: null, surface: {} };
+  const rafs = [];
+  let nextRafId = 1;
+  win.requestAnimationFrame = (fn) => {
+    const id = nextRafId++;
+    rafs.push({ id, fn });
+    return id;
+  };
+  win.cancelAnimationFrame = (id) => {
+    const idx = rafs.findIndex(r => r.id === id);
+    if (idx >= 0) rafs.splice(idx, 1);
+  };
+  const flushAllRafs = (maxSteps = 5) => {
+    let ran = 0;
+    while (rafs.length > 0 && ran < maxSteps) {
+      const batch = rafs.splice(0, rafs.length);
+      for (const item of batch) item.fn();
+      ran += 1;
+    }
+    return ran;
+  };
+
+  const makeCard = (id, cls, geom) => {
+    const card = doc.createElement('section');
+    card.id = id;
+    card.className = cls;
+    Object.assign(card.style, {
+      left: `${geom.left}px`,
+      top: `${geom.top}px`,
+      width: `${geom.width}px`,
+      height: `${geom.height}px`,
+      zIndex: String(geom.zIndex),
+    });
+    card.offsetWidth = geom.width;
+    card.offsetHeight = geom.height;
+    card.getBoundingClientRect = () => {
+      const l = camera.pan.x + (parseFloat(card.style.left) || 0) * camera.zoom;
+      const t = camera.pan.y + (parseFloat(card.style.top) || 0) * camera.zoom;
+      const w = (parseFloat(card.style.width) || 0) * camera.zoom;
+      const h = (parseFloat(card.style.height) || 0) * camera.zoom;
+      return { left: l, top: t, width: w, height: h, right: l + w, bottom: t + h };
+    };
+    const header = doc.createElement('div');
+    header.className = 'egd-card-header';
+    card.appendChild(header);
+    layer.appendChild(card);
+    return card;
+  };
+
+  const backCard = makeCard('card-back', 'egd-canvas-card egd-chat-card egd-entity-active egd-entity-selected', {
+    left: 100, top: 150, width: 472, height: 390, zIndex: 40015,
+  });
+  // Front card at world left=421 -> screen left=481, overlapping only the right side of the 3-button quickbar (left=294..499).
+  const frontCard = makeCard('card-front', 'egd-canvas-card egd-browser-card', {
+    left: 421, top: 20, width: 420, height: 420, zIndex: 40050,
+  });
+
+  const overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    chromeLayerHost: chromeLayer,
+    state,
+    getCamera: () => camera,
+    pinToSideDock: () => {},
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+      outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+      attr: CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR,
+    },
+    initialEnabled: true,
+  });
+
+  // Mock realistic rendered widths: 123.5px when side-dock btn hidden (2 btns), 204.6px when visible (3 btns).
+  overlays.quickbar.getBoundingClientRect = () => {
+    const sideBtn = overlays.quickbar.querySelector('[data-action="side-dock"]');
+    const w = sideBtn?.hidden ? 123.5 : 204.6;
+    const l = parseFloat(overlays.quickbar.style.left) || 0;
+    const t = parseFloat(overlays.quickbar.style.top) || 0;
+    return { left: l, top: t, width: w, height: 36, right: l + w, bottom: t + 36 };
+  };
+
+  // Initial mount: 3-button layout unmeasured -> schedules at most 1 follow-up rAF to measure 204.6px.
+  const initialSteps = flushAllRafs(6);
+  assert.ok(initialSteps <= 2, `initial unmeasured quickbar settles within 2 rAFs (ran ${initialSteps})`);
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+
+  // Switch to jointManaged (2-button layout, 123.5px) and settle its layout cache.
+  backCard.dataset.jointManaged = 'true';
+  overlays.scheduleSync();
+  flushAllRafs(6);
+  assert.equal(overlays.quickbar.querySelector('[data-action="side-dock"]').hidden, true);
+  assert.equal(overlays.quickbar.style.left, '334px', '2-button quickbar centers using 123.5px width');
+
+  // Hide quickbar, remove jointManaged, and re-activate backCard (3-button layout, 204.6px).
+  state.activeEntityId = null;
+  backCard.classList.remove('egd-entity-active');
+  overlays.syncNow();
+  assert.equal(overlays.quickbar.hidden, true);
+
+  delete backCard.dataset.jointManaged;
+  state.activeEntityId = 'card-back';
+  backCard.classList.add('egd-entity-active');
+  overlays.syncNow();
+  // On the VERY FIRST frame after re-show, 3-button cached width (204.6px) is used immediately — NOT stale 2-button 123.5px!
+  assert.equal(overlays.quickbar.style.left, '294px', '3-button quickbar restores 3-button placement on first frame');
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', 'right edge covered by front card is occluded immediately');
+  assert.match(overlays.quickbar.style.clipPath, /220\.6px/, 'outer clip region spans full 3-button width (204.6 + 16)');
+  assert.equal(rafs.length, 0, 'already-measured 3-button layout requires 0 follow-up rAFs');
+
+  // Even when a mock DOM returns 0 width, unmeasured follow-up rAF never loops infinitely.
+  overlays.setEnabled(false);
+  overlays.quickbar.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 });
+  overlays.setEnabled(true);
+  const zeroWidthSteps = flushAllRafs(6);
+  assert.ok(zeroWidthSteps <= 2, `0-width mock DOM never loops rAFs (ran ${zeroWidthSteps})`);
+  assert.equal(rafs.length, 0);
+
+  overlays.destroy();
+
+  // Part B: Headless Gecko real-DOM proof for both right-edge click theft and left-cover close-button clipping
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'card-chrome-overlayocc-layout-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  await gecko.setViewport(1280, 720);
+
+  const geckoRes = await gecko.eval(`(async () => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.body.style.margin = '0';
+    document.documentElement.classList.add('egd-design-virtual');
+
+    const layerMod = await import(${JSON.stringify(p1feChromeLayerDataUrl)});
+    const overlaysMod = await import(${JSON.stringify(p1feChromeOverlaysDataUrl)});
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0; transform: translate(60px, 110px) scale(1);';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    const back = document.createElement('div');
+    back.id = 'card-back';
+    back.className = 'egd-canvas-card egd-desk-window egd-chat-card egd-entity-active egd-entity-selected';
+    back.style.cssText = 'position:absolute; left:100px; top:150px; width:472px; height:390px; z-index:40015; background: var(--egd-surface-elevated);';
+    back.innerHTML = '<div class="egd-chat-card-head"><div class="egd-chat-card-header"><span class="egd-chat-card-title">뒤 카드</span></div></div>';
+
+    const front = document.createElement('div');
+    front.id = 'card-front';
+    front.className = 'egd-canvas-card egd-desk-window egd-browser-card';
+    front.style.cssText = 'position:absolute; left:421px; top:20px; width:420px; height:420px; z-index:40050; background: var(--egd-surface-elevated);';
+    front.innerHTML = '<div class="egd-card-header egd-desk-window-header"><div class="egd-card-topbar egd-desk-window-titlebar"><strong class="egd-card-page-title">앞 카드</strong></div></div>';
+    layer.append(back, front);
+
+    const camera = { pan: { x: 60, y: 110 }, zoom: 1 };
+    const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-back', cardFullscreen: null, surface: {} };
+
+    const chromeCtrl = layerMod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => camera,
+      isLookOn: () => layerMod.isCardChromeLookOn(document),
+      initialEnabled: true,
+    });
+    const overlaysCtrl = overlaysMod.createCardChromeOverlaysController({
+      window, document, viewport, layer,
+      chromeLayerHost: chromeCtrl.host,
+      state,
+      getCamera: () => camera,
+      pinToSideDock: () => {},
+      occlusionHelpers: {
+        computeChromeOcclusion: layerMod.computeChromeOcclusion,
+        collectChromeOccluders: layerMod.collectChromeOccluders,
+        outset: layerMod.CARD_CHROME_OCCLUSION_OUTSET_PX,
+        attr: layerMod.CARD_CHROME_OCCLUDED_ATTR,
+      },
+      initialEnabled: true,
+    });
+    overlaysCtrl.setFrameCoordinator(chromeCtrl);
+    chromeCtrl.setSyncPartner(overlaysCtrl);
+
+    const frames = (n = 3) => new Promise((resolve) => {
+      const step = (k) => (k <= 0 ? resolve() : requestAnimationFrame(() => step(k - 1)));
+      step(n);
+    });
+    const classify = (x, y) => {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit) return 'none';
+      if (overlaysCtrl.quickbar.contains(hit)) return 'quickbar';
+      if (front.contains(hit)) return 'front-card';
+      return hit.id || hit.className || hit.tagName;
+    };
+    const intersect = (a, b) => {
+      const left = Math.max(a.left, b.left);
+      const top = Math.max(a.top, b.top);
+      const right = Math.min(a.right, b.right);
+      const bottom = Math.min(a.bottom, b.bottom);
+      return (right - left >= 2 && bottom - top >= 2) ? { left, top, right, bottom } : null;
+    };
+
+    // Start with jointManaged (2-button quickbar) -> measure 2-button width first
+    back.dataset.jointManaged = 'true';
+    chromeCtrl.syncNow();
+    await frames(3);
+
+    // Hide quickbar, clear jointManaged, and re-activate backCard (3-button quickbar) with front covering ONLY right edge
+    state.activeEntityId = null;
+    back.classList.remove('egd-entity-active', 'egd-entity-selected');
+    chromeCtrl.syncNow();
+    await frames(2);
+
+    delete back.dataset.jointManaged;
+    state.activeEntityId = 'card-back';
+    back.classList.add('egd-entity-active', 'egd-entity-selected');
+    chromeCtrl.scheduleSync();
+    await frames(3);
+
+    const qbrRight = overlaysCtrl.quickbar.getBoundingClientRect();
+    const frRight = front.getBoundingClientRect();
+    const ovRight = intersect(qbrRight, frRight);
+    let rightOverlapFrontHits = 0;
+    let rightOverlapTotal = 0;
+    if (ovRight) {
+      for (let r = 0; r < 5; r += 1) {
+        const y = ovRight.top + ((r + 0.5) / 5) * (ovRight.bottom - ovRight.top);
+        for (let c = 0; c < 5; c += 1) {
+          const x = ovRight.left + ((c + 0.5) / 5) * (ovRight.right - ovRight.left);
+          rightOverlapTotal += 1;
+          if (classify(x, y) === 'front-card') rightOverlapFrontHits += 1;
+        }
+      }
+    }
+    const rightOccluded = overlaysCtrl.quickbar.getAttribute('data-chrome-occluded');
+
+    // Now move front to cover ONLY the left edge of quickbar and verify the uncovered close button stays clickable
+    front.style.left = '-59px';
+    front.style.width = '320px';
+    await frames(3);
+    const closeRect = overlaysCtrl.quickbar.querySelector('[data-action="close"]').getBoundingClientRect();
+    const closeCenterOwner = classify((closeRect.left + closeRect.right) / 2, (closeRect.top + closeRect.bottom) / 2);
+    const closeRightOwner = classify(closeRect.right - 2, (closeRect.top + closeRect.bottom) / 2);
+
+    overlaysCtrl.destroy();
+    chromeCtrl.destroy();
+    return { rightOccluded, rightOverlapTotal, rightOverlapFrontHits, closeCenterOwner, closeRightOwner };
+  })()`);
+
+  assert.equal(geckoRes.rightOccluded, '1', 'expanded 3-button quickbar detects right-edge front overlap');
+  assert.equal(geckoRes.rightOverlapTotal, 25);
+  assert.equal(geckoRes.rightOverlapFrontHits, 25, '0/25 right-edge overlap points stolen by expanded quickbar');
+  assert.equal(geckoRes.closeCenterOwner, 'quickbar', 'uncovered close button center stays clickable');
+  assert.equal(geckoRes.closeRightOwner, 'quickbar', 'uncovered close button right edge is not clipped off');
+});
