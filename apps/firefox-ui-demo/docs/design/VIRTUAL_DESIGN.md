@@ -824,15 +824,16 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 
 ## 라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑
 
-- **무엇이 바뀌었나** (커밋 `7eee4b06`, `939f09d6`, `1e4fe373` 및 각 레인 머지 커밋):
+- **무엇이 바뀌었나** (커밋 `7eee4b06`, `939f09d6`, `1e4fe373`, `72221812`, `e8199f27`, `6372fcbc` 및 각 레인 머지 커밋):
   - `overlay/CSS/eg-desk-surface.uc.css`의 `EGD-DESIGN-VIRTUAL-BEGIN` ~ `END` 안에 라운드 2026-12-15의 모든 신규 CSS를 `:root.egd-design-virtual`(또는 `:where(:root.egd-design-virtual)`) 스코프·`--egd-*` 토큰 전용 V9 표식 블록으로 배치하고, `scripts/egdesk-design-v9-detail-polish.test.mjs`의 `EXTRA_STRIP_BLOCK_NAMES`에 등록했다(`L1..L17856` 동결 구간 무수정).
-  - 추가 등록된 9개 블록(`임시 이름(승인 전)`): `DESKTAIL`(기존 `V9-REVEAL-END` ~ `VIRTUAL-END` 사이 미표식 360줄을 감싸고 `fx1-rail-css`·`d1b-artboard-scope`에서 스코프/토큰 정리), `RECCAM`(원형 녹화 카메라, `VIRTUAL-END` 밖에서 안으로 이동하며 자체 reduced-motion 규칙 제거), `CAMFOCUS`(카메라 전용 집중 보기), `CHROMELAYER`(층 2 카드 크롬), `RECBUTTON`(데스크 HUD 녹화 버튼), `DESKCODEWRAP`(데스크 코드 줄바꿈), `SCREENLABELS`(보드 이름표·연결선 라벨·집중 보기 자원 가젯), `CHROMEOVERLAYS`(선택 링·스크롤 레일 슬롯·빠른 작업 막대), `CHROMEBROWSER`(브라우저 카드 헤더 줌 보정 중화).
+  - 추가 등록된 10개 블록(`임시 이름(승인 전)`): `DESKTAIL`(기존 `V9-REVEAL-END` ~ `VIRTUAL-END` 사이 미표식 360줄을 감싸고 `fx1-rail-css`·`d1b-artboard-scope`에서 스코프/토큰 정리), `RECCAM`(원형 녹화 카메라, `VIRTUAL-END` 밖에서 안으로 이동하며 자체 reduced-motion 규칙 제거, `6372fcbc`에서 `:is(:hover, :focus-within)` 선택자 문법 수정), `CAMFOCUS`(카메라 전용 집중 보기), `CHROMELAYER`(층 2 카드 크롬, `e8199f27`에서 활성 바 배경을 `var(--egd-surface-elevated)`로 변경), `RECBUTTON`(데스크 HUD 녹화 버튼), `DESKCODEWRAP`(데스크 코드 줄바꿈), `SCREENLABELS`(보드 이름표·연결선 라벨·집중 보기 자원 가젯), `CHROMEOVERLAYS`(선택 링·스크롤 레일 슬롯·빠른 작업 막대), `CHROMEBROWSER`(브라우저 카드 헤더 줌 보정 중화), `SBPREF`(`72221812`, 루트 클래스 `egd-desk-wheel-unified-off`(`임시 이름(승인 전)`)와 연동해 `egdesk.deskWheelUnified="off"`일 때 데스크 카드와 하위 요소의 `scrollbar-width: auto !important`를 복원).
 - **켜고 끄는 플래그와 기본값**:
-  - 9개 블록 모두 `:root.egd-design-virtual` 아래에 있으므로 Virtual 겉모습(`egdesk.design.virtual` pref 기본 켜짐 / `EGDESK_DESIGN_VIRTUAL` 브리지 플래그 기본 꺼짐)이 꺼져 있으면 적용되지 않는다. 각 기능의 개별 플래그는 해당 절과 `VIEWPORT_LAYOUT_INTERACTION_MODEL.md`를 따른다.
+  - 10개 블록 모두 `:root.egd-design-virtual` 아래에 있으므로 Virtual 겉모습(`egdesk.design.virtual` pref 기본 켜짐 / `EGDESK_DESIGN_VIRTUAL` 브리지 플래그 기본 꺼짐)이 꺼져 있으면 적용되지 않는다. 각 기능의 개별 플래그는 해당 절과 `VIEWPORT_LAYOUT_INTERACTION_MODEL.md`를 따른다.
+  - `SBPREF` 블록은 Firefox pref `egdesk.deskWheelUnified`(기본 켜짐)를 꺼짐(`off`/`0`/`false`)으로 바꿀 때 `eg-desk-surface.uc.js`의 `installDeskWheelUnifiedPrefObserver()`가 루트에 `egd-desk-wheel-unified-off`를 달아야 활성화된다.
 - **관련 모듈·시험 파일**:
-  - CSS: `overlay/CSS/eg-desk-surface.uc.css` (`EGD-DESIGN-V9-DESKTAIL` ~ `EGD-DESIGN-V9-CHROMEBROWSER`).
-  - 시험: `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-design-virtual.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/egdesk-card-scroll-rail.test.mjs`, `scripts/egdesk-artboard-widget.test.mjs`.
+  - CSS: `overlay/CSS/eg-desk-surface.uc.css` (`EGD-DESIGN-V9-DESKTAIL` ~ `EGD-DESIGN-V9-SBPREF`).
+  - 시험: `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-design-virtual.test.mjs`, `scripts/egdesk-desk-wheel-card-matrix.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/egdesk-card-scroll-rail.test.mjs`, `scripts/egdesk-artboard-widget.test.mjs`.
 - **알려진 한계**:
-  - `DESKTAIL` 블록 안의 데스크 스크롤바 숨김 규칙(`scrollbar-width: none !important`)은 `egdesk.deskWheelUnified = off` 상태를 CSS에서 직접 감지하지 못한다(`scripts/egdesk-desk-wheel-card-matrix.test.mjs` `test.todo` 12).
+  - `SBPREF`의 네이티브 스크롤바 복원 규칙 역시 `:root.egd-design-virtual` 스코프 아래에 있으며, `DESKTAIL`의 스크롤바 숨김 규칙과 같은 룩 경계를 공유한다(룩이 꺼지면 둘 다 비활성).
 - **대표님 결정 대기 항목**:
-  - 9개 V9 표식 블록 이름(`DESKTAIL`, `RECCAM`, `CAMFOCUS`, `CHROMELAYER`, `RECBUTTON`, `DESKCODEWRAP`, `SCREENLABELS`, `CHROMEOVERLAYS`, `CHROMEBROWSER`)은 모두 `임시 이름(승인 전)`이다.
+  - 10개 V9 표식 블록 이름(`DESKTAIL`, `RECCAM`, `CAMFOCUS`, `CHROMELAYER`, `RECBUTTON`, `DESKCODEWRAP`, `SCREENLABELS`, `CHROMEOVERLAYS`, `CHROMEBROWSER`, `SBPREF`) 및 `egd-desk-wheel-unified-off` 클래스 이름은 모두 `임시 이름(승인 전)`이다.

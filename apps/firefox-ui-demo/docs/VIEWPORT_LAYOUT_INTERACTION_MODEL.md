@@ -756,52 +756,70 @@ The model is aligned only if:
 
 ### 카드 크롬 층(층 2) 및 화면 고정 오버레이·이름표 동작 (2026-12-15)
 
-- **무엇이 바뀌었나** (커밋 `e69f850b`, `cb9b7c1a`, `ae5d4c7f`, `eb3b7629`, `b5a20327`, `939f09d6`):
+- **무엇이 바뀌었나** (커밋 `e69f850b`, `cb9b7c1a`, `ae5d4c7f`, `eb3b7629`, `b5a20327`, `939f09d6`, `fbface73`, `e8199f27`, `02efa04d`, `2be719bd`, `e73b8af3`, `c94d199a`, `93cf4ab2`):
   1. **카드 크롬 층과 크롬 바**: `#egd-canvas-viewport` 안(`#egd-canvas-layer` 변환 밖)에 층 2 컨테이너 `#egd-card-chrome-layer`(`임시 이름(승인 전)`)를 두고 루트에 `data-egd-card-chrome-layer="1"`을 단다. 대상 카드마다 화면 기준 고정 높이 `32px`의 `.egd-card-chrome-bar`를 카드 위쪽 바깥(`bottom: 100%`, `dockInsideTop = false`)에 붙이고 8방향 크기 조절 영역(`.egd-card-chrome-resize`, 카드 화면 폭·높이 `48px` 이상일 때 표시)을 단일 rAF(`flushSync`)로 추적한다.
      - 화면 폭 단계: `< 120px`(`narrow`, 이동 손잡이만), `120..149px`(`tight`, 손잡이·제목·닫기), `150..259px`(`compact`, 손잡이·제목·집중 보기/최대화·닫기), `>= 260px`(`full`, 전체 버튼).
      - 이동·더블클릭은 손잡이·제목(`.egd-card-chrome-grip`, `.egd-card-chrome-title`, `[data-chrome-drag="1"]`)에서만 시작하며, 켜진 동안 `#egd-canvas-layer` 내부의 옛 창 단추·헤더 드래그·옛 크기 조절은 캡처 리스너와 가드로 차단한다.
      - 제목 추출은 `.egd-desk-window-identity strong`을 `.egd-desk-window-identity`보다 먼저 읽어 위젯/결과 카드에서 종류 배지가 제목에 붙는 현상을 막는다(`cb9b7c1a`).
+     - 활성 카드 크롬 바(`.egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar`) 배경은 `var(--egd-surface-elevated)` 토큰(테두리 `var(--egd-outline)`)을 사용한다(`e8199f27`).
      - 브라우저 카드의 기존 헤더 줌 보정은 `EGD-DESIGN-V9-CHROMEBROWSER`(`임시 이름(승인 전)`) 블록으로 중화하여 층 1 본문/툴바가 줌을 자연스럽게 따르도록 맞춘다.
-  2. **화면 고정 선택 링·스크롤 레일·빠른 작업 막대**: `#egd-card-chrome-layer` 안에 `#egd-card-chrome-overlays`(`임시 이름(승인 전)`)를 마운트해 세 요소를 캔버스 배율 밖으로 옮긴다.
+  2. **뒤 카드 크롬 가려짐 잘라 내기와 룩 연동 (`p1f-d-occlusion-lookoff`, `lookoff-chrome-fix`, 커밋 `e8199f27`, `e73b8af3`)**:
+     - **가려짐 잘라 내기**: `EGDeskCardChromeLayer.sys.mjs`의 `computeChromeOcclusion` / `computeChromeOcclusionHoles` / `buildChromeOcclusionClipPath`(`임시 이름(승인 전)`)는 쌓임 순서상 위에 있는 직계 카드(`z-index`가 크거나 같으면 DOM 뒤, 크롬 없는 카드 포함, `hidden`/`visibility:hidden`/`opacity:0` 제외)가 뒤 카드 크롬 영역(`CARD_CHROME_OCCLUSION_OUTSET_PX = 16`, `임시 이름(승인 전)`)을 가리는 부분을 서로 겹치지 않는 구멍 사각형으로 분해해 `polygon(evenodd, ...)` `clip-path`를 적용한다. `clip-path`는 그림과 클릭 판정을 함께 자르므로 가려진 부분의 바·손잡이는 보이지도 눌리지도 않으며, 항목에 진단 속성 `data-chrome-occluded="1"|"0"`(`CARD_CHROME_OCCLUDED_ATTR`, `임시 이름(승인 전)`)을 기록한다(층 밖 집중 보기 카드는 비교 대상에서 제외).
+     - **실제 켜짐 = `capability && 룩 class`**: 크롬 층 CSS가 모두 `:root.egd-design-virtual` 아래에 있으므로 `resolveCardChromeLayerActive({ capEnabled, lookOn })`(`isCardChromeLookOn`, `CARD_CHROME_LAYER_LOOK_CLASS = 'egd-design-virtual'`, 모두 `임시 이름(승인 전)`)로 실제 활성 상태를 결정한다. 루트 `class` 관찰자(`lookObserver`)와 룩 전환 시 `eg-desk-surface.uc.js`의 `state.cardChromeLayer?.refreshLook?.()` 동기 호출(`e73b8af3`)을 통해 룩이 꺼지면 크롬 층과 `data-egd-card-chrome-layer`를 즉시 거두고 원래 카드 크롬으로 되돌린다.
+     - **오버레이·스크롤 레일 연동**: `onActiveChange`로 `EGDeskCardChromeOverlays`와 `EGDeskCardScrollRail`이 크롬 층의 실제 켜짐 상태를 따른다. 비활성화 또는 꺼짐 시작 시 오버레이는 `host`, `ringsHost`, `railSlot`을 모두 `hidden = true`로 숨기고 빠른 작업 막대 포인터·클릭 리스너를 차단한다(`e73b8af3`). `EGDeskCardScrollRail`도 자체 `isLookOn` 판정·`rail.hidden` 동기화·루트 `class` 관찰자를 둬 룩이 꺼진 상태에서 스타일 없는 블록이 노출되지 않게 막는다.
+  3. **화면 고정 선택 링·스크롤 레일·빠른 작업 막대 (`quickbar-hide-1x`, 커밋 `fbface73`)**: `#egd-card-chrome-layer` 안에 `#egd-card-chrome-overlays`(`임시 이름(승인 전)`)를 마운트해 세 요소를 캔버스 배율 밖으로 옮긴다.
      - 선택/활성 링(`#egd-card-chrome-rings`): 활성·선택 카드마다 줌 배율과 무관한 `2px` 고정 테두리를 그리며, 켜진 동안 캔버스 내부 옛 선택 링은 CSS로 숨긴다.
      - 스크롤 레일(`#egd-card-chrome-rail-slot`): `#egd-card-scroll-rail`을 층 2 슬롯으로 옮겨 `data-chrome-fixed="1"` 상태로 화면 고정 폭 `18px`(호버/드래그/휠/포커스 `22px`), 카드 오른쪽 `+8px`, 뷰포트 안전 범위(`topSafeY: 56px`, `bottomSafeMargin: 12px`, `minHeight: 80px`)로 유지한다. `fx1-rail-css`는 레일 CSS 선택자를 `:root.egd-design-virtual` 아래로 스코핑하고 토큰(`--egd-text-2xs`, `--egd-opacity-disabled`, `--egd-focus-outline`)으로 정리했으며 `EGDeskCardScrollRail.sys.mjs`의 타이머 폴백을 `setSystemTimeout`으로 교체했다.
-     - 빠른 작업 막대(`#egd-card-chrome-quickbar`, 기존 줌아웃 막대 `.egd-zoom-out-controls` 대체): 활성 카드에 대해 줌 0.65 경계나 2.2x 상한 없이 고정 높이 `36px` 막대(기존 동작 문구: `집중 보기`, `사이드 고정`, `닫기`)를 `above -> below -> pinned-top` 순서로 배치한다. 전체화면·집중 보기·연결 모드·스토리라인 재생 중에는 숨긴다.
-  3. **화면 고정 보드 이름표·연결선 라벨·집중 보기 자원 가젯**: `EGDeskScreenLabels.sys.mjs`(`임시 이름(승인 전)`)는 `data-egd-card-chrome-layer`와 `.egd-design-virtual`이 둘 다 켜진 동안 보드 이름표의 `0.8` 줌 경계를 없애 모든 배율에서 `scale: 1 / zoom`을 적용하고, 연결선 알약(`.egd-desk-connector-pill`)의 줌 상한 캡을 제거해 `1 / var(--egd-camera-zoom, 1)`로 유지한다. 집중 보기의 자원 가젯은 층 3 노드 `#egd-resource-gadget-hud`(`임시 이름(승인 전)`)에 남겨 둔 채 브라우저 툴바 안 빈 자리(`.egd-resource-gadget-slot`)의 화면 사각형만 추적한다.
+     - 빠른 작업 막대(`#egd-card-chrome-quickbar`, 기존 줌아웃 막대 `.egd-zoom-out-controls` 대체): 활성 카드에 대해 고정 높이 `36px` 막대(기존 동작 문구: `집중 보기`, `사이드 고정`, `닫기`)를 `above -> below -> pinned-top` 순서로 배치한다. 전체화면·집중 보기·연결 모드·스토리라인 재생 중에는 숨기며, 선택 플래그 `EGDESK_QUICKBAR_HIDE_AT_1X=on`(`임시 이름(승인 전)`, 기본 꺼짐)을 켜면 `shouldHideQuickbarAtZoom(zoom)`(`CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD = 1`)에 따라 `zoom >= 1`에서 빠른 작업 막대만 숨기고 `zoom < 1` 막대·선택 링·스크롤 레일은 유지한다(`fbface73`).
+  4. **크롬 바 키보드·ARIA 및 손잡이 끌기 유지 (`a11y-chrome-bar`, 커밋 `02efa04d`, `2be719bd`, `93cf4ab2`)**:
+     - 보조 모듈 `EGDeskCardChromeA11y.sys.mjs`(`임시 이름(승인 전)`, `attachCardChromeA11y`)가 `#egd-card-chrome-layer`의 DOM만 읽고 꾸민다(`2be719bd`에서 초기화 `try` 구문 누락 복구).
+     - 이동 손잡이(`.egd-card-chrome-grip`)에 `role="button"`, `aria-roledescription="창 머리"`, `aria-description`(기존 `SurfaceKeys.WINDOW_HEADER_KEY_HINT`와 동일), 기본 `aria-label="카드 이동"`을 부여한다. `eg-desk-surface.uc.js`의 `MOVE_KEY_TARGET_SELECTOR`(`임시 이름(승인 전)`)에 `.egd-card-chrome-grip`을, `VIEW_BAR_FOCUS_SELECTOR`(`임시 이름(승인 전)`)에 `.egd-card-chrome-bar`를 포함해 손잡이 방향키 이동(`24px`/`Shift 120px`/`Option 1px`/`Shift+Space`)과 크롬 바 포커스 `⌘/Ctrl+Z` 실행 취소를 지원한다.
+     - 손잡이에 `role="button"`을 부여한 뒤에도 마우스 끌기가 막히지 않도록 `EGDeskCardChromeLayer.sys.mjs`의 `isChromeDragHandleTarget`·`resolveCardFromChromeTarget`은 `blocker !== handle` 예외로 손잡이를 이동 핸들로 유지한다(`93cf4ab2`).
+     - 각 `.egd-card-chrome-bar`는 `EGDeskFocusNavigation.bindToolbar`로 `<카드 제목> 창 제어` 이름의 roving toolbar(단일 Tab 정지 + 방향키)로 묶이고, `#egd-card-chrome-layer`(`role="group"`)는 `#egd-canvas-layer` 앞에 배치되며 항목은 카드 DOM 순서(전체화면 카드 최선두)로 정렬된다. 키보드로 조작한 컨트롤이 사라지면 접힌 카드 타일(`.egd-minimized-tile`, 다시 펼칠 때 바 복귀)·사이드 독 핀 버튼·인접 바 손잡이·키보드로 연 집중 보기 종료 시 최대화 버튼으로 포커스를 인계한다(`CHROME_A11Y_FOCUS_MEMORY_MS = 3000`, `CHROME_A11Y_RETURN_MEMORY_MS = 120000`).
+  5. **단일 rAF 읽기/쓰기 통합 및 성능 정리 (`perf-chrome-layers-6372`, 커밋 `c94d199a`)**:
+     - `EGDeskCardChromeLayer`가 프레임 조정자(`setSyncPartner` / `setFrameCoordinator`, `임시 이름(승인 전)`) 역할을 맡아 `EGDeskCardChromeOverlays`(`readWithContext` / `writeWithContext`)와 `EGDeskCardScrollRail`(`syncGeometry(precomputedScreenGeom)`)을 하나의 rAF 안 **Phase 1(일괄 읽기)** -> **Phase 2(일괄 쓰기)**로 실행한다. Phase 1에서 카드별 화면 사각형(`screenRects`)을 1회만 측정해 가림 계산·선택 링·빠른 작업 막대·스크롤 레일에 공유한다.
+     - 카메라 팬/줌 변환에서는 `scheduleCameraSync`(`임시 이름(승인 전)`) 경로를 타며, `headerCache`·`paintedCache`·`dirtyMetadataIds`·`posCache`·`styleCache` 더티 체크 캐시로 변경 없는 헤더 메타데이터 재탐색과 중복 스타일 쓰기를 건너뛴다.
+     - 크롬 층·오버레이 비활성 시 `layerObserver`를 해제(`disconnectLayerObserver`)하고, 종료 시 `cardScrollRail.dispose()`, `screenLabelsUnwatch()`, `resourceGadgetHud.destroy()`를 정리한다.
+  6. **화면 고정 보드 이름표·연결선 라벨·집중 보기 자원 가젯**: `EGDeskScreenLabels.sys.mjs`(`임시 이름(승인 전)`)는 `data-egd-card-chrome-layer`와 `.egd-design-virtual`이 둘 다 켜진 동안 보드 이름표의 `0.8` 줌 경계를 없애 모든 배율에서 `scale: 1 / zoom`을 적용하고, 연결선 알약(`.egd-desk-connector-pill`)의 줌 상한 캡을 제거해 `1 / var(--egd-camera-zoom, 1)`로 유지한다. 집중 보기의 자원 가젯은 층 3 노드 `#egd-resource-gadget-hud`(`임시 이름(승인 전)`)에 남겨 둔 채 브라우저 툴바 안 빈 자리(`.egd-resource-gadget-slot`)의 화면 사각형만 추적한다(`c94d199a`에서 `styleCache` 더티 체크와 노드 분리 시 자동 `release()` 추가).
 - **켜고 끄는 플래그와 기본값**:
-  - `EGDESK_CARD_CHROME_LAYER`(`임시 이름(승인 전)`, `helper/codex-bridge-server.mjs`): **기본 켜짐(`on`)**, `off`/`0`/`false`/`no`/`disabled`로 끈다. 브리지 `/v1/state` capability `cardChromeLayer: true`(`임시 이름(승인 전)`)로 전달된다.
+  - `EGDESK_CARD_CHROME_LAYER`(`임시 이름(승인 전)`, `helper/codex-bridge-server.mjs`): **기본 켜짐(`on`)**, `off`/`0`/`false`/`no`/`disabled`로 끈다. 브리지 `/v1/state` capability `cardChromeLayer: true`(`임시 이름(승인 전)`)로 전달되며, 실제 활성은 `cardChromeLayer && :root.egd-design-virtual` 룩 켜짐이다.
+  - `EGDESK_QUICKBAR_HIDE_AT_1X`(`임시 이름(승인 전)`, `helper/codex-bridge-server.mjs`, `BRIDGE_COMPOSITION` 등록): **기본 꺼짐(`off`)**, 정확히 `'on'`일 때만 capability `quickbarHideAtZoomOne: true`(`임시 이름(승인 전)`)로 `zoom >= 1`에서 빠른 작업 막대를 숨긴다.
   - 보드 이름표·연결선 라벨·집중 보기 자원 가젯은 별도 플래그 없이 `data-egd-card-chrome-layer` 켜짐 + `:root.egd-design-virtual`(`EGDESK_DESIGN_VIRTUAL`, 브리지 기본 꺼짐 / pref `egdesk.design.virtual` 기본 켜짐)이 모두 켜진 때만 활성화된다.
-  - 스크롤 레일 자체는 `egdesk.deskWheelUnified` pref(**기본 켜짐**)가 켜져 있을 때만 동작한다.
+  - 스크롤 레일 자체는 `egdesk.deskWheelUnified` pref(**기본 켜짐**)와 `:root.egd-design-virtual` 룩이 모두 켜져 있을 때만 표시된다.
 - **관련 모듈·시험 파일**:
-  - 모듈: `overlay/resources/EGDeskCardChromeLayer.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardChromeOverlays.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardScrollRail.sys.mjs`, `overlay/resources/EGDeskScreenLabels.sys.mjs`(`임시 이름(승인 전)`), `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-CHROMELAYER`, `EGD-DESIGN-V9-CHROMEBROWSER`, `EGD-DESIGN-V9-CHROMEOVERLAYS`, `EGD-DESIGN-V9-SCREENLABELS`, `EGD-DESIGN-V9-DESKTAIL` 모두 `임시 이름(승인 전)`), `helper/codex-bridge-server.mjs`, `helper/egdesk-real-engine-check.mjs`.
-  - 시험: `scripts/egdesk-card-chrome-layer.test.mjs`, `scripts/egdesk-card-chrome-title.test.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-card-chrome-overlays.test.mjs`, `scripts/egdesk-card-scroll-rail.test.mjs`, `scripts/egdesk-screen-labels.test.mjs`, `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-design-v9-glide.test.mjs`.
+  - 모듈: `overlay/resources/EGDeskCardChromeLayer.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardChromeOverlays.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardChromeA11y.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardScrollRail.sys.mjs`, `overlay/resources/EGDeskScreenLabels.sys.mjs`(`임시 이름(승인 전)`), `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-CHROMELAYER`, `EGD-DESIGN-V9-CHROMEBROWSER`, `EGD-DESIGN-V9-CHROMEOVERLAYS`, `EGD-DESIGN-V9-SCREENLABELS`, `EGD-DESIGN-V9-DESKTAIL` 모두 `임시 이름(승인 전)`), `helper/codex-bridge-server.mjs`, `helper/egdesk-real-engine-check.mjs`.
+  - 시험: `scripts/egdesk-card-chrome-layer.test.mjs`, `scripts/egdesk-card-chrome-title.test.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-card-chrome-overlays.test.mjs`, `scripts/egdesk-card-chrome-a11y.test.mjs`, `scripts/egdesk-card-chrome-lookoff.test.mjs`, `scripts/egdesk-card-chrome-perf.test.mjs`, `scripts/egdesk-quickbar-zoom-hide.test.mjs`, `scripts/egdesk-card-scroll-rail.test.mjs`, `scripts/egdesk-screen-labels.test.mjs`, `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-design-v9-glide.test.mjs`.
 - **알려진 한계**:
   - 첫 실행 브라우저 집중 화면(`.egd-initial-browser-focus`)에서는 카드 크롬 층 전체가 숨겨지고 기존 카드 제어가 우회된다.
-  - 크롬리스 카드(`data-chromeless="true"` / `.egd-widget-chromeless`), 접힌 카드(`.egd-card-collapsed`), `outline` 시맨틱 카드, 사이드 독 카드는 크롬 층 대상에서 제외된다.
+  - 크롬리스 카드(`data-chromeless="true"` / `.egd-widget-chromeless`), 접힌 카드(`.egd-card-collapsed`), `outline` 시맨틱 카드, 사이드 독 카드는 크롬 층 대상에서 제외된다(다만 `#egd-canvas-layer` 직계 카드라면 뒤 카드 크롬 가려짐 계산의 가림 대상에는 포함된다).
   - 카드 우클릭 컨텍스트 메뉴 판별(`eg-desk-surface.uc.js`)은 여전히 `.egd-card-header, .egd-chat-card-header` 기준이며 `.egd-card-chrome-bar`는 포함하지 않는다.
   - 집중 보기 자원 가젯의 초기 레이아웃 전 측정 크기가 `0`이면 슬롯 크기가 기본 `{ width: 120, height: 30 }`으로 폴백한다. 빠른 작업 막대도 첫 표시 측정 전에는 `212px` 폴백 폭을 사용한다.
 - **대표님 결정 대기 항목**:
-  - 임시 식별자(`EGDESK_CARD_CHROME_LAYER`, `cardChromeLayer`, `EGDeskCardChromeLayer` / `EGDeskCardChromeOverlays` / `EGDeskScreenLabels`, V9 CSS 블록 이름들)의 최종 이름 확정 여부.
-  - 빠른 작업 막대 동작 문구(`집중 보기`, `사이드 고정`, `닫기`) 및 좁은 카드 폭 단계(`120px` / `150px` / `260px`) 유지 여부.
+  - 임시 식별자(`EGDESK_CARD_CHROME_LAYER`, `cardChromeLayer`, `EGDESK_QUICKBAR_HIDE_AT_1X`, `quickbarHideAtZoomOne`, `EGDeskCardChromeLayer` / `EGDeskCardChromeOverlays` / `EGDeskCardChromeA11y` / `EGDeskScreenLabels`, `data-chrome-occluded`, V9 CSS 블록 이름들)의 최종 이름 확정 여부.
+  - 빠른 작업 막대 동작 문구(`집중 보기`, `사이드 고정`, `닫기`), `zoom >= 1` 숨김(`EGDESK_QUICKBAR_HIDE_AT_1X`) 기본 켜짐 전환 여부, 좁은 카드 폭 단계(`120px` / `150px` / `260px`) 유지 여부.
 
 ### 집중 보기·최대화 카메라 전용 줌 동작 (2026-12-15)
 
-- **무엇이 바뀌었나** (커밋 `cb4d0455`, `b5a20327`):
+- **무엇이 바뀌었나** (커밋 `cb4d0455`, `b5a20327`, `da94f721`):
   - 단일 카드 집중 보기(`mode === 'focus'`)와 초록 점 크게 보기(`mode === 'maximized'`)에서 카드 크기를 1x 뷰포트 크기로 고쳐 쓰던 경로 대신, 카드의 월드 좌표(`left`/`top`/`width`/`height`)를 전혀 바꾸지 않고 캔버스 카메라의 팬·줌만으로 카드에 맞추는 `EGDeskCameraFocus.sys.mjs`(`임시 이름(승인 전)`)를 적용한다.
-  - 진입 시 `computeCameraFocusPose(world, safe, maxZoom, { chromeBarHeight })`로 목표 카메라를 계산해 `fullscreen.focusCamera`에 저장하고, 단일 카드 집중 보기에서는 루트에 `egd-camera-focus-active`(`임시 이름(승인 전)`) 클래스를 켠다(`EGD-DESIGN-V9-CAMFOCUS`, `임시 이름(승인 전)`). 주변 카드·도형·메모 테더는 숨기지 않고 그대로 보인다.
+  - `eg-desk-surface.uc.js`의 `focusStageSyncFrame`은 단일 카드 분기 선택 시 `CameraFocus.shouldUseCameraOnlyFocus({ mode, initialBrowserFocus, hasSplit, enabled: cameraZoomSession })`를 직접 호출한다(`da94f721`). 진입 시 `computeCameraFocusPose(world, safe, maxZoom, { chromeBarHeight })`로 목표 카메라를 계산해 `fullscreen.focusCamera`에 저장하며, 확대 배율 위쪽 상한 `CAMERA_FOCUS_ZOOM_CAP = 2`(`임시 이름(승인 전)`)를 적용(`zoom = min(maxZoom, 2, 가로 맞춤, 세로 맞춤)`)해 작은 카드가 2배를 넘어 과도하게 커지지 않게 제한한다(큰 카드가 화면에 맞도록 1배 미만으로 축소되는 아래쪽 맞춤은 막지 않음).
+  - 단일 카드 집중 보기에서는 루트에 `egd-camera-focus-active`(`임시 이름(승인 전)`) 클래스를 켠다(`EGD-DESIGN-V9-CAMFOCUS`, `임시 이름(승인 전)`). 주변 카드·도형·메모 테더는 숨기지 않고 그대로 보인다.
   - 카드 크롬 층이 켜진 상태(첫 실행 브라우저 화면·크롬리스 카드 제외)에서는 `applyChromeBarTopClearance`로 `safeRect` 상단에서 크롬 바 높이(`32px`)와 상단 간격(`4px`)만큼 여백을 먼저 확보해 크롬 바가 카드 내용을 가리지 않게 한다(`p1f-a-chrome-bar`).
   - 연속 핀치·휠 줌아웃과 `Cmd-`는 `computeZoomOutStepCamera`(`CAMERA_FOCUS_ZOOM_OUT_STEP = 1.25`, `CAMERA_FOCUS_REVEAL_SETTLE_RATIO = 0.85`)로 현재 배율에서 화면 중심 기준 부드럽게 한 단계씩 빠지며, `Esc` 또는 종료 버튼은 `computeZoomExitTargetCamera`로 유효한 `previousCamera`로 복귀한다. 종료 시 `applyCardRectIfChanged`는 실제로 바뀐 속성만 써서 DOM 크기 쓰기를 0회로 유지한다.
-  - 진행 중인 집중 카메라 애니메이션(`focusStageAnimator`)은 사용자 휠·키·`Esc`·종료 입력 시 즉시 취소된다.
+  - 진행 중인 집중 카메라 애니메이션(`focusStageAnimator`)은 사용자 휠·키·`Esc`·종료 입력 시 즉시 취소된다(`deskRevealYieldStageAnimator`). 되돌림 플래그가 꺼진 세션(`_cameraFocusZoom === false`)에서는 세션 시작 시 1회 결정되어 종료까지 P2 이전의 1배 집중 화면(`FocusStage.computeCrispFocusFrame`)과 기존 전환 경로를 유지한다(`da94f721`).
 - **켜고 끄는 플래그와 기본값**:
-  - `EGDeskCameraFocus` 전용 기능 플래그는 없다(**항상 활성**).
+  - `EGDESK_CAMERA_FOCUS_ZOOM`(`임시 이름(승인 전)`, `helper/codex-bridge-server.mjs`, `BRIDGE_COMPOSITION` 등록): **기본 켜짐(`on`)**, `off`/`0`/`false`/`no`/`disabled`로 끈다. 브리지 `/v1/state` capability `cameraFocusZoom: true`(`임시 이름(승인 전)`, 미수신 시 기본 켜짐, 꺼짐 시 키 제거)로 전달되며, 끄면 P2 이전 1배 집중 화면으로 돌아간다(화면 전용).
+  - 확대 배율 상한 상수 `CAMERA_FOCUS_ZOOM_CAP`(`임시 이름(승인 전)`): **`2`**.
   - 상단 크롬 바 여백은 `EGDESK_CARD_CHROME_LAYER`(기본 켜짐)에 연동되며, 연속 줌아웃 전환은 기존 `EGDESK_DESK_REVEAL_TRANSITION`(기본 켜짐) 및 `prefers-reduced-motion`(0ms 즉시 이동)을 따른다.
 - **관련 모듈·시험 파일**:
-  - 모듈: `overlay/resources/EGDeskCameraFocus.sys.mjs`(`임시 이름(승인 전)`), `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-CAMFOCUS`, `임시 이름(승인 전)`).
-  - 시험: `scripts/egdesk-camera-focus.test.mjs`.
+  - 모듈: `overlay/resources/EGDeskCameraFocus.sys.mjs`(`임시 이름(승인 전)`), `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-CAMFOCUS`, `임시 이름(승인 전)`), `helper/codex-bridge-server.mjs`, `helper/egdesk-real-engine-check.mjs`.
+  - 시험: `scripts/egdesk-camera-focus.test.mjs`, `scripts/egdesk-round-m-off-path.test.mjs`.
 - **알려진 한계**:
   - 첫 실행 브라우저 집중 화면(`initialBrowserFocus === true`)과 2분할 집중 보기(`hasSplit === true`)는 제외되며, 2분할은 기존 `FocusStage.computeCrispFocusSplitFrames` 크기 배치를 그대로 사용한다(단일 집중 보기로 돌아올 때 `restoreSplitPrimaryIfNeeded`로 primary 카드 크기 복원).
   - 주변 카드 가시성 복원 CSS 규칙은 `:root.egd-design-virtual.egd-camera-focus-active` 아래에만 적용된다.
+  - `EGDESK_CAMERA_FOCUS_ZOOM` 전환은 이미 진행 중인 집중 세션 중간에는 바뀌지 않고 다음 집중 세션 진입 시 적용된다.
 - **대표님 결정 대기 항목**:
-  - `EGDeskCameraFocus`, `egd-camera-focus-active`, `EGD-DESIGN-V9-CAMFOCUS` 등 임시 식별자 확정 여부.
+  - `EGDESK_CAMERA_FOCUS_ZOOM`, `cameraFocusZoom`, `CAMERA_FOCUS_ZOOM_CAP`(현재 `2`), `EGDeskCameraFocus`, `egd-camera-focus-active`, `EGD-DESIGN-V9-CAMFOCUS` 등 임시 식별자 및 배율 상한 값 확정 여부.
 
 ### 빈 책상 드래그 다중 선택 동작 (2026-12-15)
 
@@ -823,39 +841,43 @@ The model is aligned only if:
 
 ### 데스크 휠 통일 매트릭스 및 브라우저 iframe 휠 잠금 동작 (2026-12-15)
 
-- **무엇이 바뀌었나** (커밋 `cbb25ffd`, `e244a330`):
+- **무엇이 바뀌었나** (커밋 `cbb25ffd`, `e244a330`, `72221812`):
   1. **전 카드 종류 휠 통일 및 Focus 2분할 보강 (`d2-wheel-matrix`)**:
      - `isCardInFocusOrSideDock(card)`가 Focus 2분할의 보조 칸(`.egd-card-focus-split-secondary` 및 `state.cardFullscreen.split.cardId`)도 Focus 면으로 인식하도록 확장했다.
      - `fullscreenPaneTakesWheel(card)`(`임시 이름(승인 전)`)를 문서 휠 라우터(`routeCanvasWheel`)와 채팅·브라우저 카드 휠 리스너에 연결해, 카드 전체화면/집중 보기(2분할 양쪽 칸 포함)에서는 활성 여부와 무관하게 일반 휠이 캔버스를 팬하지 않고 포인터 아래 창이 직접 스크롤되도록 고정했다(에이전트 잠금 `data-egd-card-lease="agent"` 및 통일 휠 꺼짐 시에는 기존 동작 유지).
      - Focus 2분할 진입·종료·맞바꾸기 및 사이드 독 고정·해제·제거·복원 시 `syncAllBrowserCardWheelLocks()`를 호출한다(사이드 독 이동 시 `<browser>` 페이지 재생성을 고려해 `400ms`·`1400ms` 재동기 포함).
-     - 매트릭스 시험(`egdesk-desk-wheel-card-matrix.test.mjs`, `임시 이름(승인 전)`)이 소스의 모든 카드 종류 14종(`KINDS`) × 5개 모드(`desk`, `focus`, `side-dock`, `split-primary`, `split-secondary`) × pref 켜짐/꺼짐 × 활성/비활성 × 수식키 조합과 헤드리스 Gecko 스크롤바 숨김을 검증한다.
+     - 매트릭스 시험(`egdesk-desk-wheel-card-matrix.test.mjs`, `임시 이름(승인 전)`)이 소스의 모든 카드 종류 14종(`KINDS`) × 5개 모드(`desk`, `focus`, `side-dock`, `split-primary`, `split-secondary`) × pref 켜짐/꺼짐 × 활성/비활성 × 수식키 조합과 헤드리스 Gecko 스크롤바 숨김/복원을 검증한다.
   2. **브라우저 카드 iframe(동일·별도 프로세스 포함) 휠 잠금 (`d3-iframe-lock`)**:
      - 기존에는 브라우저 카드의 최상위 문서에만 휠 잠금과 스크롤바 숨김을 걸어 내부 `iframe`이 자체 스크롤되던 문제를 해결했다.
      - 부모 프로세스 모듈 `EGDeskCardScrollFrames.sys.mjs`(`임시 이름(승인 전)`)가 잠긴 `<browser>`의 `browserId` 집합을 `Services.ppmm.sharedData`(`WHEEL_LOCK_SHARED_KEY = 'egdesk.cardScroll.wheelLockedBrowsers.v1'`, `임시 이름(승인 전)`)에 즉시 플러시하고, `getAllBrowsingContextsInSubtree()`(또는 깊이 64 제한 순회)로 찾은 모든 기존 프레임 액터에 `EGDeskCardScroll:SetWheelLock`을 보낸다.
      - `EGDeskCardScroll` 액터 등록을 `allFrames: true`로 바꾸고 `DOMWindowCreated`, `DOMDocElementInserted`, `pageshow` 이벤트를 추가해, 나중에 생성되거나 bfcache(`persisted === true`)에서 복원되는 모든 `iframe`도 페이지 내용·URL을 부모로 보내지 않고 `sharedData`를 읽어 잠금·해제를 동기화한다(`EGDeskCardScrollChild.sys.mjs`).
+  3. **`egdesk.deskWheelUnified = off` 시 데스크 카드 네이티브 스크롤바 복원 (`sb-pref`, 커밋 `72221812`)**:
+     - `eg-desk-surface.uc.js`에 `DESK_WHEEL_UNIFIED_OFF_CLASS = 'egd-desk-wheel-unified-off'`(`임시 이름(승인 전)`), `syncDeskWheelUnifiedRootClass`, `installDeskWheelUnifiedPrefObserver`(`Services.prefs.addObserver('egdesk.deskWheelUnified', ...)`, `unload` 시 제거)를 추가했다.
+     - pref가 꺼지면 루트 클래스 `egd-desk-wheel-unified-off`를 달고 `syncAllBrowserCardWheelLocks()`와 `state.cardScrollRail?.sync?.()`를 즉시 재동기하며, `EGD-DESIGN-V9-SBPREF`(`임시 이름(승인 전)`) CSS 블록이 데스크 카드와 하위 요소의 `scrollbar-width: auto !important`를 복원한다.
 - **켜고 끄는 플래그와 기본값**:
-  - Firefox pref `egdesk.deskWheelUnified`: **기본 켜짐(`on`)** (`'off'`, `'0'`, `'false'`일 때만 꺼짐, 1500ms 캐시).
+  - Firefox pref `egdesk.deskWheelUnified`: **기본 켜짐(`on`)** (`'off'`, `'0'`, `'false'`일 때만 꺼짐, 1500ms 캐시 + pref 변경 즉시 관찰자 반영).
   - `sharedData` 키 `egdesk.cardScroll.wheelLockedBrowsers.v1`(`임시 이름(승인 전)`): 초기 빈 집합, 잠긴 브라우저 카드가 생길 때 기록.
 - **관련 모듈·시험 파일**:
-  - 모듈: `overlay/resources/EGDeskCardScrollFrames.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardScrollChild.sys.mjs`, `overlay/resources/EGDeskCardScrollParent.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-DESKTAIL`).
-  - 시험: `scripts/egdesk-desk-wheel-card-matrix.test.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-desk-wheel-card-matrix.support.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-card-scroll-frames.test.mjs`.
+  - 모듈: `overlay/resources/EGDeskCardScrollFrames.sys.mjs`(`임시 이름(승인 전)`), `overlay/resources/EGDeskCardScrollChild.sys.mjs`, `overlay/resources/EGDeskCardScrollParent.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-DESKTAIL`, `EGD-DESIGN-V9-SBPREF` 모두 `임시 이름(승인 전)`).
+  - 시험: `scripts/egdesk-desk-wheel-card-matrix.test.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-desk-wheel-card-matrix.support.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-card-scroll-frames.test.mjs`, `scripts/egdesk-design-v9-detail-polish.test.mjs`.
 - **알려진 한계**:
-  - `egdesk.deskWheelUnified = off`일 때도 CSS 규칙이 pref 값을 읽지 못해 데스크 카드의 네이티브 스크롤바가 여전히 숨겨지는 공백이 남아 있다(`egdesk-desk-wheel-card-matrix.test.mjs` `test.todo` 12).
   - 확장·특권 프로세스(`remoteTypes: ['web', 'file']` 밖) 프레임은 `getActor` 예외로 건너뛴다. `browsingContext.browserId`가 없으면 단일 프레임 메시지 전송으로 폴백한다.
   - 사이드 독 이동 직후 브라우저 휠 잠금 재동기는 `400ms`·`1400ms` 타이머에 의존하며, 단위 시험은 모의 `sharedData` 기반이라 실제 Gecko APZ 스크롤은 검증하지 않는다.
 - **대표님 결정 대기 항목**:
-  - `EGDeskCardScrollFrames`, `WHEEL_LOCK_SHARED_KEY`, `setBrowserWheelLock`, `fullscreenPaneTakesWheel` 등 임시 식별자 확정 여부, `egdesk.deskWheelUnified = off` 시 CSS 스크롤바 복원 처리 여부.
+  - `EGDeskCardScrollFrames`, `WHEEL_LOCK_SHARED_KEY`, `setBrowserWheelLock`, `fullscreenPaneTakesWheel`, `egd-desk-wheel-unified-off`, `EGD-DESIGN-V9-SBPREF` 등 임시 식별자 확정 여부.
 
 ### 데스크 HUD 화면·카메라 녹화 및 단계 타임라인 동작 (2026-12-15)
 
-- **무엇이 바뀌었나** (커밋 `df0d48d1`, `7eee4b06`, `ff7cf5c8`, `dca4c1d3`, `3e632f05`, `a000e70e`):
-  1. **데스크 HUD 녹화 버튼·공유 세션 이벤트·마스크 생성 (`p6a-record-button-v2`)**:
-     - 브리지 `helper/egdesk-screen-recording.mjs`는 `GET /v1/recording`, `POST /v1/recording/{start,stop,report}`를 제공하며, 녹화 시작·종료 시 공유 SSE 이벤트 `{ type: 'recording', state: 'started' | 'stopped', id, startedAtMs, dir }`를 발행한다.
+- **무엇이 바뀌었나** (커밋 `df0d48d1`, `7eee4b06`, `ff7cf5c8`, `dca4c1d3`, `3e632f05`, `a000e70e`, `6372fcbc`):
+  1. **데스크 HUD 녹화 버튼·공유 세션 이벤트·마스크 생성 (`p6a-record-button-v2`, `p6s-a-camera-mic-safety`)**:
+     - 브리지 `helper/egdesk-screen-recording.mjs`는 `GET /v1/recording`, `POST /v1/recording/{start,stop,report}`를 제공하며, 녹화 시작·종료 시 공유 SSE 이벤트 `{ type: 'recording', state: 'started' | 'stopped', id, startedAtMs, dir }`를 발행한다. `'started'` 이벤트에는 `userInitiated: true | false`를 싣고, 실패한 녹화의 `'stopped'` 이벤트에는 `{ saved: false, reason }`을 싣는다(`6372fcbc`).
      - 데스크 HUD(층 3) 상단 바 `#egd-desk-rail`에 `#egd-screen-recording-btn`(`임시 이름(승인 전)`, `EGDeskRecordingHud.sys.mjs`)을 마운트해 시작/중지 토글, 경과 시간(`MM:SS` / `H:MM:SS`), 한국어 동작 안내를 표시하고 창에 `CustomEvent('egdesk-recording-state')`를 발행한다. 플래그가 꺼져 있으면 버튼을 숨기고 네트워크 호출을 하지 않는다.
-     - `EGDeskRecordingMask.sys.mjs`(`임시 이름(승인 전)`)는 `EGDeskScreenRecorder.sys.mjs`의 `cardCoverBoxes`를 재사용해 브라우저 카드(`screenshotMask` 응답 실패·인증/사생활·줌·크기 불일치 시 카드 전체 덮음)와 크롬 민감 입력(`input[type="password"]`, `[data-sensitive]`, `[data-private]`)을 디스플레이 포인트 좌표로 변환해 `locate`의 `initialMask`와 주기 폴링(`100..1000ms`, 기본 `200ms` @ 5fps)으로 브리지 -> 네이티브 녹화기 stdin에 전달한다. 좌표/배율 오차(`> 0.05`)·박스 상한(`200`개) 초과·오류 시 화면 전체 덮기(`32768pt` 폴백)로 fail-closed 동작한다.
-  2. **녹화 중 원형 카메라 HUD 및 마이크 오디오 캡처 (`p6b-camera`)**:
-     - 네이티브 녹화기 `helper-native/screen-recorder/main.swift`에 `--mic on|off` / `--no-mic` 옵션과 AVFoundation 마이크 캡처(AAC 모노 44.1kHz 128kbps, `CMSyncConvertTime` 호스트 시계 정렬)를 추가했다. 권한 거부·장치 부재 시 오류로 중단하지 않고 영상만 녹화한다.
-     - `EGDeskRecordingCamera.sys.mjs`(`임시 이름(승인 전)`)는 녹화 시작 시 `getUserMedia({ video: { ideal: 320x320, facingMode: 'user' }, audio: false })`로 층 3 우측 하단에 드래그 가능한 `148px` 원형 카메라 `#egd-recording-camera-hud`(`임시 이름(승인 전)`)를 표시하고, 중지·숨김·트랙 종료·창 언로드 시 모든 미디어 트랙을 즉시 정지한다.
+     - **사람 버튼 시작 일회용 값 검증 (`p6s-a-camera-mic-safety`, 커밋 `6372fcbc`)**: 녹화 버튼을 누를 때 `EGDeskRecordingHud.sys.mjs`가 크롬에서 암호학적 무작위 일회용 값(`pendingNonce`, 48자 hex, `임시 이름(승인 전)`)을 만들어 `POST /v1/recording/start`에 `{ initiator: 'user', nonce }`로 보내고, 이 창의 `located`(또는 `started`) 보고(`POST /v1/recording/report`)에 `userNonce`(`임시 이름(승인 전)`)로 싣는다. 브리지는 요청의 `initiator === 'user'` + `nonce`와 창의 `userNonce`가 일치할 때만(`confirmUserStart`, 1회 확인 후 즉시 폐기, 응답·세션 이벤트·사이드카 미노출) `userInitiated: true`로 확정한다. 에이전트나 로컬 HTTP 호출로 시작한 녹화는 `userInitiated: false`로 화면만 녹화한다.
+     - **첫 프레임 가림 대기 및 마스크 생성**: `EGDeskRecordingMask.sys.mjs`(`임시 이름(승인 전)`)는 `EGDeskScreenRecorder.sys.mjs`의 `cardCoverBoxes`를 재사용해 브라우저 카드(`screenshotMask` 응답 실패·인증/사생활·줌·크기 불일치 시 카드 전체 덮음)와 크롬 민감 입력(`input[type="password"]`, `[data-sensitive]`, `[data-private]`)을 디스플레이 포인트 좌표로 변환해 `locate`의 `initialMask`와 주기 폴링(`100..1000ms`, 기본 `200ms` @ 5fps)으로 전달한다(`6372fcbc`에서 기본 타이머를 `EGDeskSystemTimer.sys.mjs`의 `setSystemTimeout`/`clearSystemTimeout`으로 교체). `initialMask`가 있으면 브리지가 네이티브 녹화기에 `--hold-until-mask 3000`(`MASK_HOLD_MS = 3000`, `임시 이름(승인 전)`)을 넘기고 프로세스 기동 직후(`started` 대기 전) `pushMask`(`임시 이름(승인 전)`)로 초기 마스크를 stdin에 즉시 보낸다. 네이티브 녹화기 `main.swift`는 첫 마스크 줄이 도착(`maskSeen`)하거나 대기 시간이 지날 때까지 모든 프레임을 전체 검은 상자로 덮는다. 좌표/배율 오차(`> 0.05`)·박스 상한(`200`개) 초과·오류 시 화면 전체 덮기(`32768pt` 폴백)로 fail-closed 동작한다.
+     - **저장 실패 안내 및 브리지 종료/연결 끊김 처리 (`6372fcbc`)**: 실패한 녹화의 `'stopped'` 이벤트(`saved: false`)를 받으면 HUD가 저장 완료 문구 대신 `'화면 녹화를 저장하지 못했습니다: <이유>'`를 안내한다(`recorder-exited`/`recorder-killed`/`bridge-closing` 매핑). `codex-bridge-server.mjs`의 `shutdown()`은 `await screenRecording.closing()`을 대기(상한 `closingCapMs = 8000ms`, 시간 초과 시 사이드카 실패 기록 + `{ saved: false, reason: 'bridge-closing' }` 정지 이벤트 발행)하고, 브리지 SSE 연결이 끊기면 `eg-desk-surface.uc.js`가 `recordingCameraController.onBridgeDisconnected()`와 `screenRecordingHud.onBridgeDisconnected()`를 호출해 카메라·녹화 표시·타이머를 즉시 정지시키고 재연결 시 브리지 상태를 재동기한다.
+  2. **녹화 중 원형 카메라 HUD 및 마이크 오디오 캡처 (`p6b-camera`, `p6s-a-camera-mic-safety`)**:
+     - 네이티브 녹화기 `helper-native/screen-recorder/main.swift`에 `--mic on|off` / `--no-mic` 옵션과 AVFoundation 마이크 캡처(AAC 모노 44.1kHz 128kbps, `CMSyncConvertTime` 호스트 시계 정렬)를 추가했다. `6372fcbc`에서 **마이크 기본값을 꺼짐(`off`)**으로 바꾸고 `AVCaptureDevice.requestAccess(for: .audio)` 호출을 제거해 macOS 권한 팝업을 띄우지 않고 현재 `authorizationStatus`만 조회한다. 브리지 `recorderArgs`(`임시 이름(승인 전)`)는 항상 `--mic on`(오직 `userInitiated === true`) 또는 `--mic off`를 명시적으로 전달해 환경변수가 에이전트/HTTP 녹화에서 마이크를 켜지 못하게 막는다. 권한 미결정·거부·장치 부재 시 영상만 녹화하고 `audio` 이벤트·`started.mic`로 상태를 알리며, HUD는 `'마이크를 쓸 수 없어 소리 없이 녹화합니다'`를 안내한다.
+     - `EGDeskRecordingCamera.sys.mjs`(`임시 이름(승인 전)`)는 브리지 `userInitiated === true`와 이 창의 버튼 시작 확인(`confirmUserStart`)이 모두 참인 녹화에서만 `getUserMedia({ video: { ideal: 320x320, facingMode: 'user' }, audio: false })`로 층 3 우측 하단에 드래그 가능한 `148px` 원형 카메라 `#egd-recording-camera-hud`(`임시 이름(승인 전)`)를 표시한다(아니면 `reason: 'not-user-initiated'`). `'started'` 외 모든 상태값은 정지로 처리하며, 중지·브리지 연결 끊김·트랙 종료·`unload`/`pagehide` 시 모든 미디어 트랙을 즉시 정지한다. `×` 버튼은 설정 pref를 영구히 끄지 않고 이번 녹화 세션에서만 끄는 `hideForSession()`으로 동작하며, `:root.egd-design-virtual` 룩이 꺼져도 깨지지 않도록 구조 스타일(`applyStructuralStyle`)을 직접 적용하고 `EGD-DESIGN-V9-RECCAM`의 `:is(:hover, :focus-within)` 선택자 문법을 수정했다(`6372fcbc`).
   3. **녹화 동기화 단계 타임라인 및 안전 경화 (`p6c-step-timeline`, `p6s-b-timeline`)**:
      - 5개 원천(`browser`, `terminal`, `agent`, `file`, `desk`)의 사건을 `<dir>/<id>.timeline.jsonl` 한 파일에 JSONL(`{ tMs, wallMs, source, cardId, stepId?, kind, data }`)로 기록한다. 단일 기록자(single writer)는 브리지(`helper/egdesk-recording-timeline.mjs`)이며, 크롬(`EGDeskRecordingTimeline.sys.mjs`)은 로컬 파일에 쓰지 않고 `POST /v1/recording/timeline/events`(최대 `256KB`, 배치당 최대 `200`건)로 전송한다.
      - 녹화 세션과 독립된 시작 버튼은 없으며, `status`(우선) 또는 `state`가 `'started'`일 때만 시작하고 그 외 모든 값(`stopped`, `recording`, `failed`, 미상 등)은 중지한다(`p6s-b-timeline`).
@@ -863,18 +885,19 @@ The model is aligned only if:
      - 프라이버시/살균(`EGDeskRecordingTimelineCore.sys.mjs`): URL은 `origin + 마스킹된 path`만 남기고 쿼리·프래그먼트·사용자정보를 전량 제거하며, 헤더는 6개 안전 메타데이터 헤더만 허용, 금지 키 24종(`body`, `cookies`, `authorization`, `password`, `otp`, `fieldvalue` 등) 제거, PEM/JWT/API 키/고엔트로피 토큰 치환, 민감 입력 필드 키·라벨 마스킹 및 일반 문자 키 `[key]` 치환을 적용한다. **터미널 출력은 본문 텍스트를 기록하지 않고 `{ sessionId, bytes, lines }` 수치만 기록한다(`p6s-b-timeline`).**
 - **켜고 끄는 플래그와 기본값**:
   - `EGDESK_SCREEN_RECORDING`(`임시 이름(승인 전)`, 브리지 env): **기본 꺼짐(`off`)**, 정확히 `'on'`일 때만 `/v1/recording*` 라우트와 `/v1/state` capability `screenRecording: true` 활성화.
-  - `EGDESK_RECORDING_MIC`(`임시 이름(승인 전)`, 네이티브 녹화기 env) / `--mic` / `--no-mic`: **기본 켜짐(`on`)**, `'off'` 또는 `--no-mic`으로 끈다(실제 녹화 자체는 `EGDESK_SCREEN_RECORDING=on`이 필요).
-  - `egdesk.recording.camera` pref(`임시 이름(승인 전)`): **기본 켜짐(`true`)**, `false`/`0`/`'off'`/`'false'`/`'no'`로 끈다(녹화 시작 이벤트가 있을 때만 표시).
+  - `EGDESK_RECORDING_MIC`(`임시 이름(승인 전)`, 네이티브 녹화기 env) / `--mic on|off` / `--no-mic`: **기본 꺼짐(`off`)**, 네이티브 도구 단독 실행 시 `EGDESK_RECORDING_MIC=on` 또는 `--mic on`일 때만 켠다(`6372fcbc`). 브리지 경유 실행에서는 브리지가 항상 `--mic on`(오직 사람이 버튼으로 시작한 `userInitiated === true`) 또는 `--mic off`를 명시적으로 전달한다.
+  - `--hold-until-mask <ms>`(`임시 이름(승인 전)`, 네이티브 녹화기 CLI, 범위 `0..60000`): CLI **기본값 `0`**, 브리지가 `initialMask`를 함께 넘길 때는 `MASK_HOLD_MS = 3000`을 전달한다.
+  - `egdesk.recording.camera` pref(`임시 이름(승인 전)`): **기본 켜짐(`true`)**, `false`/`0`/`'off'`/`'false'`/`'no'`로 끈다(단, 사람이 버튼으로 시작한 녹화의 `started` + `userInitiated: true`에서만 켜진다).
   - `EGDESK_RECORDING_TIMELINE`(`임시 이름(승인 전)`, 브리지/크롬 env) 및 `egdesk.recordingTimeline` pref(`임시 이름(승인 전)`): **기본 꺼짐(`off`)**. `EGDESK_SCREEN_RECORDING=on`과 함께 켜져야만 동작하며, 마스터 플래그가 꺼져 있으면 무조건 비활성(프록시 미생성, 리스너 미등록).
 - **관련 모듈·시험 파일**:
   - 모듈: `helper/egdesk-screen-recording.mjs`, `helper-native/screen-recorder/main.swift`, `overlay/resources/EGDeskRecordingHud.sys.mjs`, `overlay/resources/EGDeskRecordingMask.sys.mjs`, `overlay/resources/EGDeskRecordingCamera.sys.mjs`, `overlay/resources/EGDeskRecordingTimelineCore.sys.mjs`, `overlay/resources/EGDeskRecordingTimeline.sys.mjs`, `overlay/resources/EGDeskRecordingTimelineParent.sys.mjs`, `overlay/resources/EGDeskRecordingTimelineChild.sys.mjs`, `helper/egdesk-recording-timeline.mjs`, `helper/codex-bridge-server.mjs`, `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-RECBUTTON`, `EGD-DESIGN-V9-RECCAM`, 모두 `임시 이름(승인 전)`).
-  - 시험: `helper/egdesk-screen-recording-p6a.test.mjs`, `scripts/egdesk-recording-p6a.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/build-screen-recorder.test.mjs`, `helper/egdesk-recording-timeline.test.mjs`, `helper/egdesk-recording-timeline-safety.test.mjs`.
+  - 시험: `helper/egdesk-screen-recording-p6a.test.mjs`, `helper/egdesk-recording-safety.test.mjs`, `scripts/egdesk-recording-p6a.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/egdesk-recording-camera-safety.test.mjs`, `scripts/build-screen-recorder.test.mjs`, `helper/egdesk-recording-timeline.test.mjs`, `helper/egdesk-recording-timeline-safety.test.mjs`.
 - **알려진 한계**:
   - 브리지가 `/v1/state` `capabilities`에 `recordingTimeline: true`를 아직 내보내지 않으므로 크롬 측 타임라인을 켜려면 `EGDESK_SCREEN_RECORDING=on`과 함께 환경변수 `EGDESK_RECORDING_TIMELINE=on` 또는 pref `egdesk.recordingTimeline`을 직접 설정해야 한다.
   - 크롬 측 타임라인은 브리지 세션 미오픈(`409`) 또는 통신 오류 시 메모리에 최대 `400`건 / `10초`(`PENDING_MAX_ENTRIES`, `PENDING_MAX_AGE_MS`)만 대기한 뒤 버리며, 로컬 파일 폴백 저장은 하지 않는다.
   - 파일 HTTP 감시(`observeFileHttp`)는 항상 `cardId: null`로 기록하며, `EGDeskRecordingTimelineChild`는 `allFrames: false`로 브라우저 카드 최상위 문서에만 붙는다.
-  - `egdesk-screen-recording.mjs`는 `maskRevisions`가 비어 있을 때 사이드카 `maskNote`에 옛 안내 문구가 남아 있고, 네이티브 녹화기 실행 시 `--mic`/`--no-mic` 인자를 직접 넘기지 않아 환경변수 `EGDESK_RECORDING_MIC` 기본값(켜짐)을 따른다. 창이나 브리지가 닫히면 녹화가 종료된다.
+  - `egdesk-screen-recording.mjs`는 `maskRevisions`가 비어 있을 때 사이드카 `maskNote`에 옛 안내 문구가 남아 있다. 네이티브 녹화기 마이크 권한이 미결정(`notDetermined`)이면 권한 팝업을 띄우지 않으므로 소리 없이 영상만 녹화된다.
   - 터미널 출력 텍스트 캡처는 이번 라운드에서 제외되었다(바이트·줄 수만 기록).
 - **대표님 결정 대기 항목**:
-  - `EGDESK_SCREEN_RECORDING`, `EGDESK_RECORDING_TIMELINE`, `EGDESK_RECORDING_MIC`, `egdesk.recording.camera`, `egdesk.recordingTimeline` 및 모듈/CSS 블록 이름(`임시 이름(승인 전)`)의 최종 명칭 및 기본 켜짐 전환 여부.
-  - 녹화 버튼 배치 위치(`#egd-desk-rail`)와 기본 마이크·카메라 켜짐 정책 확인.
+  - `EGDESK_SCREEN_RECORDING`, `EGDESK_RECORDING_TIMELINE`, `EGDESK_RECORDING_MIC`, `--hold-until-mask`, `egdesk.recording.camera`, `egdesk.recordingTimeline` 및 모듈/CSS 블록 이름(`임시 이름(승인 전)`)의 최종 명칭 및 기본 켜짐 전환 여부.
+  - 녹화 버튼 배치 위치(`#egd-desk-rail`)와 사람 시작 녹화 한정 마이크·카메라 정책 확인.
