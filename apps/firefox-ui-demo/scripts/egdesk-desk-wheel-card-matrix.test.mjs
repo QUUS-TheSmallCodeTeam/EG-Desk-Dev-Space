@@ -686,3 +686,294 @@ test('12. pref off restores the Desk scrollbars (root class bridge, runtime obse
   }
   assert.equal(badNegStrip.length, 0, `negative control (SBPREF block stripped):\n${mismatchReport(badNegStrip)}`);
 });
+
+// Lane SIDEDOCKWHEEL (임시 이름: egdesk.sideDockWheel, 기본 꺼짐):
+// 플래그가 꺼져 있을 때는 위 1~12 행이 고정한 기존 계약 그대로다.
+// 플래그가 켜져 있을 때만 사이드 독의 비활성 카드(본문·머리줄·크롬 바·스택 머리줄) 위 일반 휠이
+// 캔버스를 팬하지 않고 그 카드를 스크롤(또는 스크롤할 곳 없으면 정지)하게 된다.
+test('13. side-dock inactive wheel flag (egdesk.sideDockWheel, default off): when on, plain wheel over Side-Dock card body/header/chrome bar/stack head stays on the card without panning', async () => {
+  // 13a. Pref parsing (default off; JSON and raw string values) + runtime observer + boot wiring.
+  const card0 = M.buildCard('egd-memo-card', 'c1');
+  const readParsed = (sideDockWheelPref) => M.makeRouter(core, { sideDockWheelPref, state: { activeEntityId: 'c1' }, cards: [card0.root] }).sideDockInactiveWheelOn();
+  const readRaw = (rawSideDockWheelPref) => M.makeRouter(core, { rawSideDockWheelPref, state: { activeEntityId: 'c1' }, cards: [card0.root] }).sideDockInactiveWheelOn();
+  for (const off of ['', null, undefined, 'off', '0', 'false', false, 'anything']) {
+    assert.equal(readParsed(off), false, `parsed pref ${JSON.stringify(off)} must stay off`);
+  }
+  for (const on of ['on', 'ON', '1', 'true', true]) {
+    assert.equal(readParsed(on), true, `parsed pref ${JSON.stringify(on)} must turn on`);
+  }
+  assert.equal(readRaw(null), false, 'unset pref defaults to off');
+  for (const off of [JSON.stringify('off'), JSON.stringify('0'), JSON.stringify('false'), JSON.stringify(false), 'off', '0', 'false', 'corrupt']) {
+    assert.equal(readRaw(off), false, `raw pref ${JSON.stringify(off)} must stay off`);
+  }
+  for (const on of [JSON.stringify('on'), JSON.stringify('1'), JSON.stringify('true'), JSON.stringify(true), 'on', '1', 'true']) {
+    assert.equal(readRaw(on), true, `raw pref ${JSON.stringify(on)} must turn on`);
+  }
+
+  // Runtime pref observer invalidates 1500ms cache immediately and detaches on unload.
+  let rawSdVal = null;
+  let clock = 0;
+  let registeredObs = null;
+  let removedObs = null;
+  let unloadFn = null;
+  const readPrefFn = M.compileInEnv('', `${core.readPref}\nreturn readSurfacePref;`, {
+    servicesRef: () => ({ prefs: { getStringPref: (_k, fb) => (rawSdVal === null ? fb : rawSdVal) } }),
+  });
+  const obsBridge = M.compileInEnv('', [
+    core.sideDockWheel,
+    'let sideDockWheelPrefObserver = null;',
+    core.sideDockObserver,
+    'return { sideDockInactiveWheelOn, installSideDockWheelPrefObserver };',
+  ].join('\n'), {
+    performance: { now: () => (clock += 10) },
+    readSurfacePref: readPrefFn,
+    window: { addEventListener: (name, fn) => { if (name === 'unload') unloadFn = fn; } },
+    servicesRef: () => ({
+      prefs: {
+        getStringPref: (_k, fb) => (rawSdVal === null ? fb : rawSdVal),
+        addObserver: (key, obs) => { if (key === 'egdesk.sideDockWheel') registeredObs = obs; },
+        removeObserver: (key, obs) => { if (key === 'egdesk.sideDockWheel') removedObs = obs; },
+      },
+    }),
+  });
+  assert.match(src, /installSideDockWheelPrefObserver\(\);/, 'boot wires the side-dock wheel pref observer');
+  obsBridge.installSideDockWheelPrefObserver();
+  assert.equal(obsBridge.sideDockInactiveWheelOn(), false, 'default off on boot');
+  assert.ok(registeredObs, 'pref observer attached on egdesk.sideDockWheel');
+  rawSdVal = JSON.stringify('on');
+  registeredObs.observe(null, 'nsPref:changed', 'egdesk.sideDockWheel');
+  assert.equal(obsBridge.sideDockInactiveWheelOn(), true, 'runtime change to "on" reflects immediately inside cache window');
+  rawSdVal = 'off';
+  registeredObs.observe(null, 'nsPref:changed', 'egdesk.sideDockWheel');
+  assert.equal(obsBridge.sideDockInactiveWheelOn(), false, 'runtime change to "off" reflects immediately');
+  assert.ok(typeof unloadFn === 'function', 'unload cleanup registered');
+  unloadFn();
+  assert.equal(removedObs, registeredObs, 'unload detaches side-dock wheel pref observer');
+
+  // 13b. Document router matrix with egdesk.sideDockWheel="on": every card kind x (desk, side-dock) x unified x active x mods x target.
+  const routerRows = [];
+  let routerCases = 0;
+  for (const { rootClass } of roots) {
+    for (const mode of ['desk', 'side-dock']) {
+      for (const pref of ['', 'off']) {
+        for (const active of [true, false]) {
+          for (const mods of [{}, { ctrl: true }, { meta: true }]) {
+            for (const where of ['content', 'header', 'chrome-title', 'chrome-button', 'stack-head']) {
+              if (where === 'stack-head' && mode !== 'side-dock') continue;
+              const card = M.buildCard(rootClass, 'card');
+              const other = M.buildCard('egd-memo-card', 'other');
+              M.classesFor(mode).forEach(c => card.root.classList.add(c));
+              let target;
+              let extraEnv = {};
+              if (where === 'content') {
+                target = card.content;
+              } else if (where === 'header') {
+                target = card.header;
+              } else if (where === 'chrome-title' || where === 'chrome-button') {
+                const chrome = M.buildChromeBar('card');
+                target = where === 'chrome-title' ? chrome.title : chrome.button;
+                extraEnv = { cardChromeLayerOn: () => true, cardChromeLayerModule: ChromeLayer };
+              } else {
+                const stack = M.buildSideDockStackItem(card.root);
+                target = stack.title;
+              }
+              const r = M.makeRouter(core, {
+                pref,
+                sideDockWheelPref: 'on',
+                state: { activeEntityId: active ? 'card' : 'other', ...M.stateFor(mode, card.root, other.root) },
+                cards: [card.root, other.root],
+                env: extraEnv,
+              });
+              const got = observe(r.routeCanvasWheel(M.wheelEvent(target, mods)), r.calls);
+              const want = M.expectedWheel({
+                mode,
+                unified: pref !== 'off',
+                active,
+                mods,
+                onBody: where === 'content',
+                ontologyStage: rootClass === 'egd-ontology-card' && where === 'content',
+                sideDockWheel: true,
+              });
+              routerCases++;
+              if (got !== want) {
+                routerRows.push(`${rootClass} ${mode} unified=${pref || 'default'} ${active ? 'active' : 'inactive'} ${Object.keys(mods)[0] || 'plain'} ${where}: got ${got}, want ${want}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(routerCases >= roots.length * (4 + 5) * 2 * 2 * 3, 'full side-dock flag-on router matrix ran');
+  assert.equal(routerRows.length, 0, `\n${mismatchReport(routerRows)}`);
+
+  // 13c. Explicit non-oracle checks (flag ON vs OFF, dataset.sideDockPinned, agent-leased, chrome layer off, unified off).
+  const explicit = [];
+  for (const { rootClass } of roots) {
+    for (const where of ['content', 'header', 'chrome-title', 'stack-head']) {
+      if (rootClass === 'egd-ontology-card' && where === 'content') continue;
+      for (const sdOn of [false, true]) {
+        const card = M.buildCard(rootClass, 'card');
+        const other = M.buildCard('egd-memo-card', 'other');
+        card.root.classList.add('egd-side-dock-card');
+        const chrome = M.buildChromeBar('card');
+        const stack = M.buildSideDockStackItem(card.root);
+        const target = where === 'content' ? card.content : where === 'header' ? card.header : where === 'chrome-title' ? chrome.title : stack.head;
+        const r = M.makeRouter(core, {
+          sideDockWheelPref: sdOn ? 'on' : '',
+          state: { activeEntityId: 'other', cardFullscreen: null },
+          cards: [card.root, other.root],
+          env: { cardChromeLayerOn: () => true, cardChromeLayerModule: ChromeLayer },
+        });
+        const got = observe(r.routeCanvasWheel(M.wheelEvent(target)), r.calls);
+        const want = sdOn ? 'native' : 'pan';
+        if (got !== want || (sdOn ? r.calls.pan !== 0 : r.calls.pan !== 1)) {
+          explicit.push(`${rootClass} side-dock inactive ${where} flag=${sdOn ? 'on' : 'off'}: got ${got} (pan=${r.calls.pan}), want ${want}`);
+        }
+      }
+    }
+  }
+  // Agent-leased, unified off, chrome layer off, dataset.sideDockPinned without class, and Desk card with flag on.
+  {
+    const leased = M.buildCard('egd-result-card', 'card');
+    leased.root.classList.add('egd-side-dock-card');
+    leased.root.dataset.egdCardLease = 'agent';
+    const stack = M.buildSideDockStackItem(leased.root);
+    const r = M.makeRouter(core, { sideDockWheelPref: 'on', state: { activeEntityId: 'other', cardFullscreen: null }, cards: [leased.root] });
+    if (observe(r.routeCanvasWheel(M.wheelEvent(leased.content)), r.calls) !== 'pan') explicit.push('leased side-dock body must still pan');
+    if (observe(r.routeCanvasWheel(M.wheelEvent(stack.head)), r.calls) !== 'pan') explicit.push('leased side-dock stack-head must still pan');
+
+    const chromeOffCard = M.buildCard('egd-result-card', 'card');
+    chromeOffCard.root.classList.add('egd-side-dock-card');
+    const chrome = M.buildChromeBar('card');
+    const rOff = M.makeRouter(core, {
+      sideDockWheelPref: 'on',
+      state: { activeEntityId: 'other', cardFullscreen: null },
+      cards: [chromeOffCard.root],
+      env: { cardChromeLayerOn: () => false, cardChromeLayerModule: ChromeLayer },
+    });
+    if (observe(rOff.routeCanvasWheel(M.wheelEvent(chrome.title)), rOff.calls) !== 'pan') explicit.push('chrome bar with chrome layer off must still pan');
+
+    const pinnedByData = M.buildCard('egd-memo-card', 'card');
+    pinnedByData.root.dataset.sideDockPinned = 'true';
+    const rPin = M.makeRouter(core, { sideDockWheelPref: 'on', state: { activeEntityId: 'other', cardFullscreen: null }, cards: [pinnedByData.root] });
+    if (observe(rPin.routeCanvasWheel(M.wheelEvent(pinnedByData.content)), rPin.calls) !== 'native') explicit.push('dataset.sideDockPinned="true" card must scroll when flag on');
+
+    const deskCard = M.buildCard('egd-memo-card', 'desk1');
+    const rDesk = M.makeRouter(core, { sideDockWheelPref: 'on', state: { activeEntityId: 'desk1', cardFullscreen: null }, cards: [deskCard.root] });
+    if (observe(rDesk.routeCanvasWheel(M.wheelEvent(deskCard.content)), rDesk.calls) !== 'pan') explicit.push('Desk card must still pan when sideDockWheel flag is on');
+  }
+  assert.equal(explicit.length, 0, `\n${mismatchReport(explicit)}`);
+
+  // 13d. Own wheel listeners (Chat, Browser) with egdesk.sideDockWheel="on".
+  const ownRows = [];
+  const handlers = core.cardHandlers.map(text => ({ text, kind: /xulBrowser/.test(text) ? 'egd-browser-card' : 'egd-chat-card' }));
+  for (const { text, kind } of handlers) {
+    for (const pref of ['', 'off']) {
+      for (const active of [true, false]) {
+        for (const mods of [{}, { ctrl: true }, { meta: true }]) {
+          for (const where of ['body', 'header']) {
+            for (const leased of kind === 'egd-browser-card' ? [false, true] : [false]) {
+              const card = M.buildCard(kind, 'card');
+              card.root.classList.add('egd-side-dock-card');
+              if (leased) card.root.dataset.egdCardLease = 'agent';
+              const { handler, calls } = M.makeCardHandler(text, {
+                core, pref, sideDockWheelPref: 'on', card: card.root, body: card.body, wrap: card.wrap, page: card.page,
+                state: { activeEntityId: active ? 'card' : 'other', cardFullscreen: null },
+              });
+              const ev = M.wheelEvent(where === 'body' ? card.content : card.header, mods);
+              handler(ev);
+              const got = (mods.ctrl || mods.meta) ? (calls.pan || ev.defaultPrevented ? 'consumed' : 'defer')
+                : (calls.pan && ev.defaultPrevented ? 'pan' : (!calls.pan && !ev.defaultPrevented ? 'native' : 'half'));
+              const wantRaw = M.expectedWheel({ mode: 'side-dock', unified: pref !== 'off', active, mods: {}, onBody: where === 'body', leased, sideDockWheel: true });
+              const want = (mods.ctrl || mods.meta) ? 'defer' : wantRaw;
+              if (got !== want) ownRows.push(`${kind} side-dock unified=${pref || 'default'} ${active ? 'active' : 'inactive'} ${Object.keys(mods)[0] || 'plain'} ${where}${leased ? ' leased' : ''}: got ${got}, want ${want}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(ownRows.length, 0, `\n${mismatchReport(ownRows)}`);
+
+  // 13e. Browser card capture shield (.egd-card-body-capture) on an inactive Side-Dock Browser card:
+  // flag OFF pans canvas; flag ON drives browser scroll without panning (and respects lease, unified off, ctrl/meta, no double-fire).
+  {
+    const browserHandlerText = handlers.find(h => h.kind === 'egd-browser-card').text;
+    const runCapture = ({ sdOn = true, pref = '', leased = false, mods = {}, deltaY = 120, deltaMode = 0, onCaptureTarget = true }) => {
+      const card = M.buildCard('egd-browser-card', 'b1');
+      card.root.classList.add('egd-side-dock-card');
+      if (leased) card.root.dataset.egdCardLease = 'agent';
+      const driven = [];
+      const { handler, calls } = M.makeCardHandler(browserHandlerText, {
+        core, pref, sideDockWheelPref: sdOn ? 'on' : '',
+        card: card.root, body: card.body, wrap: card.wrap, page: card.page, bodyCapture: card.capture,
+        state: { activeEntityId: 'other', cardFullscreen: null },
+        env: { driveBrowserCardScroll: (c, payload) => driven.push({ cardId: c.id, ...payload }) },
+      });
+      const ev = M.wheelEvent(card.capture, mods);
+      ev.deltaY = deltaY;
+      ev.deltaMode = deltaMode;
+      ev.currentTarget = onCaptureTarget ? card.capture : card.body;
+      handler(ev);
+      return { calls, driven, ev };
+    };
+    const offRes = runCapture({ sdOn: false });
+    assert.equal(offRes.calls.pan, 1, 'flag off over bodyCapture pans canvas');
+    assert.equal(offRes.driven.length, 0, 'flag off over bodyCapture does not drive browser scroll');
+
+    const onPixel = runCapture({ sdOn: true, deltaY: 120, deltaMode: 0 });
+    assert.equal(onPixel.calls.pan, 0, 'flag on over bodyCapture does not pan canvas');
+    assert.deepEqual(onPixel.driven, [{ cardId: 'b1', mode: 'by', value: 120 }], 'flag on forwards pixel deltaY to browser scroll channel');
+    assert.equal(onPixel.ev.defaultPrevented, true, 'flag on prevents outer chrome scroll after forwarding');
+
+    const onLine = runCapture({ sdOn: true, deltaY: 3, deltaMode: 1 });
+    assert.deepEqual(onLine.driven, [{ cardId: 'b1', mode: 'by', value: 60 }], 'flag on converts DOM_DELTA_LINE to px');
+
+    const onCapturePhase = runCapture({ sdOn: true, onCaptureTarget: false });
+    assert.equal(onCapturePhase.calls.pan, 0, 'capture phase on card/body does not pan');
+    assert.equal(onCapturePhase.driven.length, 0, 'capture phase on card/body does not double-fire scroll');
+
+    const onLeased = runCapture({ sdOn: true, leased: true });
+    assert.equal(onLeased.calls.pan, 1, 'agent-leased browser card over bodyCapture still pans');
+    assert.equal(onLeased.driven.length, 0);
+
+    const onUnifiedOff = runCapture({ sdOn: true, pref: 'off' });
+    assert.equal(onUnifiedOff.calls.pan, 1, 'unified wheel off over bodyCapture still pans');
+    assert.equal(onUnifiedOff.driven.length, 0);
+
+    const onCtrl = runCapture({ sdOn: true, mods: { ctrl: true } });
+    assert.equal(onCtrl.calls.pan, 0, 'ctrl+wheel defers to document zoom');
+    assert.equal(onCtrl.driven.length, 0);
+    assert.equal(Boolean(onCtrl.ev.defaultPrevented), false);
+  }
+
+  // 13f. Terminal iframe wheel & Browser page wheel lock (D3 all-frames) in Side-Dock with flag ON.
+  {
+    const term = M.buildCard('egd-terminal-card', 't1');
+    term.root.classList.add('egd-side-dock-card');
+    const rTermOff = M.makeRouter(core, { sideDockWheelPref: '', state: { activeEntityId: 'other', cardFullscreen: null }, cards: [term.root] });
+    assert.equal(observe(rTermOff.routeCanvasWheel(M.wheelEvent(term.content)), rTermOff.calls), 'pan', 'terminal side-dock inactive pans when flag off');
+    const rTermOn = M.makeRouter(core, { sideDockWheelPref: 'on', state: { activeEntityId: 'other', cardFullscreen: null }, cards: [term.root] });
+    assert.equal(observe(rTermOn.routeCanvasWheel(M.wheelEvent(term.content)), rTermOn.calls), 'native', 'terminal side-dock inactive scrolls when flag on');
+
+    const browserCard = M.buildCard('egd-browser-card', 'b2');
+    browserCard.root.classList.add('egd-side-dock-card');
+    browserCard.root.isConnected = true;
+    const sent = [];
+    const actor = { sendAsyncMessage: (name, data) => sent.push({ name, ...data }), sendQuery: async (name, data) => { sent.push({ name, ...data }); return {}; } };
+    const frames = { setBrowserWheelLock: (_b, locked) => { sent.push({ name: 'EGDeskCardScroll:SetWheelLock', locked, via: 'all-frames' }); return { ok: true }; } };
+    const router = M.makeRouter(core, { sideDockWheelPref: 'on', state: { activeEntityId: 'other', cardFullscreen: null }, cards: [browserCard.root] });
+    const lock = M.compileInEnv('', `${core.browserLock.sync}\n${core.browserLock.query}\nreturn { syncBrowserCardWheelLock, queryBrowserCardScroll };`, {
+      getCardScrollActor: () => actor,
+      ensureCardScrollActor: () => true,
+      ChromeUtils: { importESModule: () => frames },
+      deskCanvasWheelUnifiedOn: router.deskCanvasWheelUnifiedOn,
+      isCardInFocusOrSideDock: router.isCardInFocusOrSideDock,
+    });
+    lock.syncBrowserCardWheelLock(browserCard.root);
+    await lock.queryBrowserCardScroll(browserCard.root);
+    assert.equal(sent.find(s => s.name === 'EGDeskCardScroll:SetWheelLock')?.locked, false, 'Side-Dock Browser page lock remains unlocked with flag on');
+    assert.equal(sent.find(s => s.name === 'EGDeskCardScroll:Metrics')?.hideNativeScrollbar, false, 'Side-Dock Browser scrollbar remains visible with flag on');
+  }
+});
