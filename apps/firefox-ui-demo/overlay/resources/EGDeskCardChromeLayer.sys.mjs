@@ -35,6 +35,12 @@ export const CARD_CHROME_LAYER_LOOK_CLASS = 'egd-design-virtual';
 export const CARD_CHROME_OCCLUSION_OUTSET_PX = 16;
 // 임시 이름 (Lane P1F-d, R2-H1): 항목에 남기는 가려짐 표시 속성(값 '0' | '1'). 화면 문구가 아니라 시험·진단용.
 export const CARD_CHROME_OCCLUDED_ATTR = 'data-chrome-occluded';
+// 임시 이름 (Lane N4FIX, 재감사 N-4): 크롬 층이 켜져 옛 제목 줄이 숨겨지는 동안, 그 줄에만 있던 기존 요소를 그대로 옮겨 보이게 한다(새 요소·새 문구 없음).
+//   크롬 바 제목 오른쪽(창 단추 앞)으로: 옛 제목 줄의 직계 자식인 보드 이름표·보드 메뉴.
+//   카드 머리 안, 숨긴 옛 제목 줄 바로 뒤(카드 본문 위쪽 줄, 층 1)로: 옛 제목 줄 안의 온톨로지 렌즈.
+// 층이 꺼지거나 카드가 크롬 대상에서 빠지면 원래 부모의 원래 자리로 되돌린다.
+export const CARD_CHROME_BAR_RELOCATE_CLASSES = Object.freeze(['egd-desk-window-board', 'egd-desk-window-board-menu']);
+export const CARD_CHROME_HEAD_ROW_RELOCATE_CLASSES = Object.freeze(['egd-ontology-header-lens']);
 
 export const CARD_CHROME_RESIZE_SPECS = Object.freeze([
   Object.freeze({ name: 'n', cls: 'egd-card-chrome-resize-n', edges: Object.freeze({ top: true }) }),
@@ -587,6 +593,88 @@ function makeFallbackIcon(doc, name, className = 'egd-ui-icon') {
   return span;
 }
 
+const childElementsOf = (node) => Array.from(node?.children || []);
+const hasAnyClass = (node, classes) => classes.some(name => node?.classList?.contains?.(name));
+
+// 임시 이름 (Lane N4FIX): 크롬 층이 숨기는 카드의 옛 제목 줄. 채팅: > .egd-chat-card-head > .egd-chat-card-header,
+// 창 껍데기 카드: > .egd-card-header > .egd-desk-window-titlebar. 직계 자식만 따라가서 본문 안의 같은 class 는 보지 않는다.
+export function findLegacyTitleRow(card) {
+  for (const head of childElementsOf(card)) {
+    if (head?.classList?.contains?.('egd-chat-card-head')) {
+      const row = childElementsOf(head).find(n => n?.classList?.contains?.('egd-chat-card-header'));
+      if (row) return { head, row, shell: 'chat' };
+    }
+    if (head?.classList?.contains?.('egd-card-header')) {
+      const row = childElementsOf(head).find(n => n?.classList?.contains?.('egd-desk-window-titlebar'));
+      if (row) return { head, row, shell: 'window' };
+    }
+  }
+  return null;
+}
+
+// 임시 이름 (Lane N4FIX): 옛 제목 줄에서 꺼낼 기존 요소 목록(문서 순서). where 'bar' = 크롬 바, 'head' = 카드 머리(옛 제목 줄 바로 뒤).
+export function planLegacyTitleRowRelocations(card) {
+  const found = findLegacyTitleRow(card);
+  if (!found) return [];
+  const plan = [];
+  for (const node of childElementsOf(found.row)) {
+    if (hasAnyClass(node, CARD_CHROME_BAR_RELOCATE_CLASSES)) plan.push({ node, where: 'bar', head: found.head, row: found.row });
+  }
+  if (found.shell === 'window') {
+    // 렌즈는 제목 줄의 이름 상자(.egd-desk-window-identity) 바로 아래에 있다. 동기화마다 불리므로 두 단계만 본다.
+    for (const node of childElementsOf(found.row)) {
+      const inside = node?.classList?.contains?.('egd-desk-window-identity') ? childElementsOf(node) : [node];
+      for (const leaf of inside) {
+        if (hasAnyClass(leaf, CARD_CHROME_HEAD_ROW_RELOCATE_CLASSES)) plan.push({ node: leaf, where: 'head', head: found.head, row: found.row });
+      }
+    }
+  }
+  return plan;
+}
+
+// 임시 이름 (Lane N4FIX): 옮겨 둔 요소를 원래 부모의 원래 자리로 되돌린다(뒤에 옮긴 것부터). 원래 다음 형제가 그대로면 그 앞,
+// 아니면 원래 앞 형제 뒤, 둘 다 없으면 부모 끝.
+export function restoreRelocatedNodes(records) {
+  if (!Array.isArray(records)) return 0;
+  let restored = 0;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i];
+    const parent = rec?.parent;
+    if (!rec?.node || !parent || typeof parent.insertBefore !== 'function') continue;
+    try {
+      if (rec.next && rec.next.parentNode === parent) parent.insertBefore(rec.node, rec.next);
+      else if (rec.prev && rec.prev.parentNode === parent) parent.insertBefore(rec.node, rec.prev.nextSibling || null);
+      else parent.insertBefore(rec.node, null);
+      restored += 1;
+    } catch { /* ignore in mock DOMs */ }
+  }
+  records.length = 0;
+  return restored;
+}
+
+// 임시 이름 (Lane N4FIX): 크롬 항목 표. 항목이 표에서 빠지거나(카드 제거·크롬 대상 아님·층 꺼짐) 새 항목으로 바뀌면
+// 그 항목이 옮겨 둔 기존 요소를 되돌린다. 동기화 본문을 고치지 않으려고 표의 set/delete/clear 에서 처리한다.
+class CardChromeEntryMap extends Map {
+  constructor(onDrop) {
+    super();
+    this.onDrop = onDrop;
+  }
+  set(key, value) {
+    const prev = super.get(key);
+    if (prev && prev !== value) this.onDrop?.(prev);
+    return super.set(key, value);
+  }
+  delete(key) {
+    const prev = super.get(key);
+    if (prev) this.onDrop?.(prev);
+    return super.delete(key);
+  }
+  clear() {
+    for (const value of super.values()) this.onDrop?.(value);
+    super.clear();
+  }
+}
+
 export function createCardChromeLayerController({
   window: win,
   document: doc,
@@ -637,7 +725,8 @@ export function createCardChromeLayerController({
   let pendingFullSync = false; // 임시 이름: Lane PERF camera-only vs full metadata sync coalescing
   let pendingCameraSync = false;
   let syncPartner = null; // 임시 이름: Lane PERF coordinated single-rAF read/write partner
-  const entries = new Map(); // cardId -> entry
+  // cardId -> entry. 임시 이름 (Lane N4FIX): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소를 되돌리는 표.
+  const entries = new CardChromeEntryMap((entry) => restoreRelocatedNodes(entry?.relocations));
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const dirtyMetadataIds = new Set(); // cardIds whose header/card attributes mutated
@@ -1001,6 +1090,50 @@ export function createCardChromeLayerController({
     };
   };
 
+  // 임시 이름 (Lane N4FIX): 옛 제목 줄이 실제로 숨겨지는 조건(CSS 와 같음: 층 켜짐, 첫 브라우저 집중 아님, 카드가 층의 직계 자식)에서만 옮긴다.
+  const legacyTitleRowHidden = (card) => Boolean(
+    enabled
+    && !isInitialBrowserFocusActive()
+    && card
+    && (card.parentElement === layer || card.parentNode === layer),
+  );
+  // 임시 이름 (Lane N4FIX): 숨겨진 옛 제목 줄의 보드 이름표·보드 메뉴는 크롬 바 제목 오른쪽으로, 온톨로지 렌즈는 카드 머리의 옛 제목 줄 바로 뒤로 옮긴다.
+  // 같은 요소(같은 누름 처리·같은 문구)를 옮기기만 하므로 화면 스크립트가 이 요소에 쓰는 값(소속 보드·렌즈 문구)은 그대로 보인다.
+  const syncLegacyTitleRowRelocations = (entry, card) => {
+    try {
+      const records = entry.relocations || (entry.relocations = []);
+      if (!legacyTitleRowHidden(card)) {
+        restoreRelocatedNodes(records);
+        return;
+      }
+      // 다른 코드가 옮겨 간 요소는 더 이상 우리 것이 아니다(되돌리지 않고 잊는다).
+      for (let i = records.length - 1; i >= 0; i -= 1) {
+        const rec = records[i];
+        const home = rec.where === 'bar' ? entry.bar : rec.head;
+        if (rec.node?.parentNode !== home) records.splice(i, 1);
+      }
+      for (const step of planLegacyTitleRowRelocations(card)) {
+        if (records.some(rec => rec.node === step.node)) continue;
+        const rec = {
+          node: step.node,
+          where: step.where,
+          head: step.head,
+          parent: step.node.parentNode,
+          next: step.node.nextSibling || null,
+          prev: step.node.previousSibling || null,
+        };
+        if (step.where === 'bar') {
+          entry.bar.insertBefore(step.node, entry.actionsEl);
+        } else {
+          const placed = records.filter(r => r.where === 'head' && r.node.parentNode === step.head);
+          const after = placed.length ? placed[placed.length - 1].node : step.row;
+          step.head.insertBefore(step.node, after?.nextSibling || null);
+        }
+        records.push(rec);
+      }
+    } catch { /* ignore in mock DOMs */ }
+  };
+
   const syncEntryMetadata = (entry, card) => {
     const title = extractCardTitle(card, entry.kind);
     if (entry.cache.title !== title) {
@@ -1030,6 +1163,7 @@ export function createCardChromeLayerController({
         btn.removeAttribute('aria-expanded');
       }
     }
+    syncLegacyTitleRowRelocations(entry, card); // 임시 이름 (Lane N4FIX)
   };
 
   const collectDirectCards = () => (
@@ -1443,6 +1577,35 @@ export function createCardChromeLayerController({
   win?.addEventListener?.('blur', onWindowBlur);
   win?.addEventListener?.('resize', onResize);
 
+  // 임시 이름 (Lane N4FIX): 첫 브라우저 집중(egd-initial-browser-focus) 동안에는 옛 제목 줄이 다시 보이므로, 그 class 가 붙거나 떨어질 때만
+  // 동기화를 예약해 옮겨 둔 요소를 되돌리거나 다시 옮긴다(다른 루트 class 변화에는 아무것도 하지 않는다).
+  // 층이 실제로 켜져 있는 동안에만 붙인다(층이 꺼지면 옮긴 요소가 모두 되돌려지므로 지켜볼 것이 없다). 층 관찰자와 같은 켜짐·꺼짐 시점.
+  let relocationFocusSeen = false;
+  let relocationFocusObserver = null;
+  let relocationFocusObserverActive = false;
+  const connectRelocationFocusObserver = () => {
+    if (destroyed || relocationFocusObserverActive || typeof MutationObserverCtor !== 'function' || !doc.documentElement) return;
+    try {
+      relocationFocusObserver ||= new MutationObserverCtor(() => {
+        const now = isInitialBrowserFocusActive();
+        if (now === relocationFocusSeen) return;
+        relocationFocusSeen = now;
+        scheduleSync();
+      });
+      relocationFocusSeen = isInitialBrowserFocusActive();
+      relocationFocusObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+      relocationFocusObserverActive = true;
+    } catch {
+      relocationFocusObserver = null;
+      relocationFocusObserverActive = false;
+    }
+  };
+  const disconnectRelocationFocusObserver = () => {
+    if (!relocationFocusObserverActive) return;
+    try { relocationFocusObserver?.disconnect(); } catch {}
+    relocationFocusObserverActive = false;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐. isLookOn 을 주지 않으면 룩 게이트 없음(항상 켜짐)으로 본다.
   const lookOn = () => {
     if (typeof isLookOn !== 'function') return true;
@@ -1459,6 +1622,7 @@ export function createCardChromeLayerController({
     if (!enabled) {
       endActivePointerOp(false);
       disconnectLayerObserver();
+      disconnectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
       if (rafId && typeof win?.cancelAnimationFrame === 'function') {
         win.cancelAnimationFrame(rafId);
         rafId = 0;
@@ -1470,6 +1634,7 @@ export function createCardChromeLayerController({
     } else {
       host.hidden = false;
       connectLayerObserver();
+      connectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
       scheduleSync();
     }
     try { onActiveChange?.(enabled); } catch {}
@@ -1496,6 +1661,7 @@ export function createCardChromeLayerController({
     if (destroyed) return;
     destroyed = true;
     syncPartner = null;
+    try { relocationFocusObserver?.disconnect(); } catch {} // 임시 이름 (Lane N4FIX)
     endActivePointerOp(false);
     if (rafId && typeof win?.cancelAnimationFrame === 'function') {
       win.cancelAnimationFrame(rafId);
