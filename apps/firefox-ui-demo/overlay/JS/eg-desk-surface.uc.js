@@ -54588,7 +54588,9 @@
       if (typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(card)) { // D2 휠 매트릭스: 전체화면 창은 활성 여부와 무관하게 스스로 스크롤 (잠긴 카드는 아래 L54 그대로)
         // 임시 이름 (Lane SIDEDOCKWHEEL): 비활성 Browser 카드 위에는 클릭 가로채기 방패(.egd-card-body-capture)가 덮여 있어
         // 원격 <browser> 로 휠이 직접 닿지 않으므로, 원래 풀려 있는 페이지 휠 잠금(syncBrowserCardWheelLock)과 충돌 없이 기존 스크롤 채널로 전달한다.
+        // R7FIX(R7-M1): 전달은 플래그 egdesk.sideDockWheel 이 켜졌을 때만 한다. 꺼져 있으면 집중 보기·2분할 칸도 예전처럼 전달 없이 끝난다.
         if (typeof bodyCapture !== 'undefined' && bodyCapture && ev.target === bodyCapture && ev.currentTarget === bodyCapture
+            && typeof sideDockInactiveWheelOn === 'function' && sideDockInactiveWheelOn()
             && typeof driveBrowserCardScroll === 'function') {
           const rawDy = Number(ev.deltaY) || 0;
           const deltaPx = ev.deltaMode === 1 ? rawDy * 20

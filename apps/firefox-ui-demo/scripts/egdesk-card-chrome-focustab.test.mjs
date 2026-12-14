@@ -600,6 +600,45 @@ test('4. Flag ON: focus view & 2-split exclude non-focused chrome Tab stops with
   ctrl.destroy();
 });
 
+test('4b. Flag ON (R7FIX R7-M2): right after leaving focus view the non-focused bar has exactly one Tab stop from the layer alone (no manual a11y.runPass())', () => {
+  const env = createDom();
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-a', cardFullscreen: null };
+
+  const a = makeCard(env.doc, { id: 'card-a', left: 80, top: 100, title: '카드 A', camera });
+  const b = makeCard(env.doc, { id: 'card-b', left: 600, top: 100, title: '카드 B', camera });
+  env.layer.append(a.card, b.card);
+
+  const ctrl = CardChromeLayer.createCardChromeLayerController({
+    window: env.win, document: env.doc, viewport: env.viewport, layer: env.layer, state,
+    getCamera: () => camera,
+    initialFocusTabPolicyEnabled: true,
+  });
+  const a11y = CardChromeA11y.attachCardChromeA11y({ window: env.win, document: env.doc, host: ctrl.host, layer: env.layer });
+  env.win.flushRaf();
+  a11y.runPass();
+
+  const itemA = ctrl.getItemForCard('card-a');
+  const itemB = ctrl.getItemForCard('card-b');
+  assert.equal(chromeRovingStops(itemB, b), 1, 'desk: one Tab stop before focus view');
+
+  // Enter and leave focus view on card-a with no manual A11y pass in between.
+  state.cardFullscreen = { cardId: 'card-a', mode: 'focus', split: null };
+  ctrl.syncNow();
+  assert.equal(chromeRovingStops(itemB, b), 0, 'focus view: non-focused bar has no Tab stop');
+  assert.equal(b.boardMenu.getAttribute('tabindex'), '-1');
+
+  state.cardFullscreen = null;
+  ctrl.syncNow();
+  assert.equal(itemB.getAttribute(CardChromeLayer.CARD_CHROME_FOCUS_EXCLUDED_ATTR), '0');
+  assert.equal(itemB.querySelector('.egd-card-chrome-grip').tabIndex, 0);
+  assert.equal(chromeRovingStops(itemB, b), 1, 'after exit (no manual runPass): exactly one Tab stop among relocated board menu + drawn chrome buttons');
+  assert.equal(chromeRovingStops(itemA, a), 1, 'after exit (no manual runPass): focused card bar keeps exactly one Tab stop');
+
+  a11y.destroy();
+  ctrl.destroy();
+});
+
 test('5. Flag ON: desk keeps off-screen chrome bars in Tab order and reveals off-screen card on focusin (and rolls back cleanly on flag OFF)', () => {
   const env = createDom();
   const camera = { pan: { x: -584, y: -50 }, zoom: 2 };

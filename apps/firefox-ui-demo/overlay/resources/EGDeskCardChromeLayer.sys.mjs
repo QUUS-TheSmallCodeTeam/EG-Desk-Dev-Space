@@ -1692,7 +1692,9 @@ export function createCardChromeLayerController({
       for (const { btn } of entry.buttons.values()) {
         if (btn && !btn.hidden) visibleBtns.push(btn);
       }
-      const hasTabZero = visibleBtns.some(btn => btn.tabIndex === 0 || btn.getAttribute?.('tabindex') === '0');
+      // R7FIX(R7-M2): 옮긴 보드 메뉴는 roving 묶음의 첫 정지점이다(N4FIX2). 그것이 이미 0 으로 돌아왔으면 창 단추에 0 을 또 주지 않는다.
+      const hasTabZero = visibleBtns.some(btn => btn.tabIndex === 0 || btn.getAttribute?.('tabindex') === '0')
+        || collectRelocatedBarFocusables(entry).some(node => node && !node.hidden && (node.tabIndex === 0 || node.getAttribute?.('tabindex') === '0'));
       if (visibleBtns.length > 0 && !hasTabZero) {
         visibleBtns.forEach((btn, idx) => {
           const nextIdx = idx === 0 ? 0 : -1;
@@ -2299,7 +2301,8 @@ export function createCardChromeLayerController({
       try { revealCard(card); } catch {}
     }
   };
-  // 임시 이름 (Lane FOCUSTAB): focusin 리스너는 정책이 켜졌을 때만 붙인다(꺼짐에서는 리스너를 하나도 두지 않음).
+  // 임시 이름 (Lane FOCUSTAB): focusin 리스너는 정책이 켜졌을 때만 붙인다(꺼짐에서는 focusin 리스너를 두지 않음).
+  // R7FIX(R7-L1): 아래 host scroll 리스너는 정책과 상관없이 늘 붙고 파괴 때 떼며, 꺼짐에서는 처리기가 바로 끝난다.
   let hostFocusInAttached = false;
   const syncHostFocusInListener = () => {
     const want = focusTabPolicyEnabled && !destroyed;
