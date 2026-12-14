@@ -17,6 +17,7 @@ import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { execFileSync } from 'node:child_process';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -98,6 +99,9 @@ function createCameraFocusRuntimeHarness({
   cameraFocusZoom = true,
   chatRect = null,
   chromeLayerOn = false,
+  viewportWidth = 1280,
+  viewportHeight = 720,
+  sideDockLeft = 0,
 } = {}) {
   const rootClasses = new Set();
   const rootProps = new Map();
@@ -134,8 +138,8 @@ function createCameraFocusRuntimeHarness({
   const rafs = new Map();
   const timers = new Map();
   const windowObj = {
-    innerWidth: 1280,
-    innerHeight: 720,
+    innerWidth: viewportWidth,
+    innerHeight: viewportHeight,
     performance: { now: () => now },
     matchMedia: () => ({ matches: reducedMotion }),
     requestAnimationFrame: fn => { const id = nextId++; rafs.set(id, fn); return id; },
@@ -207,8 +211,20 @@ function createCameraFocusRuntimeHarness({
 
   const safeViewportRect = (options = {}) => {
     const margin = Number.isFinite(options.margin) ? options.margin : 24;
-    if (margin === 0) return { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
-    return { left: 123 + margin, top: 52 + margin, right: 1280 - margin, bottom: 720 - 58 - margin, width: 1280 - 123 - margin * 2, height: 720 - 52 - 58 - margin * 2 };
+    if (margin === 0) {
+      const left = sideDockLeft;
+      const width = viewportWidth - left;
+      return { left, top: 0, right: viewportWidth, bottom: viewportHeight, width, height: viewportHeight };
+    }
+    const left = Math.max(123, sideDockLeft) + margin;
+    return {
+      left,
+      top: 52 + margin,
+      right: viewportWidth - margin,
+      bottom: viewportHeight - 58 - margin,
+      width: viewportWidth - left - margin,
+      height: viewportHeight - 52 - 58 - margin * 2,
+    };
   };
 
   const persistentEntityGeometry = c => ({
@@ -1009,4 +1025,263 @@ test('P2F 6. shouldUseCameraOnlyFocus is the real gate: focusStageSyncFrame asks
   first.state.surface.initialBrowserFocus = true;
   assert.equal(first.api.focusStageSyncFrame(first.chatCard, first.state.cardFullscreen, first.safeViewportRect({ margin: 0 })), false);
   assert.equal(first.cameraOnlyGateCalls.length, callsBefore);
+});
+
+// ---- 5. Lane SPLITBAR (임시 이름): 2-pane Focus Split reserves 32px chrome bar top clearance ----
+
+test('SPLITBAR 1. runtime: 2-pane Focus Split reserves 32px top clearance when Layer 2 chrome is active, keeps single Focus clearance invariant, and restores original rects on split/focus exit', () => {
+  const barH = CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX;
+  assert.equal(barH, 32);
+
+  for (const vp of [
+    { width: 1280, height: 720, sideDockLeft: 0 },
+    { width: 1512, height: 982, sideDockLeft: 0 },
+    { width: 1512, height: 982, sideDockLeft: 420 },
+  ]) {
+    const h = createCameraFocusRuntimeHarness({
+      reducedMotion: true,
+      chromeLayerOn: true,
+      viewportWidth: vp.width,
+      viewportHeight: vp.height,
+      sideDockLeft: vp.sideDockLeft,
+    });
+    const origChat = { ...h.chatCard.rawStyle };
+    const origFile = { ...h.fileCard.rawStyle };
+
+    // 1. Single Focus View: baseline clearance (bar top >= 4, card top >= 36)
+    h.api.enterCardFocusView(h.chatCard);
+    const singleZoomBeforeSplit = h.state.zoom;
+    const singlePanBeforeSplit = { ...h.state.pan };
+    const singleCardTop = Number.parseFloat(origChat.top) * singleZoomBeforeSplit + singlePanBeforeSplit.y;
+    assert.ok(singleCardTop >= barH + CameraFocus.CAMERA_FOCUS_CHROME_TOP_GAP_PX - 1e-9,
+      `${vp.width}x${vp.height}: single Focus reserves bar+gap top clearance`);
+
+    // 2. Enter 2-pane Split View
+    h.state.cardFullscreen.split = {
+      cardId: h.fileCard.id,
+      rect: { ...origFile },
+      _savedMaxWidth: '',
+      _savedMaxHeight: '',
+      ratio: 0.5,
+      activePane: 'primary',
+    };
+    h.api.syncCardFullscreenLayout({ reframe: true });
+
+    const expectedH = vp.height - barH;
+    assert.equal(h.state.zoom, 1, `${vp.width}x${vp.height}: split stays crisp 1x`);
+    assert.equal(Number.parseFloat(h.chatCard.style.height), expectedH, `${vp.width}x${vp.height}: primary height reduced by 32px`);
+    assert.equal(Number.parseFloat(h.fileCard.style.height), expectedH, `${vp.width}x${vp.height}: secondary height reduced by 32px`);
+
+    const primaryScreenTop = Number.parseFloat(h.chatCard.style.top) * h.state.zoom + h.state.pan.y;
+    const secondaryScreenTop = Number.parseFloat(h.fileCard.style.top) * h.state.zoom + h.state.pan.y;
+    const primaryScreenLeft = Number.parseFloat(h.chatCard.style.left) * h.state.zoom + h.state.pan.x;
+    assert.equal(primaryScreenTop, barH, `${vp.width}x${vp.height}: primary card top sits at 32px so bar top is 0`);
+    assert.equal(secondaryScreenTop, barH, `${vp.width}x${vp.height}: secondary card top sits at 32px so bar top is 0`);
+    assert.equal(primaryScreenTop - barH, 0, `${vp.width}x${vp.height}: primary chrome bar top >= 0`);
+    assert.equal(secondaryScreenTop - barH, 0, `${vp.width}x${vp.height}: secondary chrome bar top >= 0`);
+    assert.equal(primaryScreenLeft, vp.sideDockLeft, `${vp.width}x${vp.height}: Side-Dock left inset preserved`);
+    assert.equal(h.state.cardFullscreen.split._lastDividerRect.top, barH, `${vp.width}x${vp.height}: divider top aligns with cards`);
+    assert.equal(h.state.cardFullscreen.split._lastDividerRect.height, expectedH, `${vp.width}x${vp.height}: divider height matches cards`);
+
+    // 3. Exit Split -> single Focus clearance and both card rects restored cleanly
+    h.api.exitFocusSplit({ reframe: true, restoreRect: true });
+    assert.equal(h.chatCard.style.left, origChat.left);
+    assert.equal(h.chatCard.style.top, origChat.top);
+    assert.equal(h.chatCard.style.width, origChat.width);
+    assert.equal(h.chatCard.style.height, origChat.height);
+    assert.equal(h.fileCard.style.left, origFile.left);
+    assert.equal(h.fileCard.style.top, origFile.top);
+    assert.equal(h.fileCard.style.width, origFile.width);
+    assert.equal(h.fileCard.style.height, origFile.height);
+    assert.ok(Math.abs(h.state.zoom - singleZoomBeforeSplit) < 1e-9, `${vp.width}x${vp.height}: single Focus zoom invariant after split exit`);
+    assert.ok(Math.abs(h.state.pan.x - singlePanBeforeSplit.x) < 1e-9 && Math.abs(h.state.pan.y - singlePanBeforeSplit.y) < 1e-9,
+      `${vp.width}x${vp.height}: single Focus pan invariant after split exit`);
+  }
+
+  // 4. Chrome layer OFF -> split uses full height without extra clearance
+  const off = createCameraFocusRuntimeHarness({ reducedMotion: true, chromeLayerOn: false, viewportWidth: 1280, viewportHeight: 720 });
+  off.api.enterCardFocusView(off.chatCard);
+  off.state.cardFullscreen.split = {
+    cardId: off.fileCard.id,
+    rect: { ...off.fileCard.rawStyle },
+    _savedMaxWidth: '',
+    _savedMaxHeight: '',
+    ratio: 0.5,
+    activePane: 'primary',
+  };
+  off.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(Number.parseFloat(off.chatCard.style.height), 720, 'chromeLayerOn=false keeps full 720px height');
+  assert.equal(Number.parseFloat(off.chatCard.style.top) + off.state.pan.y, 0, 'chromeLayerOn=false keeps top at 0');
+
+  // 5. Mixed chromeless + normal card still reserves 32px; both chromeless uses full 720px
+  const mixed = createCameraFocusRuntimeHarness({ reducedMotion: true, chromeLayerOn: true, viewportWidth: 1280, viewportHeight: 720 });
+  mixed.chatCard.dataset.chromeless = 'true';
+  mixed.api.enterCardFocusView(mixed.chatCard);
+  mixed.state.cardFullscreen.split = {
+    cardId: mixed.fileCard.id,
+    rect: { ...mixed.fileCard.rawStyle },
+    _savedMaxWidth: '',
+    _savedMaxHeight: '',
+    ratio: 0.5,
+    activePane: 'primary',
+  };
+  mixed.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(Number.parseFloat(mixed.fileCard.style.height), 688, 'one non-chromeless pane still reserves 32px bar clearance');
+  mixed.fileCard.dataset.chromeless = 'true';
+  mixed.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(Number.parseFloat(mixed.fileCard.style.height), 720, 'both chromeless panes use full 720px height');
+});
+
+test('SPLITBAR 2. Headless Gecko proof: 2-pane Focus Split chrome bars sit inside viewport (top >= 0) and window buttons are clickable via elementFromPoint at 1280x720 and 1512x982', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'splitbar-gecko-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  const barH = CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX;
+  const viewports = [
+    { width: 1280, height: 720 },
+    { width: 1512, height: 982 },
+  ];
+  const plans = viewports.map(vp => {
+    const safe = { left: 0, top: 0, right: vp.width, bottom: vp.height, width: vp.width, height: vp.height };
+    const splitSafe = CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: barH, topGap: 0 });
+    const frames = FocusStage.computeCrispFocusSplitFrames({ x: 84, y: 54 }, splitSafe, 0.5);
+    return { vp, splitSafe, frames };
+  });
+
+  await gecko.exec(`(() => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.documentElement.classList.add('egd-design-virtual', 'egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-stage', 'egd-card-focus-split');
+    document.documentElement.setAttribute('data-egd-card-chrome-layer', '1');
+  })()`);
+
+  const result = [];
+  for (const plan of plans) {
+    await gecko.setViewport(plan.vp.width, plan.vp.height);
+    const row = await gecko.eval(`(() => {
+      const plan = ${JSON.stringify(plan)};
+      document.body.innerHTML = '';
+      const viewport = document.createElement('div');
+      viewport.id = 'egd-canvas-viewport';
+      viewport.style.cssText = 'position:fixed; left:0; top:0; width:' + plan.vp.width + 'px; height:' + plan.vp.height + 'px; overflow:hidden;';
+      const layer = document.createElement('div');
+      layer.id = 'egd-canvas-layer';
+      layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0; transform:translate(' + plan.frames.camera.pan.x + 'px, ' + plan.frames.camera.pan.y + 'px) scale(' + plan.frames.camera.zoom + ');';
+      viewport.appendChild(layer);
+
+      const chromeLayer = document.createElement('div');
+      chromeLayer.id = 'egd-card-chrome-layer';
+      chromeLayer.className = 'egd-card-chrome-layer';
+      viewport.appendChild(chromeLayer);
+
+      const divider = document.createElement('div');
+      divider.id = 'egd-focus-split-divider';
+      divider.style.cssText = 'left:' + plan.frames.divider.left + 'px; top:' + plan.frames.divider.top + 'px; width:' + plan.frames.divider.width + 'px; height:' + plan.frames.divider.height + 'px;';
+
+      document.body.appendChild(viewport);
+      document.body.appendChild(divider);
+
+      const clicks = [];
+      const mountPane = (id, cls, rect, title) => {
+        const card = document.createElement('div');
+        card.id = id;
+        card.className = 'egd-canvas-card ' + cls;
+        card.style.cssText = 'position:absolute; left:' + rect.x + 'px; top:' + rect.y + 'px; width:' + rect.width + 'px; height:' + rect.height + 'px;';
+        layer.appendChild(card);
+
+        const cr = card.getBoundingClientRect();
+        const item = document.createElement('div');
+        item.className = 'egd-card-chrome-item';
+        item.setAttribute('data-card-id', id);
+        item.setAttribute('data-active', '1');
+        item.style.cssText = 'left:' + cr.left + 'px; top:' + cr.top + 'px; width:' + cr.width + 'px; height:' + cr.height + 'px;';
+        item.innerHTML =
+          '<div class="egd-card-chrome-bar">' +
+            '<span class="egd-card-chrome-grip"></span>' +
+            '<div class="egd-card-chrome-title">' + title + '</div>' +
+            '<div class="egd-card-chrome-actions">' +
+              '<button type="button" class="egd-card-chrome-btn egd-card-chrome-btn-max" data-chrome-action="maximize"></button>' +
+              '<button type="button" class="egd-card-chrome-btn egd-card-chrome-btn-pin" data-chrome-action="pin"></button>' +
+              '<button type="button" class="egd-card-chrome-btn egd-card-chrome-btn-min" data-chrome-action="minimize"></button>' +
+              '<button type="button" class="egd-card-chrome-btn egd-card-chrome-btn-close" data-chrome-action="close"></button>' +
+            '</div>' +
+          '</div>';
+        for (const btn of item.querySelectorAll('.egd-card-chrome-btn')) {
+          btn.addEventListener('click', () => clicks.push(id + ':' + btn.getAttribute('data-chrome-action')));
+        }
+        chromeLayer.appendChild(item);
+        return { card, item };
+      };
+
+      const p1 = mountPane('split-primary', 'egd-chat-card egd-card-fullscreen egd-card-focus-framed', plan.frames.primary, 'Primary');
+      const p2 = mountPane('split-secondary', 'egd-browser-card egd-card-focus-split-secondary', plan.frames.secondary, 'Secondary');
+
+      const inspectPane = (pane) => {
+        const cardRect = pane.card.getBoundingClientRect();
+        const bar = pane.item.querySelector('.egd-card-chrome-bar');
+        const barRect = bar.getBoundingClientRect();
+        const overlapY = Math.max(0, Math.min(barRect.bottom, cardRect.bottom) - Math.max(barRect.top, cardRect.top));
+        const buttonHits = {};
+        for (const btn of bar.querySelectorAll('.egd-card-chrome-btn')) {
+          const action = btn.getAttribute('data-chrome-action');
+          const br = btn.getBoundingClientRect();
+          const cx = Math.round(br.left + br.width / 2);
+          const cy = Math.round(br.top + br.height / 2);
+          const hit = document.elementFromPoint(cx, cy);
+          const hitsSelf = Boolean(hit && (hit === btn || btn.contains(hit)));
+          if (hitsSelf) hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+          buttonHits[action] = { top: br.top, bottom: br.bottom, cx, cy, hitsSelf };
+        }
+        return {
+          cardTop: cardRect.top,
+          cardBottom: cardRect.bottom,
+          barTop: barRect.top,
+          barBottom: barRect.bottom,
+          barHeight: barRect.height,
+          overlapY,
+          buttonHits,
+        };
+      };
+
+      return {
+        vp: plan.vp,
+        primary: inspectPane(p1),
+        secondary: inspectPane(p2),
+        clicks,
+      };
+    })()`);
+    result.push(row);
+  }
+
+  for (const row of result) {
+    const label = `${row.vp.width}x${row.vp.height}`;
+    for (const [side, pane] of [['primary', row.primary], ['secondary', row.secondary]]) {
+      assert.ok(pane.barTop >= 0, `${label} ${side}: barTop (${pane.barTop}) >= 0`);
+      assert.equal(pane.barHeight, 32, `${label} ${side}: barHeight === 32`);
+      assert.equal(pane.cardTop, 32, `${label} ${side}: cardTop === 32`);
+      assert.equal(pane.cardBottom, row.vp.height, `${label} ${side}: cardBottom === ${row.vp.height}`);
+      assert.equal(pane.overlapY, 0, `${label} ${side}: zero overlap between chrome bar and card body`);
+      for (const action of ['maximize', 'pin', 'minimize', 'close']) {
+        assert.equal(pane.buttonHits[action].hitsSelf, true, `${label} ${side} ${action}: elementFromPoint hits button`);
+      }
+    }
+    assert.deepEqual(row.clicks, [
+      'split-primary:maximize',
+      'split-primary:pin',
+      'split-primary:minimize',
+      'split-primary:close',
+      'split-secondary:maximize',
+      'split-secondary:pin',
+      'split-secondary:minimize',
+      'split-secondary:close',
+    ], `${label}: all 8 split chrome bar buttons fired click via elementFromPoint`);
+  }
 });

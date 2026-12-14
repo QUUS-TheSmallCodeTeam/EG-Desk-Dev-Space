@@ -44032,7 +44032,29 @@
         card.style.maxWidth = '';
         card.style.maxHeight = '';
       }
-      const splitFrames = FocusStage.computeCrispFocusSplitFrames(worldOrigin, safe, split.ratio);
+      const splitCardHasChrome = (targetCard) => Boolean(targetCard)
+        && targetCard.dataset?.chromeless !== 'true'
+        && !targetCard.classList?.contains?.('egd-widget-chromeless');
+      // 임시 이름 (Lane SPLITBAR): 크롬 레이어가 켜진 2분할 집중 보기에서도 단일 집중 보기와 같은 원리로
+      // 바 높이(32px)만큼 위 여백을 남겨 두 칸의 크롬 바가 화면 안에 보이고 창 단추를 누를 수 있게 한다.
+      const splitChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        && !state.surface.initialBrowserFocus
+        && (splitCardHasChrome(card) || splitCardHasChrome(secondCard)))
+        ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
+        : 0;
+      const splitSafe = splitChromeClearance > 0
+        ? (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.applyChromeBarTopClearance === 'function'
+          ? CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: splitChromeClearance, topGap: 0 })
+          : {
+            left: safe.left,
+            top: safe.top + splitChromeClearance,
+            width: safe.width,
+            height: Math.max(1, safe.height - splitChromeClearance),
+            right: safe.left + safe.width,
+            bottom: safe.top + safe.height,
+          })
+        : safe;
+      const splitFrames = FocusStage.computeCrispFocusSplitFrames(worldOrigin, splitSafe, split.ratio);
       card.style.width = `${splitFrames.primary.width}px`;
       card.style.height = `${splitFrames.primary.height}px`;
       secondCard.style.maxWidth = '';
@@ -44049,7 +44071,7 @@
         FocusStage.syncFocusSplitActivePane(card, secondCard, split.activePane || 'primary', sideDockPanel);
       }
       split._lastDividerRect = splitFrames.divider;
-      split._lastSafeRect = safe;
+      split._lastSafeRect = splitSafe;
       document.documentElement.style?.setProperty?.('--egd-focus-width', `${splitFrames.primary.width}px`);
       document.documentElement.style?.setProperty?.('--egd-focus-height', `${splitFrames.primary.height}px`);
       targetCamera = splitFrames.camera;
