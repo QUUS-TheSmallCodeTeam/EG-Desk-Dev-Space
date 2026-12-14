@@ -39024,10 +39024,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   transform: translateX(0) scale(var(--egd-rail-counter-scale, 1));
 }
 #egd-card-scroll-rail.egd-card-scroll-rail[data-dragging="1"],
+#egd-card-scroll-rail.egd-card-scroll-rail[data-wheel-active="1"],
 #egd-card-scroll-rail.egd-card-scroll-rail:hover,
 #egd-card-scroll-rail.egd-card-scroll-rail:focus-within {
   border-color: var(--egd-primary);
   box-shadow: 0 8px 22px color-mix(in srgb, var(--egd-primary) 24%, transparent);
+}
+#egd-card-scroll-rail.egd-card-scroll-rail:hover .egd-card-scroll-rail-track,
+#egd-card-scroll-rail.egd-card-scroll-rail[data-wheel-active="1"] .egd-card-scroll-rail-track {
+  background: var(--egd-primary-container);
+  border-color: var(--egd-primary);
 }
 :root.egd-card-fullscreen-active #egd-card-scroll-rail.egd-card-scroll-rail,
 :root.egd-initial-browser-focus #egd-card-scroll-rail.egd-card-scroll-rail {

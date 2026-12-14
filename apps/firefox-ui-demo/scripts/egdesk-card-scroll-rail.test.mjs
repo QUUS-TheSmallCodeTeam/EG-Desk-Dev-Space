@@ -159,11 +159,13 @@ test('Option A scroll rail hides when inactive, appears only when active & scrol
 
   const state = { activeEntityId: null, zoom: 1, cardFullscreen: null, surface: {} };
   let canvasPans = 0;
+  let canvasGlideActive = false;
   const ctrl = createDeskCardScrollRailController({
     document: doc,
     window: win,
     layer,
     state,
+    isCanvasWheelInProgress: () => canvasGlideActive,
     onWheelPassthrough: () => { canvasPans += 1; },
   });
 
@@ -183,16 +185,30 @@ test('Option A scroll rail hides when inactive, appears only when active & scrol
   assert.equal(ctrl.element.dataset.cardId, 'card-chat');
   assert.equal(ctrl.element.style.left, `${120 + 420 + 10}px`);
 
-  // 4. Wheel over the rail STILL pans canvas (0% accidental trackpad glide scroll!)
-  const wheelEv = ctrl.element.dispatch('wheel', { deltaY: 80 });
-  assert.equal(wheelEv.defaultPrevented, true);
+  // 4a. Mid-flight canvas glide grazing the rail STILL pans canvas (0% accidental scroll!)
+  canvasGlideActive = true;
+  const glideEv = ctrl.element.dispatch('wheel', { deltaY: 80 });
+  assert.equal(glideEv.defaultPrevented, true);
   assert.equal(canvasPans, 1);
-  assert.equal(chatLog.scrollTop, 0, 'wheel on rail never scrolls card');
+  assert.equal(chatLog.scrollTop, 0, 'in-flight canvas glide never accidentally scrolls card');
 
-  // 5. Clicking ▼ step button scrolls card deliberately
+  // 4b. Pinch/Ctrl+wheel over the rail still passes to canvas zoom
+  canvasGlideActive = false;
+  const zoomEv = ctrl.element.dispatch('wheel', { deltaY: 60, ctrlKey: true });
+  assert.equal(zoomEv.defaultPrevented, true);
+  assert.equal(canvasPans, 2);
+  assert.equal(chatLog.scrollTop, 0);
+
+  // 4c. Deliberate hover + wheel/trackpad started on the active rail smoothly scrolls the card!
+  const railWheelEv = ctrl.element.dispatch('wheel', { deltaY: 140 });
+  assert.equal(railWheelEv.defaultPrevented, true);
+  assert.equal(canvasPans, 2, 'deliberate rail wheel does not pan canvas');
+  assert.equal(chatLog.scrollTop, 140, 'deliberate hover wheel on active rail scrolls card');
+
+  // 5. Clicking ▼ step button scrolls card further downward
   const downBtn = ctrl.element.children[2];
   downBtn.dispatch('click');
-  assert.ok(chatLog.scrollTop > 200, 'deliberate step click scrolls card downward');
+  assert.ok(chatLog.scrollTop > 350, 'deliberate step click scrolls card downward');
 
   // 6. Entering Focus Mode hides rail cleanly
   state.cardFullscreen = { cardId: 'card-chat' };

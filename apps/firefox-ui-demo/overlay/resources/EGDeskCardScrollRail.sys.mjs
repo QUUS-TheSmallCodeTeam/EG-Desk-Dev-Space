@@ -131,6 +131,7 @@ export function createDeskCardScrollRailController({
   state,
   isEnabled = () => true,
   isCardInFocusOrSideDock = () => false,
+  isCanvasWheelInProgress = () => false,
   queryBrowserScroll = null,
   driveBrowserScroll = null,
   onWheelPassthrough = null,
@@ -189,6 +190,9 @@ export function createDeskCardScrollRailController({
   let dragTrackTravel = 1;
   let pollTimer = 0;
   let rafId = 0;
+  let wheelActiveTimer = 0;
+  let browserWheelInFlight = false;
+  let pendingBrowserWheelDelta = 0;
 
   const isBrowserCard = (card) => Boolean(card?.classList?.contains?.('egd-browser-card'));
 
@@ -406,13 +410,76 @@ export function createDeskCardScrollRailController({
     }
   }
 
-  // CRITICAL: Wheel / trackpad glide over the rail STILL pans canvas (0% accidental scroll!)
-  rail.addEventListener('wheel', (ev) => {
-    if (typeof onWheelPassthrough === 'function') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      onWheelPassthrough(ev);
+  function pulseWheelActive() {
+    rail.dataset.wheelActive = '1';
+    if (wheelActiveTimer && typeof window?.clearTimeout === 'function') {
+      window.clearTimeout(wheelActiveTimer);
     }
+    const setT = typeof window?.setTimeout === 'function' ? window.setTimeout.bind(window) : setTimeout;
+    wheelActiveTimer = setT(() => {
+      wheelActiveTimer = 0;
+      delete rail.dataset.wheelActive;
+    }, 240);
+  }
+
+  function normalizeRailWheelDeltaY(ev) {
+    const raw = Number(ev?.deltaY) || 0;
+    if (!raw) return 0;
+    const mode = ev?.deltaMode || 0;
+    if (mode === 1) return raw * 20;
+    if (mode === 2) return raw * Math.max(120, (lastMetrics.clientHeight || 360) * RAIL_STEP_RATIO);
+    return raw;
+  }
+
+  async function flushBrowserWheelDelta(card) {
+    if (browserWheelInFlight) return;
+    browserWheelInFlight = true;
+    try {
+      while (pendingBrowserWheelDelta !== 0 && boundCard === card && card?.isConnected) {
+        const delta = pendingBrowserWheelDelta;
+        pendingBrowserWheelDelta = 0;
+        if (typeof driveBrowserScroll === 'function') {
+          const updated = await driveBrowserScroll(card, { mode: 'by', value: delta });
+          if (updated && boundCard === card) applyMetricsToDom(updated);
+        }
+      }
+    } finally {
+      browserWheelInFlight = false;
+      if (pendingBrowserWheelDelta !== 0 && boundCard === card && card?.isConnected) {
+        flushBrowserWheelDelta(card);
+      }
+    }
+  }
+
+  // Hybrid Option A + B on active rail ONLY:
+  //  - Pinch / Ctrl+wheel or Cmd+wheel: always passes to canvas zoom/pan.
+  //  - Mid-flight canvas pan glide grazing the rail: passes to canvas pan (0% accidental scroll).
+  //  - Deliberate hover + wheel/trackpad started on the active rail: smoothly scrolls this card!
+  rail.addEventListener('wheel', (ev) => {
+    const passToCanvas = ev.ctrlKey || ev.metaKey || isCanvasWheelInProgress();
+    if (passToCanvas) {
+      if (typeof onWheelPassthrough === 'function') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onWheelPassthrough(ev);
+      }
+      return;
+    }
+    const deltaY = normalizeRailWheelDeltaY(ev);
+    if (!deltaY) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    pulseWheelActive();
+    const card = boundCard;
+    if (!card || !card.isConnected) return;
+    if (isBrowserCard(card)) {
+      // Scale browser logical delta gently since Browser Card wrap is 1440px logical viewport
+      const logicalDelta = Math.round(deltaY * 1.35);
+      pendingBrowserWheelDelta += logicalDelta;
+      flushBrowserWheelDelta(card);
+      return;
+    }
+    driveScroll('by', Math.round(deltaY));
   }, { passive: false });
 
   // Prevent canvas marquee/deselect when interacting with the rail

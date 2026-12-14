@@ -55634,6 +55634,8 @@
           state,
           isEnabled: () => deskCanvasWheelUnifiedOn(),
           isCardInFocusOrSideDock,
+          isCanvasWheelInProgress: () => wheelSession.owner === 'canvas'
+            && (wheelSession.nativeActive || (performance.now() - wheelSession.lastTs) <= WHEEL_SESSION_IDLE_MS),
           queryBrowserScroll: queryBrowserCardScroll,
           driveBrowserScroll: driveBrowserCardScroll,
           onWheelPassthrough: (ev) => {
@@ -56004,6 +56006,23 @@
       const sessionExpired = !wheelSession.nativeActive
         && (!wheelSession.owner || (now - wheelSession.lastTs) > WHEEL_SESSION_IDLE_MS
           || (wheelSession.owner === 'entity' && isEmptyDeskTarget && (now - wheelSession.lastTs) >= 48));
+      // Hybrid A+B: hovering over the active card's right-side scroll rail lets deliberate
+      // wheel/trackpad gestures scroll that card, while an in-flight canvas pan glide
+      // grazing the rail keeps gliding the canvas without accidental card scrolling.
+      const onActiveScrollRail = ev.target instanceof Element
+        && typeof ev.target.closest === 'function'
+        && !!ev.target.closest('#egd-card-scroll-rail');
+      if (onActiveScrollRail && !ev.ctrlKey && !ev.metaKey) {
+        if (sessionExpired || wheelSession.owner === 'rail' || wheelSession.owner !== 'canvas') {
+          wheelSession.owner = 'rail';
+          wheelSession.entityId = state.activeEntityId || null;
+          wheelSession.lastTs = now;
+          return false;
+        }
+      } else if (wheelSession.owner === 'rail') {
+        wheelSession.owner = 'canvas';
+        wheelSession.entityId = null;
+      }
       // u1: a scroll gesture that started in the active card keeps its owner: one wheel event of that gesture carrying ctrlKey (a trackpad's pinch component) is a scroll, not a zoom that
       // would also hand the rest of the gesture to the canvas. A ctrl/pinch wheel that starts its own gesture (the session had ended) zooms as before. Pref-gated until confirmed in a window.
       const continuesEntityScroll = !sessionExpired && wheelSession.owner === 'entity' && ev.ctrlKey && !ev.metaKey && wheelScrollGuardOn()
