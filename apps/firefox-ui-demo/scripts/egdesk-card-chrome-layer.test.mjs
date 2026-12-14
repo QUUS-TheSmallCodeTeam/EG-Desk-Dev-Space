@@ -5,11 +5,12 @@
 //   Layer 3: Desk HUD (screen-fixed)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as CardChromeLayer from '../overlay/resources/EGDeskCardChromeLayer.sys.mjs';
 import * as CameraFocus from '../overlay/resources/EGDeskCameraFocus.sys.mjs';
+import * as ChromeOverlays from '../overlay/resources/EGDeskCardChromeOverlays.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
@@ -1187,4 +1188,511 @@ test('9. P1F-a Headless Gecko proof: Focus end non-overlap, 0.4x title min width
   assert.equal(result.cursorAndBrowserCheck.browserCompactToolbarPosition, 'static');
   assert.equal(result.cursorAndBrowserCheck.browserCompactToolbarOpacity, '1');
   assert.equal(result.cursorAndBrowserCheck.browserCompactToolbarPointerEvents, 'auto');
+});
+
+// ---------------------------------------------------------------------------
+// Lane P1F-d (임시 이름: P1F-d occlusion / look gate tests). R2-H1, R2-H2, R2-M3.
+// ---------------------------------------------------------------------------
+
+// The real module text, importable inside the headless Gecko content page (about:blank) as a data: URL.
+const chromeLayerModuleSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardChromeLayer.sys.mjs'), 'utf8');
+const chromeOverlaysModuleSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardChromeOverlays.sys.mjs'), 'utf8');
+const timerModuleSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskSystemTimer.sys.mjs'), 'utf8');
+const scrollRailModuleSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardScrollRail.sys.mjs'), 'utf8');
+const toDataUrl = (src) => `data:text/javascript;base64,${Buffer.from(src, 'utf8').toString('base64')}`;
+const chromeLayerDataUrl = toDataUrl(chromeLayerModuleSrc);
+const chromeOverlaysDataUrl = toDataUrl(chromeOverlaysModuleSrc);
+const scrollRailDataUrl = toDataUrl(scrollRailModuleSrc.replace("from './EGDeskSystemTimer.sys.mjs'", `from '${toDataUrl(timerModuleSrc)}'`));
+
+test('10. P1F-d (R2-H1): occlusion helpers cut only what a card higher in the stack covers, as disjoint holes in an evenodd clip-path', () => {
+  const region = { left: -48, top: -48, right: 648, bottom: 448 };
+  // Two overlapping occluders become disjoint holes (an evenodd polygon would re-fill the overlap otherwise).
+  const holes = CardChromeLayer.computeChromeOcclusionHoles(region, [
+    { left: 100, top: -40, right: 300, bottom: 100 },
+    { left: 200, top: -20, right: 400, bottom: 50 },
+    { left: 5000, top: 5000, right: 6000, bottom: 6000 }, // outside the region: dropped
+  ]);
+  assert.deepEqual(holes, [
+    { left: 100, top: -40, right: 300, bottom: 100 },
+    { left: 300, top: -20, right: 400, bottom: 50 },
+  ]);
+  for (let i = 0; i < holes.length; i += 1) {
+    for (let j = i + 1; j < holes.length; j += 1) {
+      const a = holes[i];
+      const b = holes[j];
+      const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      assert.equal(ix * iy, 0, 'holes never overlap');
+    }
+  }
+
+  const back = { screenRect: { left: 200, top: 300, width: 600, height: 300 }, z: 40010, order: 0 };
+  const front = { screenRect: { left: 300, top: 200, width: 480, height: 400 }, z: 40020, order: 1 };
+  const below = { screenRect: { left: 0, top: 0, width: 1280, height: 720 }, z: 40000, order: 2 };
+  const occBack = CardChromeLayer.computeChromeOcclusion(back, [back, front, below]);
+  assert.equal(occBack.occluded, true, 'the back card chrome is cut where the front card lies');
+  assert.deepEqual(occBack.holes, [{ left: 100, top: -48, right: 580, bottom: 300 }], 'front card rect relative to the back item, clipped to the chrome region');
+  assert.match(occBack.clipPath, /^polygon\(evenodd, -16px -48px, 616px -48px, 616px 316px, -16px 316px, -16px -48px, 100px -48px, 580px -48px, 580px 300px, 100px 300px, 100px -48px, -16px -48px\)$/);
+  const occFront = CardChromeLayer.computeChromeOcclusion(front, [back, front, below]);
+  assert.equal(occFront.occluded, false, 'nothing higher than the front card: no cut');
+  assert.equal(occFront.clipPath, '');
+  // Same z: the later DOM sibling is painted on top.
+  const sameZLater = { ...front, z: 40010, order: 1 };
+  assert.equal(CardChromeLayer.computeChromeOcclusion(back, [sameZLater]).occluded, true);
+  const sameZEarlier = { ...front, z: 40010, order: -1 };
+  assert.equal(CardChromeLayer.computeChromeOcclusion(back, [sameZEarlier]).occluded, false);
+  // A front card far away from the chrome region cuts nothing.
+  const far = { screenRect: { left: 2000, top: 2000, width: 100, height: 100 }, z: 50000, order: 9 };
+  assert.equal(CardChromeLayer.computeChromeOcclusion(back, [far]).occluded, false);
+});
+
+test('11. P1F-d (R2-H1): the controller re-cuts the back card chrome on move, zoom and stacking change; cards without chrome still occlude', () => {
+  const { doc, win, viewport, layer } = createMiniDom();
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: null, cardFullscreen: null };
+  const back = makeMockCard(doc, { id: 'card-back', kind: 'file', title: '뒤 카드', left: 200, top: 300, width: 600, height: 300, zIndex: 40010 });
+  const front = makeMockCard(doc, { id: 'card-front', kind: 'file', title: '앞 카드', left: 300, top: 200, width: 480, height: 400, zIndex: 40020 });
+  layer.appendChild(back.card);
+  layer.appendChild(front.card);
+  const ctrl = CardChromeLayer.createCardChromeLayerController({ window: win, document: doc, viewport, layer, state, getCamera: () => camera });
+  ctrl.syncNow();
+  const backItem = ctrl.getItemForCard('card-back');
+  const frontItem = ctrl.getItemForCard('card-front');
+  assert.equal(backItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.match(backItem.style.clipPath, /^polygon\(evenodd, /);
+  assert.equal(frontItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(frontItem.style.clipPath, '');
+
+  // Move the front card away: the cut goes.
+  front.card.style.left = '900px';
+  ctrl.syncNow();
+  assert.equal(backItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(backItem.style.clipPath, '');
+
+  // Back again, then zoom 0.5: the cut follows the screen rects.
+  front.card.style.left = '300px';
+  camera.zoom = 0.5;
+  ctrl.syncNow();
+  assert.equal(backItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.match(backItem.style.clipPath, /, 50px -48px, 290px -48px, 290px 150px, 50px 150px, 50px -48px, /, 'front rect (150,100 240x200) relative to back item (100,150) at zoom 0.5');
+
+  // Stacking change: raise the back card above the front card.
+  camera.zoom = 1;
+  back.card.style.zIndex = '40030';
+  ctrl.syncNow();
+  assert.equal(backItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(frontItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', 'now the front card chrome is the one under the other card');
+
+  // A chromeless widget card (no chrome of its own) still occludes chrome below it.
+  back.card.style.zIndex = '40010';
+  front.card.style.left = '900px';
+  const widget = doc.createElement('div');
+  widget.id = 'widget-chromeless';
+  widget.className = 'egd-canvas-card egd-widget-chromeless';
+  widget.dataset.chromeless = 'true';
+  Object.assign(widget.style, { left: '150px', top: '250px', width: '200px', height: '120px', zIndex: '40040' });
+  layer.appendChild(widget);
+  ctrl.syncNow();
+  assert.equal(ctrl.getItemForCard('widget-chromeless'), null, 'chromeless widget gets no chrome item');
+  assert.equal(backItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', 'but it cuts the back card chrome it covers');
+  widget.hidden = true;
+  ctrl.syncNow();
+  assert.equal(backItem.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0', 'a hidden card cuts nothing');
+  ctrl.destroy();
+});
+
+test('12. P1F-d (R2-H1) Headless Gecko proof: two overlapping cards; a point on the front card content returns the front card, the back card bar cannot be clicked there; recomputed on move, zoom and stacking change', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'card-chrome-p1fd-occl-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  await gecko.setViewport(1280, 720);
+
+  const result = await gecko.eval(`(async () => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.body.style.margin = '0';
+    document.documentElement.classList.add('egd-design-virtual');
+    const mod = await import(${JSON.stringify(chromeLayerDataUrl)});
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0; transform: translate(0px, 0px) scale(1);';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    const makeCard = (id, title, left, top, width, height, z) => {
+      const card = document.createElement('div');
+      card.id = id;
+      card.className = 'egd-canvas-card egd-desk-window egd-file-card';
+      card.style.cssText = 'position:absolute; left:' + left + 'px; top:' + top + 'px; width:' + width + 'px; height:' + height + 'px; z-index:' + z + '; background: var(--egd-surface-elevated);';
+      card.innerHTML =
+        '<div class="egd-card-header egd-desk-window-header"><div class="egd-card-topbar egd-desk-window-titlebar">' +
+          '<span class="egd-card-dot egd-card-dot-close" aria-label="카드 닫기"></span>' +
+          '<span class="egd-card-dot egd-card-dot-max" aria-label="카드 최대화"></span>' +
+          '<strong class="egd-file-card-title">' + title + '</strong>' +
+        '</div></div>' +
+        '<div class="egd-card-body egd-desk-window-body" style="height:100%;"><p class="content">' + title + ' 내용</p></div>' +
+        '<div class="egd-card-resize-hit egd-card-resize-hit-se"></div>';
+      layer.appendChild(card);
+      return card;
+    };
+    const back = makeCard('card-back', '뒤 카드', 200, 300, 700, 300, 40010);
+    const front = makeCard('card-front', '앞 카드', 300, 200, 480, 400, 40020);
+    const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+    const state = { pan: camera.pan, zoom: 1, activeEntityId: null, cardFullscreen: null };
+    const ctrl = mod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => camera,
+      isLookOn: () => mod.isCardChromeLookOn(document),
+    });
+    ctrl.syncNow();
+    const frames = (n = 2) => new Promise(resolve => { const step = (k) => k <= 0 ? resolve() : requestAnimationFrame(() => step(k - 1)); step(n); });
+    const backItem = () => ctrl.getItemForCard('card-back');
+    const owner = (x, y) => {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit) return 'none';
+      if (front.contains(hit)) return 'front-card';
+      if (back.contains(hit)) return 'back-card';
+      const item = hit.closest('.egd-card-chrome-item');
+      if (item) {
+        const part = hit.closest('.egd-card-chrome-resize') ? 'resize-' + hit.closest('.egd-card-chrome-resize').getAttribute('data-resize-edge') : (hit.closest('.egd-card-chrome-bar') ? 'bar' : 'item');
+        return item.getAttribute('data-card-id') + ':' + part;
+      }
+      return hit.id || hit.className || hit.tagName;
+    };
+    const out = {};
+    // Back card bar band: y 268..300. Front card spans x 300..780, y 200..600.
+    out.initial = {
+      occluded: backItem().getAttribute('data-chrome-occluded'),
+      clipPath: getComputedStyle(backItem()).clipPath,
+      overlapPoint: owner(500, 284),          // back bar band over the front card content
+      backResizeNOverFront: owner(500, 264),  // back resize-n band (y 260..268) over the front card content
+      backBarUncovered: owner(250, 284),      // back bar band left of the front card
+      backBarUncoveredRight: owner(850, 284), // back bar band right of the front card (front chrome handles end near x 790)
+      frontContent: owner(540, 450),
+    };
+    // Move the front card away (observer-driven: style mutation -> rAF sync).
+    front.style.left = '1100px';
+    await frames(3);
+    out.afterMove = { occluded: backItem().getAttribute('data-chrome-occluded'), overlapPoint: owner(500, 284) };
+    // Back, then zoom 0.5 (layer transform + camera).
+    front.style.left = '300px';
+    camera.zoom = 0.5;
+    state.zoom = 0.5;
+    layer.style.transform = 'translate(0px, 0px) scale(0.5)';
+    await frames(3);
+    // At zoom 0.5: back card screen rect (100,150) 350x150, bar band y 118..150; front card (150,100) 240x200.
+    out.zoomed = { occluded: backItem().getAttribute('data-chrome-occluded'), overlapPoint: owner(250, 134), uncovered: owner(120, 134) };
+    // Stacking change: raise the back card.
+    camera.zoom = 1;
+    state.zoom = 1;
+    layer.style.transform = 'translate(0px, 0px) scale(1)';
+    back.style.zIndex = '40030';
+    await frames(3);
+    out.raised = {
+      backOccluded: backItem().getAttribute('data-chrome-occluded'),
+      frontOccluded: ctrl.getItemForCard('card-front').getAttribute('data-chrome-occluded'),
+      overlapPoint: owner(500, 284),
+    };
+    ctrl.destroy();
+    return out;
+  })()`);
+
+  assert.equal(result.initial.occluded, '1');
+  assert.match(result.initial.clipPath, /^polygon\(evenodd/);
+  assert.equal(result.initial.overlapPoint, 'front-card', 'a point on the front card content under the back card bar band returns the front card');
+  assert.equal(result.initial.backResizeNOverFront, 'front-card', 'the back card top resize band over the front card is not clickable');
+  assert.equal(result.initial.backBarUncovered, 'card-back:bar', 'the uncovered part of the back card bar stays clickable');
+  assert.equal(result.initial.backBarUncoveredRight, 'card-back:bar');
+  assert.equal(result.initial.frontContent, 'front-card');
+  assert.equal(result.afterMove.occluded, '0', 'moving the front card away removes the cut (observer-driven)');
+  assert.equal(result.afterMove.overlapPoint, 'card-back:bar');
+  assert.equal(result.zoomed.occluded, '1', 'zoom change recomputes the cut');
+  assert.equal(result.zoomed.overlapPoint, 'front-card');
+  assert.equal(result.zoomed.uncovered, 'card-back:bar');
+  assert.equal(result.raised.backOccluded, '0', 'raising the back card removes its cut');
+  assert.equal(result.raised.frontOccluded, '1', 'and cuts the now-lower card chrome instead');
+  assert.equal(result.raised.overlapPoint, 'card-back:bar');
+});
+
+test('13. P1F-d (R2-H2): the layer is on only while capability AND look are on; overlays follow; source wiring passes the look and the follower', () => {
+  const { doc, win, viewport, layer } = createMiniDom();
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-chat-look', cardFullscreen: null };
+  const { card } = makeMockCard(doc, { id: 'card-chat-look', kind: 'chat', title: '룩 시험' });
+  card.classList.add('egd-entity-active');
+  layer.appendChild(card);
+  assert.equal(CardChromeLayer.isCardChromeLookOn(doc), false);
+  assert.equal(CardChromeLayer.resolveCardChromeLayerActive({ capEnabled: true, lookOn: false }), false);
+  assert.equal(CardChromeLayer.resolveCardChromeLayerActive({ capEnabled: false, lookOn: true }), false);
+  assert.equal(CardChromeLayer.resolveCardChromeLayerActive({ capEnabled: true, lookOn: true }), true);
+
+  let overlays = null;
+  const activeLog = [];
+  const ctrl = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state,
+    getCamera: () => camera,
+    isLookOn: () => CardChromeLayer.isCardChromeLookOn(doc),
+    onActiveChange: (active) => { activeLog.push(active); overlays?.setEnabled?.(active); },
+    initialEnabled: true,
+  });
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer, chromeLayerHost: ctrl.host, state,
+    getCamera: () => camera,
+    initialEnabled: ctrl.isEnabled(),
+  });
+  ctrl.syncNow();
+  // Look off (no root class): requested on, but the layer stays off and the card keeps its own chrome.
+  assert.equal(ctrl.isRequested(), true);
+  assert.equal(ctrl.isEnabled(), false);
+  assert.equal(ctrl.host.hidden, true);
+  assert.equal(ctrl.getEntryCount(), 0);
+  assert.equal(doc.documentElement.getAttribute(CardChromeLayer.CARD_CHROME_LAYER_ROOT_ATTR), null);
+  assert.equal(overlays.isEnabled(), false);
+  assert.equal(overlays.host.hidden, true);
+  assert.equal(overlays.getRailHost(), null, 'rail stays out of the layer');
+  // Look on: layer and overlays come on.
+  doc.documentElement.classList.add('egd-design-virtual');
+  ctrl.refreshLook();
+  ctrl.syncNow();
+  overlays.syncNow();
+  assert.equal(ctrl.isEnabled(), true);
+  assert.equal(ctrl.host.hidden, false);
+  assert.equal(ctrl.getEntryCount(), 1);
+  assert.equal(doc.documentElement.getAttribute(CardChromeLayer.CARD_CHROME_LAYER_ROOT_ATTR), '1');
+  assert.equal(overlays.isEnabled(), true);
+  // Look off mid-session: everything back off.
+  doc.documentElement.classList.remove('egd-design-virtual');
+  ctrl.refreshLook();
+  assert.equal(ctrl.isEnabled(), false);
+  assert.equal(ctrl.host.hidden, true);
+  assert.equal(ctrl.getEntryCount(), 0);
+  assert.equal(doc.documentElement.getAttribute(CardChromeLayer.CARD_CHROME_LAYER_ROOT_ATTR), null);
+  assert.equal(overlays.isEnabled(), false);
+  assert.equal(overlays.getRingCount(), 0);
+  assert.equal(overlays.quickbar.hidden, true);
+  // Capability off with the look on stays off; capability back on follows the look.
+  doc.documentElement.classList.add('egd-design-virtual');
+  ctrl.setEnabled(false);
+  ctrl.refreshLook();
+  assert.equal(ctrl.isEnabled(), false);
+  ctrl.setEnabled(true);
+  assert.equal(ctrl.isEnabled(), true);
+  // Start (look off) no change; look on -> true; look off -> false; capability off while already off -> no change; capability on -> true.
+  assert.deepEqual(activeLog, [true, false, true]);
+  overlays.destroy();
+  ctrl.destroy();
+
+  // Surface wiring: the layer gets the look and a follower that drives the overlays and the rail; the overlays start from the
+  // layer's real state; the bridge path re-applies the overlays from the layer's real state; the rail gets the look.
+  const layerInit = surfaceJs.slice(surfaceJs.indexOf('state.cardChromeLayer = chromeLayerModule.createCardChromeLayerController({'));
+  const layerInitBlock = layerInit.slice(0, layerInit.indexOf('        });') + 12);
+  assert.match(layerInitBlock, /isLookOn: \(\) => chromeLayerModule\.isCardChromeLookOn\?\.\(document\) === true,/);
+  assert.match(layerInitBlock, /onActiveChange: \(active\) => \{\s*try \{ state\.cardChromeOverlays\?\.setEnabled\?\.\(active\); \} catch \{\}\s*try \{ state\.cardScrollRail\?\.syncGeometry\?\.\(\); state\.cardScrollRail\?\.sync\?\.\(\); \} catch \{\}\s*\},/);
+  const overlaysInit = surfaceJs.slice(surfaceJs.indexOf('state.cardChromeOverlays = chromeOverlaysMod.createCardChromeOverlaysController({'));
+  assert.match(overlaysInit.slice(0, overlaysInit.indexOf('        });')), /initialEnabled: Boolean\(state\.cardChromeLayer\?\.isEnabled\?\.\(\)\),/);
+  assert.match(surfaceJs, /try \{ state\.cardChromeLayer\?\.setEnabled\?\.\(cardChromeLayerCapEnabled\); \} catch \{\}\n\s*\/\/ Lane P1F-d[^\n]*\n\s*try \{ state\.cardChromeOverlays\?\.setEnabled\?\.\(cardChromeLayerOn\(\)\); \} catch \{\}/);
+  assert.doesNotMatch(surfaceJs, /state\.cardChromeOverlays\?\.setEnabled\?\.\(cardChromeLayerCapEnabled\)/, 'overlays never follow the capability alone');
+  const railInit = surfaceJs.slice(surfaceJs.indexOf('state.cardScrollRail = ScrollRailMod.createDeskCardScrollRailController({'));
+  assert.match(railInit.slice(0, railInit.indexOf('        });')), /isLookOn: \(\) => typeof designVirtualWatch !== 'undefined' && designVirtualWatch\?\.isOn\?\.\(\) === true,/);
+});
+
+test('14. P1F-d (R2-H2, R2-M2) Headless Gecko proof: look off keeps the original card chrome (layer, overlays and rail hidden, nothing over the card), and the layer follows a mid-session look flip', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'card-chrome-p1fd-look-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  await gecko.setViewport(1280, 720);
+
+  const result = await gecko.eval(`(async () => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.body.style.margin = '0';
+    // Look OFF: no egd-design-virtual class on the root.
+    const mod = await import(${JSON.stringify(chromeLayerDataUrl)});
+    const overlaysMod = await import(${JSON.stringify(chromeOverlaysDataUrl)});
+    const railMod = await import(${JSON.stringify(scrollRailDataUrl)});
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0; transform: translate(0px, 0px) scale(1);';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    const card = document.createElement('div');
+    card.id = 'card-look';
+    card.className = 'egd-canvas-card egd-desk-window egd-chat-card egd-entity-active';
+    card.style.cssText = 'position:absolute; left:120px; top:80px; width:480px; height:420px; z-index:40010; background: Canvas;';
+    card.innerHTML =
+      '<div class="egd-chat-card-head"><div class="egd-chat-card-header" style="height:36px;">' +
+        '<span class="egd-card-dot egd-card-dot-close" aria-label="카드 닫기" style="display:inline-block;width:12px;height:12px;"></span>' +
+        '<span class="egd-chat-card-title">룩 꺼짐 대화</span>' +
+      '</div></div>' +
+      '<div class="egd-chat-card-body"><div class="egd-codex-messages" style="height:300px; overflow-y:auto;"><div style="height:1400px; min-height:1400px; flex:none;">긴 대화</div></div></div>';
+    layer.appendChild(card);
+
+    const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+    const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-look', cardFullscreen: null, surface: {} };
+    let overlays = null;
+    let rail = null;
+    const ctrl = mod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => camera,
+      isLookOn: () => mod.isCardChromeLookOn(document),
+      onActiveChange: (active) => { overlays?.setEnabled?.(active); rail?.syncGeometry?.(); rail?.sync?.(); },
+      initialEnabled: true,
+    });
+    overlays = overlaysMod.createCardChromeOverlaysController({
+      window, document, viewport, layer, chromeLayerHost: ctrl.host, state,
+      getCamera: () => camera,
+      initialEnabled: ctrl.isEnabled(),
+    });
+    rail = railMod.createDeskCardScrollRailController({
+      document, window, layer, state,
+      getChromeHost: () => overlays?.getRailHost?.() || null,
+      computeChromeGeometry: (c) => overlays?.computeRailGeometry?.(c) || null,
+      isLookOn: () => mod.isCardChromeLookOn(document),
+    });
+    ctrl.syncNow();
+    await rail.syncImmediate();
+    const frames = (n = 2) => new Promise(resolve => { const step = (k) => k <= 0 ? resolve() : requestAnimationFrame(() => step(k - 1)); step(n); });
+    const snap = (label) => {
+      const header = card.querySelector('.egd-chat-card-header');
+      const hr = header.getBoundingClientRect();
+      const hit = document.elementFromPoint(hr.left + hr.width / 2, hr.top + hr.height / 2);
+      const above = document.elementFromPoint(300, 64); // the band where a chrome bar would sit (card top 80 - 16)
+      const railEl = rail.element;
+      const railRect = railEl.getBoundingClientRect();
+      const railBtns = Array.from(railEl.querySelectorAll('button')).map(b => getComputedStyle(b).display);
+      return {
+        label,
+        enabled: ctrl.isEnabled(),
+        requested: ctrl.isRequested(),
+        rootAttr: document.documentElement.getAttribute('data-egd-card-chrome-layer'),
+        hostHidden: ctrl.host.hidden,
+        hostDisplay: getComputedStyle(ctrl.host).display,
+        items: ctrl.getEntryCount(),
+        overlaysEnabled: overlays.isEnabled(),
+        overlaysHostHidden: overlays.host.hidden,
+        quickbarHidden: overlays.quickbar.hidden,
+        legacyHeaderDisplay: getComputedStyle(header).display,
+        headerCenterHitsLegacyHeader: Boolean(hit && header.contains(hit)),
+        aboveCardHit: above ? (above.closest('.egd-card-chrome-item') ? 'chrome' : (above.id || above.tagName)) : 'none',
+        railVisible: railEl.dataset.visible,
+        railHidden: railEl.hidden,
+        railDisplay: getComputedStyle(railEl).display,
+        railWidth: Math.round(railRect.width),
+        railInLayer: layer.contains(railEl),
+        railBtnDisplays: railBtns,
+      };
+    };
+    const out = { off: snap('look off at start') };
+    // Look ON mid-session: the root class observer turns the layer, overlays and rail on.
+    document.documentElement.classList.add('egd-design-virtual');
+    await Promise.resolve();
+    await frames(3);
+    await rail.syncImmediate();
+    out.on = snap('look turned on');
+    // Look OFF mid-session again.
+    document.documentElement.classList.remove('egd-design-virtual');
+    await Promise.resolve();
+    await frames(3);
+    await rail.syncImmediate();
+    out.offAgain = snap('look turned off again');
+    rail.dispose();
+    overlays.destroy();
+    ctrl.destroy();
+    return out;
+  })()`);
+
+  for (const s of [result.off, result.offAgain]) {
+    assert.equal(s.requested, true, `${s.label}: the capability request stays`);
+    assert.equal(s.enabled, false, `${s.label}: layer off`);
+    assert.equal(s.rootAttr, null, `${s.label}: no root attribute, so no layer rule applies`);
+    assert.equal(s.hostHidden, true, `${s.label}: layer host hidden`);
+    assert.equal(s.hostDisplay, 'none', `${s.label}: layer host not rendered`);
+    assert.equal(s.items, 0, `${s.label}: no chrome items`);
+    assert.equal(s.overlaysEnabled, false, `${s.label}: P1F-b overlays off`);
+    assert.equal(s.overlaysHostHidden, true, `${s.label}: overlays host hidden`);
+    assert.equal(s.quickbarHidden, true, `${s.label}: quick-action bar hidden`);
+    assert.notEqual(s.legacyHeaderDisplay, 'none', `${s.label}: the card keeps its own header`);
+    assert.equal(s.headerCenterHitsLegacyHeader, true, `${s.label}: a click on the card header reaches the card's own header`);
+    assert.notEqual(s.aboveCardHit, 'chrome', `${s.label}: nothing from the layer above the card`);
+    assert.equal(s.railVisible, '0', `${s.label}: rail not shown`);
+    assert.equal(s.railHidden, true, `${s.label}: rail.hidden`);
+    assert.equal(s.railDisplay, 'none', `${s.label}: rail not rendered`);
+    assert.equal(s.railWidth, 0, `${s.label}: rail has no box`);
+    assert.equal(s.railInLayer, true, `${s.label}: rail back in the canvas layer`);
+  }
+  assert.equal(result.on.enabled, true, 'look turned on mid-session: layer on (root class observer)');
+  assert.equal(result.on.rootAttr, '1');
+  assert.equal(result.on.hostHidden, false);
+  assert.notEqual(result.on.hostDisplay, 'none');
+  assert.equal(result.on.items, 1);
+  assert.equal(result.on.overlaysEnabled, true, 'overlays follow the layer');
+  assert.equal(result.on.legacyHeaderDisplay, 'none', 'with the layer on the duplicate in-card header is hidden');
+  assert.equal(result.on.aboveCardHit, 'chrome', 'the layer bar sits above the card');
+  assert.equal(result.on.railVisible, '1', 'rail shows for the active scrollable card');
+  assert.equal(result.on.railHidden, false);
+  assert.equal(result.on.railInLayer, false, 'rail moved into the layer slot');
+});
+
+test('15. P1F-d (R2-M3): every var(--egd-*) in this round\'s new V9 blocks is defined or has a fallback; --egd-window is gone', () => {
+  const blocks = ['CHROMELAYER', 'CHROMEOVERLAYS', 'CHROMEBROWSER', 'SCREENLABELS', 'CAMFOCUS', 'RECBUTTON', 'RECCAM', 'DESKCODEWRAP'];
+  const defined = new Set([...surfaceCss.matchAll(/(--egd-[A-Za-z0-9_-]+)\s*:/g)].map(m => m[1]));
+  // Tokens a script writes at run time (e.g. --egd-camera-zoom on the viewport) count as defined.
+  const jsWritten = new Set();
+  for (const dir of ['overlay/JS', 'overlay/resources']) {
+    for (const name of readdirSync(path.join(appDir, dir))) {
+      if (!/\.m?js$/.test(name)) continue;
+      const src = readFileSync(path.join(appDir, dir, name), 'utf8');
+      for (const m of src.matchAll(/setProperty\(\s*['"`](--egd-[A-Za-z0-9_-]+)['"`]/g)) jsWritten.add(m[1]);
+    }
+  }
+  const undefinedUses = [];
+  let uses = 0;
+  for (const name of blocks) {
+    const begin = `/* EGD-DESIGN-V9-${name}-BEGIN */`;
+    const end = `/* EGD-DESIGN-V9-${name}-END */`;
+    const i = surfaceCss.indexOf(begin);
+    const j = surfaceCss.indexOf(end);
+    assert.ok(i > 0 && j > i, `block ${name} exists`);
+    const bare = surfaceCss.slice(i, j).replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const m of bare.matchAll(/var\(\s*(--egd-[A-Za-z0-9_-]+)\s*(,)?/g)) {
+      uses += 1;
+      if (m[2]) continue; // has a fallback
+      if (defined.has(m[1]) || jsWritten.has(m[1])) continue;
+      undefinedUses.push(`${name}: ${m[1]}`);
+    }
+  }
+  assert.ok(uses > 50, `the check reads real uses (${uses})`);
+  assert.deepEqual(undefinedUses, [], 'no undefined --egd-* token without a fallback in the new V9 blocks');
+  assert.doesNotMatch(surfaceCss, /var\(--egd-window\)/, '--egd-window (never defined) is not used');
+  const chromeBlock = surfaceCss.slice(surfaceCss.indexOf('/* EGD-DESIGN-V9-CHROMELAYER-BEGIN */'), surfaceCss.indexOf('/* EGD-DESIGN-V9-CHROMELAYER-END */'));
+  assert.match(chromeBlock, /\.egd-card-chrome-item\[data-active="1"\] > \.egd-card-chrome-bar \{\n  background: var\(--egd-surface-elevated\);/, 'the active bar is opaque (same face token as the card)');
+  // Recorded only (R2-L11): --egd-primary-hover was undefined before this round and stays outside the new blocks.
+  assert.equal(defined.has('--egd-primary-hover'), false);
+  for (const name of blocks) {
+    const block = surfaceCss.slice(surfaceCss.indexOf(`/* EGD-DESIGN-V9-${name}-BEGIN */`), surfaceCss.indexOf(`/* EGD-DESIGN-V9-${name}-END */`));
+    assert.doesNotMatch(block, /--egd-primary-hover/, `${name} does not add a use of the pre-existing undefined --egd-primary-hover`);
+  }
 });

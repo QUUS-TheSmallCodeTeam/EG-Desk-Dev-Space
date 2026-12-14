@@ -39512,7 +39512,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   cursor: default;
 }
 :root.egd-design-virtual .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
-  background: var(--egd-window);
+  background: var(--egd-surface-elevated);
   border-color: var(--egd-outline);
 }
 :root.egd-design-virtual .egd-card-chrome-item[data-selected="1"] > .egd-card-chrome-bar {

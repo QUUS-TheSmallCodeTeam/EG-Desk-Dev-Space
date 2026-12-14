@@ -763,6 +763,8 @@ export function createCardChromeOverlaysController({
   };
 
   setEnabled(initialEnabled);
+  // 임시 이름 (Lane P1F-d, R2-H2): starting off (capability or look off) changes nothing in setEnabled, so hide the host here.
+  if (!enabled) host.hidden = true;
 
   return {
     host,

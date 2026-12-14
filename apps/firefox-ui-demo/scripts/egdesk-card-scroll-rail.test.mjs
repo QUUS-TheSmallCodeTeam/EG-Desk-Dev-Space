@@ -247,3 +247,64 @@ test('surface JS wires Option A unified canvas wheel, Focus exemption, actor reg
   assert.equal(findPrimaryScrollableElement(fakeFileCard, null), editorPane, 'defaults to CodeMirror editor when file is open');
   assert.equal(findPrimaryScrollableElement(fakeFileCard, null, treePane), treePane, 'respects interacted File Tree pane');
 });
+
+// Lane P1F-d (임시 이름: P1F-d rail hidden test, R2-M2): every rail rule sits under :root.egd-design-virtual, so the rail must carry
+// hidden whenever it is not shown (the UA [hidden] rule then hides it with no rail rule), and with the look off it never shows.
+test('P1F-d (R2-M2): rail.hidden follows the shown state whatever the look, and with the look off the rail never shows', async () => {
+  const cards = new Map();
+  const layer = makeMockNode('div', { id: 'egd-canvas-layer' });
+  const doc = {
+    createElement: (tag) => makeMockNode(tag),
+    getElementById: (id) => cards.get(id) || null,
+  };
+  const win = { getComputedStyle: () => ({ overflowY: 'auto', display: 'block', visibility: 'visible' }) };
+  const chatCard = makeMockNode('section', {
+    id: 'card-chat',
+    className: 'egd-canvas-card egd-chat-card',
+    style: { left: '120px', top: '100px', width: '420px', height: '480px', zIndex: '40010' },
+    offsetWidth: 420,
+    offsetHeight: 480,
+  });
+  chatCard.appendChild(makeMockNode('div', { className: 'egd-codex-messages', scrollHeight: 1400, clientHeight: 350, clientWidth: 400 }));
+  cards.set('card-chat', chatCard);
+  const state = { activeEntityId: null, zoom: 1, cardFullscreen: null, surface: {} };
+
+  // Without a look gate (module default): hidden mirrors data-visible.
+  const plain = createDeskCardScrollRailController({ document: doc, window: win, layer, state });
+  assert.equal(plain.element.hidden, true, 'created hidden');
+  await plain.syncImmediate();
+  assert.equal(plain.element.dataset.visible, '0');
+  assert.equal(plain.element.hidden, true, 'not shown -> hidden');
+  state.activeEntityId = 'card-chat';
+  await plain.syncImmediate();
+  assert.equal(plain.element.dataset.visible, '1');
+  assert.equal(plain.element.hidden, false, 'shown -> not hidden');
+  state.cardFullscreen = { cardId: 'card-chat' };
+  await plain.syncImmediate();
+  assert.equal(plain.element.dataset.visible, '0');
+  assert.equal(plain.element.hidden, true, 'Focus view hides it again');
+  plain.hide();
+  assert.equal(plain.element.hidden, true);
+  plain.dispose();
+
+  // With the look gate: look off -> never shown, even for an active scrollable card.
+  state.cardFullscreen = null;
+  let look = false;
+  const gated = createDeskCardScrollRailController({ document: doc, window: win, layer, state, isLookOn: () => look });
+  await gated.syncImmediate();
+  assert.equal(gated.element.dataset.visible, '0', 'look off: not shown');
+  assert.equal(gated.element.hidden, true, 'look off: hidden');
+  look = true;
+  await gated.syncImmediate();
+  assert.equal(gated.element.dataset.visible, '1', 'look on: shown for the active scrollable card');
+  assert.equal(gated.element.hidden, false);
+  look = false;
+  await gated.syncImmediate();
+  assert.equal(gated.element.dataset.visible, '0', 'look turned off: shown no more');
+  assert.equal(gated.element.hidden, true);
+  gated.dispose();
+
+  // The surface passes the look to the rail.
+  const railInit = SURFACE_JS.slice(SURFACE_JS.indexOf('state.cardScrollRail = ScrollRailMod.createDeskCardScrollRailController({'));
+  assert.match(railInit.slice(0, railInit.indexOf('        });')), /isLookOn: \(\) => typeof designVirtualWatch !== 'undefined' && designVirtualWatch\?\.isOn\?\.\(\) === true,/);
+});
