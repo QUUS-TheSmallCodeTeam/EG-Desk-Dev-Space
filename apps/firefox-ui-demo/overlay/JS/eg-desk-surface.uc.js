@@ -290,7 +290,8 @@
   async function queryBrowserCardScroll(card) {
     const actor = getCardScrollActor(card);
     if (!actor) return null;
-    try { return await actor.sendQuery('EGDeskCardScroll:Metrics', {}); } catch { return null; }
+    const hideNativeScrollbar = deskCanvasWheelUnifiedOn() && !isCardInFocusOrSideDock(card);
+    try { return await actor.sendQuery('EGDeskCardScroll:Metrics', { hideNativeScrollbar }); } catch { return null; }
   }
   async function driveBrowserCardScroll(card, payload) {
     const actor = getCardScrollActor(card);

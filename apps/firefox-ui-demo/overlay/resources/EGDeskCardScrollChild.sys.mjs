@@ -11,6 +11,7 @@
 
 const MAX_CANDIDATE_NODES = 180;
 const SCROLL_EPSILON = 4;
+const HIDE_SCROLLBAR_SHEET_URI = 'data:text/css;charset=utf-8,*%7Bscrollbar-width%3Anone!important%3B%7D';
 
 function isVerticallyScrollableStyle(overflowY) {
   return overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay';
@@ -75,9 +76,45 @@ function readMetrics(win) {
 export class EGDeskCardScrollChild extends JSWindowActorChild {
   #wheelLocked = false;
   #wheelListener = null;
+  #scrollbarSheetLoaded = false;
+
+  #syncHideNativeScrollbar(hide) {
+    const next = hide === true;
+    if (this.#scrollbarSheetLoaded === next) return;
+    const wu = this.contentWindow?.windowUtils;
+    if (!wu) return;
+    try {
+      const sheetType = wu.USER_SHEET ?? 1;
+      if (next) {
+        wu.loadSheetUsingURIString(HIDE_SCROLLBAR_SHEET_URI, sheetType);
+        this.#scrollbarSheetLoaded = true;
+      } else {
+        wu.removeSheetUsingURIString(HIDE_SCROLLBAR_SHEET_URI, sheetType);
+        this.#scrollbarSheetLoaded = false;
+      }
+    } catch {
+      // Fallback if windowUtils sheet API unavailable
+      try {
+        const doc = this.contentWindow?.document;
+        const id = '__egdesk-hide-desk-scrollbar';
+        const existing = doc?.getElementById?.(id);
+        if (next && !existing && doc?.head) {
+          const st = doc.createElement('style');
+          st.id = id;
+          st.textContent = '*{scrollbar-width:none!important;}';
+          doc.head.appendChild(st);
+          this.#scrollbarSheetLoaded = true;
+        } else if (!next && existing) {
+          existing.remove();
+          this.#scrollbarSheetLoaded = false;
+        }
+      } catch {}
+    }
+  }
 
   #syncWheelLock(locked) {
     const next = locked === true;
+    this.#syncHideNativeScrollbar(next);
     if (this.#wheelLocked === next) return;
     this.#wheelLocked = next;
     const win = this.contentWindow;
@@ -113,6 +150,9 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
       return { ok: true, locked: this.#wheelLocked };
     }
     if (message.name === 'EGDeskCardScroll:Metrics') {
+      if (typeof message.data?.hideNativeScrollbar === 'boolean') {
+        this.#syncHideNativeScrollbar(message.data.hideNativeScrollbar);
+      }
       return readMetrics(win);
     }
     if (message.name === 'EGDeskCardScroll:Scroll') {

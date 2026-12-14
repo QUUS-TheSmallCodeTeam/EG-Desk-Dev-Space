@@ -17,10 +17,10 @@
  */
 
 export const SCROLL_OVERFLOW_EPSILON = 4;
-export const RAIL_MIN_THUMB_PX = 28;
-export const RAIL_OFFSET_X = 10;
-export const RAIL_TOP_INSET = 46;
-export const RAIL_BOTTOM_INSET = 12;
+export const RAIL_MIN_THUMB_PX = 24;
+export const RAIL_OFFSET_X = 8;
+export const RAIL_TOP_INSET = 48;
+export const RAIL_BOTTOM_INSET = 14;
 export const RAIL_STEP_RATIO = 0.72;
 
 const PREFERRED_SCROLL_SELECTORS = Object.freeze([

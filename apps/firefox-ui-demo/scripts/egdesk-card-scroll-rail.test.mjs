@@ -114,8 +114,8 @@ test('computeRailThumbMetrics computes proportional thumb and hides when no over
   assert.equal(mid.thumbTop, 70);
 
   const huge = computeRailThumbMetrics({ scrollTop: 99999, scrollHeight: 50000, clientHeight: 400, trackHeight: 200 });
-  assert.equal(huge.thumbHeight, 28, 'respects minimum thumb height for ultra-long pages');
-  assert.equal(huge.thumbTop, 172, 'clamps bottom travel cleanly');
+  assert.equal(huge.thumbHeight, 24, 'respects minimum thumb height for ultra-long pages');
+  assert.equal(huge.thumbTop, 176, 'clamps bottom travel cleanly');
 });
 
 test('Option A scroll rail hides when inactive, appears only when active & scrollable, and passes wheel through to canvas', async () => {
@@ -183,7 +183,7 @@ test('Option A scroll rail hides when inactive, appears only when active & scrol
   await ctrl.syncImmediate();
   assert.equal(ctrl.element.dataset.visible, '1');
   assert.equal(ctrl.element.dataset.cardId, 'card-chat');
-  assert.equal(ctrl.element.style.left, `${120 + 420 + 10}px`);
+  assert.equal(ctrl.element.style.left, `${120 + 420 + 8}px`);
 
   // 4a. Mid-flight canvas glide grazing the rail STILL pans canvas (0% accidental scroll!)
   canvasGlideActive = true;
@@ -228,6 +228,6 @@ test('surface JS wires Option A unified canvas wheel, Focus exemption, actor reg
   assert.match(SURFACE_CSS, /:root\.egd-card-fullscreen-active #egd-card-scroll-rail\.egd-card-scroll-rail/);
 
   const geom = computeRailWorldGeometry({ style: { left: '100px', top: '80px', zIndex: '40005' }, offsetWidth: 500, offsetHeight: 400 });
-  assert.deepEqual(geom, { left: 610, top: 126, height: 342, zIndex: 40050 });
+  assert.deepEqual(geom, { left: 608, top: 128, height: 338, zIndex: 40050 });
   assert.equal(findPrimaryScrollableElement(null), null);
 });
