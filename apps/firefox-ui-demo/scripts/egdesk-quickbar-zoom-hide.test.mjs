@@ -367,22 +367,23 @@ test('1. Flag registration (default off) and untouched boundaries (EGDeskCardChr
   assert.match(surfaceJs, /setHideQuickbarAtZoomOne/);
   assert.match(surfaceJs, /initialHideQuickbarAtZoomOne/);
 
-  // Scope guards: CSS and egdesk-desk-http.mjs remain untouched in working tree;
-  // The QBAR lane commit itself left EGDeskCardChromeLayer.sys.mjs untouched (later lanes P1F-d e8199f27 & PERF intentionally edit it).
+  // Scope guards: egdesk-desk-http.mjs remains untouched in working tree;
+  // The QBAR lane commit itself left EGDeskCardChromeLayer.sys.mjs and eg-desk-surface.uc.css untouched
+  // (later lanes P1F-d e8199f27, PERF, N4FIX & N3OPT-D intentionally edit them).
   // 임시 이름 (R4-H1): find the lane commit by its exact subject in HEAD history instead of a fixed hash (was c12744c6), so the check
   // survives the pre-push history rewrite of unpublished round commits (GH013 fixture substitution); it still fails if the commit is gone.
   const QBAR_LANE_SUBJECT = 'round 20261215 lane quickbar-hide-1x'; // 임시 이름 (R4-H1)
   const qbarLaneCommits = execFileSync('git', ['log', '--format=%H %s', '--fixed-strings', `--grep=${QBAR_LANE_SUBJECT}`, 'HEAD'], { cwd: repoRoot, encoding: 'utf8' })
     .split('\n').filter(entry => entry.slice(41) === QBAR_LANE_SUBJECT).map(entry => entry.slice(0, 40));
   assert.equal(qbarLaneCommits.length, 1, `exactly one commit titled "${QBAR_LANE_SUBJECT}" is in HEAD history`);
-  const qbarChromeLayerDiff = execFileSync(
-    'git',
-    ['diff', `${qbarLaneCommits[0]}~1`, qbarLaneCommits[0], '--', 'apps/firefox-ui-demo/overlay/resources/EGDeskCardChromeLayer.sys.mjs'],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-  assert.equal(qbarChromeLayerDiff, '', 'the QBAR lane commit must leave EGDeskCardChromeLayer.sys.mjs byte-for-byte untouched');
   for (const rel of [
+    'apps/firefox-ui-demo/overlay/resources/EGDeskCardChromeLayer.sys.mjs',
     'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css',
+  ]) {
+    const qbarDiff = execFileSync('git', ['diff', `${qbarLaneCommits[0]}~1`, qbarLaneCommits[0], '--', rel], { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(qbarDiff, '', `the QBAR lane commit must leave ${rel} byte-for-byte untouched`);
+  }
+  for (const rel of [
     'apps/firefox-ui-demo/helper/egdesk-desk-http.mjs',
   ]) {
     const diff = execFileSync('git', ['diff', '--', rel], { cwd: repoRoot, encoding: 'utf8' });

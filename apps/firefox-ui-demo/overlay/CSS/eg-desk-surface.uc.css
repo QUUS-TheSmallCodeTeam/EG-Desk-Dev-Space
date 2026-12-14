@@ -40206,6 +40206,116 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-N4FIX-END */
 
+/* EGD-DESIGN-V9-N3OPTD-BEGIN */
+/* 임시 이름 (Lane N3OPT-D, EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID / data-egd-n3opt-d="1", default off):
+   40% 이하 저배율에서 비활성 카드는 6px 간격-안전 상단 손잡이 띠(이웃 덮임 0), 활성·선택·호버 카드는 24px 콤팩트 바(손잡이+제목+닫기/집중)로 확장(25% outline 포함), NW/NE 모서리 2x2px 겹침 해소. --egd-* 토큰만 사용. */
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-resize-nw {
+  top: -44px;
+  left: -12px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-resize-ne {
+  top: -44px;
+  right: -12px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar {
+  left: 50%;
+  transform: translateX(-50%);
+  width: 48px;
+  min-width: 28px;
+  max-width: 56%;
+  height: 6px;
+  min-height: 6px;
+  max-height: 6px;
+  padding: 0;
+  gap: 0;
+  margin-bottom: 0;
+  justify-content: center;
+  border-bottom: none;
+  border-radius: var(--egd-radius-xs) var(--egd-radius-xs) 0 0;
+  background: var(--egd-surface-elevated);
+  border-color: var(--egd-outline);
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > :is(.egd-card-chrome-kind-icon, .egd-card-chrome-title, .egd-widget-title-input, .egd-desk-window-board, .egd-desk-window-board-menu, .egd-card-chrome-actions) {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-grip {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--egd-radius-xs) var(--egd-radius-xs) 0 0;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-grip *|*.egd-ui-icon {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-grip::after {
+  content: "";
+  width: 20px;
+  height: 2px;
+  border-radius: var(--egd-radius-xs);
+  background: var(--egd-outline);
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar {
+  width: 100%;
+  min-width: 104px;
+  max-width: max(104px, 100%);
+  height: 24px;
+  min-height: 24px;
+  max-height: 24px;
+  gap: 4px;
+  padding: 0 4px 0 6px;
+  margin-bottom: 0;
+  justify-content: flex-start;
+  border-bottom: none;
+  border-radius: var(--egd-radius-sm) var(--egd-radius-sm) 0 0;
+  font-size: var(--egd-text-sm);
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > :is(.egd-card-chrome-kind-icon, .egd-desk-window-board, .egd-desk-window-board-menu) {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-card-chrome-title {
+  display: block;
+  font-size: var(--egd-text-sm);
+  line-height: 1.15;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-widget-title-input {
+  height: 20px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-card-chrome-grip {
+  width: 16px;
+  height: 18px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-card-chrome-actions {
+  display: inline-flex;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"][data-narrow="1"] > .egd-card-chrome-bar > .egd-card-chrome-actions > :is(.egd-card-chrome-btn-max, .egd-card-chrome-btn-pin, .egd-card-chrome-btn-sidepanel, .egd-card-chrome-btn-min) {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar .egd-card-chrome-btn {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar *|*.egd-ui-icon {
+  width: 12px;
+  height: 12px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-n {
+  top: -32px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-e,
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-w {
+  top: -20px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-nw {
+  top: -36px;
+  left: -12px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-ne {
+  top: -36px;
+  right: -12px;
+}
+/* EGD-DESIGN-V9-N3OPTD-END */
+
 /* EGD-DESIGN-V9-RAILRESIZE-BEGIN */
 /* 임시 이름: EGD-DESIGN-V9-RAILRESIZE (Lane RAILRESIZE, IE2E 7장 D4).
    활성 카드 동쪽 크기 조절 손잡이(8px, .egd-card-chrome-resize-e)의 오른쪽 6px 를 덮던
