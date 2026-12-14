@@ -15583,6 +15583,64 @@
     panel?.remove();
   }
 
+  // 임시 이름: egdesk.escClearSelection (기본 꺼짐). 켜면 다른 Esc 층(메뉴·팝오버·패널·집중 보기 등)이
+  // Esc 를 쓰지 않을 때 최하위 층으로 캔버스 다중 선택·활성 선택을 해제한다.
+  // 입력 칸·편집기·터미널·브라우저 페이지 포커스에서는 동작하지 않는다.
+  const ESC_CLEAR_SELECTION_PREF = 'egdesk.escClearSelection'; // 임시 이름
+  function escClearSelectionOn() { // 임시 이름
+    try {
+      if (typeof readSurfacePref === 'function' && readSurfacePref(ESC_CLEAR_SELECTION_PREF) === 'on') return true;
+      const raw = typeof servicesRef === 'function' ? servicesRef()?.prefs?.getStringPref?.(ESC_CLEAR_SELECTION_PREF, '') : '';
+      return raw === 'on';
+    } catch {
+      return false;
+    }
+  }
+  function canvasEscSelectionZone(target, baseZone = 'chrome') { // 임시 이름
+    if (baseZone === 'content' || baseZone === 'field') return baseZone;
+    const classify = (node) => {
+      if (!node || node === window || node === document) return 'chrome';
+      if (node.ownerDocument && node.ownerDocument !== document) return 'content';
+      const name = String(node.localName || '').toLowerCase();
+      if (name === 'browser' || name === 'iframe' || name === 'webview') return 'content';
+      if (node.closest?.('browser, iframe, webview, .egd-terminal-body, .xterm')) return 'content';
+      if (name === 'input' || name === 'textarea' || name === 'select' || node.isContentEditable) return 'field';
+      const ce = node.getAttribute?.('contenteditable');
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return 'field';
+      const role = node.getAttribute?.('role');
+      if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return 'field';
+      if (node.closest?.('input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="searchbox"], .cm-editor, .egdesk-file-code-editor')) {
+        return 'field';
+      }
+      return 'chrome';
+    };
+    const targetZone = classify(target);
+    if (targetZone !== 'chrome') return targetZone;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && active !== target && active !== document.body && active !== document.documentElement) {
+      const activeZone = classify(active);
+      if (activeZone !== 'chrome') return activeZone;
+    }
+    return 'chrome';
+  }
+  function hasCanvasSelectionForEsc() { // 임시 이름
+    if (state.surface?.initialBrowserFocus) return false;
+    if (typeof deskReveal !== 'undefined' && deskReveal?.active === true) return false;
+    if (state.activeEntityId) return true;
+    try {
+      return !!document.querySelector?.('.egd-entity-active, .egd-entity-selected');
+    } catch {
+      return false;
+    }
+  }
+  function clearCanvasSelectionByEsc() { // 임시 이름
+    if (!hasCanvasSelectionForEsc()) return false;
+    const hadActive = !!state.activeEntityId;
+    if (typeof setActiveEntity === 'function') setActiveEntity(null);
+    if (!hadActive && typeof setSelectedEntities === 'function') setSelectedEntities([], null);
+    return true;
+  }
+
   // ---- Escape layers (UX-06) ----
   // One Escape closes the one thing on top: a small menu, then a
   // confirmation, then search and panels, then a Chat peeked over a fullscreen
@@ -15790,6 +15848,16 @@
       isOpen: () => !!memoRelink, contains: target => !!memoRelink?.root?.contains?.(target),
       dismiss: () => { const root = memoRelink?.root; memoRelink?.stop(); root?._memoMissing?.relink?.focus?.(); },
     });
+    // 임시 이름: canvas-selection (기본 꺼짐 플래그 egdesk.escClearSelection 뒤의 최하위 Esc 층).
+    escapeLayers.push({
+      id: 'canvas-selection',
+      kind: 'selection',
+      isOpen: () => typeof escClearSelectionOn === 'function'
+        && escClearSelectionOn()
+        && typeof hasCanvasSelectionForEsc === 'function'
+        && hasCanvasSelectionForEsc(),
+      dismiss: () => (typeof clearCanvasSelectionByEsc === 'function' ? clearCanvasSelectionByEsc() : false),
+    });
 
     // A page, a terminal or a file frame owns its own Escape.
     const zoneOf = (target) => {
@@ -15806,11 +15874,15 @@
       if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229) return;
       const target = ev.target;
       const zone = zoneOf(target);
+      const topKind = escapeLayers.top()?.kind ?? null;
+      const routeZone = (topKind === 'selection' && typeof canvasEscSelectionZone === 'function')
+        ? canvasEscSelectionZone(target, zone)
+        : zone;
       const route = EscapeLayerStack.escapeRoute({
         key: ev.key,
-        defaultPrevented: ev.defaultPrevented, repeat: ev.repeat === true, phase, zone,
+        defaultPrevented: ev.defaultPrevented, repeat: ev.repeat === true, phase, zone: routeZone,
         fieldEnded: zone === 'field' && (!target.isConnected || document.activeElement !== target),
-        kind: escapeLayers.top()?.kind ?? null,
+        kind: topKind,
         inside: escapeLayers.topContains(target),
       });
       if (route.act) { escapeLayers.handleEscape(ev); return; }
