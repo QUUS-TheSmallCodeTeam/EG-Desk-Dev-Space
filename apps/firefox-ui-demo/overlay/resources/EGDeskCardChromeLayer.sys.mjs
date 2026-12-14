@@ -470,10 +470,12 @@ function pointInsideNodeRect(node, x, y) {
 // 임시 이름: 크롬 레이어 이동 시작 허용 목록 판정 (손잡이·제목만 허용)
 export function isChromeDragHandleTarget(target, ev = null) {
   if (!target || typeof target.closest !== 'function') return false;
-  if (target.closest('button, [role="button"], input, textarea, select, a, .egd-card-chrome-actions, [data-no-window-drag]')) {
+  const handle = target.closest(CARD_CHROME_DRAG_HANDLE_SELECTOR);
+  const blocker = target.closest('button, [role="button"], input, textarea, select, a, .egd-card-chrome-actions, [data-no-window-drag]');
+  // Round 20261215 Main: Lane A11Y gives the move grip role="button" for screen readers; the grip itself stays the move handle.
+  if (blocker && blocker !== handle) {
     return false;
   }
-  const handle = target.closest(CARD_CHROME_DRAG_HANDLE_SELECTOR);
   if (handle && handle.closest?.('.egd-card-chrome-bar')) {
     return true;
   }
@@ -536,7 +538,9 @@ export function resolveCardFromChromeTarget(target, doc, ev = null) {
   if (!card || card.isConnected === false) return null;
   const resizeHit = target.closest('.egd-card-chrome-resize');
   const bar = target.closest('.egd-card-chrome-bar');
-  const button = target.closest('button, [role="button"], .egd-card-chrome-actions');
+  const buttonHit = target.closest('button, [role="button"], .egd-card-chrome-actions');
+  // Round 20261215 Main: the A11Y-decorated grip (role="button") is the move handle, not a window button.
+  const button = buttonHit && buttonHit !== target.closest(CARD_CHROME_DRAG_HANDLE_SELECTOR) ? buttonHit : null;
   return {
     card,
     item,

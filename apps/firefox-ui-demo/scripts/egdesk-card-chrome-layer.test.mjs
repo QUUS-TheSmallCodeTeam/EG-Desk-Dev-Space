@@ -1696,3 +1696,31 @@ test('15. P1F-d (R2-M3): every var(--egd-*) in this round\'s new V9 blocks is de
     assert.doesNotMatch(block, /--egd-primary-hover/, `${name} does not add a use of the pre-existing undefined --egd-primary-hover`);
   }
 });
+
+test('P1F-a x A11Y (Main, round 20261215): the move grip decorated as a button for screen readers still starts a mouse drag; window buttons still do not', async () => {
+  const A11y = await import('../overlay/resources/EGDeskCardChromeA11y.sys.mjs');
+  const { doc, win, viewport, layer } = createMiniDom();
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: null, cardFullscreen: null };
+  const { card } = makeMockCard(doc, { id: 'card-grip-a11y', kind: 'chat', title: '손잡이 끌기', left: 100, top: 100, width: 472, height: 540 });
+  layer.appendChild(card);
+  const ctrl = CardChromeLayer.createCardChromeLayerController({ window: win, document: doc, viewport, layer, state, getCamera: () => camera });
+  ctrl.syncNow();
+  const item = ctrl.getItemForCard('card-grip-a11y');
+  const grip = item.querySelector('.egd-card-chrome-grip');
+  A11y.decorateChromeGrip(grip);
+  assert.equal(grip.getAttribute('role'), 'button', 'A11Y decoration is in place');
+  assert.equal(CardChromeLayer.isChromeDragHandleTarget(grip), true, 'the decorated grip is still the move handle');
+  const gripHit = CardChromeLayer.resolveCardFromChromeTarget(grip, doc);
+  assert.equal(gripHit?.isDragHandle, true);
+  assert.equal(gripHit?.isButton, false, 'the decorated grip is not reported as a window button');
+  const closeBtn = item.querySelector('.egd-card-chrome-btn-close');
+  assert.equal(CardChromeLayer.isChromeDragHandleTarget(closeBtn), false, 'a window button never starts a drag');
+  assert.equal(CardChromeLayer.resolveCardFromChromeTarget(closeBtn, doc)?.isButton, true);
+  grip.dispatch('mousedown', { button: 0, clientX: 110, clientY: 80 });
+  win.dispatchWindow('mousemove', { clientX: 200, clientY: 130 });
+  win.dispatchWindow('mouseup');
+  assert.equal(card.style.left, '190px', 'dragging the decorated grip moves the card');
+  assert.equal(card.style.top, '150px', 'dragging the decorated grip moves the card');
+  ctrl.destroy();
+});
