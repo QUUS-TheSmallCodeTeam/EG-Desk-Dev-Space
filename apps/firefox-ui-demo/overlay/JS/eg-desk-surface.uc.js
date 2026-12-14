@@ -45270,6 +45270,7 @@
 
     const shell = {
       root,
+      minSize: { width: minWidth, height: minHeight }, // 임시 이름 (Lane KBRESIZE): expose shell minSize for shared minCardSize
       boardMetadata,
       boardMenu,
       slots: { header, topbar, identity, actions, toolbar, progress, content: body },
@@ -56899,6 +56900,8 @@
     const VIEW_BAR_FOCUS_SELECTOR = `${HEADER_SELECTOR}, .egd-card-chrome-bar`;
     let canvasMarquee = null; // 임시 이름
     try { canvasMarquee = typeof ChromeUtils !== 'undefined' ? ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasMarquee.sys.mjs') : null; } catch {}
+    let cardChromeKbResize = null; // 임시 이름 (Lane KBRESIZE, default off)
+    try { cardChromeKbResize = typeof ChromeUtils !== 'undefined' ? ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeKbResize.sys.mjs') : null; } catch {}
     const NO_DRAG_SELECTOR = 'input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar';
     const history = CanvasLayout.createLayoutHistory();
     state.canvasGroups = CanvasLayout.normalizeCanvasGroups(state.canvasGroups);
@@ -56927,7 +56930,48 @@
     };
     const minCardSize = card => {
       const style = window.getComputedStyle(card);
-      return { width: parsePxNumber(style.minWidth, 320) || 320, height: parsePxNumber(style.minHeight, 250) || 250 };
+      const width = parsePxNumber(style.minWidth, 320) || 320;
+      const height = parsePxNumber(style.minHeight, 250) || 250;
+      const shellMin = card?._deskWindowShell?.minSize;
+      return {
+        width: Number.isFinite(shellMin?.width) ? Math.max(width, shellMin.width) : width,
+        height: Number.isFinite(shellMin?.height) ? Math.max(height, shellMin.height) : height,
+      };
+    };
+    // 임시 이름 (Lane KBRESIZE, EGDESK_CARD_CHROME_KB_RESIZE / egdesk.cardChromeKbResize, default off):
+    // When ON, Alt+Shift+Arrow on .egd-card-chrome-grip resizes by 24 world px using the same minCardSize and layout history.
+    const handleCardChromeKbResizeKey = (ev, header, card, statusNode) => {
+      if (!cardChromeKbResize?.isCardChromeKbResizeEnabled?.({
+        env: globalThis.Services?.env,
+        prefs: globalThis.Services?.prefs,
+        readPref: typeof readSurfacePref === 'function' ? readSurfacePref : null,
+      })) return false;
+      if (!cardChromeKbResize.isCardChromeKbResizeTarget(header)) return false;
+      const resizeAction = cardChromeKbResize.cardChromeKbResizeAction(ev);
+      if (!resizeAction) return false;
+      if (!cardChromeKbResize.canCardChromeKbResizeCard(card, { layer, isFullscreen: isCardFullscreen })) return true;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const before = rectOf(card);
+      if (!before) return true;
+      const minSize = minCardSize(card);
+      const step = cardChromeKbResize.computeCardChromeKbResizeRect(before, resizeAction, {
+        minWidth: minSize.width,
+        minHeight: minSize.height,
+        stepPx: CanvasLayout.CANVAS_GRID_PX,
+      });
+      if (!step || !step.changed) return true;
+      if (!history.record({ label: 'resize', items: [{ id: card.id, before, after: step.rect }] })) return true;
+      if (card.style.maxHeight && step.rect.height !== before.height) card.style.maxHeight = '';
+      applyPersistentEntityGeometry(card, step.rect);
+      markAgendaDirty('resize-card', card);
+      scheduleGroupFrames();
+      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+      if (statusNode) statusNode.textContent = cardChromeKbResize.cardChromeKbResizeStatus(step.rect);
+      return true;
     };
     const mayGroup = card => !!(card?.isConnected && card.classList.contains('egd-canvas-card')
       && !card.dataset.jointManaged && !card.dataset.layoutManaged && !card.dataset.layoutFixed
@@ -57221,6 +57265,7 @@
       if (ev.defaultPrevented || !header?.matches?.(MOVE_KEY_TARGET_SELECTOR)) return;
       const card = cardOf(header);
       if (!card || card.parentNode !== layer || isCardFullscreen(card)) return;
+      if (typeof handleCardChromeKbResizeKey === 'function' && handleCardChromeKbResizeKey(ev, header, card, keyStatus) === true) return; // 임시 이름 (Lane KBRESIZE, default off)
       const action = SurfaceKeys.windowHeaderKeyAction(ev);
       if (!action) return;
       ev.preventDefault();
