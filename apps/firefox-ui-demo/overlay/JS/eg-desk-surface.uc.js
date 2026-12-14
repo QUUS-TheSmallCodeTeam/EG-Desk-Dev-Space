@@ -37118,6 +37118,7 @@
         if (typeof multiAgentConflictHandleDisconnect === 'function') multiAgentConflictHandleDisconnect(); // EGDESK_MULTI_AGENT_CONFLICT (default off)
         try { recordingCameraController?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: a lost bridge may hide the stop event, so the recording camera turns off
         try { screenRecordingHud?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: the record button and its clock go back to stopped (re-read from the bridge after reconnect)
+        try { if (screenRecorder?.active?.()) void Promise.resolve(screenRecorder.stop('bridge-lost')).catch(() => {}); } catch {} // round 20261215 H0CWINFIX: a window-source recording in this window ends with the lost bridge and closes its own file, so the stopped record button matches what records
         scheduleReconnect();
       };
       } finally { epochScope.finish(token); }

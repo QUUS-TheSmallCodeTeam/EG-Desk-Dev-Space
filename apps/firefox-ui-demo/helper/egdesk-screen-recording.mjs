@@ -366,6 +366,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (rec.verification && rec.verification.ok === false && rec.state === 'finished') rec.state = 'failed', rec.error ||= `verify-${rec.verification.error || 'mismatch'}`
     last = rec
     emitSession(rec, 'stopped')
+    rec.waiters.finished?.(true) // 임시 이름 (round 20261215 H0CWINFIX): lets closing() wait for a finish an HTTP stop is still doing
   }
 
   async function stop() {
@@ -434,7 +435,27 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   async function closing({ capMs = closingCapMs } = {}) {
     const rec = current
     if (!rec || !['starting', 'recording', 'stopping'].includes(rec.state)) return
-    if (rec.source !== DEFAULT_SOURCE) { if (rec.state !== 'stopping') command(rec, 'stop', { reason: 'bridge-closing' }); return }
+    if (rec.source !== DEFAULT_SOURCE) {
+      // Round 20261215 H0CWINFIX: the window source also waits (at most capMs) for the window's own 'stopped' report and finishes through
+      // finish(), which sends the 'stopped' session event before the bridge closes the event stream; with no report in time the event goes
+      // out as not saved, as on the default path. A start the window has not confirmed yet (no 'started' event went out) only gets the stop.
+      if (rec.state === 'starting') { command(rec, 'stop', { reason: 'bridge-closing' }); return }
+      const ownStop = rec.state === 'recording' // 임시 이름 (H0CWINFIX): false while an HTTP stop already waits for the report and calls finish()
+      const done = ownStop ? (async () => {
+        rec.state = 'stopping'
+        const wait = waitFor(rec, 'stopped', capMs)
+        command(rec, 'stop', { reason: 'bridge-closing' })
+        const ack = await wait
+        if (!ack) { clearTimer(rec.maxTimer); rec.state = 'failed'; rec.error ||= 'bridge-closing-timeout'; last = rec; return }
+        await finish(rec, ack.info)
+      })() : waitFor(rec, 'finished', capMs) // 임시 이름 (H0CWINFIX): the 'finished' waiter is called by finish() after its 'stopped' session event
+      let capTimer = null
+      await Promise.race([Promise.resolve(done).catch(() => {}), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
+      clearTimer(capTimer)
+      if (rec.sessionStoppedEmitted) return
+      emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
+      return
+    }
     if (!rec.proc) return
     const done = stopWindows(rec, 'bridge-closing')
     let capTimer = null
