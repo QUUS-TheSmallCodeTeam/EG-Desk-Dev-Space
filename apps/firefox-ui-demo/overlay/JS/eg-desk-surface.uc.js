@@ -5014,7 +5014,7 @@
     const shell = spawnDeskWindowShell({
       id: cardId,
       kind: 'widget',
-      className: `egd-widget-card egd-widget-card-${widget.widgetType}`,
+      className: `egd-widget-card egd-widget-card-${widget.widgetType}${widget.variant === 'artboard' ? ' egd-widget-card-artboard' : ''}`,
       bodyClassName: 'egd-widget-card-body',
       minWidth: 320,
       minHeight: 150,
