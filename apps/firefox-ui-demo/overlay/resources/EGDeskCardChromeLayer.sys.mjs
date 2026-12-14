@@ -630,7 +630,13 @@ export function createCardChromeLayerController({
   let everEnabled = false;
   let rafId = 0;
   let destroyed = false;
+  let pendingFullSync = false; // 임시 이름: Lane PERF camera-only vs full metadata sync coalescing
+  let pendingCameraSync = false;
+  let syncPartner = null; // 임시 이름: Lane PERF coordinated single-rAF read/write partner
   const entries = new Map(); // cardId -> entry
+  const headerCache = new WeakMap(); // card -> cached header element
+  const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
+  const dirtyMetadataIds = new Set(); // cardIds whose header/card attributes mutated
 
   // Active drag/resize initiated from Layer 2 chrome.
   let activeDrag = null;
@@ -986,6 +992,7 @@ export function createCardChromeLayerController({
       actionsEl,
       buttons,
       resizeEls,
+      metadataSynced: false,
       cache: {},
     };
   };
@@ -1027,23 +1034,47 @@ export function createCardChromeLayerController({
       : Array.from(layer.children || []).filter(n => n?.classList?.contains?.('egd-canvas-card'))
   );
 
+  const cardHasHeaderFast = (card) => {
+    const cached = headerCache.get(card);
+    if (cached && cached.isConnected !== false && card.contains?.(cached)) return true;
+    const found = card.querySelector?.('.egd-chat-card-header, .egd-card-header') || null;
+    if (found) headerCache.set(card, found);
+    else headerCache.delete(card);
+    return Boolean(found);
+  };
+
+  const isCardEligibleFast = (card, { layerId, fullscreenCardId }) => {
+    if (!card || card.isConnected === false || !card.id || card.hidden) return false;
+    const cl = card.classList;
+    if (!cl?.contains?.('egd-canvas-card')) return false;
+    if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
+    if (cl.contains('egd-card-collapsed')) return false;
+    if (card.dataset?.egdSemanticLevel === 'outline') return false;
+    if (card.dataset?.chromeless === 'true' || cl.contains('egd-widget-chromeless')) return false;
+    const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
+    const parentId = card.parentElement?.id || card.parentNode?.id || '';
+    if (!isFullscreen && parentId !== layerId) return false;
+    return cardHasHeaderFast(card);
+  };
+
   const collectCandidateCards = (directCards = collectDirectCards()) => {
     const out = [];
     const seen = new Set();
     const fullscreenCardId = state?.cardFullscreen?.cardId || null;
+    const layerId = layer.id || 'egd-canvas-layer';
     for (const card of directCards) {
-      if (!isCardEligibleForChromeLayer(card, { layerId: layer.id || 'egd-canvas-layer', fullscreenCardId })) continue;
+      if (!isCardEligibleFast(card, { layerId, fullscreenCardId })) continue;
       seen.add(card.id);
       out.push(card);
     }
     if (fullscreenCardId && !seen.has(fullscreenCardId)) {
       const fsCard = doc.getElementById?.(fullscreenCardId);
-      if (fsCard && isCardEligibleForChromeLayer(fsCard, { layerId: layer.id || 'egd-canvas-layer', fullscreenCardId })) {
+      if (fsCard && isCardEligibleFast(fsCard, { layerId, fullscreenCardId })) {
         seen.add(fsCard.id);
         out.push(fsCard);
       }
     }
-    return out;
+    return { candidates: out, directCards };
   };
 
   const cardObservers = new Map(); // cardId -> { card, observer, withHeader }
@@ -1068,8 +1099,12 @@ export function createCardChromeLayerController({
         try { existing.observer.disconnect(); } catch {}
       }
       let observer = null;
+      const observedId = card.id;
       try {
-        observer = new MutationObserverCtor(() => scheduleSync());
+        observer = new MutationObserverCtor(() => {
+          dirtyMetadataIds.add(observedId);
+          scheduleSync();
+        });
         observer.observe(card, {
           attributes: true,
           attributeFilter: ['style', 'class', 'hidden', 'data-egd-semantic-level'],
@@ -1101,14 +1136,18 @@ export function createCardChromeLayerController({
       try { entry.item.remove(); } catch {}
     }
     entries.clear();
+    dirtyMetadataIds.clear();
     for (const rec of cardObservers.values()) {
       try { rec.observer.disconnect(); } catch {}
     }
     cardObservers.clear();
   };
 
-  const flushSync = () => {
+  const flushSync = (forceFull = false) => {
     rafId = 0;
+    const cameraOnly = !forceFull && !pendingFullSync && pendingCameraSync && typeof MutationObserverCtor === 'function';
+    pendingFullSync = false;
+    pendingCameraSync = false;
     if (destroyed) return;
     if (!enabled) {
       if (entries.size > 0) clearAllEntries();
@@ -1122,10 +1161,19 @@ export function createCardChromeLayerController({
     const fullscreenCardId = fullscreenState?.cardId || null;
     const focusMode = fullscreenState?.mode === 'focus';
     const directCards = collectDirectCards();
-    const candidates = collectCandidateCards(directCards);
-    syncCardObservers(candidates, directCards);
+    const { candidates } = collectCandidateCards(directCards);
+    const needObserverSync = !cameraOnly
+      || directCards.length > cardObservers.size
+      || candidates.some(c => {
+        const rec = cardObservers.get(c.id);
+        return !rec || rec.card !== c || !rec.withHeader;
+      })
+      || directCards.some(c => c?.id && cardObservers.get(c.id)?.card !== c);
+    if (needObserverSync) {
+      syncCardObservers(candidates, directCards);
+    }
 
-    // Phase 1: READ geometry in one pass to avoid layout thrashing.
+    // Phase 1: READ geometry in one pass across chrome layer + P1F-d occlusion + coordinated overlays to avoid layout thrashing.
     const vpRect = typeof viewport.getBoundingClientRect === 'function'
       ? (viewport.getBoundingClientRect() || { left: 0, top: 0, width: win?.innerWidth || 1280, height: win?.innerHeight || 720 })
       : { left: 0, top: 0, width: win?.innerWidth || 1280, height: win?.innerHeight || 720 };
@@ -1133,9 +1181,20 @@ export function createCardChromeLayerController({
     const viewportHeight = vpRect.height > 0 ? vpRect.height : (win?.innerHeight || 720);
 
     const measured = [];
+    const screenRects = new Map();
+    const measuredRealRect = new WeakSet();
     for (const card of candidates) {
-      const screenRect = computeCardScreenRect(card, vpRect, camera);
+      const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
+      let screenRect = null;
+      if (hasNativeGbcr) {
+        screenRect = readOccluderScreenRect(card, vpRect, camera);
+        if (screenRect) measuredRealRect.add(card);
+      }
+      if (!screenRect) {
+        screenRect = computeCardScreenRect(card, vpRect, camera);
+      }
       if (!screenRect) continue;
+      screenRects.set(card.id, screenRect);
       const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
       const resizable = cardHasResizableHits(card);
       const layout = computeChromeLayoutState(screenRect, {
@@ -1149,21 +1208,57 @@ export function createCardChromeLayerController({
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
       const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
       const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
-      measured.push({ card, screenRect, layout, zIndex, isFullscreen, active, selected });
+      measured.push({ card, screenRect, layout, zIndex, isFullscreen, active, selected, occlusion: null });
     }
 
-    // 임시 이름 (Lane P1F-d, R2-H1): 층 안 모든 직계 카드의 화면 사각형과 쌓임 순서. 크롬 대상이 아닌 카드도 뒤 카드 크롬을 가린다.
+    // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF): Phase 1 에서 이미 읽은 화면 사각형을 재사용해 가림 사각형과 clip-path 를 계산(중복 getBoundingClientRect 제거).
     const occluders = [];
     const stackByCard = new Map();
     directCards.forEach((card, order) => {
       if (!card || card.hidden) return;
       const rec = { card, screenRect: null, z: readStackZ(card), order };
       stackByCard.set(card, rec);
-      const screenRect = readOccluderScreenRect(card, vpRect, camera);
-      if (!screenRect || !isOccluderPainted(card)) return;
+      const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
+      const screenRect = (hasNativeGbcr && measuredRealRect.has(card))
+        ? screenRects.get(card.id)
+        : (!hasNativeGbcr && card.id && screenRects.has(card.id))
+          ? screenRects.get(card.id)
+          : readOccluderScreenRect(card, vpRect, camera);
+      if (!screenRect) return;
+      let painted;
+      if (cameraOnly && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
+        painted = paintedCache.get(card);
+      } else {
+        painted = isOccluderPainted(card);
+        paintedCache.set(card, painted);
+      }
+      if (!painted) return;
       rec.screenRect = screenRect;
       occluders.push(rec);
     });
+
+    for (const m of measured) {
+      if (!m.layout.visible) continue;
+      const stackRec = stackByCard.get(m.card);
+      m.occlusion = stackRec
+        ? computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: stackRec.z, order: stackRec.order }, occluders)
+        : { clipPath: '', occluded: false };
+    }
+
+    let partnerSnapshot = null;
+    if (syncPartner && typeof syncPartner.readWithContext === 'function') {
+      try {
+        partnerSnapshot = syncPartner.readWithContext({
+          vpRect: { left: vpRect.left, top: vpRect.top, width: viewportWidth, height: viewportHeight },
+          camera,
+          screenRects,
+          directCards,
+          cameraOnly,
+        });
+      } catch {
+        partnerSnapshot = null;
+      }
+    }
 
     // Phase 2: WRITE chrome DOM in one pass (dirty-checked).
     const activeIds = new Set();
@@ -1192,12 +1287,8 @@ export function createCardChromeLayerController({
       if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
       if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
 
-      // 임시 이름 (Lane P1F-d, R2-H1): 쌓임 순서가 더 높은 카드에 가려진 부분의 바·크기 조절 손잡이를 잘라 낸다(그림과 클릭 모두).
-      // 층 밖에 놓인 카드(예: 층을 떠난 집중 보기 카드)는 층 카드와 쌓임 비교가 안 되므로 자르지 않는다.
-      const stackRec = stackByCard.get(card);
-      const occlusion = stackRec
-        ? computeChromeOcclusion({ card, screenRect, z: stackRec.z, order: stackRec.order }, occluders)
-        : { clipPath: '', occluded: false };
+      // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF): Phase 1 에서 계산된 가림 clip-path 를 Phase 2 에서 일괄 쓰기.
+      const occlusion = m.occlusion || { clipPath: '', occluded: false };
       const clipStr = occlusion.clipPath || '';
       if (entry.cache.clipPath !== clipStr) {
         entry.cache.clipPath = clipStr;
@@ -1256,35 +1347,71 @@ export function createCardChromeLayerController({
         }
       }
 
-      syncEntryMetadata(entry, card);
+      if (!entry.metadataSynced || !cameraOnly || dirtyMetadataIds.has(card.id) || !cardObservers.has(card.id)) {
+        syncEntryMetadata(entry, card);
+        entry.metadataSynced = true;
+      }
     }
+
+    dirtyMetadataIds.clear();
 
     for (const [id, entry] of entries) {
       if (activeIds.has(id)) continue;
       try { entry.item.remove(); } catch {}
       entries.delete(id);
     }
+
+    if (syncPartner && typeof syncPartner.writeWithContext === 'function') {
+      try { syncPartner.writeWithContext(partnerSnapshot); } catch {}
+    }
+  };
+
+  const enqueueSync = () => {
+    if (destroyed || !enabled) return;
+    if (rafId) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(() => flushSync(false));
+    } else {
+      flushSync(false);
+    }
   };
 
   const scheduleSync = () => {
     if (destroyed || !enabled) return;
-    if (rafId) return;
-    if (typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(flushSync);
-    } else {
-      flushSync();
-    }
+    pendingFullSync = true;
+    enqueueSync();
+  };
+
+  // 임시 이름: Lane PERF camera-only sync (pan/zoom transform updates skip clean header metadata rescans)
+  const scheduleCameraSync = () => {
+    if (destroyed || !enabled) return;
+    pendingCameraSync = true;
+    enqueueSync();
   };
 
   let layerObserver = null;
-  if (typeof MutationObserverCtor === 'function') {
+  let layerObserverActive = false;
+  const connectLayerObserver = () => {
+    if (destroyed || layerObserverActive || typeof MutationObserverCtor !== 'function') return;
     try {
-      layerObserver = new MutationObserverCtor(() => scheduleSync());
+      layerObserver ||= new MutationObserverCtor((mutations) => {
+        const styleOnly = Array.isArray(mutations) && mutations.length > 0
+          && mutations.every(m => m && m.type === 'attributes' && m.attributeName === 'style');
+        if (styleOnly) scheduleCameraSync();
+        else scheduleSync();
+      });
       layerObserver.observe(layer, { childList: true, attributes: true, attributeFilter: ['style'] });
+      layerObserverActive = true;
     } catch {
       layerObserver = null;
+      layerObserverActive = false;
     }
-  }
+  };
+  const disconnectLayerObserver = () => {
+    if (!layerObserverActive) return;
+    try { layerObserver?.disconnect(); } catch {}
+    layerObserverActive = false;
+  };
 
   const onResize = () => scheduleSync();
   const isInitialBrowserFocusActive = () => Boolean(doc.documentElement?.classList?.contains?.('egd-initial-browser-focus'));
@@ -1327,14 +1454,18 @@ export function createCardChromeLayerController({
     applyRootAttr(enabled);
     if (!enabled) {
       endActivePointerOp(false);
+      disconnectLayerObserver();
       if (rafId && typeof win?.cancelAnimationFrame === 'function') {
         win.cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      pendingFullSync = false;
+      pendingCameraSync = false;
       clearAllEntries();
       host.hidden = true;
     } else {
       host.hidden = false;
+      connectLayerObserver();
       scheduleSync();
     }
     try { onActiveChange?.(enabled); } catch {}
@@ -1360,12 +1491,13 @@ export function createCardChromeLayerController({
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    syncPartner = null;
     endActivePointerOp(false);
     if (rafId && typeof win?.cancelAnimationFrame === 'function') {
       win.cancelAnimationFrame(rafId);
       rafId = 0;
     }
-    try { layerObserver?.disconnect(); } catch {}
+    disconnectLayerObserver();
     try { lookObserver?.disconnect(); } catch {}
     clearAllEntries();
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
@@ -1390,8 +1522,10 @@ export function createCardChromeLayerController({
     isRequested: () => requested, // 임시 이름 (Lane P1F-d): 룩과 상관없이 요청된 값
     refreshLook: applyEffectiveEnabled, // 임시 이름 (Lane P1F-d): 루트 관찰자가 없는 환경에서 룩 재판정
     setEnabled,
+    setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
-    syncNow: flushSync,
+    scheduleCameraSync, // 임시 이름: Lane PERF
+    syncNow: () => flushSync(true),
     getItemForCard: (cardId) => entries.get(cardId)?.item || null,
     getEntryCount: () => entries.size,
     isPendingRaf: () => Boolean(rafId),

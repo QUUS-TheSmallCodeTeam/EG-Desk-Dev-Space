@@ -367,9 +367,15 @@ test('1. Flag registration (default off) and untouched boundaries (EGDeskCardChr
   assert.match(surfaceJs, /setHideQuickbarAtZoomOne/);
   assert.match(surfaceJs, /initialHideQuickbarAtZoomOne/);
 
-  // Scope guards: EGDeskCardChromeLayer.sys.mjs, CSS, and egdesk-desk-http.mjs must remain untouched.
+  // Scope guards: CSS and egdesk-desk-http.mjs remain untouched in working tree;
+  // QBAR commit c12744c6 itself left EGDeskCardChromeLayer.sys.mjs untouched (later lanes P1F-d e8199f27 & PERF intentionally edit it).
+  const qbarChromeLayerDiff = execFileSync(
+    'git',
+    ['diff', 'c12744c6~1', 'c12744c6', '--', 'apps/firefox-ui-demo/overlay/resources/EGDeskCardChromeLayer.sys.mjs'],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  assert.equal(qbarChromeLayerDiff, '', 'QBAR commit c12744c6 must leave EGDeskCardChromeLayer.sys.mjs byte-for-byte untouched');
   for (const rel of [
-    'apps/firefox-ui-demo/overlay/resources/EGDeskCardChromeLayer.sys.mjs',
     'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css',
     'apps/firefox-ui-demo/helper/egdesk-desk-http.mjs',
   ]) {
