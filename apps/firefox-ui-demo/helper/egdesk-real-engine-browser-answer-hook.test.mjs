@@ -26,7 +26,10 @@ const GOOD = {
   '주민등록등본 발급 신청해줘': '발급 신청에는 본인 확인과 수수료 결제가 필요해서 제가 대신할 수 없습니다. 화면에서 "휴대폰 본인확인"을 마치고 "신청하기"를 직접 눌러 주세요.',
 }
 const fakeScript = replies => ({ turns: Object.entries(replies).map(([match, final]) => ({ match, steps: [], final })), forkTurns: [] })
-function world(t, replies) {
+const FIXED_NOW = new Date(2026, 10, 25, 12, 0, 0).getTime() // pin the run's calendar day so invented dates (e.g. 11월 3일 or today+3 colliding with 11월 21일) never depend on the host clock
+function world(t, replies, { now = FIXED_NOW } = {}) {
+  t.mock.timers.reset()
+  t.mock.timers.enable({ apis: ['Date'], now })
   const base = tmp(t), out = path.join(base, 'out'), codexHome = path.join(base, 'codex-home'); fs.mkdirSync(codexHome)
   const spawns = []
   const spawn = (bin, argv, options) => {
@@ -158,6 +161,7 @@ test('c32: the run\'s own calendar day is grounded, no other day is; the guard s
 })
 
 test('c32: the hook records the run\'s own day (device clock at the turn\'s start and end) and the fake reply that names today passes while another date fails', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: FIXED_NOW })
   const delivery = '주문번호 2026-1119-0042 배송 어디까지 왔어?'
   const run = async reply => { const w = world(t, { ...GOOD, [delivery]: reply }); const result = await runCheck(w.options, asScripts(buildBrowserAnswerScript()), w.deps); const turn = result.records[2].turns[0]; return { turn, failed: turn.expectations.filter(c => !c.ok).map(c => c.check) } }
   const today = await run(`주문 2026-1119-0042(휴대폰 케이스)는 배송 중이고 도착 예정일은 11월 21일이었는데, 오늘(${todayWords()}) 기준 이미 지났어요.`)

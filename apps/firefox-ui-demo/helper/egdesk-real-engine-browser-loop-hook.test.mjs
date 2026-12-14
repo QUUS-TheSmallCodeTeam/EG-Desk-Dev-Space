@@ -41,7 +41,10 @@ function decide(body) {
     return yes(0.02)
   })
 }
-function world(t, replies) {
+const FIXED_NOW = new Date(2026, 10, 25, 12, 0, 0).getTime() // pin the run's calendar day (c32 grounds today's local day, so a live clock on 2026-12-15 would ground the bad reply's invented date)
+function world(t, replies, { now = FIXED_NOW } = {}) {
+  t.mock.timers.reset()
+  t.mock.timers.enable({ apis: ['Date'], now })
   const base = tmp(t), out = path.join(base, 'out'), codexHome = path.join(base, 'codex-home'); fs.mkdirSync(codexHome)
   const spawns = [], decisionBodies = []
   const spawn = (bin, argv, options) => {

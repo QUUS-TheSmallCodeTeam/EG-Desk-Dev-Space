@@ -237,8 +237,39 @@ test('8: screen: with an inherited project the chip and its panel button are gon
   }
 })
 
+// bf7f98de / 7a2f4d30: approved Antigravity parity edits to sendMessage (follow-up
+// engine routing, authorName label, and omitting Codex contextCapabilities/contextResolution).
+function beforeAntigravitySend(send) {
+  const edits = [
+    [58,
+      `          : ['codex', 'claude'].includes(activeThread?.engineId) ? activeThread.engineId`,
+      `          : ['codex', 'claude', 'antigravity'].includes(activeThread?.engineId) ? activeThread.engineId`],
+    [357,
+      `            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,`,
+      `            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : engineId === 'antigravity' ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity') : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,`],
+    [390,
+      `          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)`,
+      `          runtimeConfig.contextCapabilities = engineId === 'antigravity' ? null
+            : engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)`],
+    [394,
+      `          runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,`,
+      `          runtimeConfig.contextResolution = (engineId === 'claude' || engineId === 'antigravity') ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,`],
+  ]
+  for (const [line, , approved] of edits) {
+    assert.equal(send.split(approved).length - 1, 1, `bf7f98de: sendMessage line ${line} must appear once`)
+  }
+  const lines = send.split('\n')
+  for (const [line, original, approved] of edits.reverse()) {
+    const start = line - 1, size = approved.split('\n').length
+    assert.equal(lines.slice(start, start + size).join('\n'), approved, `bf7f98de: sendMessage line ${line}`)
+    lines.splice(start, size, ...original.split('\n'))
+  }
+  return lines.join('\n')
+}
+
 // errcid9 (baa60e01): approved first-ordinary-send CID isolation edits to sendMessage.
 function beforeErrCidSend(send) {
+  send = beforeAntigravitySend(send)
   const edits = [
     [22,
       `        let briefingProof = null, stopBoardWatch = null;`,
