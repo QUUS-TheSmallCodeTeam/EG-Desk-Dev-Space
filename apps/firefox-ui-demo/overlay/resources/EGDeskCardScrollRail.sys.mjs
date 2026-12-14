@@ -19,8 +19,8 @@
 export const SCROLL_OVERFLOW_EPSILON = 4;
 export const RAIL_MIN_THUMB_PX = 24;
 export const RAIL_OFFSET_X = 8;
-export const RAIL_TOP_INSET = 48;
-export const RAIL_BOTTOM_INSET = 14;
+export const RAIL_TOP_INSET = 0;
+export const RAIL_BOTTOM_INSET = 0;
 export const RAIL_STEP_RATIO = 0.72;
 
 const PREFERRED_SCROLL_SELECTORS = Object.freeze([
@@ -115,7 +115,7 @@ export function computeRailWorldGeometry(card) {
   const width = card.offsetWidth || parseFloat(card.style?.width) || 0;
   const height = card.offsetHeight || parseFloat(card.style?.height) || 0;
   if (!Number.isFinite(left) || !Number.isFinite(top) || width <= 20 || height <= 80) return null;
-  const railHeight = Math.max(116, Math.round(height - RAIL_TOP_INSET - RAIL_BOTTOM_INSET));
+  const railHeight = Math.max(80, Math.round(height - RAIL_TOP_INSET - RAIL_BOTTOM_INSET));
   return {
     left: Math.round(left + width + RAIL_OFFSET_X),
     top: Math.round(top + RAIL_TOP_INSET),
@@ -258,8 +258,10 @@ export function createDeskCardScrollRailController({
     }
     const zoom = Math.max(0.25, Number(state?.zoom || state?.zoomTarget || 1));
     const counterScale = zoom < 0.85 ? Math.min(1.4, 0.85 / zoom) : 1;
-    const adjustedHeight = Math.max(112, Math.min(360, Math.round(geom.height / counterScale)));
-    const centerTop = geom.top + Math.round((geom.height - adjustedHeight) / 2);
+    // Compensate vertical counterScale around left-center origin so scaled rail
+    // matches the card's exact top and bottom edges 1:1 at every zoom level.
+    const adjustedHeight = Math.max(80, Math.round(geom.height / counterScale));
+    const centerTop = Math.round(geom.top + (geom.height - adjustedHeight) / 2);
     rail.style.left = `${geom.left}px`;
     rail.style.top = `${centerTop}px`;
     rail.style.height = `${adjustedHeight}px`;

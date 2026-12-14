@@ -228,6 +228,6 @@ test('surface JS wires Option A unified canvas wheel, Focus exemption, actor reg
   assert.match(SURFACE_CSS, /:root\.egd-card-fullscreen-active #egd-card-scroll-rail\.egd-card-scroll-rail/);
 
   const geom = computeRailWorldGeometry({ style: { left: '100px', top: '80px', zIndex: '40005' }, offsetWidth: 500, offsetHeight: 400 });
-  assert.deepEqual(geom, { left: 608, top: 128, height: 338, zIndex: 40050 });
+  assert.deepEqual(geom, { left: 608, top: 80, height: 400, zIndex: 40050 });
   assert.equal(findPrimaryScrollableElement(null), null);
 });
