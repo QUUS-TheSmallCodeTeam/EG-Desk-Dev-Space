@@ -262,8 +262,18 @@
           },
           child: {
             esModuleURI: 'chrome://userchrome/content/EGDeskCardScrollChild.sys.mjs',
+            // A frame or document that appears inside a wheel-locked Browser Card
+            // reads the published lock (EGDeskCardScrollFrames) when it is created.
+            // Pages outside such a card are left alone by the child.
+            events: {
+              DOMWindowCreated: {},
+              DOMDocElementInserted: { capture: true },
+              pageshow: { capture: true },
+            },
           },
-          allFrames: false,
+          // Every frame of a Browser Card page (iframes, out-of-process iframes too)
+          // gets its own lock; the top document alone left iframes scrollable.
+          allFrames: true,
           remoteTypes: ['web', 'file'],
           safeForUntrustedWebProcess: true,
         },
@@ -300,9 +310,17 @@
   }
   function syncBrowserCardWheelLock(card) {
     if (!card?.isConnected || !card.classList?.contains?.('egd-browser-card')) return;
+    const locked = deskCanvasWheelUnifiedOn() && !isCardInFocusOrSideDock(card);
+    // One state for the whole card page: the top document and every iframe in it
+    // (same-process or out-of-process) lock or release together, Focus and Side Dock release all.
+    const browser = card.querySelector?.('browser');
+    if (browser && ensureCardScrollActor()) {
+      try {
+        if (ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollFrames.sys.mjs').setBrowserWheelLock(browser, locked)?.ok) return;
+      } catch {}
+    }
     const actor = getCardScrollActor(card);
     if (!actor) return;
-    const locked = deskCanvasWheelUnifiedOn() && !isCardInFocusOrSideDock(card);
     try { actor.sendAsyncMessage('EGDeskCardScroll:SetWheelLock', { locked }); } catch {}
   }
   function syncAllBrowserCardWheelLocks() {
