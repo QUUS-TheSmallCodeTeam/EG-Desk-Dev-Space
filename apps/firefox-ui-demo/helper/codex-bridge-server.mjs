@@ -2154,6 +2154,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
         // Lane N4FIX2 (임시 이름: EGDESK_WIDGET_TITLE_EDIT_BUTTON, default off): owner decision ② option A, a pencil button in the widget card chrome bar opens the existing widget title editor in the bar title place
         ...(process.env.EGDESK_WIDGET_TITLE_EDIT_BUTTON === 'on' ? { widgetTitleEditButton: true } : {}),
+        // Lane FOCUSTAB (임시 이름: EGDESK_CHROME_FOCUS_TAB, default off): excludes non-focused card chrome Tab stops during focus/2-split views without blocking pointer input, and keeps off-screen desk card chrome bars in Tab order while revealing focused off-screen cards.
+        ...(process.env.EGDESK_CHROME_FOCUS_TAB === 'on' ? { chromeFocusTab: true } : {}),
         // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on; opt out with =off/0/false/no/disabled): Focus View and Maximize frame the card by camera zoom and pan (Lane P2); off returns to the 1x crisp focus stage of before P2 (screen only).
         ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],

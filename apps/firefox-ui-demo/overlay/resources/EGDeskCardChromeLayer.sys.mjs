@@ -15,6 +15,12 @@ export const CARD_CHROME_LAYER_FLAG = 'EGDESK_CARD_CHROME_LAYER';
 export const CARD_CHROME_LAYER_CAPABILITY = 'cardChromeLayer';
 export const CARD_CHROME_LAYER_ROOT_ATTR = 'data-egd-card-chrome-layer';
 export const CARD_CHROME_LAYER_ID = 'egd-card-chrome-layer';
+// 임시 이름 (Lane FOCUSTAB, 기본 꺼짐): 집중 보기·2분할 중 비집중 카드 크롬 Tab 정지점 제외 + 데스크 화면 밖 카드 바 Tab 유지 및 포커스 시 카메라 이동.
+export const CARD_CHROME_FOCUS_TAB_FLAG = 'EGDESK_CHROME_FOCUS_TAB';
+export const CARD_CHROME_FOCUS_TAB_CAPABILITY = 'chromeFocusTab';
+export const CARD_CHROME_OFFSCREEN_ATTR = 'data-chrome-offscreen';
+export const CARD_CHROME_FOCUS_EXCLUDED_ATTR = 'data-chrome-focus-excluded';
+export const CARD_CHROME_OFFSCREEN_PARK_TOP_PX = -120;
 
 export const CARD_CHROME_BAR_HEIGHT_PX = 32;
 export const CARD_CHROME_NARROW_WIDTH_PX = 120;
@@ -332,6 +338,34 @@ export function isCardChromeLayerCapEnabled(bridgeState) {
     return true;
   }
   return bridgeState.capabilities[CARD_CHROME_LAYER_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane FOCUSTAB, 기본 꺼짐): 브리지 능력 chromeFocusTab 판정.
+export function isCardChromeFocusTabCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_FOCUS_TAB_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane FOCUSTAB): 집중 보기·2분할 상태에서 집중 대상 카드 ID 집합 반환(일반 데스크는 null).
+export function resolveFocusedChromeCardIds(state) {
+  const fs = state?.cardFullscreen || null;
+  if (!fs || fs.mode !== 'focus' || !fs.cardId) return null;
+  const ids = new Set([fs.cardId]);
+  if (fs.split?.cardId) ids.add(fs.split.cardId);
+  return ids;
+}
+
+// 임시 이름 (Lane FOCUSTAB): 카드(크롬 바 높이 포함)가 뷰포트 사각형 완전히 바깥에 있는지 판정.
+export function isCardOutsideViewportRect(cardRect, vpRect, barHeight = CARD_CHROME_BAR_HEIGHT_PX) {
+  if (!cardRect || !vpRect) return false;
+  const vpLeft = parseNum(vpRect.left, 0);
+  const vpTop = parseNum(vpRect.top, 0);
+  const vpRight = Number.isFinite(vpRect.right) ? vpRect.right : vpLeft + parseNum(vpRect.width, 0);
+  const vpBottom = Number.isFinite(vpRect.bottom) ? vpRect.bottom : vpTop + parseNum(vpRect.height, 0);
+  if (!(vpRight > vpLeft) || !(vpBottom > vpTop)) return false;
+  return cardRect.right <= vpLeft
+    || cardRect.left >= vpRight
+    || cardRect.bottom <= vpTop
+    || (cardRect.top - barHeight) >= vpBottom;
 }
 
 export function detectCardKind(card) {
@@ -871,12 +905,14 @@ export function createCardChromeLayerController({
   state,
   getCamera = null,
   focusCard = null,
+  revealCard = null, // 임시 이름 (Lane FOCUSTAB): 데스크 화면 밖 카드 크롬에 포커스가 갈 때 호출할 기존 카메라 이동 콜백
   toggleFullscreen = null,
   startPanDrag = null,
   markAgendaDirty = null,
   onGeometryMutated = null,
   createIcon = null,
   initialEnabled = true,
+  initialFocusTabPolicyEnabled = false, // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -909,14 +945,28 @@ export function createCardChromeLayerController({
 
   let enabled = false;
   let requested = false; // 임시 이름 (Lane P1F-d): setEnabled 로 요청된 값. 실제 켜짐(enabled)은 여기에 룩 켜짐을 더한 값.
+  let focusTabPolicyEnabled = Boolean(initialFocusTabPolicyEnabled); // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
   let everEnabled = false;
   let rafId = 0;
   let destroyed = false;
   let pendingFullSync = false; // 임시 이름: Lane PERF camera-only vs full metadata sync coalescing
   let pendingCameraSync = false;
   let syncPartner = null; // 임시 이름: Lane PERF coordinated single-rAF read/write partner
+  // 임시 이름 (Lane FOCUSTAB): 항목이 떨어지거나 층이 꺼질 때 옮겨 둔 요소의 원래 tabindex 도 함께 복원한다.
+  const restoreSavedRelocatedTabIndex = (entry) => {
+    const savedMap = entry?.savedRelocatedTabIndex;
+    if (!savedMap || !savedMap.size) return; // 항상 이 모듈이 만든 Map(창 간 instanceof 판정 쓰지 않음)
+    for (const [node, orig] of savedMap) {
+      if (!node) continue;
+      try {
+        if (orig === null) node.removeAttribute?.('tabindex');
+        else node.setAttribute?.('tabindex', orig);
+      } catch {}
+    }
+    savedMap.clear();
+  };
   // cardId -> entry. 임시 이름 (Lane N4FIX): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소를 되돌리는 표.
-  const entries = new CardChromeEntryMap((entry) => { restoreWidgetTitleEditInput(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2): 편집 입력 칸도
+  const entries = new CardChromeEntryMap((entry) => { restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2): 편집 입력 칸도
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
@@ -1239,6 +1289,7 @@ export function createCardChromeLayerController({
       actionsEl,
       buttons,
       resizeEls,
+      savedRelocatedTabIndex: new Map(), // 임시 이름 (Lane FOCUSTAB)
       metadataSynced: false,
       cache: {},
     };
@@ -1257,6 +1308,7 @@ export function createCardChromeLayerController({
     try {
       const records = entry.relocations || (entry.relocations = []);
       if (!legacyTitleRowHidden(card)) {
+        restoreSavedRelocatedTabIndex(entry);
         restoreRelocatedNodes(records);
         return;
       }
@@ -1507,6 +1559,102 @@ export function createCardChromeLayerController({
     cardObservers.clear();
   };
 
+  // 임시 이름 (Lane FOCUSTAB): 집중 보기·2분할에서 집중 대상이 아닌 카드 크롬 바의 Tab 정지점만 제외한다(inert/pointer-events 미사용, 포인터 유지).
+  const collectRelocatedBarFocusables = (entry) => {
+    const out = [];
+    const seen = new Set();
+    for (const rec of entry?.relocations || []) {
+      if (!rec || rec.where !== 'bar' || !rec.node) continue;
+      const root = rec.node;
+      if (!seen.has(root)) { seen.add(root); out.push(root); }
+      if (typeof root.querySelectorAll === 'function') {
+        for (const btn of Array.from(root.querySelectorAll('button'))) {
+          if (btn && !seen.has(btn)) { seen.add(btn); out.push(btn); }
+        }
+      }
+    }
+    return out;
+  };
+
+  const applyFocusTabExclusion = (entry, excluded, { clearAttr = false } = {}) => {
+    if (!entry) return;
+    const savedMap = entry.savedRelocatedTabIndex || (entry.savedRelocatedTabIndex = new Map());
+    if (excluded) {
+      if (entry.grip) {
+        if (entry.grip.getAttribute?.('tabindex') !== '-1') {
+          try { entry.grip.tabIndex = -1; } catch {}
+          try { entry.grip.setAttribute?.('tabindex', '-1'); } catch {}
+        }
+      }
+      for (const { btn } of entry.buttons.values()) {
+        if (!btn) continue;
+        if (btn.getAttribute?.('tabindex') !== '-1' || btn.tabIndex !== -1) {
+          try { btn.tabIndex = -1; } catch {}
+          try { btn.setAttribute?.('tabindex', '-1'); } catch {}
+        }
+      }
+      for (const node of collectRelocatedBarFocusables(entry)) {
+        if (!savedMap.has(node)) {
+          const orig = typeof node.getAttribute === 'function' ? node.getAttribute('tabindex') : null;
+          savedMap.set(node, orig === undefined ? null : orig);
+        }
+        if (node.getAttribute?.('tabindex') !== '-1' || node.tabIndex !== -1) {
+          try { node.tabIndex = -1; } catch {}
+          try { node.setAttribute?.('tabindex', '-1'); } catch {}
+        }
+      }
+      if (entry.cache.focusExcluded !== '1') {
+        entry.cache.focusExcluded = '1';
+        if (entry.item.dataset) entry.item.dataset.chromeFocusExcluded = '1';
+        entry.item.setAttribute?.(CARD_CHROME_FOCUS_EXCLUDED_ATTR, '1');
+      }
+      return;
+    }
+
+    const wasExcluded = entry.cache.focusExcluded === '1' || savedMap.size > 0;
+    if (wasExcluded) {
+      if (entry.grip) {
+        try { entry.grip.tabIndex = 0; } catch {}
+        try { entry.grip.setAttribute?.('tabindex', '0'); } catch {}
+      }
+      restoreSavedRelocatedTabIndex(entry);
+      const visibleBtns = [];
+      for (const { btn } of entry.buttons.values()) {
+        if (btn && !btn.hidden) visibleBtns.push(btn);
+      }
+      const hasTabZero = visibleBtns.some(btn => btn.tabIndex === 0 || btn.getAttribute?.('tabindex') === '0');
+      if (visibleBtns.length > 0 && !hasTabZero) {
+        visibleBtns.forEach((btn, idx) => {
+          const nextIdx = idx === 0 ? 0 : -1;
+          try { btn.tabIndex = nextIdx; } catch {}
+          try { btn.setAttribute?.('tabindex', String(nextIdx)); } catch {}
+        });
+      }
+    }
+    if (clearAttr) {
+      if (entry.cache.focusExcluded !== undefined) {
+        delete entry.cache.focusExcluded;
+        try { if (entry.item.dataset && 'chromeFocusExcluded' in entry.item.dataset) delete entry.item.dataset.chromeFocusExcluded; } catch {}
+        try { entry.item.removeAttribute?.(CARD_CHROME_FOCUS_EXCLUDED_ATTR); } catch {}
+      }
+    } else if (entry.cache.focusExcluded !== '0') {
+      entry.cache.focusExcluded = '0';
+      if (entry.item.dataset) entry.item.dataset.chromeFocusExcluded = '0';
+      entry.item.setAttribute?.(CARD_CHROME_FOCUS_EXCLUDED_ATTR, '0');
+    }
+  };
+
+  const clearFocusTabPolicyAttrs = () => {
+    for (const entry of entries.values()) {
+      applyFocusTabExclusion(entry, false, { clearAttr: true });
+      if (entry.cache.offscreen !== undefined) {
+        delete entry.cache.offscreen;
+        try { if (entry.item.dataset && 'chromeOffscreen' in entry.item.dataset) delete entry.item.dataset.chromeOffscreen; } catch {}
+        try { entry.item.removeAttribute?.(CARD_CHROME_OFFSCREEN_ATTR); } catch {}
+      }
+    }
+  };
+
   const flushSync = (forceFull = false, { fastCamera = false } = {}) => {
     if (rafId && typeof win?.cancelAnimationFrame === 'function') {
       try { win.cancelAnimationFrame(rafId); } catch {}
@@ -1724,6 +1872,7 @@ export function createCardChromeLayerController({
     }
 
     // Phase 2: WRITE chrome DOM in one pass (dirty-checked).
+    const focusedIds = focusTabPolicyEnabled ? resolveFocusedChromeCardIds(state) : null; // 임시 이름 (Lane FOCUSTAB)
     const activeIds = new Set();
     for (const m of measured) {
       const { card, screenRect, layout, zIndex, isFullscreen, active, selected } = m;
@@ -1735,8 +1884,76 @@ export function createCardChromeLayerController({
         entries.set(card.id, entry);
       }
 
-      if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
-      if (!layout.visible) continue;
+      const focusExcluded = Boolean(focusedIds && !focusedIds.has(card.id));
+
+      if (!focusTabPolicyEnabled) {
+        if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
+        if (!layout.visible) continue;
+      } else {
+        const shouldHide = !layout.visible && focusExcluded;
+        if (entry.item.hidden !== shouldHide) entry.item.hidden = shouldHide;
+        if (shouldHide) {
+          applyFocusTabExclusion(entry, true);
+          if (entry.cache.offscreen !== '1') {
+            entry.cache.offscreen = '1';
+            if (entry.item.dataset) entry.item.dataset.chromeOffscreen = '1';
+            entry.item.setAttribute?.(CARD_CHROME_OFFSCREEN_ATTR, '1');
+          }
+          continue;
+        }
+        if (!layout.visible) {
+          // 임시 이름 (Lane FOCUSTAB): 데스크에서 화면 밖 카드 바는 숨기지 않고 화면 위쪽(음수 y, overflow:hidden 클립 영역)에 한 번만 주차해 Tab 순서를 유지한다.
+          const parkLeft = '0px';
+          const parkTop = `${CARD_CHROME_OFFSCREEN_PARK_TOP_PX}px`;
+          const parkWidth = '260px';
+          const parkHeight = '32px';
+          const zStr = String(zIndex);
+          if (entry.cache.left !== parkLeft) { entry.cache.left = parkLeft; entry.item.style.left = parkLeft; }
+          if (entry.cache.top !== parkTop) { entry.cache.top = parkTop; entry.item.style.top = parkTop; }
+          if (entry.cache.width !== parkWidth) { entry.cache.width = parkWidth; entry.item.style.width = parkWidth; }
+          if (entry.cache.height !== parkHeight) { entry.cache.height = parkHeight; entry.item.style.height = parkHeight; }
+          if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
+          if (entry.cache.clipPath !== '') { entry.cache.clipPath = ''; entry.item.style.clipPath = ''; }
+          if (entry.cache.occluded !== '0') {
+            entry.cache.occluded = '0';
+            entry.item.setAttribute(CARD_CHROME_OCCLUDED_ATTR, '0');
+          }
+          if (entry.cache.offscreen !== '1') {
+            entry.cache.offscreen = '1';
+            if (entry.item.dataset) entry.item.dataset.chromeOffscreen = '1';
+            entry.item.setAttribute?.(CARD_CHROME_OFFSCREEN_ATTR, '1');
+          }
+          const activeAttr = active ? '1' : '0';
+          const selectedAttr = selected ? '1' : '0';
+          const narrowAttr = layout.narrow ? '1' : '0';
+          const densityAttr = layout.density || (layout.narrow ? 'narrow' : 'full');
+          const fullscreenAttr = isFullscreen ? '1' : '0';
+          if (entry.cache.active !== activeAttr) { entry.cache.active = activeAttr; entry.item.dataset.active = activeAttr; entry.item.setAttribute('data-active', activeAttr); }
+          if (entry.cache.selected !== selectedAttr) { entry.cache.selected = selectedAttr; entry.item.dataset.selected = selectedAttr; entry.item.setAttribute('data-selected', selectedAttr); }
+          if (entry.cache.narrow !== narrowAttr) { entry.cache.narrow = narrowAttr; entry.item.dataset.narrow = narrowAttr; entry.item.setAttribute('data-narrow', narrowAttr); }
+          if (entry.cache.density !== densityAttr) { entry.cache.density = densityAttr; entry.item.dataset.chromeDensity = densityAttr; entry.item.setAttribute('data-chrome-density', densityAttr); }
+          if (entry.cache.fullscreen !== fullscreenAttr) { entry.cache.fullscreen = fullscreenAttr; entry.item.dataset.fullscreen = fullscreenAttr; entry.item.setAttribute('data-fullscreen', fullscreenAttr); }
+          if (entry.cache.resizable !== '0') {
+            entry.cache.resizable = '0';
+            entry.item.dataset.resizable = '0';
+            entry.item.setAttribute('data-resizable', '0');
+            for (const hit of entry.resizeEls) hit.hidden = true;
+          }
+          if (!entry.metadataSynced || !cameraOnly || dirtyMetadataIds.has(card.id) || !cardObservers.has(card.id)) {
+            syncEntryMetadata(entry, card);
+            entry.metadataSynced = true;
+          }
+          if (entry.cache.focusExcluded !== '0' || entry.savedRelocatedTabIndex?.size > 0) {
+            applyFocusTabExclusion(entry, false);
+          }
+          continue;
+        }
+        if (entry.cache.offscreen !== '0') {
+          entry.cache.offscreen = '0';
+          if (entry.item.dataset) entry.item.dataset.chromeOffscreen = '0';
+          entry.item.setAttribute?.(CARD_CHROME_OFFSCREEN_ATTR, '0');
+        }
+      }
 
       const leftPx = `${Math.round(screenRect.left * 10) / 10}px`;
       const topPx = `${Math.round(screenRect.top * 10) / 10}px`;
@@ -1810,9 +2027,16 @@ export function createCardChromeLayerController({
         }
       }
 
-      if (!entry.metadataSynced || !cameraOnly || dirtyMetadataIds.has(card.id) || !cardObservers.has(card.id)) {
+      const metadataSyncedNow = !entry.metadataSynced || !cameraOnly || dirtyMetadataIds.has(card.id) || !cardObservers.has(card.id);
+      if (metadataSyncedNow) {
         syncEntryMetadata(entry, card);
         entry.metadataSynced = true;
+      }
+      if (focusTabPolicyEnabled) {
+        const nextFocusExcluded = focusExcluded ? '1' : '0';
+        if (entry.cache.focusExcluded !== nextFocusExcluded || (focusExcluded && metadataSyncedNow)) {
+          applyFocusTabExclusion(entry, focusExcluded);
+        }
       }
     }
 
@@ -1919,6 +2143,55 @@ export function createCardChromeLayerController({
     ev.stopImmediatePropagation?.();
     ev.stopPropagation?.();
   };
+  // 임시 이름 (Lane FOCUSTAB): 데스크에서 화면 밖 카드 크롬에 포커스가 가면 기존 카메라 이동 함수로 화면에 들인다.
+  // 집중 보기·2분할에서 마우스 클릭으로 제외된 바에 focusin 이 일어나도 roving tabindex=0 이 남지 않도록 -1 을 유지한다(클릭은 막지 않음).
+  const resetHostScroll = () => {
+    try {
+      if (host.scrollLeft) host.scrollLeft = 0;
+      if (host.scrollTop) host.scrollTop = 0;
+    } catch {}
+    try {
+      if (viewport.scrollLeft) viewport.scrollLeft = 0;
+      if (viewport.scrollTop) viewport.scrollTop = 0;
+    } catch {}
+  };
+  const onHostScroll = () => {
+    if (!enabled || !focusTabPolicyEnabled) return;
+    resetHostScroll();
+  };
+  const onHostFocusIn = (ev) => {
+    if (!enabled || !focusTabPolicyEnabled) return;
+    resetHostScroll();
+    const target = ev?.target;
+    const item = target?.closest?.('.egd-card-chrome-item');
+    if (!item || !host.contains?.(item)) return;
+    const cardId = item.dataset?.cardId || item.getAttribute?.('data-card-id') || '';
+    if (!cardId) return;
+    const focusedIds = resolveFocusedChromeCardIds(state);
+    if (focusedIds) {
+      if (!focusedIds.has(cardId)) {
+        const entry = entries.get(cardId);
+        if (entry) applyFocusTabExclusion(entry, true);
+      }
+      return;
+    }
+    if (typeof revealCard !== 'function') return;
+    const card = doc.getElementById?.(cardId) || null;
+    if (!card || !card.isConnected) return;
+    let offscreen = item.getAttribute?.(CARD_CHROME_OFFSCREEN_ATTR) === '1';
+    if (!offscreen && typeof card.getBoundingClientRect === 'function' && typeof viewport.getBoundingClientRect === 'function') {
+      try {
+        const vpR = viewport.getBoundingClientRect();
+        const cR = card.getBoundingClientRect();
+        offscreen = isCardOutsideViewportRect(cR, vpR, CARD_CHROME_BAR_HEIGHT_PX);
+      } catch {}
+    }
+    if (offscreen) {
+      try { revealCard(card); } catch {}
+    }
+  };
+  host.addEventListener?.('focusin', onHostFocusIn);
+  host.addEventListener?.('scroll', onHostScroll);
   layer.addEventListener?.('click', guardLegacyControlEvent, true);
   layer.addEventListener?.('keydown', guardLegacyControlEvent, true);
   layer.addEventListener?.('mousedown', guardLegacyDragEvent, true);
@@ -1997,6 +2270,18 @@ export function createCardChromeLayerController({
     return applyEffectiveEnabled();
   };
 
+  // 임시 이름 (Lane FOCUSTAB): 플래그 동적 전환(기본 꺼짐; 꺼지면 즉시 기존 동작으로 복원).
+  const setFocusTabPolicyEnabled = (next) => {
+    const target = Boolean(next);
+    if (target === focusTabPolicyEnabled) return focusTabPolicyEnabled;
+    focusTabPolicyEnabled = target;
+    if (!focusTabPolicyEnabled) {
+      clearFocusTabPolicyAttrs();
+    }
+    if (enabled) scheduleSync();
+    return focusTabPolicyEnabled;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
   let lookObserver = null;
   if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
@@ -2021,6 +2306,8 @@ export function createCardChromeLayerController({
     disconnectLayerObserver();
     try { lookObserver?.disconnect(); } catch {}
     clearAllEntries();
+    host.removeEventListener?.('focusin', onHostFocusIn);
+    host.removeEventListener?.('scroll', onHostScroll);
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
     layer.removeEventListener?.('keydown', guardLegacyControlEvent, true);
     layer.removeEventListener?.('mousedown', guardLegacyDragEvent, true);
@@ -2053,6 +2340,8 @@ export function createCardChromeLayerController({
       return widgetTitleEditButtonOn;
     },
     isWidgetTitleEditButtonOn: () => widgetTitleEditButtonOn, // 임시 이름 (Lane N4FIX2)
+    isFocusTabPolicyEnabled: () => focusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
+    setFocusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF

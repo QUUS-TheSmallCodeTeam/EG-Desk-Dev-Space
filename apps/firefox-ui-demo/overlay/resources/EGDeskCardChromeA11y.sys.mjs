@@ -116,7 +116,7 @@ export function focusIsLost(doc, lastControl = null) {
 export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
   if (!doc || !host || !cardId) return null;
   const items = Array.from(host.querySelectorAll(ITEM_SELECTOR));
-  const itemOf = id => items.find(item => item.dataset?.cardId === id && item.hidden !== true) || null;
+  const itemOf = id => items.find(item => item.dataset?.cardId === id && item.hidden !== true && item.getAttribute?.('data-chrome-focus-excluded') !== '1') || null;
   const own = itemOf(cardId);
   if (own) {
     const same = key === 'grip'
@@ -218,13 +218,27 @@ export function attachCardChromeA11y({
 
   const decorateItems = () => {
     for (const item of itemList()) {
-      decorateChromeGrip(item.querySelector(GRIP_SELECTOR));
+      const excluded = item.getAttribute?.('data-chrome-focus-excluded') === '1'; // 임시 이름 (Lane FOCUSTAB)
+      const grip = item.querySelector(GRIP_SELECTOR);
+      decorateChromeGrip(grip);
       const bar = item.querySelector('.egd-card-chrome-bar');
       if (!bar) continue;
       const title = item.querySelector('.egd-card-chrome-title')?.textContent || '';
       try {
         bind(bar, { label: chromeBarLabel(title), selector: BUTTON_SELECTOR, items: chromeBarRovingItems, itemKey: chromeBarRovingKey }); // 임시 이름 (Lane N4FIX2): items·itemKey
       } catch { /* a stand-in document without what the toolbar binder needs */ }
+      if (excluded) {
+        if (grip) {
+          try { grip.tabIndex = -1; } catch {}
+          setAttr(grip, 'tabindex', '-1');
+        }
+        // 임시 이름 (FOCUSTAB 병합, N4FIX2 계약): roving 묶음에 든 옮긴 보드 메뉴도 함께 뺀다.
+        const excludedControls = new Set([...Array.from(bar.querySelectorAll?.(BUTTON_SELECTOR) || []), ...Array.from(bar.querySelectorAll?.('.' + BOARD_MENU_CLASS) || [])]);
+        for (const btn of excludedControls) {
+          try { btn.tabIndex = -1; } catch {}
+          setAttr(btn, 'tabindex', '-1');
+        }
+      }
     }
   };
 

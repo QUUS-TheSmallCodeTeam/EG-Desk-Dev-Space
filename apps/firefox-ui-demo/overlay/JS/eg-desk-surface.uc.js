@@ -41258,6 +41258,7 @@
       fullscreen.split.ratio = FocusStage.clampFocusSplitRatio(ratio);
     }
     syncCardFullscreenLayout({ reframe: true });
+    try { state.cardChromeLayer?.scheduleSync?.(); } catch {} // 임시 이름 (Lane FOCUSTAB)
     try { syncAllBrowserCardWheelLocks(); } catch {} // 보조 칸이 된 Browser 카드의 휠 잠금·스크롤바 숨김을 Focus 면 기준으로 다시 맞춘다 (D2).
     return true;
   }
@@ -41290,6 +41291,7 @@
     } else {
       syncSideDockTriggers();
     }
+    try { state.cardChromeLayer?.scheduleSync?.(); } catch {} // 임시 이름 (Lane FOCUSTAB)
     try { syncAllBrowserCardWheelLocks(); } catch {} // 보조 칸에서 내려온 Browser 카드를 Desk 면 기준으로 다시 잠근다 (D2).
     return true;
   }
@@ -41335,6 +41337,7 @@
     document.documentElement.classList.toggle('egd-browser-fullscreen-active', oldSecondary.classList.contains('egd-browser-card'));
     setActiveEntity(prevActivePane === 'secondary' ? oldPrimary : oldSecondary);
     syncCardFullscreenLayout({ reframe: true });
+    try { state.cardChromeLayer?.scheduleSync?.(); } catch {} // 임시 이름 (Lane FOCUSTAB)
     try { syncAllBrowserCardWheelLocks(); } catch {} // 두 칸의 역할이 바뀐 뒤 Browser 카드 잠금을 다시 맞춘다 (D2).
     return true;
   }
@@ -43553,6 +43556,7 @@
   let cardChromeLayerCapEnabled = true;
   let quickbarHideAtZoomOneCapEnabled = false; // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X (default off)
   let widgetTitleEditButtonCapEnabled = false; // 임시 이름 (Lane N4FIX2): EGDESK_WIDGET_TITLE_EDIT_BUTTON (default off)
+  let cardChromeFocusTabCapEnabled = false; // 임시 이름 (Lane FOCUSTAB): EGDESK_CHROME_FOCUS_TAB (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -43571,11 +43575,15 @@
       widgetTitleEditButtonCapEnabled = typeof cardChromeLayerModule?.isWidgetTitleEditButtonCapEnabled === 'function'
         ? cardChromeLayerModule.isWidgetTitleEditButtonCapEnabled(bridgeState)
         : bridgeState.capabilities.widgetTitleEditButton === true;
+      cardChromeFocusTabCapEnabled = typeof cardChromeLayerModule?.isCardChromeFocusTabCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeFocusTabCapEnabled(bridgeState)
+        : bridgeState.capabilities.chromeFocusTab === true;
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
       try { state.cardChromeOverlays?.setHideQuickbarAtZoomOne?.(quickbarHideAtZoomOneCapEnabled); } catch {}
       try { state.cardChromeLayer?.setWidgetTitleEditButton?.(widgetTitleEditButtonCapEnabled); } catch {} // 임시 이름 (Lane N4FIX2)
+      try { state.cardChromeLayer?.setFocusTabPolicyEnabled?.(cardChromeFocusTabCapEnabled); } catch {} // 임시 이름 (Lane FOCUSTAB)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -44424,7 +44432,7 @@
     if (previousMinimapOpen) closeDeskMinimap();
     syncCardFullscreenLayout({ reframe: true });
     syncViewportAgendaRail();
-    try { state.cardScrollRail?.hide?.(); state.cardChromeOverlays?.scheduleSync?.(); syncAllBrowserCardWheelLocks(); } catch {}
+    try { state.cardScrollRail?.hide?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); syncAllBrowserCardWheelLocks(); } catch {}
     if (typeof deskRevealOnFocusStart === 'function') deskRevealOnFocusStart(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
@@ -44512,7 +44520,7 @@
     syncViewportAgendaRail();
     try { state.entityFrames?.syncAll?.(); } catch {}
     try { state.canvasConnectors?.syncAll?.(); } catch {}
-    try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
@@ -56338,6 +56346,7 @@
           state,
           getCamera: () => ({ pan: { x: state.pan.x, y: state.pan.y }, zoom: canvasZoom() }),
           focusCard: (card, opts) => focusCanvasCard(card, opts),
+          revealCard: (card) => (typeof revealOpenCanvasCard === 'function' ? revealOpenCanvasCard(card) : null), // 임시 이름 (Lane FOCUSTAB)
           toggleFullscreen: (card) => toggleCardFullscreen(card),
           startPanDrag: (ev) => state.startCanvasPanDrag?.(ev),
           markAgendaDirty: (reason, card) => markAgendaDirty(reason, card),
@@ -56351,6 +56360,7 @@
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
           initialWidgetTitleEditButton: typeof widgetTitleEditButtonCapEnabled !== 'undefined' ? widgetTitleEditButtonCapEnabled : false, // 임시 이름 (Lane N4FIX2): EGDESK_WIDGET_TITLE_EDIT_BUTTON (default off)
+          initialFocusTabPolicyEnabled: typeof cardChromeFocusTabCapEnabled !== 'undefined' ? cardChromeFocusTabCapEnabled : false, // 임시 이름 (Lane FOCUSTAB)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on; the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {
