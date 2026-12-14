@@ -54,6 +54,8 @@ export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD = 0.405;
 export const CARD_CHROME_LOWZOOM_HYBRID_RAIL_HEIGHT_PX = 6;
 export const CARD_CHROME_LOWZOOM_HYBRID_COMPACT_HEIGHT_PX = 24;
 export const CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR = 'data-egd-n3opt-d';
+// 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
+export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 
 export const CARD_CHROME_RESIZE_SPECS = Object.freeze([
   Object.freeze({ name: 'n', cls: 'egd-card-chrome-resize-n', edges: Object.freeze({ top: true }) }),
@@ -963,6 +965,8 @@ export function createCardChromeLayerController({
   onActiveChange = null,
   // 임시 이름 (Lane N4FIX2): 위젯 제목 편집 단추(A안) 플래그의 처음 값. 기본 꺼짐.
   initialWidgetTitleEditButton = false,
+  // 임시 이름 (Lane R6CACHE): fastCamera 정지 후 1회 비-fast 재측정 안전망 지연(ms).
+  cameraSettleMs = CARD_CHROME_CAMERA_SETTLE_MS,
 } = {}) {
   if (!doc || !viewport || !layer) return null;
 
@@ -1020,6 +1024,27 @@ export function createCardChromeLayerController({
   let vpRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached viewport rect for zero-read camera frames
   let lastSyncedTransform = null; // 임시 이름 (Lane SAMEFRAME): layer.style.transform synced on last flush
   let lastSyncedCameraKey = null; // 임시 이름 (Lane SAMEFRAME): camera pan/zoom key synced on last flush
+  // 임시 이름 (Lane R6CACHE): 카메라 정지 후 1회 비-fast 재측정 안전망 타이머(시스템 스코프 전역 타이머 미사용, win.setTimeout/clearTimeout만 사용).
+  const settleDelayMs = Number.isFinite(cameraSettleMs) && cameraSettleMs >= 0 ? cameraSettleMs : CARD_CHROME_CAMERA_SETTLE_MS;
+  let cameraSettleTimerId = null;
+  const cancelCameraSettleSync = () => {
+    if (cameraSettleTimerId === null) return;
+    const id = cameraSettleTimerId;
+    cameraSettleTimerId = null;
+    if (typeof win?.clearTimeout === 'function') {
+      try { win.clearTimeout(id); } catch {}
+    }
+  };
+  const scheduleCameraSettleSync = () => {
+    cancelCameraSettleSync();
+    if (destroyed || !enabled) return;
+    if (typeof win?.setTimeout !== 'function') return;
+    cameraSettleTimerId = win.setTimeout(() => {
+      cameraSettleTimerId = null;
+      if (destroyed || !enabled) return;
+      scheduleCameraSync();
+    }, settleDelayMs);
+  };
 
   // Active drag/resize initiated from Layer 2 chrome.
   let activeDrag = null;
@@ -1615,6 +1640,7 @@ export function createCardChromeLayerController({
   };
 
   const clearAllEntries = () => {
+    cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
     for (const entry of entries.values()) {
       try { entry.item.remove(); } catch {}
     }
@@ -1733,8 +1759,12 @@ export function createCardChromeLayerController({
     const cameraOnly = !forceFull && !pendingFullSync && (pendingCameraSync || fastCamera) && typeof MutationObserverCtor === 'function';
     pendingFullSync = false;
     pendingCameraSync = false;
-    if (destroyed) return;
+    if (destroyed) {
+      cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
+      return;
+    }
     if (!enabled) {
+      cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
       if (entries.size > 0) clearAllEntries();
       if (!host.hidden) host.hidden = true;
       return;
@@ -2163,6 +2193,12 @@ export function createCardChromeLayerController({
 
     lastSyncedTransform = layerTransformStr;
     lastSyncedCameraKey = `${camera.pan.x}|${camera.pan.y}|${camera.zoom}`;
+    // 임시 이름 (Lane R6CACHE): fastCamera 경로는 카메라 정지 후 1회 비-fast 재측정을 예약하고, 일반 실측 경로가 돌면 기존 예약을 취소한다.
+    if (useFastCamera && (measured.length > 0 || directCards.length > 0)) {
+      scheduleCameraSettleSync();
+    } else {
+      cancelCameraSettleSync();
+    }
   };
 
   // 임시 이름 (Lane SAMEFRAME): 현재 카메라·transform 이 직전 동기화와 동일하면 중복 rAF 예약을 건너뛴다.
@@ -2431,6 +2467,7 @@ export function createCardChromeLayerController({
     applyRootAttr(enabled);
     if (!enabled) {
       endActivePointerOp(false);
+      cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
       disconnectLayerObserver();
       disconnectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
       disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
@@ -2497,6 +2534,7 @@ export function createCardChromeLayerController({
     if (destroyed) return;
     destroyed = true;
     syncPartner = null;
+    cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
     try { relocationFocusObserver?.disconnect(); } catch {} // 임시 이름 (Lane N4FIX)
     endActivePointerOp(false);
     if (rafId && typeof win?.cancelAnimationFrame === 'function') {
@@ -2554,6 +2592,7 @@ export function createCardChromeLayerController({
     getItemForCard: (cardId) => entries.get(cardId)?.item || null,
     getEntryCount: () => entries.size,
     isPendingRaf: () => Boolean(rafId),
+    isPendingCameraSettle: () => cameraSettleTimerId !== null, // 임시 이름 (Lane R6CACHE)
     destroy,
   };
 }
