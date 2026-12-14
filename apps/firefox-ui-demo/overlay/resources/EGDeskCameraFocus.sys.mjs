@@ -11,6 +11,22 @@ export const CAMERA_FOCUS_REVEAL_SETTLE_RATIO = 0.85;
 // 임시 이름: 카드 크롬 레이어(높이 32px)가 집중 보기에서 카드 내용을 덮지 않도록 확보하는 위 여백 상수
 export const CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX = 32;
 export const CAMERA_FOCUS_CHROME_TOP_GAP_PX = 4;
+// 임시 이름 (Lane P2F): 카메라 줌 집중 보기 되돌림 플래그와 브리지 capability. 기본 켜짐, =off/0/false/no/disabled 로 끄면 P2 이전의 1배 집중 화면으로 돌아간다(화면 전용).
+export const CAMERA_FOCUS_ZOOM_FLAG = 'EGDESK_CAMERA_FOCUS_ZOOM';
+export const CAMERA_FOCUS_ZOOM_CAPABILITY = 'cameraFocusZoom';
+// 임시 이름 (Lane P2F): 집중 보기·크게 보기에서 카메라가 카드에 맞추며 확대하는 배율의 위쪽 상한(상수는 이 한 곳).
+// 작은 카드가 이 값보다 크게 확대되지 않는다. 큰 카드가 화면에 맞도록 1배보다 작게 줄어드는 아래쪽 맞춤은 막지 않는다.
+// 기본값 2의 근거(격리 Firefox 1280x720 실측, 기본 글자 12px): 240x160 카드는 상한 4에서 48px 글자로 화면의 75%x89%를 채우고 아래 알약과 겹치며,
+// 상한 2에서는 24px·38%x44%, 상한 1.5에서는 18px·28%x33%. 320x420 이상의 보통 카드는 1280x720 에서 맞춤 배율이 1.63 이하라 상한 2는 닿지 않는다.
+export const CAMERA_FOCUS_ZOOM_CAP = 2;
+
+// 임시 이름 (Lane P2F): 브리지가 아직 알리지 않았으면 켜짐(기본값). 알린 뒤에는 capability 키가 있을 때만 켜짐(끄면 키가 빠진다).
+export function isCameraFocusZoomCapEnabled(bridgeState) {
+  if (!bridgeState || typeof bridgeState !== 'object' || !bridgeState.capabilities || typeof bridgeState.capabilities !== 'object') {
+    return true;
+  }
+  return bridgeState.capabilities[CAMERA_FOCUS_ZOOM_CAPABILITY] === true;
+}
 
 function parseFinitePx(value, fallback = 0) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
@@ -22,13 +38,17 @@ function parseFinitePx(value, fallback = 0) {
  * 임시 이름: 단일 카드 집중 보기(mode 'focus')와 초록 점 크게 보기(mode 'maximized')가
  * 1x 크기 변경 대신 카메라 전용 줌·팬을 써야 하는지 판별한다.
  * 첫 실행 브라우저 집중 화면(initialBrowserFocus)과 2분할 보기(hasSplit)는 제외한다.
+ * 임시 이름 (Lane P2F): enabled === false(되돌림 플래그 꺼짐)이면 어느 경우든 1배 집중 화면을 쓴다.
+ * 제품 경로(focusStageSyncFrame)가 단일 카드 분기를 고를 때 이 함수를 실제로 부른다.
  */
 export function shouldUseCameraOnlyFocus({
   mode = null,
   initialBrowserFocus = false,
   hasSplit = false,
+  enabled = true,
 } = {}) {
-  return (mode === 'focus' || mode === 'maximized')
+  return enabled !== false
+    && (mode === 'focus' || mode === 'maximized')
     && initialBrowserFocus !== true
     && hasSplit !== true;
 }
@@ -77,7 +97,8 @@ export function applyChromeBarTopClearance(safeRect, {
 
 /**
  * 임시 이름: 카드의 월드 좌표·크기를 바꾸지 않고 safeRect 안에 맞추는 카메라 포즈를 계산한다.
- * fitSurfaceCamera(world, safe, maxZoom)와 동일한 수학적 모델.
+ * fitSurfaceCamera(world, safe, maxZoom)와 같은 수학적 모델이며, 임시 이름 (Lane P2F) CAMERA_FOCUS_ZOOM_CAP 이 위쪽 상한을
+ * 한 번 더 건다(zoom = min(maxZoom, CAMERA_FOCUS_ZOOM_CAP, 가로 맞춤, 세로 맞춤)). 큰 카드의 1배 미만 맞춤은 그대로다.
  * options.chromeBarHeight > 0 이면 크롬 바 높이만큼 위 여백을 먼저 확보한다.
  */
 export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4, options = null) {
@@ -92,7 +113,8 @@ export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4, options
   const safeTop = parseFinitePx(effectiveSafe?.top, 0);
   const safeWidth = Math.max(1, parseFinitePx(effectiveSafe?.width, 1280));
   const safeHeight = Math.max(1, parseFinitePx(effectiveSafe?.height, 720));
-  const cap = Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 4;
+  const hardCap = Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 4;
+  const cap = Math.min(hardCap, CAMERA_FOCUS_ZOOM_CAP);
   const zoom = Math.min(cap, safeWidth / width, safeHeight / height);
   return {
     pan: {

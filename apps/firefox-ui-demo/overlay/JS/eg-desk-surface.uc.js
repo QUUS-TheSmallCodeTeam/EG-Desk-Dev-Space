@@ -84,6 +84,20 @@
   // 임시 이름: EGDeskCameraFocus (레인 P2 카메라 전용 집중 보기)
   let CameraFocus = null;
   try { CameraFocus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCameraFocus.sys.mjs'); } catch (error) { console.warn(TAG, 'p2.cameraFocus', error); }
+  // 임시 이름 (Lane P2F: EGDESK_CAMERA_FOCUS_ZOOM / capability cameraFocusZoom, default on; opt out with =off/0/false/no/disabled):
+  // Focus View and Maximize frame the card by camera zoom and pan (Lane P2). Off keeps the 1x crisp focus stage of before P2. Screen only.
+  let cameraFocusZoomCapEnabled = true;
+  function cameraFocusZoomOn() {
+    return cameraFocusZoomCapEnabled !== false;
+  }
+  function bridgeCameraFocusZoomField(bridgeState) {
+    if (bridgeState?.capabilities) {
+      cameraFocusZoomCapEnabled = typeof CameraFocus?.isCameraFocusZoomCapEnabled === 'function'
+        ? CameraFocus.isCameraFocusZoomCapEnabled(bridgeState)
+        : bridgeState.capabilities.cameraFocusZoom === true;
+    }
+    return {};
+  }
   const TextSanitizer = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTextSanitizer.sys.mjs');
   let DragSnap = null;
   try { DragSnap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDragSnap.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.dragSnap', error); }
@@ -7478,6 +7492,17 @@
       for (const [key, val] of Object.entries(vars)) root.style.setProperty(key, val);
     }
   }
+  // 임시 이름 (Lane P2F): true unless the running focus session was framed at 1x because EGDESK_CAMERA_FOCUS_ZOOM was off when it started (focusStageSyncFrame decides once per session).
+  function deskRevealCameraZoomSession() {
+    return state.cardFullscreen?._cameraFocusZoom !== false;
+  }
+  // 임시 이름 (Lane P2F): the user's zoom or exit takes over from the focus enter glide. With the flag off the glide keeps running as it did before P2.
+  function deskRevealYieldStageAnimator() {
+    if (!deskRevealCameraZoomSession()) return false;
+    if (typeof focusStageAnimator === 'undefined' || !focusStageAnimator?.isActive?.()) return false;
+    focusStageAnimator.cancel();
+    return true;
+  }
   function deskRevealCommit({ preserveCamera = true, reduced = false } = {}) {
     if (!deskRevealTransitionOn()) return false;
     const fullscreen = state.cardFullscreen;
@@ -7489,7 +7514,7 @@
         preserveCamera,
         deskRevealCommit: true,
         deskRevealReduced: reduced,
-        ...(preserveCamera ? { skipFocusRestore: true } : {}),
+        ...(preserveCamera && deskRevealCameraZoomSession() ? { skipFocusRestore: true } : {}),
       });
     }
     if (state.surface?.initialBrowserFocus) {
@@ -7521,6 +7546,8 @@
       preferredCamera: preferred,
       viewport,
     });
+    // 임시 이름 (Lane P2F): a session framed at 1x (flag off) keeps the exit target of before P2.
+    if (fullscreen?._cameraFocusZoom === false) return fallback;
     if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeZoomExitTargetCamera === 'function') {
       return CameraFocus.computeZoomExitTargetCamera({ isInitial, previousCamera: preferred, fallbackCamera: fallback });
     }
@@ -7530,6 +7557,8 @@
     return fallback;
   }
   function deskRevealTargetForZoomOut({ settleOnly = false } = {}) {
+    // 임시 이름 (Lane P2F): a session framed at 1x (flag off) zooms out to the same target as before P2.
+    if (!deskRevealCameraZoomSession()) return deskRevealTargetForExit(state.cardFullscreen);
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const currentCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: Number(state.zoom) || 1 };
     const focusZoom = deskReveal.focusZoom || currentCamera.zoom || 1;
@@ -7606,8 +7635,7 @@
   function deskRevealZoomStep(factor, cx, cy, nextZoom, prevZoom) {
     if (!deskRevealTransitionOn()) return false;
     if (!deskRevealInFocusContext() && !deskReveal.active) return false;
-    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
-      focusStageAnimator.cancel();
+    if (deskRevealYieldStageAnimator()) {
       prevZoom = state.zoom;
       nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, prevZoom * factor));
     }
@@ -7683,9 +7711,7 @@
   function deskRevealHandleKeyZoom(zoomOut) {
     if (!deskRevealTransitionOn()) return false;
     if (!deskRevealInFocusContext() && !deskReveal.active) return false;
-    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
-      focusStageAnimator.cancel();
-    }
+    deskRevealYieldStageAnimator();
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     if (zoomOut) {
       const target = deskRevealTargetForZoomOut();
@@ -7718,9 +7744,7 @@
       revealing: deskReveal.active,
     });
     if (!ok) return false;
-    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
-      focusStageAnimator.cancel();
-    }
+    deskRevealYieldStageAnimator();
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     const target = deskRevealTargetForExit(state.cardFullscreen);
     return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
@@ -7734,9 +7758,7 @@
     }
     const isFocus = fullscreen?.mode === 'focus' || (!!state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
     if (!isFocus) return false;
-    if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
-      focusStageAnimator.cancel();
-    }
+    deskRevealYieldStageAnimator();
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     const target = deskRevealTargetForExit(fullscreen);
     return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
@@ -36655,6 +36677,7 @@
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeVisualBriefField === 'function' ? bridgeVisualBriefField(bridgeState) : {}), // EGDESK_VISUAL_BRIEF + EGDESK_SIDE_DOCK (default on): no extra codex key
           ...(typeof bridgeCardChromeLayerField === 'function' ? bridgeCardChromeLayerField(bridgeState) : {}), // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER): no extra codex key
+          ...(typeof bridgeCameraFocusZoomField === 'function' ? bridgeCameraFocusZoomField(bridgeState) : {}), // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on): no extra codex key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
@@ -39471,6 +39494,7 @@
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeVisualBriefField === 'function' ? bridgeVisualBriefField(bridgeState) : {}), // EGDESK_VISUAL_BRIEF + EGDESK_SIDE_DOCK (default on): no extra codex key
           ...(typeof bridgeCardChromeLayerField === 'function' ? bridgeCardChromeLayerField(bridgeState) : {}), // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER): no extra codex key
+          ...(typeof bridgeCameraFocusZoomField === 'function' ? bridgeCameraFocusZoomField(bridgeState) : {}), // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on): no extra codex key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
@@ -43879,17 +43903,42 @@
       exitFocusSplit({ reframe: false, restoreRect: false });
     }
     const hasLiveSplit = Boolean(split && secondCard && secondCard.isConnected);
-
-    let targetCamera;
-    if (hasLiveSplit) {
-      const worldOrigin = { x: parsePxNumber(fullscreen.rect?.left), y: parsePxNumber(fullscreen.rect?.top) };
-      if (!fullscreen._splitPrimaryResized) {
+    // 임시 이름 (Lane P2F: EGDESK_CAMERA_FOCUS_ZOOM, default on): the framing is read once when a focus session starts and kept until it ends.
+    // Off keeps the 1x crisp focus stage of before P2 (card resized to the safe area, camera at zoom 1) for this session.
+    if (!fullscreen._focusStageApplied || typeof fullscreen._cameraFocusZoom !== 'boolean') {
+      fullscreen._cameraFocusZoom = typeof cameraFocusZoomOn === 'function' ? cameraFocusZoomOn() : true;
+    }
+    const cameraZoomSession = fullscreen._cameraFocusZoom;
+    // 임시 이름 (Lane P2F): the single-card branch is chosen by shouldUseCameraOnlyFocus (not a split, not the first Browser focus, flag on).
+    const cameraOnly = typeof CameraFocus !== 'undefined' && typeof CameraFocus?.shouldUseCameraOnlyFocus === 'function'
+      ? CameraFocus.shouldUseCameraOnlyFocus({
+        mode: fullscreen.mode,
+        initialBrowserFocus: !!state.surface?.initialBrowserFocus,
+        hasSplit: hasLiveSplit,
+        enabled: cameraZoomSession,
+      })
+      : cameraZoomSession && !hasLiveSplit;
+    const worldOrigin = { x: parsePxNumber(fullscreen.rect?.left), y: parsePxNumber(fullscreen.rect?.top) };
+    if (!cameraZoomSession) {
+      if (!fullscreen._focusStageApplied) {
         fullscreen._savedMaxWidth = card.style.maxWidth || '';
         fullscreen._savedMaxHeight = card.style.maxHeight || '';
-        fullscreen._splitPrimaryResized = true;
       }
       card.style.maxWidth = '';
       card.style.maxHeight = '';
+    }
+
+    let targetCamera;
+    if (hasLiveSplit) {
+      if (cameraZoomSession) {
+        if (!fullscreen._splitPrimaryResized) {
+          fullscreen._savedMaxWidth = card.style.maxWidth || '';
+          fullscreen._savedMaxHeight = card.style.maxHeight || '';
+          fullscreen._splitPrimaryResized = true;
+        }
+        card.style.maxWidth = '';
+        card.style.maxHeight = '';
+      }
       const splitFrames = FocusStage.computeCrispFocusSplitFrames(worldOrigin, safe, split.ratio);
       card.style.width = `${splitFrames.primary.width}px`;
       card.style.height = `${splitFrames.primary.height}px`;
@@ -43911,9 +43960,22 @@
       document.documentElement.style?.setProperty?.('--egd-focus-width', `${splitFrames.primary.width}px`);
       document.documentElement.style?.setProperty?.('--egd-focus-height', `${splitFrames.primary.height}px`);
       targetCamera = splitFrames.camera;
+    } else if (!cameraOnly) {
+      // 임시 이름 (Lane P2F): flag off, the 1x crisp focus stage of before P2.
+      const frame = FocusStage.computeCrispFocusFrame(worldOrigin, safe);
+      card.style.width = `${frame.width}px`;
+      card.style.height = `${frame.height}px`;
+      document.documentElement.classList.remove(FocusStage.FOCUS_SPLIT_CLASS);
+      if (typeof FocusStage.syncFocusSplitActivePane === 'function') {
+        const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+        FocusStage.syncFocusSplitActivePane(card, null, null, sideDockPanel);
+      }
+      document.documentElement.style?.setProperty?.('--egd-focus-width', `${frame.width}px`);
+      document.documentElement.style?.setProperty?.('--egd-focus-height', `${frame.height}px`);
+      targetCamera = frame.camera;
     } else {
       // Lane P2: single-card Focus / Maximize zooms & pans the camera only;
-      // card world rect stays immutable (computeCrispFocusFrame disconnected).
+      // card world rect stays immutable (computeCrispFocusFrame disconnected while the flag is on).
       if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.restoreSplitPrimaryIfNeeded === 'function') {
         CameraFocus.restoreSplitPrimaryIfNeeded(card, fullscreen, applyCardRect);
       } else if (fullscreen._splitPrimaryResized) {
@@ -43946,22 +44008,27 @@
         : SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX);
     }
 
-    fullscreen.focusCamera = { pan: { ...targetCamera.pan }, zoom: targetCamera.zoom };
-    if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.syncCameraFocusClasses === 'function') {
-      CameraFocus.syncCameraFocusClasses({ document, card, active: true, splitActive: hasLiveSplit, FocusStage });
+    if (!cameraZoomSession) {
+      card.classList.toggle(FocusStage.FOCUS_FRAMED_CLASS, isEdgeFocus);
+      document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, isEdgeFocus);
     } else {
-      card.classList.toggle(FocusStage.FOCUS_FRAMED_CLASS, hasLiveSplit);
-      document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, hasLiveSplit);
+      fullscreen.focusCamera = { pan: { ...targetCamera.pan }, zoom: targetCamera.zoom };
+      if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.syncCameraFocusClasses === 'function') {
+        CameraFocus.syncCameraFocusClasses({ document, card, active: true, splitActive: hasLiveSplit, FocusStage });
+      } else {
+        card.classList.toggle(FocusStage.FOCUS_FRAMED_CLASS, hasLiveSplit);
+        document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, hasLiveSplit);
+      }
     }
     const animator = ensureFocusStageAnimator();
     if (!fullscreen._focusStageApplied) {
       fullscreen._focusStageApplied = true;
       const fromCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: Number(state.zoom) || 1 };
-      animator.animate(fromCamera, targetCamera, {
+      animator.animate(fromCamera, targetCamera, cameraZoomSession ? {
         onComplete: () => {
           if (typeof deskRevealOnFocusReframe === 'function') deskRevealOnFocusReframe();
         },
-      });
+      } : undefined);
     } else {
       animator.cancel();
       state.setCanvasViewportTarget?.(targetCamera, { immediate: true });
@@ -43990,7 +44057,7 @@
         restoreSavedMaxBounds(splitSecondCard, split);
       }
     }
-    if (fullscreen?._splitPrimaryResized) {
+    if (fullscreen?._splitPrimaryResized || (fullscreen?._focusStageApplied && fullscreen._cameraFocusZoom === false)) {
       restoreSavedMaxBounds(card, fullscreen);
       fullscreen._splitPrimaryResized = false;
     }
@@ -56126,7 +56193,7 @@
           state.canvasUserCameraRevision = (state.canvasUserCameraRevision || 0) + 1;
         }
       };
-      if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.()) {
+      if (typeof focusStageAnimator !== 'undefined' && focusStageAnimator?.isActive?.() && state.cardFullscreen?._cameraFocusZoom !== false) { // 임시 이름 (Lane P2F): a session framed at 1x (flag off) keeps its glide as before P2
         focusStageAnimator.cancel();
         state.panTarget.x = state.pan.x;
         state.panTarget.y = state.pan.y;
