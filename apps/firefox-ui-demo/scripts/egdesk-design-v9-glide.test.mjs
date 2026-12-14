@@ -280,10 +280,20 @@ test('off-identity: without the section and the three call lines the touched fun
     assert.ok(body.includes(GESTURE_SEEDS) && body.includes(GESTURE_FLUSH), 'the marquee lane edits of the gesture are there (52a0a9a9)');
     return body.replace(GESTURE_SEEDS, GESTURE_SEEDS_BASE).replace(GESTURE_FLUSH, '');
   };
+  // applyGestureSnap's range also carries this round's P1 card chrome layer lane (merged as e69f850b; on by default, =off keeps the base path):
+  // a press on the chrome layer's drag handle or resize grip starts the gesture for that card, and while the layer is on the in-card header
+  // no longer starts a move. Both edits are put back to the base text by their exact text (asserted present); the rest stays the base's, byte for byte.
+  const CHROME_PICK = "      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()\n        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)\n        : null;\n      const card = chromeHit?.card || cardOf(ev.target);\n      if (!card?.id || isCardFullscreen(card)) return;\n      if (chromeHit) {\n        if (chromeHit.isResize) {\n          if (state.panModifier) return;\n          let edges = null;\n          try { edges = JSON.parse(chromeHit.resizeHit?.dataset?.edges || 'null'); } catch {}\n          if (edges && typeof edges === 'object') beginGesture(card, 'resize', { edges, free: ev.altKey });\n          return;\n        }\n        if (chromeHit.isDragHandle) {\n          if (shiftSelect) {\n            shiftPick = { card, pointerId: ev.pointerId, ids: selectedCards().map(node => node.id),\n              activeId: state.activeEntityId || null, pressed: CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id]),\n              x: ev.clientX, y: ev.clientY };\n            ev.preventDefault();\n            return;\n          }\n          if (!state.panModifier) beginGesture(card, 'move', { free: ev.altKey });\n        }\n        return;\n      }\n";
+  const CHROME_PICK_BASE = "      const card = cardOf(ev.target);\n      if (!card?.id || isCardFullscreen(card)) return;\n";
+  const CHROME_HEADER = "        if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()) return; // Lane P1 (임시 이름): move starts only on Layer 2 chrome handle\n";
+  const withBaseChrome = body => {
+    assert.ok(body.split(CHROME_PICK).length === 2 && body.split(CHROME_HEADER).length === 2, 'the chrome layer lane edits of the gesture are there, once each (e69f850b)');
+    return body.replace(CHROME_PICK, CHROME_PICK_BASE).replace(CHROME_HEADER, '');
+  };
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
     const body = cutOf(js, start, endMark);
-    const normalized = start.includes('applyGestureSnap') ? withBaseGesture(withoutPhysics(body)) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
+    const normalized = start.includes('applyGestureSnap') ? withBaseChrome(withBaseGesture(withoutPhysics(body))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
     assert.equal(normalized, cutOf(baseJs, start, endMark), start);
   }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.
