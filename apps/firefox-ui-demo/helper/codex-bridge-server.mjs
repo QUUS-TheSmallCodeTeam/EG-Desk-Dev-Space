@@ -2072,6 +2072,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_DESIGN_LOOSE_GRID === 'on' ? { designLooseGrid: true } : {}),
         // Round n (lane HDR, plan B1): the screen merges a card's two head rows into one line only while this is listed (EGDESK_DESIGN_HEADER_ONE=on, default off).
         ...(process.env.EGDESK_DESIGN_HEADER_ONE === 'on' ? { designHeaderOne: true } : {}),
+        // 임시 이름 (Lane D5A): code lines inside a Desk card wrap at the card width only while this is listed (EGDESK_DESIGN_DESK_CODE_WRAP=on, default off). Focus view and the side dock keep their unwrapped lines.
+        ...(process.env.EGDESK_DESIGN_DESK_CODE_WRAP === 'on' ? { designDeskCodeWrap: true } : {}),
         // Lane GAP: arranging actions on the screen keep a wider clear space only while this is listed (EGDESK_DESIGN_ARRANGE_GAP='on' = 24, or a whole number 16~48 screen pixels; default off). The one key that carries a number.
         ...(parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) ? { designArrangeGap: parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) } : {}),
         // W1 (EGDESK_DESK_REVEAL_TRANSITION, D1 default on; opt out with =off/0/false): continuous zoom-out reveal from focused Browser to Desk.

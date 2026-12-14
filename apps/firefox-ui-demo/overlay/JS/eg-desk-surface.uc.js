@@ -8353,6 +8353,38 @@
   // put there by bridgeStructHeaderOneField only while the bridge lists capabilities.designHeaderOne. Off: the root is not touched.
   let StructHeaderOne = null;
   try { StructHeaderOne = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskStructHeaderOne.sys.mjs'); } catch (error) { console.warn(TAG, 'struct.headerOne', error); }
+  // 임시 이름 (Lane D5A; EGDESK_DESIGN_DESK_CODE_WRAP, default off): code lines in a Desk card wrap at the card width. The one root class is put there by
+  // bridgeDeskCodeWrapField only while the bridge lists capabilities.designDeskCodeWrap; every rule sits under it in the DESKCODEWRAP block of the stylesheet. Off: the root is not touched.
+  let DeskCodeWrap = null;
+  try { DeskCodeWrap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDeskCodeWrap.sys.mjs'); } catch (error) { console.warn(TAG, 'design.deskCodeWrap', error); }
+  // CodeMirror reads white-space only when it measures, and a class flip (or Focus view, which keeps the card's layout size) changes no box it watches:
+  // after a flip the open editors measure once more. Nothing here runs while the flag is off (the observer is made on the first flip to on).
+  let deskCodeWrapObserver = null, deskCodeWrapSignature = null;
+  function deskCodeWrapRemeasure() {
+    try {
+      const hosts = document.querySelectorAll('.egdesk-file-code-editor .cm-editor');
+      if (!hosts.length) return;
+      const cm = ChromeUtils.importESModule('chrome://userchrome/content/vendor/codemirror/codemirror.bundle.mjs', { global: 'current' });
+      for (const host of hosts) { try { cm.EditorView.findFromDOM(host)?.requestMeasure(); } catch {} }
+    } catch {}
+  }
+  function bridgeDeskCodeWrapField(bridgeState) {
+    try {
+      if (DeskCodeWrap?.applyDeskCodeWrap?.(document.documentElement, bridgeState?.capabilities?.designDeskCodeWrap) !== true) return {};
+      deskCodeWrapSignature = DeskCodeWrap.deskCodeWrapSignature(document.documentElement);
+      if (!deskCodeWrapObserver && typeof MutationObserver === 'function') {
+        deskCodeWrapObserver = new MutationObserver(() => {
+          const next = DeskCodeWrap.deskCodeWrapSignature(document.documentElement);
+          if (next === deskCodeWrapSignature) return;
+          deskCodeWrapSignature = next;
+          deskCodeWrapRemeasure();
+        });
+        deskCodeWrapObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      }
+      deskCodeWrapRemeasure();
+    } catch {}
+    return {};
+  }
 
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
@@ -36610,6 +36642,7 @@
           ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
+          ...bridgeDeskCodeWrapField(bridgeState), // 임시 이름 (Lane D5A): EGDESK_DESIGN_DESK_CODE_WRAP (default off)
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
@@ -39425,6 +39458,7 @@
           ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
+          ...bridgeDeskCodeWrapField(bridgeState), // 임시 이름 (Lane D5A): EGDESK_DESIGN_DESK_CODE_WRAP (default off)
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
