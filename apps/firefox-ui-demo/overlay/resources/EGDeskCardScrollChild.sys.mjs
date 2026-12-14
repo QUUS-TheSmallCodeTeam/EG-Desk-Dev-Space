@@ -7,7 +7,17 @@
  * Strictly exposes only 3 clamped scroll numbers (`scrollTop`, `scrollHeight`,
  * `clientHeight`) and numeric scroll positioning — never reads page text,
  * URLs, cookies, or DOM nodes.
+ *
+ * Desk-mode wheel lock: one instance of this actor lives in EVERY frame of a
+ * Browser Card page (top document, same-process iframes and out-of-process
+ * iframes alike; the registration sets `allFrames`). Each instance locks and
+ * un-hides only its own document. The parent tells the frames that exist when
+ * the lock changes (`SetWheelLock`); frames and documents that appear later
+ * read the browser ids the parent published (see EGDeskCardScrollFrames).
+ * A page outside a locked Browser Card is never touched.
  */
+
+import { SET_WHEEL_LOCK_MESSAGE, WHEEL_LOCK_SHARED_KEY, isBrowserWheelLocked } from './EGDeskCardScrollFrames.sys.mjs';
 
 const MAX_CANDIDATE_NODES = 180;
 const SCROLL_EPSILON = 4;
@@ -74,49 +84,69 @@ function readMetrics(win) {
 }
 
 export class EGDeskCardScrollChild extends JSWindowActorChild {
+  // The state asked for last (by the parent or the published set). Applying it
+  // is level-triggered: every call re-asserts it on the document that is
+  // current NOW, because a frame can swap in a new document without a new
+  // actor (a same-origin iframe leaving its initial about:blank, document.write).
   #wheelLocked = false;
   #wheelListener = null;
-  #scrollbarSheetLoaded = false;
+  #listenerAttached = false;
+  // The document this actor last loaded the hide-scrollbar sheet into (a
+  // sheet belongs to one document, so a replaced document needs it again).
+  #sheetDocument = null;
 
-  #syncHideNativeScrollbar(hide) {
-    const next = hide === true;
-    if (this.#scrollbarSheetLoaded === next) return;
-    const wu = this.contentWindow?.windowUtils;
-    if (!wu) return;
-    try {
+  #applyScrollbarSheet(win, hide) {
+    const wu = win?.windowUtils;
+    if (wu && typeof wu.loadSheetUsingURIString === 'function') {
       const sheetType = wu.USER_SHEET ?? 1;
-      if (next) {
-        wu.loadSheetUsingURIString(HIDE_SCROLLBAR_SHEET_URI, sheetType);
-        this.#scrollbarSheetLoaded = true;
-      } else {
-        wu.removeSheetUsingURIString(HIDE_SCROLLBAR_SHEET_URI, sheetType);
-        this.#scrollbarSheetLoaded = false;
-      }
-    } catch {
-      // Fallback if windowUtils sheet API unavailable
       try {
-        const doc = this.contentWindow?.document;
-        const id = '__egdesk-hide-desk-scrollbar';
-        const existing = doc?.getElementById?.(id);
-        if (next && !existing && doc?.head) {
-          const st = doc.createElement('style');
-          st.id = id;
-          st.textContent = '*{scrollbar-width:none!important;}';
-          doc.head.appendChild(st);
-          this.#scrollbarSheetLoaded = true;
-        } else if (!next && existing) {
-          existing.remove();
-          this.#scrollbarSheetLoaded = false;
-        }
-      } catch {}
+        if (hide) wu.loadSheetUsingURIString(HIDE_SCROLLBAR_SHEET_URI, sheetType);
+        else wu.removeSheetUsingURIString(HIDE_SCROLLBAR_SHEET_URI, sheetType);
+      } catch {
+        // Loading a sheet that is already there (or removing one that is not)
+        // throws: this document already is in the wanted state.
+      }
+      return;
     }
+    // Fallback only when the windowUtils sheet API is unavailable.
+    try {
+      const doc = win?.document;
+      const id = '__egdesk-hide-desk-scrollbar';
+      const existing = doc?.getElementById?.(id);
+      if (hide && !existing && doc?.head) {
+        const st = doc.createElement('style');
+        st.id = id;
+        st.textContent = '*{scrollbar-width:none!important;}';
+        doc.head.appendChild(st);
+      } else if (!hide && existing) {
+        existing.remove();
+      }
+    } catch {}
+  }
+
+  // `force` re-asserts even when this actor believes nothing changed (lock
+  // messages and document events); the scroll-rail metrics poll does not.
+  #syncHideNativeScrollbar(hide, force = false) {
+    const next = hide === true;
+    const win = this.contentWindow;
+    if (!win) return;
+    let doc = null;
+    try { doc = win.document; } catch {}
+    if (!force && next && this.#sheetDocument === doc) return;
+    if (!force && !next && this.#sheetDocument === null) return;
+    this.#applyScrollbarSheet(win, next);
+    this.#sheetDocument = next ? doc : null;
   }
 
   #syncWheelLock(locked) {
     const next = locked === true;
-    this.#syncHideNativeScrollbar(next);
-    if (this.#wheelLocked === next) return;
     this.#wheelLocked = next;
+    if (!next && !this.#listenerAttached && this.#sheetDocument === null) {
+      // Nothing of ours is on this page (never locked, or no window yet): a
+      // release has nothing to undo and must not touch it.
+      return;
+    }
+    this.#syncHideNativeScrollbar(next, true);
     const win = this.contentWindow;
     if (!win) return;
     if (next) {
@@ -126,28 +156,68 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
           if (ev.ctrlKey || ev.metaKey) return;
           // Prevent remote APZ from scrolling the page while the Browser Card
           // is in Desk Mode (non-Focus). Chrome's parent listener pans canvas.
+          // The same listener in an iframe keeps that iframe from scrolling on its own.
           ev.preventDefault();
         };
       }
-      try { win.addEventListener('wheel', this.#wheelListener, { passive: false, capture: true }); } catch {}
+      // Adding the same listener again is a no-op, so this also repairs a
+      // listener a page removed (document.open()).
+      try { win.addEventListener('wheel', this.#wheelListener, { passive: false, capture: true }); this.#listenerAttached = true; } catch {}
     } else if (this.#wheelListener) {
       try { win.removeEventListener('wheel', this.#wheelListener, { capture: true }); } catch {}
+      this.#listenerAttached = false;
     }
+  }
+
+  // The parent's published set: true / false, or null when it cannot be read.
+  #readPublishedLock() {
+    try {
+      const browserId = this.browsingContext?.top?.browserId;
+      return isBrowserWheelLocked(Services.cpmm.sharedData.get(WHEEL_LOCK_SHARED_KEY), browserId);
+    } catch {
+      return null;
+    }
+  }
+
+  // A frame or document that appears while its Browser Card is wheel-locked
+  // picks the lock up here. Nothing is asked of the parent and nothing is
+  // sent: the parent published which browser ids are locked. Pages outside
+  // such a card return at once. A lock a fresh document reads here is only
+  // ever raised, never released: that is the parent's SetWheelLock.
+  #adoptPublishedLock() {
+    // A lock the parent already asked for (a message that arrived before this
+    // frame had a window) counts as much as the published one.
+    if (this.#wheelLocked || this.#readPublishedLock() === true) this.#syncWheelLock(true);
+  }
+
+  handleEvent(event) {
+    if (event?.type === 'pageshow') {
+      if (event.persisted !== true) return;
+      // Back from the back/forward cache: lock changes made while the page was
+      // stored never reached it, so here the published set decides both ways.
+      const published = this.#readPublishedLock();
+      if (published !== null) this.#syncWheelLock(published);
+      return;
+    }
+    this.#adoptPublishedLock();
   }
 
   didDestroy() {
     this.#syncWheelLock(false);
     this.#wheelListener = null;
+    this.#listenerAttached = false;
+    this.#sheetDocument = null;
   }
 
   receiveMessage(message) {
+    if (message.name === SET_WHEEL_LOCK_MESSAGE) {
+      // Remembered even when this frame has no window yet; applied when it has.
+      this.#syncWheelLock(message.data?.locked === true);
+      return { ok: true, locked: this.#wheelLocked };
+    }
     const win = this.contentWindow;
     if (!win) {
       return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
-    }
-    if (message.name === 'EGDeskCardScroll:SetWheelLock') {
-      this.#syncWheelLock(message.data?.locked === true);
-      return { ok: true, locked: this.#wheelLocked };
     }
     if (message.name === 'EGDeskCardScroll:Metrics') {
       if (typeof message.data?.hideNativeScrollbar === 'boolean') {
