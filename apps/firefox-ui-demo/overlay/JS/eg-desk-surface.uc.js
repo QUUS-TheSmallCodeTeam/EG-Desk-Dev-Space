@@ -7096,6 +7096,16 @@
     return on || state.codex?.reopenClosedUi !== undefined ? { reopenClosedUi: on } : {};
   }
   // A click belongs only to its own dispatch and its own cards. A cleanup that closes a linked view is not another person close.
+  const REOPEN_CLOSE_SELECTOR = '.egd-card-dot-close, .egd-card-chrome-btn-close, [data-testid="card-chrome-quickbar-close"]'; // 임시 이름: 사람 닫기 단추(옛 점·크롬 바·빠른 작업 바)
+  function reopenChromeCard(btn) {
+    const host = btn?.closest?.('.egd-card-chrome-item, #egd-card-chrome-quickbar');
+    const cardId = host?.dataset?.cardId || host?.getAttribute?.('data-card-id') || '';
+    const card = (cardId && document.getElementById?.(cardId))
+      || (host?.id === 'egd-card-chrome-quickbar'
+        ? (state.activeEntityId && document.getElementById?.(state.activeEntityId)) || document.querySelector?.('.egd-canvas-card.egd-entity-active') || null
+        : null);
+    return card && (!card.classList || card.classList.contains('egd-canvas-card')) ? card : null;
+  }
   function reopenClick(ev) {
     const s = reopenSession;
     const target = ev.target;
@@ -7103,9 +7113,19 @@
       s.click = null; ev.stopPropagation(); reopenNewest(); return;
     }
     const dot = target?.closest?.('.egd-card-dot-close');
+    const chromeBtn = dot ? null : target?.closest?.('.egd-card-chrome-btn-close, [data-testid="card-chrome-quickbar-close"]');
+    const control = dot || chromeBtn;
     const key = s.dotKey?.deref();
-    if (ev.isTrusted === false && !(dot && key?.eventPhase && key.target === dot)) { s.click = null; return; }
-    const cards = dot ? [dot.closest('.egd-canvas-card')].filter(Boolean)
+    const keyMatch = !!(control && key?.eventPhase && (key.target === control || key.target?.closest?.(REOPEN_CLOSE_SELECTOR) === control));
+    if (ev.isTrusted === false && !keyMatch) {
+      // Layer 2 chrome bar forwards a trusted click via legacy dot.click() synchronously inside the outer dispatch;
+      // preserve the outer trusted click only while it is active and targets this exact card.
+      const forwardedCard = dot ? dot.closest?.('.egd-canvas-card') : null;
+      if (forwardedCard && s.click?.event.deref()?.eventPhase && s.click.cards.has(forwardedCard)) return;
+      s.click = null; return;
+    }
+    const controlCard = dot ? dot.closest?.('.egd-canvas-card') : chromeBtn ? reopenChromeCard(chromeBtn) : null;
+    const cards = controlCard ? [controlCard]
       : target?.closest?.('#egd-dock [data-id="trash"]') ? document.querySelectorAll('.egd-canvas-card.egd-entity-selected') : [];
     s.click = cards.length ? { event: new WeakRef(ev), cards: new WeakSet(cards) } : null;
   }
@@ -7150,7 +7170,7 @@
     } catch { /* an unavailable record must never prevent a close */ }
   }
   function reopenKey(ev) {
-    if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.('.egd-card-dot-close')) reopenSession.dotKey = new WeakRef(ev);
+    if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.(REOPEN_CLOSE_SELECTOR)) reopenSession.dotKey = new WeakRef(ev);
     if (ev.isTrusted === false || !ev.metaKey || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.key?.toLowerCase() !== 't' || ev.repeat || ev.isComposing || ev.defaultPrevented) return;
     const owned = n => n && ((n.ownerDocument && n.ownerDocument !== document) || n.isContentEditable || n.closest?.('input, textarea, select, [contenteditable="true"], browser, iframe, .egd-terminal-body'));
     if (owned(ev.target) || owned(document.activeElement) || !reopenSession?.stack.length || state.surface?.initialBrowserFocus) return;
@@ -56198,6 +56218,8 @@
       }
     } catch (err) {
       console.warn(TAG, 'card chrome overlays init failed', err);
+    }
+    try {
       // Lane A11Y (임시 이름): keyboard and ARIA of the Layer 2 chrome bar, a side module that only decorates the layer's own DOM.
       if (state.cardChromeLayer?.host && typeof ChromeUtils !== 'undefined') {
         const chromeA11yModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeA11y.sys.mjs');

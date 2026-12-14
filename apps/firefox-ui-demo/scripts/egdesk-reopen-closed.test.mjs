@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jsPath = 'overlay/JS/eg-desk-surface.uc.js', cssPath = 'overlay/CSS/eg-desk-surface.uc.css';
@@ -151,4 +152,385 @@ test('a Board-scoped anchor reuses the existing recorded owner, never guesses an
     bindViewToBoard: (view, owner, row) => binds.push([view.id,owner,row]) });
   w.memos.push({ _memoRecord: { anchor: { kind: 'card', cardId: 'chat' } } });
   const c = w.card('chat'); c.record.type = 'chat'; w.close([c]); w.press(); assert.deepEqual(binds,[['chat', board, member]]);
+});
+
+test('chrome bar close button (trusted click forwarding to untrusted dot.click) keeps only its card and supports delayed confirmation', () => {
+  const cardsById = new Map();
+  const w = world(true, true);
+  const baseGetById = w.document.getElementById;
+  w.document.getElementById = id => cardsById.get(id) || baseGetById(id);
+
+  const a = w.card('chrome-a'), b = w.card('chrome-b');
+  cardsById.set('chrome-a', a); cardsById.set('chrome-b', b);
+
+  // Outer trusted click on .egd-card-chrome-btn-close -> inner untrusted source.click() on .egd-card-dot-close
+  const itemA = { dataset: { cardId: 'chrome-a' } };
+  const chromeBtnA = { closest: q => q.includes('.egd-card-chrome-btn-close') ? chromeBtnA : q.includes('.egd-card-chrome-item') ? itemA : null };
+  const dotA = { closest: q => q === '.egd-card-dot-close' ? dotA : q === '.egd-canvas-card' ? a : null };
+  const dotB = { closest: q => q === '.egd-card-dot-close' ? dotB : q === '.egd-canvas-card' ? b : null };
+
+  const outerEv = { isTrusted: true, eventPhase: 2, target: chromeBtnA };
+  w.handlers.click(outerEv);
+  // Forwarded untrusted click on the same card's legacy dot MUST preserve outer trusted click
+  const innerEv = { isTrusted: false, eventPhase: 1, target: dotA };
+  w.handlers.click(innerEv);
+  w.api.reopenKeep(a);
+  // A linked cleanup closing another card during the same click MUST NOT be kept
+  w.api.reopenKeep(b);
+  innerEv.eventPhase = 0;
+  // An untrusted forwarded click on a DIFFERENT card MUST NOT keep that card either
+  const otherInner = { isTrusted: false, eventPhase: 1, target: dotB };
+  w.handlers.click(otherInner);
+  w.api.reopenKeep(b);
+  otherInner.eventPhase = 0;
+  outerEv.eventPhase = 0;
+
+  assert.deepEqual(w.api.session().stack.map(r => r.id), ['chrome-a']);
+  cardsById.delete('chrome-a'); // card.remove()
+  assert.equal(w.key(), true);
+  assert.equal(w.events[0].id, 'chrome-a');
+
+  // Delayed confirmation from chrome bar close retains exact card; cancellation cannot poison later Agent close
+  cardsById.set('chrome-a', a);
+  let approved;
+  const confirmEv = { isTrusted: true, eventPhase: 2, target: chromeBtnA };
+  w.handlers.click(confirmEv);
+  const confirmInner = { isTrusted: false, eventPhase: 1, target: dotA };
+  w.handlers.click(confirmInner);
+  approved = w.api.reopenBindClose(a, () => { w.api.reopenKeep(a); w.api.reopenKeep(b); });
+  confirmInner.eventPhase = 0;
+  confirmEv.eventPhase = 0;
+  // Direct Agent close before confirmation must NOT keep
+  w.api.reopenKeep(a);
+  assert.equal(w.api.session().stack.length, 0);
+  // Confirming keeps only a, not b (reset kept WeakSet via new card instance)
+  const c = w.card('chrome-c');
+  cardsById.set('chrome-c', c);
+  const itemC = { dataset: { cardId: 'chrome-c' } };
+  const chromeBtnC = { closest: q => q.includes('.egd-card-chrome-btn-close') ? chromeBtnC : q.includes('.egd-card-chrome-item') ? itemC : null };
+  const dotC = { closest: q => q === '.egd-card-dot-close' ? dotC : q === '.egd-canvas-card' ? c : null };
+  const cEv = { isTrusted: true, eventPhase: 2, target: chromeBtnC };
+  w.handlers.click(cEv);
+  const cInner = { isTrusted: false, eventPhase: 1, target: dotC };
+  w.handlers.click(cInner);
+  approved = w.api.reopenBindClose(c, () => { w.api.reopenKeep(c); w.api.reopenKeep(b); });
+  cInner.eventPhase = 0;
+  cEv.eventPhase = 0;
+  approved();
+  assert.deepEqual(w.api.session().stack.map(r => r.id), ['chrome-c']);
+});
+
+test('chrome bar close button keyboard (Enter/Space) and quickbar close button are recognized as person closes', () => {
+  const cardsById = new Map();
+  const w = world(true, true);
+  const baseGetById = w.document.getElementById;
+  w.document.getElementById = id => cardsById.get(id) || baseGetById(id);
+
+  // 1) Keyboard Enter on chrome close button triggering untrusted click -> forwarded untrusted dot.click()
+  const a = w.card('kbd-enter'); cardsById.set('kbd-enter', a);
+  const itemA = { dataset: { cardId: 'kbd-enter' } };
+  const btnA = { closest: q => q.includes('.egd-card-chrome-btn-close') ? btnA : q.includes('.egd-card-chrome-item') ? itemA : null };
+  const dotA = { closest: q => q === '.egd-card-dot-close' ? dotA : q === '.egd-canvas-card' ? a : null };
+  const keyEv = { isTrusted: true, eventPhase: 1, key: 'Enter', target: btnA };
+  w.handlers.keydown(keyEv);
+  const clickEv = { isTrusted: false, eventPhase: 2, target: btnA };
+  w.handlers.click(clickEv);
+  const innerEv = { isTrusted: false, eventPhase: 1, target: dotA };
+  w.handlers.click(innerEv);
+  w.api.reopenKeep(a);
+  innerEv.eventPhase = clickEv.eventPhase = keyEv.eventPhase = 0;
+
+  // 2) Keyboard Space native button activation (isTrusted: true click) -> forwarded untrusted dot.click()
+  const b = w.card('kbd-space'); cardsById.set('kbd-space', b);
+  const itemB = { dataset: { cardId: 'kbd-space' } };
+  const btnB = { closest: q => q.includes('.egd-card-chrome-btn-close') ? btnB : q.includes('.egd-card-chrome-item') ? itemB : null };
+  const dotB = { closest: q => q === '.egd-card-dot-close' ? dotB : q === '.egd-canvas-card' ? b : null };
+  const spaceKey = { isTrusted: true, eventPhase: 1, key: ' ', target: btnB };
+  w.handlers.keydown(spaceKey);
+  spaceKey.eventPhase = 0;
+  const spaceClick = { isTrusted: true, eventPhase: 2, target: btnB };
+  w.handlers.click(spaceClick);
+  const spaceInner = { isTrusted: false, eventPhase: 1, target: dotB };
+  w.handlers.click(spaceInner);
+  w.api.reopenKeep(b);
+  spaceInner.eventPhase = spaceClick.eventPhase = 0;
+
+  // 3) Quickbar close button (with data-card-id AND fallback to state.activeEntityId)
+  const c = w.card('qb-direct'); cardsById.set('qb-direct', c);
+  const qbHost = { id: 'egd-card-chrome-quickbar', dataset: { cardId: 'qb-direct' } };
+  const qbBtn = { closest: q => q.includes('card-chrome-quickbar-close') ? qbBtn : q.includes('#egd-card-chrome-quickbar') ? qbHost : null };
+  const qbEv = { isTrusted: true, eventPhase: 2, target: qbBtn };
+  w.handlers.click(qbEv);
+  w.api.reopenKeep(c);
+  qbEv.eventPhase = 0;
+
+  const d = w.card('qb-fallback'); cardsById.set('qb-fallback', d);
+  w.state.activeEntityId = 'qb-fallback';
+  const qbHostEmpty = { id: 'egd-card-chrome-quickbar', dataset: {} };
+  const qbBtnEmpty = { closest: q => q.includes('card-chrome-quickbar-close') ? qbBtnEmpty : q.includes('#egd-card-chrome-quickbar') ? qbHostEmpty : null };
+  const qbEv2 = { isTrusted: true, eventPhase: 2, target: qbBtnEmpty };
+  w.handlers.click(qbEv2);
+  w.api.reopenKeep(d);
+  qbEv2.eventPhase = 0;
+
+  assert.deepEqual(w.api.session().stack.map(r => r.id), ['kbd-enter', 'kbd-space', 'qb-direct', 'qb-fallback']);
+});
+
+test('negative control: untrusted chrome/quickbar/dot clicks, untrusted keydown and Agent closes never enter reopen stack', () => {
+  const cardsById = new Map();
+  const w = world(true, true);
+  const baseGetById = w.document.getElementById;
+  w.document.getElementById = id => cardsById.get(id) || baseGetById(id);
+
+  const a = w.card('neg-chrome'), b = w.card('neg-qb'), c = w.card('neg-key'), d = w.card('neg-api');
+  cardsById.set('neg-chrome', a); cardsById.set('neg-qb', b); cardsById.set('neg-key', c); cardsById.set('neg-api', d);
+
+  const itemA = { dataset: { cardId: 'neg-chrome' } };
+  const btnA = { closest: q => q.includes('.egd-card-chrome-btn-close') ? btnA : q.includes('.egd-card-chrome-item') ? itemA : null };
+  const dotA = { closest: q => q === '.egd-card-dot-close' ? dotA : q === '.egd-canvas-card' ? a : null };
+  const evA = { isTrusted: false, eventPhase: 2, target: btnA };
+  w.handlers.click(evA);
+  const evAInner = { isTrusted: false, eventPhase: 1, target: dotA };
+  w.handlers.click(evAInner);
+  w.api.reopenKeep(a);
+  evAInner.eventPhase = evA.eventPhase = 0;
+
+  const qbHost = { id: 'egd-card-chrome-quickbar', dataset: { cardId: 'neg-qb' } };
+  const qbBtn = { closest: q => q.includes('card-chrome-quickbar-close') ? qbBtn : q.includes('#egd-card-chrome-quickbar') ? qbHost : null };
+  const evB = { isTrusted: false, eventPhase: 2, target: qbBtn };
+  w.handlers.click(evB);
+  w.api.reopenKeep(b);
+  evB.eventPhase = 0;
+
+  const itemC = { dataset: { cardId: 'neg-key' } };
+  const btnC = { closest: q => q.includes('.egd-card-chrome-btn-close') ? btnC : q.includes('.egd-card-chrome-item') ? itemC : null };
+  const badKey = { isTrusted: false, eventPhase: 1, key: 'Enter', target: btnC };
+  w.handlers.keydown(badKey);
+  const evC = { isTrusted: false, eventPhase: 2, target: btnC };
+  w.handlers.click(evC);
+  w.api.reopenKeep(c);
+  evC.eventPhase = badKey.eventPhase = 0;
+
+  // Direct Agent close (no DOM click)
+  w.api.reopenKeep(d);
+
+  assert.deepEqual(w.api.session().stack, []);
+  assert.equal(w.chips.length, 0);
+  assert.equal(w.key(), false);
+});
+
+test('Headless Gecko proof: real EGDeskCardChromeLayer + REOPEN block recognizes trusted chrome/quickbar/legacy closes when source.click() is untrusted, and rejects programmatic closes', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'reopen-closed-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  const chromeLayerSrc = read('overlay/resources/EGDeskCardChromeLayer.sys.mjs');
+  const chromeLayerDataUrl = `data:text/javascript;base64,${Buffer.from(chromeLayerSrc, 'utf8').toString('base64')}`;
+
+  await gecko.eval(`(async () => {
+    const mod = await import(${JSON.stringify(chromeLayerDataUrl)});
+    document.documentElement.classList.add('egd-design-virtual');
+    document.body.style.margin = '0';
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0;';
+    const dock = document.createElement('div');
+    dock.id = 'egd-dock';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+    document.body.appendChild(dock);
+
+    const state = { codex: {}, agenda: {}, surface: {}, pan: { x: 0, y: 0 }, zoom: 1, panTarget: { x: 0, y: 0 }, zoomTarget: 1, activeEntityId: null };
+    const designVirtualWatch = { isOn: () => true };
+    const probe = [];
+    window.addEventListener('click', ev => {
+      probe.push({
+        isTrusted: ev.isTrusted,
+        cls: typeof ev.target?.className === 'string' ? ev.target.className : '',
+      });
+    }, true);
+
+    const makeCard = (id, left) => {
+      const card = document.createElement('div');
+      card.id = id;
+      card.className = 'egd-canvas-card egd-desk-window egd-browser-card';
+      card.style.cssText = 'position:absolute; left:' + left + 'px; top:100px; width:280px; height:200px; z-index:40010;';
+      const header = document.createElement('div');
+      header.className = 'egd-card-header';
+      const dot = document.createElement('span');
+      dot.className = 'egd-card-dot egd-card-dot-close egd-desk-window-control';
+      dot.setAttribute('role', 'button');
+      dot.setAttribute('tabindex', '0');
+      dot.addEventListener('click', ev => { ev.stopPropagation(); closeCard(card); });
+      dot.addEventListener('keydown', ev => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        ev.preventDefault();
+        dot.click();
+      });
+      header.appendChild(dot);
+      card.appendChild(header);
+      card._record = { id, type: 'browser', geometry: { x: left, y: 100, width: 280, height: 200, zIndex: 40010 }, runtimeState: {} };
+      layer.appendChild(card);
+      return card;
+    };
+
+    const el = (tag, props = {}, child = null) => {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(props)) {
+        if (k === 'style' && v && typeof v === 'object') Object.assign(node.style, v);
+        else if (k === 'class') node.className = v;
+        else if (v != null) node.setAttribute(k, String(v));
+      }
+      if (child != null) node.append(child);
+      return node;
+    };
+
+    const reopenApi = new Function(
+      'state', 'document', 'window', 'designVirtualWatch', 'MutationObserver', 'memoCards',
+      'deskWindowBoardIndex', 'syncRestoredMemoReferences', 'syncMemoLinkUi', 'serializeCardState',
+      'persistentEntityGeometry', 'restoreCardFromState', 'safeViewportWorldRect', 'recordCameraSettleMs',
+      'talkFxApplied', 'markAgendaDirty', 'deskIcon', 'el',
+      ${JSON.stringify(block)} + '\\nreturn { bridgeReopenClosedField, reopenKeep, reopenNewest, session: () => reopenSession };'
+    )(
+      state, document, window, designVirtualWatch, MutationObserver, () => [],
+      () => ({ owners: new Map(), projections: new Map() }), () => {}, () => {},
+      c => c._record, c => c._record.geometry,
+      r => makeCard(r.id, r.geometry.x),
+      () => ({ left: 0, top: 0, right: 1280, bottom: 720 }),
+      () => 0, () => {}, () => {}, k => k, el,
+    );
+    Object.assign(state.codex, reopenApi.bridgeReopenClosedField({ capabilities: { reopenClosed: true } }));
+
+    function closeCard(card) {
+      reopenApi.reopenKeep(card);
+      card.remove();
+    }
+
+    const ctrl = mod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+      isLookOn: () => mod.isCardChromeLookOn(document),
+      initialEnabled: true,
+    });
+
+    // Quickbar fixture matching EGDeskCardChromeOverlays
+    const quickbar = document.createElement('div');
+    quickbar.id = 'egd-card-chrome-quickbar';
+    quickbar.dataset.cardId = 'gecko-qb';
+    const qbClose = document.createElement('button');
+    qbClose.type = 'button';
+    qbClose.setAttribute('data-testid', 'card-chrome-quickbar-close');
+    qbClose.textContent = '닫기';
+    qbClose.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const target = document.getElementById(quickbar.dataset.cardId);
+      if (target) closeCard(target);
+    });
+    quickbar.appendChild(qbClose);
+    ctrl.host.appendChild(quickbar);
+
+    makeCard('gecko-chrome', 60);
+    makeCard('gecko-qb', 380);
+    makeCard('gecko-legacy', 700);
+    makeCard('gecko-neg-btn', 60);
+    makeCard('gecko-neg-api', 380);
+    ctrl.syncNow();
+
+    window.__geckoReopen = { ctrl, reopenApi, closeCard, probe };
+  })()`);
+
+  // 1) Chrome bar close button activated by real Gecko keyboard Enter (fires trusted button click -> UNTRUSTED source.click() in content DOM)
+  await gecko.eval(`(() => {
+    window.__geckoReopen.probe.length = 0;
+    const btn = document.querySelector('.egd-card-chrome-item[data-card-id="gecko-chrome"] .egd-card-chrome-btn-close');
+    btn.focus();
+    return document.activeElement === btn;
+  })()`);
+  await gecko.pressKey('Enter');
+  const chromeRes = await gecko.eval(`(() => {
+    const { reopenApi, probe } = window.__geckoReopen;
+    const closed = !document.getElementById('gecko-chrome');
+    const stackIds = reopenApi.session().stack.map(r => r.id);
+    const chip = document.querySelector('.egd-reopen-chip');
+    const reopened = reopenApi.reopenNewest();
+    return { closed, stackIds, hasChip: Boolean(chip), reopened, restored: Boolean(document.getElementById('gecko-chrome')), probe: probe.slice() };
+  })()`);
+  assert.equal(chromeRes.closed, true);
+  assert.equal(chromeRes.probe[0]?.isTrusted, true, 'outer chrome bar click must be trusted');
+  assert.equal(chromeRes.probe[1]?.isTrusted, false, 'forwarded source.click() in standard DOM must be untrusted');
+  assert.deepEqual(chromeRes.stackIds, ['gecko-chrome']);
+  assert.equal(chromeRes.hasChip, true);
+  assert.equal(chromeRes.reopened, true);
+  assert.equal(chromeRes.restored, true);
+
+  // 2) Quickbar close button activated by real Gecko keyboard Enter (trusted click, direct closeCard)
+  await gecko.eval(`(() => {
+    window.__geckoReopen.probe.length = 0;
+    const btn = document.querySelector('[data-testid="card-chrome-quickbar-close"]');
+    btn.focus();
+  })()`);
+  await gecko.pressKey('Enter');
+  const qbRes = await gecko.eval(`(() => {
+    const { reopenApi } = window.__geckoReopen;
+    const closed = !document.getElementById('gecko-qb');
+    const stackIds = reopenApi.session().stack.map(r => r.id);
+    const reopened = reopenApi.reopenNewest();
+    return { closed, stackIds, reopened, restored: Boolean(document.getElementById('gecko-qb')) };
+  })()`);
+  assert.equal(qbRes.closed, true);
+  assert.deepEqual(qbRes.stackIds, ['gecko-qb']);
+  assert.equal(qbRes.reopened, true);
+  assert.equal(qbRes.restored, true);
+
+  // 3) Negative controls while chrome layer is ON: untrusted chromeBtn.click() & direct Agent closeCard() MUST NOT enter stack
+  const negRes = await gecko.eval(`(() => {
+    const { reopenApi, closeCard, probe } = window.__geckoReopen;
+    probe.length = 0;
+    const btn = document.querySelector('.egd-card-chrome-item[data-card-id="gecko-neg-btn"] .egd-card-chrome-btn-close');
+    btn.click();
+    const apiCard = document.getElementById('gecko-neg-api');
+    closeCard(apiCard);
+    return {
+      btnClosed: !document.getElementById('gecko-neg-btn'),
+      apiClosed: !document.getElementById('gecko-neg-api'),
+      stackIds: reopenApi.session().stack.map(r => r.id),
+      reopened: reopenApi.reopenNewest(),
+      probe: probe.slice(),
+    };
+  })()`);
+  assert.equal(negRes.btnClosed, true);
+  assert.equal(negRes.apiClosed, true);
+  assert.equal(negRes.probe[0]?.isTrusted, false, 'programmatic chromeBtn.click() must be untrusted');
+  assert.deepEqual(negRes.stackIds, []);
+  assert.equal(negRes.reopened, false);
+
+  // 4) Legacy dot path (chrome layer OFF): Enter on .egd-card-dot-close -> untrusted dot.click() inside trusted keydown
+  await gecko.eval(`(() => {
+    const { ctrl } = window.__geckoReopen;
+    ctrl.setEnabled(false);
+    const dot = document.querySelector('#gecko-legacy .egd-card-dot-close');
+    dot.focus();
+  })()`);
+  await gecko.pressKey('Enter');
+  const legacyRes = await gecko.eval(`(() => {
+    const { reopenApi } = window.__geckoReopen;
+    const closed = !document.getElementById('gecko-legacy');
+    const stackIds = reopenApi.session().stack.map(r => r.id);
+    const reopened = reopenApi.reopenNewest();
+    return { closed, stackIds, reopened, restored: Boolean(document.getElementById('gecko-legacy')) };
+  })()`);
+  assert.equal(legacyRes.closed, true);
+  assert.deepEqual(legacyRes.stackIds, ['gecko-legacy']);
+  assert.equal(legacyRes.reopened, true);
+  assert.equal(legacyRes.restored, true);
 });
