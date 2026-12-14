@@ -392,6 +392,41 @@ function parseNum(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+// 임시 이름 (Lane SAMEFRAME): #egd-canvas-layer 의 translate(panX, panY) scale(zoom) 파싱 및 순수 산술 투영 헬퍼.
+// 카메라 전용 동일 프레임 동기화에서 레이아웃 읽기 없이(0 forced layout) 정확한 화면 사각형을 계산한다.
+const LAYER_TRANSFORM_RE = /^translate\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px\s*\)\s*scale\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*\)$/i;
+
+export function parseLayerCameraTransform(transformStr) {
+  if (typeof transformStr !== 'string' || !transformStr) return null;
+  const m = transformStr.trim().match(LAYER_TRANSFORM_RE);
+  if (!m) return null;
+  const panX = parseFloat(m[1]);
+  const panY = parseFloat(m[2]);
+  const zoom = parseFloat(m[3]);
+  if (!Number.isFinite(panX) || !Number.isFinite(panY) || !Number.isFinite(zoom) || zoom <= 0) return null;
+  return { panX, panY, zoom };
+}
+
+function cardGeometrySignature(card) {
+  const s = card?.style || {};
+  const sem = readCardSemanticLevel(card);
+  return `${s.left || ''}|${s.top || ''}|${s.width || ''}|${s.height || ''}|${s.maxWidth || ''}|${s.maxHeight || ''}|${s.minWidth || ''}|${s.minHeight || ''}|${s.transform || ''}|${s.display || ''}|${card?.className || ''}|${sem}`;
+}
+
+function snapWorldCoord(inverted, styleVal, zoom) {
+  if (!Number.isFinite(styleVal)) return inverted;
+  const tol = Math.max(0.05, 0.05 / Math.max(zoom, 0.05));
+  return Math.abs(inverted - styleVal) <= tol ? styleVal : inverted;
+}
+
+function projectWorldRectToScreen(worldRect, camera) {
+  const left = camera.pan.x + worldRect.left * camera.zoom;
+  const top = camera.pan.y + worldRect.top * camera.zoom;
+  const width = worldRect.width * camera.zoom;
+  const height = worldRect.height * camera.zoom;
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
 export function computeCardScreenRect(card, viewportRect = { left: 0, top: 0 }, camera = { pan: { x: 0, y: 0 }, zoom: 1 }) {
   if (!card) return null;
   const vpLeft = parseNum(viewportRect?.left, 0);
@@ -884,7 +919,11 @@ export function createCardChromeLayerController({
   const entries = new CardChromeEntryMap((entry) => { restoreWidgetTitleEditInput(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2): 편집 입력 칸도
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
+  const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
   const dirtyMetadataIds = new Set(); // cardIds whose header/card attributes mutated
+  let vpRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached viewport rect for zero-read camera frames
+  let lastSyncedTransform = null; // 임시 이름 (Lane SAMEFRAME): layer.style.transform synced on last flush
+  let lastSyncedCameraKey = null; // 임시 이름 (Lane SAMEFRAME): camera pan/zoom key synced on last flush
 
   // Active drag/resize initiated from Layer 2 chrome.
   let activeDrag = null;
@@ -1459,15 +1498,21 @@ export function createCardChromeLayerController({
     }
     entries.clear();
     dirtyMetadataIds.clear();
+    vpRectCache = null;
+    lastSyncedTransform = null;
+    lastSyncedCameraKey = null;
     for (const rec of cardObservers.values()) {
       try { rec.observer.disconnect(); } catch {}
     }
     cardObservers.clear();
   };
 
-  const flushSync = (forceFull = false) => {
+  const flushSync = (forceFull = false, { fastCamera = false } = {}) => {
+    if (rafId && typeof win?.cancelAnimationFrame === 'function') {
+      try { win.cancelAnimationFrame(rafId); } catch {}
+    }
     rafId = 0;
-    const cameraOnly = !forceFull && !pendingFullSync && pendingCameraSync && typeof MutationObserverCtor === 'function';
+    const cameraOnly = !forceFull && !pendingFullSync && (pendingCameraSync || fastCamera) && typeof MutationObserverCtor === 'function';
     pendingFullSync = false;
     pendingCameraSync = false;
     if (destroyed) return;
@@ -1479,6 +1524,17 @@ export function createCardChromeLayerController({
     if (host.hidden) host.hidden = false;
 
     const camera = readCamera();
+    const layerTransformStr = String(layer.style?.transform || '');
+    const parsedTransform = parseLayerCameraTransform(layerTransformStr);
+    const transformMatchesCamera = Boolean(
+      parsedTransform
+      && Math.abs(parsedTransform.panX - camera.pan.x) < 0.01
+      && Math.abs(parsedTransform.panY - camera.pan.y) < 0.01
+      && Math.abs(parsedTransform.zoom - camera.zoom) < 0.0005,
+    );
+    const canCacheWorld = transformMatchesCamera && camera.zoom >= 0.05;
+    const useFastCamera = Boolean(fastCamera && cameraOnly && dirtyMetadataIds.size === 0 && canCacheWorld);
+
     const fullscreenState = state?.cardFullscreen || null;
     const fullscreenCardId = fullscreenState?.cardId || null;
     const focusMode = fullscreenState?.mode === 'focus';
@@ -1496,11 +1552,67 @@ export function createCardChromeLayerController({
     }
 
     // Phase 1: READ geometry in one pass across chrome layer + P1F-d occlusion + coordinated overlays to avoid layout thrashing.
-    const vpRect = typeof viewport.getBoundingClientRect === 'function'
-      ? (viewport.getBoundingClientRect() || { left: 0, top: 0, width: win?.innerWidth || 1280, height: win?.innerHeight || 720 })
-      : { left: 0, top: 0, width: win?.innerWidth || 1280, height: win?.innerHeight || 720 };
-    const viewportWidth = vpRect.width > 0 ? vpRect.width : (win?.innerWidth || 1280);
-    const viewportHeight = vpRect.height > 0 ? vpRect.height : (win?.innerHeight || 720);
+    // 임시 이름 (Lane SAMEFRAME): useFastCamera 경로에서는 캐시된 vpRect + 카드 월드 사각형과 (pan, zoom) 산술 투영으로 레이아웃 읽기 0을 유지한다.
+    const curWinW = win?.innerWidth || 1280;
+    const curWinH = win?.innerHeight || 720;
+    let vpRect;
+    if (useFastCamera && vpRectCache && vpRectCache.winW === curWinW && vpRectCache.winH === curWinH) {
+      vpRect = vpRectCache;
+    } else {
+      const rawVp = typeof viewport.getBoundingClientRect === 'function'
+        ? (viewport.getBoundingClientRect() || { left: 0, top: 0, width: curWinW, height: curWinH })
+        : { left: 0, top: 0, width: curWinW, height: curWinH };
+      vpRect = {
+        left: parseNum(rawVp.left, 0),
+        top: parseNum(rawVp.top, 0),
+        width: rawVp.width > 0 ? rawVp.width : curWinW,
+        height: rawVp.height > 0 ? rawVp.height : curWinH,
+        winW: curWinW,
+        winH: curWinH,
+      };
+      vpRectCache = vpRect;
+    }
+    const viewportWidth = vpRect.width > 0 ? vpRect.width : curWinW;
+    const viewportHeight = vpRect.height > 0 ? vpRect.height : curWinH;
+
+    const saveWorldRect = (card, screenRect) => {
+      if (!canCacheWorld || !screenRect || !(screenRect.width > 0) || !(screenRect.height > 0)) return;
+      const sem = readCardSemanticLevel(card);
+      if (sem === 'outline' || sem === 'marker') {
+        worldRectCache.delete(card);
+        return;
+      }
+      const z = camera.zoom;
+      const invL = (screenRect.left - camera.pan.x) / z;
+      const invT = (screenRect.top - camera.pan.y) / z;
+      const invW = screenRect.width / z;
+      const invH = screenRect.height / z;
+      const sL = parseNum(card.style?.left, NaN);
+      const sT = parseNum(card.style?.top, NaN);
+      const sW = parseNum(card.style?.width, NaN);
+      const sH = parseNum(card.style?.height, NaN);
+      const sMaxH = parseNum(card.style?.maxHeight, NaN);
+      const effH = Number.isFinite(sMaxH) && Number.isFinite(sH)
+        ? Math.min(sH, sMaxH)
+        : (Number.isFinite(sMaxH) ? sMaxH : sH);
+      worldRectCache.set(card, {
+        left: snapWorldCoord(invL, sL, z),
+        top: snapWorldCoord(invT, sT, z),
+        width: snapWorldCoord(invW, sW, z),
+        height: snapWorldCoord(invH, effH, z),
+        sig: cardGeometrySignature(card),
+        zoom0: z,
+      });
+    };
+
+    const tryFastProjectedRect = (card) => {
+      if (!useFastCamera) return null;
+      const cached = worldRectCache.get(card);
+      if (!cached) return null;
+      if (cached.zoom0 < 0.25 && camera.zoom > cached.zoom0 * 2) return null;
+      if (cached.sig !== cardGeometrySignature(card)) return null;
+      return projectWorldRectToScreen(cached, camera);
+    };
 
     const measured = [];
     const screenRects = new Map();
@@ -1508,13 +1620,20 @@ export function createCardChromeLayerController({
     const chromeBarCards = new WeakSet();
     for (const card of candidates) {
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
-      let screenRect = null;
-      if (hasNativeGbcr) {
-        screenRect = readOccluderScreenRect(card, vpRect, camera);
-        if (screenRect) measuredRealRect.add(card);
-      }
-      if (!screenRect) {
-        screenRect = computeCardScreenRect(card, vpRect, camera);
+      let screenRect = tryFastProjectedRect(card);
+      if (screenRect) {
+        measuredRealRect.add(card);
+      } else {
+        if (hasNativeGbcr) {
+          screenRect = readOccluderScreenRect(card, vpRect, camera);
+          if (screenRect) {
+            measuredRealRect.add(card);
+            saveWorldRect(card, screenRect);
+          }
+        }
+        if (!screenRect) {
+          screenRect = computeCardScreenRect(card, vpRect, camera);
+        }
       }
       if (!screenRect) continue;
       screenRects.set(card.id, screenRect);
@@ -1543,11 +1662,21 @@ export function createCardChromeLayerController({
       const rec = { card, screenRect: null, z: readCardStackZ(card, win), order };
       stackByCard.set(card, rec);
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
-      const screenRect = (hasNativeGbcr && measuredRealRect.has(card))
-        ? screenRects.get(card.id)
-        : (!hasNativeGbcr && card.id && screenRects.has(card.id))
-          ? screenRects.get(card.id)
-          : readOccluderScreenRect(card, vpRect, camera);
+      let screenRect = null;
+      if (hasNativeGbcr && measuredRealRect.has(card)) {
+        screenRect = screenRects.get(card.id);
+      } else if (!hasNativeGbcr && card.id && screenRects.has(card.id)) {
+        screenRect = screenRects.get(card.id);
+      } else {
+        screenRect = tryFastProjectedRect(card);
+        if (!screenRect) {
+          screenRect = readOccluderScreenRect(card, vpRect, camera);
+          if (screenRect && hasNativeGbcr) saveWorldRect(card, screenRect);
+        }
+        if (screenRect && card.id && !screenRects.has(card.id)) {
+          screenRects.set(card.id, screenRect);
+        }
+      }
       if (!screenRect) return;
       let painted;
       if (cameraOnly && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
@@ -1578,6 +1707,7 @@ export function createCardChromeLayerController({
           screenRects,
           directCards,
           cameraOnly,
+          fastCamera: useFastCamera, // 임시 이름 (Lane SAMEFRAME)
           eligibleCardIds,
           // 임시 이름 (Lane P1FE + PERF): Phase 1 에서 수집한 가림 목록·계산 함수·크롬 바 대상 집합을 정적 import 없이 공유한다.
           occluders,
@@ -1697,6 +1827,25 @@ export function createCardChromeLayerController({
     if (syncPartner && typeof syncPartner.writeWithContext === 'function') {
       try { syncPartner.writeWithContext(partnerSnapshot); } catch {}
     }
+
+    lastSyncedTransform = layerTransformStr;
+    lastSyncedCameraKey = `${camera.pan.x}|${camera.pan.y}|${camera.zoom}`;
+  };
+
+  // 임시 이름 (Lane SAMEFRAME): 현재 카메라·transform 이 직전 동기화와 동일하면 중복 rAF 예약을 건너뛴다.
+  const isCameraSynced = () => {
+    if (destroyed || !enabled || pendingFullSync || dirtyMetadataIds.size > 0) return false;
+    if (lastSyncedTransform === null || lastSyncedCameraKey === null) return false;
+    const camera = readCamera();
+    return String(layer.style?.transform || '') === lastSyncedTransform
+      && `${camera.pan.x}|${camera.pan.y}|${camera.zoom}` === lastSyncedCameraKey;
+  };
+
+  // 임시 이름 (Lane SAMEFRAME): 카메라 틱(apply) 안에서 새 rAF 를 잡지 않고 같은 프레임에 즉시 읽기→쓰기 동기화.
+  const syncCameraNow = () => {
+    if (destroyed || !enabled) return;
+    pendingCameraSync = true;
+    flushSync(false, { fastCamera: true });
   };
 
   const enqueueSync = () => {
@@ -1730,8 +1879,12 @@ export function createCardChromeLayerController({
       layerObserver ||= new MutationObserverCtor((mutations) => {
         const styleOnly = Array.isArray(mutations) && mutations.length > 0
           && mutations.every(m => m && m.type === 'attributes' && m.attributeName === 'style');
-        if (styleOnly) scheduleCameraSync();
-        else scheduleSync();
+        if (styleOnly) {
+          if (isCameraSynced()) return;
+          scheduleCameraSync();
+        } else {
+          scheduleSync();
+        }
       });
       layerObserver.observe(layer, { childList: true, attributes: true, attributeFilter: ['style'] });
       layerObserverActive = true;
@@ -1746,7 +1899,10 @@ export function createCardChromeLayerController({
     layerObserverActive = false;
   };
 
-  const onResize = () => scheduleSync();
+  const onResize = () => {
+    vpRectCache = null;
+    scheduleSync();
+  };
   const isInitialBrowserFocusActive = () => Boolean(doc.documentElement?.classList?.contains?.('egd-initial-browser-focus'));
   // 임시 이름: 크롬 레이어가 켜져 있을 때 카드 안 옛 창 단추·옛 머리줄 드래그·크기 조절이 눌리지 않게 캡처 단계에서 차단한다.
   const guardLegacyControlEvent = (ev) => {
@@ -1900,6 +2056,8 @@ export function createCardChromeLayerController({
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF
+    syncCameraNow, // 임시 이름 (Lane SAMEFRAME)
+    isCameraSynced, // 임시 이름 (Lane SAMEFRAME)
     syncNow: () => flushSync(true),
     getItemForCard: (cardId) => entries.get(cardId)?.item || null,
     getEntryCount: () => entries.size,

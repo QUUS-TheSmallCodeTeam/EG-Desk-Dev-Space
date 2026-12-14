@@ -55956,14 +55956,6 @@
     function apply() {
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
-      const chromeLayerCoordinated = Boolean(state.cardChromeLayer?.isEnabled?.() && state.cardChromeOverlays?.isEnabled?.());
-      if (!chromeLayerCoordinated) {
-        try { state.cardScrollRail?.syncGeometry?.(); } catch {}
-      }
-      try { (state.cardChromeLayer?.scheduleCameraSync || state.cardChromeLayer?.scheduleSync)?.(); } catch {}
-      if (!chromeLayerCoordinated) {
-        try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
-      }
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
       if (typeof focusViewQuietChromeOnZoomApply === 'function') focusViewQuietChromeOnZoomApply(state.zoom); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
@@ -55991,6 +55983,15 @@
       refreshDeskMinimap();
       scheduleViewportBoardSync();
       if (typeof deskRevealSyncVisuals === 'function') deskRevealSyncVisuals(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
+      // 임시 이름 (Lane SAMEFRAME): 카메라가 바뀐 같은 프레임(apply 끝)에 크롬 층·오버레이·스크롤 레일을 즉시 동기화(새 rAF 지연 없음, 강제 레이아웃 0).
+      const chromeLayerCoordinated = Boolean(state.cardChromeLayer?.isEnabled?.() && state.cardChromeOverlays?.isEnabled?.());
+      if (!chromeLayerCoordinated) {
+        try { state.cardScrollRail?.syncGeometry?.(); } catch {}
+      }
+      try { (state.cardChromeLayer?.syncCameraNow || state.cardChromeLayer?.scheduleCameraSync || state.cardChromeLayer?.scheduleSync)?.(); } catch {}
+      if (!chromeLayerCoordinated) {
+        try { (state.cardChromeOverlays?.syncNow || state.cardChromeOverlays?.scheduleSync)?.(); } catch {}
+      }
     }
     let frame = 0;
     const animateToTargets = () => {

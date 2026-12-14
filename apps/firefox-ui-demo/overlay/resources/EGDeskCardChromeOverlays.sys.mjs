@@ -474,6 +474,9 @@ export function createCardChromeOverlaysController({
   const cardObservers = new Map(); // cardId -> { card, observer }
   const quickbarCache = {};
   const railSlotCache = {}; // 임시 이름 (Lane P1FE): 스크롤 레일 자리 가림 clip-path·z-index 캐시
+  let dockRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached dock rect for zero-read camera frames
+  let quickbarSizeCache = null; // 임시 이름 (Lane SAMEFRAME): cached quickbar dimensions for zero-read camera frames
+  let lastQuickbarSize = null; // 임시 이름 (Lane SAMEFRAME): last measured visible quickbar size reused on hidden->visible transition
 
   const readCamera = () => {
     if (typeof getCamera === 'function') {
@@ -519,6 +522,8 @@ export function createCardChromeOverlaysController({
 
   const hideQuickbar = (attrName = occlusionHelpers?.attr || CARD_CHROME_OCCLUDED_ATTR) => {
     quickbarCardId = null;
+    delete quickbarCache.cardId;
+    quickbarSizeCache = null;
     if (!quickbar.hidden) quickbar.hidden = true;
     if (quickbar.getAttribute?.('aria-hidden') !== 'true') quickbar.setAttribute('aria-hidden', 'true');
     if (quickbar.hasAttribute?.('data-card-id')) quickbar.removeAttribute('data-card-id');
@@ -665,15 +670,41 @@ export function createCardChromeOverlaysController({
       activeQuickbarTarget && typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card),
     );
     const showQuickbar = Boolean(activeQuickbarTarget && !blocked && !quickbarHiddenByZoom && !activeIsFullscreen);
-    const dockRect = showQuickbar ? readDockRect(vpRect) : null;
-    let measuredBarW = CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
-    let measuredBarH = CARD_CHROME_QUICKBAR_HEIGHT_PX;
+    const fastCamera = Boolean(shared?.fastCamera); // 임시 이름 (Lane SAMEFRAME)
+    const vpKey = `${vpRect.left}|${vpRect.top}|${vpW}|${vpH}`;
+    let dockRect = null;
+    if (showQuickbar) {
+      const dockNode = doc.getElementById?.('egd-dock') || null;
+      const dockHidden = !dockNode || Boolean(dockNode.hidden || dockNode.classList?.contains?.('egd-hud-hidden'));
+      const dockCls = dockNode ? String(dockNode.className || '') : '';
+      if (fastCamera && dockRectCache
+        && dockRectCache.node === dockNode
+        && dockRectCache.hidden === dockHidden
+        && dockRectCache.cls === dockCls
+        && dockRectCache.vpKey === vpKey) {
+        dockRect = dockRectCache.rect;
+      } else {
+        dockRect = readDockRect(vpRect);
+        dockRectCache = { node: dockNode, hidden: dockHidden, cls: dockCls, vpKey, rect: dockRect };
+      }
+    }
+    let measuredBarW = lastQuickbarSize?.w || CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
+    let measuredBarH = lastQuickbarSize?.h || CARD_CHROME_QUICKBAR_HEIGHT_PX;
     if (showQuickbar && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
-      try {
-        const qb = quickbar.getBoundingClientRect();
-        if (qb && qb.width >= 60) measuredBarW = qb.width;
-        if (qb && qb.height >= 24) measuredBarH = qb.height;
-      } catch {}
+      if (fastCamera && quickbarSizeCache && quickbarSizeCache.wasVisible) {
+        measuredBarW = quickbarSizeCache.w;
+        measuredBarH = quickbarSizeCache.h;
+      } else {
+        try {
+          const qb = quickbar.getBoundingClientRect();
+          if (qb && qb.width >= 60) measuredBarW = qb.width;
+          if (qb && qb.height >= 24) measuredBarH = qb.height;
+          quickbarSizeCache = { w: measuredBarW, h: measuredBarH, wasVisible: true };
+          lastQuickbarSize = { w: measuredBarW, h: measuredBarH };
+        } catch {}
+      }
+    } else if (!showQuickbar || quickbar.hidden) {
+      quickbarSizeCache = null;
     }
 
     const quickbarPlacement = showQuickbar
@@ -1034,6 +1065,7 @@ export function createCardChromeOverlaysController({
       layerObserver ||= new MutationObserverCtor((mutations) => {
         const styleOnly = Array.isArray(mutations) && mutations.length > 0
           && mutations.every(m => m && m.type === 'attributes' && m.attributeName === 'style');
+        if (styleOnly && frameCoordinator?.isCameraSynced?.()) return; // 임시 이름 (Lane SAMEFRAME)
         scheduleSync(styleOnly);
       });
       layerObserver.observe(layer, {
@@ -1053,7 +1085,12 @@ export function createCardChromeOverlaysController({
     layerObserverActive = false;
   };
 
-  const onResize = () => scheduleSync();
+  const onResize = () => {
+    dockRectCache = null;
+    quickbarSizeCache = null;
+    lastQuickbarSize = null;
+    scheduleSync();
+  };
   win?.addEventListener?.('resize', onResize);
 
   const setEnabled = (next) => {
@@ -1063,6 +1100,9 @@ export function createCardChromeOverlaysController({
     if (!enabled) {
       cancelLocalRaf();
       disconnectLayerObserver();
+      dockRectCache = null;
+      quickbarSizeCache = null;
+      lastQuickbarSize = null;
       clearRings();
       clearCardObservers();
       clearRailSlotOcclusion();
