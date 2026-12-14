@@ -4,6 +4,7 @@
 // and the checks fail when a Board is missing a Card, a project reference, or when a Card sits in two Boards.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -518,4 +519,120 @@ test('state directory: defaultStateFile() writes under scripts/state/ which is i
     ),
     'scripts/state/ must be ignored in .gitignore so state files and console snippets are never tracked'
   )
+})
+
+// ── P4FIX negative/positive controls & 02-dev-board.sh compatibility (R2-L1) ──
+test('P4FIX marionette guard negative/positive controls: blocked runs make zero HTTP requests, and 02-dev-board.sh live Browser Console args pass', async () => {
+  assert.ok(parse('--port', '39441', '--marionette-port', '80', '--allow-marionette').errors.some(error => error.includes('--marionette-port')))
+  assert.ok(parse('--port', '39441', '--marionette-port', 'abc', '--allow-marionette').errors.some(error => error.includes('--marionette-port')))
+
+  const kitLiveApply = parse('--port', String(LIVE_BRIDGE_PORT), '--board-id', DEFAULT_BOARD_ID, '--title', DEFAULT_TITLE, '--state-file', '/tmp/39218-egdesk-dev.json', '--wait-seconds', '180', '--allow-live', '--project-root', '/work/repo')
+  assert.deepEqual(kitLiveApply.errors, [])
+  assert.equal(kitLiveApply.allowLive, true)
+  assert.equal(kitLiveApply.marionettePort, null)
+
+  const kitLiveRevert = parse('--revert', '--port', String(LIVE_BRIDGE_PORT), '--board-id', DEFAULT_BOARD_ID, '--title', DEFAULT_TITLE, '--state-file', '/tmp/39218-egdesk-dev.json', '--wait-seconds', '180', '--allow-live')
+  assert.deepEqual(kitLiveRevert.errors, [])
+  assert.equal(kitLiveRevert.revert, true)
+  assert.equal(kitLiveRevert.allowLive, true)
+  assert.equal(kitLiveRevert.marionettePort, null)
+
+  await withFakeBridge(bridgeHandler, async (port, requests) => {
+    const lines = []
+    const liveApplyBlocked = await runApply({ ...parse('--port', String(port), '--allow-live'), marionettePort: 28941, allowMarionette: true }, line => lines.push(line))
+    assert.equal(liveApplyBlocked.exitCode, 1)
+    assert.deepEqual(requests, [], 'blocked live+marionette apply must not contact the bridge')
+
+    const liveRevertBlocked = await runRevert({ ...parse('--port', String(port), '--allow-live'), marionettePort: 28941, allowMarionette: true, revert: true }, line => lines.push(line))
+    assert.equal(liveRevertBlocked.exitCode, 1)
+    assert.deepEqual(requests, [], 'blocked live+marionette revert must not contact the bridge')
+
+    const missingFlagBlocked = await runApply({ ...parse('--port', String(port)), marionettePort: 28941 }, line => lines.push(line))
+    assert.equal(missingFlagBlocked.exitCode, 1)
+    assert.deepEqual(requests, [], 'blocked marionette apply without --allow-marionette must not contact the bridge')
+    assert.ok(lines.some(line => line.includes('라이브 대상')))
+    assert.ok(lines.some(line => line.includes('--allow-marionette')))
+  })
+})
+
+test('P4FIX revert state guard negative/positive controls: corrupted or schema-invalid state blocks writes, while a valid state file reverts without --force-without-state', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-dev-board-p4fix-'))
+  const corruptState = path.join(tmpDir, 'corrupt-state.json')
+  const schemaInvalidState = path.join(tmpDir, 'no-before-state.json')
+  const validState = path.join(tmpDir, 'valid-state.json')
+  fs.writeFileSync(corruptState, '{not-json')
+  fs.writeFileSync(schemaInvalidState, JSON.stringify({ savedAt: '2026-12-15T00:00:00.000Z' }))
+  fs.writeFileSync(validState, JSON.stringify({
+    savedAt: '2026-12-15T00:00:00.000Z',
+    port: 39441,
+    boardId: DEFAULT_BOARD_ID,
+    before: DEV_CARD_IDS.map(id => ({ id, boardId: null })),
+  }))
+  try {
+    await withFakeBridge((method, url, raw) => {
+      if (method === 'POST' && url === '/v1/files/projects/detach') return { body: { ok: true, result: { detached: true } } }
+      if (method === 'POST' && url === '/v1/files/projects/open') {
+        const parsed = raw ? JSON.parse(raw) : {}
+        return parsed.boardId === SOURCE_BOARD_ID
+          ? { body: { ok: true, result: { source: 'board', project: { status: 'connected', projectId: 'p-1' } } } }
+          : { body: { ok: true, result: { project: null } } }
+      }
+      return bridgeHandler(method, url)
+    }, async (port, requests) => {
+      for (const badState of [corruptState, schemaInvalidState]) {
+        const startCount = requests.length
+        const lines = []
+        const blocked = await runRevert({ ...parse('--port', String(port), '--revert', '--apply', '--state-file', badState) }, line => lines.push(line))
+        assert.equal(blocked.exitCode, 1)
+        assert.equal(blocked.blocked, 'STATE_FILE_MISSING')
+        assert.ok(requests.slice(startCount).every(request => request.startsWith('GET ')), `must stay read-only for invalid state (${badState})`)
+        assert.equal(fs.existsSync(path.join(tmpDir, 'window-revert-snippet.js')), false, 'must not write revert snippet for invalid state')
+        assert.match(lines.join('\n'), /실행 전 기록.*없어 아무것도 지우지 않고 멈췄습니다/)
+      }
+
+      const dryBadLines = []
+      const dryBadStart = requests.length
+      const dryBad = await runRevert({ ...parse('--port', String(port), '--revert', '--state-file', corruptState) }, line => dryBadLines.push(line))
+      assert.equal(dryBad.exitCode, 0)
+      assert.ok(requests.slice(dryBadStart).every(request => request.startsWith('GET ')))
+      assert.match(dryBadLines.join('\n'), /--apply 를 붙여도 아무것도 지우지 않고 멈춥니다/)
+
+      const dryGoodLines = []
+      const dryGoodStart = requests.length
+      const dryGood = await runRevert({ ...parse('--port', String(port), '--revert', '--state-file', validState) }, line => dryGoodLines.push(line))
+      assert.equal(dryGood.exitCode, 0)
+      assert.ok(requests.slice(dryGoodStart).every(request => request.startsWith('GET ')))
+      assert.match(dryGoodLines.join('\n'), /실행 전 기록:/)
+      assert.match(dryGoodLines.join('\n'), /실행하려면 --apply 를 붙이세요/)
+      assert.doesNotMatch(dryGoodLines.join('\n'), /막힘:/)
+
+      const origLog = console.log
+      console.log = () => {}
+      let applied
+      try {
+        applied = await runRevert({ ...parse('--port', String(port), '--revert', '--apply', '--state-file', validState, '--wait-seconds', '5') }, () => {})
+      } finally { console.log = origLog }
+      assert.equal(applied.exitCode, 0)
+      assert.ok(requests.includes('POST /v1/files/projects/detach'), 'valid state file reverts without needing --force-without-state')
+      const snippetPath = path.join(tmpDir, 'window-revert-snippet.js')
+      assert.equal(fs.existsSync(snippetPath), true)
+      assert.match(fs.readFileSync(snippetPath, 'utf8'), /"allowDeleteClosed":true/)
+    })
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }) }
+})
+
+test('P4FIX gitignore negative/positive controls: git check-ignore ignores scripts/state/ files and does not ignore scripts/egdesk-dev-board.mjs', () => {
+  const scriptsDir = path.dirname(fileURLToPath(import.meta.url))
+  const repoRoot = path.resolve(scriptsDir, '..', '..', '..')
+  const ignoredOut = execFileSync('git', ['-C', repoRoot, 'check-ignore', '-v', 'apps/firefox-ui-demo/scripts/state/39441-egdesk-dev.json', 'apps/firefox-ui-demo/scripts/state/window-apply-snippet.js'], { encoding: 'utf8' })
+  assert.match(ignoredOut, /\.gitignore:\d+:\/apps\/firefox-ui-demo\/scripts\/state\/\tapps\/firefox-ui-demo\/scripts\/state\/39441-egdesk-dev\.json/)
+  assert.match(ignoredOut, /\.gitignore:\d+:\/apps\/firefox-ui-demo\/scripts\/state\/\tapps\/firefox-ui-demo\/scripts\/state\/window-apply-snippet\.js/)
+
+  let notIgnoredStatus = 0
+  try {
+    execFileSync('git', ['-C', repoRoot, 'check-ignore', 'apps/firefox-ui-demo/scripts/egdesk-dev-board.mjs'], { encoding: 'utf8', stdio: 'pipe' })
+  } catch (error) {
+    notIgnoredStatus = error.status
+  }
+  assert.equal(notIgnoredStatus, 1, 'tracked script apps/firefox-ui-demo/scripts/egdesk-dev-board.mjs must NOT be ignored by .gitignore')
 })
