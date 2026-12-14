@@ -66,25 +66,31 @@ export function extractWorldRectFromCardRect(rect) {
 
 /**
  * 임시 이름: 크롬 레이어가 켜진 집중 보기·최대화에서 크롬 바가 카드 내용을 덮지 않도록
- * safeRect 의 위쪽에서 크롬 바 높이(+화면 맨 위 여유 간격)만큼 여백을 뺀 사각형을 돌려준다.
+ * safeRect 의 위쪽에서 크롬 바 높이(+화면 맨 위 여유 간격)만큼 여백을 빼고,
+ * bottomClearance > 0 이면 아래 집중 보기 알약(종료 버튼 포함)이 카드 하단을 덮지 않도록
+ * 아래쪽 여백도 함께 뺀 사각형을 돌려준다.
  */
 export function applyChromeBarTopClearance(safeRect, {
   chromeBarHeight = 0,
   topGap = CAMERA_FOCUS_CHROME_TOP_GAP_PX,
+  bottomClearance = 0,
 } = {}) {
   const left = parseFinitePx(safeRect?.left, 0);
   const top = parseFinitePx(safeRect?.top, 0);
   const width = Math.max(1, parseFinitePx(safeRect?.width, 1280));
   const height = Math.max(1, parseFinitePx(safeRect?.height, 720));
   const barH = Math.max(0, parseFinitePx(chromeBarHeight, 0));
-  if (barH <= 0) {
+  const bottomH = Math.max(0, parseFinitePx(bottomClearance, 0));
+  if (barH <= 0 && bottomH <= 0) {
     return { left, top, width, height, right: left + width, bottom: top + height };
   }
   const gap = Math.max(0, parseFinitePx(topGap, CAMERA_FOCUS_CHROME_TOP_GAP_PX));
-  const extraGap = top < gap ? (gap - top) : 0;
-  const inset = Math.min(Math.max(0, height - 1), barH + extraGap);
-  const nextTop = top + inset;
-  const nextHeight = Math.max(1, height - inset);
+  const extraGap = barH > 0 && top < gap ? (gap - top) : 0;
+  const topInset = barH > 0 ? Math.min(Math.max(0, height - 1), barH + extraGap) : 0;
+  const nextTop = top + topInset;
+  const remainingHeight = Math.max(1, height - topInset);
+  const bottomInset = bottomH > 0 ? Math.min(Math.max(0, remainingHeight - 1), bottomH) : 0;
+  const nextHeight = Math.max(1, remainingHeight - bottomInset);
   return {
     left,
     top: nextTop,
@@ -99,14 +105,17 @@ export function applyChromeBarTopClearance(safeRect, {
  * 임시 이름: 카드의 월드 좌표·크기를 바꾸지 않고 safeRect 안에 맞추는 카메라 포즈를 계산한다.
  * fitSurfaceCamera(world, safe, maxZoom)와 같은 수학적 모델이며, 임시 이름 (Lane P2F) CAMERA_FOCUS_ZOOM_CAP 이 위쪽 상한을
  * 한 번 더 건다(zoom = min(maxZoom, CAMERA_FOCUS_ZOOM_CAP, 가로 맞춤, 세로 맞춤)). 큰 카드의 1배 미만 맞춤은 그대로다.
- * options.chromeBarHeight > 0 이면 크롬 바 높이만큼 위 여백을 먼저 확보한다.
+ * options.chromeBarHeight > 0 또는 options.bottomClearance > 0 이면 위·아래 여백을 먼저 확보한다.
  */
 export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4, options = null) {
   const x = parseFinitePx(worldRect?.x, 0);
   const y = parseFinitePx(worldRect?.y, 0);
   const width = Math.max(1, parseFinitePx(worldRect?.width, 1));
   const height = Math.max(1, parseFinitePx(worldRect?.height, 1));
-  const effectiveSafe = options && parseFinitePx(options.chromeBarHeight, 0) > 0
+  const effectiveSafe = options && (
+    parseFinitePx(options.chromeBarHeight, 0) > 0
+    || parseFinitePx(options.bottomClearance, 0) > 0
+  )
     ? applyChromeBarTopClearance(safeRect, options)
     : safeRect;
   const safeLeft = parseFinitePx(effectiveSafe?.left, 0);

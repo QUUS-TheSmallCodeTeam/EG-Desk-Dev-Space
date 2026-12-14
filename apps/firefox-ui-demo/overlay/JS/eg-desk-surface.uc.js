@@ -44223,6 +44223,34 @@
       card.style.maxHeight = '';
     }
 
+    // 임시 이름 (Lane PILLSAFE): 집중 보기 아래 알약(#egd-focus-capsule / #egd-focus-view-exit)이
+    // 카드 하단(채팅 입력창 등)을 가리지 않도록 실제 요소 사각형에서 아래 안전 여백을 읽는다.
+    // 크게 보기(maximized)·첫 실행 브라우저·플래그 꺼짐(옛 1배 경로)에서는 0을 유지한다.
+    let focusPillClearance = 0;
+    if (isEdgeFocus && !state.surface?.initialBrowserFocus && cameraZoomSession) {
+      const capsuleEl = document.getElementById(FocusStage?.FOCUS_CAPSULE_ID || 'egd-focus-capsule');
+      const exitEl = document.getElementById('egd-focus-view-exit');
+      const capsuleWasHidden = capsuleEl?.hidden === true;
+      if (capsuleWasHidden && typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+      const tempUnhide = capsuleEl?.hidden === true;
+      if (tempUnhide) capsuleEl.hidden = false;
+      const safeTop = Number.isFinite(safe?.top) ? safe.top : 0;
+      const safeHeight = Number.isFinite(safe?.height) ? safe.height : (window.innerHeight || 720);
+      const safeBottom = Number.isFinite(safe?.bottom) ? safe.bottom : (safeTop + safeHeight);
+      const pillGap = typeof CameraFocus?.CAMERA_FOCUS_CHROME_TOP_GAP_PX === 'number'
+        ? CameraFocus.CAMERA_FOCUS_CHROME_TOP_GAP_PX
+        : 4;
+      for (const candidate of [capsuleEl, exitEl]) {
+        if (!candidate || typeof candidate.getBoundingClientRect !== 'function') continue;
+        const rect = candidate.getBoundingClientRect();
+        if (rect && Number.isFinite(rect.height) && rect.height > 0
+            && Number.isFinite(rect.top) && rect.top >= safeTop + safeHeight / 2 && rect.top < safeBottom) {
+          focusPillClearance = Math.max(focusPillClearance, Math.ceil(safeBottom - rect.top) + pillGap);
+        }
+      }
+      if (tempUnhide) capsuleEl.hidden = true;
+    }
+
     let targetCamera;
     if (hasLiveSplit) {
       if (cameraZoomSession) {
@@ -44244,16 +44272,20 @@
         && (splitCardHasChrome(card) || splitCardHasChrome(secondCard)))
         ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
         : 0;
-      const splitSafe = splitChromeClearance > 0
+      const splitSafe = (splitChromeClearance > 0 || focusPillClearance > 0)
         ? (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.applyChromeBarTopClearance === 'function'
-          ? CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: splitChromeClearance, topGap: 0 })
+          ? CameraFocus.applyChromeBarTopClearance(safe, {
+            chromeBarHeight: splitChromeClearance,
+            topGap: 0,
+            bottomClearance: focusPillClearance,
+          })
           : {
             left: safe.left,
             top: safe.top + splitChromeClearance,
             width: safe.width,
-            height: Math.max(1, safe.height - splitChromeClearance),
+            height: Math.max(1, safe.height - splitChromeClearance - focusPillClearance),
             right: safe.left + safe.width,
-            bottom: safe.top + safe.height,
+            bottom: safe.top + Math.max(1, safe.height - focusPillClearance),
           })
         : safe;
       const splitFrames = FocusStage.computeCrispFocusSplitFrames(worldOrigin, splitSafe, split.ratio);
@@ -44321,7 +44353,7 @@
         ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
         : 0;
       targetCamera = typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeCameraFocusPose === 'function'
-        ? CameraFocus.computeCameraFocusPose(world, safe, ZOOM_MAX, { chromeBarHeight: focusChromeClearance })
+        ? CameraFocus.computeCameraFocusPose(world, safe, ZOOM_MAX, { chromeBarHeight: focusChromeClearance, bottomClearance: focusPillClearance })
         : SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX);
     }
 
