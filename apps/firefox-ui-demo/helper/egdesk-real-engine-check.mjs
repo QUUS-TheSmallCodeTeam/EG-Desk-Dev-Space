@@ -146,6 +146,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_PERF_FAST_BRIDGE_BOOT', // x-07: in-process profile validation, deferred async bridge build hash, fast warm ontology open and health cache, and parallel engine probes, default off
            'EGDESK_VISUAL_BRIEF', // Visual Brief v2: external/internal visual brief endpoints (/v1/brief/*), SSE push, and 8-block canvas/side-dock renderer (default on, opt out =off/0/false/no/disabled)
            'EGDESK_DESK_TOOLS', // Phase 2 Unified Desk Canvas Design & Choreography tools (/v1/desk/* SSE RPC + 6 native desk_* MCP tools, default on, opt out =off/0/false/no/disabled)
+           'EGDESK_SCREEN_RECORDING', // Lane P6a (임시 이름): desk HUD recording button capability `screenRecording`, shown only when the flag is exactly 'on' (default off); the recording service itself runs in the bridge/overlay, not in the real-engine check
            'EGDESK_SIDE_DOCK', // Viewport Side-Dock: fixed 1x right-side viewport dock for pinning Chat/Brief/Memo/Ontology/Tool cards alongside Canvas and Focus Mode (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_CARD_CHROME_LAYER', // Lane P1 (임시 이름): fixed screen-size card chrome layer outside #egd-canvas-layer transform (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)

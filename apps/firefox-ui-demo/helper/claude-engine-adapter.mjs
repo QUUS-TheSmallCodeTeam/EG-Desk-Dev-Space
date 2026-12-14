@@ -624,9 +624,12 @@ export function createClaudeEngineAdapter(options = {}) {
             if (routed.serverRequest) { clearIdle(session); deliver('serverRequest', routed.serverRequest) }
             return undefined
           },
-          mcp_message: async (request, { requestId }) => {
+          mcp_message: (request, { requestId }) => {
             if (proc.blocked) return { error: 'This Claude process failed its bounded policy check' }
-            const routed = await proc.mcp.handle({ kind: 'mcpMessage', requestId, request }, { turnId: turnOf() })
+            const handled = proc.mcp.handle({ kind: 'mcpMessage', requestId, request }, { turnId: turnOf() })
+            // 임시 이름: 단일 도구 MCP 는 약속(Promise)을 돌려주고, 기존 MCP 는 동기 응답을 그대로 돌려준다(기본 경로 바이트 동일).
+            return typeof handled?.then === 'function' ? handled.then(finishMcpMessage) : finishMcpMessage(handled)
+            function finishMcpMessage(routed) {
             if (routed.write) return { write: routed.write }
             if (routed.serverRequest) {
               proc.mcpPending.set(routed.serverRequest.id, requestId)
@@ -640,6 +643,7 @@ export function createClaudeEngineAdapter(options = {}) {
               } else deliver('serverRequest', routed.serverRequest)
             }
             return undefined
+            }
           },
           hook_callback: () => {
             // EG-Desk registers no SDK hooks (initialize hooks: null).

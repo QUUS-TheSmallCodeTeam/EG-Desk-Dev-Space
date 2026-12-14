@@ -90,8 +90,12 @@ test('overlay: only an explicit pref rebases an address; unset leaves it byte fo
 test('every overlay bridge address goes through the rebase; the server has no fixed port', () => {
   const uc = read('overlay/JS/eg-desk-surface.uc.js')
   const lines = uc.split('\n').filter(l => l.includes('127.0.0.1:39218'))
-  assert.equal(lines.length, 9)
+  assert.equal(lines.length, 10) // round 20261215: +recordingReportPost, +requestUrl (P6a recording); the old inline report call moved into recordingReportPost
   for (const line of lines) assert.match(line, /bridgeUrl\(['`]http:\/\/127\.0\.0\.1:39218/, line.trim().slice(0, 80))
+  // the recording addresses (new this round) are among those lines and each one is wrapped by the rebase
+  const recordingLines = lines.filter(l => l.includes('/v1/recording/report') || l.includes('requestUrl: (path)'))
+  assert.equal(recordingLines.length, 4, 'recordingReportPost, requestUrl, and the two report posts')
+  for (const line of recordingLines) assert.match(line, /bridgeUrl\(['`]http:\/\/127\.0\.0\.1:39218(?:\/v1\/recording\/report|\$\{path\})['`]\)/, line.trim().slice(0, 80))
   assert.match(read('overlay/resources/surface/EGDeskSurfaceFileCard.mjs'), /bridgeUrl\(`http:\/\/127\.0\.0\.1:39218\$\{path\}`\)/)
   assert.match(read('overlay/resources/surface/EGDeskSurfaceOntology.mjs'), /bridgeUrl\(ONTOLOGY_BRIDGE_GRAPH\)/)
   assert.match(read('overlay/resources/surface/EGDeskSurfaceTerminal.mjs'), /Number\.isInteger\(bridgePortOverride\)/)
