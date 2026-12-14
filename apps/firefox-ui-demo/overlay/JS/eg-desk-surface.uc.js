@@ -43538,12 +43538,14 @@
       const createdCards = [];
       const createdShapes = [];
       let createdId = null;
+      let widgetWarnings = []; // 임시 이름: 거부한 아트보드 색·참조 목록(없으면 응답 형식 그대로)
 
       if (payload.kind === 'widget') {
         const validated = VisualWidgets?.validateVisualWidgetSpec?.(payload.spec);
         if (!validated?.ok) {
           return { ok: false, status: 400, reason: validated?.reason || 'invalid-widget', error: validated?.error || '유효하지 않은 위젯 사양입니다.' };
         }
+        if (Array.isArray(validated.warnings)) widgetWarnings = validated.warnings;
         const card = spawnVisualWidgetCard({
           id: payload.id,
           spec: validated.widget,
@@ -43599,7 +43601,7 @@
         after: { frames: beforeFrames, connectors: beforeConnectors, createdCards, createdShapes },
         movedItems: [],
       });
-      return { ok: true, result: { undoGroupId: undoRes?.undoGroupId || undoGroupId, kind: payload.kind, createdId } };
+      return { ok: true, result: { undoGroupId: undoRes?.undoGroupId || undoGroupId, kind: payload.kind, createdId, ...(widgetWarnings.length ? { warnings: widgetWarnings } : {}) } };
     }
 
     if (op === 'choreograph') {

@@ -62,6 +62,8 @@ const ARTBOARD_SVG_NUM_ATTRS = new Set([
   'stroke-opacity', 'dx', 'dy', 'refX', 'refY', 'markerWidth', 'markerHeight', 'offset',
 ]);
 const ARTBOARD_SVG_COLOR_ATTRS = new Set(['fill', 'stroke', 'stop-color']);
+// 임시 이름: 같은 svg 안의 id 를 가리킬 수 있는 속성(색 3종 + marker 2종).
+const ARTBOARD_SVG_REF_ATTRS = new Set(['fill', 'stroke', 'stop-color', 'marker-start', 'marker-end']);
 const ARTBOARD_SVG_ENUM_ATTRS = Object.freeze({
   'stroke-linecap': new Set(['butt', 'round', 'square']),
   'stroke-linejoin': new Set(['miter', 'round', 'bevel']),
@@ -78,10 +80,47 @@ const SAFE_POINTS_RE = /^[0-9.,+\-\s]+$/;
 const SAFE_DASHARRAY_RE = /^[0-9.,\s]+$/;
 const SAFE_ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 const SAFE_LOCAL_URL_RE = /^url\(#([a-zA-Z][a-zA-Z0-9_-]{0,31})\)$/;
-const SAFE_COLOR_RE = /^(?:none|transparent|currentColor|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|var\(--egd[a-z0-9-]{1,48}\))$/;
+// Colors: only keywords, design tokens (--egd-* / --egdv-*), or a same-SVG url(#id) (checked separately). Raw #hex is refused.
+const SAFE_COLOR_KEYWORD_RE = /^(?:none|transparent|currentColor)$/i;
+const SAFE_COLOR_TOKEN_RE = /^var\(--egdv?-[a-z0-9-]{1,48}\)$/;
+const RAW_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const MAX_ARTBOARD_WARNINGS = 24; // 임시 이름
 const SAFE_TRANSFORM_RE = /^(?:(?:translate|rotate|scale)\(\s*-?\d+(?:\.\d+)?(?:\s*[,\s]\s*-?\d+(?:\.\d+)?){0,2}\s*\)\s*)+$/;
 const MAX_ARTBOARD_SVG_NODES = 240;
 const MAX_ARTBOARD_SVG_DEPTH = 8;
+
+// 임시 이름: 거부한 아트보드 속성을 검증 결과 warnings 로 모은다. budget.warnings 가 배열일 때만 쌓는다(없으면 조용히 버림).
+function noteArtboardWarning(budget, warning) {
+  const sink = budget && Array.isArray(budget.warnings) ? budget.warnings : null;
+  if (!sink) return;
+  if (sink.length >= MAX_ARTBOARD_WARNINGS) {
+    budget.warningsDropped = (budget.warningsDropped || 0) + 1;
+    return;
+  }
+  const where = budget.where || 'svg';
+  const value = warning.value === undefined ? undefined : cleanStr(String(warning.value), 48);
+  const subject = warning.attr ? `${warning.attr}="${value ?? ''}"` : '';
+  const message = ARTBOARD_WARNING_MESSAGES[warning.code]
+    ? ARTBOARD_WARNING_MESSAGES[warning.code](where, warning.tag, subject)
+    : `${where} <${warning.tag}> ${subject}`.trim();
+  sink.push({ code: warning.code, where, tag: warning.tag, attr: warning.attr, ...(value === undefined ? {} : { value }), message });
+}
+
+// 임시 이름: warnings 문구(화면에 보이는 말은 동작만 설명한다).
+const ARTBOARD_WARNING_MESSAGES = Object.freeze({
+  'raw-hex-color': (where, tag, subject) => `${where} <${tag}> ${subject}: raw #hex 색은 쓸 수 없어 속성을 제거했습니다(부모 색을 따릅니다). var(--egd-*) 토큰을 쓰세요.`,
+  'non-token-color': (where, tag, subject) => `${where} <${tag}> ${subject}: 허용되지 않은 색이라 속성을 제거했습니다. none · transparent · currentColor · var(--egd-*) · 같은 svg 안 url(#id)만 쓸 수 있습니다.`,
+  'unresolved-ref': (where, tag, subject) => `${where} <${tag}> ${subject}: 같은 svg 안에 정의된 id 가 없어 참조를 제거했습니다.`,
+  'duplicate-id': (where, tag, subject) => `${where} <${tag}> ${subject}: 같은 svg 안에서 id 가 겹쳐 뒤쪽 id 를 제거했습니다.`,
+});
+
+function finishArtboardWarnings(budget) {
+  const list = Array.isArray(budget?.warnings) ? budget.warnings.slice() : [];
+  if (budget?.warningsDropped > 0) {
+    list.push({ code: 'more', message: `그 밖에 ${budget.warningsDropped}건의 거부 항목이 더 있어 생략했습니다.` });
+  }
+  return list;
+}
 
 function sanitizeArtboardSvgNode(raw, budget, depth) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -100,7 +139,17 @@ function sanitizeArtboardSvgNode(raw, budget, depth) {
       if (ARTBOARD_SVG_NUM_ATTRS.has(key)) {
         if (SAFE_NUM_RE.test(val)) attrs[key] = val;
       } else if (ARTBOARD_SVG_COLOR_ATTRS.has(key)) {
-        if (SAFE_COLOR_RE.test(val) || SAFE_LOCAL_URL_RE.test(val)) attrs[key] = val;
+        if (SAFE_COLOR_KEYWORD_RE.test(val) || SAFE_COLOR_TOKEN_RE.test(val) || SAFE_LOCAL_URL_RE.test(val)) {
+          attrs[key] = val;
+        } else {
+          // Raw #hex (and any other non-token color) is refused: the attribute is dropped so the color is inherited.
+          noteArtboardWarning(budget, {
+            code: RAW_HEX_COLOR_RE.test(val) ? 'raw-hex-color' : 'non-token-color',
+            tag,
+            attr: key,
+            value: val,
+          });
+        }
       } else if (Object.prototype.hasOwnProperty.call(ARTBOARD_SVG_ENUM_ATTRS, key)) {
         if (ARTBOARD_SVG_ENUM_ATTRS[key].has(val)) attrs[key] = val;
       } else if (key === 'd' && tag === 'path') {
@@ -150,7 +199,79 @@ export function sanitizeArtboardSvg(raw, budget = { count: 0 }) {
   return { viewBox, children };
 }
 
-function renderArtboardSvgTree(doc, spec, className = 'egd-artboard-svg') {
+// 임시 이름: 한 svg(최상위 도식 하나 또는 패널 하나) 안의 id · 참조를 정리한다.
+//  - id 는 정의되어 있는 것만 남기고, 같은 svg 안에서 겹치면 뒤쪽을 버린다.
+//  - url(#id) 참조(fill · stroke · stop-color · marker-start · marker-end)는 같은 svg 안에 정의가 있을 때만 남긴다.
+//    정의가 없는 참조(예: 크롬 문서의 egd-desk-rail)는 속성째 제거한다.
+//  - prefix 가 있으면 남은 id 와 그 참조를 함께 prefix 로 바꾼다(화면에 그릴 때).
+// 입력은 이미 sanitizeArtboardSvg 를 거친 구조이며, 새 객체를 돌려준다(입력은 바꾸지 않는다).
+function scopeArtboardSvg(svg, { prefix = '', warn = null } = {}) {
+  if (!svg || !Array.isArray(svg.children)) return svg;
+  const defined = new Set();
+  const collect = (nodes) => {
+    for (const node of nodes) {
+      const id = node?.attrs?.id;
+      if (typeof id === 'string' && id) defined.add(id);
+      if (Array.isArray(node?.children)) collect(node.children);
+    }
+  };
+  collect(svg.children);
+
+  const seen = new Set();
+  const walk = (node) => {
+    const attrs = {};
+    for (const [key, val] of Object.entries(node.attrs || {})) {
+      if (key === 'id') {
+        if (seen.has(val)) {
+          if (warn) warn({ code: 'duplicate-id', tag: node.tag, attr: key, value: val });
+          continue;
+        }
+        seen.add(val);
+        attrs.id = `${prefix}${val}`;
+        continue;
+      }
+      if (ARTBOARD_SVG_REF_ATTRS.has(key)) {
+        const ref = SAFE_LOCAL_URL_RE.exec(val);
+        if (ref) {
+          if (!defined.has(ref[1])) {
+            if (warn) warn({ code: 'unresolved-ref', tag: node.tag, attr: key, value: val });
+            continue;
+          }
+          attrs[key] = `url(#${prefix}${ref[1]})`;
+          continue;
+        }
+      }
+      attrs[key] = val;
+    }
+    const out = { tag: node.tag, attrs };
+    if (node.text !== undefined) out.text = node.text;
+    if (Array.isArray(node.children)) out.children = node.children.map(walk);
+    return out;
+  };
+  return { ...svg, children: svg.children.map(walk) };
+}
+
+let artboardScopeSeq = 0; // 임시 이름: 모듈 안에서 위젯을 그릴 때마다 1씩 늘는 번호(위젯 인스턴스마다 다른 id 접두어).
+
+// 임시 이름: 위젯 인스턴스 하나에 쓸 id 접두어(끝에 '-' 없음). 문서에 이미 같은 접두어의 id 가 있으면 건너뛴다.
+function nextArtboardIdScope(doc) {
+  for (let tries = 0; tries < 32; tries += 1) {
+    artboardScopeSeq += 1;
+    const scope = `egdab${artboardScopeSeq.toString(36)}`;
+    let taken = false;
+    try {
+      taken = typeof doc?.querySelector === 'function' && Boolean(doc.querySelector(`[id^="${scope}-"]`));
+    } catch { taken = false; }
+    if (!taken) return scope;
+  }
+  artboardScopeSeq += 1;
+  return `egdab${Date.now().toString(36)}x${artboardScopeSeq.toString(36)}`;
+}
+
+function renderArtboardSvgTree(doc, rawSpec, className = 'egd-artboard-svg', idPrefix = '') {
+  // Every id and every reference to it carries the widget-instance prefix, so two artboards (or two panels)
+  // that both use e.g. a marker id "arrow" never share an id with each other or with the chrome document.
+  const spec = scopeArtboardSvg(rawSpec, { prefix: idPrefix });
   const root = svgEl(doc, 'svg', {
     class: className,
     viewBox: spec.viewBox,
@@ -421,12 +542,15 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
       ? raw.variant
       : 'flow';
     if (variant === 'artboard') {
-      const budget = { count: 0 };
-      const topSvg = sanitizeArtboardSvg(raw.svg, budget);
-      const panels = Array.isArray(raw.panels) ? raw.panels.slice(0, 4).map(panel => {
+      // One budget per widget: the node cap (240) and depth cap (8) cover this widget only, never other open artboards.
+      const budget = { count: 0, warnings: [], where: 'svg' };
+      const warnInto = (w) => noteArtboardWarning(budget, w);
+      const topSvg = scopeArtboardSvg(sanitizeArtboardSvg(raw.svg, budget), { warn: warnInto });
+      const panels = Array.isArray(raw.panels) ? raw.panels.slice(0, 4).map((panel, panelIdx) => {
         if (!panel || typeof panel !== 'object') return null;
         const pTitle = cleanStr(panel.title || '', 44);
-        const pSvg = sanitizeArtboardSvg(panel.svg, budget);
+        budget.where = `panels[${panelIdx}].svg`;
+        const pSvg = scopeArtboardSvg(sanitizeArtboardSvg(panel.svg, budget), { warn: warnInto });
         const rules = Array.isArray(panel.rules) ? panel.rules.slice(0, 4).map(r => ({
           key: cleanStr(r?.key || r?.label || '', 28),
           value: cleanStr(r?.value || r?.text || '', 36),
@@ -445,8 +569,11 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
       if (!topSvg && !panels.length) {
         return { ok: false, error: '아트보드 도식 위젯에는 최소 1개의 패널 또는 벡터 도식(svg)이 필요합니다.' };
       }
+      const artboardWarnings = finishArtboardWarnings(budget);
       return {
         ok: true,
+        // Refused colors / references are reported here (only when something was refused); the widget itself stays clean.
+        ...(artboardWarnings.length ? { warnings: artboardWarnings } : {}),
         widget: {
           id,
           widgetType,
@@ -808,6 +935,8 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
     }
   } else if (widget.widgetType === 'diagram') {
     if (widget.variant === 'artboard') {
+      // One id scope per rendered widget instance; each svg (the full-canvas one and every panel) gets its own slot in it.
+      const idScope = nextArtboardIdScope(doc);
       const board = el(doc, 'div', {
         className: 'egd-artboard',
         data: { testid: 'wgt-diagram-artboard', cols: String(Math.max(1, widget.panels.length || 1)) },
@@ -823,13 +952,13 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       }
       if (widget.svg) {
         const stage = el(doc, 'div', { className: 'egd-artboard-canvas-stage' });
-        stage.appendChild(renderArtboardSvgTree(doc, widget.svg, 'egd-artboard-svg egd-artboard-svg-full'));
+        stage.appendChild(renderArtboardSvgTree(doc, widget.svg, 'egd-artboard-svg egd-artboard-svg-full', `${idScope}-s0-`));
         board.appendChild(stage);
       }
       if (widget.panels.length) {
         const grid = el(doc, 'div', { className: 'egd-artboard-grid' });
         grid.style.setProperty('--egd-artboard-cols', String(widget.panels.length));
-        for (const panel of widget.panels) {
+        for (const [panelIdx, panel] of widget.panels.entries()) {
           const card = el(doc, 'section', {
             className: 'egd-artboard-panel',
             data: { tone: panel.tone, testid: 'artboard-panel' },
@@ -845,7 +974,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
           }
           if (panel.svg) {
             const stage = el(doc, 'div', { className: 'egd-artboard-panel-stage' });
-            stage.appendChild(renderArtboardSvgTree(doc, panel.svg, 'egd-artboard-svg'));
+            stage.appendChild(renderArtboardSvgTree(doc, panel.svg, 'egd-artboard-svg', `${idScope}-s${panelIdx + 1}-`));
             card.appendChild(stage);
           }
           if (panel.rules.length) {
@@ -1110,5 +1239,5 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
     root.appendChild(receipt);
   }
 
-  return { ok: true, element: root, widget };
+  return { ok: true, element: root, widget, ...(validated.warnings ? { warnings: validated.warnings } : {}) };
 }
