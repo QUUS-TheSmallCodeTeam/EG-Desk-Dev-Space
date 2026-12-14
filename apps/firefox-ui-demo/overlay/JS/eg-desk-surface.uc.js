@@ -14727,28 +14727,37 @@
     let right = Math.max(left + 1, window.innerWidth - margin);
     let bottom = Math.max(top + 1, window.innerHeight - margin);
 
-    const rail = document.getElementById('egd-desk-rail');
-    const dock = document.getElementById('egd-dock');
-    const bag = document.getElementById('egd-preset-bag');
-    const hud = document.getElementById('egd-hud');
-    const railRect = rail?.getBoundingClientRect();
-    const dockRect = dock?.getBoundingClientRect();
-    const bagRect = bag?.getBoundingClientRect();
-    if (railRect?.height > 0) top = Math.max(top, railRect.bottom + margin);
-    const storylineHud = document.getElementById('egd-storyline-hud');
-    if (options.avoidStorylineHud !== false && storylineHud && !storylineHud.hidden) {
-      const stRect = storylineHud.getBoundingClientRect?.();
-      if (stRect?.height > 0) top = Math.max(top, stRect.bottom + margin);
+    const rootEl = document.documentElement;
+    // Focus mode hides top rail, dock, bag, and HUD via unconditional CSS (:root.egd-card-focus-active);
+    // skipping their gBCR reads avoids a forced full-document layout right after root class toggles.
+    const focusChromeHidden = Boolean(rootEl?.classList?.contains?.('egd-card-focus-active'));
+    const designVirtualOn = focusChromeHidden && (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true);
+    if (!focusChromeHidden) {
+      const rail = document.getElementById('egd-desk-rail');
+      const dock = document.getElementById('egd-dock');
+      const bag = document.getElementById('egd-preset-bag');
+      const hud = document.getElementById('egd-hud');
+      const railRect = rail?.getBoundingClientRect();
+      const dockRect = dock?.getBoundingClientRect();
+      const bagRect = bag?.getBoundingClientRect();
+      if (railRect?.height > 0) top = Math.max(top, railRect.bottom + margin);
+      if (dockRect?.height > 0) bottom = Math.min(bottom, dockRect.top - margin);
+      if (bagRect?.width > 0) left = Math.max(left, bagRect.right + margin);
+      if (options.avoidHud !== false && hud && !hud.classList.contains('egd-hud-hidden')) {
+        right = Math.min(right, hud.getBoundingClientRect().left - margin);
+      }
     }
-    if (dockRect?.height > 0) bottom = Math.min(bottom, dockRect.top - margin);
-    if (bagRect?.width > 0) left = Math.max(left, bagRect.right + margin);
-    if (options.avoidHud !== false && hud && !hud.classList.contains('egd-hud-hidden')) {
-      right = Math.min(right, hud.getBoundingClientRect().left - margin);
-    }
-    const designBar = document.getElementById('egd-canvas-design-bar');
-    if (options.avoidDesignBar !== false && designBar && !designBar.hidden) {
-      const dbRect = designBar.getBoundingClientRect?.();
-      if (dbRect?.width > 0) right = Math.min(right, dbRect.left - margin);
+    if (!designVirtualOn) {
+      const storylineHud = document.getElementById('egd-storyline-hud');
+      if (options.avoidStorylineHud !== false && storylineHud && !storylineHud.hidden) {
+        const stRect = storylineHud.getBoundingClientRect?.();
+        if (stRect?.height > 0) top = Math.max(top, stRect.bottom + margin);
+      }
+      const designBar = document.getElementById('egd-canvas-design-bar');
+      if (options.avoidDesignBar !== false && designBar && !designBar.hidden) {
+        const dbRect = designBar.getBoundingClientRect?.();
+        if (dbRect?.width > 0) right = Math.min(right, dbRect.left - margin);
+      }
     }
     if (options.avoidSideDock !== false && typeof sideDockReservedInsetsNow === 'function') {
       const insets = sideDockReservedInsetsNow();
@@ -21280,7 +21289,8 @@
   }
   function ambientChromeSyncOverlap() {
     const on = ambientDeskChromeOn();
-    const activeCard = on && state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+    const inFullscreen = Boolean(state.cardFullscreen);
+    const activeCard = on && !inFullscreen && state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
     const validCard = activeCard?.isConnected && activeCard.classList.contains('egd-canvas-card') && !activeCard.classList.contains('egd-card-fullscreen');
     const cardRect = validCard ? activeCard.getBoundingClientRect() : null;
     for (const id of AMBIENT_CHROME_OVERLAP_IDS) {
@@ -41757,12 +41767,53 @@
     try { return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches); } catch { return false; }
   }
 
+  // 임시 이름 (Lane FOCUSFRAME): 집중 보기 카메라 전환 시계를 첫 그려지는 프레임(rAF)에서 시작하는 플래그(기본 꺼짐).
+  const FOCUS_CLOCK_ON_FIRST_FRAME_PREF = 'egdesk.focusClockOnFirstFrame'; // 임시 이름
+  function focusClockOnFirstFrameOn() { // 임시 이름
+    try {
+      if (typeof readSurfacePref === 'function' && readSurfacePref(FOCUS_CLOCK_ON_FIRST_FRAME_PREF) === 'on') return true;
+      const s = typeof servicesRef === 'function' ? servicesRef() : null;
+      if (s?.prefs?.getStringPref?.(FOCUS_CLOCK_ON_FIRST_FRAME_PREF, '') === 'on') return true;
+      if (s?.env?.get?.('EGDESK_FOCUS_CLOCK_ON_FIRST_FRAME') === 'on') return true;
+    } catch {}
+    return false;
+  }
+
   function ensureFocusStageAnimator() {
     if (focusStageAnimator) return focusStageAnimator;
     focusStageAnimator = FocusStage.createFocusAnimator({
       window,
       document,
       prefersReducedMotion: focusReducedMotionNow,
+      startOnFirstFrame: typeof focusClockOnFirstFrameOn === 'function' ? focusClockOnFirstFrameOn : () => false, // 임시 이름 (Lane FOCUSFRAME, 기본 꺼짐)
+      onTransitionState: (phase) => {
+        const viewport = typeof document?.getElementById === 'function' ? document.getElementById('egd-canvas-viewport') : null;
+        if (phase === 'start') {
+          state._focusStageTransitionInFlight = true;
+          try { state.promoteFocusedCardSemanticDetail?.(); } catch {}
+        } else if (phase === 'frame') {
+          state._focusStageTransitionInFlight = true;
+          if (typeof perfZoomCompositeFrame === 'function' && viewport) {
+            perfZoomCompositeFrame(viewport, false);
+          }
+        } else if (phase === 'settle') {
+          state._focusStageTransitionInFlight = false;
+          if (typeof perfZoomCompositeFrame === 'function' && viewport) {
+            perfZoomCompositeFrame(viewport, true);
+          }
+        } else if (phase === 'cancel') {
+          const wasMoving = Boolean(state._focusStageTransitionInFlight);
+          state._focusStageTransitionInFlight = false;
+          if (wasMoving && typeof perfZoomCompositeFrame === 'function' && viewport) {
+            perfZoomCompositeFrame(viewport, true);
+          }
+          if (wasMoving) {
+            try { state.renderSemanticProjections?.(); } catch {}
+            try { if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport); } catch {}
+            try { state.refreshCanvasEdgeDots?.(); } catch {}
+          }
+        }
+      },
       applyCamera: (camera) => state.setCanvasViewportTarget?.(camera, { immediate: true }),
     });
     return focusStageAnimator;
@@ -44410,6 +44461,7 @@
         document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, hasLiveSplit);
       }
     }
+    syncSideDockTriggers();
     const animator = ensureFocusStageAnimator();
     if (!fullscreen._focusStageApplied) {
       fullscreen._focusStageApplied = true;
@@ -44423,7 +44475,6 @@
       animator.cancel();
       state.setCanvasViewportTarget?.(targetCamera, { immediate: true });
     }
-    syncSideDockTriggers();
     return true;
   }
 
@@ -44590,9 +44641,9 @@
     }
     setHudPresentationHidden(true);
     if (previousMinimapOpen) closeDeskMinimap();
+    try { state.cardScrollRail?.hide?.(); syncAllBrowserCardWheelLocks(); } catch {}
     syncCardFullscreenLayout({ reframe: true });
-    syncViewportAgendaRail();
-    try { state.cardScrollRail?.hide?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); syncAllBrowserCardWheelLocks(); } catch {}
+    try { state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (typeof deskRevealOnFocusStart === 'function') deskRevealOnFocusStart(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
@@ -55823,7 +55874,7 @@
       else entry.icon.replaceChildren(entry.defaultIcon);
     };
     const render = () => {
-      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
+      if ((typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) || state._focusStageTransitionInFlight) return; // EGDESK_PERF_CAMERA_BATCH / FOCUSFRAME
       syncEntries();
       const zoom = state.zoom;
       const pan = state.pan;
@@ -55869,7 +55920,13 @@
           if (card.hasAttribute('data-egd-semantic-level')) delete card.dataset.egdSemanticLevel;
           continue;
         }
-        if (entry.kind === 'chat') fitCodexChatCardToReadableViewport(card, safeViewportRect(), entry.bodyFontPx);
+        if (entry.kind === 'chat') {
+          if (card.classList.contains('egd-card-fullscreen') || card.classList.contains('egd-side-dock-card') || card.classList.contains('egd-card-focus-split-secondary')) {
+            if (card.style.maxHeight) card.style.maxHeight = '';
+          } else {
+            fitCodexChatCardToReadableViewport(card, safeViewportRect(), entry.bodyFontPx);
+          }
+        }
         if (entry.kind === 'browser') card._browserPresentation?.layout();
         const rect = screenRect(card, zoom, pan);
         entry.rect = rect;
@@ -56048,10 +56105,28 @@
       watchReadingGeometry(readingBodies, briefingPanel);
       briefingPanel?._syncBriefingSemanticMarkers?.(activeBriefingMarkers, currentBriefingTargets);
     };
+    const promoteFocusedCardSemanticDetail = () => {
+      const cardId = state.cardFullscreen?.cardId;
+      if (!cardId) return;
+      const card = document.getElementById(cardId);
+      if (!card?.isConnected) return;
+      const entry = entries.get(card);
+      if (!entry) return;
+      if (entry.level !== 'detail') {
+        entry.level = 'detail';
+        card.dataset.egdSemanticLevel = 'detail';
+        entry.proxy.dataset.lod = 'detail';
+      }
+      if (!entry.proxy.hidden) entry.proxy.hidden = true;
+      if (entry.zoomOutControls && !entry.zoomOutControls.hidden) entry.zoomOutControls.hidden = true;
+      if (entry.kind === 'chat' && card.style.maxHeight) card.style.maxHeight = '';
+      restoreProjectionAccessibility(entry, true, false);
+    };
     syncEntries();
     if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches, detailWidth, detailHeight, viewport); // EGDESK_PERF_CAMERA_BATCH
     state.renderSemanticProjections = render;
     state.refreshSemanticProjections = request;
+    state.promoteFocusedCardSemanticDetail = promoteFocusedCardSemanticDetail;
     return {
       refresh: request,
       focusChatDockIfCompact,
@@ -56444,7 +56519,7 @@
       if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     };
     function scheduleEdgeDots() {
-      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
+      if ((typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) || state._focusStageTransitionInFlight) return; // EGDESK_PERF_CAMERA_BATCH / FOCUSFRAME
       if (edgeDotsFrame) return;
       edgeDotsFrame = window.requestAnimationFrame(renderEdgeDots);
     }
@@ -60847,6 +60922,10 @@
   let lastZoomControlScaleStr = '';
   let lastZoomControlActive = null;
   function syncZoomOutControlScaleCss(zoom, viewportEl = null) {
+    if (state?._focusStageTransitionInFlight) {
+      const curScale = Number(lastZoomControlScaleStr);
+      return { active: Boolean(lastZoomControlActive), scale: Number.isFinite(curScale) && curScale > 0 ? curScale : 1, cssScaleValue: lastZoomControlScaleStr || '1' };
+    }
     const z = Number(zoom);
     const threshold = ZoomOutControls?.ZOOM_OUT_CONTROL_THRESHOLD ?? 0.65;
     const scale = typeof ZoomOutControls?.computeZoomOutControlScale === 'function'

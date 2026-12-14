@@ -1787,3 +1787,166 @@ test('LOOKOFF2FIX 2. look off + cameraFocusZoom flag on matches the flag-off (an
   const lookOffTrace = FLAG_OFF_SCENARIOS['Focus enter, glide, Esc, glide'](createCameraFocusRuntimeHarness({ reducedMotion: false, cameraFocusZoom: true, lookOn: false }));
   assert.notDeepEqual(lookOnTrace, lookOffTrace, 'look-on camera framing differs from look-off 1x framing');
 });
+
+// ---- FOCUSFRAME: first-frame stall reduction & opt-in first-frame clock flag ----
+
+test('FOCUSFRAME: createFocusAnimator default preserves initClock contract; startOnFirstFrame opt-in anchors to first painted rAF; onTransitionState emits lifecycle phases', () => {
+  const makeAnim = (startOnFirstFrame) => {
+    let now = 1000;
+    let nextId = 1;
+    const rafs = new Map();
+    const rootClasses = new Set();
+    const applied = [];
+    const phases = [];
+    const win = {
+      performance: { now: () => now },
+      requestAnimationFrame: (fn) => { const id = nextId++; rafs.set(id, fn); return id; },
+      cancelAnimationFrame: (id) => { rafs.delete(id); },
+    };
+    const doc = {
+      documentElement: {
+        classList: {
+          add: (c) => rootClasses.add(c),
+          remove: (c) => rootClasses.delete(c),
+          contains: (c) => rootClasses.has(c),
+        },
+      },
+    };
+    const animator = FocusStage.createFocusAnimator({
+      window: win,
+      document: doc,
+      prefersReducedMotion: () => false,
+      startOnFirstFrame,
+      onTransitionState: (phase) => phases.push({ phase, appliedLen: applied.length, hasClass: rootClasses.has(FocusStage.FOCUS_TRANSITION_CLASS) }),
+      applyCamera: (cam) => applied.push(cam),
+      durationMs: 220,
+    });
+    const tick = (ts) => {
+      now = ts;
+      const batch = [...rafs.entries()];
+      rafs.clear();
+      for (const [, fn] of batch) fn(ts);
+    };
+    return { animator, applied, phases, tick, rafs, rootClasses };
+  };
+
+  const from = { pan: { x: 0, y: 0 }, zoom: 0.4 };
+  const to = { pan: { x: 200, y: -90 }, zoom: 1.2667 };
+
+  // Default (startOnFirstFrame omitted / false): a 260ms stall before first rAF finishes on frame 0 (existing contract).
+  const off = makeAnim(false);
+  off.animator.animate(from, to);
+  assert.equal(off.phases[0].phase, 'start');
+  off.tick(1260);
+  assert.equal(off.applied.length, 1);
+  assert.equal(off.applied[0].zoom, to.zoom);
+  assert.equal(off.phases.at(-1).phase, 'settle');
+  assert.equal(off.phases.at(-1).appliedLen, 0, 'settle notification runs before final applyCamera so final frame restores exact vars/projections');
+
+  // Opt-in ON: same 260ms stall before first rAF starts cleanly at t=0 (fromCamera), then glides smoothly over 220ms.
+  const on = makeAnim(() => true);
+  on.animator.animate(from, to);
+  on.tick(1260);
+  assert.equal(on.applied.length, 1);
+  assert.ok(Math.abs(on.applied[0].zoom - from.zoom) < 1e-6, `first frame starts at from.zoom (${on.applied[0].zoom})`);
+  assert.equal(on.phases.at(-1).phase, 'frame');
+  on.tick(1370); // +110ms (t = 0.5)
+  assert.equal(on.applied.length, 2);
+  assert.ok(on.applied[1].zoom > from.zoom && on.applied[1].zoom < to.zoom, 'midpoint interpolates smoothly');
+  on.tick(1480); // +220ms (t = 1.0)
+  assert.equal(on.applied.length, 3);
+  assert.equal(on.applied[2].zoom, to.zoom);
+  assert.equal(on.phases.at(-1).phase, 'settle');
+  assert.equal(on.phases.at(-1).hasClass, false);
+
+  // Mid-glide cancel emits 'cancel' once; second cancel is a no-op.
+  const mid = makeAnim(() => true);
+  mid.animator.animate(from, to);
+  mid.tick(1050);
+  mid.animator.cancel();
+  mid.animator.cancel();
+  assert.equal(mid.phases.filter((p) => p.phase === 'cancel').length, 1);
+});
+
+test('FOCUSFRAME: safeViewportRect skips hidden chrome gBCR in focus mode; ambientChromeSyncOverlap skips gBCR in fullscreen; focusClockOnFirstFrameOn defaults off', () => {
+  // 1. safeViewportRect skips gBCR on hidden focus chrome
+  let gbcrCalls = 0;
+  const makeBar = (r) => ({ hidden: false, classList: { contains: () => false }, getBoundingClientRect: () => { gbcrCalls += 1; return r; } });
+  const bars = {
+    'egd-desk-rail': makeBar({ left: 0, top: 0, right: 1280, bottom: 52, width: 1280, height: 52 }),
+    'egd-dock': makeBar({ left: 0, top: 662, right: 1280, bottom: 720, width: 1280, height: 58 }),
+    'egd-preset-bag': makeBar({ left: 0, top: 52, right: 123, bottom: 662, width: 123, height: 610 }),
+    'egd-hud': makeBar({ left: 960, top: 52, right: 1280, bottom: 662, width: 320, height: 610 }),
+    'egd-storyline-hud': makeBar({ left: 0, top: 52, right: 1280, bottom: 92, width: 1280, height: 40 }),
+    'egd-canvas-design-bar': makeBar({ left: 1200, top: 52, right: 1280, bottom: 662, width: 80, height: 610 }),
+  };
+  const rootClasses = new Set(['egd-card-focus-active', 'egd-design-virtual']);
+  const safeFn = compileFunction(
+    `${extractFunction(surfaceJs, 'safeViewportRect')}\nreturn safeViewportRect;`,
+    ['window', 'document', 'sideDockReservedInsetsNow', 'designVirtualWatch'],
+  )(
+    { innerWidth: 1280, innerHeight: 720 },
+    { documentElement: { classList: { contains: (c) => rootClasses.has(c) } }, getElementById: (id) => bars[id] || null },
+    () => ({ left: 0, right: 320 }),
+    { isOn: () => rootClasses.has('egd-design-virtual') }, // the surface reads the look through designVirtualWatch (design-virtual guard)
+  );
+  const focusSafe = safeFn({ avoidHud: false, margin: 0 });
+  assert.equal(gbcrCalls, 0, 'focus mode skips all hidden chrome gBCR reads');
+  assert.deepEqual(focusSafe, { left: 0, top: 0, right: 960, bottom: 720, width: 960, height: 720 });
+  rootClasses.clear();
+  const deskSafe = safeFn({ avoidHud: true, margin: 10 });
+  assert.ok(gbcrCalls > 0, 'desk mode still reads chrome rects');
+  assert.equal(deskSafe.top, 102);
+
+  // 2. ambientChromeSyncOverlap skips gBCR when state.cardFullscreen is set
+  let cardGbcrCalls = 0;
+  let barGbcrCalls = 0;
+  const overlapAttrs = new Map([['egd-desk-rail', 'true']]);
+  const fakeCard = {
+    id: 'card-chat-1',
+    isConnected: true,
+    classList: { contains: (c) => c === 'egd-canvas-card' },
+    getBoundingClientRect: () => { cardGbcrCalls += 1; return { left: 0, top: 0, right: 400, bottom: 400 }; },
+  };
+  const fakeRail = {
+    getBoundingClientRect: () => { barGbcrCalls += 1; return { left: 0, top: 0, right: 1280, bottom: 52 }; },
+    getAttribute: (k) => (k === 'data-overlap' ? overlapAttrs.get('egd-desk-rail') || null : null),
+    hasAttribute: (k) => k === 'data-overlap' && overlapAttrs.has('egd-desk-rail'),
+    setAttribute: (k, v) => overlapAttrs.set('egd-desk-rail', v),
+    removeAttribute: () => overlapAttrs.delete('egd-desk-rail'),
+  };
+  const overlapFn = compileFunction(
+    `${extractFunction(surfaceJs, 'ambientChromeSyncOverlap')}\nreturn ambientChromeSyncOverlap;`,
+    ['ambientDeskChromeOn', 'state', 'document', 'AMBIENT_CHROME_OVERLAP_IDS', 'AMBIENT_CHROME_OVERLAP_ATTR', 'ambientChromeRectsOverlap'],
+  )(
+    () => true,
+    { cardFullscreen: { cardId: 'card-chat-1', mode: 'focus' }, activeEntityId: 'card-chat-1' },
+    { getElementById: (id) => (id === 'card-chat-1' ? fakeCard : id === 'egd-desk-rail' ? fakeRail : null) },
+    ['egd-desk-rail'],
+    'data-overlap',
+    () => true,
+  );
+  overlapFn();
+  assert.equal(cardGbcrCalls, 0, 'fullscreen entry skips activeCard.getBoundingClientRect()');
+  assert.equal(barGbcrCalls, 0, 'fullscreen entry skips bar.getBoundingClientRect()');
+  assert.equal(overlapAttrs.has('egd-desk-rail'), false, 'stale overlap attribute is still cleared');
+
+  // 3. focusClockOnFirstFrameOn defaults off and honors pref/env opt-in
+  let prefVal = '';
+  let envVal = '';
+  const clockFlagFn = compileFunction(
+    `const FOCUS_CLOCK_ON_FIRST_FRAME_PREF = 'egdesk.focusClockOnFirstFrame';\n${extractFunction(surfaceJs, 'focusClockOnFirstFrameOn')}\nreturn focusClockOnFirstFrameOn;`,
+    ['readSurfacePref', 'servicesRef'],
+  )(
+    () => null,
+    () => ({ prefs: { getStringPref: () => prefVal }, env: { get: () => envVal } }),
+  );
+  assert.equal(clockFlagFn(), false, 'default off when pref and env are unset');
+  prefVal = 'on';
+  assert.equal(clockFlagFn(), true, 'pref=on enables first-frame clock');
+  prefVal = '';
+  envVal = 'on';
+  assert.equal(clockFlagFn(), true, 'env=on enables first-frame clock');
+  envVal = 'off';
+  assert.equal(clockFlagFn(), false, 'non-on values stay off');
+});

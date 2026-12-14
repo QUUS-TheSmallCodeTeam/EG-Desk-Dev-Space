@@ -289,10 +289,18 @@ export function createFocusAnimator({
   document: doc = globalThis.document,
   prefersReducedMotion = () => false,
   applyCamera = () => {},
+  onTransitionState = null,
+  // 임시 이름 (Lane FOCUSFRAME): 전환 시계를 첫 그려지는 프레임(rAF)에서 시작하는 선택 옵션(기본 꺼짐).
+  startOnFirstFrame = () => false,
   durationMs = FOCUS_TRANSITION_MS,
 } = {}) {
   let rafId = 0;
   let active = false;
+
+  const notifyTransitionState = (phase) => {
+    if (typeof onTransitionState !== 'function') return;
+    try { onTransitionState(phase); } catch {}
+  };
 
   const cancel = () => {
     if (rafId && typeof win?.cancelAnimationFrame === 'function') {
@@ -302,6 +310,7 @@ export function createFocusAnimator({
     if (active) {
       active = false;
       doc?.documentElement?.classList?.remove?.(FOCUS_TRANSITION_CLASS);
+      notifyTransitionState('cancel');
     }
   };
 
@@ -322,11 +331,16 @@ export function createFocusAnimator({
 
     const clock = () => (typeof win?.performance?.now === 'function' ? win.performance.now() : Date.now());
     const initClock = clock();
+    // 임시 이름 (Lane FOCUSFRAME): 기본 꺼짐. 켜면 첫 rAF 프레임 타임스탬프를 시작 시각으로 잡는다.
+    const useFirstFrameClock = typeof startOnFirstFrame === 'function'
+      ? startOnFirstFrame() === true
+      : startOnFirstFrame === true;
     let startTime = null;
     const total = Math.max(16, rawDuration || FOCUS_TRANSITION_MS);
     const maxSameClockDrift = Math.max(total * 2, 1000);
     active = true;
     doc?.documentElement?.classList?.add?.(FOCUS_TRANSITION_CLASS);
+    notifyTransitionState('start');
 
     const step = (timestamp) => {
       rafId = 0;
@@ -334,7 +348,9 @@ export function createFocusAnimator({
       const hasRafTs = Number.isFinite(timestamp);
       const ts = hasRafTs ? timestamp : clock();
       if (startTime === null) {
-        if (hasRafTs) {
+        if (useFirstFrameClock) {
+          startTime = ts;
+        } else if (hasRafTs) {
           startTime = (Number.isFinite(initClock) && ts >= initClock && (ts - initClock) <= maxSameClockDrift)
             ? initClock
             : ts;
@@ -344,13 +360,16 @@ export function createFocusAnimator({
       }
       const elapsed = Math.max(0, ts - startTime);
       const t = clamp01(elapsed / total);
-      applyCamera(t >= 1 ? toCamera : interpolateFocusCamera(fromCamera, toCamera, t));
       if (t >= 1) {
         active = false;
         doc?.documentElement?.classList?.remove?.(FOCUS_TRANSITION_CLASS);
+        notifyTransitionState('settle');
+        applyCamera(toCamera);
         try { onComplete?.(); } catch {}
         return;
       }
+      notifyTransitionState('frame');
+      applyCamera(interpolateFocusCamera(fromCamera, toCamera, t));
       rafId = win.requestAnimationFrame(step);
     };
 
