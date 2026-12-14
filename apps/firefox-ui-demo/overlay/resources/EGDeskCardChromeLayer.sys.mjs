@@ -47,6 +47,13 @@ export const CARD_CHROME_OCCLUDED_ATTR = 'data-chrome-occluded';
 // 층이 꺼지거나 카드가 크롬 대상에서 빠지면 원래 부모의 원래 자리로 되돌린다.
 export const CARD_CHROME_BAR_RELOCATE_CLASSES = Object.freeze(['egd-desk-window-board', 'egd-desk-window-board-menu']);
 export const CARD_CHROME_HEAD_ROW_RELOCATE_CLASSES = Object.freeze(['egd-ontology-header-lens']);
+// 임시 이름 (Lane N3OPT-D): 40% 이하 저배율에서 비활성 카드는 6px 간격-안전 상단 손잡이 띠, 활성·선택·호버 카드는 24px 콤팩트 바(손잡이+제목+닫기/집중)로 확장(기본 꺼짐).
+export const CARD_CHROME_LOWZOOM_HYBRID_FLAG = 'EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID';
+export const CARD_CHROME_LOWZOOM_HYBRID_CAPABILITY = 'lowZoomGripHybrid';
+export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD = 0.405;
+export const CARD_CHROME_LOWZOOM_HYBRID_RAIL_HEIGHT_PX = 6;
+export const CARD_CHROME_LOWZOOM_HYBRID_COMPACT_HEIGHT_PX = 24;
+export const CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR = 'data-egd-n3opt-d';
 
 export const CARD_CHROME_RESIZE_SPECS = Object.freeze([
   Object.freeze({ name: 'n', cls: 'egd-card-chrome-resize-n', edges: Object.freeze({ top: true }) }),
@@ -228,6 +235,7 @@ export function computeChromeOcclusion(target, occluders, {
   outset = CARD_CHROME_OCCLUSION_OUTSET_PX,
   region: customRegion = null,
   origin = null,
+  barHeight = CARD_CHROME_BAR_HEIGHT_PX, // 임시 이름 (Lane N3OPT-D): 저배율 6px/24px 바 높이에 맞춘 가림 영역
 } = {}) {
   const rect = target?.screenRect;
   const empty = { region: null, holes: [], clipPath: '', occluded: false };
@@ -243,11 +251,12 @@ export function computeChromeOcclusion(target, occluders, {
     }
     region = { left: rl, top: rt, right: rr, bottom: rb };
   } else {
+    const effectiveBarH = Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX));
     region = {
       left: -outset,
-      top: -(CARD_CHROME_BAR_HEIGHT_PX + outset),
-      // 좁은 바는 최소 32px 폭이라 카드보다 넓을 수 있다.
-      right: Math.max(rect.width, CARD_CHROME_BAR_HEIGHT_PX) + outset,
+      top: -(effectiveBarH + outset),
+      // 좁은 바는 최소 barHeight 폭이라 카드보다 넓을 수 있다.
+      right: Math.max(rect.width, effectiveBarH) + outset,
       bottom: rect.height + outset,
     };
   }
@@ -368,6 +377,32 @@ export function isCardOutsideViewportRect(cardRect, vpRect, barHeight = CARD_CHR
     || (cardRect.top - barHeight) >= vpBottom;
 }
 
+// 임시 이름 (Lane N3OPT-D): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isLowZoomGripHybridCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_LOWZOOM_HYBRID_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(40% 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 40% 초과 32px 바).
+export function resolveLowZoomHybridMode({
+  enabled = false,
+  fullscreen = false,
+  zoom = 1,
+  interactive = true,
+  threshold = CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD,
+} = {}) {
+  if (enabled !== true || fullscreen) {
+    return { mode: 'normal', barHeight: CARD_CHROME_BAR_HEIGHT_PX };
+  }
+  const z = parseNum(zoom, 1);
+  if (z > threshold) {
+    return { mode: 'normal', barHeight: CARD_CHROME_BAR_HEIGHT_PX };
+  }
+  if (interactive) {
+    return { mode: 'compact', barHeight: CARD_CHROME_LOWZOOM_HYBRID_COMPACT_HEIGHT_PX };
+  }
+  return { mode: 'rail', barHeight: CARD_CHROME_LOWZOOM_HYBRID_RAIL_HEIGHT_PX };
+}
+
 export function detectCardKind(card) {
   if (!card) return 'card';
   const declared = card.dataset?.deskWindowKind;
@@ -399,12 +434,18 @@ export function isCardSemanticChromeHidden(card) {
 }
 
 // 임시 이름 (Lane P7FIX, N-1): 크롬 바 표시 가능 여부(공통 판정 함수 — EGDeskCardChromeLayer 와 EGDeskCardChromeOverlays 공유).
-export function cardHasVisibleChromeBar(card, { hasHeader = null } = {}) {
+export function cardHasVisibleChromeBar(card, {
+  hasHeader = null,
+  allowSemanticOutline = false, // 임시 이름 (Lane N3OPT-D): 기본 false(P7FIX 동일), 안 D 켜짐 시 Phase 1 읽기에서만 허용
+  allowSemanticMarker = false, // 임시 이름 (Lane N3OPT-D): 기본 false(P7FIX 동일), 안 D 켜짐+활성/호버 시에만 허용
+} = {}) {
   if (!card || card.isConnected === false || card.hidden) return false;
   const cl = card.classList;
   if (cl?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
   if (cl?.contains?.('egd-card-collapsed')) return false;
-  if (isCardSemanticChromeHidden(card)) return false;
+  const sem = readCardSemanticLevel(card);
+  if (sem === 'outline' && !allowSemanticOutline) return false;
+  if (sem === 'marker' && !allowSemanticMarker) return false;
   if (card.dataset?.chromeless === 'true' || cl?.contains?.('egd-widget-chromeless')) return false;
   if (typeof hasHeader === 'function') return Boolean(hasHeader(card));
   return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header'));
@@ -913,6 +954,8 @@ export function createCardChromeLayerController({
   createIcon = null,
   initialEnabled = true,
   initialFocusTabPolicyEnabled = false, // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
+  // 임시 이름 (Lane N3OPT-D): 40% 이하 6px 손잡이 띠 + 활성·선택·호버 24px 콤팩트 바(기본 꺼짐)
+  initialLowZoomGripHybrid = false,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -946,6 +989,9 @@ export function createCardChromeLayerController({
   let enabled = false;
   let requested = false; // 임시 이름 (Lane P1F-d): setEnabled 로 요청된 값. 실제 켜짐(enabled)은 여기에 룩 켜짐을 더한 값.
   let focusTabPolicyEnabled = Boolean(initialFocusTabPolicyEnabled); // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
+  let lowZoomGripHybrid = initialLowZoomGripHybrid === true; // 임시 이름 (Lane N3OPT-D): 기본 꺼짐
+  let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
+  let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
   let rafId = 0;
   let destroyed = false;
@@ -1001,6 +1047,11 @@ export function createCardChromeLayerController({
       everEnabled = true;
       try { if (root.dataset) root.dataset.egdCardChromeLayer = '1'; } catch {}
       try { root.setAttribute?.(CARD_CHROME_LAYER_ROOT_ATTR, '1'); } catch {}
+      if (lowZoomGripHybrid) {
+        try { root.setAttribute?.(CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR, '1'); } catch {}
+      } else {
+        try { root.removeAttribute?.(CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR); } catch {}
+      }
     } else if (everEnabled) {
       try {
         if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
@@ -1008,6 +1059,7 @@ export function createCardChromeLayerController({
         }
       } catch {}
       try { root.removeAttribute?.(CARD_CHROME_LAYER_ROOT_ATTR); } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR); } catch {}
     }
   };
 
@@ -1457,13 +1509,31 @@ export function createCardChromeLayerController({
     return Boolean(found);
   };
 
-  // 임시 이름 (Lane P7FIX, N-1 + Lane PERF): Phase 1 읽기 단계에서 headerCache 를 재사용해
+  // 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계에서 활성·선택·호버·초점·조작 중 여부를 판정(레이아웃 읽기 없음).
+  const isCardInteractiveForHybrid = (card) => {
+    if (!card || !card.id) return false;
+    const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
+    const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
+    const hovered = hoveredCardId === card.id;
+    const focused = focusedCardId === card.id;
+    const pointerOp = activeDrag?.card === card || activeResize?.card === card;
+    return active || selected || hovered || focused || pointerOp;
+  };
+
+  // 임시 이름 (Lane P7FIX, N-1 + Lane PERF + Lane N3OPT-D): Phase 1 읽기 단계에서 headerCache 를 재사용해
   // outline·marker 시맨틱 축약을 포함한 공통 판정 규칙을 적용한다(쓰기 단계 레이아웃 읽기 없음).
   const isCardEligibleFast = (card, { layerId, fullscreenCardId }) => {
     if (!card || !card.id) return false;
     const cl = card.classList;
     if (!cl?.contains?.('egd-canvas-card')) return false;
-    if (!cardHasVisibleChromeBar(card, { hasHeader: cardHasHeaderFast })) return false;
+    const eligible = lowZoomGripHybrid
+      ? cardHasVisibleChromeBar(card, {
+        hasHeader: cardHasHeaderFast,
+        allowSemanticOutline: true,
+        allowSemanticMarker: isCardInteractiveForHybrid(card),
+      })
+      : cardHasVisibleChromeBar(card, { hasHeader: cardHasHeaderFast });
+    if (!eligible) return false;
     const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
     const parentId = card.parentElement?.id || card.parentNode?.id || '';
     if (!isFullscreen && parentId !== layerId) return false;
@@ -1766,6 +1836,7 @@ export function createCardChromeLayerController({
     const screenRects = new Map();
     const measuredRealRect = new WeakSet();
     const chromeBarCards = new WeakSet();
+    const chromeBarHeights = lowZoomGripHybrid ? new Map() : null; // 임시 이름 (Lane N3OPT-D + P1FE): 카드별 실효 바 높이 공유(꺼짐 시 null)
     for (const card of candidates) {
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
       let screenRect = tryFastProjectedRect(card);
@@ -1787,19 +1858,42 @@ export function createCardChromeLayerController({
       screenRects.set(card.id, screenRect);
       chromeBarCards.add(card);
       const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
-      const resizable = cardHasResizableHits(card);
+      const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
+      const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
+      const hybrid = lowZoomGripHybrid
+        ? resolveLowZoomHybridMode({
+          enabled: true,
+          fullscreen: isFullscreen,
+          zoom: camera?.zoom,
+          interactive: active || selected || hoveredCardId === card.id || focusedCardId === card.id || activeDrag?.card === card || activeResize?.card === card,
+        })
+        : null;
+      const effectiveBarHeight = hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX;
+      if (chromeBarHeights) chromeBarHeights.set(card.id, effectiveBarHeight);
+      const isSemanticProxy = lowZoomGripHybrid && isCardSemanticChromeHidden(card);
+      const resizable = cardHasResizableHits(card) && !(lowZoomGripHybrid && (isSemanticProxy || hybrid?.mode === 'rail'));
       const layout = computeChromeLayoutState(screenRect, {
         viewportWidth,
         viewportHeight,
         fullscreen: isFullscreen,
         focusMode,
         resizable,
+        barHeight: effectiveBarHeight,
       });
       const zVal = parseInt(card.style?.zIndex, 10);
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
-      const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
-      const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
-      measured.push({ card, screenRect, layout, zIndex, isFullscreen, active, selected, occlusion: null });
+      measured.push({
+        card,
+        screenRect,
+        layout,
+        zIndex,
+        isFullscreen,
+        active,
+        selected,
+        hybridMode: hybrid ? hybrid.mode : null,
+        effectiveBarHeight,
+        occlusion: null,
+      });
     }
 
     // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF + Lane P1FE): Phase 1 에서 이미 읽은 화면 사각형을 재사용해 가림 사각형과 clip-path 를 계산(중복 getBoundingClientRect 제거).
@@ -1842,7 +1936,11 @@ export function createCardChromeLayerController({
       if (!m.layout.visible) continue;
       const stackRec = stackByCard.get(m.card);
       m.occlusion = stackRec
-        ? computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: stackRec.z, order: stackRec.order }, occluders)
+        ? computeChromeOcclusion(
+          { card: m.card, screenRect: m.screenRect, z: stackRec.z, order: stackRec.order },
+          occluders,
+          { barHeight: m.effectiveBarHeight },
+        )
         : { clipPath: '', occluded: false };
     }
 
@@ -1857,10 +1955,11 @@ export function createCardChromeLayerController({
           cameraOnly,
           fastCamera: useFastCamera, // 임시 이름 (Lane SAMEFRAME)
           eligibleCardIds,
-          // 임시 이름 (Lane P1FE + PERF): Phase 1 에서 수집한 가림 목록·계산 함수·크롬 바 대상 집합을 정적 import 없이 공유한다.
+          // 임시 이름 (Lane P1FE + PERF + N3OPT-D): Phase 1 에서 수집한 가림 목록·계산 함수·크롬 바 대상 집합·실효 바 높이를 정적 import 없이 공유한다.
           occluders,
           stackByCard,
           chromeBarCards,
+          chromeBarHeights,
           computeChromeOcclusion,
           collectChromeOccluders,
           occlusionOutset: CARD_CHROME_OCCLUSION_OUTSET_PX,
@@ -1987,6 +2086,16 @@ export function createCardChromeLayerController({
       const fullscreenAttr = isFullscreen ? '1' : '0';
       const dockTopAttr = layout.dockInsideTop ? '1' : '0';
       const resizableAttr = layout.showResize ? '1' : '0';
+      // 임시 이름 (Lane N3OPT-D): 플래그 꺼짐(hybridMode === null)일 때는 속성을 아예 쓰지 않아 b94b1ab1 와 DOM 동일 유지.
+      if (m.hybridMode !== null) {
+        if (entry.cache.hybridMode !== m.hybridMode) {
+          entry.cache.hybridMode = m.hybridMode;
+          entry.item.setAttribute('data-chrome-low-zoom', m.hybridMode);
+        }
+      } else if (entry.cache.hybridMode !== undefined) {
+        delete entry.cache.hybridMode;
+        entry.item.removeAttribute?.('data-chrome-low-zoom');
+      }
 
       if (entry.cache.active !== activeAttr) {
         entry.cache.active = activeAttr;
@@ -2190,7 +2299,16 @@ export function createCardChromeLayerController({
       try { revealCard(card); } catch {}
     }
   };
-  host.addEventListener?.('focusin', onHostFocusIn);
+  // 임시 이름 (Lane FOCUSTAB): focusin 리스너는 정책이 켜졌을 때만 붙인다(꺼짐에서는 리스너를 하나도 두지 않음).
+  let hostFocusInAttached = false;
+  const syncHostFocusInListener = () => {
+    const want = focusTabPolicyEnabled && !destroyed;
+    if (want === hostFocusInAttached) return;
+    hostFocusInAttached = want;
+    if (want) host.addEventListener?.('focusin', onHostFocusIn);
+    else host.removeEventListener?.('focusin', onHostFocusIn);
+  };
+  syncHostFocusInListener();
   host.addEventListener?.('scroll', onHostScroll);
   layer.addEventListener?.('click', guardLegacyControlEvent, true);
   layer.addEventListener?.('keydown', guardLegacyControlEvent, true);
@@ -2230,6 +2348,74 @@ export function createCardChromeLayerController({
     relocationFocusObserverActive = false;
   };
 
+  // 임시 이름 (Lane N3OPT-D): 저배율 호버·초점 카드 추적. 층과 플래그가 모두 켜진 동안에만 리스너를 붙이고, 꺼지거나 destroy 되면 즉시 해제한다.
+  let hybridListenersActive = false;
+  const cardIdFromNode = (node) => {
+    if (!node || typeof node.closest !== 'function') return null;
+    const item = node.closest('.egd-card-chrome-item');
+    if (item) return item.dataset?.cardId || item.getAttribute?.('data-card-id') || null;
+    const card = node.closest('.egd-canvas-card');
+    return card?.id || null;
+  };
+  const onHybridPointerOver = (ev) => {
+    if (!enabled || !lowZoomGripHybrid) return;
+    const id = cardIdFromNode(ev.target);
+    if (id !== hoveredCardId) {
+      hoveredCardId = id;
+      scheduleSync();
+    }
+  };
+  const onHybridPointerOut = (ev) => {
+    if (!enabled || !lowZoomGripHybrid || !hoveredCardId) return;
+    const nextId = cardIdFromNode(ev.relatedTarget);
+    if (nextId !== hoveredCardId) {
+      hoveredCardId = nextId;
+      scheduleSync();
+    }
+  };
+  const onHybridFocusIn = (ev) => {
+    if (!enabled || !lowZoomGripHybrid) return;
+    const id = cardIdFromNode(ev.target);
+    if (id !== focusedCardId) {
+      focusedCardId = id;
+      scheduleSync();
+    }
+  };
+  const onHybridFocusOut = (ev) => {
+    if (!enabled || !lowZoomGripHybrid || !focusedCardId) return;
+    const nextId = cardIdFromNode(ev.relatedTarget);
+    if (nextId !== focusedCardId) {
+      focusedCardId = nextId;
+      scheduleSync();
+    }
+  };
+  const connectHybridListeners = () => {
+    if (destroyed || !enabled || !lowZoomGripHybrid || hybridListenersActive) return;
+    layer.addEventListener?.('mouseover', onHybridPointerOver);
+    layer.addEventListener?.('mouseout', onHybridPointerOut);
+    host.addEventListener?.('mouseover', onHybridPointerOver);
+    host.addEventListener?.('mouseout', onHybridPointerOut);
+    layer.addEventListener?.('focusin', onHybridFocusIn);
+    layer.addEventListener?.('focusout', onHybridFocusOut);
+    host.addEventListener?.('focusin', onHybridFocusIn);
+    host.addEventListener?.('focusout', onHybridFocusOut);
+    hybridListenersActive = true;
+  };
+  const disconnectHybridListeners = () => {
+    if (!hybridListenersActive) return;
+    layer.removeEventListener?.('mouseover', onHybridPointerOver);
+    layer.removeEventListener?.('mouseout', onHybridPointerOut);
+    host.removeEventListener?.('mouseover', onHybridPointerOver);
+    host.removeEventListener?.('mouseout', onHybridPointerOut);
+    layer.removeEventListener?.('focusin', onHybridFocusIn);
+    layer.removeEventListener?.('focusout', onHybridFocusOut);
+    host.removeEventListener?.('focusin', onHybridFocusIn);
+    host.removeEventListener?.('focusout', onHybridFocusOut);
+    hoveredCardId = null;
+    focusedCardId = null;
+    hybridListenersActive = false;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐. isLookOn 을 주지 않으면 룩 게이트 없음(항상 켜짐)으로 본다.
   const lookOn = () => {
     if (typeof isLookOn !== 'function') return true;
@@ -2247,6 +2433,7 @@ export function createCardChromeLayerController({
       endActivePointerOp(false);
       disconnectLayerObserver();
       disconnectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
+      disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
       if (rafId && typeof win?.cancelAnimationFrame === 'function') {
         win.cancelAnimationFrame(rafId);
         rafId = 0;
@@ -2259,6 +2446,7 @@ export function createCardChromeLayerController({
       host.hidden = false;
       connectLayerObserver();
       connectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
+      if (lowZoomGripHybrid) connectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
       scheduleSync();
     }
     try { onActiveChange?.(enabled); } catch {}
@@ -2275,11 +2463,23 @@ export function createCardChromeLayerController({
     const target = Boolean(next);
     if (target === focusTabPolicyEnabled) return focusTabPolicyEnabled;
     focusTabPolicyEnabled = target;
+    syncHostFocusInListener(); // 임시 이름 (Lane FOCUSTAB)
     if (!focusTabPolicyEnabled) {
       clearFocusTabPolicyAttrs();
     }
     if (enabled) scheduleSync();
     return focusTabPolicyEnabled;
+  };
+
+  const setLowZoomGripHybrid = (next) => {
+    const target = next === true;
+    if (target === lowZoomGripHybrid) return lowZoomGripHybrid;
+    lowZoomGripHybrid = target;
+    if (enabled && lowZoomGripHybrid) connectHybridListeners();
+    else disconnectHybridListeners();
+    applyRootAttr(enabled);
+    if (enabled && !destroyed) scheduleSync();
+    return lowZoomGripHybrid;
   };
 
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
@@ -2304,9 +2504,10 @@ export function createCardChromeLayerController({
       rafId = 0;
     }
     disconnectLayerObserver();
+    disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
     try { lookObserver?.disconnect(); } catch {}
     clearAllEntries();
-    host.removeEventListener?.('focusin', onHostFocusIn);
+    if (hostFocusInAttached) { hostFocusInAttached = false; host.removeEventListener?.('focusin', onHostFocusIn); } // 임시 이름 (Lane FOCUSTAB)
     host.removeEventListener?.('scroll', onHostScroll);
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
     layer.removeEventListener?.('keydown', guardLegacyControlEvent, true);
@@ -2342,6 +2543,8 @@ export function createCardChromeLayerController({
     isWidgetTitleEditButtonOn: () => widgetTitleEditButtonOn, // 임시 이름 (Lane N4FIX2)
     isFocusTabPolicyEnabled: () => focusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
     setFocusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
+    isLowZoomGripHybrid: () => lowZoomGripHybrid, // 임시 이름 (Lane N3OPT-D)
+    setLowZoomGripHybrid, // 임시 이름 (Lane N3OPT-D)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF

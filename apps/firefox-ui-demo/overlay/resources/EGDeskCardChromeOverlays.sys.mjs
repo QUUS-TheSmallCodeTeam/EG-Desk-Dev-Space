@@ -643,10 +643,18 @@ export function createCardChromeOverlaysController({
 
     const sharedRects = shared?.screenRects || null;
     const sharedChromeBarCards = shared?.chromeBarCards || null;
+    const sharedChromeBarHeights = shared?.chromeBarHeights || null; // 임시 이름 (Lane N3OPT-D + P1FE): 카드별 실효 바 높이(꺼짐 시 null -> 32px)
     // Round 20261215 Main merge: P7FIX eligibility (eligibleCardIds, marker/outline excluded) wins, then P1FE shared set, then the standalone check.
     const hasBarForCard = (card) => (shared?.eligibleCardIds
       ? shared.eligibleCardIds.has(card.id)
       : (sharedChromeBarCards ? sharedChromeBarCards.has(card) : checkCardHasVisibleChromeBar(card)));
+    const barHeightForCard = (card) => {
+      if (card?.id && typeof sharedChromeBarHeights?.get === 'function') {
+        const h = sharedChromeBarHeights.get(card.id);
+        if (Number.isFinite(h) && h >= 0) return h;
+      }
+      return CARD_CHROME_BAR_HEIGHT_PX;
+    };
 
     const ringItems = [];
     let activeQuickbarTarget = null;
@@ -712,6 +720,7 @@ export function createCardChromeOverlaysController({
         viewportWidth: vpW,
         viewportHeight: vpH,
         hasChromeBar: activeQuickbarTarget.hasChromeBar,
+        chromeBarHeight: barHeightForCard(activeQuickbarTarget.card),
         barWidth: measuredBarW,
         barHeight: measuredBarH,
         dockRect,
@@ -765,20 +774,23 @@ export function createCardChromeOverlaysController({
             && !c.classList?.contains?.('egd-side-dock-card')
             && c.dataset?.sideDockPinned !== 'true') {
             const r = rec.screenRect;
-            const barW = Math.max(r.width, CARD_CHROME_BAR_HEIGHT_PX);
-            overlayOccluders.push({
-              card: c,
-              z: rec.z,
-              order: rec.order,
-              screenRect: {
-                left: r.left,
-                top: r.top - CARD_CHROME_BAR_HEIGHT_PX,
-                width: barW,
-                height: CARD_CHROME_BAR_HEIGHT_PX,
-                right: r.left + barW,
-                bottom: r.top,
-              },
-            });
+            const barH = barHeightForCard(c);
+            const barW = Math.max(r.width, barH);
+            if (barH > 0) {
+              overlayOccluders.push({
+                card: c,
+                z: rec.z,
+                order: rec.order,
+                screenRect: {
+                  left: r.left,
+                  top: r.top - barH,
+                  width: barW,
+                  height: barH,
+                  right: r.left + barW,
+                  bottom: r.top,
+                },
+              });
+            }
           }
         }
 
