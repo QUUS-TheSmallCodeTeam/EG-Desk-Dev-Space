@@ -179,7 +179,177 @@ const SAFE_METADATA_HEADERS = new Set([
   'etag',
 ]);
 
-const SENSITIVE_FIELD_RE = /password|passwd|pwd|one[-_ ]?time|otp|totp|auth[-_ ]?code|verify[-_ ]?code|verification|passcode|2fa|mfa|pin|secret|token|credit[-_ ]?card|cvv|cvc|card[-_ ]?number|인증\s*코드|인증\s*번호|비밀번호|보안\s*코드/i;
+// 임시 이름 (Lane TLPIN): token-based sensitive field classification (replaces bare substring matching
+// so words like shipping/spinner/opinion/pinned/pinboard are not over-redacted, while camelCase,
+// underscore, hyphen, digit, and Hangul/Latin boundaries still catch userPin, pin_code, 2faCode, etc.).
+const SENSITIVE_FIELD_MAX_CHARS = 2048;
+
+const SENSITIVE_EXACT_TOKENS = new Set([
+  // Password / passphrase / passcode
+  'password',
+  'passwords',
+  'passwd',
+  'pwd',
+  'passcode',
+  'passcodes',
+  'passphrase',
+  'passphrases',
+  // OTP / MFA / verification
+  'otp',
+  'totp',
+  'hotp',
+  'mfa',
+  'verification',
+  // PIN (including banking/i-PIN abbreviations; excludes pinned/pinboard/shipping/spinner/opinion)
+  'pin',
+  'ipin',
+  'epin',
+  'mpin',
+  'tpin',
+  // Secrets / tokens / keys / credentials
+  'secret',
+  'secrets',
+  'token',
+  'tokens',
+  'credential',
+  'credentials',
+  'jwt',
+  'bearer',
+  'apikey',
+  'apikeys',
+  'accesskey',
+  'accesskeys',
+  'secretkey',
+  'secretkeys',
+  'privatekey',
+  'privatekeys',
+  'authkey',
+  'signingkey',
+  'encryptionkey',
+  'masterkey',
+  'recoverykey',
+  'sessionkey',
+  'clientkey',
+  'sshkey',
+  'pgpkey',
+  'gpgkey',
+  'licensekey',
+  // Payment card security codes
+  'cvv',
+  'cvc',
+  'csc',
+  // National ID / SSN / Korean 주민번호 romanized
+  'ssn',
+  'rrn',
+  'jumin',
+]);
+
+const SENSITIVE_TOKEN_PAIRS = new Set([
+  // Password / passphrase split forms
+  'pass word',
+  'pass code',
+  'pass phrase',
+  'user pass',
+  'login pass',
+  'auth pass',
+  'db pass',
+  'admin pass',
+  'new pass',
+  'old pass',
+  'current pass',
+  'confirm pass',
+  'retype pass',
+  'account pass',
+  'secret pass',
+  'mail pass',
+  'smtp pass',
+  'ftp pass',
+  'ssh pass',
+  'wifi pass',
+  'proxy pass',
+  // OTP / 2FA / MFA / verification codes
+  'one time',
+  'two fa',
+  'two factor',
+  'multi factor',
+  'auth code',
+  'verify code',
+  'verification code',
+  'security code',
+  'backup code',
+  'recovery code',
+  'access code',
+  'confirmation code',
+  'confirm code',
+  'sms code',
+  'login code',
+  // Payment cards
+  'credit card',
+  'debit card',
+  'payment card',
+  'card number',
+  'card num',
+  'card no',
+  'card exp',
+  'card expiry',
+  'card expiration',
+  'card code',
+  'card sec',
+  'cc number',
+  'cc num',
+  'cc no',
+  'cc exp',
+  'cc expiry',
+  'cc expiration',
+  'cc csc',
+  'cc cvv',
+  'cc cvc',
+  'cc code',
+  'cc sec',
+  // API / secret / auth keys
+  'api key',
+  'api keys',
+  'api 키',
+  'access key',
+  'access keys',
+  'secret key',
+  'secret keys',
+  'private key',
+  'private keys',
+  'auth key',
+  'signing key',
+  'encryption key',
+  'master key',
+  'recovery key',
+  'session key',
+  'client key',
+  'ssh key',
+  'pgp key',
+  'gpg key',
+  'license key',
+  'bearer key',
+  // National ID / SSN / passport
+  'social security',
+  'resident registration',
+  'national id',
+  'passport number',
+  'passport num',
+  'passport no',
+  'jumin no',
+  'jumin num',
+  'jumin number',
+]);
+
+// Matches the token immediately following '2' for 2fa / 2factor / 2facode / 2fatoken without false positives like 2faq.
+const TWO_FA_FOLLOW_RE = /^fa(?:ctor|code|token|input|field|pin|otp|key|secret|verify|auth|num|number)?$/;
+
+// Matches unambiguous all-lowercase unsplit compound tokens (e.g. confirmpassword, userpin, pincode,
+// apikey, clientsecret, cardnumber, cccsc, userssn) while rejecting shipping/spinner/opinion/pinned/pinboard/
+// footprint/hotpot/formfactor/secretary/classname.
+const SENSITIVE_COMPOUND_TOKEN_RE = /(?:password|passwd|passcode|passphrase|pwd|verification|onetime|authcode|verifycode|securitycode|backupcode|recoverycode|accesscode|confirmationcode|creditcard|debitcard|cardnumber|ccnumber|cccsc|cccvv|cccvc|ccexp|socialsecurity|residentregistration|jumin|apikey|accesskey|secretkey|privatekey|signingkey|encryptionkey|masterkey|recoverykey|sessionkey|sshkey|pgpkey|gpgkey|licensekey|authkey|clientkey|twofactor|multifactor|token)|^(?:pin(?:code|num|number|no|digit|digits|input|field|pad|entry|val|value|check|verify|confirm|reset|change|auth|login|pass|pw|pwd)|(?:user|card|atm|bank|sim|pay|payment|wallet|device|screen|lock|unlock|login|auth|security|account|member|new|old|cur|current|confirm|retype|verify|enter|input|my|secret|pass|easy|simple|transfer|withdraw|debit|credit|checkout)pin|(?:otp|totp|hotp)(?:code|num|number|no|digit|digits|input|field|val|value|check|verify|confirm|token|key|secret|pass|pin|auth|login)|(?:user|email|mail|sms|phone|mobile|login|auth|verify|confirm|enter|input|my|one|app|bank|pay|payment|card|security|mfa)(?:otp|totp|hotp)|mfa(?:code|num|number|input|field|token|key|secret|verify|confirm|auth|login|pin|otp)|(?:user|login|auth|verify|enter|input|my|account|security)mfa|(?:credit|debit|payment|pay|bank|user|my)?cardno|(?:card|cc|credit|debit|payment|pay|bank|user|my|sec|security)?(?:cvv|cvc|csc)(?:code|num|number|no|input|field|val|value)?|(?:user|my|tax|employee|applicant|member|customer|patient|spouse|primary|secondary|last)?ssn(?:num|number|no|code|id|input|field|last|digits|digit|part|prefix|suffix|confirm|verify)?|[a-z]*secrets?|secret(?:key|keys|code|codes|token|tokens|val|value|word|phrase|question|answer|input|field|id|num|number|pin|pass|pwd))$/;
+
+// Korean sensitive field descriptors (allows optional whitespace; avoids '암호화' encryption labels and '핀 고정'/'핀보드').
+const SENSITIVE_KO_FIELD_RE = /비밀\s*번호|패스워드|암호(?!화)|인증\s*(?:코드|번호)|보안\s*(?:코드|번호)|주민\s*(?:등록\s*)?번호|외국인\s*등록\s*번호|신용\s*카드|카드\s*번호|핀\s*(?:번호|코드)|(?:결제|간편|카드|계좌|출금|이체)\s*핀|일회용\s*(?:번호|코드|비밀\s*번호|암호|패스워드)|여권\s*번호/u;
 
 const SENSITIVE_AUTOCOMPLETE_RE = /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i;
 
@@ -774,7 +944,54 @@ export function buildJsErrorEventData({
 }
 
 /**
- * Classifies whether a DOM input/element is sensitive (password, OTP, auth code, etc.).
+ * 임시 이름 (Lane TLPIN): splits a DOM field identifier/label into lowercase tokens along
+ * camelCase/acronym, underscore, hyphen/punctuation, digit, and ASCII/non-ASCII script boundaries.
+ */
+export function tokenizeFieldIdentifier(raw) {
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  let text = trimmed.length > SENSITIVE_FIELD_MAX_CHARS
+    ? trimmed.slice(0, SENSITIVE_FIELD_MAX_CHARS)
+    : trimmed;
+  try {
+    text = text.normalize('NFKC');
+  } catch {}
+  text = text
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Za-z])(\d)/g, '$1 $2')
+    .replace(/(\d)([A-Za-z])/g, '$1 $2')
+    .replace(/([A-Za-z0-9])([^\x00-\x7F])/g, '$1 $2')
+    .replace(/([^\x00-\x7F])([A-Za-z0-9])/g, '$1 $2')
+    .toLowerCase();
+  return text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+function isSensitiveFieldText(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const bounded = trimmed.length > SENSITIVE_FIELD_MAX_CHARS
+    ? trimmed.slice(0, SENSITIVE_FIELD_MAX_CHARS)
+    : trimmed;
+  if (SENSITIVE_KO_FIELD_RE.test(bounded)) return true;
+  const tokens = tokenizeFieldIdentifier(bounded);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (SENSITIVE_EXACT_TOKENS.has(tok)) return true;
+    if (SENSITIVE_COMPOUND_TOKEN_RE.test(tok)) return true;
+    if (i + 1 < tokens.length) {
+      const next = tokens[i + 1];
+      if (tok === '2' && TWO_FA_FOLLOW_RE.test(next)) return true;
+      if (SENSITIVE_TOKEN_PAIRS.has(`${tok} ${next}`)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies whether a DOM input/element is sensitive (password, OTP, PIN, payment card, SSN/주민번호, API key, etc.).
  */
 export function isSensitiveElementInfo(info = {}) {
   if (!info || typeof info !== 'object') return false;
@@ -783,8 +1000,19 @@ export function isSensitiveElementInfo(info = {}) {
   if (info.sensitiveAttr === true || info.privateAttr === true) return true;
   const autocomplete = String(info.autocomplete || '').toLowerCase();
   if (SENSITIVE_AUTOCOMPLETE_RE.test(autocomplete)) return true;
-  const combined = [info.name, info.id, info.ariaLabel, info.placeholder, info.label].filter(Boolean).join(' ');
-  return SENSITIVE_FIELD_RE.test(combined);
+  const fields = [
+    info.autocomplete,
+    info.name,
+    info.id,
+    info.ariaLabel,
+    info['aria-label'],
+    info.placeholder,
+    info.label,
+  ];
+  for (const field of fields) {
+    if (isSensitiveFieldText(field)) return true;
+  }
+  return false;
 }
 
 /**
