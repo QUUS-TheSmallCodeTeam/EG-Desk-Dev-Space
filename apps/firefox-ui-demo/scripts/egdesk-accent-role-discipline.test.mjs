@@ -625,6 +625,9 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
       const rootCs = getComputedStyle(document.documentElement);
       const qRect = document.querySelector('.egd-memo-ask-question').getBoundingClientRect();
       const bRect = document.querySelector('button.egd-memo-ask-send').getBoundingClientRect();
+      const askRow = document.querySelector('.egd-memo-ask');
+      const rowRect = askRow.getBoundingClientRect();
+      const rowCs = getComputedStyle(askRow);
       return {
         primary: rootCs.getPropertyValue('--egd-primary').trim(),
         primaryContainer: rootCs.getPropertyValue('--egd-primary-container').trim(),
@@ -640,6 +643,12 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
           ellipsis: cs('button.egd-memo-ask-send').textOverflow,
           transition: cs('button.egd-memo-ask-send').transitionDuration,
           width: bRect.width,
+          right: bRect.right,
+          maxWidth: cs('button.egd-memo-ask-send').maxWidth,
+        },
+        memoRow: {
+          width: rowRect.width,
+          contentRight: rowRect.right - parseFloat(rowCs.paddingRight) - parseFloat(rowCs.borderRightWidth),
         },
         memoQuestionWidth: qRect.width,
         memoOpenFg: cs('button.egd-memo-ask-open').color,
@@ -678,7 +687,38 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
     assert.equal(onSnap.memoBtn.overflow, 'hidden');
     assert.equal(onSnap.memoBtn.ellipsis, 'ellipsis');
     assert.ok(onSnap.memoQuestionWidth >= 84, `${theme} memo question input stays readable (${onSnap.memoQuestionWidth}px)`);
-    assert.ok(onSnap.memoBtn.width <= 150, `${theme} long memo ask button is bounded (${onSnap.memoBtn.width}px)`);
+    // The 150px cap (this lane's 48% rule of the flag) is replaced on purpose: 258b61e3 wraps the ask row so the send button never clips off
+    // the right edge, 050b4eb1 lifts its max-width to 100% and 31ec6ebc makes that win over this flag's rule. The bound is now the row: with the
+    // flag on the cap is 100% (not the flag's 48%), the button is never wider than its row nor past its right edge, and (above) the question
+    // input stays readable, now on a line of its own.
+    assert.equal(onSnap.memoBtn.maxWidth, '100%', `${theme} memo ask button is capped by its row, not by the flag's 48%`);
+    assert.ok(onSnap.memoBtn.width <= onSnap.memoRow.width, `${theme} memo ask button is no wider than its row (${onSnap.memoBtn.width}px of ${onSnap.memoRow.width}px)`);
+    assert.ok(onSnap.memoBtn.right <= onSnap.memoRow.contentRight + 0.01, `${theme} memo ask button does not run past the right edge of its row (${onSnap.memoBtn.right}px, edge ${onSnap.memoRow.contentRight}px)`);
+    // A label far longer than the card, to make the bound bite: it is cut with an ellipsis inside the row, the button stays inside the row's
+    // right edge, and the question input is still readable.
+    const longSnap = await run(`(() => {
+      const btn = document.querySelector('button.egd-memo-ask-send');
+      const label = btn.textContent;
+      btn.textContent = label.repeat(4);
+      const askRow = document.querySelector('.egd-memo-ask');
+      const rowCs = getComputedStyle(askRow);
+      const rect = btn.getBoundingClientRect();
+      const rowRect = askRow.getBoundingClientRect();
+      const out = {
+        width: rect.width,
+        right: rect.right,
+        rowWidth: rowRect.width,
+        rowContentRight: rowRect.right - parseFloat(rowCs.paddingRight) - parseFloat(rowCs.borderRightWidth),
+        cut: btn.scrollWidth > btn.clientWidth,
+        questionWidth: document.querySelector('.egd-memo-ask-question').getBoundingClientRect().width,
+      };
+      btn.textContent = label;
+      return out;
+    })()`);
+    assert.ok(longSnap.width <= longSnap.rowWidth, `${theme} a very long memo ask label stays within its row (${longSnap.width}px of ${longSnap.rowWidth}px)`);
+    assert.ok(longSnap.right <= longSnap.rowContentRight + 0.01, `${theme} a very long memo ask label does not run past the right edge (${longSnap.right}px, edge ${longSnap.rowContentRight}px)`);
+    assert.equal(longSnap.cut, true, `${theme} a very long memo ask label is cut inside the button, not spilled`);
+    assert.ok(longSnap.questionWidth >= 84, `${theme} memo question input stays readable beside a very long label (${longSnap.questionWidth}px)`);
 
     // Hover over a non-active search result row: pointer hover must use neutral --egd-hover, not --egd-primary wash
     const [hx, hy] = await run(`(() => { const r = document.querySelector('#res-hover').getBoundingClientRect(); return [r.left + 8, r.top + r.height / 2]; })()`);

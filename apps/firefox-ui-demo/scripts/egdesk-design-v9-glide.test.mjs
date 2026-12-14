@@ -258,10 +258,33 @@ test('off-identity: without the section and the three call lines the touched fun
       : withoutPhysics(body);
     assert.equal(normalized, cutOf(baseJs, start, endMark), name);
   }
+  // applyPersistentEntityGeometry is not this lane's, but its z-index write was changed on purpose after the base commit: 05a13bdb ("prevent
+  // z-index:0 overwrite on restored memos"; the `zIndex > 0` guard is also pinned by egdesk-canvas-hardening-ime-multiboard.test.mjs) writes only
+  // a positive z-index, and de4c659a ("preserve positive zIndex round-trip") then writes the saved number as it is, without a floor.
+  // The function is still compared with the base byte for byte: that one block is put back to the base block first (asserted present),
+  // the same way as the physics line above. Any other change to the function still fails here.
+  const ZINDEX_GUARDED = "    if (Number.isFinite(geometry.zIndex) && geometry.zIndex > 0) {\n      const z = Math.round(geometry.zIndex);\n      entity.style.zIndex = String(z);\n      cardZ = Math.max(cardZ, z);\n    }\n";
+  const ZINDEX_BASE = "    if (Number.isFinite(geometry.zIndex)) {\n      entity.style.zIndex = String(Math.round(geometry.zIndex));\n      cardZ = Math.max(cardZ, Math.round(geometry.zIndex));\n    }\n";
+  const withBaseZIndex = body => {
+    assert.ok(body.includes(ZINDEX_GUARDED), 'the z-index write is the guarded one (05a13bdb, de4c659a)');
+    return body.replace(ZINDEX_GUARDED, ZINDEX_BASE);
+  };
+  // applyGestureSnap's range also carries two edits of this round's P3 marquee lane (52a0a9a9, merged as 3dcbbdb8; its brief: cards picked by the
+  // marquee carry on into a real multi-selection, moved as a group): the seeds of a move are the selected cards (moveSeeds), and a pending
+  // observer record is applied once before the gesture ends. Both are put back to the base text by their exact text (asserted present); the
+  // rest of the range stays the base's, byte for byte.
+  const GESTURE_SEEDS = "      const moveSeeds = mode === 'move'\n        ? (canvasMarquee?.resolveMoveSeedIds\n          ? canvasMarquee.resolveMoveSeedIds(card, selectedCards().map(node => node.id))\n          : (card.classList?.contains?.('egd-entity-selected') ? Array.from(new Set([card.id, ...selectedCards().map(node => node.id)])) : [card.id]))\n        : [card.id];\n      const memberIds = mode === 'move' ? CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, moveSeeds) : [card.id];\n";
+  const GESTURE_SEEDS_BASE = "      const memberIds = mode === 'move' ? CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id]) : [card.id];\n";
+  const GESTURE_FLUSH = "      if (gestureObserver.takeRecords?.().length) applyGestureSnap();\n";
+  const withBaseGesture = body => {
+    assert.ok(body.includes(GESTURE_SEEDS) && body.includes(GESTURE_FLUSH), 'the marquee lane edits of the gesture are there (52a0a9a9)');
+    return body.replace(GESTURE_SEEDS, GESTURE_SEEDS_BASE).replace(GESTURE_FLUSH, '');
+  };
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
     const body = cutOf(js, start, endMark);
-    assert.equal(start.includes('applyGestureSnap') ? withoutPhysics(body) : body, cutOf(baseJs, start, endMark), start);
+    const normalized = start.includes('applyGestureSnap') ? withBaseGesture(withoutPhysics(body)) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
+    assert.equal(normalized, cutOf(baseJs, start, endMark), start);
   }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.
   assert.ok(js.slice(0, jsFrom).endsWith('\n'));

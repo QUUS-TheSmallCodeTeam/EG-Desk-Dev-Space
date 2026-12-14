@@ -149,10 +149,21 @@ test('with the look off nothing applies: outside the marked block the files equa
   assert.equal(topics(css), topics(baseCss));
   // The lane wrote no script: the functions that build and mark the row are the base's.
   const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); assert.ok(from > 0, name); return src.slice(from, src.indexOf('\n  }\n', from)); };
+  // refreshBoardRegion was changed on purpose after the base commit, never by this lane: e578db6d ("resolve live Gecko Flow 42-43 board/frame
+  // overlap") adds the Entity Frame bounds to the rects the Board region wraps; 6f26041f ("board/frame nesting"), 05a13bdb and 0b018828 then left
+  // the title height as one named option (82 for a joint Board, else none), the value the base wrote inline. Both edits are put back to the
+  // base text by their exact text (asserted present once); the rest of the function and the five other functions stay the base's, byte for byte.
+  const ENTITY_FRAME_RECTS = "    if (state?.entityFrames?.getFrameForCard) {\n      const seenFrames = new Set();\n      for (const m of projection.members) {\n        const ef = state.entityFrames.getFrameForCard(m.viewId);\n        const fid = ef?.frameId || ef?.id;\n        if (fid && !seenFrames.has(fid) && ef.bounds) {\n          seenFrames.add(fid);\n          rects.push(ef.collapsed && ef.collapsedSize\n            ? { x: ef.bounds.x, y: ef.bounds.y, width: ef.collapsedSize.width, height: ef.collapsedSize.height }\n            : { x: ef.bounds.x, y: ef.bounds.y, width: ef.bounds.width, height: ef.bounds.height });\n        }\n      }\n    }\n";
+  const TITLE_HEIGHT_NAMED = "    const titleHeightOpt = projection.jointAccess && jointDesk?.structure.is(projection)\n      ? { titleHeight: 82 }\n      : {};\n    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset, ...titleHeightOpt });";
+  const TITLE_HEIGHT_INLINE = "    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });";
   for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) {
     let actual = fn(js, name);
     if (name === 'refreshBoardRegion') {
+      assert.equal(actual.split(ENTITY_FRAME_RECTS).length, 2, 'one Entity Frame block, as e578db6d wrote it');
+      assert.equal(actual.split(TITLE_HEIGHT_NAMED).length, 2, 'one named title height option (6f26041f, 05a13bdb, 0b018828)');
       actual = actual
+        .replace(ENTITY_FRAME_RECTS, '')
+        .replace(TITLE_HEIGHT_NAMED, TITLE_HEIGHT_INLINE)
         .replace("el('span', { class: 'egd-board-region-current', hidden: true }, '현재 보드'),", "el('span', { class: 'egd-board-region-current', hidden: true }, '현재 Board'),")
         .replace("title: '보드 작업',", "title: 'Board 작업',")
         .replace("region.setAttribute('aria-label', `보드 ${projection.title}`);", "region.setAttribute('aria-label', `Board ${projection.title}`);")
