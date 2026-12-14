@@ -18,13 +18,23 @@ import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
 import { createAntigravityPermissionBroker } from './antigravity-acp-translate.mjs'
 import { createClaudeEngineAdapter } from './claude-engine-adapter.mjs'
 import { buildClaudeArgs } from './claude-engine-transport.mjs'
+import { createClaudeSingleToolMcp, createCodexSingleToolController } from './egdesk-engine-single-mcp.mjs'
 import { createCodexEngineAdapter } from './codex-engine-adapter.mjs'
 
-const FAKE_BRIDGE_PORT = 39451 // 지정 가짜 브리지 포트 (라이브 39218 접근 금지)
+// 임시 이름: 고정 포트(39601) 대신 동적 포트. 듣는 서버가 없는 "닫힌 포트"를 잠깐 열었다 닫아 얻는다(라이브 39218 접근 금지).
+const FAKE_BRIDGE_PORT = await new Promise((resolve, reject) => {
+  const probe = createServer()
+  probe.once('error', reject)
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = probe.address()
+    probe.close(() => resolve(port))
+  })
+})
 
-async function startFakeBridge(port = FAKE_BRIDGE_PORT) {
+async function startFakeBridge(port = 0) {
   const server = createServer((req, res) => {
-    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+    const boundPort = server.address()?.port || port || FAKE_BRIDGE_PORT
+    const url = new URL(req.url, `http://127.0.0.1:${boundPort}`)
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify(body))
@@ -58,6 +68,8 @@ async function startFakeBridge(port = FAKE_BRIDGE_PORT) {
           desk: { activeCardId: 'card-a', selectedCardIds: ['card-a'] },
           cards: [
             { id: 'card-a', type: 'memo', boardId: 'board-a', title: '방 A 메모', text: '방 A 내용' },
+            // R2-B1: 데스크 상태는 모든 보드의 카드를 담는다. 다른 방(board-b)의 카드가 지침에 새면 안 된다.
+            { id: 'card-b', type: 'memo', boardId: 'board-b', title: '방 B 비밀 메모', text: '다른 방 B 전용 내용' },
           ],
         },
       })
@@ -78,8 +90,9 @@ async function startFakeBridge(port = FAKE_BRIDGE_PORT) {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', resolve)
   })
+  const actualPort = server.address().port
   return {
-    port,
+    port: actualPort,
     close: () => new Promise(resolve => server.close(resolve)),
   }
 }
@@ -330,7 +343,7 @@ test('P5b Antigravity: flag OFF matches legacy byte-for-byte; flag ON injects 1 
 })
 
 test('P5b Claude: flag OFF matches legacy byte-for-byte; flag ON injects 1 tool "egdesk", enforces order, preserves room/board scope via runtime', async t => {
-  const bridge = await startFakeBridge(FAKE_BRIDGE_PORT)
+  const bridge = await startFakeBridge(0)
   t.after(() => bridge.close())
 
   const THREAD_TOOLS = [
@@ -367,7 +380,7 @@ test('P5b Claude: flag OFF matches legacy byte-for-byte; flag ON injects 1 tool 
       platform: process.platform,
       resolveExecutable: () => '/usr/local/bin/claude',
       singleToolMcp,
-      bridgePort: FAKE_BRIDGE_PORT,
+      bridgePort: bridge.port,
       collectContextUsage: false,
       createTransport: opts => {
         captured.transportOpts = opts
@@ -462,10 +475,19 @@ test('P5b Claude: flag OFF matches legacy byte-for-byte; flag ON injects 1 tool 
     },
     { requestId: 'req-guide' },
   )
-  const guideBody = JSON.parse(guideCall.write.response.response.mcp_response.result.content[0].text)
+  const guideText = guideCall.write.response.response.mcp_response.result.content[0].text
+  const guideBody = JSON.parse(guideText)
   assert.equal(guideBody.mode, 'guidance')
   assert.equal(guideBody.context.board.id, 'board-a')
   assert.deepEqual(guideBody.actions.map(a => a.action), ['egdesk_list_context', 'egdesk_read_source'])
+
+  // R2-B1: 방 범위. 브리지 데스크 상태에는 다른 방(board-b)의 카드도 있지만(아래 확인) 지침에는 이 방(board-a) 카드만 실린다.
+  const bridgeDesk = await (await fetch(`http://127.0.0.1:${bridge.port}/v1/desk/current`)).json()
+  assert.ok(bridgeDesk.state.cards.some(c => c.id === 'card-b' && c.title === '방 B 비밀 메모'), '픽스처에 다른 방 카드가 있어야 아래 부정 단언이 의미가 있다')
+  assert.deepEqual(guideBody.context.visibleCards.map(c => c.cardId), ['card-a'])
+  assert.equal(guideText.includes('방 B 비밀 메모'), false)
+  assert.equal(guideText.includes('다른 방 B 전용 내용'), false)
+  assert.equal(guideText.includes('card-b'), false)
 
   // Unauthorized action rejected with ZERO runtime serverRequest
   const unauthCall = await hOn.captured.controlHandlers.mcp_message(
@@ -514,7 +536,7 @@ test('P5b Claude: flag OFF matches legacy byte-for-byte; flag ON injects 1 tool 
 })
 
 test('P5b Codex: flag OFF matches legacy byte-for-byte; flag ON injects 1 dynamicTool "egdesk", enforces order, delegates scoped actions to runtime', async t => {
-  const bridge = await startFakeBridge(FAKE_BRIDGE_PORT)
+  const bridge = await startFakeBridge(0)
   t.after(() => bridge.close())
 
   const CODEX_TOOLS = [
@@ -551,7 +573,7 @@ test('P5b Codex: flag OFF matches legacy byte-for-byte; flag ON injects 1 dynami
         responses.push({ rpcId, result, error })
       },
       singleToolMcp,
-      bridgePort: FAKE_BRIDGE_PORT,
+      bridgePort: bridge.port,
     })
     adapter.subscribe({
       serverRequest: (_eid, msg) => deliveredServerRequests.push(msg),
@@ -601,10 +623,19 @@ test('P5b Codex: flag OFF matches legacy byte-for-byte; flag ON injects 1 dynami
   })
   await waitForCount(cOn.responses, 2)
   assert.equal(cOn.responses[1].result.success, true)
-  const guideBody = JSON.parse(cOn.responses[1].result.contentItems[0].text)
+  const guideText = cOn.responses[1].result.contentItems[0].text
+  const guideBody = JSON.parse(guideText)
   assert.equal(guideBody.mode, 'guidance')
   assert.equal(guideBody.context.board.id, 'board-a')
   assert.deepEqual(guideBody.actions.map(a => a.action), ['egdesk_list_context', 'egdesk_read_source'])
+
+  // R2-B1: 방 범위. 브리지 데스크 상태에는 다른 방(board-b)의 카드도 있지만(아래 확인) 지침에는 이 방(board-a) 카드만 실린다.
+  const bridgeDesk = await (await fetch(`http://127.0.0.1:${bridge.port}/v1/desk/current`)).json()
+  assert.ok(bridgeDesk.state.cards.some(c => c.id === 'card-b' && c.title === '방 B 비밀 메모'), '픽스처에 다른 방 카드가 있어야 아래 부정 단언이 의미가 있다')
+  assert.deepEqual(guideBody.context.visibleCards.map(c => c.cardId), ['card-a'])
+  assert.equal(guideText.includes('방 B 비밀 메모'), false)
+  assert.equal(guideText.includes('다른 방 B 전용 내용'), false)
+  assert.equal(guideText.includes('card-b'), false)
 
   // Unauthorized action rejected directly without reaching runtime
   cOn.adapter.serverRequest({
@@ -626,4 +657,192 @@ test('P5b Codex: flag OFF matches legacy byte-for-byte; flag ON injects 1 dynami
   await waitForCount(cOn.deliveredServerRequests, 1)
   assert.equal(cOn.deliveredServerRequests[0].params.tool, 'egdesk_read_source')
   assert.deepEqual(cOn.deliveredServerRequests[0].params.arguments, { sourceId: 'card-b' })
+})
+
+test('P5S Antigravity single-tool: requires sessionToken, isolates guided per session, masks auth card & sanitizes titles', async t => {
+  const deskStore = {
+    current: () => ({
+      generation: 1,
+      state: {
+        activeBoardId: 'board-a',
+        cards: [
+          { id: 'card-secret', type: 'memo', boardId: 'board-a', title: '메모 password=LeakMe99 010-2222-3333', text: 'ok' },
+          {
+            id: 'card-auth-1',
+            type: 'browser',
+            boardId: 'board-a',
+            title: 'Google Login',
+            runtimeState: { uri: 'https://accounts.google.com/signin', visibleText: ['NEVER_EXPOSE'] },
+          },
+        ],
+      },
+    }),
+  }
+  const cwd = os.tmpdir()
+  const rec = []
+  const reg = new EngineRegistry({ defaultEngineId: 'antigravity' })
+  const wiring = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' },
+    engineRegistry: reg,
+    publicEngines: () => reg.publicEngines(),
+    sendJson: () => {},
+    defaultCwd: cwd,
+    probe: async () => ({
+      installed: true,
+      version: '1.5.24',
+      versionStatus: 'supported',
+      auth: { status: 'signedIn', method: 'google', label: 'Google Antigravity', account: null, planType: null },
+      models: [{ id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon', isDefault: true, supportedEfforts: [], defaultEffort: null }],
+    }),
+    getDeskStore: () => deskStore,
+    singleToolMcp: true,
+    bridgePort: FAKE_BRIDGE_PORT,
+    adapterOptions: {
+      resolveExecutable: () => process.execPath,
+      clientOptions: { spawnImpl: makeStubAcpSpawn(rec) },
+    },
+  })
+  t.after(() => wiring.dispose())
+  await wiring.refresh({ force: true })
+
+  // Start two separate ACP sessions
+  await wiring.engine.startThread({ cwd, boardId: 'board-a', clientThreadId: 'room-a-1' })
+  await wiring.engine.startThread({ cwd, boardId: 'board-a', clientThreadId: 'room-a-2' })
+  const spec1 = rec[0].mcpServers[0]
+  const spec2 = rec[1].mcpServers[0]
+
+  // Guide session 1
+  const guide1 = await postMcpHttp(spec1, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'egdesk', arguments: {} },
+  })
+  const guide1Text = guide1.result.content[0].text
+  assert.doesNotMatch(guide1Text, /Google Login/)
+  assert.doesNotMatch(guide1Text, /LeakMe99/)
+  assert.doesNotMatch(guide1Text, /010-2222-3333/)
+  const guide1Body = JSON.parse(guide1Text)
+  const authCard = guide1Body.context.visibleCards.find(c => c.cardId === 'card-auth-1')
+  assert.equal(authCard?.opaque, true)
+  assert.equal(authCard?.title, '')
+
+  // Session 1 action WITHOUT sessionToken must be rejected
+  const noTok = await postMcpHttp(spec1, {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'egdesk', arguments: { action: 'egdesk_list_cards', args: {} } },
+  })
+  assert.equal(noTok.result.isError, true)
+  assert.equal(JSON.parse(noTok.result.content[0].text).error.code, 'SESSION_TOKEN_REQUIRED')
+
+  // Session 2 MUST NOT be guided by session 1 (per-session guided isolation)
+  const s2Pre = await postMcpHttp(spec2, {
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'egdesk', arguments: { action: 'egdesk_list_cards', args: {}, sessionToken: guide1Body.sessionToken } },
+  })
+  assert.equal(s2Pre.result.isError, true)
+  assert.equal(JSON.parse(s2Pre.result.content[0].text).error.code, 'GUIDANCE_REQUIRED')
+})
+
+test('P5T R2-L7: Codex and Claude single tool refuse every action without the issued sessionToken (nothing reaches the runtime) and turn results over the output limit into a tool error', async t => {
+  const bridge = await startFakeBridge(0)
+  t.after(() => bridge.close())
+  const TOOLS = [{
+    type: 'function',
+    name: 'egdesk_list_context',
+    description: 'List room-scoped context sources',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+  }]
+  const action = { action: 'egdesk_list_context', args: {} }
+  const wait = async (isDone) => {
+    for (let i = 0; i < 300 && !isDone(); i++) await new Promise(r => setTimeout(r, 10))
+  }
+
+  // ---- Codex (dynamicTools controller) ----
+  const responses = []
+  const delivered = []
+  const makeController = outputLimitTokens => createCodexSingleToolController({
+    respond: (id, result) => responses.push({ id, result }),
+    bridgePort: bridge.port,
+    env: {},
+    ...(outputLimitTokens ? { outputLimitTokens } : {}),
+  })
+  const send = async (controller, threadId, rpcId, args) => {
+    const r0 = responses.length
+    const d0 = delivered.length
+    controller.interceptServerRequest(
+      { id: rpcId, method: 'item/tool/call', params: { threadId, turnId: 'turn-1', callId: rpcId, tool: 'egdesk', arguments: args } },
+      undefined,
+      msg => delivered.push(msg),
+    )
+    await wait(() => responses.length > r0 || delivered.length > d0)
+    return { response: responses.length > r0 ? responses.at(-1).result : null, deliveredNow: delivered.length - d0 }
+  }
+  const controller = makeController()
+  t.after(() => controller.dispose())
+  assert.equal(controller.bindThread('thr-l7', controller.wrapThreadParams({ dynamicTools: TOOLS }).originalTools), true)
+
+  const guide = await send(controller, 'thr-l7', 'l7-1', {})
+  assert.equal(guide.response.success, true)
+  const guideBody = JSON.parse(guide.response.contentItems[0].text)
+  assert.equal(typeof guideBody.sessionToken, 'string')
+
+  const missing = await send(controller, 'thr-l7', 'l7-2', action)
+  assert.equal(missing.response.success, false)
+  assert.equal(JSON.parse(missing.response.contentItems[0].text).error.code, 'SESSION_TOKEN_REQUIRED')
+  assert.equal(missing.deliveredNow, 0)
+  const blank = await send(controller, 'thr-l7', 'l7-3', { ...action, sessionToken: '   ' })
+  assert.equal(JSON.parse(blank.response.contentItems[0].text).error.code, 'SESSION_TOKEN_REQUIRED')
+  assert.equal(blank.deliveredNow, 0)
+  const foreign = await send(controller, 'thr-l7', 'l7-4', { ...action, sessionToken: `egd-sess-${'f'.repeat(32)}` })
+  assert.equal(JSON.parse(foreign.response.contentItems[0].text).error.code, 'INVALID_SESSION_TOKEN')
+  assert.equal(foreign.deliveredNow, 0)
+  const accepted = await send(controller, 'thr-l7', 'l7-5', { ...action, sessionToken: guideBody.sessionToken })
+  assert.equal(accepted.response, null)
+  assert.equal(accepted.deliveredNow, 1)
+  assert.equal(delivered.at(-1).params.tool, 'egdesk_list_context')
+
+  // 결과 크기 상한: 한도를 아주 작게 주면 지침 결과는 잘리지 않고 도구 오류가 된다(Claude 경로와 같은 검사).
+  const small = makeController(800)
+  t.after(() => small.dispose())
+  assert.equal(small.bindThread('thr-l7-small', small.wrapThreadParams({ dynamicTools: TOOLS }).originalTools), true)
+  const limited = await send(small, 'thr-l7-small', 'l7-6', {})
+  assert.equal(limited.response.success, false)
+  assert.equal(JSON.parse(limited.response.contentItems[0].text).error.code, 'EGDESK_TOOL_OUTPUT_LIMIT')
+
+  // ---- Claude (sdk MCP server) ----
+  const mcp = createClaudeSingleToolMcp({ threadId: 'thr-l7-claude', tools: TOOLS, bridgePort: bridge.port, env: {} })
+  let rpcId = 0
+  const claudeCall = async args => {
+    const reply = await mcp.handle({
+      type: 'control_request',
+      request_id: `req-l7-${++rpcId}`,
+      request: {
+        subtype: 'mcp_message',
+        server_name: 'egdesk',
+        message: { jsonrpc: '2.0', id: rpcId, method: 'tools/call', params: { name: 'egdesk', arguments: args } },
+      },
+    })
+    return reply
+  }
+  const claudeGuide = await claudeCall({})
+  const claudeBody = JSON.parse(claudeGuide.write.response.response.mcp_response.result.content[0].text)
+  assert.equal(typeof claudeBody.sessionToken, 'string')
+  for (const [label, args, code] of [
+    ['missing', action, 'SESSION_TOKEN_REQUIRED'],
+    ['blank', { ...action, sessionToken: ' ' }, 'SESSION_TOKEN_REQUIRED'],
+    ['foreign', { ...action, sessionToken: `egd-sess-${'0'.repeat(32)}` }, 'INVALID_SESSION_TOKEN'],
+  ]) {
+    const reply = await claudeCall(args)
+    assert.equal(reply.serverRequest, undefined, `${label}: nothing may reach the runtime`)
+    const result = reply.write.response.response.mcp_response.result
+    assert.equal(result.isError, true, label)
+    assert.equal(JSON.parse(result.content[0].text).error.code, code, label)
+  }
+  const claudeAccepted = await claudeCall({ ...action, sessionToken: claudeBody.sessionToken })
+  assert.equal(claudeAccepted.serverRequest.params.tool, 'egdesk_list_context')
 })
