@@ -1934,7 +1934,12 @@ export function createCardChromeLayerController({
       && Math.abs(parsedTransform.panY - camera.pan.y) < 0.01
       && Math.abs(parsedTransform.zoom - camera.zoom) < 0.0005,
     );
-    const canCacheWorld = transformMatchesCamera && camera.zoom >= 0.05;
+    // 임시 이름 (Lane R6M1FIX, R6 M1): 0.05 미만 극저배율(보드 전체 보기, 카드는 대부분 marker)도 월드 캐시와 빠른 경로를 쓴다.
+    // 예전에는 이 배율에서 빠른 경로가 꺼져 apply() 안 syncCameraNow 가 매 프레임 전체 카드를 getBoundingClientRect 로 다시 재었다.
+    // 저배율에서는 절대 허용치(0.0005)가 상대적으로 커지므로 transform 배율이 카메라 배율과 상대 0.1% 안에서 같을 때만 허용한다.
+    // 확대 쪽 정밀도는 tryFastProjectedRect 의 2배 규칙(zoom0 < 0.25)이 다시 재서 맞춘다.
+    const canCacheWorld = transformMatchesCamera && camera.zoom > 0
+      && (camera.zoom >= 0.05 || Math.abs(parsedTransform.zoom - camera.zoom) <= camera.zoom * 0.001);
     const useFastCamera = Boolean(fastCamera && cameraOnly && dirtyMetadataIds.size === 0 && canCacheWorld);
 
     const fullscreenState = state?.cardFullscreen || null;
@@ -1977,13 +1982,11 @@ export function createCardChromeLayerController({
     const viewportWidth = vpRect.width > 0 ? vpRect.width : curWinW;
     const viewportHeight = vpRect.height > 0 ? vpRect.height : curWinH;
 
+    // 임시 이름 (Lane R6M1FIX, R6 M1): 시맨틱 축약(outline·marker) 카드도 월드 사각형을 캐시한다. 이 단계에서도 바깥 상자는 월드 상자 그대로라
+    // (CSS: 감싼 상자와 z-index 는 그대로 두고 칠과 원래 자식만 숨김) 투영값이 실측과 같고, 단계가 바뀌면 서명(시맨틱 단계 포함)이 달라져 다시 잰다.
+    // 예전에는 이 카드들을 캐시하지 않아 줌 아웃 화면의 카메라 프레임마다 apply() 안에서 getBoundingClientRect 강제 레이아웃이 생겼다.
     const saveWorldRect = (card, screenRect) => {
       if (!canCacheWorld || !screenRect || !(screenRect.width > 0) || !(screenRect.height > 0)) return;
-      const sem = readCardSemanticLevel(card);
-      if (sem === 'outline' || sem === 'marker') {
-        worldRectCache.delete(card);
-        return;
-      }
       const z = camera.zoom;
       const invL = (screenRect.left - camera.pan.x) / z;
       const invT = (screenRect.top - camera.pan.y) / z;
