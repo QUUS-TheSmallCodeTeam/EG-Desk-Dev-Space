@@ -46,8 +46,12 @@ const KIND_TIER = Object.freeze({
   fullscreen: 'fullscreen', focus: 'fullscreen',
 });
 const PANEL_RANK = ESCAPE_ORDER.indexOf('panel');
+// 임시 이름: selection 계층(최하위 순위 — 메뉴·확인·패널·피크·집중/전체화면 뒤).
+// ESCAPE_ORDER 는 기존 UX-06 5단계 계약을 그대로 유지한다.
+const SELECTION_RANK = ESCAPE_ORDER.length;
 // Lower closes first. An unknown kind is a panel.
 export function escapeRank(kind) {
+  if (kind === 'selection') return SELECTION_RANK;
   const tier = typeof kind === 'string' && Object.hasOwn(KIND_TIER, kind) ? KIND_TIER[kind] : null;
   return tier ? ESCAPE_ORDER.indexOf(tier) : PANEL_RANK;
 }
@@ -74,6 +78,8 @@ export function escapeRoute({
   if (kind == null) return no('empty');
   if (defaultPrevented) return no('already-handled');
   if (repeat) return no('held');
+  // 임시 이름: 최하위 selection 층은 입력 칸·편집기 포커스(zone === 'field')에서 capture/bubble 모두 동작하지 않는다.
+  if (escapeRank(kind) >= ESCAPE_ORDER.length && zone === 'field') return no('field-owns-key');
   if (phase === 'capture') {
     if (zone === 'field') return no('field-first');
     if (inside) return no('layer-first');
