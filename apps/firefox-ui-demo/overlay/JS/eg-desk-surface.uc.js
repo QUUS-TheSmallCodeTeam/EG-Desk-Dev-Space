@@ -41633,7 +41633,8 @@
   };
 
   // 임시 이름: Lane P6b 녹화 중 HUD 원형 카메라 컨트롤러 연결
-  const recordingCameraController = typeof RecordingCamera?.createRecordingCameraController === 'function'
+  // 임시 이름: 잘라 쓰는 시험 하네스에는 모듈 위쪽 RecordingCamera 선언이 없으므로 typeof 로 먼저 확인
+  const recordingCameraController = typeof RecordingCamera !== 'undefined' && typeof RecordingCamera?.createRecordingCameraController === 'function'
     ? RecordingCamera.createRecordingCameraController({
       window,
       document,
@@ -56278,9 +56279,9 @@
   // the card's group by the same delta, and records the gesture for undo. The
   // math lives in EGDeskCanvasLayout.sys.mjs; this only measures and applies.
   function installCanvasPlacementOps(viewport, layer) {
+    const HEADER_SELECTOR = '.egd-card-header, .egd-chat-card-header';
     let canvasMarquee = null; // 임시 이름
     try { canvasMarquee = typeof ChromeUtils !== 'undefined' ? ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasMarquee.sys.mjs') : null; } catch {}
-    const HEADER_SELECTOR = '.egd-card-header, .egd-chat-card-header';
     const NO_DRAG_SELECTOR = 'input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar';
     const history = CanvasLayout.createLayoutHistory();
     state.canvasGroups = CanvasLayout.normalizeCanvasGroups(state.canvasGroups);
