@@ -149,8 +149,16 @@ export function createDeskCardScrollRailController({
   onWheelPassthrough = null,
   getChromeHost = null, // 임시 이름: Lane P1F-b screen-fixed chrome host slot
   computeChromeGeometry = null, // 임시 이름: Lane P1F-b screen-fixed rail geometry
+  // 임시 이름 (Lane P1F-d, R2-M2): look on/off. Every rail rule sits under :root.egd-design-virtual, so with the look off the rail
+  // would be an unstyled block in the canvas; it then never shows. null = no look gate (module-only tests).
+  isLookOn = null,
 } = {}) {
   if (!document || !layer) return null;
+
+  const lookOn = () => {
+    if (typeof isLookOn !== 'function') return true;
+    try { return isLookOn() === true; } catch { return false; }
+  };
 
   const rail = document.createElement('div');
   rail.id = 'egd-card-scroll-rail';
@@ -159,6 +167,9 @@ export function createDeskCardScrollRailController({
   rail.setAttribute('aria-label', '활성 카드 스크롤 조절');
   rail.dataset.testid = 'card-scroll-rail';
   rail.dataset.visible = '0';
+  // 임시 이름 (Lane P1F-d, R2-M2): hidden whenever the rail must not be seen, whatever the look (the UA [hidden] rule hides it
+  // even when no rail rule applies). With the look on, the rail rule's display wins over [hidden], so the look's fade stays.
+  rail.hidden = true;
 
   const btnUp = document.createElement('button');
   btnUp.type = 'button';
@@ -306,9 +317,16 @@ export function createDeskCardScrollRailController({
     return null;
   };
 
+  // 임시 이름 (Lane P1F-d, R2-M2): rail.hidden follows data-visible and the look.
+  const syncRailHidden = () => {
+    const show = rail.dataset.visible === '1' && lookOn();
+    if (rail.hidden !== !show) rail.hidden = !show;
+  };
+
   const hide = () => {
     ensureRailHost();
     rail.dataset.visible = '0';
+    syncRailHidden();
     rail.removeAttribute('data-card-id');
     detachScrollerListener();
   };
@@ -370,11 +388,13 @@ export function createDeskCardScrollRailController({
     lastMetrics = metrics || { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
     if (!boundCard || !lastMetrics.scrollable) {
       rail.dataset.visible = '0';
+      syncRailHidden();
       return;
     }
     if (!applyPosition(boundCard)) return;
     rail.dataset.cardId = boundCard.id || '';
     rail.dataset.visible = '1';
+    syncRailHidden();
     const trackH = track.clientHeight || Math.max(60, (parseFloat(rail.style.height) || 200) - 68);
     const computed = computeRailThumbMetrics({
       scrollTop: lastMetrics.scrollTop,
@@ -384,6 +404,7 @@ export function createDeskCardScrollRailController({
     });
     if (!computed.scrollable) {
       rail.dataset.visible = '0';
+      syncRailHidden();
       return;
     }
     thumb.style.height = `${computed.thumbHeight}px`;
@@ -420,6 +441,7 @@ export function createDeskCardScrollRailController({
 
   function cardEligibleForRail(card) {
     if (!isEnabled()) return false;
+    if (!lookOn()) return false; // 임시 이름 (Lane P1F-d, R2-M2)
     if (!card || !card.isConnected) return false;
     if (!card.classList?.contains?.('egd-canvas-card')) return false;
     if (card.classList.contains('egd-card-collapsed') || card.classList.contains('egd-card-minimized')) return false;
@@ -650,6 +672,18 @@ export function createDeskCardScrollRailController({
     else if (ev.key === 'End') { ev.preventDefault(); driveScroll('to', lastMetrics.maxScroll || 0); }
   });
 
+  // 임시 이름 (Lane P1F-d, R2-M2): the look can flip at any time (pref or bridge capability); follow the root class.
+  let lookObserver = null;
+  const MO = window?.MutationObserver || globalThis.MutationObserver;
+  if (typeof isLookOn === 'function' && typeof MO === 'function' && document.documentElement) {
+    try {
+      lookObserver = new MO(() => { syncRailHidden(); scheduleSync(); });
+      lookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch {
+      lookObserver = null;
+    }
+  }
+
   return {
     element: rail,
     sync: scheduleSync,
@@ -663,6 +697,7 @@ export function createDeskCardScrollRailController({
       stopBrowserPoll();
       detachCardObserver();
       detachScrollerListener();
+      try { lookObserver?.disconnect(); } catch {}
       try { rail.remove(); } catch {}
     },
   };

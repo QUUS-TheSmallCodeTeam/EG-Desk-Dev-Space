@@ -43351,7 +43351,8 @@
         ? cardChromeLayerModule.isCardChromeLayerCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLayer === true;
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
-      try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
+      // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
+      try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -55996,6 +55997,7 @@
           },
           getChromeHost: () => state.cardChromeOverlays?.getRailHost?.() || null, // 임시 이름: Lane P1F-b
           computeChromeGeometry: (card) => state.cardChromeOverlays?.computeRailGeometry?.(card) || null, // 임시 이름: Lane P1F-b
+          isLookOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // 임시 이름: Lane P1F-d (R2-M2): every rail rule is under the look; with it off the rail stays hidden
         });
       }
     } catch (err) {
@@ -56023,6 +56025,12 @@
           },
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
+          // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on; the module follows root class changes.
+          isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
+          onActiveChange: (active) => {
+            try { state.cardChromeOverlays?.setEnabled?.(active); } catch {}
+            try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
+          },
         });
       }
     } catch (err) {
@@ -56051,7 +56059,7 @@
           isCardFullscreen: (card) => (typeof isCardFullscreen === 'function' ? isCardFullscreen(card) : false),
           onRailHostChange: () => { try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {} },
           onSyncGeometry: () => { try { state.cardScrollRail?.syncGeometry?.(); } catch {} },
-          initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
+          initialEnabled: Boolean(state.cardChromeLayer?.isEnabled?.()), // Lane P1F-d (임시 이름, R2-H2): the layer's real state (capability && look)
         });
       }
     } catch (err) {

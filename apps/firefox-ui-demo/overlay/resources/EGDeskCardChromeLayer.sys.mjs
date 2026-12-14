@@ -28,6 +28,13 @@ export const CARD_CHROME_OFFSCREEN_MARGIN_PX = 64;
 export const CARD_CHROME_DRAG_HANDLE_SELECTOR = '.egd-card-chrome-grip, .egd-card-chrome-title, [data-chrome-drag="1"]';
 // 임시 이름: 크롬 레이어 켜짐에서 비활성화할 카드 안 옛 창 단추 목록
 export const LEGACY_CARD_CONTROL_SELECTOR = '.egd-card-dot, .egd-card-dot-close, .egd-card-dot-min, .egd-card-dot-max, .egd-desk-window-pin-side, [data-testid="window-pin-side-dock"], [data-testid="chat-move-to-panel"]';
+// 임시 이름 (Lane P1F-d, R2-H2): 크롬 층을 그리는 룩의 루트 class. 크롬 층 규칙은 모두 이 class 아래에만 있으므로, 이 class 가 없으면 층을 켜지 않는다.
+export const CARD_CHROME_LAYER_LOOK_CLASS = 'egd-design-virtual';
+// 임시 이름 (Lane P1F-d, R2-H1): 가려짐 잘라 내기 영역의 바깥 여유. 항목(카드 화면 사각형) 기준으로 옆·아래는 이만큼, 위는 바 높이(32px)+이만큼.
+// 크기 조절 손잡이(위 42px, 옆·아래 10px)와 초점 테두리를 모두 덮는다.
+export const CARD_CHROME_OCCLUSION_OUTSET_PX = 16;
+// 임시 이름 (Lane P1F-d, R2-H1): 항목에 남기는 가려짐 표시 속성(값 '0' | '1'). 화면 문구가 아니라 시험·진단용.
+export const CARD_CHROME_OCCLUDED_ATTR = 'data-chrome-occluded';
 
 export const CARD_CHROME_RESIZE_SPECS = Object.freeze([
   Object.freeze({ name: 'n', cls: 'egd-card-chrome-resize-n', edges: Object.freeze({ top: true }) }),
@@ -107,6 +114,135 @@ const CHROME_BUTTON_SPECS = Object.freeze([
     defaultLabel: '카드 닫기',
   }),
 ]);
+
+// 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 크롬 층 CSS 가 모두 :root.egd-design-virtual 아래라서 이 class 가 실제 기준이다.
+export function isCardChromeLookOn(doc) {
+  try {
+    return doc?.documentElement?.classList?.contains?.(CARD_CHROME_LAYER_LOOK_CLASS) === true;
+  } catch {
+    return false;
+  }
+}
+
+// 임시 이름 (Lane P1F-d, R2-H2): 크롬 층의 실제 켜짐 = 브리지 능력(capEnabled) && 룩 켜짐.
+export function resolveCardChromeLayerActive({ capEnabled = true, lookOn = true } = {}) {
+  return Boolean(capEnabled) && Boolean(lookOn);
+}
+
+function occlusionRound(value) {
+  return Math.round(value * 10) / 10;
+}
+
+// 임시 이름 (Lane P1F-d, R2-H1): 가리는 사각형들을 영역 안으로 자른 뒤, 서로 겹치지 않는 사각형으로 나눈다(세로 띠로 자르고 띠마다 y 구간을 합침).
+// 겹치지 않아야 evenodd 다각형의 구멍이 서로 상쇄되지 않는다. 좌표는 모두 같은 기준(항목 왼쪽 위)이다.
+export function computeChromeOcclusionHoles(region, rects) {
+  if (!region || !Array.isArray(rects) || rects.length === 0) return [];
+  const clipped = [];
+  for (const r of rects) {
+    if (!r) continue;
+    const left = Math.max(parseNum(r.left, NaN), region.left);
+    const top = Math.max(parseNum(r.top, NaN), region.top);
+    const right = Math.min(parseNum(r.right, NaN), region.right);
+    const bottom = Math.min(parseNum(r.bottom, NaN), region.bottom);
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) continue;
+    if (right - left < 0.5 || bottom - top < 0.5) continue;
+    clipped.push({ left, top, right, bottom });
+  }
+  if (clipped.length === 0) return [];
+  const xs = [...new Set(clipped.flatMap(r => [r.left, r.right]))].sort((a, b) => a - b);
+  const holes = [];
+  let prevSlab = null; // { intervals, rects }
+  for (let i = 0; i < xs.length - 1; i += 1) {
+    const x0 = xs[i];
+    const x1 = xs[i + 1];
+    if (x1 - x0 < 0.01) continue;
+    const spans = clipped
+      .filter(r => r.left <= x0 && r.right >= x1)
+      .map(r => [r.top, r.bottom])
+      .sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const [t, b] of spans) {
+      const last = merged[merged.length - 1];
+      if (last && t <= last[1]) last[1] = Math.max(last[1], b);
+      else merged.push([t, b]);
+    }
+    if (merged.length === 0) { prevSlab = null; continue; }
+    const sameAsPrev = prevSlab
+      && prevSlab.right === x0
+      && prevSlab.intervals.length === merged.length
+      && prevSlab.intervals.every((iv, k) => iv[0] === merged[k][0] && iv[1] === merged[k][1]);
+    if (sameAsPrev) {
+      for (const rect of prevSlab.rects) rect.right = x1;
+      prevSlab.right = x1;
+      continue;
+    }
+    const slabRects = merged.map(([t, b]) => ({ left: x0, top: t, right: x1, bottom: b }));
+    holes.push(...slabRects);
+    prevSlab = { intervals: merged, rects: slabRects, right: x1 };
+  }
+  return holes;
+}
+
+// 임시 이름 (Lane P1F-d, R2-H1): 영역 전체에서 구멍(가려진 부분)만 뺀 clip-path. 구멍이 없으면 빈 문자열.
+// 바깥 사각형을 돈 뒤, 매 구멍마다 시작점에서 다리를 놓아 구멍을 돌고 같은 다리로 돌아온다. 다리는 두 번 지나므로 evenodd 에서 상쇄된다.
+// clip-path 는 그림과 함께 클릭 판정도 자르므로, 가려진 부분의 바·손잡이는 보이지도 눌리지도 않는다.
+export function buildChromeOcclusionClipPath(region, holes) {
+  if (!region || !Array.isArray(holes) || holes.length === 0) return '';
+  const p = (x, y) => `${occlusionRound(x)}px ${occlusionRound(y)}px`;
+  const pts = [
+    p(region.left, region.top),
+    p(region.right, region.top),
+    p(region.right, region.bottom),
+    p(region.left, region.bottom),
+    p(region.left, region.top),
+  ];
+  for (const h of holes) {
+    pts.push(
+      p(h.left, h.top),
+      p(h.right, h.top),
+      p(h.right, h.bottom),
+      p(h.left, h.bottom),
+      p(h.left, h.top),
+      p(region.left, region.top),
+    );
+  }
+  return `polygon(evenodd, ${pts.join(', ')})`;
+}
+
+// 임시 이름 (Lane P1F-d, R2-H1): 쌓임 순서상 위에 있는 카드(z-index 가 크거나, 같으면 DOM 에서 뒤)에 가려지는 크롬 영역을 계산한다.
+// target/occluders: { screenRect, z, order }. 반환: { region, holes, clipPath, occluded } (region·holes 는 항목 왼쪽 위 기준).
+export function computeChromeOcclusion(target, occluders, { outset = CARD_CHROME_OCCLUSION_OUTSET_PX } = {}) {
+  const rect = target?.screenRect;
+  const empty = { region: null, holes: [], clipPath: '', occluded: false };
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return empty;
+  const region = {
+    left: -outset,
+    top: -(CARD_CHROME_BAR_HEIGHT_PX + outset),
+    // 좁은 바는 최소 32px 폭이라 카드보다 넓을 수 있다.
+    right: Math.max(rect.width, CARD_CHROME_BAR_HEIGHT_PX) + outset,
+    bottom: rect.height + outset,
+  };
+  const tz = parseNum(target.z, 0);
+  const torder = parseNum(target.order, -1);
+  const rel = [];
+  for (const o of occluders || []) {
+    if (!o || o === target || (o.card && o.card === target.card)) continue;
+    const oz = parseNum(o.z, 0);
+    const above = oz > tz || (oz === tz && parseNum(o.order, -1) > torder);
+    if (!above) continue;
+    const r = o.screenRect;
+    if (!r) continue;
+    rel.push({
+      left: r.left - rect.left,
+      top: r.top - rect.top,
+      right: r.left + r.width - rect.left,
+      bottom: r.top + r.height - rect.top,
+    });
+  }
+  const holes = computeChromeOcclusionHoles(region, rel);
+  if (holes.length === 0) return { region, holes, clipPath: '', occluded: false };
+  return { region, holes, clipPath: buildChromeOcclusionClipPath(region, holes), occluded: true };
+}
 
 export function isCardChromeLayerCapEnabled(bridgeState) {
   if (!bridgeState || typeof bridgeState !== 'object' || !bridgeState.capabilities || typeof bridgeState.capabilities !== 'object') {
@@ -461,6 +597,11 @@ export function createCardChromeLayerController({
   onGeometryMutated = null,
   createIcon = null,
   initialEnabled = true,
+  // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
+  // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
+  isLookOn = null,
+  // 임시 이름 (Lane P1F-d, R2-H2): 실제 켜짐이 바뀐 뒤 불린다(active: boolean). 화면 스크립트가 P1F-b 오버레이·레일을 같이 따라가게 할 때 쓴다.
+  onActiveChange = null,
 } = {}) {
   if (!doc || !viewport || !layer) return null;
 
@@ -485,6 +626,7 @@ export function createCardChromeLayerController({
   }
 
   let enabled = false;
+  let requested = false; // 임시 이름 (Lane P1F-d): setEnabled 로 요청된 값. 실제 켜짐(enabled)은 여기에 룩 켜짐을 더한 값.
   let everEnabled = false;
   let rafId = 0;
   let destroyed = false;
@@ -508,6 +650,45 @@ export function createCardChromeLayerController({
   };
 
   const MutationObserverCtor = win?.MutationObserver || (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
+
+  // 임시 이름 (Lane P1F-d, R2-H1): 가림 판정용 쌓임 값. 인라인 z-index 가 우선, 없으면 계산값, 그마저 없으면 0.
+  const readStackZ = (card) => {
+    const inline = parseInt(card?.style?.zIndex, 10);
+    if (Number.isFinite(inline)) return inline;
+    if (typeof win?.getComputedStyle === 'function') {
+      try {
+        const computed = parseInt(win.getComputedStyle(card)?.zIndex, 10);
+        if (Number.isFinite(computed)) return computed;
+      } catch {}
+    }
+    return 0;
+  };
+  // 임시 이름 (Lane P1F-d, R2-H1): 가리는 카드의 화면 사각형. 실제 DOM 에서는 그려진 상자(getBoundingClientRect)만 믿는다(display:none 은 0 크기라 빠짐).
+  const readOccluderScreenRect = (card, vpRect, camera) => {
+    if (typeof card?.getBoundingClientRect === 'function') {
+      try {
+        const r = card.getBoundingClientRect();
+        if (!r || !(r.width > 0) || !(r.height > 0) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
+        const left = r.left - parseNum(vpRect?.left, 0);
+        const top = r.top - parseNum(vpRect?.top, 0);
+        return { left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height };
+      } catch {
+        return null;
+      }
+    }
+    return computeCardScreenRect(card, vpRect, camera);
+  };
+  // 임시 이름 (Lane P1F-d, R2-H1): 보이지 않는 카드(visibility:hidden, opacity 0)는 가리지 않는다.
+  const isOccluderPainted = (card) => {
+    if (typeof win?.getComputedStyle !== 'function') return true;
+    try {
+      const st = win.getComputedStyle(card);
+      if (!st) return true;
+      if (st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+      if (st.opacity !== undefined && st.opacity !== '' && parseFloat(st.opacity) === 0) return false;
+    } catch {}
+    return true;
+  };
 
   const applyRootAttr = (active) => {
     const root = doc.documentElement;
@@ -840,13 +1021,16 @@ export function createCardChromeLayerController({
     }
   };
 
-  const collectCandidateCards = () => {
+  const collectDirectCards = () => (
+    layer.querySelectorAll
+      ? Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
+      : Array.from(layer.children || []).filter(n => n?.classList?.contains?.('egd-canvas-card'))
+  );
+
+  const collectCandidateCards = (directCards = collectDirectCards()) => {
     const out = [];
     const seen = new Set();
     const fullscreenCardId = state?.cardFullscreen?.cardId || null;
-    const directCards = layer.querySelectorAll
-      ? Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
-      : Array.from(layer.children || []).filter(n => n?.classList?.contains?.('egd-canvas-card'));
     for (const card of directCards) {
       if (!isCardEligibleForChromeLayer(card, { layerId: layer.id || 'egd-canvas-layer', fullscreenCardId })) continue;
       seen.add(card.id);
@@ -862,15 +1046,24 @@ export function createCardChromeLayerController({
     return out;
   };
 
-  const cardObservers = new Map(); // cardId -> { card, observer }
+  const cardObservers = new Map(); // cardId -> { card, observer, withHeader }
 
-  const syncCardObservers = (cards) => {
+  // 임시 이름 (Lane P1F-d, R2-H1): 크롬이 없는 카드(크롬 없는 위젯, 접힌 카드 등)도 뒤 카드 크롬을 가릴 수 있으므로,
+  // 층의 모든 직계 카드(extraCards)는 속성(style·class·hidden)만 지켜보고, 크롬 대상 카드(cards)는 머리줄까지 지켜본다.
+  const syncCardObservers = (cards, extraCards = []) => {
     if (typeof MutationObserverCtor !== 'function') return;
     const keepIds = new Set();
+    const wanted = new Map();
     for (const card of cards) {
-      keepIds.add(card.id);
-      const existing = cardObservers.get(card.id);
-      if (existing && existing.card === card) continue;
+      if (card?.id) wanted.set(card.id, { card, withHeader: true });
+    }
+    for (const card of extraCards) {
+      if (card?.id && !wanted.has(card.id)) wanted.set(card.id, { card, withHeader: false });
+    }
+    for (const [id, { card, withHeader }] of wanted) {
+      keepIds.add(id);
+      const existing = cardObservers.get(id);
+      if (existing && existing.card === card && existing.withHeader === withHeader) continue;
       if (existing) {
         try { existing.observer.disconnect(); } catch {}
       }
@@ -881,7 +1074,9 @@ export function createCardChromeLayerController({
           attributes: true,
           attributeFilter: ['style', 'class', 'hidden', 'data-egd-semantic-level'],
         });
-        const headerNode = card.querySelector?.('.egd-chat-card-header, .egd-desk-window-titlebar, .egd-card-header');
+        const headerNode = withHeader
+          ? card.querySelector?.('.egd-chat-card-header, .egd-desk-window-titlebar, .egd-card-header')
+          : null;
         if (headerNode && headerNode !== card) {
           observer.observe(headerNode, {
             childList: true,
@@ -892,7 +1087,7 @@ export function createCardChromeLayerController({
           });
         }
       } catch { /* ignore in mock DOMs */ }
-      if (observer) cardObservers.set(card.id, { card, observer });
+      if (observer) cardObservers.set(id, { card, observer, withHeader });
     }
     for (const [id, rec] of cardObservers) {
       if (keepIds.has(id)) continue;
@@ -926,8 +1121,9 @@ export function createCardChromeLayerController({
     const fullscreenState = state?.cardFullscreen || null;
     const fullscreenCardId = fullscreenState?.cardId || null;
     const focusMode = fullscreenState?.mode === 'focus';
-    const candidates = collectCandidateCards();
-    syncCardObservers(candidates);
+    const directCards = collectDirectCards();
+    const candidates = collectCandidateCards(directCards);
+    syncCardObservers(candidates, directCards);
 
     // Phase 1: READ geometry in one pass to avoid layout thrashing.
     const vpRect = typeof viewport.getBoundingClientRect === 'function'
@@ -956,6 +1152,19 @@ export function createCardChromeLayerController({
       measured.push({ card, screenRect, layout, zIndex, isFullscreen, active, selected });
     }
 
+    // 임시 이름 (Lane P1F-d, R2-H1): 층 안 모든 직계 카드의 화면 사각형과 쌓임 순서. 크롬 대상이 아닌 카드도 뒤 카드 크롬을 가린다.
+    const occluders = [];
+    const stackByCard = new Map();
+    directCards.forEach((card, order) => {
+      if (!card || card.hidden) return;
+      const rec = { card, screenRect: null, z: readStackZ(card), order };
+      stackByCard.set(card, rec);
+      const screenRect = readOccluderScreenRect(card, vpRect, camera);
+      if (!screenRect || !isOccluderPainted(card)) return;
+      rec.screenRect = screenRect;
+      occluders.push(rec);
+    });
+
     // Phase 2: WRITE chrome DOM in one pass (dirty-checked).
     const activeIds = new Set();
     for (const m of measured) {
@@ -982,6 +1191,23 @@ export function createCardChromeLayerController({
       if (entry.cache.width !== widthPx) { entry.cache.width = widthPx; entry.item.style.width = widthPx; }
       if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
       if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
+
+      // 임시 이름 (Lane P1F-d, R2-H1): 쌓임 순서가 더 높은 카드에 가려진 부분의 바·크기 조절 손잡이를 잘라 낸다(그림과 클릭 모두).
+      // 층 밖에 놓인 카드(예: 층을 떠난 집중 보기 카드)는 층 카드와 쌓임 비교가 안 되므로 자르지 않는다.
+      const stackRec = stackByCard.get(card);
+      const occlusion = stackRec
+        ? computeChromeOcclusion({ card, screenRect, z: stackRec.z, order: stackRec.order }, occluders)
+        : { clipPath: '', occluded: false };
+      const clipStr = occlusion.clipPath || '';
+      if (entry.cache.clipPath !== clipStr) {
+        entry.cache.clipPath = clipStr;
+        entry.item.style.clipPath = clipStr;
+      }
+      const occludedAttr = occlusion.occluded ? '1' : '0';
+      if (entry.cache.occluded !== occludedAttr) {
+        entry.cache.occluded = occludedAttr;
+        entry.item.setAttribute(CARD_CHROME_OCCLUDED_ATTR, occludedAttr);
+      }
 
       const activeAttr = active ? '1' : '0';
       const selectedAttr = selected ? '1' : '0';
@@ -1086,8 +1312,16 @@ export function createCardChromeLayerController({
   win?.addEventListener?.('blur', onWindowBlur);
   win?.addEventListener?.('resize', onResize);
 
-  const setEnabled = (next) => {
-    const target = Boolean(next);
+  // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐. isLookOn 을 주지 않으면 룩 게이트 없음(항상 켜짐)으로 본다.
+  const lookOn = () => {
+    if (typeof isLookOn !== 'function') return true;
+    try { return isLookOn() === true; } catch { return false; }
+  };
+
+  // 임시 이름 (Lane P1F-d, R2-H2): 실제 켜짐 = 요청 && 룩 켜짐. 룩이 꺼지면 층·루트 속성을 거두고 원래 카드 크롬으로 돌아간다.
+  const applyEffectiveEnabled = () => {
+    if (destroyed) return enabled;
+    const target = resolveCardChromeLayerActive({ capEnabled: requested, lookOn: lookOn() });
     if (target === enabled) return enabled;
     enabled = target;
     applyRootAttr(enabled);
@@ -1103,8 +1337,25 @@ export function createCardChromeLayerController({
       host.hidden = false;
       scheduleSync();
     }
+    try { onActiveChange?.(enabled); } catch {}
     return enabled;
   };
+
+  const setEnabled = (next) => {
+    requested = Boolean(next);
+    return applyEffectiveEnabled();
+  };
+
+  // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
+  let lookObserver = null;
+  if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
+    try {
+      lookObserver = new MutationObserverCtor(() => { applyEffectiveEnabled(); });
+      lookObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch {
+      lookObserver = null;
+    }
+  }
 
   const destroy = () => {
     if (destroyed) return;
@@ -1115,6 +1366,7 @@ export function createCardChromeLayerController({
       rafId = 0;
     }
     try { layerObserver?.disconnect(); } catch {}
+    try { lookObserver?.disconnect(); } catch {}
     clearAllEntries();
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
     layer.removeEventListener?.('keydown', guardLegacyControlEvent, true);
@@ -1129,10 +1381,14 @@ export function createCardChromeLayerController({
   };
 
   setEnabled(initialEnabled);
+  // 임시 이름 (Lane P1F-d, R2-H2): 꺼진 채 시작하면(요청 꺼짐 또는 룩 꺼짐) setEnabled 가 바뀐 것이 없어 host 를 건드리지 않으므로 여기서 숨긴다.
+  if (!enabled) host.hidden = true;
 
   return {
     host,
     isEnabled: () => enabled,
+    isRequested: () => requested, // 임시 이름 (Lane P1F-d): 룩과 상관없이 요청된 값
+    refreshLook: applyEffectiveEnabled, // 임시 이름 (Lane P1F-d): 루트 관찰자가 없는 환경에서 룩 재판정
     setEnabled,
     scheduleSync,
     syncNow: flushSync,
