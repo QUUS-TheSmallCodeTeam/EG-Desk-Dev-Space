@@ -12,11 +12,16 @@ import {
   RECORDING_TIMELINE_INGEST_PATH,
   REDACTED_VALUE,
   SCREEN_RECORDING_FLAG,
+  TYPING_BURST_GAP_MS,
   buildTimelineEntry,
+  createKeyInputCoalescer,
   createLineRedactionBuffer,
   isRecordingActiveState,
   isRecordingStopState,
+  isTypingBoundaryKey,
   normalizeRecordingSessionEvent,
+  parseFiniteInt,
+  resolveConsoleMessageWallMs,
   sanitizeText,
   sanitizeUrl,
 } from '../overlay/resources/EGDeskRecordingTimelineCore.sys.mjs'
@@ -412,15 +417,31 @@ test('URL: origin + masked path only; query, fragment, userinfo, reset/webhook t
     ['https://example.com/u/550e8400-e29b-41d4-a716-446655440000/settings', `https://example.com/u/${REDACTED_VALUE}/settings`],
     ['https://example.com/users/alice@example.com/profile', `https://example.com/users/${REDACTED_VALUE}/profile`],
     ['https://docs.example.com/guide/getting-started/installation', 'https://docs.example.com/guide/getting-started/installation'],
-    ['file:///Users/alice/Documents/tax-2026.pdf', 'file:///~/Documents/tax-2026.pdf'],
-    ['file:///home/bob/notes.txt', 'file:///~/notes.txt'],
-    ['file:///C:/Users/carol/Desktop/a.html', 'file:///~/Desktop/a.html'],
+    ['file:///Users/alice/Documents/tax-2026.pdf', 'file:///tax-2026.pdf'],
+    ['file:///home/bob/notes.txt', 'file:///notes.txt'],
+    ['file:///C:/Users/carol/Desktop/a.html', 'file:///a.html'],
+    ['file:///private/tmp/egd-round-20261215/h0cstep/fixtures/h0cstep-fixture.html?token=abc#frag', 'file:///h0cstep-fixture.html'],
+    ['file:///var/folders/ab/cd/T/report.pdf', 'file:///report.pdf'],
+    ['file:///Volumes/SecretDrive/ClientA/plan.docx', 'file:///plan.docx'],
+    ['file:///C:/Windows/System32/drivers/etc/hosts', 'file:///hosts'],
+    ['file://fileserver/private/share/budget.xlsx', 'file:///budget.xlsx'],
+    ['file:///Users/alice', 'file:///'],
+    ['file:///private/tmp/dir/', 'file:///'],
+    ['file:///private/tmp/Zx9Kq2LmN8pR4sT6vW1y.txt', `file:///${REDACTED_VALUE}`],
   ]
   for (const [input, expected] of cases) {
     const out = sanitizeUrl(input)
     assert.equal(out.url, expected, input)
     assert.doesNotMatch(out.url, /[?#]/)
+    if (input.startsWith('file://')) {
+      assert.doesNotMatch(out.url, /Users|alice|Documents|home|bob|Desktop|carol|private\/tmp|var\/folders|Volumes|SecretDrive|System32|fileserver/i, input)
+    }
   }
+  assert.equal(sanitizeUrl('file:///private/tmp/h0cstep/h0cstep-fixture.html').pathRedacted, true)
+  assert.equal(sanitizeUrl('file:///private/tmp/h0cstep/h0cstep-fixture.html').path, '/h0cstep-fixture.html')
+  assert.equal(sanitizeUrl('file:///h0cstep-fixture.html').url, 'file:///h0cstep-fixture.html')
+  assert.equal(sanitizeUrl(`file:///${REDACTED_VALUE}`).url, `file:///${REDACTED_VALUE}`)
+  assert.equal(sanitizeUrl('file:///private%2Ftmp%2Fsecret%2Fdoc.txt').url, 'file:///doc.txt')
   assert.equal(sanitizeUrl('https://shop.example.com/cart?coupon=1').queryRedacted, true)
   assert.equal(sanitizeUrl('https://example.com/reset-password/abc123def456ghi789').pathRedacted, true)
   // Idempotent: sanitizing an already-sanitized URL keeps [REDACTED] literal (not percent-encoded)
@@ -499,7 +520,7 @@ test('buildTimelineEntry sanitizes strings in data for every caller', () => {
   const e = buildTimelineEntry({ startedAtMs: 0, wallMs: 1, source: 'agent', kind: 'x', data: { note: 'DB_PASSWORD=hunter2', nested: { url: 'https://a.test/p?t=1', file: 'file:///Users/alice/docs/a.pdf?k=1' } } })
   assert.equal(e.data.note, `DB_PASSWORD=${REDACTED_VALUE}`)
   assert.equal(e.data.nested.url, 'https://a.test/p')
-  assert.equal(e.data.nested.file, 'file:///~/docs/a.pdf')
+  assert.equal(e.data.nested.file, 'file:///a.pdf')
 })
 
 test('text & URL edge cases: slash-leading AWS secret, ASIA key, mysql -p<pass>, file:// in text, blob: URL', () => {
@@ -516,7 +537,11 @@ test('text & URL edge cases: slash-leading AWS secret, ASIA key, mysql -p<pass>,
   assert.equal(sanitizeText('mkdir -p build/output').text, 'mkdir -p build/output')
 
   const fileInText = sanitizeText('opened file:///Users/alice/Documents/tax.pdf?token=abc#p=1')
-  assert.equal(fileInText.text, 'opened file:///~/Documents/tax.pdf')
+  assert.equal(fileInText.text, 'opened file:///tax.pdf')
+
+  const tmpFileInText = sanitizeText('loaded file:///private/tmp/egd-round-20261215/h0cstep/fixtures/h0cstep-fixture.html?token=x#h')
+  assert.equal(tmpFileInText.text, 'loaded file:///h0cstep-fixture.html')
+  assert.doesNotMatch(tmpFileInText.text, /private\/tmp|fixtures/)
 
   const blob = sanitizeUrl('blob:https://example.com/550e8400-e29b-41d4-a716-446655440000')
   assert.equal(blob.url, `blob:https://example.com/${REDACTED_VALUE}`)
@@ -576,4 +601,435 @@ test('surface & bridge wiring: master-flag gate before module import, unload cle
 
   const bridgeSrc = fs.readFileSync(path.resolve(import.meta.dirname, './codex-bridge-server.mjs'), 'utf8')
   assert.match(bridgeSrc, /runWatch:\s*recordingTimeline\?\.enabled\?\.\(\)\s*\?\s*recordingTimeline\.wrapTerminalRunWatch\(terminalStateWatch\)\s*:\s*terminalStateWatch/, 'bridge must not wrap terminalStateWatch in a Proxy when timeline flag is off')
+})
+
+// ── Lane TLFIX: H0CSTEP Defect Fixes & Negative Controls ───────────────────
+
+test('TLFIX-1: bridge capabilities.recordingTimeline enables chrome timeline without prefs, and requires screenRecording master', () => {
+  const emptyPrefs = { getPrefType: () => 0 }
+  // Positive: both bridge capabilities true -> enabled even when chrome prefs & env are unset
+  assert.equal(isChromeRecordingTimelineEnabled({
+    prefs: emptyPrefs,
+    env: {},
+    bridgeCapabilities: { screenRecording: true, recordingTimeline: true },
+  }), true)
+  // Negative controls: master only, timeline only, false values, or empty capabilities -> disabled
+  assert.equal(isChromeRecordingTimelineEnabled({
+    prefs: emptyPrefs,
+    env: {},
+    bridgeCapabilities: { screenRecording: true },
+  }), false)
+  assert.equal(isChromeRecordingTimelineEnabled({
+    prefs: emptyPrefs,
+    env: {},
+    bridgeCapabilities: { recordingTimeline: true },
+  }), false)
+  assert.equal(isChromeRecordingTimelineEnabled({
+    prefs: emptyPrefs,
+    env: {},
+    bridgeCapabilities: { screenRecording: false, recordingTimeline: true },
+  }), false)
+  assert.equal(isChromeRecordingTimelineEnabled({
+    prefs: emptyPrefs,
+    env: {},
+    bridgeCapabilities: {},
+  }), false)
+})
+
+test('TLFIX-3: sensitiveField suppresses per-keystroke events (no length/timing leak) and normal typing coalesces by clear boundary rules', () => {
+  let seq = 0
+  const alloc = () => `step-${++seq}`
+  const coalescer = createKeyInputCoalescer({ burstGapMs: TYPING_BURST_GAP_MS })
+  const pwEl = { id: 'pw-field' }
+  const otpEl = { id: 'otp-field' }
+  const chatEl = { id: 'chat-input' }
+  const urlEl = { id: 'url-input' }
+
+  // 1) Sensitive field entered via pointerdown: 21 keydowns emit 0 lines
+  coalescer.notePointerOrFormEvent({ eventType: 'pointerdown', targetRef: pwEl, targetKey: 'input#pw-field', sensitiveField: true, stepId: 'step-click-pw' })
+  const pwDecisions = []
+  for (let i = 0; i < 21; i++) {
+    pwDecisions.push(coalescer.handleKeydown({
+      targetRef: pwEl,
+      targetKey: 'input#pw-field',
+      sensitiveField: true,
+      key: i === 20 ? 'Enter' : 'a',
+      nowMs: 1000 + i * 35,
+      allocStepId: alloc,
+    }))
+  }
+  assert.equal(pwDecisions.filter(d => d.emit).length, 0, 'clicked sensitive field must emit 0 keydown lines regardless of password length')
+  assert.ok(pwDecisions.every(d => d.suppressed && d.stepId === 'step-click-pw'))
+
+  // After change event, entering again via keyboard emits at most 1 entry line, then suppresses rest
+  coalescer.notePointerOrFormEvent({ eventType: 'change', targetRef: pwEl, targetKey: 'input#pw-field', sensitiveField: true, stepId: 'step-change-pw' })
+  const kbFirst = coalescer.handleKeydown({ targetRef: pwEl, targetKey: 'input#pw-field', sensitiveField: true, key: 'x', nowMs: 2000, allocStepId: alloc })
+  const kbSecond = coalescer.handleKeydown({ targetRef: pwEl, targetKey: 'input#pw-field', sensitiveField: true, key: 'y', nowMs: 2050, allocStepId: alloc })
+  const kbThird = coalescer.handleKeydown({ targetRef: pwEl, targetKey: 'input#pw-field', sensitiveField: true, key: 'Backspace', nowMs: 2100, allocStepId: alloc })
+  assert.equal(kbFirst.emit, true)
+  assert.equal(kbFirst.reason, 'sensitive-entry')
+  assert.equal(kbFirst.trigger, 'sensitive-input')
+  assert.equal(kbSecond.emit, false)
+  assert.equal(kbThird.emit, false)
+
+  // Switching to a different sensitive element records 1 entry for the new element, then suppresses
+  const otp1 = coalescer.handleKeydown({ targetRef: otpEl, targetKey: 'input#otp-field', sensitiveField: true, key: '1', nowMs: 2500, allocStepId: alloc })
+  const otp2 = coalescer.handleKeydown({ targetRef: otpEl, targetKey: 'input#otp-field', sensitiveField: true, key: '2', nowMs: 2540, allocStepId: alloc })
+  assert.equal(otp1.emit, true)
+  assert.equal(otp1.reason, 'sensitive-entry')
+  assert.equal(otp2.emit, false)
+
+  // 2) Normal typing: 20 consecutive chars within TYPING_BURST_GAP_MS collapse into 1 burst
+  const burstResults = []
+  for (let i = 0; i < 20; i++) {
+    burstResults.push(coalescer.handleKeydown({
+      targetRef: chatEl,
+      targetKey: 'textarea#chat-input',
+      sensitiveField: false,
+      key: i === 5 ? ' ' : i === 8 ? 'Shift' : 'a',
+      nowMs: 3000 + i * 50,
+      allocStepId: alloc,
+    }))
+  }
+  assert.equal(burstResults.filter(d => d.emit).length, 1)
+  assert.equal(burstResults[0].reason, 'typing-burst-start')
+  assert.equal(burstResults[0].trigger, 'typing')
+  assert.ok(burstResults.slice(1).every(d => !d.emit && d.stepId === burstResults[0].stepId))
+
+  // Boundary rule (a): Enter / Escape / Tab / Ctrl+shortcut ends burst and emits its own key step
+  assert.equal(isTypingBoundaryKey('Enter'), true)
+  assert.equal(isTypingBoundaryKey('Escape'), true)
+  assert.equal(isTypingBoundaryKey('Tab'), true)
+  assert.equal(isTypingBoundaryKey('s', { metaKey: true }), true)
+  assert.equal(isTypingBoundaryKey('Shift', { shiftKey: true }), false)
+  assert.equal(isTypingBoundaryKey('Meta', { metaKey: true }), false)
+  assert.equal(isTypingBoundaryKey(' '), false)
+
+  const enterDec = coalescer.handleKeydown({ targetRef: chatEl, targetKey: 'textarea#chat-input', sensitiveField: false, key: 'Enter', nowMs: 4050, allocStepId: alloc })
+  assert.equal(enterDec.emit, true)
+  assert.equal(enterDec.reason, 'boundary-key')
+  assert.equal(enterDec.trigger, 'key')
+
+  // Typing after Enter starts a fresh burst
+  const afterEnter = coalescer.handleKeydown({ targetRef: chatEl, targetKey: 'textarea#chat-input', sensitiveField: false, key: 'h', nowMs: 4100, allocStepId: alloc })
+  assert.equal(afterEnter.emit, true)
+  assert.equal(afterEnter.reason, 'typing-burst-start')
+
+  // Boundary rule (b): idle gap <= burstGapMs continues burst; gap > burstGapMs starts a new burst
+  const withinGap = coalescer.handleKeydown({ targetRef: chatEl, targetKey: 'textarea#chat-input', sensitiveField: false, key: 'i', nowMs: 4100 + TYPING_BURST_GAP_MS, allocStepId: alloc })
+  assert.equal(withinGap.emit, false)
+  const overGap = coalescer.handleKeydown({ targetRef: chatEl, targetKey: 'textarea#chat-input', sensitiveField: false, key: '!', nowMs: 4100 + TYPING_BURST_GAP_MS * 2 + 1, allocStepId: alloc })
+  assert.equal(overGap.emit, true)
+  assert.equal(overGap.reason, 'typing-burst-start')
+
+  // Boundary rule (c): switching target element starts a new burst
+  const otherTarget = coalescer.handleKeydown({ targetRef: urlEl, targetKey: 'input#url-input', sensitiveField: false, key: 'h', nowMs: 4100 + TYPING_BURST_GAP_MS * 2 + 20, allocStepId: alloc })
+  assert.equal(otherTarget.emit, true)
+  assert.equal(otherTarget.reason, 'typing-burst-start')
+
+  // Boundary rule (d): pointer event resets burst
+  coalescer.notePointerOrFormEvent({ eventType: 'pointerdown', targetRef: urlEl, targetKey: 'input#url-input', sensitiveField: false })
+  const afterPointer = coalescer.handleKeydown({ targetRef: urlEl, targetKey: 'input#url-input', sensitiveField: false, key: 't', nowMs: 4100 + TYPING_BURST_GAP_MS * 2 + 40, allocStepId: alloc })
+  assert.equal(afterPointer.emit, true)
+  assert.equal(afterPointer.reason, 'typing-burst-start')
+})
+
+test('TLFIX-3 (chrome desk): deskKeyListener coalesces typing bursts and suppresses repeated sensitive-field keydowns', async t => {
+  const dir = tmpDir(t, 'egd-tl-desk-key-')
+  const w = makeChromeWorld()
+  await w.ctrl.onRecordingEvent(startEvent(dir), 'bridge')
+  const keyFn = [...(w.layer.listeners.get('keydown') || [])][0]
+  const ptrFn = [...(w.layer.listeners.get('pointerdown') || [])][0]
+  assert.ok(keyFn && ptrFn)
+
+  const fakeCard = { id: 'card-chat-1', classList: { contains: c => c === 'egd-chat-card' } }
+  const makeEl = (tag, attrs) => ({
+    nodeType: 1,
+    localName: tag,
+    tagName: tag.toUpperCase(),
+    closest: sel => (sel === '.egd-canvas-card' ? fakeCard : null),
+    getAttribute: k => attrs[k] || '',
+    hasAttribute: k => Boolean(attrs[k]),
+  })
+  const textarea = makeEl('textarea', { id: 'composer' })
+  const pwInput = makeEl('input', { id: 'secret-token', type: 'password' })
+
+  // Click textarea, type 10 chars, press Enter -> 1 pointer + 1 typing burst + 1 Enter (not 12!)
+  w.clock += 100
+  ptrFn({ isTrusted: true, type: 'pointerdown', target: textarea })
+  for (let i = 0; i < 10; i++) {
+    w.clock += 30
+    keyFn({ isTrusted: true, type: 'keydown', target: textarea, key: 'a' })
+  }
+  w.clock += 30
+  keyFn({ isTrusted: true, type: 'keydown', target: textarea, key: 'Enter' })
+
+  // Click sensitive input, type 15 chars -> 1 pointer + 0 keydown lines!
+  w.clock += 100
+  ptrFn({ isTrusted: true, type: 'pointerdown', target: pwInput })
+  for (let i = 0; i < 15; i++) {
+    w.clock += 30
+    keyFn({ isTrusted: true, type: 'keydown', target: pwInput, key: 's' })
+  }
+
+  await w.ctrl.onRecordingEvent({ state: 'stopped', id: REC_ID }, 'bridge')
+  const rows = w.posted.flatMap(b => b.events).filter(e => e.cardId === 'card-chat-1')
+  const triggers = rows.map(r => `${r.kind}:${r.data.trigger}:${r.data.element?.selectorHint}:${r.data.element?.key ?? ''}`)
+  assert.deepEqual(triggers, [
+    'card.select:card-select:textarea#composer:',
+    'step.start:typing:textarea#composer:',
+    'step.start:key:textarea#composer:Enter',
+    'step.start:pointer:input#secret-token:',
+  ])
+})
+
+test('TLFIX-4: bridge reorder window sorts out-of-order chrome/bridge events into monotonic tMs/wallMs order and drains on stop', async t => {
+  const dir = tmpDir(t, 'egd-tl-reorder-')
+  let clock = 1_765_750_000_000
+  const startedAtMs = clock
+  const timers = []
+  const svc = createRecordingTimelineService({
+    env: ON_ENV,
+    now: () => clock,
+    reorderWindowMs: 400,
+    setTimeout: (fn, delay) => {
+      const handle = { fn, delay, cleared: false, unref() {} }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeout: h => { if (h) h.cleared = true },
+  })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id: REC_ID, startedAtMs, dir })
+
+  // Bridge file.open happens immediately at t=+4841ms
+  clock = startedAtMs + 4841
+  svc.onFileOperation({ operation: 'readFile', ok: true, status: 200, wallMs: startedAtMs + 4841 })
+  // Chrome batch arrives 213ms later (at t=+5054ms) carrying the causal click from t=+4804ms
+  clock = startedAtMs + 5054
+  const ing = await httpCall(svc, 'POST', RECORDING_TIMELINE_INGEST_PATH, {
+    id: REC_ID,
+    events: [
+      { wallMs: startedAtMs + 4804, source: 'desk', cardId: 'card-files', stepId: 'step-d-72', kind: 'step.start', data: { actor: 'human', trigger: 'pointer' } },
+    ],
+  })
+  assert.equal(ing.status, 200)
+
+  // Advance clock past the 400ms reorder window and trigger the scheduled timer
+  clock = startedAtMs + 5300
+  for (const h of timers.splice(0)) { if (!h.cleared) h.fn() }
+
+  // Also queue another out-of-order pair right before stop (never flushed by timer -> drained by closeSession)
+  clock = startedAtMs + 6050
+  svc.onFileOperation({ operation: 'createDraft', ok: true, status: 200, wallMs: startedAtMs + 6050 })
+  clock = startedAtMs + 6100
+  await httpCall(svc, 'POST', RECORDING_TIMELINE_INGEST_PATH, {
+    id: REC_ID,
+    events: [
+      { wallMs: startedAtMs + 6010, source: 'desk', cardId: 'card-files', stepId: 'step-d-73', kind: 'step.start', data: { actor: 'human', trigger: 'pointer' } },
+    ],
+  })
+
+  clock = startedAtMs + 6150
+  const stopped = await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
+  assert.equal(stopped.ok, true)
+
+  const rows = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+  assert.equal(rows.length, 6)
+  assert.equal(rows[0].kind, 'recording.start')
+  assert.equal(rows.at(-1).kind, 'recording.stop')
+  assert.equal(rows.at(-1).data.lines, rows.length)
+  // Causal order restored: 4804 (step.start) before 4841 (file.open), and 6010 before 6050
+  assert.deepEqual(rows.slice(1, 5).map(r => `${r.tMs}:${r.kind}`), [
+    '4804:step.start',
+    '4841:file.open',
+    '6010:step.start',
+    '6050:file.open',
+  ])
+  for (let i = 1; i < rows.length; i++) {
+    assert.ok(rows[i].tMs >= rows[i - 1].tMs, `non-monotonic tMs at line ${i + 1}: ${rows[i - 1].tMs} -> ${rows[i].tMs}`)
+    assert.ok(rows[i].wallMs >= rows[i - 1].wallMs, `non-monotonic wallMs at line ${i + 1}`)
+    assert.equal(rows[i].tMs, Math.round(rows[i].wallMs - startedAtMs))
+  }
+  // Negative control: every pending timer was cleared on stop
+  assert.ok(timers.every(h => h.cleared))
+})
+
+test('TLFIX-5: null/empty numeric values are omitted instead of coerced to 0; real 0 is preserved', async t => {
+  assert.equal(parseFiniteInt(null), null)
+  assert.equal(parseFiniteInt(undefined), null)
+  assert.equal(parseFiniteInt(''), null)
+  assert.equal(parseFiniteInt('   '), null)
+  assert.equal(parseFiniteInt(false), null)
+  assert.equal(parseFiniteInt(true), null)
+  assert.equal(parseFiniteInt(0), 0)
+  assert.equal(parseFiniteInt('0'), 0)
+  assert.equal(parseFiniteInt(42.6), 43)
+
+  const dir = tmpDir(t, 'egd-tl-num-')
+  const startedAtMs = 1_765_760_000_000
+  const svc = createRecordingTimelineService({ env: ON_ENV, now: () => startedAtMs + 100, reorderWindowMs: 0 })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id: REC_ID, startedAtMs, dir })
+
+  // file.open with bytes: null (default from observeFileHttp) omits bytes; real bytes: 0 keeps bytes: 0
+  svc.onFileOperation({ operation: 'readFile', ok: true, status: 200, bytes: null })
+  svc.onFileOperation({ operation: 'createDraft', ok: true, status: 200, bytes: '' })
+  svc.onFileOperation({ operation: 'saveDraft', ok: true, status: 200, bytes: 0 })
+  svc.onFileOperation({ operation: 'saveAs', ok: true, status: 200, bytes: 5120 })
+
+  // chat events with ms: null / '' / ts: null omit ms and fall back to now() for wallMs (not 0!)
+  svc.onChatEvent({ type: 'browser.task.step', op: 'click', ms: null, ts: null })
+  svc.onChatEvent({ type: 'chat.event', event: 'activity.completed', ts: null, details: { activity: { id: 'a1', tool: 'read', ms: null } } })
+  svc.onChatEvent({ type: 'chat.event', event: 'browserTask.step', details: { op: 'wait', ms: '' } })
+  svc.onChatEvent({ type: 'chat.event', event: 'browserTask.step', details: { op: 'instant', ms: 0 } })
+
+  await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
+  const rows = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+
+  const readFile = rows.find(r => r.data?.operation === 'readFile')
+  const createDraft = rows.find(r => r.data?.operation === 'createDraft')
+  const saveDraft = rows.find(r => r.data?.operation === 'saveDraft')
+  const saveAs = rows.find(r => r.data?.operation === 'saveAs')
+  assert.equal(Object.hasOwn(readFile.data, 'bytes'), false, 'bytes: null must not become bytes: 0')
+  assert.equal(Object.hasOwn(createDraft.data, 'bytes'), false, 'bytes: "" must not become bytes: 0')
+  assert.equal(saveDraft.data.bytes, 0, 'negative control: genuine 0-byte file keeps bytes: 0')
+  assert.equal(saveAs.data.bytes, 5120)
+
+  const browserStep = rows.find(r => r.source === 'agent' && r.data?.op === 'click')
+  const actResult = rows.find(r => r.kind === 'agent.tool.result')
+  const waitStep = rows.find(r => r.source === 'agent' && r.data?.op === 'wait')
+  const instantStep = rows.find(r => r.source === 'agent' && r.data?.op === 'instant')
+  assert.equal(Object.hasOwn(browserStep.data, 'ms'), false)
+  assert.equal(browserStep.wallMs, startedAtMs + 100, 'ts: null must use now(), not 0')
+  assert.equal(Object.hasOwn(actResult.data, 'ms'), false)
+  assert.equal(actResult.wallMs, startedAtMs + 100)
+  assert.equal(Object.hasOwn(waitStep.data, 'ms'), false)
+  assert.equal(instantStep.data.ms, 0, 'negative control: genuine ms: 0 is preserved')
+})
+
+test('TLFIX-6a: canvasObserver records desk card.open when a new card is added without duplicating existing cards', async t => {
+  const dir = tmpDir(t, 'egd-tl-cardopen-')
+  let observerCb = null
+  const existingCard = { id: 'card-existing', classList: { contains: c => c === 'egd-canvas-card' || c === 'egd-chat-card' } }
+  const newBrowserCard = { nodeType: 1, id: 'card-browser-new', isConnected: true, classList: { contains: c => c === 'egd-canvas-card' || c === 'egd-browser-card' } }
+  const posted = []
+  const fakeLayer = { nodeType: 1, addEventListener() {}, removeEventListener() {} }
+  const ctrl = createRecordingTimelineController({
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout,
+      clearTimeout,
+      MutationObserver: class {
+        constructor(cb) { observerCb = cb }
+        observe() {}
+        disconnect() { observerCb = null }
+      },
+    },
+    document: {
+      getElementById: () => fakeLayer,
+      querySelectorAll: sel => (sel === '.egd-canvas-card' ? [existingCard] : []),
+    },
+    fetch: async (_u, init) => { posted.push(JSON.parse(init.body)); return { ok: true, status: 200 } },
+    isEnabled: () => true,
+    ensureActor: () => true,
+    releaseActor: () => {},
+    createNetworkObserver: () => ({ destroy() {} }),
+  })
+
+  await ctrl.onRecordingEvent(startEvent(dir), 'bridge')
+  assert.equal(typeof observerCb, 'function')
+  // Re-appending existingCard must NOT emit card.open; adding newBrowserCard emits card.open once
+  observerCb([{ addedNodes: [existingCard, newBrowserCard] }])
+  observerCb([{ addedNodes: [newBrowserCard] }])
+  await ctrl.onRecordingEvent({ state: 'stopped', id: REC_ID }, 'bridge')
+
+  const opens = posted.flatMap(b => b.events).filter(e => e.kind === 'card.open')
+  assert.equal(opens.length, 1)
+  assert.equal(opens[0].source, 'desk')
+  assert.equal(opens[0].cardId, 'card-browser-new')
+  assert.equal(opens[0].data.cardKind, 'browser')
+})
+
+test('TLFIX-6b: cached console replay keeps post-start inline messages and drops pre-recording messages', () => {
+  const startedAtMs = 1_765_770_000_000
+  const nowMs = startedAtMs + 9660
+  // Positive: inline script console.log emitted 6ms earlier during Start IPC round-trip is preserved
+  assert.equal(resolveConsoleMessageWallMs({
+    timeStamp: startedAtMs + 9654,
+    startedAtMs,
+    nowMs,
+    listenersReady: false,
+  }), startedAtMs + 9654)
+  // Negative controls: pre-recording cached messages, missing/null, or bogus microsecond timestamps are dropped
+  assert.equal(resolveConsoleMessageWallMs({
+    timeStamp: startedAtMs - 1,
+    startedAtMs,
+    nowMs,
+    listenersReady: false,
+  }), null)
+  assert.equal(resolveConsoleMessageWallMs({
+    timeStamp: null,
+    startedAtMs,
+    nowMs,
+    listenersReady: false,
+  }), null)
+  assert.equal(resolveConsoleMessageWallMs({
+    timeStamp: nowMs * 1000, // microseconds -> outside window
+    startedAtMs,
+    nowMs,
+    listenersReady: false,
+  }), null)
+  // Live message after listenersReady falls back to nowMs if timeStamp missing
+  assert.equal(resolveConsoleMessageWallMs({
+    timeStamp: null,
+    startedAtMs,
+    nowMs,
+    listenersReady: true,
+  }), nowMs)
+})
+
+test('TLFIX-7: buildTimelineEntry preserves data.origin without trailing slash while still redacting credentials/secrets', () => {
+  const e1 = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 10,
+    source: 'browser',
+    cardId: 'card-1',
+    kind: 'network.request',
+    data: { origin: 'https://duckduckgo.com', url: 'https://duckduckgo.com/search?q=secret' },
+  })
+  assert.equal(e1.data.origin, 'https://duckduckgo.com')
+  assert.equal(e1.data.url, 'https://duckduckgo.com/search')
+
+  const e2 = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 11,
+    source: 'browser',
+    cardId: 'card-1',
+    kind: 'network.response',
+    data: { origin: 'file://', url: 'file:///private/tmp/a.html' },
+  })
+  assert.equal(e2.data.origin, 'file://')
+  assert.equal(e2.data.url, 'file:///a.html')
+
+  // Negative controls: origin with credentials/path/query or raw secret text is still stripped/redacted
+  const e3 = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 12,
+    source: 'browser',
+    cardId: 'card-1',
+    kind: 'network.request',
+    data: { origin: 'https://alice:hunter2@api.example.com:8443/secret?token=xyz' },
+  })
+  assert.equal(e3.data.origin, 'https://api.example.com:8443')
+  assert.doesNotMatch(e3.data.origin, /alice|hunter2|secret|token/)
+
+  const e4 = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 13,
+    source: 'browser',
+    cardId: 'card-1',
+    kind: 'network.request',
+    data: { origin: 'Bearer superSecretToken123456' },
+  })
+  assert.equal(e4.data.origin, `Bearer ${REDACTED_VALUE}`)
 })

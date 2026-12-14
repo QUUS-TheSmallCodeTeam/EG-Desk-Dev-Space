@@ -29,6 +29,7 @@ import {
   isSafeAbsoluteDir,
   isSafeRecordingId,
   normalizeRecordingSessionEvent,
+  parseFiniteInt,
   sanitizeText,
 } from '../overlay/resources/EGDeskRecordingTimelineCore.sys.mjs'
 
@@ -42,6 +43,9 @@ export {
 
 const INGEST_BODY_LIMIT = 256 * 1024
 const INGEST_MAX_EVENTS = 200
+/** 임시 이름 (Lane TLFIX): short bridge reordering window (ms) so chrome 250ms batches and immediate bridge events flush in monotonic wallMs order. */
+export const DEFAULT_REORDER_WINDOW_MS = 400
+const MAX_REORDER_BUFFER = 2000
 
 const FILE_OPEN_ROUTES = new Map([
   ['/v1/files/read', 'readFile'],
@@ -124,8 +128,12 @@ export function createRecordingTimelineService({
   port = 39218,
   now = Date.now,
   onAgentStepStart = null,
+  reorderWindowMs = DEFAULT_REORDER_WINDOW_MS,
+  setTimeout: setTimer = setTimeout,
+  clearTimeout: clearTimer = clearTimeout,
 } = {}) {
-  let session = null // { id, dir, filePath, startedAtMs, stream, closed, closePromise, agentStepSeq, activitySteps, lineCount }
+  const windowMs = Number.isFinite(reorderWindowMs) && reorderWindowMs >= 0 ? Math.round(reorderWindowMs) : DEFAULT_REORDER_WINDOW_MS
+  let session = null // { id, dir, filePath, startedAtMs, stream, closed, closePromise, agentStepSeq, activitySteps, lineCount, buffer, entrySeq, reorderTimer, lastFlushedWallMs }
   let lastFinished = null
 
   const isOn = () => {
@@ -133,7 +141,75 @@ export function createRecordingTimelineService({
   }
   const isActive = () => Boolean(session && !session.closed && isOn())
 
-  function writeLine(s, raw) {
+  function writeEntryToStream(s, entry) {
+    if (!s || s.closed || !s.stream || s.stream.destroyed || s.stream.writableEnded) return false
+    let outEntry = entry
+    if (outEntry.wallMs < s.lastFlushedWallMs) {
+      outEntry = {
+        ...outEntry,
+        wallMs: s.lastFlushedWallMs,
+        tMs: Math.round(s.lastFlushedWallMs - s.startedAtMs),
+      }
+    } else {
+      s.lastFlushedWallMs = outEntry.wallMs
+    }
+    try {
+      s.stream.write(formatTimelineJsonlLine(outEntry))
+      s.lineCount += 1
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function scheduleReorderFlush(s) {
+    if (!s || s.closed || s.reorderTimer || !s.buffer.length || windowMs <= 0) return
+    let minWallMs = s.buffer[0].entry.wallMs
+    for (let i = 1; i < s.buffer.length; i++) {
+      if (s.buffer[i].entry.wallMs < minWallMs) minWallMs = s.buffer[i].entry.wallMs
+    }
+    const delay = Math.max(10, Math.min(windowMs, (minWallMs + windowMs) - now()))
+    const timer = setTimer(() => {
+      s.reorderTimer = null
+      flushBuffer(s, { flushAll: false })
+    }, delay)
+    timer?.unref?.()
+    s.reorderTimer = timer
+  }
+
+  function flushBuffer(s, { flushAll = false } = {}) {
+    if (!s || !s.buffer.length) return 0
+    s.buffer.sort((a, b) => (a.entry.wallMs - b.entry.wallMs) || (a.seq - b.seq))
+    let flushCount = 0
+    if (flushAll || windowMs <= 0) {
+      flushCount = s.buffer.length
+    } else {
+      const nowMs = now()
+      const cutoff = nowMs - windowMs
+      while (
+        flushCount < s.buffer.length &&
+        (s.buffer[flushCount].entry.wallMs <= cutoff || (nowMs - s.buffer[flushCount].enqueuedAtMs) >= windowMs * 2)
+      ) {
+        flushCount += 1
+      }
+      if (s.buffer.length - flushCount > MAX_REORDER_BUFFER) {
+        flushCount = s.buffer.length - MAX_REORDER_BUFFER
+      }
+    }
+    let written = 0
+    if (flushCount > 0) {
+      const ready = s.buffer.splice(0, flushCount)
+      for (const item of ready) {
+        if (writeEntryToStream(s, item.entry)) written += 1
+      }
+    }
+    if (!s.closed && !flushAll && s.buffer.length > 0) {
+      scheduleReorderFlush(s)
+    }
+    return written
+  }
+
+  function writeLine(s, raw, { immediate = false } = {}) {
     if (!s || s.closed || !s.stream || s.stream.destroyed || s.stream.writableEnded) return false
     let entry
     try {
@@ -149,13 +225,17 @@ export function createRecordingTimelineService({
     } catch {
       return false
     }
-    try {
-      s.stream.write(formatTimelineJsonlLine(entry))
-      s.lineCount += 1
-      return true
-    } catch {
-      return false
+    if (immediate || windowMs <= 0) {
+      return writeEntryToStream(s, entry)
     }
+    s.entrySeq += 1
+    s.buffer.push({ entry, enqueuedAtMs: now(), seq: s.entrySeq })
+    if (s.buffer.length > MAX_REORDER_BUFFER) {
+      flushBuffer(s, { flushAll: false })
+    } else {
+      scheduleReorderFlush(s)
+    }
+    return true
   }
 
   function nextAgentStepId(s) {
@@ -200,6 +280,10 @@ export function createRecordingTimelineService({
       agentStepSeq: 0,
       activitySteps: new Map(),
       lineCount: 0,
+      buffer: [],
+      entrySeq: 0,
+      reorderTimer: null,
+      lastFlushedWallMs: ev.startedAtMs,
     }
     session = s
     writeLine(s, {
@@ -212,7 +296,7 @@ export function createRecordingTimelineService({
         startedAtMs: s.startedAtMs,
         ...(typeof ev.userInitiated === 'boolean' ? { userInitiated: ev.userInitiated } : {}),
       },
-    })
+    }, { immediate: true })
     return { ok: true, id: s.id, filePath }
   }
 
@@ -222,13 +306,18 @@ export function createRecordingTimelineService({
     if (id && s.id !== id) return Promise.resolve({ ok: false, reason: 'id-mismatch' })
     if (s.closePromise) return s.closePromise
 
+    if (s.reorderTimer) {
+      clearTimer(s.reorderTimer)
+      s.reorderTimer = null
+    }
+    flushBuffer(s, { flushAll: true })
     writeLine(s, {
-      wallMs: now(),
+      wallMs: Math.max(now(), s.lastFlushedWallMs),
       source: 'desk',
       cardId: null,
       kind: 'recording.stop',
       data: { recordingId: s.id, reason: safeShortString(reason, 64) || 'stopped', lines: s.lineCount + 1 },
-    })
+    }, { immediate: true })
     s.closed = true
     const stream = s.stream
     s.closePromise = closeWriteStream(stream).then(() => {
@@ -342,13 +431,14 @@ export function createRecordingTimelineService({
   function onChatEvent(event) {
     if (!isActive() || !event || typeof event !== 'object') return false
     const s = session
-    const wallMs = Number.isFinite(Number(event.ts)) ? Math.round(Number(event.ts)) : now()
+    const wallMs = parseFiniteInt(event.ts) ?? now()
 
     // Live Browser task step frame (EGDESK_BROWSER_STEPS_UI / egdesk-browser-steps-channel.mjs)
     if (event.type === 'browser.task.step') {
       const stepId = nextAgentStepId(s)
       const cardId = safeShortString(event.cardId, 120)
       const op = safeShortString(event.op, 64) || 'browser-step'
+      const stepMs = parseFiniteInt(event.ms)
       writeLine(s, {
         wallMs,
         source: 'desk',
@@ -376,7 +466,7 @@ export function createRecordingTimelineService({
           ...(Number.isSafeInteger(event.seq) ? { seq: event.seq } : {}),
           ...(safeShortString(event.target, 120) ? { target: sanitizeText(event.target, { maxChars: 120 }).text } : {}),
           ...(typeof event.ok === 'boolean' ? { ok: event.ok } : {}),
-          ...(Number.isFinite(Number(event.ms)) ? { ms: Math.round(Number(event.ms)) } : {}),
+          ...(stepMs !== null ? { ms: stepMs } : {}),
           ...(safeShortString(event.by, 32) ? { by: safeShortString(event.by, 32) } : {}),
           ...(safeShortString(event.status, 32) ? { status: safeShortString(event.status, 32) } : {}),
           ...(safeShortString(event.reason, 80) ? { reason: safeShortString(event.reason, 80) } : {}),
@@ -441,6 +531,7 @@ export function createRecordingTimelineService({
           : !['failed', 'error', 'cancelled', 'refused'].includes(status)
       const errRaw = act?.error?.message || act?.error || details.error?.message || details.error
       const errorText = errRaw ? sanitizeText(String(errRaw), { maxChars: 200 }).text : null
+      const resultMs = parseFiniteInt(act?.ms ?? details.ms)
       return writeLine(s, {
         wallMs,
         source: 'agent',
@@ -453,7 +544,7 @@ export function createRecordingTimelineService({
           tool,
           status,
           ok,
-          ...(Number.isFinite(Number(act?.ms ?? details.ms)) ? { ms: Math.round(Number(act?.ms ?? details.ms)) } : {}),
+          ...(resultMs !== null ? { ms: resultMs } : {}),
           ...(errorText ? { error: errorText } : {}),
         },
       })
@@ -495,6 +586,7 @@ export function createRecordingTimelineService({
     if (evName === 'browserTask.step') {
       const stepId = nextAgentStepId(s)
       const cardId = extractCardId(details)
+      const stepMs = parseFiniteInt(details.ms)
       return writeLine(s, {
         wallMs,
         source: 'agent',
@@ -505,7 +597,7 @@ export function createRecordingTimelineService({
           ...(runId ? { runId } : {}),
           op: safeShortString(details.op, 64) || 'browser-step',
           ...(typeof details.ok === 'boolean' ? { ok: details.ok } : {}),
-          ...(Number.isFinite(Number(details.ms)) ? { ms: Math.round(Number(details.ms)) } : {}),
+          ...(stepMs !== null ? { ms: stepMs } : {}),
         },
       })
     }
@@ -558,6 +650,7 @@ export function createRecordingTimelineService({
     const resolvedKind = kind || (
       ['saveDraft', 'saveOriginal', 'saveAs'].includes(operation) ? 'file.save' : 'file.open'
     )
+    const safeBytes = parseFiniteInt(bytes)
     return writeLine(session, {
       wallMs,
       source: 'file',
@@ -573,7 +666,7 @@ export function createRecordingTimelineService({
         ...(safeFilePathMeta(name) ? { name: safeFilePathMeta(name) } : {}),
         ...(safeFilePathMeta(filePath) ? { path: safeFilePathMeta(filePath) } : {}),
         ...(safeShortString(savedRevision, 80) ? { savedRevision: safeShortString(savedRevision, 80) } : {}),
-        ...(Number.isFinite(Number(bytes)) ? { bytes: Math.round(Number(bytes)) } : {}),
+        ...(safeBytes !== null ? { bytes: safeBytes } : {}),
       },
     })
   }
@@ -669,6 +762,7 @@ export function createRecordingTimelineService({
     onFileOperation,
     observeFileHttp,
     handleHttp,
+    flush: () => (session && !session.closed ? flushBuffer(session, { flushAll: false }) : 0),
     closing,
   }
 }

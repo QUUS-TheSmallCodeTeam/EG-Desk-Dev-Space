@@ -26,12 +26,14 @@ import {
   RECORDING_TIMELINE_PREF,
   SCREEN_RECORDING_FLAG,
   buildTimelineEntry,
+  createKeyInputCoalescer,
   describeTouchedElement,
   isPrefFlagOn,
   isRecordingActiveState,
   isSafeAbsoluteDir,
   isSafeRecordingId,
   normalizeRecordingSessionEvent,
+  parseFiniteInt,
   sanitizeHeaders,
   sanitizeUrl,
 } from './EGDeskRecordingTimelineCore.sys.mjs';
@@ -516,8 +518,7 @@ export function createRecordingTimelineController(deps = {}) {
               const ch = info?.channel || channel;
               if (info && typeof info === 'object') {
                 const rawStatus = info.status ?? ch?.responseStatus;
-                const code = Number(rawStatus);
-                meta.status = Number.isFinite(code) ? code : null;
+                meta.status = parseFiniteInt(rawStatus);
                 const rawText = info.statusText ?? ch?.responseStatusText ?? '';
                 meta.statusText = typeof rawText === 'string' ? rawText.slice(0, 64) : '';
                 if (info.fromCache) meta.fromCache = true;
@@ -559,6 +560,13 @@ export function createRecordingTimelineController(deps = {}) {
     if (!layer) return;
     // Remember the exact object: detach must use it, not a fresh lookup (the layer can be replaced).
     deskListenerTarget = layer;
+    s.keyCoalescer = createKeyInputCoalescer();
+    s.knownCardIds = new Set();
+    try {
+      for (const existing of doc?.querySelectorAll?.('.egd-canvas-card') || []) {
+        if (existing?.id) s.knownCardIds.add(existing.id);
+      }
+    } catch {}
 
     deskPointerListener = event => {
       if (!isActive() || session !== s || event.isTrusted !== true) return;
@@ -570,8 +578,18 @@ export function createRecordingTimelineController(deps = {}) {
       const selectedChanged = lastActiveCardId !== card.id;
       lastActiveCardId = card.id;
 
+      const targetInfo = safeChromeTargetInfo(event.target, event);
+      const touched = describeTouchedElement(targetInfo, event.type);
+
       if (selectedChanged || !isBrowserContentTarget) {
         const stepId = nextDeskStepId(s);
+        s.keyCoalescer?.notePointerOrFormEvent({
+          eventType: event.type,
+          targetRef: event.target,
+          targetKey: `${card.id}:${touched.selectorHint}`,
+          sensitiveField: touched.sensitiveField,
+          stepId,
+        });
         queueEntry(s, {
           source: 'desk',
           cardId: card.id,
@@ -581,12 +599,20 @@ export function createRecordingTimelineController(deps = {}) {
             actor: 'human',
             trigger: selectedChanged ? 'card-select' : 'pointer',
             cardKind: kind,
-            element: describeTouchedElement(safeChromeTargetInfo(event.target, event), event.type),
+            element: touched,
           },
         });
         if (kind === 'browser' && selectedChanged) {
           notifyCardExternalStep(card, stepId, 'card-select');
         }
+      } else {
+        s.keyCoalescer?.notePointerOrFormEvent({
+          eventType: event.type,
+          targetRef: event.target,
+          targetKey: `${card.id}:${touched.selectorHint}`,
+          sensitiveField: false,
+          stepId: null,
+        });
       }
     };
 
@@ -596,17 +622,35 @@ export function createRecordingTimelineController(deps = {}) {
       if (!card?.id) return;
       const kind = cardKindOf(card);
       if (event.target?.localName === 'browser' && kind === 'browser') return;
-      const stepId = nextDeskStepId(s);
+      const targetInfo = safeChromeTargetInfo(event.target, event);
+      const touched = describeTouchedElement(targetInfo, 'keydown');
+      const decision = s.keyCoalescer.handleKeydown({
+        targetRef: event.target,
+        targetKey: `${card.id}:${touched.selectorHint}`,
+        sensitiveField: touched.sensitiveField,
+        key: String(event.key || ''),
+        ctrlKey: event.ctrlKey === true,
+        metaKey: event.metaKey === true,
+        altKey: event.altKey === true,
+        nowMs: now(),
+        allocStepId: () => nextDeskStepId(s),
+      });
+      if (!decision.emit) return;
+      const element = decision.reason === 'sensitive-entry'
+        ? describeTouchedElement({ ...targetInfo, key: '' }, 'sensitive-input')
+        : decision.reason === 'typing-burst-start'
+          ? describeTouchedElement({ ...targetInfo, key: '' }, 'typing')
+          : touched;
       queueEntry(s, {
         source: 'desk',
         cardId: card.id,
-        stepId,
+        stepId: decision.stepId,
         kind: 'step.start',
         data: {
           actor: 'human',
-          trigger: 'key',
+          trigger: decision.trigger,
           cardKind: kind,
-          element: describeTouchedElement(safeChromeTargetInfo(event.target, event), 'keydown'),
+          element,
         },
       });
     };
@@ -616,8 +660,26 @@ export function createRecordingTimelineController(deps = {}) {
 
     if (typeof win?.MutationObserver === 'function' && layer.nodeType === 1) {
       try {
-        canvasObserver = new win.MutationObserver(() => {
-          if (isActive() && session === s) scanBrowserCards(s);
+        canvasObserver = new win.MutationObserver(records => {
+          if (!isActive() || session !== s) return;
+          for (const rec of records || []) {
+            for (const node of rec.addedNodes || []) {
+              if (node?.nodeType === 1 && node.classList?.contains?.('egd-canvas-card') && node.id && !s.knownCardIds.has(node.id)) {
+                s.knownCardIds.add(node.id);
+                queueEntry(s, {
+                  source: 'desk',
+                  cardId: node.id,
+                  stepId: nextDeskStepId(s),
+                  kind: 'card.open',
+                  data: {
+                    trigger: 'canvas-add',
+                    cardKind: cardKindOf(node),
+                  },
+                });
+              }
+            }
+          }
+          scanBrowserCards(s);
         });
         canvasObserver.observe(layer, { childList: true, subtree: false });
       } catch {
@@ -637,6 +699,7 @@ export function createRecordingTimelineController(deps = {}) {
     deskListenerTarget = null;
     deskPointerListener = null;
     deskKeyListener = null;
+    session?.keyCoalescer?.reset?.();
     if (canvasObserver) {
       try { canvasObserver.disconnect(); } catch {}
       canvasObserver = null;

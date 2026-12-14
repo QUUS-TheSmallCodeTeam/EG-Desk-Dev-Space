@@ -8,8 +8,11 @@
 import {
   TIMELINE_LIMITS,
   attributeBrowserEvent,
+  createKeyInputCoalescer,
   describeTouchedElement,
   normalizeStackFrames,
+  parseFiniteInt,
+  resolveConsoleMessageWallMs,
   sanitizeConsoleArgs,
   sanitizeText,
   sanitizeUrl,
@@ -156,6 +159,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   #syncStepStack = [];
   #lastStep = null;
   #lastPointerStep = null;
+  #keyCoalescer = createKeyInputCoalescer();
 
   #consoleApiListener = null;
   #consoleErrorListener = null;
@@ -214,12 +218,11 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       ? config.stepPrefix
       : 'step-b';
     this.#stepSeq = 0;
-    this.#startedAtMs = Number.isFinite(Number(config.startedAtMs))
-      ? Math.round(Number(config.startedAtMs))
-      : Date.now();
+    this.#startedAtMs = parseFiniteInt(config.startedAtMs) ?? Date.now();
     this.#syncStepStack = [];
     this.#lastStep = null;
     this.#lastPointerStep = null;
+    this.#keyCoalescer.reset();
     this.#altStacks.clear();
     this.#seenOpeningChannels.clear();
 
@@ -238,6 +241,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     this.#syncStepStack = [];
     this.#lastStep = null;
     this.#lastPointerStep = null;
+    this.#keyCoalescer.reset();
     this.#altStacks.clear();
     this.#seenOpeningChannels.clear();
     this.#sessionId = null;
@@ -258,7 +262,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     if (!this.#active) return;
     const stepId = typeof data.stepId === 'string' && data.stepId.trim() ? data.stepId.trim() : null;
     if (!stepId) return;
-    const nowMs = Number.isFinite(Number(data.atMs)) ? Math.round(Number(data.atMs)) : Date.now();
+    const nowMs = parseFiniteInt(data.atMs) ?? Date.now();
     this.#lastStep = {
       stepId,
       trigger: String(data.trigger || 'agent-tool'),
@@ -279,98 +283,156 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
 
       const nowMs = Date.now();
       const target = event.target;
+      const targetInfo = safeElementInfo(target, event);
+      const touched = describeTouchedElement(targetInfo, event.type);
       let step = null;
       let reusedStep = false;
+      let shouldEmitStep = true;
+      let shouldEmitInput = true;
+      let stepTrigger = event.type;
+      let emittedTouched = touched;
 
-      if (
-        event.type === 'click' &&
-        this.#lastPointerStep &&
-        (nowMs - this.#lastPointerStep.startedAtMs) <= POINTER_CLICK_COALESCE_MS &&
-        this.#lastStep?.stepId === this.#lastPointerStep.stepId
-      ) {
-        try {
-          const prevTarget = this.#lastPointerStep.targetWeak?.get?.() ?? null;
-          if (
-            prevTarget &&
-            (prevTarget === target ||
-              prevTarget.contains?.(target) ||
-              target?.contains?.(prevTarget))
-          ) {
-            step = {
-              stepId: this.#lastPointerStep.stepId,
-              trigger: 'click',
-              startedAtMs: nowMs,
-            };
-            reusedStep = true;
+      if (event.type === 'keydown') {
+        const decision = this.#keyCoalescer.handleKeydown({
+          targetRef: target,
+          targetKey: touched.selectorHint,
+          sensitiveField: touched.sensitiveField,
+          key: String(event.key || ''),
+          ctrlKey: event.ctrlKey === true,
+          metaKey: event.metaKey === true,
+          altKey: event.altKey === true,
+          nowMs,
+          allocStepId: () => `${this.#stepPrefix}-${++this.#stepSeq}`,
+        });
+        const resolvedStepId = decision.stepId || this.#lastStep?.stepId || null;
+        if (resolvedStepId) {
+          step = {
+            stepId: resolvedStepId,
+            trigger: decision.trigger || 'key',
+            startedAtMs: nowMs,
+          };
+        }
+        if (!decision.emit) {
+          shouldEmitStep = false;
+          shouldEmitInput = false;
+        } else {
+          stepTrigger = decision.trigger;
+          if (decision.reason === 'sensitive-entry') {
+            emittedTouched = describeTouchedElement({ ...targetInfo, key: '' }, 'sensitive-input');
+          } else if (decision.reason === 'typing-burst-start') {
+            emittedTouched = describeTouchedElement({ ...targetInfo, key: '' }, 'typing');
           }
-        } catch {}
-      }
+        }
+      } else {
+        if (
+          event.type === 'click' &&
+          this.#lastPointerStep &&
+          (nowMs - this.#lastPointerStep.startedAtMs) <= POINTER_CLICK_COALESCE_MS &&
+          this.#lastStep?.stepId === this.#lastPointerStep.stepId
+        ) {
+          try {
+            const prevTarget = this.#lastPointerStep.targetWeak?.get?.() ?? null;
+            if (
+              prevTarget &&
+              (prevTarget === target ||
+                prevTarget.contains?.(target) ||
+                target?.contains?.(prevTarget))
+            ) {
+              step = {
+                stepId: this.#lastPointerStep.stepId,
+                trigger: 'click',
+                startedAtMs: nowMs,
+              };
+              reusedStep = true;
+            }
+          } catch {}
+        }
 
-      if (!step) {
-        const stepId = `${this.#stepPrefix}-${++this.#stepSeq}`;
-        step = {
-          stepId,
-          trigger: event.type,
-          startedAtMs: nowMs,
-        };
-      }
+        if (!step) {
+          const stepId = `${this.#stepPrefix}-${++this.#stepSeq}`;
+          step = {
+            stepId,
+            trigger: event.type,
+            startedAtMs: nowMs,
+          };
+        }
 
-      const token = {
-        stepId: step.stepId,
-        trigger: step.trigger,
-        eventType: event.type,
-        startedAtMs: nowMs,
-        popped: false,
-      };
-      this.#syncStepStack.push(token);
-      this.#lastStep = { stepId: step.stepId, trigger: step.trigger, startedAtMs: nowMs };
-      if (event.type === 'pointerdown') {
-        let targetWeak = null;
-        try {
-          if (target && typeof Cu?.getWeakReference === 'function') {
-            targetWeak = Cu.getWeakReference(target);
-          }
-        } catch {}
-        this.#lastPointerStep = {
+        this.#keyCoalescer.notePointerOrFormEvent({
+          eventType: event.type,
+          targetRef: target,
+          targetKey: touched.selectorHint,
+          sensitiveField: touched.sensitiveField,
           stepId: step.stepId,
-          startedAtMs: nowMs,
-          targetWeak,
-        };
-      } else if (event.type === 'click') {
-        this.#lastPointerStep = null;
+        });
+
+        if (reusedStep) {
+          shouldEmitStep = false;
+          // Sensitive field: entering via pointerdown+click emits only 1 entry, never 2.
+          if (touched.sensitiveField) shouldEmitInput = false;
+        }
       }
 
-      const popToken = () => {
-        if (token.popped) return;
-        token.popped = true;
-        const idx = this.#syncStepStack.lastIndexOf(token);
-        if (idx !== -1) this.#syncStepStack.splice(idx, 1);
-      };
-      token.pop = popToken;
-      // Macrotask safety net (never runs between capture and target listeners like a microtask would).
-      try { Services.tm.dispatchToMainThread(popToken); } catch {}
+      if (step) {
+        const token = {
+          stepId: step.stepId,
+          trigger: step.trigger,
+          eventType: event.type,
+          startedAtMs: nowMs,
+          popped: false,
+        };
+        this.#syncStepStack.push(token);
+        this.#lastStep = { stepId: step.stepId, trigger: step.trigger, startedAtMs: nowMs };
+        if (event.type === 'pointerdown') {
+          let targetWeak = null;
+          try {
+            if (target && typeof Cu?.getWeakReference === 'function') {
+              targetWeak = Cu.getWeakReference(target);
+            }
+          } catch {}
+          this.#lastPointerStep = {
+            stepId: step.stepId,
+            startedAtMs: nowMs,
+            targetWeak,
+          };
+        } else if (event.type === 'click') {
+          this.#lastPointerStep = null;
+        }
+
+        const popToken = () => {
+          if (token.popped) return;
+          token.popped = true;
+          const idx = this.#syncStepStack.lastIndexOf(token);
+          if (idx !== -1) this.#syncStepStack.splice(idx, 1);
+        };
+        token.pop = popToken;
+        // Macrotask safety net (never runs between capture and target listeners like a microtask would).
+        try { Services.tm.dispatchToMainThread(popToken); } catch {}
+      }
+
+      if (!shouldEmitStep && !shouldEmitInput) return;
 
       try {
-        const touched = describeTouchedElement(safeElementInfo(target, event), event.type);
-        if (!reusedStep) {
+        if (shouldEmitStep && step) {
           this.#emit({
             source: 'desk',
             stepId: step.stepId,
             kind: 'step.start',
             data: {
               actor: 'human',
-              trigger: event.type,
-              element: touched.selectorHint,
-              sensitiveField: touched.sensitiveField,
+              trigger: stepTrigger,
+              element: emittedTouched.selectorHint,
+              sensitiveField: emittedTouched.sensitiveField,
             },
           });
         }
-        this.#emit({
-          source: 'browser',
-          stepId: step.stepId,
-          kind: 'input.element',
-          data: touched,
-        });
+        if (shouldEmitInput && step) {
+          this.#emit({
+            source: 'browser',
+            stepId: step.stepId,
+            kind: 'input.element',
+            data: emittedTouched,
+          });
+        }
       } catch {}
     };
 
@@ -423,8 +485,14 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     try {
       const apiListener = new lazy.ConsoleAPIListener(innerWindowId);
       apiListener.on('message', (_eventName, data = {}) => {
-        if (!this.#active || !this.#consoleListenersReady) return;
-        const nowMs = Date.now();
+        if (!this.#active) return;
+        const wallMs = resolveConsoleMessageWallMs({
+          timeStamp: data.timeStamp,
+          startedAtMs: this.#startedAtMs,
+          nowMs: Date.now(),
+          listenersReady: this.#consoleListenersReady,
+        });
+        if (wallMs === null) return;
         const frames = Array.isArray(data.stacktrace) && data.stacktrace.length
           ? normalizeStackFrames(data.stacktrace, TIMELINE_LIMITS.stackMaxFrames)
           : captureCurrentStackFrames();
@@ -432,7 +500,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         const { stepId, attribution } = attributeBrowserEvent({
           activeSyncStep: this.#currentSyncStep(),
           lastStep: this.#lastStep,
-          nowMs,
+          nowMs: wallMs,
           hasValidUserGestureActivation: hasGesture,
           stackFrames: frames,
         });
@@ -441,6 +509,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         });
         const fileInfo = data.filename ? sanitizeUrl(String(data.filename), 256) : null;
         this.#emit({
+          wallMs,
           source: 'browser',
           ...(stepId ? { stepId } : {}),
           kind: 'console',
@@ -463,15 +532,21 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     try {
       const errListener = new lazy.ConsoleListener(innerWindowId);
       const onError = (level, data = {}) => {
-        if (!this.#active || !this.#consoleListenersReady) return;
+        if (!this.#active) return;
         if (level !== 'error' && level !== 'warn') return;
-        const nowMs = Date.now();
+        const wallMs = resolveConsoleMessageWallMs({
+          timeStamp: data.timeStamp,
+          startedAtMs: this.#startedAtMs,
+          nowMs: Date.now(),
+          listenersReady: this.#consoleListenersReady,
+        });
+        if (wallMs === null) return;
         const frames = normalizeStackFrames(data.stacktrace || [], TIMELINE_LIMITS.stackMaxFrames);
         const hasGesture = Boolean(this.contentWindow?.document?.hasValidTransientUserGestureActivation);
         const { stepId, attribution } = attributeBrowserEvent({
           activeSyncStep: this.#currentSyncStep(),
           lastStep: this.#lastStep,
-          nowMs,
+          nowMs: wallMs,
           hasValidUserGestureActivation: hasGesture,
           stackFrames: frames,
         });
@@ -479,6 +554,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
           maxChars: TIMELINE_LIMITS.errorMaxChars,
         });
         this.#emit({
+          wallMs,
           source: 'browser',
           ...(stepId ? { stepId } : {}),
           kind: 'js.error',
@@ -498,8 +574,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       this.#consoleErrorListener = errListener;
     } catch {}
 
-    // Cached messages from before recording started emit synchronously inside startListening();
-    // enabling right after ensures only live in-recording messages are recorded.
+    // Cached messages from before recording started are dropped above (timeStamp < startedAtMs);
+    // cached messages from AFTER recording started (during DOMWindowCreated -> ChildReady -> Start IPC)
+    // are replayed with their original timestamp; enabling here captures all subsequent live messages.
     this.#consoleListenersReady = true;
   }
 
