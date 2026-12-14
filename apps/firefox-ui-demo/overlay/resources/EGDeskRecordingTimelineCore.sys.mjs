@@ -84,6 +84,45 @@ export function isSafeAbsoluteDir(dir) {
   return dir.startsWith('/') || /^[A-Za-z]:[\\/]/.test(dir);
 }
 
+/** Parses a finite number only from non-empty numeric values (rejects null, undefined, '', booleans). */
+export function parseFiniteNumber(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Parses a finite rounded integer, returning null for empty/null/non-numeric inputs. */
+export function parseFiniteInt(value) {
+  const n = parseFiniteNumber(value);
+  return n === null ? null : Math.round(n);
+}
+
+/**
+ * 임시 이름 (Lane TLFIX): decides whether a console/error message should be recorded and
+ * returns its wallMs, or null to drop it.
+ * - Live messages (listenersReady === true) are always kept.
+ * - Cached messages replayed synchronously during startListening() (listenersReady === false)
+ *   are kept ONLY when their epoch timeStamp falls within [startedAtMs, nowMs + 5000] (i.e. emitted
+ *   after recording started during the DOMWindowCreated -> ChildReady -> Start IPC round-trip).
+ *   Pre-recording cached messages (timeStamp < startedAtMs or missing) are always dropped.
+ */
+export function resolveConsoleMessageWallMs({ timeStamp, startedAtMs, nowMs = Date.now(), listenersReady = true } = {}) {
+  const safeNow = parseFiniteInt(nowMs) ?? Date.now();
+  const msgTimeMs = parseFiniteInt(timeStamp);
+  const startMs = parseFiniteInt(startedAtMs);
+  const isInRecordingWindow =
+    msgTimeMs !== null &&
+    startMs !== null &&
+    msgTimeMs >= startMs &&
+    msgTimeMs <= safeNow + 5000;
+  if (!listenersReady) {
+    return isInRecordingWindow ? msgTimeMs : null;
+  }
+  return isInRecordingWindow ? msgTimeMs : safeNow;
+}
+
 /**
  * Normalizes a P6a recording session event payload from either:
  *   - window CustomEvent('egdesk-recording-state', { detail: { state, id, startedAtMs, dir } })
@@ -101,9 +140,7 @@ export function normalizeRecordingSessionEvent(raw, fallbackNowMs = Date.now()) 
   const state = rawState.trim().toLowerCase() || 'unknown';
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
   const dir = typeof raw.dir === 'string' ? raw.dir.trim() : '';
-  const startedAtMs = Number.isFinite(Number(raw.startedAtMs))
-    ? Math.round(Number(raw.startedAtMs))
-    : Math.round(fallbackNowMs);
+  const startedAtMs = parseFiniteInt(raw.startedAtMs) ?? Math.round(fallbackNowMs);
   return {
     state,
     id,
@@ -235,6 +272,7 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
 
   const isFile = parsed.protocol === 'file:';
   const masked = maskUrlPath(parsed.pathname || '/', { isFile });
+  const pathRedacted = masked.redacted || (isFile && Boolean(parsed.host));
   const origin = parsed.origin && parsed.origin !== 'null' ? parsed.origin : `${parsed.protocol}//${parsed.host}`;
   const base = isFile ? `file://${masked.path}` : `${origin}${masked.path}`;
   let out = base;
@@ -246,7 +284,7 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
     origin: isFile ? 'file://' : origin,
     path: masked.path,
     queryRedacted,
-    ...(masked.redacted ? { pathRedacted: true } : {}),
+    ...(pathRedacted ? { pathRedacted: true } : {}),
   };
 }
 
@@ -290,22 +328,58 @@ export function looksLikeTokenSegment(segment) {
 
 const HOME_DIR_RE = /^\/(Users|home)\/[^/]+(?=\/|$)/;
 const WIN_HOME_DIR_RE = /^\/([A-Za-z]:)\/(Users|Documents and Settings)\/[^/]+(?=\/|$)/i;
+const WIN_DRIVE_ONLY_RE = /^\/?[A-Za-z]:\/?$/;
 
 /**
- * Masks token-shaped path segments. For file:// the user's home directory part is replaced by `~`.
+ * Masks token-shaped path segments. For file:// URLs, strips all directories (both home
+ * directories and non-home absolute paths like /private/tmp/..., /var/..., /Volumes/...,
+ * or Windows drive paths), keeping only the sanitized basename (or `/` if directory-only).
  * Idempotent: an already-masked segment stays `[REDACTED]` (never percent-encoded).
  */
 export function maskUrlPath(pathname, { isFile = false } = {}) {
   let path = typeof pathname === 'string' && pathname ? pathname : '/';
   let redacted = false;
-  let prefix = '';
   if (isFile) {
-    const m = HOME_DIR_RE.exec(path) || WIN_HOME_DIR_RE.exec(path);
-    if (m) {
-      prefix = '/~';
-      path = path.slice(m[0].length) || '';
+    // Strip home directory prefix first so /Users/<user> alone never leaks the username as a filename.
+    const homeMatch = HOME_DIR_RE.exec(path) || WIN_HOME_DIR_RE.exec(path);
+    if (homeMatch) {
+      path = path.slice(homeMatch[0].length) || '/';
       redacted = true;
     }
+    if (path.endsWith('/') || WIN_DRIVE_ONLY_RE.test(path)) {
+      if (path !== '/') redacted = true;
+      return { path: '/', redacted };
+    }
+    const rawParts = path.split('/').filter(Boolean);
+    if (rawParts.length === 0) {
+      return { path: '/', redacted };
+    }
+    if (rawParts.length > 1) {
+      redacted = true;
+    }
+    let lastRaw = rawParts[rawParts.length - 1];
+    let decoded = lastRaw;
+    try { decoded = decodeURIComponent(lastRaw); } catch {}
+    // Also guard against percent-encoded directory separators (%2F / %5C) inside the last segment.
+    if (decoded.includes('/') || decoded.includes('\\')) {
+      redacted = true;
+      const split = decoded.split(/[/\\]+/).filter(Boolean);
+      if (decoded.endsWith('/') || decoded.endsWith('\\') || split.length === 0) {
+        return { path: '/', redacted };
+      }
+      decoded = split[split.length - 1];
+      lastRaw = encodeURIComponent(decoded);
+    }
+    if (WIN_DRIVE_ONLY_RE.test(decoded)) {
+      return { path: '/', redacted: true };
+    }
+    if (decoded === REDACTED_VALUE) {
+      return { path: `/${REDACTED_VALUE}`, redacted };
+    }
+    if (looksLikeTokenSegment(decoded)) {
+      return { path: `/${REDACTED_VALUE}`, redacted: true };
+    }
+    return { path: `/${lastRaw}`, redacted };
   }
   const segments = path.split('/').map(raw => {
     if (!raw) return raw;
@@ -319,7 +393,7 @@ export function maskUrlPath(pathname, { isFile = false } = {}) {
     return raw;
   });
   const joined = segments.join('/');
-  return { path: `${prefix}${joined}` || '/', redacted };
+  return { path: joined || '/', redacted };
 }
 
 /**
@@ -623,6 +697,175 @@ export function describeTouchedElement(info = {}, eventType = 'click') {
   };
 }
 
+// ── Key Input Coalescing & Sensitive Field Suppression (Lane TLFIX) ────────
+
+/** 임시 이름 (Lane TLFIX): idle gap (ms) that splits two consecutive typing bursts on the same element. */
+export const TYPING_BURST_GAP_MS = 1500;
+
+const BOUNDARY_KEY_RE = /^(?:Enter|Escape|Tab)$/;
+const MODIFIER_ONLY_KEY_RE = /^(?:Shift|Control|Alt|Meta|AltGraph|CapsLock|NumLock|ScrollLock)$/;
+
+/**
+ * Returns true when a keydown is an explicit boundary key (Enter, Escape, Tab, or a
+ * Ctrl/Meta/Alt shortcut with a non-modifier key) that ends an active typing burst.
+ */
+export function isTypingBoundaryKey(key, { ctrlKey = false, metaKey = false, altKey = false } = {}) {
+  const k = typeof key === 'string' ? key : '';
+  if (BOUNDARY_KEY_RE.test(k)) return true;
+  if ((ctrlKey || metaKey || altKey) && k && !MODIFIER_ONLY_KEY_RE.test(k)) return true;
+  return false;
+}
+
+function wrapWeakTarget(targetRef) {
+  if (!targetRef || typeof targetRef !== 'object') return null;
+  if (typeof WeakRef === 'function') {
+    try { return new WeakRef(targetRef); } catch {}
+  }
+  return { deref: () => targetRef };
+}
+
+function matchesTarget(state, targetRef, targetKey) {
+  if (!state) return false;
+  if (targetRef && state.targetWeak) {
+    const prev = state.targetWeak.deref?.() ?? null;
+    if (prev !== null) return prev === targetRef;
+  }
+  return Boolean(targetKey) && state.targetKey === targetKey;
+}
+
+/**
+ * 임시 이름 (Lane TLFIX): shared keydown coalescer for chrome desk and browser content.
+ *
+ * Rules:
+ *   1) Sensitive fields (password, OTP, PIN, data-sensitive, etc.):
+ *      - Never emit per-keystroke events, character counts, or keystroke timestamps.
+ *      - Entering via pointerdown/click marks the sensitive element active (0 keydown lines).
+ *      - Entering directly via keyboard emits at most 1 entry event ('sensitive-input');
+ *        all subsequent keydowns on that same sensitive element are suppressed until change/submit/target switch.
+ *   2) Non-sensitive fields:
+ *      - Consecutive typing keys on the same element within `burstGapMs` collapse into 1 step ('typing').
+ *      - Boundary rules that split a burst:
+ *          a) target element changes,
+ *          b) boundary key (Enter, Escape, Tab, or Ctrl/Meta/Alt shortcut),
+ *          c) pointer/click/submit/change event occurs,
+ *          d) idle gap exceeds `burstGapMs` (default 1500ms).
+ */
+export function createKeyInputCoalescer({ burstGapMs = TYPING_BURST_GAP_MS } = {}) {
+  let sensitiveTarget = null; // { targetWeak, targetKey, stepId }
+  let typingBurst = null; // { targetWeak, targetKey, stepId, lastAtMs }
+
+  return {
+    notePointerOrFormEvent({
+      eventType = 'pointerdown',
+      targetRef = null,
+      targetKey = '',
+      sensitiveField = false,
+      stepId = null,
+    } = {}) {
+      typingBurst = null;
+      if (eventType === 'change' || eventType === 'submit') {
+        sensitiveTarget = null;
+        return;
+      }
+      if (sensitiveField) {
+        sensitiveTarget = {
+          targetWeak: wrapWeakTarget(targetRef),
+          targetKey: String(targetKey || ''),
+          stepId: stepId || null,
+        };
+      } else {
+        sensitiveTarget = null;
+      }
+    },
+
+    handleKeydown({
+      targetRef = null,
+      targetKey = '',
+      sensitiveField = false,
+      key = '',
+      ctrlKey = false,
+      metaKey = false,
+      altKey = false,
+      nowMs = Date.now(),
+      allocStepId = () => null,
+    } = {}) {
+      const keyStr = String(targetKey || '');
+      if (sensitiveField) {
+        typingBurst = null;
+        if (sensitiveTarget && matchesTarget(sensitiveTarget, targetRef, keyStr)) {
+          return {
+            emit: false,
+            suppressed: true,
+            reason: 'sensitive-repeat',
+            stepId: sensitiveTarget.stepId,
+          };
+        }
+        const stepId = allocStepId();
+        sensitiveTarget = {
+          targetWeak: wrapWeakTarget(targetRef),
+          targetKey: keyStr,
+          stepId,
+        };
+        return {
+          emit: true,
+          suppressed: false,
+          reason: 'sensitive-entry',
+          stepId,
+          trigger: 'sensitive-input',
+        };
+      }
+
+      sensitiveTarget = null;
+      if (isTypingBoundaryKey(key, { ctrlKey, metaKey, altKey })) {
+        typingBurst = null;
+        const stepId = allocStepId();
+        return {
+          emit: true,
+          suppressed: false,
+          reason: 'boundary-key',
+          stepId,
+          trigger: 'key',
+        };
+      }
+
+      if (
+        typingBurst &&
+        matchesTarget(typingBurst, targetRef, keyStr) &&
+        nowMs >= typingBurst.lastAtMs &&
+        (nowMs - typingBurst.lastAtMs) <= burstGapMs
+      ) {
+        typingBurst.lastAtMs = nowMs;
+        return {
+          emit: false,
+          suppressed: true,
+          reason: 'typing-burst-continue',
+          stepId: typingBurst.stepId,
+        };
+      }
+
+      const stepId = allocStepId();
+      typingBurst = {
+        targetWeak: wrapWeakTarget(targetRef),
+        targetKey: keyStr,
+        stepId,
+        lastAtMs: nowMs,
+      };
+      return {
+        emit: true,
+        suppressed: false,
+        reason: 'typing-burst-start',
+        stepId,
+        trigger: 'typing',
+      };
+    },
+
+    reset() {
+      sensitiveTarget = null;
+      typingBurst = null;
+    },
+  };
+}
+
 // ── Browser Causality Attribution ──────────────────────────────────────────
 
 const INTERVAL_CAUSE_RE = /setInterval/i;
@@ -638,8 +881,8 @@ function compactStackFrame(frame) {
     : typeof frame.name === 'string'
       ? frame.name.slice(0, 80)
       : '';
-  const lineNumber = Number.isFinite(Number(frame.lineNumber)) ? Math.round(Number(frame.lineNumber)) : null;
-  const columnNumber = Number.isFinite(Number(frame.columnNumber)) ? Math.round(Number(frame.columnNumber)) : null;
+  const lineNumber = parseFiniteInt(frame.lineNumber);
+  const columnNumber = parseFiniteInt(frame.columnNumber);
   const asyncCause = typeof frame.asyncCause === 'string' && frame.asyncCause ? frame.asyncCause.slice(0, 64) : null;
   if (!filename && !functionName && !asyncCause) return null;
   return {
@@ -791,6 +1034,25 @@ export function attributeBrowserEvent({
 
 // ── Defense-in-depth Data Sanitizer & JSONL Line Builder ───────────────────
 
+/**
+ * Sanitizes an origin field without appending a trailing slash (e.g. 'https://duckduckgo.com'
+ * stays 'https://duckduckgo.com', 'file://' stays 'file://'), while still stripping any
+ * embedded credentials/path/query or redacting non-URL secret text as defense-in-depth.
+ */
+function sanitizeOriginValue(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed === 'file://' || /^file:/i.test(trimmed)) return 'file://';
+  if (trimmed === 'data:' || /^data:/i.test(trimmed)) return 'data:';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin && parsed.origin !== 'null') {
+      return parsed.origin.slice(0, TIMELINE_LIMITS.dataStringMaxChars);
+    }
+  } catch {}
+  return sanitizeText(trimmed, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
+}
+
 function sanitizeDataValue(value, depth = 0) {
   if (depth > 5) return '[truncated]';
   if (value === null || value === undefined) return value ?? null;
@@ -813,6 +1075,8 @@ function sanitizeDataValue(value, depth = 0) {
       if (FORBIDDEN_DATA_KEYS.has(normKey)) continue;
       if (normKey === 'headers' || normKey === 'requestheaders' || normKey === 'responseheaders') {
         out[k] = sanitizeHeaders(v);
+      } else if (normKey === 'origin' && typeof v === 'string') {
+        out[k] = sanitizeOriginValue(v);
       } else {
         out[k] = sanitizeDataValue(v, depth + 1);
       }
@@ -840,8 +1104,8 @@ export function buildTimelineEntry({
   if (!VALID_SOURCES.has(source)) {
     throw new TypeError(`Invalid timeline source: ${String(source)}`);
   }
-  const safeWallMs = Number.isFinite(Number(wallMs)) ? Math.round(Number(wallMs)) : Date.now();
-  const safeStartMs = Number.isFinite(Number(startedAtMs)) ? Math.round(Number(startedAtMs)) : safeWallMs;
+  const safeWallMs = parseFiniteInt(wallMs) ?? Date.now();
+  const safeStartMs = parseFiniteInt(startedAtMs) ?? safeWallMs;
   const safeCardId = typeof cardId === 'string' && cardId.trim()
     ? cardId.trim().slice(0, TIMELINE_LIMITS.cardIdMaxChars)
     : null;

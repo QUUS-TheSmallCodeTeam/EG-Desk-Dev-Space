@@ -2057,6 +2057,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
         // Lane P6a (임시 이름: screenRecording): EGDESK_SCREEN_RECORDING=on 일 때만 데스크 HUD 녹화 버튼을 표시 (기본 꺼짐).
         ...(process.env.EGDESK_SCREEN_RECORDING === 'on' ? { screenRecording: true } : {}),
+        // Lane P6c / TLFIX (임시 이름: recordingTimeline): 마스터(EGDESK_SCREEN_RECORDING=on)와 타임라인(EGDESK_RECORDING_TIMELINE=on) 둘 다 켜졌을 때만 광고 (기본 꺼짐).
+        ...(process.env.EGDESK_SCREEN_RECORDING === 'on' && process.env.EGDESK_RECORDING_TIMELINE === 'on' ? { recordingTimeline: true } : {}),
         // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
         ...(process.env.EGDESK_DESIGN_QUIET_EMPTY === 'on' ? { designQuietEmpty: true } : {}),
         // Flag EGDESK_LONG_WAIT_LINE (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled, round p lane LONGWAIT): after 10 seconds of waiting a File or Terminal card shows the facts it knows and the elapsed time.
