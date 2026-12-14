@@ -8,16 +8,23 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 
 import {
+  LOCAL_FILE_ORIGIN,
+  RECORDING_TIMELINE_CONSOLE_TEXT_FLAG,
+  RECORDING_TIMELINE_CONSOLE_TEXT_PREF,
   RECORDING_TIMELINE_FLAG,
   RECORDING_TIMELINE_INGEST_PATH,
   REDACTED_VALUE,
   SCREEN_RECORDING_FLAG,
   TYPING_BURST_GAP_MS,
+  attributeBrowserEvent,
+  buildConsoleEventData,
+  buildJsErrorEventData,
   buildTimelineEntry,
   createKeyInputCoalescer,
   createLineRedactionBuffer,
   isRecordingActiveState,
   isRecordingStopState,
+  isRecordingTimelineConsoleTextEnabled,
   isTypingBoundaryKey,
   normalizeRecordingSessionEvent,
   parseFiniteInt,
@@ -28,6 +35,7 @@ import {
 import {
   PENDING_MAX_AGE_MS,
   createRecordingTimelineController,
+  isChromeRecordingTimelineConsoleTextEnabled,
   isChromeRecordingTimelineEnabled,
 } from '../overlay/resources/EGDeskRecordingTimeline.sys.mjs'
 import { createRecordingTimelineService } from './egdesk-recording-timeline.mjs'
@@ -293,7 +301,7 @@ test('bridge 409 first (DOM event before bridge session): no local write; entrie
     },
   })
   await w.ctrl.onRecordingEvent(startEvent(dir), 'dom')
-  w.ctrl.onBrowserActorEvent({ cardId: 'card-b1' }, { sessionId: REC_ID, source: 'browser', kind: 'console', data: { text: 'first' } })
+  w.ctrl.onBrowserActorEvent({ cardId: 'card-b1' }, { sessionId: REC_ID, source: 'browser', kind: 'console', data: { level: 'log', lineNumber: 1, text: 'first' } })
   await w.ctrl.flush()
   assert.equal(w.ctrl.status().writerMode, 'auto')
   assert.ok(w.ctrl.status().pending >= 2)
@@ -301,12 +309,14 @@ test('bridge 409 first (DOM event before bridge session): no local write; entrie
   assert.equal(fs.readdirSync(dir).length, 0)
 
   bridgeOpen = true
-  w.ctrl.onBrowserActorEvent({ cardId: 'card-b1' }, { sessionId: REC_ID, source: 'browser', kind: 'console', data: { text: 'second' } })
+  w.ctrl.onBrowserActorEvent({ cardId: 'card-b1' }, { sessionId: REC_ID, source: 'browser', kind: 'console', data: { level: 'warn', lineNumber: 2, text: 'second' } })
   await w.ctrl.flush()
   assert.equal(w.ctrl.status().writerMode, 'bridge')
   assert.equal(w.ctrl.status().pending, 0)
-  const kinds = posted.flatMap(b => b.events).map(e => `${e.kind}:${e.data?.text ?? ''}`)
-  assert.deepEqual(kinds, ['recording.start:', 'console:first', 'console:second'])
+  const sentEvents = posted.flatMap(b => b.events)
+  const kinds = sentEvents.map(e => `${e.kind}:${e.data?.level ?? ''}:${e.data?.lineNumber ?? ''}:${e.data?.textLength ?? ''}`)
+  assert.deepEqual(kinds, ['recording.start:::', 'console:log:1:5', 'console:warn:2:6'])
+  assert.ok(sentEvents.every(e => !Object.hasOwn(e.data || {}, 'text')), 'console body text must be omitted by default')
   await w.ctrl.onRecordingEvent({ state: 'stopped', id: REC_ID }, 'dom')
   assert.equal(w.counts.ioWrites, 0)
   assert.equal(fs.readdirSync(dir).length, 0)
@@ -407,7 +417,7 @@ test('terminal output: only bytes and line counts are stored, never text (string
 
 // ── 3. URL masking cases ───────────────────────────────────────────────────
 
-test('URL: origin + masked path only; query, fragment, userinfo, reset/webhook tokens, emails, file:// home are hidden', () => {
+test('URL: origin + masked path only; query, fragment, userinfo, reset/webhook tokens, emails, and all file:// paths/names/scheme are hidden', () => {
   const cases = [
     ['https://user:pw@shop.example.com/cart?coupon=SAVE10&session=abc#step=2', 'https://shop.example.com/cart'],
     ['https://example.com/reset-password/abc123def456ghi789', `https://example.com/reset-password/${REDACTED_VALUE}`],
@@ -417,36 +427,49 @@ test('URL: origin + masked path only; query, fragment, userinfo, reset/webhook t
     ['https://example.com/u/550e8400-e29b-41d4-a716-446655440000/settings', `https://example.com/u/${REDACTED_VALUE}/settings`],
     ['https://example.com/users/alice@example.com/profile', `https://example.com/users/${REDACTED_VALUE}/profile`],
     ['https://docs.example.com/guide/getting-started/installation', 'https://docs.example.com/guide/getting-started/installation'],
-    ['file:///Users/alice/Documents/tax-2026.pdf', 'file:///tax-2026.pdf'],
-    ['file:///home/bob/notes.txt', 'file:///notes.txt'],
-    ['file:///C:/Users/carol/Desktop/a.html', 'file:///a.html'],
-    ['file:///private/tmp/egd-round-20261215/h0cstep/fixtures/h0cstep-fixture.html?token=abc#frag', 'file:///h0cstep-fixture.html'],
-    ['file:///var/folders/ab/cd/T/report.pdf', 'file:///report.pdf'],
-    ['file:///Volumes/SecretDrive/ClientA/plan.docx', 'file:///plan.docx'],
-    ['file:///C:/Windows/System32/drivers/etc/hosts', 'file:///hosts'],
-    ['file://fileserver/private/share/budget.xlsx', 'file:///budget.xlsx'],
-    ['file:///Users/alice', 'file:///'],
-    ['file:///private/tmp/dir/', 'file:///'],
-    ['file:///private/tmp/Zx9Kq2LmN8pR4sT6vW1y.txt', `file:///${REDACTED_VALUE}`],
+    ['file:///Users/alice/Documents/tax-2026.pdf', '[local-file:.pdf]'],
+    ['file:///home/bob/notes.txt', '[local-file:.txt]'],
+    ['file:///C:/Users/carol/Desktop/a.html', '[local-file:.html]'],
+    ['file:///private/tmp/egd-round-20261215/h0cstep/fixtures/h0cstep-fixture.html?token=abc#frag', '[local-file:.html]'],
+    ['file:///var/folders/ab/cd/T/report.pdf', '[local-file:.pdf]'],
+    ['file:///Volumes/SecretDrive/ClientA/plan.docx', '[local-file:.docx]'],
+    ['file:///C:/Windows/System32/drivers/etc/hosts', '[local-file]'],
+    ['file://fileserver/private/share/budget.xlsx', '[local-file:.xlsx]'],
+    ['file:///Users/alice', '[local-file]'],
+    ['file:///Users/alice.smith', '[local-file]'],
+    ['file:///private/tmp/dir/', '[local-file]'],
+    ['file:///private/tmp/.env', '[local-file]'],
+    ['file:///private/tmp/Zx9Kq2LmN8pR4sT6vW1y.txt', '[local-file:.txt]'],
   ]
   for (const [input, expected] of cases) {
     const out = sanitizeUrl(input)
     assert.equal(out.url, expected, input)
     assert.doesNotMatch(out.url, /[?#]/)
     if (input.startsWith('file://')) {
-      assert.doesNotMatch(out.url, /Users|alice|Documents|home|bob|Desktop|carol|private\/tmp|var\/folders|Volumes|SecretDrive|System32|fileserver/i, input)
+      assert.equal(out.origin, LOCAL_FILE_ORIGIN, input)
+      assert.equal(out.path, null, input)
+      assert.equal(out.pathRedacted, true, input)
+      assert.doesNotMatch(out.url, /file:\/\/|Users|alice|smith|Documents|tax-2026|home|bob|notes|Desktop|carol|private\/tmp|h0cstep|var\/folders|report|Volumes|SecretDrive|plan|System32|hosts|fileserver|budget|Zx9Kq2|\.env/i, input)
     }
   }
-  assert.equal(sanitizeUrl('file:///private/tmp/h0cstep/h0cstep-fixture.html').pathRedacted, true)
-  assert.equal(sanitizeUrl('file:///private/tmp/h0cstep/h0cstep-fixture.html').path, '/h0cstep-fixture.html')
-  assert.equal(sanitizeUrl('file:///h0cstep-fixture.html').url, 'file:///h0cstep-fixture.html')
-  assert.equal(sanitizeUrl(`file:///${REDACTED_VALUE}`).url, `file:///${REDACTED_VALUE}`)
-  assert.equal(sanitizeUrl('file:///private%2Ftmp%2Fsecret%2Fdoc.txt').url, 'file:///doc.txt')
+  const localRes = sanitizeUrl('file:///private/tmp/h0cstep/h0cstep-fixture.html')
+  assert.equal(localRes.pathRedacted, true)
+  assert.equal(localRes.origin, LOCAL_FILE_ORIGIN)
+  assert.equal(localRes.path, null)
+  assert.equal(localRes.url, '[local-file:.html]')
+  assert.equal(sanitizeUrl('file:///h0cstep-fixture.html').url, '[local-file:.html]')
+  assert.equal(sanitizeUrl(`file:///${REDACTED_VALUE}`).url, '[local-file]')
+  assert.equal(sanitizeUrl('file:///private%2Ftmp%2Fsecret%2Fdoc.txt').url, '[local-file:.txt]')
+  assert.equal(sanitizeUrl('file://').url, '[local-file]')
+  assert.equal(sanitizeUrl('file:///').url, '[local-file]')
+  assert.equal(sanitizeUrl('[local-file:.html]').url, '[local-file:.html]')
   assert.equal(sanitizeUrl('https://shop.example.com/cart?coupon=1').queryRedacted, true)
   assert.equal(sanitizeUrl('https://example.com/reset-password/abc123def456ghi789').pathRedacted, true)
-  // Idempotent: sanitizing an already-sanitized URL keeps [REDACTED] literal (not percent-encoded)
+  // Idempotent: sanitizing an already-sanitized URL keeps [REDACTED] and [local-file:.ext] literal
   const once = sanitizeUrl('https://example.com/reset-password/abc123def456ghi789').url
   assert.equal(sanitizeUrl(once).url, once)
+  const localOnce = sanitizeUrl('file:///Users/alice/report.pdf').url
+  assert.equal(sanitizeUrl(localOnce).url, localOnce)
 })
 
 // ── 2. Text redaction: high-entropy rules and chunk boundaries ─────────────
@@ -520,7 +543,8 @@ test('buildTimelineEntry sanitizes strings in data for every caller', () => {
   const e = buildTimelineEntry({ startedAtMs: 0, wallMs: 1, source: 'agent', kind: 'x', data: { note: 'DB_PASSWORD=hunter2', nested: { url: 'https://a.test/p?t=1', file: 'file:///Users/alice/docs/a.pdf?k=1' } } })
   assert.equal(e.data.note, `DB_PASSWORD=${REDACTED_VALUE}`)
   assert.equal(e.data.nested.url, 'https://a.test/p')
-  assert.equal(e.data.nested.file, 'file:///a.pdf')
+  assert.equal(e.data.nested.file, '[local-file:.pdf]')
+  assert.doesNotMatch(e.data.nested.file, /file:\/\/|Users|alice|docs|a\.pdf/i)
 })
 
 test('text & URL edge cases: slash-leading AWS secret, ASIA key, mysql -p<pass>, file:// in text, blob: URL', () => {
@@ -537,14 +561,22 @@ test('text & URL edge cases: slash-leading AWS secret, ASIA key, mysql -p<pass>,
   assert.equal(sanitizeText('mkdir -p build/output').text, 'mkdir -p build/output')
 
   const fileInText = sanitizeText('opened file:///Users/alice/Documents/tax.pdf?token=abc#p=1')
-  assert.equal(fileInText.text, 'opened file:///tax.pdf')
+  assert.equal(fileInText.text, 'opened [local-file:.pdf]')
+  assert.doesNotMatch(fileInText.text, /file:\/\/|Users|alice|Documents|tax/i)
 
   const tmpFileInText = sanitizeText('loaded file:///private/tmp/egd-round-20261215/h0cstep/fixtures/h0cstep-fixture.html?token=x#h')
-  assert.equal(tmpFileInText.text, 'loaded file:///h0cstep-fixture.html')
-  assert.doesNotMatch(tmpFileInText.text, /private\/tmp|fixtures/)
+  assert.equal(tmpFileInText.text, 'loaded [local-file:.html]')
+  assert.doesNotMatch(tmpFileInText.text, /file:\/\/|private\/tmp|fixtures|h0cstep/i)
+
+  const bareFileInText = sanitizeText('origin file:// and frame (file:///private/tmp/app.js:10:11), blob:file:///Users/bob/secret.html.')
+  assert.equal(bareFileInText.text, 'origin [local-file] and frame ([local-file:.js]), blob:[local-file:.html].')
+  assert.doesNotMatch(bareFileInText.text, /file:\/\/|private\/tmp|app\.js|Users|bob|secret/i)
 
   const blob = sanitizeUrl('blob:https://example.com/550e8400-e29b-41d4-a716-446655440000')
   assert.equal(blob.url, `blob:https://example.com/${REDACTED_VALUE}`)
+  const blobFile = sanitizeUrl('blob:file:///Users/alice/secret-page.html')
+  assert.equal(blobFile.url, 'blob:[local-file:.html]')
+  assert.doesNotMatch(blobFile.url, /file:\/\/|Users|alice|secret-page/i)
 })
 
 test('no bridge (fetch explicitly null) and large 409 backlog (>200) chunking without local writes', async t => {
@@ -571,7 +603,7 @@ test('no bridge (fetch explicitly null) and large 409 backlog (>200) chunking wi
   t.after(() => wChunk.ctrl.destroy())
   await wChunk.ctrl.onRecordingEvent(startEvent(dir, { userInitiated: true }), 'dom')
   for (let i = 0; i < 230; i++) {
-    wChunk.ctrl.onBrowserActorEvent({ cardId: 'card-b1' }, { sessionId: REC_ID, source: 'browser', kind: 'console', data: { text: `msg-${i}` } })
+    wChunk.ctrl.onBrowserActorEvent({ cardId: 'card-b1' }, { sessionId: REC_ID, source: 'browser', kind: 'console', data: { level: 'log', lineNumber: i, text: `msg-${i}` } })
   }
   await wChunk.ctrl.flush()
   assert.equal(wChunk.ctrl.status().pending, 231)
@@ -582,8 +614,10 @@ test('no bridge (fetch explicitly null) and large 409 backlog (>200) chunking wi
   assert.equal(batches[0].length, 200)
   assert.equal(batches[1].length, 31)
   assert.equal(batches[0][0].data.userInitiated, true)
-  assert.equal(batches[0][1].data.text, 'msg-0')
-  assert.equal(batches[1][30].data.text, 'msg-229')
+  assert.equal(batches[0][1].data.lineNumber, 0)
+  assert.equal(batches[1][30].data.lineNumber, 229)
+  assert.equal(Object.hasOwn(batches[0][1].data, 'text'), false)
+  assert.equal(Object.hasOwn(batches[1][30].data, 'text'), false)
   await wChunk.ctrl.onRecordingEvent({ status: 'stopped', id: REC_ID }, 'dom')
   assert.equal(wChunk.counts.ioWrites, 0)
 })
@@ -1006,10 +1040,12 @@ test('TLFIX-7: buildTimelineEntry preserves data.origin without trailing slash w
     source: 'browser',
     cardId: 'card-1',
     kind: 'network.response',
-    data: { origin: 'file://', url: 'file:///private/tmp/a.html' },
+    data: { origin: 'file://', url: 'file:///private/tmp/a.html', path: '/a.html' },
   })
-  assert.equal(e2.data.origin, 'file://')
-  assert.equal(e2.data.url, 'file:///a.html')
+  assert.equal(e2.data.origin, LOCAL_FILE_ORIGIN)
+  assert.equal(e2.data.url, '[local-file:.html]')
+  assert.equal(e2.data.path, null)
+  assert.doesNotMatch(JSON.stringify(e2), /file:\/\/|private\/tmp|\/a\.html/i)
 
   // Negative controls: origin with credentials/path/query or raw secret text is still stripped/redacted
   const e3 = buildTimelineEntry({
@@ -1032,4 +1068,249 @@ test('TLFIX-7: buildTimelineEntry preserves data.origin without trailing slash w
     data: { origin: 'Bearer superSecretToken123456' },
   })
   assert.equal(e4.data.origin, `Bearer ${REDACTED_VALUE}`)
+})
+
+// ── Lane TLREDACT2: Console/Error Body Omission & Local file:// Redaction ──
+
+test('TLREDACT2-1: default mode omits console and js.error body text while keeping level, card, time, length, truncation, and location', async t => {
+  const attr = attributeBrowserEvent({
+    activeSyncStep: null,
+    lastStep: null,
+    nowMs: 1000,
+    hasValidUserGestureActivation: false,
+    stackFrames: [
+      { filename: 'file:///private/tmp/egd-round-20261215/h0c/fixtures/h0c-fixture.html', lineNumber: 11, columnNumber: 11 },
+    ],
+  })
+  assert.equal(attr.attribution.topFrame.filename, '[local-file:.html]')
+  assert.doesNotMatch(JSON.stringify(attr), /file:\/\/|h0c-fixture|private\/tmp/i)
+
+  const consoleData = buildConsoleEventData({
+    level: 'log',
+    args: ['H0C-CONSOLE-SECRET-3308 token=abc123 Bearer H0C-BEARER-1234567890'],
+    filename: 'file:///private/tmp/egd-round-20261215/h0c/fixtures/h0c-fixture.html',
+    lineNumber: 10,
+    columnNumber: 11,
+    attribution: attr.attribution,
+  })
+  assert.equal(consoleData.level, 'log')
+  assert.equal(Object.hasOwn(consoleData, 'text'), false)
+  assert.equal(typeof consoleData.textLength, 'number')
+  assert.ok(consoleData.textLength > 0)
+  assert.equal(consoleData.truncated, false)
+  assert.equal(consoleData.filename, '[local-file:.html]')
+  assert.equal(consoleData.lineNumber, 10)
+  assert.equal(consoleData.columnNumber, 11)
+  assert.doesNotMatch(JSON.stringify(consoleData), /H0C-CONSOLE-SECRET-3308|H0C-BEARER-1234567890|token=|Bearer|file:\/\/|h0c-fixture|private\/tmp/i)
+
+  const errData = buildJsErrorEventData({
+    level: 'error',
+    message: 'Error: H0C-PAGE-ERROR-5521 password=hunter2 at file:///Users/alice/secret.js:9:3',
+    filename: 'file:///Users/alice/secret.js',
+    lineNumber: 9,
+    columnNumber: 3,
+    stack: [{ filename: 'file:///Users/alice/secret.js', lineNumber: 9, columnNumber: 3 }],
+    attribution: attr.attribution,
+  })
+  assert.equal(errData.level, 'error')
+  assert.equal(Object.hasOwn(errData, 'message'), false)
+  assert.equal(typeof errData.textLength, 'number')
+  assert.ok(errData.textLength > 0)
+  assert.equal(errData.truncated, false)
+  assert.equal(errData.filename, '[local-file:.js]')
+  assert.equal(errData.lineNumber, 9)
+  assert.equal(errData.columnNumber, 3)
+  assert.equal(errData.stack[0].filename, '[local-file:.js]')
+  assert.doesNotMatch(JSON.stringify(errData), /H0C-PAGE-ERROR-5521|password|hunter2|file:\/\/|Users|alice|secret\.js/i)
+
+  // Long body still reports truncated: true without keeping text
+  const longConsole = buildConsoleEventData({
+    level: 'warn',
+    args: ['x'.repeat(1200)],
+    filename: 'https://app.example.com/main.js?token=xyz',
+    lineNumber: 42,
+    columnNumber: 7,
+  })
+  assert.equal(Object.hasOwn(longConsole, 'text'), false)
+  assert.equal(longConsole.truncated, true)
+  assert.equal(longConsole.textLength, 512)
+  assert.equal(longConsole.filename, 'https://app.example.com/main.js')
+
+  // Defense-in-depth: bridge ingest strips console text & js.error message by default even if caller sends them
+  const dir = tmpDir(t, 'egd-tl-notext-')
+  const svc = createRecordingTimelineService({ env: ON_ENV, reorderWindowMs: 0 })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id: REC_ID, startedAtMs: 1000, dir })
+  const res = await httpCall(svc, 'POST', RECORDING_TIMELINE_INGEST_PATH, {
+    id: REC_ID,
+    events: [
+      { wallMs: 1010, source: 'browser', cardId: 'card-b1', kind: 'console', data: { level: 'log', text: 'H0C-CONSOLE-SECRET-3308 token=abc123', filename: 'file:///private/tmp/h0c-fixture.html', lineNumber: 10, columnNumber: 11 } },
+      { wallMs: 1020, source: 'browser', cardId: 'card-b1', kind: 'js.error', data: { level: 'error', message: 'H0C-PAGE-ERROR-5521 password=hunter2', filename: 'file:///private/tmp/h0c-fixture.html', lineNumber: 11, columnNumber: 11 } },
+    ],
+  })
+  assert.equal(res.status, 200)
+  await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
+  const raw = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8')
+  assert.doesNotMatch(raw, /H0C-CONSOLE-SECRET-3308|H0C-PAGE-ERROR-5521|abc123|hunter2|password|token=|file:\/\/|h0c-fixture|private\/tmp/i)
+  const rows = raw.split('\n').filter(Boolean).map(l => JSON.parse(l))
+  const cRow = rows.find(r => r.kind === 'console')
+  const eRow = rows.find(r => r.kind === 'js.error')
+  assert.equal(Object.hasOwn(cRow.data, 'text'), false)
+  assert.equal(cRow.cardId, 'card-b1')
+  assert.equal(cRow.tMs, 10)
+  assert.equal(cRow.data.level, 'log')
+  assert.equal(cRow.data.filename, '[local-file:.html]')
+  assert.equal(cRow.data.lineNumber, 10)
+  assert.equal(cRow.data.columnNumber, 11)
+  assert.ok(cRow.data.textLength > 0)
+  assert.equal(Object.hasOwn(eRow.data, 'message'), false)
+  assert.equal(eRow.data.level, 'error')
+  assert.equal(eRow.data.filename, '[local-file:.html]')
+  assert.ok(eRow.data.textLength > 0)
+})
+
+test('TLREDACT2-2: opt-in console text flag defaults off, requires master+timeline flags, and preserves redaction when on', async t => {
+  // Flag gate checks (default off)
+  assert.equal(isRecordingTimelineConsoleTextEnabled({}), false)
+  assert.equal(isRecordingTimelineConsoleTextEnabled(ON_ENV), false)
+  assert.equal(isRecordingTimelineConsoleTextEnabled({ [RECORDING_TIMELINE_CONSOLE_TEXT_FLAG]: 'on' }), false)
+  assert.equal(isRecordingTimelineConsoleTextEnabled({ [SCREEN_RECORDING_FLAG]: 'on', [RECORDING_TIMELINE_CONSOLE_TEXT_FLAG]: 'on' }), false)
+  assert.equal(isRecordingTimelineConsoleTextEnabled({ ...ON_ENV, [RECORDING_TIMELINE_CONSOLE_TEXT_FLAG]: 'on' }), true)
+
+  const makePrefs = map => ({
+    PREF_STRING: 32,
+    getPrefType: k => (k in map ? 32 : 0),
+    getStringPref: k => map[k] ?? '',
+  })
+  assert.equal(isChromeRecordingTimelineConsoleTextEnabled({ prefs: makePrefs({}), env: ON_ENV }), false)
+  assert.equal(isChromeRecordingTimelineConsoleTextEnabled({
+    prefs: makePrefs({ [RECORDING_TIMELINE_CONSOLE_TEXT_PREF]: 'on' }),
+    env: {},
+  }), false)
+  assert.equal(isChromeRecordingTimelineConsoleTextEnabled({
+    prefs: makePrefs({ [RECORDING_TIMELINE_CONSOLE_TEXT_PREF]: 'on' }),
+    env: ON_ENV,
+  }), true)
+  assert.equal(isChromeRecordingTimelineConsoleTextEnabled({
+    prefs: makePrefs({}),
+    env: { ...ON_ENV, [RECORDING_TIMELINE_CONSOLE_TEXT_FLAG]: 'on' },
+  }), true)
+
+  // Opt-in flag ON keeps body text WITH full secret/file:// redaction
+  const cOn = buildConsoleEventData({
+    level: 'log',
+    args: ['notice token=abc123 Bearer H0C-BEARER-1234567890 file:///Users/alice/doc.pdf'],
+    filename: 'file:///Users/alice/app.js',
+    lineNumber: 5,
+    columnNumber: 2,
+    includeConsoleText: true,
+  })
+  assert.equal(cOn.redacted, true)
+  assert.equal(cOn.text, `notice token=${REDACTED_VALUE} Bearer ${REDACTED_VALUE} [local-file:.pdf]`)
+  assert.equal(cOn.textLength, cOn.text.length)
+  assert.doesNotMatch(cOn.text, /abc123|H0C-BEARER-1234567890|file:\/\/|Users|alice|doc\.pdf/i)
+
+  const eOn = buildJsErrorEventData({
+    level: 'error',
+    message: 'Failed password=hunter2 at file:///private/tmp/a.html',
+    includeConsoleText: true,
+  })
+  assert.equal(eOn.redacted, true)
+  assert.equal(eOn.message, `Failed password=${REDACTED_VALUE} at [local-file:.html]`)
+  assert.doesNotMatch(eOn.message, /hunter2|file:\/\/|private\/tmp|a\.html/i)
+
+  // Bridge service with opt-in flag ON writes redacted text; without it, omits text
+  const dir = tmpDir(t, 'egd-tl-optin-')
+  const svc = createRecordingTimelineService({
+    env: { ...ON_ENV, [RECORDING_TIMELINE_CONSOLE_TEXT_FLAG]: 'on' },
+    reorderWindowMs: 0,
+  })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id: REC_ID, startedAtMs: 1000, dir })
+  await httpCall(svc, 'POST', RECORDING_TIMELINE_INGEST_PATH, {
+    id: REC_ID,
+    events: [
+      { wallMs: 1010, source: 'browser', cardId: 'card-b1', kind: 'console', data: { level: 'log', text: 'hello token=secret999 Bearer superSecret123456' } },
+      { wallMs: 1020, source: 'browser', cardId: 'card-b1', kind: 'js.error', data: { level: 'error', message: 'boom password=hunter2' } },
+    ],
+  })
+  await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
+  const rows = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+  const cRow = rows.find(r => r.kind === 'console')
+  const eRow = rows.find(r => r.kind === 'js.error')
+  assert.equal(cRow.data.text, `hello token=${REDACTED_VALUE} Bearer ${REDACTED_VALUE}`)
+  assert.equal(eRow.data.message, `boom password=${REDACTED_VALUE}`)
+  assert.doesNotMatch(JSON.stringify(rows), /secret999|superSecret123456|hunter2/)
+})
+
+test('TLREDACT2-3: chrome controller sends includeConsoleText=false by default and strips file:// in NetworkObserver responses while keeping http(s)', async t => {
+  const dir = tmpDir(t, 'egd-tl-file-net-')
+  const actorMessages = []
+  let netOpts = null
+  const fakeBrowserCard = {
+    id: 'card-browser-file',
+    isConnected: true,
+    classList: { contains: c => c === 'egd-browser-card' },
+    _xulBrowser: {
+      browsingContext: {
+        id: 88,
+        currentWindowGlobal: {
+          getActor: () => ({ sendAsyncMessage: (name, data) => actorMessages.push({ name, data }) }),
+        },
+      },
+    },
+  }
+  const posted = []
+  const ctrl = createRecordingTimelineController({
+    window: { addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
+    document: {
+      getElementById: () => ({ addEventListener() {}, removeEventListener() {} }),
+      querySelectorAll: sel => (sel === '.egd-browser-card' ? [fakeBrowserCard] : []),
+    },
+    fetch: async (_u, init) => { posted.push(JSON.parse(init.body)); return { ok: true, status: 200 } },
+    isEnabled: () => true,
+    ensureActor: () => true,
+    releaseActor: () => {},
+    createNetworkObserver: opts => { netOpts = opts; return { destroy() {} } },
+  })
+  await ctrl.onRecordingEvent(startEvent(dir), 'bridge')
+  const startMsg = actorMessages.find(m => m.name === 'EGDeskRecordingTimeline:Start')
+  assert.ok(startMsg)
+  assert.equal(startMsg.data.includeConsoleText, false)
+
+  // Local file:// channel response
+  const fileCh = {
+    channelId: 'ch-file',
+    requestMethod: 'GET',
+    URI: { spec: 'file:///private/tmp/egd-round-20261215/h0c/fixtures/h0c-fixture.html?access_token=H0C-URLTOKEN-4412#H0C-FRAGMENT-5520' },
+    loadInfo: { browsingContextID: 88 },
+  }
+  const fileOwner = netOpts.onNetworkEvent({}, fileCh)
+  fileOwner.addResponseStart({ status: null, statusText: '' })
+  fileOwner.addEventTimings(0)
+
+  // Normal https:// channel response stays intact (query still redacted)
+  const httpsCh = {
+    channelId: 'ch-https',
+    requestMethod: 'GET',
+    URI: { spec: 'https://api.example.com/v1/items?token=secret123#frag' },
+    loadInfo: { browsingContextID: 88 },
+  }
+  const httpsOwner = netOpts.onNetworkEvent({}, httpsCh)
+  httpsOwner.addResponseStart({ status: 200, statusText: 'OK' })
+  httpsOwner.addEventTimings(12)
+
+  await ctrl.onRecordingEvent({ state: 'stopped', id: REC_ID }, 'bridge')
+  const rows = posted.flatMap(b => b.events)
+  const fileResp = rows.find(r => r.kind === 'network.response' && r.data.channelId === 'ch-file')
+  const httpsResp = rows.find(r => r.kind === 'network.response' && r.data.channelId === 'ch-https')
+  assert.ok(fileResp && httpsResp)
+  assert.equal(fileResp.data.url, '[local-file:.html]')
+  assert.equal(fileResp.data.origin, LOCAL_FILE_ORIGIN)
+  assert.equal(fileResp.data.path, null)
+  assert.equal(fileResp.data.queryRedacted, true)
+  assert.doesNotMatch(JSON.stringify(fileResp), /file:\/\/|private\/tmp|h0c-fixture|H0C-URLTOKEN|H0C-FRAGMENT/i)
+
+  assert.equal(httpsResp.data.url, 'https://api.example.com/v1/items')
+  assert.equal(httpsResp.data.origin, 'https://api.example.com')
+  assert.equal(httpsResp.data.path, '/v1/items')
+  assert.equal(httpsResp.data.queryRedacted, true)
 })

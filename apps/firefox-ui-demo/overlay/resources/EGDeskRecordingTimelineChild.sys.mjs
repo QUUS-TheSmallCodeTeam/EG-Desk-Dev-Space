@@ -8,13 +8,13 @@
 import {
   TIMELINE_LIMITS,
   attributeBrowserEvent,
+  buildConsoleEventData,
+  buildJsErrorEventData,
   createKeyInputCoalescer,
   describeTouchedElement,
   normalizeStackFrames,
   parseFiniteInt,
   resolveConsoleMessageWallMs,
-  sanitizeConsoleArgs,
-  sanitizeText,
   sanitizeUrl,
 } from 'chrome://userchrome/content/EGDeskRecordingTimelineCore.sys.mjs';
 
@@ -155,6 +155,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   #stepPrefix = 'step-b';
   #stepSeq = 0;
   #startedAtMs = 0;
+  #includeConsoleText = false;
 
   #syncStepStack = [];
   #lastStep = null;
@@ -219,6 +220,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       : 'step-b';
     this.#stepSeq = 0;
     this.#startedAtMs = parseFiniteInt(config.startedAtMs) ?? Date.now();
+    this.#includeConsoleText = config.includeConsoleText === true;
     this.#syncStepStack = [];
     this.#lastStep = null;
     this.#lastPointerStep = null;
@@ -234,6 +236,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   #stop() {
     if (!this.#active) return;
     this.#active = false;
+    this.#includeConsoleText = false;
     this.#consoleListenersReady = false;
     this.#detachInputListeners();
     this.#detachConsoleListeners();
@@ -504,25 +507,22 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
           hasValidUserGestureActivation: hasGesture,
           stackFrames: frames,
         });
-        const formatted = sanitizeConsoleArgs(safeConsoleArgSummary(data.arguments), {
+        const consoleData = buildConsoleEventData({
+          level: data.level,
+          args: safeConsoleArgSummary(data.arguments),
+          filename: data.filename ? String(data.filename) : '',
+          lineNumber: data.lineNumber,
+          columnNumber: data.columnNumber,
+          attribution,
+          includeConsoleText: this.#includeConsoleText,
           maxChars: TIMELINE_LIMITS.consoleMaxChars,
         });
-        const fileInfo = data.filename ? sanitizeUrl(String(data.filename), 256) : null;
         this.#emit({
           wallMs,
           source: 'browser',
           ...(stepId ? { stepId } : {}),
           kind: 'console',
-          data: {
-            level: String(data.level || 'log').slice(0, 24),
-            text: formatted.text,
-            truncated: formatted.truncated,
-            redacted: formatted.redacted,
-            ...(fileInfo?.url ? { filename: fileInfo.url } : {}),
-            ...(Number.isFinite(data.lineNumber) ? { lineNumber: data.lineNumber } : {}),
-            ...(Number.isFinite(data.columnNumber) ? { columnNumber: data.columnNumber } : {}),
-            attribution,
-          },
+          data: consoleData,
         });
       });
       apiListener.startListening();
@@ -550,7 +550,20 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
           hasValidUserGestureActivation: hasGesture,
           stackFrames: frames,
         });
-        const sanitized = sanitizeText(String(data.message || ''), {
+        const rawFile = typeof data.filename === 'string' && data.filename
+          ? data.filename
+          : typeof data.sourceName === 'string' && data.sourceName
+            ? data.sourceName
+            : '';
+        const errData = buildJsErrorEventData({
+          level,
+          message: String(data.message || ''),
+          filename: rawFile,
+          lineNumber: data.lineNumber,
+          columnNumber: data.columnNumber,
+          stack: frames,
+          attribution,
+          includeConsoleText: this.#includeConsoleText,
           maxChars: TIMELINE_LIMITS.errorMaxChars,
         });
         this.#emit({
@@ -558,14 +571,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
           source: 'browser',
           ...(stepId ? { stepId } : {}),
           kind: 'js.error',
-          data: {
-            level: String(level || 'error').slice(0, 24),
-            message: sanitized.text,
-            truncated: sanitized.truncated,
-            redacted: sanitized.redacted,
-            ...(frames.length ? { stack: frames } : {}),
-            attribution,
-          },
+          data: errData,
         });
       };
       errListener.on('error', onError);
