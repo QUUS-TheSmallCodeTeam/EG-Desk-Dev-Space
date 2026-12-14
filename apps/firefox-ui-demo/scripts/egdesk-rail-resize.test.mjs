@@ -18,6 +18,7 @@ import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const surfaceJs = readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
 const surfaceCss = readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
 const polishTestSrc = readFileSync(path.join(appDir, 'scripts/egdesk-design-v9-detail-polish.test.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
@@ -322,6 +323,7 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
       const brE = brItem.querySelector('.egd-card-chrome-resize-e');
       const brSe = brItem.querySelector('.egd-card-chrome-resize-se');
       const brW = brItem.querySelector('.egd-card-chrome-resize-w');
+      const brN = brItem.querySelector('.egd-card-chrome-resize-n');
 
       const w0 = parseFloat(browserCard.style.width);
       const h0 = parseFloat(browserCard.style.height);
@@ -347,6 +349,59 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
       const brWestDeltaW = parseFloat(browserCard.style.width) - w2;
       const rightAfterW = parseFloat(browserCard.style.left) + browserCard.offsetWidth;
 
+      // R6 L7: North handle grow + bottom edge pin, and min-height / min-width clamp anchor stability
+      const brMinW = parseFloat(brCs.minWidth) || 320;
+      const brMinH = parseFloat(brCs.minHeight) || 250;
+      const t3 = parseFloat(browserCard.style.top);
+      const h3 = parseFloat(browserCard.style.height);
+      const bottomBeforeN = t3 + h3;
+      brN.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 140 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 110 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 300, clientY: 110 }));
+      const brNorthDeltaH = parseFloat(browserCard.style.height) - h3;
+      const brNorthDeltaTop = parseFloat(browserCard.style.top) - t3;
+      const bottomAfterNGrow = parseFloat(browserCard.style.top) + parseFloat(browserCard.style.height);
+
+      // Drag north handle far downward past minHeight: height clamps at brMinH and bottom edge stays pinned
+      brN.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 140 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 140 + 1000 * z }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 300, clientY: 140 + 1000 * z }));
+      const brNorthMinClampedH = parseFloat(browserCard.style.height);
+      const bottomAfterNClamp = parseFloat(browserCard.style.top) + brNorthMinClampedH;
+
+      // Drag west handle far rightward past minWidth: width clamps at brMinW and right edge stays pinned
+      const rightBeforeWClamp = parseFloat(browserCard.style.left) + parseFloat(browserCard.style.width);
+      brW.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200, clientY: 260 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 200 + 1200 * z, clientY: 260 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 200 + 1200 * z, clientY: 260 }));
+      const brWestMinClampedW = parseFloat(browserCard.style.width);
+      const rightAfterWClamp = parseFloat(browserCard.style.left) + brWestMinClampedW;
+
+      // R6 L4: Fractional start card (e.g. left 640.5, top 100.25, width 560.5, height 420.75) has 0.00px start jump
+      browserCard.style.left = '640.5px';
+      browserCard.style.top = '100.25px';
+      browserCard.style.width = '560.5px';
+      browserCard.style.height = '420.75px';
+      chromeCtrl.syncNow();
+      brE.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 500, clientY: 260 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 540, clientY: 260 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 540, clientY: 260 }));
+      const brFracEastDeltaW = parseFloat(browserCard.style.width) - 560.5;
+      const fracRightBeforeW = parseFloat(browserCard.style.left) + parseFloat(browserCard.style.width);
+      const fracWBeforeW = parseFloat(browserCard.style.width);
+      brW.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200, clientY: 260 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 160, clientY: 260 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 160, clientY: 260 }));
+      const brFracWestDeltaW = parseFloat(browserCard.style.width) - fracWBeforeW;
+      const brFracWestRightDrift = (parseFloat(browserCard.style.left) + parseFloat(browserCard.style.width)) - fracRightBeforeW;
+      const fracBottomBeforeN = parseFloat(browserCard.style.top) + parseFloat(browserCard.style.height);
+      const fracHBeforeN = parseFloat(browserCard.style.height);
+      brN.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 140 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 110 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 300, clientY: 110 }));
+      const brFracNorthDeltaH = parseFloat(browserCard.style.height) - fracHBeforeN;
+      const brFracNorthBottomDrift = (parseFloat(browserCard.style.top) + parseFloat(browserCard.style.height)) - fracBottomBeforeN;
+
       zoomResults['z' + z] = {
         handleHits,
         railHits,
@@ -365,6 +420,20 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
         brSeDeltaH,
         brWestDeltaW,
         brWestRightEdgeDrift: rightAfterW - rightBeforeW,
+        brMinW,
+        brMinH,
+        brNorthDeltaH,
+        brNorthDeltaTop,
+        brNorthBottomDrift: bottomAfterNGrow - bottomBeforeN,
+        brNorthMinClampedH,
+        brNorthClampBottomDrift: bottomAfterNClamp - bottomBeforeN,
+        brWestMinClampedW,
+        brWestClampRightDrift: rightAfterWClamp - rightBeforeWClamp,
+        brFracEastDeltaW,
+        brFracWestDeltaW,
+        brFracWestRightDrift,
+        brFracNorthDeltaH,
+        brFracNorthBottomDrift,
       };
     }
 
@@ -393,5 +462,234 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
     assert.ok(Math.abs(r.brSeDeltaH - 30 / z) <= 0.01, `zoom ${z}: N1 browser SE height delta = ${30 / z} (got ${r.brSeDeltaH})`);
     assert.ok(Math.abs(r.brWestDeltaW - 40 / z) <= 0.01, `zoom ${z}: N1 browser west width delta = ${40 / z} (got ${r.brWestDeltaW})`);
     assert.ok(Math.abs(r.brWestRightEdgeDrift) <= 0.01, `zoom ${z}: N1 browser west right edge stays pinned (drift ${r.brWestRightEdgeDrift})`);
+    // R6 L7: North handle + min-size boundary proofs
+    assert.ok(Math.abs(r.brNorthDeltaH - 30 / z) <= 0.01, `zoom ${z}: L7 browser north height delta = ${30 / z} (got ${r.brNorthDeltaH})`);
+    assert.ok(Math.abs(r.brNorthDeltaTop - (-30 / z)) <= 0.01, `zoom ${z}: L7 browser north top delta = ${-30 / z} (got ${r.brNorthDeltaTop})`);
+    assert.ok(Math.abs(r.brNorthBottomDrift) <= 0.01, `zoom ${z}: L7 browser north grow keeps bottom edge pinned (drift ${r.brNorthBottomDrift})`);
+    assert.ok(Math.abs(r.brNorthMinClampedH - r.brMinH) <= 0.01, `zoom ${z}: L7 browser north shrink clamps at minHeight ${r.brMinH} (got ${r.brNorthMinClampedH})`);
+    assert.ok(Math.abs(r.brNorthClampBottomDrift) <= 0.01, `zoom ${z}: L7 browser north minHeight clamp keeps bottom edge pinned (drift ${r.brNorthClampBottomDrift})`);
+    assert.ok(Math.abs(r.brWestMinClampedW - r.brMinW) <= 0.01, `zoom ${z}: L7 browser west shrink clamps at minWidth ${r.brMinW} (got ${r.brWestMinClampedW})`);
+    assert.ok(Math.abs(r.brWestClampRightDrift) <= 0.01, `zoom ${z}: L7 browser west minWidth clamp keeps right edge pinned (drift ${r.brWestClampRightDrift})`);
+    // R6 L4: Fractional start pose has 0px rounding jump across east, west, and north resizes
+    assert.ok(Math.abs(r.brFracEastDeltaW - 40 / z) <= 0.01, `zoom ${z}: L4 fractional east delta = ${40 / z} (got ${r.brFracEastDeltaW})`);
+    assert.ok(Math.abs(r.brFracWestDeltaW - 40 / z) <= 0.01, `zoom ${z}: L4 fractional west delta = ${40 / z} (got ${r.brFracWestDeltaW})`);
+    assert.ok(Math.abs(r.brFracWestRightDrift) <= 0.01, `zoom ${z}: L4 fractional west keeps right edge pinned (drift ${r.brFracWestRightDrift})`);
+    assert.ok(Math.abs(r.brFracNorthDeltaH - 30 / z) <= 0.01, `zoom ${z}: L4 fractional north delta = ${30 / z} (got ${r.brFracNorthDeltaH})`);
+    assert.ok(Math.abs(r.brFracNorthBottomDrift) <= 0.01, `zoom ${z}: L4 fractional north keeps bottom edge pinned (drift ${r.brFracNorthBottomDrift})`);
   }
+});
+
+function extractSurfaceFunction(source, name) {
+  const marker = `  function ${name}(`;
+  const start = source.indexOf(marker);
+  assert.ok(start >= 0, `function ${name} found in eg-desk-surface.uc.js`);
+  let parenDepth = 0;
+  let bodyStart = -1;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+  for (let i = start + marker.length - 1; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') { inBlockComment = false; i += 1; }
+      continue;
+    }
+    if (inSingle || inDouble || inTemplate) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (inSingle && ch === '\'') inSingle = false;
+      else if (inDouble && ch === '"') inDouble = false;
+      else if (inTemplate && ch === '`') inTemplate = false;
+      continue;
+    }
+    if (ch === '/' && next === '/') { inLineComment = true; i += 1; continue; }
+    if (ch === '/' && next === '*') { inBlockComment = true; i += 1; continue; }
+    if (ch === '\'') { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+    if (bodyStart < 0) {
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')') {
+        parenDepth -= 1;
+        if (parenDepth === 0) bodyStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  assert.fail(`unterminated function ${name}`);
+}
+
+test('5. R6 L3 & L4: surface legacy resize paths share one helper matching EGDeskCardChromeLayer and eliminate fractional start jump', () => {
+  // Both legacy resize sites in eg-desk-surface.uc.js call measureLegacyResizeStartBox instead of duplicating inline math.
+  const deskShellSrc = extractSurfaceFunction(surfaceJs, 'spawnDeskWindowShell');
+  const settingsCardSrc = extractSurfaceFunction(surfaceJs, 'spawnSettingsCard');
+  assert.match(deskShellSrc, /measureLegacyResizeStartBox\(root, cs\)/, 'spawnDeskWindowShell delegates to measureLegacyResizeStartBox');
+  assert.match(settingsCardSrc, /measureLegacyResizeStartBox\(card, cs\)/, 'spawnSettingsCard delegates to measureLegacyResizeStartBox');
+  assert.doesNotMatch(deskShellSrc, /cs\?\.boxSizing\s*===\s*'border-box'/, 'spawnDeskWindowShell no longer duplicates inline boxSizing math');
+  assert.doesNotMatch(settingsCardSrc, /cs\?\.boxSizing\s*===\s*'border-box'/, 'spawnSettingsCard no longer duplicates inline boxSizing math');
+
+  const helperSrc = extractSurfaceFunction(surfaceJs, 'measureLegacyResizeStartBox');
+  const compileHelper = (moduleOverride) => new Function(
+    'cardChromeLayerModule',
+    'window',
+    `'use strict';\n${helperSrc}\nreturn measureLegacyResizeStartBox;`,
+  )(moduleOverride, undefined);
+  const withModule = compileHelper(CardChromeLayer);
+  const withoutModule = compileHelper(null);
+
+  const cases = [
+    {
+      name: 'content-box integer with 1px border',
+      card: { offsetLeft: 100, offsetTop: 120, offsetWidth: 562, offsetHeight: 542, style: { left: '100px', top: '120px', width: '560px', height: '540px' } },
+      style: { boxSizing: 'content-box', left: '100px', top: '120px', width: '560px', height: '540px', borderLeftWidth: '1px', borderRightWidth: '1px', borderTopWidth: '1px', borderBottomWidth: '1px', paddingLeft: '0px', paddingRight: '0px', paddingTop: '0px', paddingBottom: '0px' },
+      expected: { left: 100, top: 120, width: 560, height: 540 },
+    },
+    {
+      name: 'content-box fractional pose (R6 L4: eliminates <=0.5px offset* rounding jump)',
+      card: { offsetLeft: 101, offsetTop: 100, offsetWidth: 475, offsetHeight: 423, style: { left: '100.5px', top: '100.25px', width: '472.5px', height: '420.75px' } },
+      style: { boxSizing: 'content-box', left: '100.5px', top: '100.25px', width: '472.5px', height: '420.75px', borderLeftWidth: '1px', borderRightWidth: '1px', borderTopWidth: '1px', borderBottomWidth: '1px', paddingLeft: '0px', paddingRight: '0px', paddingTop: '0px', paddingBottom: '0px' },
+      expected: { left: 100.5, top: 100.25, width: 472.5, height: 420.75 },
+    },
+    {
+      name: 'border-box fractional pose with negative coordinates',
+      card: { offsetLeft: -101, offsetTop: -40, offsetWidth: 473, offsetHeight: 421, style: { left: '-100.5px', top: '-40.25px', width: '472.5px', height: '420.75px' } },
+      style: { boxSizing: 'border-box', left: '-100.5px', top: '-40.25px', width: '472.5px', height: '420.75px', borderLeftWidth: '1px', borderRightWidth: '1px', borderTopWidth: '1px', borderBottomWidth: '1px' },
+      expected: { left: -100.5, top: -40.25, width: 472.5, height: 420.75 },
+    },
+    {
+      name: 'content-box with padding + 2px border and mock style without computed width/height',
+      card: { offsetLeft: 40, offsetTop: 50, offsetWidth: 516, offsetHeight: 412, style: { left: '40px', top: '50px', width: '500px', height: '400px' } },
+      style: { boxSizing: 'content-box', borderLeftWidth: '2px', borderRightWidth: '2px', borderTopWidth: '2px', borderBottomWidth: '2px', paddingLeft: '6px', paddingRight: '6px', paddingTop: '4px', paddingBottom: '4px' },
+      expected: { left: 40, top: 50, width: 500, height: 400 },
+    },
+    {
+      name: 'maxHeight/minWidth clamped card uses clamped computed box, not raw style.width/height',
+      card: { offsetLeft: 101, offsetTop: 100, offsetWidth: 322, offsetHeight: 402, style: { left: '100.5px', top: '100.25px', width: '200px', height: '600px', maxHeight: '400px' } },
+      style: { boxSizing: 'content-box', left: '100.5px', top: '100.25px', width: '320px', height: '400px', borderLeftWidth: '1px', borderRightWidth: '1px', borderTopWidth: '1px', borderBottomWidth: '1px', paddingLeft: '0px', paddingRight: '0px', paddingTop: '0px', paddingBottom: '0px' },
+      expected: { left: 100.5, top: 100.25, width: 320, height: 400 },
+    },
+    {
+      name: 'discrepancy guard (>1px between cs and offset*) keeps offset* without behavior jump',
+      card: { offsetLeft: 120, offsetTop: 80, offsetWidth: 500, offsetHeight: 400, style: { left: '100px', top: '60px', width: '480px', height: '380px' } },
+      style: { boxSizing: 'border-box', left: '100px', top: '60px', width: '480px', height: '380px' },
+      expected: { left: 120, top: 80, width: 500, height: 400 },
+    },
+    {
+      name: 'null computedStyle falls back cleanly to offset*',
+      card: { offsetLeft: 20, offsetTop: 30, offsetWidth: 472, offsetHeight: 540, style: { left: '20px', top: '30px', width: '472px', height: '540px' } },
+      style: null,
+      expected: { left: 20, top: 30, width: 472, height: 540 },
+    },
+    {
+      name: 'no-layout card (offsetWidth/Height = 0) falls back to inline style without subtracting border',
+      card: { offsetLeft: 0, offsetTop: 0, offsetWidth: 0, offsetHeight: 0, style: { left: '15px', top: '25px', width: '560px', height: '540px' } },
+      style: { boxSizing: 'content-box', borderLeftWidth: '1px', borderRightWidth: '1px', borderTopWidth: '1px', borderBottomWidth: '1px' },
+      expected: { left: 0, top: 0, width: 560, height: 540 },
+    },
+  ];
+
+  for (const tc of cases) {
+    const modSize = CardChromeLayer.measureResizeStartCssSize(tc.card, tc.style, { width: 0, height: 0 });
+    const modOrigin = CardChromeLayer.measureResizeStartCssOrigin(tc.card, tc.style);
+    const modBox = { ...modOrigin, ...modSize };
+    assert.deepEqual(modBox, tc.expected, `${tc.name}: EGDeskCardChromeLayer result`);
+    assert.deepEqual(withModule(tc.card, tc.style), tc.expected, `${tc.name}: surface helper (with module)`);
+    assert.deepEqual(withoutModule(tc.card, tc.style), tc.expected, `${tc.name}: surface helper (standalone fallback)`);
+  }
+});
+
+test('6. R6 L7: north handle and minimum size boundary unit verification across content-box and border-box cards', () => {
+  const limits = { minWidth: 320, minHeight: 250 };
+
+  // North handle growing upward: bottom edge (top + height) remains invariant
+  const start = { left: 100.5, top: 150.25, width: 480.5, height: 400.75 };
+  const bottomAnchor = start.top + start.height;
+  const rightAnchor = start.left + start.width;
+
+  const northGrow = CardChromeLayer.computeResizedWorldRect(start, { top: true }, 0, -60, limits);
+  assert.equal(northGrow.height, 460.75);
+  assert.equal(northGrow.top, 90.25);
+  assert.equal(northGrow.top + northGrow.height, bottomAnchor, 'north grow keeps bottom anchor exact');
+  assert.equal(northGrow.left, start.left);
+  assert.equal(northGrow.width, start.width);
+
+  // North handle shrinking past minHeight: clamps at minHeight and keeps bottom anchor exact
+  const northClamp = CardChromeLayer.computeResizedWorldRect(start, { top: true }, 0, 300, limits);
+  assert.equal(northClamp.height, 250, 'north shrink clamps at minHeight');
+  assert.equal(northClamp.top, bottomAnchor - 250, 'north clamp stops top at bottomAnchor - minHeight');
+  assert.equal(northClamp.top + northClamp.height, bottomAnchor, 'north minHeight clamp keeps bottom anchor exact');
+
+  // NW corner shrinking past both minWidth and minHeight: clamps both axes without drifting right/bottom anchors
+  const nwClamp = CardChromeLayer.computeResizedWorldRect(start, { top: true, left: true }, 500, 500, limits);
+  assert.equal(nwClamp.width, 320);
+  assert.equal(nwClamp.height, 250);
+  assert.equal(nwClamp.left + nwClamp.width, rightAnchor, 'NW min clamp keeps right anchor exact');
+  assert.equal(nwClamp.top + nwClamp.height, bottomAnchor, 'NW min clamp keeps bottom anchor exact');
+
+  // NE corner shrinking past minWidth and minHeight: left and bottom anchors stay exact
+  const neClamp = CardChromeLayer.computeResizedWorldRect(start, { top: true, right: true }, -500, 500, limits);
+  assert.equal(neClamp.width, 320);
+  assert.equal(neClamp.height, 250);
+  assert.equal(neClamp.left, start.left, 'NE min clamp keeps left anchor exact');
+  assert.equal(neClamp.top + neClamp.height, bottomAnchor, 'NE min clamp keeps bottom anchor exact');
+
+  // West handle shrinking past minWidth: clamps at minWidth and keeps right anchor exact
+  const westClamp = CardChromeLayer.computeResizedWorldRect(start, { left: true }, 400, 0, limits);
+  assert.equal(westClamp.width, 320);
+  assert.equal(westClamp.left + westClamp.width, rightAnchor, 'west minWidth clamp keeps right anchor exact');
+
+  // Content-box start (style.height=300, border=1px -> offsetHeight=302) + north shrink past minHeight=250:
+  // measured CSS height is 300 (not 302), so clamping at 250 shifts top by exactly +50 (not +52).
+  const contentCard = {
+    offsetLeft: 100,
+    offsetTop: 200,
+    offsetWidth: 402,
+    offsetHeight: 302,
+    style: { left: '100px', top: '200px', width: '400px', height: '300px' },
+  };
+  const contentStyle = {
+    boxSizing: 'content-box',
+    left: '100px',
+    top: '200px',
+    width: '400px',
+    height: '300px',
+    borderLeftWidth: '1px',
+    borderRightWidth: '1px',
+    borderTopWidth: '1px',
+    borderBottomWidth: '1px',
+    paddingLeft: '0px',
+    paddingRight: '0px',
+    paddingTop: '0px',
+    paddingBottom: '0px',
+  };
+  const measuredStart = {
+    ...CardChromeLayer.measureResizeStartCssOrigin(contentCard, contentStyle),
+    ...CardChromeLayer.measureResizeStartCssSize(contentCard, contentStyle),
+  };
+  const contentNorthClamp = CardChromeLayer.computeResizedWorldRect(measuredStart, { top: true }, 0, 200, limits);
+  assert.deepEqual(contentNorthClamp, { left: 100, top: 250, width: 400, height: 250 });
+
+  // Settings-card higher minimum (420x320) honored identically
+  const settingsClamp = CardChromeLayer.computeResizedWorldRect(
+    { left: 50, top: 60, width: 500, height: 420 },
+    { top: true, left: true },
+    300,
+    300,
+    { minWidth: 420, minHeight: 320 },
+  );
+  assert.deepEqual(settingsClamp, { left: 130, top: 160, width: 420, height: 320 });
 });
