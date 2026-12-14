@@ -39795,4 +39795,148 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-RECBUTTON-END */
 
+/* EGD-DESIGN-V9-CHROMEOVERLAYS-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-CHROMEOVERLAYS (Lane P1F-b: screen-fixed selection ring, scroll rail slot, and quick-action bar inside #egd-card-chrome-layer). */
+:root.egd-design-virtual #egd-card-chrome-overlays {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+:root.egd-design-virtual #egd-card-chrome-overlays[hidden] {
+  display: none;
+}
+:root.egd-design-virtual #egd-card-chrome-rings,
+:root.egd-design-virtual #egd-card-chrome-rail-slot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+:root.egd-design-virtual .egd-card-chrome-ring {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--egd-primary);
+  border-radius: var(--egd-radius-md);
+}
+:root.egd-design-virtual .egd-card-chrome-ring[data-has-chrome-bar="1"] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+:root.egd-design-virtual .egd-card-chrome-ring[data-ring-state="selected"] {
+  border-color: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-outline));
+}
+:root.egd-design-virtual .egd-card-chrome-ring[data-ring-state="active"] {
+  border-color: var(--egd-primary);
+}
+/* Suppress legacy in-canvas selection/active rings when Layer 2 chrome layer is active. */
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:is(.egd-entity-active, .egd-entity-selected):not(.egd-card-fullscreen, .egd-side-dock-card, .egd-card-collapsed, .egd-card-dragging, [data-egd-task-working="true"], .egd-talkfx-pulse, [data-agent-follow-target="true"]) {
+  border-color: var(--egdv-edge);
+  outline-color: transparent;
+  box-shadow: var(--egdv-shadow-rest);
+  transition: border-color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen, .egd-side-dock-card, .egd-card-collapsed, .egd-card-dragging, [data-egd-task-working="true"], .egd-talkfx-pulse, [data-agent-follow-target="true"]) {
+  box-shadow: var(--egdv-shadow-lift);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card.egd-entity-active:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:is(.egd-entity-active, .egd-entity-selected) > .egd-semantic-proxy {
+  border-color: var(--egdv-edge);
+  outline-color: transparent;
+  box-shadow: var(--egdv-shadow-rest);
+}
+/* Screen-fixed scroll rail inside Layer 2 chrome layer (no camera zoom scaling). */
+:root.egd-design-virtual #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"] {
+  width: 18px;
+  transform: translateX(-4px);
+}
+:root.egd-design-virtual #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"][data-visible="1"] {
+  transform: translateX(0);
+}
+:root.egd-design-virtual #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"]:is([data-dragging="1"], [data-wheel-active="1"], :hover, :focus-within) {
+  width: 22px;
+}
+/* Screen-fixed quick-action bar inside Layer 2 chrome layer (replaces world-scaled zoom-out bar). */
+:root.egd-design-virtual #egd-card-chrome-quickbar.egd-card-chrome-quickbar {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
+  pointer-events: auto;
+  user-select: none;
+  -moz-user-select: none;
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar.egd-card-chrome-quickbar[hidden] {
+  display: none;
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn[hidden] {
+  display: none;
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn:hover {
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn[data-tone="danger"] {
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn[data-tone="danger"]:hover {
+  border-color: var(--egd-danger-line);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer .egd-canvas-card .egd-zoom-out-controls {
+  display: none;
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-card-chrome-ring {
+    border-color: var(--egd-card-selection);
+  }
+  :root.egd-design-virtual #egd-card-chrome-quickbar.egd-card-chrome-quickbar {
+    border-color: var(--egd-outline);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn {
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn[data-tone="danger"] {
+    border-color: var(--egd-danger-line);
+  }
+}
+/* EGD-DESIGN-V9-CHROMEOVERLAYS-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

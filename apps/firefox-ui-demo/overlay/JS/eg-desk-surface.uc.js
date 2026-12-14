@@ -14412,7 +14412,7 @@
     if (!entity || !entity.isConnected) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -14421,7 +14421,7 @@
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); } catch {}
+    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -14439,7 +14439,7 @@
     if (!active) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -14448,7 +14448,7 @@
     active.classList.add('egd-entity-active');
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(active); state.cardScrollRail?.sync?.(); } catch {}
+    try { syncBrowserCardWheelLock(active); state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -43236,6 +43236,7 @@
 
   // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER / cardChromeLayer): screen-fixed Layer 2 card chrome outside #egd-canvas-layer.
   let cardChromeLayerModule = null;
+  let cardChromeOverlaysModule = null; // 임시 이름: Lane P1F-b overlays module
   let cardChromeLayerCapEnabled = true;
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
@@ -43249,6 +43250,8 @@
         ? cardChromeLayerModule.isCardChromeLayerCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLayer === true;
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
+      try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
+      try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
   }
@@ -44023,7 +44026,7 @@
     if (previousMinimapOpen) closeDeskMinimap();
     syncCardFullscreenLayout({ reframe: true });
     syncViewportAgendaRail();
-    try { state.cardScrollRail?.hide?.(); syncAllBrowserCardWheelLocks(); } catch {}
+    try { state.cardScrollRail?.hide?.(); state.cardChromeOverlays?.scheduleSync?.(); syncAllBrowserCardWheelLocks(); } catch {}
     if (typeof deskRevealOnFocusStart === 'function') deskRevealOnFocusStart(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
@@ -44111,7 +44114,7 @@
     syncViewportAgendaRail();
     try { state.entityFrames?.syncAll?.(); } catch {}
     try { state.canvasConnectors?.syncAll?.(); } catch {}
-    try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); } catch {}
+    try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
@@ -55519,6 +55522,7 @@
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
       try { state.cardScrollRail?.syncGeometry?.(); } catch {}
       try { state.cardChromeLayer?.scheduleSync?.(); } catch {}
+      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
       if (typeof focusViewQuietChromeOnZoomApply === 'function') focusViewQuietChromeOnZoomApply(state.zoom); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
@@ -55870,6 +55874,8 @@
             if (ev.ctrlKey) { zoomCanvasByWheel(ev); return; }
             panCanvasByWheel(ev);
           },
+          getChromeHost: () => state.cardChromeOverlays?.getRailHost?.() || null, // 임시 이름: Lane P1F-b
+          computeChromeGeometry: (card) => state.cardChromeOverlays?.computeRailGeometry?.(card) || null, // 임시 이름: Lane P1F-b
         });
       }
     } catch (err) {
@@ -55893,6 +55899,7 @@
           markAgendaDirty: (reason, card) => markAgendaDirty(reason, card),
           onGeometryMutated: () => {
             if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+            try { state.cardScrollRail?.syncGeometry?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
           },
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
@@ -55900,6 +55907,31 @@
       }
     } catch (err) {
       console.warn(TAG, 'card chrome layer init failed', err);
+    }
+    try {
+      // 임시 이름: Lane P1F-b (selection ring, scroll rail slot, quick-action bar inside #egd-card-chrome-layer)
+      if (typeof cardChromeOverlaysModule !== 'undefined') cardChromeOverlaysModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeOverlays.sys.mjs');
+      const chromeOverlaysMod = typeof cardChromeOverlaysModule !== 'undefined' ? cardChromeOverlaysModule : null;
+      if (typeof chromeOverlaysMod?.createCardChromeOverlaysController === 'function' && state.cardChromeLayer?.host) {
+        state.cardChromeOverlays = chromeOverlaysMod.createCardChromeOverlaysController({
+          window,
+          document,
+          viewport,
+          layer,
+          chromeLayerHost: state.cardChromeLayer.host,
+          state,
+          getCamera: () => ({ pan: { x: state.pan.x, y: state.pan.y }, zoom: canvasZoom() }),
+          enterFocusView: (card) => (typeof enterCardFocusView === 'function' ? enterCardFocusView(card) : toggleCardFullscreen(card)),
+          pinToSideDock: (card) => (typeof pinCardToSideDock === 'function' ? pinCardToSideDock(card) : null),
+          closeCard: (card) => (typeof closeCanvasCard === 'function' ? closeCanvasCard(card) : null),
+          isCardFullscreen: (card) => (typeof isCardFullscreen === 'function' ? isCardFullscreen(card) : false),
+          onRailHostChange: () => { try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {} },
+          onSyncGeometry: () => { try { state.cardScrollRail?.syncGeometry?.(); } catch {} },
+          initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
+        });
+      }
+    } catch (err) {
+      console.warn(TAG, 'card chrome overlays init failed', err);
     }
     apply();
 
@@ -62546,6 +62578,7 @@
     try { canvasConnectorsRuntime?.dispose?.(); } catch {}
     try { entityFramesRuntime?.destroy?.(); } catch {}
     try { cardDragSnapRuntime?.destroy?.(); } catch {}
+    try { state.cardChromeOverlays?.destroy?.(); } catch {}
     try { state.cardChromeLayer?.destroy?.(); } catch {}
   }
 
