@@ -40098,4 +40098,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-CHROMEBROWSER-END */
 
+/* EGD-DESIGN-V9-SBPREF-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-SBPREF, egd-desk-wheel-unified-off (Lane SBPREF: egdesk.deskWheelUnified="off" 일 때 데스크 카드 네이티브 스크롤바 복원) */
+:root.egd-design-virtual.egd-desk-wheel-unified-off:not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card),
+:root.egd-design-virtual.egd-desk-wheel-unified-off:not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card) * {
+  scrollbar-width: auto !important;
+}
+/* EGD-DESIGN-V9-SBPREF-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
