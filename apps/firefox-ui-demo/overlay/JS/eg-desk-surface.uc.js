@@ -35527,10 +35527,11 @@
       // failed first read cannot cache an empty queue; later loads stay live.
       let initial = readPending();
       forgetQueueInstance = mod.createForgetQueue({
-        send: async (clientThreadId) => {
+        send: async (clientThreadId, beforeRequest) => {
           // Queue and persist immediately, but send only after this room's last writes.
           const waiting = boardForgetWaits.get(clientThreadId);
           if (waiting) await waiting;
+          beforeRequest?.(); // re-save an entry a peer's ACK cleared during the wait (temporary name, see EGDeskForgetQueue)
           if (!readable) throw new Error('Pending forget list unavailable'); // retry after a successful refresh
           return fetchJson('/chat/conversation/forget', { method: 'POST', body: JSON.stringify({ clientThreadId }) });
         },
