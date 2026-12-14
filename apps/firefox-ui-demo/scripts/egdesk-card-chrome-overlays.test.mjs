@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as CardChromeLayer from '../overlay/resources/EGDeskCardChromeLayer.sys.mjs';
 import * as ChromeOverlays from '../overlay/resources/EGDeskCardChromeOverlays.sys.mjs';
 import { createDeskCardScrollRailController } from '../overlay/resources/EGDeskCardScrollRail.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -615,4 +616,625 @@ test('4. Headless Gecko measurement proof: ring thickness (2px), rail width (18p
   // When chrome layer is OFF, legacy outline & legacy zoom-out bar are restored (position:absolute blockifies inline-flex -> flex)
   assert.notEqual(result.offLegacyChatOutlineColor, 'rgba(0, 0, 0, 0)', 'OFF restores legacy active outline');
   assert.equal(result.offLegacyBarDisplay, 'flex', 'OFF restores legacy zoom-out bar');
+});
+
+// ---------------------------------------------------------------------------
+// Lane P1FE (임시 이름: overlay occlusion clipping reusing P1F-d helpers)
+// ---------------------------------------------------------------------------
+
+const p1feToDataUrl = (src) => `data:text/javascript;base64,${Buffer.from(src, 'utf8').toString('base64')}`;
+const p1feChromeLayerSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardChromeLayer.sys.mjs'), 'utf8');
+const p1feChromeOverlaysSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardChromeOverlays.sys.mjs'), 'utf8');
+const p1feSystemTimerSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskSystemTimer.sys.mjs'), 'utf8');
+const p1feScrollRailSrc = readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardScrollRail.sys.mjs'), 'utf8');
+const p1feChromeLayerDataUrl = p1feToDataUrl(p1feChromeLayerSrc);
+// No import rewrite needed: EGDeskCardChromeOverlays.sys.mjs has zero static imports so standalone data-URL/copy tests work.
+const p1feChromeOverlaysDataUrl = p1feToDataUrl(p1feChromeOverlaysSrc);
+const p1feScrollRailDataUrl = p1feToDataUrl(
+  p1feScrollRailSrc.replace("from './EGDeskSystemTimer.sys.mjs'", `from '${p1feToDataUrl(p1feSystemTimerSrc)}'`),
+);
+
+test('5. P1FE pure occlusion helper reuses injected P1F-d computeChromeOcclusion without static imports or duplication', () => {
+  // Reuse & standalone-import guard: zero static imports in EGDeskCardChromeOverlays.sys.mjs, zero duplicated occlusion math, surface JS injects P1F-d helpers.
+  assert.doesNotMatch(p1feChromeOverlaysSrc, /^\s*import\s+/m, 'overlays module must have zero static imports');
+  assert.doesNotMatch(p1feChromeOverlaysSrc, /function\s+computeChromeOcclusionHoles|function\s+buildChromeOcclusionClipPath/);
+  assert.match(surfaceJs, /occlusionHelpers:\s*typeof cardChromeLayerModule/);
+  assert.match(surfaceJs, /computeChromeOcclusion:\s*cardChromeLayerModule\.computeChromeOcclusion/);
+
+  const backCard = { id: 'back' };
+  const frontCard = { id: 'front' };
+  const frontCard2 = { id: 'front-2' };
+  const lowerCard = { id: 'lower' };
+  const backTarget = { card: backCard, z: 40015, order: 0 };
+  const occluders = [
+    { card: backCard, screenRect: { left: 180, top: 260, width: 472, height: 420 }, z: 40015, order: 0 },
+    { card: frontCard, screenRect: { left: 420, top: 80, width: 460, height: 420 }, z: 40050, order: 1 },
+    { card: lowerCard, screenRect: { left: 0, top: 0, width: 1280, height: 720 }, z: 40000, order: 2 },
+  ];
+  const computeOcclusion = CardChromeLayer.computeChromeOcclusion;
+
+  // Without injected computeOcclusion -> safely skips clipping.
+  const skippedOcc = ChromeOverlays.computeOverlayElementOcclusion(backTarget, { left: 180, top: 260, width: 472, height: 420 }, occluders);
+  assert.equal(skippedOcc.occluded, false);
+  assert.equal(skippedOcc.clipPath, '');
+
+  // 1) Selection ring (element origin = ring top-left, outset = 0)
+  const ringRect = { left: 180, top: 260, width: 472, height: 420 };
+  const ringOcc = ChromeOverlays.computeOverlayElementOcclusion(backTarget, ringRect, occluders, { outset: 0, computeOcclusion });
+  assert.equal(ringOcc.occluded, true);
+  assert.deepEqual(ringOcc.holes, [{ left: 240, top: 0, right: 472, bottom: 240 }]);
+  assert.match(ringOcc.clipPath, /^polygon\(evenodd, 0px 0px, 472px 0px, 472px 420px, 0px 420px, 0px 0px, 240px 0px, 472px 0px, 472px 240px, 240px 240px, 240px 0px, 0px 0px\)$/);
+
+  // Same z: later DOM order occludes, earlier DOM order does not.
+  assert.equal(
+    ChromeOverlays.computeOverlayElementOcclusion(backTarget, ringRect, [
+      { card: frontCard, screenRect: { left: 420, top: 80, width: 460, height: 420 }, z: 40015, order: 1 },
+    ], { outset: 0, computeOcclusion }).occluded,
+    true,
+  );
+  assert.equal(
+    ChromeOverlays.computeOverlayElementOcclusion(backTarget, ringRect, [
+      { card: frontCard, screenRect: { left: 420, top: 80, width: 460, height: 420 }, z: 40015, order: -1 },
+    ], { outset: 0, computeOcclusion }).occluded,
+    false,
+  );
+
+  // 2) Quickbar (element origin = quickbar top-left, outset = 16)
+  const qbRect = { left: 314, top: 184, width: 204, height: 36 };
+  const qbOcc = ChromeOverlays.computeOverlayElementOcclusion(backTarget, qbRect, occluders, {
+    outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+    computeOcclusion,
+  });
+  assert.equal(qbOcc.occluded, true);
+  assert.deepEqual(qbOcc.holes, [{ left: 106, top: -16, right: 220, bottom: 52 }]);
+  assert.match(qbOcc.clipPath, /^polygon\(evenodd, -16px -16px, /);
+
+  // Fully covered quickbar -> hole equals full region (entire bar clipped out).
+  const fullCoverOcc = ChromeOverlays.computeOverlayElementOcclusion(backTarget, qbRect, [
+    { card: frontCard, screenRect: { left: 200, top: 100, width: 500, height: 200 }, z: 40050, order: 1 },
+  ], { outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX, computeOcclusion });
+  assert.equal(fullCoverOcc.occluded, true);
+  assert.deepEqual(fullCoverOcc.holes, [fullCoverOcc.region]);
+
+  // Far occluder -> no occlusion.
+  const farOcc = ChromeOverlays.computeOverlayElementOcclusion(backTarget, qbRect, [
+    { card: frontCard, screenRect: { left: 950, top: 100, width: 200, height: 200 }, z: 40050, order: 1 },
+  ], { outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX, computeOcclusion });
+  assert.equal(farOcc.occluded, false);
+  assert.equal(farOcc.clipPath, '');
+
+  // 3) Scroll rail slot (viewport origin { left: 0, top: 0 }, outset = 16) with two overlapping higher cards -> disjoint holes
+  const railRect = { left: 660, top: 260, width: 22, height: 420 };
+  const railOcc = ChromeOverlays.computeOverlayElementOcclusion(backTarget, railRect, [
+    ...occluders,
+    { card: frontCard2, screenRect: { left: 650, top: 450, width: 200, height: 150 }, z: 40060, order: 3 },
+  ], {
+    outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+    origin: { left: 0, top: 0 },
+    computeOcclusion,
+  });
+  assert.equal(railOcc.occluded, true);
+  assert.ok(railOcc.holes.length >= 1);
+  for (let i = 0; i < railOcc.holes.length; i += 1) {
+    for (let j = i + 1; j < railOcc.holes.length; j += 1) {
+      const a = railOcc.holes[i];
+      const b = railOcc.holes[j];
+      const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      assert.equal(ix * iy, 0, 'rail slot holes never overlap');
+    }
+  }
+  // Vertical slab merge: [644..650] has y 244..500, [650..698] merges frontCard + frontCard2 to y 244..600.
+  assert.deepEqual(railOcc.holes, [{ left: 644, top: 244, right: 650, bottom: 500 }, { left: 650, top: 244, right: 698, bottom: 600 }]);
+});
+
+test('6. P1FE controller clips ring, quickbar, and scroll rail slot and recomputes on move, resize, zoom, stacking, chromeless occluder, and OFF', async () => {
+  const { doc, win, viewport, layer, chromeLayer } = createMockDom();
+  const camera = { pan: { x: 60, y: 100 }, zoom: 1 };
+  const state = { activeEntityId: 'card-back', zoom: 1, pan: camera.pan, cardFullscreen: null, surface: {} };
+
+  const makeCard = (id, cls, geom, { headerClass = 'egd-card-header', withScroller = false } = {}) => {
+    const card = doc.createElement('section');
+    card.id = id;
+    card.className = cls;
+    Object.assign(card.style, {
+      left: `${geom.left}px`,
+      top: `${geom.top}px`,
+      width: `${geom.width}px`,
+      height: `${geom.height}px`,
+      zIndex: String(geom.zIndex),
+    });
+    card.offsetWidth = geom.width;
+    card.offsetHeight = geom.height;
+    card.getBoundingClientRect = () => {
+      const wl = parseFloat(card.style.left) || 0;
+      const wt = parseFloat(card.style.top) || 0;
+      const ww = parseFloat(card.style.width) || 0;
+      const wh = parseFloat(card.style.height) || 0;
+      const l = camera.pan.x + wl * camera.zoom;
+      const t = camera.pan.y + wt * camera.zoom;
+      const w = ww * camera.zoom;
+      const h = wh * camera.zoom;
+      return { left: l, top: t, width: w, height: h, right: l + w, bottom: t + h };
+    };
+    if (headerClass) {
+      const header = doc.createElement('div');
+      header.className = headerClass;
+      card.appendChild(header);
+    }
+    if (withScroller) {
+      const scroller = doc.createElement('div');
+      scroller.className = 'egd-codex-messages';
+      scroller.scrollHeight = 1600;
+      scroller.clientHeight = 320;
+      scroller.clientWidth = 440;
+      card.appendChild(scroller);
+    }
+    layer.appendChild(card);
+    return card;
+  };
+
+  const backCard = makeCard('card-back', 'egd-canvas-card egd-chat-card egd-entity-active egd-entity-selected', {
+    left: 120, top: 160, width: 472, height: 380, zIndex: 40015,
+  }, { headerClass: 'egd-chat-card-header', withScroller: true });
+  const frontCard = makeCard('card-front', 'egd-canvas-card egd-browser-card', {
+    left: 360, top: -20, width: 460, height: 420, zIndex: 40050,
+  });
+
+  let overlays = null;
+  const railCtrl = createDeskCardScrollRailController({
+    document: doc,
+    window: win,
+    layer,
+    state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (c) => overlays?.computeRailGeometry?.(c) || null,
+  });
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    chromeLayerHost: chromeLayer,
+    state,
+    getCamera: () => camera,
+    onRailHostChange: () => { railCtrl.syncGeometry(); },
+    onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+      outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+      attr: CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR,
+    },
+    initialEnabled: true,
+  });
+
+  overlays.syncNow();
+  await railCtrl.syncImmediate();
+
+  const backRing = () => overlays.getRingForCard('card-back');
+  assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.match(backRing().style.clipPath, /^polygon\(evenodd, /);
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.match(overlays.quickbar.style.clipPath, /^polygon\(evenodd, /);
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.match(overlays.railSlot.style.clipPath, /^polygon\(evenodd, /);
+  assert.ok(parseInt(overlays.railSlot.style.zIndex, 10) >= 40050, 'clipped rail slot preserves stacking z-index');
+
+  // Move front card away: all three overlays unclip cleanly.
+  frontCard.style.left = '1100px';
+  overlays.syncNow();
+  assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(backRing().style.clipPath, '');
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.quickbar.style.clipPath, '');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.railSlot.style.clipPath, '');
+  assert.equal(overlays.railSlot.style.zIndex, '');
+
+  // Resize front card: put back near quickbar only (width 180, height 180 -> covers quickbar, misses rail).
+  frontCard.style.left = '360px';
+  frontCard.style.width = '180px';
+  frontCard.style.height = '180px';
+  overlays.syncNow();
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', 'resized front card covers quickbar');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0', 'narrower front card does not reach rail');
+
+  // Expand front card width & height again -> covers rail too.
+  frontCard.style.width = '460px';
+  frontCard.style.height = '420px';
+  overlays.syncNow();
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+
+  // Zoom recomputation across 0.4x / 0.64x / 1x / 2x.
+  const clipsByZoom = new Map();
+  for (const z of [0.4, 0.64, 1, 2]) {
+    camera.zoom = z;
+    state.zoom = z;
+    overlays.syncNow();
+    assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', `zoom ${z}: ring occluded`);
+    assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', `zoom ${z}: quickbar occluded`);
+    assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1', `zoom ${z}: railSlot occluded`);
+    clipsByZoom.set(z, overlays.railSlot.style.clipPath);
+  }
+  assert.equal(new Set(clipsByZoom.values()).size, 4, 'clip-path recomputes distinct screen geometry at 0.4x / 0.64x / 1x / 2x');
+
+  // Quickbar hidden at zoom >= 1x: quickbar clears occlusion while railSlot & ring remain occluded.
+  camera.zoom = 1;
+  state.zoom = 1;
+  overlays.setHideQuickbarAtZoomOne(true);
+  overlays.syncNow();
+  assert.equal(overlays.quickbar.hidden, true);
+  assert.equal(overlays.quickbar.style.clipPath, '');
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  overlays.setHideQuickbarAtZoomOne(false);
+  overlays.syncNow();
+
+  // Stacking change: raise back card above front card -> all three unclip.
+  backCard.style.zIndex = '40080';
+  overlays.syncNow();
+  assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+
+  // Chromeless widget higher than backCard still occludes overlays; hidden clears it.
+  const widget = makeCard('widget-chromeless', 'egd-canvas-card egd-widget-chromeless', {
+    left: 340, top: 60, width: 320, height: 320, zIndex: 40095,
+  }, { headerClass: null });
+  widget.dataset.chromeless = 'true';
+  overlays.syncNow();
+  assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  widget.hidden = true;
+  overlays.syncNow();
+  assert.equal(backRing().getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+
+  // OFF clears clip-path cleanly.
+  widget.hidden = false;
+  overlays.syncNow();
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  overlays.setEnabled(false);
+  assert.equal(overlays.railSlot.style.clipPath, '');
+  assert.equal(overlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '0');
+  assert.equal(overlays.quickbar.style.clipPath, '');
+
+  railCtrl.dispose();
+  overlays.destroy();
+
+  // Standalone fallback: without occlusionHelpers (and not coordinated), overlay occlusion is safely skipped (legacy parity).
+  const plainDom = createMockDom();
+  const plainBack = plainDom.doc.createElement('section');
+  plainBack.id = 'card-back';
+  plainBack.className = 'egd-canvas-card egd-chat-card egd-entity-active egd-entity-selected';
+  Object.assign(plainBack.style, { left: '120px', top: '160px', width: '472px', height: '380px', zIndex: '40015' });
+  plainBack.offsetWidth = 472;
+  plainBack.offsetHeight = 380;
+  const plainFront = plainDom.doc.createElement('section');
+  plainFront.id = 'card-front';
+  plainFront.className = 'egd-canvas-card egd-browser-card';
+  Object.assign(plainFront.style, { left: '360px', top: '-20px', width: '460px', height: '420px', zIndex: '40050' });
+  plainFront.offsetWidth = 460;
+  plainFront.offsetHeight = 420;
+  plainDom.layer.append(plainBack, plainFront);
+  const plainOverlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: plainDom.win,
+    document: plainDom.doc,
+    viewport: plainDom.viewport,
+    layer: plainDom.layer,
+    chromeLayerHost: plainDom.chromeLayer,
+    state: { activeEntityId: 'card-back', zoom: 1, pan: { x: 60, y: 100 }, cardFullscreen: null, surface: {} },
+    getCamera: () => ({ pan: { x: 60, y: 100 }, zoom: 1 }),
+    initialEnabled: true,
+  });
+  plainOverlays.syncNow();
+  assert.equal(plainOverlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), null);
+  assert.equal(plainOverlays.railSlot.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), null);
+  assert.equal(plainOverlays.getRingForCard('card-back').getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), null);
+  plainOverlays.destroy();
+});
+
+test('7. P1FE Headless Gecko proof + negative control: overlapping points hit front card, uncovered overlay parts stay interactive across 0.4x / 0.64x / 1x / 2x, observer-driven recompute on move/resize/stacking', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'card-chrome-p1fe-occl-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  await gecko.setViewport(1280, 720);
+
+  const result = await gecko.eval(`(async () => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.body.style.margin = '0';
+    document.documentElement.classList.add('egd-design-virtual');
+
+    const layerMod = await import(${JSON.stringify(p1feChromeLayerDataUrl)});
+    const overlaysMod = await import(${JSON.stringify(p1feChromeOverlaysDataUrl)});
+    const railMod = await import(${JSON.stringify(p1feScrollRailDataUrl)});
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0; transform: translate(60px, 100px) scale(1);';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    const back = document.createElement('div');
+    back.id = 'card-back';
+    back.className = 'egd-canvas-card egd-desk-window egd-chat-card egd-entity-active egd-entity-selected';
+    back.style.cssText = 'position:absolute; left:120px; top:160px; width:472px; height:380px; z-index:40015; background: var(--egd-surface-elevated);';
+    back.innerHTML =
+      '<div class="egd-chat-card-head"><div class="egd-chat-card-header"><span class="egd-chat-card-title">뒤 카드</span></div></div>' +
+      '<div class="egd-chat-card-body"><div class="egd-codex-messages" style="height:280px; overflow-y:auto;"><div style="height:1600px; min-height:1600px; flex:none;">긴 대화 내용</div></div></div>';
+
+    const front = document.createElement('div');
+    front.id = 'card-front';
+    front.className = 'egd-canvas-card egd-desk-window egd-browser-card';
+    front.style.cssText = 'position:absolute; left:360px; top:-20px; width:460px; height:420px; z-index:40050; background: var(--egd-surface-elevated);';
+    front.innerHTML =
+      '<div class="egd-card-header egd-desk-window-header"><div class="egd-card-topbar egd-desk-window-titlebar"><strong class="egd-card-page-title">앞 카드</strong></div></div>' +
+      '<div class="egd-card-body egd-desk-window-body" style="height:100%;"><p>앞 카드 본문</p></div>';
+
+    layer.append(back, front);
+
+    const camera = { pan: { x: 60, y: 100 }, zoom: 1 };
+    const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-back', cardFullscreen: null, surface: {} };
+    const focusClicks = [];
+    let overlays = null;
+    let railCtrl = null;
+
+    const chromeCtrl = layerMod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => camera,
+      isLookOn: () => layerMod.isCardChromeLookOn(document),
+      initialEnabled: true,
+    });
+    railCtrl = railMod.createDeskCardScrollRailController({
+      document, window, layer, state,
+      getChromeHost: () => overlays?.getRailHost?.() || null,
+      computeChromeGeometry: (c) => overlays?.computeRailGeometry?.(c) || null,
+      isLookOn: () => layerMod.isCardChromeLookOn(document),
+    });
+    overlays = overlaysMod.createCardChromeOverlaysController({
+      window, document, viewport, layer,
+      chromeLayerHost: chromeCtrl.host,
+      state,
+      getCamera: () => camera,
+      enterFocusView: (c) => focusClicks.push(c.id),
+      pinToSideDock: () => {},
+      closeCard: () => {},
+      onRailHostChange: () => { railCtrl.syncGeometry(); railCtrl.sync(); },
+      onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+      occlusionHelpers: {
+        computeChromeOcclusion: layerMod.computeChromeOcclusion,
+        collectChromeOccluders: layerMod.collectChromeOccluders,
+        outset: layerMod.CARD_CHROME_OCCLUSION_OUTSET_PX,
+        attr: layerMod.CARD_CHROME_OCCLUDED_ATTR,
+      },
+      initialEnabled: true,
+    });
+    overlays.setFrameCoordinator(chromeCtrl);
+    chromeCtrl.setSyncPartner(overlays);
+
+    chromeCtrl.syncNow();
+    await railCtrl.syncImmediate();
+    chromeCtrl.syncNow();
+
+    const frames = (n = 3) => new Promise((resolve) => {
+      const step = (k) => (k <= 0 ? resolve() : requestAnimationFrame(() => step(k - 1)));
+      step(n);
+    });
+    const intersect = (a, b) => {
+      const left = Math.max(a.left, b.left);
+      const top = Math.max(a.top, b.top);
+      const right = Math.min(a.right, b.right);
+      const bottom = Math.min(a.bottom, b.bottom);
+      if (right - left < 2 || bottom - top < 2) return null;
+      return { left, top, right, bottom };
+    };
+    const owner = (x, y) => {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit) return 'none';
+      if (overlays.quickbar.contains(hit)) return 'quickbar';
+      if (railCtrl.element.contains(hit)) return 'rail';
+      if (front.contains(hit)) return 'front-card';
+      const item = hit.closest?.('.egd-card-chrome-item');
+      if (item && item.getAttribute('data-card-id') === 'card-front') return 'front-chrome';
+      if (back.contains(hit)) return 'back-card';
+      if (item) return 'chrome:' + item.getAttribute('data-card-id');
+      return hit.id || hit.className || hit.tagName;
+    };
+
+    const setCam = async (zoom, panX, panY) => {
+      camera.zoom = zoom;
+      camera.pan.x = panX;
+      camera.pan.y = panY;
+      state.zoom = zoom;
+      layer.style.transform = 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')';
+      await frames(3);
+      await railCtrl.syncImmediate();
+      await frames(2);
+    };
+
+    const zoomConfigs = [
+      { zoom: 0.4, panX: 260, panY: 200 },
+      { zoom: 0.64, panX: 180, panY: 150 },
+      { zoom: 1.0, panX: 60, panY: 100 },
+      { zoom: 2.0, panX: -260, panY: -140 },
+    ];
+    const zoomSamples = [];
+    for (const cfg of zoomConfigs) {
+      await setCam(cfg.zoom, cfg.panX, cfg.panY);
+      const fr = front.getBoundingClientRect();
+      const qbr = overlays.quickbar.getBoundingClientRect();
+      const rr = railCtrl.element.getBoundingClientRect();
+      const ring = overlays.getRingForCard('card-back');
+      const qbOv = intersect(qbr, fr);
+      const railOv = intersect(rr, fr);
+      const qbUncoveredX = qbr.left < fr.left - 8 ? (qbr.left + Math.min(qbr.right, fr.left)) / 2 : null;
+      const railUncoveredY = rr.bottom > fr.bottom + 8 ? (Math.max(rr.top, fr.bottom) + rr.bottom) / 2 : null;
+      zoomSamples.push({
+        zoom: cfg.zoom,
+        quickbarOccluded: overlays.quickbar.getAttribute('data-chrome-occluded'),
+        quickbarClip: getComputedStyle(overlays.quickbar).clipPath,
+        quickbarOverlapOwner: qbOv ? owner((qbOv.left + qbOv.right) / 2, (qbOv.top + qbOv.bottom) / 2) : null,
+        quickbarUncoveredOwner: qbUncoveredX !== null ? owner(qbUncoveredX, (qbr.top + qbr.bottom) / 2) : null,
+        railSlotOccluded: overlays.railSlot.getAttribute('data-chrome-occluded'),
+        railSlotClip: getComputedStyle(overlays.railSlot).clipPath,
+        railOverlapOwner: railOv ? owner((railOv.left + railOv.right) / 2, (railOv.top + railOv.bottom) / 2) : null,
+        railUncoveredOwner: railUncoveredY !== null ? owner((rr.left + rr.right) / 2, railUncoveredY) : null,
+        ringOccluded: ring?.getAttribute('data-chrome-occluded') || null,
+        ringClip: ring ? getComputedStyle(ring).clipPath : null,
+      });
+    }
+
+    // Back to 1x: verify uncovered quickbar click and uncovered rail wheel still work.
+    await setCam(1.0, 60, 100);
+    const fr1 = front.getBoundingClientRect();
+    const qbr1 = overlays.quickbar.getBoundingClientRect();
+    const rr1 = railCtrl.element.getBoundingClientRect();
+    const qbOv1 = intersect(qbr1, fr1);
+    const railOv1 = intersect(rr1, fr1);
+    const qbOvPt = { x: (qbOv1.left + qbOv1.right) / 2, y: (qbOv1.top + qbOv1.bottom) / 2 };
+    const railOvPt = { x: (railOv1.left + railOv1.right) / 2, y: (railOv1.top + railOv1.bottom) / 2 };
+    const uncoveredQbHit = document.elementFromPoint((qbr1.left + fr1.left) / 2, (qbr1.top + qbr1.bottom) / 2);
+    uncoveredQbHit?.click?.();
+    const scroller = back.querySelector('.egd-codex-messages');
+    const scrollBefore = scroller.scrollTop;
+    const uncoveredRailHit = document.elementFromPoint((rr1.left + rr1.right) / 2, (fr1.bottom + rr1.bottom) / 2);
+    uncoveredRailHit?.dispatchEvent?.(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 140 }));
+    const scrollAfter = scroller.scrollTop;
+
+    // Observer-driven recompute: move front away -> resize back to cover -> raise back card.
+    front.style.left = '1100px';
+    await frames(3);
+    const afterMove = {
+      qbOcc: overlays.quickbar.getAttribute('data-chrome-occluded'),
+      railOcc: overlays.railSlot.getAttribute('data-chrome-occluded'),
+      ringOcc: overlays.getRingForCard('card-back')?.getAttribute('data-chrome-occluded'),
+      qbPtOwner: owner(qbOvPt.x, qbOvPt.y),
+      railPtOwner: owner(railOvPt.x, railOvPt.y),
+    };
+
+    front.style.left = '200px';
+    front.style.width = '340px';
+    await frames(3);
+    const afterResizeNarrow = {
+      qbOcc: overlays.quickbar.getAttribute('data-chrome-occluded'),
+      railOcc: overlays.railSlot.getAttribute('data-chrome-occluded'),
+      qbPtOwner: owner(qbOvPt.x, qbOvPt.y),
+      railPtOwner: owner(railOvPt.x, railOvPt.y),
+    };
+
+    front.style.width = '540px';
+    await frames(3);
+    const afterResizeWide = {
+      qbOcc: overlays.quickbar.getAttribute('data-chrome-occluded'),
+      railOcc: overlays.railSlot.getAttribute('data-chrome-occluded'),
+      qbPtOwner: owner(qbOvPt.x, qbOvPt.y),
+      railPtOwner: owner(railOvPt.x, railOvPt.y),
+    };
+
+    // Restore original front geometry before stacking test
+    front.style.left = '360px';
+    front.style.width = '460px';
+    back.style.zIndex = '40080';
+    await frames(3);
+    const afterRaise = {
+      qbOcc: overlays.quickbar.getAttribute('data-chrome-occluded'),
+      railOcc: overlays.railSlot.getAttribute('data-chrome-occluded'),
+      ringOcc: overlays.getRingForCard('card-back')?.getAttribute('data-chrome-occluded'),
+      qbPtOwner: owner(qbOvPt.x, qbOvPt.y),
+      railPtOwner: owner(railOvPt.x, railOvPt.y),
+    };
+
+    // Negative control: put back card behind front again, confirm clipped -> then clear overlay clip-path (reverting P1FE fix) and prove overlap points are stolen back by quickbar & rail.
+    back.style.zIndex = '40015';
+    await frames(3);
+    const withFix = {
+      qbOwner: owner(qbOvPt.x, qbOvPt.y),
+      railOwner: owner(railOvPt.x, railOvPt.y),
+    };
+    overlays.quickbar.style.clipPath = '';
+    overlays.railSlot.style.clipPath = '';
+    const ringEl = overlays.getRingForCard('card-back');
+    if (ringEl) ringEl.style.clipPath = '';
+    const revertedFix = {
+      qbOwner: owner(qbOvPt.x, qbOvPt.y),
+      railOwner: owner(railOvPt.x, railOvPt.y),
+    };
+
+    railCtrl.dispose();
+    overlays.destroy();
+    chromeCtrl.destroy();
+    return {
+      zoomSamples,
+      focusClicks,
+      scrollDelta: scrollAfter - scrollBefore,
+      afterMove,
+      afterResizeNarrow,
+      afterResizeWide,
+      afterRaise,
+      withFix,
+      revertedFix,
+    };
+  })()`);
+
+  assert.equal(result.zoomSamples.length, 4);
+  for (const s of result.zoomSamples) {
+    assert.equal(s.quickbarOccluded, '1', `zoom ${s.zoom}: quickbar occluded`);
+    assert.match(s.quickbarClip, /^polygon\(evenodd/, `zoom ${s.zoom}: quickbar clip-path`);
+    assert.ok(s.quickbarOverlapOwner === 'front-card' || s.quickbarOverlapOwner === 'front-chrome', `zoom ${s.zoom}: quickbar overlap point hits front (${s.quickbarOverlapOwner})`);
+    assert.equal(s.quickbarUncoveredOwner, 'quickbar', `zoom ${s.zoom}: uncovered quickbar stays clickable`);
+
+    assert.equal(s.railSlotOccluded, '1', `zoom ${s.zoom}: railSlot occluded`);
+    assert.match(s.railSlotClip, /^polygon\(evenodd/, `zoom ${s.zoom}: railSlot clip-path`);
+    assert.equal(s.railOverlapOwner, 'front-card', `zoom ${s.zoom}: rail overlap point hits front card`);
+    assert.equal(s.railUncoveredOwner, 'rail', `zoom ${s.zoom}: uncovered rail stays clickable`);
+
+    assert.equal(s.ringOccluded, '1', `zoom ${s.zoom}: ring occluded`);
+    assert.match(s.ringClip, /^polygon\(evenodd/, `zoom ${s.zoom}: ring clip-path`);
+  }
+
+  assert.deepEqual(result.focusClicks, ['card-back'], 'clicking uncovered quickbar button still triggers action');
+  assert.ok(result.scrollDelta > 0, `wheeling uncovered scroll rail still scrolls back card (delta=${result.scrollDelta})`);
+
+  assert.equal(result.afterMove.qbOcc, '0');
+  assert.equal(result.afterMove.railOcc, '0');
+  assert.equal(result.afterMove.ringOcc, '0');
+  assert.equal(result.afterMove.qbPtOwner, 'quickbar');
+  assert.equal(result.afterMove.railPtOwner, 'rail');
+
+  assert.equal(result.afterResizeNarrow.qbOcc, '1');
+  assert.equal(result.afterResizeNarrow.railOcc, '0');
+  assert.equal(result.afterResizeNarrow.qbPtOwner, 'front-card');
+  assert.equal(result.afterResizeNarrow.railPtOwner, 'rail');
+
+  assert.equal(result.afterResizeWide.qbOcc, '1');
+  assert.equal(result.afterResizeWide.railOcc, '1');
+  assert.equal(result.afterResizeWide.qbPtOwner, 'front-card');
+  assert.equal(result.afterResizeWide.railPtOwner, 'front-card');
+
+  assert.equal(result.afterRaise.qbOcc, '0');
+  assert.equal(result.afterRaise.railOcc, '0');
+  assert.equal(result.afterRaise.ringOcc, '0');
+  assert.equal(result.afterRaise.qbPtOwner, 'quickbar');
+  assert.equal(result.afterRaise.railPtOwner, 'rail');
+
+  // Negative control proof: with fix -> front-card; without clip-path -> stolen by quickbar & rail.
+  assert.equal(result.withFix.qbOwner, 'front-card');
+  assert.equal(result.withFix.railOwner, 'front-card');
+  assert.equal(result.revertedFix.qbOwner, 'quickbar', 'negative control: removing quickbar clip-path reproduces click theft');
+  assert.equal(result.revertedFix.railOwner, 'rail', 'negative control: removing railSlot clip-path reproduces click theft');
 });

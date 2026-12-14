@@ -15,6 +15,10 @@
 //
 // Gecko ChromeUtils.importESModule + Node.js ESM dual-compatible.
 
+// 임시 이름 (Lane P1FE): 정적 import 없이 P1F-d 가림 속성 이름·기본 여유만 선언(계산 함수는 옵션·공유 컨텍스트로 주입).
+export const CARD_CHROME_OCCLUDED_ATTR = 'data-chrome-occluded';
+export const CARD_CHROME_OCCLUSION_OUTSET_PX = 16;
+
 // 임시 이름: container IDs, class names, testids, and screen-fixed constants.
 export const CARD_CHROME_OVERLAYS_ID = 'egd-card-chrome-overlays';
 export const CARD_CHROME_RINGS_ID = 'egd-card-chrome-rings';
@@ -28,6 +32,8 @@ export const CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD = 1;
 
 export const CARD_CHROME_RING_BORDER_PX = 2;
 export const CARD_CHROME_RAIL_WIDTH_PX = 18;
+// 임시 이름 (Lane P1FE): 호버·드래그 시 넓어지는 스크롤 레일 폭(22px)까지 가림 영역에 포함한다.
+export const CARD_CHROME_RAIL_HOVER_WIDTH_PX = 22;
 export const CARD_CHROME_RAIL_OFFSET_X_PX = 8;
 export const CARD_CHROME_RAIL_MIN_HEIGHT_PX = 80;
 export const CARD_CHROME_BAR_HEIGHT_PX = 32;
@@ -303,6 +309,44 @@ export function computeQuickbarPlacement(cardRect, {
   return { left: centeredLeft, top: pinnedY, placement: 'pinned-top' };
 }
 
+// 임시 이름 (Lane P1FE): 주입된 P1F-d computeChromeOcclusion 을 재사용해 오버레이 요소(선택 링·빠른 작업 막대·스크롤 레일 자리)의 가림 구멍과 clip-path 를 계산한다.
+// computeOcclusion 이 없으면(단독 실행 등) 잘라 내기를 생략하고 빈 결과를 반환한다.
+// origin 을 생략하면 elementRect 왼쪽 위(요소 자체 좌표), #egd-card-chrome-rail-slot 처럼 뷰포트 전체 자리면 { left: 0, top: 0 } 을 넘긴다.
+export function computeOverlayElementOcclusion(target, elementRect, occluders, {
+  outset = 0,
+  origin = null,
+  computeOcclusion = null,
+} = {}) {
+  if (typeof computeOcclusion !== 'function' || !elementRect || !(elementRect.width > 0) || !(elementRect.height > 0)) {
+    return { region: null, holes: [], clipPath: '', occluded: false };
+  }
+  const pad = Math.max(0, parseNum(outset, 0));
+  const originLeft = origin ? parseNum(origin.left, elementRect.left) : elementRect.left;
+  const originTop = origin ? parseNum(origin.top, elementRect.top) : elementRect.top;
+  const relLeft = elementRect.left - originLeft;
+  const relTop = elementRect.top - originTop;
+  const region = {
+    left: relLeft - pad,
+    top: relTop - pad,
+    right: relLeft + elementRect.width + pad,
+    bottom: relTop + elementRect.height + pad,
+  };
+  return computeOcclusion(
+    {
+      card: target?.card,
+      screenRect: elementRect,
+      z: target?.z,
+      order: target?.order,
+    },
+    occluders,
+    {
+      outset: pad,
+      region,
+      origin: { left: originLeft, top: originTop },
+    },
+  );
+}
+
 // 임시 이름: controller managing selection rings, rail slot, and quick-action bar inside #egd-card-chrome-layer.
 export function createCardChromeOverlaysController({
   window: win,
@@ -318,6 +362,7 @@ export function createCardChromeOverlaysController({
   isCardFullscreen = null,
   onRailHostChange = null,
   onSyncGeometry = null, // 임시 이름: Lane P1F-b keeps scroll rail synced on layer/card mutations
+  occlusionHelpers = null, // 임시 이름 (Lane P1FE): { computeChromeOcclusion, collectChromeOccluders, outset, attr } 정적 import 없이 주입
   initialEnabled = true,
   initialHideQuickbarAtZoomOne = false, // 임시 이름 (Lane QBAR, Option B): default off
 } = {}) {
@@ -412,6 +457,7 @@ export function createCardChromeOverlaysController({
   const rings = new Map(); // cardId -> { el, cache }
   const cardObservers = new Map(); // cardId -> { card, observer }
   const quickbarCache = {};
+  const railSlotCache = {}; // 임시 이름 (Lane P1FE): 스크롤 레일 자리 가림 clip-path·z-index 캐시
 
   const readCamera = () => {
     if (typeof getCamera === 'function') {
@@ -440,12 +486,35 @@ export function createCardChromeOverlaysController({
     cardObservers.clear();
   };
 
-  const hideQuickbar = () => {
+  const clearRailSlotOcclusion = (attrName = occlusionHelpers?.attr || CARD_CHROME_OCCLUDED_ATTR) => {
+    if (railSlotCache.clipPath) {
+      railSlotCache.clipPath = '';
+      railSlot.style.clipPath = '';
+    }
+    if (railSlotCache.occluded !== undefined && railSlotCache.occluded !== '0') {
+      railSlotCache.occluded = '0';
+      railSlot.setAttribute(attrName, '0');
+    }
+    if (railSlotCache.zIndex) {
+      railSlotCache.zIndex = '';
+      railSlot.style.zIndex = '';
+    }
+  };
+
+  const hideQuickbar = (attrName = occlusionHelpers?.attr || CARD_CHROME_OCCLUDED_ATTR) => {
     quickbarCardId = null;
     if (!quickbar.hidden) quickbar.hidden = true;
     if (quickbar.getAttribute?.('aria-hidden') !== 'true') quickbar.setAttribute('aria-hidden', 'true');
     if (quickbar.hasAttribute?.('data-card-id')) quickbar.removeAttribute('data-card-id');
     delete quickbar.dataset.cardId;
+    if (quickbarCache.clipPath) {
+      quickbarCache.clipPath = '';
+      quickbar.style.clipPath = '';
+    }
+    if (quickbarCache.occluded !== undefined && quickbarCache.occluded !== '0') {
+      quickbarCache.occluded = '0';
+      quickbar.setAttribute(attrName, '0');
+    }
   };
 
   const isVisibleInViewport = (rect, vpW, vpH, margin = CARD_CHROME_OFFSCREEN_MARGIN_PX) => (
@@ -536,8 +605,8 @@ export function createCardChromeOverlaysController({
     return null;
   };
 
-  // Phase 1 (READ-ONLY): reads viewport, card rects (reusing shared Layer 2 measurements when available),
-  // dock rect, quickbar size, and precomputes scroll-rail screen geometry before ANY DOM write occurs.
+  // Phase 1 (READ-ONLY): reads viewport, card rects (reusing shared Layer 2 measurements & occluders when available),
+  // dock rect, quickbar size, and precomputes scroll-rail geometry, quickbar placement, and P1FE occlusion holes before ANY DOM write occurs.
   const readWithContext = (shared = null) => {
     if (destroyed) return { destroyed: true };
     if (!enabled) return { disabled: true };
@@ -556,6 +625,9 @@ export function createCardChromeOverlaysController({
     }
 
     const sharedRects = shared?.screenRects || null;
+    const sharedChromeBarCards = shared?.chromeBarCards || null;
+    const hasBarForCard = (card) => (sharedChromeBarCards ? sharedChromeBarCards.has(card) : cardHasVisibleChromeBar(card));
+
     const ringItems = [];
     let activeQuickbarTarget = null;
     for (const card of directCards) {
@@ -565,8 +637,8 @@ export function createCardChromeOverlaysController({
       if (!screenRect || !isVisibleInViewport(screenRect, vpW, vpH)) continue;
       const zVal = parseInt(card.style?.zIndex, 10);
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
-      const hasChromeBar = cardHasVisibleChromeBar(card);
-      ringItems.push({ card, ringState, screenRect, zIndex, hasChromeBar });
+      const hasChromeBar = hasBarForCard(card);
+      ringItems.push({ card, ringState, screenRect, zIndex, hasChromeBar, occlusion: null });
       if (ringState === 'active') {
         activeQuickbarTarget = { card, screenRect, zIndex, hasChromeBar };
       }
@@ -574,16 +646,31 @@ export function createCardChromeOverlaysController({
 
     const blocked = isQuickbarBlockedGlobally();
     const quickbarHiddenByZoom = shouldHideQuickbarAtZoom(camera.zoom, { enabled: hideQuickbarAtZoomOne });
-    const dockRect = activeQuickbarTarget && !quickbarHiddenByZoom && !blocked ? readDockRect(vpRect) : null;
+    const activeIsFullscreen = Boolean(
+      activeQuickbarTarget && typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card),
+    );
+    const showQuickbar = Boolean(activeQuickbarTarget && !blocked && !quickbarHiddenByZoom && !activeIsFullscreen);
+    const dockRect = showQuickbar ? readDockRect(vpRect) : null;
     let measuredBarW = CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
     let measuredBarH = CARD_CHROME_QUICKBAR_HEIGHT_PX;
-    if (activeQuickbarTarget && !quickbarHiddenByZoom && !blocked && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
+    if (showQuickbar && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
       try {
         const qb = quickbar.getBoundingClientRect();
         if (qb && qb.width >= 60) measuredBarW = qb.width;
         if (qb && qb.height >= 24) measuredBarH = qb.height;
       } catch {}
     }
+
+    const quickbarPlacement = showQuickbar
+      ? computeQuickbarPlacement(activeQuickbarTarget.screenRect, {
+        viewportWidth: vpW,
+        viewportHeight: vpH,
+        hasChromeBar: activeQuickbarTarget.hasChromeBar,
+        barWidth: measuredBarW,
+        barHeight: measuredBarH,
+        dockRect,
+      })
+      : null;
 
     // Precompute active card's scroll-rail screen geometry in Phase 1 (zero forced reflow in Phase 2).
     let railGeometry = null;
@@ -598,26 +685,128 @@ export function createCardChromeOverlaysController({
       }
     }
 
+    // 임시 이름 (Lane P1FE + PERF): Phase 1 READ 에서만 가림 구멍을 계산한다(공유 occluders/stackByCard 재사용, 미주입 시 생략).
+    const occCompute = shared?.computeChromeOcclusion || occlusionHelpers?.computeChromeOcclusion || null;
+    const occCollect = shared?.collectChromeOccluders || occlusionHelpers?.collectChromeOccluders || null;
+    const occOutset = Number.isFinite(shared?.occlusionOutset)
+      ? shared.occlusionOutset
+      : (Number.isFinite(occlusionHelpers?.outset) ? occlusionHelpers.outset : CARD_CHROME_OCCLUSION_OUTSET_PX);
+    const occAttr = shared?.occludedAttr || occlusionHelpers?.attr || CARD_CHROME_OCCLUDED_ATTR;
+    const occlusionEnabled = typeof occCompute === 'function';
+    let railOcclusion = null;
+    let quickbarOcclusion = null;
+
+    if (occlusionEnabled) {
+      let baseOccluders = null;
+      let stackByCard = null;
+      if (Array.isArray(shared?.occluders) && shared?.stackByCard instanceof Map) {
+        baseOccluders = shared.occluders;
+        stackByCard = shared.stackByCard;
+      } else if (typeof occCollect === 'function') {
+        const collected = occCollect(directCards, vpRect, camera, win);
+        baseOccluders = collected?.occluders || [];
+        stackByCard = collected?.stackByCard || new Map();
+      }
+      if (baseOccluders && stackByCard) {
+        // 앞 카드 본문뿐 아니라 앞 카드의 화면 고정 크롬 바(위 32px)도 뒤 카드 오버레이를 가린다(순수 산술, 추가 레이아웃 읽기 0).
+        const overlayOccluders = [];
+        for (const rec of baseOccluders) {
+          overlayOccluders.push(rec);
+          const c = rec.card;
+          if (c && hasBarForCard(c)
+            && !c.classList?.contains?.('egd-card-collapsed')
+            && !c.classList?.contains?.('egd-side-dock-card')
+            && c.dataset?.sideDockPinned !== 'true') {
+            const r = rec.screenRect;
+            const barW = Math.max(r.width, CARD_CHROME_BAR_HEIGHT_PX);
+            overlayOccluders.push({
+              card: c,
+              z: rec.z,
+              order: rec.order,
+              screenRect: {
+                left: r.left,
+                top: r.top - CARD_CHROME_BAR_HEIGHT_PX,
+                width: barW,
+                height: CARD_CHROME_BAR_HEIGHT_PX,
+                right: r.left + barW,
+                bottom: r.top,
+              },
+            });
+          }
+        }
+
+        for (const item of ringItems) {
+          const ringStack = stackByCard.get(item.card);
+          item.occlusion = ringStack
+            ? computeOverlayElementOcclusion(ringStack, item.screenRect, overlayOccluders, {
+              outset: 0,
+              computeOcclusion: occCompute,
+            })
+            : { clipPath: '', occluded: false };
+        }
+
+        const railCardFullscreen = Boolean(
+          railCard && typeof isCardFullscreen === 'function' && isCardFullscreen(railCard),
+        );
+        const railStack = railCard && !railCardFullscreen ? stackByCard.get(railCard) : null;
+        if (railGeometry && railStack) {
+          const railW = Math.max(railGeometry.width, CARD_CHROME_RAIL_HOVER_WIDTH_PX);
+          const railRect = {
+            left: railGeometry.left,
+            top: railGeometry.top,
+            width: railW,
+            height: railGeometry.height,
+            right: railGeometry.left + railW,
+            bottom: railGeometry.top + railGeometry.height,
+          };
+          railOcclusion = computeOverlayElementOcclusion(railStack, railRect, overlayOccluders, {
+            outset: occOutset,
+            origin: { left: 0, top: 0 },
+            computeOcclusion: occCompute,
+          });
+        }
+
+        if (quickbarPlacement && activeQuickbarTarget) {
+          const qbStack = stackByCard.get(activeQuickbarTarget.card);
+          const qbRect = {
+            left: quickbarPlacement.left,
+            top: quickbarPlacement.top,
+            width: measuredBarW,
+            height: measuredBarH,
+            right: quickbarPlacement.left + measuredBarW,
+            bottom: quickbarPlacement.top + measuredBarH,
+          };
+          quickbarOcclusion = qbStack
+            ? computeOverlayElementOcclusion(qbStack, qbRect, overlayOccluders, {
+              outset: occOutset,
+              computeOcclusion: occCompute,
+            })
+            : { clipPath: '', occluded: false };
+        }
+      }
+    }
+
     return {
       disabled: false,
-      vpW,
-      vpH,
       ringItems,
       activeQuickbarTarget,
-      blocked,
       quickbarHiddenByZoom,
-      dockRect,
-      measuredBarW,
-      measuredBarH,
+      quickbarPlacement,
       railGeometry,
+      occlusionEnabled,
+      occAttr,
+      railOcclusion,
+      quickbarOcclusion,
     };
   };
 
-  // Phase 2 (WRITE-ONLY): applies dirty-checked ring, quickbar, and precomputed rail geometry.
+  // Phase 2 (WRITE-ONLY): applies dirty-checked ring, rail-slot occlusion, quickbar, and precomputed rail geometry.
+  // Zero layout reads (no getBoundingClientRect / getComputedStyle / querySelector) inside this pass.
   const writeWithContext = (snap) => {
     if (destroyed || !snap || snap.destroyed) return;
     if (snap.disabled || !enabled) {
       if (rings.size > 0) clearRings();
+      clearRailSlotOcclusion();
       hideQuickbar();
       if (!host.hidden) host.hidden = true;
       if (!ringsHost.hidden) ringsHost.hidden = true;
@@ -628,12 +817,22 @@ export function createCardChromeOverlaysController({
     if (ringsHost.hidden) ringsHost.hidden = false;
     if (railSlot.hidden) railSlot.hidden = false;
 
-    const { vpW, vpH, ringItems, activeQuickbarTarget, blocked, quickbarHiddenByZoom, dockRect, measuredBarW, measuredBarH, railGeometry } = snap;
+    const {
+      ringItems,
+      activeQuickbarTarget,
+      quickbarHiddenByZoom,
+      quickbarPlacement,
+      railGeometry,
+      occlusionEnabled,
+      occAttr,
+      railOcclusion,
+      quickbarOcclusion,
+    } = snap;
 
     // WRITE selection rings (dirty-checked).
     const seenRingIds = new Set();
     for (const item of ringItems) {
-      const { card, ringState, screenRect, zIndex, hasChromeBar } = item;
+      const { card, ringState, screenRect, zIndex, hasChromeBar, occlusion } = item;
       seenRingIds.add(card.id);
       let rec = rings.get(card.id);
       if (!rec || !rec.el.isConnected) {
@@ -674,6 +873,19 @@ export function createCardChromeOverlaysController({
       if (rec.cache.width !== widthPx) { rec.cache.width = widthPx; rec.el.style.width = widthPx; }
       if (rec.cache.height !== heightPx) { rec.cache.height = heightPx; rec.el.style.height = heightPx; }
       if (rec.cache.zIndex !== zStr) { rec.cache.zIndex = zStr; rec.el.style.zIndex = zStr; }
+
+      if (occlusionEnabled) {
+        const ringClip = occlusion?.clipPath || '';
+        if (rec.cache.clipPath !== ringClip) {
+          rec.cache.clipPath = ringClip;
+          rec.el.style.clipPath = ringClip;
+        }
+        const ringOccludedAttr = occlusion?.occluded ? '1' : '0';
+        if (rec.cache.occluded !== ringOccludedAttr) {
+          rec.cache.occluded = ringOccludedAttr;
+          rec.el.setAttribute(occAttr, ringOccludedAttr);
+        }
+      }
     }
 
     for (const [id, rec] of rings) {
@@ -682,39 +894,59 @@ export function createCardChromeOverlaysController({
       rings.delete(id);
     }
 
+    // WRITE scroll rail slot occlusion (runs even when quickbar is hidden by zoom/global block).
+    if (occlusionEnabled) {
+      if (railOcclusion && railGeometry) {
+        const railClip = railOcclusion.clipPath || '';
+        if (railSlotCache.clipPath !== railClip) {
+          railSlotCache.clipPath = railClip;
+          railSlot.style.clipPath = railClip;
+        }
+        const railOccludedAttr = railOcclusion.occluded ? '1' : '0';
+        if (railSlotCache.occluded !== railOccludedAttr) {
+          railSlotCache.occluded = railOccludedAttr;
+          railSlot.setAttribute(occAttr, railOccludedAttr);
+        }
+        // clip-path creates a stacking context on #egd-card-chrome-rail-slot; match the rail's z-index so lower cards' bars never cover the rail.
+        const railZ = railOcclusion.occluded ? String(railGeometry.zIndex) : '';
+        if (railSlotCache.zIndex !== railZ) {
+          railSlotCache.zIndex = railZ;
+          railSlot.style.zIndex = railZ;
+        }
+      } else {
+        if (railSlotCache.clipPath) {
+          railSlotCache.clipPath = '';
+          railSlot.style.clipPath = '';
+        }
+        if (railSlotCache.occluded !== '0') {
+          railSlotCache.occluded = '0';
+          railSlot.setAttribute(occAttr, '0');
+        }
+        if (railSlotCache.zIndex) {
+          railSlotCache.zIndex = '';
+          railSlot.style.zIndex = '';
+        }
+      }
+    }
+
     // WRITE quick-action bar for active visible card.
-    if (!activeQuickbarTarget || blocked || quickbarHiddenByZoom
-      || (typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card))) {
+    if (!activeQuickbarTarget || !quickbarPlacement) {
       if (quickbarHiddenByZoom) delete quickbarCache.cardId;
-      hideQuickbar();
+      hideQuickbar(occAttr);
       try { onSyncGeometry?.(railGeometry); } catch {}
       return;
     }
 
-    const { card: activeCard, screenRect: activeRect, zIndex: activeZ, hasChromeBar: activeHasBar } = activeQuickbarTarget;
+    const { card: activeCard, zIndex: activeZ } = activeQuickbarTarget;
     const canSideDock = !activeCard.dataset?.jointManaged && typeof pinToSideDock === 'function';
     const sideDockBtn = quickbarButtons.get('side-dock');
     if (sideDockBtn && sideDockBtn.hidden !== !canSideDock) {
       sideDockBtn.hidden = !canSideDock;
     }
 
-    const placement = computeQuickbarPlacement(activeRect, {
-      viewportWidth: vpW,
-      viewportHeight: vpH,
-      hasChromeBar: activeHasBar,
-      barWidth: measuredBarW,
-      barHeight: measuredBarH,
-      dockRect,
-    });
-    if (!placement) {
-      hideQuickbar();
-      try { onSyncGeometry?.(railGeometry); } catch {}
-      return;
-    }
-
     quickbarCardId = activeCard.id;
-    const qbLeft = `${placement.left}px`;
-    const qbTop = `${placement.top}px`;
+    const qbLeft = `${quickbarPlacement.left}px`;
+    const qbTop = `${quickbarPlacement.top}px`;
     const qbZ = String(Math.max(activeZ + 4, 40060));
     if (quickbar.hidden) quickbar.hidden = false;
     if (quickbar.getAttribute?.('aria-hidden') !== 'false') quickbar.setAttribute('aria-hidden', 'false');
@@ -723,14 +955,26 @@ export function createCardChromeOverlaysController({
       quickbar.dataset.cardId = activeCard.id;
       quickbar.setAttribute('data-card-id', activeCard.id);
     }
-    if (quickbarCache.placement !== placement.placement) {
-      quickbarCache.placement = placement.placement;
-      quickbar.dataset.placement = placement.placement;
-      quickbar.setAttribute('data-placement', placement.placement);
+    if (quickbarCache.placement !== quickbarPlacement.placement) {
+      quickbarCache.placement = quickbarPlacement.placement;
+      quickbar.dataset.placement = quickbarPlacement.placement;
+      quickbar.setAttribute('data-placement', quickbarPlacement.placement);
     }
     if (quickbarCache.left !== qbLeft) { quickbarCache.left = qbLeft; quickbar.style.left = qbLeft; }
     if (quickbarCache.top !== qbTop) { quickbarCache.top = qbTop; quickbar.style.top = qbTop; }
     if (quickbarCache.zIndex !== qbZ) { quickbarCache.zIndex = qbZ; quickbar.style.zIndex = qbZ; }
+    if (occlusionEnabled) {
+      const qbClip = quickbarOcclusion?.clipPath || '';
+      if (quickbarCache.clipPath !== qbClip) {
+        quickbarCache.clipPath = qbClip;
+        quickbar.style.clipPath = qbClip;
+      }
+      const qbOccludedAttr = quickbarOcclusion?.occluded ? '1' : '0';
+      if (quickbarCache.occluded !== qbOccludedAttr) {
+        quickbarCache.occluded = qbOccludedAttr;
+        quickbar.setAttribute(occAttr, qbOccludedAttr);
+      }
+    }
     try { onSyncGeometry?.(railGeometry); } catch {}
   };
 
@@ -805,6 +1049,7 @@ export function createCardChromeOverlaysController({
       disconnectLayerObserver();
       clearRings();
       clearCardObservers();
+      clearRailSlotOcclusion();
       hideQuickbar();
       host.hidden = true;
       ringsHost.hidden = true;
