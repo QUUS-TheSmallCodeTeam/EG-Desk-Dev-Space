@@ -24,6 +24,9 @@ test('the source filters by the owning process id and never records the whole di
   const text = readFileSync(source, 'utf8')
   assert.match(text, /owningApplication\?\.processID == pid/); assert.match(text, /SCContentFilter\(display: [a-z]+, including: [a-z]+\)/)
   assert.doesNotMatch(text, /excludingWindows|SCContentFilter\(desktopIndependentWindow/, 'no exclude-style filter: an unknown window must not get in')
+  // Lane P6b: AVFoundation microphone capture -> AAC track in the same MP4 + disable option
+  assert.match(text, /AVCaptureSession/); assert.match(text, /AVCaptureAudioDataOutput/); assert.match(text, /kAudioFormatMPEG4AAC/)
+  assert.match(text, /--no-mic/); assert.match(text, /case "--mic":/)
 })
 
 test('real swiftc build; usage errors exit 2 with a JSON error line; a pid without windows ends with an error, not an empty file', { skip: process.platform !== 'darwin' || !existsSync('/usr/bin/swiftc') }, t => {
@@ -35,9 +38,13 @@ test('real swiftc build; usage errors exit 2 with a JSON error line; a pid witho
   assert.ok(statSync(bin).size > 10_000)
   const usage = spawnSync(bin, ['--pid', 'x'], { encoding: 'utf8' })
   assert.equal(usage.status, 2); assert.equal(JSON.parse(usage.stdout.trim().split('\n').pop()).reason, 'usage')
+  const badMic = spawnSync(bin, ['--pid', String(process.pid), '--out', path.join(dir, 'bad.mp4'), '--mic', 'maybe'], { encoding: 'utf8' })
+  assert.equal(badMic.status, 2); assert.equal(JSON.parse(badMic.stdout.trim().split('\n').pop()).reason, 'usage')
   const out = path.join(dir, 'x.mp4')
   const one = spawnSync(bin, ['--pid', '1', '--out', out], { encoding: 'utf8', timeout: 20_000 })
   assert.equal(one.status, 2, 'pid <= 1 is a usage error')
   const nowin = spawnSync(bin, ['--pid', String(process.pid), '--out', out], { encoding: 'utf8', timeout: 20_000 })   // node has no window
   assert.equal(nowin.status, 1); assert.match(JSON.parse(nowin.stdout.trim().split('\n').pop()).reason, /^(no-window|screen-recording-permission|no-frames)$/); assert.equal(existsSync(out), false)
+  const noMicNowin = spawnSync(bin, ['--pid', String(process.pid), '--out', out, '--no-mic'], { encoding: 'utf8', timeout: 20_000 })
+  assert.equal(noMicNowin.status, 1); assert.match(JSON.parse(noMicNowin.stdout.trim().split('\n').pop()).reason, /^(no-window|screen-recording-permission|no-frames)$/); assert.equal(existsSync(out), false)
 })

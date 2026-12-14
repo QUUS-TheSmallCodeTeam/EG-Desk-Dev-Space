@@ -99,6 +99,9 @@
   // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): hoisted to top module block to eliminate boot/forward-ref TDZ; default OFF with zero listener overhead until enabled.
   let InputKeycast = null;
   try { InputKeycast = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); } catch { InputKeycast = null; }
+  // 임시 이름: Lane P6b 녹화 중 HUD 원형 카메라 모듈
+  let RecordingCamera = null;
+  try { RecordingCamera = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingCamera.sys.mjs'); } catch { RecordingCamera = null; }
   let AgentCameraFollow = null;
   try { AgentCameraFollow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentCameraFollow.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.agentCameraFollow', error); }
   let PreziTour = null;
@@ -36241,6 +36244,10 @@
         case 'recording.command':
           void handleRecordingCommand(event);
           return;
+        // 임시 이름: Lane P6b 녹화 상태 브리지 브로드캐스트(type 'recording')를 HUD 카메라에 전달
+        case 'recording':
+          void recordingCameraController?.onBridgeEvent?.(event);
+          return;
         // CU-01: the computer control policy or its check changed.
         case 'computer.control':
           update({ computerControl: ChatState.normalizeComputerControl(event.computerControl) });
@@ -41607,6 +41614,21 @@
     getMode: () => readKeycastMode(),
     setMode: (mode) => saveKeycastMode(mode),
     snapshot: () => keycastHudInstance?.stateMachine?.snapshot?.() || [],
+  };
+
+  // 임시 이름: Lane P6b 녹화 중 HUD 원형 카메라 컨트롤러 연결
+  const recordingCameraController = typeof RecordingCamera?.createRecordingCameraController === 'function'
+    ? RecordingCamera.createRecordingCameraController({
+      window,
+      document,
+      prefs: servicesRef().prefs,
+    })
+    : null;
+  state.recordingCamera = {
+    isEnabled: () => recordingCameraController?.isEnabled?.() ?? false,
+    setEnabled: (on) => recordingCameraController?.setEnabled?.(on) ?? Promise.resolve(null),
+    getStatus: () => recordingCameraController?.getStatus?.() ?? null,
+    resetPosition: () => recordingCameraController?.resetPosition?.(),
   };
 
   function toggleSideDockFromUserAction() {

@@ -39358,3 +39358,78 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
+
+/* ==== LANE-P6B-BEGIN (임시 이름: 녹화 중 HUD 원형 카메라) ==== */
+#egd-recording-camera-hud {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 100150;
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--egd-surface-elevated);
+  border: 2px solid var(--egd-surface-elevated);
+  box-shadow: 0 0 0 1px var(--egd-outline), var(--egd-shadow);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  box-sizing: border-box;
+}
+#egd-recording-camera-hud[hidden] {
+  display: none;
+}
+#egd-recording-camera-hud.egd-recording-camera-dragging {
+  cursor: grabbing;
+  box-shadow: 0 0 0 2px var(--egd-primary), var(--egd-card-shadow-active);
+}
+#egd-recording-camera-hud .egd-recording-camera-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  transform: scaleX(-1);
+  pointer-events: none;
+  background: var(--egd-surface);
+}
+#egd-recording-camera-hud .egd-recording-camera-hide {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--egd-outline);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+#egd-recording-camera-hud:is(:hover, :focus-within) .egd-recording-camera-hide {
+  opacity: 1;
+}
+#egd-recording-camera-hud .egd-recording-camera-hide:hover {
+  background: var(--egd-hover);
+  border-color: var(--egd-primary);
+}
+#egd-recording-camera-hud .egd-recording-camera-hide:focus-visible {
+  opacity: 1;
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+@media (prefers-reduced-motion: reduce) {
+  #egd-recording-camera-hud .egd-recording-camera-hide {
+    transition: none;
+  }
+}
+/* ==== LANE-P6B-END ==== */
