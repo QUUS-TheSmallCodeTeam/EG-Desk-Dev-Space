@@ -55903,6 +55903,15 @@
     } catch (err) {
       console.warn(TAG, 'card chrome layer init failed', err);
     }
+    try {
+      // Lane A11Y (임시 이름): keyboard and ARIA of the Layer 2 chrome bar, a side module that only decorates the layer's own DOM.
+      if (state.cardChromeLayer?.host && typeof ChromeUtils !== 'undefined') {
+        const chromeA11yModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeA11y.sys.mjs');
+        state.cardChromeLayerA11y = chromeA11yModule.attachCardChromeA11y({ window, document, host: state.cardChromeLayer.host, layer });
+      }
+    } catch (err) {
+      console.warn(TAG, 'card chrome a11y init failed', err);
+    }
     apply();
 
     const shouldAllowActiveEntityScroll = (target) => {
@@ -56534,6 +56543,10 @@
   // math lives in EGDeskCanvasLayout.sys.mjs; this only measures and applies.
   function installCanvasPlacementOps(viewport, layer) {
     const HEADER_SELECTOR = '.egd-card-header, .egd-chat-card-header';
+    // Lane A11Y (임시 이름: MOVE_KEY_TARGET_SELECTOR / VIEW_BAR_FOCUS_SELECTOR): with the Layer 2 chrome on, the move grip takes the
+    // arrow keys the in-card window header takes, and focus anywhere on the chrome bar counts as View bar focus for ⌘/Ctrl+Z.
+    const MOVE_KEY_TARGET_SELECTOR = `${HEADER_SELECTOR}, .egd-card-chrome-grip`;
+    const VIEW_BAR_FOCUS_SELECTOR = `${HEADER_SELECTOR}, .egd-card-chrome-bar`;
     let canvasMarquee = null; // 임시 이름
     try { canvasMarquee = typeof ChromeUtils !== 'undefined' ? ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasMarquee.sys.mjs') : null; } catch {}
     const NO_DRAG_SELECTOR = 'input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar';
@@ -56855,7 +56868,7 @@
     document.documentElement.appendChild(keyStatus);
     window.addEventListener('keydown', ev => {
       const header = ev.target;
-      if (ev.defaultPrevented || !header?.matches?.(HEADER_SELECTOR)) return;
+      if (ev.defaultPrevented || !header?.matches?.(MOVE_KEY_TARGET_SELECTOR)) return;
       const card = cardOf(header);
       if (!card || card.parentNode !== layer || isCardFullscreen(card)) return;
       const action = SurfaceKeys.windowHeaderKeyAction(ev);
@@ -56911,7 +56924,7 @@
       if (!active || active === document.body || active === document.documentElement || active === viewport) return true;
       if (active.closest?.('input, textarea, select, [contenteditable], browser, iframe, .egd-card-body, .egd-chat-card-body, '
         + '.egd-desk-window-body, #egd-hud, #egd-codex-input-panel, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud')) return false;
-      return !!active.closest?.(HEADER_SELECTOR) || !!active.classList?.contains('egd-canvas-card');
+      return !!active.closest?.(VIEW_BAR_FOCUS_SELECTOR) || !!active.classList?.contains('egd-canvas-card');
     };
     const applyHistoryStep = (result, verb) => {
       if (!result || result.status === 'empty') return false;
@@ -62581,6 +62594,7 @@
     try { canvasConnectorsRuntime?.dispose?.(); } catch {}
     try { entityFramesRuntime?.destroy?.(); } catch {}
     try { cardDragSnapRuntime?.destroy?.(); } catch {}
+    try { state.cardChromeLayerA11y?.destroy?.(); } catch {}
     try { state.cardChromeLayer?.destroy?.(); } catch {}
   }
 

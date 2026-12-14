@@ -290,10 +290,19 @@ test('off-identity: without the section and the three call lines the touched fun
     assert.ok(body.split(CHROME_PICK).length === 2 && body.split(CHROME_HEADER).length === 2, 'the chrome layer lane edits of the gesture are there, once each (e69f850b)');
     return body.replace(CHROME_PICK, CHROME_PICK_BASE).replace(CHROME_HEADER, '');
   };
+  // applyGestureSnap's range also carries this round's A11Y lane (임시 이름): the window-header key guard takes the Layer 2 move grip as well
+  // (MOVE_KEY_TARGET_SELECTOR is the header selector plus the grip). Put back to the base text by its exact text (asserted present, once);
+  // the rest of the range stays the base's, byte for byte.
+  const A11Y_KEY_TARGET = "      if (ev.defaultPrevented || !header?.matches?.(MOVE_KEY_TARGET_SELECTOR)) return;\n";
+  const A11Y_KEY_TARGET_BASE = "      if (ev.defaultPrevented || !header?.matches?.(HEADER_SELECTOR)) return;\n";
+  const withBaseA11y = body => {
+    assert.ok(body.split(A11Y_KEY_TARGET).length === 2, 'the A11Y lane edit of the key guard is there, once');
+    return body.replace(A11Y_KEY_TARGET, A11Y_KEY_TARGET_BASE);
+  };
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
     const body = cutOf(js, start, endMark);
-    const normalized = start.includes('applyGestureSnap') ? withBaseChrome(withBaseGesture(withoutPhysics(body))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
+    const normalized = start.includes('applyGestureSnap') ? withBaseA11y(withBaseChrome(withBaseGesture(withoutPhysics(body)))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
     assert.equal(normalized, cutOf(baseJs, start, endMark), start);
   }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.
