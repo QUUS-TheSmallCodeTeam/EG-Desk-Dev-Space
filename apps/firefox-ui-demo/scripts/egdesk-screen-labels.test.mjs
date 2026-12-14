@@ -10,6 +10,7 @@ import * as Labels from '../overlay/resources/EGDeskScreenLabels.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as CanvasConnectors from '../overlay/resources/EGDeskCanvasConnectors.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -343,4 +344,178 @@ test('P7FIX (N-5): connector controller syncAll places vertical spanDx>=spanDy a
   assert.equal(ph.getAttribute('data-connector-tight'), null, 'blocked horizontal tight pill clears upper card by dropping tight upward lift');
   assert.equal(parseFloat(ph.style.top), 324, 'blocked horizontal tight pill shifts below midpoint (300 + 24)');
   ctrl.dispose();
+});
+
+test('LOOKOFF2FIX: watchChromeLayerAttr resolves doc.defaultView / doc.ownerGlobal MutationObserver when globalThis.MutationObserver is undefined (Gecko .sys.mjs), fires on chrome-layer attr change, and supports disconnect + negative controls', () => {
+  const prevGlobalMO = globalThis.MutationObserver;
+  const hadGlobalMO = Object.prototype.hasOwnProperty.call(globalThis, 'MutationObserver');
+  try {
+    delete globalThis.MutationObserver;
+    assert.equal(globalThis.MutationObserver, undefined, 'simulate Gecko .sys.mjs shared global without MutationObserver');
+
+    const makeObserverFactory = () => {
+      const instances = [];
+      class FakeMutationObserver {
+        constructor(cb) {
+          this.cb = cb;
+          this.target = null;
+          this.options = null;
+          this.disconnected = false;
+          instances.push(this);
+        }
+        observe(target, options) {
+          this.target = target;
+          this.options = options;
+        }
+        disconnect() {
+          this.disconnected = true;
+        }
+        emitAttr(attrName) {
+          if (this.disconnected) return;
+          if (this.options?.attributeFilter && !this.options.attributeFilter.includes(attrName)) return;
+          this.cb([{ type: 'attributes', target: this.target, attributeName: attrName }]);
+        }
+      }
+      return { FakeMutationObserver, instances };
+    };
+
+    // 1. Primary Gecko path: doc.defaultView.MutationObserver
+    const dv = makeObserverFactory();
+    const docDefaultView = { documentElement: { tagName: 'HTML' }, defaultView: { MutationObserver: dv.FakeMutationObserver } };
+    let dvCalls = 0;
+    const unwatchDv = Labels.watchChromeLayerAttr(docDefaultView, () => { dvCalls += 1; });
+    assert.equal(dv.instances.length, 1, 'constructed observer from doc.defaultView.MutationObserver');
+    assert.equal(dv.instances[0].target, docDefaultView.documentElement);
+    assert.deepEqual(dv.instances[0].options, { attributes: true, attributeFilter: [Labels.SCREEN_LABELS_CHROME_ATTR] });
+    // Unrelated attribute ignored (negative control)
+    dv.instances[0].emitAttr('class');
+    dv.instances[0].emitAttr('data-other');
+    assert.equal(dvCalls, 0, 'unrelated attribute mutation does not trigger callback');
+    // Chrome layer attribute triggers callback
+    dv.instances[0].emitAttr(Labels.SCREEN_LABELS_CHROME_ATTR);
+    assert.equal(dvCalls, 1, 'chrome-layer attribute change triggers callback');
+    // Disconnect stops further callbacks
+    unwatchDv();
+    assert.equal(dv.instances[0].disconnected, true, 'unwatch disconnects observer');
+    dv.instances[0].emitAttr(Labels.SCREEN_LABELS_CHROME_ATTR);
+    assert.equal(dvCalls, 1, 'no callbacks after disconnect');
+
+    // 2. Fallback path: doc.ownerGlobal.MutationObserver when doc.defaultView is absent
+    const og = makeObserverFactory();
+    const docOwnerGlobal = { documentElement: { tagName: 'HTML' }, ownerGlobal: { MutationObserver: og.FakeMutationObserver } };
+    let ogCalls = 0;
+    const unwatchOg = Labels.watchChromeLayerAttr(docOwnerGlobal, () => { ogCalls += 1; });
+    assert.equal(og.instances.length, 1, 'constructed observer from doc.ownerGlobal.MutationObserver');
+    og.instances[0].emitAttr(Labels.SCREEN_LABELS_CHROME_ATTR);
+    assert.equal(ogCalls, 1);
+    unwatchOg();
+
+    // 3. Negative controls: explicit null disables observer even when doc.defaultView has one; no observer anywhere is a safe no-op.
+    const nc = makeObserverFactory();
+    const docNc = { documentElement: { tagName: 'HTML' }, defaultView: { MutationObserver: nc.FakeMutationObserver } };
+    const noopNull = Labels.watchChromeLayerAttr(docNc, () => {}, null);
+    assert.equal(nc.instances.length, 0, 'explicit null MutationObserverCtor disables observer');
+    assert.doesNotThrow(() => noopNull());
+
+    const noopMissing = Labels.watchChromeLayerAttr({ documentElement: { tagName: 'HTML' } }, () => {});
+    assert.doesNotThrow(() => noopMissing());
+
+    // 4. createResourceGadgetHud also falls back to doc.defaultView.MutationObserver when window is omitted
+    const hudMo = makeObserverFactory();
+    const dom = createFakeDom();
+    dom.doc.defaultView = { MutationObserver: hudMo.FakeMutationObserver };
+    const layer = dom.doc.createElement('div');
+    const hud = Labels.createResourceGadgetHud({
+      document: dom.doc,
+      getLayer: () => layer,
+      getZoom: () => 1,
+      getHostParent: () => dom.rail.parentElement,
+    });
+    assert.equal(hud.sync({ gadget: dom.gadget, toolbar: dom.toolbar }), true);
+    assert.equal(hudMo.instances.length, 1, 'createResourceGadgetHud resolves doc.defaultView.MutationObserver when window is omitted');
+    assert.equal(hudMo.instances[0].target, layer);
+    assert.deepEqual(hudMo.instances[0].options, { attributes: true, attributeFilter: ['style'] });
+    hud.destroy();
+    assert.equal(hudMo.instances[0].disconnected, true);
+  } finally {
+    if (hadGlobalMO) globalThis.MutationObserver = prevGlobalMO;
+    else delete globalThis.MutationObserver;
+  }
+});
+
+test('LOOKOFF2FIX Headless Gecko proof: watchChromeLayerAttr fires with real Gecko MutationObserver when globalThis.MutationObserver is absent, ignores unrelated attrs, and disconnects cleanly', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'screen-labels-mo-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  const labelsSrc = read('overlay/resources/EGDeskScreenLabels.sys.mjs');
+  const labelsDataUrl = `data:text/javascript;base64,${Buffer.from(labelsSrc, 'utf8').toString('base64')}`;
+
+  const result = await gecko.eval(`(async () => {
+    const mod = await import(${JSON.stringify(labelsDataUrl)});
+    const tick = () => new Promise(r => setTimeout(r, 20));
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual');
+    root.setAttribute('data-egd-card-chrome-layer', '1');
+
+    // Simulate .sys.mjs shared global (globalThis.MutationObserver === undefined) while doc.defaultView has Gecko MutationObserver.
+    const RealMO = window.MutationObserver;
+    const savedDesc = Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver');
+    let detachedGlobal = false;
+    try {
+      Object.defineProperty(globalThis, 'MutationObserver', { value: undefined, configurable: true, writable: true });
+      detachedGlobal = globalThis.MutationObserver === undefined;
+
+      const docLike = { documentElement: root, defaultView: { MutationObserver: RealMO } };
+      const events = [];
+      const unwatch = mod.watchChromeLayerAttr(docLike, () => {
+        events.push({
+          attr: root.getAttribute('data-egd-card-chrome-layer'),
+          active: mod.screenLabelsActive(root),
+        });
+      });
+
+      // Unrelated attribute mutation must NOT fire callback (negative control).
+      root.setAttribute('data-unrelated-attr', '1');
+      await tick();
+      const afterUnrelated = events.length;
+
+      // Removing data-egd-card-chrome-layer (as happens on EGDESK_DESIGN_VIRTUAL=off) MUST fire callback.
+      root.classList.remove('egd-design-virtual');
+      root.removeAttribute('data-egd-card-chrome-layer');
+      await tick();
+      const afterRemove = events.length;
+
+      // Re-adding MUST fire callback again.
+      root.classList.add('egd-design-virtual');
+      root.setAttribute('data-egd-card-chrome-layer', '1');
+      await tick();
+      const afterReAdd = events.length;
+
+      // After unwatch(), mutations MUST NOT fire callback.
+      unwatch();
+      root.removeAttribute('data-egd-card-chrome-layer');
+      await tick();
+      const afterUnwatch = events.length;
+
+      return { detachedGlobal, afterUnrelated, afterRemove, afterReAdd, afterUnwatch, events };
+    } finally {
+      if (savedDesc) Object.defineProperty(globalThis, 'MutationObserver', savedDesc);
+      else globalThis.MutationObserver = RealMO;
+    }
+  })()`);
+
+  assert.equal(result.detachedGlobal, true, 'globalThis.MutationObserver was undefined during test');
+  assert.equal(result.afterUnrelated, 0, 'unrelated attribute mutation did not trigger watchChromeLayerAttr');
+  assert.equal(result.afterRemove, 1, 'removing data-egd-card-chrome-layer fired callback once');
+  assert.deepEqual(result.events[0], { attr: null, active: false }, 'callback observed deactivated screen labels');
+  assert.equal(result.afterReAdd, 2, 're-adding data-egd-card-chrome-layer fired callback again');
+  assert.deepEqual(result.events[1], { attr: '1', active: true }, 'callback observed reactivated screen labels');
+  assert.equal(result.afterUnwatch, 2, 'no callback fired after unwatch() disconnected observer');
 });

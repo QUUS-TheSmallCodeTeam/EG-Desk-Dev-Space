@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { compileFunction } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import * as CameraFocus from '../overlay/resources/EGDeskCameraFocus.sys.mjs';
+import * as DesignVirtual from '../overlay/resources/EGDeskDesignVirtual.sys.mjs';
 import * as FocusStage from '../overlay/resources/EGDeskFocusStage.sys.mjs';
 import * as DeskReveal from '../overlay/resources/EGDeskRevealTransition.sys.mjs';
 import * as FirstRun from '../overlay/resources/EGDeskFirstRun.sys.mjs';
@@ -97,6 +98,8 @@ function createCameraFocusRuntimeHarness({
   initialPan = { x: 40, y: 30 },
   source = surfaceJs,
   cameraFocusZoom = true,
+  lookOn = true,
+  designVirtualWatch = null,
   chatRect = null,
   chromeLayerOn = false,
   viewportWidth = 1280,
@@ -305,6 +308,10 @@ function createCameraFocusRuntimeHarness({
       focusCapsuleEl.hidden = !(state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus);
     }
   };
+  let lookOnNow = lookOn !== false;
+  const virtualWatch = typeof designVirtualWatch === 'function'
+    ? designVirtualWatch(rootEl)
+    : (designVirtualWatch || { isOn: () => lookOnNow });
 
   const api = compileFunction(
     compiledSrc,
@@ -318,7 +325,7 @@ function createCameraFocusRuntimeHarness({
     ],
   )(
     { importESModule: () => DeskReveal }, console, '[test]', windowObj, documentObj, state, FirstRun, SurfaceState,
-    guardedFocusStage, guardedCameraFocus, persistentEntityGeometry, { isOn: () => true },
+    guardedFocusStage, guardedCameraFocus, persistentEntityGeometry, virtualWatch,
     () => {}, () => {}, 0.01, 4, { now: () => now },
     (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
     safeViewportRect, c => { state.activeEntityId = c?.id || null; }, () => {},
@@ -355,7 +362,9 @@ function createCameraFocusRuntimeHarness({
   };
 
   return {
-    api, state, chatCard, fileCard, rootClasses, rootProps, rafs, timers,
+    api, state, chatCard, fileCard, rootEl, rootClasses, rootProps, rafs, timers,
+    virtualWatch,
+    setLookOn: (next) => { lookOnNow = Boolean(next); },
     stepRaf, drainRafs, flushTimers,
     get crispFocusCalls() { return crispFocusCalls; },
     get crispSplitCalls() { return crispSplitCalls; },
@@ -1630,4 +1639,151 @@ test('PILLSAFE 3. Headless Gecko proof: large 1760x900 card bottom composer and 
   assert.ok(probe.unsafeLarge.cardOverlap.overlapY > 30, `negative control: unsafe large card overlaps capsule by >30px (got ${probe.unsafeLarge.cardOverlap.overlapY})`);
   assert.ok(probe.unsafeLarge.inputOverlap.area > 0, 'negative control: unsafe large card input overlaps capsule');
   assert.equal(probe.unsafeLarge.inputClickable, false, 'negative control: capsule intercepts click at center of unsafe large card input');
+});
+
+// ---- 6. Lane LOOKOFF2FIX (임시 이름): cameraFocusZoomOn requires look ON; look OFF takes 1x path with session pinning ----
+
+test('LOOKOFF2FIX 1. look off + cameraFocusZoom flag on takes the 1x crisp focus path (both pref and env capability), look on preserves camera zoom (negative control), and session framing stays pinned across mid-session look flips', () => {
+  // 1. Real DesignVirtual.watchDesignVirtual: pref false & env capability false both turn cameraFocusZoomOn() off even when cameraFocusZoom capability is on.
+  for (const [label, setupWatch] of [
+    ['pref false', (rootEl) => DesignVirtual.watchDesignVirtual({ prefs: { getBoolPref: () => false }, rootEl })],
+    ['env capability false (EGDESK_DESIGN_VIRTUAL=off)', (rootEl) => {
+      const watch = DesignVirtual.watchDesignVirtual({ prefs: undefined, rootEl });
+      watch.setCapability(false);
+      return watch;
+    }],
+  ]) {
+    for (const reported of ['unreported', true]) {
+      for (const mode of ['focus', 'maximized']) {
+        const h = createCameraFocusRuntimeHarness({
+          reducedMotion: true,
+          cameraFocusZoom: reported,
+          designVirtualWatch: setupWatch,
+        });
+        const orig = { ...h.chatCard.rawStyle };
+        assert.equal(h.rootClasses.has(DesignVirtual.DESIGN_VIRTUAL_CLASS), false, `${label}: look class absent`);
+        assert.equal(h.api.cameraFocusZoomOn(), false, `${label}/${reported}: cameraFocusZoomOn is false when look is off`);
+
+        if (mode === 'focus') h.api.enterCardFocusView(h.chatCard);
+        else h.api.enterCardFullscreen(h.chatCard);
+
+        const safe = h.safeViewportRect({ margin: mode === 'focus' ? 0 : 10 });
+        assert.equal(h.state.cardFullscreen._cameraFocusZoom, false, `${label}/${reported}/${mode}: session pinned to 1x`);
+        assert.equal(h.crispFocusCalls, 1, `${label}/${reported}/${mode}: 1x computeCrispFocusFrame runs`);
+        assert.equal(h.rootClasses.has(CameraFocus.CAMERA_FOCUS_ACTIVE_CLASS), false, `${label}/${reported}/${mode}: no camera-focus class`);
+        assert.equal(h.rootClasses.has(FocusStage.FOCUS_STAGE_CLASS), mode === 'focus', `${label}/${reported}/${mode}: stage class matches 1x path`);
+        assert.equal(h.chatCard.classes.has(FocusStage.FOCUS_FRAMED_CLASS), mode === 'focus', `${label}/${reported}/${mode}: framed class matches 1x path`);
+        assert.equal(h.state.zoom, 1, `${label}/${reported}/${mode}: zoom stays 1x`);
+        assert.equal(h.chatCard.style.width, `${Math.round(safe.width)}px`, `${label}/${reported}/${mode}: card resized to safe width`);
+        assert.equal(h.chatCard.style.height, `${Math.round(safe.height)}px`, `${label}/${reported}/${mode}: card resized to safe height`);
+
+        h.api.exitCardFullscreen(h.chatCard);
+        for (const key of ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight']) {
+          assert.equal(h.chatCard.style[key], orig[key], `${label}/${reported}/${mode}: restores ${key} on exit`);
+        }
+      }
+    }
+  }
+
+  // 2. Negative control: look ON (egd-design-virtual class present) + flag ON preserves camera-only zoom framing.
+  for (const mode of ['focus', 'maximized']) {
+    const on = createCameraFocusRuntimeHarness({
+      reducedMotion: true,
+      cameraFocusZoom: true,
+      designVirtualWatch: (rootEl) => DesignVirtual.watchDesignVirtual({ prefs: undefined, rootEl }),
+    });
+    const orig = { ...on.chatCard.rawStyle };
+    assert.equal(on.rootClasses.has(DesignVirtual.DESIGN_VIRTUAL_CLASS), true, 'look-on control: look class present');
+    assert.equal(on.api.cameraFocusZoomOn(), true, 'look-on control: cameraFocusZoomOn is true');
+    on.chatCard.writes.length = 0;
+
+    if (mode === 'focus') on.api.enterCardFocusView(on.chatCard);
+    else on.api.enterCardFullscreen(on.chatCard);
+
+    const expectedSafe = on.safeViewportRect({ margin: mode === 'focus' ? 0 : 10 });
+    const expectedPose = CameraFocus.computeCameraFocusPose({ x: 800, y: 54, width: 472, height: 580 }, expectedSafe, 4);
+    assert.equal(on.state.cardFullscreen._cameraFocusZoom, true, `look-on/${mode}: camera session active`);
+    assert.equal(on.crispFocusCalls, 0, `look-on/${mode}: 1x computeCrispFocusFrame NOT called`);
+    assert.equal(on.rootClasses.has(CameraFocus.CAMERA_FOCUS_ACTIVE_CLASS), true, `look-on/${mode}: camera-focus class set`);
+    assert.ok(on.state.zoom > 1, `look-on/${mode}: camera zoomed past 1x (${on.state.zoom})`);
+    assert.ok(Math.abs(on.state.zoom - expectedPose.zoom) < 1e-6, `look-on/${mode}: camera zoom matches computeCameraFocusPose (${on.state.zoom} vs ${expectedPose.zoom})`);
+    assert.deepEqual(
+      on.chatCard.writes.filter(w => ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight'].includes(w.prop)),
+      [],
+      `look-on/${mode}: card world rect stays immutable`,
+    );
+    assert.equal(on.chatCard.style.width, orig.width);
+    on.api.exitCardFullscreen(on.chatCard);
+  }
+
+  // 3. Session pinning across mid-session look flips (no half-1x / half-camera state).
+  // 3a. Session started with look ON stays camera-only when look flips OFF mid-session; next session starts at 1x.
+  const pinOn = createCameraFocusRuntimeHarness({ reducedMotion: true, cameraFocusZoom: true, lookOn: true });
+  const pinOnOrig = { ...pinOn.chatCard.rawStyle };
+  pinOn.api.enterCardFocusView(pinOn.chatCard);
+  assert.equal(pinOn.state.cardFullscreen._cameraFocusZoom, true);
+  pinOn.setLookOn(false);
+  assert.equal(pinOn.api.cameraFocusZoomOn(), false, 'helper reflects look-off immediately');
+  pinOn.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(pinOn.state.cardFullscreen._cameraFocusZoom, true, 'running camera session stays pinned to camera-only');
+  assert.equal(pinOn.crispFocusCalls, 0, 'no mid-session jump to 1x');
+  assert.equal(pinOn.chatCard.style.width, pinOnOrig.width);
+  pinOn.api.exitCardFullscreen(pinOn.chatCard);
+  assert.equal(pinOn.chatCard.style.maxWidth, pinOnOrig.maxWidth);
+  // Next session while look is still OFF picks 1x.
+  pinOn.api.enterCardFocusView(pinOn.chatCard);
+  assert.equal(pinOn.state.cardFullscreen._cameraFocusZoom, false, 'next session after look-off starts on 1x path');
+  assert.equal(pinOn.crispFocusCalls, 1);
+  assert.equal(pinOn.state.zoom, 1);
+  pinOn.api.exitCardFullscreen(pinOn.chatCard);
+
+  // 3b. Session started with look OFF stays 1x when look flips ON mid-session; next session starts on camera zoom.
+  const pinOff = createCameraFocusRuntimeHarness({ reducedMotion: true, cameraFocusZoom: true, lookOn: false });
+  const pinOffOrig = { ...pinOff.chatCard.rawStyle };
+  pinOff.api.enterCardFocusView(pinOff.chatCard);
+  assert.equal(pinOff.state.cardFullscreen._cameraFocusZoom, false);
+  assert.equal(pinOff.crispFocusCalls, 1);
+  pinOff.setLookOn(true);
+  assert.equal(pinOff.api.cameraFocusZoomOn(), true, 'helper reflects look-on immediately');
+  pinOff.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(pinOff.state.cardFullscreen._cameraFocusZoom, false, 'running 1x session stays pinned to 1x');
+  assert.equal(pinOff.crispFocusCalls, 2, 'reframe stays on 1x computeCrispFocusFrame');
+  assert.equal(pinOff.rootClasses.has(CameraFocus.CAMERA_FOCUS_ACTIVE_CLASS), false);
+  pinOff.api.exitCardFullscreen(pinOff.chatCard);
+  for (const key of ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight']) {
+    assert.equal(pinOff.chatCard.style[key], pinOffOrig[key], `1x session restores ${key} even after look flipped on`);
+  }
+  // Next session while look is ON picks camera-only zoom.
+  pinOff.api.enterCardFocusView(pinOff.chatCard);
+  assert.equal(pinOff.state.cardFullscreen._cameraFocusZoom, true, 'next session after look-on starts on camera path');
+  assert.equal(pinOff.crispFocusCalls, 2, 'no additional 1x calls');
+  assert.ok(pinOff.state.zoom > 1.2);
+  pinOff.api.exitCardFullscreen(pinOff.chatCard);
+});
+
+test('LOOKOFF2FIX 2. look off + cameraFocusZoom flag on matches the flag-off (and pre-P2) 1x trace frame by frame', t => {
+  let preP2Source = null;
+  try {
+    preP2Source = loadPreP2Surface();
+  } catch (error) {
+    if (error?.code !== 'EGUARD') throw error;
+  }
+  for (const [name, scenario] of Object.entries(FLAG_OFF_SCENARIOS)) {
+    for (const variant of [
+      { reducedMotion: false, initialZoom: 0.65, initialPan: { x: 40, y: 30 } },
+      { reducedMotion: true, initialZoom: 0.42, initialPan: { x: -85, y: 48 } },
+    ]) {
+      const flagOff = scenario(createCameraFocusRuntimeHarness({ ...variant, cameraFocusZoom: false, lookOn: false }));
+      const lookOff = scenario(createCameraFocusRuntimeHarness({ ...variant, cameraFocusZoom: true, lookOn: false }));
+      assert.deepEqual(lookOff, flagOff, `${name} (reducedMotion=${variant.reducedMotion}): look-off + flag-on matches look-off + flag-off 1x trace`);
+      if (preP2Source) {
+        const preP2 = scenario(createCameraFocusRuntimeHarness({ ...variant, source: preP2Source, lookOn: false }));
+        assert.deepEqual(lookOff, preP2, `${name} (reducedMotion=${variant.reducedMotion}): look-off + flag-on matches pre-P2 1x trace`);
+      }
+    }
+  }
+  // Negative control: look-on + flag-on differs from look-off + flag-on.
+  const lookOnTrace = FLAG_OFF_SCENARIOS['Focus enter, glide, Esc, glide'](createCameraFocusRuntimeHarness({ reducedMotion: false, cameraFocusZoom: true, lookOn: true }));
+  const lookOffTrace = FLAG_OFF_SCENARIOS['Focus enter, glide, Esc, glide'](createCameraFocusRuntimeHarness({ reducedMotion: false, cameraFocusZoom: true, lookOn: false }));
+  assert.notDeepEqual(lookOnTrace, lookOffTrace, 'look-on camera framing differs from look-off 1x framing');
 });

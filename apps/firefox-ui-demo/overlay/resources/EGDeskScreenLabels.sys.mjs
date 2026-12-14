@@ -51,7 +51,16 @@ const MIRRORED_ATTRS = Object.freeze([
   'data-egd-focus-quiet-hidden', 'data-egd-attention', 'data-state',
 ]);
 
-export function watchChromeLayerAttr(doc, onChange, MutationObserverCtor = globalThis.MutationObserver) {
+// 임시 이름 (Lane LOOKOFF2FIX): Gecko .sys.mjs 공유 전역에는 MutationObserver 가 없으므로 창(win / doc.defaultView / doc.ownerGlobal)에서 먼저 찾는다.
+function resolveMutationObserverCtor(doc, win = null) {
+  if (typeof win?.MutationObserver === 'function') return win.MutationObserver;
+  if (typeof doc?.defaultView?.MutationObserver === 'function') return doc.defaultView.MutationObserver;
+  if (typeof doc?.ownerGlobal?.MutationObserver === 'function') return doc.ownerGlobal.MutationObserver;
+  if (typeof globalThis.MutationObserver === 'function') return globalThis.MutationObserver;
+  return null;
+}
+
+export function watchChromeLayerAttr(doc, onChange, MutationObserverCtor = resolveMutationObserverCtor(doc)) {
   const root = doc?.documentElement;
   if (!root || typeof MutationObserverCtor !== 'function' || typeof onChange !== 'function') return () => {};
   const observer = new MutationObserverCtor(() => { try { onChange(); } catch {} });
@@ -69,7 +78,7 @@ export function createResourceGadgetHud({
   getLayer = () => null,
   getZoom = () => 1,
   getHostParent = () => null,
-  MutationObserverCtor = win?.MutationObserver || globalThis.MutationObserver,
+  MutationObserverCtor = resolveMutationObserverCtor(doc, win),
 } = {}) {
   let host = null;
   let slot = null;
