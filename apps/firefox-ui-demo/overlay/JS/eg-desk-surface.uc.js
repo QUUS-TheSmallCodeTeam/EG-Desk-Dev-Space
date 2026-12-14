@@ -43612,6 +43612,58 @@
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
+  // 임시 이름 (Lane R6LOWTEST, R6 L3·L4): 레거시 크기 조절 두 곳(desk window·settings 카드)의 시작 사각형 계산을 한 함수로 합친다.
+  // cardChromeLayerModule 이 있으면 measureResizeStartCssSize·measureResizeStartCssOrigin 을 재사용하고, 없으면 같은 공식으로 계산한다.
+  function measureLegacyResizeStartBox(card, style = null) {
+    const cs = style !== null ? style : (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window.getComputedStyle(card) : null);
+    if (
+      typeof cardChromeLayerModule !== 'undefined'
+      && typeof cardChromeLayerModule?.measureResizeStartCssSize === 'function'
+      && typeof cardChromeLayerModule?.measureResizeStartCssOrigin === 'function'
+    ) {
+      const { width, height } = cardChromeLayerModule.measureResizeStartCssSize(card, cs, { width: 0, height: 0 });
+      const { left, top } = cardChromeLayerModule.measureResizeStartCssOrigin(card, cs);
+      return { left, top, width, height };
+    }
+    const pxNum = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+    const strictPx = (v) => {
+      if (typeof v !== 'string') return null;
+      const trimmed = v.trim();
+      if (!/^-?\d+(?:\.\d+)?px$/i.test(trimmed)) return null;
+      const n = parseFloat(trimmed);
+      return Number.isFinite(n) ? n : null;
+    };
+    const isBorderBox = cs?.boxSizing === 'border-box';
+    const extraX = isBorderBox ? 0 : (pxNum(cs?.borderLeftWidth) + pxNum(cs?.borderRightWidth) + pxNum(cs?.paddingLeft) + pxNum(cs?.paddingRight));
+    const extraY = isBorderBox ? 0 : (pxNum(cs?.borderTopWidth) + pxNum(cs?.borderBottomWidth) + pxNum(cs?.paddingTop) + pxNum(cs?.paddingBottom));
+    const rawOffsetW = card?.offsetWidth;
+    const rawOffsetH = card?.offsetHeight;
+    const rawOffsetL = card?.offsetLeft;
+    const rawOffsetT = card?.offsetTop;
+    const hasOffsetW = typeof rawOffsetW === 'number' && Number.isFinite(rawOffsetW) && rawOffsetW > 0;
+    const hasOffsetH = typeof rawOffsetH === 'number' && Number.isFinite(rawOffsetH) && rawOffsetH > 0;
+    const hasOffsetL = typeof rawOffsetL === 'number' && Number.isFinite(rawOffsetL);
+    const hasOffsetT = typeof rawOffsetT === 'number' && Number.isFinite(rawOffsetT);
+    const offsetCssW = hasOffsetW ? Math.max(0, rawOffsetW - extraX) : null;
+    const offsetCssH = hasOffsetH ? Math.max(0, rawOffsetH - extraY) : null;
+    const csW = strictPx(cs?.width);
+    const csH = strictPx(cs?.height);
+    const csL = strictPx(cs?.left);
+    const csT = strictPx(cs?.top);
+    const width = hasOffsetW
+      ? (csW !== null && csW > 0 && Math.abs(csW - offsetCssW) <= 1 ? csW : offsetCssW)
+      : pxNum(card?.style?.width);
+    const height = hasOffsetH
+      ? (csH !== null && csH > 0 && Math.abs(csH - offsetCssH) <= 1 ? csH : offsetCssH)
+      : pxNum(card?.style?.height);
+    const left = hasOffsetL && csL !== null && Math.abs(csL - rawOffsetL) <= 1
+      ? csL
+      : (hasOffsetL ? rawOffsetL : pxNum(card?.style?.left));
+    const top = hasOffsetT && csT !== null && Math.abs(csT - rawOffsetT) <= 1
+      ? csT
+      : (hasOffsetT ? rawOffsetT : pxNum(card?.style?.top));
+    return { left, top, width, height };
+  }
   function bridgeCardChromeLayerField(bridgeState) {
     if (!cardChromeLayerModule) {
       try { cardChromeLayerModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeLayer.sys.mjs'); } catch {}
@@ -45363,18 +45415,17 @@
         if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
         focus({ skipClearance: true });
         const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(root) : null;
-        const pxNum = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-        const isBorderBox = cs?.boxSizing === 'border-box';
-        const extraX = isBorderBox ? 0 : (pxNum(cs?.borderLeftWidth) + pxNum(cs?.borderRightWidth) + pxNum(cs?.paddingLeft) + pxNum(cs?.paddingRight));
-        const extraY = isBorderBox ? 0 : (pxNum(cs?.borderTopWidth) + pxNum(cs?.borderBottomWidth) + pxNum(cs?.paddingTop) + pxNum(cs?.paddingBottom));
+        const startBox = typeof measureLegacyResizeStartBox === 'function'
+          ? measureLegacyResizeStartBox(root, cs)
+          : { left: root.offsetLeft, top: root.offsetTop, width: root.offsetWidth, height: root.offsetHeight };
         resize = {
           edges: JSON.parse(hit.dataset.edges),
           x: ev.clientX,
           y: ev.clientY,
-          left: root.offsetLeft,
-          top: root.offsetTop,
-          width: Math.max(0, root.offsetWidth - extraX),
-          height: Math.max(0, root.offsetHeight - extraY),
+          left: startBox.left,
+          top: startBox.top,
+          width: startBox.width,
+          height: startBox.height,
         };
         ev.preventDefault();
         ev.stopPropagation();
@@ -49239,13 +49290,12 @@
         if (ev.button !== 0 || isCardFullscreen(card)) return;
         focusCanvasCard(card, { skipClearance: true });
         const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(card) : null;
-        const pxNum = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-        const isBorderBox = cs?.boxSizing === 'border-box';
-        const extraX = isBorderBox ? 0 : (pxNum(cs?.borderLeftWidth) + pxNum(cs?.borderRightWidth) + pxNum(cs?.paddingLeft) + pxNum(cs?.paddingRight));
-        const extraY = isBorderBox ? 0 : (pxNum(cs?.borderTopWidth) + pxNum(cs?.borderBottomWidth) + pxNum(cs?.paddingTop) + pxNum(cs?.paddingBottom));
+        const startBox = typeof measureLegacyResizeStartBox === 'function'
+          ? measureLegacyResizeStartBox(card, cs)
+          : { left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight };
         resize = {
           edges: JSON.parse(hit.dataset.edges), x: ev.clientX, y: ev.clientY,
-          left: card.offsetLeft, top: card.offsetTop, width: Math.max(0, card.offsetWidth - extraX), height: Math.max(0, card.offsetHeight - extraY),
+          left: startBox.left, top: startBox.top, width: startBox.width, height: startBox.height,
         };
         ev.preventDefault();
         ev.stopPropagation();

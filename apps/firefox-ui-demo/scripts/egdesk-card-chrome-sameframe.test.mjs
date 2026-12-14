@@ -435,13 +435,20 @@ test('1. syncCameraNow updates bar, ring, quickbar, and scroll rail in the same 
   assert.equal(overlays.quickbar.hidden, false);
   assert.equal(railCtrl.element.dataset.visible, '1');
 
-  // Simulate 5 consecutive pan & zoom camera ticks WITHOUT flushing any extra rAF.
+  // Simulate consecutive pan & zoom camera ticks (including fractional right-edge poses) WITHOUT flushing any extra rAF.
+  const card0 = doc.getElementById('card-0');
+  const vpRect = { left: 0, top: 0, width: 1280, height: 720 };
   const poses = [
     { pan: { x: 110, y: 140 }, zoom: 1.0 },
     { pan: { x: 185, y: 195 }, zoom: 1.0 },
     { pan: { x: -40, y: 60 }, zoom: 1.45 },
     { pan: { x: 220, y: 180 }, zoom: 0.45 },
     { pan: { x: 60, y: 110 }, zoom: 1.8 },
+    // R6 L6: fractional right-edge poses where Math.round would round down into the 8px east resize handle
+    // while product code (EGDeskCardChromeOverlays.sys.mjs:computeScrollRailScreenGeometry) uses Math.ceil(... - 1e-6).
+    { pan: { x: 60.4, y: 110.2 }, zoom: 1.0 },
+    { pan: { x: 35, y: 90 }, zoom: 0.41 },
+    { pan: { x: 50.2, y: 95.4 }, zoom: 1.63 },
   ];
 
   for (const pose of poses) {
@@ -467,10 +474,14 @@ test('1. syncCameraNow updates bar, ring, quickbar, and scroll rail in the same 
     assert.equal(env.getComputedStyleCalls(), 0, 'steady-state syncCameraNow performs 0 getComputedStyle calls');
     assert.equal(env.getCardQueryCalls('card-0'), 0, 'steady-state syncCameraNow performs 0 header querySelector calls');
 
-    const expLeft = Math.round((pose.pan.x + 80 * pose.zoom) * 10) / 10;
-    const expTop = Math.round((pose.pan.y + 120 * pose.zoom) * 10) / 10;
-    const expW = Math.round((360 * pose.zoom) * 10) / 10;
-    const expH = Math.round((300 * pose.zoom) * 10) / 10;
+    const rawLeft = pose.pan.x + 80 * pose.zoom;
+    const rawTop = pose.pan.y + 120 * pose.zoom;
+    const rawW = 360 * pose.zoom;
+    const rawH = 300 * pose.zoom;
+    const expLeft = Math.round(rawLeft * 10) / 10;
+    const expTop = Math.round(rawTop * 10) / 10;
+    const expW = Math.round(rawW * 10) / 10;
+    const expH = Math.round(rawH * 10) / 10;
 
     const item = chromeLayer.getItemForCard('card-0');
     const ring = overlays.getRingForCard('card-0');
@@ -481,11 +492,22 @@ test('1. syncCameraNow updates bar, ring, quickbar, and scroll rail in the same 
     assert.equal(ring.style.top, `${expTop}px`, `zoom ${pose.zoom}: selection ring top matches immediately`);
     assert.equal(ring.style.width, `${expW}px`, `zoom ${pose.zoom}: selection ring width matches immediately`);
     assert.equal(ring.style.height, `${expH}px`, `zoom ${pose.zoom}: selection ring height matches immediately`);
-    assert.equal(railCtrl.element.style.left, `${Math.round(pose.pan.x + (80 + 360) * pose.zoom + 8)}px`, `zoom ${pose.zoom}: scroll rail left matches immediately`);
+    const expScreenRect = {
+      left: rawLeft,
+      top: rawTop,
+      width: rawW,
+      height: rawH,
+      right: rawLeft + rawW,
+      bottom: rawTop + rawH,
+    };
+    const expRail = ChromeOverlays.computeScrollRailScreenGeometry(card0, vpRect, pose, { screenRect: expScreenRect });
+    assert.ok(expRail, `zoom ${pose.zoom}: expected scroll rail geometry computed`);
+    assert.equal(expRail.left, Math.ceil(expScreenRect.right + 8 - 1e-6), `zoom ${pose.zoom}: scroll rail left follows Math.ceil rule`);
+    assert.ok(expRail.left >= expScreenRect.right + 8 - 1e-6, `zoom ${pose.zoom}: scroll rail clears 8px east handle`);
+    assert.equal(railCtrl.element.style.left, `${expRail.left}px`, `zoom ${pose.zoom}: scroll rail left matches immediately`);
   }
 
   // Dynamic card geometry change (e.g. fitCodexChatCardToReadableViewport mutating maxHeight) invalidates world cache and re-measures cleanly.
-  const card0 = doc.getElementById('card-0');
   env.resetCounters();
   card0.style.maxHeight = '220px';
   camera.pan.x = 75;
@@ -616,7 +638,7 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
     chromeLayer.syncNow();
     await rail.syncImmediate();
     chromeLayer.syncNow();
-    // Wait for the rail's 150ms initial entrance transition (translateX(-4px) -> 0) to settle before starting camera glides.
+    // Wait for the rail's 150ms initial opacity fade-in (in place at translateX(0) after RAILRESIZE) to settle before starting camera glides.
     await new Promise((r) => setTimeout(r, 220));
 
     const waitNextTask = () => new Promise((resolve) => {

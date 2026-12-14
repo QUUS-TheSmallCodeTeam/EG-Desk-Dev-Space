@@ -790,8 +790,18 @@ export function computeResizedWorldRect(start, edges, dx, dy, limits = { minWidt
   return { left, top, width, height };
 }
 
-// 임시 이름 (Lane RAILRESIZE, IE2E 참고 N1): card.style.width/height 가 쓰는 CSS 박스 기준
+// 임시 이름 (Lane RAILRESIZE, IE2E 참고 N1; Lane R6LOWTEST, R6 L4): card.style.width/height 가 쓰는 CSS 박스 기준
 // (box-sizing: content-box 면 border·padding 제외, border-box 면 offsetWidth/Height 그대로)으로 시작 폭·높이를 구한다.
+// getComputedStyle(card).width/height 가 엄격한 px 이고 offset 기준과 1px 이내면 소수 값을 써서 정수 반올림(≤0.5 월드 px) 튐을 없앤다.
+const STRICT_CSS_PX_RE = /^-?\d+(?:\.\d+)?px$/i;
+function parseStrictCssPx(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!STRICT_CSS_PX_RE.test(trimmed)) return null;
+  const n = parseFloat(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function measureResizeStartCssSize(card, style = null, fallback = { width: 320, height: 250 }) {
   const fbW = parseNum(fallback?.width, 320);
   const fbH = parseNum(fallback?.height, 250);
@@ -812,13 +822,32 @@ export function measureResizeStartCssSize(card, style = null, fallback = { width
   const rawOffsetH = card?.offsetHeight;
   const hasOffsetW = typeof rawOffsetW === 'number' && Number.isFinite(rawOffsetW) && rawOffsetW > 0;
   const hasOffsetH = typeof rawOffsetH === 'number' && Number.isFinite(rawOffsetH) && rawOffsetH > 0;
+  const offsetCssW = hasOffsetW ? Math.max(0, rawOffsetW - extraX) : null;
+  const offsetCssH = hasOffsetH ? Math.max(0, rawOffsetH - extraY) : null;
+  const csW = parseStrictCssPx(style?.width);
+  const csH = parseStrictCssPx(style?.height);
   const width = hasOffsetW
-    ? Math.max(0, rawOffsetW - extraX)
+    ? (csW !== null && csW > 0 && Math.abs(csW - offsetCssW) <= 1 ? csW : offsetCssW)
     : parseNum(card?.style?.width, fbW);
   const height = hasOffsetH
-    ? Math.max(0, rawOffsetH - extraY)
+    ? (csH !== null && csH > 0 && Math.abs(csH - offsetCssH) <= 1 ? csH : offsetCssH)
     : parseNum(card?.style?.height, fbH);
   return { width, height };
+}
+
+// 임시 이름 (Lane R6LOWTEST, R6 L4): 크기 조절 시작 시 offsetLeft/offsetTop 정수 반올림(≤0.5 월드 px)을 없앤다.
+export function measureResizeStartCssOrigin(card, style = null) {
+  const rawOffsetL = card?.offsetLeft;
+  const rawOffsetT = card?.offsetTop;
+  const hasOffsetL = typeof rawOffsetL === 'number' && Number.isFinite(rawOffsetL);
+  const hasOffsetT = typeof rawOffsetT === 'number' && Number.isFinite(rawOffsetT);
+  const fallbackL = hasOffsetL ? rawOffsetL : parseNum(card?.style?.left, 0);
+  const fallbackT = hasOffsetT ? rawOffsetT : parseNum(card?.style?.top, 0);
+  const csL = parseStrictCssPx(style?.left);
+  const csT = parseStrictCssPx(style?.top);
+  const left = hasOffsetL && csL !== null && Math.abs(csL - rawOffsetL) <= 1 ? csL : fallbackL;
+  const top = hasOffsetT && csT !== null && Math.abs(csT - rawOffsetT) <= 1 ? csT : fallbackT;
+  return { left, top };
 }
 
 function makeFallbackIcon(doc, name, className = 'egd-ui-icon') {
@@ -1194,6 +1223,7 @@ export function createCardChromeLayerController({
     focusCard?.(card, { skipClearance: true });
     const style = typeof win?.getComputedStyle === 'function' ? win.getComputedStyle(card) : null;
     const { width, height } = measureResizeStartCssSize(card, style, { width: 320, height: 250 });
+    const { left, top } = measureResizeStartCssOrigin(card, style);
     if (card.style?.maxHeight) {
       card.style.height = `${height}px`;
       card.style.maxHeight = '';
@@ -1203,8 +1233,8 @@ export function createCardChromeLayerController({
       edges,
       startX: ev.clientX,
       startY: ev.clientY,
-      left: parseNum(card.offsetLeft, parseNum(card.style?.left, 0)),
-      top: parseNum(card.offsetTop, parseNum(card.style?.top, 0)),
+      left,
+      top,
       width,
       height,
       moved: false,
