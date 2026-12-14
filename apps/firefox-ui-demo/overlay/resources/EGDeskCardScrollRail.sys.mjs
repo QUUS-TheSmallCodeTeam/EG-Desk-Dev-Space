@@ -25,14 +25,20 @@ export const RAIL_STEP_RATIO = 0.72;
 
 const PREFERRED_SCROLL_SELECTORS = Object.freeze([
   '.egd-codex-messages',
-  '.egdesk-file-workspace',
+  '.egd-codex-thread-rail',
+  '.cm-scroller',
   '.egdesk-file-viewer',
+  '.egdesk-file-tree-panel',
   '.egdesk-file-tree',
+  '.egdesk-file-workspace',
   'textarea.egd-memo-textarea',
+  '.egd-memo-detail',
+  '.egd-memo-thread',
   '.egd-memo-body',
+  '.egd-settings-content',
+  '.egd-settings-body',
   '.egd-widget-body',
   '.egd-result-body',
-  '.egd-settings-body',
   '.egd-card-body',
 ]);
 
@@ -65,7 +71,7 @@ export function computeRailThumbMetrics({
   return { scrollable: true, maxScroll, ratio, thumbHeight, thumbTop };
 }
 
-export function findPrimaryScrollableElement(card, getComputedStyleFn = null) {
+export function findPrimaryScrollableElement(card, getComputedStyleFn = null, preferredNode = null) {
   if (!card || typeof card.querySelector !== 'function') return null;
   const isScrollable = (node) => {
     if (!node) return false;
@@ -84,6 +90,9 @@ export function findPrimaryScrollableElement(card, getComputedStyleFn = null) {
     }
     return true;
   };
+  if (preferredNode && (preferredNode === card || card.contains?.(preferredNode)) && isScrollable(preferredNode)) {
+    return preferredNode;
+  }
   for (const sel of PREFERRED_SCROLL_SELECTORS) {
     const candidate = card.querySelector(sel);
     if (isScrollable(candidate)) return candidate;
@@ -180,7 +189,9 @@ export function createDeskCardScrollRailController({
 
   let boundCard = null;
   let boundScroller = null;
+  let preferredPaneScroller = null;
   let boundCardObserver = null;
+  let boundCardPaneListenerCard = null;
   let lastMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
   let syncSeq = 0;
   let dragging = false;
@@ -196,17 +207,60 @@ export function createDeskCardScrollRailController({
 
   const isBrowserCard = (card) => Boolean(card?.classList?.contains?.('egd-browser-card'));
 
+  const findScrollableAncestorInCard = (card, target) => {
+    let cur = target;
+    const getStyle = window?.getComputedStyle?.bind(window);
+    while (cur && cur !== card) {
+      const ch = Number(cur.clientHeight) || 0;
+      const sh = Number(cur.scrollHeight) || 0;
+      if (ch > 0 && (sh - ch) > SCROLL_OVERFLOW_EPSILON) {
+        let ok = true;
+        if (typeof getStyle === 'function') {
+          try {
+            const st = getStyle(cur);
+            const ov = st?.overflowY || '';
+            if (st?.display === 'none' || st?.visibility === 'hidden' || (ov && ov !== 'auto' && ov !== 'scroll' && ov !== 'overlay' && cur.localName !== 'textarea')) {
+              ok = false;
+            }
+          } catch {}
+        }
+        if (ok) return cur;
+      }
+      cur = cur.parentElement || cur.parentNode;
+    }
+    return null;
+  };
+
+  const onBoundCardPaneInteract = (ev) => {
+    if (!boundCard) return;
+    const picked = findScrollableAncestorInCard(boundCard, ev?.target);
+    if (picked && picked !== preferredPaneScroller) {
+      preferredPaneScroller = picked;
+      scheduleSync();
+    }
+  };
+
   const detachCardObserver = () => {
     if (boundCardObserver) {
       try { boundCardObserver.disconnect(); } catch {}
       boundCardObserver = null;
     }
+    if (boundCardPaneListenerCard) {
+      try { boundCardPaneListenerCard.removeEventListener('mousedown', onBoundCardPaneInteract, true); } catch {}
+      boundCardPaneListenerCard = null;
+    }
+    preferredPaneScroller = null;
   };
 
   const attachCardObserver = (card) => {
     detachCardObserver();
+    if (!card) return;
+    try {
+      card.addEventListener('mousedown', onBoundCardPaneInteract, true);
+      boundCardPaneListenerCard = card;
+    } catch {}
     const MO = window?.MutationObserver || globalThis.MutationObserver;
-    if (!card || typeof MO !== 'function') return;
+    if (typeof MO !== 'function') return;
     try {
       boundCardObserver = new MO(() => {
         if (!cardEligibleForRail(card)) {
@@ -219,6 +273,8 @@ export function createDeskCardScrollRailController({
       boundCardObserver.observe(card, {
         attributes: true,
         attributeFilter: ['style', 'class', 'hidden', 'data-egd-card-lease'],
+        childList: true,
+        subtree: true,
       });
     } catch {
       boundCardObserver = null;
@@ -308,7 +364,7 @@ export function createDeskCardScrollRailController({
       }
       return;
     }
-    const scroller = boundScroller || findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window));
+    const scroller = boundScroller || findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window), preferredPaneScroller);
     if (!scroller) return;
     const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
     const nextTop = mode === 'by' ? (scroller.scrollTop || 0) + value : value;
@@ -365,7 +421,7 @@ export function createDeskCardScrollRailController({
       return;
     }
     stopBrowserPoll();
-    const scroller = findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window));
+    const scroller = findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window), preferredPaneScroller);
     if (!scroller) {
       detachScrollerListener();
       hide();

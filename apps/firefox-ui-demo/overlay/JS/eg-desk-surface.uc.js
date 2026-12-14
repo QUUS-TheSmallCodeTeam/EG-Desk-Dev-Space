@@ -1080,9 +1080,10 @@
     }
     // A plan step resumed in place reads as its system line, not as 대표님's words.
     const resumed = ChatState.awaitResumeMessageView(lastMessage);
-    if (resumed) return resumed.line.slice(0, 70);
+    if (resumed) return resumed.line.length > 70 ? `${resumed.line.slice(0, 69)}…` : resumed.line;
     const prefix = lastMessage.role === 'user' ? '나: ' : '';
-    return `${prefix}${lastMessage.role === 'user' && typeof memoAskShownText === 'function' ? memoAskShownText(lastMessage.content) : lastMessage.content}`.slice(0, 70);
+    const full = `${prefix}${lastMessage.role === 'user' && typeof memoAskShownText === 'function' ? memoAskShownText(lastMessage.content) : lastMessage.content}`;
+    return full.length > 70 ? `${full.slice(0, 69)}…` : full;
   }
 
   // What a screen reader says for a room row: its name, unread count and last line.
@@ -40538,7 +40539,7 @@
     const routeWheelToCanvas = (ev) => {
       if (ev.ctrlKey || ev.metaKey) return;
       const allowCardScroll = state.activeEntityId === card.id && body.contains(ev.target);
-      if (allowCardScroll) return;
+      if (allowCardScroll && (typeof deskCanvasWheelUnifiedOn !== 'function' || !deskCanvasWheelUnifiedOn() || isCardInFocusOrSideDock(card))) return;
       if (typeof state.panCanvasByWheel !== 'function') return;
       ev.preventDefault();
       ev.stopPropagation();
