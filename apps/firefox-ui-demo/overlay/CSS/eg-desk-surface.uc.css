@@ -39492,6 +39492,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   height: 32px;
   min-height: 32px;
   max-height: 32px;
+  z-index: 2;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -39508,10 +39509,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   line-height: 1.2;
   pointer-events: auto;
   user-select: none;
-  cursor: grab;
-}
-:root.egd-design-virtual .egd-card-chrome-bar:active {
-  cursor: grabbing;
+  cursor: default;
 }
 :root.egd-design-virtual .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
   background: var(--egd-window);
@@ -39520,11 +39518,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-card-chrome-item[data-selected="1"] > .egd-card-chrome-bar {
   border-color: var(--egd-primary);
 }
-:root.egd-design-virtual .egd-card-chrome-item[data-dock-inside-top="1"] > .egd-card-chrome-bar {
-  top: 0;
-  bottom: auto;
-  border-bottom: 1px solid var(--egd-outline);
-  border-radius: 0;
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar,
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-density="tight"] > .egd-card-chrome-bar {
+  gap: 4px;
+  padding: 0 4px 0 6px;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar > .egd-card-chrome-kind-icon,
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar > .egd-card-chrome-actions > :is(.egd-card-chrome-btn-pin, .egd-card-chrome-btn-sidepanel, .egd-card-chrome-btn-min) {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-density="tight"] > .egd-card-chrome-bar > .egd-card-chrome-kind-icon,
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-density="tight"] > .egd-card-chrome-bar > .egd-card-chrome-actions > :is(.egd-card-chrome-btn-max, .egd-card-chrome-btn-pin, .egd-card-chrome-btn-sidepanel, .egd-card-chrome-btn-min) {
+  display: none;
 }
 :root.egd-design-virtual .egd-card-chrome-item[data-narrow="1"] > .egd-card-chrome-bar {
   width: auto;
@@ -39548,6 +39553,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex: 0 0 auto;
   color: var(--egd-on-surface-variant);
   border-radius: var(--egd-radius-xs);
+  cursor: grab;
+}
+:root.egd-design-virtual .egd-card-chrome-grip:active {
+  cursor: grabbing;
 }
 :root.egd-design-virtual .egd-card-chrome-grip:focus-visible {
   outline: var(--egd-focus-outline);
@@ -39561,6 +39570,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   height: 14px;
   flex: 0 0 auto;
   color: var(--egd-on-surface-variant);
+  cursor: default;
 }
 :root.egd-design-virtual .egd-card-chrome-title {
   flex: 1 1 auto;
@@ -39571,6 +39581,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: var(--egd-text-base);
   font-weight: 600;
   color: var(--egd-on-surface);
+  cursor: grab;
+}
+:root.egd-design-virtual .egd-card-chrome-title:active {
+  cursor: grabbing;
 }
 :root.egd-design-virtual .egd-card-chrome-actions {
   display: inline-flex;
@@ -39615,72 +39629,72 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-card-chrome-resize {
   position: absolute;
   pointer-events: auto;
-  z-index: 2;
+  z-index: 1;
 }
 :root.egd-design-virtual .egd-card-chrome-resize[hidden] {
   display: none;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-n {
-  top: -37px;
-  left: 12px;
-  right: 12px;
-  height: 10px;
+  top: -40px;
+  left: 8px;
+  right: 8px;
+  height: 8px;
   cursor: ns-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-e {
-  top: 12px;
-  right: -5px;
-  bottom: 12px;
-  width: 10px;
+  top: -28px;
+  right: -8px;
+  bottom: 8px;
+  width: 8px;
   cursor: ew-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-s {
-  left: 12px;
-  right: 12px;
-  bottom: -5px;
-  height: 10px;
+  left: 8px;
+  right: 8px;
+  bottom: -8px;
+  height: 8px;
   cursor: ns-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-w {
-  top: 12px;
-  left: -5px;
-  bottom: 12px;
-  width: 10px;
+  top: -28px;
+  left: -8px;
+  bottom: 8px;
+  width: 8px;
   cursor: ew-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-nw {
-  top: -37px;
-  left: -5px;
-  width: 16px;
-  height: 16px;
+  top: -42px;
+  left: -10px;
+  width: 12px;
+  height: 12px;
   cursor: nwse-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-ne {
-  top: -37px;
-  right: -5px;
-  width: 16px;
-  height: 16px;
+  top: -42px;
+  right: -10px;
+  width: 12px;
+  height: 12px;
   cursor: nesw-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-se {
-  right: -5px;
-  bottom: -5px;
-  width: 16px;
-  height: 16px;
+  right: -10px;
+  bottom: -10px;
+  width: 14px;
+  height: 14px;
   cursor: nwse-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-resize-sw {
-  left: -5px;
-  bottom: -5px;
-  width: 16px;
-  height: 16px;
+  left: -10px;
+  bottom: -10px;
+  width: 14px;
+  height: 14px;
   cursor: nesw-resize;
 }
 :root.egd-design-virtual .egd-card-chrome-item:is([data-active="1"], :hover) > .egd-card-chrome-resize-se::after {
   content: "";
   position: absolute;
-  right: 5px;
-  bottom: 5px;
+  right: 10px;
+  bottom: 10px;
   width: 8px;
   height: 8px;
   border-right: 2px solid var(--egd-outline);
@@ -39707,13 +39721,24 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-titlebar {
   display: none;
+  pointer-events: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) :is(.egd-card-dots-shell, .egd-card-dot, .egd-desk-window-pin-side, [data-testid="chat-move-to-panel"]) {
+  display: none;
+  pointer-events: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > :is(.egd-card-header, .egd-chat-card-head, .egd-chat-card-header),
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar,
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox,
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-memo-card:not(.egd-card-collapsed, .egd-side-dock-card) .egd-memo-anchor {
+  cursor: default;
 }
 :root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header:not(:has(> .egd-desk-window-toolbar)) {
   min-height: 0;
   padding: 0;
   border-bottom: none;
 }
-:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card) > :is(.egd-card-header, .egd-chat-card-body) {
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > :is(.egd-card-header, .egd-chat-card-body) {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
@@ -39725,7 +39750,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-zoom-controls="active"][data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed):is(:hover, :focus-within, .egd-entity-active) .egd-zoom-out-controls:not([hidden]) {
   display: none;
 }
-:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card, .egd-widget-chromeless):has(> .egd-card-header, > .egd-chat-card-head) {
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card, .egd-widget-chromeless):has(> .egd-card-header, > .egd-chat-card-head) {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
@@ -39794,5 +39819,59 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: none;
 }
 /* EGD-DESIGN-V9-RECBUTTON-END */
+
+/* EGD-DESIGN-V9-CHROMEBROWSER-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-CHROMEBROWSER (Lane P1F-a, P7 감사 4번 브라우저 머리줄 줌 보정 4종 비활성화) */
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header {
+  border-bottom-width: 1px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar {
+  height: 32px;
+  min-height: 32px;
+  padding-inline: 8px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar :is(.egd-card-nav-btn, .egd-card-menu) {
+  width: 26px;
+  height: 26px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar :is(.egd-card-nav-btn, .egd-card-menu) *|*.egd-ui-icon {
+  width: 15px;
+  height: 15px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox {
+  height: 25px;
+  padding-inline: 7px;
+  border-radius: 5px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-url {
+  font-size: var(--egd-text-base);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox-icon {
+  font-size: var(--egd-text-base);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox-icon *|*.egd-ui-icon {
+  width: 13px;
+  height: 13px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-security {
+  font-size: var(--egd-text-2xs);
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-progress {
+  flex-basis: 2px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation][data-egd-tile-head="compact"]:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card, :focus-within) > .egd-card-header {
+  z-index: auto;
+  overflow: hidden;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation][data-egd-tile-head="compact"]:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card, :focus-within) > .egd-card-header > .egd-desk-window-toolbar {
+  position: static;
+  top: auto;
+  left: auto;
+  right: auto;
+  opacity: 1;
+  pointer-events: auto;
+  box-shadow: none;
+}
+/* EGD-DESIGN-V9-CHROMEBROWSER-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
