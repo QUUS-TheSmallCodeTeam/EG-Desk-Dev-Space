@@ -209,19 +209,38 @@ export function buildChromeOcclusionClipPath(region, holes) {
   return `polygon(evenodd, ${pts.join(', ')})`;
 }
 
-// 임시 이름 (Lane P1F-d, R2-H1): 쌓임 순서상 위에 있는 카드(z-index 가 크거나, 같으면 DOM 에서 뒤)에 가려지는 크롬 영역을 계산한다.
-// target/occluders: { screenRect, z, order }. 반환: { region, holes, clipPath, occluded } (region·holes 는 항목 왼쪽 위 기준).
-export function computeChromeOcclusion(target, occluders, { outset = CARD_CHROME_OCCLUSION_OUTSET_PX } = {}) {
+// 임시 이름 (Lane P1F-d, R2-H1; Lane P1FE 공유): 쌓임 순서상 위에 있는 카드(z-index 가 크거나, 같으면 DOM 에서 뒤)에 가려지는 크롬·오버레이 영역을 계산한다.
+// target/occluders: { screenRect, z, order }. 반환: { region, holes, clipPath, occluded }.
+// region·origin 을 생략하면 기존 크롬 바 항목(항목 왼쪽 위 기준, 위쪽 바 높이 32px 포함) 동작 그대로 유지한다.
+export function computeChromeOcclusion(target, occluders, {
+  outset = CARD_CHROME_OCCLUSION_OUTSET_PX,
+  region: customRegion = null,
+  origin = null,
+} = {}) {
   const rect = target?.screenRect;
   const empty = { region: null, holes: [], clipPath: '', occluded: false };
   if (!rect || !(rect.width > 0) || !(rect.height > 0)) return empty;
-  const region = {
-    left: -outset,
-    top: -(CARD_CHROME_BAR_HEIGHT_PX + outset),
-    // 좁은 바는 최소 32px 폭이라 카드보다 넓을 수 있다.
-    right: Math.max(rect.width, CARD_CHROME_BAR_HEIGHT_PX) + outset,
-    bottom: rect.height + outset,
-  };
+  let region;
+  if (customRegion) {
+    const rl = parseNum(customRegion.left, NaN);
+    const rt = parseNum(customRegion.top, NaN);
+    const rr = parseNum(customRegion.right, NaN);
+    const rb = parseNum(customRegion.bottom, NaN);
+    if (!Number.isFinite(rl) || !Number.isFinite(rt) || !Number.isFinite(rr) || !Number.isFinite(rb) || rr <= rl || rb <= rt) {
+      return empty;
+    }
+    region = { left: rl, top: rt, right: rr, bottom: rb };
+  } else {
+    region = {
+      left: -outset,
+      top: -(CARD_CHROME_BAR_HEIGHT_PX + outset),
+      // 좁은 바는 최소 32px 폭이라 카드보다 넓을 수 있다.
+      right: Math.max(rect.width, CARD_CHROME_BAR_HEIGHT_PX) + outset,
+      bottom: rect.height + outset,
+    };
+  }
+  const originLeft = origin ? parseNum(origin.left, rect.left) : rect.left;
+  const originTop = origin ? parseNum(origin.top, rect.top) : rect.top;
   const tz = parseNum(target.z, 0);
   const torder = parseNum(target.order, -1);
   const rel = [];
@@ -233,15 +252,73 @@ export function computeChromeOcclusion(target, occluders, { outset = CARD_CHROME
     const r = o.screenRect;
     if (!r) continue;
     rel.push({
-      left: r.left - rect.left,
-      top: r.top - rect.top,
-      right: r.left + r.width - rect.left,
-      bottom: r.top + r.height - rect.top,
+      left: r.left - originLeft,
+      top: r.top - originTop,
+      right: r.left + r.width - originLeft,
+      bottom: r.top + r.height - originTop,
     });
   }
   const holes = computeChromeOcclusionHoles(region, rel);
   if (holes.length === 0) return { region, holes, clipPath: '', occluded: false };
   return { region, holes, clipPath: buildChromeOcclusionClipPath(region, holes), occluded: true };
+}
+
+// 임시 이름 (Lane P1FE, P1F-d 공유): 가림 판정용 쌓임 값. 인라인 z-index 가 우선, 없으면 계산값, 그마저 없으면 0.
+export function readCardStackZ(card, win = null) {
+  const inline = parseInt(card?.style?.zIndex, 10);
+  if (Number.isFinite(inline)) return inline;
+  if (typeof win?.getComputedStyle === 'function') {
+    try {
+      const computed = parseInt(win.getComputedStyle(card)?.zIndex, 10);
+      if (Number.isFinite(computed)) return computed;
+    } catch {}
+  }
+  return 0;
+}
+
+// 임시 이름 (Lane P1FE, P1F-d 공유): 보이지 않는 카드(visibility:hidden, opacity 0)는 가리지 않는다.
+export function isCardOccluderPainted(card, win = null) {
+  if (typeof win?.getComputedStyle !== 'function') return true;
+  try {
+    const st = win.getComputedStyle(card);
+    if (!st) return true;
+    if (st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+    if (st.opacity !== undefined && st.opacity !== '' && parseFloat(st.opacity) === 0) return false;
+  } catch {}
+  return true;
+}
+
+// 임시 이름 (Lane P1FE, P1F-d 공유): 가리는 카드의 화면 사각형. 실제 DOM 에서는 그려진 상자(getBoundingClientRect)만 믿는다(display:none 은 0 크기라 빠짐).
+export function readOccluderScreenRect(card, vpRect, camera) {
+  if (typeof card?.getBoundingClientRect === 'function') {
+    try {
+      const r = card.getBoundingClientRect();
+      if (!r || !(r.width > 0) || !(r.height > 0) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
+      const left = r.left - parseNum(vpRect?.left, 0);
+      const top = r.top - parseNum(vpRect?.top, 0);
+      return { left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height };
+    } catch {
+      return null;
+    }
+  }
+  return computeCardScreenRect(card, vpRect, camera);
+}
+
+// 임시 이름 (Lane P1FE, P1F-d 공유): 층 안 모든 직계 카드의 화면 사각형과 쌓임 순서를 모은다.
+// 실제 DOM 에서는 그려진 상자(getBoundingClientRect)만 믿고(display:none 은 0 크기라 빠짐), 없는 모의 DOM 에서는 카메라 계산으로 폴백한다.
+export function collectChromeOccluders(directCards, vpRect, camera, win = null) {
+  const occluders = [];
+  const stackByCard = new Map();
+  (directCards || []).forEach((card, order) => {
+    if (!card || card.hidden) return;
+    const rec = { card, screenRect: null, z: readCardStackZ(card, win), order };
+    stackByCard.set(card, rec);
+    const screenRect = readOccluderScreenRect(card, vpRect, camera);
+    if (!screenRect || !isCardOccluderPainted(card, win)) return;
+    rec.screenRect = screenRect;
+    occluders.push(rec);
+  });
+  return { occluders, stackByCard };
 }
 
 export function isCardChromeLayerCapEnabled(bridgeState) {
@@ -678,45 +755,6 @@ export function createCardChromeLayerController({
   };
 
   const MutationObserverCtor = win?.MutationObserver || (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
-
-  // 임시 이름 (Lane P1F-d, R2-H1): 가림 판정용 쌓임 값. 인라인 z-index 가 우선, 없으면 계산값, 그마저 없으면 0.
-  const readStackZ = (card) => {
-    const inline = parseInt(card?.style?.zIndex, 10);
-    if (Number.isFinite(inline)) return inline;
-    if (typeof win?.getComputedStyle === 'function') {
-      try {
-        const computed = parseInt(win.getComputedStyle(card)?.zIndex, 10);
-        if (Number.isFinite(computed)) return computed;
-      } catch {}
-    }
-    return 0;
-  };
-  // 임시 이름 (Lane P1F-d, R2-H1): 가리는 카드의 화면 사각형. 실제 DOM 에서는 그려진 상자(getBoundingClientRect)만 믿는다(display:none 은 0 크기라 빠짐).
-  const readOccluderScreenRect = (card, vpRect, camera) => {
-    if (typeof card?.getBoundingClientRect === 'function') {
-      try {
-        const r = card.getBoundingClientRect();
-        if (!r || !(r.width > 0) || !(r.height > 0) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
-        const left = r.left - parseNum(vpRect?.left, 0);
-        const top = r.top - parseNum(vpRect?.top, 0);
-        return { left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height };
-      } catch {
-        return null;
-      }
-    }
-    return computeCardScreenRect(card, vpRect, camera);
-  };
-  // 임시 이름 (Lane P1F-d, R2-H1): 보이지 않는 카드(visibility:hidden, opacity 0)는 가리지 않는다.
-  const isOccluderPainted = (card) => {
-    if (typeof win?.getComputedStyle !== 'function') return true;
-    try {
-      const st = win.getComputedStyle(card);
-      if (!st) return true;
-      if (st.visibility === 'hidden' || st.visibility === 'collapse') return false;
-      if (st.opacity !== undefined && st.opacity !== '' && parseFloat(st.opacity) === 0) return false;
-    } catch {}
-    return true;
-  };
 
   const applyRootAttr = (active) => {
     const root = doc.documentElement;
@@ -1204,6 +1242,7 @@ export function createCardChromeLayerController({
     const measured = [];
     const screenRects = new Map();
     const measuredRealRect = new WeakSet();
+    const chromeBarCards = new WeakSet();
     for (const card of candidates) {
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
       let screenRect = null;
@@ -1216,6 +1255,7 @@ export function createCardChromeLayerController({
       }
       if (!screenRect) continue;
       screenRects.set(card.id, screenRect);
+      chromeBarCards.add(card);
       const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
       const resizable = cardHasResizableHits(card);
       const layout = computeChromeLayoutState(screenRect, {
@@ -1232,12 +1272,12 @@ export function createCardChromeLayerController({
       measured.push({ card, screenRect, layout, zIndex, isFullscreen, active, selected, occlusion: null });
     }
 
-    // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF): Phase 1 에서 이미 읽은 화면 사각형을 재사용해 가림 사각형과 clip-path 를 계산(중복 getBoundingClientRect 제거).
+    // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF + Lane P1FE): Phase 1 에서 이미 읽은 화면 사각형을 재사용해 가림 사각형과 clip-path 를 계산(중복 getBoundingClientRect 제거).
     const occluders = [];
     const stackByCard = new Map();
     directCards.forEach((card, order) => {
       if (!card || card.hidden) return;
-      const rec = { card, screenRect: null, z: readStackZ(card), order };
+      const rec = { card, screenRect: null, z: readCardStackZ(card, win), order };
       stackByCard.set(card, rec);
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
       const screenRect = (hasNativeGbcr && measuredRealRect.has(card))
@@ -1250,7 +1290,7 @@ export function createCardChromeLayerController({
       if (cameraOnly && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
         painted = paintedCache.get(card);
       } else {
-        painted = isOccluderPainted(card);
+        painted = isCardOccluderPainted(card, win);
         paintedCache.set(card, painted);
       }
       if (!painted) return;
@@ -1276,6 +1316,14 @@ export function createCardChromeLayerController({
           directCards,
           cameraOnly,
           eligibleCardIds,
+          // 임시 이름 (Lane P1FE + PERF): Phase 1 에서 수집한 가림 목록·계산 함수·크롬 바 대상 집합을 정적 import 없이 공유한다.
+          occluders,
+          stackByCard,
+          chromeBarCards,
+          computeChromeOcclusion,
+          collectChromeOccluders,
+          occlusionOutset: CARD_CHROME_OCCLUSION_OUTSET_PX,
+          occludedAttr: CARD_CHROME_OCCLUDED_ATTR,
         });
       } catch {
         partnerSnapshot = null;
