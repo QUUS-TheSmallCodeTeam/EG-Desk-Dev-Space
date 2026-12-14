@@ -121,13 +121,15 @@ test('P0-3a: P0 CSS block inside EGD-DESIGN-VIRTUAL L25208+ hides plain edge dot
   assert.match(block, /:root\.egd-design-virtual #egd-desk-rail \.egd-resource-ring:is\(\.egd-resource-cpu, \.egd-resource-memory\):not\(\.egd-resource-unmeasured\)/);
 });
 
-test('P0-3b: zoomed-in canvas panning supports empty-desk drag, stale-native wheel recovery, and safe Space+drag', () => {
-  // 1) Empty desk background drag in select tool (including .egd-board-region) pans directly.
+test('P0-3b: zoomed-in canvas panning supports board-region empty-desk pan modifiers, stale-native wheel recovery, and safe Space+drag without hijacking select marquee', () => {
+  // 1) Empty desk background (including .egd-board-region) routes pan modifiers/hand to pan while keeping select left-drag for marquee.
   const downStart = surfaceJs.indexOf("    viewport.addEventListener('mousedown', (ev) => {");
   const downEnd = surfaceJs.indexOf('\n    });', downStart);
   const downSrc = surfaceJs.slice(downStart, downEnd);
   assert.match(downSrc, /classList\?\.contains\?\.\('egd-board-region'\)/);
-  assert.match(downSrc, /state\.panModifier \|\| state\.activeTool === 'hand' \|\| state\.activeTool === 'select'/);
+  assert.match(downSrc, /ev\.button === 1/);
+  assert.match(downSrc, /resolveEmptyCanvasMouseDownAction/);
+  assert.doesNotMatch(downSrc, /state\.activeTool === 'select'\)\s*\{\s*beginCanvasPan/);
 
   // 2) Wheel pan recovers from stale nativeActive and pans on empty desk background after >= 48ms.
   const routeStart = surfaceJs.indexOf('    const routeCanvasWheel = (ev) => {');
