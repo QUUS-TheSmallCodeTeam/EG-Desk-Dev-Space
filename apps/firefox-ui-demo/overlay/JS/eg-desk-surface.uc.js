@@ -43451,6 +43451,7 @@
   let cardChromeOverlaysModule = null; // 임시 이름: Lane P1F-b overlays module
   let cardChromeLayerCapEnabled = true;
   let quickbarHideAtZoomOneCapEnabled = false; // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X (default off)
+  let widgetTitleEditButtonCapEnabled = false; // 임시 이름 (Lane N4FIX2): EGDESK_WIDGET_TITLE_EDIT_BUTTON (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -43465,10 +43466,15 @@
       quickbarHideAtZoomOneCapEnabled = typeof cardChromeOverlaysModule?.isQuickbarHideAtZoomOneCapEnabled === 'function'
         ? cardChromeOverlaysModule.isQuickbarHideAtZoomOneCapEnabled(bridgeState)
         : bridgeState.capabilities.quickbarHideAtZoomOne === true;
+      // 임시 이름 (Lane N4FIX2): 위젯 제목 편집 단추(대표님 결정 ② A안) 플래그.
+      widgetTitleEditButtonCapEnabled = typeof cardChromeLayerModule?.isWidgetTitleEditButtonCapEnabled === 'function'
+        ? cardChromeLayerModule.isWidgetTitleEditButtonCapEnabled(bridgeState)
+        : bridgeState.capabilities.widgetTitleEditButton === true;
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
       try { state.cardChromeOverlays?.setHideQuickbarAtZoomOne?.(quickbarHideAtZoomOneCapEnabled); } catch {}
+      try { state.cardChromeLayer?.setWidgetTitleEditButton?.(widgetTitleEditButtonCapEnabled); } catch {} // 임시 이름 (Lane N4FIX2)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -56192,6 +56198,7 @@
           },
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
+          initialWidgetTitleEditButton: typeof widgetTitleEditButtonCapEnabled !== 'undefined' ? widgetTitleEditButtonCapEnabled : false, // 임시 이름 (Lane N4FIX2): EGDESK_WIDGET_TITLE_EDIT_BUTTON (default off)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on; the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {

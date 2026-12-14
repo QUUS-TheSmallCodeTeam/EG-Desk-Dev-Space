@@ -372,7 +372,10 @@ test('attach: the layer is a named group placed before the canvas layer; bars fo
   assert.deepEqual(scene.viewport.children, [scene.host, scene.layer], 'chrome layer first in the document, then the cards');
   assert.deepEqual(scene.host.children.map(i => i.dataset.cardId), ['card-a', 'card-b', 'card-c']);
   assert.deepEqual(bound.map(b => b.options.label), ['제목 card-a 창 제어', '제목 card-b 창 제어', '제목 card-c 창 제어']);
-  assert.ok(bound.every(b => b.options.selector === '.egd-card-chrome-btn'), 'only the window buttons are the toolbar items');
+  assert.ok(bound.every(b => b.options.selector === '.egd-card-chrome-btn'), 'the selector stays the window buttons');
+  // Lane N4FIX2 (임시 이름): the items are read by chromeBarRovingItems: the Board menu moved into the bar (lane N4FIX) plus the
+  // window buttons, drawn ones only (IE2E 93cf4ab2: density CSS hides buttons with display:none); the grip is never one of them.
+  assert.ok(bound.every(b => b.options.items === A11y.chromeBarRovingItems && b.options.itemKey === A11y.chromeBarRovingKey), 'the moved Board menu and the drawn window buttons are the toolbar items');
   for (const id of ['card-a', 'card-b', 'card-c']) {
     const { grip } = scene.items[id];
     assert.equal(grip.getAttribute('role'), 'button');
@@ -415,7 +418,10 @@ test('the observer watches what changes which controls exist or show, not the pe
   assert.equal(scene.dom.observers.length, 1);
   const [observer] = scene.dom.observers;
   assert.equal(observer.target, scene.host);
-  assert.deepEqual(observer.options, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-pressed'], characterData: true });
+  // Lane N4FIX2 (임시 이름): the bar density decides which buttons are drawn (IE2E 93cf4ab2), so it is watched too; it changes only at
+  // density steps, never with the per-frame style writes.
+  assert.deepEqual(observer.options, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-pressed', 'data-chrome-density'], characterData: true });
+  assert.equal(observer.options.attributeFilter.includes('style'), false, 'not the per-frame style writes');
   api.destroy();
   assert.equal(observer.disconnected, true);
   assert.equal(scene.dom.win.listeners.length, 0, 'window listeners are taken off');
