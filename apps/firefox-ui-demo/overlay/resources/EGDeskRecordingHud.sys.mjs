@@ -97,8 +97,12 @@ export function formatElapsedMs(ms) {
 
 /** Maps bridge refusal/error codes to plain Korean action descriptions. */
 export function describeRecordingError(reason) {
-  const raw = String(reason || '').trim();
-  if (!raw) return RECORDING_HUD_COPY.reasonNetwork;
+  const raw = typeof reason === 'string' ? reason.trim()
+    : reason && typeof reason === 'object'
+      ? (typeof reason.message === 'string' && reason.message.trim() ? reason.message.trim()
+        : typeof reason.code === 'string' && reason.code.trim() ? reason.code.trim() : '')
+      : '';
+  if (!raw || raw === '[object Object]') return RECORDING_HUD_COPY.reasonNetwork;
   if (raw.includes('screen-recording-permission')) return RECORDING_HUD_COPY.reasonPermission;
   if (raw.includes('recorder-unavailable')) return RECORDING_HUD_COPY.reasonUnavailable;
   if (raw === 'busy') return RECORDING_HUD_COPY.reasonBusy;

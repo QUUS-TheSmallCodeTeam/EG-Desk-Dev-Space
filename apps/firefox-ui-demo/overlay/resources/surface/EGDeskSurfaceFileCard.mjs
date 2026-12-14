@@ -57,6 +57,24 @@ export function createFileCardZone(deps) {
     return (await Promise.all(pending)).filter(Boolean).length;
   }
 
+  // 임시 이름 (OBJFIX): 응답 error 객체·문자열·null에서 쓸 수 있는 message/code 문자열만 꺼낸다.
+  function formatErrorText(value) {
+    if (typeof value === 'string') {
+      const text = value.trim();
+      return text && text !== '[object Object]' ? text : '';
+    }
+    if (!value || typeof value !== 'object') return '';
+    if (typeof value.message === 'string') {
+      const message = value.message.trim();
+      if (message && message !== '[object Object]') return message;
+    }
+    if (typeof value.code === 'string') {
+      const code = value.code.trim();
+      if (code && code !== '[object Object]' && !(Object.prototype.toString.call(value) === '[object Error]' && code === 'FILE_REQUEST_FAILED')) return code;
+    }
+    return '';
+  }
+
   async function requestLocalFilePacket(path, body, requestOptions = {}) {
     if (!/^\/v1\/files\//.test(path)) throw new Error('허용되지 않은 파일 서비스 경로입니다.');
     const headers = { 'Content-Type': 'application/json' };
@@ -85,8 +103,15 @@ export function createFileCardZone(deps) {
         };
         const details = packet?.details && typeof packet.details === 'object' && !Array.isArray(packet.details)
           ? sanitizeDetails(packet.details) : undefined;
-        throw Object.assign(new Error(packet?.error || '파일 요청을 완료하지 못했습니다.'),
-          { code: packet?.code, status: response.status, ...(details ? { details } : {}) });
+        // 임시 이름 (OBJFIX): 단독 컴파일 시험 호환을 위해 객체/문자열/null error 해석을 함수 안에 둔다.
+        const rawError = packet?.error;
+        const cleanText = v => typeof v === 'string' && v.trim() && v.trim() !== '[object Object]' ? v.trim() : '';
+        const errorText = typeof rawError === 'string' ? cleanText(rawError)
+          : rawError && typeof rawError === 'object' ? (cleanText(rawError.message) || cleanText(rawError.code))
+            : '';
+        const errorCode = cleanText(packet?.code) || (rawError && typeof rawError === 'object' ? cleanText(rawError.code) : '') || undefined;
+        throw Object.assign(new Error(errorText),
+          { code: errorCode, status: response.status, ...(details ? { details } : {}) });
       }
       return packet;
     } catch (error) {
@@ -659,9 +684,12 @@ export function createFileCardZone(deps) {
           rootNeedsReconnect = result.errors.some(error => error.scope === 'root');
           if (result.errors.length) {
             notice.hidden = false;
+            const restoreDetails = result.errors.map(error => formatErrorText(error)).filter(Boolean).join(' ');
             notice.textContent = result.draftRestored
               ? '보관된 작업사본을 열었습니다. 원본 폴더는 다시 연결해야 합니다. 원본 권한을 자동으로 복원하지 않았습니다.'
-              : `이전 연결을 확인하지 못했습니다. 폴더를 다시 연결해 주세요. ${result.errors.map(error => error.message).join(' ')}`;
+              : restoreDetails
+                ? `이전 연결을 확인하지 못했습니다. 폴더를 다시 연결해 주세요. ${restoreDetails}`
+                : '이전 연결을 확인하지 못했습니다. 폴더를 다시 연결해 주세요.';
           }
           if (projectReference) {
             try {
@@ -695,7 +723,10 @@ export function createFileCardZone(deps) {
             } catch (error) {
               rootNeedsReconnect = true;
               notice.hidden = false;
-              notice.textContent = `프로젝트 연결 확인 필요 · ${error.message} 이전 파일과 작업사본은 유지했습니다. 보드 프로젝트 연결에서 다시 확인하세요.`;
+              const detail = formatErrorText(error);
+              notice.textContent = detail
+                ? `프로젝트 연결 확인 필요 · ${detail} 이전 파일과 작업사본은 유지했습니다. 보드 프로젝트 연결에서 다시 확인하세요.`
+                : '프로젝트 연결 확인 필요 · 이전 파일과 작업사본은 유지했습니다. 보드 프로젝트 연결에서 다시 확인하세요.';
             }
           }
           // CODE-04: CodeMirror's scroller when it replaced the textarea.
@@ -715,7 +746,10 @@ export function createFileCardZone(deps) {
           await view?.close().catch(() => {});
         }
         notice.hidden = false;
-        notice.textContent = runFile ? '현재 파일을 열지 못했습니다. 원래 출력은 유지됩니다. 실행의 현재 연결을 확인한 뒤 다시 선택하세요.' : `파일 화면을 준비하지 못했습니다: ${error.message}`;
+        const initDetail = formatErrorText(error);
+        notice.textContent = runFile
+          ? '현재 파일을 열지 못했습니다. 원래 출력은 유지됩니다. 실행의 현재 연결을 확인한 뒤 다시 선택하세요.'
+          : initDetail ? `파일 화면을 준비하지 못했습니다: ${initDetail}` : '파일 화면을 준비하지 못했습니다.';
         badge.textContent = '연결 확인 필요';
         return false;
       } finally { if (view) { view.element.inert = !!runFile && !originOpened; view.element.setAttribute('aria-busy', 'false'); } }
@@ -754,7 +788,8 @@ export function createFileCardZone(deps) {
       if (!shown) boardNotice(`연결된 프로젝트 폴더에서 찾지 못했습니다 · ${label}`);
       return { status: shown ? 'opened' : 'not-found', cardId: card.id };
     } catch (error) {
-      boardNotice(`파일을 열지 못했습니다 · ${label} · ${error?.message || ''}`);
+      const detail = formatErrorText(error);
+      boardNotice(detail ? `파일을 열지 못했습니다 · ${label} · ${detail}` : `파일을 열지 못했습니다 · ${label}`);
       return { status: 'unavailable', cardId: card.id };
     }
   }

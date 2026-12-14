@@ -14,6 +14,23 @@ export function terminalExitEvidence(result, sessionId) {
 }
 const responseFields = result => { const { data, ...fields } = result || {}; return fields; };
 const isUnknown = result => result?.status === 'UNKNOWN' || result?.code === 'UNKNOWN_SESSION' || result?.error === 'Session not found';
+// 임시 이름 (OBJFIX): 응답 error 객체·문자열·null에서 쓸 수 있는 message/code 문자열만 꺼낸다.
+function terminalErrorText(value) {
+  if (typeof value === 'string') {
+    const text = value.trim();
+    return text && text !== '[object Object]' ? text : '';
+  }
+  if (!value || typeof value !== 'object') return '';
+  if (typeof value.message === 'string') {
+    const message = value.message.trim();
+    if (message && message !== '[object Object]') return message;
+  }
+  if (typeof value.code === 'string') {
+    const code = value.code.trim();
+    if (code && code !== '[object Object]') return code;
+  }
+  return '';
+}
 
 export function createTerminalCloseController({ requestKill, readStatus, onState = () => {}, onOutput = () => {}, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), intervalMs = 150, maxAttempts = 20, maxFailures = 3 }) {
   let state = { phase: 'idle', sessionId: null, killAccepted: false, evidence: null, attempts: 0, error: null };
@@ -48,7 +65,7 @@ export function createTerminalCloseController({ requestKill, readStatus, onState
             publish({ phase: 'unknown', attempts: attempt, error: '세션이 조회되지 않지만 실행 종료는 확인되지 않았습니다.' });
             return false;
           }
-          if (result?.httpStatus !== 200 || result?.error) throw new Error(result?.error || result?.code || `HTTP ${result?.httpStatus ?? 'unknown'}`);
+          if (result?.httpStatus !== 200 || result?.error) throw new Error(terminalErrorText(result?.error) || (typeof result?.code === 'string' && result.code) || `HTTP ${result?.httpStatus ?? 'unknown'}`);
           failures = 0;
           publish({ attempts: attempt, error: null });
         } catch (error) {
@@ -93,7 +110,7 @@ export function createTerminalWriteQueue({ write, onError = () => {} }) {
         if (!active()) return { ok: false, skipped: true, code: 'TERMINAL_INPUT_STALE' };
         try {
           const result = await write(id, data);
-          if (result?.ok === false || result?.error) throw new Error(result.error || 'Terminal input was rejected');
+          if (result?.ok === false || result?.error) throw new Error(terminalErrorText(result?.error) || (typeof result?.code === 'string' && result.code) || 'Terminal input was rejected');
           return result;
         } catch (error) {
           if (current(id, revision)) {
