@@ -277,7 +277,10 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
   if (kind === 'settings') {
     return readText('.egd-settings-title') || FALLBACK_TITLE_BY_KIND.settings;
   }
-  return readText('.egd-desk-window-identity strong, .egd-desk-window-identity')
+  // A selector list returns the first match in document order, which is the identity box itself (kind badge + title + Board label);
+  // read the title element first and fall back to the box only when there is none.
+  return readText('.egd-desk-window-identity strong')
+    || readText('.egd-desk-window-identity')
     || String(card.getAttribute?.('aria-label') || '').trim()
     || FALLBACK_TITLE_BY_KIND[kind]
     || '창';
