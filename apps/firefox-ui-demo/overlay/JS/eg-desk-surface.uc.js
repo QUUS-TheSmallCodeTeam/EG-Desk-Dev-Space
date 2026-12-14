@@ -15612,9 +15612,37 @@
   const ESC_CLEAR_SELECTION_PREF = 'egdesk.escClearSelection'; // 임시 이름
   function escClearSelectionOn() { // 임시 이름
     try {
-      if (typeof readSurfacePref === 'function' && readSurfacePref(ESC_CLEAR_SELECTION_PREF) === 'on') return true;
-      const raw = typeof servicesRef === 'function' ? servicesRef()?.prefs?.getStringPref?.(ESC_CLEAR_SELECTION_PREF, '') : '';
-      return raw === 'on';
+      const prefs = typeof servicesRef === 'function' ? servicesRef()?.prefs : null;
+      if (prefs) {
+        if (typeof prefs.getPrefType === 'function') {
+          const type = prefs.getPrefType(ESC_CLEAR_SELECTION_PREF);
+          if (prefs.PREF_INVALID !== undefined && type === prefs.PREF_INVALID) return false;
+          if (prefs.PREF_BOOL !== undefined && type === prefs.PREF_BOOL) {
+            return prefs.getBoolPref(ESC_CLEAR_SELECTION_PREF, false) === true;
+          }
+          if (prefs.PREF_INT !== undefined && type === prefs.PREF_INT) return false;
+        } else if (typeof prefs.getBoolPref === 'function') {
+          try { if (prefs.getBoolPref(ESC_CLEAR_SELECTION_PREF, false) === true) return true; } catch {}
+        }
+        const raw = typeof prefs.getStringPref === 'function'
+          ? prefs.getStringPref(ESC_CLEAR_SELECTION_PREF, '')
+          : '';
+        if (typeof raw === 'boolean') return raw === true;
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (!trimmed) return false;
+        const value = trimmed.startsWith('"') ? JSON.parse(trimmed) : trimmed;
+        const normalized = String(value).trim().toLowerCase();
+        return normalized === 'on' || normalized === 'true';
+      }
+      if (typeof readSurfacePref === 'function') {
+        const val = readSurfacePref(ESC_CLEAR_SELECTION_PREF);
+        if (val === true) return true;
+        if (typeof val === 'string') {
+          const normalized = val.trim().toLowerCase();
+          return normalized === 'on' || normalized === 'true';
+        }
+      }
+      return false;
     } catch {
       return false;
     }
@@ -27554,7 +27582,10 @@
         return;
       }
       if (mod.isComposerCollapseKey(ev)) {
-        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function' && escapeLayers.top()) return;
+        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function') {
+          const topLayer = escapeLayers.top();
+          if (topLayer && topLayer.kind !== 'selection') return;
+        }
         const mentionNodes = typeof footer.querySelectorAll === 'function'
           ? Array.from(footer.querySelectorAll('.egd-codex-mention-menu:not([hidden])'))
           : [];
