@@ -9,6 +9,12 @@
 export const RECORDING_TIMELINE_FLAG = 'EGDESK_RECORDING_TIMELINE';
 /** 임시 이름: Firefox chrome pref mirroring the temporary timeline flag (default off). */
 export const RECORDING_TIMELINE_PREF = 'egdesk.recordingTimeline';
+/** 임시 이름 (Lane TLREDACT2): opt-in debug env flag to include redacted console/js.error body text (default off). */
+export const RECORDING_TIMELINE_CONSOLE_TEXT_FLAG = 'EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT';
+/** 임시 이름 (Lane TLREDACT2): Firefox chrome pref mirroring EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT (default off). */
+export const RECORDING_TIMELINE_CONSOLE_TEXT_PREF = 'egdesk.recordingTimelineConsoleText';
+/** 임시 이름 (Lane TLREDACT2): origin marker replacing local file:// URLs (never leaks path, filename, or 'file://'). */
+export const LOCAL_FILE_ORIGIN = 'local-file';
 /** Existing screen-recording master gate (default off). */
 export const SCREEN_RECORDING_FLAG = 'EGDESK_SCREEN_RECORDING';
 /** 임시 이름: Firefox chrome pref mirroring EGDESK_SCREEN_RECORDING when bridge state is absent (default off). */
@@ -57,6 +63,15 @@ const ACTIVE_STATES = new Set(TIMELINE_ACTIVE_STATES);
 export function isRecordingTimelineEnabled(env = {}) {
   if (!env || typeof env !== 'object') return false;
   return env[SCREEN_RECORDING_FLAG] === 'on' && env[RECORDING_TIMELINE_FLAG] === 'on';
+}
+
+/**
+ * 임시 이름 (Lane TLREDACT2): opt-in debug gate for redacted console/js.error body text (default off).
+ * Inactive unless both EGDESK_SCREEN_RECORDING and EGDESK_RECORDING_TIMELINE are also 'on'.
+ */
+export function isRecordingTimelineConsoleTextEnabled(env = {}) {
+  if (!isRecordingTimelineEnabled(env)) return false;
+  return env[RECORDING_TIMELINE_CONSOLE_TEXT_FLAG] === 'on';
 }
 
 export function isPrefFlagOn(value) {
@@ -222,16 +237,28 @@ function looksLikeSecretValue(value) {
 }
 
 /**
- * Sanitizes a URL (Lane P6S-b): keeps ONLY the origin plus the path with token-shaped
- * segments masked. Userinfo, query, and fragment are dropped entirely (`queryRedacted: true`
- * says something was dropped). file:// URLs mask the user's home directory as `~`.
- * data: payloads are masked; length is capped.
+ * Sanitizes a URL (Lane P6S-b / TLREDACT2):
+ * - http(s) and other non-file schemes: keeps ONLY origin + path with token-shaped segments masked;
+ *   userinfo, query, and fragment are dropped (`queryRedacted: true` says something was dropped).
+ * - file:// local files: NEVER keeps 'file://', directory path, or filename; returns only a
+ *   local-file marker with optional safe extension (`[local-file:.html]` or `[local-file]`),
+ *   `origin: 'local-file'`, `path: null`, `pathRedacted: true`.
+ * - data: payloads are masked; length is capped.
  */
 export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return { url: '', origin: null, path: null, queryRedacted: false };
   }
   const input = rawUrl.trim();
+  if (LOCAL_FILE_TOKEN_RE.test(input)) {
+    return {
+      url: input,
+      origin: LOCAL_FILE_ORIGIN,
+      path: null,
+      queryRedacted: false,
+      pathRedacted: true,
+    };
+  }
   if (/^data:/i.test(input)) {
     const comma = input.indexOf(',');
     const meta = comma === -1 ? input.slice(0, 64) : input.slice(0, Math.min(comma, 64));
@@ -256,6 +283,18 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
   try {
     parsed = new URL(input);
   } catch {
+    if (/^file:/i.test(input)) {
+      const qIdx = input.search(/[?#]/);
+      const queryRedacted = qIdx !== -1;
+      const stripped = (qIdx === -1 ? input : input.slice(0, qIdx)).replace(/^file:(?:\/\/)?/i, '');
+      return {
+        url: formatLocalFileUrl(stripped),
+        origin: LOCAL_FILE_ORIGIN,
+        path: null,
+        queryRedacted,
+        pathRedacted: true,
+      };
+    }
     const { text, redacted } = sanitizeText(input, { maxChars });
     return { url: text, origin: null, path: null, queryRedacted: redacted };
   }
@@ -271,17 +310,26 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
   if (parsed.search || parsed.hash) queryRedacted = true;
 
   const isFile = parsed.protocol === 'file:';
-  const masked = maskUrlPath(parsed.pathname || '/', { isFile });
-  const pathRedacted = masked.redacted || (isFile && Boolean(parsed.host));
+  if (isFile) {
+    return {
+      url: formatLocalFileUrl(parsed.pathname || '/'),
+      origin: LOCAL_FILE_ORIGIN,
+      path: null,
+      queryRedacted,
+      pathRedacted: true,
+    };
+  }
+  const masked = maskUrlPath(parsed.pathname || '/', { isFile: false });
+  const pathRedacted = masked.redacted;
   const origin = parsed.origin && parsed.origin !== 'null' ? parsed.origin : `${parsed.protocol}//${parsed.host}`;
-  const base = isFile ? `file://${masked.path}` : `${origin}${masked.path}`;
+  const base = `${origin}${masked.path}`;
   let out = base;
   if (out.length > maxChars) {
     out = `${out.slice(0, Math.max(16, maxChars - 1))}…`;
   }
   return {
     url: out,
-    origin: isFile ? 'file://' : origin,
+    origin,
     path: masked.path,
     queryRedacted,
     ...(pathRedacted ? { pathRedacted: true } : {}),
@@ -329,57 +377,54 @@ export function looksLikeTokenSegment(segment) {
 const HOME_DIR_RE = /^\/(Users|home)\/[^/]+(?=\/|$)/;
 const WIN_HOME_DIR_RE = /^\/([A-Za-z]:)\/(Users|Documents and Settings)\/[^/]+(?=\/|$)/i;
 const WIN_DRIVE_ONLY_RE = /^\/?[A-Za-z]:\/?$/;
+const LOCAL_FILE_EXT_RE = /^\.(?=[A-Za-z0-9]{1,8}$)(?=.*[A-Za-z])[A-Za-z0-9]+$/;
+const LOCAL_FILE_TOKEN_RE = /^\[local-file(?::\.[a-z0-9]{1,8})?\]$/;
+
+function extractLocalFileExtension(pathname) {
+  let path = typeof pathname === 'string' && pathname ? pathname : '/';
+  const homeMatch = HOME_DIR_RE.exec(path) || WIN_HOME_DIR_RE.exec(path);
+  if (homeMatch) {
+    path = path.slice(homeMatch[0].length) || '/';
+  }
+  if (path.endsWith('/') || WIN_DRIVE_ONLY_RE.test(path)) return null;
+  const rawParts = path.split('/').filter(Boolean);
+  if (rawParts.length === 0) return null;
+  let decoded = rawParts[rawParts.length - 1];
+  try { decoded = decodeURIComponent(decoded); } catch {}
+  if (decoded.includes('/') || decoded.includes('\\')) {
+    const split = decoded.split(/[/\\]+/).filter(Boolean);
+    if (decoded.endsWith('/') || decoded.endsWith('\\') || split.length === 0) return null;
+    decoded = split[split.length - 1];
+  }
+  if (WIN_DRIVE_ONLY_RE.test(decoded)) return null;
+  // Strip optional trailing :line or :line:col (e.g. from stack traces embedded in text)
+  decoded = decoded.replace(/:\d+(?::\d+)?$/, '');
+  const dotIdx = decoded.lastIndexOf('.');
+  if (dotIdx <= 0) return null;
+  const ext = decoded.slice(dotIdx);
+  if (!LOCAL_FILE_EXT_RE.test(ext)) return null;
+  return ext.toLowerCase();
+}
 
 /**
- * Masks token-shaped path segments. For file:// URLs, strips all directories (both home
- * directories and non-home absolute paths like /private/tmp/..., /var/..., /Volumes/...,
- * or Windows drive paths), keeping only the sanitized basename (or `/` if directory-only).
+ * 임시 이름 (Lane TLREDACT2): formats a local file path into a privacy-safe descriptor
+ * keeping only a local-file marker and optional safe extension (`[local-file:.html]` or `[local-file]`).
+ */
+export function formatLocalFileUrl(pathname) {
+  const ext = extractLocalFileExtension(pathname);
+  return ext ? `[local-file:${ext}]` : '[local-file]';
+}
+
+/**
+ * Masks token-shaped path segments. For file:// URLs (isFile: true), strips all directories,
+ * filenames, and scheme info, returning only the local-file marker + optional safe extension.
  * Idempotent: an already-masked segment stays `[REDACTED]` (never percent-encoded).
  */
 export function maskUrlPath(pathname, { isFile = false } = {}) {
   let path = typeof pathname === 'string' && pathname ? pathname : '/';
   let redacted = false;
   if (isFile) {
-    // Strip home directory prefix first so /Users/<user> alone never leaks the username as a filename.
-    const homeMatch = HOME_DIR_RE.exec(path) || WIN_HOME_DIR_RE.exec(path);
-    if (homeMatch) {
-      path = path.slice(homeMatch[0].length) || '/';
-      redacted = true;
-    }
-    if (path.endsWith('/') || WIN_DRIVE_ONLY_RE.test(path)) {
-      if (path !== '/') redacted = true;
-      return { path: '/', redacted };
-    }
-    const rawParts = path.split('/').filter(Boolean);
-    if (rawParts.length === 0) {
-      return { path: '/', redacted };
-    }
-    if (rawParts.length > 1) {
-      redacted = true;
-    }
-    let lastRaw = rawParts[rawParts.length - 1];
-    let decoded = lastRaw;
-    try { decoded = decodeURIComponent(lastRaw); } catch {}
-    // Also guard against percent-encoded directory separators (%2F / %5C) inside the last segment.
-    if (decoded.includes('/') || decoded.includes('\\')) {
-      redacted = true;
-      const split = decoded.split(/[/\\]+/).filter(Boolean);
-      if (decoded.endsWith('/') || decoded.endsWith('\\') || split.length === 0) {
-        return { path: '/', redacted };
-      }
-      decoded = split[split.length - 1];
-      lastRaw = encodeURIComponent(decoded);
-    }
-    if (WIN_DRIVE_ONLY_RE.test(decoded)) {
-      return { path: '/', redacted: true };
-    }
-    if (decoded === REDACTED_VALUE) {
-      return { path: `/${REDACTED_VALUE}`, redacted };
-    }
-    if (looksLikeTokenSegment(decoded)) {
-      return { path: `/${REDACTED_VALUE}`, redacted: true };
-    }
-    return { path: `/${lastRaw}`, redacted };
+    return { path: formatLocalFileUrl(path), redacted: true };
   }
   const segments = path.split('/').map(raw => {
     if (!raw) return raw;
@@ -435,10 +480,21 @@ const TEXT_SECRET_PATTERNS = [
     re: /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
     replace: () => REDACTED_VALUE,
   },
-  // URLs embedded inside text (http/https, file://, and DB/remote schemes): origin + masked path only,
-  // so userinfo (user:password@), file:// home dir, query, and fragment never survive.
+  // Local file:// (and blob:file://) URLs embedded inside text: never keep 'file://', directory path,
+  // or filename — only a local-file marker and safe extension. Matches bare 'file://' as well.
   {
-    re: /\b(?:https?|file|wss?|ftp|sftp|ssh|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|jdbc:[a-z0-9]+):\/\/[^\s"'<>]+/gi,
+    re: /(?:\bblob:)?\bfile:\/\/[^\s"'<>)\]}]*/gi,
+    replace: match => {
+      const trailMatch = /[,.;!?]+$/.exec(match);
+      const trail = trailMatch ? trailMatch[0] : '';
+      const core = trail ? match.slice(0, -trail.length) : match;
+      return `${sanitizeUrl(core).url}${trail}`;
+    },
+  },
+  // URLs embedded inside text (http/https and DB/remote schemes): origin + masked path only,
+  // so userinfo (user:password@), query, and fragment never survive.
+  {
+    re: /\b(?:https?|wss?|ftp|sftp|ssh|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|jdbc:[a-z0-9]+):\/\/[^\s"'<>]+/gi,
     replace: match => {
       const jdbc = /^jdbc:/i.test(match);
       const cleaned = sanitizeUrl(jdbc ? match.slice(5) : match).url;
@@ -646,6 +702,75 @@ export function sanitizeConsoleArgs(args, { maxChars = TIMELINE_LIMITS.consoleMa
     }
   }
   return sanitizeText(parts.join(' '), { maxChars });
+}
+
+/**
+ * 임시 이름 (Lane TLREDACT2): builds privacy-safe payload for a browser `console` timeline event.
+ * By default (`includeConsoleText !== true`), console body text is omitted and only metadata
+ * (level, textLength, truncated, sanitized filename, lineNumber, columnNumber, attribution) is kept.
+ * When `includeConsoleText === true` (opt-in debug flag), redacted & truncated `text` is included.
+ */
+export function buildConsoleEventData({
+  level = 'log',
+  args = [],
+  filename = '',
+  lineNumber = null,
+  columnNumber = null,
+  attribution = null,
+  includeConsoleText = false,
+  maxChars = TIMELINE_LIMITS.consoleMaxChars,
+} = {}) {
+  const formatted = sanitizeConsoleArgs(args, { maxChars });
+  const fileInfo = filename ? sanitizeUrl(String(filename), 256) : null;
+  const line = parseFiniteInt(lineNumber);
+  const col = parseFiniteInt(columnNumber);
+  return {
+    level: String(level || 'log').slice(0, 24),
+    ...(includeConsoleText === true ? { text: formatted.text, redacted: formatted.redacted } : {}),
+    textLength: formatted.text.length,
+    truncated: formatted.truncated,
+    ...(fileInfo?.url ? { filename: fileInfo.url } : {}),
+    ...(line !== null ? { lineNumber: line } : {}),
+    ...(col !== null ? { columnNumber: col } : {}),
+    ...(attribution ? { attribution } : {}),
+  };
+}
+
+/**
+ * 임시 이름 (Lane TLREDACT2): builds privacy-safe payload for a browser `js.error` timeline event.
+ * By default (`includeConsoleText !== true`), error message text is omitted and only metadata
+ * (level, textLength, truncated, sanitized filename, lineNumber, columnNumber, stack, attribution) is kept.
+ * When `includeConsoleText === true` (opt-in debug flag), redacted & truncated `message` is included.
+ */
+export function buildJsErrorEventData({
+  level = 'error',
+  message = '',
+  filename = '',
+  lineNumber = null,
+  columnNumber = null,
+  stack = [],
+  attribution = null,
+  includeConsoleText = false,
+  maxChars = TIMELINE_LIMITS.errorMaxChars,
+} = {}) {
+  const sanitized = sanitizeText(String(message || ''), { maxChars });
+  const fileInfo = filename ? sanitizeUrl(String(filename), 256) : null;
+  const line = parseFiniteInt(lineNumber);
+  const col = parseFiniteInt(columnNumber);
+  const frames = Array.isArray(stack) && stack.length
+    ? normalizeStackFrames(stack, TIMELINE_LIMITS.stackMaxFrames)
+    : [];
+  return {
+    level: String(level || 'error').slice(0, 24),
+    ...(includeConsoleText === true ? { message: sanitized.text, redacted: sanitized.redacted } : {}),
+    textLength: sanitized.text.length,
+    truncated: sanitized.truncated,
+    ...(fileInfo?.url ? { filename: fileInfo.url } : {}),
+    ...(line !== null ? { lineNumber: line } : {}),
+    ...(col !== null ? { columnNumber: col } : {}),
+    ...(frames.length ? { stack: frames } : {}),
+    ...(attribution ? { attribution } : {}),
+  };
 }
 
 /**
@@ -1036,13 +1161,20 @@ export function attributeBrowserEvent({
 
 /**
  * Sanitizes an origin field without appending a trailing slash (e.g. 'https://duckduckgo.com'
- * stays 'https://duckduckgo.com', 'file://' stays 'file://'), while still stripping any
+ * stays 'https://duckduckgo.com'; 'file://' normalizes to 'local-file'), while still stripping any
  * embedded credentials/path/query or redacting non-URL secret text as defense-in-depth.
  */
 function sanitizeOriginValue(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (trimmed === 'file://' || /^file:/i.test(trimmed)) return 'file://';
+  if (
+    trimmed === LOCAL_FILE_ORIGIN ||
+    trimmed === 'file://' ||
+    /^file:/i.test(trimmed) ||
+    LOCAL_FILE_TOKEN_RE.test(trimmed)
+  ) {
+    return LOCAL_FILE_ORIGIN;
+  }
   if (trimmed === 'data:' || /^data:/i.test(trimmed)) return 'data:';
   try {
     const parsed = new URL(trimmed);
@@ -1053,20 +1185,29 @@ function sanitizeOriginValue(raw) {
   return sanitizeText(trimmed, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
 }
 
+const URL_DATA_KEYS = new Set(['url', 'filename', 'href', 'uri', 'sourceurl', 'sourcename']);
+const CONSOLE_TEXT_KINDS = new Set(['console', 'js.error']);
+
 function sanitizeDataValue(value, depth = 0) {
   if (depth > 5) return '[truncated]';
   if (value === null || value === undefined) return value ?? null;
   if (typeof value === 'boolean' || typeof value === 'number') {
     return Number.isFinite(value) || typeof value === 'boolean' ? value : null;
   }
-  // Lane P6S-b: every string is sanitized again here, so events arriving through the bridge
+  // Lane P6S-b / TLREDACT2: every string is sanitized again here, so events arriving through the bridge
   // ingest route (chrome/content collected) get the same redaction as locally built ones.
-  if (typeof value === 'string') return sanitizeText(value, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
+  if (typeof value === 'string') {
+    if (/^(?:blob:)?file:/i.test(value.trim())) {
+      return sanitizeUrl(value, TIMELINE_LIMITS.dataStringMaxChars).url;
+    }
+    return sanitizeText(value, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
+  }
   if (Array.isArray(value)) {
     return value.slice(0, 32).map(item => sanitizeDataValue(item, depth + 1));
   }
   if (typeof value === 'object') {
     const out = {};
+    let isLocalFileObj = false;
     let count = 0;
     for (const [k, v] of Object.entries(value)) {
       if (count >= 40) break;
@@ -1076,11 +1217,19 @@ function sanitizeDataValue(value, depth = 0) {
       if (normKey === 'headers' || normKey === 'requestheaders' || normKey === 'responseheaders') {
         out[k] = sanitizeHeaders(v);
       } else if (normKey === 'origin' && typeof v === 'string') {
-        out[k] = sanitizeOriginValue(v);
+        const cleanedOrigin = sanitizeOriginValue(v);
+        if (cleanedOrigin === LOCAL_FILE_ORIGIN) isLocalFileObj = true;
+        out[k] = cleanedOrigin;
+      } else if (URL_DATA_KEYS.has(normKey) && typeof v === 'string' && /^(?:blob:)?file:/i.test(v.trim())) {
+        isLocalFileObj = true;
+        out[k] = sanitizeUrl(v, TIMELINE_LIMITS.dataStringMaxChars).url;
       } else {
         out[k] = sanitizeDataValue(v, depth + 1);
       }
       count++;
+    }
+    if (isLocalFileObj && Object.hasOwn(out, 'path')) {
+      out.path = null;
     }
     return out;
   }
@@ -1091,6 +1240,8 @@ function sanitizeDataValue(value, depth = 0) {
  * Builds one schema-compliant timeline entry object:
  *   { tMs, wallMs, source, cardId, stepId?, kind, data }
  * When stepId is absent/empty, the `stepId` key is omitted (background event).
+ * Defense-in-depth (Lane TLREDACT2): strips `text` / `message` from `console` and `js.error`
+ * entries unless `includeConsoleText === true` (opt-in temporary debug flag, default off).
  */
 export function buildTimelineEntry({
   startedAtMs,
@@ -1100,6 +1251,7 @@ export function buildTimelineEntry({
   stepId = undefined,
   kind,
   data = {},
+  includeConsoleText = false,
 } = {}) {
   if (!VALID_SOURCES.has(source)) {
     throw new TypeError(`Invalid timeline source: ${String(source)}`);
@@ -1113,6 +1265,21 @@ export function buildTimelineEntry({
     ? stepId.trim().slice(0, TIMELINE_LIMITS.stepIdMaxChars)
     : null;
   const safeKind = typeof kind === 'string' && kind.trim() ? kind.trim().slice(0, 80) : 'event';
+  const sanitizedData = sanitizeDataValue(data && typeof data === 'object' ? data : { value: data });
+  if (CONSOLE_TEXT_KINDS.has(safeKind) && includeConsoleText !== true && sanitizedData && typeof sanitizedData === 'object') {
+    if (Object.hasOwn(sanitizedData, 'text')) {
+      if (typeof sanitizedData.text === 'string' && typeof sanitizedData.textLength !== 'number') {
+        sanitizedData.textLength = sanitizedData.text.length;
+      }
+      delete sanitizedData.text;
+    }
+    if (Object.hasOwn(sanitizedData, 'message')) {
+      if (typeof sanitizedData.message === 'string' && typeof sanitizedData.textLength !== 'number') {
+        sanitizedData.textLength = sanitizedData.message.length;
+      }
+      delete sanitizedData.message;
+    }
+  }
   const entry = {
     tMs: Math.round(safeWallMs - safeStartMs),
     wallMs: safeWallMs,
@@ -1120,7 +1287,7 @@ export function buildTimelineEntry({
     cardId: safeCardId,
     ...(safeStepId ? { stepId: safeStepId } : {}),
     kind: safeKind,
-    data: sanitizeDataValue(data && typeof data === 'object' ? data : { value: data }),
+    data: sanitizedData,
   };
   return entry;
 }

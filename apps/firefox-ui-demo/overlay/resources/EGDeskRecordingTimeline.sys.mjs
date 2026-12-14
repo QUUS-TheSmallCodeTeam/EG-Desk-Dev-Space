@@ -21,6 +21,8 @@
 import {
   RECORDING_STATE_DOM_EVENT,
   RECORDING_TIMELINE_ACTOR_NAME,
+  RECORDING_TIMELINE_CONSOLE_TEXT_FLAG,
+  RECORDING_TIMELINE_CONSOLE_TEXT_PREF,
   RECORDING_TIMELINE_FLAG,
   RECORDING_TIMELINE_INGEST_PATH,
   RECORDING_TIMELINE_PREF,
@@ -183,6 +185,20 @@ export function isChromeRecordingTimelineEnabled({
 }
 
 /**
+ * 임시 이름 (Lane TLREDACT2): opt-in debug gate for redacted console/js.error body text (default off).
+ * Inactive unless chrome recording timeline itself is enabled.
+ */
+export function isChromeRecordingTimelineConsoleTextEnabled({
+  prefs = globalThis.Services?.prefs,
+  env = globalThis.Services?.env,
+  bridgeCapabilities = null,
+} = {}) {
+  if (!isChromeRecordingTimelineEnabled({ prefs, env, bridgeCapabilities })) return false;
+  return isPrefFlagOn(readPrefValue(prefs, RECORDING_TIMELINE_CONSOLE_TEXT_PREF))
+    || readEnvValue(env, RECORDING_TIMELINE_CONSOLE_TEXT_FLAG) === 'on';
+}
+
+/**
  * Creates a chrome-side timeline controller bound to a single Desk window.
  *
  * deps:
@@ -205,6 +221,11 @@ export function createRecordingTimelineController(deps = {}) {
   const setTimer = deps.setTimeout || (win?.setTimeout ? win.setTimeout.bind(win) : setTimeout);
   const clearTimer = deps.clearTimeout || (win?.clearTimeout ? win.clearTimeout.bind(win) : clearTimeout);
   const checkEnabled = deps.isEnabled || (() => isChromeRecordingTimelineEnabled({
+    prefs: deps.prefs,
+    env: deps.env,
+    bridgeCapabilities: typeof deps.bridgeCapabilities === 'function' ? deps.bridgeCapabilities() : null,
+  }));
+  const checkConsoleTextEnabled = deps.isConsoleTextEnabled || (() => isChromeRecordingTimelineConsoleTextEnabled({
     prefs: deps.prefs,
     env: deps.env,
     bridgeCapabilities: typeof deps.bridgeCapabilities === 'function' ? deps.bridgeCapabilities() : null,
@@ -266,6 +287,7 @@ export function createRecordingTimelineController(deps = {}) {
         cardId: card.id,
         stepPrefix: cardPrefixFor(s, card.id),
         startedAtMs: s.startedAtMs,
+        includeConsoleText: s.includeConsoleText === true,
       });
     } catch {}
   }
@@ -310,6 +332,7 @@ export function createRecordingTimelineController(deps = {}) {
         stepId: raw.stepId,
         kind: raw.kind,
         data: raw.data,
+        includeConsoleText: s.includeConsoleText === true,
       });
     } catch {
       return;
@@ -717,6 +740,7 @@ export function createRecordingTimelineController(deps = {}) {
           cardId: info.cardId,
           stepPrefix: cardPrefixFor(session, info.cardId),
           startedAtMs: session.startedAtMs,
+          includeConsoleText: session.includeConsoleText === true,
         });
       } catch {}
     },
@@ -762,10 +786,12 @@ export function createRecordingTimelineController(deps = {}) {
     }
 
     const actorHeld = acquireActor() === true;
+    const includeConsoleText = checkConsoleTextEnabled() === true;
     const s = {
       id: detail.id,
       dir: detail.dir,
       startedAtMs: detail.startedAtMs,
+      includeConsoleText,
       triggerOrigin,
       ...(typeof detail.userInitiated === 'boolean' ? { userInitiated: detail.userInitiated } : {}),
       stepSeq: 0,

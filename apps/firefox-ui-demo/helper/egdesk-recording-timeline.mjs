@@ -19,12 +19,14 @@ import path from 'node:path'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import {
   RECORDING_STATE_BRIDGE_TYPE,
+  RECORDING_TIMELINE_CONSOLE_TEXT_FLAG,
   RECORDING_TIMELINE_FLAG,
   RECORDING_TIMELINE_INGEST_PATH,
   SCREEN_RECORDING_FLAG,
   buildTimelineEntry,
   formatTimelineJsonlLine,
   isRecordingActiveState,
+  isRecordingTimelineConsoleTextEnabled,
   isRecordingTimelineEnabled,
   isSafeAbsoluteDir,
   isSafeRecordingId,
@@ -35,9 +37,11 @@ import {
 
 export {
   RECORDING_STATE_BRIDGE_TYPE,
+  RECORDING_TIMELINE_CONSOLE_TEXT_FLAG,
   RECORDING_TIMELINE_FLAG,
   RECORDING_TIMELINE_INGEST_PATH,
   SCREEN_RECORDING_FLAG,
+  isRecordingTimelineConsoleTextEnabled,
   isRecordingTimelineEnabled,
 }
 
@@ -125,6 +129,7 @@ function closeWriteStream(stream) {
 export function createRecordingTimelineService({
   env = process.env,
   enabled = () => isRecordingTimelineEnabled(env),
+  includeConsoleText = () => isRecordingTimelineConsoleTextEnabled(env),
   port = 39218,
   now = Date.now,
   onAgentStepStart = null,
@@ -138,6 +143,14 @@ export function createRecordingTimelineService({
 
   const isOn = () => {
     try { return enabled() === true } catch { return false }
+  }
+  const isConsoleTextOn = () => {
+    try {
+      if (!isOn()) return false
+      return typeof includeConsoleText === 'function' ? includeConsoleText() === true : includeConsoleText === true
+    } catch {
+      return false
+    }
   }
   const isActive = () => Boolean(session && !session.closed && isOn())
 
@@ -221,6 +234,7 @@ export function createRecordingTimelineService({
         stepId: raw.stepId,
         kind: raw.kind,
         data: raw.data,
+        includeConsoleText: isConsoleTextOn(),
       })
     } catch {
       return false
