@@ -6,6 +6,8 @@
 // capabilities.screenRecording === true). Zero DOM visibility or network calls
 // while off. UI copy describes actions only (no new feature names).
 
+import { extractErrorText } from './EGDeskErrorText.sys.mjs';
+
 // 임시 이름 (R2-L3): window CustomEvent name of the recording session state
 export const RECORDING_STATE_EVENT = 'egdesk-recording-state';
 // 임시 이름 (Lane P6a)
@@ -97,12 +99,8 @@ export function formatElapsedMs(ms) {
 
 /** Maps bridge refusal/error codes to plain Korean action descriptions. */
 export function describeRecordingError(reason) {
-  const raw = typeof reason === 'string' ? reason.trim()
-    : reason && typeof reason === 'object'
-      ? (typeof reason.message === 'string' && reason.message.trim() ? reason.message.trim()
-        : typeof reason.code === 'string' && reason.code.trim() ? reason.code.trim() : '')
-      : '';
-  if (!raw || raw === '[object Object]') return RECORDING_HUD_COPY.reasonNetwork;
+  const raw = extractErrorText(reason);
+  if (!raw) return RECORDING_HUD_COPY.reasonNetwork;
   if (raw.includes('screen-recording-permission')) return RECORDING_HUD_COPY.reasonPermission;
   if (raw.includes('recorder-unavailable')) return RECORDING_HUD_COPY.reasonUnavailable;
   if (raw === 'busy') return RECORDING_HUD_COPY.reasonBusy;

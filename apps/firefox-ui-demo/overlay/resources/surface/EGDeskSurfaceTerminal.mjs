@@ -219,9 +219,9 @@ export function createTerminalZone(deps) {
         if (seq !== runResultSeq || !card.isConnected) return;
         if (location?.inProject === false) { boardNotice(`프로젝트 밖 경로입니다 · ${location.label || location.path || ''}`); return; }
         void Promise.resolve(openBoardProjectFileAt(location)).catch(error => {
-          const detail = typeof error === 'string' ? error.trim()
-            : typeof error?.message === 'string' && error.message.trim() && error.message.trim() !== '[object Object]' ? error.message.trim()
-              : typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : '';
+          const detail = typeof RunResult?.extractErrorText === 'function'
+            ? RunResult.extractErrorText(error)
+            : (typeof error === 'string' ? error.trim() : '');
           boardNotice(detail ? `파일을 열지 못했습니다 · ${detail}` : '파일을 열지 못했습니다');
         });
       } });

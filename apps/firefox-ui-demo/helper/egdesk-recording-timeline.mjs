@@ -33,6 +33,7 @@ import {
   normalizeRecordingSessionEvent,
   parseFiniteInt,
   sanitizeText,
+  sanitizeUrl,
 } from '../overlay/resources/EGDeskRecordingTimelineCore.sys.mjs'
 
 export {
@@ -72,7 +73,11 @@ function safeShortString(value, max = 120) {
 
 function safeFilePathMeta(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null
-  const cleaned = sanitizeText(raw.trim(), { maxChars: 240 }).text
+  const trimmed = raw.trim()
+  if (/^(?:(?:blob|view-source|jar):)?file:/i.test(trimmed)) {
+    return sanitizeUrl(trimmed, 240).url || null
+  }
+  const cleaned = sanitizeText(trimmed, { maxChars: 240 }).text
   return cleaned || null
 }
 

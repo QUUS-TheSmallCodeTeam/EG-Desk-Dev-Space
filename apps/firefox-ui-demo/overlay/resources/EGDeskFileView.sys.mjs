@@ -1,4 +1,5 @@
 import { createEGDeskCodeEditor, loadEGDeskCodeEditorBundle } from './EGDeskCodeEditor.sys.mjs'
+import { extractErrorCode, extractErrorText } from './EGDeskErrorText.sys.mjs'
 
 export const EGDESK_FILE_CLIENT_ENDPOINTS = Object.freeze({
   openPickerChannel: '/v1/files/picker/channel',
@@ -104,23 +105,9 @@ export function parentFolderOf(relativePath) {
   return at < 0 ? '' : String(relativePath).slice(0, at)
 }
 
-// 임시 이름 (OBJFIX): 응답 error 객체·문자열·null에서 쓸 수 있는 message/code 문자열만 꺼낸다.
-function formatFileErrorText(value) {
-  if (typeof value === 'string') {
-    const text = value.trim()
-    return text && text !== '[object Object]' ? text : ''
-  }
-  if (!value || typeof value !== 'object') return ''
-  if (typeof value.message === 'string') {
-    const message = value.message.trim()
-    if (message && message !== '[object Object]') return message
-  }
-  if (typeof value.code === 'string') {
-    const code = value.code.trim()
-    if (code && code !== '[object Object]' && !(Object.prototype.toString.call(value) === '[object Error]' && code === 'FILE_REQUEST_FAILED')) return code
-  }
-  return ''
-}
+// 임시 이름 (TLOBJ3 / R4-L9): 파일 서비스 기본 실패 문구(기존 문구 재사용) 및 공통 오류 해석 옵션.
+const FILE_REQUEST_FAILED_TEXT = '파일 요청에 실패했습니다.'
+const FILE_ERROR_TEXT_OPTIONS = Object.freeze({ ignoreErrorCodes: Object.freeze(['FILE_REQUEST_FAILED']) })
 
 // request(path, body, {headers}?) sends POST and returns parsed {ok,result}.
 export function createEGDeskFileServiceCallbacks({ request }) {
@@ -128,10 +115,8 @@ export function createEGDeskFileServiceCallbacks({ request }) {
   return Object.fromEntries(Object.entries(EGDESK_FILE_CLIENT_ENDPOINTS).map(([name, path]) => [name, async (body, requestOptions) => {
     const packet = await request(path, body, requestOptions)
     if (packet?.ok !== true || !Object.hasOwn(packet, 'result')) {
-      const errorText = formatFileErrorText(packet?.error)
-      const packetCode = typeof packet?.code === 'string' && packet.code.trim() ? packet.code.trim() : ''
-      const nestedCode = packet?.error && typeof packet.error === 'object' && typeof packet.error.code === 'string' && packet.error.code.trim() ? packet.error.code.trim() : ''
-      const errorCode = packetCode || nestedCode || 'FILE_REQUEST_FAILED'
+      const errorText = extractErrorText(packet?.error, FILE_ERROR_TEXT_OPTIONS)
+      const errorCode = extractErrorCode(packet) || 'FILE_REQUEST_FAILED'
       throw Object.assign(new Error(errorText), { code: errorCode, details: packet?.details })
     }
     return packet.result
@@ -637,7 +622,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     else if (cause?.code === 'SAVE_AS_UNAVAILABLE') error.textContent = '새 파일 저장 기능을 사용할 수 없습니다. 작업사본은 유지됩니다.'
     else if (cause?.code === 'SAVE_AS_FAILED') error.textContent = '새 파일을 만들지 못했습니다. 저장 위치를 확인하세요. 작업사본은 유지됩니다.'
     else if (Object.hasOwn(FILE_ERROR_MESSAGES, cause?.code || '')) error.textContent = FILE_ERROR_MESSAGES[cause.code]
-    else error.textContent = formatFileErrorText(cause)
+    else error.textContent = extractErrorText(cause, FILE_ERROR_TEXT_OPTIONS) || FILE_REQUEST_FAILED_TEXT
     error.hidden = !error.textContent
     announce(details?.fileMayExist === true ? '새 파일 확인 필요 · 작업사본 유지' : '작업에 실패했습니다. 편집 중인 내용은 그대로 남아 있습니다.')
   }
@@ -1583,7 +1568,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     try { result = await runCheck({ projectId, rootId, script: { ...script } }) }
     catch (cause) {
       const notStarted = ['TERMINAL_RUN_REQUEST', 'TERMINAL_RUN_BUSY', 'TERMINAL_INPUT_INACTIVE', 'TERMINAL_INPUT_STALE', 'TERMINAL_PROJECT_CHANGED', 'TERMINAL_RUN_SHELL', 'TERMINAL_NOT_READY'].includes(cause?.code)
-      result = { command: script.command, status: notStarted ? 'not-started' : 'unknown', exitCode: null, output: formatFileErrorText(cause) || '검사 실행을 확인하지 못했습니다.' }
+      result = { command: script.command, status: notStarted ? 'not-started' : 'unknown', exitCode: null, output: extractErrorText(cause, FILE_ERROR_TEXT_OPTIONS) || '검사 실행을 확인하지 못했습니다.' }
     }
     finally { checking = false; refreshProjectCheck(); checkPanel.setAttribute('aria-busy', 'false') }
     if (disposed) return

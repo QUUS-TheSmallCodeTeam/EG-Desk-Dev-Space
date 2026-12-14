@@ -1,7 +1,12 @@
 // Outer File Card lifecycle. Opaque service IDs are retained for revalidation;
 // neither a saved path nor a restored Card grants new filesystem permission.
+import { extractErrorCode, extractErrorText } from './EGDeskErrorText.sys.mjs';
+export { extractErrorCode, extractErrorText };
+
 const string = value => typeof value === 'string' && value ? value : null;
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
+// 임시 이름 (TLOBJ3 / R4-L9): 파일 서비스 기본 실패 코드 건너뛰기 옵션.
+const FILE_ERROR_TEXT_OPTIONS = Object.freeze({ ignoreErrorCodes: Object.freeze(['FILE_REQUEST_FAILED']) });
 
 export function fileCardRecord(root, view = {}, project = null) {
   const projectId = string(project?.projectId), boardId = string(project?.boardId);
@@ -21,38 +26,20 @@ export function fileCardRecord(root, view = {}, project = null) {
   };
 }
 
-// 임시 이름 (OBJFIX): 응답 error 객체·문자열·null에서 쓸 수 있는 message/code 문자열만 꺼낸다.
-function fileCardErrorText(value) {
-  if (typeof value === 'string') {
-    const text = value.trim();
-    return text && text !== '[object Object]' ? text : '';
-  }
-  if (!value || typeof value !== 'object') return '';
-  if (typeof value.message === 'string') {
-    const message = value.message.trim();
-    if (message && message !== '[object Object]') return message;
-  }
-  if (typeof value.code === 'string') {
-    const code = value.code.trim();
-    if (code && code !== '[object Object]' && !(Object.prototype.toString.call(value) === '[object Error]' && code === 'FILE_REQUEST_FAILED')) return code;
-  }
-  return '';
-}
-
 export async function restoreFileCard(view, record = {}) {
   const result = { rootRestored: false, draftRestored: false, fileRestored: false, errors: [] };
   if (record.root?.rootId && record.root?.directoryId) {
     try { await view.openRoot(copy(record.root)); result.rootRestored = true; }
-    catch (error) { result.errors.push({ scope: 'root', message: fileCardErrorText(error), code: typeof error?.code === 'string' ? error.code : undefined }); }
+    catch (error) { result.errors.push({ scope: 'root', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: typeof error?.code === 'string' ? error.code : undefined }); }
   }
   // A persistent managed draft can remain readable when its old source handle
   // has expired. The factory revalidates the draft/file binding itself.
   if (record.draftId) {
     try { await view.restoreDraft({ draftId: record.draftId }); result.draftRestored = true; }
-    catch (error) { result.errors.push({ scope: 'draft', message: fileCardErrorText(error), code: typeof error?.code === 'string' ? error.code : undefined }); }
+    catch (error) { result.errors.push({ scope: 'draft', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: typeof error?.code === 'string' ? error.code : undefined }); }
   } else if (record.fileId && result.rootRestored) {
     try { await view.openFile(record.fileId, null, { focus: false }); result.fileRestored = true; }
-    catch (error) { result.errors.push({ scope: 'file', message: fileCardErrorText(error), code: typeof error?.code === 'string' ? error.code : undefined }); }
+    catch (error) { result.errors.push({ scope: 'file', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: typeof error?.code === 'string' ? error.code : undefined }); }
   }
   return result;
 }
@@ -74,7 +61,7 @@ export function createFileCloseGate({ dispose, onState = () => {} }) {
           onState({ status: 'closed', message: '' });
           return true;
         } catch (error) {
-          const detail = fileCardErrorText(error);
+          const detail = extractErrorText(error, FILE_ERROR_TEXT_OPTIONS);
           onState({ status: 'blocked', message: detail ? `파일 카드를 유지했습니다: ${detail}` : '파일 카드를 유지했습니다.' });
           return false;
         } finally { pending = null; }

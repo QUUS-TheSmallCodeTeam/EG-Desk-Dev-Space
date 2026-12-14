@@ -287,10 +287,13 @@ test('FileView uses document timers without module-global timers, preserving deb
   const source = await fs.readFile(new URL('../overlay/resources/EGDeskFileView.sys.mjs', import.meta.url), 'utf8')
   const context = vm.createContext({})
   assert.equal(vm.runInContext('typeof setTimeout + "/" + typeof clearTimeout', context), 'undefined/undefined')
-  // The view imports the CodeMirror adapter; inline the real adapter (no imports of its own) so the
+  // The view imports the CodeMirror adapter and shared error-text helper; inline both (no imports of their own) so the
   // view runs with its textarea fallback when no bundle loader is given, as in production.
   const adapter = await fs.readFile(new URL('../overlay/resources/EGDeskCodeEditor.sys.mjs', import.meta.url), 'utf8')
-  const implementation = source.replace(/^import \{[^}]*\} from '\.\/EGDeskCodeEditor\.sys\.mjs'\n/m, () => adapter.replace(/^export /gm, '') + '\n')
+  const errorTextHelper = await fs.readFile(new URL('../overlay/resources/EGDeskErrorText.sys.mjs', import.meta.url), 'utf8')
+  const implementation = source
+    .replace(/^import \{[^}]*\} from '\.\/EGDeskCodeEditor\.sys\.mjs'\n/m, () => adapter.replace(/^export /gm, '') + '\n')
+    .replace(/^import \{[^}]*\} from '\.\/EGDeskErrorText\.sys\.mjs'\n/m, () => errorTextHelper.replace(/^export /gm, '') + '\n')
     .replace(/^export /gm, '').replaceAll('import.meta.url', JSON.stringify('file:///EGDeskFileView.sys.mjs'))
   const createView = new vm.Script(`${implementation}\n;createEGDeskFileView`).runInContext(context)
   const pending = new Map(), cleared = []

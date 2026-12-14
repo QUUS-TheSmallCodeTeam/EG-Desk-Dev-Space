@@ -22,6 +22,7 @@ import {
   buildTimelineEntry,
   createKeyInputCoalescer,
   createLineRedactionBuffer,
+  describeTouchedElement,
   isRecordingActiveState,
   isRecordingStopState,
   isRecordingTimelineConsoleTextEnabled,
@@ -1313,4 +1314,227 @@ test('TLREDACT2-3: chrome controller sends includeConsoleText=false by default a
   assert.equal(httpsResp.data.origin, 'https://api.example.com')
   assert.equal(httpsResp.data.path, '/v1/items')
   assert.equal(httpsResp.data.queryRedacted, true)
+})
+
+// ── Lane TLOBJ3: Free-text file:// Space Boundary & Nested Console Body Defense ──
+
+test('TLOBJ3-1: embedded file:// with unencoded spaces and balanced parens is fully redacted across free-text sites while prose stays intact', async t => {
+  // 1) Direct sanitizeText boundary rules: spaces in dirs/usernames/filenames, balanced parens, quotes, Korean, Windows
+  const spaceCases = [
+    ['opened file:///Users/minsoo/My Docs/plan.pdf', 'opened [local-file:.pdf]'],
+    ['opened file:///Users/Kim Minsoo/My Documents/2026 Q4/tax report (final).pdf now', 'opened [local-file:.pdf] now'],
+    ['opened file:///Users/minsoo/My Docs/plan.pdf?token=abc#p=1 and done', 'opened [local-file:.pdf] and done'],
+    ['see (file:///Users/minsoo/a(1).txt)', 'see ([local-file:.txt])'],
+    ['see (file:///Users/minsoo/My Docs/a (copy 1).txt) after', 'see ([local-file:.txt]) after'],
+    ['opened "file:///Users/minsoo/My Docs/secret draft" now', 'opened "[local-file]" now'],
+    ["opened 'file:///Users/minsoo/My Docs/secret draft' now", "opened '[local-file]' now"],
+    ['see <file:///Users/minsoo/My Docs/secret draft> now', 'see <[local-file]> now'],
+    ['열기 file:///Users/김민수/내 문서/분기 보고서.pdf 완료', '열기 [local-file:.pdf] 완료'],
+    ['file:///C:/Documents and Settings/Kim Minsoo/My Docs/plan.pdf', '[local-file:.pdf]'],
+    ['file:///C:\\Users\\Kim Minsoo\\My Docs\\plan.pdf', '[local-file:.pdf]'],
+    ['compare file:///Users/minsoo/My Docs/a.pdf and file:///Users/minsoo/My Docs/b.txt done', 'compare [local-file:.pdf] and [local-file:.txt] done'],
+    ['error at file:///Users/minsoo/My Docs/app.js:10:11: boom', 'error at [local-file:.js]: boom'],
+    ['opened file:///Users/minsoo/My Docs/plan.pdf, then closed.', 'opened [local-file:.pdf], then closed.'],
+    ['see blob:file:///Users/Kim Minsoo/My Folder/secret page.html.', 'see blob:[local-file:.html].'],
+    ['open view-source:file:///Users/Kim Minsoo/My Docs/page.html now', 'open view-source:[local-file:.html] now'],
+    ['read jar:file:///Users/Kim Minsoo/My Docs/app.jar!/dir/index.html ok', 'read jar:[local-file:.html] ok'],
+  ]
+  for (const [input, expected] of spaceCases) {
+    const res = sanitizeText(input)
+    assert.equal(res.text, expected, input)
+    assert.equal(res.redacted, true, input)
+    assert.doesNotMatch(res.text, /file:\/\/|Users|minsoo|Kim|Docs|Documents|plan|tax|report|secret|draft|김민수|문서|보고서|app\.js|a\(1\)|copy 1/i, input)
+  }
+
+  // Wrapped schemes in sanitizeUrl standalone
+  const vsUrl = sanitizeUrl('view-source:file:///Users/Kim Minsoo/My Docs/page.html')
+  assert.equal(vsUrl.url, 'view-source:[local-file:.html]')
+  assert.equal(vsUrl.origin, LOCAL_FILE_ORIGIN)
+  assert.equal(vsUrl.path, null)
+  const jarUrl = sanitizeUrl('jar:file:///Users/Kim Minsoo/My Docs/app.jar!/dir/index.html')
+  assert.equal(jarUrl.url, 'jar:[local-file:.html]')
+  assert.equal(jarUrl.origin, LOCAL_FILE_ORIGIN)
+  assert.equal(jarUrl.path, null)
+
+  // 2) Negative controls: plain prose without file:// and trailing prose after a completed file:// or bare file:// stay intact
+  assert.equal(sanitizeText('opened Docs/plan.pdf without scheme').text, 'opened Docs/plan.pdf without scheme')
+  assert.equal(sanitizeText('opened file:///Users/minsoo/plan.pdf and read a/b').text, 'opened [local-file:.pdf] and read a/b')
+  assert.equal(sanitizeText('origin file:// and next step').text, 'origin [local-file] and next step')
+  assert.equal(sanitizeText('root file:/// is local').text, 'root [local-file] is local')
+  assert.equal(sanitizeText('opened file:///Users/minsoo/README (see notes.txt)').text, 'opened [local-file] (see notes.txt)')
+  assert.equal(sanitizeText('file:///Users/minsoo/My Docs/README https://example.com/a/b').text, '[local-file] https://example.com/a/b')
+
+  // 3) Free-text recording sites across chrome element labels and bridge agent/file events
+  const touched = describeTouchedElement({
+    tag: 'button',
+    id: 'open-doc',
+    label: 'opened file:///Users/Kim Minsoo/My Docs/plan.pdf',
+  }, 'click')
+  assert.equal(touched.label, 'opened [local-file:.pdf]')
+
+  const dir = tmpDir(t, 'egd-tl-spaces-')
+  const svc = createRecordingTimelineService({ env: ON_ENV, reorderWindowMs: 0 })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id: REC_ID, startedAtMs: 1000, dir })
+  await httpCall(svc, 'POST', RECORDING_TIMELINE_INGEST_PATH, {
+    id: REC_ID,
+    events: [
+      { wallMs: 1010, source: 'browser', cardId: 'card-b1', kind: 'input.element', data: { label: 'opened file:///Users/minsoo/My Docs/plan.pdf' } },
+      { wallMs: 1015, source: 'browser', cardId: 'card-b1', kind: 'network.response', data: { status: 200, statusText: 'see (file:///Users/minsoo/a(1).txt)' } },
+    ],
+  })
+  svc.onChatEvent({
+    type: 'browser.task.step',
+    op: 'open',
+    cardId: 'card-b1',
+    ts: 1020,
+    target: 'open file:///Users/Kim Minsoo/My Docs/q4 plan.pdf',
+    reason: 'loaded file:///Users/Kim Minsoo/My Docs/sub folder/notes.txt',
+  })
+  svc.onChatEvent({
+    type: 'chat.event',
+    event: 'tool.failed',
+    runId: 'run-1',
+    ts: 1030,
+    details: { activity: { id: 'a-1', tool: 'file.open', error: 'missing file:///Users/Kim Minsoo/My Docs/secret plan.pdf' } },
+  })
+  svc.onFileOperation({
+    operation: 'readFile',
+    ok: true,
+    status: 200,
+    wallMs: 1040,
+    name: 'file:///Users/Kim Minsoo/My Docs/secret draft',
+    filePath: 'file:///Users/Kim Minsoo/My Docs/secret draft',
+  })
+  await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
+
+  const raw = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8')
+  assert.doesNotMatch(raw, /file:\/\/|Users|minsoo|Kim|Docs|plan\.pdf|a\(1\)|q4 plan|sub folder|notes\.txt|secret/i)
+  const rows = raw.split('\n').filter(Boolean).map(l => JSON.parse(l))
+  assert.equal(rows.find(r => r.kind === 'input.element')?.data.label, 'opened [local-file:.pdf]')
+  assert.equal(rows.find(r => r.kind === 'network.response')?.data.statusText, 'see ([local-file:.txt])')
+  assert.equal(rows.find(r => r.kind === 'agent.tool.call')?.data.target, 'open [local-file:.pdf]')
+  assert.equal(rows.find(r => r.kind === 'agent.tool.call')?.data.reason, 'loaded [local-file:.txt]')
+  assert.equal(rows.find(r => r.kind === 'agent.tool.result')?.data.error, 'missing [local-file:.pdf]')
+  const fileRow = rows.find(r => r.kind === 'file.open')
+  assert.equal(fileRow?.data.name, '[local-file]')
+  assert.equal(fileRow?.data.path, '[local-file]')
+})
+
+test('TLOBJ3-2: console and js.error body stripping applies recursively to nested text/message/args without changing record format', async t => {
+  // 1) Nested text/message/args in console, js.error, and console.* kinds are stripped by default
+  const nestedConsole = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 10,
+    source: 'browser',
+    cardId: 'card-b1',
+    kind: 'console',
+    data: {
+      level: 'log',
+      text: 'top-secret',
+      args: ['nested body'],
+      detail: { text: 'nested text', message: 'nested msg', ok: true, deeper: { text: 'deep secret', code: 7 } },
+      items: [{ text: 'arr secret', line: 3 }, { message: 'arr msg', col: 4 }],
+      filename: 'file:///Users/alice/app.js',
+      lineNumber: 12,
+    },
+  })
+  assert.equal(Object.hasOwn(nestedConsole.data, 'text'), false)
+  assert.equal(Object.hasOwn(nestedConsole.data, 'args'), false)
+  assert.equal(nestedConsole.data.textLength, 'top-secret'.length)
+  assert.equal(nestedConsole.data.level, 'log')
+  assert.equal(nestedConsole.data.filename, '[local-file:.js]')
+  assert.equal(nestedConsole.data.lineNumber, 12)
+  assert.deepEqual(nestedConsole.data.detail, { ok: true, deeper: { code: 7 } })
+  assert.deepEqual(nestedConsole.data.items, [{ line: 3 }, { col: 4 }])
+  assert.doesNotMatch(JSON.stringify(nestedConsole), /top-secret|nested body|nested text|nested msg|deep secret|arr secret|arr msg/)
+
+  const nestedJsError = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 11,
+    source: 'browser',
+    cardId: 'card-b1',
+    kind: 'js.error',
+    data: {
+      level: 'error',
+      message: 'top error',
+      arguments: ['secret arg'],
+      error: { name: 'TypeError', message: 'nested error body' },
+    },
+  })
+  assert.equal(Object.hasOwn(nestedJsError.data, 'message'), false)
+  assert.equal(Object.hasOwn(nestedJsError.data, 'arguments'), false)
+  assert.equal(nestedJsError.data.textLength, 'top error'.length)
+  assert.deepEqual(nestedJsError.data.error, { name: 'TypeError' })
+  assert.doesNotMatch(JSON.stringify(nestedJsError), /top error|secret arg|nested error body/)
+
+  const dottedKind = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 12,
+    source: 'browser',
+    cardId: 'card-b1',
+    kind: 'console.message',
+    data: { level: 'warn', text: 'dotted top', detail: { message: 'dotted nested' } },
+  })
+  assert.equal(Object.hasOwn(dottedKind.data, 'text'), false)
+  assert.equal(dottedKind.data.textLength, 'dotted top'.length)
+  assert.deepEqual(dottedKind.data.detail, {})
+  assert.doesNotMatch(JSON.stringify(dottedKind), /dotted top|dotted nested/)
+
+  // 2) Negative controls:
+  // (a) Opt-in includeConsoleText === true keeps nested text/message (with redaction applied)
+  const optInConsole = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 13,
+    source: 'browser',
+    cardId: 'card-b1',
+    kind: 'console',
+    includeConsoleText: true,
+    data: {
+      level: 'log',
+      text: 'visible note',
+      detail: { text: 'opened file:///Users/minsoo/My Docs/plan.pdf', message: 'token=secret123' },
+    },
+  })
+  assert.equal(optInConsole.data.text, 'visible note')
+  assert.equal(optInConsole.data.detail.text, 'opened [local-file:.pdf]')
+  assert.equal(optInConsole.data.detail.message, `token=${REDACTED_VALUE}`)
+
+  // (b) Non-console kinds keep nested text/message (not stripped by console-body rule)
+  const nonConsole = buildTimelineEntry({
+    startedAtMs: 0,
+    wallMs: 14,
+    source: 'agent',
+    cardId: 'card-a1',
+    kind: 'agent.tool.result',
+    data: { status: 'ok', detail: { text: 'kept label', message: 'kept note' } },
+  })
+  assert.deepEqual(nonConsole.data.detail, { text: 'kept label', message: 'kept note' })
+
+  // (c) Standard buildConsoleEventData / buildJsErrorEventData record format is unchanged
+  const standardConsole = buildTimelineEntry({
+    startedAtMs: 100,
+    wallMs: 125,
+    source: 'browser',
+    cardId: 'card-b1',
+    kind: 'console',
+    data: buildConsoleEventData({ level: 'warn', args: ['secret'], filename: 'https://a.test/app.js', lineNumber: 4, columnNumber: 2 }),
+  })
+  assert.deepEqual(Object.keys(standardConsole).sort(), ['cardId', 'data', 'kind', 'source', 'tMs', 'wallMs'])
+  assert.deepEqual(Object.keys(standardConsole.data).sort(), ['columnNumber', 'filename', 'level', 'lineNumber', 'textLength', 'truncated'])
+
+  // 3) Bridge ingest defense-in-depth on disk
+  const dir = tmpDir(t, 'egd-tl-nested-')
+  const svc = createRecordingTimelineService({ env: ON_ENV, reorderWindowMs: 0 })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id: REC_ID, startedAtMs: 1000, dir })
+  const res = await httpCall(svc, 'POST', RECORDING_TIMELINE_INGEST_PATH, {
+    id: REC_ID,
+    events: [
+      { wallMs: 1010, source: 'browser', cardId: 'card-b1', kind: 'console', data: { level: 'log', args: ['LEAK-ARG-1'], detail: { text: 'LEAK-NESTED-TEXT', message: 'LEAK-NESTED-MSG' } } },
+      { wallMs: 1020, source: 'browser', cardId: 'card-b1', kind: 'console.message', data: { level: 'info', text: 'LEAK-DOTTED-TEXT' } },
+    ],
+  })
+  assert.equal(res.status, 200)
+  await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
+  const disk = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8')
+  assert.doesNotMatch(disk, /LEAK-ARG-1|LEAK-NESTED-TEXT|LEAK-NESTED-MSG|LEAK-DOTTED-TEXT/)
 })
