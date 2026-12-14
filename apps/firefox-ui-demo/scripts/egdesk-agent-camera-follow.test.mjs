@@ -971,6 +971,11 @@ async function followSurface({ sameLead = false, reducedMotion = false, storedRe
     syncRestoredMemoReferences: noop,
     restoreBoardGroups: noop, refreshBoardRegion: projection => ({ id: projection.id }), scheduleDeskSessionSave: noop,
     AgentCameraFollow: Follow, PreziTour: Prezi, preziArcPlayerInstance: null, Element: Object,
+    // Harness gap, not a behaviour change: commit ef61f2f7 (feat(wheel+rail): unify Desk wheel/trackpad ...) wrapped the card-scroll-rail
+    // install in `try { ChromeUtils.importESModule(...) } catch { console.warn(TAG, ...) }` inside the sliced zoom/pan block. This
+    // harness defines neither, so the ReferenceError for ChromeUtils fell into the catch and then threw again on TAG (57 failures).
+    // The rail controller has its own suite (egdesk-card-scroll-rail.test.mjs); here the module is a no-op stub, so no rail is created.
+    TAG: '[eg-desk-surface]', ChromeUtils: { importESModule: () => ({}) },
     WheelEvent: { DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 }, performance: { now: () => tick },
     safeViewportRect: () => ({ left: 0, top: 0, width: 1440, height: 900 }), prefersReducedMotion: () => reducedMotion,
     persistentEntityGeometry: () => ({ x: 2300, y: 820, width: 840, height: 620 }),
