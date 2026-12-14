@@ -21,6 +21,11 @@ export const CARD_CHROME_RINGS_ID = 'egd-card-chrome-rings';
 export const CARD_CHROME_RAIL_SLOT_ID = 'egd-card-chrome-rail-slot';
 export const CARD_CHROME_QUICKBAR_ID = 'egd-card-chrome-quickbar';
 
+// 임시 이름 (Lane QBAR, Option B): default-off flag/capability to hide quickbar at zoom >= 1x.
+export const CARD_CHROME_QUICKBAR_HIDE_AT_1X_FLAG = 'EGDESK_QUICKBAR_HIDE_AT_1X';
+export const CARD_CHROME_QUICKBAR_HIDE_AT_1X_CAPABILITY = 'quickbarHideAtZoomOne';
+export const CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD = 1;
+
 export const CARD_CHROME_RING_BORDER_PX = 2;
 export const CARD_CHROME_RAIL_WIDTH_PX = 18;
 export const CARD_CHROME_RAIL_OFFSET_X_PX = 8;
@@ -61,6 +66,25 @@ export const CARD_CHROME_QUICKBAR_ACTIONS = Object.freeze([
 function parseNum(value, fallback = 0) {
   const n = typeof value === 'number' ? value : parseFloat(String(value ?? ''));
   return Number.isFinite(n) ? n : fallback;
+}
+
+// 임시 이름 (Lane QBAR, Option B): default-off capability predicate (strictly true).
+export function isQuickbarHideAtZoomOneCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_QUICKBAR_HIDE_AT_1X_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane QBAR, Option B): hides quickbar when zoom >= threshold (default 1.0) only while enabled === true.
+export function shouldHideQuickbarAtZoom(zoom, {
+  enabled = false,
+  threshold = CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD,
+} = {}) {
+  if (enabled !== true) return false;
+  const z = Number(zoom);
+  if (!Number.isFinite(z)) return false;
+  const cutoff = Number.isFinite(Number(threshold)) && Number(threshold) > 0
+    ? Number(threshold)
+    : CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD;
+  return z >= cutoff;
 }
 
 function readViewportRect(viewport, win) {
@@ -294,6 +318,7 @@ export function createCardChromeOverlaysController({
   onRailHostChange = null,
   onSyncGeometry = null, // 임시 이름: Lane P1F-b keeps scroll rail synced on layer/card mutations
   initialEnabled = true,
+  initialHideQuickbarAtZoomOne = false, // 임시 이름 (Lane QBAR, Option B): default off
 } = {}) {
   if (!doc || !viewport || !layer) return null;
   const parentHost = chromeLayerHost || doc.getElementById?.('egd-card-chrome-layer') || null;
@@ -379,6 +404,7 @@ export function createCardChromeOverlaysController({
   ensureQuickbarButtons();
 
   let enabled = false;
+  let hideQuickbarAtZoomOne = initialHideQuickbarAtZoomOne === true; // 임시 이름 (Lane QBAR)
   let destroyed = false;
   let rafId = 0;
   const rings = new Map(); // cardId -> { el, cache }
@@ -546,7 +572,8 @@ export function createCardChromeOverlaysController({
       }
     }
 
-    const dockRect = activeQuickbarTarget && !isQuickbarBlockedGlobally() ? readDockRect(vpRect) : null;
+    const quickbarHiddenByZoom = shouldHideQuickbarAtZoom(camera.zoom, { enabled: hideQuickbarAtZoomOne });
+    const dockRect = activeQuickbarTarget && !quickbarHiddenByZoom && !isQuickbarBlockedGlobally() ? readDockRect(vpRect) : null;
     let measuredBarW = CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
     let measuredBarH = CARD_CHROME_QUICKBAR_HEIGHT_PX;
     if (activeQuickbarTarget && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
@@ -611,8 +638,9 @@ export function createCardChromeOverlaysController({
 
     // Phase 3: WRITE quick-action bar for active visible card.
     const blocked = isQuickbarBlockedGlobally();
-    if (!activeQuickbarTarget || blocked
+    if (!activeQuickbarTarget || blocked || quickbarHiddenByZoom
       || (typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card))) {
+      if (quickbarHiddenByZoom) delete quickbarCache.cardId;
       hideQuickbar();
       try { onSyncGeometry?.(); } catch {}
       return;
@@ -726,6 +754,14 @@ export function createCardChromeOverlaysController({
     try { host.remove(); } catch {}
   };
 
+  const setHideQuickbarAtZoomOne = (next) => {
+    const target = next === true;
+    if (target === hideQuickbarAtZoomOne) return hideQuickbarAtZoomOne;
+    hideQuickbarAtZoomOne = target;
+    if (enabled && !destroyed) scheduleSync();
+    return hideQuickbarAtZoomOne;
+  };
+
   setEnabled(initialEnabled);
 
   return {
@@ -735,6 +771,8 @@ export function createCardChromeOverlaysController({
     quickbar,
     isEnabled: () => enabled,
     setEnabled,
+    isHideQuickbarAtZoomOne: () => hideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
+    setHideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
     getRailHost: () => (enabled && !destroyed ? railSlot : null),
     computeRailGeometry: (card) => {
       if (!enabled || destroyed || !card) return null;

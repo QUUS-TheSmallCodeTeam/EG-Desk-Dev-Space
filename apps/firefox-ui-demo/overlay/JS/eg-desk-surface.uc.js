@@ -43400,6 +43400,7 @@
   let cardChromeLayerModule = null;
   let cardChromeOverlaysModule = null; // 임시 이름: Lane P1F-b overlays module
   let cardChromeLayerCapEnabled = true;
+  let quickbarHideAtZoomOneCapEnabled = false; // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -43411,8 +43412,12 @@
       cardChromeLayerCapEnabled = typeof cardChromeLayerModule?.isCardChromeLayerCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeLayerCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLayer === true;
+      quickbarHideAtZoomOneCapEnabled = typeof cardChromeOverlaysModule?.isQuickbarHideAtZoomOneCapEnabled === 'function'
+        ? cardChromeOverlaysModule.isQuickbarHideAtZoomOneCapEnabled(bridgeState)
+        : bridgeState.capabilities.quickbarHideAtZoomOne === true;
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
+      try { state.cardChromeOverlays?.setHideQuickbarAtZoomOne?.(quickbarHideAtZoomOneCapEnabled); } catch {}
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -56113,6 +56118,7 @@
           onRailHostChange: () => { try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {} },
           onSyncGeometry: () => { try { state.cardScrollRail?.syncGeometry?.(); } catch {} },
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
+          initialHideQuickbarAtZoomOne: typeof quickbarHideAtZoomOneCapEnabled !== 'undefined' ? quickbarHideAtZoomOneCapEnabled : false, // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X
         });
       }
     } catch (err) {
