@@ -229,9 +229,9 @@ test('surface JS wires Option A unified canvas wheel, Focus exemption, actor reg
   const chatWheelBlock = SURFACE_JS.slice(chatCanvasIdx, chatCanvasIdx + 900);
   assert.match(chatWheelBlock, /if \(allowCardScroll && \(typeof deskCanvasWheelUnifiedOn !== 'function' \|\| !deskCanvasWheelUnifiedOn\(\) \|\| isCardInFocusOrSideDock\(card\)\)\) return;/);
   // Universal Desk-Mode scrollbar suppression covers ALL card descendants while restoring in Focus / Side-Dock
-  assert.match(SURFACE_CSS, /:root:not\(\.egd-card-fullscreen-active\) #egd-canvas-layer > \.egd-canvas-card:not\(\.egd-card-fullscreen, \.egd-side-dock-card\) \*\s*\{\s*scrollbar-width:\s*none !important;/);
+  assert.match(SURFACE_CSS, /:root\.egd-design-virtual:not\(\.egd-card-fullscreen-active\) #egd-canvas-layer > \.egd-canvas-card:not\(\.egd-card-fullscreen, \.egd-side-dock-card\) \*\s*\{\s*scrollbar-width:\s*none !important;/);
   assert.match(SURFACE_CSS, /#egd-card-scroll-rail\.egd-card-scroll-rail\[data-visible="1"\]/);
-  assert.match(SURFACE_CSS, /:root\.egd-card-fullscreen-active #egd-card-scroll-rail\.egd-card-scroll-rail/);
+  assert.match(SURFACE_CSS, /:root\.egd-design-virtual\.egd-card-fullscreen-active #egd-card-scroll-rail\.egd-card-scroll-rail/);
 
   const geom = computeRailWorldGeometry({ style: { left: '100px', top: '80px', zIndex: '40005' }, offsetWidth: 500, offsetHeight: 400 });
   assert.deepEqual(geom, { left: 608, top: 80, height: 400, zIndex: 40050 });
