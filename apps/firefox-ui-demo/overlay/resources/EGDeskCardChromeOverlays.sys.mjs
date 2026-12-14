@@ -712,7 +712,8 @@ export function createCardChromeOverlaysController({
     if (occlusionEnabled) {
       let baseOccluders = null;
       let stackByCard = null;
-      if (Array.isArray(shared?.occluders) && shared?.stackByCard instanceof Map) {
+      // Round 20261215 Main: duck-typed (no class check) — the map may come from another global (egdesk-cross-realm-checks)
+      if (Array.isArray(shared?.occluders) && typeof shared?.stackByCard?.get === 'function') {
         baseOccluders = shared.occluders;
         stackByCard = shared.stackByCard;
       } else if (typeof occCollect === 'function') {
