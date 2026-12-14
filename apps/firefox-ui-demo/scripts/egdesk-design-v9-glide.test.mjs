@@ -308,10 +308,17 @@ test('off-identity: without the section and the three call lines the touched fun
     assert.ok(body.split(A11Y_KEY_TARGET).length === 2, 'the A11Y lane edit of the key guard is there, once');
     return body.replace(A11Y_KEY_TARGET, A11Y_KEY_TARGET_BASE);
   };
+  // applyGestureSnap's range also carries this round's KBRESIZE lane (임시 이름, default off): a single flag-gated hook before the
+  // window-header move action. Put back to the base text by its exact text (asserted present, once); the rest stays the base's, byte for byte.
+  const KBRESIZE_KEY_HOOK = "      if (typeof handleCardChromeKbResizeKey === 'function' && handleCardChromeKbResizeKey(ev, header, card, keyStatus) === true) return; // 임시 이름 (Lane KBRESIZE, default off)\n"; // 임시 이름
+  const withBaseKbResize = body => { // 임시 이름
+    assert.ok(body.split(KBRESIZE_KEY_HOOK).length === 2, 'the KBRESIZE lane edit of the key guard is there, once');
+    return body.replace(KBRESIZE_KEY_HOOK, '');
+  };
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
     const body = cutOf(js, start, endMark);
-    const normalized = start.includes('applyGestureSnap') ? withBaseA11y(withBaseChrome(withP1ChromeHit(withBaseGesture(withoutPhysics(body))))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
+    const normalized = start.includes('applyGestureSnap') ? withBaseKbResize(withBaseA11y(withBaseChrome(withP1ChromeHit(withBaseGesture(withoutPhysics(body)))))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
     assert.equal(normalized, cutOf(baseJs, start, endMark), start);
   }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.
