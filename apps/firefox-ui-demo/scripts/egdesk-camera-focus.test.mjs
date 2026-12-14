@@ -583,3 +583,38 @@ test('Lane P2 CSS block sits inside EGD-DESIGN-VIRTUAL right before VIRTUAL-END,
     && r.declarations.some(([k, v]) => k === 'opacity' && v === '1'));
   assert.ok(hasSurroundVisible, 'surrounding canvas cards remain visible under camera-only Focus');
 });
+
+test('P1F-a: Focus View and Maximize reserve chrome bar top clearance when Layer 2 chrome is active so chrome bar and card content rect never overlap', () => {
+  const chatWorld = { x: 800, y: 54, width: 472, height: 580 };
+  const barH = CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX;
+  assert.equal(barH, 32);
+
+  // 1. Focus mode (edge-to-edge safeRect { top: 0, height: 720 })
+  const focusSafe = { left: 0, top: 0, width: 1280, height: 720 };
+  const clearedFocusSafe = CameraFocus.applyChromeBarTopClearance(focusSafe, { chromeBarHeight: barH });
+  assert.ok(clearedFocusSafe.top >= barH, 'focus safeRect top reserves at least chrome bar height');
+  assert.equal(clearedFocusSafe.bottom, 720);
+
+  const focusPose = CameraFocus.computeCameraFocusPose(chatWorld, focusSafe, 4, { chromeBarHeight: barH });
+  const cardScreenTop = chatWorld.y * focusPose.zoom + focusPose.pan.y;
+  const cardScreenBottom = (chatWorld.y + chatWorld.height) * focusPose.zoom + focusPose.pan.y;
+  const chromeBarTop = cardScreenTop - barH;
+  const chromeBarBottom = cardScreenTop;
+  const overlapY = Math.max(0, Math.min(chromeBarBottom, cardScreenBottom) - Math.max(chromeBarTop, cardScreenTop));
+  assert.ok(chromeBarTop >= 0, `chrome bar top (${chromeBarTop}) stays inside viewport`);
+  assert.ok(chromeBarBottom <= cardScreenTop + 1e-9, 'chrome bar sits strictly above card top edge');
+  assert.equal(overlapY, 0, 'zero vertical overlap between chrome bar and card content rect at focus end');
+  assert.ok(cardScreenBottom <= 720 + 1e-9, 'card bottom stays inside viewport');
+
+  // 2. Maximize mode (safeRect below 52px topbar + 10px margin = top 62)
+  const maxSafe = { left: 133, top: 62, width: 1137, height: 590 };
+  const maxPose = CameraFocus.computeCameraFocusPose(chatWorld, maxSafe, 4, { chromeBarHeight: barH });
+  const maxCardTop = chatWorld.y * maxPose.zoom + maxPose.pan.y;
+  const maxBarTop = maxCardTop - barH;
+  assert.ok(maxBarTop >= 62 - 1e-9, `maximized chrome bar top (${maxBarTop}) stays clear of 52px topbar`);
+  assert.ok(maxCardTop >= maxBarTop + barH - 1e-9, 'maximized chrome bar never overlaps card content');
+
+  // 3. Runtime integration with cardChromeLayerOn() === true
+  const focusStageSrc = extractFunction(surfaceJs, 'focusStageSyncFrame');
+  assert.match(focusStageSrc, /computeCameraFocusPose\(world,\s*safe,\s*ZOOM_MAX,\s*\{\s*chromeBarHeight:\s*focusChromeClearance\s*\}\)/);
+});
