@@ -1113,8 +1113,16 @@ export function createCardChromeOverlaysController({
 
   let layerObserver = null;
   let layerObserverActive = false;
+  let layerObserverCoordinated = false; // 임시 이름 (Lane R4LOWFIX, R4-L6)
   const connectLayerObserver = () => {
-    if (destroyed || layerObserverActive || typeof MutationObserverCtor !== 'function') return;
+    const coordinated = Boolean(frameCoordinator);
+    if (destroyed || typeof MutationObserverCtor !== 'function') return;
+    if (layerObserverActive && layerObserverCoordinated === coordinated) return;
+    if (layerObserverActive) {
+      try { layerObserver?.disconnect(); } catch {}
+      layerObserverActive = false;
+      layerObserverCoordinated = false;
+    }
     try {
       layerObserver ||= new MutationObserverCtor((mutations) => {
         const styleOnly = Array.isArray(mutations) && mutations.length > 0
@@ -1122,21 +1130,25 @@ export function createCardChromeOverlaysController({
         if (styleOnly && frameCoordinator?.isCameraSynced?.()) return; // 임시 이름 (Lane SAMEFRAME)
         scheduleSync(styleOnly);
       });
-      layerObserver.observe(layer, {
-        childList: true,
-        attributes: true,
-        attributeFilter: ['style', 'data-desk-connect-mode', 'data-desk-connecting'],
-      });
+      // 임시 이름 (Lane R4LOWFIX, R4-L6): 조정자(EGDeskCardChromeLayer)가 이미 layer 의 childList·style 을 관찰할 때는
+      // 오버레이 전용 속성(연결 모드)만 관찰해 중복 콜백을 없앤다.
+      const observeOpts = coordinated
+        ? { attributes: true, attributeFilter: ['data-desk-connect-mode', 'data-desk-connecting'] }
+        : { childList: true, attributes: true, attributeFilter: ['style', 'data-desk-connect-mode', 'data-desk-connecting'] };
+      layerObserver.observe(layer, observeOpts);
       layerObserverActive = true;
+      layerObserverCoordinated = coordinated;
     } catch {
       layerObserver = null;
       layerObserverActive = false;
+      layerObserverCoordinated = false;
     }
   };
   const disconnectLayerObserver = () => {
     if (!layerObserverActive) return;
     try { layerObserver?.disconnect(); } catch {}
     layerObserverActive = false;
+    layerObserverCoordinated = false;
   };
 
   const onResize = () => {
@@ -1218,6 +1230,7 @@ export function createCardChromeOverlaysController({
     setFrameCoordinator: (coordinator) => { // 임시 이름: Lane PERF single-rAF coordinator
       frameCoordinator = coordinator || null;
       if (frameCoordinator) cancelLocalRaf();
+      if (enabled && !destroyed) connectLayerObserver();
     },
     readWithContext, // 임시 이름: Lane PERF read phase hook
     writeWithContext, // 임시 이름: Lane PERF write phase hook

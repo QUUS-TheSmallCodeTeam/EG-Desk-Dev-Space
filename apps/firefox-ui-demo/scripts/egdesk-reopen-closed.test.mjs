@@ -276,6 +276,36 @@ test('chrome bar close button keyboard (Enter/Space) and quickbar close button a
   assert.deepEqual(w.api.session().stack.map(r => r.id), ['kbd-enter', 'kbd-space', 'qb-direct', 'qb-fallback']);
 });
 
+test('R4-L4: unified reopenKey recognizes Enter/Space on legacy dot and quickbar close buttons identically', () => {
+  const cardsById = new Map();
+  const w = world(true, true);
+  const baseGetById = w.document.getElementById;
+  w.document.getElementById = id => cardsById.get(id) || baseGetById(id);
+
+  // Legacy .egd-card-dot-close via trusted Enter -> untrusted dot.click()
+  const a = w.card('dot-kbd-enter'); cardsById.set('dot-kbd-enter', a);
+  const dotA = { closest: q => q.includes('.egd-card-dot-close') ? dotA : q === '.egd-canvas-card' ? a : null };
+  const keyA = { isTrusted: true, eventPhase: 1, key: 'Enter', target: dotA };
+  w.handlers.keydown(keyA);
+  const clickA = { isTrusted: false, eventPhase: 2, target: dotA };
+  w.handlers.click(clickA);
+  w.api.reopenKeep(a);
+  clickA.eventPhase = keyA.eventPhase = 0;
+
+  // Quickbar close button via trusted Space -> untrusted click
+  const b = w.card('qb-kbd-space'); cardsById.set('qb-kbd-space', b);
+  const qbHost = { id: 'egd-card-chrome-quickbar', dataset: { cardId: 'qb-kbd-space' } };
+  const qbBtn = { closest: q => q.includes('card-chrome-quickbar-close') ? qbBtn : q.includes('#egd-card-chrome-quickbar') ? qbHost : null };
+  const keyB = { isTrusted: true, eventPhase: 1, key: ' ', target: qbBtn };
+  w.handlers.keydown(keyB);
+  const clickB = { isTrusted: false, eventPhase: 2, target: qbBtn };
+  w.handlers.click(clickB);
+  w.api.reopenKeep(b);
+  clickB.eventPhase = keyB.eventPhase = 0;
+
+  assert.deepEqual(w.api.session().stack.map(r => r.id), ['dot-kbd-enter', 'qb-kbd-space']);
+});
+
 test('negative control: untrusted chrome/quickbar/dot clicks, untrusted keydown and Agent closes never enter reopen stack', () => {
   const cardsById = new Map();
   const w = world(true, true);

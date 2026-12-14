@@ -217,6 +217,7 @@ export function createDeskCardScrollRailController({
   let dragTrackTravel = 1;
   let pollTimer = 0;
   let rafId = 0;
+  let disposed = false; // 임시 이름 (Lane R4LOWFIX, R4-L7)
   let wheelActiveTimer = 0;
   let browserWheelInFlight = false;
   let pendingBrowserWheelDelta = 0;
@@ -362,12 +363,21 @@ export function createDeskCardScrollRailController({
     }
   }
 
-  function applyPosition(card, precomputedScreenGeom = null) {
+  function applyPosition(card, precomputedScreenGeom = undefined) {
     const chromeHost = ensureRailHost();
     if (chromeHost && typeof computeChromeGeometry === 'function') {
-      const screenGeom = (precomputedScreenGeom && precomputedScreenGeom.cardId === card?.id)
-        ? precomputedScreenGeom
-        : computeChromeGeometry(card);
+      const hasPrecomputedSlot = precomputedScreenGeom !== undefined;
+      let screenGeom = null;
+      if (precomputedScreenGeom && precomputedScreenGeom.cardId === card?.id) {
+        screenGeom = precomputedScreenGeom;
+      } else if (hasPrecomputedSlot) {
+        // 임시 이름 (Lane R4LOWFIX, R4-L7): Phase 2 쓰기 패스(onSyncGeometry)에서 미리 계산한 레일 기하가 없거나
+        // 다른 카드의 값이면 쓰기 직후 레이아웃 읽기(강제 리플로우)를 하지 않고 다음 읽기 프레임으로 미룬다.
+        scheduleSync();
+        return false;
+      } else {
+        screenGeom = computeChromeGeometry(card);
+      }
       if (!screenGeom) {
         hide();
         return false;
@@ -472,6 +482,7 @@ export function createDeskCardScrollRailController({
   }
 
   async function syncNow() {
+    if (disposed) return;
     const seq = ++syncSeq;
     const activeId = state?.activeEntityId || null;
     const card = activeId ? document.getElementById(activeId) : null;
@@ -523,7 +534,7 @@ export function createDeskCardScrollRailController({
   }
 
   function scheduleSync() {
-    if (rafId) return;
+    if (disposed || rafId) return;
     const schedule = typeof window?.requestAnimationFrame === 'function'
       ? window.requestAnimationFrame.bind(window)
       : (fn) => setSystemTimeout(fn, 0);
@@ -706,12 +717,13 @@ export function createDeskCardScrollRailController({
     element: rail,
     sync: scheduleSync,
     syncImmediate: syncNow,
-    syncGeometry: (precomputedScreenGeom = null) => {
+    syncGeometry: (precomputedScreenGeom) => {
       ensureRailHost();
       if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard, precomputedScreenGeom);
     },
     hide,
     dispose: () => {
+      disposed = true;
       if (rafId && typeof window?.cancelAnimationFrame === 'function') {
         try { window.cancelAnimationFrame(rafId); } catch {}
         rafId = 0;

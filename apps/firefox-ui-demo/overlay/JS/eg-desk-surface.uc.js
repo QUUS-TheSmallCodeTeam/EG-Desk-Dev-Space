@@ -7232,8 +7232,7 @@
     } catch { /* an unavailable record must never prevent a close */ }
   }
   function reopenKey(ev) {
-    if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.('.egd-card-dot-close')) reopenSession.dotKey = new WeakRef(ev);
-    else if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.(REOPEN_CLOSE_SELECTOR)) reopenSession.dotKey = new WeakRef(ev); // Round 20261215 Main: the base first line stays first (board-switcher-calm pins it); the chrome-bar and quick-bar close buttons follow here
+    if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.(REOPEN_CLOSE_SELECTOR)) reopenSession.dotKey = new WeakRef(ev);
     if (ev.isTrusted === false || !ev.metaKey || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.key?.toLowerCase() !== 't' || ev.repeat || ev.isComposing || ev.defaultPrevented) return;
     const owned = n => n && ((n.ownerDocument && n.ownerDocument !== document) || n.isContentEditable || n.closest?.('input, textarea, select, [contenteditable="true"], browser, iframe, .egd-terminal-body'));
     if (owned(ev.target) || owned(document.activeElement) || !reopenSession?.stack.length || state.surface?.initialBrowserFocus) return;
