@@ -40206,4 +40206,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-N4FIX-END */
 
+/* EGD-DESIGN-V9-RAILRESIZE-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-RAILRESIZE (Lane RAILRESIZE, IE2E 7장 D4).
+   활성 카드 동쪽 크기 조절 손잡이(8px, .egd-card-chrome-resize-e)의 오른쪽 6px 를 덮던
+   스크롤 레일(::before) 왼쪽 호버 쿠션을 0 으로 줄여 손잡이 8px 전체가 크기 조절을 받게 하고,
+   위·오른쪽·아래 호버 쿠션(-4px -7px -4px)은 유지한다.
+   또한 나타남 전환(150ms) 중에도 레일이 왼쪽(-4px)에서 손잡이 안쪽으로 침범하지 않도록 제자리(translateX(0))에서 페이드한다. */
+:root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail::before {
+  inset: -4px -7px -4px 0;
+}
+:root.egd-design-virtual #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"] {
+  transform: translateX(0);
+}
+/* EGD-DESIGN-V9-RAILRESIZE-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
