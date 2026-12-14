@@ -220,6 +220,7 @@ export function createDeskCardScrollRailController({
   let wheelActiveTimer = 0;
   let browserWheelInFlight = false;
   let pendingBrowserWheelDelta = 0;
+  const posCache = {}; // 임시 이름: Lane PERF dirty-check cache for rail style writes
 
   const isBrowserCard = (card) => Boolean(card?.classList?.contains?.('egd-browser-card'));
 
@@ -350,19 +351,34 @@ export function createDeskCardScrollRailController({
     }
   }
 
-  function applyPosition(card) {
+  function writeRailBox(leftPx, topPx, heightPx, zStr, counterScaleStr) {
+    if (posCache.left !== leftPx) { posCache.left = leftPx; rail.style.left = leftPx; }
+    if (posCache.top !== topPx) { posCache.top = topPx; rail.style.top = topPx; }
+    if (posCache.height !== heightPx) { posCache.height = heightPx; rail.style.height = heightPx; }
+    if (posCache.zIndex !== zStr) { posCache.zIndex = zStr; rail.style.zIndex = zStr; }
+    if (posCache.counterScale !== counterScaleStr) {
+      posCache.counterScale = counterScaleStr;
+      rail.style.setProperty('--egd-rail-counter-scale', counterScaleStr);
+    }
+  }
+
+  function applyPosition(card, precomputedScreenGeom = null) {
     const chromeHost = ensureRailHost();
     if (chromeHost && typeof computeChromeGeometry === 'function') {
-      const screenGeom = computeChromeGeometry(card);
+      const screenGeom = (precomputedScreenGeom && precomputedScreenGeom.cardId === card?.id)
+        ? precomputedScreenGeom
+        : computeChromeGeometry(card);
       if (!screenGeom) {
         hide();
         return false;
       }
-      rail.style.left = `${screenGeom.left}px`;
-      rail.style.top = `${screenGeom.top}px`;
-      rail.style.height = `${screenGeom.height}px`;
-      rail.style.zIndex = String(screenGeom.zIndex);
-      rail.style.setProperty('--egd-rail-counter-scale', '1');
+      writeRailBox(
+        `${screenGeom.left}px`,
+        `${screenGeom.top}px`,
+        `${screenGeom.height}px`,
+        String(screenGeom.zIndex),
+        '1',
+      );
       return true;
     }
     const geom = computeRailWorldGeometry(card);
@@ -376,11 +392,13 @@ export function createDeskCardScrollRailController({
     // matches the card's exact top and bottom edges 1:1 at every zoom level.
     const adjustedHeight = Math.max(80, Math.round(geom.height / counterScale));
     const centerTop = Math.round(geom.top + (geom.height - adjustedHeight) / 2);
-    rail.style.left = `${geom.left}px`;
-    rail.style.top = `${centerTop}px`;
-    rail.style.height = `${adjustedHeight}px`;
-    rail.style.zIndex = String(geom.zIndex);
-    rail.style.setProperty('--egd-rail-counter-scale', counterScale.toFixed(3));
+    writeRailBox(
+      `${geom.left}px`,
+      `${centerTop}px`,
+      `${adjustedHeight}px`,
+      String(geom.zIndex),
+      counterScale.toFixed(3),
+    );
     return true;
   }
 
@@ -688,12 +706,20 @@ export function createDeskCardScrollRailController({
     element: rail,
     sync: scheduleSync,
     syncImmediate: syncNow,
-    syncGeometry: () => {
+    syncGeometry: (precomputedScreenGeom = null) => {
       ensureRailHost();
-      if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard);
+      if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard, precomputedScreenGeom);
     },
     hide,
     dispose: () => {
+      if (rafId && typeof window?.cancelAnimationFrame === 'function') {
+        try { window.cancelAnimationFrame(rafId); } catch {}
+        rafId = 0;
+      }
+      if (wheelActiveTimer && typeof window?.clearTimeout === 'function') {
+        try { window.clearTimeout(wheelActiveTimer); } catch {}
+        wheelActiveTimer = 0;
+      }
       stopBrowserPoll();
       detachCardObserver();
       detachScrollerListener();

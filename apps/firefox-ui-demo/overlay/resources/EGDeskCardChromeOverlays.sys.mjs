@@ -201,12 +201,13 @@ export function computeSelectionRingState(card, {
 
 // 임시 이름: compute screen-fixed geometry for #egd-card-scroll-rail inside #egd-card-chrome-layer.
 export function computeScrollRailScreenGeometry(card, viewportRect = { left: 0, top: 0, width: 1280, height: 720 }, camera = { pan: { x: 0, y: 0 }, zoom: 1 }, {
+  screenRect = null, // 임시 이름: Lane PERF pre-measured screen rect reuse (avoids redundant getBoundingClientRect)
   offsetX = CARD_CHROME_RAIL_OFFSET_X_PX,
   minHeight = CARD_CHROME_RAIL_MIN_HEIGHT_PX,
   topSafeY = CARD_CHROME_TOPBAR_SAFE_Y_PX,
   bottomSafeMargin = CARD_CHROME_BOTTOM_SAFE_MARGIN_PX,
 } = {}) {
-  const rect = computeOverlayCardScreenRect(card, viewportRect, camera);
+  const rect = screenRect || computeOverlayCardScreenRect(card, viewportRect, camera);
   if (!rect || rect.width <= 4 || rect.height <= 4) return null;
 
   const vpH = parseNum(viewportRect?.height, 0);
@@ -407,6 +408,7 @@ export function createCardChromeOverlaysController({
   let hideQuickbarAtZoomOne = initialHideQuickbarAtZoomOne === true; // 임시 이름 (Lane QBAR)
   let destroyed = false;
   let rafId = 0;
+  let frameCoordinator = null; // 임시 이름: Lane PERF single-rAF coordinator (EGDeskCardChromeLayer)
   const rings = new Map(); // cardId -> { el, cache }
   const cardObservers = new Map(); // cardId -> { card, observer }
   const quickbarCache = {};
@@ -534,10 +536,87 @@ export function createCardChromeOverlaysController({
     return null;
   };
 
-  const flushSync = () => {
-    rafId = 0;
-    if (destroyed) return;
-    if (!enabled) {
+  // Phase 1 (READ-ONLY): reads viewport, card rects (reusing shared Layer 2 measurements when available),
+  // dock rect, quickbar size, and precomputes scroll-rail screen geometry before ANY DOM write occurs.
+  const readWithContext = (shared = null) => {
+    if (destroyed) return { destroyed: true };
+    if (!enabled) return { disabled: true };
+
+    const camera = shared?.camera || readCamera();
+    const vpRect = shared?.vpRect || readViewportRect(viewport, win);
+    const vpW = vpRect.width;
+    const vpH = vpRect.height;
+    const layerId = layer.id || 'egd-canvas-layer';
+    const activeEntityId = state?.activeEntityId || null;
+    const fullscreenCardId = state?.cardFullscreen?.cardId || null;
+    const directCards = shared?.directCards || collectDirectCards();
+    const cameraOnly = Boolean(shared?.cameraOnly);
+    if (!cameraOnly || directCards.length !== cardObservers.size || directCards.some(c => c?.id && cardObservers.get(c.id)?.card !== c)) {
+      syncCardObservers(directCards);
+    }
+
+    const sharedRects = shared?.screenRects || null;
+    const ringItems = [];
+    let activeQuickbarTarget = null;
+    for (const card of directCards) {
+      const ringState = computeSelectionRingState(card, { activeEntityId, fullscreenCardId, layerId });
+      if (!ringState) continue;
+      const screenRect = (sharedRects && sharedRects.get(card.id)) || computeOverlayCardScreenRect(card, vpRect, camera);
+      if (!screenRect || !isVisibleInViewport(screenRect, vpW, vpH)) continue;
+      const zVal = parseInt(card.style?.zIndex, 10);
+      const zIndex = Number.isFinite(zVal) ? zVal : 1;
+      const hasChromeBar = cardHasVisibleChromeBar(card);
+      ringItems.push({ card, ringState, screenRect, zIndex, hasChromeBar });
+      if (ringState === 'active') {
+        activeQuickbarTarget = { card, screenRect, zIndex, hasChromeBar };
+      }
+    }
+
+    const blocked = isQuickbarBlockedGlobally();
+    const quickbarHiddenByZoom = shouldHideQuickbarAtZoom(camera.zoom, { enabled: hideQuickbarAtZoomOne });
+    const dockRect = activeQuickbarTarget && !quickbarHiddenByZoom && !blocked ? readDockRect(vpRect) : null;
+    let measuredBarW = CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
+    let measuredBarH = CARD_CHROME_QUICKBAR_HEIGHT_PX;
+    if (activeQuickbarTarget && !quickbarHiddenByZoom && !blocked && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
+      try {
+        const qb = quickbar.getBoundingClientRect();
+        if (qb && qb.width >= 60) measuredBarW = qb.width;
+        if (qb && qb.height >= 24) measuredBarH = qb.height;
+      } catch {}
+    }
+
+    // Precompute active card's scroll-rail screen geometry in Phase 1 (zero forced reflow in Phase 2).
+    let railGeometry = null;
+    const railCard = activeQuickbarTarget?.card || (activeEntityId ? doc.getElementById?.(activeEntityId) : null);
+    if (railCard && railCard.isConnected !== false) {
+      const railRect = activeQuickbarTarget?.card === railCard
+        ? activeQuickbarTarget.screenRect
+        : ((sharedRects && sharedRects.get(railCard.id)) || null);
+      if (railRect) {
+        const geom = computeScrollRailScreenGeometry(railCard, vpRect, camera, { screenRect: railRect });
+        if (geom) railGeometry = { ...geom, cardId: railCard.id };
+      }
+    }
+
+    return {
+      disabled: false,
+      vpW,
+      vpH,
+      ringItems,
+      activeQuickbarTarget,
+      blocked,
+      quickbarHiddenByZoom,
+      dockRect,
+      measuredBarW,
+      measuredBarH,
+      railGeometry,
+    };
+  };
+
+  // Phase 2 (WRITE-ONLY): applies dirty-checked ring, quickbar, and precomputed rail geometry.
+  const writeWithContext = (snap) => {
+    if (destroyed || !snap || snap.destroyed) return;
+    if (snap.disabled || !enabled) {
       if (rings.size > 0) clearRings();
       hideQuickbar();
       if (!host.hidden) host.hidden = true;
@@ -549,46 +628,9 @@ export function createCardChromeOverlaysController({
     if (ringsHost.hidden) ringsHost.hidden = false;
     if (railSlot.hidden) railSlot.hidden = false;
 
-    const camera = readCamera();
-    const vpRect = readViewportRect(viewport, win);
-    const vpW = vpRect.width;
-    const vpH = vpRect.height;
-    const layerId = layer.id || 'egd-canvas-layer';
-    const activeEntityId = state?.activeEntityId || null;
-    const fullscreenCardId = state?.cardFullscreen?.cardId || null;
-    const directCards = collectDirectCards();
-    syncCardObservers(directCards);
+    const { vpW, vpH, ringItems, activeQuickbarTarget, blocked, quickbarHiddenByZoom, dockRect, measuredBarW, measuredBarH, railGeometry } = snap;
 
-    // Phase 1: READ geometry in one pass.
-    const ringItems = [];
-    let activeQuickbarTarget = null;
-    for (const card of directCards) {
-      const ringState = computeSelectionRingState(card, { activeEntityId, fullscreenCardId, layerId });
-      if (!ringState) continue;
-      const screenRect = computeOverlayCardScreenRect(card, vpRect, camera);
-      if (!screenRect || !isVisibleInViewport(screenRect, vpW, vpH)) continue;
-      const zVal = parseInt(card.style?.zIndex, 10);
-      const zIndex = Number.isFinite(zVal) ? zVal : 1;
-      const hasChromeBar = cardHasVisibleChromeBar(card);
-      ringItems.push({ card, ringState, screenRect, zIndex, hasChromeBar });
-      if (ringState === 'active') {
-        activeQuickbarTarget = { card, screenRect, zIndex, hasChromeBar };
-      }
-    }
-
-    const quickbarHiddenByZoom = shouldHideQuickbarAtZoom(camera.zoom, { enabled: hideQuickbarAtZoomOne });
-    const dockRect = activeQuickbarTarget && !quickbarHiddenByZoom && !isQuickbarBlockedGlobally() ? readDockRect(vpRect) : null;
-    let measuredBarW = CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX;
-    let measuredBarH = CARD_CHROME_QUICKBAR_HEIGHT_PX;
-    if (activeQuickbarTarget && !quickbar.hidden && typeof quickbar.getBoundingClientRect === 'function') {
-      try {
-        const qb = quickbar.getBoundingClientRect();
-        if (qb && qb.width >= 60) measuredBarW = qb.width;
-        if (qb && qb.height >= 24) measuredBarH = qb.height;
-      } catch {}
-    }
-
-    // Phase 2: WRITE selection rings (dirty-checked).
+    // WRITE selection rings (dirty-checked).
     const seenRingIds = new Set();
     for (const item of ringItems) {
       const { card, ringState, screenRect, zIndex, hasChromeBar } = item;
@@ -640,13 +682,12 @@ export function createCardChromeOverlaysController({
       rings.delete(id);
     }
 
-    // Phase 3: WRITE quick-action bar for active visible card.
-    const blocked = isQuickbarBlockedGlobally();
+    // WRITE quick-action bar for active visible card.
     if (!activeQuickbarTarget || blocked || quickbarHiddenByZoom
       || (typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card))) {
       if (quickbarHiddenByZoom) delete quickbarCache.cardId;
       hideQuickbar();
-      try { onSyncGeometry?.(); } catch {}
+      try { onSyncGeometry?.(railGeometry); } catch {}
       return;
     }
 
@@ -667,6 +708,7 @@ export function createCardChromeOverlaysController({
     });
     if (!placement) {
       hideQuickbar();
+      try { onSyncGeometry?.(railGeometry); } catch {}
       return;
     }
 
@@ -689,11 +731,33 @@ export function createCardChromeOverlaysController({
     if (quickbarCache.left !== qbLeft) { quickbarCache.left = qbLeft; quickbar.style.left = qbLeft; }
     if (quickbarCache.top !== qbTop) { quickbarCache.top = qbTop; quickbar.style.top = qbTop; }
     if (quickbarCache.zIndex !== qbZ) { quickbarCache.zIndex = qbZ; quickbar.style.zIndex = qbZ; }
-    try { onSyncGeometry?.(); } catch {}
+    try { onSyncGeometry?.(railGeometry); } catch {}
   };
 
-  const scheduleSync = () => {
+  const flushSync = () => {
+    rafId = 0;
+    if (destroyed) return;
+    writeWithContext(readWithContext(null));
+  };
+
+  const cancelLocalRaf = () => {
+    if (rafId && typeof win?.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  };
+
+  const scheduleSync = (cameraOnly = false) => {
     if (destroyed || !enabled) return;
+    if (frameCoordinator && frameCoordinator.isEnabled?.()) {
+      cancelLocalRaf();
+      if (cameraOnly && typeof frameCoordinator.scheduleCameraSync === 'function') {
+        frameCoordinator.scheduleCameraSync();
+      } else {
+        frameCoordinator.scheduleSync?.();
+      }
+      return;
+    }
     if (rafId) return;
     if (typeof win?.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(flushSync);
@@ -703,18 +767,31 @@ export function createCardChromeOverlaysController({
   };
 
   let layerObserver = null;
-  if (typeof MutationObserverCtor === 'function') {
+  let layerObserverActive = false;
+  const connectLayerObserver = () => {
+    if (destroyed || layerObserverActive || typeof MutationObserverCtor !== 'function') return;
     try {
-      layerObserver = new MutationObserverCtor(() => scheduleSync());
+      layerObserver ||= new MutationObserverCtor((mutations) => {
+        const styleOnly = Array.isArray(mutations) && mutations.length > 0
+          && mutations.every(m => m && m.type === 'attributes' && m.attributeName === 'style');
+        scheduleSync(styleOnly);
+      });
       layerObserver.observe(layer, {
         childList: true,
         attributes: true,
         attributeFilter: ['style', 'data-desk-connect-mode', 'data-desk-connecting'],
       });
+      layerObserverActive = true;
     } catch {
       layerObserver = null;
+      layerObserverActive = false;
     }
-  }
+  };
+  const disconnectLayerObserver = () => {
+    if (!layerObserverActive) return;
+    try { layerObserver?.disconnect(); } catch {}
+    layerObserverActive = false;
+  };
 
   const onResize = () => scheduleSync();
   win?.addEventListener?.('resize', onResize);
@@ -724,10 +801,8 @@ export function createCardChromeOverlaysController({
     if (target === enabled) return enabled;
     enabled = target;
     if (!enabled) {
-      if (rafId && typeof win?.cancelAnimationFrame === 'function') {
-        win.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
+      cancelLocalRaf();
+      disconnectLayerObserver();
       clearRings();
       clearCardObservers();
       hideQuickbar();
@@ -739,6 +814,7 @@ export function createCardChromeOverlaysController({
       host.hidden = false;
       ringsHost.hidden = false;
       railSlot.hidden = false;
+      connectLayerObserver();
       try { onRailHostChange?.(railSlot); } catch {}
       scheduleSync();
     }
@@ -749,11 +825,9 @@ export function createCardChromeOverlaysController({
     if (destroyed) return;
     destroyed = true;
     enabled = false;
-    if (rafId && typeof win?.cancelAnimationFrame === 'function') {
-      win.cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-    try { layerObserver?.disconnect(); } catch {}
+    frameCoordinator = null;
+    cancelLocalRaf();
+    disconnectLayerObserver();
     clearRings();
     clearCardObservers();
     hideQuickbar();
@@ -788,6 +862,12 @@ export function createCardChromeOverlaysController({
     setEnabled,
     isHideQuickbarAtZoomOne: () => hideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
     setHideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
+    setFrameCoordinator: (coordinator) => { // 임시 이름: Lane PERF single-rAF coordinator
+      frameCoordinator = coordinator || null;
+      if (frameCoordinator) cancelLocalRaf();
+    },
+    readWithContext, // 임시 이름: Lane PERF read phase hook
+    writeWithContext, // 임시 이름: Lane PERF write phase hook
     getRailHost: () => (enabled && !destroyed ? railSlot : null),
     computeRailGeometry: (card) => {
       if (!enabled || destroyed || !card) return null;
@@ -795,7 +875,7 @@ export function createCardChromeOverlaysController({
     },
     getRingForCard: (cardId) => rings.get(cardId)?.el || null,
     getRingCount: () => rings.size,
-    scheduleSync,
+    scheduleSync: () => scheduleSync(false),
     syncNow: flushSync,
     destroy,
   };

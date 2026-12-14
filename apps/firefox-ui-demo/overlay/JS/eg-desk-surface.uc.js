@@ -15453,6 +15453,7 @@
   // Lane P1F-c (임시 이름: EGDeskScreenLabels): Board name tag, connector label and Focus-view gadget keep one screen size while the card chrome layer is on.
   var screenLabelsModule = null;
   var resourceGadgetHud = null;
+  var screenLabelsUnwatch = null; // 임시 이름: Lane PERF teardown disconnect handle
   function screenLabelsMod() {
     if (!screenLabelsModule) { try { screenLabelsModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenLabels.sys.mjs'); } catch {} }
     return screenLabelsModule;
@@ -55779,9 +55780,14 @@
     function apply() {
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
-      try { state.cardScrollRail?.syncGeometry?.(); } catch {}
-      try { state.cardChromeLayer?.scheduleSync?.(); } catch {}
-      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      const chromeLayerCoordinated = Boolean(state.cardChromeLayer?.isEnabled?.() && state.cardChromeOverlays?.isEnabled?.());
+      if (!chromeLayerCoordinated) {
+        try { state.cardScrollRail?.syncGeometry?.(); } catch {}
+      }
+      try { (state.cardChromeLayer?.scheduleCameraSync || state.cardChromeLayer?.scheduleSync)?.(); } catch {}
+      if (!chromeLayerCoordinated) {
+        try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      }
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
       if (typeof focusViewQuietChromeOnZoomApply === 'function') focusViewQuietChromeOnZoomApply(state.zoom); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
@@ -56159,7 +56165,10 @@
           markAgendaDirty: (reason, card) => markAgendaDirty(reason, card),
           onGeometryMutated: () => {
             if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
-            try { state.cardScrollRail?.syncGeometry?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+            if (!state.cardChromeOverlays?.isEnabled?.()) {
+              try { state.cardScrollRail?.syncGeometry?.(); } catch {}
+            }
+            try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
           },
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
@@ -56176,7 +56185,8 @@
     }
     try {
       // Lane P1F-c (임시 이름: EGDeskScreenLabels): the layer can switch on or off while the camera rests; redo the label scale and the gadget place then.
-      screenLabelsMod()?.watchChromeLayerAttr?.(document, () => { apply(); syncViewportAgendaRail(); });
+      if (typeof screenLabelsUnwatch === 'function') { try { screenLabelsUnwatch(); } catch {} }
+      screenLabelsUnwatch = screenLabelsMod()?.watchChromeLayerAttr?.(document, () => { apply(); syncViewportAgendaRail(); });
     } catch {}
     try {
       // 임시 이름: Lane P1F-b (selection ring, scroll rail slot, quick-action bar inside #egd-card-chrome-layer)
@@ -56196,10 +56206,15 @@
           closeCard: (card) => (typeof closeCanvasCard === 'function' ? closeCanvasCard(card) : null),
           isCardFullscreen: (card) => (typeof isCardFullscreen === 'function' ? isCardFullscreen(card) : false),
           onRailHostChange: () => { try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {} },
-          onSyncGeometry: () => { try { state.cardScrollRail?.syncGeometry?.(); } catch {} },
+          onSyncGeometry: (precomputedGeom) => { try { state.cardScrollRail?.syncGeometry?.(precomputedGeom); } catch {} },
           initialEnabled: Boolean(state.cardChromeLayer?.isEnabled?.()), // Lane P1F-d (임시 이름, R2-H2): the layer's real state (capability && look)
           initialHideQuickbarAtZoomOne: typeof quickbarHideAtZoomOneCapEnabled !== 'undefined' ? quickbarHideAtZoomOneCapEnabled : false, // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X
         });
+        // 임시 이름: Lane PERF single-rAF read/write coordination across CardChromeLayer + CardChromeOverlays + ScrollRail
+        try {
+          state.cardChromeOverlays.setFrameCoordinator?.(state.cardChromeLayer);
+          state.cardChromeLayer.setSyncPartner?.(state.cardChromeOverlays);
+        } catch {}
       }
     } catch (err) {
       console.warn(TAG, 'card chrome overlays init failed', err);
@@ -62900,6 +62915,9 @@
     try { state.cardChromeOverlays?.destroy?.(); } catch {}
     try { state.cardChromeLayerA11y?.destroy?.(); } catch {}
     try { state.cardChromeLayer?.destroy?.(); } catch {}
+    try { state.cardScrollRail?.dispose?.(); } catch {}
+    try { if (typeof screenLabelsUnwatch === 'function') screenLabelsUnwatch(); screenLabelsUnwatch = null; } catch {}
+    try { if (typeof resourceGadgetHud !== 'undefined' && resourceGadgetHud) { resourceGadgetHud.destroy?.(); resourceGadgetHud = null; } } catch {}
   }
 
   function boot() {

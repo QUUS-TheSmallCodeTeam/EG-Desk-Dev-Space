@@ -77,6 +77,7 @@ export function createResourceGadgetHud({
   let rafId = 0;
   let observer = null;
   let lastSize = null;
+  const styleCache = {}; // 임시 이름: Lane PERF dirty-check cache to avoid redundant forced reflows
 
   const ensureHost = () => {
     if (host && host.isConnected !== false) return host;
@@ -95,21 +96,28 @@ export function createResourceGadgetHud({
 
   const place = () => {
     rafId = 0;
-    if (!host || !slot || !gadget || slot.isConnected === false) return;
+    if (!host || !slot || !gadget || slot.isConnected === false || gadget.isConnected === false) {
+      if (slot || gadget) release();
+      return;
+    }
     const zoom = Number(getZoom()) || 1;
     // Size first (the slot's own box), then read where it landed.
-    host.hidden = false;
+    if (host.hidden) host.hidden = false;
     const measured = { width: gadget.offsetWidth, height: gadget.offsetHeight };
     if (measured.width > 0 && measured.height > 0) lastSize = measured;
     const world = screenSizeInWorld(lastSize, zoom);
-    slot.style.width = `${world.width}px`;
-    slot.style.height = `${world.height}px`;
+    const slotW = `${world.width}px`;
+    const slotH = `${world.height}px`;
+    if (styleCache.slotW !== slotW) { styleCache.slotW = slotW; slot.style.width = slotW; }
+    if (styleCache.slotH !== slotH) { styleCache.slotH = slotH; slot.style.height = slotH; }
     const slotHidden = win?.getComputedStyle ? win.getComputedStyle(slot).display === 'none' : false;
     const pos = hudPositionForSlot(slot.getBoundingClientRect());
-    if (slotHidden || !pos) { host.hidden = true; return; }
-    host.style.left = `${pos.left}px`;
-    host.style.top = `${pos.top}px`;
-    host.hidden = false;
+    if (slotHidden || !pos) { if (!host.hidden) host.hidden = true; return; }
+    const leftPx = `${pos.left}px`;
+    const topPx = `${pos.top}px`;
+    if (styleCache.left !== leftPx) { styleCache.left = leftPx; host.style.left = leftPx; }
+    if (styleCache.top !== topPx) { styleCache.top = topPx; host.style.top = topPx; }
+    if (host.hidden) host.hidden = false;
   };
 
   const schedule = () => {
@@ -131,6 +139,10 @@ export function createResourceGadgetHud({
     removeSlot();
     if (host) host.hidden = true;
     gadget = null;
+    delete styleCache.slotW;
+    delete styleCache.slotH;
+    delete styleCache.left;
+    delete styleCache.top;
   };
 
   // Returns true while it holds the gadget (the caller then skips the base move into the toolbar).
