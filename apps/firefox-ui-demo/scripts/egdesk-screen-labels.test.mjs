@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as Labels from '../overlay/resources/EGDeskScreenLabels.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import * as CanvasConnectors from '../overlay/resources/EGDeskCanvasConnectors.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -213,4 +214,133 @@ test('the HUD gadget CSS: no zoom correction, no canvas rule, hidden attribute h
   assert.match(bare, /#egd-resource-gadget-hud\[hidden\] \{\n  display: none;/);
   assert.match(bare, /#egd-resource-gadget-hud \{\n  position: fixed;/);
   assert.match(bare, /\.egd-resource-gadget-slot \{\n  visibility: hidden;/);
+});
+
+test('P7FIX (N-5): vertical connector with spanDx >= spanDy stays centered at midpoint (never tight-lifted into upper card)', () => {
+  // Exact P7RE geometry for conn-p7-1 ("근거"): browser bottom (360,510) -> widget top (410,560), dx=50, dy=50.
+  const browserRect = { x: 60, y: 90, width: 600, height: 420 };
+  const widgetRect = { x: 60, y: 560, width: 700, height: 440 };
+  const geom = CanvasConnectors.computeCanvasConnectorPath(browserRect, widgetRect, { fromSide: 'bottom', toSide: 'top' });
+  assert.equal(geom.axis, 'vertical');
+  const placed = CanvasConnectors.resolveConnectorPillPlacement(geom, geom.midpoint, {
+    label: '근거',
+    cardRects: [browserRect, widgetRect],
+  });
+  assert.equal(placed.tight, false, 'vertical connector never triggers tight upward lift');
+  assert.equal(placed.placement, 'center');
+  assert.equal(placed.x, geom.midpoint.x);
+  assert.equal(placed.y, geom.midpoint.y);
+  assert.equal(placed.maxWidthPx, 0);
+});
+
+test('P7FIX (N-5): tight horizontal pill keeps upward lift when clear, moves below when an upper card blocks (including 25% low-zoom reach), and centers when both sides block', () => {
+  const leftRect = { x: 700, y: 200, width: 300, height: 200 };
+  const rightRect = { x: 1090, y: 200, width: 300, height: 200 };
+  const geom = CanvasConnectors.computeCanvasConnectorPath(leftRect, rightRect, { fromSide: 'right', toSide: 'left' });
+  assert.equal(geom.axis, 'horizontal');
+
+  // 1. Clear above -> tight upward lift kept.
+  const clear = CanvasConnectors.resolveConnectorPillPlacement(geom, geom.midpoint, {
+    label: '참조',
+    cardRects: [leftRect, rightRect],
+  });
+  assert.equal(clear.tight, true);
+  assert.equal(clear.placement, 'above');
+  assert.equal(clear.y, geom.midpoint.y - 24);
+  assert.ok(clear.maxWidthPx >= 64 && clear.maxWidthPx <= 80);
+
+  // 2. Upper card sits in the 25% low-zoom lift envelope (midpoint.y - 96 = 204) -> moves below without tight upward lift.
+  const upperCard = { x: 960, y: 80, width: 180, height: 140 }; // y: 80..220
+  const movedBelow = CanvasConnectors.resolveConnectorPillPlacement(geom, geom.midpoint, {
+    label: '참조',
+    cardRects: [leftRect, rightRect, upperCard],
+  });
+  assert.equal(movedBelow.tight, false, 'avoid CSS upward lift when upper card blocks');
+  assert.equal(movedBelow.placement, 'below');
+  assert.equal(movedBelow.y, geom.midpoint.y + 24);
+
+  // 3. Both upper and lower cards block -> stays centered at exact midpoint.
+  const lowerCard = { x: 960, y: 315, width: 180, height: 120 }; // y: 315..435
+  const centered = CanvasConnectors.resolveConnectorPillPlacement(geom, geom.midpoint, {
+    label: '참조',
+    cardRects: [leftRect, rightRect, upperCard, lowerCard],
+  });
+  assert.equal(centered.tight, false);
+  assert.equal(centered.placement, 'center');
+  assert.equal(centered.y, geom.midpoint.y);
+});
+
+test('P7FIX (N-5): connector controller syncAll places vertical spanDx>=spanDy at midpoint and shifts blocked horizontal tight pill away from upper card', () => {
+  const { doc, win, Node } = createFakeDom();
+  doc.createElementNS = (_ns, tag) => new Node(tag);
+  const origCreate = doc.createElement;
+  const patchNode = (n) => {
+    n.dataset = {};
+    n.addEventListener = () => {};
+    n.removeEventListener = () => {};
+    n.classList = {
+      add: (...c) => { n.className = [...new Set([...n.className.split(/\s+/).filter(Boolean), ...c])].join(' '); },
+      remove: (...c) => { n.className = n.className.split(/\s+/).filter(x => x && !c.includes(x)).join(' '); },
+      contains: (c) => n.className.split(/\s+/).includes(c),
+    };
+    n.querySelectorAll = (sel) => {
+      const cls = sel.replace(/^\./, '');
+      const out = [];
+      const walk = (x) => {
+        for (const c of x.children) {
+          if (String(c.className).split(/\s+/).includes(cls)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(n);
+      return out;
+    };
+    return n;
+  };
+  doc.createElement = (tag) => patchNode(origCreate(tag));
+  doc.createElementNS = (_ns, tag) => patchNode(new Node(tag));
+  const layer = doc.createElement('div');
+  layer.id = 'egd-canvas-layer';
+  doc.documentElement.appendChild(layer);
+
+  const rects = new Map([
+    ['card-p7-browser', { x: 60, y: 90, width: 600, height: 420 }],
+    ['widget-p7-layers', { x: 60, y: 560, width: 700, height: 440 }],
+    ['card-h-left', { x: 700, y: 200, width: 300, height: 200 }],
+    ['card-h-right', { x: 1090, y: 200, width: 300, height: 200 }],
+    ['card-h-upper', { x: 960, y: 80, width: 180, height: 140 }],
+  ]);
+  const ctrl = CanvasConnectors.createCanvasConnectorController({
+    document: doc,
+    window: win,
+    canvasLayer: layer,
+    getTargetRect: (_kind, id) => rects.get(id) || null,
+    listTargets: () => [...rects.entries()].map(([id, rect]) => ({ kind: 'card', id, rect })),
+  });
+  ctrl.store.addConnector({
+    id: 'conn-p7-1',
+    from: { kind: 'card', id: 'card-p7-browser', side: 'bottom' },
+    to: { kind: 'card', id: 'widget-p7-layers', side: 'top' },
+    label: '근거',
+    state: 'idle',
+  });
+  ctrl.store.addConnector({
+    id: 'conn-h-blocked',
+    from: { kind: 'card', id: 'card-h-left', side: 'right' },
+    to: { kind: 'card', id: 'card-h-right', side: 'left' },
+    label: '참조',
+    state: 'active',
+  });
+  ctrl.syncAll();
+
+  const pills = layer.querySelectorAll('.egd-desk-connector-pill');
+  const byId = new Map(pills.map(p => [p.getAttribute('data-connector-id'), p]));
+  const p1 = byId.get('conn-p7-1');
+  const ph = byId.get('conn-h-blocked');
+  assert.ok(p1 && ph);
+  assert.equal(p1.getAttribute('data-connector-tight'), null, 'vertical conn-p7-1 is not tight');
+  assert.equal(parseFloat(p1.style.top), 535, 'vertical conn-p7-1 sits at exact midpoint y=535 (not 511)');
+  assert.equal(ph.getAttribute('data-connector-tight'), null, 'blocked horizontal tight pill clears upper card by dropping tight upward lift');
+  assert.equal(parseFloat(ph.style.top), 324, 'blocked horizontal tight pill shifts below midpoint (300 + 24)');
+  ctrl.dispose();
 });

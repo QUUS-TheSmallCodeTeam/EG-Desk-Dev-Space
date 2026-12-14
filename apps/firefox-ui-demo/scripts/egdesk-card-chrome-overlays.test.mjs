@@ -616,3 +616,27 @@ test('4. Headless Gecko measurement proof: ring thickness (2px), rail width (18p
   assert.notEqual(result.offLegacyChatOutlineColor, 'rgba(0, 0, 0, 0)', 'OFF restores legacy active outline');
   assert.equal(result.offLegacyBarDisplay, 'flex', 'OFF restores legacy zoom-out bar');
 });
+
+test('5. P7FIX (N-1): overlays cardHasVisibleChromeBar matches CardChromeLayer across detail/outline/marker and card states', async () => {
+  const CardChromeLayer = await import('../overlay/resources/EGDeskCardChromeLayer.sys.mjs');
+  const { doc, layer } = createMockDom();
+  const memo = doc.createElement('section');
+  memo.id = 'card-memo-shared';
+  memo.className = 'egd-canvas-card egd-memo-card';
+  const hdr = doc.createElement('div');
+  hdr.className = 'egd-card-header';
+  memo.appendChild(hdr);
+  layer.appendChild(memo);
+
+  for (const [sem, expected] of [['', true], ['detail', true], ['outline', false], ['marker', false]]) {
+    if (sem) memo.setAttribute('data-egd-semantic-level', sem);
+    else memo.removeAttribute('data-egd-semantic-level');
+    assert.equal(ChromeOverlays.cardHasVisibleChromeBar(memo), expected, `overlays sem=${sem || 'none'}`);
+    assert.equal(CardChromeLayer.cardHasVisibleChromeBar(memo), expected, `layer helper sem=${sem || 'none'}`);
+    assert.equal(CardChromeLayer.isCardEligibleForChromeLayer(memo), expected, `layer eligible sem=${sem || 'none'}`);
+  }
+  memo.removeAttribute('data-egd-semantic-level');
+  memo.classList.add('egd-card-collapsed');
+  assert.equal(ChromeOverlays.cardHasVisibleChromeBar(memo), false, 'collapsed hidden in overlays');
+  assert.equal(CardChromeLayer.cardHasVisibleChromeBar(memo), false, 'collapsed hidden in layer');
+});

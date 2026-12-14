@@ -1724,3 +1724,92 @@ test('P1F-a x A11Y (Main, round 20261215): the move grip decorated as a button f
   assert.equal(card.style.top, '150px', 'dragging the decorated grip moves the card');
   ctrl.destroy();
 });
+
+test('16. P7FIX (N-1): memo & all cards follow identical monotonic semantic chrome visibility (detail -> outline -> marker) with zero 25% quickbar overlap', () => {
+  const { doc, win, viewport, layer } = createMiniDom();
+  doc.documentElement.classList.add('egd-design-virtual');
+
+  const { card: memo } = makeMockCard(doc, { id: 'card-p7-memo', kind: 'memo', left: 1790, top: 20, width: 240, height: 160, title: '메모 #1' });
+  memo.classList.add('egd-entity-active');
+  const { card: browser } = makeMockCard(doc, { id: 'card-p7-browser', kind: 'browser', left: 60, top: 90, width: 600, height: 420, title: '브라우저' });
+  layer.appendChild(browser);
+  layer.appendChild(memo);
+
+  // Pure function parity across detail / outline / marker (both dataset and attribute paths).
+  for (const card of [memo, browser]) {
+    for (const [sem, expected] of [['', true], ['detail', true], ['outline', false], ['marker', false]]) {
+      if (sem) card.setAttribute('data-egd-semantic-level', sem);
+      else card.removeAttribute('data-egd-semantic-level');
+      assert.equal(CardChromeLayer.isCardSemanticChromeHidden(card), !expected, `${card.id} sem=${sem || 'none'} hidden`);
+      assert.equal(CardChromeLayer.cardHasVisibleChromeBar(card), expected, `${card.id} sem=${sem || 'none'} cardHasVisibleChromeBar`);
+      assert.equal(ChromeOverlays.cardHasVisibleChromeBar(card), expected, `${card.id} sem=${sem || 'none'} overlays parity`);
+      assert.equal(CardChromeLayer.isCardEligibleForChromeLayer(card), expected, `${card.id} sem=${sem || 'none'} eligible`);
+    }
+    card.removeAttribute('data-egd-semantic-level');
+  }
+
+  // Controller sweep simulating memo across 100% -> 50% -> 40% -> 25% through PERF coordinated single-rAF read/write:
+  // chrome visibility must transition monotonically (true -> true -> false -> false), never reappearing at 25% marker.
+  const state = { zoom: 1, pan: { x: 0, y: 0 }, activeEntityId: 'card-p7-memo', cardFullscreen: null, surface: {} };
+  const ctrl = CardChromeLayer.createCardChromeLayerController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    state,
+    getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+    initialEnabled: true,
+  });
+  const overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    chromeLayerHost: ctrl.host,
+    state,
+    getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+    initialEnabled: true,
+  });
+  overlays.setFrameCoordinator?.(ctrl);
+  ctrl.setSyncPartner?.(overlays);
+
+  const steps = [
+    { z: 1.0, sem: 'detail', expectBar: true, expectDensity: 'compact' },
+    { z: 0.5, sem: 'detail', expectBar: true, expectDensity: 'tight' },
+    { z: 0.4, sem: 'outline', expectBar: false, expectDensity: null },
+    { z: 0.25, sem: 'marker', expectBar: false, expectDensity: null },
+  ];
+  const seenVisible = [];
+  for (const step of steps) {
+    state.zoom = step.z;
+    state.pan = { x: 640 - (1790 + 120) * step.z, y: 360 - (20 + 80) * step.z };
+    memo.setAttribute('data-egd-semantic-level', step.sem);
+    ctrl.syncNow();
+    const item = ctrl.getItemForCard('card-p7-memo');
+    const barVisible = Boolean(item && !item.hidden);
+    seenVisible.push(barVisible);
+    assert.equal(barVisible, step.expectBar, `zoom ${step.z} (${step.sem}): chrome bar visibility`);
+    if (step.expectDensity) {
+      assert.equal(item.getAttribute('data-chrome-density'), step.expectDensity, `zoom ${step.z}: density`);
+    }
+    const ring = overlays.getRingForCard('card-p7-memo');
+    assert.ok(ring, `zoom ${step.z}: selection ring stays mounted`);
+    assert.equal(ring.getAttribute('data-has-chrome-bar'), step.expectBar ? '1' : '0', `zoom ${step.z}: overlays agrees with chrome layer`);
+    assert.equal(overlays.quickbar.hidden, false, `zoom ${step.z}: quickbar visible for active memo`);
+    if (step.expectBar) {
+      const cardTop = state.pan.y + 20 * step.z;
+      const barTop = cardTop - CardChromeLayer.CARD_CHROME_BAR_HEIGHT_PX;
+      const qbTop = parseFloat(overlays.quickbar.style.top);
+      assert.ok(qbTop + ChromeOverlays.CARD_CHROME_QUICKBAR_HEIGHT_PX <= barTop + 0.5, `zoom ${step.z}: quickbar clears chrome bar`);
+    }
+  }
+  assert.deepEqual(seenVisible, [true, true, false, false], 'monotonic visibility across 100 -> 50 -> 40 -> 25%');
+
+  // Negative control: disabling chrome layer hides both layer & overlays cleanly.
+  ctrl.setEnabled(false);
+  overlays.setEnabled(false);
+  assert.equal(ctrl.getEntryCount(), 0);
+  assert.equal(overlays.quickbar.hidden, true);
+  overlays.destroy();
+  ctrl.destroy();
+});
