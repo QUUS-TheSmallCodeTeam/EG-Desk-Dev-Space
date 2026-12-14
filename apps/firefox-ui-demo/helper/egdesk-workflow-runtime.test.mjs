@@ -221,7 +221,8 @@ test('the bridge opens the workflow runtime after Chat, mounts its routes behind
   assert.ok(at('let workflow = null') < at('const chat = new CodexChatRuntime({'))
   assert.ok(at('  profiles: profileStore,') > at('const chat = new CodexChatRuntime({'))
   // CU-01/02 also hands chat events to the host-activity timeline (computer.used).
-  at('  emit: event => { broadcast(event, 2); workflow?.onChatEvent(event); hostControl.onChatEvent(event) },')
+  // P6c (round 20261215) appended recordingTimeline?.onChatEvent?.(event) to the same line; the workflow and host-activity hand-offs are unchanged.
+  at('  emit: event => { broadcast(event, 2); workflow?.onChatEvent(event); hostControl.onChatEvent(event); recordingTimeline?.onChatEvent?.(event) },')
   const open = at('workflow = await openWorkflowRuntime({')
   at("import { createChatEngineAuth } from './codex-bridge-engine-auth.mjs'")
   const auth = at('const ensureChatAuth = createChatEngineAuth({ chat, refreshCodexAccount: refreshAccountState, getCodexAuth: () => authState })')
@@ -235,7 +236,8 @@ test('the bridge opens the workflow runtime after Chat, mounts its routes behind
   // (a pass-through wrapper that is inert unless EGDESK_TERMINAL_JUDGE is set), which wraps exactly that run watch.
   const stateWatch = at('const terminalStateWatch = createTerminalStateWatch({ runWatch: terminalRunWatch, flag: () => process.env.EGDESK_TERMINAL_JUDGE,')
   assert.ok(runWatch < stateWatch)
-  assert.ok(stateWatch < at('const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt) }, runWatch: terminalStateWatch })'))
+  // P6c (round 20261215) added recordingTimeline?.onTerminalExit?.(receipt) and the recordingTimeline.wrapTerminalRunWatch(...) wrapper (identity when the timeline is off); the registry still publishes to the workflow bus and wraps the same state watch.
+  assert.ok(stateWatch < at('const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt); recordingTimeline?.onTerminalExit?.(receipt) }, runWatch: recordingTimeline ? recordingTimeline.wrapTerminalRunWatch(terminalStateWatch) : terminalStateWatch })'))
   const update = source.slice(at('function updateAuthState(patch, { broadcastStatus = true } = {}) {'), at('function authStatusTextFor(snapshot) {'))
   assert.match(update, /workflow\?\.observeAuth\(\{ signedIn: authState\.isLoggedIn === true, accountKey: modelAccountKey\(authState\) \}\)\n {2}engineStatus\.check\(\)\n\}/)
   const mount = at('if (await workflow.handle(req, res, url)) return')
