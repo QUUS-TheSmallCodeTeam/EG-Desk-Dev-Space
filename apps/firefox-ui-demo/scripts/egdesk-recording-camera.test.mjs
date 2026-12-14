@@ -207,7 +207,7 @@ test('recording started -> shows circular HUD video; stopped -> hides and stops 
   // P6a가 발행하는 CustomEvent('egdesk-recording-state') 시뮬레이션
   win.dispatchEvent({
     type: RECORDING_STATE_EVENT,
-    detail: { state: 'started', id: 'rec-20261215-abc123', startedAtMs: 1700000000000, dir: '/tmp/rec' },
+    detail: { state: 'started', userInitiated: true, id: 'rec-20261215-abc123', startedAtMs: 1700000000000, dir: '/tmp/rec' },
   });
   await new Promise(r => setImmediate(r));
 
@@ -226,6 +226,7 @@ test('recording started -> shows circular HUD video; stopped -> hides and stops 
   await ctrl.onBridgeEvent({
     type: 'recording',
     state: 'started',
+    userInitiated: true,
     id: 'rec-20261215-abc123',
     startedAtMs: 1700000000000,
     dir: '/tmp/rec',
@@ -257,7 +258,7 @@ test('camera denied or unavailable -> quietly hidden and records status without 
   const env1 = createEnv({ getUserMedia: async () => { throw deniedErr; } });
   const ctrl1 = createRecordingCameraController({ window: env1.win, document: env1.doc, prefs: env1.prefs });
 
-  const status1 = await ctrl1.handleRecordingState({ state: 'started', id: 'rec-denied-1', startedAtMs: 1, dir: '/tmp' });
+  const status1 = await ctrl1.handleRecordingState({ state: 'started', userInitiated: true, id: 'rec-denied-1', startedAtMs: 1, dir: '/tmp' });
   assert.equal(status1.state, RECORDING_CAMERA_STATES.UNAVAILABLE);
   assert.equal(status1.visible, false);
   assert.equal(status1.reason, 'permission-denied');
@@ -269,7 +270,7 @@ test('camera denied or unavailable -> quietly hidden and records status without 
   // navigator.mediaDevices가 없는 환경
   const env2 = createEnv({ getUserMedia: null });
   const ctrl2 = createRecordingCameraController({ window: env2.win, document: env2.doc, prefs: env2.prefs });
-  const status2 = await ctrl2.onBridgeEvent({ type: 'recording', state: 'started', id: 'rec-nomd-1' });
+  const status2 = await ctrl2.onBridgeEvent({ type: 'recording', state: 'started', userInitiated: true, id: 'rec-nomd-1' });
   assert.equal(status2.state, RECORDING_CAMERA_STATES.UNAVAILABLE);
   assert.equal(status2.reason, 'media-unavailable');
   assert.equal(ctrl2.element.hidden, true);
@@ -285,7 +286,7 @@ test('race safety: stop arriving before getUserMedia resolves stops late tracks 
   });
   const ctrl = createRecordingCameraController({ window: win, document: doc, prefs });
 
-  const startPromise = ctrl.handleRecordingState({ state: 'started', id: 'rec-race-1' });
+  const startPromise = ctrl.handleRecordingState({ state: 'started', userInitiated: true, id: 'rec-race-1' });
   assert.equal(ctrl.getStatus().state, RECORDING_CAMERA_STATES.STARTING);
 
   await ctrl.handleRecordingState({ state: 'stopped', id: 'rec-race-1' });
@@ -316,7 +317,7 @@ test('setting disables camera before or during recording and persists pref', asy
   assert.equal(ctrl.isEnabled(), false);
 
   // 설정 꺼짐 상태에서 녹화 시작 -> getUserMedia 호출 없음
-  const st = await ctrl.handleRecordingState({ state: 'started', id: 'rec-off-1' });
+  const st = await ctrl.handleRecordingState({ state: 'started', userInitiated: true, id: 'rec-off-1' });
   assert.equal(calls, 0);
   assert.equal(st.state, RECORDING_CAMERA_STATES.DISABLED);
   assert.equal(ctrl.element.hidden, true);
@@ -328,13 +329,15 @@ test('setting disables camera before or during recording and persists pref', asy
   assert.equal(ctrl.element.hidden, false);
   assert.equal(prefs.getBoolPref(RECORDING_CAMERA_PREF, false), true);
 
-  // 닫기(카메라 끄기) 버튼 클릭 -> 트랙 stop + 숨김 + 설정 꺼짐 저장
+  // 닫기(카메라 끄기) 버튼 클릭 -> 트랙 stop + 숨김. round 20261215 P6S-a: 이번 녹화 세션에서만 끄고 설정은 그대로(다시 켜는 화면이 없으므로)
   ctrl.hideButton.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
   await new Promise(r => setImmediate(r));
   assert.equal(lastTrack.stoppedCount, 1);
   assert.equal(ctrl.element.hidden, true);
-  assert.equal(ctrl.isEnabled(), false);
-  assert.equal(prefs.getBoolPref(RECORDING_CAMERA_PREF, true), false);
+  assert.equal(ctrl.isEnabled(), true);
+  assert.equal(prefs.getBoolPref(RECORDING_CAMERA_PREF, false), true);
+  assert.equal(ctrl.getStatus().state, RECORDING_CAMERA_STATES.DISABLED);
+  assert.equal(ctrl.getStatus().reason, 'hidden-for-session');
 
   ctrl.dispose();
 });
@@ -345,7 +348,7 @@ test('unexpected track ended event quietly hides camera and records track-ended'
     getUserMedia: async () => createFakeStream([track]),
   });
   const ctrl = createRecordingCameraController({ window: win, document: doc, prefs });
-  await ctrl.handleRecordingState({ state: 'started', id: 'rec-end-1' });
+  await ctrl.handleRecordingState({ state: 'started', userInitiated: true, id: 'rec-end-1' });
   assert.equal(ctrl.getStatus().state, RECORDING_CAMERA_STATES.ACTIVE);
 
   track.dispatchEvent({ type: 'ended' });
@@ -359,7 +362,7 @@ test('unexpected track ended event quietly hides camera and records track-ended'
 test('dragging moves circular HUD inside clamped viewport bounds and resetPosition restores bottom-right', async () => {
   const { win, doc, prefs } = createEnv();
   const ctrl = createRecordingCameraController({ window: win, document: doc, prefs });
-  await ctrl.handleRecordingState({ state: 'started', id: 'rec-drag-1' });
+  await ctrl.handleRecordingState({ state: 'started', userInitiated: true, id: 'rec-drag-1' });
 
   assert.deepEqual(ctrl.getStatus().position, { anchor: 'bottom-right' });
 

@@ -2361,7 +2361,7 @@ async function shutdown() {
   if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
   if (typeof loginPollTimer !== 'undefined' && loginPollTimer) { clearInterval(loginPollTimer); loginPollTimer = null }
   if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
-  try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
+  try { await screenRecording.closing() } catch {} // a running recording is told to stop and finish its file; round 20261215 P6S-a: awaited (capped) so the 'stopped' event and the sidecar end go out before the connections close
   try { await recordingTimeline?.closing?.() } catch {}
   boardAgentAsk.close()
   try { terminalRegistry.requestStopAll() } catch {}

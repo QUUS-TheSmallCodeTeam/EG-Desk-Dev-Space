@@ -23,8 +23,13 @@ func fail(_ reason: String, _ detail: String = "", code: Int32 = 1) -> Never {
 }
 
 var pidArg: Int32 = 0, outPath = "", fps = 5, maxSec = 0, scale = 1.0
-// 임시 이름: 마이크 캡처 옵션(--no-mic / --mic on|off, 환경변수 EGDESK_RECORDING_MIC=off)
-var micEnabled = ProcessInfo.processInfo.environment["EGDESK_RECORDING_MIC"]?.lowercased() != "off"
+// 임시 이름: 마이크 캡처 옵션(--no-mic / --mic on|off, 환경변수 EGDESK_RECORDING_MIC=on)
+// Round 20261215 P6S-a (R1 B1): the microphone is OFF by default. Only EGDESK_RECORDING_MIC=on or --mic on turns it on;
+// the launcher passes --mic on only for a recording a person started with the record button (userInitiated === true).
+var micEnabled = ProcessInfo.processInfo.environment["EGDESK_RECORDING_MIC"]?.lowercased() == "on"
+// 임시 이름: --hold-until-mask <ms> (round 20261215 P6S-a / R2-M1). Until the first mask line arrives on stdin, or this many ms after
+// the tool started, every frame is covered whole, so no frame is written before the window's first mask. 0 (default) keeps the old behaviour.
+var holdUntilMaskMs = 0
 do {
     var i = 1; let a = CommandLine.arguments
     while i < a.count {
@@ -41,6 +46,7 @@ do {
         case "--fps": fps = Int(v ?? "") ?? 0
         case "--max-sec": maxSec = Int(v ?? "") ?? -1
         case "--scale": scale = Double(v ?? "") ?? 0
+        case "--hold-until-mask": holdUntilMaskMs = Int(v ?? "") ?? -1
         case "--mic":
             switch (v ?? "").lowercased() {
             case "on", "true", "1": micEnabled = true
@@ -51,8 +57,8 @@ do {
         }
         i += 2
     }
-    if pidArg <= 1 || outPath.isEmpty || fps < 1 || fps > 30 || maxSec < 0 || scale < 0.1 || scale > 2 {
-        fail("usage", "--pid <pid> --out <file.mp4> [--fps 1-30] [--max-sec N] [--scale 0.1-2] [--mic on|off] [--no-mic]", code: 2)
+    if pidArg <= 1 || outPath.isEmpty || fps < 1 || fps > 30 || maxSec < 0 || scale < 0.1 || scale > 2 || holdUntilMaskMs < 0 || holdUntilMaskMs > 60000 {
+        fail("usage", "--pid <pid> --out <file.mp4> [--fps 1-30] [--max-sec N] [--scale 0.1-2] [--mic on|off] [--no-mic] [--hold-until-mask 0-60000]", code: 2)
     }
 }
 
@@ -79,6 +85,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     var recent: [String] = []   // last frames (pts ms since segment start, delta ms, content rect, scale): kept with a failure so its cause can be read
     let lock = NSLock()
     var boxes: [Box] = []; var rev = 0
+    var maskSeen = false   // 임시 이름 (R2-M1): a mask line has arrived on stdin
     var frames = 0, masked = 0, audioSamples = 0, windowIds: [CGWindowID] = [], stopping = false
     var firstFrameAt: Date?
     let startedAt = Date()
@@ -99,7 +106,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         return (d, mine.filter { !$0.frame.intersection(d.frame).isNull })
     }
 
-    // 임시 이름: AVFoundation 마이크 캡처 준비 (권한 거부·장치 없음 시 영상 녹화만 조용히 계속 진행)
+    // 임시 이름: AVFoundation 마이크 캡처 준비 (권한 미결정·거부·장치 없음 시 영상만 녹화하고 그 사실을 audio 이벤트와 started.mic 로 알림)
+    // Round 20261215 P6S-a (R1 B1): this tool never asks macOS for microphone permission. It only reads the current
+    // authorization status; not-determined, denied or restricted all mean "record without the microphone".
     func setupMicrophone() async {
         guard micEnabled else {
             micActive = false
@@ -107,21 +116,23 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
             return
         }
         let auth = AVCaptureDevice.authorizationStatus(for: .audio)
-        let granted: Bool
         switch auth {
         case .authorized:
-            granted = true
+            break
         case .notDetermined:
-            granted = await AVCaptureDevice.requestAccess(for: .audio)
+            micActive = false
+            micReason = "microphone-permission-not-determined"
+            emit(["event": "audio", "state": "unavailable", "reason": micReason, "detail": "recording without the microphone: microphone permission was never granted"])
+            return
         case .denied, .restricted:
-            granted = false
-        @unknown default:
-            granted = false
-        }
-        guard granted else {
             micActive = false
             micReason = "microphone-permission-denied"
-            emit(["event": "audio", "state": "unavailable", "reason": micReason])
+            emit(["event": "audio", "state": "unavailable", "reason": micReason, "detail": "recording without the microphone: microphone permission is denied"])
+            return
+        @unknown default:
+            micActive = false
+            micReason = "microphone-permission-unknown"
+            emit(["event": "audio", "state": "unavailable", "reason": micReason, "detail": "recording without the microphone: microphone permission status is unknown"])
             return
         }
         guard let device = AVCaptureDevice.default(for: .audio) else {
@@ -306,13 +317,15 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         if f == 0 && !stopping { await finish(error: "no-frames", detail: "no frame within 6 s (permission denied, or the process windows are not drawn)") }
     }
 
-    func setMask(_ list: [Box], rev r: Int) { lock.lock(); boxes = list; rev = r; lock.unlock(); emit(["event": "mask", "rev": r, "boxes": list.count]) }
+    func setMask(_ list: [Box], rev r: Int) { lock.lock(); boxes = list; rev = r; maskSeen = true; lock.unlock(); emit(["event": "mask", "rev": r, "boxes": list.count]) }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sb.isValid, !stopping else { return }
         guard let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = arr.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let pb = CMSampleBufferGetImageBuffer(sb) else { return }
-        lock.lock(); let list = boxes; lock.unlock()
+        lock.lock(); var list = boxes; let held = holdUntilMaskMs > 0 && !maskSeen && Date().timeIntervalSince(startedAt) * 1000 < Double(holdUntilMaskMs); lock.unlock()
+        // R2-M1: no first mask yet: cover the whole frame (one box larger than any display; it is clipped to the buffer below)
+        if held { list = [Box(x: 0, y: 0, w: 1_000_000, h: 1_000_000)] }
         if !list.isEmpty {
             CVPixelBufferLockBaseAddress(pb, [])
             if let base = CVPixelBufferGetBaseAddress(pb) {

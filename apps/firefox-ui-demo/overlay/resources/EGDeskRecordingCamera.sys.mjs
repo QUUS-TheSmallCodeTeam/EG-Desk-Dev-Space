@@ -16,7 +16,30 @@ export const RECORDING_CAMERA_DEFAULTS = Object.freeze({
   size: 148,
   margin: 24,
   topSafeInset: 64,
+  // 임시 이름: 기본 위치의 아래쪽 여백(CSS px). 하단 오른쪽 컨트롤과 겹치지 않는 값으로 둔다.
+  bottomInset: 24,
 });
+
+// 임시 이름: 녹화 세션 이벤트 상태 약속(P6S-a·P6S-b 공통, round 20261215).
+// 보내는 쪽(P6a)은 'started' / 'stopped' 두 값만 보낸다. 시작 이벤트에는 userInitiated: true|false 를 싣는다
+// (사람이 녹화 버튼을 눌렀을 때만 true). 받는 쪽은 'started' 만 시작으로, 그 밖의 모든 값은 정지로 처리한다.
+export const RECORDING_SESSION_STATES = Object.freeze({
+  STARTED: 'started',
+  STOPPED: 'stopped',
+});
+
+/** 녹화 세션 이벤트(detail 또는 브리지 브로드캐스트)의 상태 값. 필드 이름은 state(P6a 스키마), status 도 받는다. */
+export function recordingSessionStateOf(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  if (detail.state !== undefined) return detail.state;
+  if (detail.status !== undefined) return detail.status;
+  return null;
+}
+
+/** 'started' 만 시작이다. recording, failed, error, cancelled, idle, finished, stopped, 알 수 없는 값은 모두 정지. */
+export function isRecordingSessionStarted(detail) {
+  return recordingSessionStateOf(detail) === RECORDING_SESSION_STATES.STARTED;
+}
 
 // 임시 이름: 카메라 상태 머신 상태값
 export const RECORDING_CAMERA_STATES = Object.freeze({
@@ -141,6 +164,19 @@ export function clampCameraPosition({
   };
 }
 
+// 임시 이름: look(:root.egd-design-virtual) 이 꺼져 있어도 카메라 HUD 가 스타일 없는 원시 video 로 보이지 않도록
+// 모듈이 직접 주는 구조 스타일(위치·크기·원형). 색·그림자 같은 꾸밈은 RECCAM CSS 블록이 맡는다.
+function applyStructuralStyle(node, props) {
+  const style = node?.style;
+  if (!style) return;
+  for (const [k, v] of Object.entries(props)) {
+    try {
+      if (typeof style.setProperty === 'function') style.setProperty(k, v);
+      else style[k.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
+    } catch {}
+  }
+}
+
 function stopStreamTracks(stream) {
   if (!stream || typeof stream.getTracks !== 'function') return 0;
   let stopped = 0;
@@ -171,6 +207,9 @@ export function createRecordingCameraController({
   size = RECORDING_CAMERA_DEFAULTS.size,
   margin = RECORDING_CAMERA_DEFAULTS.margin,
   topSafeInset = RECORDING_CAMERA_DEFAULTS.topSafeInset,
+  // 임시 이름: 시작 이벤트의 userInitiated 를 창 쪽에서 한 번 더 확인하는 함수(녹화 버튼이 실제로 눌린 녹화인지).
+  // 없으면 이벤트의 userInitiated === true 만 본다.
+  confirmUserStart = null,
 } = {}) {
   if (!win || !doc) return null;
 
@@ -200,6 +239,15 @@ export function createRecordingCameraController({
     'data-testid': 'recording-camera-hud',
   });
   container.hidden = true;
+  applyStructuralStyle(container, {
+    position: 'fixed',
+    width: `${size}px`,
+    height: `${size}px`,
+    'border-radius': '50%',
+    overflow: 'hidden',
+    'box-sizing': 'border-box',
+    'z-index': '100150',
+  });
 
   const video = createEl('video', {
     class: 'egd-recording-camera-video',
@@ -211,6 +259,15 @@ export function createRecordingCameraController({
   video.autoplay = true;
   video.muted = true;
   video.playsInline = true;
+  applyStructuralStyle(video, {
+    display: 'block',
+    width: '100%',
+    height: '100%',
+    'object-fit': 'cover',
+    'border-radius': '50%',
+    transform: 'scaleX(-1)',
+    'pointer-events': 'none',
+  });
 
   const hideButton = createEl('button', {
     type: 'button',
@@ -219,6 +276,7 @@ export function createRecordingCameraController({
     'aria-label': '카메라 끄기',
   });
   hideButton.textContent = '×';
+  applyStructuralStyle(hideButton, { position: 'absolute', top: '10px', right: '10px' });
 
   container.appendChild?.(video);
   container.appendChild?.(hideButton);
@@ -235,9 +293,23 @@ export function createRecordingCameraController({
   let errorName = null;
   let errorMessage = null;
   let updatedAt = now();
-  let customPosition = null; // null이면 기본 오른쪽 아래 고정
+  let customPosition = null; // null이면 기본 위치(오른쪽 아래, 녹화 버튼·하단 컨트롤과 겹치지 않는 자리)
   let dragState = null;
   let disposed = false;
+  // 임시 이름: 이번 녹화가 사람이 녹화 버튼으로 시작한 녹화인지(카메라는 이때만 켠다)
+  let userSession = false;
+  // 임시 이름: × 로 이번 녹화 세션에서만 카메라를 끈 상태(설정은 그대로, 다음 세션에서 다시 보인다)
+  let hiddenForSession = false;
+
+  const applyDefaultPosition = () => {
+    if (!container.style) return;
+    container.style.left = '';
+    container.style.top = '';
+    applyStructuralStyle(container, {
+      right: `${margin}px`,
+      bottom: `${RECORDING_CAMERA_DEFAULTS.bottomInset ?? margin}px`,
+    });
+  };
 
   const emitStatus = () => {
     updatedAt = now();
@@ -266,16 +338,15 @@ export function createRecordingCameraController({
     errorMessage,
     trackCount: activeStream && typeof activeStream.getTracks === 'function' ? activeStream.getTracks().length : 0,
     position: customPosition ? { ...customPosition } : { anchor: 'bottom-right' },
+    userInitiated: userSession,
+    hiddenForSession,
     updatedAt,
   });
 
   const applyCustomPosition = (pos) => {
     if (!container.style) return;
     if (!pos) {
-      container.style.left = '';
-      container.style.top = '';
-      container.style.right = '';
-      container.style.bottom = '';
+      applyDefaultPosition();
       return;
     }
     const clamped = clampCameraPosition({
@@ -322,6 +393,27 @@ export function createRecordingCameraController({
 
   const startCamera = async () => {
     if (disposed || !recording) return getStatus();
+    if (!userSession) {
+      // 브리지 recording.command start·에이전트·로컬 HTTP 로 시작한 녹화: 카메라를 켜지 않는다
+      sessionSeq += 1;
+      detachAndStopStream();
+      state = RECORDING_CAMERA_STATES.DISABLED;
+      reason = 'not-user-initiated';
+      errorName = null;
+      errorMessage = null;
+      emitStatus();
+      return getStatus();
+    }
+    if (hiddenForSession) {
+      sessionSeq += 1;
+      detachAndStopStream();
+      state = RECORDING_CAMERA_STATES.DISABLED;
+      reason = 'hidden-for-session';
+      errorName = null;
+      errorMessage = null;
+      emitStatus();
+      return getStatus();
+    }
     if (!enabled) {
       detachAndStopStream();
       state = RECORDING_CAMERA_STATES.DISABLED;
@@ -371,7 +463,7 @@ export function createRecordingCameraController({
     }
 
     // 녹화가 이미 멈췄거나 설정이 꺼졌거나 새 세션이 시작된 뒤 늦게 도착한 스트림은 즉시 해제
-    if (disposed || mySeq !== sessionSeq || !recording || !enabled) {
+    if (disposed || mySeq !== sessionSeq || !recording || !enabled || !userSession || hiddenForSession) {
       stopStreamTracks(stream);
       return getStatus();
     }
@@ -429,34 +521,62 @@ export function createRecordingCameraController({
     return getStatus();
   };
 
-  const stopCamera = () => {
+  const stopCamera = (why = null) => {
     sessionSeq += 1;
     recording = false;
     recordingId = null;
+    userSession = false;
+    hiddenForSession = false;
     detachAndStopStream();
     state = RECORDING_CAMERA_STATES.IDLE;
-    reason = null;
+    reason = why;
     errorName = null;
     errorMessage = null;
     emitStatus();
     return getStatus();
   };
 
+  const confirmsUserStart = (detail) => {
+    if (detail.userInitiated !== true) return false;
+    if (typeof confirmUserStart !== 'function') return true;
+    try { return confirmUserStart(detail) === true; } catch { return false; }
+  };
+
   const handleRecordingState = (detail) => {
     if (disposed || !detail || typeof detail !== 'object') return Promise.resolve(getStatus());
-    const nextState = String(detail.state || '').trim().toLowerCase();
     const id = detail.id != null ? String(detail.id) : null;
 
-    if (nextState === 'started') {
-      // 동일 녹화 ID에 대한 중복 이벤트(브리지 브로드캐스트 + CustomEvent 동시 발행 등)는 멱등 처리
-      if (recording && id && recordingId === id && (state === RECORDING_CAMERA_STATES.ACTIVE || state === RECORDING_CAMERA_STATES.STARTING)) {
-        return Promise.resolve(getStatus());
+    if (isRecordingSessionStarted(detail)) {
+      const userStarted = confirmsUserStart(detail);
+      const sameSession = recording && recordingId === id;
+      if (!userStarted) {
+        // 사람이 시작하지 않은 녹화(또는 같은 세션에 대한 userInitiated false 신호): 즉시 끄고 장치 트랙 정지
+        recording = true;
+        recordingId = id;
+        userSession = false;
+        if (!sameSession) hiddenForSession = false;
+        return startCamera();
+      }
+      if (sameSession && userSession) {
+        // 동일 녹화 ID에 대한 중복 이벤트(브리지 브로드캐스트 + CustomEvent 동시 발행 등)는 멱등 처리.
+        // 'unavailable' 이 된 세션, × 로 이번 세션에서 끈 카메라는 같은 started 가 다시 와도 getUserMedia 를 다시 부르지 않는다.
+        if (state === RECORDING_CAMERA_STATES.ACTIVE
+          || state === RECORDING_CAMERA_STATES.STARTING
+          || state === RECORDING_CAMERA_STATES.UNAVAILABLE
+          || hiddenForSession) {
+          return Promise.resolve(getStatus());
+        }
+      }
+      if (recording && !sameSession) {
+        // 정지 신호를 놓친 이전 녹화의 카메라는 먼저 끈다
+        stopCamera();
       }
       // 새 녹화가 시작되면 설정을 최신 pref와 동기화(prefs가 있을 때)
       if (prefs) enabled = readRecordingCameraEnabled(prefs);
       const eventAllowsCamera = detail.camera !== false;
       recording = true;
       recordingId = id;
+      userSession = true;
       if (!eventAllowsCamera) {
         sessionSeq += 1;
         detachAndStopStream();
@@ -470,14 +590,37 @@ export function createRecordingCameraController({
       return startCamera();
     }
 
-    if (nextState === 'stopped') {
-      if (id && recordingId && id !== recordingId) {
-        return Promise.resolve(getStatus());
-      }
-      return Promise.resolve(stopCamera());
-    }
+    // 'started' 가 아닌 모든 값(stopped, recording, failed, error, cancelled, idle, finished, 알 수 없는 값, 값 없음)은 정지.
+    // 다른 녹화 ID 의 정지 신호여도 카메라는 끄는 쪽으로 처리한다(꺼지는 쪽이 안전).
+    // 이미 꺼진 상태(녹화·스트림 없음)에서 온 정지는 상태 사유(예: bridge-disconnected)를 지우지 않는다.
+    if (!recording && !activeStream && state === RECORDING_CAMERA_STATES.IDLE) return Promise.resolve(getStatus());
+    return Promise.resolve(stopCamera());
+  };
 
-    return Promise.resolve(getStatus());
+  // 임시 이름: 브리지 연결이 끊기면 정지 이벤트를 놓칠 수 있으므로 카메라를 끈다
+  const onBridgeDisconnected = () => {
+    if (disposed) return getStatus();
+    if (!recording && !activeStream && state === RECORDING_CAMERA_STATES.IDLE) return getStatus();
+    return stopCamera('bridge-disconnected');
+  };
+
+  // 임시 이름: × — 이번 녹화 세션에서만 카메라를 끈다(설정은 바꾸지 않고, 다음 녹화에서 다시 보인다)
+  const hideForSession = () => {
+    if (disposed) return getStatus();
+    sessionSeq += 1;
+    detachAndStopStream();
+    if (recording) {
+      hiddenForSession = true;
+      state = RECORDING_CAMERA_STATES.DISABLED;
+      reason = 'hidden-for-session';
+    } else {
+      state = RECORDING_CAMERA_STATES.IDLE;
+      reason = null;
+    }
+    errorName = null;
+    errorMessage = null;
+    emitStatus();
+    return getStatus();
   };
 
   const onBridgeEvent = (event) => {
@@ -501,6 +644,8 @@ export function createRecordingCameraController({
       return Promise.resolve(getStatus());
     }
     if (recording) {
+      // 명시적으로 다시 켜면 × 로 이번 세션에서 끈 상태도 푼다(사람이 시작한 녹화에서만 켜진다)
+      hiddenForSession = false;
       return startCamera();
     }
     emitStatus();
@@ -565,7 +710,8 @@ export function createRecordingCameraController({
   const onHideClick = (ev) => {
     ev?.preventDefault?.();
     ev?.stopPropagation?.();
-    void setEnabled(false, { persist: true });
+    // round 20261215 P6S-a: 설정을 영구히 끄지 않는다(다시 켜는 화면이 없음). 이번 녹화 세션에서만 끈다.
+    hideForSession();
   };
 
   const onCustomRecordingEvent = (ev) => {
@@ -585,6 +731,7 @@ export function createRecordingCameraController({
   win.addEventListener?.(RECORDING_STATE_EVENT, onCustomRecordingEvent);
   win.addEventListener?.('resize', onResize);
   win.addEventListener?.('unload', onUnload, { once: true });
+  win.addEventListener?.('pagehide', onUnload, { once: true });
 
   const dispose = () => {
     if (disposed) return;
@@ -600,9 +747,11 @@ export function createRecordingCameraController({
     win.removeEventListener?.(RECORDING_STATE_EVENT, onCustomRecordingEvent);
     win.removeEventListener?.('resize', onResize);
     win.removeEventListener?.('unload', onUnload);
+    win.removeEventListener?.('pagehide', onUnload);
     container.remove?.();
   };
 
+  applyDefaultPosition();
   emitStatus();
 
   return Object.freeze({
@@ -611,6 +760,8 @@ export function createRecordingCameraController({
     hideButton,
     handleRecordingState,
     onBridgeEvent,
+    onBridgeDisconnected,
+    hideForSession,
     setEnabled,
     isEnabled: () => enabled,
     getStatus,

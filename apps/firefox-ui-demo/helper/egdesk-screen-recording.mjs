@@ -28,14 +28,23 @@ export const SCREEN_RECORDING_HTTP = Object.freeze({
   base: '/v1/recording', startAckMs: 10_000, stopAckMs: 20_000, bodyBytes: 16_384, graceMs: 30_000,
   ffprobe: '/opt/homebrew/bin/ffprobe', ffprobeTimeoutMs: 60_000,
 })
-const START_KEYS = new Set(['label', 'fps', 'scale', 'timesliceMs', 'maxMs', 'source'])
+// Round 20261215 P6S-a / R2-H3 (임시 이름: initiator, nonce): the record button sends initiator 'user' with a one-time value made in the
+// Firefox chrome. The bridge never trusts the claim alone: the Desk window reports the value of its own pending button press in its
+// 'located' (or 'started') report, and only a match makes the recording user-started. Anything else still records, without camera/mic.
+const START_KEYS = new Set(['label', 'fps', 'scale', 'timesliceMs', 'maxMs', 'source', 'initiator', 'nonce'])
+const INITIATORS = new Set(['user', 'agent', 'http'])
+const NONCE = /^[A-Za-z0-9_-]{16,128}$/
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const WINDOW_CAPTURE = Object.freeze({ recorder: process.env.EGDESK_SCREEN_RECORDER_BIN || path.join(HERE, '..', '.tmp', 'bin', 'egdesk-screen-recorder'), defaultFps: 5, maxFps: 30, minScale: 0.1, maxScale: 2, startupMs: 12000, quitMs: 10000, intMs: 4000 })
 export const DEFAULT_SOURCE = 'egdesk-windows'
 const LABEL = /^[\p{L}\p{N} ._:/#()+-]{0,120}$/u
 const FALLBACK_COVER_PT = 32768 // 임시 이름 (Lane P6a)
 
-/** Shared recording session broadcast payload (Lane P6a; P6b camera & P6c step log attach to this). */
+// 임시 이름 (R2-L3): buildRecordingSessionEvent, the emitSessionEvent option and the 'recording' session event shape are temporary names.
+/** Shared recording session broadcast payload (Lane P6a; P6b camera & P6c step log attach to this).
+ *  Round 20261215 P6S-a (temporary contract shared with P6S-b): state is only 'started' or 'stopped'; a 'started' event carries
+ *  userInitiated: true only for a recording a person started with the record button (initiator 'user' with a one-time value that the
+ *  Desk window's own report of its pending press matches); a 'stopped' event of a failed recording adds saved: false and a reason. */
 export function buildRecordingSessionEvent(state, rec, dir) {
   return {
     type: 'recording',
@@ -43,8 +52,22 @@ export function buildRecordingSessionEvent(state, rec, dir) {
     id: rec.id,
     startedAtMs: Math.trunc(rec.startedMs),
     dir,
+    ...(state === 'started' ? { userInitiated: rec.userInitiated === true } : {}),
+    // Round 20261215 P6S-a (임시 이름: saved / reason): a stop of a recording that failed (recorder exited, killed, file check failed)
+    // says so, so the window never announces a saved file that does not exist. A saved stop keeps the old shape.
+    ...(state === 'stopped' && rec.state === 'failed' ? { saved: false, reason: String(rec.error || 'failed').split(':')[0].slice(0, 60) } : {}),
   }
 }
+
+/** Recorder tool arguments. The microphone is passed explicitly: '--mic on' only for a user-started recording, otherwise '--mic off'
+ *  (so an EGDESK_RECORDING_MIC environment value can never turn it on for an agent- or HTTP-started recording). Temporary name. */
+export function recorderArgs({ pid, file, fps, maxMs, scale, userInitiated, holdUntilMaskMs = 0 }) {
+  return ['--pid', String(pid), '--out', file, '--fps', String(fps), '--max-sec', String(Math.ceil(maxMs / 1000)), '--scale', String(scale), '--mic', userInitiated === true ? 'on' : 'off',
+    // Round 20261215 P6S-a / R2-M1 (임시 이름: --hold-until-mask): with an initial mask to send, the tool covers whole frames until the first mask line (or this many ms)
+    ...(Number.isInteger(holdUntilMaskMs) && holdUntilMaskMs > 0 ? ['--hold-until-mask', String(holdUntilMaskMs)] : [])]
+}
+/** 임시 이름 (round 20261215 P6S-a / R2-M1): longest time the tool covers whole frames while it waits for the first mask line. */
+export const MASK_HOLD_MS = 3000
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -133,7 +156,7 @@ function execFileJson(bin, args, timeout) {
  * createScreenRecordingService({ enabled, broadcast, dataDir, now?, verify?, setTimer?, clearTimer?, pid? })
  * -> { start(options), stop(), report(body), snapshot(), handle(req, res, url) }
  */
-export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs } = {}) {
+export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */ } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
@@ -144,11 +167,20 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     rec.waiters[key] = value => { clearTimer(timer); rec.waiters[key] = null; resolve(value) }
   })
   const publicOf = rec => rec && ({ id: rec.id, label: rec.label, state: rec.state, requestedAt: rec.requestedAt, ...(Number.isFinite(rec.startedMs) ? { startedAtMs: Math.trunc(rec.startedMs) } : {}), file: path.join(dir, rec.fileName || `${rec.id}.webm`), source: rec.source, sidecar: path.join(dir, `${rec.id}.json`),
-    ...(rec.info ? { window: rec.info } : {}), ...(rec.verification ? { verification: rec.verification } : {}), ...(rec.error ? { error: rec.error } : {}) })
+    ...(rec.info ? { window: rec.info } : {}), ...(rec.verification ? { verification: rec.verification } : {}), ...(rec.error ? { error: rec.error } : {}),
+    initiator: rec.initiator ?? 'http', userInitiated: rec.userInitiated === true, ...(rec.mic ? { mic: rec.mic } : {}) })
   const command = (rec, name, extra = {}) => broadcast({ type: 'recording.command', v: 1, provider: 'codex', command: name, id: rec.id, ts: now(), ...extra })
   // Lane P6a: emit { type:'recording', state:'started'|'stopped', id, startedAtMs, dir } via emitSessionEvent
   // (wired to broadcast in codex-bridge-server.mjs) so existing recording.command unit tests stay untouched.
-  const emitSession = (rec, state) => {
+  // 임시 이름 (round 20261215 P6S-a / R2-H3): one-time check of the record button's value; the value is dropped after the first check
+  // and never appears in a reply, a session event or the sidecar.
+  const confirmUserStart = (rec, windowNonce) => {
+    const expected = rec.startNonce
+    rec.startNonce = null
+    if (rec.userInitiated === true) return true
+    return rec.initiator === 'user' && typeof expected === 'string' && NONCE.test(expected) && typeof windowNonce === 'string' && windowNonce === expected
+  }
+  const emitSession = (rec, state, extra = null) => {
     if (typeof emitSessionEvent !== 'function' || !rec) return
     if (state === 'started') {
       if (rec.sessionStartedEmitted) return
@@ -160,7 +192,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       return
     }
     if (!Number.isFinite(rec.startedMs)) rec.startedMs = now()
-    try { emitSessionEvent(buildRecordingSessionEvent(state, rec, dir)) } catch {}
+    try { emitSessionEvent({ ...buildRecordingSessionEvent(state, rec, dir), ...(state === 'stopped' && extra ? extra : {}) }) } catch {}
   }
 
   async function start(body = {}) {
@@ -168,7 +200,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const id = `rec-${new Date(now()).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`
     const label = typeof body.label === 'string' ? body.label : ''
     const source = body.source ?? DEFAULT_SOURCE
-    const rec = { id, label, source, fileName: source === 'window' ? `${id}.webm` : `${id}.mp4`, state: 'starting', requestedAt: new Date(now()).toISOString(), info: null, waiters: {}, verification: null, error: null }
+    const rec = { id, label, source, fileName: source === 'window' ? `${id}.webm` : `${id}.mp4`, state: 'starting', requestedAt: new Date(now()).toISOString(), info: null, waiters: {}, verification: null, error: null,
+      initiator: body.initiator === 'user' ? 'user' : (body.initiator ?? 'http'), startNonce: body.initiator === 'user' && typeof body.nonce === 'string' ? body.nonce : null, userInitiated: false }
     current = rec
     if (source === DEFAULT_SOURCE) return startWindows(rec, body)
     const options = {}
@@ -191,7 +224,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     maskNote: rec.maskRevisions?.length ? 'boxes from the window were painted black in the recorder before encoding' : 'no mask: the recorder supports stdin masks but the window-side producer is not connected yet (next job); a sensitive field of EG-Desk itself is visible',
     maskRevision: rec.maskRev ?? 0, maskRevisions: rec.maskRevisions ?? [],
     intervals: (rec.filterLog ?? []).map((e, i, a) => ({ fromMs: e.atMs, toMs: a[i + 1]?.atMs ?? null, windows: e.windows, windowIds: e.windowIds, maskRevision: e.maskRev })),
-    owner: { kind: 'bridge-http', label: rec.label }, runtime: { app: 'EG-Desk', bridgePid: pid, firefoxPid: rec.firefoxPid ?? null }, node: { kind: 'egdesk-owned-windows', surface: 'desk' },
+    owner: { kind: 'bridge-http', label: rec.label }, initiator: rec.initiator ?? 'http', userInitiated: rec.userInitiated === true, /* 임시 이름 (round 20261215 P6S-a / R2-H3) */ runtime: { app: 'EG-Desk', bridgePid: pid, firefoxPid: rec.firefoxPid ?? null }, node: { kind: 'egdesk-owned-windows', surface: 'desk' },
     recorder: rec.recorderInfo ?? null, frames: rec.frames ?? null, ...(rec.source === DEFAULT_SOURCE ? segmentRecord(rec) : {}), fps: rec.fps, maxMs: rec.maxMs,
     startedAt: rec.startedAt ?? null, endedAt: null, stopReason: null, file: rec.fileName, state: rec.state, error: rec.error ?? null, verification: null, ...extra })
   /** Parts of the recording: per-part file, hash, bytes, time range and, for a part that failed, the recorder's real error; gaps between parts are named. */
@@ -208,7 +241,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   /** One JSON line of the recorder's stdout. */
   function onRecorderEvent(rec, e) {
     if (!e || typeof e !== 'object') return
-    if (e.event === 'started') { rec.recorderInfo = { video: e.video ?? null, display: e.display ?? null, fps: e.fps ?? null, scale: e.scale ?? null }; rec.windowIds = Array.isArray(e.windowIds) ? e.windowIds : []; logFilter(rec); rec.waiters.recorder?.({ started: true }) }
+    if (e.event === 'started') { rec.recorderInfo = { video: e.video ?? null, display: e.display ?? null, fps: e.fps ?? null, scale: e.scale ?? null, mic: e.mic && typeof e.mic === 'object' ? { enabled: e.mic.enabled === true, active: e.mic.active === true, reason: String(e.mic.reason ?? '').slice(0, 60) } : null }; if (rec.recorderInfo.mic) rec.mic = rec.recorderInfo.mic; rec.windowIds = Array.isArray(e.windowIds) ? e.windowIds : []; logFilter(rec); rec.waiters.recorder?.({ started: true }) }
+    else if (e.event === 'audio') { rec.mic = { ...(rec.mic || {}), enabled: rec.mic?.enabled ?? rec.userInitiated === true, active: e.state === 'active', reason: String(e.reason ?? (e.state === 'active' ? 'active' : 'unavailable')).slice(0, 60) } }
     else if (e.event === 'windows') { rec.windowIds = Array.isArray(e.windowIds) ? e.windowIds : []; logFilter(rec) }
     else if (e.event === 'segment') { (rec.segments ||= []).push({ index: e.index, file: path.basename(String(e.file || '')), reason: String(e.reason || '').slice(0, 40), width: e.width ?? null, height: e.height ?? null, openedAtMs: e.atMs ?? null, ok: null }); if (rec.segments.length > 600) rec.segments.splice(1, 1) }
     else if (e.event === 'segment-closed') {
@@ -232,13 +266,18 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (!Number.isInteger(firefoxPid) || firefoxPid <= 1) return fail(422, 'refused', 'no-firefox-pid')
     if (!await exists(recorderPath)) return fail(422, 'refused', 'recorder-unavailable')
     rec.firefoxPid = firefoxPid
+    // A user-started recording needs both: initiator 'user' with a one-time value in the start request (sent by the record button) AND
+    // the same value in the Desk window's own report of its pending button press (located report 'userNonce'). An agent or local HTTP
+    // start gets no microphone and no camera.
+    rec.userInitiated = confirmUserStart(rec, where.userNonce)
     rec.fps = Math.min(WINDOW_CAPTURE.maxFps, Math.max(1, Math.round(Number.isFinite(body.fps) ? body.fps : WINDOW_CAPTURE.defaultFps)))
     const scale = Number.isFinite(body.scale) ? Math.min(WINDOW_CAPTURE.maxScale, Math.max(WINDOW_CAPTURE.minScale, body.scale)) : 1
     rec.maxMs = Math.min(2 * 60 * 60_000, Math.max(1000, Number.isFinite(body.maxMs) ? body.maxMs : 30 * 60_000))
     rec.startedAt = new Date(now()).toISOString(); rec.startedMs = now(); rec.maskRev = 0; rec.maskRevisions = []; rec.filterLog = []
     const file = path.join(dir, rec.fileName)
     try { await fs.mkdir(dir, { recursive: true }); await writeSidecar(rec) } catch { return fail(500, 'failed', 'sidecar-unwritable') }  // owner, runtime, node first
-    const args = ['--pid', String(firefoxPid), '--out', file, '--fps', String(rec.fps), '--max-sec', String(Math.ceil(rec.maxMs / 1000)), '--scale', String(scale)]
+    const initialMask = where.initialMask && typeof where.initialMask === 'object' ? where.initialMask : null
+    const args = recorderArgs({ pid: firefoxPid, file, fps: rec.fps, maxMs: rec.maxMs, scale, userInitiated: rec.userInitiated, holdUntilMaskMs: initialMask ? MASK_HOLD_MS : 0 })
     let proc
     try { proc = spawn(recorderPath, args, { stdio: ['pipe', 'pipe', 'pipe'] }) } catch { return fail(422, 'refused', 'capture-spawn-failed') }
     rec.proc = proc; rec.stderr = ''; rec.stdoutBuf = ''
@@ -249,6 +288,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       while ((nl = rec.stdoutBuf.indexOf('\n')) >= 0) { const line = rec.stdoutBuf.slice(0, nl); rec.stdoutBuf = rec.stdoutBuf.slice(nl + 1); try { onRecorderEvent(rec, JSON.parse(line)) } catch {} }
     })
     proc.stdin?.on('error', () => {})
+    // R2-M1: the initial mask goes to the tool's stdin right away (the tool reads stdin before its capture starts), not after 'started'.
+    if (initialMask) pushMask(rec, initialMask.boxes, { fallback: initialMask.fallback === true, reason: initialMask.reason })
     rec.exited = new Promise(resolve => proc.once('exit', (code, signal) => { rec.exit = { code, signal }; resolve(rec.exit); rec.waiters.recorder?.({ exited: true }); if (rec.state === 'recording') { rec.stopReason ||= 'recorder-exited'; stopWindows(rec) } }))
     proc.once('error', () => { rec.exit ||= { code: null, signal: 'spawn-error' }; rec.waiters.recorder?.({ exited: true }) })
     const early = await waitFor(rec, 'recorder', startupMs)
@@ -260,9 +301,6 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       return fail(422, 'refused', reason)
     }
     rec.state = 'recording'
-    if (where.initialMask && typeof where.initialMask === 'object') {
-      setMask(where.initialMask.boxes, { fallback: where.initialMask.fallback === true, reason: where.initialMask.reason })
-    }
     command(rec, 'indicator', { on: true, display: rec.recorderInfo?.display ?? null, fps: rec.fps, scale })  // the text-free red dot is in the picture, so nothing records unseen; display/fps start the window mask producer
     emitSession(rec, 'started')
     await writeSidecar(rec).catch(() => {})
@@ -273,7 +311,12 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   /** Boxes in display points: [{x, y, width, height}]. Forwarded to the recorder, which paints them black before encoding. */
   function setMask(boxes, meta = {}) {
     const rec = current
-    if (!rec || rec.state !== 'recording' || !rec.proc || !alive(rec.proc)) return false
+    if (!rec || rec.state !== 'recording') return false
+    return pushMask(rec, boxes, meta)
+  }
+  /** 임시 이름 pushMask: writes one mask line to the tool (also before 'started', for the initial mask; round 20261215 P6S-a / R2-M1). */
+  function pushMask(rec, boxes, meta = {}) {
+    if (!rec || !rec.proc || !alive(rec.proc)) return false
     const n = v => typeof v === 'number' && Number.isFinite(v)
     let list = (Array.isArray(boxes) ? boxes : []).slice(0, 200).filter(b => b && [b.x, b.y, b.width, b.height].every(n)).map(b => ({ x: b.x, y: b.y, w: b.width, h: b.height }))
     const fallback = meta?.fallback === true
@@ -343,8 +386,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   async function report(body) {
     const rec = current
     if (!rec || !body || typeof body !== 'object' || body.id !== rec.id) return false
-    if (body.state === 'started') { rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true }
-    if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask }); return true }
+    if (body.state === 'started') { rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.userInitiated = confirmUserStart(rec, body.userNonce); rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true }
+    if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask, userNonce: typeof body.userNonce === 'string' ? body.userNonce : null }); return true }
     if (body.state === 'mask') return setMask(body.boxes, { fallback: body.fallback === true, reason: body.reason })
     if (body.state === 'failed') { const reason = String(body.reason || 'failed').slice(0, 60); rec.waiters.started?.({ state: 'failed', reason }); rec.waiters.located?.({ failed: reason }); return true }
     if (body.state === 'stopped') {
@@ -379,15 +422,27 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !START_KEYS.has(k))) return reply(400, { status: 'invalid', reason: 'unknown-field' })
     if (body.source !== undefined && ![DEFAULT_SOURCE, 'window'].includes(body.source)) return reply(400, { status: 'invalid', reason: 'source' })
     if (body.label !== undefined && (typeof body.label !== 'string' || !LABEL.test(body.label))) return reply(400, { status: 'invalid', reason: 'label' })
+    if (body.initiator !== undefined && !INITIATORS.has(body.initiator)) return reply(400, { status: 'invalid', reason: 'initiator' })
+    if (body.nonce !== undefined && (typeof body.nonce !== 'string' || !NONCE.test(body.nonce))) return reply(400, { status: 'invalid', reason: 'nonce' })
     for (const key of ['fps', 'scale', 'timesliceMs', 'maxMs']) if (body[key] !== undefined && !(typeof body[key] === 'number' && Number.isFinite(body[key]))) return reply(400, { status: 'invalid', reason: key })
     const r = await start(body)
     return reply(r.code, r.body)
   }
-  /** The bridge is closing: a recording in progress is told to stop and finish its file (no hand-over contract exists). */
-  function closing() {
-    if (!current || !['starting', 'recording'].includes(current.state)) return
-    if (current.source === DEFAULT_SOURCE) { stopWindows(current, 'bridge-closing'); return }
-    command(current, 'stop', { reason: 'bridge-closing' })
+  /** The bridge is closing: a recording in progress is told to stop and finish its file (no hand-over contract exists).
+   *  Round 20261215 P6S-a: the returned promise settles once the recorder has stopped, the sidecar is closed and the 'stopped' session
+   *  event is sent (at most capMs; temporary name closingCapMs), so the bridge can await it before it closes the event stream. */
+  async function closing({ capMs = closingCapMs } = {}) {
+    const rec = current
+    if (!rec || !['starting', 'recording', 'stopping'].includes(rec.state)) return
+    if (rec.source !== DEFAULT_SOURCE) { if (rec.state !== 'stopping') command(rec, 'stop', { reason: 'bridge-closing' }); return }
+    if (!rec.proc) return
+    const done = stopWindows(rec, 'bridge-closing')
+    let capTimer = null
+    const capped = await Promise.race([Promise.resolve(done).then(() => false, () => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
+    clearTimer(capTimer)
+    if (rec.sessionStoppedEmitted) return
+    if (capped) await writeSidecar(rec, { endedAt: new Date(now()).toISOString(), stopReason: rec.stopReason, state: 'failed', error: rec.error || 'bridge-closing-timeout' }).catch(() => {})
+    emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
   }
   return { start, stop, report, snapshot, handle, closing, setMask }
 }

@@ -12,6 +12,9 @@
 // sensitive frame is left uncovered.
 
 import { cardCoverBoxes, maskKey, SCREEN_RECORDING } from './EGDeskScreenRecorder.sys.mjs';
+// Round 20261215 P6S-a / R2-L2: this module is read in Firefox's system scope (importESModule without { global: 'current' }), which has
+// no setTimeout/clearTimeout; the defaults below use the shared system timer instead of bare globals that would throw there.
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 
 // 임시 이름 (Lane P6a)
 export const RECORDING_MASK_DEFAULTS = Object.freeze({
@@ -249,8 +252,8 @@ function withTimeout(promise, ms, setTimer, clearTimer) {
 export async function collectWindowMaskBoxes({
   frames,
   chromeCovers,
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
+  setTimer = setSystemTimeout,
+  clearTimer = clearSystemTimeout,
   maskQueryMs = RECORDING_MASK_DEFAULTS.maskQueryMs,
 } = {}) {
   const frameList = typeof frames === 'function' ? frames() : [];
@@ -311,8 +314,8 @@ export function readWindowMetrics(win) {
  */
 export function createRecordingMaskProducer(deps = {}) {
   const win = deps.window;
-  const setTimer = deps.setTimeout || (win ? win.setTimeout.bind(win) : setTimeout);
-  const clearTimer = deps.clearTimeout || (win ? win.clearTimeout.bind(win) : clearTimeout);
+  const setTimer = deps.setTimeout || (win ? win.setTimeout.bind(win) : setSystemTimeout);
+  const clearTimer = deps.clearTimeout || (win ? win.clearTimeout.bind(win) : clearSystemTimeout);
   const getMetrics = deps.windowMetrics || (() => readWindowMetrics(win));
   const maskQueryMs = positive(deps.maskQueryMs) ? deps.maskQueryMs : RECORDING_MASK_DEFAULTS.maskQueryMs;
 

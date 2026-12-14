@@ -225,6 +225,7 @@ test('recording session events: normalizes exact schema and dispatches CustomEve
     id: 'rec-20261215-112233',
     startedAtMs: 1765730000123,
     dir: '/tmp/egdesk/recordings',
+    userInitiated: false, // round 20261215 P6S-a: a started event always carries userInitiated (true only for the record button)
   });
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0].type, RECORDING_STATE_EVENT);
