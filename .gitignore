@@ -103,6 +103,7 @@ edu/
 /apps/firefox-ui-demo/**/*.bak
 /apps/firefox-ui-demo/**/*.bak.*
 /apps/firefox-ui-demo/helper-rust/target/
+/apps/firefox-ui-demo/scripts/state/
 
 # Local WM snapshots and personal Mac automation
 /.claude/wm/file-map.preview.json
