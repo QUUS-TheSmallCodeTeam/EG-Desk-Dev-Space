@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as M from './egdesk-desk-wheel-card-matrix.support.mjs';
 import { geckoSkipReason, withHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
+import * as ChromeLayer from '../overlay/resources/EGDeskCardChromeLayer.sys.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readFileSync(path.join(appDir, relative), 'utf8').replace(/\r\n/g, '\n');
@@ -329,6 +330,113 @@ test('10b. Focus: a plain wheel over a pane never pans the canvas, even over the
     if (observe(dockedOnly.routeCanvasWheel(M.wheelEvent(card.content)), dockedOnly.calls) !== 'pan') kept.push('a card that is not in the Focus view lost its canvas pan');
   }
   assert.equal(kept.length, 0, `\n${mismatchReport(kept)}`);
+});
+
+// R3-M1: the window buttons and title bar of a card live in the screen-fixed chrome layer (#egd-card-chrome-layer), outside the
+// card, bound to it by data-card-id. Before this, a plain wheel over that bar in Focus / maximized / a Focus split found no card
+// and dragged the stage away from the card the camera framed. A wheel over the bar follows the rule of that card's header:
+// it never pans the stage in Focus, maximized and both split panes; on the Desk it pans like the card does. The unified wheel
+// off and the chrome layer off keep the old route. The bar -> card mapping is the layer module's own function, imported here.
+test('10c. a wheel over a card chrome bar (screen-fixed layer outside the card) follows that card\'s header rule', () => {
+  const layerSrc = read('overlay/resources/EGDeskCardChromeLayer.sys.mjs');
+  assert.match(layerSrc, /item\.className = 'egd-card-chrome-item';\s*item\.dataset\.cardId = card\.id;/, 'a chrome item carries its card id');
+  assert.match(layerSrc, /bar\.className = 'egd-card-chrome-bar';/, 'the bar class the fake bar uses');
+  assert.match(layerSrc, /titleEl\.className = 'egd-card-chrome-title';/, 'the title class the fake bar uses');
+  assert.match(layerSrc, /host\.id = CARD_CHROME_LAYER_ID;[\s\S]*?viewport\.appendChild\(host\);/, 'the layer hangs off the viewport, outside every card');
+  // The Chat / Browser own listeners sit on nodes inside their card, so a chrome bar wheel never reaches them: the router alone decides.
+  const receivers = [...src.matchAll(/(\w+)\.addEventListener\('wheel', routeWheelToCanvas/g)].map(m => m[1]);
+  assert.deepEqual([...new Set(receivers)].sort(), ['body', 'bodyCapture', 'target'], 'own wheel listeners hang on the card body, its capture shield and the loop below');
+  const loops = [...src.matchAll(/for \(const target of \[([\w, ]+)\]\) \{[^}]*?target\.addEventListener\('wheel', routeWheelToCanvas/g)].map(m => m[1].split(/,\s*/));
+  assert.equal(loops.length, 2, 'Chat and Browser each attach their wheel listener in one loop');
+  for (const names of loops) for (const name of names) assert.ok(['card', 'header', 'body', 'wrap', 'xulBrowser'].includes(name), `own wheel listener on ${name}: a node inside the card`);
+
+  const modes = [...M.MODES, 'maximized'];
+  const stateOf = (mode, card, other) => (mode === 'maximized' ? { cardFullscreen: { cardId: card.id, mode: 'maximized', split: null } } : M.stateFor(mode, card, other));
+  const classesOf = (mode) => (mode === 'maximized' ? ['egd-card-fullscreen'] : M.classesFor(mode));
+  const run = ({ rootClass = 'egd-result-card', mode, pref = '', active = true, mods = {}, where = 'title', layerOn = true, leased = false }) => {
+    const card = M.buildCard(rootClass, 'card');
+    const other = M.buildCard('egd-memo-card', 'other');
+    if (leased) card.root.dataset.egdCardLease = 'agent';
+    classesOf(mode).forEach(c => card.root.classList.add(c));
+    const chrome = M.buildChromeBar('card');
+    assert.equal(card.root.contains(chrome[where]), false, 'the bar is not inside its card');
+    const r = M.makeRouter(core, {
+      pref,
+      state: { activeEntityId: active ? 'card' : 'other', ...stateOf(mode, card.root, other.root) },
+      cards: [card.root, other.root],
+      env: { cardChromeLayerOn: () => layerOn, cardChromeLayerModule: ChromeLayer },
+    });
+    const got = observe(r.routeCanvasWheel(M.wheelEvent(chrome[where], mods)), r.calls);
+    return { got, pans: r.calls.pan };
+  };
+
+  // the whole matrix, against the header oracle (layer on) or the old route (layer off: no bar maps to a card)
+  const rows = [];
+  let cases = 0;
+  for (const { rootClass } of roots) {
+    for (const mode of modes) {
+      const fullscreen = mode !== 'desk' && mode !== 'side-dock';
+      for (const pref of ['', 'off']) {
+        for (const active of [true, false]) {
+          for (const mods of [{}, { ctrl: true }, { meta: true }]) {
+            for (const where of ['title', 'button']) {
+              for (const layerOn of [true, false]) {
+                const { got } = run({ rootClass, mode, pref, active, mods, where, layerOn });
+                const want = layerOn
+                  ? M.expectedWheel({ mode: mode === 'maximized' ? 'focus' : mode, unified: pref !== 'off', active, mods, onBody: false })
+                  : (((fullscreen && (mods.ctrl || mods.meta)) || mods.ctrl) ? 'zoom' : 'pan');
+                cases++;
+                if (got !== want) rows.push(`${rootClass} ${mode} pref=${pref || 'default'} ${active ? 'active' : 'inactive'} ${Object.keys(mods)[0] || 'plain'} chrome-${where} layer=${layerOn ? 'on' : 'off'}: got ${got}, want ${want}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(cases, roots.length * modes.length * 2 * 2 * 3 * 2 * 2, 'the whole chrome bar matrix ran');
+  assert.equal(rows.length, 0, `\n${mismatchReport(rows)}`);
+
+  // written out on its own (not through expectedWheel): the default settings, a plain wheel over the bar
+  const explicit = [];
+  for (const { rootClass } of roots) {
+    for (const mode of ['focus', 'maximized', 'split-primary', 'split-secondary']) {
+      for (const active of [true, false]) {
+        for (const where of ['title', 'grip', 'button', 'bar']) {
+          const { got, pans } = run({ rootClass, mode, active, where });
+          if (got !== 'native' || pans) explicit.push(`${rootClass} ${mode} ${active ? 'active' : 'inactive'} chrome-${where}: got ${got}, stage pans ${pans} (want native, 0)`);
+        }
+      }
+    }
+    const desk = run({ rootClass, mode: 'desk' });
+    if (desk.got !== 'pan' || desk.pans !== 1) explicit.push(`${rootClass} desk chrome-title: got ${desk.got} (want pan, as over the card)`);
+  }
+  assert.equal(explicit.length, 0, `\n${mismatchReport(explicit)}`);
+
+  // what stays as it was: unified wheel off, chrome layer off (capability or look), a card the Agent holds, a bar of a card outside the view
+  const kept = [];
+  for (const mode of ['focus', 'maximized', 'split-primary', 'split-secondary']) {
+    if (run({ mode, pref: 'off' }).got !== 'pan') kept.push(`${mode} unified wheel off: the old stage pan is gone`);
+    if (run({ mode, layerOn: false }).got !== 'pan') kept.push(`${mode} chrome layer off: the old stage pan is gone`);
+    if (run({ mode, leased: true }).got !== 'pan') kept.push(`${mode} agent-leased: the stage pan is gone`);
+    if (run({ mode, mods: { ctrl: true } }).got !== 'zoom') kept.push(`${mode} ctrl: not the camera zoom`);
+    if (run({ mode, mods: { meta: true } }).got !== 'zoom') kept.push(`${mode} meta: not the camera zoom`);
+  }
+  {
+    const card = M.buildCard('egd-result-card', 'card');
+    const chrome = M.buildChromeBar('card');
+    const r = M.makeRouter(core, { state: { activeEntityId: 'card', cardFullscreen: { cardId: 'unrelated', mode: 'focus', split: null } }, cards: [card.root],
+      env: { cardChromeLayerOn: () => true, cardChromeLayerModule: ChromeLayer } });
+    if (observe(r.routeCanvasWheel(M.wheelEvent(chrome.title)), r.calls) !== 'pan') kept.push('the bar of a card that is not in the Focus view lost its stage pan');
+    const orphan = M.buildChromeBar('gone');
+    const r2 = M.makeRouter(core, { state: { activeEntityId: 'card', cardFullscreen: { cardId: 'card', mode: 'focus', split: null } }, cards: [card.root],
+      env: { cardChromeLayerOn: () => true, cardChromeLayerModule: ChromeLayer } });
+    if (observe(r2.routeCanvasWheel(M.wheelEvent(orphan.title)), r2.calls) !== 'pan') kept.push('a bar whose card is gone no longer takes the old route');
+  }
+  assert.equal(kept.length, 0, `\n${mismatchReport(kept)}`);
+  // the source shape the rows above ran: the layer module's mapping, gated on the layer's real state (capability && look)
+  assert.match(core.router, /typeof cardChromeLayerOn === 'function' && cardChromeLayerOn\(\)[\s\S]*?fullscreenPaneTakesWheel\(\(typeof cardChromeLayerModule !== 'undefined' \? cardChromeLayerModule : null\)\?\.resolveCardFromChromeTarget\?\.\(ev\.target, document\)\?\.card \|\| null\)\) return false;/,
+    'the router maps a chrome bar target to its card only while the layer is really on');
 });
 
 // ---------------------------------------------------------------- scrollbars (real stylesheet, headless Gecko)

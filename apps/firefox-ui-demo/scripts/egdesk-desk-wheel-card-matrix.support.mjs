@@ -110,15 +110,19 @@ const parseSimple = (sel) => {
   if (/^#[\w-]+$/.test(part)) return { id: part.slice(1) };
   if (/^\.[\w-]+$/.test(part)) return { cls: part.slice(1) };
   if (/^[a-z][\w-]*$/.test(part)) return { tag: part };
-  throw new Error(`fake DOM supports only #id, .class and tag selectors: ${sel}`);
+  // R3-M1 (크롬 층 행): 층 모듈의 실제 매핑 함수가 쓰는 [name] / [name="value"] 한 개짜리 속성 선택자
+  const attr = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+  if (attr) return { attr: attr[1], value: attr[2] };
+  throw new Error(`fake DOM supports only #id, .class, tag and [attr] / [attr="v"] selectors: ${sel}`);
 };
 
 export class FakeEl {
-  constructor(tag = 'div', { id = '', classes = [], dataset = {}, hidden = false } = {}) {
+  constructor(tag = 'div', { id = '', classes = [], dataset = {}, hidden = false, attrs = {} } = {}) {
     this.localName = tag;
     this.id = id;
     this._classes = new Set(classes);
     this.dataset = { ...dataset };
+    this._attrs = { ...attrs };
     this.children = [];
     this.parent = null;
     this._hidden = hidden;
@@ -130,10 +134,20 @@ export class FakeEl {
   }
   append(...kids) { for (const k of kids) { k.parent = this; this.children.push(k); } return this; }
   get offsetParent() { return this._hidden ? null : this.parent; }
+  // data-* reads the dataset (camelCase), like a real element
+  getAttribute(name) {
+    if (name in this._attrs) return this._attrs[name];
+    if (name.startsWith('data-')) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_m, c) => c.toUpperCase());
+      if (key in this.dataset) return String(this.dataset[key]);
+    }
+    return null;
+  }
   contains(other) { for (let n = other; n; n = n.parent) if (n === this) return true; return false; }
   matches(sel) {
     return sel.split(',').some((part) => {
       const q = parseSimple(part);
+      if (q.attr) { const v = this.getAttribute(q.attr); return q.value === undefined ? v !== null : v === q.value; }
       return q.id ? this.id === q.id : q.tag ? this.localName === q.tag : this._classes.has(q.cls);
     });
   }
@@ -221,11 +235,13 @@ export function cutWheelCore(src = surfaceSource()) {
 
 // Document-level router with `deskCanvasWheelUnifiedOn` / `isCardInFocusOrSideDock` taken from the source as well.
 // `pref` is the already-parsed pref value; `rawPref` (string, or null for unset) goes through the real `readSurfacePref` JSON layer instead.
-export function makeRouter(core, { pref = '', rawPref, state, cards = [] }) {
+// `env` (optional) adds identifiers the cut-out router may reach, e.g. the card chrome layer (R3-M1 rows).
+export function makeRouter(core, { pref = '', rawPref, state, cards = [], env: extraEnv = {} }) {
   const calls = { pan: 0, zoom: 0, hum: 0 };
   const byId = new Map(cards.map(c => [c.id, c]));
   let clock = 0;
   const env = {
+    ...extraEnv,
     state: Object.assign({ activeEntityId: null, cardFullscreen: null, humCard: () => { calls.hum++; } }, state),
     document: { getElementById: (id) => byId.get(id) || null },
     Element: FakeEl,
@@ -259,6 +275,26 @@ export function makeCardHandler(handlerText, { core, pref = '', state, card, bod
     'return { routeWheelToCanvas };',
   ].join('\n'), env);
   return { handler: api.routeWheelToCanvas, calls };
+}
+
+// R3-M1 (임시 이름: buildChromeBar): 카드 밖 화면 고정 크롬 층의 한 카드 몸. 층 모듈 buildEntry 와 같은 모양이다:
+// #egd-card-chrome-layer > .egd-card-chrome-item[data-card-id] > .egd-card-chrome-bar > (손잡이, 제목, 단추 묶음 > button).
+// 층은 카드가 아니라 뷰포트에 붙는다: 카드의 조상에는 없다.
+export function buildChromeBar(cardId) {
+  const viewport = new FakeEl('div', { id: 'egd-canvas-viewport' });
+  const host = new FakeEl('div', { id: 'egd-card-chrome-layer', classes: ['egd-card-chrome-layer'] });
+  const item = new FakeEl('div', { classes: ['egd-card-chrome-item'], dataset: { cardId } });
+  const bar = new FakeEl('div', { classes: ['egd-card-chrome-bar'], attrs: { role: 'toolbar' } });
+  const grip = new FakeEl('div', { classes: ['egd-card-chrome-grip'], dataset: { chromeDrag: '1' } });
+  const title = new FakeEl('div', { classes: ['egd-card-chrome-title'], dataset: { chromeDrag: '1' } });
+  const actions = new FakeEl('div', { classes: ['egd-card-chrome-actions'] });
+  const button = new FakeEl('button', { classes: ['egd-card-chrome-btn'] });
+  viewport.append(host);
+  host.append(item);
+  item.append(bar);
+  bar.append(grip, title, actions);
+  actions.append(button);
+  return { viewport, host, item, bar, grip, title, actions, button };
 }
 
 export const wheelEvent = (target, mods = {}) => {
