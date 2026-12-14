@@ -34,6 +34,7 @@ import {
   isBlockedLiveCardUrl,
   isOpaqueCardUrl,
   isPrivateFlag,
+  resolveAuthoritativeConversationBoardId,
   resolveCardBoardIdentifiers,
 } from './antigravity-card-mcp-server.mjs'
 import {
@@ -1022,15 +1023,76 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
   let droppedForUnknownRoom = 0
   // 같은 id 의 데스크 상태 기록은 카드가 어느 보드 것인지의 기준이다: 보고서가 다른 보드 이름을 달아 줘도 기록이 다른 보드라면 뺀다.
   const deskCardsById = new Map()
+  const deskCardIdByThreadId = new Map()
   if (Array.isArray(deskState?.cards)) {
     for (const record of deskState.cards) {
-      if (plainObject(record) && typeof record.id === 'string' && record.id) deskCardsById.set(record.id, record)
+      if (!plainObject(record) || typeof record.id !== 'string' || !record.id) continue
+      deskCardsById.set(record.id, record)
+      for (const tid of [
+        record.clientThreadId,
+        record.threadId,
+        record.conversationId,
+        record.runtimeState?.clientThreadId,
+        record.runtimeState?.threadId,
+        record.runtimeState?.conversationId,
+        record.runtimeState?.threadBinding?.clientThreadId,
+      ]) {
+        if (typeof tid === 'string' && tid.trim()) deskCardIdByThreadId.set(tid.trim(), record.id)
+      }
     }
   }
-  return {
+  const collectBoardHint = (value, out) => {
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed) out.push(trimmed)
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collectBoardHint(item, out)
+    }
+  }
+  const extraBoardHints = rawItem => {
+    if (!plainObject(rawItem)) return null
+    const hints = []
+    if (plainObject(rawItem.board)) {
+      collectBoardHint(rawItem.board.id, hints)
+      collectBoardHint(rawItem.board.title, hints)
+    }
+    collectBoardHint(rawItem.agendaId, hints)
+    collectBoardHint(rawItem.placeBoardId, hints)
+    collectBoardHint(rawItem.roomBoardId, hints)
+    collectBoardHint(rawItem.boardTitle, hints)
+    if (typeof rawItem.roomScope === 'string' && rawItem.roomScope.trim() && rawItem.roomScope.trim() !== 'active') {
+      hints.push(rawItem.roomScope.trim())
+    } else if (plainObject(rawItem.roomScope)) {
+      collectBoardHint(rawItem.roomScope.boardId, hints)
+      collectBoardHint(rawItem.roomScope.board, hints)
+      collectBoardHint(rawItem.roomScope.boardIds, hints)
+      collectBoardHint(rawItem.roomScope.allowedBoardIds, hints)
+      collectBoardHint(rawItem.roomScope.boards, hints)
+    }
+    collectBoardHint(rawItem.project?.boardId, hints)
+    collectBoardHint(rawItem.projectScope?.boardId, hints)
+    collectBoardHint(rawItem.binding?.boardId, hints)
+    return hints.length > 0 ? hints : null
+  }
+  const resolveWorkCardId = rawItem => {
+    if (!plainObject(rawItem)) return null
+    for (const cid of [rawItem.cardId, rawItem.targetCardId]) {
+      if (typeof cid === 'string' && cid.trim()) return cid.trim()
+    }
+    for (const tid of [rawItem.clientThreadId, rawItem.clientBindingId, rawItem.threadId, rawItem.conversationId, rawItem.id]) {
+      if (typeof tid === 'string' && tid.trim() && deskCardIdByThreadId.has(tid.trim())) {
+        return deskCardIdByThreadId.get(tid.trim())
+      }
+    }
+    return null
+  }
+  const scope = {
     known: names.size > 0,
-    // 지금 보드를 몰라 같은 보드인지 확인할 수 없어서 뺀 카드 수(0보다 크면 unavailable 에 사실대로 알린다).
+    // 지금 보드를 몰라 같은 보드인지 확인할 수 없어서 뺀 항목 수(0보다 크면 unavailable 에 사실대로 알린다).
     droppedForUnknownRoom: () => droppedForUnknownRoom,
+    resolveWorkCardId,
     // 보고서(inspect·brief context·screen snapshot)가 말하는 보드가 지금 보드와 같은지: 'yes' | 'no' | 'unknown'(보드 표시 없음).
     reportVerdict(reportBoard) {
       const given = typeof reportBoard === 'string' ? [reportBoard] : (plainObject(reportBoard) ? [reportBoard.id, reportBoard.title] : [])
@@ -1039,10 +1101,22 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
       // 카드 쪽 식별자와 같은 정규화(expandBoardIdentifiers)를 거쳐 견준다.
       return hasAny(expandBoardIdentifiers(deskState, new Set(stated))) ? 'yes' : 'no'
     },
-    // 카드 하나를 지침에 싣는가. 카드 자신의 보드 표시가 있으면 그것이 판정하고(지금 보드가 아니면 뺀다),
+    // 항목 하나를 지침에 싣는가. 항목 자신의 보드 표시가 있으면 그것이 판정하고(지금 보드가 아니면 뺀다),
     // 없으면 그 목록을 준 보고서가 다른 보드라고 밝힌 경우만 뺀다.
-    admits(rawCard, { cardId = null, screen = null, reportVerdict = 'unknown' } = {}) {
-      const own = resolveCardBoardIdentifiers(deskState, cardId, rawCard, screen)
+    admits(rawCard, { cardId = null, screen = null, reportVerdict = 'unknown', extraBoards = null } = {}) {
+      const hints = extraBoardHints(rawCard)
+      const extra = Array.isArray(extraBoards) ? extraBoards.filter(v => typeof v === 'string' && v.trim()) : []
+      const mergedScreen = (hints || extra.length > 0)
+        ? {
+            ...(plainObject(screen) ? screen : {}),
+            board: [
+              ...(typeof screen?.board === 'string' ? [screen.board] : (Array.isArray(screen?.board) ? screen.board : [])),
+              ...(hints || []),
+              ...extra,
+            ],
+          }
+        : screen
+      const own = resolveCardBoardIdentifiers(deskState, cardId, rawCard, mergedScreen)
       const record = typeof cardId === 'string' ? deskCardsById.get(cardId) : null
       const recordOwn = record && record !== rawCard ? resolveCardBoardIdentifiers(deskState, cardId, record) : null
       if (own.size > 0 || (recordOwn && recordOwn.size > 0)) {
@@ -1053,7 +1127,29 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
       }
       return reportVerdict !== 'no'
     },
+    // 진행 중 작업(스레드·태스크)을 카드와 같은 방 범위 판정으로 거른다.
+    admitsWork(rawItem, { reportVerdict = 'unknown' } = {}) {
+      if (!plainObject(rawItem)) return false
+      const cardId = resolveWorkCardId(rawItem)
+      const convBoard = resolveAuthoritativeConversationBoardId({
+        state: deskState,
+        clientThreadId: rawItem.clientThreadId || rawItem.clientBindingId || rawItem.id || null,
+        threadId: rawItem.conversationId || rawItem.threadId || null,
+      })
+      if (!scope.admits(rawItem, { cardId, reportVerdict, extraBoards: convBoard ? [convBoard] : null })) {
+        return false
+      }
+      if (Array.isArray(rawItem.cardIds)) {
+        for (const cid of rawItem.cardIds) {
+          if (typeof cid === 'string' && cid.trim() && !scope.admits({}, { cardId: cid.trim(), reportVerdict })) {
+            return false
+          }
+        }
+      }
+      return true
+    },
   }
+  return scope
 }
 
 // 임시 이름: 기존 도구 응답 가림(EGDESK_LEGACY_TOOL_REDACT). 지침이 쓰는 판정을 그대로 쓴다: 가림 판정 isOpaqueCardEntry·sanitizePublicCardHost,
@@ -1064,6 +1160,16 @@ export const EGDESK_LEGACY_TOOL_REDACT_ACTIONS = Object.freeze(['desk_inspect', 
 const LEGACY_ROOM_SCOPED_ACTIONS = new Set(['desk_inspect', 'egdesk_canvas_context'])
 const LEGACY_CARD_LIST_KEYS = Object.freeze(['cards', 'windows', 'visibleCards', 'selectedCards'])
 const LEGACY_CARD_URL_KEYS = Object.freeze(['host', 'url', 'uri', 'path', 'lastObservedUrl'])
+const LEGACY_CONNECTION_LIST_KEYS = Object.freeze(['connections', 'connectors'])
+const LEGACY_ENDPOINT_OBJECT_KEYS = Object.freeze(['from', 'to', 'source', 'target'])
+const LEGACY_ENDPOINT_CARD_ID_KEYS = Object.freeze([
+  'fromId', 'toId', 'fromCardId', 'toCardId',
+  'sourceId', 'targetId', 'sourceCardId', 'targetCardId', 'cardId',
+])
+const LEGACY_ENDPOINT_FRAME_ID_KEYS = Object.freeze([
+  'fromFrameId', 'toFrameId', 'sourceFrameId', 'targetFrameId', 'frameId',
+])
+const LEGACY_GRAPH_TEXT_KEYS = Object.freeze(['label', 'title', 'name', 'subjectId', 'description'])
 
 // 지침과 같은 글자 가림. 기존 응답의 글자를 지침 길이(140자)로 자르지는 않는다.
 const redactLegacyText = text => (typeof text === 'string' && text ? sanitizeGuidanceText(text, text.length + 256) : text)
@@ -1138,12 +1244,136 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
   if (plainObject(payload.board) && typeof payload.board.title === 'string') {
     next.board = { ...payload.board, title: redactLegacyText(payload.board.title) }
   }
-  if (droppedIds.size > 0) {
+  const admitsCardId = rawId => {
+    if (typeof rawId !== 'string' || !rawId.trim()) return true
+    const id = rawId.trim()
+    if (droppedIds.has(id)) return false
+    if (!roomScope) return true
+    return roomScope.admits({}, { cardId: id, reportVerdict })
+  }
+  // desk_inspect 의 frames·connections(및 실응답의 connectors)도 같은 가림과 방 범위를 적용한다.
+  const droppedFrameIds = new Set()
+  const noteDroppedFrame = frame => {
+    for (const fid of [frame?.id, frame?.frameId]) {
+      if (typeof fid === 'string' && fid.trim()) droppedFrameIds.add(fid.trim())
+    }
+  }
+  if (Array.isArray(payload.frames)) {
+    const keptFrames = []
+    for (const frame of payload.frames) {
+      if (!plainObject(frame)) { keptFrames.push(frame); continue }
+      const frameCardId = typeof frame.cardId === 'string' && frame.cardId.trim() ? frame.cardId.trim() : null
+      const frameId = typeof (frame.id ?? frame.frameId) === 'string' ? String(frame.id ?? frame.frameId).trim() : null
+      if (roomScope) {
+        if (!roomScope.admits(frame, { cardId: frameCardId ?? frameId, reportVerdict })) {
+          noteDroppedFrame(frame)
+          continue
+        }
+        if (frameCardId && !admitsCardId(frameCardId)) {
+          noteDroppedFrame(frame)
+          continue
+        }
+      }
+      const out = { ...frame }
+      if (Array.isArray(frame.cardIds)) {
+        const filteredCardIds = roomScope
+          ? frame.cardIds.filter(cid => typeof cid !== 'string' || admitsCardId(cid))
+          : [...frame.cardIds]
+        if (roomScope && frame.cardIds.length > 0 && filteredCardIds.length === 0) {
+          noteDroppedFrame(frame)
+          continue
+        }
+        out.cardIds = filteredCardIds
+      }
+      const frameOpaque = frame.opaque === true || isOpaqueCardEntry(frame)
+      if (frameOpaque) {
+        for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (Object.hasOwn(out, textKey)) out[textKey] = ''
+        out.opaque = true
+      } else {
+        for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (typeof out[textKey] === 'string') out[textKey] = redactLegacyText(out[textKey])
+      }
+      keptFrames.push(out)
+    }
+    next.frames = keptFrames
+  }
+  const admitsEndpoint = (raw, { kindHint = 'card' } = {}) => {
+    if (!roomScope) return true
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (!trimmed) return true
+      if (trimmed.startsWith('frame:')) {
+        const fid = trimmed.slice('frame:'.length)
+        return !droppedFrameIds.has(fid) && !droppedFrameIds.has(trimmed)
+      }
+      const cid = trimmed.startsWith('card:') ? trimmed.slice('card:'.length) : trimmed
+      if (kindHint === 'frame') return !droppedFrameIds.has(cid)
+      if (droppedFrameIds.has(cid)) return false
+      return admitsCardId(cid)
+    }
+    if (plainObject(raw)) {
+      const kind = raw.kind === 'frame' || raw.type === 'frame' ? 'frame' : kindHint
+      for (const fid of [raw.frameId, kind === 'frame' ? raw.id : null]) {
+        if (typeof fid === 'string' && fid.trim() && droppedFrameIds.has(fid.trim())) return false
+      }
+      for (const cid of [raw.cardId, kind !== 'frame' ? raw.id : null]) {
+        if (typeof cid === 'string' && cid.trim()) {
+          if (droppedFrameIds.has(cid.trim())) return false
+          if (!admitsCardId(cid.trim())) return false
+        }
+      }
+    }
+    return true
+  }
+  for (const key of LEGACY_CONNECTION_LIST_KEYS) {
+    if (!Array.isArray(payload[key])) continue
+    const keptConns = []
+    for (const conn of payload[key]) {
+      if (!plainObject(conn)) { keptConns.push(conn); continue }
+      if (roomScope) {
+        if (!roomScope.admits(conn, { reportVerdict })) continue
+        let allowed = true
+        for (const epKey of LEGACY_ENDPOINT_OBJECT_KEYS) {
+          if (!admitsEndpoint(conn[epKey])) { allowed = false; break }
+        }
+        if (!allowed) continue
+        for (const idKey of LEGACY_ENDPOINT_CARD_ID_KEYS) {
+          if (!admitsEndpoint(conn[idKey], { kindHint: 'card' })) { allowed = false; break }
+        }
+        if (!allowed) continue
+        for (const fidKey of LEGACY_ENDPOINT_FRAME_ID_KEYS) {
+          if (!admitsEndpoint(conn[fidKey], { kindHint: 'frame' })) { allowed = false; break }
+        }
+        if (!allowed) continue
+        if (Array.isArray(conn.cardIds) && conn.cardIds.some(cid => typeof cid === 'string' && !admitsCardId(cid))) {
+          continue
+        }
+      }
+      const out = { ...conn }
+      const connOpaque = conn.opaque === true || isOpaqueCardEntry(conn)
+      if (connOpaque) {
+        for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (Object.hasOwn(out, textKey)) out[textKey] = ''
+        out.opaque = true
+      } else {
+        for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (typeof out[textKey] === 'string') out[textKey] = redactLegacyText(out[textKey])
+      }
+      keptConns.push(out)
+    }
+    next[key] = keptConns
+  }
+  if (droppedIds.size > 0 || roomScope) {
     for (const key of ['selectedCardIds', 'focusedCardIds']) {
-      if (Array.isArray(payload[key])) next[key] = payload[key].filter(id => !droppedIds.has(id))
+      if (Array.isArray(payload[key])) next[key] = payload[key].filter(id => admitsCardId(id))
     }
     for (const key of ['selectedCardId', 'activeCardId', 'focusedCardId']) {
-      if (typeof payload[key] === 'string' && droppedIds.has(payload[key])) next[key] = null
+      if (typeof payload[key] === 'string' && !admitsCardId(payload[key])) next[key] = null
+    }
+  }
+  if (droppedFrameIds.size > 0) {
+    if (Array.isArray(payload.selectedFrameIds)) {
+      next.selectedFrameIds = payload.selectedFrameIds.filter(id => !droppedFrameIds.has(id))
+    }
+    if (typeof payload.selectedFrameId === 'string' && droppedFrameIds.has(payload.selectedFrameId)) {
+      next.selectedFrameId = null
     }
   }
   return next
@@ -1445,7 +1675,14 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     unavailable.push({ field: 'selectedCards', reason: '현재 보드를 알 수 없어, 보드 표시가 있는 카드는 선택 카드에도 싣지 않았습니다.' })
   }
 
-  // 4) Ongoing work
+  // 4) Ongoing work (카드와 같은 방 범위 createGuidanceRoomScope + 글자 가림 sanitizeGuidanceText 적용)
+  const droppedBeforeOngoing = roomScope.droppedForUnknownRoom()
+  const stateVerdict = roomScope.reportVerdict(stateData?.board)
+  const isOpaqueWork = rawItem => {
+    if (isOpaqueCardEntry(rawItem)) return true
+    const linkedCardId = roomScope.resolveWorkCardId(rawItem)
+    return Boolean(linkedCardId && opaqueCardIds.has(sanitizeText(linkedCardId, 160)))
+  }
   const activeRuns = []
   const rawThreads = Array.isArray(stateData?.chat?.threads) ? stateData.chat.threads : []
   for (const th of rawThreads) {
@@ -1457,25 +1694,31 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
       || status === 'in_progress'
       || status === 'streaming'
     if (!isRunning) continue
+    if (!roomScope.admitsWork(th, { reportVerdict: stateVerdict })) continue
     activeRuns.push({
       id: sanitizeText(String(th.id || th.clientThreadId || ''), 96),
-      title: sanitizeText(String(th.title || th.label || ''), 120),
-      status: status || 'running',
+      title: isOpaqueWork(th) ? '' : sanitizeText(String(th.title || th.label || ''), 120),
+      status: sanitizeText(status || 'running', 32) || 'running',
     })
   }
   const rawTasks = Array.isArray(stateData?.tasks)
     ? stateData.tasks
     : (Array.isArray(stateData?.activeTasks) ? stateData.activeTasks : [])
-  for (const task of rawTasks.slice(0, 20)) {
+  let addedTasks = 0
+  for (const task of rawTasks) {
     if (!plainObject(task)) continue
+    if (!roomScope.admitsWork(task, { reportVerdict: stateVerdict })) continue
     activeRuns.push({
       id: sanitizeText(String(task.id || task.taskId || ''), 96),
-      title: sanitizeText(String(task.title || task.label || ''), 120),
-      status: sanitizeText(String(task.status || 'running'), 32),
+      title: isOpaqueWork(task) ? '' : sanitizeText(String(task.title || task.label || ''), 120),
+      status: sanitizeText(String(task.status || 'running'), 32) || 'running',
     })
+    addedTasks += 1
+    if (addedTasks >= 20) break
   }
 
   const storyline = plainObject(inspectData?.storyline)
+    && roomScope.admits(inspectData.storyline, { reportVerdict: inspectVerdict })
     ? {
         id: sanitizeText(String(inspectData.storyline.id || ''), 96) || null,
         playing: inspectData.storyline.playing === true,
@@ -1503,6 +1746,13 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     : null
   if (!ongoingWorkRead) {
     unavailable.push({ field: 'ongoingWork', reason: '진행 중 작업 상태를 제공하는 브리지 응답을 읽지 못했습니다.' })
+  }
+  const droppedOngoingForUnknownRoom = roomScope.droppedForUnknownRoom() - droppedBeforeOngoing
+  if (droppedOngoingForUnknownRoom > 0) {
+    unavailable.push({
+      field: 'ongoingWork',
+      reason: `현재 보드를 알 수 없어, 다른 보드의 진행 중 작업이 섞이지 않도록 보드 표시가 있는 항목 ${droppedOngoingForUnknownRoom}건은 싣지 않았습니다.`,
+    })
   }
 
   const status = unavailable.length === 0 ? 'ok' : 'partial'

@@ -3,8 +3,19 @@
 // 지침에는 지금 보드(방)의 카드만 실리고 다른 보드 카드의 제목·종류·id 는 어디에도 없어야 한다.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { PassThrough } from 'node:stream'
 
 import { createEgdeskMcpServer } from './egdesk-mcp-core.mjs'
+import { startEgdeskStdioMcp } from './egdesk-mcp-stdio.mjs'
+import {
+  createAntigravitySingleToolRpcWrapper,
+  createClaudeSingleToolMcp,
+  createCodexSingleToolController,
+} from './egdesk-engine-single-mcp.mjs'
+import {
+  createAntigravityCardMcpServer,
+  createEgdeskReadOnlyCardReader,
+} from './antigravity-card-mcp-server.mjs'
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
@@ -205,4 +216,321 @@ test('P5T room scope: the board is picked from agenda.id / desk.activeAgendaId w
   assert.deepEqual(ids(body.context.visibleCards).sort(), ['card-a-1', 'card-a-2'])
   assert.equal(text.includes('다른 보드 메모 제목'), false)
   assert.equal(text.includes('card-other'), false)
+})
+
+const runIds = body => (body.context.ongoingWork?.activeRuns || []).map(run => run.id)
+
+test('ONGOINGROOM scope: ongoingWork (threads, tasks, storyline) reuses room scope and drops every other-board item while keeping this room and unmarked items', async () => {
+  const { text, body } = await guidance({
+    '/v1/desk/current': {
+      generation: 1,
+      state: {
+        activeBoardId: 'board-a',
+        boardProjections: {
+          projections: {
+            'proj-b': {
+              boardId: 'board-b',
+              members: [
+                { viewId: 'card-b' },
+                { viewId: 'chat-proj-b', record: { id: 'chat-proj-b', type: 'chat', runtimeState: { threadBinding: { clientThreadId: 'th-b-proj' } } } },
+              ],
+            },
+          },
+        },
+        cards: [
+          { id: 'card-a', type: 'memo', boardId: 'board-a', title: '방 A 메모' },
+          { id: 'card-b', type: 'memo', boardId: 'board-b', title: '방 B 메모' },
+          { id: 'chat-card-b', type: 'chat', boardId: 'board-b', title: '방 B 채팅', runtimeState: { threadBinding: { clientThreadId: 'th-b-chat-binding' } } },
+        ],
+        chat: {
+          threads: [
+            { id: 'th-b-desk-meta', boardId: 'board-b' },
+          ],
+        },
+      },
+    },
+    '/v1/brief/context': {
+      board: { id: 'board-a', title: '방 A 보드' },
+      cards: [{ cardId: 'card-a', kind: 'memo', title: '방 A 메모', boardId: 'board-a' }],
+    },
+    '/v1/desk/inspect': {
+      ok: true,
+      live: true,
+      board: { id: 'board-b', title: '방 B 보드' },
+      cards: [],
+      storyline: { id: 'story-other-board', playing: true },
+    },
+    '/v1/state': {
+      chat: {
+        threads: [
+          { id: 'th-a', title: '방 A 진행 스레드', status: 'running', boardId: 'board-a' },
+          { id: 'th-b-boardId', title: '방 B 비밀 스레드 OW-B1', status: 'running', boardId: 'board-b' },
+          { id: 'th-b-board', title: '방 B 보드필드 스레드 OW-B2', status: 'running', board: 'board-b' },
+          { id: 'th-b-agenda', title: '방 B 아젠다 스레드 OW-B3', status: 'running', agendaId: 'board-b' },
+          { id: 'th-b-place', title: '방 B 배치보드 스레드 OW-B4', status: 'running', placeBoardId: 'board-b' },
+          { id: 'th-b-card', title: '방 B 카드연결 스레드 OW-B5', status: 'running', cardId: 'card-b' },
+          { id: 'th-b-chat-binding', title: '방 B 채팅카드 바인딩 스레드 OW-B6', status: 'running' },
+          { id: 'th-b-proj', title: '방 B 투영 바인딩 스레드 OW-B7', status: 'running' },
+          { id: 'th-b-desk-meta', title: '방 B 데스크메타 스레드 OW-B8', status: 'running' },
+          { id: 'th-free', title: '표시 없는 진행 스레드', status: 'running' },
+        ],
+      },
+      tasks: [
+        { id: 'task-a', title: '방 A 진행 태스크', status: 'running', boardId: 'board-a' },
+        { id: 'task-b', title: '방 B 비밀 태스크 OW-T1', status: 'running', boardId: 'board-b' },
+        { id: 'task-b-cards', title: '방 B 카드목록 태스크 OW-T2', status: 'running', cardIds: ['card-b'] },
+        { id: 'task-free', title: '표시 없는 진행 태스크', status: 'running' },
+      ],
+    },
+  })
+
+  assert.deepEqual(runIds(body).sort(), ['task-a', 'task-free', 'th-a', 'th-free'])
+  assert.equal(body.context.ongoingWork.storyline, null)
+  assert.ok(text.includes('방 A 진행 스레드'))
+  assert.ok(text.includes('방 A 진행 태스크'))
+  assert.ok(text.includes('표시 없는 진행 스레드'))
+  assert.ok(text.includes('표시 없는 진행 태스크'))
+
+  const leakedList = [
+    'OW-B1', 'OW-B2', 'OW-B3', 'OW-B4', 'OW-B5', 'OW-B6', 'OW-B7', 'OW-B8',
+    'OW-T1', 'OW-T2',
+    'th-b-boardId', 'th-b-board', 'th-b-agenda', 'th-b-place', 'th-b-card',
+    'th-b-chat-binding', 'th-b-proj', 'th-b-desk-meta', 'task-b', 'task-b-cards',
+    'story-other-board',
+  ]
+  for (const leaked of leakedList) {
+    assert.equal(text.includes(leaked), false, `other-board ongoingWork leaked into guidance: ${leaked}`)
+  }
+})
+
+test('ONGOINGROOM sanitize: ongoingWork titles apply sanitizeGuidanceText (secrets, PII, local paths) and empty opaque-card work titles', async () => {
+  const { text, body } = await guidance({
+    '/v1/desk/current': {
+      generation: 1,
+      state: {
+        activeBoardId: 'board-a',
+        cards: [
+          { id: 'card-a', type: 'memo', boardId: 'board-a', title: '방 A 메모' },
+          { id: 'card-auth-a', type: 'browser', boardId: 'board-a', title: '로그인 화면', authRole: true, runtimeState: { uri: 'https://accounts.google.com/signin' } },
+        ],
+      },
+    },
+    '/v1/state': {
+      chat: {
+        threads: [
+          {
+            id: 'th-secret',
+            boardId: 'board-a',
+            status: 'running',
+            title: '작업 password=OwSecretCANARY99 900101-1234567 010-1234-5678 ow@example.com /Users/alice/private/plan.md',
+          },
+          {
+            id: 'th-opaque',
+            boardId: 'board-a',
+            cardId: 'card-auth-a',
+            status: 'running',
+            title: '로그인 카드 연결 진행 제목 OW-OPAQUE-TITLE',
+          },
+        ],
+      },
+      tasks: [
+        {
+          id: 'task-secret',
+          boardId: 'board-a',
+          status: 'running',
+          title: '태스크 password=OwTaskSecret88 /Users/bob/secret/run.log',
+        },
+      ],
+    },
+  })
+
+  const byId = Object.fromEntries(body.context.ongoingWork.activeRuns.map(r => [r.id, r]))
+  assert.ok(byId['th-secret'])
+  assert.ok(byId['task-secret'])
+  assert.equal(byId['th-opaque']?.title, '')
+  assert.match(byId['th-secret'].title, /password=\[redacted\]/)
+  assert.match(byId['task-secret'].title, /password=\[redacted\]/)
+
+  for (const leaked of [
+    'OwSecretCANARY99', 'OwTaskSecret88', '900101-1234567', '010-1234-5678',
+    'ow@example.com', '/Users/alice/private/plan.md', '/Users/bob/secret/run.log',
+    'OW-OPAQUE-TITLE',
+  ]) {
+    assert.equal(text.includes(leaked), false, `sensitive ongoingWork text leaked: ${leaked}`)
+  }
+})
+
+test('ONGOINGROOM unknown board: when current board is unknown, board-marked ongoingWork items are omitted and reported in unavailable (same rule as cards)', async () => {
+  const { text, body } = await guidance({
+    '/v1/desk/current': {
+      generation: 1,
+      state: {
+        cards: [
+          { id: 'card-marked', type: 'memo', boardId: 'board-x', title: '소속 확인된 카드' },
+          { id: 'card-free', type: 'memo', title: '표시 없는 카드' },
+        ],
+      },
+    },
+    '/v1/state': {
+      chat: {
+        threads: [
+          { id: 'th-marked', title: '소속 확인된 진행 스레드 OW-UNK-1', status: 'running', boardId: 'board-x' },
+          { id: 'th-via-card', title: '소속 확인된 카드 스레드 OW-UNK-2', status: 'running', cardId: 'card-marked' },
+          { id: 'th-free', title: '표시 없는 진행 스레드', status: 'running' },
+        ],
+      },
+      tasks: [
+        { id: 'task-marked', title: '소속 확인된 진행 태스크 OW-UNK-3', status: 'running', boardId: 'board-x' },
+        { id: 'task-free', title: '표시 없는 진행 태스크', status: 'running' },
+      ],
+    },
+  })
+
+  assert.deepEqual(runIds(body).sort(), ['task-free', 'th-free'])
+  for (const leaked of ['OW-UNK-1', 'OW-UNK-2', 'OW-UNK-3', 'th-marked', 'th-via-card', 'task-marked']) {
+    assert.equal(text.includes(leaked), false, `board-marked ongoingWork leaked when board unknown: ${leaked}`)
+  }
+  const note = body.context.unavailable.find(item => item.field === 'ongoingWork' && /현재 보드를 알 수 없어/.test(item.reason))
+  assert.ok(note, 'must report omitted board-marked ongoingWork items when current board is unknown')
+})
+
+test('ONGOINGROOM all 4 paths (Claude, Codex, stdio, agy): other-board ongoingWork titles never appear, and negative control detects unfiltered leaks', async () => {
+  const ROOM_A_THREAD = '방 A 진행 스레드 PATH-OK-THREAD'
+  const ROOM_A_TASK = '방 A 진행 태스크 PATH-OK-TASK'
+  const OTHER_THREAD = '방 B 진행 스레드 PATH-LEAK-THREAD'
+  const OTHER_TASK = '방 B 진행 태스크 PATH-LEAK-TASK'
+  const OTHER_CARD = '방 B 비밀 카드 PATH-LEAK-CARD'
+  const SECRET_VAL = 'PathSecretCANARY42'
+
+  const stateFixture = {
+    activeBoardId: 'board-a',
+    agenda: { id: 'board-a', title: '방 A 보드' },
+    desk: { activeAgendaId: 'board-a', activeCardId: 'card-a', selectedCardIds: ['card-a'] },
+    cards: [
+      { id: 'card-a', type: 'memo', boardId: 'board-a', title: '방 A 메모' },
+      { id: 'card-b', type: 'memo', boardId: 'board-b', title: OTHER_CARD },
+    ],
+  }
+  const routes = {
+    '/v1/desk/current': { generation: 1, state: stateFixture },
+    '/v1/brief/context': { board: { id: 'board-a', title: '방 A 보드' }, cards: [{ cardId: 'card-a', kind: 'memo', title: '방 A 메모', boardId: 'board-a' }] },
+    '/v1/state': {
+      chat: {
+        threads: [
+          { id: 'th-a', title: `${ROOM_A_THREAD} password=${SECRET_VAL}`, status: 'running', boardId: 'board-a' },
+          { id: 'th-b', title: OTHER_THREAD, status: 'running', boardId: 'board-b' },
+        ],
+      },
+      tasks: [
+        { id: 'task-a', title: ROOM_A_TASK, status: 'running', boardId: 'board-a' },
+        { id: 'task-b', title: OTHER_TASK, status: 'running', boardId: 'board-b' },
+      ],
+    },
+  }
+  const fetchImpl = bridge(routes)
+
+  // 누출 검사기(양성/음성 대조 공용)
+  const ongoingLeaksIn = text => {
+    const leaks = []
+    for (const [label, needle] of [
+      ['다른 방 진행 스레드 제목', OTHER_THREAD],
+      ['다른 방 진행 태스크 제목', OTHER_TASK],
+      ['다른 방 카드 제목', OTHER_CARD],
+      ['비밀값', SECRET_VAL],
+    ]) {
+      if (text.includes(needle)) leaks.push(label)
+    }
+    return leaks
+  }
+  const assertNoOtherRoomOngoing = (text, { expectRoomAWork = true } = {}) => {
+    assert.deepEqual(ongoingLeaksIn(text), [], 'other-room ongoingWork or secret must not appear')
+    if (expectRoomAWork) {
+      assert.ok(text.includes(ROOM_A_THREAD), 'this room ongoing thread title stays visible')
+      assert.ok(text.includes(ROOM_A_TASK), 'this room ongoing task title stays visible')
+    }
+  }
+
+  // 음성 대조: 필터·가림이 없는 원시 브리지 상태에 같은 검사기를 대면 실패한다.
+  const unfilteredSnapshot = JSON.stringify({ state: stateFixture, ongoing: routes['/v1/state'] })
+  assert.throws(() => assertNoOtherRoomOngoing(unfilteredSnapshot), /other-room ongoingWork or secret must not appear/)
+  assert.deepEqual(
+    ongoingLeaksIn(unfilteredSnapshot).sort(),
+    ['다른 방 진행 스레드 제목', '다른 방 진행 태스크 제목', '다른 방 카드 제목', '비밀값'].sort(),
+  )
+
+  // 1) stdio 경로 (startEgdeskStdioMcp)
+  const stdioText = await new Promise((resolve, reject) => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const { bridge: stdioBridge } = startEgdeskStdioMcp({ input, output, port: 39681, fetchImpl })
+    let buf = ''
+    output.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      const nl = buf.indexOf('\n')
+      if (nl >= 0) {
+        stdioBridge.close?.()
+        try {
+          const reply = JSON.parse(buf.slice(0, nl))
+          resolve(reply.result.content[0].text)
+        } catch (err) { reject(err) }
+      }
+    })
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'egdesk', arguments: {} } })}\n`)
+  })
+  assertNoOtherRoomOngoing(stdioText)
+
+  // 2) Claude 경로 (createClaudeSingleToolMcp)
+  const claude = createClaudeSingleToolMcp({
+    threadId: 'th-claude-ow',
+    tools: [{ type: 'function', name: 'egdesk_list_context', description: 'List context', inputSchema: { type: 'object', properties: {} } }],
+    bridgePort: 39681,
+    fetchImpl,
+    readFile: () => '',
+  })
+  const claudeOut = await claude.handle({
+    kind: 'mcpMessage',
+    requestId: 'req-ow-1',
+    request: {
+      subtype: 'mcp_message',
+      server_name: 'egdesk',
+      message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'egdesk', arguments: {} } },
+    },
+  })
+  const claudeText = claudeOut.write.response.response.mcp_response.result.content[0].text
+  assertNoOtherRoomOngoing(claudeText)
+
+  // 3) Codex 경로 (createCodexSingleToolController)
+  const codexReplies = []
+  const codex = createCodexSingleToolController({
+    respond: (id, payload) => codexReplies.push({ id, payload }),
+    bridgePort: 39681,
+    fetchImpl,
+    readFile: () => '',
+  })
+  codex.bindThread('th-codex-ow', [{ type: 'function', name: 'egdesk_list_context', description: 'List context', inputSchema: { type: 'object', properties: {} } }])
+  codex.interceptServerRequest(
+    { id: 11, method: 'item/tool/call', params: { threadId: 'th-codex-ow', tool: 'egdesk', arguments: {} } },
+    undefined,
+    () => { throw new Error('guidance call must not delegate') },
+  )
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(codexReplies.length, 1)
+  const codexText = codexReplies[0].payload.contentItems[0].text
+  assertNoOtherRoomOngoing(codexText)
+
+  // 4) Antigravity(agy) 경로 (createAntigravitySingleToolRpcWrapper + createAntigravityCardMcpServer)
+  const reader = createEgdeskReadOnlyCardReader({ getDeskStore: () => ({ current: () => ({ state: stateFixture }) }) })
+  const wrapper = createAntigravitySingleToolRpcWrapper({ port: 39681, fetchImpl, readFile: () => '' })
+  const agyServer = createAntigravityCardMcpServer({ cardReader: reader, rpcWrapper: wrapper.rpcWrapper })
+  const agyReply = await agyServer.handleRpc(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'egdesk', arguments: {} } },
+    { boardId: 'board-a' },
+    'nonce-ow-agy',
+  )
+  const agyText = agyReply.result.content[0].text
+  const agyBody = JSON.parse(agyText)
+  assert.equal(agyBody.context.ongoingWork, null)
+  assert.equal(agyBody.context.ongoingWorkRead, false)
+  assertNoOtherRoomOngoing(agyText, { expectRoomAWork: false })
+  assert.ok(agyText.includes('방 A 메모'))
 })
