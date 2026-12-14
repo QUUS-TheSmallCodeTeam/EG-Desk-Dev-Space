@@ -39433,4 +39433,33 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 /* 움직임 줄이기: look 의 단일 전역 규칙(:root.egd-design-virtual :is([id^="egd-"], [class*="egd-"]))과 data-egd-motion 설정이 이 블록 요소도 덮는다 */
 /* EGD-DESIGN-V9-RECCAM-END */
 
+/* EGD-DESIGN-V9-CAMFOCUS-BEGIN */
+/* 임시 이름: egd-camera-focus-active (Lane P2 카메라 전용 집중 보기) */
+:root.egd-design-virtual.egd-camera-focus-active.egd-card-fullscreen-active #egd-canvas-layer :is(.egd-canvas-card:not(.egd-card-fullscreen), .egd-canvas-shape),
+:root.egd-design-virtual.egd-camera-focus-active.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active #egd-canvas-layer :is(.egd-canvas-card:not(.egd-card-fullscreen), .egd-canvas-shape) {
+  visibility: visible;
+  opacity: 1;
+}
+:root.egd-design-virtual.egd-camera-focus-active.egd-card-fullscreen-active:not(.egd-desk-object-physics) #egd-canvas-layer .egd-memo-tether,
+:root.egd-design-virtual.egd-camera-focus-active.egd-card-fullscreen-active.egd-desk-object-physics #egd-canvas-layer .egd-memo-tether[data-relation-visible="true"],
+:root.egd-design-virtual.egd-camera-focus-active.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active:not(.egd-desk-object-physics) #egd-canvas-layer .egd-memo-tether,
+:root.egd-design-virtual.egd-camera-focus-active.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active.egd-desk-object-physics #egd-canvas-layer .egd-memo-tether[data-relation-visible="true"] {
+  visibility: visible;
+  opacity: 1;
+}
+:root.egd-design-virtual.egd-camera-focus-active.egd-card-focus-active .egd-canvas-card.egd-card-fullscreen,
+:root.egd-design-virtual.egd-camera-focus-active.egd-card-focus-active .egd-browser-card.egd-card-fullscreen:is(.egd-entity-active, .egd-entity-selected) {
+  border-width: 1px;
+  box-shadow: var(--egd-card-shadow);
+}
+:root.egd-design-virtual.egd-camera-focus-active.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen,
+:root.egd-design-virtual.egd-camera-focus-active.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen {
+  border-radius: var(--egd-reveal-radius);
+  box-shadow: var(--egd-card-shadow);
+}
+:root.egd-design-virtual.egd-camera-focus-active #egd-focus-view-exit {
+  z-index: 100125;
+}
+/* EGD-DESIGN-V9-CAMFOCUS-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
