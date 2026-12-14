@@ -68,22 +68,18 @@ test('redaction: URL query params, hash tokens, userinfo, and data URIs are reda
   const u1 = sanitizeUrl('https://alice:s3cret@api.example.com/v1/items?page=2&token=tok_abc123&api_key=k999&code=884211&session=sess_xyz&auth=yes123&q=hello#access_token=fragSecret&tab=1')
   assert.equal(u1.queryRedacted, true)
   assert.doesNotMatch(u1.url, /alice|s3cret|tok_abc123|k999|884211|sess_xyz|yes123|fragSecret/)
-  assert.match(u1.url, /page=2/)
-  assert.match(u1.url, /q=hello/)
-  assert.match(u1.url, /token=\[REDACTED\]/)
-  assert.match(u1.url, /api_key=\[REDACTED\]/)
-  assert.match(u1.url, /code=\[REDACTED\]/)
-  assert.match(u1.url, /session=\[REDACTED\]/)
-  assert.match(u1.url, /auth=\[REDACTED\]/)
-  assert.match(u1.url, /#access_token=\[REDACTED\]&tab=1/)
+  // Lane P6S-b contract: only origin + masked path are kept; query and fragment are dropped entirely.
+  assert.equal(u1.url, 'https://api.example.com/v1/items')
+  assert.equal(u1.path, '/v1/items')
+  assert.doesNotMatch(u1.url, /[?#]|page=|q=|token|api_key|code=|session|auth=|access_token|tab=/)
 
   // JWT value on an otherwise benign query key is still redacted
   const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'
   const u2 = sanitizeUrl(`https://example.com/cb?x=${jwt}&ok=1`)
   assert.equal(u2.queryRedacted, true)
   assert.doesNotMatch(u2.url, /eyJhbGciOiJIUzI1NiJ9/)
-  assert.match(u2.url, /x=\[REDACTED\]/)
-  assert.match(u2.url, /ok=1/)
+  assert.equal(u2.url, 'https://example.com/cb')
+  assert.doesNotMatch(u2.url, /x=|ok=1/)
 
   const u3 = sanitizeUrl('data:text/plain;base64,c2VjcmV0X3BheWxvYWQ=')
   assert.equal(u3.queryRedacted, true)
@@ -183,7 +179,9 @@ test('redaction: console text enforces length limit and redacts Bearer, JWT, API
   const cleaned = sanitizeConsoleArgs([msg], { maxChars: TIMELINE_LIMITS.consoleMaxChars })
   assert.equal(cleaned.redacted, true)
   assert.doesNotMatch(cleaned.text, /mySecretToken9999|eyJhbGciOiJIUzI1NiJ9|sk-live1234567890abcdef|ghp_1234567890abcdefghij|0123456789abcdef0123456789abcdef|secret99/)
-  assert.match(cleaned.text, /ok=1/)
+  // Lane P6S-b: an embedded URL keeps origin + path only (query dropped).
+  assert.match(cleaned.text, /url=https:\/\/a\.test\/x(?:\s|$)/)
+  assert.doesNotMatch(cleaned.text, /ok=1|token=/)
 
   const longText = 'x'.repeat(1200)
   const capped = sanitizeText(longText, { maxChars: 128 })
@@ -314,7 +312,7 @@ test('flags: defaults off, and does nothing whenever EGDESK_SCREEN_RECORDING is 
   assert.equal(svc.enabled(), false)
   const startRes = await svc.onRecordingEvent({
     type: 'recording',
-    state: 'recording',
+    state: 'started',
     id: 'rec-20261215010101-abcdef',
     startedAtMs: 1_700_000_000_000,
     dir,
@@ -352,7 +350,7 @@ test('bridge service: writes JSONL for all 5 sources on shared clock and closes 
   // P6a bridge broadcast starts recording
   const started = await svc.onRecordingEvent({
     type: 'recording',
-    state: 'recording',
+    state: 'started',
     id: 'rec-20261215020000-112233',
     startedAtMs,
     dir,
@@ -490,9 +488,17 @@ test('bridge service: writes JSONL for all 5 sources on shared clock and closes 
   // Terminal secret redacted & post-stop text absent
   const termOut = entries.find(e => e.kind === 'terminal.output')
   assert.ok(termOut)
-  assert.doesNotMatch(termOut.data.text, /superSecret987654321/)
-  assert.equal(termOut.data.redacted, true)
-  assert.equal(entries.some(e => e.data?.text?.includes?.('after stop output')), false)
+  // Lane P6S-b: terminal output is byte/line counts only; no text (raw or redacted) is stored.
+  assert.equal(Object.hasOwn(termOut.data, 'text'), false)
+  assert.equal(termOut.data.bytes, Buffer.byteLength('running tests with Bearer superSecret987654321\n'))
+  assert.equal(termOut.data.lines, 1)
+  assert.doesNotMatch(fs.readFileSync(timelinePath, 'utf8'), /superSecret987654321|running tests|after stop output/)
+  assert.equal(entries.filter(e => e.kind === 'terminal.output').length, 1)
+
+  // Lane P6S-b: the unsent x-egdesk-card-id header is not read; file events carry cardId null.
+  const fileRows = entries.filter(e => e.source === 'file')
+  assert.equal(fileRows.length, 2)
+  assert.ok(fileRows.every(e => e.cardId === null))
 
   // Agent tool call & result share the same agent stepId
   const toolCall = entries.find(e => e.kind === 'agent.tool.call')
@@ -524,6 +530,15 @@ test('chrome controller: respects flags, handles P6a CustomEvent, strips network
     prefs: {},
     env: { [SCREEN_RECORDING_FLAG]: 'on', [RECORDING_TIMELINE_FLAG]: 'on' },
   }), true)
+  // Lane P6S-b: the egdesk.screenRecording pref alone is not the master flag
+  assert.equal(isChromeRecordingTimelineEnabled({
+    prefs: {
+      PREF_STRING: 32,
+      getPrefType: k => (k === 'egdesk.recordingTimeline' || k === 'egdesk.screenRecording' ? 32 : 0),
+      getStringPref: k => (k === 'egdesk.recordingTimeline' || k === 'egdesk.screenRecording' ? 'on' : ''),
+    },
+    env: {},
+  }), false)
 
   // Fake window, document, IOUtils, and NetworkObserver
   const listeners = new Map()
@@ -547,14 +562,23 @@ test('chrome controller: respects flags, handles P6a CustomEvent, strips network
       },
     },
   }
+  // Lane P6S-b: getElementById returns the SAME layer object every time so a leaked listener is visible.
+  const layerListeners = new Set()
+  const fakeLayer = {
+    addEventListener(type, fn) { layerListeners.add(`${type}`); this[`_${type}`] = fn },
+    removeEventListener(type, fn) { if (this[`_${type}`] === fn) layerListeners.delete(`${type}`) },
+  }
   const fakeDoc = {
-    getElementById: () => ({ addEventListener() {}, removeEventListener() {} }),
+    getElementById: () => fakeLayer,
     querySelectorAll: sel => (sel === '.egd-browser-card' ? [fakeBrowserCard] : []),
   }
+  let ioWrites = 0
   const fakeIOUtils = {
-    makeDirectory: (d) => fsp.mkdir(d, { recursive: true }),
-    write: (filePath, bytes) => fsp.appendFile(filePath, Buffer.from(bytes)),
+    makeDirectory: async () => { ioWrites += 1 },
+    write: async () => { ioWrites += 1 },
   }
+  // Single writer is the bridge: a fake bridge ingest that accepts every batch.
+  const posted = []
 
   let capturedNetOpts = null
   let netDestroyed = false
@@ -565,10 +589,11 @@ test('chrome controller: respects flags, handles P6a CustomEvent, strips network
     window: fakeWindow,
     document: fakeDoc,
     IOUtils: fakeIOUtils,
-    fetch: async () => ({ ok: false, status: 409 }), // standalone DOM fixture fallback
+    fetch: async (_url, init) => { posted.push(JSON.parse(init.body)); return { ok: true, status: 200 } },
     now: () => clock,
     isEnabled: () => true,
     ensureActor: () => true,
+    releaseActor: () => {},
     createNetworkObserver: opts => {
       capturedNetOpts = opts
       return {
@@ -581,7 +606,7 @@ test('chrome controller: respects flags, handles P6a CustomEvent, strips network
 
   // Simulate P6a window CustomEvent('egdesk-recording-state') start
   await ctrl.onRecordingEvent({
-    state: 'recording',
+    state: 'started',
     id: 'rec-20261215030000-aabbcc',
     startedAtMs,
     dir,
@@ -590,6 +615,7 @@ test('chrome controller: respects flags, handles P6a CustomEvent, strips network
   assert.equal(capturedNetOpts.decodeResponseBodies, false)
   assert.equal(capturedNetOpts.bodyLimit, 0)
   assert.equal(actorMessages.some(m => m.name === 'EGDeskRecordingTimeline:Start'), true)
+  assert.equal(layerListeners.size, 2)
 
   // Child actor reports synchronous request with channelId 'ch-9'
   clock += 100
@@ -644,10 +670,15 @@ test('chrome controller: respects flags, handles P6a CustomEvent, strips network
   assert.equal(netDestroyed, true)
   assert.equal(actorMessages.some(m => m.name === 'EGDeskRecordingTimeline:Stop'), true)
 
-  const filePath = path.join(dir, 'rec-20261215030000-aabbcc.timeline.jsonl')
-  const raw = fs.readFileSync(filePath, 'utf8')
+  assert.equal(layerListeners.size, 0)
+  // Nothing is written locally (no IOUtils writes, no file); every entry went to the bridge.
+  assert.equal(ioWrites, 0)
+  assert.equal(fs.existsSync(path.join(dir, 'rec-20261215030000-aabbcc.timeline.jsonl')), false)
+  assert.ok(posted.length >= 1)
+  assert.ok(posted.every(b => b.id === 'rec-20261215030000-aabbcc'))
+  const raw = JSON.stringify(posted)
   assert.doesNotMatch(raw, /secretValue|secretCookie|secretPostBody|secretAuth|never/)
-  const rows = readJsonl(filePath)
+  const rows = posted.flatMap(b => b.events)
   const netResp = rows.find(r => r.kind === 'network.response')
   assert.ok(netResp)
   assert.equal(netResp.stepId, 'step-b1-1')

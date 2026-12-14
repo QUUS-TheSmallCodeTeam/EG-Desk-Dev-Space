@@ -4,11 +4,15 @@
 // Contract:
 //   - Inactive unless BOTH EGDESK_SCREEN_RECORDING === 'on' AND EGDESK_RECORDING_TIMELINE === 'on'.
 //   - No independent enable/start toggle: opens <dir>/<id>.timeline.jsonl ONLY when a P6a
-//     recording session starts (broadcast type 'recording' with state 'recording'|'started'),
-//     and flushes & closes the file immediately when recording stops.
+//     recording session starts (broadcast type 'recording' with state/status 'started'; every
+//     other value, known or unknown, stops), and flushes & closes the file immediately when
+//     recording stops.
+//   - Single writer: this bridge service. Chrome-collected events arrive via the ingest route.
 //   - Writes one JSONL line per event across all 5 sources:
 //       { tMs, wallMs, source: 'browser'|'terminal'|'agent'|'file'|'desk', cardId, stepId?, kind, data }
-//   - Re-applies privacy redaction & forbidden-key stripping as defense-in-depth.
+//   - Terminal output is recorded as byte and line counts only, never as text (Lane P6S-b).
+//   - Re-applies privacy redaction & forbidden-key stripping as defense-in-depth (every
+//     string in `data` is sanitized again by buildTimelineEntry).
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -18,11 +22,9 @@ import {
   RECORDING_TIMELINE_FLAG,
   RECORDING_TIMELINE_INGEST_PATH,
   SCREEN_RECORDING_FLAG,
-  TIMELINE_LIMITS,
   buildTimelineEntry,
   formatTimelineJsonlLine,
   isRecordingActiveState,
-  isRecordingStopState,
   isRecordingTimelineEnabled,
   isSafeAbsoluteDir,
   isSafeRecordingId,
@@ -205,7 +207,11 @@ export function createRecordingTimelineService({
       source: 'desk',
       cardId: null,
       kind: 'recording.start',
-      data: { recordingId: s.id, startedAtMs: s.startedAtMs },
+      data: {
+        recordingId: s.id,
+        startedAtMs: s.startedAtMs,
+        ...(typeof ev.userInitiated === 'boolean' ? { userInitiated: ev.userInitiated } : {}),
+      },
     })
     return { ok: true, id: s.id, filePath }
   }
@@ -244,21 +250,29 @@ export function createRecordingTimelineService({
     if (!isOn()) return Promise.resolve({ ok: false, reason: 'disabled' })
     const ev = normalizeRecordingSessionEvent(raw, now())
     if (!ev) return Promise.resolve({ ok: false, reason: 'invalid' })
+    // Contract (Lane P6S-b): only 'started' starts; every other value stops.
     if (isRecordingActiveState(ev.state)) {
       return Promise.resolve(openSession(ev))
     }
-    if (isRecordingStopState(ev.state)) {
-      return closeSession(ev.id || null, ev.state)
-    }
-    return Promise.resolve({ ok: false, reason: 'ignored-state' })
+    return closeSession(ev.id || null, ev.state)
   }
 
-  /** Records sanitized terminal output chunks while recording is active. */
+  /**
+   * Records terminal output as metadata only: byte count and newline count of the chunk.
+   * The text itself is never written (no opt-in text path exists in this round).
+   */
   function onTerminalOutput(sessionId, chunk, { cardId = null, wallMs = now() } = {}) {
     if (!isActive()) return false
-    const rawText = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
-    if (!rawText) return false
-    const clean = sanitizeText(rawText, { maxChars: TIMELINE_LIMITS.terminalMaxChars })
+    const isBuf = Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
+    const bytes = isBuf ? chunk.byteLength : Buffer.byteLength(String(chunk ?? ''), 'utf8')
+    if (!bytes) return false
+    let lines = 0
+    if (isBuf) {
+      for (let i = 0; i < chunk.length; i++) if (chunk[i] === 0x0a) lines += 1
+    } else {
+      const str = String(chunk)
+      for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) === 0x0a) lines += 1
+    }
     return writeLine(session, {
       wallMs,
       source: 'terminal',
@@ -266,10 +280,8 @@ export function createRecordingTimelineService({
       kind: 'terminal.output',
       data: {
         sessionId: safeShortString(sessionId, 120),
-        bytes: Buffer.byteLength(rawText, 'utf8'),
-        text: clean.text,
-        truncated: clean.truncated,
-        redacted: clean.redacted,
+        bytes,
+        lines,
       },
     })
   }
@@ -292,25 +304,33 @@ export function createRecordingTimelineService({
   }
 
   /**
-   * Transparently wraps a TerminalSessionRegistry runWatch so all terminal output
-   * flows to the timeline while recording without modifying terminal-sessions.mjs.
+   * Transparently wraps a TerminalSessionRegistry runWatch so terminal output sizes flow to the
+   * timeline while recording, without modifying terminal-sessions.mjs.
+   * Flag off at wrap time: returns `inner` itself (no Proxy, no per-access bind).
    */
   function wrapTerminalRunWatch(inner) {
+    if (!isOn()) return inner
     if (!inner || typeof inner !== 'object') {
       return { observeOutput: (id, chunk) => { onTerminalOutput(id, chunk) } }
     }
+    const observeOutput = (id, chunk, ...rest) => {
+      try { onTerminalOutput(id, chunk) } catch {}
+      return typeof inner.observeOutput === 'function'
+        ? inner.observeOutput(id, chunk, ...rest)
+        : undefined
+    }
+    // Bound methods are created once per original function, not on every property read.
+    const bound = new Map()
     return new Proxy(inner, {
       get(target, prop, receiver) {
-        if (prop === 'observeOutput') {
-          return (id, chunk, ...rest) => {
-            try { onTerminalOutput(id, chunk) } catch {}
-            return typeof target.observeOutput === 'function'
-              ? target.observeOutput(id, chunk, ...rest)
-              : undefined
-          }
-        }
+        if (prop === 'observeOutput') return observeOutput
         const value = Reflect.get(target, prop, receiver)
-        return typeof value === 'function' ? value.bind(target) : value
+        if (typeof value !== 'function') return value
+        const cached = bound.get(prop)
+        if (cached && cached.fn === value) return cached.bound
+        const fn = value.bind(target)
+        bound.set(prop, { fn: value, bound: fn })
+        return fn
       },
     })
   }
@@ -561,6 +581,8 @@ export function createRecordingTimelineService({
   /**
    * Non-invasive HTTP observer for /v1/files/* open/save routes.
    * Zero overhead when inactive; does not touch request or response bodies.
+   * cardId is null: no client sends a card id header, so none is read (Lane P6S-b removed the
+   * unsent x-egdesk-card-id path rather than trusting an unsent header).
    */
   function observeFileHttp(req, res, url) {
     if (!isActive() || !url?.pathname) return
@@ -569,11 +591,10 @@ export function createRecordingTimelineService({
     if (!openOp && !saveOp) return
     const operation = openOp || saveOp
     const kind = saveOp ? 'file.save' : 'file.open'
-    const cardId = safeShortString(req?.headers?.['x-egdesk-card-id'], 120)
     res?.once?.('finish', () => {
       if (!isActive()) return
       const status = Number.isInteger(res.statusCode) ? res.statusCode : 200
-      onFileOperation({ operation, kind, ok: status >= 200 && status < 400, status, cardId })
+      onFileOperation({ operation, kind, ok: status >= 200 && status < 400, status, cardId: null })
     })
   }
 
