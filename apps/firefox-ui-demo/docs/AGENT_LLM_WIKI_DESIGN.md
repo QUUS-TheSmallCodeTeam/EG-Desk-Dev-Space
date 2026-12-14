@@ -720,3 +720,24 @@ owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 �
      - (가) 운영 중인 온톨로지(`ontology.sqlite`)의 개념에 붙인다. Desk의 온톨로지 창은 그 연결을 보여 줄 수 있을 뿐이다.
      - (나) Agent에 적용된 온톨로지('아래')에 붙인다. 그 적용은 아직 없다.
    - 장소 모델을 먼저 정한 뒤 고른다. 장소 모델은 [비전 문서 Board 절](../../../ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md#agenda)에 있다. 요지는 Board = 장소 = 화면, Board 안 Board, DM은 Agent 대상, 소유와 장소는 별개다.
+
+---
+
+## 15. 대화방 삭제 기억 지우기 대기열 동작 및 보강 (2026-12-15)
+
+- **무엇이 바뀌었나** (커밋 `90339c84`, 기반 모듈 `EGDeskForgetQueue.sys.mjs` L49):
+  - 대화방 삭제 시 화면에서는 방을 즉시 치우고, 브리지의 느린 `POST /chat/conversation/forget`(이력 행·백업·엔진 스레드·실행 정리) 요청은 `overlay/resources/EGDeskForgetQueue.sys.mjs`의 단일 직렬 대기열로 처리한다.
+  - 대기열은 미완료 `clientThreadId` 목록을 Firefox 문자열 pref `egdesk.pendingForgets.v1`(`FORGET_QUEUE_MAX = 2000`, ID 길이 `1..300`)에 영속 저장해 재시작 후에도 재개하며, 네트워크 오류·`5xx`·`408`·`429`에서는 백오프(`[1000, 2000, 4000, 8000, 15000, 30000]ms`)로 재시도하고 그 외 `4xx`는 드롭한다. 브리지 재연결 시 `resume()`으로 대기 타이머를 앞당겨 재실행한다.
+  - **다중 창 대기 중 유실 보강 (`v3f-forget-followup`, `90339c84`)**: 창 A가 이미 같은 `id`를 공유 pref에 올려 둔 상태에서 창 B가 `enqueue(id)`를 호출하면 창 B 항목은 `stored: false`로 남고, 창 B가 `boardForgetWaits`(그룹 방의 마지막 `binding`/`members` 쓰기 완료 대기)를 기다리는 사이에 창 A의 ACK가 pref에서 해당 `id`를 지워 버릴 수 있는 경합이 있었다. 이를 막기 위해 `createForgetQueue`가 `beforeRequest`(`임시 이름(승인 전)`) 콜백을 `send(head.id, beforeRequest)`로 전달하고, `eg-desk-surface.uc.js`가 `await waiting` 직후·`fetchJson('/chat/conversation/forget', ...)` 직전에 `beforeRequest?.()`를 호출해 `stored === false`인 헤드 항목을 pref에 다시 저장하도록 보강했다.
+- **켜고 끄는 플래그와 기본값**:
+  - 별도 기능 플래그 없음(**항상 활성**).
+  - Firefox pref `egdesk.pendingForgets.v1`: 기본값 `'[]'`(모두 비워지면 `clearUserPref`로 정리).
+- **관련 모듈·시험 파일**:
+  - 모듈: `overlay/resources/EGDeskForgetQueue.sys.mjs`, `overlay/resources/EGDeskSystemTimer.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`.
+  - 시험: `scripts/egdesk-forget-queue-followup.test.mjs`(`임시 이름(승인 전)`), `scripts/egdesk-forget-queue.test.mjs`, `scripts/egdesk-conversation-forget.test.mjs`, `scripts/egdesk-board-agents.test.mjs`.
+- **알려진 한계**:
+  - 대기열 상한은 `2000`건(`FORGET_QUEUE_MAX`)이며, 가득 차면 진행 중·미전송 항목을 밀어내지 않고 `enqueue`가 `false`를 반환한다(화면에서 기존 안내 `'대화방을 삭제하지 못했습니다.'` 표시).
+  - pref가 손상되어 읽을 수 없을 때(`!readable`)는 기존 영속 목록을 덮어쓰지 않고 `'Pending forget list unavailable'` 오류로 백오프 재시도한다.
+  - `408`·`429`를 제외한 `4xx` 응답은 영구 불가로 간주해 재시도 없이 제거한다.
+- **대표님 결정 대기 항목**:
+  - `beforeRequest` 콜백 및 `egdesk-forget-queue-followup.test.mjs` 파일 이름(`임시 이름(승인 전)`) 유지 여부.

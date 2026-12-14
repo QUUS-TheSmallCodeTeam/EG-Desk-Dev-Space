@@ -1092,3 +1092,37 @@ exit Card Fullscreen
 Card fullscreen is temporary viewport presentation state. It should not overwrite the committed Board/Card world layout.
 
 Viewport chrome behavior, safe area, maximize semantics, HUD hiding/peek/pinned behavior, and the top bar's Board-in-viewport role are specified in [`VIEWPORT_LAYOUT_INTERACTION_MODEL.md`](./VIEWPORT_LAYOUT_INTERACTION_MODEL.md).
+
+---
+
+## Development Board Bundling Script Behavior (2026-12-15)
+
+- **What changed** (commits `07d557b7`, `befb8064`):
+  - Added standalone Node-builtins-only CLI script `apps/firefox-ui-demo/scripts/egdesk-dev-board.mjs` (temporary name, pending approval) to bundle the three EG-Desk development Views (`DEV_CARD_IDS = ['card-dev-files', 'card-dev-chat', 'widget-dev-shared-model']`) into one saved Board (default id `'egdesk-dev'`, temporary name, pending approval; default title `'이지데스크 개발'`) and revert that bundle using only existing bridge HTTP endpoints (`GET /health`, `/v1/boards`, `/v1/desk/current`, `/v1/boards/agenda-default`, `/v1/boards/<boardId>`; `POST /v1/files/picker/{channel,begin,complete}`, `/v1/files/projects/{attach,open,detach}`) and existing Desk window APIs (`window.__egdesk.agenda.{create,delete}`, `boards.{save,close}`, `deskSession.persist`, and the View bar's Board menu). Adds no new storage format or bridge route.
+  - Window steps execute either via Marionette chrome context (isolated test Firefox only) or by emitting a single self-contained Browser Console snippet saved with `0o600` permissions under `scripts/state/` (added to `.gitignore` at `/apps/firefox-ui-demo/scripts/state/`) and polling the bridge until verification passes.
+  - Safety hardening (`p4f-board-script-safety`, `befb8064`):
+    - **Marionette port guard (`marionetteGuardErrors`)**: rejects `--marionette-port` on live targets (`--port 39218` or `--allow-live`), on `FORBIDDEN_MARIONETTE_PORTS = [2828, 39218, 39219, 39228, 39229]` or equal to `--port`, and whenever `--allow-marionette` (temporary name, pending approval) is omitted. Enforced both in `parseArgs` and at entry of `runApply` / `runRevert`.
+    - **Pre-apply state guard on revert**: `--revert --apply` stops read-only (`exitCode: 1, blocked: 'STATE_FILE_MISSING'`) without writing a snippet, detaching projects, or deleting boards if the pre-apply state file (`scripts/state/<port>-<boardId>.json`, `0o700` dir / `0o600` file) is missing or invalid, unless `--force-without-state` (temporary name, pending approval) is explicitly passed. Inside `devBoardWindowRevert`, a closed board with the target id is not deleted unless the state file recorded it or `allowDeleteClosed === true`.
+- **Flags & defaults** (no env vars or Firefox prefs; CLI flags only):
+  - `--port <1024-65535>`: required (no default).
+  - `--apply`: default `false` (read-only dry-run by default).
+  - `--revert`: default `false`.
+  - `--allow-live`: default `false` (required whenever `--port 39218`, including read-only dry-run).
+  - `--marionette-port <1024-65535>` + `--allow-marionette` (temporary name, pending approval): default `null` / `false`.
+  - `--project-root <absolute path>`: default `null`.
+  - `--board-id <id>`: default `'egdesk-dev'` (temporary name, pending approval; must match `/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/` and differ from `'agenda-default'`).
+  - `--title <1..80 single-line chars>`: default `'이지데스크 개발'`.
+  - `--state-file <path>`: default `scripts/state/<port>-<boardId>.json`.
+  - `--force-without-state` (temporary name, pending approval): default `false`.
+  - `--wait-seconds <5..900>`: default `180`.
+- **Related modules & tests**:
+  - Script: `apps/firefox-ui-demo/scripts/egdesk-dev-board.mjs` (temporary name, pending approval)
+  - Tests: `apps/firefox-ui-demo/scripts/egdesk-dev-board.test.mjs`
+  - Repo ignore: `.gitignore` (`/apps/firefox-ui-demo/scripts/state/`)
+- **Known limitations**:
+  - The bridge board store has no delete endpoint, so after `--revert` closes and trashes the Board in the window, historical revisions of `boardId` remain on the bridge.
+  - Because the Desk window caches a Board's project-folder lookup once per Board id in an unresettable closure, applying -> reverting -> re-applying in the same window session falls back to writing verified `{ projectId, title }` directly onto the projection and saving.
+  - In Browser Console mode (without Marionette), window state is not pre-read before printing the snippet (`WINDOW_NOT_READ` warning); live card presence and duplicate board id checks run when the pasted snippet executes.
+- **Pending owner decisions**:
+  - Approval before running `--apply --allow-live` against live port `39218`.
+  - Final naming approval for temporary identifiers (`egdesk-dev-board.mjs`, `DEFAULT_BOARD_ID = 'egdesk-dev'`, `--allow-marionette`, `--force-without-state`, and printed script messages).

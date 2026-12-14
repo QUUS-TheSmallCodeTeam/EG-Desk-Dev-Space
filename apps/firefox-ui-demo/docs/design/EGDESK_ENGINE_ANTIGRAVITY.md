@@ -165,3 +165,25 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 2. **실 `agy` MCP `tools/call` 1회 확인 및 시험 사본 실창 확인 (포트 39228/39229)**: 읽기 전용 MCP 1회 허용 및 실시간 브라우저 DOM 관찰(`EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on`) 적용 후 실 `agy`에서의 `egdesk_list_cards`/`egdesk_read_card` 호출 왕복과, 시험 사본 Firefox 창에서의 재시작 대화 이어 가기·MCP 카드 읽기를 검증한다.
 3. **상태 변경 카드 도구(향후)**: 클릭·입력·이동 등 변경 도구는 이번 범위에서 의도적으로 제외했다. 도입 시 기존 EG-Desk 승인 카드·행동 게이트·사이트 범위 규칙을 MCP 경계에서 동일하게 강제해야 한다.
 4. **사용량 표시**: `agy usage` 공개 요약 표시를 후속 라운드에서 검토한다.
+
+---
+
+## 7. 단일 도구 MCP 자동 주입 연동 동작 (2026-12-15)
+
+- **무엇이 바뀌었나** (커밋 `b9c52dbc`, `7c6dfcbd`):
+  - EG-Desk 브리지(`helper/codex-bridge-server.mjs`)가 채팅 카드에서 실행하는 3개 엔진(Antigravity, Claude, Codex)에 `helper/egdesk-engine-single-mcp.mjs`(`임시 이름(승인 전)`)를 통해 단일 MCP 도구 `egdesk`(첫 호출 지침 + `GUIDANCE_REQUIRED` 순서 강제 + `argsSchema` 검증)를 자동 주입한다.
+  - **Antigravity (`antigravity-engine-bridge.mjs`, `antigravity-card-mcp-server.mjs`, `antigravity-acp-translate.mjs`)**: `EGDESK_ENGINE_ANTIGRAVITY_MCP=on` 또는 턴 온톨로지 읽기가 켜진 상태에서 `createAntigravitySingleToolRpcWrapper`(`임시 이름(승인 전)`)가 세션 논스별 `innerHandleRpc`를 감싸 `serverName: 'egdesk'` 단일 도구만 노출하고, 지침 컨텍스트도 `innerHandleRpc('tools/call', egdesk_list_cards)`로만 읽어 방/보드 범위·불투명 URL·사생활 보호 경계를 그대로 유지한다. 권한 브로커(`createAntigravityPermissionBroker`)는 `allowSingleToolReadOnlyMcp`(`임시 이름(승인 전)`)가 켜진 때 `action` 없는 지침 호출과 허용된 읽기 전용 action(`egdesk_list_cards`, `egdesk_read_card`, 턴 온톨로지 읽기)만 1회 자동 허용하고 변경 action은 거부한다.
+  - **Claude (`claude-engine-adapter.mjs`)**: `createClaudeSingleToolMcp`(`임시 이름(승인 전)`)가 `createEgdeskClaudeMcp`를 감싸 `egdesk` 단일 도구만 노출하고(`alwaysLoad` 시 `_meta: { 'anthropic/alwaysLoad': true }` 유지), 유효 호출을 기존 `inner.handle`로 위임한다. `fx3-int-regressions`(`7c6dfcbd`)에서 `mcp_message` 핸들러를 기존 동기 MCP는 동기 반환, 단일 도구 MCP(Promise)는 `.then(...)`으로 처리하도록 보정해 플래그 꺼짐 경로의 동기 동작을 보존했다.
+  - **Codex (`codex-engine-adapter.mjs`)**: `createCodexSingleToolController`(`임시 이름(승인 전)`)가 `thread/start`·`thread/resume`의 비어 있지 않은 `params.dynamicTools`를 단일 `egdesk` 스펙으로 치환하고 `item/tool/call` 서버 요청을 가로채 지침·스키마 검증 후 원래 `{ tool, namespace, arguments }`로 풀어 `CodexChatRuntime`에 넘긴다(`releaseThread`/`deleteThread`/`dispose` 시 스레드 바인딩 해제).
+- **켜고 끄는 플래그와 기본값**:
+  - `EGDESK_SINGLE_TOOL_MCP`(`임시 이름(승인 전)`): 브리지 기본값 **켜짐(`true`)**, `'off'`/`'0'`/`'false'`/`'no'`/`'disabled'`로 끄면 기존 다중 도구/서버 주입을 유지한다. 어댑터 단독 생성 시 `resolveSingleToolMcpFlag`는 명시 전달이 없으면 **꺼짐(`false`)**이다.
+  - Antigravity 측 주입은 상위 플래그(`EGDESK_ENGINE_ANTIGRAVITY`, 기본 켜짐)와 하위 MCP 플래그(`EGDESK_ENGINE_ANTIGRAVITY_MCP=on` 또는 턴 온톨로지 읽기 플래그, 기본 꺼짐)가 켜져 있을 때 활성화된다.
+- **관련 모듈·시험 파일**:
+  - 모듈: `helper/egdesk-engine-single-mcp.mjs`, `helper/egdesk-mcp-core.mjs`, `helper/antigravity-engine-bridge.mjs`, `helper/antigravity-engine-adapter.mjs`, `helper/antigravity-card-mcp-server.mjs`, `helper/antigravity-acp-translate.mjs`, `helper/claude-engine-adapter.mjs`, `helper/codex-engine-adapter.mjs`, `helper/codex-bridge-server.mjs`.
+  - 시험: `helper/egdesk-engine-single-mcp.test.mjs`, `helper/egdesk-mcp-stdio.test.mjs`.
+- **알려진 한계**:
+  - Antigravity 단일 도구 지침 응답은 보드/세션 경계 유지를 위해 `ongoingWork`를 비노출(`ongoingWorkRead: false`)한다.
+  - `EGDESK_SINGLE_TOOL_MCP`는 현재 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION`에 아직 포함되지 않았다.
+  - 실제 `agy` 바이너리에서의 단일 `egdesk` 도구 `tools/call` 왕복은 단위·스텁 시험으로만 검증되었다.
+- **대표님 결정 대기 항목**:
+  - `EGDESK_SINGLE_TOOL_MCP`, `createAntigravitySingleToolRpcWrapper`, `createClaudeSingleToolMcp`, `createCodexSingleToolController`, `allowSingleToolReadOnlyMcp` 등 `임시 이름(승인 전)` 확정 및 `BRIDGE_COMPOSITION` 등록 여부.

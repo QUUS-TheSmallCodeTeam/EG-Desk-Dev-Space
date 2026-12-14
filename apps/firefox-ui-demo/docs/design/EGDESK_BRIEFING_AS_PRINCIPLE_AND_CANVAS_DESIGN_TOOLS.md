@@ -138,3 +138,62 @@
 1. **기존 라이브 브리프 정리**: **확정·완료**: 라이브 `:39218`에 쌓여 있던 구형 보고 브리프 13건 전량 삭제 (`REMAINING_LIVE_BRIEFS=0`).
 2. **에이전트 캔버스 배치 권한**: **확정**: `desk_arrange`가 내용·흐름에 따라 기존 카드 재배치까지 자율 판단해 수행하도록 허용 (`undoGroupId` 기반 `⌘Z` 1회 원복 보장).
 3. **충돌 문서 삭제 기준**: **확정·Phase 0 실행 완료**: 구형 코드/문서 관성이 아닌 **소유자와의 실제 대화 진행(Conversation Progression) 기반 기억 재구성**을 매번 거쳐, 현 철학과 위배되는 문서는 삭제한다.
+
+---
+
+## 8. 단일 `egdesk` MCP 도구·첫 호출 지침 및 에이전트 자동 주입 동작 (2026-12-15)
+
+- **무엇이 바뀌었나** (커밋 `f6d09ba1`, `b9c52dbc`, `7c6dfcbd`):
+  1. **단일 진입점 MCP stdio 서버 (`helper/egdesk-mcp-stdio.mjs`, `helper/egdesk-mcp-core.mjs`, 모두 `임시 이름(승인 전)`)**:
+     - `tools/list`에 도구 1개(`egdesk`, 입력 `{ action?, args?, sessionToken? }`)만 노출한다. 프로토콜 버전 `'2025-11-25'`, `'2025-06-18'`, `'2025-03-26'`, `'2024-11-05'`를 협상하고 `initialize.instructions`로 첫 호출 규약을 안내한다.
+     - **첫 호출(`action` 없음, 지침 훅)**: 세션 토큰(`egd-sess-<32 hex>`)을 발급하고 로컬 브리지 루프백 6개 GET 경로(`/v1/desk/inspect`, `/v1/brief/context`, `/v1/desk/current`, `/v1/screen/snapshot`, `/v1/state`, `/v1/resource-utilization`, 기본 타임아웃 `4000ms`)에서 `EGDeskTextSanitizer.sys.mjs`로 살균한 실시간 상황(`board`, `visibleCards` 최대 60, `selectedCards`, `ongoingWork`, 미읽기 항목 `unavailable` 및 `status: 'ok'|'partial'|'unreachable'`)을 읽는다.
+     - 작업 규칙은 저장소 현행 문서(`docs/skills/egdesk-desk-briefing/SKILL.md`, `docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`, `docs/skills/egdesk-visual-brief/SKILL.md`)에서 직접 불러오며, 16개 action 목록(6개 `desk_*`, 2개 읽기 전용 `egdesk_list_cards`/`egdesk_read_card`, 8개 과도기 `egdesk_*_brief` `legacy: true`)과 각 `argsSchema`를 함께 반환한다.
+     - **서버 측 순서·스키마 강제**: 첫 `action` 없는 호출 전에 어떤 `action`이든 호출하면 `GUIDANCE_REQUIRED`로 거절한다(`initialize` 생략 시에도 동일). 알 수 없는 `action`(`UNKNOWN_ACTION`), 스키마 불일치 `args`(`INVALID_ARGS` + 기대 `argsSchema` 반환), 전달된 `sessionToken` 불일치(`INVALID_SESSION_TOKEN`, `timingSafeEqual`)를 거절하고, 유효한 호출만 기존 핸들러(`egdesk-desk-mcp-core.mjs`, `antigravity-card-mcp-server.mjs`, `egdesk-brief-mcp-core.mjs`)로 위임한다.
+  2. **EG-Desk 실행 에이전트 자동 주입 (`helper/egdesk-engine-single-mcp.mjs`, `임시 이름(승인 전)`)**:
+     - `helper/codex-bridge-server.mjs`가 `isSingleToolMcpEnabled(process.env)` 결과를 Antigravity·Claude·Codex 어댑터에 전달해 채팅 카드에서 실행되는 에이전트도 단일 도구 `egdesk`를 자동으로 받도록 연결했다.
+     - 각 엔진의 기존 방/보드/읽기 전용/불투명 URL 경계를 유지한 채 내부 도구 집합을 `customActions`로 감싼다(상세 엔진별 연동은 [`EGDESK_ENGINE_ANTIGRAVITY.md`](./EGDESK_ENGINE_ANTIGRAVITY.md) §7 참조).
+- **켜고 끄는 플래그와 기본값**:
+  - `EGDESK_SINGLE_TOOL_MCP`(`임시 이름(승인 전)`, `helper/egdesk-mcp-core.mjs` / `helper/codex-bridge-server.mjs`): 브리지 기본값 **켜짐(`true`)**, `'off'`/`'0'`/`'false'`/`'no'`/`'disabled'`로 끄면 기존 다중 도구/서버 주입 방식으로 돌아간다. 단, 어댑터를 브리지 없이 직접 생성할 때 `resolveSingleToolMcpFlag`는 `singleToolMcp` 인자나 `env.EGDESK_SINGLE_TOOL_MCP`가 없으면 **꺼짐(`false`)**을 반환해 기존 단위 시험 호환성을 유지한다.
+  - `EGDESK_BRIDGE_PORT` / `EGDESK_BRIEF_PORT`: 선택적 루프백 포트(기본 `39218`).
+  - `EGDESK_AGENT` / `EGDESK_BRIEF_AGENT`: 기본 출처 표시(기본 `'external'`).
+  - `EGDESK_CARD_MCP_URL` / `EGDESK_CARD_MCP_NONCE`: 선택적 루프백 HTTP 카드 MCP 전달 대상(기본 미설정 -> 로컬 브리지 기반 읽기 전용 카드 리더 사용).
+- **관련 모듈·시험 파일**:
+  - 모듈: `helper/egdesk-mcp-core.mjs`, `helper/egdesk-mcp-stdio.mjs`, `helper/egdesk-engine-single-mcp.mjs`, `helper/codex-bridge-server.mjs`, `helper/codex-engine-adapter.mjs`, `helper/claude-engine-adapter.mjs`, `helper/antigravity-engine-bridge.mjs`, `helper/antigravity-engine-adapter.mjs`, `helper/antigravity-card-mcp-server.mjs`, `helper/antigravity-acp-translate.mjs`.
+  - 시험: `helper/egdesk-mcp-stdio.test.mjs`, `helper/egdesk-engine-single-mcp.test.mjs`.
+  - 연동 문서: `apps/firefox-ui-demo/README.md`, `docs/skills/egdesk-desk-briefing/SKILL.md`, `docs/skills/egdesk-visual-brief/SKILL.md`.
+- **알려진 한계**:
+  - 첫 지침 호출 이후 후속 호출에서 `sessionToken`을 생략하면 통과하며, 전달된 경우에만 `timingSafeEqual`로 일치 여부를 검사한다.
+  - `EGDESK_SINGLE_TOOL_MCP`는 현재 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION` 목록에는 아직 등록되어 있지 않다.
+  - Antigravity 단일 도구 지침 컨텍스트는 세션/보드 범위를 지키기 위해 `ongoingWork`를 의도적으로 노출하지 않는다(`ongoingWorkRead: false`).
+  - Claude/Codex에서 노출할 내부 도구가 0개인 세션은 단일 도구 래퍼를 씌우지 않고 원본을 그대로 통과시킨다.
+- **대표님 결정 대기 항목**:
+  - `EGDESK_SINGLE_TOOL_MCP` 및 단일 MCP 서버/래퍼 식별자(`임시 이름(승인 전)`) 확정 여부.
+  - 후속 호출에서 `sessionToken` 생략 허용 유지 vs 필수화 여부, `BRIDGE_COMPOSITION` 등록 여부.
+
+---
+
+## 9. 아트보드 SVG ID 격리·토큰 전용 색상 검사 및 CSS 스코핑 동작 (2026-12-15)
+
+- **무엇이 바뀌었나** (커밋 `87ee7957`, `1e4fe373`):
+  1. **토큰 전용 색상 검사 (`EGDeskVisualWidgets.sys.mjs`)**:
+     - 아트보드(`widgetType: 'diagram', variant: 'artboard'`) SVG의 색상 속성(`fill`, `stroke`, `stop-color`)에서 원시 `#hex`, `rgb()`, 색상 이름을 차단하고 `var(--egd-*)`/`var(--egdv-*)` 토큰, `none`/`transparent`/`currentColor`, 같은 SVG 안을 가리키는 `url(#id)`만 허용한다. 거절된 색상은 드롭하고 경고(`raw-hex-color` 또는 `non-token-color`)에 기록한다.
+  2. **SVG별 ID 및 `url(#...)` 참조 격리 (`scopeArtboardSvg`, `nextArtboardIdScope`, 모두 `임시 이름(승인 전)`)**:
+     - 렌더 시 위젯 인스턴스마다 고유 접두사 `egdab<base36>`(`nextArtboardIdScope`, 기존 DOM 충돌 시 최대 32회 탐색 후 타임스탬프+카운터 폴백)를 할당해 최상위 `svg`에는 `${idScope}-s0-`, 각 `panels[i].svg`에는 `${idScope}-s${i + 1}-`를 부여한다.
+     - 같은 SVG 안의 중복 `id`는 첫 정의만 유지하고 나중 정의를 드롭(`duplicate-id` 경고)하며, 같은 SVG 안에 정의되지 않은 `url(#...)` 참조(`fill`, `stroke`, `stop-color`, `marker-start`, `marker-end`)는 드롭(`unresolved-ref` 경고)한다. 이로써 여러 아트보드·패널이 모두 `id="arrow"`를 써도 서로 또는 크롬 문서와 충돌하지 않는다.
+     - `validateVisualWidgetSpec`와 `renderVisualWidget`는 거절된 항목이 있을 때만 `warnings` 배열을 포함하고, `eg-desk-surface.uc.js`의 `desk_annotate` 응답은 `widgetWarnings`가 비어 있지 않을 때만 `warnings` 필드를 붙여 반환한다.
+  3. **CSS 스코핑 및 글자 크기 토큰 정리 (`d1-artboard-ids`, `d1b-artboard-scope`)**:
+     - `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-DESKTAIL` 내부)의 아트보드 선택자 29개를 모두 `:where(:root.egd-design-virtual) `로 스코핑하고, 소수점 글자 크기(`10.5px`/`13.5px`/`11.5px`)를 `var(--egd-text-xs, 11px)`/`var(--egd-text-lg, 13px)`/`var(--egd-text-md, 12px)` 토큰으로 교체했다.
+     - `docs/skills/egdesk-desk-briefing/SKILL.md`에 색상·ID 참조·크기 상한 규칙과 `<defs><marker id="arrow">` 예시를 반영했다.
+- **켜고 끄는 플래그와 기본값**:
+  - SVG ID 격리·토큰 색상 검사·`warnings` 반환에는 별도 기능 플래그가 없다(**항상 활성**).
+  - 아트보드 CSS 규칙은 `:where(:root.egd-design-virtual)` 아래에 있으므로 Virtual 겉모습(`egdesk.design.virtual` pref 기본 켜짐 / `EGDESK_DESIGN_VIRTUAL` 브리지 플래그 기본 꺼짐)이 켜진 동안 적용된다.
+- **관련 모듈·시험 파일**:
+  - 모듈: `overlay/resources/EGDeskVisualWidgets.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-DESKTAIL`).
+  - 문서/스킬: `docs/skills/egdesk-desk-briefing/SKILL.md`.
+  - 시험: `scripts/egdesk-artboard-widget.test.mjs`.
+- **알려진 한계**:
+  - 아트보드 1개당 노드 상한(`MAX_ARTBOARD_SVG_NODES = 240`)과 중첩 깊이 상한(`MAX_ARTBOARD_SVG_DEPTH = 8`)을 넘기는 요소는 경고 없이 잘린다.
+  - `warnings` 배열은 `MAX_ARTBOARD_WARNINGS = 24`건으로 상한을 두고 초과분은 `{ code: 'more', message }` 1건으로 요약한다(최대 25건).
+  - `validateVisualWidgetSpec`를 거치지 않고 `sanitizeArtboardSvg`만 직접 호출하면 `scopeArtboardSvg`는 실행되지 않는다.
+- **대표님 결정 대기 항목**:
+  - `scopeArtboardSvg`, `nextArtboardIdScope`, `ARTBOARD_SVG_REF_ATTRS`, `MAX_ARTBOARD_WARNINGS`, `widgetWarnings`, `DESKTAIL` 등 내부 식별자(`임시 이름(승인 전)`) 유지 여부.
