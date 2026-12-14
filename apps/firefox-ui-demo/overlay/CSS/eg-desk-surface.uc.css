@@ -39795,4 +39795,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-RECBUTTON-END */
 
+/* EGD-DESIGN-V9-DESKCODEWRAP-BEGIN */
+/* 임시 이름 (Lane D5A): DESKCODEWRAP, root class .egd-desk-code-wrap, flag EGDESK_DESIGN_DESK_CODE_WRAP (default off). 대표님 결정(D5 시안 A) 전의 자리 표시이며 새 기능 이름이 아닙니다. */
+/* Code lines inside a Desk card (CodeMirror) wrap at the card width instead of running past the right edge. Only the Desk: the selector is the Desk-mode one of the scrollbar rule in DESKTAIL (no Focus view root, no Focus view or maximized card, no side dock card), so those keep white-space: pre and their own horizontal scroll. */
+/* The first four values are the ones CodeMirror's own line-wrapping class sets. flex-shrink: 1 is required: .cm-content is flex-shrink: 0 by default, so with white-space alone the lines would stay as wide as the longest one. min-width: 0 is added to them: without it .cm-content cannot get narrower than its longest unbroken word (a 95 character hash in a lock file kept 396px of overflow in the isolated window), and the PASSC rule's overflow-wrap: break-word on .cm-line only breaks inside a box that is allowed to be narrower. */
+/* CodeMirror reads white-space only when it measures, and a flip of the class (or Focus view, which keeps the card's layout size) changes no box it watches, so the screen asks the open editors to measure once more after a flip (bridgeDeskCodeWrapField in the screen script). */
+:root.egd-design-virtual.egd-desk-code-wrap:not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card) .egdesk-file-code-editor .cm-content {
+  white-space: break-spaces;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  flex-shrink: 1;
+  min-width: 0;
+}
+/* EGD-DESIGN-V9-DESKCODEWRAP-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
