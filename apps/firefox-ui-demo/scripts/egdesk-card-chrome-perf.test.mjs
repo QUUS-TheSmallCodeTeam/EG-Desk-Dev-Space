@@ -574,3 +574,154 @@ test('5. P1F-d occlusion computes in Phase 1 READ reusing card rects (1 gBCR per
 
   chromeLayer.destroy();
 });
+
+test('6. R4-L6: coordinated overlays scopes its #egd-canvas-layer observer to connect-mode attributes only (no duplicate style/childList observer)', () => {
+  const env = createInstrumentedDom();
+  const { doc, win, viewport, layer, activeObservers } = env;
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-0', cardFullscreen: null, surface: {} };
+  const c0 = makeCard(doc, { id: 'card-0', left: 100, top: 100, active: true });
+  layer.appendChild(c0.card);
+
+  const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state,
+    getCamera: () => camera,
+  });
+  const overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer,
+    chromeLayerHost: chromeLayer.host, state,
+    getCamera: () => camera,
+  });
+
+  const layerTargetOpts = () => [...activeObservers]
+    .flatMap(obs => obs._targets.filter(t => t.target === layer).map(t => ({ obs, opts: t.opts })));
+
+  // Standalone before coordination: both controllers observe childList + style on layer.
+  const beforeOpts = layerTargetOpts();
+  assert.equal(beforeOpts.filter(x => x.opts.childList).length, 2, 'standalone overlays observes childList before coordination');
+  assert.equal(beforeOpts.filter(x => x.opts.attributeFilter?.includes('style')).length, 2, 'standalone overlays observes style before coordination');
+
+  // Once coordinated with chromeLayer, only chromeLayer watches childList & style on layer;
+  // overlays watches only its own connect-mode attributes.
+  overlays.setFrameCoordinator(chromeLayer);
+  chromeLayer.setSyncPartner(overlays);
+  win.flushRaf();
+  assert.equal(overlays.quickbar.hidden, false);
+
+  const coordOpts = layerTargetOpts();
+  assert.equal(coordOpts.filter(x => x.opts.childList).length, 1, 'only 1 observer watches layer childList when coordinated');
+  assert.equal(coordOpts.filter(x => x.opts.attributeFilter?.includes('style')).length, 1, 'only 1 observer watches layer style when coordinated');
+  const overlaysLayerObs = coordOpts.find(x => x.opts.attributeFilter?.includes('data-desk-connect-mode'));
+  assert.ok(overlaysLayerObs, 'overlays still observes connect-mode attributes');
+  assert.deepEqual(overlaysLayerObs.opts, { attributes: true, attributeFilter: ['data-desk-connect-mode', 'data-desk-connecting'] });
+
+  // Behavior equivalence: connect-mode mutation still hides and restores quickbar.
+  layer.setAttribute('data-desk-connect-mode', 'true');
+  overlaysLayerObs.obs.trigger([{ type: 'attributes', attributeName: 'data-desk-connect-mode', target: layer }]);
+  win.flushRaf();
+  assert.equal(overlays.quickbar.hidden, true, 'connect-mode attribute hides quickbar while coordinated');
+  layer.removeAttribute('data-desk-connect-mode');
+  overlaysLayerObs.obs.trigger([{ type: 'attributes', attributeName: 'data-desk-connect-mode', target: layer }]);
+  win.flushRaf();
+  assert.equal(overlays.quickbar.hidden, false, 'clearing connect-mode restores quickbar');
+
+  // Detaching coordinator restores standalone observation on layer.
+  overlays.setFrameCoordinator(null);
+  const detachedOpts = layerTargetOpts();
+  assert.equal(detachedOpts.filter(x => x.opts.childList).length, 2, 'detaching coordinator restores standalone childList observation');
+  assert.equal(detachedOpts.filter(x => x.opts.attributeFilter?.includes('style')).length, 2, 'detaching coordinator restores standalone style observation');
+
+  overlays.destroy();
+  chromeLayer.destroy();
+  assert.equal(activeObservers.size, 0, 'destroy leaves 0 active observers');
+});
+
+test('7. R4-L7: Phase 2 onSyncGeometry(null or mismatched cardId) defers rail sync to next rAF with 0 forced reflow, while standalone syncGeometry() stays synchronous', async () => {
+  const env = createInstrumentedDom();
+  const { doc, win, viewport, layer } = env;
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-0', cardFullscreen: null, surface: {} };
+
+  const c0 = makeCard(doc, { id: 'card-0', left: 60, top: 80, active: true, title: '카드 0' });
+  const c1 = makeCard(doc, { id: 'card-1', left: 500, top: 80, active: false, title: '카드 1' });
+  layer.append(c0.card, c1.card);
+
+  let overlays = null;
+  let computeChromeGeomCalls = 0;
+  const railCtrl = createDeskCardScrollRailController({
+    document: doc, window: win, layer, state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (card) => {
+      computeChromeGeomCalls += 1;
+      return overlays?.computeRailGeometry?.(card) || null;
+    },
+  });
+  const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state,
+    getCamera: () => camera,
+  });
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer,
+    chromeLayerHost: chromeLayer.host, state,
+    getCamera: () => camera,
+    onRailHostChange: () => { railCtrl.syncGeometry(); },
+    onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+  });
+  overlays.setFrameCoordinator(chromeLayer);
+  chromeLayer.setSyncPartner(overlays);
+
+  win.flushRaf();
+  await railCtrl.syncImmediate();
+  assert.equal(railCtrl.element.dataset.visible, '1');
+  assert.equal(railCtrl.element.dataset.cardId, 'card-0');
+
+  // Case A: Phase 2 passes precomputed geometry for card-1 while railCtrl is still bound to card-0.
+  c0.card.classList.remove('egd-entity-active', 'egd-entity-selected');
+  c1.card.classList.add('egd-entity-active', 'egd-entity-selected');
+  state.activeEntityId = 'card-1';
+  env.resetCounters();
+  computeChromeGeomCalls = 0;
+  layer.style.transform = 'translate(10px, 0px) scale(1)';
+  chromeLayer.scheduleSync();
+  win.flushRaf();
+
+  assert.equal(computeChromeGeomCalls, 0, 'mismatched Phase 2 railGeometry must not call computeChromeGeometry synchronously');
+  assert.equal(env.getViewportGbcrCalls(), 1, 'viewport.getBoundingClientRect() read only once in Phase 1 (zero Phase 2 reflow)');
+  assert.equal(env.getForcedLayouts(), 1, 'no write-then-read forced layout in Phase 2');
+  assert.equal(win.pendingRafCount(), 1, 'rail defers reconciliation to next rAF');
+
+  // Flushing deferred rAF binds rail to card-1 cleanly.
+  win.flushRaf();
+  await Promise.resolve();
+  assert.equal(railCtrl.element.dataset.cardId, 'card-1');
+  assert.equal(railCtrl.element.dataset.visible, '1');
+
+  // Case B: Phase 2 passes explicit null (e.g. active card cleared before railCtrl.sync() runs, so Phase 1 railGeometry is null).
+  c1.card.classList.remove('egd-entity-active', 'egd-entity-selected');
+  state.activeEntityId = null;
+  env.resetCounters();
+  computeChromeGeomCalls = 0;
+  layer.style.transform = 'translate(20px, 0px) scale(1)';
+  chromeLayer.scheduleSync();
+  win.flushRaf();
+
+  assert.equal(computeChromeGeomCalls, 0, 'null Phase 2 railGeometry must not call computeChromeGeometry synchronously');
+  assert.equal(env.getViewportGbcrCalls(), 1, 'zero extra viewport read in Phase 2 when railGeometry is null');
+  assert.equal(env.getForcedLayouts(), 1, 'zero write-then-read forced layout when railGeometry is null');
+  assert.equal(win.pendingRafCount(), 1, 'rail schedules deferred sync when Phase 2 railGeometry is null');
+  win.flushRaf();
+  await Promise.resolve();
+  assert.equal(railCtrl.element.dataset.visible, '0', 'deferred rail sync hides rail once active card is cleared');
+
+  // Case C: Standalone 0-arg railCtrl.syncGeometry() still computes synchronously.
+  c1.card.classList.add('egd-entity-active', 'egd-entity-selected');
+  state.activeEntityId = 'card-1';
+  await railCtrl.syncImmediate();
+  computeChromeGeomCalls = 0;
+  railCtrl.syncGeometry();
+  assert.equal(computeChromeGeomCalls, 1, 'standalone syncGeometry() with no precomputed slot still runs computeChromeGeometry synchronously');
+
+  railCtrl.dispose();
+  overlays.destroy();
+  chromeLayer.destroy();
+});

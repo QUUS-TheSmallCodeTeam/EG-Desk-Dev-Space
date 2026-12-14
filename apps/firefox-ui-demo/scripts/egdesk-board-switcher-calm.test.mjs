@@ -691,7 +691,7 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
   for (const [name, first] of base) {
     if (!cand.has(name)) continue;
     compared += 1;
-    // D4b and Z-C5b Option A change only documented comment/copy literals on these pinned lines, not their location.
+    // D4b, Z-C5b Option A, syncBoardToStore, and Round 20261215 REOPEN (01c2a0b5) change only documented literals/selectors on these pinned lines, not their location.
     const expected = name === 'spawnBrowserCard'
       ? first.replace('egdesk.perf.staggerBrowserLoad, default off', 'egdesk.perf.staggerBrowserLoad, default on')
       : name === 'showAgendaTransitionGuard'
@@ -704,7 +704,9 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
               ? first.replace("'aria-label': 'Desk 도구',", "'aria-label': '책상 도구',")
               : name === 'syncBoardToStore'
                 ? '    // Claim before awaiting: another save (including one without a draw prior) can start meanwhile.'
-                : first;
+                : name === 'reopenKey'
+                  ? first.replace("'.egd-card-dot-close'", 'REOPEN_CLOSE_SELECTOR')
+                  : first;
     assert.equal(cand.get(name), expected, `${name} keeps its first body line`);
   }
   assert.ok(compared > 500, `functions compared: ${compared}`);
