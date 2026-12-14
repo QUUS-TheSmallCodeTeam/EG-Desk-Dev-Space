@@ -425,10 +425,10 @@ test('surface JS minimal wiring and CSS Lane P6b token-only contract', () => {
   assert.match(js, /state\.recordingCamera\s*=/);
 
   const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
-  const begin = css.indexOf('/* ==== LANE-P6B-BEGIN');
-  const end = css.indexOf('/* ==== LANE-P6B-END ==== */');
-  assert.ok(begin > 0 && end > begin, 'LANE-P6B CSS block must exist');
-  const block = css.slice(begin, end + '/* ==== LANE-P6B-END ==== */'.length);
+  const begin = css.indexOf('/* EGD-DESIGN-V9-RECCAM-BEGIN */');
+  const end = css.indexOf('/* EGD-DESIGN-V9-RECCAM-END */');
+  assert.ok(begin > 0 && end > begin, 'RECCAM (Lane P6b) CSS block must exist');
+  const block = css.slice(begin, end + '/* EGD-DESIGN-V9-RECCAM-END */'.length);
   const noComments = block.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(noComments, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i, 'new CSS must use --egd-* tokens only, no raw hex/rgba');
   assert.match(noComments, /#egd-recording-camera-hud/);
