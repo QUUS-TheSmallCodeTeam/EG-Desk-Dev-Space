@@ -838,7 +838,7 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 
   - 13개 블록 모두 `:root.egd-design-virtual` 아래에 있으므로 Virtual 겉모습이 꺼져 있으면 적용되지 않는다. 각 기능의 개별 플래그는 해당 절과 `VIEWPORT_LAYOUT_INTERACTION_MODEL.md`를 따른다.
 - **관련 모듈·시험 파일**:
-  - CSS: `overlay/CSS/eg-desk-surface.uc.css` (`EGD-DESIGN-V9-DESKTAIL` ~ `EGD-DESIGN-V9-RAILRESIZE`, `N3OPTD` 포함 13개).
+  - CSS: `overlay/CSS/eg-desk-surface.uc.css` (`EGD-DESIGN-V9-DESKTAIL` ~ `EGD-DESIGN-V9-RAILRESIZE`, `N3OPTD` 포함 13개). 확인(`862cee2d` 기준): `EGD-DESIGN-V9-REVEAL-BEGIN` 뒤에 표식 블록이 정확히 이 13개이고 각각 `-BEGIN`/`-END` 한 쌍이며, `scripts/egdesk-design-v9-detail-polish.test.mjs`의 `EXTRA_STRIP_BLOCK_NAMES`는 이 13개에 기존 6개(`P0FIXES`, `OVERLAYHYGIENE`, `KEYCAST`, `M5CRAFT`, `PASSC`, `CANVASTOOLS`)를 더한 19개다. `91718cc4` 이후 병합(`tlobj3`, `r6lowtest`, `r6cache`, `perfocc3`, `tlpin`, `focusframe2`, `r7fix`, `a11yfocuskeep`, `h0cwinfix`, `r8m1`)은 CSS를 바꾸지 않았다.
   - 시험: `scripts/egdesk-design-v9-detail-polish.test.mjs`, `scripts/egdesk-design-virtual.test.mjs`, `scripts/egdesk-desk-wheel-card-matrix.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/egdesk-card-scroll-rail.test.mjs`, `scripts/egdesk-artboard-widget.test.mjs`, `scripts/egdesk-card-chrome-n4fix2.test.mjs`, `scripts/egdesk-rail-resize.test.mjs`, `scripts/egdesk-card-chrome-lowzoom-hybrid.test.mjs`.
 - **알려진 한계**:
   - `SBPREF`의 네이티브 스크롤바 복원 규칙 역시 `:root.egd-design-virtual` 스코프 아래에 있으며, `DESKTAIL`의 스크롤바 숨김 규칙과 같은 룩 경계를 공유한다(룩이 꺼지면 둘 다 비활성).
