@@ -2148,6 +2148,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_SIDE_DOCK) ? { sideDock: true } : {}),
         // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER, default on; opt out with =off/0/false/no/disabled): fixed screen-size card chrome layer outside #egd-canvas-layer transform.
         ...(isDefaultOnFlag(process.env.EGDESK_CARD_CHROME_LAYER) ? { cardChromeLayer: true } : {}),
+        // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
+        ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

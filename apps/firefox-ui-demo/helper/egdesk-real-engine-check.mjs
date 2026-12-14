@@ -149,6 +149,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_SCREEN_RECORDING', // Lane P6a (임시 이름): desk HUD recording button capability `screenRecording`, shown only when the flag is exactly 'on' (default off); the recording service itself runs in the bridge/overlay, not in the real-engine check
            'EGDESK_SIDE_DOCK', // Viewport Side-Dock: fixed 1x right-side viewport dock for pinning Chat/Brief/Memo/Ontology/Tool cards alongside Canvas and Focus Mode (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_CARD_CHROME_LAYER', // Lane P1 (임시 이름): fixed screen-size card chrome layer outside #egd-canvas-layer transform (screen only, default on, opt out =off/0/false/no/disabled)
+           'EGDESK_QUICKBAR_HIDE_AT_1X', // Lane QBAR (임시 이름): hides Layer 2 quick-action bar at zoom >= 1x via capability quickbarHideAtZoomOne (screen only, default off)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off
