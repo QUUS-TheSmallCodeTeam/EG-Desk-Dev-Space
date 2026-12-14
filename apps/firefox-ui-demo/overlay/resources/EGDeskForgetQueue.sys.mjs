@@ -118,7 +118,11 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
       if (resuming) persist(initial)
       while (pending.length && !stopped) {
         const head = pending[0]
-        try { await send(head.id) } catch (error) {
+        // A send may wait (the room's last writes) before its request leaves. An entry not saved because a
+        // peer's same id already covered it is lost if that peer's ACK clears the id meanwhile: save it again
+        // right before the request (temporary name: beforeRequest).
+        const beforeRequest = () => { if (!stopped && pending[0] === head && !head.stored) persist(refresh()) }
+        try { await send(head.id, beforeRequest) } catch (error) {
           if (retryable(error)) {
             if (acknowledged.size || pending.some(item => !item.stored)) persist(refresh())
             const delay = backoff[Math.min(attempt, backoff.length - 1)]
