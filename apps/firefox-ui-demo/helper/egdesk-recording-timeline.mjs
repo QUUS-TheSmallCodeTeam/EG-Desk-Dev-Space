@@ -17,6 +17,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { RECORDING_ID, isPidAlive, readLeftoverSidecar } from './egdesk-screen-recording.mjs' // H0CWIN F4 (임시 이름)
 import {
   RECORDING_STATE_BRIDGE_TYPE,
   RECORDING_TIMELINE_CONSOLE_TEXT_FLAG,
@@ -100,6 +101,88 @@ function extractCardId(obj) {
   return null
 }
 
+// H0CWIN F4 (임시 이름: closeLeftoverTimelines, TIMELINE_SUFFIX, NO_FOLLOW_APPEND, LEFTOVER_TAIL_BYTES, readTimelineTail, parseTimelineLine and
+// the service options recordingsDir / isPidAlive): a bridge killed with SIGKILL never writes
+// the stop line, so <id>.timeline.jsonl ends at recording.start (or any later line). When the service is made with recordingsDir and is on,
+// each step log there whose recording's bridge is gone (readLeftoverSidecar: same id, sidecar runtime.bridgePid not alive) and whose last line
+// is not recording.stop gets the usual stop line (same fields as closeSession; reason 'bridge-closing', the value a closing bridge already
+// uses; wallMs = the last time the file shows, so tMs never runs backwards). Append only: existing bytes are never rewritten. Not touched:
+// an empty file, a file whose first line is not this recording's recording.start, symlinks/hard links, names not made by start().
+const TIMELINE_SUFFIX = '.timeline.jsonl'
+const NO_FOLLOW_APPEND = fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0)
+const LEFTOVER_TAIL_BYTES = 64 * 1024 // 임시 이름 (H0CWIN F4): a closed log is recognised from its tail only; only an open one is read whole
+
+function readTimelineTail(filePath, size) {
+  const start = Math.max(0, size - LEFTOVER_TAIL_BYTES)
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+  try {
+    const buf = Buffer.alloc(size - start)
+    const n = fs.readSync(fd, buf, 0, buf.length, start)
+    const lines = buf.subarray(0, n).toString('utf8').split('\n')
+    if (lines.at(-1) === '') lines.pop()
+    // the first line of a window that does not start at 0 may be cut, so it decides nothing
+    return start === 0 || lines.length > 1 ? lines.at(-1) : null
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function parseTimelineLine(line) {
+  try {
+    const value = JSON.parse(line)
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** 임시 이름 (H0CWIN F4): closes leftover step logs in `dir`; returns the recording ids it closed. */
+export function closeLeftoverTimelines({ dir, reason = 'bridge-closing', ownPid = process.pid, isAlive = isPidAlive, now = Date.now } = {}) {
+  const closed = []
+  if (!isSafeAbsoluteDir(dir)) return closed
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { return closed }
+  for (const name of names) {
+    const id = name.endsWith(TIMELINE_SUFFIX) ? name.slice(0, -TIMELINE_SUFFIX.length) : ''
+    if (!RECORDING_ID.test(id)) continue
+    const filePath = path.join(dir, name)
+    try {
+      const st = fs.lstatSync(filePath)
+      if (!st.isFile() || st.nlink !== 1 || st.size === 0) continue
+      const tailLine = readTimelineTail(filePath, st.size)
+      if (tailLine !== null && parseTimelineLine(tailLine)?.kind === 'recording.stop') continue
+      if (!readLeftoverSidecar(dir, id, { ownPid, isAlive })) continue
+      const text = fs.readFileSync(filePath, 'utf8')
+      const firstEnd = text.indexOf('\n')
+      const start = firstEnd > 0 ? parseTimelineLine(text.slice(0, firstEnd)) : null
+      if (!start || start.kind !== 'recording.start' || start.source !== 'desk' || start.data?.recordingId !== id) continue
+      const lines = text.split('\n')
+      if (lines.at(-1) === '') lines.pop()
+      if (parseTimelineLine(lines.at(-1))?.kind === 'recording.stop') continue
+      const startedAtMs = parseFiniteInt(start.data?.startedAtMs) ?? parseFiniteInt(start.wallMs)
+      let lastWallMs = null
+      for (let i = lines.length - 1; i >= 0 && lastWallMs === null; i--) lastWallMs = parseFiniteInt(parseTimelineLine(lines[i])?.wallMs)
+      const wallMs = Math.max(lastWallMs ?? startedAtMs ?? now(), startedAtMs ?? -Infinity)
+      const entry = buildTimelineEntry({
+        startedAtMs: startedAtMs ?? wallMs,
+        wallMs,
+        source: 'desk',
+        cardId: null,
+        kind: 'recording.stop',
+        data: { recordingId: id, reason: safeShortString(reason, 64) || 'stopped', lines: lines.length + 1 },
+      })
+      const fd = fs.openSync(filePath, NO_FOLLOW_APPEND)
+      try {
+        fs.writeSync(fd, (text.endsWith('\n') ? '' : '\n') + formatTimelineJsonlLine(entry))
+      } finally {
+        fs.closeSync(fd)
+      }
+      closed.push(id)
+    } catch {}
+  }
+  return closed
+}
+
 function closeWriteStream(stream) {
   if (!stream) return Promise.resolve()
   return new Promise(resolve => {
@@ -141,6 +224,8 @@ export function createRecordingTimelineService({
   reorderWindowMs = DEFAULT_REORDER_WINDOW_MS,
   setTimeout: setTimer = setTimeout,
   clearTimeout: clearTimer = clearTimeout,
+  recordingsDir = null, // 임시 이름 (H0CWIN F4)
+  isPidAlive: pidAlive = isPidAlive, // 임시 이름 (H0CWIN F4)
 } = {}) {
   const windowMs = Number.isFinite(reorderWindowMs) && reorderWindowMs >= 0 ? Math.round(reorderWindowMs) : DEFAULT_REORDER_WINDOW_MS
   let session = null // { id, dir, filePath, startedAtMs, stream, closed, closePromise, agentStepSeq, activitySteps, lineCount, buffer, entrySeq, reorderTimer, lastFlushedWallMs }
@@ -158,6 +243,8 @@ export function createRecordingTimelineService({
     }
   }
   const isActive = () => Boolean(session && !session.closed && isOn())
+  // H0CWIN F4 (임시 이름): step logs a killed bridge left open are closed once, here, before this service writes anything (off: nothing is read).
+  if (recordingsDir && isOn()) { try { closeLeftoverTimelines({ dir: recordingsDir, isAlive: pidAlive, now }) } catch {} }
 
   function writeEntryToStream(s, entry) {
     if (!s || s.closed || !s.stream || s.stream.destroyed || s.stream.writableEnded) return false

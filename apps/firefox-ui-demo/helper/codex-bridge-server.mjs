@@ -703,7 +703,7 @@ const runRequesters = createRunRequesters({ presence: presenceMirror })
 // Lane P6a: emitSessionEvent broadcasts { type:'recording', state:'started'|'stopped', id, startedAtMs, dir } over SSE.
 const screenRecording = createScreenRecordingService({ broadcast: event => broadcast(event), emitSessionEvent: event => broadcast(event), dataDir, port: BRIDGE_PORT })
 // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off): recording-synchronized timeline writer.
-recordingTimeline = createRecordingTimelineService({ env: process.env, port: BRIDGE_PORT })
+recordingTimeline = createRecordingTimelineService({ env: process.env, port: BRIDGE_PORT, recordingsDir: screenRecording.snapshot().dir }) // H0CWIN F4 (임시 이름: recordingsDir): closes step logs a killed bridge left open
 decisionCallLog?.onCall?.((key, row) => recordingTimeline.onDecisionCall(key, row))
 const handleRunRequesterHttp = createRunRequesterHttpHandler({ requesters: runRequesters, enabled: () => process.env.EGDESK_PRESENCE === 'on', port: BRIDGE_PORT })
 // L1 c21 (5): a second Desk window reads a run's requester here

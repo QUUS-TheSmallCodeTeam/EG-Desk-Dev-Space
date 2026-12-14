@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { execFile, spawn as spawnProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
+import fsSync from 'node:fs' // 임시 이름 (H0CWIN F4): sync reads/writes for the one-time leftover sweep below
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
@@ -70,6 +71,56 @@ export function recorderArgs({ pid, file, fps, maxMs, scale, userInitiated, hold
 export const MASK_HOLD_MS = 3000
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+
+// H0CWIN F4 (임시 이름: RECORDING_ID, OPEN_SIDECAR_STATES, NO_FOLLOW_WRITE, isPidAlive, readLeftoverSidecar, failLeftoverSidecars and the service
+// option isPidAlive): a bridge killed
+// with SIGKILL runs no shutdown(), so its sidecar can stay 'starting'/'recording' and its step log has no stop line. The next bridge closes
+// such leftovers once, when its recording service is made (before it records anything): only files named after an id start() makes, only
+// regular files directly in <dataDir>/recordings (no symlink, no hard link), only when the bridge that recorded it (sidecar runtime.bridgePid)
+// is gone. Media files (.mp4/.webm) are never opened.
+export const RECORDING_ID = /^rec-\d{14}-[0-9a-f]{6}$/
+const OPEN_SIDECAR_STATES = new Set(['starting', 'recording'])
+const NO_FOLLOW_WRITE = fsSync.constants.O_WRONLY | fsSync.constants.O_TRUNC | (fsSync.constants.O_NOFOLLOW ?? 0)
+/** 임시 이름 (H0CWIN F4): a process with this id exists (EPERM: it exists but belongs to someone else). Signal 0 only checks; it sends nothing. */
+export function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
+}
+/** 임시 이름 (H0CWIN F4): the sidecar of recording `id` when the bridge that recorded it is gone; null when it is not a sidecar of this format,
+ *  that bridge may still be recording (another live process), or no bridge is named. ownPid: this bridge, which has recorded nothing yet
+ *  when the sweep runs, so its own id in a sidecar is a reused id of a killed bridge. */
+export function readLeftoverSidecar(dir, id, { ownPid = process.pid, isAlive = isPidAlive } = {}) {
+  if (typeof dir !== 'string' || !dir || typeof id !== 'string' || !RECORDING_ID.test(id)) return null
+  try {
+    const file = path.join(dir, `${id}.json`)
+    const st = fsSync.lstatSync(file)
+    if (!st.isFile() || st.nlink !== 1) return null
+    const sidecar = JSON.parse(fsSync.readFileSync(file, 'utf8'))
+    if (!sidecar || typeof sidecar !== 'object' || Array.isArray(sidecar) || sidecar.schema !== 'egdesk-screen-recording/1' || sidecar.id !== id) return null
+    const bridgePid = sidecar.runtime?.bridgePid
+    if (!Number.isInteger(bridgePid) || bridgePid <= 1) return null
+    if (bridgePid !== ownPid && isAlive(bridgePid)) return null
+    return sidecar
+  } catch { return null }
+}
+/** 임시 이름 (H0CWIN F4): a leftover sidecar still saying 'starting' or 'recording' is closed as failed. stopReason and error get
+ *  'bridge-closing' (the value a closing bridge already uses) when they are empty; every other field stays as it was (endedAt stays
+ *  unknown). Returns the ids it changed. */
+export function failLeftoverSidecars({ dir, ownPid = process.pid, isAlive = isPidAlive } = {}) {
+  const changed = []
+  let names = []
+  try { names = fsSync.readdirSync(dir) } catch { return changed }
+  for (const name of names) {
+    const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : ''
+    if (!RECORDING_ID.test(id)) continue
+    const sidecar = readLeftoverSidecar(dir, id, { ownPid, isAlive })
+    if (!sidecar || !OPEN_SIDECAR_STATES.has(sidecar.state)) continue
+    try {
+      fsSync.writeFileSync(path.join(dir, name), JSON.stringify({ ...sidecar, state: 'failed', stopReason: sidecar.stopReason ?? 'bridge-closing', error: sidecar.error ?? 'bridge-closing' }, null, 1), { flag: NO_FOLLOW_WRITE })
+      changed.push(id)
+    } catch {}
+  }
+  return changed
+}
 
 /** Re-reads a finished recording from disk. Independent of the window's own report. */
 export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING_HTTP.ffprobe, run = execFileJson, readFile = fs.readFile, access = fs.access } = {}) {
@@ -156,12 +207,14 @@ function execFileJson(bin, args, timeout) {
  * createScreenRecordingService({ enabled, broadcast, dataDir, now?, verify?, setTimer?, clearTimer?, pid? })
  * -> { start(options), stop(), report(body), snapshot(), handle(req, res, url) }
  */
-export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */ } = {}) {
+export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */, isPidAlive: pidAlive = isPidAlive /* 임시 이름 (H0CWIN F4) */ } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
   let last = null
   const isOn = () => { try { return enabled() === true } catch { return false } }
+  // H0CWIN F4 (임시 이름): leftovers of a killed bridge are closed once, here, before this service records anything (flag off: nothing is read).
+  if (isOn()) { try { failLeftoverSidecars({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
   const waitFor = (rec, key, ms) => new Promise(resolve => {
     const timer = setTimer(() => { rec.waiters[key] = null; resolve(null) }, ms)
     rec.waiters[key] = value => { clearTimer(timer); rec.waiters[key] = null; resolve(value) }
