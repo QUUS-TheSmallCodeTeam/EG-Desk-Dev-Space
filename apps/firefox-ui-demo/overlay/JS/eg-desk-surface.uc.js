@@ -36502,6 +36502,7 @@
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeVisualBriefField === 'function' ? bridgeVisualBriefField(bridgeState) : {}), // EGDESK_VISUAL_BRIEF + EGDESK_SIDE_DOCK (default on): no extra codex key
+          ...(typeof bridgeCardChromeLayerField === 'function' ? bridgeCardChromeLayerField(bridgeState) : {}), // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER): no extra codex key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
@@ -39315,6 +39316,7 @@
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeVisualBriefField === 'function' ? bridgeVisualBriefField(bridgeState) : {}), // EGDESK_VISUAL_BRIEF + EGDESK_SIDE_DOCK (default on): no extra codex key
+          ...(typeof bridgeCardChromeLayerField === 'function' ? bridgeCardChromeLayerField(bridgeState) : {}), // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER): no extra codex key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
@@ -40657,6 +40659,7 @@
       if (startPanIfNeeded(ev)) return;
       if (isCardFullscreen(card)) return;
       if (ev.button !== 0 || ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !ev.target?.closest?.('.egd-minimized-tile')) return; // Lane P1 (임시 이름)
       focusCard();
       drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
       ev.preventDefault();
@@ -43166,6 +43169,25 @@
     return {};
   }
 
+  // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER / cardChromeLayer): screen-fixed Layer 2 card chrome outside #egd-canvas-layer.
+  let cardChromeLayerModule = null;
+  let cardChromeLayerCapEnabled = true;
+  function cardChromeLayerOn() {
+    return Boolean(state.cardChromeLayer?.isEnabled?.());
+  }
+  function bridgeCardChromeLayerField(bridgeState) {
+    if (!cardChromeLayerModule) {
+      try { cardChromeLayerModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeLayer.sys.mjs'); } catch {}
+    }
+    if (bridgeState?.capabilities) {
+      cardChromeLayerCapEnabled = typeof cardChromeLayerModule?.isCardChromeLayerCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeLayerCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromeLayer === true;
+      try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
+    }
+    return {};
+  }
+
   function handleVisualBriefBridgeEvent(event) {
     if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated' && event.type !== 'brief.note.updated' && event.type !== 'brief.approval.updated')) return false;
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
@@ -44777,6 +44799,7 @@
       if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
       if (drag || ev.target.closest('.egd-desk-window-toolbar')) return;
       if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !ev.target?.closest?.('.egd-minimized-tile')) return; // Lane P1 (임시 이름)
       focus({ skipClearance: true });
       drag = {
         x: ev.clientX,
@@ -48645,6 +48668,7 @@
     card._egdCancelDrag = cancelSettingsDrag;
     const beginSettingsDrag = (ev) => {
       if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !ev.target?.closest?.('.egd-minimized-tile')) return; // Lane P1 (임시 이름)
       if (isCardFullscreen(card)) return;
       focusCanvasCard(card, { skipClearance: true });
       drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
@@ -55429,6 +55453,7 @@
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
       try { state.cardScrollRail?.syncGeometry?.(); } catch {}
+      try { state.cardChromeLayer?.scheduleSync?.(); } catch {}
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
       if (typeof focusViewQuietChromeOnZoomApply === 'function') focusViewQuietChromeOnZoomApply(state.zoom); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
@@ -55784,6 +55809,32 @@
       }
     } catch (err) {
       console.warn(TAG, 'card scroll rail init failed', err);
+    }
+    try {
+      // 임시 이름: 잘라 쓰는 시험 하네스에는 위쪽 cardChromeLayerModule 선언이 없으므로 typeof 로 먼저 확인
+      if (typeof cardChromeLayerModule !== 'undefined') cardChromeLayerModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeLayer.sys.mjs');
+      const chromeLayerModule = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null;
+      if (typeof chromeLayerModule?.createCardChromeLayerController === 'function') {
+        state.cardChromeLayer = chromeLayerModule.createCardChromeLayerController({
+          window,
+          document,
+          viewport,
+          layer,
+          state,
+          getCamera: () => ({ pan: { x: state.pan.x, y: state.pan.y }, zoom: canvasZoom() }),
+          focusCard: (card, opts) => focusCanvasCard(card, opts),
+          toggleFullscreen: (card) => toggleCardFullscreen(card),
+          startPanDrag: (ev) => state.startCanvasPanDrag?.(ev),
+          markAgendaDirty: (reason, card) => markAgendaDirty(reason, card),
+          onGeometryMutated: () => {
+            if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+          },
+          createIcon: deskIcon,
+          initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
+        });
+      }
+    } catch (err) {
+      console.warn(TAG, 'card chrome layer init failed', err);
     }
     apply();
 
@@ -56393,7 +56444,11 @@
     document.documentElement.appendChild(guidesHost);
     let guideTimer = 0;
 
-    const cardOf = node => node?.closest?.('.egd-canvas-card') || null;
+    const cardOf = node => {
+      const direct = node?.closest?.('.egd-canvas-card');
+      if (direct) return direct;
+      return (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(node, document)?.card || null;
+    };
     const liveCards = () => Array.from(layer.querySelectorAll(':scope > .egd-canvas-card')).filter(card => card.isConnected && card.id);
     const liveRegions = () => Array.from(layer.querySelectorAll(':scope > .egd-board-region')).filter(region => region.isConnected && region.id);
     const rectOf = node => (node?.isConnected ? CanvasLayout.toWorldRect(persistentEntityGeometry(node)) : null);
@@ -56611,8 +56666,31 @@
       if (ev.button !== 0 || ev.isPrimary === false) return;
       const shiftSelect = ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
       if (state.panModifier && !shiftSelect) return;
-      const card = cardOf(ev.target);
+      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)
+        : null;
+      const card = chromeHit?.card || cardOf(ev.target);
       if (!card?.id || isCardFullscreen(card)) return;
+      if (chromeHit) {
+        if (chromeHit.isResize) {
+          if (state.panModifier) return;
+          let edges = null;
+          try { edges = JSON.parse(chromeHit.resizeHit?.dataset?.edges || 'null'); } catch {}
+          if (edges && typeof edges === 'object') beginGesture(card, 'resize', { edges, free: ev.altKey });
+          return;
+        }
+        if (chromeHit.isDragHandle) {
+          if (shiftSelect) {
+            shiftPick = { card, pointerId: ev.pointerId, ids: selectedCards().map(node => node.id),
+              activeId: state.activeEntityId || null, pressed: CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id]),
+              x: ev.clientX, y: ev.clientY };
+            ev.preventDefault();
+            return;
+          }
+          if (!state.panModifier) beginGesture(card, 'move', { free: ev.altKey });
+        }
+        return;
+      }
       const hit = ev.target.closest('.egd-card-resize-hit');
       if (hit && card.contains(hit)) {
         if (state.panModifier) return;
@@ -56623,6 +56701,7 @@
       }
       const header = ev.target.closest(HEADER_SELECTOR);
       if (header && card.contains(header)) {
+        if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()) return; // Lane P1 (임시 이름): move starts only on Layer 2 chrome handle
         if (!ev.target.closest(NO_DRAG_SELECTOR)) {
           if (shiftSelect) {
             // Shift remains a pan modifier elsewhere. On a draggable View
@@ -59751,10 +59830,15 @@
       if (state.panModifier || (ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey)) return;
       if (isFocusModeActive()) return;
       if (ev.target?.closest?.('.egd-card-focus-split-secondary')) return;
-      const card = ev.target?.closest?.('.egd-canvas-card');
+      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)
+        : null;
+      const card = chromeHit?.card || ev.target?.closest?.('.egd-canvas-card');
       if (!card?.id || !card.isConnected || isCardFullscreen(card) || card.classList?.contains?.('egd-side-dock-card') || card.classList?.contains?.('egd-card-focus-split-secondary')) return;
-      if (ev.target?.closest?.('.egd-card-resize-hit')) return;
-      const inHeader = Boolean(ev.target?.closest?.(DRAG_HEADER_SELECTOR) && !ev.target?.closest?.(DRAG_NO_SELECTOR));
+      if (chromeHit?.isResize || ev.target?.closest?.('.egd-card-resize-hit')) return;
+      const inHeader = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        ? Boolean(chromeHit?.isDragHandle)
+        : Boolean(ev.target?.closest?.(DRAG_HEADER_SELECTOR) && !ev.target?.closest?.(DRAG_NO_SELECTOR));
       const inMinTile = Boolean(card.classList?.contains?.('egd-card-collapsed') && ev.target?.closest?.('.egd-minimized-tile') && !ev.target?.closest?.(DRAG_NO_SELECTOR));
       const inProxy = Boolean(card.dataset?.egdSemanticLevel === 'outline' && ev.target?.closest?.('.egd-semantic-proxy'));
       if (!inHeader && !inMinTile && !inProxy) return;
@@ -62397,6 +62481,7 @@
     try { canvasConnectorsRuntime?.dispose?.(); } catch {}
     try { entityFramesRuntime?.destroy?.(); } catch {}
     try { cardDragSnapRuntime?.destroy?.(); } catch {}
+    try { state.cardChromeLayer?.destroy?.(); } catch {}
   }
 
   function boot() {

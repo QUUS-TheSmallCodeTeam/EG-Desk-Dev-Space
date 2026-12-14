@@ -556,8 +556,9 @@ test('Lane P2 CSS block sits inside EGD-DESIGN-VIRTUAL right before VIRTUAL-END,
   const lookEndIdx = surfaceCss.indexOf(lookEndMarker);
   assert.ok(lookBeginIdx > 0 && beginIdx > lookBeginIdx && endIdx > beginIdx && endIdx < lookEndIdx,
     'EGD-DESIGN-V9-CAMFOCUS block sits inside EGD-DESIGN-VIRTUAL before VIRTUAL-END');
-  assert.equal(surfaceCss.slice(endIdx + endMarker.length, lookEndIdx).trim(), '',
-    'EGD-DESIGN-V9-CAMFOCUS sits immediately before EGD-DESIGN-VIRTUAL-END');
+  // Round 20261215 (Main): several lanes add V9 blocks before the look end, so CAMFOCUS is followed only by other V9 marked blocks.
+  assert.equal(surfaceCss.slice(endIdx + endMarker.length, lookEndIdx).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '',
+    'only V9 marked blocks sit between EGD-DESIGN-V9-CAMFOCUS and EGD-DESIGN-VIRTUAL-END');
   assert.equal(surfaceCss.slice(lookEndIdx + lookEndMarker.length).trim(), '',
     'nothing follows EGD-DESIGN-VIRTUAL-END');
 
