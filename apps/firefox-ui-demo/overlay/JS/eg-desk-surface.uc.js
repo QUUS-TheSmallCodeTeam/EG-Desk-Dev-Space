@@ -408,13 +408,64 @@
     if (state.cardFullscreen?.split?.cardId && state.cardFullscreen.split.cardId === card.id) return true;
     return false;
   }
+  // 임시 이름: egdesk.sideDockWheel (기본 꺼짐, Lane SIDEDOCKWHEEL).
+  // 켜면 사이드 독의 비활성 카드(본문·머리줄·크롬 바) 위 일반 휠이 캔버스를 팬하지 않고 그 카드를 스크롤한다.
+  const SIDE_DOCK_WHEEL_PREF = 'egdesk.sideDockWheel'; // 임시 이름
+  let sideDockWheelCacheAt = -Infinity; // 임시 이름
+  let sideDockWheelCached = false; // 임시 이름
+  function sideDockInactiveWheelOn() { // 임시 이름
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - sideDockWheelCacheAt > 1500) {
+      sideDockWheelCacheAt = now;
+      try {
+        let prefVal = typeof readSurfacePref === 'function' ? readSurfacePref(SIDE_DOCK_WHEEL_PREF) : '';
+        if (prefVal && typeof prefVal === 'object' && prefVal.unreadable) {
+          prefVal = typeof servicesRef === 'function' ? servicesRef()?.prefs?.getStringPref?.(SIDE_DOCK_WHEEL_PREF, '') : '';
+        }
+        const normalized = typeof prefVal === 'string' ? prefVal.trim().toLowerCase() : prefVal;
+        sideDockWheelCached = normalized === 'on' || normalized === '1' || normalized === 1 || normalized === 'true' || normalized === true;
+      } catch {
+        sideDockWheelCached = false;
+      }
+    }
+    return sideDockWheelCached;
+  }
+  let sideDockWheelPrefObserver = null; // 임시 이름 (Lane SIDEDOCKWHEEL)
+  function installSideDockWheelPrefObserver() { // 임시 이름
+    sideDockWheelCacheAt = -Infinity;
+    sideDockInactiveWheelOn();
+    if (sideDockWheelPrefObserver) return;
+    try {
+      const prefs = typeof servicesRef === 'function' ? servicesRef()?.prefs : globalThis.Services?.prefs;
+      if (typeof prefs?.addObserver !== 'function') return;
+      const obs = {
+        observe(_subject, topic, name) {
+          if (topic !== 'nsPref:changed' || name !== SIDE_DOCK_WHEEL_PREF) return;
+          sideDockWheelCacheAt = -Infinity;
+          sideDockInactiveWheelOn();
+        },
+      };
+      prefs.addObserver(SIDE_DOCK_WHEEL_PREF, obs);
+      sideDockWheelPrefObserver = obs;
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('unload', () => {
+          try { prefs.removeObserver?.(SIDE_DOCK_WHEEL_PREF, obs); } catch {}
+          if (sideDockWheelPrefObserver === obs) sideDockWheelPrefObserver = null;
+        }, { once: true });
+      }
+    } catch {}
+  }
   // D2 휠 매트릭스 (임시 이름: fullscreenPaneTakesWheel): 카드 전체화면(Focus 포함)에서는 일반 휠이 무대를 끌지 않는다. 휠이 놓인 창은 활성이
   // 아니어도(Focus 2분할의 반대쪽 창, 머리줄) 스스로 스크롤하게 둔다. 에이전트가 잠근 카드와 통일 휠 off 는 이전 동작(무대 팬).
+  // Lane SIDEDOCKWHEEL: 임시 플래그 egdesk.sideDockWheel 이 켜진 경우 사이드 독 카드도 같은 규칙을 따른다(기본 꺼짐).
   function fullscreenPaneTakesWheel(card) {
-    const fs = state.cardFullscreen;
-    if (!card || !fs?.cardId) return false;
-    if (card.id !== fs.cardId && card.id !== fs.split?.cardId) return false;
+    if (!card) return false;
     if (card.dataset?.egdCardLease === 'agent') return false;
+    const fs = state.cardFullscreen;
+    const inFullscreen = Boolean(fs?.cardId && (card.id === fs.cardId || card.id === fs.split?.cardId));
+    const inSideDock = !inFullscreen && typeof sideDockInactiveWheelOn === 'function' && sideDockInactiveWheelOn()
+      && Boolean(card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true');
+    if (!inFullscreen && !inSideDock) return false;
     return deskCanvasWheelUnifiedOn();
   }
   function ensureCardScrollActor() {
@@ -54492,7 +54543,23 @@
     };
     const routeWheelToCanvas = (ev) => {
       if (ev.ctrlKey || ev.metaKey) return;
-      if (typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(card)) return; // D2 휠 매트릭스: 전체화면 창은 활성 여부와 무관하게 스스로 스크롤 (잠긴 카드는 아래 L54 그대로)
+      if (typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(card)) { // D2 휠 매트릭스: 전체화면 창은 활성 여부와 무관하게 스스로 스크롤 (잠긴 카드는 아래 L54 그대로)
+        // 임시 이름 (Lane SIDEDOCKWHEEL): 비활성 Browser 카드 위에는 클릭 가로채기 방패(.egd-card-body-capture)가 덮여 있어
+        // 원격 <browser> 로 휠이 직접 닿지 않으므로, 원래 풀려 있는 페이지 휠 잠금(syncBrowserCardWheelLock)과 충돌 없이 기존 스크롤 채널로 전달한다.
+        if (typeof bodyCapture !== 'undefined' && bodyCapture && ev.target === bodyCapture && ev.currentTarget === bodyCapture
+            && typeof driveBrowserCardScroll === 'function') {
+          const rawDy = Number(ev.deltaY) || 0;
+          const deltaPx = ev.deltaMode === 1 ? rawDy * 20
+            : ev.deltaMode === 2 ? rawDy * Math.max(120, (body?.clientHeight || 360) * 0.85)
+            : rawDy;
+          if (deltaPx) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            driveBrowserCardScroll(card, { mode: 'by', value: Math.round(deltaPx) });
+          }
+        }
+        return;
+      }
       // L54 (round f): a locked card (lease 'agent') scrolls nothing for the person, so its wheel pans the board.
       const allowCardScroll = state.activeEntityId === card.id && card.dataset.egdCardLease !== 'agent'
         && (ev.target === xulBrowser || ev.target === wrap || ev.target === body || body.contains(ev.target));
@@ -56908,6 +56975,14 @@
       // 크롬 층이 꺼져 있으면(능력 꺼짐·룩 꺼짐) 예전처럼 무대 팬. 데스크에서는 카드 위와 같이 무대 팬이다(fullscreenPaneTakesWheel 이 false).
       if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
           && fullscreenPaneTakesWheel((typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)?.card || null)) return false;
+      // 임시 이름 (Lane SIDEDOCKWHEEL): 사이드 독 스택 머리줄(.egd-side-dock-stack-head)은 카드 바깥 형제 노드다.
+      // 플래그가 켜져 있으면 그 스택 항목이 감싼 사이드 독 카드의 크롬 바 휠과 같은 규칙을 따른다(스크롤할 곳 없으면 아무것도 안 움직임).
+      if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && typeof sideDockInactiveWheelOn === 'function' && sideDockInactiveWheelOn()) {
+        const stackItem = ev.target.closest?.('.egd-side-dock-stack-item');
+        const stackCard = stackItem?.querySelector?.('.egd-canvas-card')
+          || (stackItem?.dataset?.stackId ? document.getElementById(stackItem.dataset.stackId) : null);
+        if (stackCard && fullscreenPaneTakesWheel(stackCard)) return false;
+      }
       panCanvasByWheel(ev);
       return true;
     };
@@ -63184,6 +63259,7 @@
       const semantic = installSemanticZoom(canvasViewport, canvasLayer);
       installCanvasPanZoom(canvasViewport, canvasLayer);
       installDeskWheelUnifiedPrefObserver();
+      installSideDockWheelPrefObserver();
       installCardDragSnapAndEdgePan(canvasViewport, canvasLayer);
       installEntityFrames(canvasLayer);
       installCanvasConnectors(canvasLayer);

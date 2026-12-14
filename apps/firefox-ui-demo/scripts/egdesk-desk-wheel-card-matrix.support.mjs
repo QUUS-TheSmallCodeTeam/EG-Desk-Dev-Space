@@ -211,9 +211,14 @@ export function cutWheelCore(src = surfaceSource()) {
   const unifiedStart = src.indexOf('let deskWheelUnifiedCacheAt = -Infinity;');
   if (unifiedStart < 0) throw new Error('unified wheel pref cache not found');
   const unified = src.slice(unifiedStart, cutBlock(src, 'function deskCanvasWheelUnifiedOn() {', { from: unifiedStart }).end);
+  const sideDockWheelStart = src.indexOf("const SIDE_DOCK_WHEEL_PREF = 'egdesk.sideDockWheel';");
+  if (sideDockWheelStart < 0) throw new Error('side-dock wheel pref block not found');
+  const sideDockWheel = src.slice(sideDockWheelStart, cutBlock(src, 'function sideDockInactiveWheelOn() {', { from: sideDockWheelStart }).end);
   return {
     idleMs: Number(idle[1]),
     unified,
+    sideDockWheel,
+    sideDockObserver: cutBlock(src, 'function installSideDockWheelPrefObserver() {').text,
     focusOrDock: cutBlock(src, 'function isCardInFocusOrSideDock(card) {').text,
     fullscreenPane: cutBlock(src, 'function fullscreenPaneTakesWheel(card) {').text,
     readPref: cutBlock(src, 'function readSurfacePref(key) {').text,
@@ -235,46 +240,78 @@ export function cutWheelCore(src = surfaceSource()) {
 
 // Document-level router with `deskCanvasWheelUnifiedOn` / `isCardInFocusOrSideDock` taken from the source as well.
 // `pref` is the already-parsed pref value; `rawPref` (string, or null for unset) goes through the real `readSurfacePref` JSON layer instead.
+// `sideDockWheelPref` / `rawSideDockWheelPref` (임시 이름, Lane SIDEDOCKWHEEL) drive `egdesk.sideDockWheel` separately (default off).
 // `env` (optional) adds identifiers the cut-out router may reach, e.g. the card chrome layer (R3-M1 rows).
-export function makeRouter(core, { pref = '', rawPref, state, cards = [], env: extraEnv = {} }) {
+export function makeRouter(core, { pref = '', rawPref, sideDockWheelPref = '', rawSideDockWheelPref, state, cards = [], env: extraEnv = {} }) {
   const calls = { pan: 0, zoom: 0, hum: 0 };
   const byId = new Map(cards.map(c => [c.id, c]));
   let clock = 0;
+  const rawStringFor = (key, fallback) => {
+    if (key === 'egdesk.sideDockWheel') {
+      if (rawSideDockWheelPref === undefined) return fallback;
+      return rawSideDockWheelPref === null ? fallback : rawSideDockWheelPref;
+    }
+    if (rawPref === undefined) return fallback;
+    return rawPref === null ? fallback : rawPref;
+  };
+  const realReadPref = compileInEnv('', `${core.readPref}\nreturn readSurfacePref;`, {
+    servicesRef: () => ({ prefs: { getStringPref: rawStringFor } }),
+  });
+  const readSurfacePref = (key) => {
+    if (key === 'egdesk.sideDockWheel') {
+      return rawSideDockWheelPref === undefined ? sideDockWheelPref : realReadPref(key);
+    }
+    return rawPref === undefined ? pref : realReadPref(key);
+  };
   const env = {
+    servicesRef: () => ({ prefs: { getStringPref: rawStringFor } }),
     ...extraEnv,
     state: Object.assign({ activeEntityId: null, cardFullscreen: null, humCard: () => { calls.hum++; } }, state),
     document: { getElementById: (id) => byId.get(id) || null },
     Element: FakeEl,
     performance: { now: () => (clock += 5000) }, // far past the 1500ms pref cache and the idle window
-    readSurfacePref: rawPref === undefined ? () => pref
-      : compileInEnv('', `${core.readPref}\nreturn readSurfacePref;`, { servicesRef: () => ({ prefs: { getStringPref: (_key, fallback) => (rawPref === null ? fallback : rawPref) } }) }),
+    readSurfacePref,
     WHEEL_SESSION_IDLE_MS: core.idleMs,
     panCanvasByWheel: () => { calls.pan++; },
     zoomCanvasByWheel: () => { calls.zoom++; },
   };
   const api = compileInEnv('', [
-    core.unified, core.focusOrDock, core.fullscreenPane, core.guard, core.allowActive, core.allowHud,
+    core.unified, core.focusOrDock, core.sideDockWheel, core.fullscreenPane, core.guard, core.allowActive, core.allowHud,
     core.session, core.reset, core.resolveOwner, core.router,
-    'return { routeCanvasWheel, shouldAllowActiveEntityScroll, isCardInFocusOrSideDock, deskCanvasWheelUnifiedOn };',
+    'return { routeCanvasWheel, shouldAllowActiveEntityScroll, isCardInFocusOrSideDock, deskCanvasWheelUnifiedOn, sideDockInactiveWheelOn };',
   ].join('\n'), env);
   return { ...api, calls, state: env.state };
 }
 
 // The per-card handlers (`routeWheelToCanvas`): Chat and Browser define their own.
-export function makeCardHandler(handlerText, { core, pref = '', state, card, body, wrap = null, page = null }) {
+export function makeCardHandler(handlerText, { core, pref = '', sideDockWheelPref = '', state, card, body, wrap = null, page = null, bodyCapture = null, env: extraEnv = {} }) {
   const calls = { pan: 0, prevented: 0, stopped: 0 };
   let clock = 0;
   const env = {
+    ...extraEnv,
     state: Object.assign({ activeEntityId: null, cardFullscreen: null }, state, { panCanvasByWheel: () => { calls.pan++; } }),
-    card, body, wrap, xulBrowser: page,
+    card, body, wrap, xulBrowser: page, ...(bodyCapture ? { bodyCapture } : {}),
     performance: { now: () => (clock += 5000) },
-    readSurfacePref: () => pref,
+    readSurfacePref: (key) => (key === 'egdesk.sideDockWheel' ? sideDockWheelPref : pref),
   };
   const api = compileInEnv('', [
-    core.unified, core.focusOrDock, core.fullscreenPane, handlerText,
+    core.unified, core.focusOrDock, core.sideDockWheel, core.fullscreenPane, handlerText,
     'return { routeWheelToCanvas };',
   ].join('\n'), env);
   return { handler: api.routeWheelToCanvas, calls };
+}
+
+// 임시 이름 (Lane SIDEDOCKWHEEL): 사이드 독 스택 항목 DOM 모양 (.egd-side-dock-stack-item > head + body > card).
+export function buildSideDockStackItem(cardRoot) {
+  const item = new FakeEl('section', { classes: ['egd-side-dock-stack-item'], dataset: { stackId: cardRoot.id } });
+  const head = new FakeEl('div', { classes: ['egd-side-dock-stack-head'], dataset: { stackId: cardRoot.id } });
+  const title = new FakeEl('span', { classes: ['egd-side-dock-stack-title'] });
+  const button = new FakeEl('button', { classes: ['egd-side-dock-stack-toggle'] });
+  const stackBody = new FakeEl('div', { classes: ['egd-side-dock-stack-body'], dataset: { stackId: cardRoot.id } });
+  head.append(title, button);
+  stackBody.append(cardRoot);
+  item.append(head, stackBody);
+  return { item, head, title, button, stackBody };
 }
 
 // R3-M1 (임시 이름: buildChromeBar): 카드 밖 화면 고정 크롬 층의 한 카드 몸. 층 모듈 buildEntry 와 같은 모양이다:
@@ -317,7 +354,7 @@ export const MODES = ['desk', 'focus', 'side-dock', 'split-primary', 'split-seco
 //  - anywhere else (inactive card, header) it pans the canvas
 //  - an agent-leased card hands its wheel to the canvas in every mode
 //  - the Ontology stage keeps its own wheel (map zoom) on a Focus surface or with the unified wheel off
-export function expectedWheel({ mode, unified, active, mods = {}, onBody = true, leased = false, ontologyStage = false }) {
+export function expectedWheel({ mode, unified, active, mods = {}, onBody = true, leased = false, ontologyStage = false, sideDockWheel = false }) {
   const focusSurface = mode !== 'desk';
   if (ontologyStage && (!unified || focusSurface)) return 'native';
   const fullscreen = mode === 'focus' || mode === 'split-primary' || mode === 'split-secondary';
@@ -326,6 +363,7 @@ export function expectedWheel({ mode, unified, active, mods = {}, onBody = true,
   if (mods.ctrl) return 'zoom';
   if (leased) return 'pan';
   if (fullscreen && unified) return 'native';
+  if (mode === 'side-dock' && sideDockWheel && unified) return 'native';
   if (!active || !onBody) return 'pan';
   return (unified && !focusSurface) ? 'pan' : 'native';
 }
