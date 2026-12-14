@@ -102,6 +102,8 @@ function createCameraFocusRuntimeHarness({
   viewportWidth = 1280,
   viewportHeight = 720,
   sideDockLeft = 0,
+  focusCapsuleRect = null,
+  focusExitRect = null,
 } = {}) {
   const rootClasses = new Set();
   const rootProps = new Map();
@@ -132,6 +134,21 @@ function createCameraFocusRuntimeHarness({
     x: 84, y: 54, width: 680, height: 580, zIndex: 40010,
   });
   const cards = new Map([[chatCard.id, chatCard], [fileCard.id, fileCard]]);
+  const makePillEl = (id, rect, initiallyHidden) => {
+    const el = {
+      id,
+      hidden: initiallyHidden,
+      getBoundingClientRect() {
+        if (el.hidden) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        return { ...rect };
+      },
+    };
+    return el;
+  };
+  const focusCapsuleEl = focusCapsuleRect ? makePillEl(FocusStage.FOCUS_CAPSULE_ID, focusCapsuleRect, true) : null;
+  const focusExitEl = focusExitRect ? makePillEl('egd-focus-view-exit', focusExitRect, false) : null;
+  if (focusCapsuleEl) cards.set(focusCapsuleEl.id, focusCapsuleEl);
+  if (focusExitEl) cards.set(focusExitEl.id, focusExitEl);
 
   let now = 1000;
   let nextId = 1;
@@ -283,6 +300,12 @@ function createCameraFocusRuntimeHarness({
     };
   `;
 
+  const syncSideDockTriggersMock = () => {
+    if (focusCapsuleEl) {
+      focusCapsuleEl.hidden = !(state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus);
+    }
+  };
+
   const api = compileFunction(
     compiledSrc,
     [
@@ -299,7 +322,7 @@ function createCameraFocusRuntimeHarness({
     () => {}, () => {}, 0.01, 4, { now: () => now },
     (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
     safeViewportRect, c => { state.activeEntityId = c?.id || null; }, () => {},
-    () => {}, () => {}, () => {}, () => {}, () => {}, () => {}, null,
+    () => {}, () => {}, syncSideDockTriggersMock, () => {}, () => {}, () => {}, null,
   );
 
   api.bridgeDeskRevealTransitionField({ capabilities: { deskRevealTransition: true } });
@@ -670,9 +693,9 @@ test('P1F-a: Focus View and Maximize reserve chrome bar top clearance when Layer
   assert.ok(maxBarTop >= 62 - 1e-9, `maximized chrome bar top (${maxBarTop}) stays clear of 52px topbar`);
   assert.ok(maxCardTop >= maxBarTop + barH - 1e-9, 'maximized chrome bar never overlaps card content');
 
-  // 3. Runtime integration with cardChromeLayerOn() === true
+  // 3. Runtime integration with cardChromeLayerOn() === true (and Lane PILLSAFE bottomClearance)
   const focusStageSrc = extractFunction(surfaceJs, 'focusStageSyncFrame');
-  assert.match(focusStageSrc, /computeCameraFocusPose\(world,\s*safe,\s*ZOOM_MAX,\s*\{\s*chromeBarHeight:\s*focusChromeClearance\s*\}\)/);
+  assert.match(focusStageSrc, /computeCameraFocusPose\(world,\s*safe,\s*ZOOM_MAX,\s*\{\s*chromeBarHeight:\s*focusChromeClearance,\s*bottomClearance:\s*focusPillClearance\s*\}\)/);
 });
 
 // ---- 4. Lane P2F (임시 이름): EGDESK_CAMERA_FOCUS_ZOOM revert flag, zoom cap, shouldUseCameraOnlyFocus as the real gate ----
@@ -1284,4 +1307,327 @@ test('SPLITBAR 2. Headless Gecko proof: 2-pane Focus Split chrome bars sit insid
       'split-secondary:close',
     ], `${label}: all 8 split chrome bar buttons fired click via elementFromPoint`);
   }
+});
+
+// ---- 6. Lane PILLSAFE (임시 이름): Focus View bottom pill clearance (6 card sizes + 2-pane split + negative controls) ----
+
+test('PILLSAFE 1. pure math: bottomClearance keeps card bottom strictly above the focus pill across all 6 card sizes while preserving zoom cap 2 and large-card shrink, with negative control', () => {
+  const safe = { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+  const barH = CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX;
+  const gap = CameraFocus.CAMERA_FOCUS_CHROME_TOP_GAP_PX;
+  const pillTop = 666; // #egd-focus-capsule (bottom: 14px, height: 40px) at 1280x720
+  const pillClearance = (720 - pillTop) + gap; // 58px (matches FocusStage.computeFocusPopoverClamp().bottomPx)
+  assert.equal(pillClearance, FocusStage.computeFocusPopoverClamp(1280, 720).bottomPx);
+
+  // applyChromeBarTopClearance handles top + bottom, bottom-only, zero/invalid, and clamping cleanly
+  const both = CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: barH, bottomClearance: pillClearance });
+  assert.deepEqual(both, { left: 0, top: 36, width: 1280, height: 626, right: 1280, bottom: 662 });
+  const bottomOnly = CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: 0, bottomClearance: pillClearance });
+  assert.deepEqual(bottomOnly, { left: 0, top: 0, width: 1280, height: 662, right: 1280, bottom: 662 });
+  const unchanged = CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: 0, bottomClearance: -10 });
+  assert.deepEqual(unchanged, safe);
+  const clamped = CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: barH, bottomClearance: 2000 });
+  assert.equal(clamped.height, 1, 'excessive bottomClearance clamps height to at least 1px');
+
+  const sizes = [
+    { key: 'tiny', width: 240, height: 160, expectOverlapWithout: false },
+    { key: 'small', width: 320, height: 420, expectOverlapWithout: true },
+    { key: 'chat', width: 472, height: 540, expectOverlapWithout: true },
+    { key: 'mid', width: 720, height: 560, expectOverlapWithout: true },
+    { key: 'wide', width: 960, height: 640, expectOverlapWithout: true },
+    { key: 'large', width: 1760, height: 900, expectOverlapWithout: true },
+  ];
+
+  for (const s of sizes) {
+    const world = { x: 84, y: 54, width: s.width, height: s.height };
+
+    // Positive: with bottomClearance, card bottom stays <= pillTop - gap (zero overlap) and chrome bar stays >= gap
+    const pose = CameraFocus.computeCameraFocusPose(world, safe, 4, {
+      chromeBarHeight: barH,
+      bottomClearance: pillClearance,
+    });
+    const cardTop = world.y * pose.zoom + pose.pan.y;
+    const cardBottom = (world.y + world.height) * pose.zoom + pose.pan.y;
+    assert.ok(cardTop - barH >= gap - 1e-9, `${s.key}: chrome bar top (${cardTop - barH}) >= ${gap}`);
+    assert.ok(cardBottom <= pillTop - gap + 1e-9, `${s.key}: card bottom (${cardBottom}) clears pill top (${pillTop}) by at least ${gap}px`);
+    if (s.key === 'tiny') {
+      assert.equal(pose.zoom, CameraFocus.CAMERA_FOCUS_ZOOM_CAP, 'tiny card preserves CAMERA_FOCUS_ZOOM_CAP = 2');
+    }
+    if (s.key === 'large') {
+      assert.ok(pose.zoom < 1, `large card still shrinks below 1x (${pose.zoom})`);
+    }
+
+    // Negative control: without bottomClearance, every non-tiny card reaches past pillTop (666)
+    const poseNoPill = CameraFocus.computeCameraFocusPose(world, safe, 4, { chromeBarHeight: barH });
+    const cardBottomNoPill = (world.y + world.height) * poseNoPill.zoom + poseNoPill.pan.y;
+    if (s.expectOverlapWithout) {
+      assert.ok(cardBottomNoPill > pillTop + 1, `${s.key} negative control: without bottomClearance card bottom (${cardBottomNoPill}) overlaps pill top (${pillTop})`);
+    } else {
+      assert.ok(cardBottomNoPill < pillTop, `${s.key}: tiny card under cap 2 already clears pill`);
+    }
+  }
+});
+
+test('PILLSAFE 2. runtime: focusStageSyncFrame reads #egd-focus-capsule rect for single Focus (6 sizes) and 2-pane Split, while keeping Maximize, flag-off 1x, and absent-pill paths unaffected', () => {
+  const pillRect = { left: 440.5, top: 666, right: 839.5, bottom: 706, width: 399, height: 40 };
+  const barH = CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX;
+  const gap = CameraFocus.CAMERA_FOCUS_CHROME_TOP_GAP_PX;
+  const sizes = [
+    { key: 'tiny', width: 240, height: 160 },
+    { key: 'small', width: 320, height: 420 },
+    { key: 'chat', width: 472, height: 540 },
+    { key: 'mid', width: 720, height: 560 },
+    { key: 'wide', width: 960, height: 640 },
+    { key: 'large', width: 1760, height: 900 },
+  ];
+
+  // 1. Single-card Focus View across all 6 card sizes with real-shaped #egd-focus-capsule (initially hidden before enter)
+  for (const s of sizes) {
+    const h = createCameraFocusRuntimeHarness({
+      reducedMotion: true,
+      chromeLayerOn: true,
+      chatRect: { x: 84, y: 54, width: s.width, height: s.height, zIndex: 40020 },
+      focusCapsuleRect: pillRect,
+    });
+    const orig = { ...h.chatCard.rawStyle };
+    h.chatCard.writes.length = 0;
+    h.api.enterCardFocusView(h.chatCard);
+
+    const cardTop = 54 * h.state.zoom + h.state.pan.y;
+    const cardBottom = (54 + s.height) * h.state.zoom + h.state.pan.y;
+    assert.ok(cardTop - barH >= gap - 1e-9, `${s.key}: chrome bar top stays inside viewport`);
+    assert.ok(cardBottom <= pillRect.top - gap + 1e-9, `${s.key}: card bottom (${cardBottom.toFixed(2)}) sits above capsule top (${pillRect.top})`);
+    if (s.key === 'tiny') assert.equal(h.state.zoom, CameraFocus.CAMERA_FOCUS_ZOOM_CAP, 'tiny keeps zoom cap 2');
+    if (s.key === 'large') assert.ok(h.state.zoom < 1, 'large keeps shrink below 1x');
+    assert.deepEqual(h.chatCard.writes.filter(w => ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight'].includes(w.prop)), [], `${s.key}: card geometry untouched`);
+    assert.equal(h.chatCard.style.width, orig.width);
+  }
+
+  // 2. 2-pane Focus Split with #egd-focus-capsule clears BOTH top chrome bar (32px) and bottom pill (58px)
+  const splitH = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    chromeLayerOn: true,
+    focusCapsuleRect: pillRect,
+  });
+  const origChat = { ...splitH.chatCard.rawStyle };
+  const origFile = { ...splitH.fileCard.rawStyle };
+  splitH.api.enterCardFocusView(splitH.chatCard);
+  const singleZoom = splitH.state.zoom;
+  const singlePan = { ...splitH.state.pan };
+  splitH.state.cardFullscreen.split = {
+    cardId: splitH.fileCard.id,
+    rect: { ...origFile },
+    _savedMaxWidth: '',
+    _savedMaxHeight: '',
+    ratio: 0.5,
+    activePane: 'primary',
+  };
+  splitH.api.syncCardFullscreenLayout({ reframe: true });
+  const expectedSplitH = 720 - barH - ((720 - pillRect.top) + gap); // 630px
+  assert.equal(expectedSplitH, 630);
+  assert.equal(Number.parseFloat(splitH.chatCard.style.height), expectedSplitH, 'split primary height clears top bar and bottom pill');
+  assert.equal(Number.parseFloat(splitH.fileCard.style.height), expectedSplitH, 'split secondary height clears top bar and bottom pill');
+  const splitPrimaryBottom = Number.parseFloat(splitH.chatCard.style.top) + splitH.state.pan.y + expectedSplitH;
+  assert.equal(splitPrimaryBottom, pillRect.top - gap, 'split primary bottom sits strictly above capsule');
+  assert.equal(splitH.state.cardFullscreen.split._lastDividerRect.height, expectedSplitH, 'split divider matches cleared pane height');
+  splitH.api.exitFocusSplit({ reframe: true, restoreRect: true });
+  assert.equal(splitH.chatCard.style.height, origChat.height);
+  assert.equal(splitH.fileCard.style.height, origFile.height);
+  assert.ok(Math.abs(splitH.state.zoom - singleZoom) < 1e-9 && Math.abs(splitH.state.pan.y - singlePan.y) < 1e-9, 'single focus pose restored after split exit');
+
+  // 3. Negative control: Maximize mode (capsule is NOT shown in Maximize) must NOT subtract pill clearance
+  const maxWithPill = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    chromeLayerOn: true,
+    chatRect: { x: 84, y: 54, width: 1760, height: 900, zIndex: 40020 },
+    focusCapsuleRect: pillRect,
+  });
+  const maxNoPill = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    chromeLayerOn: true,
+    chatRect: { x: 84, y: 54, width: 1760, height: 900, zIndex: 40020 },
+  });
+  maxWithPill.api.enterCardFullscreen(maxWithPill.chatCard);
+  maxNoPill.api.enterCardFullscreen(maxNoPill.chatCard);
+  assert.equal(maxWithPill.state.zoom, maxNoPill.state.zoom, 'Maximize ignores focus capsule clearance');
+  assert.deepEqual(maxWithPill.state.pan, maxNoPill.state.pan, 'Maximize pan identical with or without capsule in DOM');
+
+  // 4. Negative control: EGDESK_CAMERA_FOCUS_ZOOM=off (flag off, legacy 1x path) must stay identical even when #egd-focus-capsule is mounted
+  const flagOffWithPill = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    cameraFocusZoom: false,
+    focusCapsuleRect: pillRect,
+  });
+  flagOffWithPill.api.enterCardFocusView(flagOffWithPill.chatCard);
+  assert.equal(flagOffWithPill.crispFocusCalls, 1);
+  assert.equal(flagOffWithPill.chatCard.style.height, '720px', 'flag-off 1x Focus keeps full 720px height unchanged');
+  assert.equal(flagOffWithPill.state.zoom, 1);
+
+  // 5. Fallback element: #egd-focus-view-exit alone (without #egd-focus-capsule) still clears the exit button
+  const exitOnly = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    chromeLayerOn: true,
+    chatRect: { x: 84, y: 54, width: 1760, height: 900, zIndex: 40020 },
+    focusExitRect: { left: 580, top: 676, right: 700, bottom: 706, width: 120, height: 30 },
+  });
+  exitOnly.api.enterCardFocusView(exitOnly.chatCard);
+  const exitOnlyBottom = (54 + 900) * exitOnly.state.zoom + exitOnly.state.pan.y;
+  assert.ok(exitOnlyBottom <= 676 - gap + 1e-9, `fallback #egd-focus-view-exit clears exit button (${exitOnlyBottom} <= 672)`);
+
+  // 6. Negative control: zero-height pill rect yields zero bottom clearance
+  const zeroPill = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    chromeLayerOn: true,
+    chatRect: { x: 84, y: 54, width: 1760, height: 900, zIndex: 40020 },
+    focusCapsuleRect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+  });
+  const noPill = createCameraFocusRuntimeHarness({
+    reducedMotion: true,
+    chromeLayerOn: true,
+    chatRect: { x: 84, y: 54, width: 1760, height: 900, zIndex: 40020 },
+  });
+  zeroPill.api.enterCardFocusView(zeroPill.chatCard);
+  noPill.api.enterCardFocusView(noPill.chatCard);
+  assert.equal(zeroPill.state.zoom, noPill.state.zoom, 'zero-height capsule adds zero bottom clearance');
+});
+
+test('PILLSAFE 3. Headless Gecko proof: large 1760x900 card bottom composer and 2-pane Split panes sit above #egd-focus-capsule with 0px overlap and clickable input, with negative control', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'pillsafe-gecko-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  const barH = CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX;
+  const gap = CameraFocus.CAMERA_FOCUS_CHROME_TOP_GAP_PX;
+
+  await gecko.setViewport(1280, 720);
+  await gecko.exec(`(() => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.documentElement.classList.add('egd-design-virtual', 'egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-camera-focus-active');
+    document.documentElement.setAttribute('data-egd-card-chrome-layer', '1');
+    document.body.innerHTML = '';
+    const capsule = document.createElement('div');
+    capsule.id = 'egd-focus-capsule';
+    capsule.className = 'egd-focus-capsule';
+    capsule.style.cssText = 'left:calc(0px + (100vw - 0px) / 2); right:auto; transform:translateX(-50%);';
+    capsule.innerHTML =
+      '<button id="egd-focus-split-toggle" class="egd-focus-split-toggle" type="button">+ 분할 보기</button>' +
+      '<button id="egd-focus-switcher-btn" class="egd-focus-switcher-btn" type="button">대화</button>' +
+      '<button id="egd-focus-side-dock-toggle" class="egd-focus-side-dock-toggle" type="button">사이드 패널</button>' +
+      '<button id="egd-focus-view-exit" type="button">집중 보기 종료</button>';
+    document.body.appendChild(capsule);
+  })()`);
+
+  const capsuleRect = await gecko.eval(`(() => {
+    const r = document.getElementById('egd-focus-capsule').getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  })()`);
+  assert.ok(capsuleRect.height > 0 && capsuleRect.top > 600 && capsuleRect.bottom < 720, `rendered capsule rect is valid (${JSON.stringify(capsuleRect)})`);
+
+  const safe = { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+  const pillClearance = Math.ceil(safe.bottom - capsuleRect.top) + gap;
+  const largeWorld = { x: 84, y: 54, width: 1760, height: 900 };
+  const poseSafe = CameraFocus.computeCameraFocusPose(largeWorld, safe, 4, { chromeBarHeight: barH, bottomClearance: pillClearance });
+  const poseUnsafe = CameraFocus.computeCameraFocusPose(largeWorld, safe, 4, { chromeBarHeight: barH });
+  const splitSafe = CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: barH, topGap: 0, bottomClearance: pillClearance });
+  const splitFrames = FocusStage.computeCrispFocusSplitFrames({ x: 84, y: 54 }, splitSafe, 0.5);
+
+  const probe = await gecko.eval(`(() => {
+    const capsule = document.getElementById('egd-focus-capsule');
+    const exitBtn = document.getElementById('egd-focus-view-exit');
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0;';
+    viewport.appendChild(layer);
+    document.body.insertBefore(viewport, capsule);
+
+    const overlap = (a, b) => {
+      const ox = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const oy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      return { overlapX: ox, overlapY: oy, area: ox * oy, gapY: b.top - a.bottom };
+    };
+
+    const runLarge = (pose) => {
+      layer.innerHTML = '';
+      layer.style.transform = 'translate(' + pose.pan.x + 'px, ' + pose.pan.y + 'px) scale(' + pose.zoom + ')';
+      const card = document.createElement('div');
+      card.className = 'egd-canvas-card egd-chat-card egd-card-fullscreen';
+      card.style.cssText = 'position:absolute; left:84px; top:54px; width:1760px; height:900px; display:flex; flex-direction:column; justify-content:flex-end; box-sizing:border-box; padding:12px;';
+      const input = document.createElement('textarea');
+      input.className = 'egd-codex-input';
+      input.style.cssText = 'width:100%; height:56px; box-sizing:border-box;';
+      card.appendChild(input);
+      layer.appendChild(card);
+
+      const cr = card.getBoundingClientRect();
+      const ir = input.getBoundingClientRect();
+      const pr = capsule.getBoundingClientRect();
+      const er = exitBtn.getBoundingClientRect();
+      const hitInput = document.elementFromPoint(Math.round(ir.left + ir.width / 2), Math.round(ir.top + ir.height / 2));
+      const hitExit = document.elementFromPoint(Math.round(er.left + er.width / 2), Math.round(er.top + er.height / 2));
+      return {
+        cardBottom: cr.bottom,
+        capsuleTop: pr.top,
+        cardOverlap: overlap(cr, pr),
+        inputOverlap: overlap(ir, pr),
+        inputClickable: hitInput === input,
+        exitClickable: hitExit === exitBtn || exitBtn.contains(hitExit),
+      };
+    };
+
+    const safeLarge = runLarge(${JSON.stringify(poseSafe)});
+    const unsafeLarge = runLarge(${JSON.stringify(poseUnsafe)});
+
+    // 2-pane split check (using real production split root & card classes)
+    const sf = ${JSON.stringify(splitFrames)};
+    document.documentElement.classList.remove('egd-camera-focus-active');
+    document.documentElement.classList.add('egd-card-focus-stage', 'egd-card-focus-split');
+    layer.innerHTML = '';
+    layer.style.transform = 'translate(' + sf.camera.pan.x + 'px, ' + sf.camera.pan.y + 'px) scale(' + sf.camera.zoom + ')';
+    const mountPane = (r, extraCls) => {
+      const p = document.createElement('div');
+      p.className = 'egd-canvas-card ' + extraCls;
+      p.style.cssText = 'position:absolute; left:' + r.x + 'px; top:' + r.y + 'px; width:' + r.width + 'px; height:' + r.height + 'px; box-sizing:border-box;';
+      layer.appendChild(p);
+      return p.getBoundingClientRect();
+    };
+    const pr1 = mountPane(sf.primary, 'egd-chat-card egd-card-fullscreen egd-card-focus-framed');
+    const pr2 = mountPane(sf.secondary, 'egd-browser-card egd-card-focus-split-secondary');
+    const capR = capsule.getBoundingClientRect();
+    return {
+      safeLarge,
+      unsafeLarge,
+      splitPrimaryOverlap: overlap(pr1, capR),
+      splitSecondaryOverlap: overlap(pr2, capR),
+      splitPrimaryBottom: pr1.bottom,
+      splitSecondaryBottom: pr2.bottom,
+      capsuleTop: capR.top,
+    };
+  })()`);
+
+  // Positive assertions: 0px overlap and clickable bottom input + exit pill
+  assert.equal(probe.safeLarge.cardOverlap.area, 0, 'safe large card has 0px² overlap with #egd-focus-capsule');
+  assert.equal(probe.safeLarge.inputOverlap.area, 0, 'safe large card bottom input has 0px² overlap with #egd-focus-capsule');
+  assert.ok(probe.safeLarge.cardOverlap.gapY >= gap - 0.5, `safe large card clears capsule by ~${gap}px (got ${probe.safeLarge.cardOverlap.gapY})`);
+  assert.equal(probe.safeLarge.inputClickable, true, 'bottom input center is clickable via elementFromPoint');
+  assert.equal(probe.safeLarge.exitClickable, true, 'exit pill remains clickable via elementFromPoint');
+  assert.equal(probe.splitPrimaryOverlap.area, 0, 'split primary pane has 0px² overlap with #egd-focus-capsule');
+  assert.equal(probe.splitSecondaryOverlap.area, 0, 'split secondary pane has 0px² overlap with #egd-focus-capsule');
+  assert.ok(probe.splitPrimaryBottom <= probe.capsuleTop - gap + 0.5, `split primary bottom (${probe.splitPrimaryBottom}) clears capsule (${probe.capsuleTop})`);
+  assert.ok(probe.splitSecondaryBottom <= probe.capsuleTop - gap + 0.5, `split secondary bottom (${probe.splitSecondaryBottom}) clears capsule (${probe.capsuleTop})`);
+
+  // Negative control: without bottomClearance, the same 1760x900 card overlaps the capsule and blocks the input!
+  assert.ok(probe.unsafeLarge.cardOverlap.overlapY > 30, `negative control: unsafe large card overlaps capsule by >30px (got ${probe.unsafeLarge.cardOverlap.overlapY})`);
+  assert.ok(probe.unsafeLarge.inputOverlap.area > 0, 'negative control: unsafe large card input overlaps capsule');
+  assert.equal(probe.unsafeLarge.inputClickable, false, 'negative control: capsule intercepts click at center of unsafe large card input');
 });
