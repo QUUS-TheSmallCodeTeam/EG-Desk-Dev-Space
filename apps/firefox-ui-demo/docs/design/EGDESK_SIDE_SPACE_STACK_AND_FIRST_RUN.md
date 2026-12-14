@@ -107,3 +107,26 @@ When the user exits Focus Mode onto the Desk for the first time (clicking `책�
 - **Zero Duplicate Chrome**: Side Space layout switching (`탭 보기` / `스택 보기`) lives exclusively inside `#egd-side-dock`'s own header, never duplicated on `#egd-desk-rail`.
 - **Single Focus System**: Green traffic-light button on every card enters the same true 1.0x Focus Mode used by Browser-First Launch (`.egd-card-focus-active`), reserving Side Space width cleanly when open.
 - **Calm Empty States**: Quiet, factual Korean copy (`EGDeskFirstRun.sys.mjs` & `EGDeskSideDock.sys.mjs`) with zero marketing slogans, zero tutorial modals, and zero empty-canvas arrow clutter.
+
+---
+
+## 5. 사이드 독 비활성 카드 일반 휠 자체 스크롤 선택 동작 (2026-12-15)
+
+- **무엇이 바뀌었나** (커밋 `0ce18955`):
+  - 선택 pref `egdesk.sideDockWheel`(`SIDE_DOCK_WHEEL_PREF`, `임시 이름(승인 전)`, 기본 꺼짐)이 켜져 있고 `egdesk.deskWheelUnified`(기본 켜짐)도 켜진 동안, `eg-desk-surface.uc.js`의 `fullscreenPaneTakesWheel(card)`가 에이전트 잠금(`data-egd-card-lease="agent"`)이 아닌 사이드 독 고정 카드(`.egd-side-dock-card` 또는 `data-side-dock-pinned="true"`)에도 적용된다.
+  - 이에 따라 비활성 사이드 독 카드의 본문·머리줄·크롬 바 위 일반 휠이 캔버스를 팬하지 않고 해당 카드를 스크롤한다. 비활성 브라우저 카드 위의 클릭 가로채기 방패(`.egd-card-body-capture`)에서 발생한 휠은 `deltaMode`를 픽셀로 환산해 `driveBrowserCardScroll(card, { mode: 'by', value })`로 원격 `<browser>` 스크롤을 전달하며, 스택 보기의 카드 바깥 형제 노드인 스택 머리줄(`.egd-side-dock-stack-head`, `.egd-side-dock-stack-item`) 위 휠도 같은 규칙으로 캔버스 팬을 막는다.
+  - `installSideDockWheelPrefObserver`(`임시 이름(승인 전)`)가 pref 변경을 즉시 반영하고 창 `unload` 시 관찰자를 해제한다. 상세 휠 매트릭스는 [`../VIEWPORT_LAYOUT_INTERACTION_MODEL.md`](../VIEWPORT_LAYOUT_INTERACTION_MODEL.md) 참조.
+- **켜고 끄는 플래그와 기본값**:
+
+| 이름 | 기본값 | 켜는 법 | 임시 이름 |
+|---|---|---|---|
+| `egdesk.sideDockWheel` (Firefox pref) | 꺼짐(`off`) | `'on'` / `'1'` / `1` / `'true'` / `true` (`egdesk.deskWheelUnified` 켜짐 필요) | `임시 이름(승인 전)` |
+| `egdesk.deskWheelUnified` (Firefox pref) | 켜짐(`on`) | 기본 켜짐 (`'off'` / `'0'` / `'false'`로 끔) | 기존 식별자 |
+
+- **관련 모듈·시험 파일**:
+  - 모듈: `overlay/JS/eg-desk-surface.uc.js`.
+  - 시험: `scripts/egdesk-desk-wheel-card-matrix.test.mjs`, `scripts/egdesk-desk-wheel-card-matrix.support.mjs`.
+- **알려진 한계**:
+  - Firefox pref 단독 제어이며 브리지 `/v1/state` capability나 환경변수 미러는 없다.
+- **대표님 결정 대기 항목**:
+  - `egdesk.sideDockWheel`, `SIDE_DOCK_WHEEL_PREF`, `sideDockInactiveWheelOn`, `installSideDockWheelPrefObserver`(`임시 이름(승인 전)`) 최종 명칭 및 기본 켜짐 전환 여부.
