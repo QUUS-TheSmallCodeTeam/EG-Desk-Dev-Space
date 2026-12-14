@@ -60924,7 +60924,7 @@
   let lastZoomControlScaleStr = '';
   let lastZoomControlActive = null;
   function syncZoomOutControlScaleCss(zoom, viewportEl = null) {
-    if (state?._focusStageTransitionInFlight) {
+    if (typeof state !== 'undefined' && state?._focusStageTransitionInFlight) { // typeof: extracted-function sandboxes have no state binding (same guard as designVirtualWatch)
       const curScale = Number(lastZoomControlScaleStr);
       return { active: Boolean(lastZoomControlActive), scale: Number.isFinite(curScale) && curScale > 0 ? curScale : 1, cssScaleValue: lastZoomControlScaleStr || '1' };
     }
