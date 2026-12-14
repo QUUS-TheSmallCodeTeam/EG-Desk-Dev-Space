@@ -26,12 +26,15 @@ import {
   isRecordingActiveState,
   isRecordingStopState,
   isRecordingTimelineConsoleTextEnabled,
+  isRecordingTimelineEnabled,
+  isSensitiveElementInfo,
   isTypingBoundaryKey,
   normalizeRecordingSessionEvent,
   parseFiniteInt,
   resolveConsoleMessageWallMs,
   sanitizeText,
   sanitizeUrl,
+  tokenizeFieldIdentifier,
 } from '../overlay/resources/EGDeskRecordingTimelineCore.sys.mjs'
 import {
   PENDING_MAX_AGE_MS,
@@ -1537,4 +1540,301 @@ test('TLOBJ3-2: console and js.error body stripping applies recursively to neste
   await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id: REC_ID })
   const disk = fs.readFileSync(path.join(dir, `${REC_ID}.timeline.jsonl`), 'utf8')
   assert.doesNotMatch(disk, /LEAK-ARG-1|LEAK-NESTED-TEXT|LEAK-NESTED-MSG|LEAK-DOTTED-TEXT/)
+})
+
+// ── Lane TLPIN: Tokenized Sensitive Field Classification (R4-L5) ───────────
+
+// Reference copy of the pre-TLPIN bare-substring matcher for regression & over-redaction comparisons.
+const LEGACY_SENSITIVE_FIELD_RE = /password|passwd|pwd|one[-_ ]?time|otp|totp|auth[-_ ]?code|verify[-_ ]?code|verification|passcode|2fa|mfa|pin|secret|token|credit[-_ ]?card|cvv|cvc|card[-_ ]?number|인증\s*코드|인증\s*번호|비밀번호|보안\s*코드/i
+const LEGACY_SENSITIVE_AC_RE = /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i
+
+function legacyIsSensitiveElementInfo(info = {}) {
+  if (!info || typeof info !== 'object') return false
+  const inputType = String(info.inputType || info.type || '').toLowerCase()
+  if (inputType === 'password') return true
+  if (info.sensitiveAttr === true || info.privateAttr === true) return true
+  const autocomplete = String(info.autocomplete || '').toLowerCase()
+  if (LEGACY_SENSITIVE_AC_RE.test(autocomplete)) return true
+  const combined = [info.name, info.id, info.ariaLabel, info.placeholder, info.label].filter(Boolean).join(' ')
+  return LEGACY_SENSITIVE_FIELD_RE.test(combined)
+}
+
+test('TLPIN-1: tokenizeFieldIdentifier splits camelCase, acronyms, underscores, hyphens, digits, and script boundaries', () => {
+  assert.deepEqual(tokenizeFieldIdentifier('userPin'), ['user', 'pin'])
+  assert.deepEqual(tokenizeFieldIdentifier('pinNumber'), ['pin', 'number'])
+  assert.deepEqual(tokenizeFieldIdentifier('PINCode'), ['pin', 'code'])
+  assert.deepEqual(tokenizeFieldIdentifier('userPINCode'), ['user', 'pin', 'code'])
+  assert.deepEqual(tokenizeFieldIdentifier('pin_code'), ['pin', 'code'])
+  assert.deepEqual(tokenizeFieldIdentifier('pin-1'), ['pin', '1'])
+  assert.deepEqual(tokenizeFieldIdentifier('pin4digit'), ['pin', '4', 'digit'])
+  assert.deepEqual(tokenizeFieldIdentifier('2faCode'), ['2', 'fa', 'code'])
+  assert.deepEqual(tokenizeFieldIdentifier('user2FA'), ['user', '2', 'fa'])
+  assert.deepEqual(tokenizeFieldIdentifier('api_key'), ['api', 'key'])
+  assert.deepEqual(tokenizeFieldIdentifier('OPENAI_API_KEY'), ['openai', 'api', 'key'])
+  assert.deepEqual(tokenizeFieldIdentifier('cc-csc'), ['cc', 'csc'])
+  assert.deepEqual(tokenizeFieldIdentifier('card-number'), ['card', 'number'])
+  assert.deepEqual(tokenizeFieldIdentifier('one-time-code'), ['one', 'time', 'code'])
+  assert.deepEqual(tokenizeFieldIdentifier('ssnLast4'), ['ssn', 'last', '4'])
+  assert.deepEqual(tokenizeFieldIdentifier('PIN번호'), ['pin', '번호'])
+  assert.deepEqual(tokenizeFieldIdentifier('사용자PIN'), ['사용자', 'pin'])
+  assert.deepEqual(tokenizeFieldIdentifier('shippingAddress'), ['shipping', 'address'])
+  assert.deepEqual(tokenizeFieldIdentifier('loadingSpinner'), ['loading', 'spinner'])
+  assert.deepEqual(tokenizeFieldIdentifier('isPinned'), ['is', 'pinned'])
+  assert.deepEqual(tokenizeFieldIdentifier('pinboard'), ['pinboard'])
+  assert.deepEqual(tokenizeFieldIdentifier('pinBoard'), ['pin', 'board'])
+  assert.deepEqual(tokenizeFieldIdentifier('className'), ['class', 'name'])
+  assert.deepEqual(tokenizeFieldIdentifier(''), [])
+  assert.deepEqual(tokenizeFieldIdentifier(null), [])
+  assert.equal(tokenizeFieldIdentifier('A'.repeat(10000))[0].length, 2048)
+})
+
+test('TLPIN-2: zero missed sensitive fields (누락 0) across 45+ sensitive field names and attributes', () => {
+  const sensitiveCases = [
+    // Password / passphrase
+    { label: 'password', info: { name: 'password' } },
+    { label: 'userPassword', info: { id: 'userPassword' } },
+    { label: 'confirm_password', info: { name: 'confirm_password' } },
+    { label: 'confirmpassword', info: { name: 'confirmpassword' } },
+    { label: 'current-password (autocomplete)', info: { autocomplete: 'current-password' } },
+    { label: 'new-password (autocomplete)', info: { autocomplete: 'new-password' } },
+    { label: 'passwd', info: { name: 'passwd' } },
+    { label: 'pwd', info: { name: 'pwd' } },
+    { label: 'userPwd', info: { id: 'userPwd' } },
+    { label: 'user_pwd', info: { name: 'user_pwd' } },
+    { label: 'pwd1', info: { id: 'pwd1' } },
+    { label: 'passcode', info: { name: 'passcode' } },
+    { label: 'sshPassphrase', info: { id: 'sshPassphrase' } },
+    // OTP / 2FA / MFA / verification
+    { label: 'otp', info: { name: 'otp' } },
+    { label: 'userOtp', info: { id: 'userOtp' } },
+    { label: 'otp_code', info: { name: 'otp_code' } },
+    { label: 'otp6', info: { id: 'otp6' } },
+    { label: 'totpCode', info: { id: 'totpCode' } },
+    { label: 'hotp', info: { name: 'hotp' } },
+    { label: 'one-time-code (autocomplete)', info: { autocomplete: 'one-time-code' } },
+    { label: 'one-time-code (name)', info: { name: 'one-time-code' } },
+    { label: 'oneTimeCode', info: { id: 'oneTimeCode' } },
+    { label: '2fa', info: { name: '2fa' } },
+    { label: '2faCode', info: { id: '2faCode' } },
+    { label: '2facode', info: { name: '2facode' } },
+    { label: 'mfa_code', info: { name: 'mfa_code' } },
+    { label: 'auth_code', info: { name: 'auth_code' } },
+    { label: 'verifyCode', info: { id: 'verifyCode' } },
+    { label: 'verification_code', info: { name: 'verification_code' } },
+    // PIN (all identifier conventions + ambiguous boundary split -> conservative sensitive)
+    { label: 'pin', info: { name: 'pin' } },
+    { label: 'userPin', info: { id: 'userPin' } },
+    { label: 'pinNumber', info: { id: 'pinNumber' } },
+    { label: 'pin_code', info: { name: 'pin_code' } },
+    { label: 'pin-1', info: { id: 'pin-1' } },
+    { label: 'pin1', info: { id: 'pin1' } },
+    { label: 'PINCode', info: { id: 'PINCode' } },
+    { label: 'pincode', info: { name: 'pincode' } },
+    { label: 'userpin', info: { name: 'userpin' } },
+    { label: 'PIN번호', info: { placeholder: 'PIN번호 4자리' } },
+    { label: '핀번호', info: { placeholder: '핀번호 입력' } },
+    { label: 'pinBoard (standalone pin token -> sensitive)', info: { id: 'pinBoard' } },
+    { label: 'pin_board (standalone pin token -> sensitive)', info: { id: 'pin_board' } },
+    // Payment cards
+    { label: 'card-number', info: { name: 'card-number' } },
+    { label: 'cardNumber', info: { id: 'cardNumber' } },
+    { label: 'credit-card', info: { name: 'credit-card' } },
+    { label: 'cc-number (autocomplete)', info: { autocomplete: 'cc-number' } },
+    { label: 'cc-csc (autocomplete)', info: { autocomplete: 'cc-csc' } },
+    { label: 'cc-csc (name)', info: { name: 'cc-csc' } },
+    { label: 'ccCsc', info: { id: 'ccCsc' } },
+    { label: 'cc-exp (autocomplete)', info: { autocomplete: 'cc-exp' } },
+    { label: 'cvv', info: { name: 'cvv' } },
+    { label: 'cvv2', info: { id: 'cvv2' } },
+    { label: 'cardCvc', info: { id: 'cardCvc' } },
+    { label: 'security_code', info: { name: 'security_code' } },
+    // SSN / 주민번호
+    { label: 'ssn', info: { name: 'ssn' } },
+    { label: 'userSsn', info: { id: 'userSsn' } },
+    { label: 'ssn_last4', info: { name: 'ssn_last4' } },
+    { label: 'social-security-number', info: { name: 'social-security-number' } },
+    { label: '주민번호', info: { placeholder: '주민번호 입력' } },
+    { label: '주민등록번호', info: { ariaLabel: '주민등록번호 앞 6자리' } },
+    { label: '주민 등록 번호', info: { label: '주민 등록 번호' } },
+    { label: 'juminNo', info: { id: 'juminNo' } },
+    { label: 'rrn', info: { name: 'rrn' } },
+    { label: '외국인등록번호', info: { placeholder: '외국인등록번호' } },
+    // Korean auth / password
+    { label: '비밀번호', info: { placeholder: '비밀번호' } },
+    { label: '인증번호', info: { placeholder: '인증번호 6자리' } },
+    { label: '인증코드', info: { ariaLabel: '인증코드' } },
+    { label: '보안코드', info: { placeholder: '보안코드' } },
+    { label: '암호', info: { label: '새 암호' } },
+    // Secret / token / API key
+    { label: 'secret', info: { name: 'secret' } },
+    { label: 'clientSecret', info: { id: 'clientSecret' } },
+    { label: 'token', info: { name: 'token' } },
+    { label: 'access_token', info: { name: 'access_token' } },
+    { label: 'csrf-token', info: { name: 'csrf-token' } },
+    { label: 'api_key', info: { name: 'api_key' } },
+    { label: 'apiKey', info: { id: 'apiKey' } },
+    { label: 'OPENAI_API_KEY', info: { name: 'OPENAI_API_KEY' } },
+    { label: 'apikey', info: { name: 'apikey' } },
+    { label: 'private_key', info: { name: 'private_key' } },
+    { label: 'aria-label raw key', info: { 'aria-label': 'userPin' } },
+  ]
+
+  const missed = []
+  let legacyRegressions = 0
+  for (const c of sensitiveCases) {
+    const oldHit = legacyIsSensitiveElementInfo(c.info)
+    const newHit = isSensitiveElementInfo(c.info)
+    if (!newHit) missed.push(c.label)
+    if (oldHit && !newHit) legacyRegressions += 1
+  }
+  assert.deepEqual(missed, [], `sensitive fields must never be missed: ${missed.join(', ')}`)
+  assert.equal(legacyRegressions, 0, 'zero regressions vs legacy sensitive field matcher')
+})
+
+test('TLPIN-3: reduces over-redaction on non-sensitive fields and honors negative controls', () => {
+  const nonSensitiveCases = [
+    { label: 'shipping', info: { name: 'shipping' } },
+    { label: 'shippingAddress', info: { id: 'shippingAddress' } },
+    { label: 'shipping_zip', info: { name: 'shipping_zip' } },
+    { label: 'autocomplete=shipping street-address', info: { autocomplete: 'shipping street-address' } },
+    { label: 'spinner', info: { id: 'spinner' } },
+    { label: 'loadingSpinner', info: { id: 'loadingSpinner' } },
+    { label: 'quantity-spinbox', info: { id: 'quantity-spinbox' } },
+    { label: 'opinion', info: { name: 'opinion' } },
+    { label: 'userOpinion', info: { id: 'userOpinion' } },
+    { label: 'pinned', info: { id: 'pinned' } },
+    { label: 'isPinned', info: { id: 'isPinned' } },
+    { label: 'pinnedTabs', info: { id: 'pinnedTabs' } },
+    { label: 'pinboard', info: { id: 'pinboard' } },
+    { label: 'pinboard-title', info: { id: 'pinboard-title' } },
+    { label: 'shoppingCart', info: { id: 'shoppingCart' } },
+    { label: 'mapping_rule', info: { name: 'mapping_rule' } },
+    { label: 'happinessScore', info: { id: 'happinessScore' } },
+    { label: 'pinpointLocation', info: { id: 'pinpointLocation' } },
+    { label: 'carbonFootprint', info: { name: 'carbonFootprint' } },
+    { label: 'hotpot_menu', info: { name: 'hotpot_menu' } },
+    { label: 'formfactor', info: { name: 'formfactor' } },
+    { label: 'secretary', info: { name: 'secretary' } },
+    { label: 'className', info: { id: 'className' } },
+    { label: 'businessName', info: { name: 'businessName' } },
+    { label: 'addressNumber', info: { name: 'addressNumber' } },
+    { label: 'postal_code', info: { name: 'postal_code' } },
+    { label: 'zipCode', info: { id: 'zipCode' } },
+    { label: 'couponCode', info: { name: 'couponCode' } },
+    { label: 'searchKeyword', info: { id: 'searchKeyword' } },
+    { label: 'keyboardShortcut', info: { id: 'keyboardShortcut' } },
+    { label: 'cc (email carbon copy)', info: { name: 'cc', placeholder: 'Cc' } },
+    { label: 'step2Faq', info: { id: 'step2Faq' } },
+    { label: '우편번호', info: { placeholder: '우편번호' } },
+    { label: '배송 주소', info: { placeholder: '배송 주소' } },
+    { label: '핀보드 제목', info: { placeholder: '핀보드 제목' } },
+    { label: '암호화 방식', info: { label: '암호화 방식' } },
+  ]
+
+  let legacyOverRedacted = 0
+  const newOverRedacted = []
+  for (const c of nonSensitiveCases) {
+    if (legacyIsSensitiveElementInfo(c.info)) legacyOverRedacted += 1
+    if (isSensitiveElementInfo(c.info)) newOverRedacted.push(c.label)
+  }
+  assert.ok(legacyOverRedacted >= 20, `expected legacy matcher to over-redact >=20 benign cases, got ${legacyOverRedacted}`)
+  assert.deepEqual(newOverRedacted, [], `new matcher must not over-redact benign cases: ${newOverRedacted.join(', ')}`)
+  assert.ok(newOverRedacted.length < legacyOverRedacted)
+
+  // Negative controls:
+  // 1) Cross-attribute boundaries do not synthesize a sensitive phrase
+  assert.equal(isSensitiveElementInfo({ name: 'section-one', id: 'time-zone' }), false)
+  assert.equal(isSensitiveElementInfo({ name: 'credit', id: 'card-panel' }), false)
+  assert.equal(isSensitiveElementInfo({ name: 'api', id: 'key-hint' }), false)
+  // 2) Explicit type/data-sensitive/data-private/autocomplete always win even on benign field names
+  assert.equal(isSensitiveElementInfo({ id: 'shipping', inputType: 'password' }), true)
+  assert.equal(isSensitiveElementInfo({ id: 'spinner', sensitiveAttr: true }), true)
+  assert.equal(isSensitiveElementInfo({ id: 'pinboard', privateAttr: true }), true)
+  assert.equal(isSensitiveElementInfo({ id: 'opinion', autocomplete: 'one-time-code' }), true)
+  assert.equal(isSensitiveElementInfo(null), false)
+  assert.equal(isSensitiveElementInfo({ id: 123, name: null }), false)
+})
+
+test('TLPIN-4: end-to-end element description, key coalescing, default-off flag, and unchanged JSONL schema', () => {
+  // Default flag remains off
+  assert.equal(isRecordingTimelineEnabled({}), false)
+
+  // Non-sensitive 'shippingAddress' keeps label and coalesces normal typing burst (no record loss)
+  const shippingInfo = {
+    tag: 'input',
+    id: 'shippingAddress',
+    name: 'shipping_address',
+    label: 'Shipping Address',
+    key: 'a',
+  }
+  const shippingDesc = describeTouchedElement(shippingInfo, 'keydown')
+  assert.equal(shippingDesc.sensitiveField, false)
+  assert.equal(shippingDesc.label, 'Shipping Address')
+  assert.equal(shippingDesc.key, '[key]')
+
+  // Sensitive 'userPin' hides label, redacts key, and suppresses per-keystroke events
+  const pinInfo = {
+    tag: 'input',
+    id: 'userPin',
+    name: 'pin_code',
+    label: 'User PIN',
+    key: '4',
+  }
+  const pinDesc = describeTouchedElement(pinInfo, 'keydown')
+  assert.equal(pinDesc.sensitiveField, true)
+  assert.equal(pinDesc.label, undefined)
+  assert.equal(pinDesc.key, REDACTED_VALUE)
+
+  let seq = 0
+  const coalescer = createKeyInputCoalescer({ burstGapMs: TYPING_BURST_GAP_MS })
+  const shipEl = { id: 'shippingAddress' }
+  const pinEl = { id: 'userPin' }
+
+  coalescer.notePointerOrFormEvent({
+    eventType: 'pointerdown',
+    targetRef: shipEl,
+    targetKey: shippingDesc.selectorHint,
+    sensitiveField: shippingDesc.sensitiveField,
+    stepId: 'step-click-ship',
+  })
+  const shipKey1 = coalescer.handleKeydown({
+    targetRef: shipEl,
+    targetKey: shippingDesc.selectorHint,
+    sensitiveField: shippingDesc.sensitiveField,
+    key: '1',
+    nowMs: 1000,
+    allocStepId: () => `step-${++seq}`,
+  })
+  assert.equal(shipKey1.emit, true)
+  assert.equal(shipKey1.trigger, 'typing')
+
+  coalescer.notePointerOrFormEvent({
+    eventType: 'pointerdown',
+    targetRef: pinEl,
+    targetKey: pinDesc.selectorHint,
+    sensitiveField: pinDesc.sensitiveField,
+    stepId: 'step-click-pin',
+  })
+  const pinKeys = [1, 2, 3, 4].map((d, i) => coalescer.handleKeydown({
+    targetRef: pinEl,
+    targetKey: pinDesc.selectorHint,
+    sensitiveField: pinDesc.sensitiveField,
+    key: String(d),
+    nowMs: 2000 + i * 30,
+    allocStepId: () => `step-${++seq}`,
+  }))
+  assert.equal(pinKeys.filter(d => d.emit).length, 0, 'clicked userPin field must emit 0 keydown steps')
+
+  // JSONL entry schema remains unchanged
+  const entry = buildTimelineEntry({
+    startedAtMs: 1000,
+    wallMs: 1200,
+    source: 'browser',
+    cardId: 'card-1',
+    stepId: 'step-1',
+    kind: 'input.element',
+    data: shippingDesc,
+  })
+  assert.deepEqual(Object.keys(entry).sort(), ['cardId', 'data', 'kind', 'source', 'stepId', 'tMs', 'wallMs'])
+  assert.equal(entry.data.sensitiveField, false)
 })
