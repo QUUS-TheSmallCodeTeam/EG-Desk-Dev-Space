@@ -3,10 +3,41 @@ name: egdesk-desk-briefing
 description: Orchestrate Figma-style visual explanations directly on the EG-Desk canvas using 1st-class Desk tools (real cards, chromeless vector Artboards, Entity Frames, magnetic connectors, shared visual widgets, and opt-in Storyline camera tours) under Briefing-as-Principle.
 ---
 
-# EG-Desk Briefing as a Principle (`desk_*` Native Canvas Tools)
+# EG-Desk Briefing as a Principle (`egdesk` Single-Tool MCP & `desk_*` Native Canvas Tools)
 
 **Briefing is a Principle, not a detached mini-app — think Figma / FigJam directly on the Desk.**
 Instead of dumping prose reports into chat or hacking fake `file://` browser tabs with URL bars, combine real Desk workspaces (files, web pages, terminals, memos), **1st-class Chromeless Vector Artboards** (`diagram` `variant: "artboard"`), `Entity Frame` sections, magnetic port connectors, shared visual widgets (`compare`, `chart`, `diagram`, `approval`), and opt-in `Storyline` camera tours.
+
+## Single-Tool Unified MCP Entry (`egdesk` — Preferred)
+
+When connected to the unified EG-Desk MCP stdio server (`apps/firefox-ui-demo/helper/egdesk-mcp-stdio.mjs`), `tools/list` exposes **one tool**: `egdesk` with input `{ action?, args?, sessionToken? }`.
+
+1. **First call (no `action`) — Guidance Hook**: Call `egdesk` with `{}` first. The server returns:
+   - Live sanitized context summary from the local EG-Desk bridge (active board, visible cards, selected cards, ongoing work — or an explicit notice if unreadable).
+   - EG-Desk working rules loaded from the repository docs/`SKILL.md`.
+   - The full list of available `action` names and their `argsSchema` (native `desk_*`, read-only card `egdesk_list_cards`/`egdesk_read_card`, and transitional `egdesk_*_brief` actions).
+   - A per-session `sessionToken`.
+2. **Subsequent calls (`action` + `args`)**: Pass `{ "action": "desk_inspect", "args": {}, "sessionToken": "<token>" }` (or `desk_annotate`, `desk_arrange`, `desk_connect`, `desk_choreograph`, `desk_resource_posture`, `egdesk_list_cards`, `egdesk_read_card`).
+   - Calling any `action` before the initial action-less guidance call is rejected by the server (`GUIDANCE_REQUIRED`).
+   - Unknown actions or schema-invalid `args` are rejected with the expected schema.
+
+```json
+// Step 1: initial guidance call (required before any action)
+{}
+
+// Step 2: run a Desk action using the returned sessionToken
+{
+  "action": "desk_annotate",
+  "sessionToken": "<token-from-step-1>",
+  "args": {
+    "kind": "widget",
+    "undoGroupId": "explain-flow",
+    "spec": { "widgetType": "diagram", "variant": "artboard", "title": "3단계 동작 도식", "panels": [] }
+  }
+}
+```
+
+> Direct multi-tool MCP registration (`egdesk-desk-mcp-stdio.mjs`, exposing the 6 `desk_*` tools directly below) remains supported for backward compatibility, but single-tool `egdesk` (`egdesk-mcp-stdio.mjs`) is preferred.
 
 ## 3-Question Self-Gate (Check Before Calling Any Mutating Tool)
 

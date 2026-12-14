@@ -31,6 +31,11 @@
 - **Semantic Metaphor Zoom & Flow Edges** ([`docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md)): Macro/Meso/Micro zoom (`macroEnter: 0.55`, `macroExit: 0.58`, `microEnter: 1.15`, `[펼쳐두기]` Pin-Open), persistent `conceptLinks` with inter-row gutter SVG Flow Edges, and bidirectional Visual Graph double-click jump.
 - **Privacy-First Input Keycast HUD & POV Chaos Video QA** ([`docs/design/EGDESK_INPUT_KEYCAST_HUD.md`](./docs/design/EGDESK_INPUT_KEYCAST_HUD.md) · [`docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)): Opt-in edge keycast HUD (`키 입력 표시`, default OFF, 0-echo on passwords/Shadow DOM) and zero-code-context Blind Visual Audits across real Headless Gecko Flows 17-37.
 
+### Single-Tool Unified External Agent MCP Stdio (`helper/egdesk-mcp-stdio.mjs` — Preferred)
+- Exposes **one tool** (`egdesk`, input `{ action?, args?, sessionToken? }`) over NDJSON JSON-RPC 2.0 stdio to external agents (**Antigravity**, **Claude Code**, **Codex CLI**).
+- First call with `{}` (no `action`) acts as a guidance hook: reads sanitized live bridge context (board, visible cards, selected cards, ongoing work — explicitly stating anything unreadable), loads EG-Desk working rules from existing `SKILL.md` / design docs, returns the 16-action catalog with `argsSchema`, and issues a `sessionToken`.
+- Server-side order enforcement rejects any `action` before the initial guidance call (`GUIDANCE_REQUIRED`) and rejects unknown actions or schema-invalid `args` with the expected schema, delegating valid actions directly to existing Desk (`egdesk-desk-mcp-core.mjs`), read-only Card (`antigravity-card-mcp-server.mjs`), and Brief (`egdesk-brief-mcp-core.mjs`) handlers.
+
 ### 8-Tool External Agent MCP Stdio (`helper/egdesk-brief-mcp-stdio.mjs`)
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:
   - `egdesk_present_brief`, `egdesk_update_brief`, `egdesk_canvas_context`, `egdesk_brief_templates`, `egdesk_brief_list`, `egdesk_brief_get`, `egdesk_brief_dismiss`, `egdesk_resource_utilization`.
