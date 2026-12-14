@@ -14,6 +14,9 @@ import * as DeskReveal from '../overlay/resources/EGDeskRevealTransition.sys.mjs
 import * as FirstRun from '../overlay/resources/EGDeskFirstRun.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { execFileSync } from 'node:child_process';
+import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -85,7 +88,17 @@ function makeTrackedCard(id, kindClass, rect) {
   };
 }
 
-function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 0.65, initialPan = { x: 40, y: 30 } } = {}) {
+// Lane P2F: `source` lets the same harness run the pre-P2 surface (git show) for the flag-off equivalence test; `cameraFocusZoom` is how the bridge reports
+// EGDESK_CAMERA_FOCUS_ZOOM (true = capability key present, false = key absent = flag off, 'unreported' = no bridge state yet = default on); `chatRect` swaps the focused card's size.
+function createCameraFocusRuntimeHarness({
+  reducedMotion = false,
+  initialZoom = 0.65,
+  initialPan = { x: 40, y: 30 },
+  source = surfaceJs,
+  cameraFocusZoom = true,
+  chatRect = null,
+  chromeLayerOn = false,
+} = {}) {
   const rootClasses = new Set();
   const rootProps = new Map();
   const rootEl = {
@@ -108,7 +121,7 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
     },
   };
 
-  const chatCard = makeTrackedCard('card-chat-1', 'egd-chat-card', {
+  const chatCard = makeTrackedCard('card-chat-1', 'egd-chat-card', chatRect || {
     x: 800, y: 54, width: 472, height: 580, maxWidth: '720px', maxHeight: '640px', zIndex: 40020,
   });
   const fileCard = makeTrackedCard('card-file-1', 'egd-file-card', {
@@ -138,6 +151,15 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
 
   let crispFocusCalls = 0;
   let crispSplitCalls = 0;
+  const cameraOnlyGateCalls = [];
+  const guardedCameraFocus = {
+    ...CameraFocus,
+    shouldUseCameraOnlyFocus(arg) {
+      const result = CameraFocus.shouldUseCameraOnlyFocus(arg);
+      cameraOnlyGateCalls.push({ arg: { ...arg }, result });
+      return result;
+    },
+  };
   const guardedFocusStage = {
     ...FocusStage,
     computeCrispFocusFrame(...args) {
@@ -150,12 +172,14 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
     },
   };
 
-  const revealBegin = surfaceJs.indexOf('  // EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN');
-  const revealEnd = surfaceJs.indexOf('  // EGD-DESIGN-V9-DESKREVEAL-JS-END');
+  const revealBegin = source.indexOf('  // EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN');
+  const revealEnd = source.indexOf('  // EGD-DESIGN-V9-DESKREVEAL-JS-END');
   assert.ok(revealBegin > 0 && revealEnd > revealBegin);
-  const revealBlock = surfaceJs.slice(revealBegin, revealEnd);
+  const revealBlock = source.slice(revealBegin, revealEnd);
+  // Lane P2F: the pre-P2 surface has no flag helpers; the current one does, and the harness slices them like every other function.
+  const hasFlagHelpers = source.includes('  function cameraFocusZoomOn(');
 
-  const zoomFactorMatch = surfaceJs.match(/    const zoomCanvasByFactor = \(factor, cx, cy\) => \{([\s\S]*?)\n    \};\n    const zoomCanvasByWheel/);
+  const zoomFactorMatch = source.match(/    const zoomCanvasByFactor = \(factor, cx, cy\) => \{([\s\S]*?)\n    \};\n    const zoomCanvasByWheel/);
   assert.ok(zoomFactorMatch, 'zoomCanvasByFactor exists');
 
   const state = {
@@ -206,23 +230,26 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
       apply();
     };
     const prefersReducedMotion = () => focusReducedMotionNow();
+    ${hasFlagHelpers ? `let cameraFocusZoomCapEnabled = true;\n${extractFunction(source, 'cameraFocusZoomOn')}\n${extractFunction(source, 'bridgeCameraFocusZoomField')}` : ''}
+    ${hasFlagHelpers ? `let cardChromeLayerOnNow = ${chromeLayerOn ? 'true' : 'false'}; const cardChromeLayerOn = () => cardChromeLayerOnNow;` : ''}
     ${revealBlock}
-    ${extractFunction(surfaceJs, 'isCardFullscreen')}
-    ${extractFunction(surfaceJs, 'getCardRect')}
-    ${extractFunction(surfaceJs, 'applyCardRect')}
-    ${extractFunction(surfaceJs, 'focusReducedMotionNow')}
-    ${extractFunction(surfaceJs, 'ensureFocusStageAnimator')}
-    ${extractFunction(surfaceJs, 'focusStageSyncFrame')}
-    ${extractFunction(surfaceJs, 'focusStageCleanup')}
-    ${extractFunction(surfaceJs, 'focusStageAnimateExit')}
-    ${extractFunction(surfaceJs, 'syncCardFullscreenLayout')}
-    ${extractFunction(surfaceJs, 'enterCardFullscreen')}
-    ${extractFunction(surfaceJs, 'exitCardFullscreen')}
-    ${extractFunction(surfaceJs, 'enterCardFocusView')}
-    ${extractFunction(surfaceJs, 'exitFocusSplit')}
+    ${extractFunction(source, 'isCardFullscreen')}
+    ${extractFunction(source, 'getCardRect')}
+    ${extractFunction(source, 'applyCardRect')}
+    ${extractFunction(source, 'focusReducedMotionNow')}
+    ${extractFunction(source, 'ensureFocusStageAnimator')}
+    ${extractFunction(source, 'focusStageSyncFrame')}
+    ${extractFunction(source, 'focusStageCleanup')}
+    ${extractFunction(source, 'focusStageAnimateExit')}
+    ${extractFunction(source, 'syncCardFullscreenLayout')}
+    ${extractFunction(source, 'enterCardFullscreen')}
+    ${extractFunction(source, 'exitCardFullscreen')}
+    ${extractFunction(source, 'enterCardFocusView')}
+    ${extractFunction(source, 'exitFocusSplit')}
     const zoomCanvasByFactor = (factor, cx, cy) => {${zoomFactorMatch[1]}
     };
     return {
+      ${hasFlagHelpers ? 'bridgeCameraFocusZoomField, cameraFocusZoomOn,' : ''}
       bridgeDeskRevealTransitionField,
       deskRevealSyncVisuals,
       deskRevealZoomStep,
@@ -252,7 +279,7 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
     ],
   )(
     { importESModule: () => DeskReveal }, console, '[test]', windowObj, documentObj, state, FirstRun, SurfaceState,
-    guardedFocusStage, CameraFocus, persistentEntityGeometry, { isOn: () => true },
+    guardedFocusStage, guardedCameraFocus, persistentEntityGeometry, { isOn: () => true },
     () => {}, () => {}, 0.01, 4, { now: () => now },
     (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
     safeViewportRect, c => { state.activeEntityId = c?.id || null; }, () => {},
@@ -260,6 +287,9 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
   );
 
   api.bridgeDeskRevealTransitionField({ capabilities: { deskRevealTransition: true } });
+  if (hasFlagHelpers && cameraFocusZoom !== 'unreported') {
+    api.bridgeCameraFocusZoomField({ capabilities: cameraFocusZoom ? { cameraFocusZoom: true } : {} });
+  }
 
   const stepRaf = (dt = 25) => {
     now += dt;
@@ -290,6 +320,8 @@ function createCameraFocusRuntimeHarness({ reducedMotion = false, initialZoom = 
     stepRaf, drainRafs, flushTimers,
     get crispFocusCalls() { return crispFocusCalls; },
     get crispSplitCalls() { return crispSplitCalls; },
+    cameraOnlyGateCalls,
+    safeViewportRect,
   };
 }
 
@@ -543,8 +575,16 @@ test('Lane P2 CSS block sits inside EGD-DESIGN-VIRTUAL right before VIRTUAL-END,
   assert.equal(typeof FocusStage.computeCrispFocusFrame, 'function');
   assert.equal(typeof FocusStage.computeCrispFocusSplitFrames, 'function');
 
-  // Surface JS no longer calls computeCrispFocusFrame
-  assert.doesNotMatch(surfaceJs, /FocusStage\.computeCrispFocusFrame\(/, '1x computeCrispFocusFrame call disconnected');
+  // Lane P2F: before, the surface JS had no computeCrispFocusFrame call at all (assert.doesNotMatch(surfaceJs, /FocusStage\.computeCrispFocusFrame\(/, '1x computeCrispFocusFrame call disconnected')).
+  // The 1x path is now reconnected only behind EGDESK_CAMERA_FOCUS_ZOOM=off, so the same pin is kept at the same strength by position: exactly one call in the whole
+  // surface, inside the `else if (!cameraOnly)` branch of focusStageSyncFrame (the runtime tests below still count zero calls with the flag on).
+  assert.equal((surfaceJs.match(/FocusStage\.computeCrispFocusFrame\(/g) || []).length, 1, 'exactly one 1x computeCrispFocusFrame call remains');
+  const syncFrameSrc = extractFunction(surfaceJs, 'focusStageSyncFrame');
+  const legacyBranchStart = syncFrameSrc.indexOf('} else if (!cameraOnly) {');
+  const cameraBranchStart = syncFrameSrc.indexOf('} else {', legacyBranchStart);
+  assert.ok(legacyBranchStart > 0 && cameraBranchStart > legacyBranchStart, 'focusStageSyncFrame has the flag-off 1x branch before the camera-only branch');
+  assert.match(syncFrameSrc.slice(legacyBranchStart, cameraBranchStart), /FocusStage\.computeCrispFocusFrame\(worldOrigin, safe\)/, 'the only 1x call sits in the flag-off branch');
+  assert.doesNotMatch(syncFrameSrc.slice(cameraBranchStart), /FocusStage\.computeCrispFocusFrame\(/, 'the camera-only branch never calls the 1x frame');
 
   const beginMarker = '/* EGD-DESIGN-V9-CAMFOCUS-BEGIN */';
   const endMarker = '/* EGD-DESIGN-V9-CAMFOCUS-END */';
@@ -617,4 +657,356 @@ test('P1F-a: Focus View and Maximize reserve chrome bar top clearance when Layer
   // 3. Runtime integration with cardChromeLayerOn() === true
   const focusStageSrc = extractFunction(surfaceJs, 'focusStageSyncFrame');
   assert.match(focusStageSrc, /computeCameraFocusPose\(world,\s*safe,\s*ZOOM_MAX,\s*\{\s*chromeBarHeight:\s*focusChromeClearance\s*\}\)/);
+});
+
+// ---- 4. Lane P2F (임시 이름): EGDESK_CAMERA_FOCUS_ZOOM revert flag, zoom cap, shouldUseCameraOnlyFocus as the real gate ----
+
+const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
+// First parent of the P2 merge cb4d0455: the integration state right before P2, i.e. the surface with the 1x crisp focus stage and no camera-only framing.
+const PRE_P2_COMMIT = 'dca4c1d3f8d5f38622c069a963a8315503b33938';
+
+test('P2F 1. flag registration: EGDESK_CAMERA_FOCUS_ZOOM is default-on in the bridge with opt-out, listed in BRIDGE_COMPOSITION, and the screen reads cameraFocusZoom from both capability merges', () => {
+  assert.equal(CameraFocus.CAMERA_FOCUS_ZOOM_FLAG, 'EGDESK_CAMERA_FOCUS_ZOOM');
+  assert.equal(CameraFocus.CAMERA_FOCUS_ZOOM_CAPABILITY, 'cameraFocusZoom');
+  assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(CameraFocus.CAMERA_FOCUS_ZOOM_FLAG), 'BRIDGE_COMPOSITION.notReproduced.flags must list EGDESK_CAMERA_FOCUS_ZOOM');
+  assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(flag => flag === CameraFocus.CAMERA_FOCUS_ZOOM_FLAG).length, 1);
+
+  const helperDecl = bridgeSrc.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'codex-bridge-server.mjs must define isDefaultOnFlag');
+  const capPattern = /\.\.\.\((isDefaultOnFlag\(process\.env\.EGDESK_CAMERA_FOCUS_ZOOM\)\s*\?\s*\{\s*cameraFocusZoom:\s*true\s*\}\s*:\s*\{\})\),/;
+  const match = bridgeSrc.match(capPattern);
+  assert.ok(match, 'bridge must expose cameraFocusZoom via isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM)');
+  const evalCap = env => new Function('process', `${helperDecl}; return { ...(${match[1]}) };`)({ env });
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    assert.deepEqual(evalCap(onVal === undefined ? {} : { EGDESK_CAMERA_FOCUS_ZOOM: onVal }), { cameraFocusZoom: true }, `EGDESK_CAMERA_FOCUS_ZOOM=${String(onVal)} keeps the capability`);
+  }
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ']) {
+    const caps = evalCap({ EGDESK_CAMERA_FOCUS_ZOOM: offVal });
+    assert.deepEqual(caps, {}, `EGDESK_CAMERA_FOCUS_ZOOM=${offVal} omits the capability`);
+    assert.equal(Object.hasOwn(caps, 'cameraFocusZoom'), false);
+  }
+
+  // The module reads the same capability: nothing reported yet = on, reported with the key = on, reported without the key = off.
+  assert.equal(CameraFocus.isCameraFocusZoomCapEnabled(undefined), true);
+  assert.equal(CameraFocus.isCameraFocusZoomCapEnabled({}), true);
+  assert.equal(CameraFocus.isCameraFocusZoomCapEnabled({ capabilities: { cameraFocusZoom: true } }), true);
+  assert.equal(CameraFocus.isCameraFocusZoomCapEnabled({ capabilities: {} }), false);
+
+  // The screen defaults to on and merges the field in both places where the other capability fields are merged.
+  assert.match(surfaceJs, /let cameraFocusZoomCapEnabled = true;/);
+  const spreads = surfaceJs.match(/\.\.\.\(typeof bridgeCameraFocusZoomField === 'function' \? bridgeCameraFocusZoomField\(bridgeState\) : \{\}\)/g) || [];
+  assert.equal(spreads.length, 2, 'bridgeCameraFocusZoomField is merged next to bridgeCardChromeLayerField in both capability merges');
+  assert.equal((surfaceJs.match(/\.\.\.\(typeof bridgeCardChromeLayerField === 'function'/g) || []).length, 2);
+});
+
+test('P2F 2. runtime: unreported or reported capability turns camera framing on, a missing key turns it off, and a running focus session keeps the framing it started with', () => {
+  for (const [reported, expectCamera] of [['unreported', true], [true, true], [false, false]]) {
+    const h = createCameraFocusRuntimeHarness({ cameraFocusZoom: reported, reducedMotion: true });
+    h.api.enterCardFocusView(h.chatCard);
+    assert.equal(h.state.cardFullscreen._cameraFocusZoom, expectCamera, `reported=${String(reported)} decides the session framing`);
+    assert.equal(h.rootClasses.has(CameraFocus.CAMERA_FOCUS_ACTIVE_CLASS), expectCamera);
+    assert.equal(h.crispFocusCalls, expectCamera ? 0 : 1);
+  }
+
+  // The flag flips while a session runs: reframes and exit keep the framing of the session (no half-1x half-camera state).
+  const on = createCameraFocusRuntimeHarness({ reducedMotion: true });
+  const onOrig = { ...on.chatCard.rawStyle };
+  on.api.enterCardFocusView(on.chatCard);
+  on.api.bridgeCameraFocusZoomField({ capabilities: {} });
+  on.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(on.crispFocusCalls, 0, 'a camera session stays camera-only after the flag turns off');
+  assert.equal(on.state.cardFullscreen._cameraFocusZoom, true);
+  assert.equal(on.chatCard.style.width, onOrig.width);
+  on.api.exitCardFullscreen(on.chatCard);
+  assert.equal(on.chatCard.style.maxWidth, onOrig.maxWidth);
+
+  const off = createCameraFocusRuntimeHarness({ cameraFocusZoom: false, reducedMotion: true });
+  const offOrig = { ...off.chatCard.rawStyle };
+  off.api.enterCardFocusView(off.chatCard);
+  off.api.bridgeCameraFocusZoomField({ capabilities: { cameraFocusZoom: true } });
+  off.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(off.crispFocusCalls, 2, 'a 1x session stays 1x after the flag turns on');
+  assert.equal(off.state.cardFullscreen._cameraFocusZoom, false);
+  assert.equal(off.rootClasses.has(CameraFocus.CAMERA_FOCUS_ACTIVE_CLASS), false);
+  off.api.exitCardFullscreen(off.chatCard);
+  for (const key of ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight']) assert.equal(off.chatCard.style[key], offOrig[key], `1x session restores ${key}`);
+});
+
+test('P2F 3. flag off keeps the 1x crisp focus stage of before P2: card resized to the safe area at zoom 1, max bounds cleared then restored, Esc leaves through the Desk Reveal exit target and Maximize exit returns the previous camera', () => {
+  for (const mode of ['focus', 'maximized']) {
+    const h = createCameraFocusRuntimeHarness({ cameraFocusZoom: false, reducedMotion: false, initialZoom: 0.65, initialPan: { x: 40, y: 30 } });
+    const orig = { ...h.chatCard.rawStyle };
+    if (mode === 'focus') h.api.enterCardFocusView(h.chatCard);
+    else h.api.enterCardFullscreen(h.chatCard);
+
+    assert.equal(h.state.cardFullscreen?.mode, mode);
+    assert.equal(h.crispFocusCalls, 1, `${mode}: the 1x frame is computed`);
+    assert.equal(h.state.cardFullscreen.focusCamera, undefined, `${mode}: no camera-only focus camera is recorded`);
+    assert.equal(h.rootClasses.has(CameraFocus.CAMERA_FOCUS_ACTIVE_CLASS), false, `${mode}: no camera-focus class`);
+    assert.equal(h.rootClasses.has(FocusStage.FOCUS_STAGE_CLASS), mode === 'focus', `${mode}: stage class only for edge Focus`);
+    assert.equal(h.chatCard.classes.has(FocusStage.FOCUS_FRAMED_CLASS), mode === 'focus', `${mode}: framed class only for edge Focus`);
+    assert.ok(h.rafs.size > 0, `${mode}: the enter glide still runs`);
+    h.drainRafs();
+
+    const safe = h.safeViewportRect({ margin: mode === 'focus' ? 0 : 10 });
+    assert.equal(h.chatCard.style.left, orig.left, `${mode}: world origin x is kept`);
+    assert.equal(h.chatCard.style.top, orig.top, `${mode}: world origin y is kept`);
+    assert.equal(h.chatCard.style.width, `${Math.round(safe.width)}px`, `${mode}: card width is the safe width`);
+    assert.equal(h.chatCard.style.height, `${Math.round(safe.height)}px`, `${mode}: card height is the safe height`);
+    assert.equal(h.chatCard.style.maxWidth, '', `${mode}: max width is cleared while framed at 1x`);
+    assert.equal(h.chatCard.style.maxHeight, '', `${mode}: max height is cleared while framed at 1x`);
+    assert.ok(Math.abs(h.state.zoom - 1) < 1e-9, `${mode}: camera zoom is 1`);
+    assert.ok(Math.abs(h.state.pan.x - (safe.left - 800)) < 1e-6, `${mode}: pan.x puts the card origin on the safe left`);
+    assert.ok(Math.abs(h.state.pan.y - (safe.top - 54)) < 1e-6, `${mode}: pan.y puts the card origin on the safe top`);
+
+    // Esc in Focus View goes through the Desk Reveal exit (before P2: zoom out to the reveal target, then commit); Maximize has no reveal and returns the previous camera.
+    let expectedCamera = { zoom: 0.65, pan: { x: 40, y: 30 } };
+    if (mode === 'focus') {
+      const viewport = { width: 1280, height: 720 };
+      const framed = { x: Number.parseFloat(h.chatCard.style.left), y: Number.parseFloat(h.chatCard.style.top), width: Number.parseFloat(h.chatCard.style.width), height: Number.parseFloat(h.chatCard.style.height) };
+      expectedCamera = DeskReveal.computeRevealTargetCamera({
+        // The Desk Reveal of before P2 measures from the camera at the moment Focus View started (zoom 0.65 here), not from the framed 1x camera.
+        focusCamera: { pan: { x: 40, y: 30 }, zoom: 0.65 },
+        deskFitCamera: SurfaceState.fitSurfaceCamera(framed, DeskReveal.computeDeskSafeRect({ viewport })),
+        preferredCamera: h.state.cardFullscreen.previousCamera,
+        viewport,
+      });
+      assert.equal(h.api.deskRevealHandleEscape({ key: 'Escape' }, 'chrome', null), true);
+      h.drainRafs();
+    } else {
+      assert.equal(h.api.exitCardFullscreen(h.chatCard), true);
+      h.drainRafs();
+    }
+    assert.equal(h.state.cardFullscreen, null, `${mode}: exited`);
+    for (const key of ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight']) {
+      assert.equal(h.chatCard.style[key], orig[key], `${mode}: ${key} is restored on exit`);
+    }
+    assert.ok(Math.abs(h.state.zoom - expectedCamera.zoom) < 1e-6, `${mode}: exit camera zoom is the pre-P2 exit target (${h.state.zoom} vs ${expectedCamera.zoom})`);
+    assert.ok(Math.abs(h.state.pan.x - expectedCamera.pan.x) < 1e-4 && Math.abs(h.state.pan.y - expectedCamera.pan.y) < 1e-4, `${mode}: exit camera pan is the pre-P2 exit target`);
+    assert.equal(h.rootClasses.has(FocusStage.FOCUS_STAGE_CLASS), false, `${mode}: stage class removed`);
+    assert.equal(h.chatCard.classes.has(FocusStage.FOCUS_FRAMED_CLASS), false, `${mode}: framed class removed`);
+  }
+});
+
+// The pre-P2 surface comes out of git (a fixed commit) and runs the same inputs through the same harness as the current surface with the flag off.
+function loadPreP2Surface() {
+  const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: APP_DIR, encoding: 'utf8' }).trim();
+  const rel = path.relative(repoRoot, path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'));
+  return execGitSyncCached(['show', `${PRE_P2_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n');
+}
+
+function focusTrace(h) {
+  const s = h.chatCard.rawStyle;
+  return {
+    zoom: Number(h.state.zoom.toFixed(6)),
+    pan: { x: Number(h.state.pan.x.toFixed(4)), y: Number(h.state.pan.y.toFixed(4)) },
+    card: { left: s.left, top: s.top, width: s.width, height: s.height, maxWidth: s.maxWidth, maxHeight: s.maxHeight, zIndex: s.zIndex },
+    cardClasses: [...h.chatCard.classes].sort(),
+    rootClasses: [...h.rootClasses].sort(),
+    rootProps: [...h.rootProps.entries()].sort(([a], [b]) => (a < b ? -1 : 1)),
+    fullscreen: h.state.cardFullscreen ? { cardId: h.state.cardFullscreen.cardId, mode: h.state.cardFullscreen.mode } : null,
+    crisp: [h.crispFocusCalls, h.crispSplitCalls],
+    rafsPending: h.rafs.size,
+  };
+}
+
+const FLAG_OFF_SCENARIOS = {
+  'Focus enter, glide, Esc, glide'(h) {
+    const out = [];
+    h.api.enterCardFocusView(h.chatCard); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    h.api.deskRevealHandleEscape({ key: 'Escape' }, 'chrome', null); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    return out;
+  },
+  'Maximize enter, glide, exit button, glide'(h) {
+    const out = [];
+    h.api.enterCardFullscreen(h.chatCard); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    h.api.exitCardFullscreen(h.chatCard); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    return out;
+  },
+  'Focus enter, glide, Cmd- zoom out to the end'(h) {
+    const out = [];
+    h.api.enterCardFocusView(h.chatCard);
+    h.drainRafs(); out.push(focusTrace(h));
+    h.api.deskRevealHandleKeyZoom(true); out.push(focusTrace(h));
+    for (let i = 0; i < 40 && h.rafs.size > 0; i += 1) { h.stepRaf(20); out.push(focusTrace(h)); }
+    h.flushTimers(400); out.push(focusTrace(h));
+    return out;
+  },
+  'Focus enter, glide, pinch zoom out through the 88% commit'(h) {
+    const out = [];
+    h.api.enterCardFocusView(h.chatCard);
+    h.drainRafs(); out.push(focusTrace(h));
+    for (const factor of [0.95, 0.95, 0.95, 0.9, 0.9, 0.9, 0.9]) {
+      h.api.zoomCanvasByFactor(factor, 640, 360); out.push(focusTrace(h));
+      h.flushTimers(30); out.push(focusTrace(h));
+    }
+    h.flushTimers(400); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    return out;
+  },
+  'Focus enter, one glide frame, then Esc (user takes over from the enter glide)'(h) {
+    const out = [];
+    h.api.enterCardFocusView(h.chatCard); out.push(focusTrace(h));
+    h.stepRaf(30); out.push(focusTrace(h));
+    h.api.deskRevealHandleEscape({ key: 'Escape' }, 'chrome', null); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    return out;
+  },
+  'Focus enter, one glide frame, then pinch zoom out (user takes over from the enter glide)'(h) {
+    const out = [];
+    h.api.enterCardFocusView(h.chatCard); out.push(focusTrace(h));
+    h.stepRaf(30); out.push(focusTrace(h));
+    h.api.zoomCanvasByFactor(0.9, 640, 360); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    h.flushTimers(400); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    return out;
+  },
+  'Focus enter, one glide frame, then Cmd- (user takes over from the enter glide)'(h) {
+    const out = [];
+    h.api.enterCardFocusView(h.chatCard); out.push(focusTrace(h));
+    h.stepRaf(30); out.push(focusTrace(h));
+    h.api.deskRevealHandleKeyZoom(true); out.push(focusTrace(h));
+    h.drainRafs(); out.push(focusTrace(h));
+    return out;
+  },
+};
+
+test('P2F 4. flag off is the surface of before P2: the same inputs give the same camera, card style, classes and root variables as the pre-P2 commit, frame by frame', t => {
+  let preP2Source;
+  try {
+    preP2Source = loadPreP2Surface();
+  } catch (error) {
+    if (error?.code !== 'EGUARD') throw error;
+    t.skip('git is blocked by the test guard');
+    return;
+  }
+  assert.ok(!preP2Source.includes('function cameraFocusZoomOn('), 'the reference really is the surface before the P2F flag');
+  assert.ok(!preP2Source.includes('EGDeskCameraFocus.sys.mjs'), 'the reference really is the surface before P2');
+  const variants = [
+    { reducedMotion: false, initialZoom: 0.65, initialPan: { x: 40, y: 30 } },
+    { reducedMotion: true, initialZoom: 0.42, initialPan: { x: -85, y: 48 } },
+    { reducedMotion: false, initialZoom: 1.2, initialPan: { x: -300, y: 15 } },
+  ];
+  for (const [name, scenario] of Object.entries(FLAG_OFF_SCENARIOS)) {
+    for (const variant of variants) {
+      const before = scenario(createCameraFocusRuntimeHarness({ ...variant, source: preP2Source }));
+      const flagOff = scenario(createCameraFocusRuntimeHarness({ ...variant, cameraFocusZoom: false }));
+      assert.deepEqual(flagOff, before, `${name} (reducedMotion=${variant.reducedMotion}, start zoom ${variant.initialZoom}) matches the pre-P2 surface`);
+    }
+  }
+  // Sanity: with the flag on the same scenarios differ from the pre-P2 surface, so the comparison above can tell the two framings apart.
+  const camera = FLAG_OFF_SCENARIOS['Focus enter, glide, Esc, glide'](createCameraFocusRuntimeHarness({ reducedMotion: false }));
+  const legacy = FLAG_OFF_SCENARIOS['Focus enter, glide, Esc, glide'](createCameraFocusRuntimeHarness({ reducedMotion: false, source: preP2Source }));
+  assert.notDeepEqual(camera, legacy, 'camera framing differs from the 1x frame');
+});
+
+test('P2F 5. zoom cap: one constant, a small card is not enlarged past it, a large card still shrinks below 1x to fit, a card that fits under the cap is unchanged', () => {
+  const cap = CameraFocus.CAMERA_FOCUS_ZOOM_CAP;
+  assert.ok(Number.isFinite(cap) && cap >= 1 && cap < 4, `the cap (${cap}) is a finite zoom between 1x and the camera maximum`);
+  // One place: the module defines it; the surface and this file never hold a second copy of the number.
+  assert.equal((readApp('overlay/resources/EGDeskCameraFocus.sys.mjs').match(/CAMERA_FOCUS_ZOOM_CAP\s*=/g) || []).length, 1);
+  assert.doesNotMatch(surfaceJs, /CAMERA_FOCUS_ZOOM_CAP\s*=/);
+  assert.match(extractFunction(surfaceJs, 'focusStageSyncFrame'), /computeCameraFocusPose\(world,\s*safe,\s*ZOOM_MAX,/, 'the surface still passes only the camera maximum; the cap is applied inside the pose function');
+
+  const safe = { left: 0, top: 0, width: 1280, height: 720 };
+  const fit = (world, area = safe) => Math.min(area.width / world.width, area.height / world.height);
+  const tiny = { x: 100, y: 100, width: 200, height: 150 };
+  const small = { x: 100, y: 100, width: 320, height: 240 };
+  const mid = { x: 800, y: 54, width: 472, height: 580 };
+  const large = { x: 0, y: 0, width: 1760, height: 900 };
+
+  // Before the cap a tiny card reached the camera maximum (4x); now it stops at the cap.
+  assert.equal(SurfaceState.fitSurfaceCamera(tiny, safe, 4).zoom, Math.min(4, fit(tiny)), 'reference: without a cap the tiny card would be enlarged to the camera maximum');
+  assert.ok(fit(tiny) > cap + 1e-9, 'the tiny card fits far above the cap');
+  assert.equal(CameraFocus.computeCameraFocusPose(tiny, safe, 4).zoom, cap, 'tiny card stops at the cap');
+  assert.equal(CameraFocus.computeCameraFocusPose(tiny, safe, 10).zoom, cap, 'a looser camera maximum does not lift the cap');
+  assert.equal(CameraFocus.computeCameraFocusPose(tiny, safe, 1.2).zoom, 1.2, 'a tighter camera maximum still wins over the cap');
+  assert.ok(fit(small) > cap + 1e-9);
+  assert.equal(CameraFocus.computeCameraFocusPose(small, safe, 4).zoom, cap, 'small card stops at the cap');
+  // The pose still centres the capped card inside the safe area.
+  const cappedPose = CameraFocus.computeCameraFocusPose(small, safe, 4);
+  assert.ok(Math.abs((small.x + small.width / 2) * cappedPose.zoom + cappedPose.pan.x - 640) < 1e-9, 'capped card stays centred horizontally');
+  assert.ok(Math.abs((small.y + small.height / 2) * cappedPose.zoom + cappedPose.pan.y - 360) < 1e-9, 'capped card stays centred vertically');
+  // A card that fits below the cap is exactly the plain fit.
+  assert.equal(CameraFocus.computeCameraFocusPose(mid, safe, 4).zoom, Math.min(cap, fit(mid)));
+  assert.deepEqual(CameraFocus.computeCameraFocusPose(large, safe, 4), SurfaceState.fitSurfaceCamera(large, safe, 4), 'a large card is exactly the plain fit');
+  // The lower side is not capped: a card larger than the safe area shrinks below 1x to fit.
+  const largePose = CameraFocus.computeCameraFocusPose(large, safe, 4);
+  assert.ok(largePose.zoom < 1 && Math.abs(largePose.zoom - fit(large)) < 1e-12, 'large card shrinks below 1x to fit');
+
+  // Runtime through the production focusStageSyncFrame: Focus View and Maximize, with the chrome clearance too.
+  for (const mode of ['focus', 'maximized']) {
+    for (const chromeLayerOn of [false, true]) {
+      const area = mode === 'focus' ? safe : { left: 133, top: 62, width: 1137, height: 590 };
+      const clearance = chromeLayerOn ? CameraFocus.applyChromeBarTopClearance(area, { chromeBarHeight: CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX }) : area;
+      for (const [label, rect, expected] of [
+        ['tiny', { x: 300, y: 200, width: 200, height: 150, zIndex: 40020 }, cap],
+        ['large', { x: 40, y: 20, width: 1760, height: 900, zIndex: 40020 }, fit({ width: 1760, height: 900 }, clearance)],
+      ]) {
+        const h = createCameraFocusRuntimeHarness({ reducedMotion: true, chatRect: rect, chromeLayerOn });
+        const orig = { ...h.chatCard.rawStyle };
+        h.chatCard.writes.length = 0;
+        if (mode === 'focus') h.api.enterCardFocusView(h.chatCard); else h.api.enterCardFullscreen(h.chatCard);
+        assert.ok(Math.abs(h.state.zoom - expected) < 1e-9, `${mode}/${label}/chrome=${chromeLayerOn}: zoom ${h.state.zoom} equals ${expected}`);
+        if (label === 'tiny') assert.ok(h.state.zoom < 4, `${mode}/tiny: no longer enlarged to the camera maximum`);
+        else assert.ok(h.state.zoom < 1, `${mode}/large: still shrinks below 1x to fit`);
+        assert.deepEqual(h.chatCard.writes.filter(w => ['left', 'top', 'width', 'height', 'maxWidth', 'maxHeight'].includes(w.prop)), [], `${mode}/${label}: card geometry untouched`);
+        assert.equal(h.chatCard.style.width, orig.width);
+      }
+    }
+  }
+});
+
+test('P2F 6. shouldUseCameraOnlyFocus is the real gate: focusStageSyncFrame asks it with mode, initialBrowserFocus, hasSplit and the session flag and follows its answer', () => {
+  // Truth table of the helper, now including the flag.
+  const gate = CameraFocus.shouldUseCameraOnlyFocus;
+  assert.equal(gate({ mode: 'focus' }), true);
+  assert.equal(gate({ mode: 'maximized' }), true);
+  assert.equal(gate({ mode: 'focus', enabled: true }), true);
+  assert.equal(gate({ mode: 'focus', enabled: false }), false);
+  assert.equal(gate({ mode: 'maximized', enabled: false }), false);
+  assert.equal(gate({ mode: 'focus', initialBrowserFocus: true }), false);
+  assert.equal(gate({ mode: 'focus', hasSplit: true }), false);
+  assert.equal(gate({ mode: null }), false);
+  assert.equal(gate({ mode: 'peek' }), false);
+
+  // The product path calls it, and nothing else decides the single-card branch.
+  const syncFrameSrc = extractFunction(surfaceJs, 'focusStageSyncFrame');
+  assert.match(syncFrameSrc, /CameraFocus\.shouldUseCameraOnlyFocus\(\{\s*mode: fullscreen\.mode,\s*initialBrowserFocus: !!state\.surface\?\.initialBrowserFocus,\s*hasSplit: hasLiveSplit,\s*enabled: cameraZoomSession,\s*\}\)/);
+  assert.match(syncFrameSrc, /\} else if \(!cameraOnly\) \{/);
+
+  // Runtime: the real function consults the helper and obeys the answer in every case.
+  const lastGate = h => h.cameraOnlyGateCalls.at(-1);
+  for (const mode of ['focus', 'maximized']) {
+    const on = createCameraFocusRuntimeHarness({ reducedMotion: true });
+    if (mode === 'focus') on.api.enterCardFocusView(on.chatCard); else on.api.enterCardFullscreen(on.chatCard);
+    assert.deepEqual(lastGate(on), { arg: { mode, initialBrowserFocus: false, hasSplit: false, enabled: true }, result: true }, `${mode}: asked once per frame with the session state`);
+    assert.equal(on.crispFocusCalls, 0);
+
+    const off = createCameraFocusRuntimeHarness({ reducedMotion: true, cameraFocusZoom: false });
+    if (mode === 'focus') off.api.enterCardFocusView(off.chatCard); else off.api.enterCardFullscreen(off.chatCard);
+    assert.deepEqual(lastGate(off), { arg: { mode, initialBrowserFocus: false, hasSplit: false, enabled: false }, result: false }, `${mode}: flag off is passed as enabled=false`);
+    assert.equal(off.crispFocusCalls, 1, `${mode}: the answer false takes the 1x branch`);
+  }
+
+  const split = createCameraFocusRuntimeHarness({ reducedMotion: true });
+  split.api.enterCardFocusView(split.chatCard);
+  split.state.cardFullscreen.split = { cardId: split.fileCard.id, rect: { ...split.fileCard.rawStyle }, _savedMaxWidth: '', _savedMaxHeight: '', ratio: 0.5, activePane: 'primary' };
+  split.api.syncCardFullscreenLayout({ reframe: true });
+  assert.deepEqual(lastGate(split), { arg: { mode: 'focus', initialBrowserFocus: false, hasSplit: true, enabled: true }, result: false }, 'a live split is passed as hasSplit=true');
+  assert.equal(split.crispSplitCalls, 1);
+  assert.equal(split.crispFocusCalls, 0);
+
+  // The first Browser focus never reaches the gate: shouldUseCrispFocusStage keeps its pinned fit.
+  const first = createCameraFocusRuntimeHarness({ reducedMotion: true });
+  first.api.enterCardFocusView(first.chatCard);
+  const callsBefore = first.cameraOnlyGateCalls.length;
+  first.state.surface.initialBrowserFocus = true;
+  assert.equal(first.api.focusStageSyncFrame(first.chatCard, first.state.cardFullscreen, first.safeViewportRect({ margin: 0 })), false);
+  assert.equal(first.cameraOnlyGateCalls.length, callsBefore);
 });

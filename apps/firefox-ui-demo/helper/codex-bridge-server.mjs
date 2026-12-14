@@ -2150,6 +2150,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_CARD_CHROME_LAYER) ? { cardChromeLayer: true } : {}),
         // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
+        // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on; opt out with =off/0/false/no/disabled): Focus View and Maximize frame the card by camera zoom and pan (Lane P2); off returns to the 1x crisp focus stage of before P2 (screen only).
+        ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
