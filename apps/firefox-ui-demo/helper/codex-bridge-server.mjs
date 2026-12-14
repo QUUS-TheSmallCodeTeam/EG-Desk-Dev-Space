@@ -15,6 +15,7 @@ import { EngineRegistry, createEngineStatusEmitter } from './engine-registry.mjs
 import { claudeLoginTerminalCommand, createClaudeEngineStatus, probeClaudeEngine, resolveClaudeExecutable } from './claude-engine-auth.mjs'
 import { createClaudeEngineAdapter } from './claude-engine-adapter.mjs'
 import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
+import { isSingleToolMcpEnabled } from './egdesk-mcp-core.mjs'
 import { ANTIGRAVITY_ENGINE_PROFILE_ID, isAntigravityEngineEnabled } from './antigravity-engine-auth.mjs'
 import { createModelCatalogSync } from './codex-model-catalog.mjs'
 import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
@@ -565,10 +566,14 @@ const codexProfileServers = createCodexProfileAppServers({
   // Hooks can run in a profile's app-server too (reports/l5-c16.md): the same version pin, one session per profile process.
   onVersion: (id, info) => { try { chat.setEngineVersion({ engineId: 'codex', engineProfileId: id, userAgent: info?.userAgent ?? null }) } catch { /* recording only */ } },
 })
+// 임시 이름: EGDESK_SINGLE_TOOL_MCP (기본 켜짐, off 면 기존 다중 도구/서버 주입 유지)
+const singleToolMcpEnabled = isSingleToolMcpEnabled(process.env)
 // Each adapter owns its responses; the chat runtime routes engine RPC IDs.
 const codexEngine = createCodexEngineAdapter({
   request: (method, params) => appServerRequest(method, params),
   respond: nativeRespond,
+  singleToolMcp: singleToolMcpEnabled,
+  bridgePort: BRIDGE_PORT,
   // L1 c25: a turn/start rejection on a profile's server is recorded for THAT profile (flag EGDESK_ROOM_ACCOUNT=on); every other call passes straight through
   profiles: { ...codexProfileServers, request: (id, method, params) => profileAccess.request(id, method, () => codexProfileServers.request(id, method, params)) },
   getOwnerKey: () => publicAuthIdentityKey(authState),
@@ -615,6 +620,8 @@ const claudeEngine = createClaudeEngineAdapter({
   stableResume: () => process.env.EGDESK_CLAUDE_STABLE_RESUME === 'on',
   // L131: with EGDESK_CLAUDE_FORK_EPHEMERAL on, one line when a Claude conversation's process ends (kind and a closed reason word only)
   onProcessEnd: info => process.env.EGDESK_CLAUDE_FORK_EPHEMERAL === 'on' && console.log(`[egdesk-codex-bridge] claude process ended kind=${info.kind} reason=${info.reason} code=${info.code ?? 'none'} turnActive=${info.turnActive === true}`),
+  singleToolMcp: singleToolMcpEnabled,
+  bridgePort: BRIDGE_PORT,
   profiles: claudeProfileRows,
 })
 if (process.env.EGDESK_CLAUDE_READER === 'live') claudeReaderEvidence = createClaudeReaderEvidence({ adapter: claudeEngine, snapshot: () => claudeEngineStatus.snapshot() })
@@ -647,7 +654,7 @@ const claudeEngineStatus = createClaudeEngineStatus({
 // Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
 // D2 default-on flag EGDESK_ENGINE_ANTIGRAVITY (opt out with =off/0/false): when off, nothing is registered, probed, or routed.
 antigravityBridge = isAntigravityEngineEnabled(process.env)
-  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor })
+  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor, singleToolMcp: singleToolMcpEnabled, bridgePort: BRIDGE_PORT })
   : null
 // Optional default engine override (EGDESK_DEFAULT_ENGINE=codex|claude|antigravity):
 // applies only when the requested engine is registered and runnable; default stays PROVIDER_ID ('codex').

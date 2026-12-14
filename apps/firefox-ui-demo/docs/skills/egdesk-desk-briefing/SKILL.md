@@ -38,6 +38,7 @@ When connected to the unified EG-Desk MCP stdio server (`apps/firefox-ui-demo/he
 ```
 
 > Direct multi-tool MCP registration (`egdesk-desk-mcp-stdio.mjs`, exposing the 6 `desk_*` tools directly below) remains supported for backward compatibility, but single-tool `egdesk` (`egdesk-mcp-stdio.mjs`) is preferred.
+> EG-Desk 채팅 카드의 에이전트(Antigravity·Claude·Codex)는 브리지 기본 설정으로 단일 도구(`egdesk`)를 자동으로 받습니다(`EGDESK_SINGLE_TOOL_MCP=off`로 기존 방식 복귀 가능).
 
 ## 3-Question Self-Gate (Check Before Calling Any Mutating Tool)
 

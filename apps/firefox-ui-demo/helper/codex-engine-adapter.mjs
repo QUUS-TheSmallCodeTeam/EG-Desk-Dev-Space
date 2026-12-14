@@ -5,6 +5,7 @@
 // in async functions, so a synchronous failure stays synchronous.
 import { publicAuthIdentityKey } from './codex-auth-state.mjs'
 import { chatError } from './codex-chat-values.mjs'
+import { createCodexSingleToolController, resolveSingleToolMcpFlag } from './egdesk-engine-single-mcp.mjs'
 
 export const CODEX_ENGINE_ID = 'codex'
 // The shared login remains the default; owned profiles are explicit routes.
@@ -129,7 +130,8 @@ export function isStaleLoginFailure(params, currentLoginId) {
 }
 
 export function createCodexEngineAdapter({ request, respond, getOwnerKey = () => null, isReady = () => true,
-  describe = null, refresh = null, getModels = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null } = {}) {
+  describe = null, refresh = null, getModels = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null,
+  singleToolMcp = undefined, env = null, bridgePort = null, getGuidanceContext = null, fetchImpl = fetch } = {}) {
   const sinks = new Set()
   const deliver = (kind, value, profileId) => {
     for (const sink of [...sinks]) {
@@ -161,6 +163,34 @@ export function createCodexEngineAdapter({ request, respond, getOwnerKey = () =>
   }
   const deleteAllowed = id => (shared(id) ? getThreadDelete(id) === true : profiles?.capabilities?.(id)?.threadDelete === true)
   const summary = () => describe ? describe() : describeCodexEngine({ ready: ready(), models: models() })
+  const adapterRespond = (rpcId, result, error, id) => {
+    if (!shared(id)) return scoped().respond(id, rpcId, result, error)
+    if (typeof rpcId === 'string' && rpcId.startsWith('codex-profile:')) throw unavailable()
+    return error === undefined ? respond(rpcId, result) : respond(rpcId, result, error)
+  }
+  const singleToolOn = resolveSingleToolMcpFlag({ singleToolMcp, env })
+  const singleTool = singleToolOn
+    ? createCodexSingleToolController({
+        respond: adapterRespond,
+        bridgePort,
+        env: env || process.env,
+        fetchImpl,
+        getGuidanceContext,
+      })
+    : null
+  const wrapThreadCall = (method, params, id) => {
+    if (!singleTool) return call(method, params, id)
+    const { params: nextParams, originalTools } = singleTool.wrapThreadParams(params)
+    const pending = call(method, nextParams, id)
+    if (!originalTools) return pending
+    return Promise.resolve(pending).then(result => {
+      const boundId = typeof result?.thread?.id === 'string' && result.thread.id
+        ? result.thread.id
+        : (typeof params?.threadId === 'string' && params.threadId ? params.threadId : null)
+      if (boundId) singleTool.bindThread(boundId, originalTools)
+      return result
+    })
+  }
   return {
     id: CODEX_ENGINE_ID,
     describe: summary,
@@ -173,9 +203,12 @@ export function createCodexEngineAdapter({ request, respond, getOwnerKey = () =>
     capabilities: () => new Set(CODEX_CAPABILITIES),
     ownerKey: id => shared(id) ? getOwnerKey() : publicAuthIdentityKey(profiles?.snapshot(id)?.auth),
     isReady: ready,
-    startThread: (params, id) => call('thread/start', params, id),
-    resumeThread: (params, id) => call('thread/resume', params, id),
-    releaseThread: (threadId, id) => call('thread/unsubscribe', { threadId }, id),
+    startThread: (params, id) => wrapThreadCall('thread/start', params, id),
+    resumeThread: (params, id) => wrapThreadCall('thread/resume', params, id),
+    releaseThread: (threadId, id) => {
+      singleTool?.unbindThread(threadId)
+      return call('thread/unsubscribe', { threadId }, id)
+    },
     startTurn: (params, id) => call('turn/start', params, id),
     boardPeerContract,
     steerContract,
@@ -196,24 +229,24 @@ export function createCodexEngineAdapter({ request, respond, getOwnerKey = () =>
       let supported = false
       try { supported = ready(id) && deleteAllowed(id) } catch { supported = false }
       if (!supported) throw chatError('THREAD_DELETE_UNSUPPORTED', 'This Codex cannot delete a thread', 409)
+      singleTool?.unbindThread(threadId)
       return call('thread/delete', { threadId }, id)
     },
     forkThread: (params, id) => call('thread/fork', params, id),
     // Preserve legacy shared-RPC response arity and reject old scoped ids even
     // if accidentally called without a profile.
-    respond: (rpcId, result, error, id) => {
-      if (!shared(id)) return scoped().respond(id, rpcId, result, error)
-      if (typeof rpcId === 'string' && rpcId.startsWith('codex-profile:')) throw unavailable()
-      return error === undefined ? respond(rpcId, result) : respond(rpcId, result, error)
-    },
+    respond: adapterRespond,
     request: call,
     subscribe(sink) {
       sinks.add(sink)
       return () => { sinks.delete(sink) }
     },
     notify: (message, id) => deliver('notification', message, id),
-    serverRequest: (message, id) => deliver('serverRequest', message, id),
+    serverRequest: (message, id) => {
+      if (singleTool?.interceptServerRequest(message, id, (unwrapped, pid) => deliver('serverRequest', unwrapped, pid))) return
+      deliver('serverRequest', message, id)
+    },
     connection: (state, id) => deliver('connection', { ready: state?.ready === true, ...(state?.processLost ? { processLost: true } : {}) }, id),
-    dispose: async () => { await profiles?.dispose(); sinks.clear() },
+    dispose: async () => { singleTool?.dispose(); await profiles?.dispose(); sinks.clear() },
   }
 }

@@ -24,6 +24,8 @@ import {
 } from './antigravity-card-mcp-server.mjs'
 import { createAntigravityLiveBrowserObserver } from './antigravity-live-browser-observer.mjs'
 import { TURN_READ_FLAG } from './egdesk-ontology-turn-read.mjs'
+import { EGDESK_UNIFIED_MCP_SERVER_NAME } from './egdesk-mcp-core.mjs'
+import { createAntigravitySingleToolRpcWrapper, resolveSingleToolMcpFlag } from './egdesk-engine-single-mcp.mjs'
 
 export function createAntigravityBridgeWiring({
   env = process.env,
@@ -47,6 +49,9 @@ export function createAntigravityBridgeWiring({
   log = line => console.log(line),
   mcpServerOptions = {},
   adapterOptions = {},
+  singleToolMcp = undefined, // 임시 이름: 단일 도구 egdesk MCP 주입 플래그
+  bridgePort = null,
+  fetchImpl = fetch,
 } = {}) {
   if (!isAntigravityEngineEnabled(env)) return null
 
@@ -55,6 +60,10 @@ export function createAntigravityBridgeWiring({
   const mcpEnabled = isAntigravityMcpEnabled(env)
   const mcpLiveEnabled = isAntigravityMcpLiveEnabled(env)
   const turnOntologyReadEnabled = env?.[TURN_READ_FLAG] === 'on'
+  const singleToolOn = resolveSingleToolMcpFlag({ singleToolMcp, env })
+  const singleToolWrapper = singleToolOn && (mcpEnabled || turnOntologyReadEnabled)
+    ? createAntigravitySingleToolRpcWrapper({ port: bridgePort, env, fetchImpl })
+    : null
   let attachedChat = null
   const liveBrowserObserver = mcpLiveEnabled
     ? createAntigravityLiveBrowserObserver({
@@ -173,6 +182,11 @@ export function createAntigravityBridgeWiring({
           } : {}),
         }) : createEgdeskReadOnlyCardReader()),
         ...mcpServerOptions,
+        ...(singleToolWrapper ? {
+          serverName: EGDESK_UNIFIED_MCP_SERVER_NAME,
+          rpcWrapper: singleToolWrapper.rpcWrapper,
+          onSessionClosed: singleToolWrapper.onSessionClosed,
+        } : {}),
         onEvent: event => {
           const parts = ['[egdesk-codex-bridge] antigravity mcp', `event=${event?.kind || 'unknown'}`, `outcome=${event?.outcome || 'unknown'}`]
           if (event?.tool) parts.push(`tool=${event.tool}`)
@@ -248,6 +262,7 @@ export function createAntigravityBridgeWiring({
       attachedChat = null
       await adapter.dispose()
       if (liveBrowserObserver) await liveBrowserObserver.dispose().catch(() => {})
+      try { singleToolWrapper?.disposeAll?.() } catch {}
       if (cardMcpServer) await cardMcpServer.close().catch(() => {})
     },
   }

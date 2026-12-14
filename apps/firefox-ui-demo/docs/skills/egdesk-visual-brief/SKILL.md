@@ -16,6 +16,7 @@ When connected via the unified single-tool MCP server (`apps/firefox-ui-demo/hel
 2. Call `egdesk` with `{ "action": "<action_name>", "args": { ... }, "sessionToken": "<token>" }`.
 
 The direct 8-tool server (`egdesk-brief-mcp-stdio.mjs`) instructions below remain intact for legacy compatibility.
+EG-Desk 채팅 카드의 에이전트는 브리지 기본 설정으로 단일 도구(`egdesk`)를 자동으로 받습니다(`EGDESK_SINGLE_TOOL_MCP=off`로 끌 수 있습니다).
 
 ## 1. 3-Step Workflow
 

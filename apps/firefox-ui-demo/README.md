@@ -35,6 +35,7 @@
 - Exposes **one tool** (`egdesk`, input `{ action?, args?, sessionToken? }`) over NDJSON JSON-RPC 2.0 stdio to external agents (**Antigravity**, **Claude Code**, **Codex CLI**).
 - First call with `{}` (no `action`) acts as a guidance hook: reads sanitized live bridge context (board, visible cards, selected cards, ongoing work — explicitly stating anything unreadable), loads EG-Desk working rules from existing `SKILL.md` / design docs, returns the 16-action catalog with `argsSchema`, and issues a `sessionToken`.
 - Server-side order enforcement rejects any `action` before the initial guidance call (`GUIDANCE_REQUIRED`) and rejects unknown actions or schema-invalid `args` with the expected schema, delegating valid actions directly to existing Desk (`egdesk-desk-mcp-core.mjs`), read-only Card (`antigravity-card-mcp-server.mjs`), and Brief (`egdesk-brief-mcp-core.mjs`) handlers.
+- EG-Desk 채팅 카드의 에이전트(Antigravity·Claude·Codex)는 브리지 기본 설정으로 단일 도구(`egdesk`)를 자동으로 받습니다(`EGDESK_SINGLE_TOOL_MCP=off`로 기존 다중 도구 방식으로 끌 수 있습니다).
 
 ### 8-Tool External Agent MCP Stdio (`helper/egdesk-brief-mcp-stdio.mjs`)
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:

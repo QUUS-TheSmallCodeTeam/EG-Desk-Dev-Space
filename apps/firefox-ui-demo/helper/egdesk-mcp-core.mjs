@@ -49,6 +49,13 @@ import {
 } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 // 임시 이름: 단일 진입점 MCP 서버 상수 및 식별자
+export const EGDESK_SINGLE_TOOL_MCP_FLAG = 'EGDESK_SINGLE_TOOL_MCP' // 임시 이름
+export function isSingleToolMcpEnabled(env = process.env) { // 임시 이름
+  return !['off', '0', 'false', 'no', 'disabled'].includes(
+    String(env?.[EGDESK_SINGLE_TOOL_MCP_FLAG] ?? '').trim().toLowerCase(),
+  )
+}
+
 export const EGDESK_UNIFIED_MCP_SERVER_NAME = 'egdesk' // 임시 이름
 export const EGDESK_UNIFIED_MCP_SERVER_VERSION = '1.0.0' // 임시 이름
 export const EGDESK_UNIFIED_MCP_TOOL_NAME = 'egdesk' // 임시 이름
@@ -795,43 +802,84 @@ export function createEgdeskMcpServer({ // 임시 이름
   readFile = readFileSync,
   cardServer = null,
   cardReader = null,
+  customActions = null,
+  getGuidanceContext = null,
+  alwaysLoad = false,
 } = {}) {
   const origin = resolveBriefBridgeOrigin({ baseUrl, port, env })
+  const useCustomActions = Array.isArray(customActions)
 
   // Delegate directly to existing MCP servers (no duplicated handler logic).
-  const briefServer = createBriefMcpServer({
-    baseUrl: origin,
-    env,
-    fetchImpl,
-    timeoutMs,
-    defaultAgent,
-  })
-  const deskServer = createDeskMcpServer({
-    baseUrl: origin,
-    env,
-    fetchImpl,
-  })
+  const briefServer = useCustomActions
+    ? null
+    : createBriefMcpServer({
+        baseUrl: origin,
+        env,
+        fetchImpl,
+        timeoutMs,
+        defaultAgent,
+      })
+  const deskServer = useCustomActions
+    ? null
+    : createDeskMcpServer({
+        baseUrl: origin,
+        env,
+        fetchImpl,
+      })
 
   // Card tools delegation: reuse createAntigravityCardMcpServer + createEgdeskReadOnlyCardReader,
   // or loopback HTTP forwarder when explicit EGDESK_CARD_MCP_URL + NONCE are configured.
   const cardHttpUrl = typeof env?.EGDESK_CARD_MCP_URL === 'string' ? env.EGDESK_CARD_MCP_URL : ''
   const cardHttpNonce = typeof env?.EGDESK_CARD_MCP_NONCE === 'string' ? env.EGDESK_CARD_MCP_NONCE : ''
-  const useExternalCardForwarder = !cardServer && !cardReader && isLoopbackMcpUrl(cardHttpUrl) && Boolean(cardHttpNonce)
+  const useExternalCardForwarder = !useCustomActions && !cardServer && !cardReader && isLoopbackMcpUrl(cardHttpUrl) && Boolean(cardHttpNonce)
   const externalCardForwarder = useExternalCardForwarder
     ? createHttpMcpForwarder({ url: cardHttpUrl, nonce: cardHttpNonce, fetchImpl, timeoutMs })
     : null
 
   let bridgeDeskCurrent = null
   let bridgeScreenSnapshot = null
-  const bridgeBackedCardReader = createEgdeskReadOnlyCardReader({
-    getDeskStore: () => (bridgeDeskCurrent ? { current: () => bridgeDeskCurrent } : null),
-    getScreenSnapshot: () => bridgeScreenSnapshot,
-  })
-  const delegatedCardServer = cardServer || createAntigravityCardMcpServer({
-    cardReader: cardReader || bridgeBackedCardReader,
-  })
+  const bridgeBackedCardReader = useCustomActions
+    ? null
+    : createEgdeskReadOnlyCardReader({
+        getDeskStore: () => (bridgeDeskCurrent ? { current: () => bridgeDeskCurrent } : null),
+        getScreenSnapshot: () => bridgeScreenSnapshot,
+      })
+  const delegatedCardServer = useCustomActions
+    ? null
+    : (cardServer || createAntigravityCardMcpServer({
+        cardReader: cardReader || bridgeBackedCardReader,
+      }))
 
-  const catalog = buildUnifiedActionCatalog()
+  const customExecutorByName = new Map()
+  let catalog
+  if (useCustomActions) {
+    const entries = []
+    const byName = new Map()
+    for (const item of customActions) {
+      if (!item || typeof item.action !== 'string' || !item.action || byName.has(item.action) || typeof item.execute !== 'function') {
+        continue
+      }
+      const entry = Object.freeze({
+        action: item.action,
+        group: typeof item.group === 'string' && item.group ? item.group : 'egdesk',
+        description: typeof item.description === 'string' ? item.description : '',
+        argsSchema: plainObject(item.argsSchema) ? item.argsSchema : { type: 'object', properties: {} },
+        ...(item.annotations ? { annotations: item.annotations } : {}),
+      })
+      entries.push(entry)
+      byName.set(item.action, entry)
+      customExecutorByName.set(item.action, item.execute)
+    }
+    catalog = { list: Object.freeze(entries), byName }
+  } else {
+    catalog = buildUnifiedActionCatalog()
+  }
+
+  const exposedTools = Object.freeze([
+    alwaysLoad === true
+      ? Object.freeze({ ...EGDESK_UNIFIED_MCP_TOOL, _meta: Object.freeze({ 'anthropic/alwaysLoad': true }) })
+      : EGDESK_UNIFIED_MCP_TOOL,
+  ])
   const workingRules = loadEgdeskWorkingRules({ readFile })
 
   // Per-session guidance state enforced strictly by the server.
@@ -952,25 +1000,55 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
     guided = true
 
-    const [inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes] = await Promise.all([
-      fetchBridgeJson({ origin, pathname: '/v1/desk/inspect', fetchImpl, timeoutMs, signal }),
-      fetchBridgeJson({ origin, pathname: '/v1/brief/context', fetchImpl, timeoutMs, signal }),
-      fetchBridgeJson({ origin, pathname: '/v1/desk/current', fetchImpl, timeoutMs, signal }),
-      fetchBridgeJson({ origin, pathname: '/v1/screen/snapshot', fetchImpl, timeoutMs, signal }),
-      fetchBridgeJson({ origin, pathname: '/v1/state', fetchImpl, timeoutMs, signal }),
-      fetchBridgeJson({ origin, pathname: '/v1/resource-utilization', fetchImpl, timeoutMs, signal }),
-    ])
+    let context
+    if (typeof getGuidanceContext === 'function') {
+      try {
+        context = await getGuidanceContext({ signal, origin })
+      } catch {
+        context = {
+          bridgeOrigin: origin,
+          reachable: false,
+          status: 'unreachable',
+          note: '현재 EG-Desk 세션 컨텍스트를 읽지 못했습니다.',
+          board: null,
+          boardRead: false,
+          visibleCards: [],
+          visibleCardsCount: 0,
+          visibleCardsRead: false,
+          selectedCards: [],
+          selectedCardsRead: false,
+          ongoingWork: null,
+          ongoingWorkRead: false,
+          unavailable: [
+            { field: 'board', reason: 'SESSION_CONTEXT_UNAVAILABLE' },
+            { field: 'visibleCards', reason: 'SESSION_CONTEXT_UNAVAILABLE' },
+            { field: 'selectedCards', reason: 'SESSION_CONTEXT_UNAVAILABLE' },
+            { field: 'ongoingWork', reason: 'SESSION_CONTEXT_UNAVAILABLE' },
+          ],
+        }
+      }
+    } else {
+      const [inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes] = await Promise.all([
+        fetchBridgeJson({ origin, pathname: '/v1/desk/inspect', fetchImpl, timeoutMs, signal }),
+        fetchBridgeJson({ origin, pathname: '/v1/brief/context', fetchImpl, timeoutMs, signal }),
+        fetchBridgeJson({ origin, pathname: '/v1/desk/current', fetchImpl, timeoutMs, signal }),
+        fetchBridgeJson({ origin, pathname: '/v1/screen/snapshot', fetchImpl, timeoutMs, signal }),
+        fetchBridgeJson({ origin, pathname: '/v1/state', fetchImpl, timeoutMs, signal }),
+        fetchBridgeJson({ origin, pathname: '/v1/resource-utilization', fetchImpl, timeoutMs, signal }),
+      ])
 
-    const context = summarizeBridgeContext({
-      origin,
-      inspectRes,
-      briefCtxRes,
-      deskCurrentRes,
-      screenRes,
-      stateRes,
-      resourceRes,
-    })
+      context = summarizeBridgeContext({
+        origin,
+        inspectRes,
+        briefCtxRes,
+        deskCurrentRes,
+        screenRes,
+        stateRes,
+        resourceRes,
+      })
+    }
 
+    const firstAction = catalog.list[0]?.action || 'desk_inspect'
     return toolOk({
       ok: true,
       mode: 'guidance',
@@ -979,7 +1057,7 @@ export function createEgdeskMcpServer({ // 임시 이름
         instruction:
           '이후 작업은 egdesk 도구에 { action, args, sessionToken }을 전달해 실행하세요. 현재 상황을 다시 확인하려면 action 없이 {}로 다시 호출하면 됩니다.',
         example: {
-          action: 'desk_inspect',
+          action: firstAction,
           args: {},
           sessionToken,
         },
@@ -1095,6 +1173,11 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
 
     // 6) Delegate to existing handler (zero handler duplication)
+    if (useCustomActions) {
+      const exec = customExecutorByName.get(actionName)
+      const res = await exec(actionArgs, { signal })
+      return enrichErrorWithSchema(res, actionEntry)
+    }
     if (actionEntry.group === 'desk') {
       const res = await deskServer.callTool(actionName, actionArgs)
       return enrichErrorWithSchema(res, actionEntry)
@@ -1149,7 +1232,7 @@ export function createEgdeskMcpServer({ // 임시 이름
       case 'ping':
         return { jsonrpc: JSONRPC, id, result: {} }
       case 'tools/list':
-        return { jsonrpc: JSONRPC, id, result: { tools: structuredClone(EGDESK_UNIFIED_MCP_TOOLS) } }
+        return { jsonrpc: JSONRPC, id, result: { tools: structuredClone(exposedTools) } }
       case 'tools/call': {
         const params = plainObject(message.params) ? message.params : null
         if (!params || typeof params.name !== 'string' || !params.name) {
@@ -1180,7 +1263,7 @@ export function createEgdeskMcpServer({ // 임시 이름
 
   return {
     origin,
-    tools: EGDESK_UNIFIED_MCP_TOOLS,
+    tools: exposedTools,
     actions: catalog.list,
     callTool,
     handleMessage,
