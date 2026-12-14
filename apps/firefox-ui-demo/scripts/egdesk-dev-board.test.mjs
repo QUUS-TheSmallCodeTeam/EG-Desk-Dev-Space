@@ -4,11 +4,15 @@
 // and the checks fail when a Board is missing a Card, a project reference, or when a Card sits in two Boards.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
-  DEV_CARD_IDS, DEFAULT_BOARD_ID, DEFAULT_TITLE, LIVE_BRIDGE_PORT, SOURCE_BOARD_ID,
+  DEV_CARD_IDS, DEFAULT_BOARD_ID, DEFAULT_TITLE, LIVE_BRIDGE_PORT, FORBIDDEN_MARIONETTE_PORTS, SOURCE_BOARD_ID,
   parseArgs, deskMemberships, deskAgendaBefore, planApply, formatPlan, checkApplied, checkReverted, formatChecks,
-  consoleSnippet, windowCallSource, devBoardWindowRead, devBoardWindowApply, devBoardWindowRevert, runApply, runRevert, main,
+  defaultStateFile, consoleSnippet, windowCallSource, devBoardWindowRead, devBoardWindowApply, devBoardWindowRevert, runApply, runRevert, main,
 } from './egdesk-dev-board.mjs'
 
 const [FILES, CHAT, SHARED] = DEV_CARD_IDS
@@ -403,4 +407,115 @@ test('main: exit code 2 for a bad invocation, nothing is contacted for the live 
   assert.ok(errors.some(text => text.includes('--port')))
   assert.ok(errors.some(text => text.includes('--allow-live')))
   assert.ok(logs.some(text => text.includes('사용법')))
+})
+
+// ── safety guards (P4F / R2-L1) ──
+test('marionette guard: refused on live targets (--port 39218 or --allow-live), forbidden ports, and without --allow-marionette', async () => {
+  assert.ok(parse('--port', String(LIVE_BRIDGE_PORT), '--marionette-port', '28941').errors.some(error => error.includes('--marionette-port')))
+  assert.ok(parse('--port', String(LIVE_BRIDGE_PORT), '--allow-live', '--marionette-port', '28941').errors.some(error => error.includes('라이브 대상')))
+  assert.ok(parse('--port', String(LIVE_BRIDGE_PORT), '--allow-live', '--marionette-port', '28941', '--allow-marionette').errors.some(error => error.includes('라이브 대상')))
+  assert.ok(parse('--port', '39441', '--allow-live', '--marionette-port', '28941', '--allow-marionette').errors.some(error => error.includes('라이브 대상')))
+  assert.ok(parse('--port', '39441', '--marionette-port', '28941').errors.some(error => error.includes('--allow-marionette')))
+  for (const forbidden of FORBIDDEN_MARIONETTE_PORTS) {
+    assert.ok(parse('--port', '39441', '--marionette-port', String(forbidden), '--allow-marionette').errors.some(error => error.includes('허용되지 않는 포트')), `forbidden port ${forbidden}`)
+  }
+  assert.ok(parse('--port', '39441', '--marionette-port', '39441', '--allow-marionette').errors.some(error => error.includes('허용되지 않는 포트')))
+  const allowed = parse('--port', '39441', '--marionette-port', '28941', '--allow-marionette')
+  assert.deepEqual(allowed.errors, [])
+  assert.equal(allowed.marionettePort, 28941)
+  assert.equal(allowed.allowMarionette, true)
+
+  const errors = []
+  const origError = console.error
+  console.error = (...args) => errors.push(args.join(' '))
+  try {
+    assert.equal(await main(['--port', String(LIVE_BRIDGE_PORT), '--allow-live', '--marionette-port', '28941', '--allow-marionette']), 2)
+  } finally { console.error = origError }
+  assert.ok(errors.some(text => text.includes('라이브 대상')))
+
+  const lines = []
+  const blockedApply = await runApply({ ...parse('--port', '39441'), marionettePort: 28941 }, line => lines.push(line))
+  assert.equal(blockedApply.exitCode, 1)
+  const blockedLiveRevert = await runRevert({ ...parse('--port', String(LIVE_BRIDGE_PORT), '--allow-live'), marionettePort: 28941, allowMarionette: true, revert: true }, line => lines.push(line))
+  assert.equal(blockedLiveRevert.exitCode, 1)
+  assert.ok(lines.some(line => line.includes('--allow-marionette')))
+  assert.ok(lines.some(line => line.includes('라이브 대상')))
+})
+
+test('window revert: refuses to trash a closed Board with the same id unless allowDeleteClosed is explicitly true', async () => {
+  const fake = fakeWindow({ existing: [{ id: DEFAULT_BOARD_ID, title: '기존 닫힌 보드', count: 1 }] })
+  const blocked = await devBoardWindowRevert({ boardId: DEFAULT_BOARD_ID, restore: DEV_CARD_IDS.map(id => ({ id, boardId: null })), previousActive: null }, { win: fake.win })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.trashed, null)
+  assert.equal(blocked.boardStillListed, true)
+  assert.deepEqual(fake.deleted, [])
+  assert.ok(blocked.log.some(entry => entry.result === 'closed-board-not-deleted-without-state'))
+
+  const allowed = await devBoardWindowRevert({ boardId: DEFAULT_BOARD_ID, restore: DEV_CARD_IDS.map(id => ({ id, boardId: null })), previousActive: null, allowDeleteClosed: true }, { win: fake.win })
+  assert.equal(allowed.ok, true)
+  assert.equal(allowed.trashed, true)
+  assert.equal(allowed.boardStillListed, false)
+  assert.deepEqual(fake.deleted, [DEFAULT_BOARD_ID])
+})
+
+test('runRevert: stops without deleting or detaching when the state file is missing unless --force-without-state is passed', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-dev-board-test-'))
+  const missingState = path.join(tmpDir, 'missing-state.json')
+  try {
+    const parsedForce = parse('--port', '39441', '--revert', '--apply', '--force-without-state')
+    assert.deepEqual(parsedForce.errors, [])
+    assert.equal(parsedForce.forceWithoutState, true)
+
+    await withFakeBridge((method, url, raw) => {
+      if (method === 'POST' && url === '/v1/files/projects/detach') return { body: { ok: true, result: { detached: true } } }
+      if (method === 'POST' && url === '/v1/files/projects/open') {
+        const parsed = raw ? JSON.parse(raw) : {}
+        return parsed.boardId === SOURCE_BOARD_ID
+          ? { body: { ok: true, result: { source: 'board', project: { status: 'connected', projectId: 'p-1' } } } }
+          : { body: { ok: true, result: { project: null } } }
+      }
+      return bridgeHandler(method, url)
+    }, async (port, requests) => {
+      const lines = []
+      const blocked = await runRevert({ ...parse('--port', String(port), '--revert', '--apply', '--state-file', missingState) }, line => lines.push(line))
+      assert.equal(blocked.exitCode, 1)
+      assert.equal(blocked.blocked, 'STATE_FILE_MISSING')
+      assert.ok(requests.every(request => request.startsWith('GET ')), `must stay read-only without state: ${requests.join(' | ')}`)
+      assert.equal(fs.existsSync(path.join(tmpDir, 'window-revert-snippet.js')), false, 'must not write revert snippet when blocked')
+      assert.match(lines.join('\n'), /--force-without-state/)
+
+      const origLog = console.log
+      console.log = () => {}
+      let forced
+      try {
+        forced = await runRevert({ ...parse('--port', String(port), '--revert', '--apply', '--state-file', missingState, '--force-without-state', '--wait-seconds', '5') }, () => {})
+      } finally { console.log = origLog }
+      assert.equal(forced.exitCode, 0)
+      assert.ok(requests.includes('POST /v1/files/projects/detach'), 'detach runs only when --force-without-state is explicitly set')
+      assert.equal(fs.existsSync(path.join(tmpDir, 'window-revert-snippet.js')), true)
+    })
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }) }
+})
+
+test('state directory: defaultStateFile() writes under scripts/state/ which is ignored by .gitignore', () => {
+  const statePath = defaultStateFile({ port: 39441, boardId: DEFAULT_BOARD_ID })
+  const scriptsDir = path.dirname(fileURLToPath(import.meta.url))
+  const appRoot = path.dirname(scriptsDir)
+  const repoRoot = path.resolve(appRoot, '..', '..')
+  assert.equal(path.dirname(statePath), path.join(scriptsDir, 'state'))
+  const ignoreRules = [
+    path.join(repoRoot, '.gitignore'),
+    path.join(appRoot, '.gitignore'),
+    path.join(scriptsDir, '.gitignore'),
+  ].filter(file => fs.existsSync(file)).flatMap(file =>
+    fs.readFileSync(file, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')).map(rule => ({ file, rule }))
+  )
+  assert.ok(
+    ignoreRules.some(({ file, rule }) =>
+      (file === path.join(repoRoot, '.gitignore') && /^\/?apps\/firefox-ui-demo\/scripts\/state\/?$/.test(rule))
+      || (file === path.join(appRoot, '.gitignore') && /^\/?scripts\/state\/?$/.test(rule))
+      || (file === path.join(scriptsDir, '.gitignore') && /^\/?state\/?$/.test(rule))
+    ),
+    'scripts/state/ must be ignored in .gitignore so state files and console snippets are never tracked'
+  )
 })

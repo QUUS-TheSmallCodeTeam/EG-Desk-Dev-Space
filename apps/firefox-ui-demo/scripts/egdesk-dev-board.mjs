@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const LIVE_BRIDGE_PORT = 39218; // the owner's live bridge: refused unless --allow-live
+export const FORBIDDEN_MARIONETTE_PORTS = Object.freeze([2828, LIVE_BRIDGE_PORT, 39219, 39228, 39229]); // default Marionette & live/reserved ports
 export const DEV_CARD_IDS = Object.freeze(['card-dev-files', 'card-dev-chat', 'widget-dev-shared-model']);
 export const DEFAULT_BOARD_ID = 'egdesk-dev'; // 임시 이름
 export const DEFAULT_TITLE = '이지데스크 개발'; // the title the owner asked for
@@ -23,9 +24,31 @@ export const SOURCE_BOARD_ID = 'agenda-default'; // the Board the project folder
 const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/; // the Desk store's own rule (helper/egdesk-desk-store.mjs)
 const MAX_TITLE = 80; // serializeAgendaSnapshot's own limit for a new Board
 
+const validPort = value => Number.isInteger(value) && value >= 1024 && value <= 65535;
+function marionetteGuardErrors(options) {
+  const errors = [];
+  if (options.marionettePort === null || options.marionettePort === undefined) return errors;
+  if (!validPort(options.marionettePort)) {
+    errors.push('--marionette-port 는 1024-65535 의 정수여야 합니다');
+    return errors;
+  }
+  if (options.port === LIVE_BRIDGE_PORT || options.allowLive) {
+    errors.push(`라이브 대상(--port ${LIVE_BRIDGE_PORT} 또는 --allow-live)에서는 --marionette-port 를 사용할 수 없습니다 (라이브 Firefox 에는 Marionette 가 없으며 Browser Console 방식만 사용합니다)`);
+  } else {
+    if (FORBIDDEN_MARIONETTE_PORTS.includes(options.marionettePort) || (options.port !== null && options.marionettePort === options.port)) {
+      errors.push(`--marionette-port ${options.marionettePort} 는 허용되지 않는 포트입니다 (기본 Marionette 포트 2828, 라이브/예약 포트 및 대상 브리지 포트와 같은 포트는 사용할 수 없습니다)`);
+    }
+    if (!options.allowMarionette) {
+      errors.push('--marionette-port 는 시험용 Firefox 전용입니다. 시험 포트를 확인한 경우에만 --allow-marionette 를 함께 붙이세요');
+    }
+  }
+  return errors;
+}
+
 // ───────────────────────── arguments ─────────────────────────
 export function parseArgs(argv) {
-  const out = { apply: false, revert: false, allowLive: false, port: null, marionettePort: null, projectRoot: null, boardId: DEFAULT_BOARD_ID,
+  const out = { apply: false, revert: false, allowLive: false, allowMarionette: false /* 임시 이름 */, forceWithoutState: false /* 임시 이름 */,
+    port: null, marionettePort: null, projectRoot: null, boardId: DEFAULT_BOARD_ID,
     title: DEFAULT_TITLE, stateFile: null, waitSeconds: 180, help: false, errors: [] };
   const needValue = new Set(['--port', '--marionette-port', '--project-root', '--board-id', '--title', '--state-file', '--wait-seconds']);
   for (let i = 0; i < argv.length; i++) {
@@ -33,6 +56,8 @@ export function parseArgs(argv) {
     if (arg === '--apply') out.apply = true;
     else if (arg === '--revert') out.revert = true;
     else if (arg === '--allow-live') out.allowLive = true;
+    else if (arg === '--allow-marionette') out.allowMarionette = true; // 임시 이름
+    else if (arg === '--force-without-state') out.forceWithoutState = true; // 임시 이름
     else if (arg === '--help' || arg === '-h') out.help = true;
     else if (needValue.has(arg)) {
       const value = argv[++i];
@@ -46,11 +71,10 @@ export function parseArgs(argv) {
       else out.waitSeconds = Number(value);
     } else out.errors.push(`알 수 없는 인자: ${arg}`);
   }
-  const validPort = value => Number.isInteger(value) && value >= 1024 && value <= 65535;
   if (!out.help) {
     if (out.port === null) out.errors.push('--port <브리지 포트> 가 필요합니다 (대상 포트는 생략할 수 없습니다)');
     else if (!validPort(out.port)) out.errors.push('--port 는 1024-65535 의 정수여야 합니다');
-    if (out.marionettePort !== null && !validPort(out.marionettePort)) out.errors.push('--marionette-port 는 1024-65535 의 정수여야 합니다');
+    out.errors.push(...marionetteGuardErrors(out));
     if (!BOARD_ID.test(out.boardId)) out.errors.push(`--board-id 는 ${BOARD_ID} 규칙을 따라야 합니다`);
     if (out.boardId === SOURCE_BOARD_ID) out.errors.push(`--board-id 는 ${SOURCE_BOARD_ID} 와 달라야 합니다`);
     if (!out.title.trim() || out.title.trim().length > MAX_TITLE || /[\u0000-\u001f\u007f\u2028\u2029]/.test(out.title)) out.errors.push(`--title 은 한 줄 1-${MAX_TITLE}자여야 합니다`);
@@ -68,10 +92,11 @@ export const applyCommand = () => `node ${SELF_FILE}`;
 export const revertCommand = () => SELF_FILE === 'apply-dev-board.mjs' ? 'node revert-dev-board.mjs' : `node ${SELF_FILE} --revert`;
 
 export const USAGE = `사용법:
-  ${applyCommand()} --port <브리지 포트> [--apply] [--marionette-port <포트>] [--project-root <절대경로>] [--board-id ${DEFAULT_BOARD_ID}] [--title '${DEFAULT_TITLE}']
-  ${revertCommand()} --port <브리지 포트> [--apply] [--marionette-port <포트>] [--state-file <경로>]
-기본은 dry-run(읽기만). 쓰기는 --apply 일 때만. 대상 포트는 필수. 라이브 포트(${LIVE_BRIDGE_PORT})는 --allow-live 가 있어야 합니다.
---marionette-port 가 없으면 창 단계는 Browser Console 에 붙여 넣을 한 덩어리 코드로 출력하고, 브리지에 결과가 나타날 때까지 기다린 뒤 검증합니다.`;
+  ${applyCommand()} --port <브리지 포트> [--apply] [--marionette-port <포트> --allow-marionette] [--project-root <절대경로>] [--board-id ${DEFAULT_BOARD_ID}] [--title '${DEFAULT_TITLE}']
+  ${revertCommand()} --port <브리지 포트> [--apply] [--marionette-port <포트> --allow-marionette] [--state-file <경로>] [--force-without-state]
+기본은 dry-run(읽기만). 쓰기는 --apply 일 때만. 대상 포트는 필수. 라이브 포트(${LIVE_BRIDGE_PORT})는 --allow-live 가 있어야 하며 --marionette-port 와 함께 쓸 수 없습니다.
+--marionette-port 는 시험용 Firefox 전용(--allow-marionette 필요)이며, 생략하면 창 단계는 Browser Console 에 붙여 넣을 한 덩어리 코드로 출력하고 브리지에 결과가 나타날 때까지 기다린 뒤 검증합니다.
+되돌리기는 실행 전 기록(state 파일)이 없으면 아무것도 지우지 않고 멈춥니다 (강제 실행 시에만 --force-without-state).`;
 
 // ───────────────────────── bridge HTTP ─────────────────────────
 async function request(port, method, route, body, headers = {}) {
@@ -197,7 +222,7 @@ export function formatPlan({ mode, options, plan, extra = [] }) {
   if (plan.blockers.length) { out.push('막힘 (이 상태에서는 --apply 가 실행되지 않음)'); for (const b of plan.blockers) out.push(`  x [${b.code}] ${b.text}`); }
   out.push(`실행할 순서 (${mode === 'apply' ? '지금 실행' : '--apply 일 때만 실행'})`);
   plan.steps.forEach((step, index) => out.push(`  ${index + 1}. [${{ 'bridge-write': '브리지 쓰기', window: '창 함수', verify: '읽기 검증' }[step.kind]}] ${step.text}`));
-  out.push(`되돌리기: ${revertCommand()} --port ${options.port}${options.marionettePort ? ` --marionette-port ${options.marionettePort}` : ''} --apply   (카드를 원래 소속으로 옮기고, 보드를 닫아 휴지통으로 보내고, 이 보드의 프로젝트 연결을 해제)`);
+  out.push(`되돌리기: ${revertCommand()} --port ${options.port}${options.marionettePort ? ` --marionette-port ${options.marionettePort} --allow-marionette` : ''} --apply   (카드를 원래 소속으로 옮기고, 보드를 닫아 휴지통으로 보내고, 이 보드의 프로젝트 연결을 해제)`);
   if (mode !== 'apply') out.push(plan.blockers.length ? '결과: dry-run 완료 — 막힘이 있어 --apply 를 붙여도 실행되지 않습니다. 아무것도 쓰지 않았습니다.' : '결과: dry-run 완료 — 아무것도 쓰지 않았습니다. 실행하려면 같은 명령에 --apply 를 붙이세요.');
   return out.join('\n');
 }
@@ -320,7 +345,11 @@ export async function devBoardWindowRevert(params, env = {}) {
   }
   await wait(300);
   const open = Object.values(projections()).some(item => item.boardId === params.boardId);
-  if (!open && api.agenda.list().some(item => item.id === params.boardId)) trashed = await api.agenda.delete(params.boardId, { confirmed: true });
+  let skippedClosedDelete = false;
+  if (!open && api.agenda.list().some(item => item.id === params.boardId)) {
+    if (board || params.allowDeleteClosed === true) trashed = await api.agenda.delete(params.boardId, { confirmed: true });
+    else { skippedClosedDelete = true; log.push({ result: 'closed-board-not-deleted-without-state', boardId: params.boardId }); }
+  }
   await wait(300);
   // The new Board had become the Desk's current Board; the Board that was current before is current again, and the Desk session is written.
   let activeRestored = null;
@@ -343,7 +372,7 @@ export async function devBoardWindowRevert(params, env = {}) {
     const owner = pid ? projections()[pid] : null;
     return { id: entry.id, present: !!view, projectionId: pid, boardId: owner ? owner.boardId : null };
   });
-  return { ok: !open && after.every(item => item.present), log, savedRestored, closed: closed === undefined ? true : closed, trashed, boardStillOpen: open,
+  return { ok: !open && !skippedClosedDelete && after.every(item => item.present), log, savedRestored, closed: closed === undefined ? true : closed, trashed, boardStillOpen: open,
     boardStillListed: api.agenda.list().some(item => item.id === params.boardId), activeRestored, activeAgendaId: api.state.agenda.activeAgendaId, after };
 }
 
@@ -508,6 +537,8 @@ async function runWindow(options, fn, params, label) {
 }
 
 export async function runApply(options, out = console.log) {
+  const marionetteErrors = marionetteGuardErrors(options);
+  if (marionetteErrors.length) { out(`[dev-board] 막힘: ${marionetteErrors.join('; ')}`); return { exitCode: 1 }; }
   const memberIds = [...DEV_CARD_IDS];
   const opts = { ...options, memberIds };
   const mode = options.apply ? 'apply' : 'dry-run';
@@ -575,27 +606,44 @@ export async function runApply(options, out = console.log) {
 }
 
 export async function runRevert(options, out = console.log) {
+  const marionetteErrors = marionetteGuardErrors(options);
+  if (marionetteErrors.length) { out(`[dev-board] 막힘: ${marionetteErrors.join('; ')}`); return { exitCode: 1 }; }
   const memberIds = [...DEV_CARD_IDS];
   const opts = { ...options, memberIds };
   const stateFile = defaultStateFile(options);
   const state = readState(stateFile);
+  const hasValidState = !!(state && Array.isArray(state.before));
+  const missingStateBlocked = !hasValidState && !options.forceWithoutState;
   const facts = await readFacts(options.port, { boardId: options.boardId, memberIds });
   const lines = [];
   lines.push(`[dev-board] 모드: ${options.apply ? 'APPLY (되돌리기 실행)' : 'dry-run (쓰기 없음)'} · 되돌리기 · 대상 브리지 127.0.0.1:${options.port}${options.marionettePort ? ` · 창: Marionette ${options.marionettePort}` : ' · 창: Browser Console 붙여넣기'}`);
   if (!facts.reachable) { lines.push(`막힘: ${facts.errors.join('; ')}`); out(lines.join('\n')); return { exitCode: 1 }; }
   const now = deskMemberships(facts.desk, memberIds);
-  const restore = state?.before || memberIds.map(id => ({ id, boardId: null }));
-  lines.push(state ? `실행 전 기록: ${stateFile} (${state.savedAt})` : `주의: 실행 전 기록(${stateFile})이 없습니다 → 카드를 '보드 없음'으로 되돌립니다`);
+  const restore = hasValidState ? state.before : memberIds.map(id => ({ id, boardId: null }));
+  lines.push(hasValidState
+    ? `실행 전 기록: ${stateFile} (${state.savedAt})`
+    : options.forceWithoutState
+      ? `주의: 실행 전 기록(${stateFile})이 없지만 --force-without-state 가 지정되어 카드를 '보드 없음'으로 되돌립니다`
+      : `막힘: 실행 전 기록(${stateFile})이 없습니다 — 기록 없이는 아무것도 지우지 않고 멈춥니다 (강제 실행이 필요할 때만 --force-without-state 를 붙이세요)`);
   lines.push('지금 소속: ' + now.map(item => `${item.id}→${item.boardId || '없음'}`).join(', '));
   lines.push('되돌릴 소속: ' + restore.map(item => `${item.id}→${item.boardId || '없음'}`).join(', '));
   const boardListed = facts.boards.find(board => board.boardId === options.boardId);
   lines.push(`브리지 보드 표: ${boardListed ? `'${options.boardId}' rev ${boardListed.headRevision} (되돌려도 이력으로 남음: 삭제 경로 없음)` : `'${options.boardId}' 없음`}`);
   lines.push('순서: 1) 카드마다 View bar 의 보드 메뉴로 원래 보드로 옮기기/빼기  2) 옛 보드 저장  3) 비어 있는 새 보드 닫기(__egdesk.boards.close, force)  4) __egdesk.agenda.delete(..., {confirmed:true}) → 휴지통  5) 브리지: /v1/files/projects/detach {boardId}  6) 읽기 검증');
   out(lines.join('\n'));
-  if (!options.apply) { out('\n결과: dry-run 완료 — 아무것도 쓰지 않았습니다. 실행하려면 --apply 를 붙이세요.'); return { exitCode: 0 }; }
+  if (!options.apply) {
+    out(missingStateBlocked
+      ? '\n결과: dry-run 완료 — 실행 전 기록이 없어 --apply 를 붙여도 아무것도 지우지 않고 멈춥니다.'
+      : '\n결과: dry-run 완료 — 아무것도 쓰지 않았습니다. 실행하려면 --apply 를 붙이세요.');
+    return { exitCode: 0 };
+  }
+  if (missingStateBlocked) {
+    out(`\n[dev-board] 막힘: 실행 전 기록(${stateFile})이 없어 아무것도 지우지 않고 멈췄습니다. --state-file 로 기록을 지정하거나, 기록 없이 강제 실행할 때만 --force-without-state 를 붙이세요.`);
+    return { exitCode: 1, blocked: 'STATE_FILE_MISSING' };
+  }
 
   const previousActive = state?.agendaBefore?.activeAgendaId ? { id: state.agendaBefore.activeAgendaId, closed: !!state.agendaBefore.closed, projectionBoardId: state.agendaBefore.projectionBoardId || null } : null;
-  const params = { boardId: options.boardId, restore: restore.map(item => ({ id: item.id, boardId: item.boardId || null })), previousActive };
+  const params = { boardId: options.boardId, restore: restore.map(item => ({ id: item.id, boardId: item.boardId || null })), previousActive, allowDeleteClosed: hasValidState || !!options.forceWithoutState };
   const result = await runWindow(options, devBoardWindowRevert, params, 'window-revert');
   if (result) { out(`[dev-board] 창 단계 결과: ${JSON.stringify(result)}`); if (!result.ok) return { exitCode: 1, result }; }
   const detached = await detachProject(options.port, options.boardId);
