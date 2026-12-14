@@ -23,48 +23,68 @@ func fail(_ reason: String, _ detail: String = "", code: Int32 = 1) -> Never {
 }
 
 var pidArg: Int32 = 0, outPath = "", fps = 5, maxSec = 0, scale = 1.0
+// 임시 이름: 마이크 캡처 옵션(--no-mic / --mic on|off, 환경변수 EGDESK_RECORDING_MIC=off)
+var micEnabled = ProcessInfo.processInfo.environment["EGDESK_RECORDING_MIC"]?.lowercased() != "off"
 do {
     var i = 1; let a = CommandLine.arguments
     while i < a.count {
-        let k = a[i]; let v: String? = i + 1 < a.count ? a[i + 1] : nil
+        let k = a[i]
+        if k == "--no-mic" {
+            micEnabled = false
+            i += 1
+            continue
+        }
+        let v: String? = i + 1 < a.count ? a[i + 1] : nil
         switch k {
         case "--pid": pidArg = Int32(v ?? "") ?? 0
         case "--out": outPath = v ?? ""
         case "--fps": fps = Int(v ?? "") ?? 0
         case "--max-sec": maxSec = Int(v ?? "") ?? -1
         case "--scale": scale = Double(v ?? "") ?? 0
+        case "--mic":
+            switch (v ?? "").lowercased() {
+            case "on", "true", "1": micEnabled = true
+            case "off", "false", "0": micEnabled = false
+            default: fail("usage", "invalid --mic value \(v ?? "")", code: 2)
+            }
         default: fail("usage", "unknown argument \(k)", code: 2)
         }
         i += 2
     }
     if pidArg <= 1 || outPath.isEmpty || fps < 1 || fps > 30 || maxSec < 0 || scale < 0.1 || scale > 2 {
-        fail("usage", "--pid <pid> --out <file.mp4> [--fps 1-30] [--max-sec N] [--scale 0.1-2]", code: 2)
+        fail("usage", "--pid <pid> --out <file.mp4> [--fps 1-30] [--max-sec N] [--scale 0.1-2] [--mic on|off] [--no-mic]", code: 2)
     }
 }
 
 struct Box { var x: Double, y: Double, w: Double, h: Double }
 
-final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
-    let pid: Int32, outURL: URL, fps: Int, scale: Double
+final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    let pid: Int32, outURL: URL, fps: Int, scale: Double, micEnabled: Bool
     var stream: SCStream?
     var display: SCDisplay?
     var writer: AVAssetWriter?
     var input: AVAssetWriterInput?
+    // 임시 이름: AVFoundation 마이크 캡처 상태 (AAC 오디오 트랙)
+    var audioSession: AVCaptureSession?
+    var audioOutput: AVCaptureAudioDataOutput?
+    var audioInput: AVAssetWriterInput?
+    var micActive = false
+    var micReason = "disabled"
     var sessionStarted = false
-    var segIndex = 0, segFrames = 0, segW = 0, segH = 0, segOpenedAt = Date(), lastPTS = CMTime.invalid, firstPTS = CMTime.invalid
-    var pxW = 0, pxH = 0, droppedBusy = 0, droppedOrder = 0, segmentFailures = 0
+    var segIndex = 0, segFrames = 0, segAudioSamples = 0, segW = 0, segH = 0, segOpenedAt = Date(), lastPTS = CMTime.invalid, firstPTS = CMTime.invalid, lastAudioPTS = CMTime.invalid
+    var pxW = 0, pxH = 0, droppedBusy = 0, droppedOrder = 0, droppedAudioBusy = 0, droppedAudioOrder = 0, droppedAudioEarly = 0, segmentFailures = 0
     let segGroup = DispatchGroup()
     let segmentMaxSec = 60.0
     var lastCloseReason = ""
     var recent: [String] = []   // last frames (pts ms since segment start, delta ms, content rect, scale): kept with a failure so its cause can be read
     let lock = NSLock()
     var boxes: [Box] = []; var rev = 0
-    var frames = 0, masked = 0, windowIds: [CGWindowID] = [], stopping = false
+    var frames = 0, masked = 0, audioSamples = 0, windowIds: [CGWindowID] = [], stopping = false
     var firstFrameAt: Date?
     let startedAt = Date()
     let queue = DispatchQueue(label: "egdesk.recorder.frames")
 
-    init(pid: Int32, out: URL, fps: Int, scale: Double) { self.pid = pid; outURL = out; self.fps = fps; self.scale = scale }
+    init(pid: Int32, out: URL, fps: Int, scale: Double, micEnabled: Bool) { self.pid = pid; outURL = out; self.fps = fps; self.scale = scale; self.micEnabled = micEnabled }
 
     /// Windows of the pid only; the display holding most of their area. nil when the pid has no capturable window.
     func pick(_ content: SCShareableContent) -> (SCDisplay, [SCWindow])? {
@@ -77,6 +97,79 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard let d = (best?.0 ?? content.displays.first) else { return nil }
         return (d, mine.filter { !$0.frame.intersection(d.frame).isNull })
+    }
+
+    // 임시 이름: AVFoundation 마이크 캡처 준비 (권한 거부·장치 없음 시 영상 녹화만 조용히 계속 진행)
+    func setupMicrophone() async {
+        guard micEnabled else {
+            micActive = false
+            micReason = "disabled"
+            return
+        }
+        let auth = AVCaptureDevice.authorizationStatus(for: .audio)
+        let granted: Bool
+        switch auth {
+        case .authorized:
+            granted = true
+        case .notDetermined:
+            granted = await AVCaptureDevice.requestAccess(for: .audio)
+        case .denied, .restricted:
+            granted = false
+        @unknown default:
+            granted = false
+        }
+        guard granted else {
+            micActive = false
+            micReason = "microphone-permission-denied"
+            emit(["event": "audio", "state": "unavailable", "reason": micReason])
+            return
+        }
+        guard let device = AVCaptureDevice.default(for: .audio) else {
+            micActive = false
+            micReason = "no-microphone"
+            emit(["event": "audio", "state": "unavailable", "reason": micReason])
+            return
+        }
+        let session = AVCaptureSession()
+        do {
+            let devInput = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(devInput) else {
+                micActive = false
+                micReason = "audio-input-refused"
+                emit(["event": "audio", "state": "unavailable", "reason": micReason])
+                return
+            }
+            let out = AVCaptureAudioDataOutput()
+            guard session.canAddOutput(out) else {
+                micActive = false
+                micReason = "audio-output-refused"
+                emit(["event": "audio", "state": "unavailable", "reason": micReason])
+                return
+            }
+            session.beginConfiguration()
+            session.addInput(devInput)
+            session.addOutput(out)
+            out.setSampleBufferDelegate(self, queue: queue)
+            session.commitConfiguration()
+            session.startRunning()
+            audioSession = session
+            audioOutput = out
+            micActive = true
+            micReason = "active"
+            emit(["event": "audio", "state": "active", "codec": "aac", "sampleRate": 44_100, "channels": 1])
+        } catch {
+            session.stopRunning()
+            micActive = false
+            micReason = "audio-setup-failed"
+            emit(["event": "audio", "state": "unavailable", "reason": micReason, "detail": error.localizedDescription])
+        }
+    }
+
+    func stopMicrophone() {
+        audioOutput?.setSampleBufferDelegate(nil, queue: nil)
+        audioSession?.stopRunning()
+        audioOutput = nil
+        audioSession = nil
     }
 
     func start() async {
@@ -92,15 +185,16 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true; cfg.queueDepth = 5
         self.pxW = pxW; self.pxH = pxH
-        if let why = openSegment(width: pxW, height: pxH, reason: "start") { fail("writer", why) }
+        await setupMicrophone()
+        if let why = openSegment(width: pxW, height: pxH, reason: "start") { stopMicrophone(); fail("writer", why) }
         let filter = SCContentFilter(display: d, including: wins)
         let s = SCStream(filter: filter, configuration: cfg, delegate: self)
         stream = s
         do {
             try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
             try await s.startCapture()
-        } catch { fail("screen-recording-permission", "startCapture failed: \(error.localizedDescription)") }
-        emit(["event": "started", "pid": Int(pid), "windows": wins.count, "windowIds": windowIds.map { Int($0) }, "display": ["width": d.width, "height": d.height], "video": ["width": pxW, "height": pxH], "fps": fps, "scale": scale, "out": outURL.path])
+        } catch { stopMicrophone(); fail("screen-recording-permission", "startCapture failed: \(error.localizedDescription)") }
+        emit(["event": "started", "pid": Int(pid), "windows": wins.count, "windowIds": windowIds.map { Int($0) }, "display": ["width": d.width, "height": d.height], "video": ["width": pxW, "height": pxH], "fps": fps, "scale": scale, "mic": ["enabled": micEnabled, "active": micActive, "reason": micReason], "out": outURL.path])
         Task { await self.watch() }
         Task { await self.noFrameGuard() }
     }
@@ -137,23 +231,39 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             inp.expectsMediaDataInRealTime = true
             w.add(inp); // NO movieFragmentInterval: with fragmented MP4 the writer failed every 10-35 s with AVFoundation -11800 / OSStatus -16341 on a
             // live ScreenCaptureKit feed (measured round d L45: 4 failures in 100 s; 0 in 75 s without it). Crash safety comes from short segments instead.
+            var aInp: AVAssetWriterInput? = nil
+            if micActive {
+                let audioSettings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 44_100,
+                    AVNumberOfChannelsKey: 1,
+                    AVEncoderBitRateKey: 128_000,
+                ]
+                let candidate = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+                candidate.expectsMediaDataInRealTime = true
+                if w.canAdd(candidate) {
+                    w.add(candidate)
+                    aInp = candidate
+                }
+            }
             guard w.startWriting() else { return "startWriting failed: \(describe(w.error))" }
-            writer = w; input = inp; sessionStarted = false; segFrames = 0; segW = width; segH = height; segOpenedAt = Date(); firstPTS = .invalid
-            emit(["event": "segment", "index": segIndex, "file": url.path, "reason": reason, "width": width, "height": height, "atMs": Int(Date().timeIntervalSince(startedAt) * 1000)])
+            writer = w; input = inp; audioInput = aInp; sessionStarted = false; segFrames = 0; segAudioSamples = 0; segW = width; segH = height; segOpenedAt = Date(); firstPTS = .invalid; lastAudioPTS = .invalid
+            emit(["event": "segment", "index": segIndex, "file": url.path, "reason": reason, "width": width, "height": height, "audio": aInp != nil, "atMs": Int(Date().timeIntervalSince(startedAt) * 1000)])
             return nil
         } catch { return "\(describe(error))" }
     }
     /// Closes the current segment (failed or not) and reports it with the real error content.
     func closeSegment(reason: String, error: [String: Any]? = nil) {
         guard let w = writer, let inp = input else { return }
-        let idx = segIndex, url = segmentURL(segIndex), n = segFrames, opened = segOpenedAt, started = sessionStarted
+        let aInp = audioInput
+        let idx = segIndex, url = segmentURL(segIndex), n = segFrames, aN = segAudioSamples, opened = segOpenedAt, started = sessionStarted
         let failed = w.status == .failed
         let err: [String: Any]? = error ?? (failed ? describe(w.error) : nil)
-        writer = nil; input = nil; sessionStarted = false
+        writer = nil; input = nil; audioInput = nil; sessionStarted = false; lastAudioPTS = .invalid; segAudioSamples = 0
         let recentAtClose = recent; recent = []; lastCloseReason = reason
         let lastMs = lastPTS.isValid && firstPTS.isValid ? Int((lastPTS - firstPTS).seconds * 1000) : 0
         func report() {
-            var ev: [String: Any] = ["event": "segment-closed", "index": idx, "file": url.path, "frames": n, "reason": reason, "durationMs": lastMs,
+            var ev: [String: Any] = ["event": "segment-closed", "index": idx, "file": url.path, "frames": n, "audioSamples": aN, "reason": reason, "durationMs": lastMs,
                 "startMs": Int(opened.timeIntervalSince(startedAt) * 1000), "endMs": Int(Date().timeIntervalSince(startedAt) * 1000), "ok": err == nil && w.status != .failed]
             if err != nil || w.status == .failed { ev["recentFrames"] = recentAtClose }
             if let e = err { ev["error"] = e; if let l = e["localized"] { ev["detail"] = l } }
@@ -165,6 +275,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             report(); return
         }
         inp.markAsFinished()
+        aInp?.markAsFinished()
         segGroup.enter()
         w.finishWriting { report(); self.segGroup.leave() }
     }
@@ -251,25 +362,83 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    // 임시 이름: 마이크 오디오 샘플을 호스트 클록(SCStream 동일 타임라인)으로 맞춰 MP4 AAC 트랙에 기록
+    func alignAudioBufferToHostClock(_ sampleBuffer: CMSampleBuffer) -> (CMSampleBuffer, CMTime)? {
+        let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard rawPTS.isValid else { return nil }
+        guard let srcClock = audioSession?.synchronizationClock else { return (sampleBuffer, rawPTS) }
+        let hostClock = CMClockGetHostTimeClock()
+        let hostPTS = CMSyncConvertTime(rawPTS, from: srcClock, to: hostClock)
+        guard hostPTS.isValid else { return nil }
+        if abs((hostPTS - rawPTS).seconds) <= 0.001 {
+            return (sampleBuffer, rawPTS)
+        }
+        var timingCount: CMItemCount = 0
+        guard CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, entryCount: 0, arrayToFill: nil, entriesNeededOut: &timingCount) == noErr,
+              timingCount > 0 else { return nil }
+        var timings = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid), count: timingCount)
+        guard CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, entryCount: timingCount, arrayToFill: &timings, entriesNeededOut: &timingCount) == noErr else { return nil }
+        let delta = hostPTS - rawPTS
+        for i in 0..<timings.count {
+            if timings[i].presentationTimeStamp.isValid {
+                timings[i].presentationTimeStamp = timings[i].presentationTimeStamp + delta
+            }
+            if timings[i].decodeTimeStamp.isValid {
+                timings[i].decodeTimeStamp = timings[i].decodeTimeStamp + delta
+            }
+        }
+        var adjusted: CMSampleBuffer?
+        let status = timings.withUnsafeBufferPointer { ptr in
+            CMSampleBufferCreateCopyWithNewTiming(
+                allocator: kCFAllocatorDefault,
+                sampleBuffer: sampleBuffer,
+                sampleTimingEntryCount: ptr.count,
+                sampleTimingArray: ptr.baseAddress,
+                sampleBufferOut: &adjusted
+            )
+        }
+        guard status == noErr, let out = adjusted else { return nil }
+        return (out, hostPTS)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard micActive, !stopping, CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        guard let w = writer, let aInp = audioInput, sessionStarted, w.status == .writing else { return }
+        guard firstPTS.isValid, let (alignedBuffer, pts) = alignAudioBufferToHostClock(sampleBuffer) else { return }
+        if CMTimeCompare(pts, firstPTS) < 0 { droppedAudioEarly += 1; return }
+        if lastAudioPTS.isValid && CMTimeCompare(pts, lastAudioPTS) <= 0 { droppedAudioOrder += 1; return }
+        guard aInp.isReadyForMoreMediaData else { droppedAudioBusy += 1; return }
+        if aInp.append(alignedBuffer) {
+            lastAudioPTS = pts
+            lock.lock(); audioSamples += 1; segAudioSamples += 1; lock.unlock()
+        } else if w.status == .failed {
+            segmentFailures += 1
+            closeSegment(reason: "audio-append-failed", error: describe(w.error))
+        }
+    }
+
     func stream(_ s: SCStream, didStopWithError error: Error) { Task { await self.finish(error: "stream-stopped", detail: error.localizedDescription) } }
 
     var finishing = false
     func counts() -> (Int, Int, Int) { lock.lock(); defer { lock.unlock() }; return (frames, masked, rev) }
+    func audioCount() -> Int { lock.lock(); defer { lock.unlock() }; return audioSamples }
     func beginFinish() -> Bool { lock.lock(); defer { lock.unlock() }; if finishing { return false }; finishing = true; stopping = true; return true }
     func finish(error: String? = nil, detail: String = "") async {
         if !beginFinish() { return }
+        stopMicrophone()
         try? await stream?.stopCapture()
         queue.sync {}
         queue.sync { closeSegment(reason: error == nil ? "stop" : "stop-error") }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in segGroup.notify(queue: .global()) { c.resume() } }
         let (f, m, r) = counts()
+        let aCount = audioCount()
         if error == nil && f == 0 { emit(["event": "error", "reason": "no-frames", "detail": "stopped before any frame was written", "frames": 0]); exit(1) }
         if let e = error { emit(["event": "error", "reason": e, "detail": detail, "frames": f]); exit(1) }
-        emit(["event": "stopped", "segments": segIndex, "segmentFailures": segmentFailures, "droppedBusy": droppedBusy, "droppedOrder": droppedOrder, "frames": f, "maskedFrames": m, "maskRev": r, "out": outURL.path]); exit(0)
+        emit(["event": "stopped", "segments": segIndex, "segmentFailures": segmentFailures, "droppedBusy": droppedBusy, "droppedOrder": droppedOrder, "frames": f, "maskedFrames": m, "maskRev": r, "audioSamples": aCount, "droppedAudioBusy": droppedAudioBusy, "droppedAudioOrder": droppedAudioOrder, "droppedAudioEarly": droppedAudioEarly, "mic": ["enabled": micEnabled, "active": micActive, "reason": micReason], "out": outURL.path]); exit(0)
     }
 }
 
-let rec = Recorder(pid: pidArg, out: URL(fileURLWithPath: outPath), fps: fps, scale: scale)
+let rec = Recorder(pid: pidArg, out: URL(fileURLWithPath: outPath), fps: fps, scale: scale, micEnabled: micEnabled)
 setbuf(stdout, nil)
 var signalSources: [DispatchSourceSignal] = []
 for sig in [SIGINT, SIGTERM] {
