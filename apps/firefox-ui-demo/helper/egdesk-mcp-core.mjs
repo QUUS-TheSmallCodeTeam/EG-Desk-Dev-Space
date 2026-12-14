@@ -63,6 +63,15 @@ export function isSingleToolMcpEnabled(env = process.env) { // 임시 이름
   )
 }
 
+// 임시 이름: 기존 도구 응답 가림 플래그(기본 꺼짐, 대표님 승인 전). 켜면 기존 도구(egdesk_canvas_context·desk_inspect·카드 목록/읽기)의 응답에도
+// 지침과 같은 규칙(로그인·사설 카드 제목·host 비움, 비밀·개인정보 형식 가림, 다른 방 카드 제외)을 적용한다. 꺼짐이면 응답은 지금과 바이트 단위로 같다.
+export const EGDESK_LEGACY_TOOL_REDACT_FLAG = 'EGDESK_LEGACY_TOOL_REDACT' // 임시 이름
+export function isLegacyToolRedactEnabled(env = process.env) { // 임시 이름
+  return ['on', '1', 'true', 'yes', 'enabled'].includes(
+    String(env?.[EGDESK_LEGACY_TOOL_REDACT_FLAG] ?? '').trim().toLowerCase(),
+  )
+}
+
 export const EGDESK_UNIFIED_MCP_SERVER_NAME = 'egdesk' // 임시 이름
 export const EGDESK_UNIFIED_MCP_SERVER_VERSION = '1.0.0' // 임시 이름
 export const EGDESK_UNIFIED_MCP_TOOL_NAME = 'egdesk' // 임시 이름
@@ -974,6 +983,20 @@ async function fetchBridgeJson({
   return { ok: true, status: response.status, data }
 }
 
+// 가림(opaque) 카드 id 를 출처별 카드 목록에서 모은다. 지침 컨텍스트(summarizeBridgeContext)와 기존 도구 응답 가림(EGDESK_LEGACY_TOOL_REDACT)이 같이 쓴다.
+function collectOpaqueCardIds({ inspectCards = null, screenWindows = null, briefCards = null, deskCards = null } = {}) {
+  const ids = new Set()
+  const note = (rawId, raw, kind) => {
+    const id = sanitizeText(String(rawId || ''), 160)
+    if (id && isOpaqueCardEntry(raw, kind)) ids.add(id)
+  }
+  for (const c of Array.isArray(inspectCards) ? inspectCards : []) if (plainObject(c)) note(c.id ?? c.cardId, c, c.kind || c.type)
+  for (const w of Array.isArray(screenWindows) ? screenWindows : []) if (plainObject(w)) note(w.id, w, w.kind)
+  for (const c of Array.isArray(briefCards) ? briefCards : []) if (plainObject(c)) note(c.cardId ?? c.id, c, c.kind || c.type)
+  for (const c of Array.isArray(deskCards) ? deskCards : []) if (plainObject(c)) note(c.id, c, c.type || c.kind)
+  return ids
+}
+
 // 임시 이름: 지침 컨텍스트의 "방 범위" 단일 판정(R2-B1). 지침에 싣는 카드 목록·선택 카드에서, 다른 보드 소속이 확인된 카드는 뺀다.
 // 데스크 상태(/v1/desk/current)는 모든 보드의 카드를 담는다. 보드 식별 규칙은 Antigravity 카드 읽기 도구와 같다
 // (resolveCardBoardIdentifiers: 카드 자신의 boardId·board·sourceRef·projection 소속). 소속 표시가 아예 없는 카드는 어느 보드의
@@ -1031,6 +1054,146 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
       return reportVerdict !== 'no'
     },
   }
+}
+
+// 임시 이름: 기존 도구 응답 가림(EGDESK_LEGACY_TOOL_REDACT). 지침이 쓰는 판정을 그대로 쓴다: 가림 판정 isOpaqueCardEntry·sanitizePublicCardHost,
+// 글자 가림 sanitizeGuidanceText, 방 범위 createGuidanceRoomScope. 새 판정 규칙은 만들지 않는다.
+// 대상 action: 카드 목록을 그대로 내보내는 기존 읽기 도구. 방 범위는 보드 표시(board)를 함께 내는 desk/brief 응답에만 적용한다
+// (카드 읽기 도구는 대화의 방 범위를 이미 스스로 적용한다).
+export const EGDESK_LEGACY_TOOL_REDACT_ACTIONS = Object.freeze(['desk_inspect', 'egdesk_canvas_context', 'egdesk_list_cards', 'egdesk_read_card']) // 임시 이름
+const LEGACY_ROOM_SCOPED_ACTIONS = new Set(['desk_inspect', 'egdesk_canvas_context'])
+const LEGACY_CARD_LIST_KEYS = Object.freeze(['cards', 'windows', 'visibleCards', 'selectedCards'])
+const LEGACY_CARD_URL_KEYS = Object.freeze(['host', 'url', 'uri', 'path', 'lastObservedUrl'])
+
+// 지침과 같은 글자 가림. 기존 응답의 글자를 지침 길이(140자)로 자르지는 않는다.
+const redactLegacyText = text => (typeof text === 'string' && text ? sanitizeGuidanceText(text, text.length + 256) : text)
+
+export function redactLegacyToolPayload(payload, { deskState = null, screenSnapshot = null, roomScoped = false } = {}) { // 임시 이름
+  if (!plainObject(payload)) return payload
+  const state = plainObject(deskState) ? deskState : null
+  // 가림 판정은 출처를 합친다(지침과 같은 함수): 데스크 상태·화면 스냅샷에 로그인·사설 표시가 있으면 응답에 그 표시가 없어도 가린다.
+  const opaqueCardIds = collectOpaqueCardIds({ screenWindows: screenSnapshot?.windows, deskCards: state?.cards })
+
+  let roomScope = null
+  let reportVerdict = 'unknown'
+  if (roomScoped) {
+    const rawBoard = plainObject(payload.board)
+      ? payload.board
+      : (typeof payload.board === 'string' && payload.board.trim() ? { id: null, title: payload.board } : null)
+    roomScope = createGuidanceRoomScope({ rawBoard, deskState: state })
+    reportVerdict = roomScope.reportVerdict(payload.board)
+  }
+
+  const redactCard = (entry, { scoped }) => {
+    if (!plainObject(entry)) return entry
+    const rawId = entry.cardId ?? entry.id
+    const cardId = typeof rawId === 'string' ? rawId : (rawId == null ? '' : String(rawId))
+    if (scoped && roomScope && !roomScope.admits(entry, { cardId, reportVerdict })) return null
+    const kind = entry.kind || entry.type || ''
+    const policy = extractCardSecurityPolicy(entry)
+    let opaque = entry.opaque === true || opaqueCardIds.has(sanitizeText(cardId, 160)) || isOpaqueCardEntry(entry, kind)
+    let safeHost = null
+    if (!opaque && typeof entry.host === 'string' && entry.host.trim()) {
+      const checked = sanitizePublicCardHost(entry.host, policy)
+      if (checked.opaque) opaque = true
+      else safeHost = checked.host
+    }
+    const out = { ...entry }
+    if (opaque) {
+      if (Object.hasOwn(out, 'title')) out.title = ''
+      for (const key of LEGACY_CARD_URL_KEYS) if (Object.hasOwn(out, key)) out[key] = null
+      if (Object.hasOwn(out, 'visibleText')) out.visibleText = []
+      out.opaque = true
+      return out
+    }
+    if (typeof out.title === 'string') out.title = redactLegacyText(out.title)
+    if (typeof entry.host === 'string') out.host = safeHost
+    for (const key of ['url', 'uri', 'path', 'lastObservedUrl']) if (typeof out[key] === 'string') out[key] = redactLegacyText(out[key])
+    if (Array.isArray(out.visibleText)) out.visibleText = out.visibleText.map(line => redactLegacyText(line))
+    else if (typeof out.visibleText === 'string') out.visibleText = redactLegacyText(out.visibleText)
+    return out
+  }
+
+  const next = { ...payload }
+  const droppedIds = new Set()
+  for (const key of LEGACY_CARD_LIST_KEYS) {
+    if (!Array.isArray(payload[key])) continue
+    const kept = []
+    for (const entry of payload[key]) {
+      const redacted = redactCard(entry, { scoped: true })
+      if (redacted === null) {
+        const id = entry?.cardId ?? entry?.id
+        if (typeof id === 'string') droppedIds.add(id)
+        continue
+      }
+      kept.push(redacted)
+    }
+    next[key] = kept
+    if (key === 'cards' && Number.isSafeInteger(payload.count) && payload.count === payload.cards.length) next.count = kept.length
+  }
+  // 카드 하나를 읽은 응답(카드 읽기 도구)은 그 카드 자신에 같은 가림을 적용한다(방 범위는 읽기 도구가 이미 판정).
+  if ((typeof payload.cardId === 'string' || typeof payload.id === 'string') && (Object.hasOwn(payload, 'title') || Object.hasOwn(payload, 'visibleText'))) {
+    Object.assign(next, redactCard(next, { scoped: false }))
+  }
+  if (plainObject(payload.board) && typeof payload.board.title === 'string') {
+    next.board = { ...payload.board, title: redactLegacyText(payload.board.title) }
+  }
+  if (droppedIds.size > 0) {
+    for (const key of ['selectedCardIds', 'focusedCardIds']) {
+      if (Array.isArray(payload[key])) next[key] = payload[key].filter(id => !droppedIds.has(id))
+    }
+    for (const key of ['selectedCardId', 'activeCardId', 'focusedCardId']) {
+      if (typeof payload[key] === 'string' && droppedIds.has(payload[key])) next[key] = null
+    }
+  }
+  return next
+}
+
+// 임시 이름: MCP 도구 결과({ content:[{type:'text', text}] })의 JSON 본문에 redactLegacyToolPayload 를 적용한다. 본문 형식(들여쓰기 유무)은 원래대로 둔다.
+export function redactLegacyToolResult(result, options = {}) { // 임시 이름
+  const first = result?.content?.[0]
+  if (!plainObject(result) || !Array.isArray(result.content) || first?.type !== 'text' || typeof first.text !== 'string') return result
+  let payload
+  try { payload = JSON.parse(first.text) } catch { return result }
+  if (!plainObject(payload)) return result
+  const redacted = redactLegacyToolPayload(payload, options)
+  const text = first.text.startsWith('{\n') ? JSON.stringify(redacted, null, 2) : JSON.stringify(redacted)
+  return { ...result, content: [{ ...first, text }, ...result.content.slice(1)] }
+}
+
+// 임시 이름: 기존 서버(단일 도구 라우팅·옛 brief/desk stdio)가 함께 쓰는 가림 단계. desk/brief 응답은 데스크 상태와 화면 스냅샷을 브리지에서 다시 읽어
+// 지침과 같은 출처로 판정한다. 읽지 못하면 응답에 든 표시와 보드만으로 판정한다(카드를 모두 빼지는 않는다).
+export function createLegacyToolRedactor({ // 임시 이름
+  origin,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxResponseBytes = EGDESK_MCP_MAX_RESPONSE_BYTES,
+} = {}) {
+  async function readSources(signal) {
+    const [deskCurrentRes, screenRes] = await Promise.all([
+      fetchBridgeJson({ origin, pathname: '/v1/desk/current', fetchImpl, timeoutMs, maxResponseBytes, signal }),
+      fetchBridgeJson({ origin, pathname: '/v1/screen/snapshot', fetchImpl, timeoutMs, maxResponseBytes, signal }),
+    ])
+    return {
+      deskState: deskCurrentRes.ok && plainObject(deskCurrentRes.data?.state) ? deskCurrentRes.data.state : null,
+      screenSnapshot: screenRes.ok && plainObject(screenRes.data?.snapshot) ? screenRes.data.snapshot : null,
+    }
+  }
+  async function redactResult(toolName, result, { signal = null, deskState = undefined, screenSnapshot = undefined } = {}) {
+    if (!EGDESK_LEGACY_TOOL_REDACT_ACTIONS.includes(toolName)) return result
+    const sources = deskState === undefined && screenSnapshot === undefined
+      ? await readSources(signal)
+      : { deskState: deskState ?? null, screenSnapshot: screenSnapshot ?? null }
+    return redactLegacyToolResult(result, { ...sources, roomScoped: LEGACY_ROOM_SCOPED_ACTIONS.has(toolName) })
+  }
+  // stdio 서버용: tools/call 응답만 가린다(다른 메서드·오류 응답은 그대로).
+  async function redactReply(message, reply, { signal = null } = {}) {
+    if (!plainObject(message) || message.method !== 'tools/call' || !plainObject(reply) || !plainObject(reply.result)) return reply
+    const toolName = typeof message.params?.name === 'string' ? message.params.name : ''
+    if (!EGDESK_LEGACY_TOOL_REDACT_ACTIONS.includes(toolName)) return reply
+    return { ...reply, result: await redactResult(toolName, reply.result, { signal }) }
+  }
+  return { redactResult, redactReply }
 }
 
 function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes }) {
@@ -1140,15 +1303,12 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   }
 
   // 가림 판정은 범위와 무관하게 모든 출처에서 합친다: 한 출처에만 사설·로그인 표시가 있어도 같은 카드는 어느 출처로 들어와도 가린다.
-  const opaqueCardIds = new Set()
-  const noteOpaque = (rawId, raw, kind) => {
-    const id = sanitizeText(String(rawId || ''), 160)
-    if (id && isOpaqueCardEntry(raw, kind)) opaqueCardIds.add(id)
-  }
-  for (const c of Array.isArray(inspectData?.cards) ? inspectData.cards : []) if (plainObject(c)) noteOpaque(c.id ?? c.cardId, c, c.kind || c.type)
-  for (const w of Array.isArray(screenSnap?.windows) ? screenSnap.windows : []) if (plainObject(w)) noteOpaque(w.id, w, w.kind)
-  for (const c of Array.isArray(briefCtxData?.cards) ? briefCtxData.cards : []) if (plainObject(c)) noteOpaque(c.cardId ?? c.id, c, c.kind || c.type)
-  for (const c of Array.isArray(deskState?.cards) ? deskState.cards : []) if (plainObject(c)) noteOpaque(c.id, c, c.type || c.kind)
+  const opaqueCardIds = collectOpaqueCardIds({
+    inspectCards: inspectData?.cards,
+    screenWindows: screenSnap?.windows,
+    briefCards: briefCtxData?.cards,
+    deskCards: deskState?.cards,
+  })
 
   // 모든 카드 출처는 방 범위(지금 보드)를 거친다: 다른 보드 소속이 확인된 카드는 싣지 않는다.
   const inspectVerdict = roomScope.reportVerdict(inspectData?.board)
@@ -1391,6 +1551,10 @@ export function createEgdeskMcpServer({ // 임시 이름
       ? maxResponseBytes
       : EGDESK_MCP_MAX_RESPONSE_BYTES
   const useCustomActions = Array.isArray(customActions)
+  // 임시 이름: EGDESK_LEGACY_TOOL_REDACT(기본 꺼짐). 꺼짐이면 null 이고 action 응답은 기존 핸들러 응답 그대로다.
+  const legacyRedactor = isLegacyToolRedactEnabled(env)
+    ? createLegacyToolRedactor({ origin, fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes })
+    : null
 
   // Delegate directly to existing MCP servers (no duplicated handler logic).
   const briefServer = useCustomActions
@@ -1859,17 +2023,28 @@ export function createEgdeskMcpServer({ // 임시 이름
     if (useCustomActions) {
       const exec = customExecutorByName.get(actionName)
       const res = await exec(actionArgs, { signal, sessionId, callContext })
+      if (legacyRedactor) {
+        // 엔진 경로의 카드 읽기 도구는 방 범위·가림을 스스로 적용한다: 브리지를 다시 읽지 않고 응답 안의 표시로만 같은 규칙을 적용한다.
+        return legacyRedactor.redactResult(actionName, enrichErrorWithSchema(res, actionEntry), { signal, deskState: null, screenSnapshot: null })
+      }
       return enrichErrorWithSchema(res, actionEntry)
     }
     if (actionEntry.group === 'desk') {
       const res = await deskServer.callTool(actionName, actionArgs)
+      if (legacyRedactor) return legacyRedactor.redactResult(actionName, enrichErrorWithSchema(res, actionEntry), { signal })
       return enrichErrorWithSchema(res, actionEntry)
     }
     if (actionEntry.group === 'brief') {
       const res = await briefServer.callTool(actionName, actionArgs, { signal })
+      if (legacyRedactor) return legacyRedactor.redactResult(actionName, enrichErrorWithSchema(res, actionEntry), { signal })
       return enrichErrorWithSchema(res, actionEntry)
     }
     if (actionEntry.group === 'card') {
+      if (legacyRedactor) {
+        // 카드 읽기 직전에 다시 읽은 데스크 상태·화면 스냅샷으로 판정한다(같은 출처, 추가 요청 없음).
+        const res = await callCardAction(actionName, actionArgs, actionEntry, { signal })
+        return legacyRedactor.redactResult(actionName, res, { signal, deskState: bridgeDeskCurrent?.state ?? null, screenSnapshot: bridgeScreenSnapshot ?? null })
+      }
       return callCardAction(actionName, actionArgs, actionEntry, { signal })
     }
 

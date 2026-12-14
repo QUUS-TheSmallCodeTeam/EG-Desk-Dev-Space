@@ -9,6 +9,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { attachStdioMcpBridge, MAX_LINE_BYTES } from './antigravity-card-mcp-stdio.mjs'
 import { createDeskMcpServer } from './egdesk-desk-mcp-core.mjs'
+import { createLegacyToolRedactor, isLegacyToolRedactEnabled } from './egdesk-mcp-core.mjs'
 
 export function startDeskStdioMcp({
   input = process.stdin,
@@ -25,12 +26,18 @@ export function startDeskStdioMcp({
     env,
     fetchImpl,
   })
+  // 임시 이름: EGDESK_LEGACY_TOOL_REDACT(기본 꺼짐). 꺼짐이면 forward 는 기존과 같다.
+  const legacyRedactor = isLegacyToolRedactEnabled(env)
+    ? createLegacyToolRedactor({ origin: server.baseUrl, fetchImpl })
+    : null
   const bridge = attachStdioMcpBridge({
     input,
     output,
     maxLineBytes,
     abortOnEof: false,
-    forward: (message, opts) => server.handleMessage(message, opts),
+    forward: legacyRedactor
+      ? async (message, opts) => legacyRedactor.redactReply(message, await server.handleMessage(message, opts), opts)
+      : (message, opts) => server.handleMessage(message, opts),
   })
   return { server, bridge }
 }
