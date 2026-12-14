@@ -900,15 +900,17 @@ test('13. side-dock inactive wheel flag (egdesk.sideDockWheel, default off): whe
   // flag OFF pans canvas; flag ON drives browser scroll without panning (and respects lease, unified off, ctrl/meta, no double-fire).
   {
     const browserHandlerText = handlers.find(h => h.kind === 'egd-browser-card').text;
-    const runCapture = ({ sdOn = true, pref = '', leased = false, mods = {}, deltaY = 120, deltaMode = 0, onCaptureTarget = true }) => {
+    const runCapture = ({ sdOn = true, pref = '', leased = false, mods = {}, deltaY = 120, deltaMode = 0, onCaptureTarget = true, splitPane = false /* 임시 이름 (R7FIX) */ }) => {
       const card = M.buildCard('egd-browser-card', 'b1');
-      card.root.classList.add('egd-side-dock-card');
+      if (!splitPane) card.root.classList.add('egd-side-dock-card');
       if (leased) card.root.dataset.egdCardLease = 'agent';
       const driven = [];
       const { handler, calls } = M.makeCardHandler(browserHandlerText, {
         core, pref, sideDockWheelPref: sdOn ? 'on' : '',
         card: card.root, body: card.body, wrap: card.wrap, page: card.page, bodyCapture: card.capture,
-        state: { activeEntityId: 'other', cardFullscreen: null },
+        state: splitPane
+          ? { activeEntityId: 'p1', cardFullscreen: { cardId: 'p1', mode: 'focus', split: { cardId: 'b1' } } }
+          : { activeEntityId: 'other', cardFullscreen: null },
         env: { driveBrowserCardScroll: (c, payload) => driven.push({ cardId: c.id, ...payload }) },
       });
       const ev = M.wheelEvent(card.capture, mods);
@@ -946,6 +948,18 @@ test('13. side-dock inactive wheel flag (egdesk.sideDockWheel, default off): whe
     assert.equal(onCtrl.calls.pan, 0, 'ctrl+wheel defers to document zoom');
     assert.equal(onCtrl.driven.length, 0);
     assert.equal(Boolean(onCtrl.ev.defaultPrevented), false);
+
+    // R7FIX(R7-M1): 집중 보기 2분할의 보조 칸(비활성 Browser) 방패 위 휠.
+    // 플래그 꺼짐은 SIDEDOCKWHEEL 이전과 같아야 한다: 팬 없음, 전달 없음, preventDefault 없음.
+    const splitOff = runCapture({ sdOn: false, splitPane: true });
+    assert.equal(splitOff.calls.pan, 0, 'flag off: 2-split secondary inactive Browser pane over bodyCapture does not pan the canvas');
+    assert.equal(splitOff.driven.length, 0, 'flag off: 2-split secondary inactive Browser pane over bodyCapture does not drive browser scroll (pre-SIDEDOCKWHEEL parity)');
+    assert.equal(Boolean(splitOff.ev.defaultPrevented), false, 'flag off: 2-split secondary pane wheel is not prevented (pre-SIDEDOCKWHEEL parity)');
+    // 플래그 켬은 지금 동작 유지: 방패 위 휠을 그 칸의 페이지 스크롤로 전달.
+    const splitOn = runCapture({ sdOn: true, splitPane: true });
+    assert.equal(splitOn.calls.pan, 0, 'flag on: 2-split secondary pane over bodyCapture does not pan the canvas');
+    assert.deepEqual(splitOn.driven, [{ cardId: 'b1', mode: 'by', value: 120 }], 'flag on: 2-split secondary inactive Browser pane forwards the wheel to its page scroll');
+    assert.equal(splitOn.ev.defaultPrevented, true, 'flag on: 2-split secondary pane wheel is prevented after forwarding');
   }
 
   // 13f. Terminal iframe wheel & Browser page wheel lock (D3 all-frames) in Side-Dock with flag ON.
