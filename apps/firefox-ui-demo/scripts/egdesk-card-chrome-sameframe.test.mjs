@@ -11,9 +11,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
 
 import * as CardChromeLayer from '../overlay/resources/EGDeskCardChromeLayer.sys.mjs';
 import * as ChromeOverlays from '../overlay/resources/EGDeskCardChromeOverlays.sys.mjs';
+import * as CameraFocus from '../overlay/resources/EGDeskCameraFocus.sys.mjs';
+import * as FocusStage from '../overlay/resources/EGDeskFocusStage.sys.mjs';
+import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import * as FirstRun from '../overlay/resources/EGDeskFirstRun.sys.mjs';
 import { createDeskCardScrollRailController } from '../overlay/resources/EGDeskCardScrollRail.sys.mjs';
 import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
@@ -29,6 +34,61 @@ const toDataUrl = (src) => `data:text/javascript;base64,${Buffer.from(src, 'utf8
 const chromeLayerDataUrl = toDataUrl(chromeLayerSrc);
 const chromeOverlaysDataUrl = toDataUrl(chromeOverlaysSrc);
 const scrollRailDataUrl = toDataUrl(scrollRailSrc);
+
+// 임시 이름 (Lane TESTREAL): bundle real .sys.mjs ES modules (resolving relative ./ imports) into data: URLs for Headless Gecko real-path execution.
+function bundleResourceDataUrl(relPath, cache = new Map()) {
+  const absPath = path.resolve(appDir, relPath);
+  if (cache.has(absPath)) return cache.get(absPath);
+  const dir = path.dirname(absPath);
+  let src = readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+  src = src.replace(/(from\s+['"])(\.\/[^'"]+)(['"])/g, (_, pre, spec, post) => {
+    const childAbs = path.resolve(dir, spec);
+    const childRel = path.relative(appDir, childAbs);
+    const childUrl = bundleResourceDataUrl(childRel, cache);
+    return `${pre}${childUrl}${post}`;
+  });
+  const url = toDataUrl(src);
+  cache.set(absPath, url);
+  return url;
+}
+
+function extractSurfaceFunction(src, name) {
+  const re = new RegExp(`^ {2,4}function ${name}\\(`, 'm');
+  const m = re.exec(src);
+  assert.ok(m, `expected function ${name} in eg-desk-surface.uc.js`);
+  const start = m.index;
+  let depth = 0;
+  let i = src.indexOf('{', src.indexOf(')', start));
+  assert.ok(i > start, `expected opening brace for ${name}`);
+  for (; i < src.length; i += 1) {
+    if (src[i] === '{') depth += 1;
+    else if (src[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error(`unclosed function ${name}`);
+}
+
+function extractConstArrow(src, name) {
+  const marker = `    const ${name} = (`;
+  const start = src.indexOf(marker);
+  assert.ok(start >= 0, `expected const ${name} in eg-desk-surface.uc.js`);
+  let depth = 0;
+  let i = src.indexOf('{', src.indexOf('=>', start));
+  assert.ok(i > start, `expected opening brace for ${name}`);
+  for (; i < src.length; i += 1) {
+    if (src[i] === '{') depth += 1;
+    else if (src[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        const end = src[i + 1] === ';' ? i + 2 : i + 1;
+        return src.slice(start, end);
+      }
+    }
+  }
+  throw new Error(`unclosed const ${name}`);
+}
 
 function createInstrumentedDom({ viewportWidth = 1280, viewportHeight = 720 } = {}) {
   const byId = new Map();
@@ -101,6 +161,15 @@ function createInstrumentedDom({ viewportWidth = 1280, viewportHeight = 720 } = 
               target[k] = String(v);
             };
           }
+          if (prop === 'removeProperty') {
+            return (k) => {
+              markWrite();
+              delete target[k];
+            };
+          }
+          if (prop === 'getPropertyValue') {
+            return (k) => target[k] || '';
+          }
           return target[prop];
         },
       });
@@ -119,6 +188,13 @@ function createInstrumentedDom({ viewportWidth = 1280, viewportHeight = 720 } = 
         add(...cs) { markWrite(); for (const c of cs) if (c) self._classes.add(c); },
         remove(...cs) { markWrite(); for (const c of cs) self._classes.delete(c); },
         contains(c) { return self._classes.has(c); },
+        toggle(c, force) {
+          markWrite();
+          const on = force === undefined ? !self._classes.has(c) : Boolean(force);
+          if (on) self._classes.add(c);
+          else self._classes.delete(c);
+          return on;
+        },
       };
     }
     get hidden() { return this._hidden; }
@@ -537,7 +613,7 @@ test('1. syncCameraNow updates bar, ring, quickbar, and scroll rail in the same 
   chromeLayer.destroy();
 });
 
-test('2. Surface apply() runs syncCameraNow synchronously after renderSemanticProjections', () => {
+test('2. Surface apply() runs syncCameraNow synchronously after renderSemanticProjections', async () => {
   const applyStart = surfaceJs.indexOf('    function apply() {');
   assert.ok(applyStart > 0, 'apply() exists in eg-desk-surface.uc.js');
   const applyEnd = surfaceJs.indexOf('    let frame = 0;', applyStart);
@@ -547,6 +623,260 @@ test('2. Surface apply() runs syncCameraNow synchronously after renderSemanticPr
   const syncIdx = applyBody.indexOf('state.cardChromeLayer?.syncCameraNow');
   assert.ok(renderIdx > 0, 'apply() calls renderSemanticProjections');
   assert.ok(syncIdx > renderIdx, 'apply() invokes syncCameraNow after renderSemanticProjections in the same frame');
+
+  // 임시 이름 (Lane TESTREAL, R6 L7): Real-path runtime proof (runs without Gecko) executing actual
+  // eg-desk-surface.uc.js apply() and enterCardFocusView()/enterCardFullscreen()/exitCardFullscreen()
+  // wired to real CardChromeLayer, ChromeOverlays, and ScrollRail controllers.
+  const env = createInstrumentedDom();
+  const { doc, win, viewport, layer, activeObservers } = env;
+  let simNow = 1000;
+  win.performance = { now: () => simNow };
+  win.matchMedia = () => ({ matches: false });
+
+  const state = {
+    pan: { x: 40, y: 80 },
+    panTarget: { x: 40, y: 80 },
+    zoom: 1,
+    zoomTarget: 1,
+    activeEntityId: 'card-0',
+    cardFullscreen: null,
+    cardFocusIntent: null,
+    surface: { initialBrowserFocus: false, browserCardId: null },
+    cardChromeLayer: null,
+    cardChromeOverlays: null,
+    cardScrollRail: null,
+    renderSemanticProjections: null,
+    setCanvasViewportTarget: null,
+  };
+  const liveCamera = { get pan() { return state.pan; }, get zoom() { return state.zoom; } };
+
+  layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
+  const cards = [];
+  for (let i = 0; i < 4; i += 1) {
+    const c = makeCard(doc, liveCamera, {
+      id: `card-${i}`,
+      left: 80 + i * 400,
+      top: 120,
+      width: 360,
+      height: 300,
+      active: i === 0,
+      title: `실경로 카드 #${i}`,
+    });
+    layer.appendChild(c.card);
+    cards.push(c.card);
+  }
+  const chatCard = cards[0];
+
+  let overlays = null;
+  const railCtrl = createDeskCardScrollRailController({
+    document: doc, window: win, layer, state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (card) => overlays?.computeRailGeometry?.(card) || null,
+  });
+  const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state,
+    getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+    isLookOn: () => CardChromeLayer.isCardChromeLookOn(doc),
+    initialEnabled: true,
+  });
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win, document: doc, viewport, layer,
+    chromeLayerHost: chromeLayer.host,
+    state,
+    getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+    onRailHostChange: () => { railCtrl.syncGeometry(); },
+    onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+    initialEnabled: true,
+  });
+  overlays.setFrameCoordinator?.(chromeLayer);
+  chromeLayer.setSyncPartner?.(overlays);
+  state.cardChromeLayer = chromeLayer;
+  state.cardChromeOverlays = overlays;
+  state.cardScrollRail = railCtrl;
+
+  // Instrument call order without altering behavior: verifies renderSemanticProjections -> syncCameraNow
+  // and that layer.style.transform was already written by real apply() before syncCameraNow runs.
+  const orderTrace = [];
+  let transformSeenInSync = '';
+  state.renderSemanticProjections = () => { orderTrace.push('renderSemanticProjections'); };
+  const origSyncCameraNow = chromeLayer.syncCameraNow;
+  chromeLayer.syncCameraNow = (...args) => {
+    orderTrace.push('syncCameraNow');
+    transformSeenInSync = layer.style.transform;
+    return origSyncCameraNow(...args);
+  };
+
+  const zoomValue = doc.createElement('span');
+  const realSurface = compileFunction(
+    `
+      let cardZ = 40100;
+      let frame = 0;
+      let focusStageAnimator = null;
+      let cameraFocusZoomCapEnabled = true;
+      const ZOOM_MIN = 0.01;
+      const ZOOM_MAX = 4;
+      const scheduleAnimate = () => {
+        state.pan = { ...state.panTarget };
+        state.zoom = state.zoomTarget;
+        apply();
+      };
+      const prefersReducedMotion = () => focusReducedMotionNow();
+      ${extractSurfaceFunction(surfaceJs, 'cardChromeLayerOn')}
+      ${extractSurfaceFunction(surfaceJs, 'cameraFocusZoomOn')}
+      ${extractSurfaceFunction(surfaceJs, 'isCardFullscreen')}
+      ${extractSurfaceFunction(surfaceJs, 'getCardRect')}
+      ${extractSurfaceFunction(surfaceJs, 'applyCardRect')}
+      ${extractSurfaceFunction(surfaceJs, 'focusReducedMotionNow')}
+      ${extractSurfaceFunction(surfaceJs, 'ensureFocusStageAnimator')}
+      ${extractSurfaceFunction(surfaceJs, 'focusStageSyncFrame')}
+      ${extractSurfaceFunction(surfaceJs, 'focusStageCleanup')}
+      ${extractSurfaceFunction(surfaceJs, 'focusStageAnimateExit')}
+      ${extractSurfaceFunction(surfaceJs, 'syncCardFullscreenLayout')}
+      ${extractSurfaceFunction(surfaceJs, 'enterCardFullscreen')}
+      ${extractSurfaceFunction(surfaceJs, 'exitCardFullscreen')}
+      ${extractSurfaceFunction(surfaceJs, 'enterCardFocusView')}
+      ${extractSurfaceFunction(surfaceJs, 'exitFocusSplit')}
+      ${extractSurfaceFunction(surfaceJs, 'apply')}
+      ${extractConstArrow(surfaceJs, 'setCanvasViewportTarget')}
+      state.setCanvasViewportTarget = setCanvasViewportTarget;
+      return { apply, cameraFocusZoomOn, enterCardFocusView, enterCardFullscreen, exitCardFullscreen, syncCardFullscreenLayout, getAnimator: () => focusStageAnimator };
+    `,
+    [
+      'window', 'document', 'viewport', 'layer', 'zoomValue', 'state',
+      'FirstRun', 'SurfaceState', 'FocusStage', 'CameraFocus', 'designVirtualWatch',
+      'parsePxNumber', 'safeViewportRect', 'persistentEntityGeometry',
+      'setActiveEntity', 'setHudPresentationHidden', 'closeDeskMinimap',
+      'syncViewportAgendaRail', 'syncSideDockTriggers', 'restoreHudAfterCardFullscreen',
+      'toggleDeskMinimap', 'scheduleDeskSessionSave', 'sideDockInstance',
+      'syncAllBrowserCardWheelLocks', 'syncReturnButton', 'scheduleEdgeDots',
+      'refreshDeskMinimap', 'scheduleViewportBoardSync',
+    ],
+  )(
+    win, doc, viewport, layer, zoomValue, state,
+    FirstRun, SurfaceState, FocusStage, CameraFocus,
+    { isOn: () => doc.documentElement.classList.contains('egd-design-virtual') },
+    (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
+    (opts = {}) => {
+      const m = Number.isFinite(opts.margin) ? opts.margin : 24;
+      if (m === 0) return { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+      return { left: m, top: 52 + m, right: 1280 - m, bottom: 720 - 58 - m, width: 1280 - m * 2, height: 720 - 110 - m * 2 };
+    },
+    (c) => ({ x: Number.parseFloat(c.style.left) || 0, y: Number.parseFloat(c.style.top) || 0, width: Number.parseFloat(c.style.width) || 360, height: Number.parseFloat(c.style.height) || 300 }),
+    (c) => { state.activeEntityId = c?.id || null; }, () => {}, () => {},
+    () => {}, () => {}, () => {}, () => {}, () => {}, null,
+    () => {}, () => {}, () => {}, () => {}, () => {},
+  );
+
+  win.flushRaf();
+  await railCtrl.syncImmediate();
+  chromeLayer.syncNow();
+  assert.equal(chromeLayer.getEntryCount(), 4);
+  assert.equal(overlays.quickbar.hidden, false);
+  assert.equal(railCtrl.element.dataset.visible, '1');
+
+  // 2a. Pan & zoom through REAL surface apply() (zero manual layer.style.transform or direct syncCameraNow calls).
+  for (const pose of [
+    { pan: { x: 115, y: 145 }, zoom: 1.0 },
+    { pan: { x: -35, y: 65 }, zoom: 1.45 },
+    { pan: { x: 210, y: 175 }, zoom: 0.55 },
+    { pan: { x: 60, y: 110 }, zoom: 1.75 },
+  ]) {
+    orderTrace.length = 0;
+    transformSeenInSync = '';
+    env.resetCounters();
+    state.pan.x = pose.pan.x;
+    state.pan.y = pose.pan.y;
+    state.zoom = pose.zoom;
+    realSurface.apply();
+
+    for (const obs of activeObservers) {
+      if (obs._targets.some(t => t.target === layer)) {
+        obs.trigger([{ type: 'attributes', attributeName: 'style', target: layer }]);
+      }
+    }
+
+    assert.deepEqual(orderTrace, ['renderSemanticProjections', 'syncCameraNow'], `zoom ${pose.zoom}: real apply() called renderSemanticProjections strictly before syncCameraNow`);
+    assert.equal(transformSeenInSync, `translate(${pose.pan.x}px, ${pose.pan.y}px) scale(${pose.zoom})`, `zoom ${pose.zoom}: layer.style.transform written before syncCameraNow`);
+    assert.equal(win.pendingRafCount(), 0, `zoom ${pose.zoom}: real apply() + style MutationObserver queues 0 redundant rAFs`);
+    assert.equal(env.getForcedLayouts(), 0, `zoom ${pose.zoom}: real apply() incurs 0 forced layouts`);
+    assert.equal(env.getTotalGbcrCalls(), 0, `zoom ${pose.zoom}: real apply() performs 0 gBCR calls`);
+
+    const expLeft = Math.round((pose.pan.x + 80 * pose.zoom) * 10) / 10;
+    const expTop = Math.round((pose.pan.y + 120 * pose.zoom) * 10) / 10;
+    const expW = Math.round((360 * pose.zoom) * 10) / 10;
+    const expH = Math.round((300 * pose.zoom) * 10) / 10;
+    const item = chromeLayer.getItemForCard('card-0');
+    const ring = overlays.getRingForCard('card-0');
+    assert.equal(item.style.left, `${expLeft}px`);
+    assert.equal(item.style.top, `${expTop}px`);
+    assert.equal(item.style.width, `${expW}px`);
+    assert.equal(ring.style.left, `${expLeft}px`);
+    assert.equal(ring.style.top, `${expTop}px`);
+    assert.equal(ring.style.width, `${expW}px`);
+    assert.equal(ring.style.height, `${expH}px`);
+    const expRail = ChromeOverlays.computeScrollRailScreenGeometry(chatCard, { left: 0, top: 0, width: 1280, height: 720 }, { pan: pose.pan, zoom: pose.zoom }, {
+      screenRect: { left: pose.pan.x + 80 * pose.zoom, top: pose.pan.y + 120 * pose.zoom, right: pose.pan.x + 440 * pose.zoom, bottom: pose.pan.y + 420 * pose.zoom, width: 360 * pose.zoom, height: 300 * pose.zoom },
+    });
+    assert.equal(railCtrl.element.style.left, `${expRail.left}px`, `zoom ${pose.zoom}: scroll rail left matches real apply() immediately`);
+  }
+
+  // 2b. Real enterCardFocusView() -> enterCardFullscreen() -> focusStageSyncFrame() -> FocusStage animator -> setCanvasViewportTarget() -> real apply() -> exitCardFullscreen()!
+  const preFocusCamera = { pan: { ...state.pan }, zoom: state.zoom };
+  const origWinFlush = win.flushRaf;
+  const stepFocusFrames = ({ expectRing }) => {
+    let frames = 0;
+    while (win.pendingRafCount() > 0 && frames < 30) {
+      simNow += 45;
+      orderTrace.length = 0;
+      const ran = origWinFlush();
+      if (!ran) break;
+      if (!orderTrace.includes('syncCameraNow')) continue;
+      frames += 1;
+      const rIdx = orderTrace.indexOf('renderSemanticProjections');
+      const sIdx = orderTrace.indexOf('syncCameraNow');
+      assert.ok(rIdx >= 0 && sIdx > rIdx, `focus frame ${frames}: real apply() ran renderSemanticProjections before syncCameraNow`);
+      const expLeft = Math.round((state.pan.x + 80 * state.zoom) * 10) / 10;
+      const expTop = Math.round((state.pan.y + 120 * state.zoom) * 10) / 10;
+      const expW = Math.round((360 * state.zoom) * 10) / 10;
+      const expH = Math.round((300 * state.zoom) * 10) / 10;
+      const item = chromeLayer.getItemForCard('card-0');
+      const ring = overlays.getRingForCard('card-0');
+      assert.equal(item.style.left, `${expLeft}px`, `focus frame ${frames}: bar left matches camera synchronously`);
+      assert.equal(item.style.top, `${expTop}px`, `focus frame ${frames}: bar top matches camera synchronously`);
+      assert.equal(item.style.width, `${expW}px`, `focus frame ${frames}: bar width matches camera synchronously`);
+      if (expectRing) {
+        assert.ok(ring, `focus exit frame ${frames}: selection ring restored and present`);
+        assert.equal(ring.style.left, `${expLeft}px`, `focus exit frame ${frames}: ring left matches camera synchronously`);
+        assert.equal(ring.style.top, `${expTop}px`, `focus exit frame ${frames}: ring top matches camera synchronously`);
+        assert.equal(ring.style.width, `${expW}px`, `focus exit frame ${frames}: ring width matches camera synchronously`);
+        assert.equal(ring.style.height, `${expH}px`, `focus exit frame ${frames}: ring height matches camera synchronously`);
+      } else {
+        assert.equal(ring, null, `focus enter frame ${frames}: real ChromeOverlays suppresses ring on fullscreen/focused card`);
+      }
+    }
+    return frames;
+  };
+
+  assert.equal(realSurface.cameraFocusZoomOn(), true, 'real cameraFocusZoomOn reflects live virtual look');
+  assert.equal(realSurface.enterCardFocusView(chatCard), true, 'real enterCardFocusView succeeded');
+  assert.equal(state.cardFullscreen?.cardId, 'card-0');
+  assert.equal(state.cardFullscreen?.mode, 'focus');
+  assert.equal(chatCard.classList.contains('egd-card-fullscreen'), true);
+  assert.equal(doc.documentElement.classList.contains('egd-card-focus-active'), true);
+  assert.equal(railCtrl.element.dataset.visible, '0', 'real enterCardFullscreen hid scroll rail');
+  const enterFrames = stepFocusFrames({ expectRing: false });
+  assert.ok(enterFrames >= 3, `real focus enter animated across >=3 frames through apply() (got ${enterFrames})`);
+
+  assert.equal(realSurface.exitCardFullscreen(chatCard), true, 'real exitCardFullscreen succeeded');
+  assert.equal(state.cardFullscreen, null);
+  assert.equal(doc.documentElement.classList.contains('egd-card-focus-active'), false);
+  const exitFrames = stepFocusFrames({ expectRing: true });
+  assert.ok(exitFrames >= 3, `real focus exit animated across >=3 frames through apply() (got ${exitFrames})`);
+  assert.ok(Math.abs(state.pan.x - preFocusCamera.pan.x) < 1e-6 && Math.abs(state.pan.y - preFocusCamera.pan.y) < 1e-6 && Math.abs(state.zoom - preFocusCamera.zoom) < 1e-6, 'real exitCardFullscreen restored exact pre-focus camera');
+
+  railCtrl.dispose();
+  overlays.destroy();
+  chromeLayer.destroy();
 });
 
 test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar, and scroll rail on every camera-change frame across pan, zoom, and focus animations', async (t) => {
@@ -779,6 +1109,375 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
 
   // Negative control proves the harness genuinely catches 1-frame lag when rAF scheduling is used inside rAF
   assert.ok(maxOf(result.laggedZoom, 'barBottomErr') > 20, `negative control must detect 1-frame lag (got ${maxOf(result.laggedZoom, 'barBottomErr')})`);
+
+  // 임시 이름 (Lane TESTREAL, R6 L7): Real surface apply() + real enterCardFocusView()/enterCardFullscreen()/exitCardFullscreen()
+  // Headless Gecko proof (zero manual layer.style.transform writes, zero direct syncCameraNow calls, zero faked cardFullscreen state).
+  const realModUrls = {
+    chromeLayer: chromeLayerDataUrl,
+    chromeOverlays: chromeOverlaysDataUrl,
+    scrollRail: scrollRailDataUrl,
+    cameraFocus: bundleResourceDataUrl('overlay/resources/EGDeskCameraFocus.sys.mjs'),
+    focusStage: bundleResourceDataUrl('overlay/resources/EGDeskFocusStage.sys.mjs'),
+    surfaceState: bundleResourceDataUrl('overlay/resources/EGDeskSurfaceState.sys.mjs'),
+    firstRun: bundleResourceDataUrl('overlay/resources/EGDeskFirstRun.sys.mjs'),
+  };
+  const realSurfaceCode = [
+    extractSurfaceFunction(surfaceJs, 'cardChromeLayerOn'),
+    extractSurfaceFunction(surfaceJs, 'cameraFocusZoomOn'),
+    extractSurfaceFunction(surfaceJs, 'isCardFullscreen'),
+    extractSurfaceFunction(surfaceJs, 'getCardRect'),
+    extractSurfaceFunction(surfaceJs, 'applyCardRect'),
+    extractSurfaceFunction(surfaceJs, 'focusReducedMotionNow'),
+    extractSurfaceFunction(surfaceJs, 'ensureFocusStageAnimator'),
+    extractSurfaceFunction(surfaceJs, 'focusStageSyncFrame'),
+    extractSurfaceFunction(surfaceJs, 'focusStageCleanup'),
+    extractSurfaceFunction(surfaceJs, 'focusStageAnimateExit'),
+    extractSurfaceFunction(surfaceJs, 'syncCardFullscreenLayout'),
+    extractSurfaceFunction(surfaceJs, 'enterCardFullscreen'),
+    extractSurfaceFunction(surfaceJs, 'exitCardFullscreen'),
+    extractSurfaceFunction(surfaceJs, 'enterCardFocusView'),
+    extractSurfaceFunction(surfaceJs, 'exitFocusSplit'),
+    extractSurfaceFunction(surfaceJs, 'safeViewportRect'),
+    extractSurfaceFunction(surfaceJs, 'apply'),
+    extractConstArrow(surfaceJs, 'setCanvasViewportTarget'),
+  ].join('\n');
+
+  const realResult = await gecko.eval(`(async () => {
+    document.body.innerHTML = '';
+    document.body.style.margin = '0';
+    document.documentElement.className = 'egd-design-virtual';
+    delete document.documentElement.dataset.egdMotion;
+    document.documentElement.removeAttribute('data-egd-card-chrome-layer');
+
+    const urls = ${JSON.stringify(realModUrls)};
+    const [mod, overlaysMod, railMod, CameraFocus, FocusStage, SurfaceState, FirstRun] = await Promise.all([
+      import(urls.chromeLayer),
+      import(urls.chromeOverlays),
+      import(urls.scrollRail),
+      import(urls.cameraFocus),
+      import(urls.focusStage),
+      import(urls.surfaceState),
+      import(urls.firstRun),
+    ]);
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; width:0; height:0; transform-origin:0 0; transform:translate(50px, 110px) scale(1);';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    const makeRealCard = (id, title, left, top, width, height, active) => {
+      const card = document.createElement('div');
+      card.id = id;
+      card.className = 'egd-canvas-card egd-desk-window egd-chat-card' + (active ? ' egd-entity-active egd-entity-selected' : '');
+      card.style.cssText = 'position:absolute; left:' + left + 'px; top:' + top + 'px; width:' + width + 'px; height:' + height + 'px; z-index:' + (active ? 40020 : 40015) + '; background:Canvas;';
+      card.innerHTML =
+        '<div class="egd-chat-card-head"><div class="egd-chat-card-header" style="height:36px;">' +
+          '<span class="egd-card-dot egd-card-dot-max" aria-label="카드 최대화"></span>' +
+          '<span class="egd-card-dot egd-card-dot-close" aria-label="카드 닫기"></span>' +
+          '<span class="egd-chat-card-title">' + title + '</span>' +
+        '</div></div>' +
+        '<div class="egd-chat-card-body"><div class="egd-codex-messages" style="height:300px; overflow-y:auto;"><div style="height:1400px; min-height:1400px;">긴 내용</div></div></div>';
+      layer.appendChild(card);
+      return card;
+    };
+
+    const chatCard = makeRealCard('card-sf-real-chat', '실경로 채팅', 100, 100, 472, 480, true);
+    const browserCard = makeRealCard('card-sf-real-browser', '실경로 브라우저', 640, 100, 500, 480, false);
+
+    const state = {
+      pan: { x: 50, y: 110 },
+      panTarget: { x: 50, y: 110 },
+      zoom: 1,
+      zoomTarget: 1,
+      activeEntityId: 'card-sf-real-chat',
+      cardFullscreen: null,
+      cardFocusIntent: null,
+      surface: { initialBrowserFocus: false, browserCardId: null },
+      cardChromeLayer: null,
+      cardChromeOverlays: null,
+      cardScrollRail: null,
+      renderSemanticProjections: null,
+      setCanvasViewportTarget: null,
+    };
+
+    let overlays = null;
+    let rail = null;
+    const chromeLayer = mod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+      isLookOn: () => mod.isCardChromeLookOn(document),
+      initialEnabled: true,
+    });
+    overlays = overlaysMod.createCardChromeOverlaysController({
+      window, document, viewport, layer,
+      chromeLayerHost: chromeLayer.host,
+      state,
+      getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+      onRailHostChange: () => { rail?.syncGeometry?.(); rail?.sync?.(); },
+      onSyncGeometry: (geom) => { rail?.syncGeometry?.(geom); },
+      initialEnabled: true,
+      occlusionHelpers: {
+        computeChromeOcclusion: mod.computeChromeOcclusion,
+        collectChromeOccluders: mod.collectChromeOccluders,
+        outset: mod.CARD_CHROME_OCCLUSION_OUTSET_PX,
+        attr: mod.CARD_CHROME_OCCLUDED_ATTR,
+      },
+    });
+    rail = railMod.createDeskCardScrollRailController({
+      document, window, layer, state,
+      getChromeHost: () => overlays?.getRailHost?.() || null,
+      computeChromeGeometry: (c) => overlays?.computeRailGeometry?.(c) || null,
+      isLookOn: () => mod.isCardChromeLookOn(document),
+    });
+    overlays.setFrameCoordinator?.(chromeLayer);
+    chromeLayer.setSyncPartner?.(overlays);
+    state.cardChromeLayer = chromeLayer;
+    state.cardChromeOverlays = overlays;
+    state.cardScrollRail = rail;
+
+    const frameOrder = [];
+    state.renderSemanticProjections = () => { frameOrder.push('renderSemanticProjections'); };
+    const rawSyncCameraNow = chromeLayer.syncCameraNow;
+    chromeLayer.syncCameraNow = (...args) => {
+      frameOrder.push('syncCameraNow');
+      return rawSyncCameraNow(...args);
+    };
+
+    const zoomValue = document.createElement('span');
+    const buildSurface = new Function(
+      'window', 'document', 'viewport', 'layer', 'zoomValue', 'state',
+      'FirstRun', 'SurfaceState', 'FocusStage', 'CameraFocus', 'designVirtualWatch',
+      'parsePxNumber', 'persistentEntityGeometry',
+      'setActiveEntity', 'setHudPresentationHidden', 'closeDeskMinimap',
+      'syncViewportAgendaRail', 'syncSideDockTriggers', 'restoreHudAfterCardFullscreen',
+      'toggleDeskMinimap', 'scheduleDeskSessionSave', 'sideDockInstance',
+      'syncAllBrowserCardWheelLocks', 'syncReturnButton', 'scheduleEdgeDots',
+      'refreshDeskMinimap', 'scheduleViewportBoardSync',
+      \`
+        let cardZ = 40100;
+        let frame = 0;
+        let focusStageAnimator = null;
+        let cameraFocusZoomCapEnabled = true;
+        const ZOOM_MIN = 0.01;
+        const ZOOM_MAX = 4;
+        const scheduleAnimate = () => {
+          state.pan = { ...state.panTarget };
+          state.zoom = state.zoomTarget;
+          apply();
+        };
+        const prefersReducedMotion = () => focusReducedMotionNow();
+        ${realSurfaceCode.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')}
+        state.setCanvasViewportTarget = setCanvasViewportTarget;
+        return { apply, cameraFocusZoomOn, enterCardFocusView, enterCardFullscreen, exitCardFullscreen, syncCardFullscreenLayout, getAnimator: () => focusStageAnimator };
+      \`
+    );
+    const surfaceApi = buildSurface(
+      window, document, viewport, layer, zoomValue, state,
+      FirstRun, SurfaceState, FocusStage, CameraFocus,
+      { isOn: () => document.documentElement.classList.contains('egd-design-virtual') },
+      (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
+      (c) => ({ x: Number.parseFloat(c.style.left) || 0, y: Number.parseFloat(c.style.top) || 0, width: Number.parseFloat(c.style.width) || 472, height: Number.parseFloat(c.style.height) || 480 }),
+      (c) => { state.activeEntityId = c?.id || null; }, () => {}, () => {},
+      () => {}, () => {}, () => {}, () => {}, () => {}, null,
+      () => {}, () => {}, () => {}, () => {}, () => {},
+    );
+
+    chromeLayer.syncNow();
+    await rail.syncImmediate();
+    chromeLayer.syncNow();
+    await new Promise((r) => setTimeout(r, 80));
+
+    const waitNextTask = () => new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => { ch.port1.close(); ch.port2.close(); resolve(); };
+      ch.port2.postMessage(null);
+    });
+
+    const measureNow = () => {
+      const vpR = viewport.getBoundingClientRect();
+      const chatR = chatCard.getBoundingClientRect();
+      const brR = browserCard.getBoundingClientRect();
+      const chatItem = chromeLayer.getItemForCard('card-sf-real-chat');
+      const brItem = chromeLayer.getItemForCard('card-sf-real-browser');
+      const chatBarR = chatItem.querySelector('.egd-card-chrome-bar').getBoundingClientRect();
+      const brBarR = brItem.querySelector('.egd-card-chrome-bar').getBoundingClientRect();
+      const ringEl = overlays.getRingForCard('card-sf-real-chat');
+      const ringR = ringEl ? ringEl.getBoundingClientRect() : null;
+      const qb = overlays.quickbar;
+      const qbR = (!qb.hidden) ? qb.getBoundingClientRect() : null;
+      const railEl = rail.element;
+      const railR = (!railEl.hidden && railEl.dataset.visible === '1') ? railEl.getBoundingClientRect() : null;
+
+      const barBottomErr = Math.max(Math.abs(chatBarR.bottom - chatR.top), Math.abs(brBarR.bottom - brR.top));
+      const barLeftErr = Math.max(Math.abs(chatBarR.left - chatR.left), Math.abs(brBarR.left - brR.left));
+      const barWidthErr = Math.max(Math.abs(chatBarR.width - chatR.width), Math.abs(brBarR.width - brR.width));
+      const ringErr = ringR ? Math.max(Math.abs(ringR.left - chatR.left), Math.abs(ringR.top - chatR.top), Math.abs(ringR.width - chatR.width), Math.abs(ringR.height - chatR.height)) : null;
+
+      let qbErr = null;
+      if (qbR && qbR.width > 0 && qbR.height > 0) {
+        const relChat = { left: chatR.left - vpR.left, top: chatR.top - vpR.top, right: chatR.right - vpR.left, bottom: chatR.bottom - vpR.top, width: chatR.width, height: chatR.height };
+        const expQb = overlaysMod.computeQuickbarPlacement(relChat, { viewportWidth: vpR.width, viewportHeight: vpR.height, hasChromeBar: true, barWidth: qbR.width, barHeight: qbR.height });
+        qbErr = Math.max(Math.abs((qbR.left - vpR.left) - expQb.left), Math.abs((qbR.top - vpR.top) - expQb.top));
+      }
+
+      let railErr = null;
+      if (railR && railR.width > 0 && railR.height > 0) {
+        const relChat = { left: chatR.left - vpR.left, top: chatR.top - vpR.top, right: chatR.right - vpR.left, bottom: chatR.bottom - vpR.top, width: chatR.width, height: chatR.height };
+        const expRail = overlaysMod.computeScrollRailScreenGeometry(chatCard, vpR, { pan: state.pan, zoom: state.zoom }, { screenRect: relChat });
+        railErr = Math.max(Math.abs((railR.left - vpR.left) - expRail.left), Math.abs((railR.top - vpR.top) - expRail.top), Math.abs(railR.height - expRail.height));
+      }
+
+      return { barBottomErr, barLeftErr, barWidthErr, ringErr, qbErr, railErr };
+    };
+
+    // 1. Pan & zoom through REAL surface apply() (no manual layer.style.transform or direct syncCameraNow calls).
+    const runRealApply = async (poses) => {
+      const samples = [];
+      for (const p of poses) {
+        frameOrder.length = 0;
+        await new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            state.pan.x = p.x;
+            state.pan.y = p.y;
+            state.zoom = p.z;
+            surfaceApi.apply();
+            resolve();
+          });
+        });
+        await waitNextTask();
+        samples.push({ ...measureNow(), order: [...frameOrder] });
+      }
+      return samples;
+    };
+
+    const panPoses = Array.from({ length: 6 }, (_, i) => ({ x: 50 - (i + 1) * 32, y: 110 - (i + 1) * 18, z: 1 }));
+    const zoomPoses = [1.15, 1.45, 1.85, 1.2, 0.72, 0.48, 0.88].map((z, i) => ({
+      x: 640 - 336 * z + i * 8,
+      y: 360 - 340 * z + i * 5,
+      z,
+    }));
+
+    const realApplyPan = await runRealApply(panPoses);
+    const realApplyZoom = await runRealApply(zoomPoses);
+
+    // 2. Real enterCardFocusView() -> enterCardFullscreen() -> focusStageSyncFrame() -> FocusStage animator -> setCanvasViewportTarget() -> real apply()!
+    // Wrap state.setCanvasViewportTarget purely to capture same-frame measurements right after real apply() returns on each real rAF animation step.
+    const rawSetTarget = state.setCanvasViewportTarget;
+    let activeFocusLog = null;
+    state.setCanvasViewportTarget = (next, opts) => {
+      frameOrder.length = 0;
+      const res = rawSetTarget(next, opts);
+      if (activeFocusLog) {
+        activeFocusLog.push({ ...measureNow(), order: [...frameOrder], zoom: state.zoom });
+      }
+      return res;
+    };
+
+    const waitTransitionDone = async (maxMs = 1500) => {
+      const deadline = performance.now() + maxMs;
+      while (performance.now() < deadline) {
+        if (!document.documentElement.classList.contains(FocusStage.FOCUS_TRANSITION_CLASS)) break;
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+      await waitNextTask();
+    };
+
+    const realFocusEnter = [];
+    activeFocusLog = realFocusEnter;
+    const enterOk = surfaceApi.enterCardFocusView(chatCard);
+    const focusStateInFocus = {
+      enterOk,
+      cameraFocusEnabled: surfaceApi.cameraFocusZoomOn(),
+      cardWidthInFocus: chatCard.style.width,
+      mode: state.cardFullscreen?.mode || null,
+      cardId: state.cardFullscreen?.cardId || null,
+      hasFullscreenActive: document.documentElement.classList.contains('egd-card-fullscreen-active'),
+      hasFocusActive: document.documentElement.classList.contains('egd-card-focus-active'),
+      hasCardFullscreenClass: chatCard.classList.contains('egd-card-fullscreen'),
+      railVisibleInFocus: rail.element.dataset.visible === '1' && !rail.element.hidden,
+    };
+    await waitTransitionDone();
+    activeFocusLog = null;
+
+    const realFocusExit = [];
+    activeFocusLog = realFocusExit;
+    const exitOk = surfaceApi.exitCardFullscreen(chatCard);
+    await waitTransitionDone();
+    activeFocusLog = null;
+    const focusStateAfterExit = {
+      exitOk,
+      cardFullscreen: state.cardFullscreen,
+      hasFocusActive: document.documentElement.classList.contains('egd-card-focus-active'),
+      hasCardFullscreenClass: chatCard.classList.contains('egd-card-fullscreen'),
+    };
+
+    rail.dispose();
+    overlays.destroy();
+    chromeLayer.destroy();
+    return { realApplyPan, realApplyZoom, realFocusEnter, realFocusExit, focusStateInFocus, focusStateAfterExit };
+  })()`);
+
+  const assertOrderOnAll = (samples, label) => {
+    assert.ok(samples.length > 0, `${label}: captured at least 1 frame`);
+    for (let i = 0; i < samples.length; i += 1) {
+      const rIdx = samples[i].order.indexOf('renderSemanticProjections');
+      const sIdx = samples[i].order.indexOf('syncCameraNow');
+      assert.ok(rIdx >= 0 && sIdx > rIdx, `${label}[${i}]: real apply() ran renderSemanticProjections before syncCameraNow (got ${JSON.stringify(samples[i].order)})`);
+    }
+  };
+
+  const assertMetricMax = (samples, key, limit, label) => {
+    const val = maxOf(samples, key);
+    assert.notEqual(val, null, `${label} ${key} must be measured (non-null)`);
+    assert.ok(val <= limit, `${label} ${key}=${val} (limit ${limit})`);
+  };
+
+  assertOrderOnAll(realResult.realApplyPan, 'realApplyPan');
+  assertMetricMax(realResult.realApplyPan, 'barBottomErr', 0.15, 'realApplyPan');
+  assertMetricMax(realResult.realApplyPan, 'barLeftErr', 0.15, 'realApplyPan');
+  assertMetricMax(realResult.realApplyPan, 'barWidthErr', 0.15, 'realApplyPan');
+  assertMetricMax(realResult.realApplyPan, 'ringErr', 0.15, 'realApplyPan');
+  assertMetricMax(realResult.realApplyPan, 'qbErr', 1.0, 'realApplyPan');
+  assertMetricMax(realResult.realApplyPan, 'railErr', 1.0, 'realApplyPan');
+
+  assertOrderOnAll(realResult.realApplyZoom, 'realApplyZoom');
+  assertMetricMax(realResult.realApplyZoom, 'barBottomErr', 0.15, 'realApplyZoom');
+  assertMetricMax(realResult.realApplyZoom, 'barLeftErr', 0.15, 'realApplyZoom');
+  assertMetricMax(realResult.realApplyZoom, 'barWidthErr', 0.15, 'realApplyZoom');
+  assertMetricMax(realResult.realApplyZoom, 'ringErr', 0.15, 'realApplyZoom');
+  assertMetricMax(realResult.realApplyZoom, 'qbErr', 1.0, 'realApplyZoom');
+  assertMetricMax(realResult.realApplyZoom, 'railErr', 1.0, 'realApplyZoom');
+
+  assert.equal(realResult.focusStateInFocus.enterOk, true, 'real enterCardFocusView succeeded in Gecko');
+  assert.equal(realResult.focusStateInFocus.cameraFocusEnabled, true, 'real cameraFocusZoomOn() is true with virtual look in Gecko');
+  assert.equal(realResult.focusStateInFocus.cardWidthInFocus, '472px', 'real camera-only Focus View keeps chat card world width immutable in Gecko');
+  assert.equal(realResult.focusStateInFocus.mode, 'focus', 'real enterCardFullscreen set mode=focus');
+  assert.equal(realResult.focusStateInFocus.cardId, 'card-sf-real-chat');
+  assert.equal(realResult.focusStateInFocus.hasFullscreenActive, true);
+  assert.equal(realResult.focusStateInFocus.hasFocusActive, true);
+  assert.equal(realResult.focusStateInFocus.hasCardFullscreenClass, true);
+  assert.equal(realResult.focusStateInFocus.railVisibleInFocus, false, 'real enterCardFullscreen hid scroll rail in Gecko');
+  assert.ok(realResult.realFocusEnter.length >= 2, `realFocusEnter captured >=2 animated frames through real apply() (got ${realResult.realFocusEnter.length})`);
+  assertOrderOnAll(realResult.realFocusEnter, 'realFocusEnter');
+  assertMetricMax(realResult.realFocusEnter, 'barBottomErr', 0.15, 'realFocusEnter');
+  assertMetricMax(realResult.realFocusEnter, 'barLeftErr', 0.15, 'realFocusEnter');
+  assertMetricMax(realResult.realFocusEnter, 'barWidthErr', 0.15, 'realFocusEnter');
+  assert.equal(maxOf(realResult.realFocusEnter, 'ringErr'), null, 'realFocusEnter: ChromeOverlays suppresses selection ring while card is in focus');
+
+  assert.equal(realResult.focusStateAfterExit.exitOk, true, 'real exitCardFullscreen succeeded in Gecko');
+  assert.equal(realResult.focusStateAfterExit.cardFullscreen, null);
+  assert.equal(realResult.focusStateAfterExit.hasFocusActive, false);
+  assert.equal(realResult.focusStateAfterExit.hasCardFullscreenClass, false);
+  assert.ok(realResult.realFocusExit.length >= 2, `realFocusExit captured >=2 animated frames through real apply() (got ${realResult.realFocusExit.length})`);
+  assertOrderOnAll(realResult.realFocusExit, 'realFocusExit');
+  assertMetricMax(realResult.realFocusExit, 'barBottomErr', 0.15, 'realFocusExit');
+  assertMetricMax(realResult.realFocusExit, 'barLeftErr', 0.15, 'realFocusExit');
+  assertMetricMax(realResult.realFocusExit, 'barWidthErr', 0.15, 'realFocusExit');
+  assertMetricMax(realResult.realFocusExit, 'ringErr', 0.15, 'realFocusExit');
 });
 
 test('4. OVERLAYOCC x SAMEFRAME: syncCameraNow recomputes ring, quickbar, and scroll rail occlusion across zoom 0.4/1/2 with 0 forced layouts, 0 gBCR, and 0 follow-up rAFs', async () => {

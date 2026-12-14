@@ -14,6 +14,7 @@ import * as FocusStage from '../overlay/resources/EGDeskFocusStage.sys.mjs';
 import * as DeskReveal from '../overlay/resources/EGDeskRevealTransition.sys.mjs';
 import * as FirstRun from '../overlay/resources/EGDeskFirstRun.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import * as CardChromeLayer from '../overlay/resources/EGDeskCardChromeLayer.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { execFileSync } from 'node:child_process';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
@@ -25,6 +26,23 @@ const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(
 
 const surfaceJs = readApp('overlay/JS/eg-desk-surface.uc.js');
 const surfaceCss = readApp('overlay/CSS/eg-desk-surface.uc.css');
+
+// 임시 이름 (Lane TESTREAL): bundle real .sys.mjs ES modules (resolving relative ./ imports) into data: URLs for Headless Gecko real-path execution.
+function bundleResourceDataUrl(relPath, cache = new Map()) {
+  const absPath = path.resolve(APP_DIR, relPath);
+  if (cache.has(absPath)) return cache.get(absPath);
+  const dir = path.dirname(absPath);
+  let src = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+  src = src.replace(/(from\s+['"])(\.\/[^'"]+)(['"])/g, (_, pre, spec, post) => {
+    const childAbs = path.resolve(dir, spec);
+    const childRel = path.relative(APP_DIR, childAbs);
+    const childUrl = bundleResourceDataUrl(childRel, cache);
+    return `${pre}${childUrl}${post}`;
+  });
+  const url = `data:text/javascript;base64,${Buffer.from(src, 'utf8').toString('base64')}`;
+  cache.set(absPath, url);
+  return url;
+}
 
 function extractFunction(src, name) {
   const marker = `  function ${name}(`;
@@ -1164,6 +1182,393 @@ test('SPLITBAR 1. runtime: 2-pane Focus Split reserves 32px top clearance when L
   assert.equal(Number.parseFloat(mixed.fileCard.style.height), 720, 'both chromeless panes use full 720px height');
 });
 
+// 임시 이름 (Lane TESTREAL): Node-only real-path proof pairing real eg-desk-surface.uc.js focusStageSyncFrame with real EGDeskCardChromeLayer (runs even when Gecko is unavailable).
+test('SPLITBAR 1b. real-path (no Gecko): real focusStageSyncFrame + real EGDeskCardChromeLayer keep 2-pane Split chrome bars at top=0 (card top=32) with clickable forwarded buttons', () => {
+  const makeFakeDom = ({ viewportWidth, viewportHeight }) => {
+    const byId = new Map();
+    const rafs = new Map();
+    let nextRaf = 1;
+    class FakeMO {
+      observe() {}
+      disconnect() {}
+    }
+    class FakeNode {
+      constructor(tag) {
+        this.localName = String(tag || 'div').toLowerCase();
+        this.tagName = this.localName.toUpperCase();
+        this._id = '';
+        this._classes = new Set();
+        this.children = [];
+        this.parentNode = null;
+        this.attrs = new Map();
+        this.dataset = {};
+        this._style = Object.create(null);
+        this.style = new Proxy(this._style, {
+          set(t, p, v) { t[p] = v; return true; },
+          get(t, p) {
+            if (p === 'setProperty') return (k, v) => { t[k] = String(v); };
+            if (p === 'removeProperty') return (k) => { delete t[k]; };
+            if (p === 'getPropertyValue') return (k) => t[k] || '';
+            return t[p];
+          },
+        });
+        this.hidden = false;
+        this.textContent = '';
+        this.title = '';
+        this.listeners = new Map();
+        const self = this;
+        this.classList = {
+          add(...cs) { for (const c of cs) if (c) self._classes.add(c); },
+          remove(...cs) { for (const c of cs) self._classes.delete(c); },
+          contains(c) { return self._classes.has(c); },
+          toggle(c, force) {
+            const on = force === undefined ? !self._classes.has(c) : Boolean(force);
+            if (on) self._classes.add(c); else self._classes.delete(c);
+            return on;
+          },
+        };
+      }
+      get id() { return this._id; }
+      set id(v) {
+        if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+        this._id = String(v || '');
+        if (this._id) byId.set(this._id, this);
+      }
+      get className() { return [...this._classes].join(' '); }
+      set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+      get parentElement() { return this.parentNode; }
+      get isConnected() {
+        let cur = this;
+        while (cur) { if (cur === doc.documentElement) return true; cur = cur.parentNode; }
+        return false;
+      }
+      get offsetLeft() { return Number.parseFloat(this._style.left) || 0; }
+      get offsetTop() { return Number.parseFloat(this._style.top) || 0; }
+      get offsetWidth() { return Number.parseFloat(this._style.width) || 0; }
+      get offsetHeight() { return Number.parseFloat(this._style.height) || 0; }
+      setAttribute(k, v) {
+        const s = String(v);
+        this.attrs.set(k, s);
+        if (k === 'id') this.id = s;
+        if (k === 'class') this.className = s;
+        if (k === 'title') this.title = s;
+        if (k.startsWith('data-')) {
+          this.dataset[k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = s;
+        }
+      }
+      getAttribute(k) { return k === 'id' ? (this.id || null) : (this.attrs.has(k) ? this.attrs.get(k) : null); }
+      hasAttribute(k) { return this.attrs.has(k); }
+      removeAttribute(k) {
+        this.attrs.delete(k);
+        if (k.startsWith('data-')) delete this.dataset[k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())];
+      }
+      appendChild(child) {
+        if (!child) return child;
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...kids) { for (const k of kids) this.appendChild(k); }
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        if (child) child.parentNode = null;
+        return child;
+      }
+      remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+      contains(other) { let c = other; while (c) { if (c === this) return true; c = c.parentNode; } return false; }
+      matchesSimple(sel) {
+        const s = sel.trim();
+        if (s.startsWith(':scope > ')) return this.matchesSimple(s.slice(9));
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+        if (s.startsWith('#')) return this.id === s.slice(1);
+        const attr = s.match(/^\[([a-z0-9_-]+)(?:="([^"]*)")?\]$/i);
+        if (attr) {
+          const val = this.getAttribute(attr[1]);
+          return attr[2] === undefined ? val !== null : val === attr[2];
+        }
+        return this.localName === s.toLowerCase();
+      }
+      querySelectorAll(sel) {
+        const parts = String(sel || '').split(',').map(p => p.trim()).filter(Boolean);
+        const directOnly = parts.every(p => p.startsWith(':scope > '));
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (parts.some(p => c.matchesSimple(p))) out.push(c);
+            if (!directOnly) walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(fn);
+      }
+      removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+      click() {
+        const ev = { type: 'click', target: this, stopPropagation() {}, preventDefault() {} };
+        for (const fn of this.listeners.get('click') || []) fn(ev);
+      }
+      getBoundingClientRect() {
+        const l = Number.parseFloat(this._style.left) || 0;
+        const t = Number.parseFloat(this._style.top) || 0;
+        const w = Number.parseFloat(this._style.width) || 0;
+        const h = Number.parseFloat(this._style.height) || 0;
+        return { left: l, top: t, width: w, height: h, right: l + w, bottom: t + h };
+      }
+    }
+    const doc = {
+      documentElement: null,
+      activeElement: null,
+      createElement: (tag) => new FakeNode(tag),
+      getElementById: (id) => byId.get(id) || null,
+    };
+    doc.documentElement = new FakeNode('html');
+    doc.documentElement.classList.add('egd-design-virtual');
+    doc.documentElement.dataset.egdMotion = 'reduce';
+
+    const viewport = doc.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.getBoundingClientRect = () => ({ left: 0, top: 0, width: viewportWidth, height: viewportHeight, right: viewportWidth, bottom: viewportHeight });
+    const layer = doc.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    viewport.appendChild(layer);
+    doc.documentElement.appendChild(viewport);
+
+    const win = {
+      innerWidth: viewportWidth,
+      innerHeight: viewportHeight,
+      performance: { now: () => 1000 },
+      matchMedia: () => ({ matches: true }),
+      MutationObserver: FakeMO,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      requestAnimationFrame: (fn) => { const id = nextRaf++; rafs.set(id, fn); return id; },
+      cancelAnimationFrame: (id) => { rafs.delete(id); },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    return { doc, win, viewport, layer };
+  };
+
+  for (const vp of [
+    { width: 1280, height: 720, sideDockLeft: 0 },
+    { width: 1512, height: 982, sideDockLeft: 0 },
+    { width: 1512, height: 982, sideDockLeft: 420 },
+  ]) {
+    const { doc, win, viewport, layer } = makeFakeDom({ viewportWidth: vp.width, viewportHeight: vp.height });
+    const state = {
+      pan: { x: 40, y: 30 },
+      panTarget: { x: 40, y: 30 },
+      zoom: 0.75,
+      zoomTarget: 0.75,
+      surface: { initialBrowserFocus: false, browserCardId: null },
+      cardFullscreen: null,
+      cardFocusIntent: null,
+      activeEntityId: null,
+      cardChromeLayer: null,
+      setCanvasViewportTarget(next) {
+        if (next?.pan) {
+          state.pan = { x: next.pan.x, y: next.pan.y };
+          state.panTarget = { x: next.pan.x, y: next.pan.y };
+        }
+        if (Number.isFinite(next?.zoom)) {
+          state.zoom = next.zoom;
+          state.zoomTarget = next.zoom;
+        }
+        layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
+        state.cardChromeLayer?.syncCameraNow?.();
+      },
+    };
+
+    const clicks = [];
+    const mountRealCard = (id, kindCls, rect, titleText) => {
+      const card = doc.createElement('section');
+      card.id = id;
+      card.className = `egd-canvas-card egd-desk-window ${kindCls}`;
+      card.style.left = `${rect.x}px`;
+      card.style.top = `${rect.y}px`;
+      card.style.width = `${rect.width}px`;
+      card.style.height = `${rect.height}px`;
+      card.style.zIndex = String(rect.zIndex);
+      const header = doc.createElement('div');
+      header.className = kindCls.includes('chat') ? 'egd-chat-card-header' : 'egd-card-header';
+      const titleEl = doc.createElement('span');
+      titleEl.className = kindCls.includes('chat') ? 'egd-chat-card-title' : 'egd-memo-title';
+      titleEl.textContent = titleText;
+      for (const [cls, act] of [
+        ['egd-card-dot-max', 'maximize'],
+        ['egd-desk-window-pin-side', 'pin'],
+        ['egd-card-dot-min', 'minimize'],
+        ['egd-card-dot-close', 'close'],
+      ]) {
+        const b = doc.createElement('button');
+        b.className = cls;
+        b.addEventListener('click', () => clicks.push(`${id}:${act}`));
+        header.appendChild(b);
+      }
+      header.appendChild(titleEl);
+      card.appendChild(header);
+      card.getBoundingClientRect = () => {
+        const wl = Number.parseFloat(card.style.left) || 0;
+        const wt = Number.parseFloat(card.style.top) || 0;
+        const ww = Number.parseFloat(card.style.width) || 0;
+        const wh = Number.parseFloat(card.style.height) || 0;
+        const l = state.pan.x + wl * state.zoom;
+        const t = state.pan.y + wt * state.zoom;
+        const w = ww * state.zoom;
+        const h = wh * state.zoom;
+        return { left: l, top: t, width: w, height: h, right: l + w, bottom: t + h };
+      };
+      layer.appendChild(card);
+      return card;
+    };
+
+    const primary = mountRealCard('split-real-p1', 'egd-chat-card', { x: 800, y: 54, width: 472, height: 580, zIndex: 40020 }, 'Primary');
+    const secondary = mountRealCard('split-real-p2', 'egd-browser-card', { x: 84, y: 54, width: 680, height: 580, zIndex: 40010 }, 'Secondary');
+    const origPrimary = { left: primary.style.left, top: primary.style.top, width: primary.style.width, height: primary.style.height };
+    const origSecondary = { left: secondary.style.left, top: secondary.style.top, width: secondary.style.width, height: secondary.style.height };
+
+    const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+      window: win,
+      document: doc,
+      viewport,
+      layer,
+      state,
+      getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+      isLookOn: () => CardChromeLayer.isCardChromeLookOn(doc),
+      initialEnabled: true,
+    });
+    state.cardChromeLayer = chromeLayer;
+    chromeLayer.syncNow();
+
+    const safeViewportRect = (options = {}) => {
+      const margin = Number.isFinite(options.margin) ? options.margin : 24;
+      if (margin === 0) {
+        const left = vp.sideDockLeft;
+        return { left, top: 0, right: vp.width, bottom: vp.height, width: vp.width - left, height: vp.height };
+      }
+      const left = Math.max(123, vp.sideDockLeft) + margin;
+      return {
+        left,
+        top: 52 + margin,
+        right: vp.width - margin,
+        bottom: vp.height - 58 - margin,
+        width: vp.width - left - margin,
+        height: vp.height - 52 - 58 - margin * 2,
+      };
+    };
+
+    const surfaceApi = compileFunction(
+      `
+        let cardZ = 40100;
+        let focusStageAnimator = null;
+        let cameraFocusZoomCapEnabled = true;
+        ${extractFunction(surfaceJs, 'cardChromeLayerOn')}
+        ${extractFunction(surfaceJs, 'cameraFocusZoomOn')}
+        ${extractFunction(surfaceJs, 'isCardFullscreen')}
+        ${extractFunction(surfaceJs, 'getCardRect')}
+        ${extractFunction(surfaceJs, 'applyCardRect')}
+        ${extractFunction(surfaceJs, 'focusReducedMotionNow')}
+        ${extractFunction(surfaceJs, 'ensureFocusStageAnimator')}
+        ${extractFunction(surfaceJs, 'focusStageSyncFrame')}
+        ${extractFunction(surfaceJs, 'focusStageCleanup')}
+        ${extractFunction(surfaceJs, 'focusStageAnimateExit')}
+        ${extractFunction(surfaceJs, 'syncCardFullscreenLayout')}
+        ${extractFunction(surfaceJs, 'enterCardFullscreen')}
+        ${extractFunction(surfaceJs, 'enterCardFocusView')}
+        ${extractFunction(surfaceJs, 'exitFocusSplit')}
+        return { cardChromeLayerOn, cameraFocusZoomOn, enterCardFocusView, syncCardFullscreenLayout, focusStageSyncFrame, exitFocusSplit };
+      `,
+      [
+        'window', 'document', 'state', 'FirstRun', 'SurfaceState', 'FocusStage', 'CameraFocus',
+        'designVirtualWatch', 'ZOOM_MAX', 'parsePxNumber', 'safeViewportRect', 'setActiveEntity',
+        'setHudPresentationHidden', 'closeDeskMinimap', 'syncViewportAgendaRail',
+        'syncSideDockTriggers', 'sideDockInstance', 'syncAllBrowserCardWheelLocks',
+      ],
+    )(
+      win, doc, state, FirstRun, SurfaceState, FocusStage, CameraFocus,
+      { isOn: () => doc.documentElement.classList.contains('egd-design-virtual') },
+      4, (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
+      safeViewportRect, c => { state.activeEntityId = c?.id || null; }, () => {},
+      () => {}, () => {}, () => {}, null, () => {},
+    );
+
+    assert.equal(surfaceApi.cardChromeLayerOn(), true, 'real cardChromeLayerOn reflects live CardChromeLayer');
+    assert.equal(surfaceApi.cameraFocusZoomOn(), true, 'real cameraFocusZoomOn reflects live virtual look');
+    surfaceApi.enterCardFocusView(primary);
+    state.cardFullscreen.split = {
+      cardId: secondary.id,
+      rect: { ...origSecondary },
+      _savedMaxWidth: '',
+      _savedMaxHeight: '',
+      ratio: 0.5,
+      activePane: 'primary',
+    };
+    surfaceApi.syncCardFullscreenLayout({ reframe: true });
+    chromeLayer.syncNow();
+
+    const barH = CardChromeLayer.CARD_CHROME_BAR_HEIGHT_PX;
+    assert.equal(barH, 32);
+    for (const [side, card] of [['primary', primary], ['secondary', secondary]]) {
+      const item = chromeLayer.getItemForCard(card.id);
+      assert.ok(item, `${vp.width}x${vp.height} (dock=${vp.sideDockLeft}) ${side}: real CardChromeLayer mounted item`);
+      const itemTop = Number.parseFloat(item.style.top);
+      const itemHeight = Number.parseFloat(item.style.height);
+      const barTop = itemTop - barH;
+      assert.equal(itemTop, 32, `${vp.width}x${vp.height} ${side}: real chrome item top === 32`);
+      assert.equal(barTop, 0, `${vp.width}x${vp.height} ${side}: real chrome bar sits flush at viewport top (0 >= 0)`);
+      assert.equal(itemHeight, vp.height - 32, `${vp.width}x${vp.height} ${side}: real chrome item height === ${vp.height - 32}`);
+      if (side === 'primary') {
+        assert.equal(Number.parseFloat(item.style.left), vp.sideDockLeft, `${vp.width}x${vp.height}: primary chrome item preserves Side-Dock left inset`);
+      }
+      for (const action of ['maximize', 'pin', 'minimize', 'close']) {
+        const btn = item.querySelector(`[data-chrome-action="${action}"]`);
+        assert.ok(btn && !btn.hidden, `${vp.width}x${vp.height} ${side} ${action}: real chrome button visible`);
+        btn.click();
+      }
+    }
+    assert.deepEqual(clicks, [
+      'split-real-p1:maximize',
+      'split-real-p1:pin',
+      'split-real-p1:minimize',
+      'split-real-p1:close',
+      'split-real-p2:maximize',
+      'split-real-p2:pin',
+      'split-real-p2:minimize',
+      'split-real-p2:close',
+    ], `${vp.width}x${vp.height}: all 8 real chrome bar clicks forwarded to legacy card controls`);
+
+    surfaceApi.exitFocusSplit({ reframe: true, restoreRect: true });
+    assert.equal(primary.style.height, origPrimary.height);
+    assert.equal(secondary.style.height, origSecondary.height);
+
+    // Chrome layer disabled via real controller -> cardChromeLayerOn() turns false -> full height split.
+    if (vp.width === 1280 && vp.sideDockLeft === 0) {
+      chromeLayer.setEnabled(false);
+      assert.equal(surfaceApi.cardChromeLayerOn(), false);
+      state.cardFullscreen.split = {
+        cardId: secondary.id,
+        rect: { ...origSecondary },
+        _savedMaxWidth: '',
+        _savedMaxHeight: '',
+        ratio: 0.5,
+        activePane: 'primary',
+      };
+      surfaceApi.syncCardFullscreenLayout({ reframe: true });
+      assert.equal(Number.parseFloat(primary.style.height), 720, 'disabled CardChromeLayer restores full 720px split height');
+      assert.equal(Number.parseFloat(secondary.style.height), 720);
+    }
+
+    chromeLayer.destroy();
+  }
+});
+
 test('SPLITBAR 2. Headless Gecko proof: 2-pane Focus Split chrome bars sit inside viewport (top >= 0) and window buttons are clickable via elementFromPoint at 1280x720 and 1512x982', async (t) => {
   let gecko;
   try {
@@ -1315,6 +1720,261 @@ test('SPLITBAR 2. Headless Gecko proof: 2-pane Focus Split chrome bars sit insid
       'split-secondary:minimize',
       'split-secondary:close',
     ], `${label}: all 8 split chrome bar buttons fired click via elementFromPoint`);
+  }
+
+  // 임시 이름 (Lane TESTREAL, R5 L8): Real surface focusStageSyncFrame + real EGDeskCardChromeLayer proof inside Headless Gecko
+  // (no hand-computed split frames and no hand-built chrome DOM; exercises actual eg-desk-surface.uc.js + EGDeskCardChromeLayer.sys.mjs).
+  const modUrls = {
+    cameraFocus: bundleResourceDataUrl('overlay/resources/EGDeskCameraFocus.sys.mjs'),
+    focusStage: bundleResourceDataUrl('overlay/resources/EGDeskFocusStage.sys.mjs'),
+    surfaceState: bundleResourceDataUrl('overlay/resources/EGDeskSurfaceState.sys.mjs'),
+    chromeLayer: bundleResourceDataUrl('overlay/resources/EGDeskCardChromeLayer.sys.mjs'),
+  };
+  const realSurfaceSnippet = [
+    extractFunction(surfaceJs, 'cardChromeLayerOn'),
+    extractFunction(surfaceJs, 'cameraFocusZoomOn'),
+    extractFunction(surfaceJs, 'isCardFullscreen'),
+    extractFunction(surfaceJs, 'getCardRect'),
+    extractFunction(surfaceJs, 'applyCardRect'),
+    extractFunction(surfaceJs, 'focusReducedMotionNow'),
+    extractFunction(surfaceJs, 'ensureFocusStageAnimator'),
+    extractFunction(surfaceJs, 'focusStageSyncFrame'),
+    extractFunction(surfaceJs, 'focusStageCleanup'),
+    extractFunction(surfaceJs, 'focusStageAnimateExit'),
+    extractFunction(surfaceJs, 'syncCardFullscreenLayout'),
+    extractFunction(surfaceJs, 'enterCardFullscreen'),
+    extractFunction(surfaceJs, 'enterCardFocusView'),
+    extractFunction(surfaceJs, 'exitFocusSplit'),
+    extractFunction(surfaceJs, 'safeViewportRect'),
+  ].join('\n');
+
+  const realResult = [];
+  for (const vp of viewports) {
+    await gecko.setViewport(vp.width, vp.height);
+    const row = await gecko.eval(`(async () => {
+      const vp = ${JSON.stringify(vp)};
+      const modUrls = ${JSON.stringify(modUrls)};
+      const [CameraFocus, FocusStage, SurfaceState, CardChromeLayer] = await Promise.all([
+        import(modUrls.cameraFocus),
+        import(modUrls.focusStage),
+        import(modUrls.surfaceState),
+        import(modUrls.chromeLayer),
+      ]);
+
+      document.body.innerHTML = '';
+      document.documentElement.className = 'egd-design-virtual';
+      document.documentElement.dataset.egdMotion = 'reduce';
+      document.documentElement.removeAttribute('data-egd-card-chrome-layer');
+
+      const viewport = document.createElement('div');
+      viewport.id = 'egd-canvas-viewport';
+      viewport.style.cssText = 'position:fixed; left:0; top:0; width:' + vp.width + 'px; height:' + vp.height + 'px; overflow:hidden;';
+      const layer = document.createElement('div');
+      layer.id = 'egd-canvas-layer';
+      layer.style.cssText = 'position:absolute; left:0; top:0; width:0; height:0; transform-origin:0 0; transform:translate(40px, 30px) scale(0.75);';
+      viewport.appendChild(layer);
+      document.body.appendChild(viewport);
+
+      const realClicks = [];
+      const mountCard = (id, kindCls, rect, title) => {
+        const card = document.createElement('section');
+        card.id = id;
+        card.className = 'egd-canvas-card egd-desk-window ' + kindCls;
+        card.style.cssText = 'position:absolute; left:' + rect.x + 'px; top:' + rect.y + 'px; width:' + rect.width + 'px; height:' + rect.height + 'px; z-index:' + rect.zIndex + ';';
+        const headerCls = kindCls.includes('chat') ? 'egd-chat-card-header' : 'egd-card-header';
+        const titleCls = kindCls.includes('chat') ? 'egd-chat-card-title' : 'egd-memo-title';
+        card.innerHTML =
+          '<div class="' + headerCls + '">' +
+            '<button type="button" class="egd-card-dot egd-card-dot-max" aria-label="카드 최대화"></button>' +
+            '<button type="button" class="egd-desk-window-pin-side" aria-label="사이드에 고정"></button>' +
+            '<button type="button" class="egd-card-dot egd-card-dot-min" aria-label="카드 접기"></button>' +
+            '<button type="button" class="egd-card-dot egd-card-dot-close" aria-label="카드 닫기"></button>' +
+            '<span class="' + titleCls + '">' + title + '</span>' +
+          '</div>';
+        for (const [sel, act] of [
+          ['.egd-card-dot-max', 'maximize'],
+          ['.egd-desk-window-pin-side', 'pin'],
+          ['.egd-card-dot-min', 'minimize'],
+          ['.egd-card-dot-close', 'close'],
+        ]) {
+          card.querySelector(sel).addEventListener('click', () => realClicks.push(id + ':' + act));
+        }
+        layer.appendChild(card);
+        return card;
+      };
+
+      const primary = mountCard('split-real-primary', 'egd-chat-card', { x: 800, y: 54, width: 472, height: 580, zIndex: 40020 }, 'Primary');
+      const secondary = mountCard('split-real-secondary', 'egd-browser-card', { x: 84, y: 54, width: 680, height: 580, zIndex: 40010 }, 'Secondary');
+
+      const state = {
+        pan: { x: 40, y: 30 },
+        panTarget: { x: 40, y: 30 },
+        zoom: 0.75,
+        zoomTarget: 0.75,
+        surface: { initialBrowserFocus: false, browserCardId: null },
+        cardFullscreen: null,
+        cardFocusIntent: null,
+        activeEntityId: null,
+        cardChromeLayer: null,
+        setCanvasViewportTarget(next) {
+          if (next?.pan) {
+            state.pan = { x: next.pan.x, y: next.pan.y };
+            state.panTarget = { x: next.pan.x, y: next.pan.y };
+          }
+          if (Number.isFinite(next?.zoom)) {
+            state.zoom = next.zoom;
+            state.zoomTarget = next.zoom;
+          }
+          layer.style.transform = 'translate(' + state.pan.x + 'px, ' + state.pan.y + 'px) scale(' + state.zoom + ')';
+          state.cardChromeLayer?.syncCameraNow?.();
+        },
+      };
+
+      const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+        window,
+        document,
+        viewport,
+        layer,
+        state,
+        getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+        isLookOn: () => CardChromeLayer.isCardChromeLookOn(document),
+        initialEnabled: true,
+      });
+      state.cardChromeLayer = chromeLayer;
+      chromeLayer.syncNow();
+
+      const buildSurface = new Function(
+        'window', 'document', 'state', 'SurfaceState', 'FocusStage', 'CameraFocus',
+        'designVirtualWatch', 'ZOOM_MAX', 'parsePxNumber', 'setActiveEntity', 'setHudPresentationHidden',
+        'closeDeskMinimap', 'syncViewportAgendaRail', 'syncSideDockTriggers', 'sideDockInstance',
+        'syncAllBrowserCardWheelLocks',
+        \`
+          let cardZ = 40100;
+          let focusStageAnimator = null;
+          let cameraFocusZoomCapEnabled = true;
+          ${realSurfaceSnippet.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')}
+          return { cardChromeLayerOn, cameraFocusZoomOn, enterCardFocusView, syncCardFullscreenLayout, focusStageSyncFrame, exitFocusSplit, getCardRect };
+        \`
+      );
+      const surfaceApi = buildSurface(
+        window, document, state, SurfaceState, FocusStage, CameraFocus,
+        { isOn: () => document.documentElement.classList.contains('egd-design-virtual') },
+        4, (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
+        c => { state.activeEntityId = c?.id || null; }, () => {},
+        () => {}, () => {}, () => {}, null, () => {},
+      );
+
+      // Drive 2-pane Focus Split through real eg-desk-surface.uc.js functions!
+      const origPrimaryRect = { ...surfaceApi.getCardRect(primary) };
+      const origSecondaryRect = { ...surfaceApi.getCardRect(secondary) };
+      const cameraFocusEnabled = surfaceApi.cameraFocusZoomOn();
+      surfaceApi.enterCardFocusView(primary);
+      state.cardFullscreen.split = {
+        cardId: secondary.id,
+        rect: origSecondaryRect,
+        _savedMaxWidth: '',
+        _savedMaxHeight: '',
+        ratio: 0.5,
+        activePane: 'primary',
+      };
+      surfaceApi.syncCardFullscreenLayout({ reframe: true });
+      chromeLayer.syncNow();
+
+      const dividerRect = state.cardFullscreen.split._lastDividerRect;
+      const divider = document.createElement('div');
+      divider.id = 'egd-focus-split-divider';
+      divider.style.cssText = 'left:' + dividerRect.left + 'px; top:' + dividerRect.top + 'px; width:' + dividerRect.width + 'px; height:' + dividerRect.height + 'px;';
+      document.body.appendChild(divider);
+
+      const inspectRealPane = (card) => {
+        const item = chromeLayer.getItemForCard(card.id);
+        const cardRect = card.getBoundingClientRect();
+        const bar = item.querySelector('.egd-card-chrome-bar');
+        const barRect = bar.getBoundingClientRect();
+        const overlapY = Math.max(0, Math.min(barRect.bottom, cardRect.bottom) - Math.max(barRect.top, cardRect.top));
+        const buttonHits = {};
+        for (const action of ['maximize', 'pin', 'minimize', 'close']) {
+          const btn = bar.querySelector('[data-chrome-action="' + action + '"]');
+          const br = btn.getBoundingClientRect();
+          const cx = Math.round(br.left + br.width / 2);
+          const cy = Math.round(br.top + br.height / 2);
+          const hit = document.elementFromPoint(cx, cy);
+          const hitsSelf = Boolean(hit && (hit === btn || btn.contains(hit)));
+          if (hitsSelf) hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+          buttonHits[action] = { top: br.top, bottom: br.bottom, cx, cy, hidden: btn.hidden, hitsSelf };
+        }
+        return {
+          cardTop: cardRect.top,
+          cardBottom: cardRect.bottom,
+          barTop: barRect.top,
+          barBottom: barRect.bottom,
+          barHeight: barRect.height,
+          overlapY,
+          buttonHits,
+        };
+      };
+
+      const p1 = inspectRealPane(primary);
+      const p2 = inspectRealPane(secondary);
+      const hasSplitClass = document.documentElement.classList.contains('egd-card-focus-split');
+      const chromeLayerEnabled = surfaceApi.cardChromeLayerOn();
+
+      surfaceApi.exitFocusSplit({ reframe: true, restoreRect: true });
+      const restoredPrimaryHeight = primary.style.height;
+      const restoredSecondaryHeight = secondary.style.height;
+      const splitClassAfterExit = document.documentElement.classList.contains('egd-card-focus-split');
+
+      chromeLayer.destroy();
+      return {
+        vp,
+        chromeLayerEnabled,
+        cameraFocusEnabled,
+        hasSplitClass,
+        splitClassAfterExit,
+        dividerRect,
+        primary: p1,
+        secondary: p2,
+        realClicks,
+        restoredPrimaryHeight,
+        restoredSecondaryHeight,
+        origPrimaryHeight: origPrimaryRect.height,
+        origSecondaryHeight: origSecondaryRect.height,
+      };
+    })()`);
+    realResult.push(row);
+  }
+
+  for (const row of realResult) {
+    const label = `${row.vp.width}x${row.vp.height} [real surface+CardChromeLayer]`;
+    assert.equal(row.chromeLayerEnabled, true, `${label}: real cardChromeLayerOn() is true`);
+    assert.equal(row.cameraFocusEnabled, true, `${label}: real cameraFocusZoomOn() is true with virtual look`);
+    assert.equal(row.hasSplitClass, true, `${label}: real focusStageSyncFrame applied egd-card-focus-split`);
+    assert.equal(row.splitClassAfterExit, false, `${label}: real exitFocusSplit cleared egd-card-focus-split`);
+    assert.equal(row.dividerRect.top, 32, `${label}: real dividerRect.top === 32`);
+    assert.equal(row.dividerRect.height, row.vp.height - 32, `${label}: real dividerRect.height === ${row.vp.height - 32}`);
+    for (const [side, pane] of [['primary', row.primary], ['secondary', row.secondary]]) {
+      assert.ok(pane.barTop >= -0.5 && pane.barTop <= 0.5, `${label} ${side}: real barTop (${pane.barTop}) sits inside viewport at 0`);
+      assert.ok(Math.abs(pane.barHeight - 32) <= 0.5, `${label} ${side}: real barHeight (${pane.barHeight}) === 32`);
+      assert.ok(Math.abs(pane.cardTop - 32) <= 0.5, `${label} ${side}: real cardTop (${pane.cardTop}) === 32`);
+      assert.ok(Math.abs(pane.cardBottom - row.vp.height) <= 0.5, `${label} ${side}: real cardBottom (${pane.cardBottom}) === ${row.vp.height}`);
+      assert.equal(pane.overlapY, 0, `${label} ${side}: zero overlap between real chrome bar and card body`);
+      for (const action of ['maximize', 'pin', 'minimize', 'close']) {
+        assert.equal(pane.buttonHits[action].hidden, false, `${label} ${side} ${action}: real button visible`);
+        assert.equal(pane.buttonHits[action].hitsSelf, true, `${label} ${side} ${action}: elementFromPoint hits real CardChromeLayer button`);
+      }
+    }
+    assert.deepEqual(row.realClicks, [
+      'split-real-primary:maximize',
+      'split-real-primary:pin',
+      'split-real-primary:minimize',
+      'split-real-primary:close',
+      'split-real-secondary:maximize',
+      'split-real-secondary:pin',
+      'split-real-secondary:minimize',
+      'split-real-secondary:close',
+    ], `${label}: all 8 real CardChromeLayer buttons forwarded clicks to legacy controls via elementFromPoint`);
+    assert.equal(row.restoredPrimaryHeight, row.origPrimaryHeight, `${label}: exitFocusSplit restored primary height`);
+    assert.equal(row.restoredSecondaryHeight, row.origSecondaryHeight, `${label}: exitFocusSplit restored secondary height`);
   }
 });
 
