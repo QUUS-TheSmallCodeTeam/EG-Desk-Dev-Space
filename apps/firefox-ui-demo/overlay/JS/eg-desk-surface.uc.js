@@ -18940,6 +18940,7 @@
     try { if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) syncAllDeskWindowBoardMetadata(); } catch {}
     try {
       if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) {
+        try { state.cardChromeLayer?.refreshLook?.(); } catch {} // 임시 이름 (Lane LOFIX): sync chrome layer & overlays immediately on look flip
         if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
@@ -56202,6 +56203,8 @@
       }
     } catch (err) {
       console.warn(TAG, 'card chrome overlays init failed', err);
+    }
+    try {
       // Lane A11Y (임시 이름): keyboard and ARIA of the Layer 2 chrome bar, a side module that only decorates the layer's own DOM.
       if (state.cardChromeLayer?.host && typeof ChromeUtils !== 'undefined') {
         const chromeA11yModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeA11y.sys.mjs');
