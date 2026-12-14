@@ -118,6 +118,22 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
   // by its markers (one of each, in order) and every other rule that names the two elements is still the base rule.
   const CHROMEBROWSER_BEGIN = '/* EGD-DESIGN-V9-CHROMEBROWSER-BEGIN */', CHROMEBROWSER_END = '/* EGD-DESIGN-V9-CHROMEBROWSER-END */'; // 임시 이름 (P1F-a 블록 표식)
   const CHROME_LAYER_ON = ':root.egd-design-virtual[data-egd-card-chrome-layer="1"]'; // 임시 이름 (크롬 레이어 켜짐 루트)
+  // 임시 이름 (R3-M4): 예외 안에서 두 요소에 허용하는 속성(크기·간격만)과 숨김 판정
+  const CHROMEBROWSER_SIZE_ONLY = new Set(['font-size', 'font-weight', 'line-height', 'letter-spacing', 'gap', 'column-gap', 'row-gap', 'flex-basis', 'flex-grow', 'flex-shrink', 'min-width',
+    'margin', 'margin-inline', 'margin-inline-start', 'margin-inline-end', 'margin-block', 'margin-block-start', 'margin-block-end', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom',
+    'padding', 'padding-inline', 'padding-inline-start', 'padding-inline-end', 'padding-block', 'padding-block-start', 'padding-block-end', 'padding-left', 'padding-right', 'padding-top', 'padding-bottom']);
+  const hidesWordsOrLock = (prop, value) => { // 임시 이름 (R3-M4)
+    const v = String(value).trim().toLowerCase().replace(/\s*!important$/, '');
+    if (prop === 'display' && /\bnone\b|\bcontents\b/.test(v)) return true;
+    if (prop === 'visibility' && /hidden|collapse/.test(v)) return true;
+    if (prop === 'content-visibility' && /hidden/.test(v)) return true;
+    if (prop === 'opacity' && (Number.parseFloat(v) <= 0.05 || /^0(?:\.0+)?%?$/.test(v))) return true;
+    if ((prop === 'clip' || prop === 'clip-path' || prop === 'mask' || prop === 'mask-image') && v !== 'none' && v !== 'auto') return true;
+    if (/^(?:color|-webkit-text-fill-color)$/.test(prop) && /transparent|rgba?\([^)]*,\s*0(?:\.0+)?\s*\)|\/\s*0(?:\.0+)?%?\s*\)/.test(v)) return true;
+    if (/^(?:font-size|line-height|flex-basis|width|height|max-width|max-height|min-width)$/.test(prop) && /^(?:-?0(?:\.0+)?(?:px|em|rem|%|ch|ex|vw|vh)?|calc\(\s*0(?:px)?\s*\))$/.test(v)) return true;
+    if (prop === 'font-size' && !/^var\(--egd-text-[\w-]+\)$/.test(v) && !(Number.parseFloat(v) >= 6)) return true;
+    return false;
+  };
   const withoutChromeBrowser = src => { // 임시 이름
     const a = src.indexOf(CHROMEBROWSER_BEGIN), b = src.indexOf(CHROMEBROWSER_END);
     if (a < 0 && b < 0) return src;
@@ -126,11 +142,23 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
     const inBlock = readCssRules(cb).filter(r => /egd-card-page-status|egd-card-security/.test(r.selectors.join(','))); // 임시 이름
     for (const rule of inBlock) {
       for (const selector of rule.selectors) assert.ok(selector.startsWith(CHROME_LAYER_ON), `CHROMEBROWSER names the words or the lock only with the chrome layer on: ${selector}`);
+      // R3-M4: the layer is on by default, so the exception may size and space the two elements only, never hide them.
+      for (const [prop, value] of rule.declarations) {
+        assert.ok(CHROMEBROWSER_SIZE_ONLY.has(prop), `CHROMEBROWSER may only size or space the words or the lock: ${prop}: ${value}`);
+        assert.ok(!hidesWordsOrLock(prop, value), `CHROMEBROWSER does not hide the words or the lock: ${prop}: ${value}`);
+      }
     }
     assert.equal(count(cb), inBlock.reduce((n, r) => n + count(r.selectors.join(',')), 0), 'in CHROMEBROWSER the two names appear in those selectors only');
     return src.slice(0, a) + src.slice(b + CHROMEBROWSER_END.length);
   };
   assert.deepEqual(named(withoutChromeBrowser(css.slice(0, begin) + css.slice(end + END.length))), named(baseCss), 'rules that name the words or the lock are the base ones');
+  // R3-M4 negative controls: the same exception fails once a CHROMEBROWSER rule that names the lock hides it.
+  const cbAt = css.indexOf(CHROMEBROWSER_BEGIN), lockAt = css.indexOf('.egd-card-security {', cbAt), cbEnd = css.indexOf(CHROMEBROWSER_END); // 임시 이름
+  assert.ok(cbAt > 0 && lockAt > cbAt && lockAt < cbEnd, 'the CHROMEBROWSER block has a rule on the lock to put a hiding declaration into');
+  for (const bad of ['display: none', 'visibility: hidden', 'opacity: 0', 'font-size: 0', 'font-size: 0px', 'color: transparent', 'clip-path: inset(50%)', 'content-visibility: hidden', 'position: absolute', 'width: 0', 'transform: scale(0)']) {
+    const mutated = css.slice(0, lockAt) + `.egd-card-security {\n  ${bad};` + css.slice(lockAt + '.egd-card-security {'.length); // 임시 이름
+    assert.throws(() => withoutChromeBrowser(mutated), /CHROMEBROWSER (?:does not hide|may only size or space) the words or the lock/, `negative control: ${bad} in the lock rule fails`);
+  }
   const chrome = src => { const s = src.replace(/\r\n/g, '\n'), a = s.indexOf('const syncBrowserChrome = () => {'), b = s.indexOf('securityIcon.title = isStartPage', a); return a < 0 || b < 0 ? null : s.slice(a, s.indexOf('\n', b)); };
   assert.ok(chrome(js), 'syncBrowserChrome is present');
   assert.equal(chrome(js), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');

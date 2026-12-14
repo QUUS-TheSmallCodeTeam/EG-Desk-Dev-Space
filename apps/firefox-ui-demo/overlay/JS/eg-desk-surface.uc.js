@@ -56692,6 +56692,10 @@
       }
       // D2 휠 매트릭스: 카드 전체화면(Focus 2분할 포함)의 창 위에서는 일반 휠이 무대를 끌고 가지 않는다 (docs: 전체화면 휠 = 카드 스크롤).
       if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(ev.target.closest('.egd-canvas-card'))) return false;
+      // R3-M1: 카드 창 단추·제목 바는 카드 밖 화면 고정 크롬 층에 있다. 그 위의 휠은 바가 가리키는 카드(data-card-id)의 머리줄과 같은 규칙을 따른다.
+      // 크롬 층이 꺼져 있으면(능력 꺼짐·룩 꺼짐) 예전처럼 무대 팬. 데스크에서는 카드 위와 같이 무대 팬이다(fullscreenPaneTakesWheel 이 false).
+      if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+          && fullscreenPaneTakesWheel((typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)?.card || null)) return false;
       panCanvasByWheel(ev);
       return true;
     };
