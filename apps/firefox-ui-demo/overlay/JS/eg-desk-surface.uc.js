@@ -335,6 +335,15 @@
   let cardScrollActorReady = false;
   let deskWheelUnifiedCacheAt = -Infinity;
   let deskWheelUnifiedCached = true;
+  const DESK_WHEEL_UNIFIED_OFF_CLASS = 'egd-desk-wheel-unified-off'; // 임시 이름 (Lane SBPREF)
+  function syncDeskWheelUnifiedRootClass(unified) {
+    try {
+      const classList = typeof document !== 'undefined' ? document?.documentElement?.classList : null;
+      if (!classList) return;
+      if (unified) classList.remove?.(DESK_WHEEL_UNIFIED_OFF_CLASS);
+      else classList.add?.(DESK_WHEEL_UNIFIED_OFF_CLASS);
+    } catch {}
+  }
   function deskCanvasWheelUnifiedOn() {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (now - deskWheelUnifiedCacheAt > 1500) {
@@ -345,8 +354,36 @@
       } catch {
         deskWheelUnifiedCached = true;
       }
+      syncDeskWheelUnifiedRootClass(deskWheelUnifiedCached);
     }
     return deskWheelUnifiedCached;
+  }
+  let deskWheelUnifiedPrefObserver = null; // 임시 이름 (Lane SBPREF)
+  function installDeskWheelUnifiedPrefObserver() {
+    deskWheelUnifiedCacheAt = -Infinity;
+    deskCanvasWheelUnifiedOn();
+    if (deskWheelUnifiedPrefObserver) return;
+    try {
+      const prefs = typeof servicesRef === 'function' ? servicesRef()?.prefs : globalThis.Services?.prefs;
+      if (typeof prefs?.addObserver !== 'function') return;
+      const obs = {
+        observe(_subject, topic, name) {
+          if (topic !== 'nsPref:changed' || name !== 'egdesk.deskWheelUnified') return;
+          deskWheelUnifiedCacheAt = -Infinity;
+          deskCanvasWheelUnifiedOn();
+          try { syncAllBrowserCardWheelLocks(); } catch {}
+          try { state.cardScrollRail?.sync?.(); } catch {}
+        },
+      };
+      prefs.addObserver('egdesk.deskWheelUnified', obs);
+      deskWheelUnifiedPrefObserver = obs;
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('unload', () => {
+          try { prefs.removeObserver?.('egdesk.deskWheelUnified', obs); } catch {}
+          if (deskWheelUnifiedPrefObserver === obs) deskWheelUnifiedPrefObserver = null;
+        }, { once: true });
+      }
+    } catch {}
   }
   function isCardInFocusOrSideDock(card) {
     if (!card) return false;
@@ -62784,6 +62821,7 @@
       host.appendChild(canvasViewport);
       const semantic = installSemanticZoom(canvasViewport, canvasLayer);
       installCanvasPanZoom(canvasViewport, canvasLayer);
+      installDeskWheelUnifiedPrefObserver();
       installCardDragSnapAndEdgePan(canvasViewport, canvasLayer);
       installEntityFrames(canvasLayer);
       installCanvasConnectors(canvasLayer);

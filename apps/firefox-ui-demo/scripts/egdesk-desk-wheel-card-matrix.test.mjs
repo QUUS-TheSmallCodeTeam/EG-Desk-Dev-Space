@@ -370,8 +370,8 @@ function scrollbarCases() {
   return out;
 }
 
-async function computedScrollbarWidths(cases) {
-  return withHeadlessGecko(session => session.call(fixture, css, cases), { prefix: 'desk-wheel-matrix-', timeoutMs: 60000 });
+async function computedScrollbarWidths(cases, sheetText = css) {
+  return withHeadlessGecko(session => session.call(fixture, sheetText, cases), { prefix: 'desk-wheel-matrix-', timeoutMs: 60000 });
 }
 
 // Runs inside the isolated Gecko page (serialized by session.call): no closure over the module.
@@ -418,6 +418,7 @@ async function fixture(sheetText, cases) {
     const deep = node('div'); deep.style.overflowY = 'auto'; at.append(deep); scrollers.push(deep);
     results.push({ variant: c.variant, kind: c.kind, mode: c.mode, want: c.want, widths: scrollers.map(n => getComputedStyle(n).scrollbarWidth), cardWidth: getComputedStyle(card).scrollbarWidth });
   }
+  style.remove();
   return results;
 }
 
@@ -440,8 +441,140 @@ test('11. scrollbars: hidden on the Desk, back in Focus / the Focus split second
   assert.equal(bad.length, 0, `\n${mismatchReport(bad)}`);
 });
 
-// Known gap, owned by the scrollbar-hide rule (FX lane): the stylesheet cannot see `egdesk.deskWheelUnified`,
-// so with the pref off a Desk card keeps its hidden scrollbar while the rail that replaces it is disabled.
-// The pref-off wheel half is pinned in tests 5 and 7. Not asserted here: it needs a hook from the pref into
-// the stylesheet, which the hide rule's owner has to define first.
-test.todo('12. pref off restores the Desk scrollbars (known gap: the hide rule is not pref-aware)');
+test('12. pref off restores the Desk scrollbars (root class bridge, runtime observer, real stylesheet, negative control)', async (t) => {
+  // 12a. Surface JS pref reader toggles the root class when egdesk.deskWheelUnified is off / 0 / false,
+  // and clears it when unset / "on". Run the real cut-out code against a fake documentElement.
+  const fakeRoot = new M.FakeEl('html');
+  let rawPrefVal = null;
+  let clock = 0;
+  const readPrefFn = M.compileInEnv('', `${core.readPref}\nreturn readSurfacePref;`, {
+    servicesRef: () => ({ prefs: { getStringPref: (_key, fallback) => (rawPrefVal === null ? fallback : rawPrefVal) } }),
+  });
+  const observerBlock = M.cutBlock(src, 'function installDeskWheelUnifiedPrefObserver() {').text;
+  let registeredObserver = null;
+  let removedObserver = null;
+  let unloadHandler = null;
+  let browserSyncs = 0;
+  let railSyncs = 0;
+  const prefBridge = M.compileInEnv('', [
+    core.unified,
+    'let deskWheelUnifiedPrefObserver = null;',
+    observerBlock,
+    'return { deskCanvasWheelUnifiedOn, installDeskWheelUnifiedPrefObserver, DESK_WHEEL_UNIFIED_OFF_CLASS };',
+  ].join('\n'), {
+    document: { documentElement: fakeRoot },
+    window: { addEventListener: (name, fn) => { if (name === 'unload') unloadHandler = fn; } },
+    performance: { now: () => (clock += 10) }, // stays inside 1500ms cache so observer invalidation is genuinely proven
+    readSurfacePref: readPrefFn,
+    servicesRef: () => ({
+      prefs: {
+        addObserver: (key, obs) => { if (key === 'egdesk.deskWheelUnified') registeredObserver = obs; },
+        removeObserver: (key, obs) => { if (key === 'egdesk.deskWheelUnified') removedObserver = obs; },
+      },
+    }),
+    syncAllBrowserCardWheelLocks: () => { browserSyncs += 1; },
+    state: { cardScrollRail: { sync: () => { railSyncs += 1; } } },
+  });
+
+  const offClass = prefBridge.DESK_WHEEL_UNIFIED_OFF_CLASS;
+  assert.ok(typeof offClass === 'string' && offClass.length > 0, 'root class constant defined');
+  assert.match(src, /installDeskWheelUnifiedPrefObserver\(\);/, 'boot wires the pref observer');
+
+  // Initial state: pref unset -> unified ON, root class absent
+  prefBridge.installDeskWheelUnifiedPrefObserver();
+  assert.equal(prefBridge.deskCanvasWheelUnifiedOn(), true, 'default pref reads unified ON');
+  assert.equal(fakeRoot.classList.contains(offClass), false, 'default pref keeps off class absent');
+  assert.ok(registeredObserver, 'pref observer attached on egdesk.deskWheelUnified');
+
+  // Runtime pref change to "off" -> immediate reflection without waiting 1500ms cache
+  for (const offVal of ['off', '0', 'false']) {
+    rawPrefVal = JSON.stringify(offVal);
+    const prevBrowserSyncs = browserSyncs;
+    const prevRailSyncs = railSyncs;
+    registeredObserver.observe(null, 'nsPref:changed', 'egdesk.deskWheelUnified');
+    assert.equal(prefBridge.deskCanvasWheelUnifiedOn(), false, `runtime ${JSON.stringify(offVal)} turns unified OFF immediately`);
+    assert.equal(fakeRoot.classList.contains(offClass), true, `runtime ${JSON.stringify(offVal)} adds ${offClass}`);
+    assert.equal(browserSyncs, prevBrowserSyncs + 1, 'runtime change re-syncs browser card wheel locks');
+    assert.equal(railSyncs, prevRailSyncs + 1, 'runtime change re-syncs scroll rail');
+  }
+
+  // Runtime pref restored to unset / "on" -> class removed immediately
+  for (const onVal of [null, JSON.stringify('on')]) {
+    rawPrefVal = onVal;
+    registeredObserver.observe(null, 'nsPref:changed', 'egdesk.deskWheelUnified');
+    assert.equal(prefBridge.deskCanvasWheelUnifiedOn(), true, `runtime ${String(onVal)} restores unified ON`);
+    assert.equal(fakeRoot.classList.contains(offClass), false, `runtime ${String(onVal)} removes ${offClass}`);
+  }
+
+  assert.ok(typeof unloadHandler === 'function', 'unload cleanup registered');
+  unloadHandler();
+  assert.equal(removedObserver, registeredObserver, 'unload detaches pref observer');
+
+  // 12b. Headless Gecko computed scrollbar-width for every card kind with pref off vs negative controls
+  const deskCasesWithOffClass = scrollbarCases()
+    .filter(c => c.mode === 'desk')
+    .map(c => ({ ...c, rootClasses: [...c.rootClasses, offClass], want: 'visible' }));
+  const deskCasesDefault = scrollbarCases()
+    .filter(c => c.mode === 'desk');
+  const focusCasesWithOffClass = scrollbarCases()
+    .filter(c => c.mode !== 'desk')
+    .map(c => ({ ...c, rootClasses: [...c.rootClasses, offClass], want: 'visible' }));
+
+  const sbprefRe = /\n\/\* EGD-DESIGN-V9-SBPREF-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-SBPREF-END \*\/\n/;
+  assert.match(css, sbprefRe, 'EGD-DESIGN-V9-SBPREF block exists in stylesheet');
+  const cssWithoutSbpref = css.replace(sbprefRe, '\n');
+
+  let measured;
+  try {
+    measured = await withHeadlessGecko(async (session) => {
+      const restored = await session.call(fixture, css, deskCasesWithOffClass);
+      const focusStillVisible = await session.call(fixture, css, focusCasesWithOffClass);
+      const negDefault = await session.call(fixture, css, deskCasesDefault);
+      const negWithoutBlock = await session.call(fixture, cssWithoutSbpref, deskCasesWithOffClass);
+      return { restored, focusStillVisible, negDefault, negWithoutBlock };
+    }, { prefix: 'desk-wheel-sbpref-', timeoutMs: 60000 });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) { t.skip(reason); return; }
+    throw error;
+  }
+
+  const badRestored = [];
+  for (const r of measured.restored) {
+    const widths = [...r.widths, r.cardWidth];
+    if (!widths.every(w => w !== 'none')) {
+      badRestored.push(`${r.variant} ${r.kind} desk+offClass: scrollbar-width ${JSON.stringify(widths)} (want none of them none)`);
+    }
+  }
+  assert.equal(measured.restored.length, deskCasesWithOffClass.length, 'every Desk pref-off case measured');
+  assert.equal(badRestored.length, 0, `\n${mismatchReport(badRestored)}`);
+
+  const badFocus = [];
+  for (const r of measured.focusStillVisible) {
+    const widths = [...r.widths, r.cardWidth];
+    if (!widths.every(w => w !== 'none')) {
+      badFocus.push(`${r.variant} ${r.kind} ${r.mode}+offClass: scrollbar-width ${JSON.stringify(widths)} (want none of them none)`);
+    }
+  }
+  assert.equal(badFocus.length, 0, `\n${mismatchReport(badFocus)}`);
+
+  // Negative control 1: without the off class (default pref), Desk scrollbars remain hidden
+  const badNegDefault = [];
+  for (const r of measured.negDefault) {
+    const widths = [...r.widths, r.cardWidth];
+    if (!widths.every(w => w === 'none')) {
+      badNegDefault.push(`${r.variant} ${r.kind} desk-default: scrollbar-width ${JSON.stringify(widths)} (want all none)`);
+    }
+  }
+  assert.equal(badNegDefault.length, 0, `negative control (default pref):\n${mismatchReport(badNegDefault)}`);
+
+  // Negative control 2: stripping EGD-DESIGN-V9-SBPREF leaves Desk scrollbars hidden even with the off class
+  const badNegStrip = [];
+  for (const r of measured.negWithoutBlock) {
+    const widths = [...r.widths, r.cardWidth];
+    if (!widths.every(w => w === 'none')) {
+      badNegStrip.push(`${r.variant} ${r.kind} desk+offClass without SBPREF: scrollbar-width ${JSON.stringify(widths)} (want all none)`);
+    }
+  }
+  assert.equal(badNegStrip.length, 0, `negative control (SBPREF block stripped):\n${mismatchReport(badNegStrip)}`);
+});
