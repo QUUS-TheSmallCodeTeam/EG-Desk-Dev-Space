@@ -111,12 +111,12 @@ function fixture(route) {
   ].join('\n');
 }
 
-// Zero shift as the dock keeps it now. The first version of this test held every box of every state equal to the first state, because a slot the
-// progressive disclosure hid stayed in the layout. c4f91d46 ("collapse progressive-disclosure hidden Bottom Dock slots with display:none instead
-// of leaving a 42px blank gap"; its fix and check are recorded as Flow 114 in 4e0c3541) took the hidden slots out of the layout on purpose. Now:
-// with every slot shown the boxes are the first ones exactly; a hidden slot is [0, 0, 0, 0]; the slots that remain keep their size and row, and the
-// dock narrows around them, still centred in the window. The two collapsed layouts below are pinned by their boxes ([x, y, width, height] of
-// [dock, chat, memo, browser, terminal, select, hand, create, trash]) as this Gecko draws them.
+// Pinned collapsed-slot layout table (접힌 칸 위치 고정 표; R2-M5, contract updated in 7121677d for c4f91d46 / Flow 114 in 4e0c3541).
+// The first version of this test checked zero-shift boxes across every state because a slot hidden by progressive disclosure stayed in the layout.
+// c4f91d46 ("collapse progressive-disclosure hidden Bottom Dock slots with display:none instead of leaving a 42px blank gap") took hidden slots
+// out of the layout on purpose. Now: with every slot shown the boxes match the initial state exactly; a hidden slot is [0, 0, 0, 0]; remaining
+// slots keep their size and row while the dock narrows around them, still centred in the window. The two collapsed layouts below are pinned by
+// their boxes ([x, y, width, height] of [dock, chat, memo, browser, terminal, select, hand, create, trash]) as this Gecko draws them.
 const COLLAPSED_BOXES = {
   1080: {
     'chat,memo,browser,create': [[454, 742, 172, 46], [464, 749, 32, 32], [502, 749, 32, 32], [540, 749, 32, 32], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [578, 749, 32, 32], [0, 0, 0, 0]],
@@ -128,7 +128,7 @@ const COLLAPSED_BOXES = {
   },
 };
 
-for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) test(`rendered dock at ${width}px: ${route}, escape, arrow order, zero shift and cold-off mutations`, async t => {
+for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) test(`rendered dock at ${width}px: ${route}, escape, arrow order, pinned collapsed-slot boxes and cold-off mutations`, async t => {
   const temp = mkdtempSync(join(tmpdir(), 'dock-'));
   try {
     writeFileSync(join(temp, 'probe.mjs'), fixture(route));

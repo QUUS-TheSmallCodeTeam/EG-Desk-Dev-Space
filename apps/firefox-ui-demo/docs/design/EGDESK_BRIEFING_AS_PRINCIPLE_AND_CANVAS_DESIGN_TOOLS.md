@@ -143,32 +143,33 @@
 
 ## 8. 단일 `egdesk` MCP 도구·첫 호출 지침 및 에이전트 자동 주입 동작 (2026-12-15)
 
-- **무엇이 바뀌었나** (커밋 `f6d09ba1`, `b9c52dbc`, `7c6dfcbd`):
+- **무엇이 바뀌었나** (커밋 `f6d09ba1`, `b9c52dbc`, `7c6dfcbd`, `c8e8edce`):
   1. **단일 진입점 MCP stdio 서버 (`helper/egdesk-mcp-stdio.mjs`, `helper/egdesk-mcp-core.mjs`, 모두 `임시 이름(승인 전)`)**:
      - `tools/list`에 도구 1개(`egdesk`, 입력 `{ action?, args?, sessionToken? }`)만 노출한다. 프로토콜 버전 `'2025-11-25'`, `'2025-06-18'`, `'2025-03-26'`, `'2024-11-05'`를 협상하고 `initialize.instructions`로 첫 호출 규약을 안내한다.
-     - **첫 호출(`action` 없음, 지침 훅)**: 세션 토큰(`egd-sess-<32 hex>`)을 발급하고 로컬 브리지 루프백 6개 GET 경로(`/v1/desk/inspect`, `/v1/brief/context`, `/v1/desk/current`, `/v1/screen/snapshot`, `/v1/state`, `/v1/resource-utilization`, 기본 타임아웃 `4000ms`)에서 `EGDeskTextSanitizer.sys.mjs`로 살균한 실시간 상황(`board`, `visibleCards` 최대 60, `selectedCards`, `ongoingWork`, 미읽기 항목 `unavailable` 및 `status: 'ok'|'partial'|'unreachable'`)을 읽는다.
-     - 작업 규칙은 저장소 현행 문서(`docs/skills/egdesk-desk-briefing/SKILL.md`, `docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`, `docs/skills/egdesk-visual-brief/SKILL.md`)에서 직접 불러오며, 16개 action 목록(6개 `desk_*`, 2개 읽기 전용 `egdesk_list_cards`/`egdesk_read_card`, 8개 과도기 `egdesk_*_brief` `legacy: true`)과 각 `argsSchema`를 함께 반환한다.
-     - **서버 측 순서·스키마 강제**: 첫 `action` 없는 호출 전에 어떤 `action`이든 호출하면 `GUIDANCE_REQUIRED`로 거절한다(`initialize` 생략 시에도 동일). 알 수 없는 `action`(`UNKNOWN_ACTION`), 스키마 불일치 `args`(`INVALID_ARGS` + 기대 `argsSchema` 반환), 전달된 `sessionToken` 불일치(`INVALID_SESSION_TOKEN`, `timingSafeEqual`)를 거절하고, 유효한 호출만 기존 핸들러(`egdesk-desk-mcp-core.mjs`, `antigravity-card-mcp-server.mjs`, `egdesk-brief-mcp-core.mjs`)로 위임한다.
+     - **첫 호출(`action` 없음, 지침 훅)**: 로컬 브리지 루프백 6개 GET 경로(`/v1/desk/inspect`, `/v1/brief/context`, `/v1/desk/current`, `/v1/screen/snapshot`, `/v1/state`, `/v1/resource-utilization`, 기본 타임아웃 `4000ms`, 응답 본문 스트리밍 상한 `EGDESK_MCP_MAX_RESPONSE_BYTES = 4 MiB`, `redirect: 'error'`)에서 `sanitizeGuidanceText`(`임시 이름(승인 전)`, `EGDeskTextSanitizer.sys.mjs` 기반 private key·key/value·PII 마스킹 포함)로 살균한 실시간 상황(`board`, `visibleCards` 최대 60, `selectedCards`, `ongoingWork`, 미읽기 항목 `unavailable` 및 `status: 'ok'|'partial'|'unreachable'`)을 읽은 **뒤** 세션별(`sessions` Map, 최대 `512`개)로 `guided = true`와 `sessionToken`(`egd-sess-<32 hex>`)을 발급한다(조회 중 취소 시 `GUIDANCE_ABORTED`).
+     - **방 범위 거르기 및 가림 합산 (`p5t-guidance-budget-scope`, 커밋 `c8e8edce`)**: `createGuidanceRoomScope`(`임시 이름(승인 전)`)가 모든 카드 출처(`inspect`, `screen/snapshot`, `brief/context`, `desk/current`)에 보드 소속 판정(`resolveCardBoardIdentifiers`/`expandBoardIdentifiers`)을 적용해 다른 보드 소속이 확인된 카드는 `visibleCards`와 `selectedCards`에서 제외한다(현재 보드를 알 수 없으면 보드 표시가 있는 카드를 제외하고 `unavailable`에 건수를 밝힘). 가림(opaque/사생활/로그인/사용자 제외/비-HTTP 브라우저 카드) 판정은 범위와 무관하게 모든 출처에서 합산(`opaqueCardIds`)해 제목·호스트를 노출하지 않는다.
+     - **지침 예산 — 규칙 상한·카드 몫·action 목록 축약 단계 (`p5t-guidance-budget-scope`, 커밋 `c8e8edce`)**: 작업 규칙은 저장소 현행 문서(`docs/skills/egdesk-desk-briefing/SKILL.md`, `docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`, `docs/skills/egdesk-visual-brief/SKILL.md`)에서 직접 불러오며, 모든 경로 공통으로 `fitEgdeskWorkingRulesToBudget`(`임시 이름(승인 전)`)가 규칙 원문 합계를 `EGDESK_GUIDANCE_RULES_BUDGET_BYTES = 8000`바이트(절별 최소 `EGDESK_GUIDANCE_RULES_SECTION_FLOOR_BYTES = 360`) 이하로 물 채우기 배분한다(초과 절은 원문 앞부분 + 잘림 표시 줄 + `truncated: true` + `readFull: { file, startLine, endLine }` + `rules.readFullHow`). 도구 출력 한도(`guidanceOutputLimitTokens`, Claude·Codex 기본 `CLAUDE_MCP_OUTPUT_LIMIT_TOKENS = 10000`)가 있는 경로에서는 한 줄 JSON(`compact: true`)으로 직렬화해 실제 응답을 `claudeToolResultBound`로 재어 한도의 `EGDESK_GUIDANCE_OUTPUT_MARGIN = 0.98` 안에 맞춘다. 이때 카드 목록(`visibleCards + selectedCards`)은 `EGDESK_GUIDANCE_CARDS_BUDGET_BYTES = 1000`바이트(선택·포커스 우선, 한도 부족 시 `1 -> 0.5 -> 0.25 -> 0.125 -> 0` 축소, `visibleCardsTruncated`/`visibleCardsOmitted` 표시)·진행 중 작업은 `EGDESK_GUIDANCE_RUNS_MAX = 8`건으로 맞추고, 규칙 원문을 `EGDESK_GUIDANCE_RULES_COMFORT_BYTES = 5000`바이트 아래로 깎아야 하면 먼저 `EGDESK_GUIDANCE_ACTIONS_LEVELS = ['full', 'trim', 'skeleton', 'names']`(`임시 이름(승인 전)`) 순서로 action 목록을 줄인다(`trim`: 설명 200자 + 스키마 prose 제거, `skeleton`: 설명 100자 + `type`/`enum`/`required`/`properties` 뼈대, `names`: 설명 80자 + `required`/`optional` 이름만, `actionsNote`로 안내). 한도가 없는 stdio 경로는 늘 `full` 목록을 반환한다.
+     - **서버 측 순서·토큰·스키마 강제**: 첫 `action` 없는 호출이 완료되기 전에 어떤 `action`이든 호출하면 `GUIDANCE_REQUIRED`로 거절한다(`initialize` 생략 시에도 동일). 후속 `action` 호출에서는 해당 세션의 **`sessionToken`을 필수로 요구**하며 누락 시 `SESSION_TOKEN_REQUIRED`, 불일치 시 `INVALID_SESSION_TOKEN`(`timingSafeEqual`)으로 거절한다(`c8e8edce`). 알 수 없는 `action`(`UNKNOWN_ACTION`)과 스키마 불일치 `args`(`INVALID_ARGS` + 원래의 전체 `argsSchema` 반환)를 거절하고, 유효한 호출만 기존 핸들러(`egdesk-desk-mcp-core.mjs`, `antigravity-card-mcp-server.mjs`, `egdesk-brief-mcp-core.mjs`)로 위임한다.
   2. **EG-Desk 실행 에이전트 자동 주입 (`helper/egdesk-engine-single-mcp.mjs`, `임시 이름(승인 전)`)**:
      - `helper/codex-bridge-server.mjs`가 `isSingleToolMcpEnabled(process.env)` 결과를 Antigravity·Claude·Codex 어댑터에 전달해 채팅 카드에서 실행되는 에이전트도 단일 도구 `egdesk`를 자동으로 받도록 연결했다.
-     - 각 엔진의 기존 방/보드/읽기 전용/불투명 URL 경계를 유지한 채 내부 도구 집합을 `customActions`로 감싼다(상세 엔진별 연동은 [`EGDESK_ENGINE_ANTIGRAVITY.md`](./EGDESK_ENGINE_ANTIGRAVITY.md) §7 참조).
+     - 각 엔진의 기존 방/보드/읽기 전용/불투명 URL 경계를 유지한 채 내부 도구 집합을 `customActions`로 감싸며, Claude와 Codex 경로 모두 `outputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS`(`10000`) 기반 `guidanceOutputLimitTokens` 및 `boundedCallToolResult` 출력 상한을 적용한다(상세 엔진별 연동은 [`EGDESK_ENGINE_ANTIGRAVITY.md`](./EGDESK_ENGINE_ANTIGRAVITY.md) §7 참조).
 - **켜고 끄는 플래그와 기본값**:
   - `EGDESK_SINGLE_TOOL_MCP`(`임시 이름(승인 전)`, `helper/egdesk-mcp-core.mjs` / `helper/codex-bridge-server.mjs`): 브리지 기본값 **켜짐(`true`)**, `'off'`/`'0'`/`'false'`/`'no'`/`'disabled'`로 끄면 기존 다중 도구/서버 주입 방식으로 돌아간다. 단, 어댑터를 브리지 없이 직접 생성할 때 `resolveSingleToolMcpFlag`는 `singleToolMcp` 인자나 `env.EGDESK_SINGLE_TOOL_MCP`가 없으면 **꺼짐(`false`)**을 반환해 기존 단위 시험 호환성을 유지한다.
   - `EGDESK_BRIDGE_PORT` / `EGDESK_BRIEF_PORT`: 선택적 루프백 포트(기본 `39218`).
   - `EGDESK_AGENT` / `EGDESK_BRIEF_AGENT`: 기본 출처 표시(기본 `'external'`).
   - `EGDESK_CARD_MCP_URL` / `EGDESK_CARD_MCP_NONCE`: 선택적 루프백 HTTP 카드 MCP 전달 대상(기본 미설정 -> 로컬 브리지 기반 읽기 전용 카드 리더 사용).
+  - 지침 예산 상수(`임시 이름(승인 전)`, 기본값): `EGDESK_GUIDANCE_RULES_BUDGET_BYTES = 8000`, `EGDESK_GUIDANCE_RULES_SECTION_FLOOR_BYTES = 360`, `EGDESK_GUIDANCE_RULES_COMFORT_BYTES = 5000`, `EGDESK_GUIDANCE_CARDS_BUDGET_BYTES = 1000`, `EGDESK_GUIDANCE_RUNS_MAX = 8`, `EGDESK_GUIDANCE_OUTPUT_MARGIN = 0.98`, `EGDESK_MCP_MAX_RESPONSE_BYTES = 4 MiB`.
 - **관련 모듈·시험 파일**:
-  - 모듈: `helper/egdesk-mcp-core.mjs`, `helper/egdesk-mcp-stdio.mjs`, `helper/egdesk-engine-single-mcp.mjs`, `helper/codex-bridge-server.mjs`, `helper/codex-engine-adapter.mjs`, `helper/claude-engine-adapter.mjs`, `helper/antigravity-engine-bridge.mjs`, `helper/antigravity-engine-adapter.mjs`, `helper/antigravity-card-mcp-server.mjs`, `helper/antigravity-acp-translate.mjs`.
-  - 시험: `helper/egdesk-mcp-stdio.test.mjs`, `helper/egdesk-engine-single-mcp.test.mjs`.
+  - 모듈: `helper/egdesk-mcp-core.mjs`, `helper/egdesk-mcp-stdio.mjs`, `helper/egdesk-engine-single-mcp.mjs`, `helper/egdesk-claude-limits.mjs`, `helper/codex-bridge-server.mjs`, `helper/codex-engine-adapter.mjs`, `helper/claude-engine-adapter.mjs`, `helper/antigravity-engine-bridge.mjs`, `helper/antigravity-engine-adapter.mjs`, `helper/antigravity-card-mcp-server.mjs`, `helper/antigravity-acp-translate.mjs`.
+  - 시험: `helper/egdesk-mcp-stdio.test.mjs`, `helper/egdesk-mcp-guidance-budget.test.mjs`, `helper/egdesk-mcp-guidance-scope.test.mjs`, `helper/egdesk-engine-single-mcp.test.mjs`.
   - 연동 문서: `apps/firefox-ui-demo/README.md`, `docs/skills/egdesk-desk-briefing/SKILL.md`, `docs/skills/egdesk-visual-brief/SKILL.md`.
 - **알려진 한계**:
-  - 첫 지침 호출 이후 후속 호출에서 `sessionToken`을 생략하면 통과하며, 전달된 경우에만 `timingSafeEqual`로 일치 여부를 검사한다.
   - `EGDESK_SINGLE_TOOL_MCP`는 현재 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION` 목록에는 아직 등록되어 있지 않다.
   - Antigravity 단일 도구 지침 컨텍스트는 세션/보드 범위를 지키기 위해 `ongoingWork`를 의도적으로 노출하지 않는다(`ongoingWorkRead: false`).
   - Claude/Codex에서 노출할 내부 도구가 0개인 세션은 단일 도구 래퍼를 씌우지 않고 원본을 그대로 통과시킨다.
+  - 도구 수가 비정상적으로 많아 `names` 단계·카드 0장·규칙 최소 몫으로도 출력 한도에 들지 않으면 내용을 임의로 깎지 않고 반환해 호출 측 한도 검사(`boundedCallToolResult`)가 도구 오류로 알린다.
 - **대표님 결정 대기 항목**:
-  - `EGDESK_SINGLE_TOOL_MCP` 및 단일 MCP 서버/래퍼 식별자(`임시 이름(승인 전)`) 확정 여부.
-  - 후속 호출에서 `sessionToken` 생략 허용 유지 vs 필수화 여부, `BRIDGE_COMPOSITION` 등록 여부.
+  - `EGDESK_SINGLE_TOOL_MCP`, 단일 MCP 서버/래퍼 식별자, 지침 예산 상수(`EGDESK_GUIDANCE_*`, `EGDESK_MCP_MAX_RESPONSE_BYTES`, `임시 이름(승인 전)`) 확정 및 `BRIDGE_COMPOSITION` 등록 여부.
 
 ---
 
