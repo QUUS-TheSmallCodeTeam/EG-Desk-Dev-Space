@@ -289,6 +289,103 @@ export function layoutConnectorLabelPills(entries = []) {
   return out;
 }
 
+// 임시 이름 (Lane P7FIX, N-5): 연결선 알약 배치 계산 — 수평 좁은 통로만 tight 승강 허용.
+// 수직 연결선(bottom<->top)은 중점에 유지하고, tight 승강이 카드 본문(저배율 25% 확장 범위 포함)과
+// 겹치면 겹치지 않는 쪽(아래 또는 중점)으로 옮긴다.
+export function resolveConnectorPillPlacement(geom, rawPillPos, {
+  label = '',
+  cardRects = [],
+  tightLiftPx = 24,
+  lowZoomMin = 0.25,
+} = {}) {
+  const base = rawPillPos || geom?.midpoint || { x: 0, y: 0 };
+  const spanDx = Math.abs((geom?.to?.x ?? 0) - (geom?.from?.x ?? 0));
+  const spanDy = Math.abs((geom?.to?.y ?? 0) - (geom?.from?.y ?? 0));
+  const spanDist = Math.hypot(spanDx, spanDy);
+  const fromSide = geom?.from?.side || '';
+  const toSide = geom?.to?.side || '';
+  const isHorizEndpoints = (fromSide === 'left' || fromSide === 'right')
+    && (toSide === 'left' || toSide === 'right');
+  const isHorizAxis = geom?.axis === 'horizontal' && (isHorizEndpoints || (!fromSide && !toSide));
+  const isTightHoriz = isHorizAxis && spanDx >= spanDy && spanDx < 175 && spanDy < 140 && spanDist < 210;
+
+  let maxWidthPx = 0;
+  if (isHorizAxis && spanDx >= spanDy && spanDist > 0 && spanDist < 260) {
+    const fitPx = isTightHoriz
+      ? Math.max(64, Math.min(160, Math.floor((spanDx - 14) / 1.05)))
+      : Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38)));
+    if (fitPx > 0) maxWidthPx = fitPx;
+  }
+
+  if (!isTightHoriz) {
+    return {
+      x: round1(base.x),
+      y: round1(base.y),
+      tight: false,
+      placement: 'center',
+      maxWidthPx,
+    };
+  }
+
+  const labelText = String(label || '');
+  const rawW = Math.max(48, Math.min(180, labelText.length * 9 + 28));
+  const estW = maxWidthPx > 0 ? Math.min(rawW, maxWidthPx) : rawW;
+  const estH = 24;
+  const minZoom = Number.isFinite(lowZoomMin) && lowZoomMin > 0 && lowZoomMin <= 1 ? lowZoomMin : 0.25;
+  const maxLiftWorld = tightLiftPx / minZoom;
+  const rects = Array.isArray(cardRects)
+    ? cardRects.map(normalizeConnectorRect).filter(Boolean)
+    : [];
+
+  const overlapAreaAt = (cx, cy, halfW, halfH) => {
+    const left = cx - halfW;
+    const right = cx + halfW;
+    const top = cy - halfH;
+    const bottom = cy + halfH;
+    let total = 0;
+    for (const r of rects) {
+      const ow = Math.max(0, Math.min(right, r.x + r.width) - Math.max(left, r.x));
+      const oh = Math.max(0, Math.min(bottom, r.y + r.height) - Math.max(top, r.y));
+      total += ow * oh;
+    }
+    return total;
+  };
+
+  const halfW = estW / 2;
+  const halfH = estH / 2;
+  const above1xOverlap = overlapAreaAt(base.x, base.y - tightLiftPx, halfW, halfH);
+  const aboveLowZoomOverlap = overlapAreaAt(base.x, base.y - maxLiftWorld, halfW, halfH);
+  const aboveOverlap = Math.max(above1xOverlap, aboveLowZoomOverlap);
+  const centerOverlap = overlapAreaAt(base.x, base.y, halfW, halfH);
+  const belowOverlap = overlapAreaAt(base.x, base.y + tightLiftPx, halfW, halfH);
+
+  if (aboveOverlap <= centerOverlap && aboveOverlap <= belowOverlap) {
+    return {
+      x: round1(base.x),
+      y: round1(base.y - tightLiftPx),
+      tight: true,
+      placement: 'above',
+      maxWidthPx,
+    };
+  }
+  if (belowOverlap <= centerOverlap) {
+    return {
+      x: round1(base.x),
+      y: round1(base.y + tightLiftPx),
+      tight: false,
+      placement: 'below',
+      maxWidthPx,
+    };
+  }
+  return {
+    x: round1(base.x),
+    y: round1(base.y),
+    tight: false,
+    placement: 'center',
+    maxWidthPx,
+  };
+}
+
 /**
  * Pure in-memory store for 1st-class Desk Canvas Connectors.
  */
@@ -943,6 +1040,28 @@ export function createCanvasConnectorController({
       activeItems.map(({ item, geom }) => ({ id: item.id, label: item.label, midpoint: geom.midpoint }))
     );
 
+    const cardRects = [];
+    const seenCardRectKeys = new Set();
+    const pushCardRect = (r) => {
+      const nr = normalizeConnectorRect(r);
+      if (!nr) return;
+      const key = `${nr.x},${nr.y},${nr.width},${nr.height}`;
+      if (seenCardRectKeys.has(key)) return;
+      seenCardRectKeys.add(key);
+      cardRects.push(nr);
+    };
+    if (typeof listTargets === 'function') {
+      try {
+        for (const t of listTargets() || []) {
+          if (t?.kind === 'card' && t.rect) pushCardRect(t.rect);
+        }
+      } catch {}
+    }
+    for (const entry of activeItems) {
+      pushCardRect(entry.fromRect);
+      pushCardRect(entry.toRect);
+    }
+
     const stateStrokeColor = (st) => (
       st === 'active' ? 'var(--egdv-conn-active, var(--egd-primary))'
         : st === 'done' ? 'var(--egdv-conn-done, var(--egd-success))'
@@ -995,27 +1114,21 @@ export function createCanvasConnectorController({
       svgEl.insertBefore(group, rubberPathEl);
 
       const rawPillPos = labelLayout.get(item.id) || geom.midpoint;
-      const spanDx = Math.abs(geom.to.x - geom.from.x);
-      const spanDy = Math.abs(geom.to.y - geom.from.y);
-      const spanDist = Math.hypot(spanDx, spanDy);
-      const isTightHoriz = spanDx >= spanDy && spanDx < 175 && spanDy < 140 && spanDist < 210;
-      const pillPos = isTightHoriz
-        ? { x: rawPillPos.x, y: rawPillPos.y - 24 }
-        : rawPillPos;
+      const pillPlacement = resolveConnectorPillPlacement(geom, rawPillPos, {
+        label: item.label,
+        cardRects,
+      });
       const pillWrap = doc.createElement('div');
       pillWrap.className = 'egd-desk-connector-pill';
       pillWrap.setAttribute('data-connector-id', item.id);
       pillWrap.setAttribute('data-connector-state', item.state);
-      if (isTightHoriz) pillWrap.setAttribute('data-connector-tight', 'true');
+      if (pillPlacement.tight) pillWrap.setAttribute('data-connector-tight', 'true');
       pillWrap.setAttribute('data-testid', 'desk-connector-pill');
       pillWrap.setAttribute('data-no-window-drag', 'true');
-      pillWrap.style.left = `${round1(pillPos.x)}px`;
-      pillWrap.style.top = `${round1(pillPos.y)}px`;
-      if (spanDx >= spanDy && spanDist > 0 && spanDist < 260) {
-        const fitPx = isTightHoriz
-          ? Math.max(64, Math.min(160, Math.floor((spanDx - 14) / 1.05)))
-          : Math.max(80, Math.min(180, Math.floor((spanDist - 38) / 1.38)));
-        if (fitPx > 0) pillWrap.style.maxWidth = `${fitPx}px`;
+      pillWrap.style.left = `${round1(pillPlacement.x)}px`;
+      pillWrap.style.top = `${round1(pillPlacement.y)}px`;
+      if (pillPlacement.maxWidthPx > 0) {
+        pillWrap.style.maxWidth = `${pillPlacement.maxWidthPx}px`;
       }
 
       const dotBtn = doc.createElement('button');

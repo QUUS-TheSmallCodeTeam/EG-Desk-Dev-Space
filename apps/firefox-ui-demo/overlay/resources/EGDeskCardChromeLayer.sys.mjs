@@ -268,21 +268,39 @@ export function detectCardKind(card) {
   return 'card';
 }
 
+// 임시 이름 (Lane P7FIX, N-1): 카드의 시맨틱 축약 단계(detail/outline/marker) 읽기.
+export function readCardSemanticLevel(card) {
+  if (!card) return '';
+  return String(card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
+}
+
+// 임시 이름 (Lane P7FIX, N-1): 시맨틱 축약(outline·marker)으로 크롬 바가 숨겨지는 단계인지 판정.
+// 줌 축소 순서(detail -> outline -> marker)에서 크롬 바가 단조롭게 숨겨져 marker에서 다시 튀어나오지 않는다.
+export function isCardSemanticChromeHidden(card) {
+  const sem = readCardSemanticLevel(card);
+  return sem === 'outline' || sem === 'marker';
+}
+
+// 임시 이름 (Lane P7FIX, N-1): 크롬 바 표시 가능 여부(공통 판정 함수 — EGDeskCardChromeLayer 와 EGDeskCardChromeOverlays 공유).
+export function cardHasVisibleChromeBar(card, { hasHeader = null } = {}) {
+  if (!card || card.isConnected === false || card.hidden) return false;
+  const cl = card.classList;
+  if (cl?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
+  if (cl?.contains?.('egd-card-collapsed')) return false;
+  if (isCardSemanticChromeHidden(card)) return false;
+  if (card.dataset?.chromeless === 'true' || cl?.contains?.('egd-widget-chromeless')) return false;
+  if (typeof hasHeader === 'function') return Boolean(hasHeader(card));
+  return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header'));
+}
+
 export function isCardEligibleForChromeLayer(card, { layerId = 'egd-canvas-layer', fullscreenCardId = null } = {}) {
-  if (!card || card.isConnected === false || !card.id || card.hidden) return false;
+  if (!card || !card.id) return false;
   const cl = card.classList;
   if (!cl?.contains?.('egd-canvas-card')) return false;
-  if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
-  if (cl.contains('egd-card-collapsed')) return false;
-  if (card.dataset?.egdSemanticLevel === 'outline') return false;
-  if (card.dataset?.chromeless === 'true' || cl.contains('egd-widget-chromeless')) return false;
+  if (!cardHasVisibleChromeBar(card)) return false;
   const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
   const parentId = card.parentElement?.id || card.parentNode?.id || '';
   if (!isFullscreen && parentId !== layerId) return false;
-  const hasHeader = Boolean(
-    card.querySelector?.('.egd-chat-card-header, .egd-card-header'),
-  );
-  if (!hasHeader) return false;
   return true;
 }
 
@@ -1047,18 +1065,17 @@ export function createCardChromeLayerController({
     return Boolean(found);
   };
 
+  // 임시 이름 (Lane P7FIX, N-1 + Lane PERF): Phase 1 읽기 단계에서 headerCache 를 재사용해
+  // outline·marker 시맨틱 축약을 포함한 공통 판정 규칙을 적용한다(쓰기 단계 레이아웃 읽기 없음).
   const isCardEligibleFast = (card, { layerId, fullscreenCardId }) => {
-    if (!card || card.isConnected === false || !card.id || card.hidden) return false;
+    if (!card || !card.id) return false;
     const cl = card.classList;
     if (!cl?.contains?.('egd-canvas-card')) return false;
-    if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
-    if (cl.contains('egd-card-collapsed')) return false;
-    if (card.dataset?.egdSemanticLevel === 'outline') return false;
-    if (card.dataset?.chromeless === 'true' || cl.contains('egd-widget-chromeless')) return false;
+    if (!cardHasVisibleChromeBar(card, { hasHeader: cardHasHeaderFast })) return false;
     const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
     const parentId = card.parentElement?.id || card.parentNode?.id || '';
     if (!isFullscreen && parentId !== layerId) return false;
-    return cardHasHeaderFast(card);
+    return true;
   };
 
   const collectCandidateCards = (directCards = collectDirectCards()) => {
@@ -1078,7 +1095,7 @@ export function createCardChromeLayerController({
         out.push(fsCard);
       }
     }
-    return { candidates: out, directCards };
+    return { candidates: out, directCards, eligibleCardIds: seen };
   };
 
   const cardObservers = new Map(); // cardId -> { card, observer, withHeader }
@@ -1165,7 +1182,7 @@ export function createCardChromeLayerController({
     const fullscreenCardId = fullscreenState?.cardId || null;
     const focusMode = fullscreenState?.mode === 'focus';
     const directCards = collectDirectCards();
-    const { candidates } = collectCandidateCards(directCards);
+    const { candidates, eligibleCardIds } = collectCandidateCards(directCards);
     const needObserverSync = !cameraOnly
       || directCards.length > cardObservers.size
       || candidates.some(c => {
@@ -1258,6 +1275,7 @@ export function createCardChromeLayerController({
           screenRects,
           directCards,
           cameraOnly,
+          eligibleCardIds,
         });
       } catch {
         partnerSnapshot = null;

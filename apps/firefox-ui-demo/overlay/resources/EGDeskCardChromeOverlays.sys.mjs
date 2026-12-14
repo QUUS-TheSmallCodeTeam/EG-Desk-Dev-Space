@@ -13,7 +13,20 @@
 // When the card chrome layer is OFF, this module clears its DOM, returns null
 // from getRailHost(), and leaves legacy Layer 1 behavior untouched.
 //
-// Gecko ChromeUtils.importESModule + Node.js ESM dual-compatible.
+// Gecko ChromeUtils.importESModule + Node.js ESM dual-compatible (zero relative imports so data:-URL Gecko harnesses can import standalone).
+
+// 임시 이름 (Lane P7FIX, N-1): EGDeskCardChromeLayer.cardHasVisibleChromeBar 와 동일한 시맨틱·상태 판정 규칙.
+// 줌 축소 순서(detail -> outline -> marker)에서 크롬 바가 단조롭게 숨겨지며, 두 모듈이 같은 결과를 낸다.
+export function cardHasVisibleChromeBar(card) {
+  if (!card || card.isConnected === false || card.hidden) return false;
+  const cl = card.classList;
+  if (cl?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
+  if (cl?.contains?.('egd-card-collapsed')) return false;
+  const sem = String(card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
+  if (sem === 'outline' || sem === 'marker') return false;
+  if (card.dataset?.chromeless === 'true' || cl?.contains?.('egd-widget-chromeless')) return false;
+  return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header'));
+}
 
 // 임시 이름: container IDs, class names, testids, and screen-fixed constants.
 export const CARD_CHROME_OVERLAYS_ID = 'egd-card-chrome-overlays';
@@ -316,6 +329,7 @@ export function createCardChromeOverlaysController({
   pinToSideDock = null,
   closeCard = null,
   isCardFullscreen = null,
+  hasVisibleChromeBar = cardHasVisibleChromeBar,
   onRailHostChange = null,
   onSyncGeometry = null, // 임시 이름: Lane P1F-b keeps scroll rail synced on layer/card mutations
   initialEnabled = true,
@@ -455,12 +469,8 @@ export function createCardChromeOverlaysController({
     && rect.top <= vpH + margin
   );
 
-  const cardHasVisibleChromeBar = (card) => {
-    const sem = card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '';
-    if (sem === 'outline' || sem === 'marker') return false;
-    if (card.dataset?.chromeless === 'true' || card.classList?.contains?.('egd-widget-chromeless')) return false;
-    return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header'));
-  };
+  // 임시 이름 (Lane P7FIX, N-1): EGDeskCardChromeLayer 와 동일한 크롬 바 표시 판정 함수 사용(필요 시 외부 주입).
+  const checkCardHasVisibleChromeBar = typeof hasVisibleChromeBar === 'function' ? hasVisibleChromeBar : cardHasVisibleChromeBar;
 
   const isQuickbarBlockedGlobally = () => {
     if (state?.cardFullscreen?.cardId || state?.surface?.initialBrowserFocus) return true;
@@ -565,7 +575,9 @@ export function createCardChromeOverlaysController({
       if (!screenRect || !isVisibleInViewport(screenRect, vpW, vpH)) continue;
       const zVal = parseInt(card.style?.zIndex, 10);
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
-      const hasChromeBar = cardHasVisibleChromeBar(card);
+      const hasChromeBar = shared?.eligibleCardIds
+        ? shared.eligibleCardIds.has(card.id)
+        : checkCardHasVisibleChromeBar(card);
       ringItems.push({ card, ringState, screenRect, zIndex, hasChromeBar });
       if (ringState === 'active') {
         activeQuickbarTarget = { card, screenRect, zIndex, hasChromeBar };
