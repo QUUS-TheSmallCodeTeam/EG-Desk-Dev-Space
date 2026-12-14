@@ -18,9 +18,16 @@ export const CARD_CHROME_LAYER_ID = 'egd-card-chrome-layer';
 
 export const CARD_CHROME_BAR_HEIGHT_PX = 32;
 export const CARD_CHROME_NARROW_WIDTH_PX = 120;
+// 임시 이름: 좁은 카드 제목 최소 폭 확보를 위한 단계별 폭 기준(120~149px: 닫기만, 150~259px: 집중 보기+닫기, 260px~: 전체)
+export const CARD_CHROME_TIGHT_WIDTH_PX = 150;
+export const CARD_CHROME_COMPACT_WIDTH_PX = 260;
 export const CARD_CHROME_MIN_RESIZE_SCREEN_PX = 48;
 export const CARD_CHROME_TOPBAR_HEIGHT_PX = 52;
 export const CARD_CHROME_OFFSCREEN_MARGIN_PX = 64;
+// 임시 이름: 크롬 레이어 이동 시작 허용 목록(손잡이·제목만 허용)
+export const CARD_CHROME_DRAG_HANDLE_SELECTOR = '.egd-card-chrome-grip, .egd-card-chrome-title, [data-chrome-drag="1"]';
+// 임시 이름: 크롬 레이어 켜짐에서 비활성화할 카드 안 옛 창 단추 목록
+export const LEGACY_CARD_CONTROL_SELECTOR = '.egd-card-dot, .egd-card-dot-close, .egd-card-dot-min, .egd-card-dot-max, .egd-desk-window-pin-side, [data-testid="window-pin-side-dock"], [data-testid="chat-move-to-panel"]';
 
 export const CARD_CHROME_RESIZE_SPECS = Object.freeze([
   Object.freeze({ name: 'n', cls: 'egd-card-chrome-resize-n', edges: Object.freeze({ top: true }) }),
@@ -64,7 +71,7 @@ const CHROME_BUTTON_SPECS = Object.freeze([
     icon: 'fit',
     selector: '.egd-card-dot-max',
     cls: 'egd-card-chrome-btn egd-card-chrome-btn-max',
-    testid: 'card-chrome-maximize',
+    testid: 'window-focus', // 임시 이름: 집중 보기 / 최대화 단일 입구
     defaultLabel: '카드 최대화',
   }),
   Object.freeze({
@@ -200,6 +207,8 @@ export function computeChromeLayoutState(screenRect, {
   focusMode = false,
   resizable = true,
   narrowThreshold = CARD_CHROME_NARROW_WIDTH_PX,
+  tightThreshold = CARD_CHROME_TIGHT_WIDTH_PX,
+  compactThreshold = CARD_CHROME_COMPACT_WIDTH_PX,
   barHeight = CARD_CHROME_BAR_HEIGHT_PX,
   topbarHeight = CARD_CHROME_TOPBAR_HEIGHT_PX,
   margin = CARD_CHROME_OFFSCREEN_MARGIN_PX,
@@ -208,7 +217,9 @@ export function computeChromeLayoutState(screenRect, {
     return {
       visible: false,
       narrow: false,
+      density: 'narrow',
       dockInsideTop: false,
+      topEdgeClipped: false,
       showResize: false,
       barHeight,
     };
@@ -221,9 +232,18 @@ export function computeChromeLayoutState(screenRect, {
     && screenRect.bottom >= -margin
     && topEdgeWithBar <= vpH + margin;
   const narrow = screenRect.width < narrowThreshold;
-  const dockInsideTop = Boolean(
-    fullscreen && screenRect.top < (focusMode ? barHeight + 2 : topbarHeight + barHeight + 2),
-  );
+  const density = narrow
+    ? 'narrow'
+    : screenRect.width < tightThreshold
+      ? 'tight'
+      : screenRect.width < compactThreshold
+        ? 'compact'
+        : 'full';
+  // 원칙: 카드 크롬은 어떤 줌·집중 보기 상태에서도 카드 내용 안쪽으로 내려와 덮지 않는다.
+  // 일반 줌(2x 등)에서 카드 윗변이 화면/상단 바 위로 나가면 크롬 바도 카드 윗변 바깥에 붙은 채 자연스럽게 함께 위로 나간다.
+  const dockInsideTop = false;
+  const topLimit = focusMode ? 0 : topbarHeight;
+  const topEdgeClipped = topEdgeWithBar < topLimit;
   const showResize = Boolean(
     resizable
     && !fullscreen
@@ -233,7 +253,9 @@ export function computeChromeLayoutState(screenRect, {
   return {
     visible,
     narrow,
+    density,
     dockInsideTop,
+    topEdgeClipped,
     showResize,
     barHeight,
   };
@@ -298,7 +320,77 @@ export function cardHasResizableHits(card) {
   return false;
 }
 
-export function resolveCardFromChromeTarget(target, doc) {
+function pointInsideNodeRect(node, x, y) {
+  if (!node || typeof node.getBoundingClientRect !== 'function') return false;
+  try {
+    const r = node.getBoundingClientRect();
+    if (!r || !(r.width > 0 && r.height > 0)) return false;
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  } catch {
+    return false;
+  }
+}
+
+// 임시 이름: 크롬 레이어 이동 시작 허용 목록 판정 (손잡이·제목만 허용)
+export function isChromeDragHandleTarget(target, ev = null) {
+  if (!target || typeof target.closest !== 'function') return false;
+  if (target.closest('button, [role="button"], input, textarea, select, a, .egd-card-chrome-actions, [data-no-window-drag]')) {
+    return false;
+  }
+  const handle = target.closest(CARD_CHROME_DRAG_HANDLE_SELECTOR);
+  if (handle && handle.closest?.('.egd-card-chrome-bar')) {
+    return true;
+  }
+  // 합성 이벤트가 바 자체(.egd-card-chrome-bar)에 직접 전달된 경우, 좌표가 손잡이·제목 사각형 안일 때만 허용
+  if (target.classList?.contains?.('egd-card-chrome-bar')
+    && ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+    const handles = typeof target.querySelectorAll === 'function'
+      ? target.querySelectorAll(CARD_CHROME_DRAG_HANDLE_SELECTOR)
+      : [];
+    for (const h of handles) {
+      if (pointInsideNodeRect(h, ev.clientX, ev.clientY)) return true;
+    }
+  }
+  return false;
+}
+
+function resolveEligibleLegacyCard(target) {
+  if (!target || typeof target.closest !== 'function') return null;
+  if (target.closest('.egd-minimized-tile')) return null;
+  const card = target.closest('.egd-canvas-card');
+  if (!card || card.isConnected === false) return null;
+  if (card.classList?.contains?.('egd-card-collapsed')) return null;
+  if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return null;
+  if (card.dataset?.chromeless === 'true' || card.classList?.contains?.('egd-widget-chromeless')) return null;
+  return card;
+}
+
+// 임시 이름: 크롬 레이어 켜짐에서 차단해야 하는 카드 안 옛 창 단추 판별
+export function isLegacyCardControlTarget(target) {
+  const card = resolveEligibleLegacyCard(target);
+  if (!card) return false;
+  const ctrl = target.closest(LEGACY_CARD_CONTROL_SELECTOR);
+  return Boolean(ctrl && card.contains?.(ctrl));
+}
+
+// 임시 이름: 크롬 레이어 켜짐에서 차단해야 하는 카드 안 옛 머리줄 드래그·더블클릭·크기 조절 영역 판별
+export function isLegacyCardDragOrDblClickTarget(target) {
+  const card = resolveEligibleLegacyCard(target);
+  if (!card) return false;
+  const resizeHit = target.closest('.egd-card-resize-hit');
+  if (resizeHit && card.contains?.(resizeHit)) return true;
+  const chatHeader = target.closest('.egd-chat-card-header');
+  if (chatHeader && card.contains?.(chatHeader)) return true;
+  const titlebar = target.closest('.egd-desk-window-titlebar');
+  if (titlebar && card.contains?.(titlebar)) return true;
+  const header = target.closest('.egd-card-header');
+  if (header && card.contains?.(header) && !target.closest('.egd-desk-window-toolbar')) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveCardFromChromeTarget(target, doc, ev = null) {
   if (!target || typeof target.closest !== 'function') return null;
   const item = target.closest('.egd-card-chrome-item');
   if (!item) return null;
@@ -315,16 +407,16 @@ export function resolveCardFromChromeTarget(target, doc) {
     bar,
     resizeHit,
     isBar: Boolean(bar),
-    isDragHandle: Boolean(bar && !button),
+    isDragHandle: isChromeDragHandleTarget(target, ev),
     isButton: Boolean(button),
     isResize: Boolean(resizeHit),
   };
 }
 
-export function isCardContentMoveBlocked({ enabled, target }) {
+export function isCardContentMoveBlocked({ enabled, target, event = null }) {
   if (!enabled) return false;
   if (!target || typeof target.closest !== 'function') return true;
-  if (target.closest('.egd-card-chrome-bar')) return false;
+  if (isChromeDragHandleTarget(target, event)) return false;
   if (target.closest('.egd-minimized-tile')) return false;
   if (target.closest('.egd-semantic-proxy')) return false;
   return true;
@@ -401,6 +493,8 @@ export function createCardChromeLayerController({
   // Active drag/resize initiated from Layer 2 chrome.
   let activeDrag = null;
   let activeResize = null;
+  // 임시 이름: 크롬 레이어 단추가 원본 카드 동작을 호출하는 순간에만 내부 전달을 허용한다.
+  let internalActionDispatch = false;
 
   const readCamera = () => {
     if (typeof getCamera === 'function') {
@@ -438,6 +532,7 @@ export function createCardChromeLayerController({
       activeDrag = null;
       if (card) {
         delete card._egdLayerChromeDragActive;
+        try { card._egdOnChromeDragEnd?.(); } catch {}
         if (commit && moved) {
           try { markAgendaDirty?.('move-card', card); } catch {}
         }
@@ -526,6 +621,7 @@ export function createCardChromeLayerController({
       moved: false,
     };
     card._egdLayerChromeDragActive = true;
+    try { card._egdOnChromeDragStart?.(); } catch {}
     const prevAddDelta = card._egdAddDragOriginDelta;
     if (!card._egdLayerChromeOrigAddDelta) {
       card._egdLayerChromeOrigAddDelta = typeof prevAddDelta === 'function' ? prevAddDelta : null;
@@ -645,7 +741,12 @@ export function createCardChromeLayerController({
         if (!liveCard?.isConnected) return;
         const source = liveCard.querySelector?.(spec.selector);
         if (source && typeof source.click === 'function') {
-          source.click();
+          internalActionDispatch = true;
+          try {
+            source.click();
+          } finally {
+            internalActionDispatch = false;
+          }
           scheduleSync();
         }
       });
@@ -659,12 +760,12 @@ export function createCardChromeLayerController({
     bar.appendChild(actionsEl);
 
     bar.addEventListener('mousedown', (ev) => {
-      if (ev.target?.closest?.('button, .egd-card-chrome-actions, [data-no-window-drag]')) return;
+      if (!isChromeDragHandleTarget(ev.target, ev)) return;
       const liveCard = doc.getElementById?.(card.id) || card;
       startDragForCard(liveCard, ev);
     });
     bar.addEventListener('dblclick', (ev) => {
-      if (ev.target?.closest?.('button, .egd-card-chrome-actions, [data-no-window-drag]')) return;
+      if (!isChromeDragHandleTarget(ev.target, ev)) return;
       const liveCard = doc.getElementById?.(card.id) || card;
       if (!liveCard?.isConnected) return;
       ev.preventDefault?.();
@@ -885,6 +986,7 @@ export function createCardChromeLayerController({
       const activeAttr = active ? '1' : '0';
       const selectedAttr = selected ? '1' : '0';
       const narrowAttr = layout.narrow ? '1' : '0';
+      const densityAttr = layout.density || (layout.narrow ? 'narrow' : 'full');
       const fullscreenAttr = isFullscreen ? '1' : '0';
       const dockTopAttr = layout.dockInsideTop ? '1' : '0';
       const resizableAttr = layout.showResize ? '1' : '0';
@@ -903,6 +1005,11 @@ export function createCardChromeLayerController({
         entry.cache.narrow = narrowAttr;
         entry.item.dataset.narrow = narrowAttr;
         entry.item.setAttribute('data-narrow', narrowAttr);
+      }
+      if (entry.cache.density !== densityAttr) {
+        entry.cache.density = densityAttr;
+        entry.item.dataset.chromeDensity = densityAttr;
+        entry.item.setAttribute('data-chrome-density', densityAttr);
       }
       if (entry.cache.fullscreen !== fullscreenAttr) {
         entry.cache.fullscreen = fullscreenAttr;
@@ -954,6 +1061,26 @@ export function createCardChromeLayerController({
   }
 
   const onResize = () => scheduleSync();
+  const isInitialBrowserFocusActive = () => Boolean(doc.documentElement?.classList?.contains?.('egd-initial-browser-focus'));
+  // 임시 이름: 크롬 레이어가 켜져 있을 때 카드 안 옛 창 단추·옛 머리줄 드래그·크기 조절이 눌리지 않게 캡처 단계에서 차단한다.
+  const guardLegacyControlEvent = (ev) => {
+    if (!enabled || internalActionDispatch || isInitialBrowserFocusActive()) return;
+    if (!isLegacyCardControlTarget(ev.target)) return;
+    ev.preventDefault?.();
+    ev.stopImmediatePropagation?.();
+    ev.stopPropagation?.();
+  };
+  const guardLegacyDragEvent = (ev) => {
+    if (!enabled || internalActionDispatch || isInitialBrowserFocusActive()) return;
+    if (!isLegacyCardControlTarget(ev.target) && !isLegacyCardDragOrDblClickTarget(ev.target)) return;
+    ev.preventDefault?.();
+    ev.stopImmediatePropagation?.();
+    ev.stopPropagation?.();
+  };
+  layer.addEventListener?.('click', guardLegacyControlEvent, true);
+  layer.addEventListener?.('keydown', guardLegacyControlEvent, true);
+  layer.addEventListener?.('mousedown', guardLegacyDragEvent, true);
+  layer.addEventListener?.('dblclick', guardLegacyDragEvent, true);
   win?.addEventListener?.('mousemove', onWindowMouseMove);
   win?.addEventListener?.('mouseup', onWindowMouseUp);
   win?.addEventListener?.('blur', onWindowBlur);
@@ -989,6 +1116,10 @@ export function createCardChromeLayerController({
     }
     try { layerObserver?.disconnect(); } catch {}
     clearAllEntries();
+    layer.removeEventListener?.('click', guardLegacyControlEvent, true);
+    layer.removeEventListener?.('keydown', guardLegacyControlEvent, true);
+    layer.removeEventListener?.('mousedown', guardLegacyDragEvent, true);
+    layer.removeEventListener?.('dblclick', guardLegacyDragEvent, true);
     win?.removeEventListener?.('mousemove', onWindowMouseMove);
     win?.removeEventListener?.('mouseup', onWindowMouseUp);
     win?.removeEventListener?.('blur', onWindowBlur);

@@ -8,6 +8,9 @@ export const CAMERA_FOCUS_ACTIVE_CLASS = 'egd-camera-focus-active';
 export const CAMERA_FOCUS_TRANSITION_MS = 220;
 export const CAMERA_FOCUS_ZOOM_OUT_STEP = 1.25;
 export const CAMERA_FOCUS_REVEAL_SETTLE_RATIO = 0.85;
+// 임시 이름: 카드 크롬 레이어(높이 32px)가 집중 보기에서 카드 내용을 덮지 않도록 확보하는 위 여백 상수
+export const CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX = 32;
+export const CAMERA_FOCUS_CHROME_TOP_GAP_PX = 4;
 
 function parseFinitePx(value, fallback = 0) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
@@ -42,18 +45,53 @@ export function extractWorldRectFromCardRect(rect) {
 }
 
 /**
+ * 임시 이름: 크롬 레이어가 켜진 집중 보기·최대화에서 크롬 바가 카드 내용을 덮지 않도록
+ * safeRect 의 위쪽에서 크롬 바 높이(+화면 맨 위 여유 간격)만큼 여백을 뺀 사각형을 돌려준다.
+ */
+export function applyChromeBarTopClearance(safeRect, {
+  chromeBarHeight = 0,
+  topGap = CAMERA_FOCUS_CHROME_TOP_GAP_PX,
+} = {}) {
+  const left = parseFinitePx(safeRect?.left, 0);
+  const top = parseFinitePx(safeRect?.top, 0);
+  const width = Math.max(1, parseFinitePx(safeRect?.width, 1280));
+  const height = Math.max(1, parseFinitePx(safeRect?.height, 720));
+  const barH = Math.max(0, parseFinitePx(chromeBarHeight, 0));
+  if (barH <= 0) {
+    return { left, top, width, height, right: left + width, bottom: top + height };
+  }
+  const gap = Math.max(0, parseFinitePx(topGap, CAMERA_FOCUS_CHROME_TOP_GAP_PX));
+  const extraGap = top < gap ? (gap - top) : 0;
+  const inset = Math.min(Math.max(0, height - 1), barH + extraGap);
+  const nextTop = top + inset;
+  const nextHeight = Math.max(1, height - inset);
+  return {
+    left,
+    top: nextTop,
+    width,
+    height: nextHeight,
+    right: left + width,
+    bottom: nextTop + nextHeight,
+  };
+}
+
+/**
  * 임시 이름: 카드의 월드 좌표·크기를 바꾸지 않고 safeRect 안에 맞추는 카메라 포즈를 계산한다.
  * fitSurfaceCamera(world, safe, maxZoom)와 동일한 수학적 모델.
+ * options.chromeBarHeight > 0 이면 크롬 바 높이만큼 위 여백을 먼저 확보한다.
  */
-export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4) {
+export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4, options = null) {
   const x = parseFinitePx(worldRect?.x, 0);
   const y = parseFinitePx(worldRect?.y, 0);
   const width = Math.max(1, parseFinitePx(worldRect?.width, 1));
   const height = Math.max(1, parseFinitePx(worldRect?.height, 1));
-  const safeLeft = parseFinitePx(safeRect?.left, 0);
-  const safeTop = parseFinitePx(safeRect?.top, 0);
-  const safeWidth = Math.max(1, parseFinitePx(safeRect?.width, 1280));
-  const safeHeight = Math.max(1, parseFinitePx(safeRect?.height, 720));
+  const effectiveSafe = options && parseFinitePx(options.chromeBarHeight, 0) > 0
+    ? applyChromeBarTopClearance(safeRect, options)
+    : safeRect;
+  const safeLeft = parseFinitePx(effectiveSafe?.left, 0);
+  const safeTop = parseFinitePx(effectiveSafe?.top, 0);
+  const safeWidth = Math.max(1, parseFinitePx(effectiveSafe?.width, 1280));
+  const safeHeight = Math.max(1, parseFinitePx(effectiveSafe?.height, 720));
   const cap = Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 4;
   const zoom = Math.min(cap, safeWidth / width, safeHeight / height);
   return {

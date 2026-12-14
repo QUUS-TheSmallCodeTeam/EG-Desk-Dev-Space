@@ -286,6 +286,15 @@ test('off-identity: without the section and the three call lines the touched fun
   const CHROME_PICK = "      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()\n        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)\n        : null;\n      const card = chromeHit?.card || cardOf(ev.target);\n      if (!card?.id || isCardFullscreen(card)) return;\n      if (chromeHit) {\n        if (chromeHit.isResize) {\n          if (state.panModifier) return;\n          let edges = null;\n          try { edges = JSON.parse(chromeHit.resizeHit?.dataset?.edges || 'null'); } catch {}\n          if (edges && typeof edges === 'object') beginGesture(card, 'resize', { edges, free: ev.altKey });\n          return;\n        }\n        if (chromeHit.isDragHandle) {\n          if (shiftSelect) {\n            shiftPick = { card, pointerId: ev.pointerId, ids: selectedCards().map(node => node.id),\n              activeId: state.activeEntityId || null, pressed: CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id]),\n              x: ev.clientX, y: ev.clientY };\n            ev.preventDefault();\n            return;\n          }\n          if (!state.panModifier) beginGesture(card, 'move', { free: ev.altKey });\n        }\n        return;\n      }\n";
   const CHROME_PICK_BASE = "      const card = cardOf(ev.target);\n      if (!card?.id || isCardFullscreen(card)) return;\n";
   const CHROME_HEADER = "        if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()) return; // Lane P1 (임시 이름): move starts only on Layer 2 chrome handle\n";
+  // This round's P1F-a lane (6907fab0) then hands the press event to the chrome layer's lookup, so the drag handle is judged by where the
+  // press lands as well as by its target. That one statement is put back to the P1 text by its exact text (asserted present once, and the
+  // P1 text absent) before the P1 edits above are checked and put back; the rest stays the base's, byte for byte.
+  const CHROME_HIT_P1FA = "      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()\n        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document, ev)\n        : null;\n"; // 임시 이름
+  const CHROME_HIT_P1 = "      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()\n        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)\n        : null;\n"; // 임시 이름
+  const withP1ChromeHit = body => { // 임시 이름
+    assert.ok(body.split(CHROME_HIT_P1FA).length === 2 && !body.includes(CHROME_HIT_P1), 'the P1F-a edit of the chrome pick is there, once (6907fab0)');
+    return body.replace(CHROME_HIT_P1FA, CHROME_HIT_P1);
+  };
   const withBaseChrome = body => {
     assert.ok(body.split(CHROME_PICK).length === 2 && body.split(CHROME_HEADER).length === 2, 'the chrome layer lane edits of the gesture are there, once each (e69f850b)');
     return body.replace(CHROME_PICK, CHROME_PICK_BASE).replace(CHROME_HEADER, '');
@@ -293,7 +302,7 @@ test('off-identity: without the section and the three call lines the touched fun
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
     const body = cutOf(js, start, endMark);
-    const normalized = start.includes('applyGestureSnap') ? withBaseChrome(withBaseGesture(withoutPhysics(body))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
+    const normalized = start.includes('applyGestureSnap') ? withBaseChrome(withP1ChromeHit(withBaseGesture(withoutPhysics(body)))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
     assert.equal(normalized, cutOf(baseJs, start, endMark), start);
   }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.

@@ -112,7 +112,25 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
   // and every rule that names the two elements untouched.
   assert.equal(css.slice(lookBegin, css.indexOf(V8_END)), baseCss.slice(baseCss.indexOf(LOOK_BEGIN), baseCss.indexOf(V8_END)), 'the look up to the end of v8 is the base look');
   const named = src => readCssRules(src).filter(rule => /egd-card-page-status|egd-card-security/.test(rule.selectors.join(','))).map(rule => JSON.stringify(rule));
-  assert.deepEqual(named(css.slice(0, begin) + css.slice(end + END.length)), named(baseCss), 'rules that name the words or the lock are the base ones');
+  // One named exception, round 20261215 lane P1F-a (6907fab0): its CHROMEBROWSER block turns the Browser head's zoom corrections off while
+  // the card chrome layer is on, the lock's size among them. Every rule of that block that names the words or the lock sits under the
+  // chrome layer's root attribute (the layer writes it only while on), so with the layer off none of them matches. The block is taken out
+  // by its markers (one of each, in order) and every other rule that names the two elements is still the base rule.
+  const CHROMEBROWSER_BEGIN = '/* EGD-DESIGN-V9-CHROMEBROWSER-BEGIN */', CHROMEBROWSER_END = '/* EGD-DESIGN-V9-CHROMEBROWSER-END */'; // 임시 이름 (P1F-a 블록 표식)
+  const CHROME_LAYER_ON = ':root.egd-design-virtual[data-egd-card-chrome-layer="1"]'; // 임시 이름 (크롬 레이어 켜짐 루트)
+  const withoutChromeBrowser = src => { // 임시 이름
+    const a = src.indexOf(CHROMEBROWSER_BEGIN), b = src.indexOf(CHROMEBROWSER_END);
+    if (a < 0 && b < 0) return src;
+    assert.ok(a > src.indexOf(LOOK_BEGIN) && b > a && src.indexOf(LOOK_END) > b && src.indexOf(CHROMEBROWSER_BEGIN, a + 1) < 0 && src.indexOf(CHROMEBROWSER_END, b + 1) < 0, 'one CHROMEBROWSER block, inside the look');
+    const cb = src.slice(a, b + CHROMEBROWSER_END.length), count = text => text.split(/egd-card-page-status|egd-card-security/).length - 1; // 임시 이름
+    const inBlock = readCssRules(cb).filter(r => /egd-card-page-status|egd-card-security/.test(r.selectors.join(','))); // 임시 이름
+    for (const rule of inBlock) {
+      for (const selector of rule.selectors) assert.ok(selector.startsWith(CHROME_LAYER_ON), `CHROMEBROWSER names the words or the lock only with the chrome layer on: ${selector}`);
+    }
+    assert.equal(count(cb), inBlock.reduce((n, r) => n + count(r.selectors.join(',')), 0), 'in CHROMEBROWSER the two names appear in those selectors only');
+    return src.slice(0, a) + src.slice(b + CHROMEBROWSER_END.length);
+  };
+  assert.deepEqual(named(withoutChromeBrowser(css.slice(0, begin) + css.slice(end + END.length))), named(baseCss), 'rules that name the words or the lock are the base ones');
   const chrome = src => { const s = src.replace(/\r\n/g, '\n'), a = s.indexOf('const syncBrowserChrome = () => {'), b = s.indexOf('securityIcon.title = isStartPage', a); return a < 0 || b < 0 ? null : s.slice(a, s.indexOf('\n', b)); };
   assert.ok(chrome(js), 'syncBrowserChrome is present');
   assert.equal(chrome(js), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');

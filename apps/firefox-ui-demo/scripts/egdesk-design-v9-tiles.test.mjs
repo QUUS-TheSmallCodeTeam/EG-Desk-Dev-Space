@@ -38,6 +38,24 @@ const gitFile = (commit, rel) => {
   catch { return null; }
 };
 const stripCss = src => src.replace(block + '\n\n', '');
+// One named exception, round 20261215 lane P1F-a (6907fab0): its CHROMEBROWSER block names the compact tile attribute only to keep the
+// address row in the head while the card chrome layer is on. Every rule of that block that names the attribute sits under the chrome
+// layer's root attribute (the layer writes it only while on), so with the layer off the attribute is still styled in this block alone.
+// The block is taken out by its markers (one of each, in order, inside the look); everything else is checked as before.
+const CHROMEBROWSER_BEGIN = '/* EGD-DESIGN-V9-CHROMEBROWSER-BEGIN */', CHROMEBROWSER_END = '/* EGD-DESIGN-V9-CHROMEBROWSER-END */'; // 임시 이름 (P1F-a 블록 표식)
+const CHROME_LAYER_ON = ':root.egd-design-virtual[data-egd-card-chrome-layer="1"]'; // 임시 이름 (크롬 레이어 켜짐 루트)
+const withoutChromeBrowser = src => { // 임시 이름
+  const a = src.indexOf(CHROMEBROWSER_BEGIN), b = src.indexOf(CHROMEBROWSER_END);
+  if (a < 0 && b < 0) return src;
+  assert.ok(a > src.indexOf(LOOK_BEGIN) && b > a && src.indexOf(LOOK_END) > b && src.indexOf(CHROMEBROWSER_BEGIN, a + 1) < 0 && src.indexOf(CHROMEBROWSER_END, b + 1) < 0, 'one CHROMEBROWSER block, inside the look');
+  const cb = src.slice(a, b + CHROMEBROWSER_END.length), count = text => text.split('data-egd-tile-head').length - 1; // 임시 이름
+  const named = readCssRules(cb).filter(r => r.selectors.join(',').includes('data-egd-tile-head')); // 임시 이름
+  for (const r of named) {
+    for (const selector of r.selectors) assert.ok(selector.startsWith(CHROME_LAYER_ON), `CHROMEBROWSER names the tile attribute only with the chrome layer on: ${selector}`);
+  }
+  assert.equal(count(cb), named.reduce((n, r) => n + count(r.selectors.join(',')), 0), 'in CHROMEBROWSER the attribute appears in those selectors only (no comment, value or other text names it)');
+  return src.slice(0, a) + src.slice(b + CHROMEBROWSER_END.length);
+};
 const stripJs = src => { const a = src.indexOf(JS_BEGIN), b = src.indexOf(JS_END); return (src.slice(0, a) + src.slice(b + JS_END.length)).replace(CALL_SYNC, '').replace(CALL_REFIT, ''); };
 
 test('v9 tiles is one marked block, the last one before the end of the look', () => {
@@ -49,7 +67,7 @@ test('v9 tiles is one marked block, the last one before the end of the look', ()
   assert.equal(between.trim(), '', 'only other v9 blocks sit between v8 and this block');
   assert.equal(css.slice(end + END.length, lookEnd).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'nothing but later v9 blocks follows it inside the look');
   assert.doesNotMatch(css.slice(0, lookBegin) + css.slice(lookEnd), /data-egd-tile-head/, 'the attribute is styled only inside the look');
-  assert.doesNotMatch(css.slice(0, begin) + css.slice(end + END.length), /data-egd-tile-head/, 'and only in this block');
+  assert.doesNotMatch(withoutChromeBrowser(css.slice(0, begin) + css.slice(end + END.length)), /data-egd-tile-head/, 'and only in this block');
 });
 
 test('every rule sits under the root class and the compact tile; the selected, focused, maximized and folded card is not matched', () => {
@@ -164,5 +182,5 @@ test('outside the marked parts the lane commit equals the base commit', t => {
   assert.equal(laneJs.slice(laneJs.indexOf(JS_BEGIN), laneJs.indexOf(JS_END)), helpers, 'the helpers are as the lane wrote them');
   const changed = execFileSync('git', ['diff', '--name-only', BASE_COMMIT, LANE_COMMIT], { cwd: appDir, encoding: 'utf8' }).trim().split('\n').sort();
   assert.deepEqual(changed.map(p => path.basename(p)).sort(), ['EGDeskTileHead.sys.mjs', 'eg-desk-surface.uc.css', 'eg-desk-surface.uc.js']);
-  assert.equal(stripCss(css).includes('data-egd-tile-head'), false);
+  assert.equal(withoutChromeBrowser(stripCss(css)).includes('data-egd-tile-head'), false);
 });

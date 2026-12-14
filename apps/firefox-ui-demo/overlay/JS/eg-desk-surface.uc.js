@@ -43935,8 +43935,14 @@
           width: parsePxNumber(fullscreen.rect?.width),
           height: parsePxNumber(fullscreen.rect?.height),
         };
+      const focusChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        && !state.surface.initialBrowserFocus
+        && card.dataset?.chromeless !== 'true'
+        && !card.classList?.contains?.('egd-widget-chromeless'))
+        ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
+        : 0;
       targetCamera = typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeCameraFocusPose === 'function'
-        ? CameraFocus.computeCameraFocusPose(world, safe, ZOOM_MAX)
+        ? CameraFocus.computeCameraFocusPose(world, safe, ZOOM_MAX, { chromeBarHeight: focusChromeClearance })
         : SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX);
     }
 
@@ -44514,6 +44520,7 @@
     // Option(Alt)+초록 점 = 집중 보기. 창 점 자체의 동작(크게 보기)은 그대로 둔다.
     window.addEventListener('click', (ev) => {
       if (!ev.altKey || ev.button !== 0) return;
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !document.documentElement?.classList?.contains?.('egd-initial-browser-focus')) return; // Lane P1F-a (임시 이름)
       const card = ev.target?.closest?.('.egd-card-dot-max')?.closest('.egd-canvas-card');
       if (!card) return;
       ev.preventDefault();
@@ -44670,6 +44677,10 @@
   function installCardHeaderFullscreenToggle(card, header) {
     header.addEventListener('dblclick', (ev) => {
       if (ev.button !== 0 || ev._egdHeaderDblHandled) return;
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        && !card.classList?.contains?.('egd-card-collapsed')
+        && !card.classList?.contains?.('egd-side-dock-card')
+        && !document.documentElement?.classList?.contains?.('egd-initial-browser-focus')) return; // Lane P1F-a (임시 이름)
       if (typeof FocusStage !== 'undefined' && typeof FocusStage.isFocusTitlebarDblClickEligible === 'function') {
         if (!FocusStage.isFocusTitlebarDblClickEligible(ev.target, card)) return;
       } else if (ev.target.closest('input, button, .egd-card-dot')) {
@@ -46332,7 +46343,10 @@
     let dragFrom = null;
     // While the header is held the memo is the user's to place: a change
     // elsewhere on the Canvas must not put it back on its anchor mid-drag.
-    const onHeaderDown = (ev) => { if (ev.button === 0) { dragFrom = { left: root.offsetLeft, top: root.offsetTop }; root._memoDragging = true; } };
+    const onHeaderDown = (ev) => {
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()) return; // Lane P1F-a (임시 이름)
+      if (ev.button === 0) { dragFrom = { left: root.offsetLeft, top: root.offsetTop }; root._memoDragging = true; }
+    };
     const onDrop = () => {
       if (!dragFrom) return;
       const moved = root.offsetLeft !== dragFrom.left || root.offsetTop !== dragFrom.top;
@@ -46340,6 +46354,8 @@
       delete root._memoDragging;
       if (moved) repinMemoCard(root);
     };
+    root._egdOnChromeDragStart = () => { dragFrom = { left: root.offsetLeft, top: root.offsetTop }; root._memoDragging = true; };
+    root._egdOnChromeDragEnd = onDrop;
     shell.slots.header.addEventListener('mousedown', onHeaderDown);
     window.addEventListener('mouseup', onDrop);
     shell.registerCleanup(() => {
@@ -56907,7 +56923,7 @@
       const shiftSelect = ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
       if (state.panModifier && !shiftSelect) return;
       const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
-        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)
+        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document, ev)
         : null;
       const card = chromeHit?.card || cardOf(ev.target);
       if (!card?.id || isCardFullscreen(card)) return;
@@ -60071,7 +60087,7 @@
       if (isFocusModeActive()) return;
       if (ev.target?.closest?.('.egd-card-focus-split-secondary')) return;
       const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
-        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document)
+        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document, ev)
         : null;
       const card = chromeHit?.card || ev.target?.closest?.('.egd-canvas-card');
       if (!card?.id || !card.isConnected || isCardFullscreen(card) || card.classList?.contains?.('egd-side-dock-card') || card.classList?.contains?.('egd-card-focus-split-secondary')) return;
