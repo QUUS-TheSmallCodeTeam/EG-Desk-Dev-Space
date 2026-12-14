@@ -39795,4 +39795,70 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-RECBUTTON-END */
 
+/* EGD-DESIGN-V9-SCREENLABELS-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-SCREENLABELS (Lane P1F-c, overlay/resources/EGDeskScreenLabels.sys.mjs).
+   Only while the card chrome layer is on (root attribute data-egd-card-chrome-layer="1"); with it off none of this applies and the base stays.
+   Connector label pills: the line stays on the Canvas, the pill keeps one screen size and its centre stays on the line's midpoint.
+   Board name tags need no rule here: the camera script holds the base's far mode (name above the region edge, counter-scaled) at every zoom.
+   Focus-view resource gadget: a Desk HUD node placed over the Browser toolbar's empty slot, with no zoom correction. */
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"] .egd-desk-connector-pill,
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"] .egd-desk-connector-pill[data-connector-tight="true"] {
+  transform: translate(-50%, -50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+  border-width: 2px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"] .egd-desk-connector-pill[data-connector-tight="true"] {
+  transform: translate(0, calc(24px - 24px / var(--egd-camera-zoom, 1))) translate(-50%, -50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"] .egd-conn-inline-edit {
+  transform: translateX(-50%);
+}
+:root.egd-design-virtual #egd-resource-gadget-hud {
+  position: fixed;
+  z-index: 100002;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+:root.egd-design-virtual #egd-resource-gadget-hud[hidden] {
+  display: none;
+}
+:root.egd-design-virtual #egd-resource-gadget-hud .egd-resource-gadget {
+  height: 30px;
+  padding: 0 3px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: auto;
+}
+:root.egd-design-virtual #egd-resource-gadget-hud .egd-resource-button {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  font: 600 var(--egd-text-2xs)/1.05 var(--egd-font);
+  cursor: pointer;
+}
+:root.egd-design-virtual #egd-resource-gadget-hud .egd-resource-button:is(:hover, [aria-expanded="true"]) {
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual #egd-resource-gadget-hud .egd-resource-detail {
+  top: 34px;
+  max-height: max(100px, calc(100vh - 180px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+:root.egd-design-virtual.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-resource-gadget-hud .egd-resource-gadget[data-egd-resource-alert="true"] {
+  border-color: var(--egd-focus-quiet-alert-warn);
+}
+:root.egd-design-virtual.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-resource-gadget-hud .egd-resource-gadget[data-egd-resource-alert="true"]:is([data-egd-resource-severity="critical"], [data-egd-resource-severity="error"]) {
+  border-color: var(--egd-focus-quiet-alert-error);
+}
+:root.egd-design-virtual .egd-desk-window-toolbar .egd-resource-gadget-slot {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* EGD-DESIGN-V9-SCREENLABELS-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

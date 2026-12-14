@@ -15308,6 +15308,29 @@
     return cardLabelForViewportRail(card);
   }
 
+  // Lane P1F-c (임시 이름: EGDeskScreenLabels): Board name tag, connector label and Focus-view gadget keep one screen size while the card chrome layer is on.
+  var screenLabelsModule = null;
+  var resourceGadgetHud = null;
+  function screenLabelsMod() {
+    if (!screenLabelsModule) { try { screenLabelsModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenLabels.sys.mjs'); } catch {} }
+    return screenLabelsModule;
+  }
+  function screenLabelsBoardScale(zoom) {
+    const mod = screenLabelsMod();
+    return mod?.screenLabelsActive?.(document.documentElement) ? mod.fixedBoardLabelScale(zoom) : null;
+  }
+  function screenLabelsGadgetSync(gadget, toolbar) {
+    const mod = screenLabelsMod();
+    if (!mod?.createResourceGadgetHud) return false;
+    resourceGadgetHud ||= mod.createResourceGadgetHud({
+      document, window,
+      getLayer: () => document.getElementById('egd-canvas-layer'),
+      getZoom: () => canvasZoom(),
+      getHostParent: () => document.getElementById('egd-desk-rail')?.parentNode || null,
+    });
+    return resourceGadgetHud.sync({ gadget, toolbar });
+  }
+
   function syncViewportAgendaRail() {
     // The focused Browser can be removed before this sync; retain the single
     // gadget node so its poller and controls can return to the rail intact.
@@ -15317,7 +15340,11 @@
     // 상단 바가 숨는 집중 보기에서만 자원 표시를 Browser 주소줄로 옮긴다(크게 보기는 상단 바가 남는다).
     const focusedBrowserToolbar = fullscreenCard?.classList.contains('egd-browser-card') && state.cardFullscreen.mode === 'focus'
       ? fullscreenCard.querySelector('.egd-desk-window-toolbar') : null;
-    if (gadget && focusedBrowserToolbar) {
+    // Lane P1F-c (임시 이름: EGDeskScreenLabels): with the card chrome layer on, the gadget stays a Desk HUD node placed over the toolbar (no zoom correction).
+    const gadgetInHud = typeof screenLabelsGadgetSync === 'function' && screenLabelsGadgetSync(gadget, focusedBrowserToolbar);
+    if (gadgetInHud) {
+      // held by the HUD host; nothing moves into the canvas
+    } else if (gadget && focusedBrowserToolbar) {
       const duplicate = focusedBrowserToolbar.querySelector('.egd-card-duplicate');
       if (duplicate && (gadget.parentElement !== focusedBrowserToolbar || gadget.nextElementSibling !== duplicate)) {
         focusedBrowserToolbar.insertBefore(gadget, duplicate);
@@ -27487,7 +27514,7 @@
         const card = state.cardFullscreen?.cardId ? document.getElementById?.(state.cardFullscreen.cardId) : null;
         const toolbar = focusedBrowserToolbar
           || (card?.classList?.contains?.('egd-browser-card') ? card.querySelector?.('.egd-desk-window-toolbar') : null);
-        if (toolbar) {
+        if (toolbar && !(typeof screenLabelsGadgetSync === 'function' && screenLabelsGadgetSync(target, toolbar))) { // Lane P1F-c (임시 이름: EGDeskScreenLabels): with the layer on the HUD host holds the gadget, it does not move into the canvas
           const duplicate = toolbar.querySelector?.('.egd-card-duplicate');
           if (duplicate && (target.parentElement !== toolbar || target.nextElementSibling !== duplicate)) {
             toolbar.insertBefore(target, duplicate);
@@ -27876,7 +27903,7 @@
       return false;
     }
     try {
-      const labelScale = SurfaceState.boardRegionLabelScale(zoom);
+      const labelScale = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(zoom)) || SurfaceState.boardRegionLabelScale(zoom); // Lane P1F-c (임시 이름: EGDeskScreenLabels): same rule at every zoom while the card chrome layer is on
       if (!labelScale.far) {
         focusViewQuietChromeResetAllBoardLabels();
         return false;
@@ -30074,7 +30101,7 @@
       style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
       style.setProperty('--egd-camera-zoom', String(state.zoom));
       style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
-      perfZoomCompositeLayer?.style.setProperty('--egd-board-label-scale', String(SurfaceState.boardRegionLabelScale(state.zoom).scale));
+      perfZoomCompositeLayer?.style.setProperty('--egd-board-label-scale', String(((typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(state.zoom)) || SurfaceState.boardRegionLabelScale(state.zoom)).scale)); // Lane P1F-c
     }
     perfZoomCompositeAnimating = false;
     perfZoomCompositeFramePending = false;
@@ -55535,7 +55562,7 @@
       viewport.style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
       } // EGDESK_PERF_ZOOM_COMPOSITE
       // Far out, Board names leave the shrinking title row and keep their screen size.
-      const boardLabel = SurfaceState.boardRegionLabelScale(state.zoom);
+      const boardLabel = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(state.zoom)) || SurfaceState.boardRegionLabelScale(state.zoom); // Lane P1F-c (임시 이름: EGDeskScreenLabels): one screen size at every zoom while the card chrome layer is on
       if (!(typeof perfZoomCompositeLabel === 'function' && perfZoomCompositeLabel(layer, boardLabel.scale))) { // EGDESK_PERF_ZOOM_COMPOSITE
       layer.style.setProperty('--egd-board-label-scale', String(boardLabel.scale));
       } // EGDESK_PERF_ZOOM_COMPOSITE
@@ -55901,6 +55928,10 @@
     } catch (err) {
       console.warn(TAG, 'card chrome layer init failed', err);
     }
+    try {
+      // Lane P1F-c (임시 이름: EGDeskScreenLabels): the layer can switch on or off while the camera rests; redo the label scale and the gadget place then.
+      screenLabelsMod()?.watchChromeLayerAttr?.(document, () => { apply(); syncViewportAgendaRail(); });
+    } catch {}
     apply();
 
     const shouldAllowActiveEntityScroll = (target) => {
