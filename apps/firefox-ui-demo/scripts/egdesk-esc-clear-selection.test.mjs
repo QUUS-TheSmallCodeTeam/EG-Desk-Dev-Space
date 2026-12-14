@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import * as EscapeLayerStack from '../overlay/resources/EGDeskLayerStack.sys.mjs';
 import * as SurfaceKeys from '../overlay/resources/surface/EGDeskSurfaceKeys.mjs';
+import * as ChatFirstComposer from '../overlay/resources/EGDeskChatFirstComposer.sys.mjs';
 
 const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -489,4 +490,609 @@ test('5. flag ON: Esc is ignored while focused in input, editor, terminal, brows
   assert.equal(finalEv.defaultPrevented, true);
   assert.deepEqual(env.selectedIds(), []);
   assert.equal(env.state.activeEntityId, null);
+});
+
+test('6. R5 Low: escClearSelectionOn accepts about:config boolean true and string on/true without relying on JSON.parse exception', () => {
+  const escHelperSlice = sliceBetween(
+    surfaceSource,
+    '  const ESC_CLEAR_SELECTION_PREF =',
+    '\n  // ---- Escape layers (UX-06) ----',
+  );
+  const readPrefSlice = sliceBetween(
+    surfaceSource,
+    '  function readSurfacePref(key) {',
+    '\n  function writeSurfacePref(',
+  );
+
+  // Gecko-faithful Services.prefs mock: getStringPref throws NS_ERROR_UNEXPECTED on bool/int prefs.
+  const PREF_INVALID = 0;
+  const PREF_STRING = 32;
+  const PREF_INT = 64;
+  const PREF_BOOL = 128;
+  let prefEntry = { type: PREF_INVALID, value: undefined };
+  let stringCalls = 0;
+  let boolCalls = 0;
+  let jsonParseCalls = 0;
+  let jsonParseThrows = 0;
+
+  const servicesRef = () => ({
+    prefs: {
+      PREF_INVALID,
+      PREF_STRING,
+      PREF_INT,
+      PREF_BOOL,
+      getPrefType: () => prefEntry.type,
+      getBoolPref: (_key, fallback = false) => {
+        boolCalls += 1;
+        if (prefEntry.type === PREF_INVALID) return fallback;
+        if (prefEntry.type !== PREF_BOOL) throw new Error('NS_ERROR_UNEXPECTED');
+        return prefEntry.value;
+      },
+      getStringPref: (_key, fallback = '') => {
+        stringCalls += 1;
+        if (prefEntry.type === PREF_INVALID) return fallback;
+        if (prefEntry.type !== PREF_STRING) throw new Error('NS_ERROR_UNEXPECTED');
+        return prefEntry.value;
+      },
+    },
+  });
+
+  const trackedJSON = {
+    parse(text) {
+      jsonParseCalls += 1;
+      try {
+        return JSON.parse(text);
+      } catch (err) {
+        jsonParseThrows += 1;
+        throw err;
+      }
+    },
+    stringify: JSON.stringify,
+  };
+
+  const { escClearSelectionOn } = new Function(
+    'servicesRef',
+    'JSON',
+    `${readPrefSlice}\n${escHelperSlice}\nreturn { escClearSelectionOn };`,
+  )(servicesRef, trackedJSON);
+
+  // Default unset (PREF_INVALID) -> OFF
+  prefEntry = { type: PREF_INVALID, value: undefined };
+  assert.equal(escClearSelectionOn(), false);
+
+  // about:config boolean true -> ON (must use getBoolPref, never throw or call JSON.parse)
+  stringCalls = 0; boolCalls = 0; jsonParseCalls = 0; jsonParseThrows = 0;
+  prefEntry = { type: PREF_BOOL, value: true };
+  assert.equal(escClearSelectionOn(), true, 'about:config boolean true turns flag ON');
+  assert.equal(boolCalls, 1);
+  assert.equal(stringCalls, 0);
+  assert.equal(jsonParseCalls, 0);
+  assert.equal(jsonParseThrows, 0);
+
+  // about:config boolean false -> OFF
+  prefEntry = { type: PREF_BOOL, value: false };
+  assert.equal(escClearSelectionOn(), false, 'about:config boolean false stays OFF');
+
+  // about:config int -> OFF (does not throw)
+  prefEntry = { type: PREF_INT, value: 1 };
+  assert.equal(escClearSelectionOn(), false, 'int pref stays OFF');
+
+  // Plain strings "on" / "true" (including case/whitespace) -> ON without JSON.parse exception
+  for (const plainOn of ['on', 'true', ' ON ', 'True']) {
+    jsonParseCalls = 0; jsonParseThrows = 0;
+    prefEntry = { type: PREF_STRING, value: plainOn };
+    assert.equal(escClearSelectionOn(), true, `plain string ${JSON.stringify(plainOn)} turns flag ON`);
+    assert.equal(jsonParseThrows, 0, `plain string ${JSON.stringify(plainOn)} must not throw in JSON.parse`);
+    assert.equal(jsonParseCalls, 0, `plain string ${JSON.stringify(plainOn)} skips JSON.parse`);
+  }
+
+  // JSON-encoded strings '"on"' / '"true"' -> ON without exception
+  for (const jsonOn of [JSON.stringify('on'), JSON.stringify('true'), JSON.stringify('ON'), JSON.stringify('True')]) {
+    jsonParseThrows = 0;
+    prefEntry = { type: PREF_STRING, value: jsonOn };
+    assert.equal(escClearSelectionOn(), true, `JSON string ${jsonOn} turns flag ON`);
+    assert.equal(jsonParseThrows, 0);
+  }
+
+  // Off / invalid string values -> OFF
+  for (const offStr of ['', 'off', 'false', '0', '1', 'yes', JSON.stringify('off'), JSON.stringify('false'), JSON.stringify('0'), '"unterminated']) {
+    prefEntry = { type: PREF_STRING, value: offStr };
+    assert.equal(escClearSelectionOn(), false, `string ${JSON.stringify(offStr)} stays OFF`);
+  }
+
+  // Fallback when servicesRef is absent and only readSurfacePref is provided
+  let fallbackVal = null;
+  const fallbackOnly = new Function(
+    'readSurfacePref',
+    `${escHelperSlice}\nreturn { escClearSelectionOn };`,
+  )(() => fallbackVal);
+  for (const onVal of [true, 'on', 'true', ' ON ', 'True']) {
+    fallbackVal = onVal;
+    assert.equal(fallbackOnly.escClearSelectionOn(), true, `readSurfacePref fallback ${JSON.stringify(onVal)}`);
+  }
+  for (const offVal of [false, null, '', 'off', 'false', '0', { unreadable: true }]) {
+    fallbackVal = offVal;
+    assert.equal(fallbackOnly.escClearSelectionOn(), false, `readSurfacePref fallback ${JSON.stringify(offVal)}`);
+  }
+});
+
+test('7. R5 M1: flag ON + canvas selection + active chat card composer Esc collapses composer; outside Esc clears selection; higher layer wins first', () => {
+  const cfcBlock = sliceBetween(
+    surfaceSource,
+    '  // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-BEGIN',
+    '  // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-END',
+  );
+  const selectionSlice = sliceBetween(
+    surfaceSource,
+    '  function setActiveEntity(entity) {',
+    '\n  function viewportToCanvasPoint(',
+  );
+  const escHelperSlice = sliceBetween(
+    surfaceSource,
+    '  const ESC_CLEAR_SELECTION_PREF =',
+    '\n  // ---- Escape layers (UX-06) ----',
+  );
+  const installSlice = sliceBetween(
+    surfaceSource,
+    '  function installEscapeLayers() {',
+    '\n  installEscapeLayers();',
+  );
+  const readPrefSlice = sliceBetween(
+    surfaceSource,
+    '  function readSurfacePref(key) {',
+    '\n  function writeSurfacePref(',
+  );
+
+  function mountIntegrated({ prefType = 128, prefValue = true } = {}) {
+    const PREF_INVALID = 0;
+    const PREF_STRING = 32;
+    const PREF_INT = 64;
+    const PREF_BOOL = 128;
+    let curPref = { type: prefType, value: prefValue };
+
+    const winListeners = [];
+    const ids = new Map();
+    const allNodes = [];
+
+    const document = {
+      activeElement: null,
+      body: null,
+      documentElement: null,
+      getElementById: (id) => ids.get(id) || null,
+      querySelector: (selector) => document.querySelectorAll(selector)[0] || null,
+      querySelectorAll: (selector) => {
+        const alts = String(selector).split(',').map(s => s.trim()).filter(Boolean);
+        return allNodes.filter(n => n.isConnected && alts.some(alt => matchesSimple(n, alt)));
+      },
+      createElement: (tag) => makeNode(tag),
+      createElementNS: (_ns, tag) => makeNode(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text ?? ''), isConnected: true }),
+    };
+
+    function makeNode(localName = 'div', { id = '', classes = [], attrs = {}, parent = null } = {}) {
+      const cls = new Set(classes);
+      const attrMap = new Map(Object.entries(attrs));
+      const listeners = new Map();
+      const children = [];
+      const node = {
+        id,
+        localName: String(localName).toLowerCase(),
+        tagName: String(localName).toUpperCase(),
+        ownerDocument: document,
+        parentNode: parent,
+        children,
+        isConnected: true,
+        hidden: false,
+        value: '',
+        textContent: '',
+        style: {},
+        dataset: new Proxy({}, {
+          get(_t, prop) {
+            const attr = 'data-' + String(prop).replace(/[A-Z]/g, m => `-${m.toLowerCase()}`);
+            return attrMap.has(attr) ? attrMap.get(attr) : undefined;
+          },
+          set(_t, prop, val) {
+            const attr = 'data-' + String(prop).replace(/[A-Z]/g, m => `-${m.toLowerCase()}`);
+            attrMap.set(attr, String(val));
+            return true;
+          },
+          deleteProperty(_t, prop) {
+            const attr = 'data-' + String(prop).replace(/[A-Z]/g, m => `-${m.toLowerCase()}`);
+            attrMap.delete(attr);
+            return true;
+          },
+        }),
+        classList: {
+          add: (...names) => names.forEach(n => cls.add(n)),
+          remove: (...names) => names.forEach(n => cls.delete(n)),
+          contains: (name) => cls.has(name),
+          toggle: (name, force) => {
+            const next = force === undefined ? !cls.has(name) : !!force;
+            if (next) cls.add(name); else cls.delete(name);
+            return next;
+          },
+        },
+        getAttribute: (name) => {
+          if (name === 'id') return node.id || null;
+          if (name === 'class') return [...cls].join(' ');
+          return attrMap.has(name) ? attrMap.get(name) : null;
+        },
+        setAttribute: (name, value) => {
+          if (name === 'id') { node.id = String(value); ids.set(node.id, node); return; }
+          if (name === 'class') { cls.clear(); String(value).split(/\s+/).filter(Boolean).forEach(c => cls.add(c)); return; }
+          if (name === 'hidden') node.hidden = true;
+          attrMap.set(name, String(value));
+        },
+        removeAttribute: (name) => {
+          if (name === 'hidden') node.hidden = false;
+          attrMap.delete(name);
+        },
+        hasAttribute: (name) => attrMap.has(name),
+        appendChild: (child) => {
+          if (child && typeof child === 'object') {
+            if (child.parentNode && Array.isArray(child.parentNode.children)) {
+              const idx = child.parentNode.children.indexOf(child);
+              if (idx >= 0) child.parentNode.children.splice(idx, 1);
+            }
+            child.parentNode = node;
+            children.push(child);
+          }
+          return child;
+        },
+        insertBefore: (child, ref) => {
+          if (!child) return child;
+          if (child.parentNode && Array.isArray(child.parentNode.children)) {
+            const oldIdx = child.parentNode.children.indexOf(child);
+            if (oldIdx >= 0) child.parentNode.children.splice(oldIdx, 1);
+          }
+          child.parentNode = node;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx >= 0) children.splice(idx, 0, child);
+          else children.push(child);
+          return child;
+        },
+        replaceChildren: (...items) => {
+          children.length = 0;
+          for (const item of items) node.appendChild(item);
+        },
+        remove: () => {
+          node.isConnected = false;
+          if (node.parentNode && Array.isArray(node.parentNode.children)) {
+            const idx = node.parentNode.children.indexOf(node);
+            if (idx >= 0) node.parentNode.children.splice(idx, 1);
+          }
+          node.parentNode = null;
+        },
+        contains: (other) => {
+          let cur = other;
+          while (cur) {
+            if (cur === node) return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        },
+        closest: (selector) => {
+          const alts = String(selector).split(',').map(s => s.trim()).filter(Boolean);
+          let cur = node;
+          while (cur) {
+            if (alts.some(alt => matchesSimple(cur, alt))) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        },
+        querySelector: (selector) => node.querySelectorAll(selector)[0] || null,
+        querySelectorAll: (selector) => {
+          const alts = String(selector).split(',').map(s => s.trim()).filter(Boolean);
+          const out = [];
+          const walk = (cur) => {
+            for (const ch of cur.children || []) {
+              if (ch && ch.nodeType !== 3) {
+                if (alts.some(alt => matchesSimple(ch, alt))) out.push(ch);
+                walk(ch);
+              }
+            }
+          };
+          walk(node);
+          return out;
+        },
+        addEventListener: (type, fn, opts) => {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+          if (opts?.signal) {
+            opts.signal.addEventListener?.('abort', () => node.removeEventListener(type, fn));
+          }
+        },
+        removeEventListener: (type, fn) => {
+          const arr = listeners.get(type);
+          if (!arr) return;
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        },
+        _listeners: listeners,
+        focus: () => { document.activeElement = node; },
+        blur: () => { if (document.activeElement === node) document.activeElement = document.body; },
+        click: () => { node.onclick?.({ target: node, stopPropagation() {}, preventDefault() {} }); },
+      };
+      if (parent) parent.appendChild(node);
+      if (id) ids.set(id, node);
+      allNodes.push(node);
+      return node;
+    }
+
+    function el(tag, attrs = {}, ...kids) {
+      const node = makeNode(tag);
+      for (const [k, v] of Object.entries(attrs || {})) {
+        if (v == null || v === false) continue;
+        if (k === 'class') node.setAttribute('class', v);
+        else if (k === 'data' && typeof v === 'object') {
+          for (const [dk, dv] of Object.entries(v)) if (dv != null) node.dataset[dk] = dv;
+        } else if (k === 'onclick') node.onclick = v;
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+        else node.setAttribute(k, v === true ? '' : String(v));
+      }
+      for (const kid of kids.flat()) {
+        if (kid == null || kid === false) continue;
+        if (typeof kid === 'string') node.textContent += kid;
+        else node.appendChild(kid);
+      }
+      return node;
+    }
+
+    document.documentElement = makeNode('html');
+    document.body = makeNode('body', { parent: document.documentElement });
+    document.activeElement = document.body;
+
+    const window = {
+      addEventListener: (type, handler, capture = false) => {
+        winListeners.push({ type, handler, capture: capture === true });
+      },
+      removeEventListener: (type, handler) => {
+        const idx = winListeners.findIndex(e => e.type === type && e.handler === handler);
+        if (idx >= 0) winListeners.splice(idx, 1);
+      },
+    };
+
+    const state = {
+      activeEntityId: null,
+      canvasSelectionRevision: 0,
+      cardFullscreen: null,
+      surface: { initialBrowserFocus: false },
+      railSearch: { open: false },
+      agenda: { switcherOpen: false },
+      codex: { threadMenu: null, memberMenu: null, engineMenu: null, messageMenu: null, agentPeek: null },
+      codexBridge: {
+        closeMemberMenu() { state.codex.memberMenu = null; },
+        closeThreadMenu() { state.codex.threadMenu = null; },
+        closeEngineMenu() { state.codex.engineMenu = null; },
+        closeMessageMenu() { state.codex.messageMenu = null; },
+        closeAgentPeek() { state.codex.agentPeek = null; },
+      },
+      resetWheelSession() {},
+      cardScrollRail: { sync() {} },
+      cardChromeOverlays: { scheduleSync() {} },
+    };
+
+    const escapeLayers = EscapeLayerStack.createLayerStack({ rank: EscapeLayerStack.escapeRank });
+    const registerEscapeLayer = (layer) => {
+      SurfaceKeys.registeredEscapeLayer(layer.id, layer.kind);
+      const id = escapeLayers.push(layer);
+      return () => escapeLayers.remove(id);
+    };
+    const servicesRef = () => ({
+      prefs: {
+        PREF_INVALID,
+        PREF_STRING,
+        PREF_INT,
+        PREF_BOOL,
+        getPrefType: () => curPref.type,
+        getBoolPref: (_key, fallback = false) => (curPref.type === PREF_BOOL ? curPref.value : fallback),
+        getStringPref: (_key, fallback = '') => {
+          if (curPref.type === PREF_INVALID) return fallback;
+          if (curPref.type !== PREF_STRING) throw new Error('NS_ERROR_UNEXPECTED');
+          return curPref.value;
+        },
+      },
+    });
+
+    const env = {
+      window,
+      document,
+      state,
+      el,
+      designVirtualWatch: { isOn: () => true },
+      ChromeUtils: { importESModule: () => ChatFirstComposer },
+      console: { warn() {}, error() {} },
+      TAG: 'escsel-m1-test',
+      EscapeLayerStack,
+      escapeLayers,
+      registerEscapeLayer,
+      SurfaceKeys,
+      servicesRef,
+      syncViewportAgendaRail: () => {},
+      syncBrowserCardWheelLock: () => {},
+      boardRegionMenu: null,
+      deskMenu: null,
+      closeBoardRegionMenu: () => {},
+      closeDeskMenu: () => {},
+      closeMinimapStack: () => {},
+      closeAgendaCloseGuard: () => {},
+      closeRailSearchPanel: () => { state.railSearch.open = false; },
+      closeAgendaSwitcher: () => { state.agenda.switcherOpen = false; },
+      closeBoardHistoryPanel: () => {},
+      closeDeskHistoryPanel: () => {},
+      closeDeskMinimap: () => {},
+      setHudPresentationHidden: () => {},
+      exitCardFullscreen: () => { state.cardFullscreen = null; },
+      closeMaximizeHudPeek: () => {},
+      memoRelink: null,
+      forwardingEscape: false,
+      closeBoardAgentAsk: () => {},
+      closeReviewDialog: () => {},
+      KeyboardEvent: class {
+        constructor(type, init) { Object.assign(this, { type, ...init, defaultPrevented: false }); }
+        preventDefault() { this.defaultPrevented = true; }
+        stopPropagation() {}
+      },
+    };
+
+    const api = new Function(
+      ...Object.keys(env),
+      `${readPrefSlice}\n${selectionSlice}\n${escHelperSlice}\n${installSlice}\n${cfcBlock}\ninstallEscapeLayers();\nreturn { setActiveEntity, setSelectedEntities, escClearSelectionOn, bridgeChatFirstComposerField, chatFirstComposerEnhance };`,
+    )(...Object.values(env));
+
+    // Build an active canvas Chat card + a second canvas card
+    const chatCard = makeNode('div', { id: 'chat-card-1', classes: ['egd-canvas-card', 'egd-chat-card'], parent: document.body });
+    const card2 = makeNode('div', { id: 'card-2', classes: ['egd-canvas-card'], parent: document.body });
+    const attachBtn = el('button', { type: 'button', data: { testid: 'chat-attach-open' } }, '+');
+    const tray = el('div', { class: 'egd-chat-input-tray' }, attachBtn);
+    const input = el('textarea', { class: 'egd-codex-input', data: { threadId: 't1' } });
+    const inputRow = el('div', { class: 'egd-codex-input-row' }, tray, input);
+    const footer = el('div', { class: 'egd-codex-footer' }, inputRow);
+    chatCard.appendChild(footer);
+
+    api.bridgeChatFirstComposerField({ capabilities: { chatFirstComposer: true } });
+    api.chatFirstComposerEnhance({ footer, thread: { id: 't1', inputSources: [], briefingInputs: [] }, codex: state.codex });
+
+    // Full DOM event dispatch: window capture -> target..ancestors bubble -> window bubble
+    const dispatchKey = (target, type, init = {}) => {
+      const ev = {
+        type,
+        key: 'Escape',
+        target,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+        ...init,
+      };
+      for (const entry of winListeners) {
+        if (entry.type === type && entry.capture) entry.handler(ev);
+      }
+      if (!ev.stopped) {
+        let cur = target;
+        while (cur && !ev.stopped) {
+          const list = cur._listeners?.get?.(type) || [];
+          for (const fn of list.slice()) {
+            fn(ev);
+            if (ev.stopped) break;
+          }
+          cur = cur.parentNode;
+        }
+      }
+      if (!ev.stopped) {
+        for (const entry of winListeners) {
+          if (entry.type === type && !entry.capture) entry.handler(ev);
+        }
+      }
+      return ev;
+    };
+
+    const selectedIds = () => document.querySelectorAll('.egd-entity-selected').map(n => n.id);
+    const toggleBtn = footer.querySelector('.egd-cfc-toggle');
+    return {
+      ...api,
+      state,
+      document,
+      escapeLayers,
+      chatCard,
+      card2,
+      footer,
+      inputRow,
+      tray,
+      input,
+      toggleBtn,
+      dispatchKey,
+      selectedIds,
+      setPref: (type, value) => { curPref = { type, value }; },
+    };
+  }
+
+  // Test with both about:config boolean true and string "on"
+  for (const [label, prefCfg] of [
+    ['bool true', { prefType: 128, prefValue: true }],
+    ['string on', { prefType: 32, prefValue: 'on' }],
+  ]) {
+    const rt = mountIntegrated(prefCfg);
+    assert.equal(rt.escClearSelectionOn(), true, `${label}: flag ON`);
+
+    // Active chat card + canvas selection -> selection layer is top of escapeLayers
+    rt.setSelectedEntities([rt.chatCard, rt.card2], rt.chatCard);
+    assert.equal(rt.escapeLayers.top()?.id, 'canvas-selection', `${label}: canvas-selection layer active`);
+
+    // Reveal composer tray manually
+    rt.toggleBtn.click();
+    assert.equal(rt.inputRow.dataset.egdComposerRevealed, 'true', `${label}: composer revealed`);
+
+    // 1) Esc inside active chat card input box -> collapses composer, keeps selection
+    rt.input.focus();
+    const evCollapse = rt.dispatchKey(rt.input, 'keydown', { key: 'Escape' });
+    assert.equal(evCollapse.defaultPrevented, true, `${label}: composer handled Esc`);
+    assert.equal(rt.inputRow.dataset.egdComposerRevealed, 'false', `${label}: composer collapsed on Esc`);
+    assert.deepEqual(rt.selectedIds(), ['chat-card-1', 'card-2'], `${label}: canvas selection preserved`);
+    assert.equal(rt.state.activeEntityId, 'chat-card-1', `${label}: active chat card preserved`);
+
+    // 2) Second Esc while still focused in collapsed input box -> ignored, selection preserved
+    const evInInput = rt.dispatchKey(rt.input, 'keydown', { key: 'Escape' });
+    assert.equal(evInInput.defaultPrevented, false, `${label}: Esc in collapsed input not consumed`);
+    assert.deepEqual(rt.selectedIds(), ['chat-card-1', 'card-2'], `${label}: selection preserved while focused in input`);
+
+    // 3) Esc in speech hint while canvas selection active -> dismisses hint, returns focus to input, keeps selection
+    rt.input.value = '이 브라우저 카드 참고해서';
+    rt.dispatchKey(rt.input, 'input', { isComposing: false });
+    const hint = rt.footer.querySelector('.egd-cfc-speech-hint');
+    assert.ok(hint, `${label}: speech hint rendered`);
+    const hintAction = hint.querySelector('.egd-cfc-speech-action');
+    hintAction.focus();
+    const evHint = rt.dispatchKey(hintAction, 'keydown', { key: 'Escape' });
+    assert.equal(evHint.defaultPrevented, true, `${label}: hint dismissed on Esc`);
+    assert.equal(rt.footer.querySelector('.egd-cfc-speech-hint'), null, `${label}: speech hint removed`);
+    assert.equal(rt.document.activeElement, rt.input, `${label}: focus returned to chat input`);
+    assert.deepEqual(rt.selectedIds(), ['chat-card-1', 'card-2'], `${label}: selection preserved after hint Esc`);
+
+    // 4) Esc outside input box (canvas chrome) -> clears canvas selection
+    rt.document.body.focus();
+    const evOutside = rt.dispatchKey(rt.document.body, 'keydown', { key: 'Escape' });
+    assert.equal(evOutside.defaultPrevented, true, `${label}: outside Esc consumed by selection layer`);
+    assert.deepEqual(rt.selectedIds(), [], `${label}: canvas selection cleared on outside Esc`);
+    assert.equal(rt.state.activeEntityId, null, `${label}: activeEntityId cleared`);
+
+    // 5) Another layer (chat-menu) open + canvas selection + revealed composer -> menu closes first, composer yields, selection stays
+    rt.setSelectedEntities([rt.chatCard, rt.card2], rt.chatCard);
+    rt.toggleBtn.click();
+    assert.equal(rt.inputRow.dataset.egdComposerRevealed, 'true');
+    rt.state.codex.threadMenu = { threadId: 't1' };
+    assert.equal(rt.escapeLayers.top()?.id, 'chat-menu', `${label}: chat-menu outranks selection`);
+    rt.input.focus();
+    const evMenu = rt.dispatchKey(rt.input, 'keydown', { key: 'Escape' });
+    assert.equal(evMenu.defaultPrevented, true, `${label}: chat-menu consumed Esc`);
+    assert.equal(rt.state.codex.threadMenu, null, `${label}: chat-menu closed first`);
+    assert.equal(rt.inputRow.dataset.egdComposerRevealed, 'true', `${label}: composer yielded while menu was open`);
+    assert.deepEqual(rt.selectedIds(), ['chat-card-1', 'card-2'], `${label}: selection stayed while menu closed`);
+
+    // Next Esc (no menu open, only selection layer) collapses composer
+    const evAfterMenu = rt.dispatchKey(rt.input, 'keydown', { key: 'Escape' });
+    assert.equal(evAfterMenu.defaultPrevented, true);
+    assert.equal(rt.inputRow.dataset.egdComposerRevealed, 'false', `${label}: composer collapsed after menu closed`);
+    assert.deepEqual(rt.selectedIds(), ['chat-card-1', 'card-2'], `${label}: selection still intact after composer collapse`);
+
+    // Final Esc outside input clears selection
+    rt.document.body.focus();
+    const evFinal = rt.dispatchKey(rt.document.body, 'keydown', { key: 'Escape' });
+    assert.equal(evFinal.defaultPrevented, true);
+    assert.deepEqual(rt.selectedIds(), []);
+  }
+
+  // Flag OFF parity: selection layer never opens, composer Esc collapses, outside Esc leaves selection untouched
+  const offRt = mountIntegrated({ prefType: 0, prefValue: undefined });
+  assert.equal(offRt.escClearSelectionOn(), false);
+  offRt.setSelectedEntities([offRt.chatCard, offRt.card2], offRt.chatCard);
+  assert.equal(offRt.escapeLayers.top(), null, 'flag OFF: no selection layer');
+  offRt.toggleBtn.click();
+  assert.equal(offRt.inputRow.dataset.egdComposerRevealed, 'true');
+  offRt.input.focus();
+  assert.equal(offRt.dispatchKey(offRt.input, 'keydown', { key: 'Escape' }).defaultPrevented, true);
+  assert.equal(offRt.inputRow.dataset.egdComposerRevealed, 'false', 'flag OFF: composer still collapses');
+  offRt.document.body.focus();
+  assert.equal(offRt.dispatchKey(offRt.document.body, 'keydown', { key: 'Escape' }).defaultPrevented, false, 'flag OFF: outside Esc untouched');
+  assert.deepEqual(offRt.selectedIds(), ['chat-card-1', 'card-2'], 'flag OFF: selection untouched');
 });
