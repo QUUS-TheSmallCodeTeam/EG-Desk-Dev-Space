@@ -364,8 +364,8 @@ export function createCardChromeOverlaysController({
     quickbar.setAttribute('data-testid', 'card-chrome-quickbar');
     quickbar.setAttribute('data-no-window-drag', 'true');
     quickbar.hidden = true;
-    quickbar.addEventListener('pointerdown', (ev) => { ev.stopPropagation?.(); });
-    quickbar.addEventListener('mousedown', (ev) => { ev.stopPropagation?.(); });
+    quickbar.addEventListener('pointerdown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
+    quickbar.addEventListener('mousedown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
     host.appendChild(quickbar);
   }
 
@@ -385,11 +385,11 @@ export function createCardChromeOverlaysController({
       btn.setAttribute('data-action', action.id);
       btn.setAttribute('data-tone', action.tone);
       btn.setAttribute('data-no-window-drag', 'true');
-      btn.addEventListener('mousedown', (ev) => { ev.stopPropagation?.(); });
-      btn.addEventListener('pointerdown', (ev) => { ev.stopPropagation?.(); });
+      btn.addEventListener('mousedown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
+      btn.addEventListener('pointerdown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
       btn.addEventListener('click', (ev) => {
+        if (!enabled || !quickbarCardId) return;
         ev.stopPropagation?.();
-        if (!quickbarCardId) return;
         const liveCard = doc.getElementById?.(quickbarCardId) || null;
         if (!liveCard || liveCard.isConnected === false) return;
         if (action.id === 'focus') enterFocusView?.(liveCard);
@@ -541,9 +541,13 @@ export function createCardChromeOverlaysController({
       if (rings.size > 0) clearRings();
       hideQuickbar();
       if (!host.hidden) host.hidden = true;
+      if (!ringsHost.hidden) ringsHost.hidden = true;
+      if (!railSlot.hidden) railSlot.hidden = true;
       return;
     }
     if (host.hidden) host.hidden = false;
+    if (ringsHost.hidden) ringsHost.hidden = false;
+    if (railSlot.hidden) railSlot.hidden = false;
 
     const camera = readCamera();
     const vpRect = readViewportRect(viewport, win);
@@ -728,9 +732,13 @@ export function createCardChromeOverlaysController({
       clearCardObservers();
       hideQuickbar();
       host.hidden = true;
+      ringsHost.hidden = true;
+      railSlot.hidden = true;
       try { onRailHostChange?.(null); } catch {}
     } else {
       host.hidden = false;
+      ringsHost.hidden = false;
+      railSlot.hidden = false;
       try { onRailHostChange?.(railSlot); } catch {}
       scheduleSync();
     }
@@ -763,8 +771,13 @@ export function createCardChromeOverlaysController({
   };
 
   setEnabled(initialEnabled);
-  // 임시 이름 (Lane P1F-d, R2-H2): starting off (capability or look off) changes nothing in setEnabled, so hide the host here.
-  if (!enabled) host.hidden = true;
+  // 임시 이름 (Lane P1F-d, R2-H2 / Lane LOFIX): starting off (capability or look off) changes nothing in setEnabled, so hide every overlay container here.
+  if (!enabled) {
+    hideQuickbar();
+    host.hidden = true;
+    ringsHost.hidden = true;
+    railSlot.hidden = true;
+  }
 
   return {
     host,

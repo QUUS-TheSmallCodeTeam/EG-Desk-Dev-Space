@@ -18940,6 +18940,7 @@
     try { if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) syncAllDeskWindowBoardMetadata(); } catch {}
     try {
       if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) {
+        try { state.cardChromeLayer?.refreshLook?.(); } catch {} // 임시 이름 (Lane LOFIX): sync chrome layer & overlays immediately on look flip
         if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
