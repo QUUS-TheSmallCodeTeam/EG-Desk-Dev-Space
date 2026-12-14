@@ -265,7 +265,13 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   const tail = src => src.slice(src.indexOf(REVEAL), src.indexOf(LOOK_END) + LOOK_END.length);
   assert.ok(cut.includes(REVEAL));
   assert.match(css.slice(end + END.length, css.indexOf(REVEAL)), /^\n\n(?:\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n\n)*$/, 'between the block and REVEAL stand only whole marked blocks of later lanes');
-  assert.equal(tail(cut), tail(baseCss), 'REVEAL to the end of the look is the base text');
+  // Whole marked V9 blocks of later lanes may stand between the end of REVEAL and the end of the look: in round 20261215 7eee4b06 wrapped the desk
+  // tail (ef61f2f7, 165ce191) as DESKTAIL and moved the recording camera block in as RECCAM, and the CSS position rule puts each new lane block right
+  // before the end of the look. They are taken out by name before the comparison, as the boardrow test does for its range: a name the base look range
+  // already has stays in, so every other byte from REVEAL to the end of the look must still be the base text.
+  const baseNames = new Set([...tail(baseCss).matchAll(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\//g)].map(m => m[1]));
+  const dropLater = text => text.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n\n/g, (all, name) => baseNames.has(name) ? all : '');
+  assert.equal(dropLater(tail(cut)), tail(baseCss), 'REVEAL to the end of the look is the base text');
 });
 
 test('public repo hygiene of the added files', () => {

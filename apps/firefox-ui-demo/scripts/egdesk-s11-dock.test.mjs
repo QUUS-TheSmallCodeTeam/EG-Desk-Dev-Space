@@ -111,6 +111,23 @@ function fixture(route) {
   ].join('\n');
 }
 
+// Zero shift as the dock keeps it now. The first version of this test held every box of every state equal to the first state, because a slot the
+// progressive disclosure hid stayed in the layout. c4f91d46 ("collapse progressive-disclosure hidden Bottom Dock slots with display:none instead
+// of leaving a 42px blank gap"; its fix and check are recorded as Flow 114 in 4e0c3541) took the hidden slots out of the layout on purpose. Now:
+// with every slot shown the boxes are the first ones exactly; a hidden slot is [0, 0, 0, 0]; the slots that remain keep their size and row, and the
+// dock narrows around them, still centred in the window. The two collapsed layouts below are pinned by their boxes ([x, y, width, height] of
+// [dock, chat, memo, browser, terminal, select, hand, create, trash]) as this Gecko draws them.
+const COLLAPSED_BOXES = {
+  1080: {
+    'chat,memo,browser,create': [[454, 742, 172, 46], [464, 749, 32, 32], [502, 749, 32, 32], [540, 749, 32, 32], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [578, 749, 32, 32], [0, 0, 0, 0]],
+    'chat,memo,browser,select,hand,create,trash': [[387, 742, 306, 46], [397, 749, 32, 32], [435, 749, 32, 32], [473, 749, 32, 32], [0, 0, 0, 0], [524, 749, 32, 32], [562, 749, 32, 32], [600, 749, 32, 32], [651, 749, 32, 32]],
+  },
+  600: {
+    'chat,memo,browser,create': [[230, 742, 140, 46], [237, 750, 29, 30], [268, 750, 29, 30], [299, 750, 29, 30], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [331, 750, 29, 30], [0, 0, 0, 0]],
+    'chat,memo,browser,select,hand,create,trash': [[174.5, 742, 251, 46], [181.5, 750, 29, 30], [212.5, 750, 29, 30], [243.5, 750, 29, 30], [0, 0, 0, 0], [285.5, 750, 29, 30], [316.5, 750, 29, 30], [347.5, 750, 29, 30], [389.5, 750, 29, 30]],
+  },
+};
+
 for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) test(`rendered dock at ${width}px: ${route}, escape, arrow order, zero shift and cold-off mutations`, async t => {
   const temp = mkdtempSync(join(tmpdir(), 'dock-'));
   try {
@@ -129,7 +146,18 @@ for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) test(`rendered do
     assert.equal(result.offChanges, 0);
     assert.deepEqual(result.samples.map(row => row.ids), [core, all, core, core, all.filter(id => id !== 'terminal'), all, all]);
     assert.ok(result.initial.every(([, , w, h]) => w > 0 && h > 0));
-    for (const row of result.samples) assert.deepEqual(row.boxes, result.initial);
+    for (const row of result.samples) {
+      const label = `at ${width}px with ${row.ids.join(',')}`;
+      if (row.ids.length === all.length) { assert.deepEqual(row.boxes, result.initial, `every slot shown: the first boxes exactly, ${label}`); continue; }
+      const [dock, ...slots] = row.boxes, [dockFirst, ...slotsFirst] = result.initial;
+      assert.deepEqual([dock[1], dock[3]], [dockFirst[1], dockFirst[3]], `the dock stays on its row and height, ${label}`);
+      assert.equal(dock[0] * 2 + dock[2], width, `the dock stays centred, ${label}`);
+      slots.forEach((box, index) => {
+        if (row.ids.includes(all[index])) assert.deepEqual(box.slice(1), slotsFirst[index].slice(1), `${all[index]} keeps its row and size, ${label}`);
+        else assert.deepEqual(box, [0, 0, 0, 0], `${all[index]} is out of the layout, ${label}`);
+      });
+      assert.deepEqual(row.boxes, COLLAPSED_BOXES[width][row.ids.join(',')], `the collapsed dock boxes, ${label}`);
+    }
     assert.deepEqual(result.earlyStops, ['chat', 'create']);
     assert.deepEqual([result.wrapped, result.middleFocus, result.finalFocus], ['chat', 'hand', 'terminal']);
   } catch (error) {

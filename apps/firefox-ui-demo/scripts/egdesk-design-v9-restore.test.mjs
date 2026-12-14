@@ -243,8 +243,14 @@ test('look off: the script reaches the module in one guarded place, and outside 
   // The rest of mountBoardMember (what decides that a card cannot be reopened) is the base code.
   // The chat member branch (round l L127, reworked in round p BOARDCHATREC) is pinned by egdesk-board-chat-restore.test.mjs, so it is cut out of both sides here.
   const head = src => { const a = src.indexOf('function mountBoardMember('); return src.slice(a, src.indexOf('    if (!view) {\n', a)).replace(/      \/\/ Round l \(L127[\s\S]*?view = spawnCodexChatCard\(\);\n      \}\n/, ''); };
+  // The widget member branch is neither this lane's nor the base's: ef0b3c2c ("canvas-hardening ... multi-board isolation") moved the widget
+  // restore out of mountBoardMemberOrWidget, which now only calls mountBoardMember, into mountBoardMember itself. It is taken out by its exact
+  // text (asserted present once), so every other byte of the head must still be the base's, as it was before that commit.
+  const WIDGET_BRANCH = "      else if (record.type === 'widget' && typeof spawnVisualWidgetCard === 'function') {\n        view = spawnVisualWidgetCard({ restore: true, record: record.runtimeState, geometry, id: member.viewId, quietReveal: true });\n      }\n";
+  const nowHead = head(js);
+  assert.equal(nowHead.split(WIDGET_BRANCH).length, 2, 'one widget branch, as ef0b3c2c wrote it');
   assert.equal(
-    head(js).replace("boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');", "boardNotice('Board 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');"),
+    nowHead.replace(WIDGET_BRANCH, '').replace("boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');", "boardNotice('Board 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');"),
     head(base),
   );
 });
