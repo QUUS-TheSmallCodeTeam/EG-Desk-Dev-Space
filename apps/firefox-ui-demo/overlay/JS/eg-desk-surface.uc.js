@@ -192,6 +192,21 @@
       } else if (event.command === 'stop' && screenRecorder?.status()?.id === event.id) await screenRecorder.stop(event.reason || 'requested');
     } catch (error) { console.warn(TAG, 'screen recording command failed', error); }
   }
+  // Lane P6c (임시 이름: egdesk.recordingTimeline / EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off):
+  // Lazily imports EGDeskRecordingTimeline.sys.mjs only when enabled and a recording session starts.
+  let recordingTimelineController = null;
+  function ensureRecordingTimeline() {
+    if (recordingTimelineController) return recordingTimelineController;
+    const Timeline = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingTimeline.sys.mjs');
+    if (!Timeline.isChromeRecordingTimelineEnabled({ prefs: globalThis.Services?.prefs, env: globalThis.Services?.env })) return null;
+    recordingTimelineController = Timeline.createRecordingTimelineController({
+      window, document, IOUtils, bridgeUrl, prefs: globalThis.Services?.prefs, env: globalThis.Services?.env,
+    });
+    return recordingTimelineController;
+  }
+  window.addEventListener('egdesk-recording-state', (ev) => {
+    try { void ensureRecordingTimeline()?.onRecordingEvent(ev?.detail, 'dom'); } catch {}
+  });
 
   function ensureBrowserAgentActor() {
     if (browserAgentActorReady) return true;
@@ -36244,9 +36259,10 @@
         case 'recording.command':
           void handleRecordingCommand(event);
           return;
-        // 임시 이름: Lane P6b 녹화 상태 브리지 브로드캐스트(type 'recording')를 HUD 카메라에 전달
+        // 임시 이름: Lane P6b·P6c 녹화 상태 브리지 브로드캐스트(type 'recording')를 HUD 카메라와 단계 기록기에 함께 전달
         case 'recording':
           void recordingCameraController?.onBridgeEvent?.(event);
+          try { void ensureRecordingTimeline()?.onRecordingEvent(event, 'bridge'); } catch {}
           return;
         // CU-01: the computer control policy or its check changed.
         case 'computer.control':
