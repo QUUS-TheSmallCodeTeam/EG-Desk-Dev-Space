@@ -680,6 +680,37 @@ export function computeResizedWorldRect(start, edges, dx, dy, limits = { minWidt
   return { left, top, width, height };
 }
 
+// 임시 이름 (Lane RAILRESIZE, IE2E 참고 N1): card.style.width/height 가 쓰는 CSS 박스 기준
+// (box-sizing: content-box 면 border·padding 제외, border-box 면 offsetWidth/Height 그대로)으로 시작 폭·높이를 구한다.
+export function measureResizeStartCssSize(card, style = null, fallback = { width: 320, height: 250 }) {
+  const fbW = parseNum(fallback?.width, 320);
+  const fbH = parseNum(fallback?.height, 250);
+  const isBorderBox = style?.boxSizing === 'border-box';
+  const extraX = isBorderBox
+    ? 0
+    : (parseNum(style?.borderLeftWidth, 0)
+      + parseNum(style?.borderRightWidth, 0)
+      + parseNum(style?.paddingLeft, 0)
+      + parseNum(style?.paddingRight, 0));
+  const extraY = isBorderBox
+    ? 0
+    : (parseNum(style?.borderTopWidth, 0)
+      + parseNum(style?.borderBottomWidth, 0)
+      + parseNum(style?.paddingTop, 0)
+      + parseNum(style?.paddingBottom, 0));
+  const rawOffsetW = card?.offsetWidth;
+  const rawOffsetH = card?.offsetHeight;
+  const hasOffsetW = typeof rawOffsetW === 'number' && Number.isFinite(rawOffsetW) && rawOffsetW > 0;
+  const hasOffsetH = typeof rawOffsetH === 'number' && Number.isFinite(rawOffsetH) && rawOffsetH > 0;
+  const width = hasOffsetW
+    ? Math.max(0, rawOffsetW - extraX)
+    : parseNum(card?.style?.width, fbW);
+  const height = hasOffsetH
+    ? Math.max(0, rawOffsetH - extraY)
+    : parseNum(card?.style?.height, fbH);
+  return { width, height };
+}
+
 function makeFallbackIcon(doc, name, className = 'egd-ui-icon') {
   const span = doc.createElement('span');
   span.className = className;
@@ -992,8 +1023,7 @@ export function createCardChromeLayerController({
     if (card.classList?.contains?.('egd-card-collapsed')) return;
     focusCard?.(card, { skipClearance: true });
     const style = typeof win?.getComputedStyle === 'function' ? win.getComputedStyle(card) : null;
-    const height = parseNum(card.offsetHeight, parseNum(card.style?.height, 250));
-    const width = parseNum(card.offsetWidth, parseNum(card.style?.width, 320));
+    const { width, height } = measureResizeStartCssSize(card, style, { width: 320, height: 250 });
     if (card.style?.maxHeight) {
       card.style.height = `${height}px`;
       card.style.maxHeight = '';

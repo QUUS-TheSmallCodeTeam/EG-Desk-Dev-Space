@@ -251,8 +251,10 @@ export function computeScrollRailScreenGeometry(card, viewportRect = { left: 0, 
 
   const cardZ = parseInt(card.style?.zIndex, 10);
   const zIndex = Math.max(40050, (Number.isFinite(cardZ) ? cardZ : 40000) + 2);
+  // 임시 이름 (Lane RAILRESIZE, D4): 소수점 오른변(예: .4px)에서 반올림이 왼쪽으로 0.4px 당겨져
+  // 동쪽 크기 조절 손잡이(8px) 끝자락과 겹치지 않도록 올림(부동소수 오차 보정 1e-6 포함)한다.
   return {
-    left: Math.round(rect.right + offsetX),
+    left: Math.ceil(rect.right + offsetX - 1e-6),
     top,
     height,
     width: CARD_CHROME_RAIL_WIDTH_PX,

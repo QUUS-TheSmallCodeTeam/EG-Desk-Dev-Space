@@ -45166,14 +45166,19 @@
       hit.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
         focus({ skipClearance: true });
+        const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(root) : null;
+        const pxNum = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+        const isBorderBox = cs?.boxSizing === 'border-box';
+        const extraX = isBorderBox ? 0 : (pxNum(cs?.borderLeftWidth) + pxNum(cs?.borderRightWidth) + pxNum(cs?.paddingLeft) + pxNum(cs?.paddingRight));
+        const extraY = isBorderBox ? 0 : (pxNum(cs?.borderTopWidth) + pxNum(cs?.borderBottomWidth) + pxNum(cs?.paddingTop) + pxNum(cs?.paddingBottom));
         resize = {
           edges: JSON.parse(hit.dataset.edges),
           x: ev.clientX,
           y: ev.clientY,
           left: root.offsetLeft,
           top: root.offsetTop,
-          width: root.offsetWidth,
-          height: root.offsetHeight,
+          width: Math.max(0, root.offsetWidth - extraX),
+          height: Math.max(0, root.offsetHeight - extraY),
         };
         ev.preventDefault();
         ev.stopPropagation();
@@ -49036,9 +49041,14 @@
       hit.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0 || isCardFullscreen(card)) return;
         focusCanvasCard(card, { skipClearance: true });
+        const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(card) : null;
+        const pxNum = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+        const isBorderBox = cs?.boxSizing === 'border-box';
+        const extraX = isBorderBox ? 0 : (pxNum(cs?.borderLeftWidth) + pxNum(cs?.borderRightWidth) + pxNum(cs?.paddingLeft) + pxNum(cs?.paddingRight));
+        const extraY = isBorderBox ? 0 : (pxNum(cs?.borderTopWidth) + pxNum(cs?.borderBottomWidth) + pxNum(cs?.paddingTop) + pxNum(cs?.paddingBottom));
         resize = {
           edges: JSON.parse(hit.dataset.edges), x: ev.clientX, y: ev.clientY,
-          left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight,
+          left: card.offsetLeft, top: card.offsetTop, width: Math.max(0, card.offsetWidth - extraX), height: Math.max(0, card.offsetHeight - extraY),
         };
         ev.preventDefault();
         ev.stopPropagation();
