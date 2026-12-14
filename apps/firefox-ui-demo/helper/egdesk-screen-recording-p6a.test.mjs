@@ -119,6 +119,7 @@ test('P6a: initialMask in locate is sent to recorder stdin immediately, sets sid
     id,
     startedAtMs: start.body.recording.startedAtMs,
     dir: expectedDir,
+    userInitiated: false, // round 20261215 P6S-a: a start without the record button's claim is not user-started
   })
   assert.equal(Number.isInteger(f.sessionEvents[0].startedAtMs), true)
 

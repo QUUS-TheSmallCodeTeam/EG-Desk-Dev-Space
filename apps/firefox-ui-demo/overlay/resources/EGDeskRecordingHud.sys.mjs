@@ -6,6 +6,7 @@
 // capabilities.screenRecording === true). Zero DOM visibility or network calls
 // while off. UI copy describes actions only (no new feature names).
 
+// 임시 이름 (R2-L3): window CustomEvent name of the recording session state
 export const RECORDING_STATE_EVENT = 'egdesk-recording-state';
 // 임시 이름 (Lane P6a)
 export const RECORDING_HUD_ID = 'egd-screen-recording-btn';
@@ -27,12 +28,20 @@ export const RECORDING_HUD_COPY = Object.freeze({
   reasonNoWindow: '녹화할 EG-Desk 창을 찾지 못했습니다',
   reasonTimeout: '녹화 시작 응답 시간이 초과되었습니다',
   reasonNetwork: '브리지와 통신하지 못했습니다',
+  // 임시 이름 (round 20261215 P6S-a): 실패한 녹화의 정지 안내(저장 안내 대신), 마이크 없이 녹화할 때의 안내
+  notSaved: reason => `화면 녹화를 저장하지 못했습니다: ${reason}`,
+  reasonRecorderExited: '녹화 도구가 예기치 않게 종료되었습니다',
+  reasonBridgeClosing: '브리지가 종료되었습니다',
+  micUnavailable: '마이크를 쓸 수 없어 소리 없이 녹화합니다',
 });
 
 /**
  * Validates and normalizes the shared recording session event schema:
- *   { type: 'recording', state: 'started' | 'stopped', id, startedAtMs, dir }
+ *   { type: 'recording', state: 'started' | 'stopped', id, startedAtMs, dir, userInitiated? }
  * Other lanes (P6b camera, P6c step log) attach to this exact payload shape.
+ * Round 20261215 P6S-a (temporary contract shared with P6S-b): only 'started' / 'stopped' are sent; a 'started' event carries
+ * userInitiated: true|false (true only when a person pressed the record button). Receivers treat every value other than
+ * 'started' as a stop.
  */
 export function normalizeRecordingSessionEvent(event) {
   if (!event || typeof event !== 'object') return null;
@@ -47,15 +56,15 @@ export function normalizeRecordingSessionEvent(event) {
     id: event.id,
     startedAtMs: Math.trunc(event.startedAtMs),
     dir: event.dir,
+    ...(event.state === 'started' ? { userInitiated: event.userInitiated === true } : {}),
+    // round 20261215 P6S-a: a stop of a failed recording carries saved: false (and a short reason code)
+    ...(event.state === 'stopped' && event.saved === false
+      ? { saved: false, ...(typeof event.reason === 'string' && event.reason ? { reason: event.reason.slice(0, 60) } : {}) }
+      : {}),
   };
 }
 
-/**
- * Dispatches CustomEvent('egdesk-recording-state', { detail }) on window.
- * Returns the normalized payload or null if invalid.
- */
-export function dispatchRecordingStateEvent(win, event) {
-  const detail = normalizeRecordingSessionEvent(event);
+function dispatchNormalizedDetail(win, detail) {
   if (!detail || !win || typeof win.dispatchEvent !== 'function') return null;
   const EventCtor = win.CustomEvent || globalThis.CustomEvent;
   if (typeof EventCtor !== 'function') return null;
@@ -65,6 +74,14 @@ export function dispatchRecordingStateEvent(win, event) {
     return null;
   }
   return detail;
+}
+
+/**
+ * Dispatches CustomEvent('egdesk-recording-state', { detail }) on window.
+ * Returns the normalized payload or null if invalid.
+ */
+export function dispatchRecordingStateEvent(win, event) {
+  return dispatchNormalizedDetail(win, normalizeRecordingSessionEvent(event));
 }
 
 /** Formats elapsed wall-clock milliseconds as MM:SS or H:MM:SS. */
@@ -88,6 +105,8 @@ export function describeRecordingError(reason) {
   if (raw === 'off') return RECORDING_HUD_COPY.reasonOff;
   if (raw.includes('no-window') || raw.includes('no-firefox-pid') || raw.includes('no-desk')) return RECORDING_HUD_COPY.reasonNoWindow;
   if (raw.includes('timeout')) return RECORDING_HUD_COPY.reasonTimeout;
+  if (raw.includes('recorder-exit') || raw === 'recorder-killed') return RECORDING_HUD_COPY.reasonRecorderExited;
+  if (raw === 'bridge-closing') return RECORDING_HUD_COPY.reasonBridgeClosing;
   return raw;
 }
 
@@ -123,10 +142,34 @@ export function createRecordingHudController(deps = {}) {
   let active = null; // { id, startedAtMs, dir, file? }
   let timer = null;
   let notifiedStopId = null;
+  // 임시 이름 (round 20261215 P6S-a): 브리지 연결이 끊긴 뒤 다음 setEnabled(true) 에서 브리지 상태를 다시 읽는다
+  let resyncOnEnable = false;
   let button = null;
   let labelEl = null;
   let elapsedEl = null;
   let mountedTarget = null;
+  // 임시 이름 (round 20261215 P6S-a): 이 창의 녹화 버튼이 실제로 눌려 시작한 녹화. 브리지가 userInitiated: true 를 보내더라도
+  // 여기에 없는 녹화(에이전트·로컬 HTTP 가 시작)는 창 안의 이벤트에서 userInitiated: false 로 내보낸다.
+  let userStartPending = false;
+  // 임시 이름 (round 20261215 P6S-a / R2-H3): 버튼을 누를 때마다 크롬에서 만드는 일회용 값. 시작 요청과 이 창의 located 보고에만 실리고
+  // 브리지는 둘이 같을 때만 사람이 시작한 녹화로 본다. 응답을 받으면 버린다.
+  let pendingNonce = null;
+  const makeNonce = typeof deps.makeNonce === 'function' ? deps.makeNonce : () => {
+    const cryptoObj = win?.crypto || globalThis.crypto;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      const bytes = new Uint8Array(24);
+      cryptoObj.getRandomValues(bytes);
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+    return null; // 무작위 값을 만들 수 없으면 사람이 시작했다는 표시를 보내지 않는다(카메라·마이크 꺼짐 쪽)
+  };
+  const userStartedIds = new Set();
+  const rememberUserStart = (id) => {
+    if (typeof id !== 'string' || !id) return;
+    userStartedIds.add(id);
+    while (userStartedIds.size > 16) userStartedIds.delete(userStartedIds.values().next().value);
+  };
+  const wasUserStarted = (id) => (typeof id === 'string' && userStartedIds.has(id)) || (phase === 'starting' && userStartPending);
 
   function stopTimer() {
     if (timer != null) {
@@ -264,14 +307,52 @@ export function createRecordingHudController(deps = {}) {
       active = null;
     }
     render();
-    if (enabled && changed) {
+    if (enabled && (changed || resyncOnEnable)) {
+      resyncOnEnable = false;
       void syncFromBridge();
     }
     return enabled;
   }
 
+  // 임시 이름 (round 20261215 P6S-a): 브리지 연결이 끊기면(이벤트 스트림 닫힘) 정지 이벤트를 놓칠 수 있으므로 녹화 표시와 시계를
+  // 정지 상태로 되돌리고, 이 창의 다른 수신자(카메라·단계 기록)에게 'stopped' 를 알린다. 다시 연결되면 브리지 상태를 한 번 다시 읽는다.
+  function onBridgeDisconnected() {
+    resyncOnEnable = true;
+    if (phase !== 'recording' || !active) return null;
+    const prev = active;
+    stopTimer();
+    active = null;
+    phase = 'idle';
+    render();
+    const detail = dispatchNormalizedDetail(win, { type: 'recording', state: 'stopped', id: prev.id, startedAtMs: Math.trunc(prev.startedAtMs), dir: prev.dir || '' });
+    if (notifiedStopId !== prev.id) {
+      notifiedStopId = prev.id;
+      try { notify(RECORDING_HUD_COPY.stoppedWithError(RECORDING_HUD_COPY.reasonNetwork, '')); } catch {}
+    }
+    return detail;
+  }
+
   function onSessionEvent(event) {
-    const detail = dispatchRecordingStateEvent(win, event);
+    const normalized = normalizeRecordingSessionEvent(event);
+    if (!normalized) {
+      // 'started' / 'stopped' 밖의 값(recording, failed, error, cancelled, idle, finished, 알 수 없는 값)은 정지로 처리한다.
+      if (event?.type === 'recording' && event.state !== 'started' && active
+        && (typeof event.id !== 'string' || !event.id || event.id === active.id)) {
+        const stopped = { type: 'recording', state: 'stopped', id: active.id, startedAtMs: Math.trunc(active.startedAtMs), dir: active.dir || '' };
+        stopTimer();
+        active = null;
+        phase = 'idle';
+        render();
+        return dispatchNormalizedDetail(win, stopped);
+      }
+      return null;
+    }
+    if (normalized.state === 'started') {
+      if (phase === 'starting' && userStartPending) rememberUserStart(normalized.id);
+      // 브리지의 userInitiated 와 이 창의 버튼 누름 기록이 둘 다 맞을 때만 true
+      normalized.userInitiated = normalized.userInitiated === true && userStartedIds.has(normalized.id);
+    }
+    const detail = dispatchNormalizedDetail(win, normalized);
     if (!detail) return null;
     if (detail.state === 'started') {
       const existingFile = active?.id === detail.id ? active.file : null;
@@ -292,6 +373,14 @@ export function createRecordingHudController(deps = {}) {
       active = null;
       phase = 'idle';
       render();
+      if (detail.saved === false) {
+        // round 20261215 P6S-a: 실패한 녹화(도구 비정상 종료 등)는 저장 안내 대신 실패 안내
+        if (notifiedStopId !== detail.id) {
+          notifiedStopId = detail.id;
+          try { notify(RECORDING_HUD_COPY.notSaved(describeRecordingError(detail.reason || 'failed'))); } catch {}
+        }
+        return detail;
+      }
       if (notifiedStopId !== detail.id && savedLoc) {
         notifiedStopId = detail.id;
         try { notify(RECORDING_HUD_COPY.savedAt(savedLoc)); } catch {}
@@ -307,16 +396,24 @@ export function createRecordingHudController(deps = {}) {
 
     if (phase === 'idle') {
       phase = 'starting';
+      userStartPending = true;
+      let nonce = null;
+      try { nonce = makeNonce(); } catch { nonce = null; }
+      pendingNonce = typeof nonce === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(nonce) ? nonce : null;
       render();
       try {
         const res = await fetchFn(requestUrl('/v1/recording/start'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+          // round 20261215 P6S-a / R2-H3: 사람이 녹화 버튼을 눌렀다는 표시와 일회용 값(마이크·카메라는 브리지가 확인한 이 녹화에서만 켜진다)
+          body: JSON.stringify(pendingNonce ? { initiator: 'user', nonce: pendingNonce } : { initiator: 'user' }),
         });
         let body = null;
         try { body = await res.json(); } catch {}
+        userStartPending = false;
+        pendingNonce = null;
         if (res?.ok && body?.recording?.id) {
+          rememberUserStart(body.recording.id);
           const parsedMs = Number.isFinite(body.recording.startedAtMs)
             ? body.recording.startedAtMs
             : Date.parse(body.recording.requestedAt || '');
@@ -333,6 +430,10 @@ export function createRecordingHudController(deps = {}) {
           phase = 'recording';
           startTimer();
           render();
+          // round 20261215 P6S-a: 마이크를 켜고 시작했지만 권한·장치가 없어 소리 없이 녹화하는 경우 그 사실을 알린다
+          if (body.recording.mic?.enabled === true && body.recording.mic.active === false) {
+            try { notify(RECORDING_HUD_COPY.micUnavailable); } catch {}
+          }
           return { ok: true, state: 'recording', recording: body.recording };
         }
         phase = 'idle';
@@ -342,6 +443,8 @@ export function createRecordingHudController(deps = {}) {
         try { notify(RECORDING_HUD_COPY.startFailed(describeRecordingError(reason))); } catch {}
         return { ok: false, reason };
       } catch {
+        userStartPending = false;
+        pendingNonce = null;
         phase = 'idle';
         active = null;
         render();
@@ -393,6 +496,9 @@ export function createRecordingHudController(deps = {}) {
     mountedTarget = null;
     active = null;
     phase = 'idle';
+    userStartPending = false;
+    pendingNonce = null;
+    userStartedIds.clear();
   }
 
   const status = () => ({
@@ -402,5 +508,10 @@ export function createRecordingHudController(deps = {}) {
     mounted: Boolean(mountedTarget && button),
   });
 
-  return { mount, setEnabled, onSessionEvent, click, syncFromBridge, status, destroy };
+  return {
+    mount, setEnabled, onSessionEvent, onBridgeDisconnected, click, syncFromBridge, status, destroy, wasUserStarted,
+    isUserStartPending: () => phase === 'starting' && userStartPending,
+    // 임시 이름 (round 20261215 P6S-a / R2-H3): 이 창의 located/started 보고에 싣는, 지금 진행 중인 버튼 누름의 일회용 값(없으면 null)
+    pendingUserNonce: () => (phase === 'starting' && userStartPending ? pendingNonce : null),
+  };
 }

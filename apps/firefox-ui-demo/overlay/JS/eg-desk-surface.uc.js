@@ -259,7 +259,7 @@
           screen: { left: window.screen.left, top: window.screen.top, width: window.screen.width, height: window.screen.height } };
         let initialMask = null;
         try { initialMask = await recordingMaskProducer().collectInitialMask(); } catch { initialMask = { boxes: [], fallback: true, reason: 'initial-mask-failed' }; }
-        await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'located', geometry: g, pid: globalThis.Services?.appinfo?.processID ?? null, initialMask }) });
+        await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'located', geometry: g, pid: globalThis.Services?.appinfo?.processID ?? null, initialMask, userNonce: screenRecordingHud?.pendingUserNonce?.() ?? null }) }); // userNonce (임시 이름): round 20261215 P6S-a / R2-H3, the one-time value of this window's pending record-button press
       } else if (event.command === 'indicator') {
         ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenRecorder.sys.mjs').setRecordingDot(document, event.on === true);
         if (event.on === true) recordingMaskProducer().start({ id: event.id, display: event.display ?? null, fps: event.fps });
@@ -36915,6 +36915,8 @@
         update({ connected: false });
         if (typeof agentOnsiteHandleDisconnect === 'function') agentOnsiteHandleDisconnect(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof multiAgentConflictHandleDisconnect === 'function') multiAgentConflictHandleDisconnect(); // EGDESK_MULTI_AGENT_CONFLICT (default off)
+        try { recordingCameraController?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: a lost bridge may hide the stop event, so the recording camera turns off
+        try { screenRecordingHud?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: the record button and its clock go back to stopped (re-read from the bridge after reconnect)
         scheduleReconnect();
       };
       } finally { epochScope.finish(token); }
@@ -41958,6 +41960,8 @@
       window,
       document,
       prefs: servicesRef().prefs,
+      // 임시 이름 (round 20261215 P6S-a): 카메라는 이 창의 녹화 버튼으로 시작한 녹화에서만 켜진다
+      confirmUserStart: (detail) => screenRecordingHud?.wasUserStarted?.(detail?.id) === true,
     })
     : null;
   state.recordingCamera = {
