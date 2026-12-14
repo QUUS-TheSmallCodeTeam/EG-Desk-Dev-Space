@@ -154,52 +154,121 @@ function occlusionRound(value) {
   return Math.round(value * 10) / 10;
 }
 
-// 임시 이름 (Lane P1F-d, R2-H1): 가리는 사각형들을 영역 안으로 자른 뒤, 서로 겹치지 않는 사각형으로 나눈다(세로 띠로 자르고 띠마다 y 구간을 합침).
+// 임시 이름 (Lane PERFOCC3): 1/256px 격자 위의 유한한 값(절댓값 2^30 미만)인지. 이런 값끼리의 덧셈·뺄셈은 반올림 오차가 없으므로,
+// 모든 카드가 같은 양만큼 평행 이동한 프레임에서 카드 사이 상대 좌표가 비트 단위로 같아 직전 가림 결과를 그대로 쓸 수 있다.
+function isOcclusionGridExactValue(v) {
+  return Number.isInteger(v * 256) && v < 1073741824 && v > -1073741824;
+}
+
+// 임시 이름 (Lane PERFOCC3): 사각형 네 값(left, top, width, height)이 모두 위 격자 위에 있는지.
+function isOcclusionGridExactRect(l, t, w, h) {
+  return isOcclusionGridExactValue(l) && isOcclusionGridExactValue(t)
+    && isOcclusionGridExactValue(w) && isOcclusionGridExactValue(h);
+}
+
+// 임시 이름 (Lane P1F-d, R2-H1; Lane PERFOCC 최적화): 가리는 사각형들을 영역 안으로 자른 뒤, 서로 겹치지 않는 사각형으로 나눈다(세로 띠로 자르고 띠마다 y 구간을 합침).
 // 겹치지 않아야 evenodd 다각형의 구멍이 서로 상쇄되지 않는다. 좌표는 모두 같은 기준(항목 왼쪽 위)이다.
 export function computeChromeOcclusionHoles(region, rects) {
   if (!region || !Array.isArray(rects) || rects.length === 0) return [];
+  const rL = region.left;
+  const rT = region.top;
+  const rR = region.right;
+  const rB = region.bottom;
+  if (!Number.isFinite(rL) || !Number.isFinite(rT) || !Number.isFinite(rR) || !Number.isFinite(rB)) return [];
   const clipped = [];
-  for (const r of rects) {
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i];
     if (!r) continue;
-    const left = Math.max(parseNum(r.left, NaN), region.left);
-    const top = Math.max(parseNum(r.top, NaN), region.top);
-    const right = Math.min(parseNum(r.right, NaN), region.right);
-    const bottom = Math.min(parseNum(r.bottom, NaN), region.bottom);
-    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) continue;
+    const rl = parseNum(r.left, NaN);
+    const rt = parseNum(r.top, NaN);
+    const rr = parseNum(r.right, NaN);
+    const rb = parseNum(r.bottom, NaN);
+    if (!Number.isFinite(rl) || !Number.isFinite(rt) || !Number.isFinite(rr) || !Number.isFinite(rb)) continue;
+    const left = rl > rL ? rl : rL;
+    const top = rt > rT ? rt : rT;
+    const right = rr < rR ? rr : rR;
+    const bottom = rb < rB ? rb : rB;
     if (right - left < 0.5 || bottom - top < 0.5) continue;
     clipped.push({ left, top, right, bottom });
   }
-  if (clipped.length === 0) return [];
-  const xs = [...new Set(clipped.flatMap(r => [r.left, r.right]))].sort((a, b) => a - b);
+  const nClip = clipped.length;
+  if (nClip === 0) return [];
+  if (nClip === 1) return clipped;
+
+  const rawXs = new Array(nClip * 2);
+  for (let i = 0; i < nClip; i += 1) {
+    rawXs[i * 2] = clipped[i].left;
+    rawXs[i * 2 + 1] = clipped[i].right;
+  }
+  rawXs.sort((a, b) => a - b);
+  const xs = [rawXs[0]];
+  for (let i = 1; i < rawXs.length; i += 1) {
+    if (rawXs[i] !== rawXs[i - 1]) xs.push(rawXs[i]);
+  }
+  // y 시작점 기준으로 1회만 정렬해 두면 세로 띠마다 필터·정렬을 반복하지 않는다.
+  clipped.sort((a, b) => a.top - b.top);
+
   const holes = [];
-  let prevSlab = null; // { intervals, rects }
+  let prevTops = [];
+  let prevBots = [];
+  let curTops = [];
+  let curBots = [];
+  let prevLen = 0;
+  let prevRight = NaN;
+  let prevRects = null;
+
   for (let i = 0; i < xs.length - 1; i += 1) {
     const x0 = xs[i];
     const x1 = xs[i + 1];
     if (x1 - x0 < 0.01) continue;
-    const spans = clipped
-      .filter(r => r.left <= x0 && r.right >= x1)
-      .map(r => [r.top, r.bottom])
-      .sort((a, b) => a[0] - b[0]);
-    const merged = [];
-    for (const [t, b] of spans) {
-      const last = merged[merged.length - 1];
-      if (last && t <= last[1]) last[1] = Math.max(last[1], b);
-      else merged.push([t, b]);
+    let mLen = 0;
+    for (let j = 0; j < nClip; j += 1) {
+      const r = clipped[j];
+      if (r.left <= x0 && r.right >= x1) {
+        if (mLen > 0 && r.top <= curBots[mLen - 1]) {
+          if (r.bottom > curBots[mLen - 1]) curBots[mLen - 1] = r.bottom;
+        } else {
+          curTops[mLen] = r.top;
+          curBots[mLen] = r.bottom;
+          mLen += 1;
+        }
+        if (mLen === 1 && curTops[0] === rT && curBots[0] === rB) break;
+      }
     }
-    if (merged.length === 0) { prevSlab = null; continue; }
-    const sameAsPrev = prevSlab
-      && prevSlab.right === x0
-      && prevSlab.intervals.length === merged.length
-      && prevSlab.intervals.every((iv, k) => iv[0] === merged[k][0] && iv[1] === merged[k][1]);
-    if (sameAsPrev) {
-      for (const rect of prevSlab.rects) rect.right = x1;
-      prevSlab.right = x1;
+    if (mLen === 0) {
+      prevLen = 0;
+      prevRects = null;
       continue;
     }
-    const slabRects = merged.map(([t, b]) => ({ left: x0, top: t, right: x1, bottom: b }));
-    holes.push(...slabRects);
-    prevSlab = { intervals: merged, rects: slabRects, right: x1 };
+    let sameAsPrev = prevRects !== null && prevRight === x0 && prevLen === mLen;
+    if (sameAsPrev) {
+      for (let k = 0; k < mLen; k += 1) {
+        if (prevTops[k] !== curTops[k] || prevBots[k] !== curBots[k]) {
+          sameAsPrev = false;
+          break;
+        }
+      }
+    }
+    if (sameAsPrev) {
+      for (let k = 0; k < prevRects.length; k += 1) prevRects[k].right = x1;
+      prevRight = x1;
+      continue;
+    }
+    const slabRects = new Array(mLen);
+    for (let k = 0; k < mLen; k += 1) {
+      const rect = { left: x0, top: curTops[k], right: x1, bottom: curBots[k] };
+      slabRects[k] = rect;
+      holes.push(rect);
+    }
+    const tmpT = prevTops;
+    prevTops = curTops;
+    curTops = tmpT;
+    const tmpB = prevBots;
+    prevBots = curBots;
+    curBots = tmpB;
+    prevLen = mLen;
+    prevRight = x1;
+    prevRects = slabRects;
   }
   return holes;
 }
@@ -209,28 +278,36 @@ export function computeChromeOcclusionHoles(region, rects) {
 // clip-path 는 그림과 함께 클릭 판정도 자르므로, 가려진 부분의 바·손잡이는 보이지도 눌리지도 않는다.
 export function buildChromeOcclusionClipPath(region, holes) {
   if (!region || !Array.isArray(holes) || holes.length === 0) return '';
-  const p = (x, y) => `${occlusionRound(x)}px ${occlusionRound(y)}px`;
-  const pts = [
-    p(region.left, region.top),
-    p(region.right, region.top),
-    p(region.right, region.bottom),
-    p(region.left, region.bottom),
-    p(region.left, region.top),
-  ];
-  for (const h of holes) {
-    pts.push(
-      p(h.left, h.top),
-      p(h.right, h.top),
-      p(h.right, h.bottom),
-      p(h.left, h.bottom),
-      p(h.left, h.top),
-      p(region.left, region.top),
-    );
+  const rl = occlusionRound(region.left);
+  const rt = occlusionRound(region.top);
+  const rr = occlusionRound(region.right);
+  const rb = occlusionRound(region.bottom);
+  const origin = `${rl}px ${rt}px`;
+  const pts = new Array(5 + holes.length * 6);
+  pts[0] = origin;
+  pts[1] = `${rr}px ${rt}px`;
+  pts[2] = `${rr}px ${rb}px`;
+  pts[3] = `${rl}px ${rb}px`;
+  pts[4] = origin;
+  let idx = 5;
+  for (let i = 0; i < holes.length; i += 1) {
+    const h = holes[i];
+    const hl = occlusionRound(h.left);
+    const ht = occlusionRound(h.top);
+    const hr = occlusionRound(h.right);
+    const hb = occlusionRound(h.bottom);
+    const hOrigin = `${hl}px ${ht}px`;
+    pts[idx++] = hOrigin;
+    pts[idx++] = `${hr}px ${ht}px`;
+    pts[idx++] = `${hr}px ${hb}px`;
+    pts[idx++] = `${hl}px ${hb}px`;
+    pts[idx++] = hOrigin;
+    pts[idx++] = origin;
   }
   return `polygon(evenodd, ${pts.join(', ')})`;
 }
 
-// 임시 이름 (Lane P1F-d, R2-H1; Lane P1FE 공유): 쌓임 순서상 위에 있는 카드(z-index 가 크거나, 같으면 DOM 에서 뒤)에 가려지는 크롬·오버레이 영역을 계산한다.
+// 임시 이름 (Lane P1F-d, R2-H1; Lane P1FE 공유; Lane PERFOCC 최적화): 쌓임 순서상 위에 있는 카드(z-index 가 크거나, 같으면 DOM 에서 뒤)에 가려지는 크롬·오버레이 영역을 계산한다.
 // target/occluders: { screenRect, z, order }. 반환: { region, holes, clipPath, occluded }.
 // region·origin 을 생략하면 기존 크롬 바 항목(항목 왼쪽 위 기준, 위쪽 바 높이 32px 포함) 동작 그대로 유지한다.
 export function computeChromeOcclusion(target, occluders, {
@@ -238,6 +315,7 @@ export function computeChromeOcclusion(target, occluders, {
   region: customRegion = null,
   origin = null,
   barHeight = CARD_CHROME_BAR_HEIGHT_PX, // 임시 이름 (Lane N3OPT-D): 저배율 6px/24px 바 높이에 맞춘 가림 영역
+  sorted = false, // 임시 이름 (Lane PERFOCC): occluders 가 (z, order) 오름차순이면 위에서부터 훑다 대상 아래에서 멈춤
 } = {}) {
   const rect = target?.screenRect;
   const empty = { region: null, holes: [], clipPath: '', occluded: false };
@@ -266,21 +344,53 @@ export function computeChromeOcclusion(target, occluders, {
   const originTop = origin ? parseNum(origin.top, rect.top) : rect.top;
   const tz = parseNum(target.z, 0);
   const torder = parseNum(target.order, -1);
+  const regAbsL = originLeft + region.left;
+  const regAbsT = originTop + region.top;
+  const regAbsR = originLeft + region.right;
+  const regAbsB = originTop + region.bottom;
   const rel = [];
-  for (const o of occluders || []) {
-    if (!o || o === target || (o.card && o.card === target.card)) continue;
-    const oz = parseNum(o.z, 0);
-    const above = oz > tz || (oz === tz && parseNum(o.order, -1) > torder);
-    if (!above) continue;
-    const r = o.screenRect;
-    if (!r) continue;
-    rel.push({
-      left: r.left - originLeft,
-      top: r.top - originTop,
-      right: r.left + r.width - originLeft,
-      bottom: r.top + r.height - originTop,
-    });
+  if (Array.isArray(occluders) && occluders.length > 0) {
+    if (sorted) {
+      for (let i = occluders.length - 1; i >= 0; i -= 1) {
+        const o = occluders[i];
+        if (!o || o === target || (o.card && o.card === target.card)) continue;
+        const oz = parseNum(o.z, 0);
+        if (oz < tz) break;
+        if (oz === tz && parseNum(o.order, -1) <= torder) break;
+        const r = o.screenRect;
+        if (!r) continue;
+        const rRight = r.left + r.width;
+        const rBottom = r.top + r.height;
+        if (rRight <= regAbsL || r.left >= regAbsR || rBottom <= regAbsT || r.top >= regAbsB) continue;
+        rel.push({
+          left: r.left - originLeft,
+          top: r.top - originTop,
+          right: rRight - originLeft,
+          bottom: rBottom - originTop,
+        });
+      }
+    } else {
+      for (let i = 0; i < occluders.length; i += 1) {
+        const o = occluders[i];
+        if (!o || o === target || (o.card && o.card === target.card)) continue;
+        const oz = parseNum(o.z, 0);
+        const above = oz > tz || (oz === tz && parseNum(o.order, -1) > torder);
+        if (!above) continue;
+        const r = o.screenRect;
+        if (!r) continue;
+        const rRight = r.left + r.width;
+        const rBottom = r.top + r.height;
+        if (rRight <= regAbsL || r.left >= regAbsR || rBottom <= regAbsT || r.top >= regAbsB) continue;
+        rel.push({
+          left: r.left - originLeft,
+          top: r.top - originTop,
+          right: rRight - originLeft,
+          bottom: rBottom - originTop,
+        });
+      }
+    }
   }
+  if (rel.length === 0) return { region, holes: [], clipPath: '', occluded: false };
   const holes = computeChromeOcclusionHoles(region, rel);
   if (holes.length === 0) return { region, holes, clipPath: '', occluded: false };
   return { region, holes, clipPath: buildChromeOcclusionClipPath(region, holes), occluded: true };
@@ -1049,6 +1159,12 @@ export function createCardChromeLayerController({
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
+  // 임시 이름 (Lane PERFOCC3): 직전 프레임의 가림 입력·결과. 순수 팬·소수 카드 이동 때 영향받지 않는 카드의 결과를 재사용한다.
+  let prevOccSnapshot = null;
+  let occTopologyDirty = true; // 임시 이름 (Lane PERFOCC3): 카드 추가·제거·창 크기 변경 등 전체 재계산 표시
+  const occDirtyCards = new Set(); // 임시 이름 (Lane PERFOCC3): 속성이 바뀐(또는 끌기 중인) 카드 표시
+  const markOccDirty = () => { occTopologyDirty = true; occDirtyCards.clear(); }; // 임시 이름 (Lane PERFOCC3)
+  const markCardOccDirty = (card) => { if (card) occDirtyCards.add(card); }; // 임시 이름 (Lane PERFOCC3)
   const dirtyMetadataIds = new Set(); // cardIds whose header/card attributes mutated
   let vpRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached viewport rect for zero-read camera frames
   let lastSyncedTransform = null; // 임시 이름 (Lane SAMEFRAME): layer.style.transform synced on last flush
@@ -1157,6 +1273,7 @@ export function createCardChromeLayerController({
       }
       card.style.left = `${activeDrag.left + dx}px`;
       card.style.top = `${activeDrag.top + dy}px`;
+      markCardOccDirty(card);
       try { onGeometryMutated?.(card, 'move'); } catch {}
       scheduleSync();
       return;
@@ -1174,6 +1291,7 @@ export function createCardChromeLayerController({
       card.style.top = `${next.top}px`;
       card.style.width = `${next.width}px`;
       card.style.height = `${next.height}px`;
+      markCardOccDirty(card);
       try { card._deskWindowShell?.notifyResize?.(); } catch {}
       try { onGeometryMutated?.(card, 'resize'); } catch {}
       scheduleSync();
@@ -1641,6 +1759,7 @@ export function createCardChromeLayerController({
       try {
         observer = new MutationObserverCtor(() => {
           dirtyMetadataIds.add(observedId);
+          markCardOccDirty(card);
           scheduleSync();
         });
         observer.observe(card, {
@@ -1676,6 +1795,9 @@ export function createCardChromeLayerController({
     }
     entries.clear();
     dirtyMetadataIds.clear();
+    prevOccSnapshot = null; // 임시 이름 (Lane PERFOCC3)
+    occTopologyDirty = true;
+    occDirtyCards.clear();
     vpRectCache = null;
     lastSyncedTransform = null;
     lastSyncedCameraKey = null;
@@ -1956,12 +2078,28 @@ export function createCardChromeLayerController({
       });
     }
 
-    // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF + Lane P1FE): Phase 1 에서 이미 읽은 화면 사각형을 재사용해 가림 사각형과 clip-path 를 계산(중복 getBoundingClientRect 제거).
+    // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF + Lane P1FE + Lane PERFOCC3): Phase 1 에서 이미 읽은 화면 사각형을 재사용해 가림 사각형과 clip-path 를 계산(중복 getBoundingClientRect 제거).
+    // 가림 목록(occluders, syncPartner 공유용)은 DOM 순서 그대로 두고, 크롬 가림 계산만 선별·정렬 사본·변화 없는 카드 결과 재사용으로 줄인다(결과는 최적화 전과 같음).
     const occluders = [];
     const stackByCard = new Map();
-    directCards.forEach((card, order) => {
-      if (!card || card.hidden) return;
-      const rec = { card, screenRect: null, z: readCardStackZ(card, win), order };
+    const directCount = directCards.length;
+    const directZs = new Array(directCount); // 임시 이름 (Lane PERFOCC3): 순서별 쌓임 값(숨김은 0)
+    const directHidden = new Array(directCount); // 임시 이름 (Lane PERFOCC3): 순서별 숨김 여부
+    const directPainted = new Array(directCount); // 임시 이름 (Lane PERFOCC3): 순서별 그려짐(가림 참여) 여부
+    const directRectVals = new Float64Array(directCount * 4); // 임시 이름 (Lane PERFOCC3): 순서별 가림용 사각형 값 사본(left, top, width, height)
+    const directHasRect = new Uint8Array(directCount); // 임시 이름 (Lane PERFOCC3): 순서별 가림용 사각형 유무
+    for (let order = 0; order < directCount; order += 1) {
+      const card = directCards[order];
+      if (!card || card.hidden) {
+        directHidden[order] = true;
+        directZs[order] = 0;
+        directPainted[order] = false;
+        continue;
+      }
+      directHidden[order] = false;
+      const z = readCardStackZ(card, win);
+      directZs[order] = z;
+      const rec = { card, screenRect: null, z, order };
       stackByCard.set(card, rec);
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
       let screenRect = null;
@@ -1979,7 +2117,15 @@ export function createCardChromeLayerController({
           screenRects.set(card.id, screenRect);
         }
       }
-      if (!screenRect) return;
+      if (!screenRect) {
+        directPainted[order] = false;
+        continue;
+      }
+      directHasRect[order] = 1;
+      directRectVals[order * 4] = screenRect.left;
+      directRectVals[order * 4 + 1] = screenRect.top;
+      directRectVals[order * 4 + 2] = screenRect.width;
+      directRectVals[order * 4 + 3] = screenRect.height;
       let painted;
       if (cameraOnly && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
         painted = paintedCache.get(card);
@@ -1987,22 +2133,257 @@ export function createCardChromeLayerController({
         painted = isCardOccluderPainted(card, win);
         paintedCache.set(card, painted);
       }
-      if (!painted) return;
+      directPainted[order] = Boolean(painted);
+      if (!painted) continue;
       rec.screenRect = screenRect;
       occluders.push(rec);
-    });
-
-    for (const m of measured) {
-      if (!m.layout.visible) continue;
-      const stackRec = stackByCard.get(m.card);
-      m.occlusion = stackRec
-        ? computeChromeOcclusion(
-          { card: m.card, screenRect: m.screenRect, z: stackRec.z, order: stackRec.order },
-          occluders,
-          { barHeight: m.effectiveBarHeight },
-        )
-        : { clipPath: '', occluded: false };
     }
+
+    // Phase 1 occlusion compute (Lane PERFOCC): 임시 이름 (Lane PERFOCC3) 결과는 최적화 전과 비트 단위로 같다.
+    // (1) 직전 프레임과 입력(직계 카드 순서·쌓임·숨김·그려짐·사각형)이 같으면 영향받지 않는 카드의 결과 재사용,
+    // (2) 재계산 대상보다 아래이거나 대상 영역 합집합 밖인 가림 카드는 미리 제외, (3) 정렬 사본을 위에서부터 훑다 대상 아래에서 멈춤.
+    const occOutset = CARD_CHROME_OCCLUSION_OUTSET_PX;
+    const emptyOcc = { clipPath: '', occluded: false };
+    const visibleLayerMeasured = [];
+    for (let i = 0; i < measured.length; i += 1) {
+      const m = measured[i];
+      if (!m.layout.visible) continue;
+      if (!stackByCard.has(m.card)) {
+        m.occlusion = emptyOcc;
+        continue;
+      }
+      visibleLayerMeasured.push(m);
+    }
+
+    const camPanX = parseNum(camera?.pan?.x, 0);
+    const camPanY = parseNum(camera?.pan?.y, 0);
+    const vpLeftNum = parseNum(vpRect?.left, 0);
+    const vpTopNum = parseNum(vpRect?.top, 0);
+    const prevOcc = prevOccSnapshot;
+    const sameTopologyBase = Boolean(
+      !occTopologyDirty
+      && prevOcc
+      && prevOcc.zoom === camera.zoom
+      && prevOcc.vpLeft === vpLeftNum
+      && prevOcc.vpTop === vpTopNum
+      && prevOcc.directCards.length === directCount,
+    );
+    let sameDirectOrder = sameTopologyBase;
+    let sameStackHiddenPainted = sameTopologyBase;
+    if (sameTopologyBase) {
+      for (let order = 0; order < directCount; order += 1) {
+        if (prevOcc.directCards[order] !== directCards[order]) {
+          sameDirectOrder = false;
+          sameStackHiddenPainted = false;
+          break;
+        }
+        if (sameStackHiddenPainted && (
+          prevOcc.directHidden[order] !== directHidden[order]
+          || prevOcc.directZs[order] !== directZs[order]
+          || prevOcc.directPainted[order] !== directPainted[order]
+        )) {
+          sameStackHiddenPainted = false;
+        }
+      }
+    }
+
+    // 재사용 방식: 0 없음, 1 순수 팬(모든 사각형이 같은 양만큼 격자 위에서 평행 이동), 2 카메라 정지 + 4장 이하 변화.
+    let occReuseMode = 0; // 임시 이름 (Lane PERFOCC3)
+    let panDx = 0;
+    let panDy = 0;
+    if (sameStackHiddenPainted && occDirtyCards.size === 0
+      && (prevOcc.panX !== camPanX || prevOcc.panY !== camPanY)) {
+      let panOk = true;
+      let panFound = false;
+      const pv = prevOcc.rectVals;
+      const ph = prevOcc.hasRect;
+      for (let order = 0; order < directCount; order += 1) {
+        if (directHidden[order]) continue;
+        if (ph[order] !== directHasRect[order]) { panOk = false; break; }
+        if (!directHasRect[order]) continue;
+        const k = order * 4;
+        const pl = pv[k]; const pt = pv[k + 1]; const pw = pv[k + 2]; const phh = pv[k + 3];
+        const cl = directRectVals[k]; const ct = directRectVals[k + 1]; const cw = directRectVals[k + 2]; const chh = directRectVals[k + 3];
+        if (pw !== cw || phh !== chh || !isOcclusionGridExactRect(pl, pt, pw, phh) || !isOcclusionGridExactRect(cl, ct, cw, chh)) {
+          panOk = false;
+          break;
+        }
+        const dx = cl - pl;
+        const dy = ct - pt;
+        if (!panFound) {
+          panDx = dx;
+          panDy = dy;
+          panFound = true;
+        } else if (dx !== panDx || dy !== panDy) {
+          panOk = false;
+          break;
+        }
+      }
+      if (panOk && panFound) occReuseMode = 1;
+    }
+
+    let changedCards = null; // 임시 이름 (Lane PERFOCC3): 방식 2 에서 바뀐 직계 카드
+    let chgMinL = Infinity;
+    let chgMinT = Infinity;
+    let chgMaxR = -Infinity;
+    let chgMaxB = -Infinity;
+    let maxChangedZ = -Infinity;
+    let maxChangedOrder = -Infinity;
+    if (occReuseMode === 0 && sameDirectOrder && prevOcc.panX === camPanX && prevOcc.panY === camPanY) {
+      const changed = new Set();
+      let tooMany = false;
+      const pv = prevOcc.rectVals;
+      const ph = prevOcc.hasRect;
+      for (let order = 0; order < directCount; order += 1) {
+        const card = directCards[order];
+        const k = order * 4;
+        const prevHas = ph[order] === 1;
+        const curHas = directHasRect[order] === 1;
+        const rectChanged = prevHas !== curHas || (curHas && (
+          pv[k] !== directRectVals[k] || pv[k + 1] !== directRectVals[k + 1]
+          || pv[k + 2] !== directRectVals[k + 2] || pv[k + 3] !== directRectVals[k + 3]
+        ));
+        const prevHid = prevOcc.directHidden[order];
+        const curHid = directHidden[order];
+        if (!rectChanged && prevHid === curHid && prevOcc.directZs[order] === directZs[order]
+          && prevOcc.directPainted[order] === directPainted[order] && !occDirtyCards.has(card)) continue;
+        changed.add(card);
+        if (changed.size > 4) { tooMany = true; break; }
+        if (prevHas) {
+          const l = pv[k]; const t = pv[k + 1];
+          const r = l + pv[k + 2]; const b = t + pv[k + 3];
+          if (l < chgMinL) chgMinL = l;
+          if (t < chgMinT) chgMinT = t;
+          if (r > chgMaxR) chgMaxR = r;
+          if (b > chgMaxB) chgMaxB = b;
+        }
+        if (curHas) {
+          const l = directRectVals[k]; const t = directRectVals[k + 1];
+          const r = l + directRectVals[k + 2]; const b = t + directRectVals[k + 3];
+          if (l < chgMinL) chgMinL = l;
+          if (t < chgMinT) chgMinT = t;
+          if (r > chgMaxR) chgMaxR = r;
+          if (b > chgMaxB) chgMaxB = b;
+        }
+        const hiZ = Math.max(prevHid ? -Infinity : prevOcc.directZs[order], curHid ? -Infinity : directZs[order]);
+        if (hiZ > maxChangedZ || (hiZ === maxChangedZ && order > maxChangedOrder)) {
+          maxChangedZ = hiZ;
+          maxChangedOrder = order;
+        }
+      }
+      if (!tooMany) {
+        changedCards = changed;
+        occReuseMode = 2;
+      }
+    }
+
+    const nextOcclusionByCard = new Map(); // 임시 이름 (Lane PERFOCC3): card -> { occ, l, t, w, h, bh } (그 프레임의 대상 사각형 값과 함께 보관)
+    if (visibleLayerMeasured.length > 0) {
+      let needCompute = visibleLayerMeasured;
+      if (occReuseMode !== 0) {
+        needCompute = [];
+        for (let i = 0; i < visibleLayerMeasured.length; i += 1) {
+          const m = visibleLayerMeasured[i];
+          const cached = prevOcc.occlusionByCard.get(m.card);
+          const r = m.screenRect;
+          let reuse = false;
+          if (cached) {
+            if (occReuseMode === 1) {
+              reuse = cached.bh === m.effectiveBarHeight && r.width === cached.w && r.height === cached.h
+                && isOcclusionGridExactRect(r.left, r.top, r.width, r.height)
+                && isOcclusionGridExactRect(cached.l, cached.t, cached.w, cached.h)
+                && (r.left - cached.l) === panDx && (r.top - cached.t) === panDy;
+            } else if (!changedCards.has(m.card)
+              && r.left === cached.l && r.top === cached.t && r.width === cached.w && r.height === cached.h
+              && cached.bh === m.effectiveBarHeight) {
+              const st = stackByCard.get(m.card);
+              if (st.z > maxChangedZ || (st.z === maxChangedZ && st.order > maxChangedOrder)) {
+                reuse = true;
+              } else {
+                const occBarH = Math.max(0, parseNum(m.effectiveBarHeight, CARD_CHROME_BAR_HEIGHT_PX)); // 임시 이름 (Lane PERFOCC3): N3OPT-D 바 높이와 같은 영역
+                const regL = r.left - occOutset;
+                const regT = r.top - (occBarH + occOutset);
+                const regR = r.left + (Math.max(r.width, occBarH) + occOutset);
+                const regB = r.top + (r.height + occOutset);
+                reuse = chgMaxR <= regL || chgMinL >= regR || chgMaxB <= regT || chgMinT >= regB;
+              }
+            }
+          }
+          if (reuse) {
+            m.occlusion = cached.occ;
+            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight });
+          } else {
+            needCompute.push(m);
+          }
+        }
+      }
+
+      if (needCompute.length > 0) {
+        let minZ = Infinity;
+        let minOrder = Infinity;
+        let needMinL = Infinity;
+        let needMinT = Infinity;
+        let needMaxR = -Infinity;
+        let needMaxB = -Infinity;
+        for (let i = 0; i < needCompute.length; i += 1) {
+          const m = needCompute[i];
+          const st = stackByCard.get(m.card);
+          if (st.z < minZ || (st.z === minZ && st.order < minOrder)) {
+            minZ = st.z;
+            minOrder = st.order;
+          }
+          const r = m.screenRect;
+          const occBarH = Math.max(0, parseNum(m.effectiveBarHeight, CARD_CHROME_BAR_HEIGHT_PX)); // 임시 이름 (Lane PERFOCC3)
+          const regL = r.left - occOutset;
+          const regT = r.top - (occBarH + occOutset);
+          const regR = r.left + (Math.max(r.width, occBarH) + occOutset);
+          const regB = r.top + (r.height + occOutset);
+          if (regL < needMinL) needMinL = regL;
+          if (regT < needMinT) needMinT = regT;
+          if (regR > needMaxR) needMaxR = regR;
+          if (regB > needMaxB) needMaxB = regB;
+        }
+        // 가장 낮은 재계산 대상보다 위에 있고 대상 영역 합집합과 겹치는 가림 카드만 정렬 사본으로 넘긴다(공유 occluders 순서는 그대로).
+        const candOccluders = []; // 임시 이름 (Lane PERFOCC3)
+        for (let i = 0; i < occluders.length; i += 1) {
+          const o = occluders[i];
+          if (o.z < minZ || (o.z === minZ && o.order <= minOrder)) continue;
+          const r = o.screenRect;
+          const oR = r.left + r.width;
+          const oB = r.top + r.height;
+          if (oR <= needMinL || r.left >= needMaxR || oB <= needMinT || r.top >= needMaxB) continue;
+          candOccluders.push(o);
+        }
+        if (candOccluders.length > 1) candOccluders.sort((a, b) => (a.z - b.z) || (a.order - b.order));
+        for (let i = 0; i < needCompute.length; i += 1) {
+          const m = needCompute[i];
+          const st = stackByCard.get(m.card);
+          const occ = candOccluders.length > 0
+            ? computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, barHeight: m.effectiveBarHeight })
+            : emptyOcc;
+          m.occlusion = occ;
+          const r = m.screenRect;
+          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight });
+        }
+      }
+    }
+
+    prevOccSnapshot = {
+      zoom: camera.zoom,
+      panX: camPanX,
+      panY: camPanY,
+      vpLeft: vpLeftNum,
+      vpTop: vpTopNum,
+      directCards,
+      directZs,
+      directHidden,
+      directPainted,
+      rectVals: directRectVals,
+      hasRect: directHasRect,
+      occlusionByCard: nextOcclusionByCard,
+    };
+    occTopologyDirty = false;
+    occDirtyCards.clear();
 
     let partnerSnapshot = null;
     if (syncPartner && typeof syncPartner.readWithContext === 'function') {
@@ -2282,6 +2663,7 @@ export function createCardChromeLayerController({
           if (isCameraSynced()) return;
           scheduleCameraSync();
         } else {
+          markOccDirty();
           scheduleSync();
         }
       });
@@ -2300,6 +2682,7 @@ export function createCardChromeLayerController({
 
   const onResize = () => {
     vpRectCache = null;
+    markOccDirty();
     scheduleSync();
   };
   const isInitialBrowserFocusActive = () => Boolean(doc.documentElement?.classList?.contains?.('egd-initial-browser-focus'));
