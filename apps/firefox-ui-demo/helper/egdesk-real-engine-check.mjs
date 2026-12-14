@@ -150,6 +150,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_RECORDING_TIMELINE', // Lane P6c/TLFIX (임시 이름): recording-synchronized timeline capability `recordingTimeline`, advertised only when BOTH EGDESK_SCREEN_RECORDING and EGDESK_RECORDING_TIMELINE are 'on' (default off); runs in the bridge/overlay, not in the real-engine check
            'EGDESK_SIDE_DOCK', // Viewport Side-Dock: fixed 1x right-side viewport dock for pinning Chat/Brief/Memo/Ontology/Tool cards alongside Canvas and Focus Mode (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_CARD_CHROME_LAYER', // Lane P1 (임시 이름): fixed screen-size card chrome layer outside #egd-canvas-layer transform (screen only, default on, opt out =off/0/false/no/disabled)
+           'EGDESK_WIDGET_TITLE_EDIT_BUTTON', // Lane N4FIX2 (임시 이름): widget card chrome bar pencil button opening the existing widget title editor via capability widgetTitleEditButton (screen only, default off)
            'EGDESK_QUICKBAR_HIDE_AT_1X', // Lane QBAR (임시 이름): hides Layer 2 quick-action bar at zoom >= 1x via capability quickbarHideAtZoomOne (screen only, default off)
            'EGDESK_CAMERA_FOCUS_ZOOM', // Lane P2F (임시 이름): Focus View and Maximize frame the card by camera zoom and pan; off returns to the 1x crisp focus stage of before P2 (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)

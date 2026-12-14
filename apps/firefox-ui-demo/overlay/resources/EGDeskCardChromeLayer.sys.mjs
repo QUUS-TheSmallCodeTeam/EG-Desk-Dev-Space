@@ -740,11 +740,38 @@ export function restoreRelocatedNodes(records) {
       if (rec.next && rec.next.parentNode === parent) parent.insertBefore(rec.node, rec.next);
       else if (rec.prev && rec.prev.parentNode === parent) parent.insertBefore(rec.node, rec.prev.nextSibling || null);
       else parent.insertBefore(rec.node, null);
+      // 임시 이름 (Lane N4FIX2): 바에 있는 동안 roving(A11Y)이 바꾼 tabindex 를 옮기기 전 값으로 돌린다(층 끔 = 바이트 동일).
+      if (Object.prototype.hasOwnProperty.call(rec, 'tabindex')) {
+        if (rec.tabindex == null) rec.node.removeAttribute?.('tabindex');
+        else rec.node.setAttribute?.('tabindex', rec.tabindex);
+      }
       restored += 1;
     } catch { /* ignore in mock DOMs */ }
   }
   records.length = 0;
   return restored;
+}
+
+// 임시 이름 (Lane N4FIX2, 대표님 결정 ② A안): 위젯 크롬 바의 제목 편집 단추. 기본 꺼짐(브리지 능력 widgetTitleEditButton, 환경 변수
+// EGDESK_WIDGET_TITLE_EDIT_BUTTON=on 일 때만 켜짐). 켜지면 위젯 바에 기존 문구('위젯 제목 편집': 화면 스크립트의 위젯 제목 입력 칸 이름)의
+// 연필 단추가 생기고, 누르면 기존 편집기(카드 안 제목의 더블클릭 편집기)가 열린 뒤 그 입력 칸이 바 제목 자리로 옮겨진다.
+// Enter 저장·Esc 취소·바깥을 누르면 저장은 기존 편집기 그대로다. 꺼져 있으면 아무것도 만들지 않는다(지금과 바이트 동일).
+export const CARD_CHROME_WIDGET_TITLE_EDIT_FLAG = 'EGDESK_WIDGET_TITLE_EDIT_BUTTON';
+export const CARD_CHROME_WIDGET_TITLE_EDIT_CAPABILITY = 'widgetTitleEditButton';
+export const CARD_CHROME_WIDGET_TITLE_EDIT_LABEL = '위젯 제목 편집';
+export function isWidgetTitleEditButtonCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_WIDGET_TITLE_EDIT_CAPABILITY] === true;
+}
+// 임시 이름 (Lane N4FIX2): 바로 옮겨 둔 편집 입력 칸을 되돌린다. 편집기가 이미 끝났으면(입력 칸이 빠짐) 바 제목만 다시 보인다.
+// 아직 열려 있으면(층이 꺼지거나 카드가 크롬 대상에서 빠짐) 원래 자리(카드 안 옛 제목 줄)로 돌려놓아 편집기가 그곳에서 이어진다.
+export function restoreWidgetTitleEditInput(entry) {
+  const rec = entry?.titleEdit;
+  if (!rec) return;
+  entry.titleEdit = null;
+  try { if (entry.titleEl) entry.titleEl.hidden = false; } catch {}
+  const { input, parent, next } = rec;
+  if (!input || !input.parentNode || !parent) return;
+  try { parent.insertBefore(input, next && next.parentNode === parent ? next : null); } catch {}
 }
 
 // 임시 이름 (Lane N4FIX): 크롬 항목 표. 항목이 표에서 빠지거나(카드 제거·크롬 대상 아님·층 꺼짐) 새 항목으로 바뀌면
@@ -789,6 +816,8 @@ export function createCardChromeLayerController({
   isLookOn = null,
   // 임시 이름 (Lane P1F-d, R2-H2): 실제 켜짐이 바뀐 뒤 불린다(active: boolean). 화면 스크립트가 P1F-b 오버레이·레일을 같이 따라가게 할 때 쓴다.
   onActiveChange = null,
+  // 임시 이름 (Lane N4FIX2): 위젯 제목 편집 단추(A안) 플래그의 처음 값. 기본 꺼짐.
+  initialWidgetTitleEditButton = false,
 } = {}) {
   if (!doc || !viewport || !layer) return null;
 
@@ -821,7 +850,7 @@ export function createCardChromeLayerController({
   let pendingCameraSync = false;
   let syncPartner = null; // 임시 이름: Lane PERF coordinated single-rAF read/write partner
   // cardId -> entry. 임시 이름 (Lane N4FIX): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소를 되돌리는 표.
-  const entries = new CardChromeEntryMap((entry) => restoreRelocatedNodes(entry?.relocations));
+  const entries = new CardChromeEntryMap((entry) => { restoreWidgetTitleEditInput(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2): 편집 입력 칸도
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const dirtyMetadataIds = new Set(); // cardIds whose header/card attributes mutated
@@ -1177,6 +1206,7 @@ export function createCardChromeLayerController({
           parent: step.node.parentNode,
           next: step.node.nextSibling || null,
           prev: step.node.previousSibling || null,
+          tabindex: step.node.getAttribute?.('tabindex') ?? null, // 임시 이름 (Lane N4FIX2)
         };
         if (step.where === 'bar') {
           entry.bar.insertBefore(step.node, entry.actionsEl);
@@ -1186,6 +1216,74 @@ export function createCardChromeLayerController({
           step.head.insertBefore(step.node, after?.nextSibling || null);
         }
         records.push(rec);
+      }
+    } catch { /* ignore in mock DOMs */ }
+  };
+
+  // 임시 이름 (Lane N4FIX2): A안 플래그 상태와 연필 단추.
+  let widgetTitleEditButtonOn = initialWidgetTitleEditButton === true;
+  const openWidgetTitleEditorInBar = (entry) => {
+    const card = doc.getElementById?.(entry.cardId) || entry.card;
+    if (!card?.isConnected) return;
+    let input = entry.titleEdit?.input?.parentNode ? entry.titleEdit.input : (card.querySelector?.('.egd-widget-title-input') || null);
+    if (!input) {
+      const source = card.querySelector?.('.egd-widget-card-title');
+      if (!source) return;
+      // 기존 편집기를 그 제스처(제목 더블클릭) 그대로 연다. 옛 줄 차단(guardLegacyDragEvent)은 이 내부 전달만 통과시킨다.
+      internalActionDispatch = true;
+      try {
+        const Ctor = win?.MouseEvent || globalThis.MouseEvent;
+        source.dispatchEvent(new Ctor('dblclick', { bubbles: true, cancelable: true, detail: 2, view: win }));
+      } catch {} finally {
+        internalActionDispatch = false;
+      }
+      input = card.querySelector?.('.egd-widget-title-input') || null;
+    }
+    if (!input) return;
+    // 옛 제목 줄이 보이는 동안(첫 브라우저 집중 등)은 편집기가 열린 그 자리에서 쓴다.
+    if (!entry.titleEdit && legacyTitleRowHidden(card)) {
+      entry.titleEdit = { input, parent: input.parentNode, next: input.nextSibling || null };
+      const settle = () => Promise.resolve().then(() => {
+        if (entry.titleEdit?.input !== input || input.parentNode) return;
+        entry.titleEdit = null;
+        entry.titleEl.hidden = false;
+        scheduleSync();
+      });
+      input.addEventListener('keydown', settle);
+      input.addEventListener('blur', settle);
+      entry.bar.insertBefore(input, entry.titleEl);
+      entry.titleEl.hidden = true;
+    }
+    try { input.focus(); input.select?.(); } catch {}
+  };
+  const syncWidgetTitleEditButton = (entry, card) => {
+    try {
+      if (entry.titleEdit && !entry.titleEdit.input?.parentNode) {
+        entry.titleEdit = null;
+        entry.titleEl.hidden = false;
+      }
+      const want = widgetTitleEditButtonOn && entry.kind === 'widget' && Boolean(card?.querySelector?.('.egd-widget-card-title'));
+      if (want && !entry.titleEditBtn) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'egd-card-chrome-btn egd-card-chrome-btn-edit-title'; // 임시 이름 (Lane N4FIX2)
+        btn.setAttribute('data-chrome-action', 'edit-title'); // 임시 이름 (Lane N4FIX2)
+        btn.setAttribute('data-testid', 'card-chrome-edit-title'); // 임시 이름 (Lane N4FIX2)
+        btn.setAttribute('data-no-window-drag', 'true');
+        btn.setAttribute('title', CARD_CHROME_WIDGET_TITLE_EDIT_LABEL);
+        btn.setAttribute('aria-label', CARD_CHROME_WIDGET_TITLE_EDIT_LABEL);
+        btn.appendChild(iconOf('pencil', 'egd-ui-icon'));
+        btn.addEventListener('mousedown', (ev) => { ev.stopPropagation?.(); });
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation?.();
+          openWidgetTitleEditorInBar(entry);
+        });
+        entry.actionsEl.insertBefore(btn, entry.actionsEl.firstChild || null);
+        entry.titleEditBtn = btn;
+      } else if (!want && entry.titleEditBtn) {
+        restoreWidgetTitleEditInput(entry);
+        entry.titleEditBtn.remove();
+        entry.titleEditBtn = null;
       }
     } catch { /* ignore in mock DOMs */ }
   };
@@ -1220,6 +1318,7 @@ export function createCardChromeLayerController({
       }
     }
     syncLegacyTitleRowRelocations(entry, card); // 임시 이름 (Lane N4FIX)
+    syncWidgetTitleEditButton(entry, card); // 임시 이름 (Lane N4FIX2)
   };
 
   const collectDirectCards = () => (
@@ -1758,6 +1857,16 @@ export function createCardChromeLayerController({
     isRequested: () => requested, // 임시 이름 (Lane P1F-d): 룩과 상관없이 요청된 값
     refreshLook: applyEffectiveEnabled, // 임시 이름 (Lane P1F-d): 루트 관찰자가 없는 환경에서 룩 재판정
     setEnabled,
+    // 임시 이름 (Lane N4FIX2): A안 플래그. 화면 스크립트가 브리지 능력이 바뀔 때 부른다.
+    setWidgetTitleEditButton: (next) => {
+      const on = next === true;
+      if (on === widgetTitleEditButtonOn) return widgetTitleEditButtonOn;
+      widgetTitleEditButtonOn = on;
+      for (const entry of entries.values()) syncWidgetTitleEditButton(entry, doc.getElementById?.(entry.cardId) || entry.card);
+      scheduleSync();
+      return widgetTitleEditButtonOn;
+    },
+    isWidgetTitleEditButtonOn: () => widgetTitleEditButtonOn, // 임시 이름 (Lane N4FIX2)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF

@@ -40191,6 +40191,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-bottom: 1px solid var(--egd-outline);
   cursor: default;
 }
+/* 임시 이름 (Lane N4FIX2, 대표님 결정 ② A안 플래그를 켰을 때만 생기는 요소): 위젯 바의 연필 단추는 tight·narrow 에서 최대화·고정·접기처럼 숨기고,
+   바 제목 자리로 옮겨 온 기존 위젯 제목 입력 칸(.egd-widget-title-input, 기존 모양 그대로)은 바 높이에 맞춰 제목 자리를 채운다. */
+:root.egd-design-virtual .egd-card-chrome-item:is([data-chrome-density="tight"], [data-narrow="1"]) > .egd-card-chrome-bar > .egd-card-chrome-actions > .egd-card-chrome-btn-edit-title {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-bar > .egd-widget-title-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  height: 22px;
+  margin: 0;
+  box-sizing: border-box;
+}
 /* EGD-DESIGN-V9-N4FIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

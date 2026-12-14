@@ -30,6 +30,30 @@ export const CHROME_A11Y_RETURN_MEMORY_MS = 120000;
 const ITEM_SELECTOR = '.egd-card-chrome-item';
 const BUTTON_SELECTOR = '.egd-card-chrome-btn';
 const GRIP_SELECTOR = '.egd-card-chrome-grip';
+// 임시 이름 (Lane N4FIX2): 크롬 층이 옛 제목 줄에서 바로 옮겨 온 보드 메뉴(lane N4FIX). 바 안에 있을 때만 이 바의 항목이다.
+const BOARD_MENU_CLASS = 'egd-desk-window-board-menu';
+const isDrawnControl = (el) => {
+  if (typeof el?.checkVisibility === 'function') return el.checkVisibility();
+  if (typeof el?.getClientRects === 'function') return el.getClientRects().length > 0;
+  return true;
+};
+
+/**
+ * 임시 이름 (Lane N4FIX2): 바의 roving 항목 = 바로 옮겨 온 보드 메뉴 + 창 단추, 문서 순서(보드 메뉴는 늘 창 단추 묶음 앞에 놓인다).
+ * IE2E(93cf4ab2) 결함: 밀도 CSS(compact 의 pin·sidepanel·minimize, tight 의 max 까지, tight·narrow 의 보드 메뉴)는 hidden 속성 없이
+ * display:none 으로 숨기므로, 그려지지 않는 항목은 목록에서 뺀다. 밀도가 바뀌어 다시 그려지면 목록에 돌아온다.
+ * 그리기 정보가 없는 대역 문서(checkVisibility·getClientRects 없음)에서는 예전처럼 모두 넣는다.
+ */
+export function chromeBarRovingItems(bar) {
+  const menus = Array.from(bar?.querySelectorAll?.('.' + BOARD_MENU_CLASS) || []);
+  const buttons = Array.from(bar?.querySelectorAll?.(BUTTON_SELECTOR) || []);
+  return [...menus, ...buttons].filter(isDrawnControl);
+}
+
+/** 임시 이름 (Lane N4FIX2): roving 이 기억하는 마지막 항목의 열쇠. 목록이 줄거나 늘어도 같은 단추를 가리키게 위치가 아닌 이름으로. */
+export function chromeBarRovingKey(el) {
+  return el?.dataset?.chromeAction || (el?.classList?.contains?.(BOARD_MENU_CLASS) ? 'board-menu' : '');
+}
 
 /** The toolbar name: the card title first, so several cards' bars are told apart. */
 export function chromeBarLabel(title) {
@@ -199,7 +223,7 @@ export function attachCardChromeA11y({
       if (!bar) continue;
       const title = item.querySelector('.egd-card-chrome-title')?.textContent || '';
       try {
-        bind(bar, { label: chromeBarLabel(title), selector: BUTTON_SELECTOR });
+        bind(bar, { label: chromeBarLabel(title), selector: BUTTON_SELECTOR, items: chromeBarRovingItems, itemKey: chromeBarRovingKey }); // 임시 이름 (Lane N4FIX2): items·itemKey
       } catch { /* a stand-in document without what the toolbar binder needs */ }
     }
   };
@@ -303,7 +327,7 @@ export function attachCardChromeA11y({
     try {
       observer = new ObserverCtor(schedule);
       // What changes which controls exist or show; the style writes of every camera frame are not watched.
-      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-pressed'], characterData: true });
+      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-pressed', 'data-chrome-density'], characterData: true }); // 임시 이름 (Lane N4FIX2): 밀도가 바뀌면 그려진 단추가 바뀐다
     } catch {
       observer = null;
     }
