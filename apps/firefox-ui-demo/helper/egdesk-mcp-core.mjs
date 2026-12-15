@@ -2311,8 +2311,13 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
     if (actionEntry.group === 'card') {
       if (legacyRedactor) {
-        // 카드 읽기 직전에 다시 읽은 데스크 상태·화면 스냅샷으로 판정한다(같은 출처, 추가 요청 없음).
         const res = await callCardAction(actionName, actionArgs, actionEntry, { signal })
+        // Round 20261215 R9FIX (M1): only the bridge-backed reader re-reads the desk state and screen snapshot inside callCardAction
+        // (refreshBridgeCardSnapshot). The external card MCP forwarder and an injected cardServer/cardReader read nothing from the bridge
+        // there, so their replies are judged on sources the redactor reads itself: a failed read empties host, url and title (R5-L4, fail
+        // closed) instead of passing a never-read snapshot with sourceReadFailed=false. The engine path (customActions) returns above, unchanged.
+        if (externalCardForwarder || cardServer || cardReader) return legacyRedactor.redactResult(actionName, res, { signal })
+        // 카드 읽기 직전에 다시 읽은 데스크 상태·화면 스냅샷으로 판정한다(같은 출처, 추가 요청 없음).
         return legacyRedactor.redactResult(actionName, res, {
           signal,
           deskState: bridgeDeskCurrent?.state ?? null,
