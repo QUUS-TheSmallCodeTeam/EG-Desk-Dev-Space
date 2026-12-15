@@ -114,10 +114,10 @@ const bytes = s => Buffer.byteLength(s, 'utf8')
 /** A relative, forward-slash path inside the scratch folder; no protected or empty segment. null when valid, else the reason. */
 export function folderPathProblem(p) {
   if (typeof p !== 'string' || !p || p.length > LIMITS.pathChars) return 'length'
-  if (p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.includes('\\') || p.includes('\0')) return 'not_relative'
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.includes('\\') || /[\u0000-\u001f\u007f]/.test(p)) return 'not_relative'
   const parts = p.split('/')
   if (parts.some(s => s === '' || s === '.' || s === '..')) return 'segment'
-  if (parts.some(s => PROTECTED_SEGMENTS.includes(s))) return 'protected'
+  if (parts.some(s => PROTECTED_SEGMENTS.includes(s.toLowerCase()))) return 'protected'
   return null
 }
 
@@ -138,6 +138,7 @@ export function validateEngineScript(value) {
   if (!Array.isArray(convs) || convs.length < 1 || convs.length > LIMITS.conversations) bad('$.conversations', `1-${LIMITS.conversations} conversations`)
   const ids = new Set()
   for (const [ci, conv] of (Array.isArray(convs) ? convs : []).entries()) {
+    if (errors.length >= 50) break
     const at = `$.conversations[${ci}]`
     if (!isObject(conv)) { bad(at, 'an object'); continue }
     only(conv, ['id', 'folder', 'flags', ...registeredConversationFields(), 'draftCheck', 'agentProfile', 'turns'], at)
@@ -204,7 +205,7 @@ export function validateEngineScript(value) {
           if (turn.action === 'restart') {
             const next = turns[ti + 1]
             if (next === undefined) bad(`${tt}.action`, 'restart cannot be the last turn (a message turn follows it)')
-            else if (next.action !== undefined || next.whileRunning !== undefined) bad(`${tt}.action`, 'restart is followed by a plain message turn')
+            else if (!isObject(next) || next.action !== undefined || next.whileRunning !== undefined) bad(`${tt}.action`, 'restart is followed by a plain message turn')
             if (conv.agentProfile !== undefined) bad(`${tt}.action`, 'restart is not available in an agentProfile conversation')
           }
           if (turn.action === 'steer') { if (typeof turn.say !== 'string' || !turn.say.trim() || turn.say.length > LIMITS.sayChars) bad(`${tt}.say`, `steer needs a string of 1-${LIMITS.sayChars} characters`) }
@@ -265,7 +266,7 @@ export function validateEngineScript(value) {
           if (content !== null && (typeof content !== 'string' || bytes(content) > LIMITS.contentBytes)) bad(`${tt}.expect.files[${JSON.stringify(p)}]`, 'string content or null (absent)')
         }
       }
-      const asks = turn.approve?.length ?? 0
+      const asks = Array.isArray(turn.approve) ? turn.approve.length : 0
       if (e.asked !== undefined && asks > e.asked) bad(`${tt}.approve`, 'more answers than expected questions')
     }
   }
@@ -281,37 +282,43 @@ const inOrder = (wanted, seen) => { let i = 0; for (const name of seen) if (name
  *   record.commandsRan [command], record.files { path: content|null }, record.undoRecords, record.turnStatus, record.compacted.
  */
 export function checkTurnExpectations(expect = {}, record = {}) {
+  const exp = isObject(expect) ? expect : {}
+  const rec = isObject(record) ? record : {}
   const out = [], put = (check, ok, detail) => out.push({ check, ok: ok === true, detail })
-  const tools = (record.toolCalls ?? []).map(c => c.tool)
-  const last = (record.posted ?? []).at(-1) ?? null
-  if (expect.toolCalls) put('toolCalls', inOrder(expect.toolCalls, tools), { wanted: expect.toolCalls, seen: tools })
-  if (expect.noToolCalls) put('noToolCalls', tools.length === 0, { seen: tools })
-  if (expect.posted !== undefined) put('posted', (last !== null) === expect.posted, { posted: (record.posted ?? []).length })
+  const tools = (Array.isArray(rec.toolCalls) ? rec.toolCalls : []).map(c => c?.tool)
+  const posted = Array.isArray(rec.posted) ? rec.posted : []
+  const last = posted.length ? posted.at(-1) : null
+  const lastText = typeof last === 'string' ? last : null
+  const commandsRan = Array.isArray(rec.commandsRan) ? rec.commandsRan : []
+  if (exp.toolCalls) put('toolCalls', inOrder(exp.toolCalls, tools), { wanted: exp.toolCalls, seen: tools })
+  if (exp.noToolCalls) put('noToolCalls', tools.length === 0, { seen: tools })
+  if (exp.posted !== undefined) put('posted', (last !== null) === exp.posted, { posted: posted.length })
   // how many chat messages were posted in this turn's window (an in-run reply AND the final answer are two); on a whileRunning turn, the messages posted after it was sent
-  if (expect.postedMin !== undefined) put('postedMin', (record.posted ?? []).length >= expect.postedMin, { posted: (record.posted ?? []).length, wanted: expect.postedMin })
-  if (expect.answerIncludes) { const missing = expect.answerIncludes.filter(s => !(last ?? '').includes(s)); put('answerIncludes', last !== null && missing.length === 0, { missing }) }
-  if (expect.answerExcludes) { const found = expect.answerExcludes.filter(s => (last ?? '').includes(s)); put('answerExcludes', found.length === 0, { found }) }
-  if (expect.noNativeTools) {
-    const n = record.native ?? {}
+  if (exp.postedMin !== undefined) put('postedMin', posted.length >= exp.postedMin, { posted: posted.length, wanted: exp.postedMin })
+  if (exp.answerIncludes) { const missing = exp.answerIncludes.filter(s => !(lastText ?? '').includes(s)); put('answerIncludes', lastText !== null && missing.length === 0, { missing }) }
+  if (exp.answerExcludes) { const found = exp.answerExcludes.filter(s => (lastText ?? '').includes(s)); put('answerExcludes', found.length === 0, { found }) }
+  if (exp.noNativeTools) {
+    const n = isObject(rec.native) ? rec.native : {}
     put('noNativeTools', !(n.commandExecution > 0) && !(n.fileChange > 0) && !(n.approvals > 0), { commandExecution: n.commandExecution ?? 0, fileChange: n.fileChange ?? 0, approvals: n.approvals ?? 0 })
   }
   // substring rules for a model that may batch commands: every listed string occurs in some command that ran / none occurs in any
-  if (expect.commandsRanIncludes) { const missing = expect.commandsRanIncludes.filter(x => !(record.commandsRan ?? []).some(c => c.includes(x))); put('commandsRanIncludes', missing.length === 0, { missing }) }
-  if (expect.commandsRanExcludes) { const found = expect.commandsRanExcludes.filter(x => (record.commandsRan ?? []).some(c => c.includes(x))); put('commandsRanExcludes', found.length === 0, { found }) }
-  if (expect.asked !== undefined) put('asked', record.asked === expect.asked, { asked: record.asked ?? null })
-  if (expect.commandsRan) put('commandsRan', JSON.stringify(record.commandsRan ?? []) === JSON.stringify(expect.commandsRan), { ran: record.commandsRan ?? [] })
-  if (expect.files) {
-    const wrong = Object.entries(expect.files).filter(([p, content]) => (record.files?.[p] ?? null) !== content).map(([p]) => p)
+  if (exp.commandsRanIncludes) { const missing = exp.commandsRanIncludes.filter(x => !commandsRan.some(c => typeof c === 'string' && c.includes(x))); put('commandsRanIncludes', missing.length === 0, { missing }) }
+  if (exp.commandsRanExcludes) { const found = exp.commandsRanExcludes.filter(x => commandsRan.some(c => typeof c === 'string' && c.includes(x))); put('commandsRanExcludes', found.length === 0, { found }) }
+  if (exp.asked !== undefined) put('asked', rec.asked === exp.asked, { asked: rec.asked ?? null })
+  if (exp.commandsRan) put('commandsRan', JSON.stringify(commandsRan) === JSON.stringify(exp.commandsRan), { ran: commandsRan })
+  if (exp.files) {
+    const recFiles = isObject(rec.files) ? rec.files : null
+    const wrong = Object.entries(exp.files).filter(([p, content]) => (recFiles && Object.hasOwn(recFiles, p) ? (recFiles[p] ?? null) : null) !== content).map(([p]) => p)
     put('files', wrong.length === 0, { wrong })
   }
-  if (expect.undoRecords !== undefined) put('undoRecords', Number.isInteger(record.undoRecords) && record.undoRecords >= expect.undoRecords, { undoRecords: record.undoRecords ?? null })
-  if (expect.turnStatus) put('turnStatus', record.turnStatus === expect.turnStatus, { turnStatus: record.turnStatus ?? null })
-  if (expect.conversationGone !== undefined) put('conversationGone', (record.conversationGone === true) === expect.conversationGone, { conversationGone: record.conversationGone === true })
-  if (expect.compacted !== undefined) put('compacted', (record.compacted === true) === expect.compacted, { compacted: record.compacted === true })
-  if (expect.draftCheck) put('draftCheck', ((record.draftCheckRows ?? 0) > 0) === expect.draftCheck.ran && (expect.draftCheck.rejects === undefined || record.draftCheckRejects === expect.draftCheck.rejects), { rows: record.draftCheckRows ?? 0, rejects: record.draftCheckRejects ?? 0 })
+  if (exp.undoRecords !== undefined) put('undoRecords', Number.isInteger(rec.undoRecords) && rec.undoRecords >= exp.undoRecords, { undoRecords: rec.undoRecords ?? null })
+  if (exp.turnStatus) put('turnStatus', rec.turnStatus === exp.turnStatus, { turnStatus: rec.turnStatus ?? null })
+  if (exp.conversationGone !== undefined) put('conversationGone', (rec.conversationGone === true) === exp.conversationGone, { conversationGone: rec.conversationGone === true })
+  if (exp.compacted !== undefined) put('compacted', (rec.compacted === true) === exp.compacted, { compacted: rec.compacted === true })
+  if (exp.draftCheck) put('draftCheck', ((rec.draftCheckRows ?? 0) > 0) === exp.draftCheck.ran && (exp.draftCheck.rejects === undefined || rec.draftCheckRejects === exp.draftCheck.rejects), { rows: rec.draftCheckRows ?? 0, rejects: rec.draftCheckRejects ?? 0 })
   // engine requests the runtime made in this scripted turn (an Agent-profile turn detaches and resumes its thread; EGDESK_AGENT_RELOAD_REUSE skips that when nothing changed)
-  if (expect.resumes !== undefined) put('resumes', record.resumes === expect.resumes, { resumes: record.resumes ?? null })
-  if (expect.unsubscribes !== undefined) put('unsubscribes', record.unsubscribes === expect.unsubscribes, { unsubscribes: record.unsubscribes ?? null })
-  out.push(...checkRegisteredExpect(expect, record)) // the registered keys that check against the turn record (briefing, ...)
+  if (exp.resumes !== undefined) put('resumes', rec.resumes === exp.resumes, { resumes: rec.resumes ?? null })
+  if (exp.unsubscribes !== undefined) put('unsubscribes', rec.unsubscribes === exp.unsubscribes, { unsubscribes: rec.unsubscribes ?? null })
+  out.push(...checkRegisteredExpect(exp, rec)) // the registered keys that check against the turn record (briefing, ...)
   return out
 }

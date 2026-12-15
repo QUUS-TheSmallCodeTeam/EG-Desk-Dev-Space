@@ -30,9 +30,9 @@ const id = value => text(value, limits.id) && value.trim() === value
 const epoch = value => Number.isSafeInteger(value) && value >= 0
 const result = (outcome, selectedIds = [], datedIds = []) => ({ selectedIds, outcome, ...(datedIds.length ? { datedIds } : {}) })
 // The ask's own day, as the person reading the reply would say it (local calendar date of the host).
-export function localDay(ms) { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+export function localDay(ms) { const d = new Date(ms); return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const pad = n => String(n).padStart(2, '0')
-const realDay = (y, m, d) => { const t = new Date(y, m - 1, d); return t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d }
+const realDay = (y, m, d) => { const t = new Date(y, m - 1, d); return y >= 1000 && y <= 9999 && t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d }
 const WEEKDAYS = '월화수목금토일'
 /**
  * The date a question is about, by code (R3): { when: 'YYYY-MM-DD' | 'YYYY-MM', stated: true } when the question states one, else today ({ stated: false }).
@@ -40,13 +40,13 @@ const WEEKDAYS = '월화수목금토일'
  * year past), a year and month (2026년 12월), "이번 주/다음 주 X요일", 오늘/내일/모레, a month alone (12월). Bounded: the first match of the first kind found.
  */
 export function questionDate(question, ms) {
-  const text = String(question ?? '').normalize('NFKC'), today = new Date(ms), y0 = today.getFullYear()
-  const day = (y, m, d) => (realDay(y, m, d) ? { when: `${y}-${pad(m)}-${pad(d)}`, stated: true } : null)
+  const text = (typeof question === 'string' ? question : '').normalize('NFKC'), today = new Date(ms), y0 = today.getFullYear()
+  const day = (y, m, d) => (realDay(y, m, d) ? { when: `${String(y).padStart(4, '0')}-${pad(m)}-${pad(d)}`, stated: true } : null)
   const yearFor = (m, d = 1) => (new Date(y0, m - 1, d) < new Date(y0, today.getMonth() - 6, today.getDate()) ? y0 + 1 : y0)
   let m
-  if ((m = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text)) || (m = /(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(text))) { const hit = day(+m[1], +m[2], +m[3]); if (hit) return hit }
-  if ((m = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(text))) { const hit = day(yearFor(+m[1], +m[2]), +m[1], +m[2]); if (hit) return hit }
-  if ((m = /(\d{4})\s*년\s*(\d{1,2})\s*월(?!\s*\d{1,2}\s*일)/.exec(text)) && +m[2] >= 1 && +m[2] <= 12) return { when: `${m[1]}-${pad(+m[2])}`, stated: true }
+  if ((m = /(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(text)) || (m = /(?<!\d)(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(text))) { const hit = day(+m[1], +m[2], +m[3]); if (hit) return hit }
+  if ((m = /(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(text))) { const hit = day(yearFor(+m[1], +m[2]), +m[1], +m[2]); if (hit) return hit }
+  if ((m = /(?<!\d)(\d{4})\s*년\s*(\d{1,2})\s*월(?!\s*\d{1,2}\s*일)/.exec(text)) && +m[1] >= 1000 && +m[2] >= 1 && +m[2] <= 12) return { when: `${m[1]}-${pad(+m[2])}`, stated: true }
   if ((m = /(이번\s*주|다음\s*주)\s*([월화수목금토일])요일/.exec(text))) {
     const offset = (WEEKDAYS.indexOf(m[2]) - ((today.getDay() + 6) % 7)) + (/다음/.test(m[1]) ? 7 : 0)
     const t = new Date(y0, today.getMonth(), today.getDate() + offset)
@@ -135,13 +135,14 @@ function effectRequest(question, relevant, signal, today, date) {
 
 /** The inverse of the request's input, for checks of exactly what leaves: { question, today, candidates: [{ alias, text }] } or null. */
 export function readScreeningInput(input) {
-  if (!Array.isArray(input) || input.length < 2 || input[0]?.content !== SCREEN_RULES) return null
-  const head = /^The question:\n"""\n([\s\S]*)\n"""\nToday is (\d{4}-\d{2}-\d{2})\.(?: The question is about (\d{4}-\d{2}(?:-\d{2})?)\.)?$/.exec(input[1]?.content ?? '')
+  if (!Array.isArray(input) || input.length < 2 || input[0]?.role !== 'developer' || input[0]?.content !== SCREEN_RULES || input[1]?.role !== 'user' || typeof input[1]?.content !== 'string') return null
+  const head = /^The question:\n"""\n([\s\S]*)\n"""\nToday is (\d{4}-\d{2}-\d{2})\.(?: The question is about (\d{4}-\d{2}(?:-\d{2})?)\.)?$/.exec(input[1].content)
   if (!head) return null
   const candidates = []
   for (const row of input.slice(2)) {
-    const m = /^Question (c\d+)(?:_now)?:\nExcerpt \1:\n"""\n([\s\S]*)\n"""$/.exec(row?.content ?? '')
-    if (!m || row.role !== 'user') return null
+    if (row?.role !== 'user' || typeof row.content !== 'string') return null
+    const m = /^Question (c\d+)(?:_now)?:\nExcerpt \1:\n"""\n([\s\S]*)\n"""$/.exec(row.content)
+    if (!m) return null
     candidates.push({ alias: m[1], text: m[2] })
   }
   return { question: head[1], today: head[2], ...(head[3] ? { about: head[3] } : {}), candidates }
@@ -193,14 +194,16 @@ export async function selectBoardAgentContext(input, options) {
   const { question, scope } = input ?? {}
   const { mode = 'off', client = null, now = Date.now, signal, isCurrent, observe = null, egress = null } = options ?? {}
   const snapshot = snapshotScope(scope, question)
+  let lastValidTime = null
   const status = () => {
-    if (signal?.aborted) return 'cancelled'
     try {
+      if (signal?.aborted) return 'cancelled'
       if (!snapshot || typeof isCurrent !== 'function') return 'invalid_scope'
       const time = now()
       if (!epoch(time) || time >= snapshot.expiresAt || isCurrent(scope) !== true || !sameScope(scope, snapshot)) return 'invalid_scope'
+      lastValidTime = time
+      return signal?.aborted ? 'cancelled' : null
     } catch { return 'invalid_scope' }
-    return signal?.aborted ? 'cancelled' : null
   }
   const initial = status()
   if (initial) return result(initial)
@@ -259,15 +262,15 @@ export async function selectBoardAgentContext(input, options) {
   let failureCode = null, effectAsked = 0
   const ask = async request => { const response = await Promise.race([decide.call(client, request), stopped]); return checkpoint() ? null : response }
   try {
-    const today = localDay(now())
     if (!checkpoint()) {
+      const today = localDay(lastValidTime)
       const relevant = relevanceRank(await ask(decisionRequest(question, candidates, guardedSignal, today)), candidates, probabilities)
       if (relevant && !relevant.length) selected = { selected: [], dated: [] } // nothing relevant: no time question (R3)
       else if (relevant && !checkpoint()) {
         // the second request gets its own bound
         clearTimeout(timer); deadline = performance.now() + limits.effectTimeoutMs; timer = setTimeout(() => stop('timeout'), limits.effectTimeoutMs)
         effectAsked = relevant.length
-        selected = effectRank(await ask(effectRequest(question, relevant, guardedSignal, today, questionDate(question, now()))), relevant, inEffect)
+        selected = effectRank(await ask(effectRequest(question, relevant, guardedSignal, today, questionDate(question, lastValidTime))), relevant, inEffect)
       }
     }
   } catch (error) {
