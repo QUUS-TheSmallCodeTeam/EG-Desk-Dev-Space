@@ -12,6 +12,7 @@ import { randomUUID, webcrypto } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { conversationAuthority } from '../helper/egdesk-browser-authority.mjs';
 import {
   buildReflexCandidates,
   controlLines,
@@ -260,7 +261,7 @@ test('BRA-05c: postUrl settle does not re-run observe/wait after abort and retur
     textComboboxes: true,
     signal: controller.signal,
     isDecisionCurrent: () => true,
-    authority: { layer: 'conversation', messageId: `bra-05c-${randomUUID()}`, quote: 'Send form now' },
+    authority: conversationAuthority({ requestId: `bra-05c-${randomUUID()}` }, 'Send form now'),
     client: decisionClient(q => {
       if (q.name === 'browser_requested_motion') return pick('none');
       if (q.name.startsWith('ps_') || q.name === 'goal_met') return no();
