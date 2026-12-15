@@ -40926,4 +40926,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-ACTIVEBAR-END */
 
+/* EGD-DESIGN-V9-FOCUSLABEL-BEGIN */
+/* 임시 이름 (Lane FOCUSLABEL, EGDESK_FOCUS_HIDE_BOARD_LABEL / data-egd-focus-hide-board-label="1", 기본 꺼짐):
+   집중 보기(단일·2분할 포함) 중 캔버스 보드 영역(.egd-board-region)과 보드 이름표(.egd-board-region-head,
+   기본 z-index: 2147480000)가 집중 카드 본문·크롬 바·집중 보기 알약 위에 겹치지 않도록 숨긴다.
+   플래그 꺼짐 또는 룩 꺼짐에서는 한 규칙도 적용되지 않는다. */
+:root.egd-design-virtual[data-egd-focus-hide-board-label="1"].egd-card-focus-active #egd-canvas-layer .egd-board-region,
+:root.egd-design-virtual[data-egd-focus-hide-board-label="1"].egd-card-focus-active #egd-canvas-layer .egd-board-region-head,
+:root.egd-design-virtual[data-egd-focus-hide-board-label="1"].egd-card-focus-active #egd-canvas-layer .egd-board-region-head > * {
+  display: none;
+  pointer-events: none;
+}
+/* EGD-DESIGN-V9-FOCUSLABEL-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
