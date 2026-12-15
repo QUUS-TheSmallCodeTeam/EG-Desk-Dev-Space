@@ -57,7 +57,7 @@ function validRecord(record) {
     record.scope.parentTaskId === null && Object.keys(record.scope).length === 5 &&
     plainObject(record.origin) && Object.keys(record.origin).length === 4 &&
     ['conversationId', 'clientThreadId', 'runId', 'engineId'].every(key => Object.hasOwn(record.origin, key) && nullableRef(record.origin[key])) &&
-    (record.cwd === null || (typeof record.cwd === 'string' && path.isAbsolute(record.cwd))) &&
+    (record.cwd === null || (typeof record.cwd === 'string' && path.isAbsolute(record.cwd) && !record.cwd.includes('\0'))) &&
     Array.isArray(record.tasks) && record.tasks.length >= 1 && record.tasks.length <= MAX_PLAN_TASKS &&
     record.tasks.every(task => plainObject(task) && Object.keys(task).length === 3 && TASK_ID.test(task.taskId) &&
       typeof task.title === 'string' && ['sameThread', 'newThread'].includes(task.resumeIn))
@@ -235,6 +235,16 @@ export function createTaskPlanService({ store, sources, graph, adapter, chat = n
   }
   // a Board's instructions are registered before its plan is stored: until then the proposing room's slot is kept here
   const proposing = new Map()
+  // Serialize concurrent approve/reject decisions per planId so status updates and graph fencing/activation never interleave.
+  const deciding = new Map()
+  function serializeDecision(planId, fn) {
+    const key = typeof planId === 'string' ? planId : ''
+    const prev = deciding.get(key) ?? Promise.resolve()
+    const next = prev.catch(() => {}).then(fn)
+    const tail = next.finally(() => { if (deciding.get(key) === tail) deciding.delete(key) }).catch(() => {})
+    deciding.set(key, tail)
+    return next
+  }
   const owner = slot => {
     const key = getOwnerKey(slot)
     if (typeof key !== 'string' || !key) throw nativeTaskError('TASK_AUTHORITY', 'Sign in to plan Agent tasks', 403)
@@ -332,30 +342,36 @@ export function createTaskPlanService({ store, sources, graph, adapter, chat = n
   }
 
   async function approve(planId) {
-    const plan = owned(planId)
-    if (plan.status === 'rejected') throw planError('PLAN_STALE', 'This plan was rejected')
-    adapter.assertScope(plan.scope, plan.boardId)
-    if (adapter.getState(plan.scope.graphId)?.fenced) throw nativeTaskError('TASK_FENCED', 'This plan was cancelled')
-    const changed = plan.status === 'proposed'
-    if (changed) await store.update(planId, { status: 'approved', decidedAt: now() })
-    // Idempotent: an approved plan whose activation was interrupted is activated again.
-    await graph.activateGraph(plan.scope)
-    const current = store.find(planId)
-    if (changed) notify(current, 'approved')
-    return decision(current)
+    return serializeDecision(planId, async () => {
+      const plan = owned(planId)
+      if (plan.status === 'rejected') throw planError('PLAN_STALE', 'This plan was rejected')
+      adapter.assertScope(plan.scope, plan.boardId)
+      if (adapter.getState(plan.scope.graphId)?.fenced || graph.getGraph(plan.scope.graphId)?.cancelRequested) {
+        throw nativeTaskError('TASK_FENCED', 'This plan was cancelled')
+      }
+      const changed = plan.status === 'proposed'
+      if (changed) await store.update(planId, { status: 'approved', decidedAt: now() })
+      // Idempotent: an approved plan whose activation was interrupted is activated again.
+      await graph.activateGraph(plan.scope)
+      const current = store.find(planId)
+      if (changed) notify(current, 'approved')
+      return decision(current)
+    })
   }
 
   async function reject(planId) {
-    const plan = owned(planId)
-    if (plan.status === 'approved') throw planError('PLAN_STALE', 'An approved plan is stopped with POST /tasks/cancel')
-    adapter.assertScope(plan.scope, plan.boardId)
-    const changed = plan.status === 'proposed'
-    if (changed) await store.update(planId, { status: 'rejected', decidedAt: now() })
-    await adapter.fenceGraph(plan.scope, plan.boardId)
-    if (!graph.getGraph(plan.scope.graphId)?.cancelRequested) await graph.cancelGraph(plan.scope)
-    const current = store.find(planId)
-    if (changed) notify(current, 'rejected')
-    return decision(current)
+    return serializeDecision(planId, async () => {
+      const plan = owned(planId)
+      if (plan.status === 'approved') throw planError('PLAN_STALE', 'An approved plan is stopped with POST /tasks/cancel')
+      adapter.assertScope(plan.scope, plan.boardId)
+      const changed = plan.status === 'proposed'
+      if (changed) await store.update(planId, { status: 'rejected', decidedAt: now() })
+      await adapter.fenceGraph(plan.scope, plan.boardId)
+      if (!graph.getGraph(plan.scope.graphId)?.cancelRequested) await graph.cancelGraph(plan.scope)
+      const current = store.find(planId)
+      if (changed) notify(current, 'rejected')
+      return decision(current)
+    })
   }
 
   function resolveTaskInput(context) {
@@ -363,7 +379,8 @@ export function createTaskPlanService({ store, sources, graph, adapter, chat = n
     if (!plan) return null
     const key = getOwnerKey(slotOfPlan(plan))
     const task = plan.tasks.find(entry => entry.taskId === context.binding.taskId)
-    if (!key || plan.owner !== key || plan.boardId !== context.boardId || !task) {
+    if (!key || plan.owner !== key || plan.boardId !== context.boardId || !task ||
+        (context.phase !== 'admit' && plan.status !== 'approved')) {
       throw nativeTaskError('TASK_INPUT_UNRESOLVED', 'Plan step is unavailable for this Board or account', 403)
     }
     const base = sources.resolve(context)
@@ -384,9 +401,12 @@ export function createTaskPlanService({ store, sources, graph, adapter, chat = n
 
   // Never throws: a hold is only a delay, and an unknown graph is not held.
   function canStart({ graphId, taskId } = {}) {
+    let plan = null
     try {
-      const plan = store.all().find(entry => entry.scope.graphId === graphId)
-      const target = plan ? sameThreadTarget(plan, plan.tasks.find(entry => entry.taskId === taskId)) : null
+      plan = store.all().find(entry => entry.scope.graphId === graphId) ?? null
+      if (!plan) return true
+      if (plan.status !== 'approved') return false
+      const target = sameThreadTarget(plan, plan.tasks.find(entry => entry.taskId === taskId))
       if (!target) return true
       if (typeof chat?.conversationBusy === 'function' && chat.conversationBusy(target.conversationId)) { onBlocked(); return false }
       // One same-thread step at a time per conversation.
@@ -397,7 +417,7 @@ export function createTaskPlanService({ store, sources, graph, adapter, chat = n
         if (running) { onBlocked(); return false }
       }
       return true
-    } catch { return true }
+    } catch { return plan ? false : true }
   }
 
   return {
@@ -441,8 +461,11 @@ export function createTaskPlanHttpHandler({ plans, ensureAuth, checkOpen, port =
     setBridgeCors(req, res)
     try {
       if (req.method === 'GET' && url.pathname === '/tasks/plans') {
-        if ([...url.searchParams.keys()].some(key => key !== 'planId')) throw planError('TASK_HTTP_INPUT', 'Only planId may be given', 400)
-        const planId = url.searchParams.get('planId')
+        const planIds = url.searchParams.getAll('planId')
+        if ([...url.searchParams.keys()].some(key => key !== 'planId') || planIds.length > 1 || (planIds.length === 1 && !planIds[0])) {
+          throw planError('TASK_HTTP_INPUT', 'Only one nonempty planId may be given', 400)
+        }
+        const planId = planIds[0] ?? null
         // L1 c25: a plan of a room on an Agent profile needs THAT account signed in (hints), not the default's; the list (flag on) also works signed out
         // of the default, then showing the plans of the signed-in profile accounts
         try { await ensureAuth(planId ? plans.hintsOf?.(planId) : undefined) } catch (error) { if (planId || plans.roomKeyed?.() !== true) throw error }

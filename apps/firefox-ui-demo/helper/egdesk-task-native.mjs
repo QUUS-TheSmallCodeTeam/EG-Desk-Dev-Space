@@ -173,7 +173,11 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
     catch { return; }
     const receipt = clone(attempt.receipt);
     outcomes.get(attempt.key)?.resolve(receipt.outcome === 'cancelled' ? undefined : receipt);
-    stops.get(attempt.key)?.resolve(receipt.outcome === 'cancelled' ? receipt : undefined);
+    const stopWaiter = stops.get(attempt.key);
+    if (stopWaiter) {
+      stops.delete(attempt.key);
+      stopWaiter.resolve(receipt.outcome === 'cancelled' ? receipt : undefined);
+    }
     notify();
   }
   function finish(attempt, proof) {
@@ -186,7 +190,8 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
   }
 
   async function registerGraph({ boardId, graph }) {
-    requireValue(ref(boardId) && graph && Array.isArray(graph.tasks), 'TASK_SCOPE', 'Board and graph are required', 400);
+    requireValue(ref(boardId) && graph && Array.isArray(graph.tasks) && graph.tasks.length > 0 && graph.tasks.length <= 256,
+      'TASK_SCOPE', 'Board and non-empty graph are required', 400);
     const record = { boardId, scope: scopeOf(graph), tasks: graph.tasks.map((task) =>
       pick(task, ['taskId', 'ownerId', 'sourceRef', 'dependsOn', 'approvalRequired'])), fenced: false };
     const guards = [];
@@ -223,11 +228,11 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
       await ledger.transact((state) => {
         guard.check();
         const attempt = state.attempts.find((item) => item.key === key);
-        if (!attempt.receipt) attempt.interruptSent = true;
+        if (attempt && !attempt.receipt) attempt.interruptSent = true;
       });
       guard.check();
       const current = ledger.snapshot().attempts.find((item) => item.key === key);
-      if (!current.receipt) await chat.interrupt(pick(current.native, ['conversationId', 'runId']));
+      if (current?.native && !current.receipt) await chat.interrupt(pick(current.native, ['conversationId', 'runId']));
       guard.check();
       // accepted, alreadyTerminal and stopRequested are dispatch acknowledgments.
       // Only a terminal event or explicit reconciliation may settle the waiter.
@@ -365,11 +370,16 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
     const guard = grant(record, ctx, 'preapproval');
     requireValue(!fenced(record), 'TASK_FENCED', 'Task graph is cancelled');
     await resolve(ctx, record, 'preapproval', guard);
+    let cancelledApprovalId = null;
     const approval = await ledger.transact((state) => {
       guard.check();
       requireValue(!fenced(graphRecord(record.scope, record.boardId, state), state), 'TASK_FENCED', 'Task graph is cancelled');
       let current = state.approvals.findLast((item) => equal(item.binding, binding) && item.status === 'pending');
-      if (current && !equal(current.authority, guard.authority)) { current.status = 'cancelled'; current = null; }
+      if (current && !equal(current.authority, guard.authority)) {
+        current.status = 'cancelled';
+        cancelledApprovalId = current.approvalId;
+        current = null;
+      }
       if (!current) {
         current = { approvalId: `task-approval-${randomUUID()}`, binding, boardId: record.boardId,
           status: 'pending', receipt: null, authority: guard.authority };
@@ -377,10 +387,20 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
       }
       return current;
     });
+    if (cancelledApprovalId) {
+      approvals.get(cancelledApprovalId)?.resolve(undefined);
+      approvals.delete(cancelledApprovalId);
+    }
     guard.check();
-    if (!approvals.has(approval.approvalId)) approvals.set(approval.approvalId, deferred());
     const current = ledger.snapshot().approvals.find((item) => item.approvalId === approval.approvalId);
-    if (current?.receipt) approvals.get(approval.approvalId).resolve(clone(current.receipt));
+    if (current?.receipt) {
+      const waiter = approvals.get(approval.approvalId);
+      approvals.delete(approval.approvalId);
+      waiter?.resolve(clone(current.receipt));
+      notify();
+      return clone(current.receipt);
+    }
+    if (!approvals.has(approval.approvalId)) approvals.set(approval.approvalId, deferred());
     notify();
     return approvals.get(approval.approvalId).promise;
   }
@@ -413,30 +433,41 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
   }
 
   function verifyReceipt({ receipt, expected, outcome }) {
-    if (!receipt || receipt.outcome !== outcome || !equal(receipt.binding, expected)) return false;
+    if (!receipt || !['completed', 'failed', 'cancelled', 'approved', 'rejected'].includes(outcome) ||
+        receipt.outcome !== outcome || !equal(receipt.binding, expected)) return false;
     const state = ledger.snapshot();
     if (['approved', 'rejected'].includes(outcome)) {
       const approval = state.approvals.findLast((item) => equal(item.binding, expected));
       const record = state.graphs.find((item) => item.scope.graphId === expected.graphId);
-      try { grant(record, { binding: expected }, 'verify', approval?.authority).check(); } catch { return false; }
-      return Boolean(approval && record && !fenced(record, state) && equal(approval.receipt, receipt));
+      if (!approval || !record) return false;
+      try { grant(record, { binding: expected }, 'verify', approval.authority).check(); } catch { return false; }
+      return Boolean(!fenced(record, state) && equal(approval.receipt, receipt));
     }
     const attempt = state.attempts.find((item) => equal(item.binding, expected));
-    try { grant(graphRecord(scopeOf(expected)), { binding: expected }, 'verify', attempt?.authority).check(); }
+    if (!attempt || !attempt.proof) return false;
+    try { grant(graphRecord(scopeOf(expected)), { binding: expected }, 'verify', attempt.authority).check(); }
     catch { return false; }
-    return Boolean(attempt && outcomeOf(attempt.proof) === outcome && equal(attempt.receipt, receipt) &&
+    return Boolean(outcomeOf(attempt.proof) === outcome && equal(attempt.receipt, receipt) &&
       equal(attempt.native, attempt.proof.native));
   }
 
   async function fenceGraph(scope, boardId) {
     const guard = grant(graphRecord(scope, boardId), {}, 'cancel');
+    const cancelledApprovals = [];
     await ledger.transact((state) => {
       guard.check();
       graphRecord(scope, boardId, state).fenced = true;
       for (const approval of state.approvals) {
-        if (equal(scopeOf(approval.binding), scope) && approval.status === 'pending') approval.status = 'cancelled';
+        if (equal(scopeOf(approval.binding), scope) && approval.status === 'pending') {
+          approval.status = 'cancelled';
+          cancelledApprovals.push(approval.approvalId);
+        }
       }
     });
+    for (const approvalId of cancelledApprovals) {
+      approvals.get(approvalId)?.resolve(undefined);
+      approvals.delete(approvalId);
+    }
     guard.check();
     notify();
   }
@@ -612,8 +643,8 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
           if (state.canClose) { cleanup(); resolveWait(state); }
         } catch (error) { cleanup(); rejectWait(error); }
       };
-      listeners.add(check);
       unsubscribe = graph.subscribe(check);
+      listeners.add(check);
       check();
     });
   }

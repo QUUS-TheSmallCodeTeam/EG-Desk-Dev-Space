@@ -66,12 +66,13 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
     setBridgeCors(req, res);
     try {
       if (req.method === 'GET' && url.pathname === '/tasks/state') {
-        if ([...url.searchParams.keys()].some((key) => key !== 'graphId') || !url.searchParams.get('graphId')) {
+        const graphIds = url.searchParams.getAll('graphId');
+        if ([...url.searchParams.keys()].some((key) => key !== 'graphId') || graphIds.length !== 1 || !graphIds[0]) {
           throw nativeTaskError('TASK_HTTP_INPUT', 'graphId is required', 400);
         }
-        await ensureAuth(hintsOfGraph(url.searchParams.get('graphId')));
+        await ensureAuth(hintsOfGraph(graphIds[0]));
         checkOpen?.();
-        sendJson(res, 200, state(url.searchParams.get('graphId')));
+        sendJson(res, 200, state(graphIds[0]));
         return true;
       }
       const action = url.pathname.slice('/tasks/'.length);
@@ -83,6 +84,9 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
       const body = await readJsonBody(req);
       if (action === 'submit') {
         fields(body, ['boardId', 'graph']);
+        if (typeof body.boardId !== 'string' || !body.boardId.length || body.boardId.length > 2048 || /[\u0000-\u001f]/.test(body.boardId)) {
+          throw nativeTaskError('TASK_HTTP_INPUT', 'Invalid boardId', 400);
+        }
         await ensureAuth();
         checkOpen?.();
         const submitted = await graph.submitGraph(body.graph);
@@ -149,10 +153,11 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
       }
       sendJson(res, action === 'cancel' ? 202 : 200, state(body.scope.graphId));
     } catch (error) {
-      const graphStatus = error.code === 'E_TASK_INPUT' ? 400 :
-        ['E_TASK_SCOPE', 'E_TASK_STATE', 'E_TASK_IDEMPOTENCY', 'E_TASK_RECONCILE', 'E_TASK_RECEIPT'].includes(error.code) ? 409 : 500;
-      sendJson(res, Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ?
-        error.httpStatus : graphStatus, { code: typeof error.code === 'string' ? error.code : 'TASK_ERROR',
+      const code = typeof error?.code === 'string' ? error.code : null;
+      const graphStatus = code === 'E_TASK_INPUT' ? 400 :
+        ['E_TASK_SCOPE', 'E_TASK_STATE', 'E_TASK_IDEMPOTENCY', 'E_TASK_RECONCILE', 'E_TASK_RECEIPT'].includes(code) ? 409 : 500;
+      sendJson(res, Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ?
+        error.httpStatus : graphStatus, { code: code ?? 'TASK_ERROR',
         error: 'Task request could not be completed' });
     }
     return true;
