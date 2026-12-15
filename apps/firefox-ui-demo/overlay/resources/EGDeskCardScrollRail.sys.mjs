@@ -270,15 +270,39 @@ export function createDeskCardScrollRailController({
   btnUp.dataset.testid = 'card-scroll-rail-up';
   btnUp.textContent = '▲';
 
+  const DEFAULT_TRACK_ARIA_LABEL = '활성 카드 스크롤 조절';
+
   const track = document.createElement('div');
   track.className = 'egd-card-scroll-rail-track';
   track.setAttribute('role', 'scrollbar');
+  track.setAttribute('aria-label', DEFAULT_TRACK_ARIA_LABEL);
   track.setAttribute('aria-orientation', 'vertical');
   track.setAttribute('aria-valuemin', '0');
   track.setAttribute('aria-valuemax', '100');
   track.setAttribute('aria-valuenow', '0');
   track.setAttribute('tabindex', '0');
   track.dataset.testid = 'card-scroll-rail-track';
+
+  const readCardAccessibleTitle = (card) => {
+    if (!card) return '';
+    const titleNode = card.querySelector?.('.egd-chat-card-title, .egd-card-page-title, .egd-memo-title, .egd-widget-card-title, .egd-card-title, .egd-ontology-title');
+    const raw = (titleNode?.textContent || card.getAttribute?.('aria-label') || card.getAttribute?.('title') || '').replace(/\s+/g, ' ').trim();
+    return raw.length > 48 ? `${raw.slice(0, 47).trimEnd()}…` : raw;
+  };
+
+  const syncTrackAccessibility = (card, scroller) => {
+    const title = readCardAccessibleTitle(card);
+    const label = title ? `${title} 스크롤` : DEFAULT_TRACK_ARIA_LABEL;
+    if (track.getAttribute?.('aria-label') !== label) track.setAttribute('aria-label', label);
+    const controlId = (typeof scroller?.id === 'string' && scroller.id.trim())
+      ? scroller.id.trim()
+      : (typeof card?.id === 'string' && card.id.trim() ? card.id.trim() : '');
+    if (controlId) {
+      if (track.getAttribute?.('aria-controls') !== controlId) track.setAttribute('aria-controls', controlId);
+    } else {
+      track.removeAttribute?.('aria-controls');
+    }
+  };
 
   const thumb = document.createElement('div');
   thumb.className = 'egd-card-scroll-rail-thumb';
@@ -810,6 +834,8 @@ export function createDeskCardScrollRailController({
     rail.dataset.visible = '0';
     syncRailHidden();
     rail.removeAttribute('data-card-id');
+    track.setAttribute('aria-label', DEFAULT_TRACK_ARIA_LABEL);
+    track.removeAttribute?.('aria-controls');
     detachScrollerListener();
   };
 
@@ -1034,6 +1060,7 @@ export function createDeskCardScrollRailController({
     }
     if (!applyPosition(boundCard, undefined, { allowDomMeasure })) return;
     rail.dataset.cardId = boundCard.id || '';
+    syncTrackAccessibility(boundCard, boundScroller);
     rail.dataset.visible = '1';
     syncRailHidden();
     applyThumbFromLastMetrics({ skipTrackDomRead });
