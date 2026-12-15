@@ -31,35 +31,40 @@ export function diffPlan(plan, saved) {
  */
 export async function runMeasurement({ plan, key = null, send = false, fetchImpl = globalThis.fetch, maxEstimatedTokens = null, timeoutMs = 20000, now = () => performance.now(), score = scorePlan } = {}) {
   const table = planTable(plan)
-  const totals = { requests: table.length, estInputTokens: table.reduce((n, r) => n + r.estInputTokens, 0) }
-  const ceiling = Number.isFinite(maxEstimatedTokens) ? maxEstimatedTokens : Math.ceil(totals.estInputTokens * 1.25)
+  const estValid = table.every(r => typeof r.estInputTokens === 'number' && Number.isFinite(r.estInputTokens) && r.estInputTokens >= 0)
+  const totals = { requests: table.length, estInputTokens: estValid ? table.reduce((n, r) => n + r.estInputTokens, 0) : Number.NaN }
+  const ceiling = Number.isFinite(maxEstimatedTokens) ? maxEstimatedTokens : (estValid ? Math.ceil(totals.estInputTokens * 1.25) : Number.NaN)
+  const reqTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 2147483647) : 20000
   const results = {}
+  const recordResult = (name, value) => Object.defineProperty(results, String(name), { value, enumerable: true, writable: true, configurable: true })
   if (send !== true) return { sent: 0, stoppedBecause: 'dry_run', results, scorecard: null, totals, ceiling }
-  if (typeof key !== 'string' || key.length < 20 || /\s/.test(key)) return { sent: 0, stoppedBecause: 'no_key', results, scorecard: null, totals, ceiling }
-  if (totals.estInputTokens > ceiling) return { sent: 0, stoppedBecause: 'over_token_ceiling', results, scorecard: null, totals, ceiling }
-  // Nothing is sent unless every body still hashes to what the plan says.
+  if (typeof key !== 'string' || key.length < 20 || /[\s\x00-\x1f\x7f]/.test(key)) return { sent: 0, stoppedBecause: 'no_key', results, scorecard: null, totals, ceiling }
+  if (!estValid || !(totals.estInputTokens <= ceiling)) return { sent: 0, stoppedBecause: 'over_token_ceiling', results, scorecard: null, totals, ceiling }
+  // Nothing is sent unless every body still hashes to what the plan says. Serialize once to eliminate double-serialization TOCTOU.
   const { createHash } = await import('node:crypto')
+  const prepared = []
   for (const run of plan.runs) for (const r of run.requests) {
     const text = JSON.stringify(r.body)
-    if (createHash('sha256').update(text).digest('hex') !== r.sha256) return { sent: 0, stoppedBecause: 'hash_mismatch', mismatch: r.name, results, scorecard: null, totals, ceiling }
+    if (typeof text !== 'string' || createHash('sha256').update(text).digest('hex') !== r.sha256) return { sent: 0, stoppedBecause: 'hash_mismatch', mismatch: r.name, results, scorecard: null, totals, ceiling }
     if (seedRefusal(text)) return { sent: 0, stoppedBecause: 'scenario_seed', mismatch: r.name, results, scorecard: null, totals, ceiling }
+    prepared.push({ name: r.name, text })
   }
   let sent = 0, stoppedBecause = null
-  outer: for (const run of plan.runs) for (const r of run.requests) {
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMs)
+  for (const r of prepared) {
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), reqTimeoutMs)
     const started = now()
     try {
       const response = await fetchImpl(OFFICIAL, { method: 'POST', redirect: 'error', signal: controller.signal,
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(r.body) })
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: r.text })
       sent++
       let body = null
       try { body = await response.json() } catch { body = null }
-      results[r.name] = { status: response.status, elapsedMs: Math.round(now() - started), openaiProcessingMs: response.headers?.get?.('openai-processing-ms') ?? null,
-        usage: body?.usage ? { input_tokens: body.usage.input_tokens ?? null, output_tokens: body.usage.output_tokens ?? null } : null, answers: Array.isArray(body?.answers) ? body.answers : [] }
-      if (response.status !== 200) { stoppedBecause = `http_${response.status}`; break outer }
+      recordResult(r.name, { status: response.status, elapsedMs: Math.round(now() - started), openaiProcessingMs: response.headers?.get?.('openai-processing-ms') ?? null,
+        usage: body?.usage ? { input_tokens: body.usage.input_tokens ?? null, output_tokens: body.usage.output_tokens ?? null } : null, answers: Array.isArray(body?.answers) ? body.answers : [] })
+      if (response.status !== 200) { stoppedBecause = `http_${response.status}`; break }
     } catch (error) {
-      results[r.name] = { status: 0, elapsedMs: Math.round(now() - started), error: error?.name === 'AbortError' ? 'timeout' : 'network', answers: [] }
-      stoppedBecause = results[r.name].error; break outer
+      recordResult(r.name, { status: 0, elapsedMs: Math.round(now() - started), error: error?.name === 'AbortError' ? 'timeout' : 'network', answers: [] })
+      stoppedBecause = results[r.name]?.error ?? (error?.name === 'AbortError' ? 'timeout' : 'network'); break
     } finally { clearTimeout(timer) }
   }
   // Requests after a stop are simply absent from results: the scorer reports them as "not sent".

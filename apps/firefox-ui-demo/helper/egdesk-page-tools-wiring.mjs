@@ -32,7 +32,7 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
     browser: { runDirectTask: (run, args) => provider().runDirectTask(run, args), reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId),
       directEntryEnabled: () => { try { return provider().directEntryEnabled?.() === true } catch { return false } } },
     messageOf,
-    onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event.taskId, cardId: event.cardId }) : getChat()?.browserTaskStep?.(run, event) },
+    onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event?.taskId, cardId: event?.cardId }) : getChat()?.browserTaskStep?.(run, event) },
     storeOf: () => pageProvider?.runtime?.browserTasks?.() ?? null,
     pageText: pageTextOn(env),
   }) : null
@@ -43,12 +43,29 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
   const liveProcedureTools = () => {
     try {
       const host = typeof procedures === 'function' ? procedures() : procedures
-      if (host !== builtFor) { builtFor = host; built = createProcedureTools({ procedures: host, env, ...(procedureTalk ? { talk: procedureTalk } : {}), browser: { reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId) },
-        onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event.taskId, cardId: event.cardId }) : getChat()?.browserTaskStep?.(run, event) } }) }
+      if (!host) { built = null; builtFor = null; return null }
+      if (host !== builtFor) {
+        const next = createProcedureTools({ procedures: host, env, ...(procedureTalk ? { talk: procedureTalk } : {}), browser: { reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId) },
+          onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event?.taskId, cardId: event?.cardId }) : getChat()?.browserTaskStep?.(run, event) } })
+        built = next
+        builtFor = host
+      }
       return built
-    } catch { return null }
+    } catch {
+      built = null
+      builtFor = null
+      return null
+    }
   }
-  const procedureTools = procedureToolsEnabled(env) && procedures ? { get names() { return liveProcedureTools()?.names ?? [] }, get specs() { return liveProcedureTools()?.specs ?? [] }, handle: (run, event) => liveProcedureTools().handle(run, event) } : null
+  const procedureTools = procedureToolsEnabled(env) && procedures ? {
+    get names() { return liveProcedureTools()?.names ?? [] },
+    get specs() { return liveProcedureTools()?.specs ?? [] },
+    handle: (run, event) => {
+      const live = liveProcedureTools()
+      if (!live?.handle) throw new Error('no procedure tools')
+      return live.handle(run, event)
+    },
+  } : null
   pageProvider = createPageToolsProvider({ mode: () => 'on', browser, ledger, env, messageOf, ...(procedureTools ? { procedureTools } : {}),
     scopeOf: (run, event, cardId) => provider().reflexScope(run, event, cardId), ...(taskTool ? { taskTool } : {}) })
   return { toolProviders: [pageProvider], setProcedureTalk(host) { procedureTalk = host ?? null; builtFor = null; built = null } }

@@ -18,7 +18,7 @@ export const ENGINE_VERSION_NOTICE = 'unverified_engine_version'
 
 /** "codex_cli_rs/0.172.0 (Mac OS 15.1.0; arm64) …" → { originator, version } or null. Only the two leading fields are kept. */
 export function parseCodexUserAgent(userAgent) {
-  if (typeof userAgent !== 'string') return null
+  if (typeof userAgent !== 'string' || /[\x00-\x1f\x7f]/.test(userAgent)) return null
   const match = /^([A-Za-z0-9_.-]{1,64})\/(\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.]{1,40})?)(?=[\s(]|$)/.exec(userAgent.trim())
   return match ? { originator: match[1], version: match[2] } : null
 }
@@ -27,5 +27,6 @@ export function parseCodexUserAgent(userAgent) {
 export function checkEngineVersion(userAgent, check = CODEX_HOOK_SOURCE_CHECK) {
   const parsed = parseCodexUserAgent(userAgent)
   if (!parsed) return { status: 'unverified', version: null }
-  return { status: check.versions.includes(parsed.version) ? 'verified' : 'unverified', version: parsed.version }
+  const versions = Array.isArray(check?.versions) ? check.versions : []
+  return { status: versions.includes(parsed.version) ? 'verified' : 'unverified', version: parsed.version }
 }

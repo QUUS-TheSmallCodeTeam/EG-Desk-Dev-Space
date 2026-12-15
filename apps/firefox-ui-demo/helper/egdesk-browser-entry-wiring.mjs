@@ -28,18 +28,23 @@ export function createBrowserEntryConfig({ flag = () => 'off', openItemsFlag = (
     alternate,
     openItems,
     async memory({ body, context, client, egress = null, askedAt = null } = {}) {
-      if (!client || typeof body?.message !== 'string' || typeof wiki !== 'function') return null
-      const adapter = getAdapter(), snapshot = await wiki({ body, context })
+      if (!client || typeof body?.message !== 'string' || typeof wiki !== 'function' || typeof getAdapter !== 'function') return null
+      const adapter = getAdapter()
+      if (!adapter || typeof adapter.scopeFor !== 'function') return null
+      const snapshot = await wiki({ body, context })
       if (!snapshot?.pages) return null
       const scope = adapter.scopeFor(context)
       const result = await prepareTurnMemory({ message: body.message, wiki: snapshot, client, scope, askedAt: askedAt ?? now(), position: { kind: 'first', reason: 'browser_consumer' },
         delivered: null, threadKey: null, ontologyWrite: false })
-      return { packet: result.packet, pages: result.memory.picks.map(pick => snapshot.pages.get(pick.id)).filter(Boolean), scope, wiki: snapshot, client, egress }
+      const picks = Array.isArray(result?.memory?.picks) ? result.memory.picks : []
+      return { packet: result?.packet ?? null, pages: picks.map(pick => snapshot.pages.get(pick.id)).filter(Boolean), scope, wiki: snapshot, client, egress }
     },
     async outcomeSink(candidate, { memoryPages = [], memory = null } = {}) {
-      if (!memory?.wiki || !memory.client) return { status: 'unavailable' }
+      if (!memory?.wiki || !memory.client || typeof getAdapter !== 'function') return { status: 'unavailable' }
       const adapter = getAdapter()
-      const writer = adapter.writerFor(memory.wiki, { enabled: true, canWrite: ({ op, scope }) => op === 'new_page' && typeof scope?.writeScope === 'string' && scope.writeScope.startsWith('dm:') })
+      if (!adapter || typeof adapter.writerFor !== 'function') return { status: 'unavailable' }
+      const ownScope = typeof memory.scope?.writeScope === 'string' && memory.scope.writeScope.startsWith('dm:') && memory.scope.writeScope.length > 3 ? memory.scope.writeScope : null
+      const writer = adapter.writerFor(memory.wiki, { enabled: true, canWrite: ({ op, scope } = {}) => op === 'new_page' && ownScope !== null && scope?.writeScope === ownScope })
       return createOutcomeToOntology({ wiki: memory.wiki, client: memory.client, writer, scope: memory.scope, enabled: true, now, egress: memory.egress ?? null }).write(candidate, { memoryPages })
     },
   }
