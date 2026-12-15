@@ -7370,7 +7370,7 @@ export function buildOntologyVisualGraphModel(graph, {
       return ox > 0 && oy > 0 ? ox * oy : 0;
     };
 
-    const scoreSatPlacement = (angle, ringOrbit, sat, r) => {
+    const scoreSatPlacement = (angle, ringOrbit, sat, r, placedSats = []) => {
       const ux = Math.cos(angle);
       const uy = Math.sin(angle);
       const orbitY = ringOrbit * (satCount >= 5 ? 0.86 : 0.82);
@@ -7378,13 +7378,15 @@ export function buildOntologyVisualGraphModel(graph, {
       const sy = focusedHub.y + uy * orbitY;
       const { labelAnchor, labelDx, labelDy } = computeRadialSatLabel(ux, uy, r);
       const shortLbl = clipVisualGraphLabel(sat.label, 14);
-      const lblW = Math.max(28, estimateLabelPx(shortLbl, M.defaultFontSize));
-      const lblH = Math.ceil(M.defaultFontSize * 1.45);
-      const lMinX = labelAnchor === 'start'
-        ? sx + labelDx
-        : (labelAnchor === 'end' ? sx + labelDx - lblW : sx - lblW * 0.5);
+      const lblW = Math.ceil(estimateLabelPx(shortLbl, M.defaultFontSize) + 18);
+      const bgX = labelAnchor === 'start'
+        ? Math.round(labelDx - 7)
+        : (labelAnchor === 'end' ? Math.round(labelDx - lblW + 7) : Math.round(labelDx - lblW / 2));
+      const bgTop = Math.round(labelDy - M.defaultFontSize - 2);
+      const lblH = Math.max(16, Math.ceil(labelDy + 5) - bgTop);
+      const lMinX = sx + bgX;
       const lMaxX = lMinX + lblW;
-      const lMinY = sy + labelDy - lblH * 0.78;
+      const lMinY = sy + bgTop;
       const lMaxY = lMinY + lblH;
       const lMidX = (lMinX + lMaxX) * 0.5;
       const lMidY = (lMinY + lMaxY) * 0.5;
@@ -7398,15 +7400,42 @@ export function buildOntologyVisualGraphModel(graph, {
           penalty += (safeCircleGap - circleDist) * (safeCircleGap - circleDist) * 2.5 * dupWeight;
         }
         // Repel satellite label box from neighboring subject circle + halo
-        penalty += rectToCirclePenalty(lMinX - 4, lMinY - 4, lMaxX + 4, lMaxY + 4, other.x, other.y, other.radius + 16) * 5.0 * dupWeight;
-        // Repel satellite label box from neighboring subject's own label box
-        const oLblW = Math.max(32, estimateLabelPx(other.shortLabel, M.subjectFontSize));
+        penalty += rectToCirclePenalty(lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4, other.x, other.y, other.radius + 16) * 5.0 * dupWeight;
+        // Repel satellite label box from neighboring subject's own label box (exact SVG pill bounds)
+        const oLblW = Math.ceil(estimateLabelPx(other.shortLabel, M.subjectFontSize) + 18);
         const oLy = other.y + other.radius + M.subjectLabelOffset;
+        const oMinY = oLy - M.subjectFontSize - 2;
+        const oMaxY = oLy + 5;
         const oOverlap = rectToRectOverlapArea(
-          lMinX - 4, lMinY - 3, lMaxX + 4, lMaxY + 3,
-          other.x - oLblW * 0.5 - 4, oLy - 12, other.x + oLblW * 0.5 + 4, oLy + 6,
+          lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4,
+          other.x - oLblW * 0.5 - 6, oMinY - 4, other.x + oLblW * 0.5 + 6, oMaxY + 4,
         );
-        if (oOverlap > 0) penalty += oOverlap * 2.2 * dupWeight;
+        if (oOverlap > 0) penalty += (12000 + oOverlap * 12) * dupWeight;
+      }
+
+      // Repel satellite label box from focused hub's own label box
+      {
+        const fLblW = Math.ceil(estimateLabelPx(focusedHub.shortLabel, M.subjectFontSize) + 18);
+        const fLy = focusedHub.y + focusedHub.radius + M.subjectLabelOffset;
+        const fOverlap = rectToRectOverlapArea(
+          lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4,
+          focusedHub.x - fLblW * 0.5 - 6, fLy - M.subjectFontSize - 6, focusedHub.x + fLblW * 0.5 + 6, fLy + 9,
+        );
+        if (fOverlap > 0) penalty += 14000 + fOverlap * 14;
+      }
+
+      // Repel satellite circle & label box from already-chosen satellites
+      for (const prev of placedSats) {
+        const satDist = Math.hypot(sx - prev.x, sy - prev.y);
+        const minSatDist = r + prev.r + 30;
+        if (satDist < minSatDist) {
+          penalty += (minSatDist - satDist) * (minSatDist - satDist) * 4.0;
+        }
+        const sOverlap = rectToRectOverlapArea(
+          lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4,
+          prev.lMinX - 6, prev.lMinY - 4, prev.lMaxX + 6, prev.lMaxY + 4,
+        );
+        if (sOverlap > 0) penalty += 14000 + sOverlap * 14;
       }
 
       for (const edgeInfo of incidentEdges) {
@@ -7437,10 +7466,11 @@ export function buildOntologyVisualGraphModel(graph, {
       if (sy < focusedHub.y - ringOrbit * 0.45 && sx < focusedHub.x - ringOrbit * 0.25) {
         penalty += 18;
       }
-      return penalty;
+      return { penalty, sx, sy, lMinX, lMaxX, lMinY, lMaxY };
     };
 
     const chosenAngles = [];
+    const chosenOrbits = [];
     if (satCount >= 5) {
       const steps = 36;
       let bestOffset = -Math.PI * 0.85;
@@ -7448,13 +7478,16 @@ export function buildOntologyVisualGraphModel(graph, {
       for (let s = 0; s < steps; s += 1) {
         const offset = (-Math.PI * 0.85) + (2 * Math.PI * s) / steps;
         let total = 0;
+        const placed = [];
         for (let idx = 0; idx < satCandidates.length; idx += 1) {
           const sat = satCandidates[idx];
           const angle = offset + (2 * Math.PI * idx) / satCount;
           const isOuterRing = (idx % 2 === 1);
           const ringOrbit = isOuterRing ? outerSatOrbit : innerSatOrbit;
           const r = sat.kind === 'part' ? 9 : 8;
-          total += scoreSatPlacement(angle, ringOrbit, sat, r);
+          const res = scoreSatPlacement(angle, ringOrbit, sat, r, placed);
+          total += res.penalty;
+          placed.push({ x: res.sx, y: res.sy, r, lMinX: res.lMinX, lMaxX: res.lMaxX, lMinY: res.lMinY, lMaxY: res.lMaxY });
         }
         if (total < bestScore) {
           bestScore = total;
@@ -7463,6 +7496,7 @@ export function buildOntologyVisualGraphModel(graph, {
       }
       for (let idx = 0; idx < satCandidates.length; idx += 1) {
         chosenAngles.push(bestOffset + (2 * Math.PI * idx) / satCount);
+        chosenOrbits.push((idx % 2 === 1) ? outerSatOrbit : innerSatOrbit);
       }
     } else {
       const steps = 36;
@@ -7471,35 +7505,48 @@ export function buildOntologyVisualGraphModel(graph, {
         const d = Math.abs(a - b) % (2 * Math.PI);
         return d > Math.PI ? (2 * Math.PI) - d : d;
       };
+      const orbitMultipliers = [1, 1.32, 1.66];
+      const placed = [];
       for (let idx = 0; idx < satCandidates.length; idx += 1) {
         const sat = satCandidates[idx];
         const r = sat.kind === 'part' ? 9 : 8;
         let bestAngle = (-Math.PI * 0.85) + (2 * Math.PI * idx) / Math.max(1, satCount);
+        let bestOrbit = singleOrbit;
         let bestScore = Infinity;
-        for (let s = 0; s < steps; s += 1) {
-          const cand = (-Math.PI * 0.85) + (2 * Math.PI * s) / steps;
-          let sepPenalty = 0;
-          for (const prev of chosenAngles) {
-            const ad = angularDist(cand, prev);
-            if (ad < minAngSep) {
-              const deficit = minAngSep - ad;
-              sepPenalty += 12000 + deficit * deficit * 6000;
+        let bestPlaced = null;
+        for (let oi = 0; oi < orbitMultipliers.length; oi += 1) {
+          const candOrbit = singleOrbit * orbitMultipliers[oi];
+          const orbitCost = oi * 140;
+          for (let s = 0; s < steps; s += 1) {
+            const cand = (-Math.PI * 0.85) + (2 * Math.PI * s) / steps;
+            let sepPenalty = 0;
+            for (const prev of chosenAngles) {
+              const ad = angularDist(cand, prev);
+              if (ad < minAngSep) {
+                const deficit = minAngSep - ad;
+                sepPenalty += 12000 + deficit * deficit * 6000;
+              }
             }
-          }
-          const score = scoreSatPlacement(cand, singleOrbit, sat, r) + sepPenalty;
-          if (score < bestScore) {
-            bestScore = score;
-            bestAngle = cand;
+            const res = scoreSatPlacement(cand, candOrbit, sat, r, placed);
+            const score = res.penalty + sepPenalty + orbitCost;
+            if (score < bestScore) {
+              bestScore = score;
+              bestAngle = cand;
+              bestOrbit = candOrbit;
+              bestPlaced = { x: res.sx, y: res.sy, r, lMinX: res.lMinX, lMaxX: res.lMaxX, lMinY: res.lMinY, lMaxY: res.lMaxY };
+            }
           }
         }
         chosenAngles.push(bestAngle);
+        chosenOrbits.push(bestOrbit);
+        if (bestPlaced) placed.push(bestPlaced);
       }
     }
 
     satCandidates.forEach((sat, idx) => {
       const angle = chosenAngles[idx] ?? ((-Math.PI * 0.85) + (2 * Math.PI * idx) / Math.max(1, satCount));
       const isOuterRing = satCount >= 5 && (idx % 2 === 1);
-      const ringOrbit = satCount >= 5 ? (isOuterRing ? outerSatOrbit : innerSatOrbit) : singleOrbit;
+      const ringOrbit = chosenOrbits[idx] ?? (satCount >= 5 ? (isOuterRing ? outerSatOrbit : innerSatOrbit) : singleOrbit);
       const ux = Math.cos(angle);
       const uy = Math.sin(angle);
       const orbitX = ringOrbit;
@@ -7943,6 +7990,143 @@ export function buildOntologyVisualGraphModel(graph, {
 
   // Final refresh of satellite outward radial label offsets so labels stay strictly outside the hub vector
   refreshSatelliteLabels();
+
+  // W5-03: Post-repulsion satellite pill bounding-box collision avoidance against ALL visible subject,
+  // live-resource, and sibling satellite labels + circles so dense hubs never occlude adjacent labels.
+  if (focusedHub && nodes.length > 1) {
+    const satNodes = nodes.filter((n) => n.kind === 'fact' || n.kind === 'part');
+    if (satNodes.length > 0) {
+      const SAT_PAD_X = 6;
+      const SAT_PAD_Y = 4;
+      const overlapRect = (a, b, padX = SAT_PAD_X, padY = SAT_PAD_Y) => {
+        const ox = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) + padX;
+        const oy = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY) + padY;
+        return ox > 0 && oy > 0 ? ox * oy : 0;
+      };
+      const evalSatCandidate = (sat, cx0, cy0, labelCfg, otherBoxes) => {
+        const vx = cx0 - focusedHub.x;
+        const vy = cy0 - focusedHub.y;
+        const dot = vx * labelCfg.labelDx + vy * labelCfg.labelDy;
+        if (!(dot > 0)) return Infinity;
+        if (labelCfg.labelAnchor === 'start' && !(labelCfg.labelDx > 0)) return Infinity;
+        if (labelCfg.labelAnchor === 'end' && !(labelCfg.labelDx < 0)) return Infinity;
+        const probe = {
+          ...sat,
+          x: cx0,
+          y: cy0,
+          labelAnchor: labelCfg.labelAnchor,
+          labelDx: labelCfg.labelDx,
+          labelDy: labelCfg.labelDy,
+        };
+        const lb = computeNodeLabelBox(probe);
+        let penalty = 0;
+        for (const item of otherBoxes) {
+          if (item.node === sat) continue;
+          const o = item.node;
+          const dist = Math.hypot(cx0 - o.x, cy0 - o.y);
+          const minDist = sat.radius + o.radius + (o.isFocused ? 42 : 28);
+          if (dist < minDist) {
+            penalty += 6000 + (minDist - dist) * (minDist - dist) * 10;
+          }
+          const lblHit = overlapRect(lb, item.box, SAT_PAD_X, SAT_PAD_Y);
+          if (lblHit > 0) {
+            penalty += 25000 + lblHit * 20;
+          }
+          const dotR = o.radius + 10;
+          const dotBox = { minX: o.x - dotR, maxX: o.x + dotR, minY: o.y - dotR, maxY: o.y + dotR };
+          const dotHit = overlapRect(lb, dotBox, 2, 2);
+          if (dotHit > 0) {
+            penalty += 18000 + dotHit * 15;
+          }
+        }
+        return penalty;
+      };
+
+      const labelVariantsFor = (ux, uy, r) => {
+        const base = computeRadialSatLabel(ux, uy, r);
+        const list = [base];
+        const sideDx = Math.round(r + 8 + Math.abs(ux) * 3);
+        const sideDy = Math.round(uy * (r + 8) + 3.5);
+        list.push({ labelAnchor: 'start', labelDx: sideDx, labelDy: sideDy });
+        list.push({ labelAnchor: 'end', labelDx: -sideDx, labelDy: sideDy });
+        if (uy < 0) list.push({ labelAnchor: 'middle', labelDx: 0, labelDy: -(r + 10) });
+        if (uy > 0) list.push({ labelAnchor: 'middle', labelDx: 0, labelDy: r + 16 });
+        return list;
+      };
+
+      for (let pass = 0; pass < 2; pass += 1) {
+        let movedAny = false;
+        for (const sat of satNodes) {
+          const otherBoxes = nodes.map((n) => ({ node: n, box: computeNodeLabelBox(n) }));
+          const curCfg = { labelAnchor: sat.labelAnchor, labelDx: sat.labelDx, labelDy: sat.labelDy };
+          const curPenalty = evalSatCandidate(sat, sat.x, sat.y, curCfg, otherBoxes);
+          if (curPenalty === 0) continue;
+
+          const curVx = sat.x - focusedHub.x;
+          const curVy = sat.y - focusedHub.y;
+          const curDist = Math.max(58, Math.hypot(curVx, curVy));
+          const curAngle = Math.atan2(curVy, curVx);
+
+          let best = {
+            x: sat.x,
+            y: sat.y,
+            cfg: curCfg,
+            score: curPenalty,
+          };
+
+          // 1. Try outward-safe label anchor shifts at the current node position first
+          const curUx = curVx / curDist;
+          const curUy = curVy / curDist;
+          for (const cfg of labelVariantsFor(curUx, curUy, sat.radius)) {
+            const p = evalSatCandidate(sat, sat.x, sat.y, cfg, otherBoxes);
+            if (p + 2 < best.score) {
+              best = { x: sat.x, y: sat.y, cfg, score: p + 2 };
+            }
+          }
+
+          // 2. If still colliding, search candidate (orbit, angle, labelVariant) slots around focusedHub
+          if (best.score > 10) {
+            const orbitScales = [1.0, 1.18, 1.38, 1.62, 1.9, 2.2];
+            const angleSteps = 36;
+            for (let oi = 0; oi < orbitScales.length; oi += 1) {
+              const candDist = curDist * orbitScales[oi];
+              for (let s = 0; s < angleSteps; s += 1) {
+                const dAngle = ((s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * (2 * Math.PI)) / angleSteps;
+                const candAngle = curAngle + dAngle;
+                const ux = Math.cos(candAngle);
+                const uy = Math.sin(candAngle);
+                const cx0 = focusedHub.x + ux * candDist;
+                const cy0 = focusedHub.y + uy * candDist;
+                const driftCost = Math.hypot(cx0 - sat.x, cy0 - sat.y) * 0.45 + oi * 24;
+                for (const cfg of labelVariantsFor(ux, uy, sat.radius)) {
+                  const p = evalSatCandidate(sat, cx0, cy0, cfg, otherBoxes);
+                  if (!Number.isFinite(p)) continue;
+                  const total = p + driftCost;
+                  if (total < best.score) {
+                    best = { x: cx0, y: cy0, cfg, score: total };
+                  }
+                }
+              }
+              if (best.score < 500) break;
+            }
+          }
+
+          if (best.x !== sat.x || best.y !== sat.y
+            || best.cfg.labelAnchor !== sat.labelAnchor
+            || best.cfg.labelDx !== sat.labelDx
+            || best.cfg.labelDy !== sat.labelDy) {
+            sat.x = best.x;
+            sat.y = best.y;
+            sat.labelAnchor = best.cfg.labelAnchor;
+            sat.labelDx = best.cfg.labelDx;
+            sat.labelDy = best.cfg.labelDy;
+            movedAny = true;
+          }
+        }
+        if (!movedAny) break;
+      }
+    }
+  }
 
   // Auto-compute constellation bounds & viewBox (before user drag offsets) so all nodes + labels fit cleanly
   let rawMinX = Infinity;

@@ -2312,7 +2312,15 @@ export function createCardChromeLayerController({
       return;
     }
     if (activeDrag || activeResize) endActivePointerOp(false, { schedule: false });
-    focusCard?.(card, { skipClearance: true });
+    const selectedCardsNow = typeof doc !== 'undefined' && typeof doc?.querySelectorAll === 'function'
+      ? Array.from(doc.querySelectorAll('.egd-canvas-card.egd-entity-selected') || []).filter(n => n?.isConnected !== false)
+      : Array.from(layer?.children || []).filter(n => n?.isConnected !== false && n?.classList?.contains?.('egd-entity-selected'));
+    const preserveMultiSelection = Boolean(
+      card.classList?.contains?.('egd-entity-selected')
+      && selectedCardsNow.length > 1
+      && selectedCardsNow.includes(card),
+    );
+    focusCard?.(card, preserveMultiSelection ? { skipClearance: true, preserveMultiSelection: true } : { skipClearance: true });
     const left = parseNum(card.offsetLeft, parseNum(card.style?.left, 0));
     const top = parseNum(card.offsetTop, parseNum(card.style?.top, 0));
     activeDrag = {

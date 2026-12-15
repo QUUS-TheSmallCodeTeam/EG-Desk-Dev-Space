@@ -622,6 +622,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   screenLabels = false,
   screenBelow = false,
   tightLiftPx = 24,
+  allowOuterEscape = true,
 } = {}) {
   if (!pillPlacement || !geom?.d) return pillPlacement;
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
@@ -648,7 +649,21 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   });
   const hitsObstacles = (box) => obstacles.some(r => pillHitsObstacleRect(box, r, safeZoom));
 
-  if (!invadesEndpoints(initialBox) && !hitsObstacles(initialBox)) {
+  const fromSide = geom?.from?.side || '';
+  const toSide = geom?.to?.side || '';
+  const facingHoriz = (fromSide === 'right' && toSide === 'left') || (fromSide === 'left' && toSide === 'right');
+  const facingVert = (fromSide === 'bottom' && toSide === 'top') || (fromSide === 'top' && toSide === 'bottom');
+  const sameSideCorridor = Boolean(fromSide && fromSide === toSide);
+  const portSpan = geom?.from && geom?.to
+    ? Math.hypot((geom.to.x || 0) - (geom.from.x || 0), (geom.to.y || 0) - (geom.from.y || 0))
+    : Infinity;
+  const isNarrowGap = endpoints.length === 2
+    && (facingHoriz || facingVert || sameSideCorridor)
+    && portSpan < 64;
+  const endpointOverlapArea = (box) => endpoints.reduce((sum, r) => sum + measurePillRectOverlap(box, r, 0).area, 0);
+  const narrowEndpointHit = isNarrowGap && endpointOverlapArea(initialBox) > 0;
+
+  if (!invadesEndpoints(initialBox) && !hitsObstacles(initialBox) && !narrowEndpointHit) {
     return pillPlacement;
   }
 
@@ -688,6 +703,50 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
       && otherCards.every(r => measurePillRectOverlap(box, r, 0).area === 0);
     if (paddedClean) return cand;
     if (!fallbackClear) fallbackClear = cand;
+  }
+
+  // W5-07: Narrow-gap (<64px) perpendicular / outer-arc label placement fallback when B(t) has no card-free point.
+  if (allowOuterEscape && isNarrowGap && (!fallbackClear || endpointOverlapArea(boxOf(fallbackClear)) > 0)) {
+    const gapMidX = ((geom.from?.x ?? pillPlacement.x) + (geom.to?.x ?? pillPlacement.x)) * 0.5;
+    const gapMidY = ((geom.from?.y ?? pillPlacement.y) + (geom.to?.y ?? pillPlacement.y)) * 0.5;
+    const uMinX = Math.min(normFrom.x, normTo.x);
+    const uMaxX = Math.max(normFrom.x + normFrom.width, normTo.x + normTo.width);
+    const uMinY = Math.min(normFrom.y, normTo.y);
+    const uMaxY = Math.max(normFrom.y + normFrom.height, normTo.y + normTo.height);
+    const probeCenter = boxOf({ ...pillPlacement, x: gapMidX, y: gapMidY, tight: false, placement: 'center' });
+    const hw = probeCenter.halfWidth;
+    const hh = probeCenter.halfHeight;
+    const pad = 8 / safeZoom;
+    const chromeTopPad = 36 / safeZoom;
+    const outerPoints = [
+      { x: gapMidX, y: uMaxY + hh + pad },
+      { x: gapMidX, y: uMinY - hh - pad },
+      { x: gapMidX, y: uMinY - chromeTopPad - hh - pad },
+      { x: uMaxX + hw + pad, y: gapMidY },
+      { x: uMinX - hw - pad, y: gapMidY },
+    ];
+    let bestOuter = null;
+    let bestDist = Infinity;
+    for (const pt of outerPoints) {
+      const cand = {
+        ...pillPlacement,
+        x: round1(pt.x),
+        y: round1(pt.y),
+        tight: false,
+        placement: 'center',
+      };
+      const box = boxOf(cand);
+      const clean = endpoints.every(r => measurePillRectOverlap(box, r, endPad).area === 0)
+        && obstacles.every(r => measurePillRectOverlap(box, r, obsPad).area === 0)
+        && otherCards.every(r => measurePillRectOverlap(box, r, 0).area === 0);
+      if (!clean) continue;
+      const dist = Math.hypot(pt.x - pillPlacement.x, pt.y - pillPlacement.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestOuter = cand;
+      }
+    }
+    if (bestOuter) return bestOuter;
   }
 
   return fallbackClear || pillPlacement;
@@ -1509,7 +1568,10 @@ export function createCanvasConnectorController({
               if (t.id) cardRectById.set(t.id, nr);
             }
           }
-          if (isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
+          if (t.kind === 'card' && isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
+          else if (t.kind === 'frame' && (t.hidden === true || t.element?.hidden === true || t.element?.isConnected === false)) {
+            excludedTargetKeys.add(endpointKey(t));
+          }
         }
       } catch {}
     }
@@ -1545,8 +1607,8 @@ export function createCanvasConnectorController({
       minY = Math.min(minY, fromRect.y - 120, toRect.y - 120, geom.midpoint.y - 120);
       maxX = Math.max(maxX, fromRect.x + fromRect.width + 120, toRect.x + toRect.width + 120, geom.midpoint.x + 120);
       maxY = Math.max(maxY, fromRect.y + fromRect.height + 120, toRect.y + toRect.height + 120, geom.midpoint.y + 120);
-      pushCardRect(fromRect);
-      pushCardRect(toRect);
+      if (item.from.kind === 'card') pushCardRect(fromRect);
+      if (item.to.kind === 'card') pushCardRect(toRect);
       activeItems.push({ item, geom, fromRect, toRect });
     }
 
@@ -1625,6 +1687,18 @@ export function createCanvasConnectorController({
       });
       const fromExcluded = excludedTargetKeys.has(endpointKey(item.from));
       const toExcluded = excludedTargetKeys.has(endpointKey(item.to));
+      const initialPillBox = computeConnectorPillWorldBox(pillPlacement, {
+        label: item.label,
+        zoom: currentZoom,
+        screenLabels: screenLabelsOn,
+        screenBelow: screenBelowOn,
+      });
+      const occludedAtInitial = isConnectorPillOccluded(initialPillBox, item, liveTargets, {
+        connectMode,
+        editing: editingConnectorId === item.id,
+        includeEndpoints: false,
+        zoom: currentZoom,
+      });
       const resolvedPlacement = resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
         fromRect: fromExcluded ? null : fromRect,
         toRect: toExcluded ? null : toRect,
@@ -1634,6 +1708,7 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
+        allowOuterEscape: !occludedAtInitial,
       });
       const pillBox = computeConnectorPillWorldBox(resolvedPlacement, {
         label: item.label,

@@ -2202,8 +2202,14 @@ export function createEntityFrameController(doc, options = {}) {
     }
     dragSession = {
       frameId: frame.frameId,
+      startClientX: cx,
+      startClientY: cy,
       lastClientX: cx,
       lastClientY: cy,
+      worldOffsetX: 0,
+      worldOffsetY: 0,
+      appliedDx: 0,
+      appliedDy: 0,
     };
     return true;
   };
@@ -2217,10 +2223,16 @@ export function createEntityFrameController(doc, options = {}) {
     if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
       return { moved: false, dx: 0, dy: 0, movedCards: [] };
     }
-    const dx = (cx - dragSession.lastClientX) / safeZoom;
-    const dy = (cy - dragSession.lastClientY) / safeZoom;
+    dragSession.worldOffsetX += (cx - dragSession.lastClientX) / safeZoom;
+    dragSession.worldOffsetY += (cy - dragSession.lastClientY) / safeZoom;
     dragSession.lastClientX = cx;
     dragSession.lastClientY = cy;
+    const targetDx = Math.round(dragSession.worldOffsetX);
+    const targetDy = Math.round(dragSession.worldOffsetY);
+    const dx = targetDx - dragSession.appliedDx;
+    const dy = targetDy - dragSession.appliedDy;
+    dragSession.appliedDx = targetDx;
+    dragSession.appliedDy = targetDy;
     const result = store.moveFrameWithCards(dragSession.frameId, dx, dy, { cardRects });
     if (result.frame) {
       applyFrameToDom(result.frame);

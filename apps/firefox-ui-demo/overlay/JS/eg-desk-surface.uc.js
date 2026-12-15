@@ -15499,8 +15499,22 @@
     }));
   }
 
+  function keepMultiSel(card, options) {
+    if (!card || options?.preserveMultiSelection !== true) return false;
+    if (options?.preserveMultiSelection === true && card.classList?.contains?.('egd-entity-selected')
+      && typeof document !== 'undefined' && typeof setSelectedEntities === 'function') {
+      const keepSelected = Array.from(document.querySelectorAll('.egd-entity-selected')).filter(n => n?.isConnected);
+      if (keepSelected.length > 1 && keepSelected.includes(card)) {
+        setSelectedEntities(keepSelected, card);
+        return true;
+      }
+    }
+    return false;
+  }
+
   function setActiveEntity(entity) {
     const previous = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+    if (typeof keepMultiSel === 'function' && keepMultiSel(entity, arguments[1])) return;
     const validEntity = Boolean(entity && entity.isConnected && entity.classList?.add);
     const nextId = validEntity ? entity.id || null : null;
     if ((state.activeEntityId || null) !== nextId) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
@@ -47609,7 +47623,7 @@
     // A direct focus on the already-active card is still an intervening
     // selection action; native picker focus restoration does not enter here.
     if (state.activeEntityId === card.id) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
-    setActiveEntity(card);
+    setActiveEntity(card, options);
     if (!isCardFullscreen(card)) card.style.zIndex = String(++cardZ);
     try { state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
     if (typeof ambientChromeOnCardFocus === 'function') ambientChromeOnCardFocus(card, options); // EGDESK_AMBIENT_DESK_CHROME (default off)
@@ -61092,6 +61106,36 @@
     window.addEventListener('blur', endGesture);
 
     // --- undo / redo (View bar focus only; text inputs and native content keep ⌘/Ctrl+Z) ---
+    // W5-02: Layer-2 chrome drag handle multi-selection mousedown bridge (kept outside applyGestureSnap pinned range).
+    window.addEventListener('mousedown', ev => {
+      if (ev.button !== 0 || state.panModifier) return;
+      const shiftSelect = ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
+      if (shiftSelect) return;
+      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document, ev)
+        : null;
+      const card = chromeHit?.card;
+      if (!card?.id || isCardFullscreen(card)) return;
+      if (chromeHit.isDragHandle && (!gesture || gesture.card !== card || gesture.mode !== 'move')) {
+        beginGesture(card, 'move', { free: ev.altKey });
+      }
+    }, true);
+    window.addEventListener('mousedown', ev => {
+      if (ev.button !== 0 || state.panModifier) return;
+      const chromeHit = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        ? (typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.resolveCardFromChromeTarget?.(ev.target, document, ev)
+        : null;
+      const card = chromeHit?.card;
+      if (!card || cardOf(ev.target)) return;
+      selectGroupMembers(card);
+      if (gesture?.mode === 'move' && gesture.card === card) {
+        for (const member of gesture.members) {
+          if (member.el === card) continue;
+          const next = CanvasLayout.rectOf(member.el);
+          if (next) member.start = next;
+        }
+      }
+    });
     const viewBarHasFocus = () => {
       const active = document.activeElement;
       if (!active || active === document.body || active === document.documentElement || active === viewport) return true;

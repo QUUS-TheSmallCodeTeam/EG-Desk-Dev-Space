@@ -2393,7 +2393,7 @@ export function createVisualBriefView({
     const bounded = Math.max(0, Math.min(presenterBlockIndex + delta, blocks.length - 1));
     presenterBlockIndex = bounded;
     const targetBlockId = blocks[bounded]?.id;
-    const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+    const blockNodes = Array.from(root.querySelectorAll?.('.egd-vbrief-block') || []);
     for (const bNode of blockNodes) {
       const match = Boolean(targetBlockId && bNode.dataset?.briefBlockId === targetBlockId);
       if (match) {
@@ -2466,7 +2466,7 @@ export function createVisualBriefView({
       applyActiveStep(syncStepIdx, { fireSpotlight: false });
     }
 
-    const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+    const blockNodes = Array.from(root.querySelectorAll?.('.egd-vbrief-block') || []);
     for (const bNode of blockNodes) {
       const match = Boolean(stop.blockId && bNode.dataset?.briefBlockId === stop.blockId);
       if (match) {
@@ -2675,7 +2675,7 @@ export function createVisualBriefView({
 
     // Highlight linked blocks
     const linked = new Set(Array.isArray(step.blockIds) ? step.blockIds : []);
-    const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+    const blockNodes = Array.from(root.querySelectorAll?.('.egd-vbrief-block') || []);
     let firstActive = null;
     for (const bNode of blockNodes) {
       const match = linked.size > 0 && linked.has(bNode.dataset?.briefBlockId);
@@ -2687,7 +2687,7 @@ export function createVisualBriefView({
         delete bNode.dataset.briefActive;
       }
     }
-    const tocChips = root.querySelectorAll?.('.egd-vbrief-toc-chip') || [];
+    const tocChips = Array.from(root.querySelectorAll?.('.egd-vbrief-toc-chip') || []);
     for (const chip of tocChips) {
       chip.dataset.active = linked.has(chip.dataset?.targetBlockId) ? 'true' : 'false';
     }
@@ -2696,7 +2696,7 @@ export function createVisualBriefView({
     }
 
     // Update tour controls
-    const pills = root.querySelectorAll?.('.egd-vbrief-tour-pill') || [];
+    const pills = Array.from(root.querySelectorAll?.('.egd-vbrief-tour-pill') || []);
     for (const pill of pills) {
       const isCurrent = Number(pill.dataset?.stepIndex) === bounded;
       pill.dataset.active = isCurrent ? 'true' : 'false';
@@ -3421,7 +3421,8 @@ export function createVisualBriefView({
       const filterInput = createEl(doc, 'input', {
         className: 'egd-vbrief-toc-filter',
         attrs: {
-          type: 'search',
+          type: 'text',
+          role: 'searchbox',
           placeholder: '섹션 빠르게 찾기…',
           'aria-label': '브리프 섹션 필터',
         },
@@ -3439,7 +3440,7 @@ export function createVisualBriefView({
       const applyTocFilter = rawQuery => {
         const q = String(rawQuery || '').trim().toLowerCase();
         filterClearBtn.hidden = !q;
-        const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+        const blockNodes = Array.from(root.querySelectorAll?.('.egd-vbrief-block') || []);
         const matchedIds = new Set();
         for (const entry of tocChipEntries) {
           const bNode = blockNodes.find(n => n.dataset?.briefBlockId === entry.blockId);
@@ -3496,10 +3497,10 @@ export function createVisualBriefView({
           searchText: `${chipLabel} ${blk.type} ${TOC_BLOCK_LABELS[blk.type] || ''}`,
         });
         chip.addEventListener('click', () => {
-          for (const c of chipsWrap.querySelectorAll?.('.egd-vbrief-toc-chip') || []) {
+          for (const c of Array.from(chipsWrap.querySelectorAll?.('.egd-vbrief-toc-chip') || [])) {
             c.dataset.active = c === chip ? 'true' : 'false';
           }
-          const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+          const blockNodes = Array.from(root.querySelectorAll?.('.egd-vbrief-block') || []);
           for (const bNode of blockNodes) {
             const match = bNode.dataset?.briefBlockId === blk.id;
             if (match) {
