@@ -43,7 +43,8 @@ export function createDecisionTransport({ idleMs = DECISION_IDLE_MS, agentOption
   const protocolOf = url => { if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new TypeError('Unsupported protocol'); return url.protocol }
 
   function fetch(endpoint, init = {}) {
-    const url = new URL(String(endpoint)), protocol = protocolOf(url)
+    let url, protocol
+    try { url = new URL(String(endpoint)); protocol = protocolOf(url) } catch (error) { return Promise.reject(error) }
     const { signal } = init
     if (signal?.aborted) return Promise.reject(abortError())
     stats.requests++
@@ -54,8 +55,10 @@ export function createDecisionTransport({ idleMs = DECISION_IDLE_MS, agentOption
         // redirect: 'error'
         if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); reject(new TypeError('Unexpected redirect')); return }
         const headers = new Headers()
-        for (const [k, v] of Object.entries(res.headers)) for (const item of Array.isArray(v) ? v : [v]) headers.append(k, item)
-        resolve(new Response(NULL_BODY.has(res.statusCode) ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage, headers }))
+        for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) for (const item of Array.isArray(v) ? v : [v]) headers.append(k, item)
+        const isNullBody = NULL_BODY.has(res.statusCode)
+        if (isNullBody) res.resume()
+        resolve(new Response(isNullBody ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage, headers }))
       })
       const onAbort = () => req.destroy(abortError())
       signal?.addEventListener('abort', onAbort, { once: true })

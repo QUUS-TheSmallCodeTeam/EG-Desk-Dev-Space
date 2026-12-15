@@ -6,7 +6,8 @@
 // What: times and the runner's name and pid only. Never a key, a body, a header or an answer.
 //   { version: 1, startedAt, endedAt | null, runner, pid }   startedAt: just before a request leaves; endedAt: when its response (or error) came back
 // A request whose start stamp cannot be written is not sent (the wrapped fetch rejects before calling the network).
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DECISIONS_ENDPOINT } from './egdesk-decision-client.mjs'
@@ -42,10 +43,15 @@ export function readSendStamp(file) {
 export function writeSendStamp(file, { startedAt, endedAt = null, runner, pid = process.pid }) {
   notLink(file)
   mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-  writeFileSync(tmp, JSON.stringify({ version: 1, startedAt, endedAt, runner: String(runner), pid }) + '\n', { mode: 0o600 })
-  chmodSync(tmp, 0o600)
-  renameSync(tmp, file)
+  const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify({ version: 1, startedAt, endedAt, runner: String(runner), pid }) + '\n', { mode: 0o600, flag: 'wx' })
+    chmodSync(tmp, 0o600)
+    renameSync(tmp, file)
+  } catch (error) {
+    try { unlinkSync(tmp) } catch {}
+    throw error
+  }
 }
 
 /**

@@ -466,7 +466,7 @@ export function claudeArgFlags(args) {
 }
 
 export function managedMcpConfigPath(platform = process.platform) {
-  return MANAGED_MCP_PATHS[platform] || MANAGED_MCP_PATHS.other
+  return Object.hasOwn(MANAGED_MCP_PATHS, platform) ? MANAGED_MCP_PATHS[platform] : MANAGED_MCP_PATHS.other
 }
 
 /**

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { standingLine } from './egdesk-nunchi.mjs'
 
@@ -40,11 +40,16 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
     } catch { entries = []; log('user guidance store unreadable: starting empty') }
     return entries
   }
-  const save = () => {
+  const save = (nextEntries = entries) => {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 })
     const tmp = `${file}.${randomUUID()}.tmp`
-    writeFileSync(tmp, JSON.stringify({ version: 1, entries }, null, 1), { mode: 0o600 })
-    renameSync(tmp, file); chmodSync(file, 0o600)
+    try {
+      writeFileSync(tmp, JSON.stringify({ version: 1, entries: nextEntries }, null, 1), { mode: 0o600, flag: 'wx' })
+      renameSync(tmp, file); chmodSync(file, 0o600)
+    } catch (error) {
+      try { unlinkSync(tmp) } catch {}
+      throw error
+    }
   }
   return Object.freeze({
     /**
@@ -56,29 +61,39 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
       if (!GUIDANCE_KINDS.includes(guidance) || !VALUES[guidance].includes(value ?? null) || typeof kind !== 'string' || !['clear', 'strong'].includes(strength)) return null
       if (typeof sourceRef !== 'string' || !/^chat-message:[A-Za-z0-9._:-]{1,120}$/.test(sourceRef) || typeof thread !== 'string' || !thread || thread.length > 200) return null
       const list = load(), at = iso(now()), id = `ug-${sha(`${guidance}|${value ?? ''}`).slice(0, 12)}`
-      const existing = list.find(e => e.id === id)
-      if (existing) {
-        if (existing.sources.some(s => s.ref === sourceRef)) return clean(existing)
-        existing.seen += 1; existing.sources = [...existing.sources, { ref: sourceRef, thread, at }].slice(-GUIDANCE_LIMITS.sources)
-        if (strength === 'strong') existing.strength = 'strong'
+      const existingIdx = list.findIndex(e => e.id === id)
+      if (existingIdx >= 0 && list[existingIdx].sources.some(s => s.ref === sourceRef)) return clean(list[existingIdx])
+      const nextEntries = list.slice()
+      let updated
+      if (existingIdx >= 0) {
+        const existing = list[existingIdx]
+        updated = { ...existing, seen: existing.seen + 1, sources: [...existing.sources, { ref: sourceRef, thread, at }].slice(-GUIDANCE_LIMITS.sources), strength: strength === 'strong' ? 'strong' : existing.strength }
+        nextEntries[existingIdx] = updated
       } else {
-        list.push({ id, guidance, value: value ?? null, kind, strength, status: 'candidate', seen: 1, sources: [{ ref: sourceRef, thread, at }], createdAt: at, history: [{ status: 'candidate', at, by: 'decision_model' }] })
-        while (list.length > GUIDANCE_LIMITS.entries) list.shift()
+        updated = { id, guidance, value: value ?? null, kind, strength, status: 'candidate', seen: 1, sources: [{ ref: sourceRef, thread, at }], createdAt: at, history: [{ status: 'candidate', at, by: 'decision_model' }] }
+        nextEntries.push(updated)
+        while (nextEntries.length > GUIDANCE_LIMITS.entries) nextEntries.shift()
       }
-      try { save() } catch (error) { log(`user guidance not saved: ${error?.code ?? 'error'}`); return null }
-      return clean(list.find(e => e.id === id))
+      try { save(nextEntries) } catch (error) { log(`user guidance not saved: ${error?.code ?? 'error'}`); return null }
+      entries = nextEntries
+      return clean(updated)
     },
     list({ status = null } = {}) { return load().filter(e => !status || e.status === status).map(clean) },
     get(id) { const e = load().find(x => x.id === id); return e ? clean(e) : null },
     /** setStatus(id, status, by) -> { ok, entry? , reason? }: only the transitions above; `by` is 'user' for a person's action. */
     setStatus(id, status, by = 'user') {
       if (!isId(id) || !GUIDANCE_STATUSES.includes(status)) return { ok: false, reason: 'invalid' }
-      const e = load().find(x => x.id === id)
-      if (!e) return { ok: false, reason: 'not_found' }
+      const list = load()
+      const idx = list.findIndex(x => x.id === id)
+      if (idx < 0) return { ok: false, reason: 'not_found' }
+      const e = list[idx]
       if (!NEXT[e.status].includes(status)) return { ok: false, reason: 'transition_refused' }
-      e.status = status; e.history = [...e.history, { status, at: iso(now()), by: by === 'user' ? 'user' : 'host' }].slice(-GUIDANCE_LIMITS.history)
-      try { save() } catch (error) { log(`user guidance not saved: ${error?.code ?? 'error'}`); return { ok: false, reason: 'not_saved' } }
-      return { ok: true, entry: clean(e) }
+      const updated = { ...e, status, history: [...e.history, { status, at: iso(now()), by: by === 'user' ? 'user' : 'host' }].slice(-GUIDANCE_LIMITS.history) }
+      const nextEntries = list.slice()
+      nextEntries[idx] = updated
+      try { save(nextEntries) } catch (error) { log(`user guidance not saved: ${error?.code ?? 'error'}`); return { ok: false, reason: 'not_saved' } }
+      entries = nextEntries
+      return { ok: true, entry: clean(updated) }
     },
     /** appliedLines() -> the closed lines of the guidance the person applied (what every conversation tells the engine), one per kind of guidance. */
     // One line per kind of guidance: where the person applied two that disagree (shorter and fuller replies, two languages), the one applied last is the one in effect.

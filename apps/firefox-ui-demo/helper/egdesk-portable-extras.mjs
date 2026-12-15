@@ -177,6 +177,7 @@ export function validateExtrasManifest(manifest, include, damaged, limits = PORT
  * Rejects (whole import) unsafe names, credential-like content, wrong hashes or sizes.
  */
 export function parseExtraEntry(value, damaged, limits = PORTABLE_EXTRA_LIMITS) {
+  if (!value || typeof value !== 'object') return null
   if (value.kind === EXTRA_KIND.attachment) {
     const keys = ['kind', 'v', 'name', 'mime', 'bytes', 'sha256', 'data']
     if (!plain(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) damaged('INVALID_CONTENT')
@@ -184,7 +185,10 @@ export function parseExtraEntry(value, damaged, limits = PORTABLE_EXTRA_LIMITS) 
     if (secretReason(value.name)) unsafeEntry('SECRET_ENTRY')
     if (typeof value.mime !== 'string' || value.mime.length > MAX_MIME_CHARS || !MIME.test(value.mime)) damaged('INVALID_CONTENT')
     if (!Number.isSafeInteger(value.bytes) || value.bytes < 0 || value.bytes > limits.maxAttachmentBytes) unsafeEntry('ENTRY_TOO_LARGE')
-    if (typeof value.data !== 'string' || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.data)) damaged('INVALID_CONTENT')
+    if (typeof value.data !== 'string' || value.data.length > Math.ceil(limits.maxAttachmentBytes / 3) * 4 || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.data)) {
+      if (typeof value.data === 'string' && value.data.length > Math.ceil(limits.maxAttachmentBytes / 3) * 4) unsafeEntry('ENTRY_TOO_LARGE')
+      damaged('INVALID_CONTENT')
+    }
     const bytes = Buffer.from(value.data, 'base64')
     if (bytes.length !== value.bytes || typeof value.sha256 !== 'string' || sha256(bytes) !== value.sha256) unsafeEntry('HASH_MISMATCH')
     if (attachmentSecretReason(value.name, value.mime, bytes)) unsafeEntry('SECRET_ENTRY')
@@ -197,7 +201,7 @@ export function parseExtraEntry(value, damaged, limits = PORTABLE_EXTRA_LIMITS) 
     if (secretReason(value.name)) unsafeEntry('SECRET_ENTRY')
     if (typeof value.text !== 'string' || value.text.includes('\0') || !value.text.isWellFormed()) damaged('INVALID_CONTENT')
     if (value.sourceId !== null && (typeof value.sourceId !== 'string' || !SOURCE_ID.test(value.sourceId))) damaged('INVALID_CONTENT')
-    if (!Number.isSafeInteger(value.bytes) || value.bytes > limits.maxFileDraftBytes) unsafeEntry('ENTRY_TOO_LARGE')
+    if (!Number.isSafeInteger(value.bytes) || value.bytes < 0 || value.bytes > limits.maxFileDraftBytes) unsafeEntry('ENTRY_TOO_LARGE')
     const bytes = Buffer.from(value.text, 'utf8')
     if (bytes.length !== value.bytes || typeof value.sha256 !== 'string' || sha256(bytes) !== value.sha256) unsafeEntry('HASH_MISMATCH')
     if (secretReason(value.name, value.text)) unsafeEntry('SECRET_ENTRY')

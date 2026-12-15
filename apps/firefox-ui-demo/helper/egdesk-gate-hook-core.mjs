@@ -35,19 +35,33 @@ export function hookCommandText(input) {
 const deny = reason => ({ exitCode: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) })
 const silent = () => ({ exitCode: 0, stdout: '' })
 
+function isLoopbackGateHookUrl(raw) {
+  if (typeof raw !== 'string' || !raw) return false
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:') return false
+    if (!['127.0.0.1', '[::1]', 'localhost'].includes(parsed.hostname)) return false
+    if (parsed.username || parsed.password) return false
+    const port = Number(parsed.port)
+    return Number.isInteger(port) && port >= 1 && port <= 65535 && parsed.pathname.startsWith('/')
+  } catch {
+    return false
+  }
+}
+
 export async function runGateHook({ stdin, env = {}, fetchImpl = globalThis.fetch, home = env.HOME, timeoutMs = GATE_HOOK_TIMEOUT_MS }) {
   let input
   try { input = JSON.parse(stdin) } catch { return silent() }
   if (input?.hook_event_name !== 'PreToolUse' || input?.tool_name !== 'Bash') return silent()
   const url = env[GATE_HOOK_ENV.url], token = env[GATE_HOOK_ENV.token]
-  if (typeof url !== 'string' || !/^http:\/\/(?:127\.0\.0\.1|\[::1\]|localhost):\d+\//.test(url) || typeof token !== 'string' || token.length < 16) return silent()
+  if (!isLoopbackGateHookUrl(url) || typeof token !== 'string' || token.length < 16) return silent()
   const command = hookCommandText(input)
   const cwd = typeof input.cwd === 'string' ? input.cwd : null
   if (!command || !cwd) return silent()
   const floor = classifyCommand(command, { cwd, home }).floor
   let answer = null
   try {
-    const response = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    const response = await fetchImpl(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ session_id: input.session_id ?? null, turn_id: input.turn_id ?? null, cwd, command }), signal: AbortSignal.timeout(timeoutMs) })
     if (response.ok) answer = await response.json()
   } catch { answer = null }

@@ -163,10 +163,13 @@ export function codeOutcome(dto) {
 }
 const outcomeFor = (dto, branch) => { const o = branch === 'owner' ? dto.forOwner : dto.forRequester; return { branch, kind: o.kind, ...whereOf(o), forMember: o.forMember ?? null } }
 
+const POINTER_WHERE = Object.freeze({ left: 'to the left of', right: 'to the right of', above: 'above', below: 'below', none: 'away from', in_view: 'inside' })
+const POINTER_FAR = Object.freeze({ near: 'close by', far: 'some way off', very_far: 'far away', in_view: 'in view' })
+
 /** The instruction for the subjective model's pointer message (L3's writer path). Closed labels in, the person's language out; never fixed copy. */
 export function pointerWriterPrompt(fact) {
-  const where = { left: 'to the left of', right: 'to the right of', above: 'above', below: 'below', none: 'away from', in_view: 'inside' }[fact?.pointerWhere] ?? 'away from'
-  const far = { near: 'close by', far: 'some way off', very_far: 'far away', in_view: 'in view' }[fact?.pointerDistance] ?? 'some way off'
+  const where = Object.hasOwn(POINTER_WHERE, fact?.pointerWhere) ? POINTER_WHERE[fact.pointerWhere] : 'away from'
+  const far = Object.hasOwn(POINTER_FAR, fact?.pointerDistance) ? POINTER_FAR[fact.pointerDistance] : 'some way off'
   const needs = fact?.pointerNeeds === 'owner_action' ? 'It needs their decision before the work can continue.' : 'It is ready for them to look at.'
   return ['Write ONE short chat message (one or two sentences, at most 280 characters) to the person, in the language they wrote in.',
     `Tell them the result is ${where} what they are looking at on the desk (${far}), in the work area. ${needs}`,

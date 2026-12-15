@@ -98,4 +98,4 @@ export const stagesOf = (marks, run) => (marks.get(run) ?? []).map(row => ({ ...
  * or 'hud-routing-on' while EGDESK_HUD_ROUTING says so (set by the person or by the bundle), none otherwise. The window's own pref egdesk.hudRouting still wins when the person set it.
  */
 export const HUD_ROUTING_CAPABILITIES = Object.freeze({ advisory: 'hud-routing-advisory', on: 'hud-routing-on' })
-export const hudRoutingCapability = env => HUD_ROUTING_CAPABILITIES[env?.EGDESK_HUD_ROUTING] ?? null
+export const hudRoutingCapability = env => (Object.hasOwn(HUD_ROUTING_CAPABILITIES, env?.EGDESK_HUD_ROUTING) ? HUD_ROUTING_CAPABILITIES[env.EGDESK_HUD_ROUTING] : null)

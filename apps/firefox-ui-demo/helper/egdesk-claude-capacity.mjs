@@ -51,7 +51,7 @@ const nonempty = value => Array.isArray(value) ? value.length > 0 : Boolean(plai
 
 /** Where Claude Code reads managed (administrator) policy on this platform. */
 export function claudeManagedPolicyPaths(platform = process.platform) {
-  const dir = MANAGED_DIRS[platform] || MANAGED_DIRS.other
+  const dir = Object.hasOwn(MANAGED_DIRS, platform) ? MANAGED_DIRS[platform] : MANAGED_DIRS.other
   const join = platform === 'win32' ? path.win32.join : path.posix.join
   return {
     settings: join(dir, 'managed-settings.json'),

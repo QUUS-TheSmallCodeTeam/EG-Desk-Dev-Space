@@ -275,6 +275,7 @@ export function createEGDeskEncryptedEnvelope({ sodium }) {
       try { header = JSON.parse(headerBytes.toString('utf8')) } catch { fail('ENVELOPE_HEADER', 'Envelope header is invalid') }
       exactKeys(header, ['version', 'kdf', 'opslimit', 'memlimit', 'salt', 'streamHeader', 'chunkSize'])
       if (header.version !== 1 || header.kdf !== 'argon2id13' || header.chunkSize !== CHUNK || !Number.isInteger(header.opslimit) || header.opslimit < 3 || header.opslimit > 6 || !Number.isInteger(header.memlimit) || header.memlimit < 64 * 1024 * 1024 || header.memlimit > 256 * 1024 * 1024) fail('ENVELOPE_POLICY', 'Unsupported or excessive KDF parameters')
+      if (typeof header.salt !== 'string' || typeof header.streamHeader !== 'string') fail('ENVELOPE_HEADER', 'Envelope salt or stream header must be base64 strings')
       const salt = Buffer.from(header.salt, 'base64')
       const streamHeader = Buffer.from(header.streamHeader, 'base64')
       if (salt.length !== sodium.crypto_pwhash_SALTBYTES || streamHeader.length !== sodium.crypto_secretstream_xchacha20poly1305_HEADERBYTES) fail('ENVELOPE_HEADER', 'Envelope salt or stream header has invalid length')

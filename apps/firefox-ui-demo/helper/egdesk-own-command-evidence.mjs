@@ -15,7 +15,7 @@ export function ownCommandEntry(record) {
     health: record?.health?.health ?? null, healthReasons: Array.isArray(record?.health?.reasons) ? record.health.reasons.slice(0, 6) : [],
     summary: summary ? Object.freeze({ runner: summary.runner ?? null, passed: summary.passed, failed: summary.failed, total: Number.isSafeInteger(summary.total) ? summary.total : null, line: oneLine(summary.line, OWN_COMMAND_LIMITS.lineChars) }) : null,
     worktree: record?.worktree ? Object.freeze({ state: record.worktree.state, conflicts: Number.isSafeInteger(record.worktree.conflicts) ? record.worktree.conflicts : null, files: Object.freeze((Array.isArray(record.worktree.files) ? record.worktree.files : []).filter(p => typeof p === 'string' && p.length <= 200).slice(0, 10)) }) : null,
-    vcs: typeof record?.command === 'string' && /^\s*(?:\S+=\S+\s+)*git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:merge|rebase|pull|cherry-pick|revert|stash\s+pop|checkout|switch)\b/.test(record.command),
+    vcs: typeof record?.command === 'string' && /^\s*(?:[^\s=]+=\S+\s+)*git\s+(?:-[A-Za-z]\s+\S+\s+)*(?:merge|rebase|pull|cherry-pick|revert|stash\s+pop|checkout|switch)\b/.test(record.command),
   })
 }
 
