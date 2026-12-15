@@ -19,10 +19,27 @@ export const ownToolsShadow = env => env?.[OWN_TOOLS_FLAG] === 'shadow'
 
 /** The empty folder Codex runs in: <dataDir>/engine-folders/empty, owner-only. Null when it cannot be made or is not empty. */
 export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) return null
-  const folder = path.join(dataDir, 'engine-folders', 'empty')
+  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || dataDir.includes('\0')) return null
+  const parent = path.join(dataDir, 'engine-folders')
+  const folder = path.join(parent, 'empty')
+  const checkExistingDir = target => {
+    if (typeof fsImpl.lstatSync !== 'function') return true
+    try {
+      const st = fsImpl.lstatSync(target)
+      return !st.isSymbolicLink() && st.isDirectory()
+    } catch (error) {
+      return error?.code === 'ENOENT'
+    }
+  }
   try {
+    if (!checkExistingDir(parent) || !checkExistingDir(folder)) return null
     fsImpl.mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (typeof fsImpl.lstatSync === 'function') {
+      const parentStat = fsImpl.lstatSync(parent)
+      const folderStat = fsImpl.lstatSync(folder)
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || folderStat.isSymbolicLink() || !folderStat.isDirectory()) return null
+      if ((folderStat.mode & 0o077) !== 0 && typeof fsImpl.chmodSync === 'function') fsImpl.chmodSync(folder, 0o700)
+    }
     return fsImpl.readdirSync(folder).length === 0 ? folder : null
   } catch { return null }
 }
@@ -30,7 +47,7 @@ export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
 /** Kill a command's whole process group (it was spawned detached, so its pid is the group id); the child alone as a fallback. */
 export function processGroupKill(kill = (pid, signal) => process.kill(pid, signal)) {
   return (child, signal) => {
-    if (Number.isSafeInteger(child?.pid) && child.pid > 0) { try { kill(-child.pid, signal); return } catch { /* the group is gone or not ours */ } }
+    if (Number.isSafeInteger(child?.pid) && child.pid > 1) { try { kill(-child.pid, signal); return } catch { /* the group is gone or not ours */ } }
     try { child?.kill?.(signal) } catch { /* already gone */ }
   }
 }
@@ -43,6 +60,7 @@ export function processGroupKill(kill = (pid, signal) => process.kill(pid, signa
 // c21: `git status --porcelain=v1` in the run folder, for the worktree condition (structured; null outside a repository or on any error).
 export function gitPorcelain(execFile = nodeExecFile) {
   return cwd => new Promise(resolve => {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.includes('\0')) return resolve(null)
     try {
       execFile('git', ['status', '--porcelain=v1', '--untracked-files=normal'], { cwd, timeout: 1500, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } },
         (error, stdout) => resolve(error ? null : String(stdout)))
@@ -68,7 +86,7 @@ export function createOwnToolsWiring({ env = process.env, dataDir, spawn, getCha
   const ask = async (run, request) => {
     const chat = getChat(), setup = chat?.decisionContext
     if (!setup?.client || setup.configured?.() !== true || !['advisory', 'on'].includes(setup.mode?.())) return null
-    if (chat.decisionEgressFor(run).allows('command_output') !== true) return null
+    if (chat.decisionEgressFor?.(run)?.allows?.('command_output') !== true) return null
     return setup.client.decide({ ...request, timeoutMs: 1500 })
   }
   const executor = createCommandExecutorProvider({ mode: () => 'on', ledger, workspaceOf, runner, outputFor, ask, gitStatus,

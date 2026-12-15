@@ -32,14 +32,14 @@ export const registeredOpenItemProviders = () => [...providers.values()]
 /** buildRegistry(sources, key) -> [{ id: 'oi1'.., provider, itemId, kind, state, summary, options }]. Code only. sources: provider objects (the built-ins first, then the registered ones). */
 export function buildRegistry(sources, key) {
   const out = []
-  for (const source of sources) {
+  for (const source of Array.isArray(sources) ? sources : []) {
     let rows = []
     try { rows = source.items(source.builtin === true ? key : (key?.clientThreadId ?? key?.cid ?? key)) } catch { rows = [] } // a registered provider (L8's browser) takes the conversation key as a string; the built-ins take { cid, clientThreadId }
     for (const row of Array.isArray(rows) ? rows : []) {
       if (out.length >= OPEN_ITEM_LIMITS.items) return out
       const kind = OPEN_ITEM_KINDS.includes(row?.kind) ? row.kind : null
       const summary = compactText(row?.summary, OPEN_ITEM_LIMITS.summaryChars)
-      if (!kind || !summary || typeof row.id !== 'string') continue
+      if (!kind || !summary || typeof row.id !== 'string' || !row.id.trim()) continue
       out.push({ id: `oi${out.length + 1}`, provider: source.id, itemId: row.id, kind, state: typeof row.state === 'string' ? row.state : 'open', summary, options: Array.isArray(row.options) ? row.options : [], source })
     }
   }
@@ -59,30 +59,43 @@ export function referentQuestions(items, message) {
  * their answers come back in `answers` for provider.read.
  */
 export async function resolveOpenItem({ message, items = [], client, askedAt = null, signal, timeoutMs = OPEN_ITEM_LIMITS.timeoutMs, bars = OPEN_ITEM_BARS, extraQuestions = [] } = {}) {
-  const text = typeof message === 'string' ? message.trim() : ''
-  if (!items.length) return { status: 'none', reason: 'no_items', calls: 0 }
+  const list = Array.isArray(items) ? items : []
+  const text = typeof message === 'string' ? message.normalize('NFC').trim() : ''
+  if (!list.length) return { status: 'none', reason: 'no_items', calls: 0 }
   if (!text || text.length > OPEN_ITEM_LIMITS.messageChars) return { status: 'none', reason: 'message_unsuited', calls: 0 }
-  const questions = [...referentQuestions(items, text), ...extraQuestions]
+  if (!client || typeof client.decide !== 'function') return { status: 'none', reason: 'unreachable', calls: 0 }
+  if (signal?.aborted) return { status: 'none', reason: 'aborted', calls: 0 }
+  const validBar = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : fallback)
+  const refBar = validBar(bars?.ref, OPEN_ITEM_BARS.ref)
+  const unsureBar = validBar(bars?.unsure, OPEN_ITEM_BARS.unsure)
+  const questions = [...referentQuestions(list, text), ...(Array.isArray(extraQuestions) ? extraQuestions : [])]
   let reply
   try { reply = await client.decide({ input: [{ role: 'developer', content: OPEN_ITEM_RULES }, { role: 'user', content: `${clockLine(askedAt)}\nMessage:\n${text}` }], questions, timeoutMs, signal }) }
   catch (error) { return { status: 'none', reason: error?.code ?? 'unreachable', calls: 1 } }
-  const rows = items.map((item, i) => ({ item, p: ternary(reply?.answers?.[`oi_ref_${i + 1}`]).p }))
+  const answers = reply?.answers && typeof reply.answers === 'object' ? reply.answers : null
+  const rows = list.map((item, i) => {
+    const k = `oi_ref_${i + 1}`
+    const p = answers && Object.hasOwn(answers, k) ? ternary(answers[k]).p : null
+    return { item, p: p !== null && p >= 0 && p <= 1 ? p : null }
+  })
   if (rows.some(row => row.p === null)) return { status: 'none', reason: 'unanswered', calls: 1 }
-  const yes = rows.filter(row => row.p >= bars.ref)
+  const yes = rows.filter(row => row.p >= refBar)
   // c43 (L8): the providers' own answers (their option predicates, asked in this same request) are returned with a none that was decided on a read reply, so a provider can read its options when the
   // referent had nothing to arbitrate (a sole open item); nothing about the decision itself changes
-  if (yes.length > 1) return { status: 'none', reason: 'several_items', calls: 1, answers: reply.answers ?? {} }
-  if (yes.length === 0) return { status: 'none', reason: 'no_item_referred', calls: 1, p: Math.max(...rows.map(r => r.p)), answers: reply.answers ?? {} }
-  if (rows.some(row => row !== yes[0] && row.p >= bars.unsure)) return { status: 'none', reason: 'several_items', calls: 1, answers: reply.answers ?? {} }
-  return { status: 'settled', item: yes[0].item, p: yes[0].p, calls: 1, answers: reply.answers ?? {}, usage: reply.usage ?? null }
+  if (yes.length > 1) return { status: 'none', reason: 'several_items', calls: 1, answers: answers ?? {} }
+  if (yes.length === 0) return { status: 'none', reason: 'no_item_referred', calls: 1, p: Math.max(...rows.map(r => r.p)), answers: answers ?? {} }
+  if (rows.some(row => row !== yes[0] && row.p >= unsureBar)) return { status: 'none', reason: 'several_items', calls: 1, answers: answers ?? {} }
+  return { status: 'settled', item: yes[0].item, p: yes[0].p, calls: 1, answers: answers ?? {}, usage: reply.usage ?? null }
 }
 
 /** The engine's context block: closed words, model-facing only. `states`: id -> word (approved, not_approved, unclear, confirmed, handled, still_open). */
 export function openItemsContext(items, verdict, states = {}) {
-  if (!items.length) return null
-  const lines = items.map(item => `- ${item.id} ${item.kind}: ${verdict?.status === 'settled' && verdict.item.id === item.id ? `settled by this message, state=${states[item.id] ?? 'settled'}` : 'still open'}`)
+  if (!Array.isArray(items) || !items.length) return null
+  const settledId = verdict?.status === 'settled' && typeof verdict.item?.id === 'string' ? verdict.item.id : null
+  const stateMap = states && typeof states === 'object' ? states : null
+  const lines = items.map(item => `- ${item.id} ${item.kind}: ${settledId && settledId === item.id ? `settled by this message, state=${(stateMap && Object.hasOwn(stateMap, item.id) ? stateMap[item.id] : null) ?? 'settled'}` : 'still open'}`)
   return ['[open items] EG-Desk read this message against what the conversation was waiting on, before this turn.', ...lines,
-    verdict?.status === 'settled' ? `This message settles ${verdict.item.id} only; talk from that state.` : 'This message settles none of them; they stay open.'].join('\n')
+    settledId ? `This message settles ${settledId} only; talk from that state.` : 'This message settles none of them; they stay open.'].join('\n')
 }
 
 export const OPEN_ITEMS_KEY = 'egdesk_open_items'

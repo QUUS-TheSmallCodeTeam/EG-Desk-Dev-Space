@@ -37,6 +37,7 @@ const positive = value => Number.isSafeInteger(value) && value > 0
  * release() is idempotent; a lease released twice frees one slot only.
  */
 export function createClaudeProcessBudget(options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid Claude process budget options')
   const limits = { ...CLAUDE_PROCESS_BUDGET_DEFAULTS }
   for (const key of Object.keys(limits)) if (options[key] !== undefined) {
     if (!positive(options[key])) throw new TypeError(`Invalid Claude process budget: ${key}`)
@@ -75,13 +76,26 @@ export function createClaudeProcessBudget(options = {}) {
  * Image/audio blocks: CLAUDE_IMAGE_TOKEN_BOUND each (their base64 is not text).
  */
 export function claudeToolResultBound(result) {
-  const content = Array.isArray(result?.content) ? result.content : []
-  let bound = Buffer.byteLength(JSON.stringify({ ...result, content: [] }), 'utf8')
-  for (const block of content) {
-    if (block?.type === 'image' || block?.type === 'audio') bound += CLAUDE_IMAGE_TOKEN_BOUND + 64
-    else bound += Buffer.byteLength(JSON.stringify(block ?? null), 'utf8')
+  try {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      return Buffer.byteLength(JSON.stringify(result ?? null) ?? 'null', 'utf8')
+    }
+    if (!Array.isArray(result.content)) {
+      return Buffer.byteLength(JSON.stringify(result) ?? 'null', 'utf8')
+    }
+    let bound = Buffer.byteLength(JSON.stringify({ ...result, content: [] }) ?? 'null', 'utf8')
+    for (const block of result.content) {
+      if (block && typeof block === 'object' && !Array.isArray(block) && (block.type === 'image' || block.type === 'audio')) {
+        const meta = typeof block.data === 'string' ? { ...block, data: '' } : block
+        bound += CLAUDE_IMAGE_TOKEN_BOUND + Buffer.byteLength(JSON.stringify(meta) ?? 'null', 'utf8')
+      } else {
+        bound += Buffer.byteLength(JSON.stringify(block ?? null) ?? 'null', 'utf8')
+      }
+    }
+    return bound
+  } catch {
+    return Infinity
   }
-  return bound
 }
 
 /** extraEnv for a parent `claude` (the value is EG-Desk's, never inherited). */

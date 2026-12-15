@@ -34,8 +34,9 @@ export function showCards(cards) {
 
 /** The request's input: the cards by number (kind, own chat card or not, focused or not) and the person's message. Never a card name. */
 export function showInput({ message, cards } = {}) {
-  const lines = cards.map((card, i) => `${i + 1}. kind: ${card.kind}; ${card.self ? "this conversation's own chat card" : 'another card'}; ${card.focused ? 'focused now' : 'not focused'}`).join('\n')
-  return `Cards:\n${lines}\n\nMessage:\n${String(message).trim()}`
+  const list = Array.isArray(cards) ? cards : []
+  const lines = list.map((card, i) => `${i + 1}. kind: ${card.kind}; ${card.self ? "this conversation's own chat card" : 'another card'}; ${card.focused ? 'focused now' : 'not focused'}`).join('\n')
+  return `Cards:\n${lines}\n\nMessage:\n${String(message ?? '').normalize('NFC').trim()}`
 }
 
 const questionFor = cards => choiceQuestion('show_card_pick', SHOW_QUESTION, [
@@ -50,7 +51,7 @@ const questionFor = cards => choiceQuestion('show_card_pick', SHOW_QUESTION, [
 export async function askShowCard({ message, cards: givenCards, client, thresholds: overrides, timeoutMs, signal } = {}) {
   if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
   if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
-  const text = typeof message === 'string' ? message.trim() : ''
+  const text = typeof message === 'string' ? message.normalize('NFC').trim() : ''
   const cards = showCards(givenCards)
   if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
   if (!cards.length) return { status: 'none', reason: 'no_cards' }
@@ -61,7 +62,7 @@ export async function askShowCard({ message, cards: givenCards, client, threshol
   const read = readChoice(result?.answers, 'show_card_pick', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.show_card', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
-  const pick = /^card_(\d{1,2})$/.exec(String(read.value))
+  const pick = /^card_([1-9]\d?)$/.exec(String(read.value))
   const card = pick ? cards[Number(pick[1]) - 1] : null
   if (!card) return { status: 'none', receipt }
   if (cardDescriptorAmbiguous(cards, card)) return { status: 'none', reason: 'card_ambiguous', receipt }
@@ -71,26 +72,38 @@ export async function askShowCard({ message, cards: givenCards, client, threshol
 /** Once per turn: the first answer is applied by the screen, a repeat only says the same without applying. Nothing is stored. */
 export function createShowByTalk({ enabled = () => false, client, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
+  const inFlight = new Map()
   const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
   return {
     async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
-      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId.trim() && body.turn.runId.length <= 300 && !body.turn.runId.includes('\0') ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
-      const key = `${room}/${runId}`
+      const key = `${room}\0${runId}`
       if (seen.has(key)) return { ...seen.get(key), apply: false }
-      keep(key, { status: 'none' }) // a second request of the same turn never asks again, whatever the first one answers
-      const result = await askShowCard({ message: body.message, cards: body.cards, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs, signal })
-      const { receipt, ...pub } = result
-      if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (pub.status !== 'show') {
-        if (pub.status === 'fallback' || pub.status === 'uncertain') seen.delete(key)
-        return { status: 'none' }
+      if (inFlight.has(key)) return { ...(await inFlight.get(key)), apply: false }
+      let settle
+      const pending = new Promise(resolve => { settle = resolve })
+      inFlight.set(key, pending)
+      let decided = { status: 'none' }
+      try {
+        let resolvedThresholds
+        try { resolvedThresholds = typeof thresholds === 'function' ? thresholds() : thresholds } catch { resolvedThresholds = undefined }
+        const result = await askShowCard({ message: body.message, cards: body.cards, client, thresholds: resolvedThresholds, timeoutMs, signal })
+        const { receipt, ...pub } = result
+        if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
+        if (pub.status !== 'show') {
+          if (pub.status !== 'fallback' && pub.status !== 'uncertain') keep(key, decided)
+          return decided
+        }
+        decided = { status: 'show', cardId: pub.cardId }
+        keep(key, decided)
+        return { ...decided, apply: true }
+      } finally {
+        inFlight.delete(key)
+        settle(decided)
       }
-      const out = { status: 'show', cardId: pub.cardId }
-      keep(key, out)
-      return { ...out, apply: true }
     },
   }
 }
