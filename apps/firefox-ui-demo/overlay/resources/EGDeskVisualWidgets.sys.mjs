@@ -526,7 +526,7 @@ function nodeBoxStyle(tone) {
   if (tone === 'bad') {
     return { fill: 'var(--egd-danger-bg)', stroke: 'var(--egd-danger-ink, var(--egd-danger))', strokeWidth: '2.5px' };
   }
-  return { fill: 'var(--egdv-well)', stroke: 'var(--egd-on-surface-variant)', strokeWidth: '2.5px' };
+  return { fill: 'var(--egdv-well, var(--egd-surface))', stroke: 'var(--egd-on-surface-variant)', strokeWidth: '2.5px' };
 }
 
 /**
@@ -963,9 +963,9 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       const padT = 18;
       const plotW = 298;
       const plotH = 172;
-      svg.appendChild(svgEl(doc, 'rect', { x: padL, y: padT, width: plotW, height: plotH, rx: 8, class: 'egd-widget-quad-bg' }, null, { fill: 'var(--egdv-well)', stroke: 'var(--egdv-edge)', strokeWidth: '1px' }));
-      svg.appendChild(svgEl(doc, 'line', { x1: padL + plotW / 2, y1: padT, x2: padL + plotW / 2, y2: padT + plotH, class: 'egd-widget-quad-axis' }, null, { stroke: 'var(--egdv-edge)', strokeDasharray: '4 4' }));
-      svg.appendChild(svgEl(doc, 'line', { x1: padL, y1: padT + plotH / 2, x2: padL + plotW, y2: padT + plotH / 2, class: 'egd-widget-quad-axis' }, null, { stroke: 'var(--egdv-edge)', strokeDasharray: '4 4' }));
+      svg.appendChild(svgEl(doc, 'rect', { x: padL, y: padT, width: plotW, height: plotH, rx: 8, class: 'egd-widget-quad-bg' }, null, { fill: 'var(--egdv-well, var(--egd-surface))', stroke: 'var(--egdv-edge, var(--egd-outline))', strokeWidth: '1px' }));
+      svg.appendChild(svgEl(doc, 'line', { x1: padL + plotW / 2, y1: padT, x2: padL + plotW / 2, y2: padT + plotH, class: 'egd-widget-quad-axis' }, null, { stroke: 'var(--egdv-edge, var(--egd-outline))', strokeDasharray: '4 4' }));
+      svg.appendChild(svgEl(doc, 'line', { x1: padL, y1: padT + plotH / 2, x2: padL + plotW, y2: padT + plotH / 2, class: 'egd-widget-quad-axis' }, null, { stroke: 'var(--egdv-edge, var(--egd-outline))', strokeDasharray: '4 4' }));
 
       const cornerCoords = [
         [padL + 8, padT + 14],
