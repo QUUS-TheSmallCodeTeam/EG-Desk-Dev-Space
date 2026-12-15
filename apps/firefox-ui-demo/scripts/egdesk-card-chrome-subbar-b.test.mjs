@@ -734,3 +734,25 @@ test('P7CHROME-B-4. CSS V9 CHROMESUBBARB block & wiring invariants', () => {
   assert.equal(hasContrastPair, true, 'includes high-contrast / forced-colors media pair');
   assert.match(surfaceJs, /isCardChromeSubbar\?\.\(\) === true\) state\.cardChromeLayer\?\.scheduleSync\?\.\(\)/);
 });
+
+// Main 16:15 (lane radiuspill): DECVIS2 found var(--egd-radius-pill) defined nowhere, so border-radius
+// computed to 0 in the SUBBAR on-path (default off). These blocks must use --egd-* tokens only (see -4),
+// and the --egd-* scale has no pill step, so the pill value 999px (same as --egdv-radius-pill and the
+// W14 fix in egdesk-a11y-med-fixes.test.mjs) is written directly; no new token name is introduced.
+test('P7CHROME-B-5. CHROMESUBBAR / CHROMESUBBARB blocks use only defined radius tokens', () => {
+  assert.doesNotMatch(surfaceCss, /--egd-radius-pill\s*:/, '--egd-radius-pill has no definition anywhere');
+  for (const name of ['CHROMESUBBAR', 'CHROMESUBBARB']) {
+    const begin = `/* EGD-DESIGN-V9-${name}-BEGIN */`;
+    const end = `/* EGD-DESIGN-V9-${name}-END */`;
+    const i = surfaceCss.indexOf(begin);
+    const j = surfaceCss.indexOf(end);
+    assert.ok(i > 0 && j > i, `${name} block markers`);
+    const block = surfaceCss.slice(i, j);
+    assert.doesNotMatch(block, /var\(--egd-radius-pill\)/, `${name} does not use the undefined --egd-radius-pill token`);
+    assert.equal((block.match(/border-radius: 999px;/g) || []).length, 2, `${name}: the two pill rules use 999px`);
+    const tokens = new Set([...block.matchAll(/var\((--[a-z0-9-]*radius[a-z0-9-]*)\s*\)/g)].map((m) => m[1]));
+    for (const token of tokens) {
+      assert.ok(new RegExp(`${token.replace(/-/g, '\\-')}\\s*:`).test(surfaceCss), `${name}: radius token ${token} is defined`);
+    }
+  }
+});

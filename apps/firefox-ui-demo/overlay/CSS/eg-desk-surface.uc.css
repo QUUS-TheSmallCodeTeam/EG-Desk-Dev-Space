@@ -40825,7 +40825,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
   padding: 1px 7px;
   border: 1px solid transparent;
-  border-radius: var(--egd-radius-pill);
+  border-radius: 999px;
   background: var(--egd-note);
   color: var(--egd-on-surface-variant);
   font-family: var(--egd-font);
@@ -40851,7 +40851,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
   padding: 1px 6px;
   border: 1px solid transparent;
-  border-radius: var(--egd-radius-pill);
+  border-radius: 999px;
   background: transparent;
   color: var(--egd-on-surface);
   font-family: var(--egd-font);
@@ -41373,7 +41373,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 2px;
   padding: 1px;
   border: 1px solid var(--egd-outline-variant);
-  border-radius: var(--egd-radius-pill);
+  border-radius: 999px;
   background: var(--egd-surface-elevated);
   pointer-events: none;
   clip-path: inset(50%);
@@ -41390,7 +41390,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   min-height: 18px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--egd-radius-pill);
+  border-radius: 999px;
   background: transparent;
   color: var(--egd-on-surface-variant);
   display: inline-flex;
