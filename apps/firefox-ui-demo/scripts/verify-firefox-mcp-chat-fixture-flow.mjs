@@ -3,14 +3,38 @@
 // Main owns both fixture-server and Firefox startup/shutdown.
 import { createHmac, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { assertFreshAccountRoom, assertOrdinarySend, assertPlainRenderedMessage, assertQaFixtureArtifact } from './egdesk-chat-qa-contract.sys.mjs';
 import { assertQaFixtureManifest } from './egdesk-chat-qa-profile.mjs';
+import { qaBridgeConfig } from './egdesk-qa-fixture-isolation.mjs';
 import { attributeSelector, chatIdentity, chrome, loopbackJson, newQaThread, openChat,
   replaceComposerText, replaceFieldText, runUiFlow, sendFromComposer, visible, waitUntil } from './egdesk-qa-ui-flow.mjs';
 
-const token = process.env.EGDESK_QA_FIXTURE_TOKEN || '';
-if (process.env.EGDESK_QA_FIXTURE_TRANSPORT !== '1' || token.length < 16) {
-  throw new Error('Rendered fixture test requires explicit fixture transport opt-in and its token');
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
+
+export function assertChatFixtureEnvironment(env = process.env) {
+  if (!env || typeof env !== 'object') {
+    throw new Error('Rendered fixture test requires a valid environment object');
+  }
+  const token = env.EGDESK_QA_FIXTURE_TOKEN || '';
+  if (env.EGDESK_QA_FIXTURE_TRANSPORT !== '1' || typeof token !== 'string' || token.length < 16) {
+    throw new Error('Rendered fixture test requires explicit fixture transport opt-in and its token');
+  }
+  if (env.EGDESK_QA_REAL_TURN === '1') {
+    throw new Error('Rendered fixture test forbids EGDESK_QA_REAL_TURN=1');
+  }
+  const bridge = qaBridgeConfig(env);
+  if (!bridge.fixture || RESERVED_LIVE_PORTS.has(bridge.port)) {
+    throw new Error(`Rendered fixture port ${bridge.port} is reserved or not isolated`);
+  }
+  if (env.EGDESK_MARIONETTE_PORT != null && env.EGDESK_MARIONETTE_PORT !== '') {
+    const mp = String(env.EGDESK_MARIONETTE_PORT);
+    if (!/^[1-9][0-9]{0,4}$/.test(mp) || Number(mp) > 65535 || RESERVED_LIVE_PORTS.has(Number(mp))) {
+      throw new Error(`Rendered fixture Marionette port ${mp} is reserved or invalid`);
+    }
+  }
+  return { token, bridge };
 }
 
 async function canvasState(harness) {
@@ -27,6 +51,7 @@ function createChatNavigationReadiness(expectedThreadId = null) {
       target.inside === true && target.clipped === false && rect &&
       [rect.left, rect.top, rect.right, rect.bottom, camera?.x, camera?.y, camera?.zoom,
         camera?.targetX, camera?.targetY, camera?.targetZoom].every(Number.isFinite) &&
+      rect.right > rect.left && rect.bottom > rect.top && camera.zoom > 0 && camera.targetZoom > 0 &&
       Math.abs(camera.x - camera.targetX) < 0.25 && Math.abs(camera.y - camera.targetY) < 0.25 &&
       Math.abs(camera.zoom - camera.targetZoom) < 0.0001;
     if (!ready) { prior = null; samples = 0; return false; }
@@ -191,7 +216,7 @@ function createArtifactClickReadiness() {
     const ready = observed?.matchCount === 1 && observed.artifactId && observed.visible === true && observed.disabled === false
       && observed.hittable === true && validBox(rect) && Number.isFinite(observed.scrollTop)
       && contained(log) && contained(view) && Array.isArray(clips)
-      && clips.every(clip => contained(clip.rect, clip.x, clip.y));
+      && clips.every(clip => !!clip && contained(clip.rect, clip.x, clip.y));
     if (!ready) { anchor = null; consecutive = 0; return false; }
     const identity = JSON.stringify([observed.artifactId, observed.runId, observed.answerId]);
     const geometry = [rect.left, rect.top, rect.right, rect.bottom, log.left, log.top, log.right, log.bottom, observed.scrollTop,
@@ -409,17 +434,19 @@ async function subAgentView(harness, activityIds) {
   }, activityIds);
 }
 
-await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, capture, result, defer }) => {
+export async function runChatFixtureFlow(env = process.env) {
+  const { token } = assertChatFixtureEnvironment(env);
+  await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, capture, result, defer }) => {
   result.providerTurn = 'fixture-only';
   assertQaFixtureManifest(harness.profile);
   const fixtureState = async () => {
-    const state = await loopbackJson('/__qa/state', { token });
+    const state = await loopbackJson('/__qa/state', { token, env });
     if (state.fixture !== true || state.profile !== harness.profile) throw new Error('Fixture server is not bound to this Firefox test profile');
     return state;
   };
   const control = async (route, body) => {
     await fixtureState();
-    return loopbackJson(route, { method: 'POST', token, body });
+    return loopbackJson(route, { method: 'POST', token, env, body });
   };
   await waitUntil(fixtureState, (state) => state.clients > 0);
   const initialFixture = await fixtureState();
@@ -466,7 +493,7 @@ await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, captur
   check('ordinary UI send carries explicit profileEnabled false', sendA.profileEnabled === false);
   check('native UI submits exactly once with reflected request/thread correlation IDs', fixture.observed.sends.length === 1 && !!sendA.requestId && sendA.clientThreadId === threadA.wireClientThreadId);
   const early = fixture.observed.events.find((event) => event.runId === completeRun.runId && event.event === 'run.started');
-  check('SSE was emitted while a subscriber existed and before POST completed', initialFixture.clients > 0 && early.ts < sendA.respondedAt);
+  check('SSE was emitted while a subscriber existed and before POST completed', Number.isSafeInteger(initialFixture.clients) && initialFixture.clients > 0 && Number.isFinite(early?.ts) && Number.isFinite(sendA?.respondedAt) && early.ts < sendA.respondedAt);
   await visible(harness, '[data-testid="chat-stop"]');
   check('streaming text reaches rendered assistant bubble', (await messages(harness)).some((message) => message.role === 'assistant' && message.text.includes('Fixture reply begins.')));
   await control('/__qa/delta', { runId: completeRun.runId, delta: 'QA-LIVE-INCREMENT\n' });
@@ -511,7 +538,7 @@ await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, captur
   const hydrated = await messages(harness);
   const userRows = hydrated.filter((row) => row.role === 'user' && row.rawText === completePrompt);
   check('native user plus local optimistic user hydrate into one rendered user message', userRows.length === 1);
-  check('user bubble remains right aligned', Math.abs(userRows[0].rowRight - userRows[0].bubbleRight) <= 2);
+  check('user bubble remains right aligned', Number.isFinite(userRows[0]?.rowRight) && Number.isFinite(userRows[0]?.bubbleRight) && Math.abs(userRows[0].rowRight - userRows[0].bubbleRight) <= 2);
   check('event replay does not duplicate the assistant item or streamed text',
     hydrated.filter((row) => row.role === 'assistant').length === 1 &&
     hydrated.find((row) => row.role === 'assistant').text.split('Fixture reply begins.').length === 2);
@@ -720,7 +747,7 @@ await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, captur
   const sentTrace = await privateAnswerTrace(harness, privateAnswer);
   check('submitted private answer is cleared from fields, state, attributes, text and storage',
     !sentTrace.state && !sentTrace.attributes && !sentTrace.text && !sentTrace.storage && sentTrace.fields.length === 0);
-  const questionSnapshot = await loopbackJson(`/chat/state?conversationId=${encodeURIComponent(questionRun.conversationId)}`);
+  const questionSnapshot = await loopbackJson(`/chat/state?conversationId=${encodeURIComponent(questionRun.conversationId)}`, { env });
   check('fixture records and snapshots never contain the private answer',
     !JSON.stringify(await fixtureState()).includes(privateAnswer) && !JSON.stringify(questionSnapshot).includes(privateAnswer));
   await capture('fixture-user-input-reply-sent');
@@ -800,7 +827,7 @@ await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, captur
   await sendFromComposer(harness, `EGDESK_QA_LOST ${nonce}`);
   const lost = await waitUntil(() => harness.inspect('[data-testid="chat-run-status"]'), (nodes) => nodes[0]?.dataset.status === 'failed');
   const identity = await chatIdentity(harness);
-  const terminal = await loopbackJson(`/chat/state?conversationId=${encodeURIComponent(identity.conversationId)}`);
+  const terminal = await loopbackJson(`/chat/state?conversationId=${encodeURIComponent(identity.conversationId)}`, { env });
   check('runtime loss is offline/failed with RUNTIME_LOST and never a confirmed stop',
     terminal.connection === 'offline' && terminal.runs.some((run) => run.error?.code === 'RUNTIME_LOST') && lost[0].dataset.stopConfirmed === 'false');
   await capture('fixture-runtime-lost');
@@ -902,3 +929,10 @@ await runUiFlow('rendered-ui-fixture-transport', async ({ harness, check, captur
   check('only the fixture server received logout', (await fixtureState()).observed.authWrites.length === 1);
   await capture('fixture-auth-reset-late-refresh');
 });
+}
+
+export { createChatNavigationReadiness, createArtifactClickReadiness };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runChatFixtureFlow();
+}

@@ -3,74 +3,163 @@
 // Run against Main's already-booted, disposable egdesk-chat-test-* profile only.
 // No remount, product fixtures, login, real send, dependency install, or Firefox shutdown.
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
+export const MAX_MCP_STDOUT_BYTES = 32 * 1024 * 1024;
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
 const FIXTURE_FILE_PATH = fileURLToPath(import.meta.url);
 const FIXTURE_FILE_URL = import.meta.url;
-const PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const SCREENSHOT = process.argv[2] || true; // Tool-owned output by default; "-" skips.
-const requestedVisualHoldMs = Number(process.env.EGDESK_QA_VISUAL_HOLD_MS ?? 0);
-const VISUAL_HOLD_MS = Number.isFinite(requestedVisualHoldMs)
-  ? Math.min(30_000, Math.max(0, Math.trunc(requestedVisualHoldMs))) : 0;
 const SLOT = '__egdeskChatInteractionTest';
 const RUN = `chat-interaction-${Date.now()}-${process.pid}`;
+
+export function validateChatInteractionConfig(argv = [], env = process.env) {
+  const mcpPackage = String(env?.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest');
+  if (!mcpPackage || mcpPackage.startsWith('-') || /[\u0000-\u001f\u007f]/.test(mcpPackage)) {
+    throw new Error('Invalid EGDESK_FIREFOX_MCP_PACKAGE');
+  }
+  const port = String(env?.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(port)) throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${port}`);
+  const portNum = Number(port);
+  if (portNum < 1024 || portNum > 65535 || RESERVED_LIVE_PORTS.has(portNum)) {
+    throw new Error(`Refused reserved or out-of-range EGDESK_MARIONETTE_PORT: ${port}`);
+  }
+  const screenshot = argv[0] || true; // Tool-owned output by default; "-" skips.
+  if (typeof screenshot === 'string' && screenshot !== '-') {
+    if (!path.isAbsolute(screenshot) || /[\u0000-\u001f\u007f]/.test(screenshot) || screenshot.split(/[\\/]/).includes('..')) {
+      throw new Error('Screenshot path must be an absolute canonical path without traversal or control bytes');
+    }
+  }
+  const requestedVisualHoldMs = Number(env?.EGDESK_QA_VISUAL_HOLD_MS ?? 0);
+  const visualHoldMs = Number.isFinite(requestedVisualHoldMs)
+    ? Math.min(30_000, Math.max(0, Math.trunc(requestedVisualHoldMs))) : 0;
+  return { mcpPackage, port, screenshot, visualHoldMs };
+}
+
+export function createBoundedStdoutConsumer(pendingMap, onOverflow, maxBytes = MAX_MCP_STDOUT_BYTES) {
+  let buffer = '';
+  let overflowed = false;
+  return (chunk) => {
+    if (overflowed) return;
+    buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (Buffer.byteLength(buffer, 'utf8') > maxBytes) {
+      overflowed = true;
+      buffer = '';
+      onOverflow(new Error(`MCP stdout exceeded maximum buffer size (${maxBytes} bytes)`));
+      return;
+    }
+    let end;
+    while ((end = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line.startsWith('{')) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      const item = pendingMap.get(message.id);
+      if (!item) continue;
+      pendingMap.delete(message.id);
+      if (message.error) item.reject(new Error(JSON.stringify(message.error)));
+      else item.resolve(message.result);
+    }
+  };
+}
+
+export function stopMcpChild(child, timeoutMs = 1000) {
+  try { child?.stdin?.end(); } catch {}
+  if (!child || child.pid == null || child.exitCode !== null || child.signalCode !== null) return null;
+  const delay = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 1000;
+  const timer = setTimeout(() => {
+    if (child.pid != null && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM'); } catch {}
+    }
+  }, delay);
+  timer.unref?.();
+  return timer;
+}
+
+const finiteCamera = (camera) => Boolean(camera
+  && Number.isFinite(camera.target?.x) && Number.isFinite(camera.target?.y)
+  && Number.isFinite(camera.pan?.x) && Number.isFinite(camera.pan?.y)
+  && Number.isFinite(camera.zoom) && camera.zoom > 0);
+
+export function sameCameraTarget(a, b) {
+  return finiteCamera(a) && finiteCamera(b)
+    && a.target.x === b.target.x && a.target.y === b.target.y && a.zoom === b.zoom;
+}
+
+export function cameraTargetChanged(a, b) {
+  return finiteCamera(a) && finiteCamera(b)
+    && (a.target.x !== b.target.x || a.target.y !== b.target.y || a.zoom !== b.zoom);
+}
+
+export function evaluateCanvasWheelAssertions(result) {
+  const beforeScrollValid = Number.isFinite(result?.before?.scrollHeight)
+    && Number.isFinite(result?.before?.clientHeight)
+    && Number.isFinite(result?.before?.scrollTop)
+    && result.before.clientHeight > 0;
+  const settledPanFinite = finiteCamera(result?.settledCamera) && finiteCamera(result?.deselected?.camera);
+  return [
+    check('chat starts active, focused and scrollable at bottom', result?.before?.active === result?.chatCardId
+      && result?.before?.focused === true && beforeScrollValid
+      && result.before.scrollHeight > result.before.clientHeight
+      && result.before.scrollHeight - result.before.clientHeight - result.before.scrollTop <= 2),
+    check('active chat boundary wheel never pans canvas', sameCameraTarget(result?.before?.camera, result?.boundary?.camera)),
+    check('blank mousedown deselects and blurs composer', result?.deselected?.active === null
+      && result?.deselected?.focused === false && result?.deselected?.selected === false),
+    check('blank hit is the Canvas viewport/layer after bounded real-control zoom-out',
+      ['egd-canvas-viewport', 'egd-canvas-layer'].includes(result?.blank?.targetId)
+        && Number.isSafeInteger(result?.zoomOutClicks) && Number.isSafeInteger(result?.maxZoomOutClicks)
+        && result.zoomOutClicks >= 0 && result.zoomOutClicks <= result.maxZoomOutClicks),
+    check('hover never activates or focuses chat', result?.hovered?.active === null && result?.hovered?.focused === false),
+    check('next wheel occurs inside prior 140ms session', Number.isFinite(result?.gapMs) && result.gapMs >= 0 && result.gapMs < 140),
+    check('inactive chat wheel immediately pans camera target',
+      cameraTargetChanged(result?.deselected?.camera, result?.inactive?.camera)
+        && result.inactive.camera.zoom === result.deselected.camera.zoom),
+    check('camera actually moves, not only its target',
+      settledPanFinite && result.settledCamera.pan.y !== result.deselected.camera.pan.y),
+    check('inactive wheel does not reactivate input', result?.inactive?.active === null && result?.inactive?.focused === false),
+  ];
+}
+
+let proc = null;
 const events = [];
 let context;
 let initialized = false;
 let fixtureReady = false;
 let visualFixtureReady = false;
 let stderr = '';
-let buffer = '';
 let nextId = 1;
 let toolSchemas = new Map();
 let screenshotPath = null;
 const pending = new Map();
 
-// Reuse an installed/cached MCP, never install a dependency for this test.
-const proc = spawn('npx', [
-  '--no-install', MCP_PACKAGE, '--connectExisting', '--marionettePort', PORT,
-  '--enablePrivilegedContext', '--enableScript',
-  ...(typeof SCREENSHOT === 'string' && SCREENSHOT !== '-' ? ['--unrestricted-save-paths'] : []),
-], { stdio: ['pipe', 'pipe', 'pipe'] });
-
 function rejectPending(error) {
   for (const item of pending.values()) item.reject(error);
   pending.clear();
 }
-proc.on('error', rejectPending);
-proc.on('exit', (code, signal) => rejectPending(new Error(`MCP exited: ${code ?? signal}`)));
-proc.stdin.on('error', rejectPending);
-proc.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000); });
-proc.stdout.on('data', (chunk) => {
-  buffer += chunk;
-  let end;
-  while ((end = buffer.indexOf('\n')) !== -1) {
-    const line = buffer.slice(0, end).trim();
-    buffer = buffer.slice(end + 1);
-    if (!line.startsWith('{')) continue;
-    let message;
-    try { message = JSON.parse(line); } catch { continue; }
-    const item = pending.get(message.id);
-    if (!item) continue;
-    pending.delete(message.id);
-    if (message.error) item.reject(new Error(JSON.stringify(message.error)));
-    else item.resolve(message.result);
-  }
-});
 
 function request(method, params = {}, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) {
+      reject(new Error(`MCP transport unavailable for ${method}`));
+      return;
+    }
     const id = nextId++;
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Timed out: ${method}; no automatic action retry`));
-    }, timeoutMs);
+    }, Math.max(0, timeoutMs));
     pending.set(id, {
       resolve(value) { clearTimeout(timer); resolve(value); },
       reject(error) { clearTimeout(timer); reject(error); },
     });
-    proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    try {
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
   });
 }
 
@@ -257,9 +346,10 @@ async function setup() {
     };
     // Isolate only the local Codex bridge. Its 1200ms reconnect loop otherwise
     // emits during UID acquisition, replacing the input before press_key arrives.
+    const isLiveBridgeOrigin = (origin) => origin === 'http://127.0.0.1:39218' || origin === 'http://127.0.0.1:39219';
     window.EventSource = function (url, options) {
       const parsed = new URL(String(url), window.location.href);
-      if (parsed.origin !== 'http://127.0.0.1:39218') return new h.originalEventSource(url, options);
+      if (!isLiveBridgeOrigin(parsed.origin)) return new h.originalEventSource(url, options);
       const source = new EventTarget();
       Object.assign(source, { url: parsed.href, readyState: 1, withCredentials: false,
         CONNECTING: 0, OPEN: 1, CLOSED: 2, onopen: null, onerror: null, onmessage: null,
@@ -271,7 +361,7 @@ async function setup() {
     window.fetch = async function (resource, options = {}) {
       const url = new URL(typeof resource === 'string' ? resource : resource.url || String(resource), window.location.href);
       const method = String(options.method || resource?.method || 'GET').toUpperCase();
-      if (url.origin === 'http://127.0.0.1:39218' && url.pathname === '/v1/state' && method === 'GET') {
+      if (isLiveBridgeOrigin(url.origin) && url.pathname === '/v1/state' && method === 'GET') {
         h.stateReads += 1;
         return new Response(JSON.stringify({ provider: 'codex', protocolVersion: api.state.codex.protocolVersion,
           auth: h.fixtureAuth }), {
@@ -286,7 +376,7 @@ async function setup() {
         let body;
         try { body = JSON.parse(String(options.body || '')); } catch { body = null; }
         const permit = h.sendPermit;
-        if (url.origin !== 'http://127.0.0.1:39218' || method !== 'POST' ||
+        if (!isLiveBridgeOrigin(url.origin) || method !== 'POST' ||
             !permit || permit.roomId !== h.roomA || h.api.state.codex.activeThreadId !== h.roomA ||
             body?.clientThreadId !== permit.clientThreadId || body?.message !== permit.message ||
             body?.profileEnabled !== permit.profileEnabled || typeof body?.requestId !== 'string' ||
@@ -310,7 +400,7 @@ async function setup() {
           status: 202, headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.origin === 'http://127.0.0.1:39218' && method === 'POST' && url.pathname.startsWith('/chat/')) {
+      if (isLiveBridgeOrigin(url.origin) && method === 'POST' && url.pathname.startsWith('/chat/')) {
         h.blocked.push({ kind: 'unexpected-chat-action', path: url.pathname, method });
         throw new Error('Interaction test forbids non-fixture chat actions');
       }
@@ -889,23 +979,8 @@ async function main() {
       return { chatCardId: card.id, before, boundary, deselected, hovered, inactive, settledCamera: h.camera(),
         gapMs, blank: { x: blank.x, y: blank.y, targetId: blank.target.id }, zoomOutClicks, maxZoomOutClicks };
     });
-    const sameTarget = (a, b) => a.target.x === b.target.x && a.target.y === b.target.y && a.zoom === b.zoom;
-    return { assertions: [
-      check('chat starts active, focused and scrollable at bottom', result.before.active === result.chatCardId && result.before.focused
-        && result.before.scrollHeight > result.before.clientHeight
-        && result.before.scrollHeight - result.before.clientHeight - result.before.scrollTop <= 2),
-      check('active chat boundary wheel never pans canvas', sameTarget(result.before.camera, result.boundary.camera)),
-      check('blank mousedown deselects and blurs composer', result.deselected.active === null && !result.deselected.focused && !result.deselected.selected),
-      check('blank hit is the Canvas viewport/layer after bounded real-control zoom-out',
-        ['egd-canvas-viewport', 'egd-canvas-layer'].includes(result.blank.targetId)
-          && result.zoomOutClicks <= result.maxZoomOutClicks),
-      check('hover never activates or focuses chat', result.hovered.active === null && !result.hovered.focused),
-      check('next wheel occurs inside prior 140ms session', result.gapMs < 140),
-      check('inactive chat wheel immediately pans camera target', !sameTarget(result.deselected.camera, result.inactive.camera)
-        && result.inactive.camera.zoom === result.deselected.camera.zoom),
-      check('camera actually moves, not only its target', result.settledCamera.pan.y !== result.deselected.camera.pan.y),
-      check('inactive wheel does not reactivate input', result.inactive.active === null && !result.inactive.focused),
-    ], source: 'synthetic DOM mouse/pointer/wheel on mounted UI; same-task wheel session', ...result };
+    return { assertions: evaluateCanvasWheelAssertions(result),
+      source: 'synthetic DOM mouse/pointer/wheel on mounted UI; same-task wheel session', ...result };
   });
 
   const visualStory = await story('canvas to HUD to canvas preserves one room draft without sending', async () => {
@@ -1048,40 +1123,70 @@ async function cleanup() {
   ], result);
 }
 
-try {
-  await main();
-} catch (error) {
-  report('harness', [check('execution completed', false)], { error: error.stack || error.message });
-} finally {
-  if (fixtureReady && visualFixtureReady) {
-    console.log(JSON.stringify({ story: 'fixtureReady', status: 'ready for visual capture', holdMs: VISUAL_HOLD_MS }));
-    if (VISUAL_HOLD_MS > 0) await new Promise((resolve) => setTimeout(resolve, VISUAL_HOLD_MS));
-  }
-  if (initialized && SCREENSHOT !== '-') {
-    try {
-      await evaluate(function () { return Boolean(window.__egdesk); }, null, false);
-      const shot = resultText(await callTool('screenshot_page', { saveTo: SCREENSHOT }));
-      screenshotPath = shot.match(/(\/[^\n"`]*\.(?:png|jpe?g|webp))/i)?.[1] || null;
-      console.log(JSON.stringify({ story: 'optional screenshot before cleanup', path: screenshotPath, result: shot }));
-    } catch (error) {
-      console.log(JSON.stringify({ story: 'optional screenshot unavailable', error: error.message }));
+export async function runCli(argv = process.argv.slice(2), env = process.env) {
+  const { mcpPackage, port, screenshot, visualHoldMs } = validateChatInteractionConfig(argv, env);
+  // Reuse an installed/cached MCP, never install a dependency for this test.
+  proc = spawn('npx', [
+    '--no-install', mcpPackage, '--connectExisting', '--marionettePort', port,
+    '--enablePrivilegedContext', '--enableScript',
+    ...(typeof screenshot === 'string' && screenshot !== '-' ? ['--unrestricted-save-paths'] : []),
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const consumeStdout = createBoundedStdoutConsumer(pending, (error) => {
+    try { proc?.stdout?.destroy(error); } catch {}
+    rejectPending(error);
+  });
+  proc.on('error', rejectPending);
+  proc.on('exit', (code, signal) => rejectPending(new Error(`MCP exited: ${code ?? signal}`)));
+  proc.stdin.on('error', rejectPending);
+  proc.stdout.on('error', rejectPending);
+  proc.stderr.on('error', rejectPending);
+  proc.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000); });
+  proc.stdout.on('data', consumeStdout);
+  const onSignal = (signal) => {
+    rejectPending(new Error(`Interrupted by ${signal}`));
+    stopMcpChild(proc, 0);
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try {
+    await main();
+  } catch (error) {
+    report('harness', [check('execution completed', false)], { error: error.stack || error.message });
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    if (fixtureReady && visualFixtureReady) {
+      console.log(JSON.stringify({ story: 'fixtureReady', status: 'ready for visual capture', holdMs: visualHoldMs }));
+      if (visualHoldMs > 0) await new Promise((resolve) => setTimeout(resolve, visualHoldMs));
     }
+    if (initialized && screenshot !== '-') {
+      try {
+        await evaluate(function () { return Boolean(window.__egdesk); }, null, false);
+        const shot = resultText(await callTool('screenshot_page', { saveTo: screenshot }));
+        screenshotPath = shot.match(/(\/[^\n"`]*\.(?:png|jpe?g|webp))/i)?.[1] || null;
+        console.log(JSON.stringify({ story: 'optional screenshot before cleanup', path: screenshotPath, result: shot }));
+      } catch (error) {
+        console.log(JSON.stringify({ story: 'optional screenshot unavailable', error: error.message }));
+      }
+    }
+    try { await cleanup(); } catch (error) {
+      report('cleanup', [check('cleanup completed', false)], { error: error.message,
+        action: 'Inspect/discard the disposable profile; Firefox was not stopped.' });
+    }
+    const failures = events.flatMap((event) => event.assertions.filter((item) => !item.ok).map((item) => `${event.story}: ${item.assertion}`));
+    console.log(JSON.stringify({ test: 'firefox-mcp-chat-interaction', ok: !failures.length,
+      stories: events.length, assertions: events.reduce((sum, event) => sum + event.assertions.length, 0), failures,
+      screenshot: screenshotPath }));
+    if (failures.length) {
+      process.exitCode = 1;
+      if (stderr.trim()) console.error(stderr.trim());
+    }
+    // Terminate only this spawned MCP transport if stdin EOF does not end it.
+    // Never invoke a Firefox close/restart/kill API or signal a browser process.
+    stopMcpChild(proc, 1000);
   }
-  try { await cleanup(); } catch (error) {
-    report('cleanup', [check('cleanup completed', false)], { error: error.message,
-      action: 'Inspect/discard the disposable profile; Firefox was not stopped.' });
-  }
-  const failures = events.flatMap((event) => event.assertions.filter((item) => !item.ok).map((item) => `${event.story}: ${item.assertion}`));
-  console.log(JSON.stringify({ test: 'firefox-mcp-chat-interaction', ok: !failures.length,
-    stories: events.length, assertions: events.reduce((sum, event) => sum + event.assertions.length, 0), failures,
-    screenshot: screenshotPath }));
-  if (failures.length) {
-    process.exitCode = 1;
-    if (stderr.trim()) console.error(stderr.trim());
-  }
-  proc.stdin.end();
-  // Terminate only this spawned MCP transport if stdin EOF does not end it.
-  // Never invoke a Firefox close/restart/kill API or signal a browser process.
-  const timer = setTimeout(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM'); }, 1000);
-  timer.unref();
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCli();
 }

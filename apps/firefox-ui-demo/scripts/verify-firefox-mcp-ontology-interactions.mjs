@@ -2,64 +2,256 @@
 
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
-const MCP_BIN = process.env.EGDESK_FIREFOX_MCP_BIN || '';
-const MARIONETTE_PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const OUT_PREFIX = process.argv[2] || '/tmp/egdesk-ontology-v2';
+export const MAX_MCP_STDOUT_BYTES = 32 * 1024 * 1024;
+const MAX_MCP_STDERR_BYTES = 64 * 1024;
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
 const jsSourcePath = fileURLToPath(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url));
 const cssSourcePath = fileURLToPath(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url));
 const graphSourcePath = fileURLToPath(new URL('../overlay/resources/ontology/graph.json', import.meta.url));
 const jsSourceUrl = pathToFileURL(jsSourcePath).href;
-const expectedGraph = JSON.parse(readFileSync(graphSourcePath, 'utf8'));
 
-const proc = MCP_BIN
-  ? spawn(MCP_BIN, ['--connectExisting', '--marionettePort', MARIONETTE_PORT, '--enablePrivilegedContext', '--enableScript'], { stdio: ['pipe', 'pipe', 'pipe'] })
-  : spawn('npx', ['-y', MCP_PACKAGE, '--connectExisting', '--marionettePort', MARIONETTE_PORT, '--enablePrivilegedContext', '--enableScript'], { stdio: ['pipe', 'pipe', 'pipe'] });
+export function validateOntologyInteractionsConfig(argv = [], env = process.env) {
+  const mcpPackage = String(env?.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest');
+  if (!mcpPackage || mcpPackage.startsWith('-') || /[\u0000-\u001f\u007f]/.test(mcpPackage)) {
+    throw new Error('Invalid EGDESK_FIREFOX_MCP_PACKAGE');
+  }
+  const mcpBin = String(env?.EGDESK_FIREFOX_MCP_BIN || '');
+  if (mcpBin && (/[\u0000-\u001f\u007f]/.test(mcpBin) || mcpBin.split(/[\\/]/).includes('..'))) {
+    throw new Error('Invalid EGDESK_FIREFOX_MCP_BIN');
+  }
+  const marionettePort = String(env?.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(marionettePort)) {
+    throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${marionettePort}`);
+  }
+  const portNum = Number(marionettePort);
+  if (portNum < 1024 || portNum > 65535 || RESERVED_LIVE_PORTS.has(portNum)) {
+    throw new Error(`Refused reserved or out-of-range EGDESK_MARIONETTE_PORT: ${marionettePort}`);
+  }
+  const outPrefix = argv[0] || '/tmp/egdesk-ontology-v2';
+  if (typeof outPrefix !== 'string' || !path.isAbsolute(outPrefix)
+      || /[\u0000-\u001f\u007f]/.test(outPrefix) || outPrefix.split(/[\\/]/).includes('..')) {
+    throw new Error('Output prefix must be an absolute canonical path without traversal or control bytes');
+  }
+  return { mcpPackage, mcpBin, marionettePort, outPrefix, inspectLive: env?.EGDESK_INSPECT_LIVE === '1' };
+}
 
+export function createBoundedStdoutConsumer(pendingMap, onOverflow, maxBytes = MAX_MCP_STDOUT_BYTES) {
+  let stdoutBuffer = '';
+  let overflowed = false;
+  return (chunk) => {
+    if (overflowed) return;
+    stdoutBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (Buffer.byteLength(stdoutBuffer, 'utf8') > maxBytes) {
+      overflowed = true;
+      stdoutBuffer = '';
+      onOverflow(new Error(`MCP stdout exceeded maximum buffer size (${maxBytes} bytes)`));
+      return;
+    }
+    let index;
+    while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
+      const line = stdoutBuffer.slice(0, index).trim();
+      stdoutBuffer = stdoutBuffer.slice(index + 1);
+      if (!line.startsWith('{')) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (!message || !message.id || !pendingMap.has(message.id)) continue;
+      const { resolve, reject } = pendingMap.get(message.id);
+      pendingMap.delete(message.id);
+      if (message.error) reject(new Error(JSON.stringify(message.error)));
+      else resolve(message.result);
+    }
+  };
+}
+
+export function stopMcpChild(child, timeoutMs = 100) {
+  try { child?.stdin?.end(); } catch {}
+  if (!child || child.pid == null || child.exitCode !== null || child.signalCode !== null) return null;
+  const delay = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 100;
+  const timer = setTimeout(() => {
+    if (child.pid != null && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM'); } catch {}
+    }
+  }, delay);
+  timer.unref?.();
+  return timer;
+}
+
+const inRange = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
+const near = (value, target, tolerance) => Number.isFinite(value) && Math.abs(value - target) <= tolerance;
+
+export function collectOntologyInteractionFailures(data) {
+  const {
+    setup, childFocus, macbookFocus, breadcrumbBack, panAndWheel, farLeftClip, farDepthClip,
+    futurePane, futureLayerIsolation, physicalLayer, futurePhysicalIsolation, emptyPast, lifecycle,
+  } = data || {};
+  const failures = [];
+  if (childFocus?.selectedRefId !== 'present.server.computer' || childFocus.activeLayer !== 'physical') failures.push('child focus');
+  if (childFocus?.breadcrumbRef !== 'present.server') failures.push('breadcrumb creation');
+  if (childFocus?.directChildren !== 1 || childFocus.pipCount !== 4 || childFocus.pipHasNumbers) failures.push('direct children and literal square pips');
+  if (!Array.isArray(childFocus?.pipAspectRatios) || childFocus.pipAspectRatios.length !== childFocus.pipCount
+      || childFocus.pipAspectRatios.some((ratio) => !inRange(ratio, 0.78, 1.28))) failures.push('projected square pips');
+  if (macbookFocus?.selectedRefId !== 'present.server.computer.macbook' || macbookFocus.activeLayer !== 'physical' || macbookFocus.breadcrumbRef !== 'present.server.computer') failures.push('macbook focus ancestry');
+  if (!macbookFocus?.macosVisible || !macbookFocus.macosIsContext || macbookFocus.macosIsOverview || !macbookFocus.macosIsBehind || macbookFocus.macosParentRef !== 'present.server.computer.macbook') failures.push('macos nested cross-layer child');
+  if (
+    macbookFocus?.macosDepthEdge?.sourceAnchor !== 'depth'
+    || macbookFocus?.macosDepthEdge?.targetAnchor !== 'depth'
+    || !Number.isFinite(macbookFocus?.macosDepthEdge?.dy)
+    || !Number.isFinite(macbookFocus?.macosDepthEdge?.dx)
+    || Math.abs(macbookFocus.macosDepthEdge.dy) <= 8
+    || Math.abs(macbookFocus.macosDepthEdge.dx) > 1
+  ) failures.push('perpendicular macos depth edge');
+  if (!Number.isFinite(macbookFocus?.macosOpacity) || macbookFocus.macosOpacity < 0.95 || macbookFocus.frontOcclusionCount !== 1) failures.push('spatial-only macos rear-plane occlusion');
+  if (macbookFocus?.rootLabelAnchor !== 'start' || macbookFocus.rootLegendGapCount !== 1) failures.push('expanded selected box border label');
+  if (macbookFocus?.edgeLabelCount || macbookFocus?.relationLabelCount) failures.push('connection and rectangle relation labels');
+  if ((macbookFocus?.directChildRefs || []).join('|') !== [
+    'present.server.computer.macbook.cpu',
+    'present.server.computer.macbook.disk',
+    'present.server.computer.macbook.ram',
+  ].join('|')) failures.push('macbook physical children');
+  if (breadcrumbBack?.firstParentRef !== 'present.server.computer' || breadcrumbBack.selectedRefId !== 'present.server' || breadcrumbBack.activeLayer !== 'virtual' || breadcrumbBack.breadcrumbCount !== 0) failures.push('breadcrumb back');
+  if (panAndWheel?.before?.pane !== panAndWheel?.activePane || panAndWheel?.before?.layer !== panAndWheel?.activeLayer) failures.push('wheel changed semantic lens');
+  if (!panAndWheel?.pointerGestureChangedCamera || !panAndWheel.pointerGestureMovedConcepts) failures.push('real background pointer drag');
+  if (![panAndWheel?.before?.pan?.x, panAndWheel?.before?.pan?.y, panAndWheel?.afterDrag?.pan?.x, panAndWheel?.afterDrag?.pan?.y].every(Number.isFinite)
+      || (panAndWheel.afterDrag.pan.x === panAndWheel.before.pan.x && panAndWheel.afterDrag.pan.y === panAndWheel.before.pan.y)) failures.push('background drag pan');
+  if (![panAndWheel?.afterDrag?.pan?.x, panAndWheel?.afterDrag?.pan?.y, panAndWheel?.afterWheel?.pan?.x, panAndWheel?.afterWheel?.pan?.y].every(Number.isFinite)
+      || (panAndWheel.afterWheel.pan.x === panAndWheel.afterDrag.pan.x && panAndWheel.afterWheel.pan.y === panAndWheel.afterDrag.pan.y)) failures.push('wheel pan');
+  if (!Number.isFinite(panAndWheel?.afterZoom?.zoom) || !Number.isFinite(panAndWheel?.afterWheel?.zoom)
+      || panAndWheel.afterZoom.zoom <= panAndWheel.afterWheel.zoom) failures.push('ctrl wheel zoom');
+  if (!panAndWheel?.surfaceGeometryFixed || panAndWheel.cameraContainsSurfaces) failures.push('pane geometry moved with camera');
+  if (panAndWheel?.cameraSpace !== 'plane' || !panAndWheel.cameraScreenTransformAbsent
+      || !inRange(panAndWheel.perspectiveVanishingPointDelta, 0, 120)) failures.push('plane perspective camera');
+  if (
+    !panAndWheel?.contextGeometryMoved
+    || !panAndWheel.depthEdgeMoved
+    || !inRange(panAndWheel.coupledConceptMotionDelta, 0, 12)
+    || !panAndWheel.coupledDepthAligned
+    || panAndWheel.cameraClipPathCount !== 2
+    || !Array.isArray(panAndWheel.coupledCameraKeys)
+    || panAndWheel.coupledCameraKeys.some((key) => !String(key).endsWith(':coupled-layers'))
+  ) failures.push('coupled cross-layer camera');
+  if (
+    !panAndWheel?.temporalCoupledConceptMoved
+    || !panAndWheel.temporalEdgeMoved
+    || !inRange(panAndWheel.temporalCoupledMotionDelta, 0, 12)
+    || panAndWheel.temporalCoupledMode !== 'temporal'
+    || !String(panAndWheel.temporalCoupledClipPath || '').includes('egd-ontology-v2-layer-clip-')
+  ) failures.push('coupled temporal occurrence camera');
+  if (!farLeftClip?.sharedClip || !farLeftClip.pastPanePresent || !farLeftClip.depthEdgePresent) failures.push('far-left cross-layer clipping');
+  if (
+    farDepthClip?.activeLayer !== 'virtual'
+    || farDepthClip.activeClipLayer !== 'virtual'
+    || !String(farDepthClip.activeClipPath || '').includes('-present-virtual')
+    || farDepthClip.trailingClipLayer !== 'physical'
+    || !String(farDepthClip.trailingClipPath || '').includes('-present-physical')
+    || farDepthClip.overlayClipPath !== farDepthClip.activeClipPath
+  ) failures.push('active/trailing layer isolation');
+  if (futurePane?.activePane !== 'future' || futurePane.selectedRefId !== 'future.server' || futurePane.activeLayer !== 'virtual') failures.push('future layer pane click');
+  if (!futurePane?.sameSubject || !futurePane.distinctSnapshots) failures.push('time snapshot identity');
+  if (
+    !inRange(futurePane?.activeCenterDelta, 0, 0.04)
+    || !near(futurePane?.activeTilt?.topDy, 0, 1)
+    || !near(futurePane?.activeTilt?.bottomDy, 0, 1)
+    || !(Number.isFinite(futurePane?.previousTilt?.topDy) && futurePane.previousTilt.topDy > 20)
+    || !(Number.isFinite(futurePane?.previousTilt?.bottomDy) && futurePane.previousTilt.bottomDy > 20)
+  ) failures.push('future centered \\_ time geometry');
+  if (!futurePane?.sideNodeCounts || Object.values(futurePane.sideNodeCounts).some((count) => !Number.isSafeInteger(count) || count < 0 || count > 5)) failures.push('side pane cap');
+  if (
+    futureLayerIsolation?.activePane !== 'future'
+    || futureLayerIsolation.activeLayer !== 'virtual'
+    || futureLayerIsolation.activeClipLayer !== 'virtual'
+    || !String(futureLayerIsolation.activeClipPath || '').includes('-future-virtual')
+    || futureLayerIsolation.trailingClipLayer !== 'physical'
+    || !String(futureLayerIsolation.trailingClipPath || '').includes('-future-physical')
+  ) failures.push('future active/trailing layer isolation');
+  if (
+    physicalLayer?.activeLayer !== 'physical'
+    || physicalLayer.selectedRefId !== 'future.server.computer'
+    || physicalLayer.stripHitLayer !== 'physical'
+    || !physicalLayer.hitPhysicalLabel
+    || physicalLayer.minimapContext !== '컴퓨터 / PC 주변'
+    || physicalLayer.minimapCoordinate !== '미래 · 물리'
+    || !physicalLayer.physicalIsMain
+    || setup?.layerPovShiftV !== 0
+    || !near(physicalLayer.layerPovShiftV, -0.17, 0.001)
+    || !inRange(physicalLayer.surfaceDepthOffset?.y, 85, 115)
+    || !Number.isFinite(physicalLayer.physicalTop)
+    || !Number.isFinite(futurePane?.activeVirtualTop)
+    || Math.abs(physicalLayer.physicalTop - futurePane.activeVirtualTop) > 2
+    || !(Number.isFinite(physicalLayer.virtualTop) && physicalLayer.virtualTop < futurePane.activeVirtualTop - 85)
+    || !Number.isFinite(physicalLayer.surfaceOverlap?.width)
+    || physicalLayer.surfaceOverlap.width < 600
+    || !Number.isFinite(physicalLayer.physicalMainHeight)
+    || physicalLayer.physicalMainHeight < 350
+    || !inRange(physicalLayer.exposedTrailingHeight, 85, 115)
+    || physicalLayer.activeLayerStrutCount !== 2
+    || physicalLayer.activeShadowCount !== 1
+    || physicalLayer.behindSurfaceCount !== 3
+    || !inRange(physicalLayer.parallelAngleDelta, 0, 0.05)
+  ) failures.push('partial physical main view');
+  if (!Array.isArray(physicalLayer?.coupledCameraKeys) || physicalLayer.coupledCameraKeys.some((key) => !String(key).endsWith(':coupled-layers'))) failures.push('physical layer camera coupling');
+  if (physicalLayer?.activeLayerEdgeViolations !== 0) failures.push('physical perpendicular depth edges');
+  if (!physicalLayer?.sideLabelOnPlane) failures.push('side plane occurrence');
+  if (
+    futurePhysicalIsolation?.activePane !== 'future'
+    || futurePhysicalIsolation.activeLayer !== 'physical'
+    || futurePhysicalIsolation.activeClipLayer !== 'physical'
+    || !String(futurePhysicalIsolation.activeClipPath || '').includes('-future-physical')
+    || futurePhysicalIsolation.trailingClipLayer !== 'virtual'
+    || !String(futurePhysicalIsolation.trailingClipPath || '').includes('-future-virtual')
+  ) failures.push('future physical/trailing layer isolation');
+  if (emptyPast?.activePane !== 'past' || emptyPast.selectedRefId !== null || emptyPast.selectedConceptId !== null || emptyPast.pastConceptCount || emptyPast.syntheticEmptyCount || emptyPast.emptyStateCount !== 1 || !/snapshot/.test(emptyPast.emptyStateText || '') || emptyPast.edgesTouchingPast) failures.push('empty snapshot semantics');
+  if (
+    !inRange(emptyPast?.activeCenterDelta, 0, 0.04)
+    || !near(emptyPast?.activeTilt?.topDy, 0, 1)
+    || !near(emptyPast?.activeTilt?.bottomDy, 0, 1)
+    || !(Number.isFinite(emptyPast?.nextTilt?.topDy) && emptyPast.nextTilt.topDy < -20)
+    || !(Number.isFinite(emptyPast?.nextTilt?.bottomDy) && emptyPast.nextTilt.bottomDy < -20)
+  ) failures.push('past centered _/ time geometry');
+  if (!lifecycle?.headerMovedCard || !lifecycle.headerKeptCamera) failures.push('header drag separation');
+  if (!lifecycle?.deskVisibleAfterClose || !lifecycle.focusClassAbsent || !lifecycle.reopenedConnected || lifecycle.reopenedSelected !== 'present.server') failures.push('close and reopen lifecycle');
+  return failures;
+}
+
+let proc = null;
 let nextId = 1;
-let stdoutBuffer = '';
 let stderrBuffer = '';
 const pending = new Map();
 
-proc.stdout.on('data', (chunk) => {
-  stdoutBuffer += chunk.toString();
-  let index;
-  while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
-    const line = stdoutBuffer.slice(0, index).trim();
-    stdoutBuffer = stdoutBuffer.slice(index + 1);
-    if (!line.startsWith('{')) continue;
-    const message = JSON.parse(line);
-    if (!message.id || !pending.has(message.id)) continue;
-    const { resolve, reject } = pending.get(message.id);
-    pending.delete(message.id);
-    if (message.error) reject(new Error(JSON.stringify(message.error)));
-    else resolve(message.result);
-  }
-});
-proc.stderr.on('data', (chunk) => { stderrBuffer += chunk.toString(); });
-proc.on('exit', (code, signal) => {
-  for (const { reject } of pending.values()) reject(new Error(`MCP server exited code=${code} signal=${signal}`));
+function rejectPending(error) {
+  for (const { reject } of pending.values()) reject(error);
   pending.clear();
-});
+}
 
 function request(method, params = {}, timeoutMs = 15000) {
-  const id = nextId++;
-  proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   return new Promise((resolve, reject) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) {
+      reject(new Error(`MCP transport unavailable for ${method}`));
+      return;
+    }
+    const id = nextId++;
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Timeout waiting for ${method}`));
-    }, timeoutMs);
+    }, Math.max(0, timeoutMs));
     pending.set(id, {
       resolve: (value) => { clearTimeout(timer); resolve(value); },
       reject: (error) => { clearTimeout(timer); reject(error); },
     });
+    try {
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
   });
 }
 
 function notify(method, params = {}) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) return;
   proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
 }
 
@@ -91,7 +283,9 @@ async function screenshot(path) {
   await callTool('screenshot_page', { saveTo: path }, 30000);
 }
 
-async function main() {
+async function main(config) {
+  const { outPrefix: OUT_PREFIX, inspectLive } = config;
+  const expectedGraph = JSON.parse(readFileSync(graphSourcePath, 'utf8'));
   await request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
@@ -104,7 +298,7 @@ async function main() {
   if (!contextMatch) throw new Error('Firefox chrome context not found');
   await callTool('select_privileged_context', { contextId: contextMatch[1] }, 30000);
 
-  if (process.env.EGDESK_INSPECT_LIVE === '1') {
+  if (inspectLive) {
     const live = await evaluate(`(() => {
       const card = document.querySelector('.egd-ontology-card');
       return {
@@ -120,6 +314,11 @@ async function main() {
   }
 
   const setup = await evaluate(`(async () => {
+    const ServicesRef = globalThis.Services || ChromeUtils.importESModule('resource://gre/modules/Services.sys.mjs').Services;
+    const profilePath = ServicesRef.dirsvc.get('ProfD', Ci.nsIFile).path;
+    if (/Library\\/Application Support\\/(?:Firefox|eg-desk)/i.test(profilePath) || /\\.mozilla\\/firefox/i.test(profilePath)) {
+      throw new Error('REFUSED live user Firefox profile: ' + profilePath);
+    }
     const cleanup = (node) => { try { node._cleanup?.(); } catch {} node.remove(); };
     document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape').forEach(cleanup);
     ['#egd-desk-rail','#egd-dock','#egd-preset-bag','#egd-hud','#egd-canvas-viewport','#egd-selection-marquee','#egd-zoom-indicator','#egd-input-helper-status','#egd-desk-minimap']
@@ -132,7 +331,6 @@ async function main() {
     }
     style.textContent = await IOUtils.readUTF8(${JSON.stringify(cssSourcePath)});
     window.__egdesk = undefined;
-    const ServicesRef = globalThis.Services || ChromeUtils.importESModule('resource://gre/modules/Services.sys.mjs').Services;
     ServicesRef.scriptloader.loadSubScript(${JSON.stringify(jsSourceUrl)}, window, 'UTF-8');
     const card = window.__egdesk.cardRuntime.openOntologyMapCard({
       selectedRefId: 'present.server', activePane: 'present', activeLayer: 'virtual'
@@ -532,9 +730,9 @@ async function main() {
       ? Math.abs(leftEdgeAngle(virtualPoints) - leftEdgeAngle(physicalPoints))
       : NaN;
     const sideLabel = card.querySelector('.egd-ontology-v2-box-side[data-phase="present"] .egd-ontology-v2-label');
-    const activeLayerEdgeViolations = [...card.querySelectorAll('.egd-ontology-v2-edge-layer')].filter((edge) => (
-      Math.abs(Number(edge.dataset.depthDy)) <= 8
-      || Math.abs(Number(edge.dataset.depthDx)) > 1
+    const activeLayerEdgeViolations = [...card.querySelectorAll('.egd-ontology-v2-edge-layer')].filter((edge) => !(
+      Math.abs(Number(edge.dataset.depthDy)) > 8
+      && Math.abs(Number(edge.dataset.depthDx)) <= 1
     )).length;
     return {
       activePane: card._ontologyState.activePane,
@@ -664,121 +862,10 @@ async function main() {
     };
   })()`);
 
-  const failures = [];
-  if (childFocus.selectedRefId !== 'present.server.computer' || childFocus.activeLayer !== 'physical') failures.push('child focus');
-  if (childFocus.breadcrumbRef !== 'present.server') failures.push('breadcrumb creation');
-  if (childFocus.directChildren !== 1 || childFocus.pipCount !== 4 || childFocus.pipHasNumbers) failures.push('direct children and literal square pips');
-  if (childFocus.pipAspectRatios.some((ratio) => ratio < 0.78 || ratio > 1.28)) failures.push('projected square pips');
-  if (macbookFocus.selectedRefId !== 'present.server.computer.macbook' || macbookFocus.activeLayer !== 'physical' || macbookFocus.breadcrumbRef !== 'present.server.computer') failures.push('macbook focus ancestry');
-  if (!macbookFocus.macosVisible || !macbookFocus.macosIsContext || macbookFocus.macosIsOverview || !macbookFocus.macosIsBehind || macbookFocus.macosParentRef !== 'present.server.computer.macbook') failures.push('macos nested cross-layer child');
-  if (
-    macbookFocus.macosDepthEdge.sourceAnchor !== 'depth'
-    || macbookFocus.macosDepthEdge.targetAnchor !== 'depth'
-    || Math.abs(macbookFocus.macosDepthEdge.dy) <= 8
-    || Math.abs(macbookFocus.macosDepthEdge.dx) > 1
-  ) failures.push('perpendicular macos depth edge');
-  if (macbookFocus.macosOpacity < 0.95 || macbookFocus.frontOcclusionCount !== 1) failures.push('spatial-only macos rear-plane occlusion');
-  if (macbookFocus.rootLabelAnchor !== 'start' || macbookFocus.rootLegendGapCount !== 1) failures.push('expanded selected box border label');
-  if (macbookFocus.edgeLabelCount || macbookFocus.relationLabelCount) failures.push('connection and rectangle relation labels');
-  if (macbookFocus.directChildRefs.join('|') !== [
-    'present.server.computer.macbook.cpu',
-    'present.server.computer.macbook.disk',
-    'present.server.computer.macbook.ram',
-  ].join('|')) failures.push('macbook physical children');
-  if (breadcrumbBack.firstParentRef !== 'present.server.computer' || breadcrumbBack.selectedRefId !== 'present.server' || breadcrumbBack.activeLayer !== 'virtual' || breadcrumbBack.breadcrumbCount !== 0) failures.push('breadcrumb back');
-  if (panAndWheel.before.pane !== panAndWheel.activePane || panAndWheel.before.layer !== panAndWheel.activeLayer) failures.push('wheel changed semantic lens');
-  if (!panAndWheel.pointerGestureChangedCamera || !panAndWheel.pointerGestureMovedConcepts) failures.push('real background pointer drag');
-  if (panAndWheel.afterDrag.pan.x === panAndWheel.before.pan.x && panAndWheel.afterDrag.pan.y === panAndWheel.before.pan.y) failures.push('background drag pan');
-  if (panAndWheel.afterWheel.pan.x === panAndWheel.afterDrag.pan.x && panAndWheel.afterWheel.pan.y === panAndWheel.afterDrag.pan.y) failures.push('wheel pan');
-  if (panAndWheel.afterZoom.zoom <= panAndWheel.afterWheel.zoom) failures.push('ctrl wheel zoom');
-  if (!panAndWheel.surfaceGeometryFixed || panAndWheel.cameraContainsSurfaces) failures.push('pane geometry moved with camera');
-  if (panAndWheel.cameraSpace !== 'plane' || !panAndWheel.cameraScreenTransformAbsent || !(panAndWheel.perspectiveVanishingPointDelta < 120)) failures.push('plane perspective camera');
-  if (
-    !panAndWheel.contextGeometryMoved
-    || !panAndWheel.depthEdgeMoved
-    || !(panAndWheel.coupledConceptMotionDelta < 12)
-    || !panAndWheel.coupledDepthAligned
-    || panAndWheel.cameraClipPathCount !== 2
-    || panAndWheel.coupledCameraKeys.some((key) => !key.endsWith(':coupled-layers'))
-  ) failures.push('coupled cross-layer camera');
-  if (
-    !panAndWheel.temporalCoupledConceptMoved
-    || !panAndWheel.temporalEdgeMoved
-    || !(panAndWheel.temporalCoupledMotionDelta < 12)
-    || panAndWheel.temporalCoupledMode !== 'temporal'
-    || !panAndWheel.temporalCoupledClipPath.includes('egd-ontology-v2-layer-clip-')
-  ) failures.push('coupled temporal occurrence camera');
-  if (!farLeftClip.sharedClip || !farLeftClip.pastPanePresent || !farLeftClip.depthEdgePresent) failures.push('far-left cross-layer clipping');
-  if (
-    farDepthClip.activeLayer !== 'virtual'
-    || farDepthClip.activeClipLayer !== 'virtual'
-    || !farDepthClip.activeClipPath.includes('-present-virtual')
-    || farDepthClip.trailingClipLayer !== 'physical'
-    || !farDepthClip.trailingClipPath.includes('-present-physical')
-    || farDepthClip.overlayClipPath !== farDepthClip.activeClipPath
-  ) failures.push('active/trailing layer isolation');
-  if (futurePane.activePane !== 'future' || futurePane.selectedRefId !== 'future.server' || futurePane.activeLayer !== 'virtual') failures.push('future layer pane click');
-  if (!futurePane.sameSubject || !futurePane.distinctSnapshots) failures.push('time snapshot identity');
-  if (
-    futurePane.activeCenterDelta > 0.04
-    || Math.abs(futurePane.activeTilt?.topDy) > 1
-    || Math.abs(futurePane.activeTilt?.bottomDy) > 1
-    || !(futurePane.previousTilt?.topDy > 20)
-    || !(futurePane.previousTilt?.bottomDy > 20)
-  ) failures.push('future centered \\_ time geometry');
-  if (Object.values(futurePane.sideNodeCounts).some((count) => count > 5)) failures.push('side pane cap');
-  if (
-    futureLayerIsolation.activePane !== 'future'
-    || futureLayerIsolation.activeLayer !== 'virtual'
-    || futureLayerIsolation.activeClipLayer !== 'virtual'
-    || !futureLayerIsolation.activeClipPath.includes('-future-virtual')
-    || futureLayerIsolation.trailingClipLayer !== 'physical'
-    || !futureLayerIsolation.trailingClipPath.includes('-future-physical')
-  ) failures.push('future active/trailing layer isolation');
-  if (
-    physicalLayer.activeLayer !== 'physical'
-    || physicalLayer.selectedRefId !== 'future.server.computer'
-    || physicalLayer.stripHitLayer !== 'physical'
-    || !physicalLayer.hitPhysicalLabel
-    || physicalLayer.minimapContext !== '컴퓨터 / PC 주변'
-    || physicalLayer.minimapCoordinate !== '미래 · 물리'
-    || !physicalLayer.physicalIsMain
-    || setup.layerPovShiftV !== 0
-    || Math.abs(physicalLayer.layerPovShiftV + 0.17) > 0.001
-    || physicalLayer.surfaceDepthOffset.y < 85
-    || physicalLayer.surfaceDepthOffset.y > 115
-    || Math.abs(physicalLayer.physicalTop - futurePane.activeVirtualTop) > 2
-    || !(physicalLayer.virtualTop < futurePane.activeVirtualTop - 85)
-    || physicalLayer.surfaceOverlap.width < 600
-    || physicalLayer.physicalMainHeight < 350
-    || physicalLayer.exposedTrailingHeight < 85
-    || physicalLayer.exposedTrailingHeight > 115
-    || physicalLayer.activeLayerStrutCount !== 2
-    || physicalLayer.activeShadowCount !== 1
-    || physicalLayer.behindSurfaceCount !== 3
-    || !(physicalLayer.parallelAngleDelta < 0.05)
-  ) failures.push('partial physical main view');
-  if (physicalLayer.coupledCameraKeys.some((key) => !key.endsWith(':coupled-layers'))) failures.push('physical layer camera coupling');
-  if (physicalLayer.activeLayerEdgeViolations) failures.push('physical perpendicular depth edges');
-  if (!physicalLayer.sideLabelOnPlane) failures.push('side plane occurrence');
-  if (
-    futurePhysicalIsolation.activePane !== 'future'
-    || futurePhysicalIsolation.activeLayer !== 'physical'
-    || futurePhysicalIsolation.activeClipLayer !== 'physical'
-    || !futurePhysicalIsolation.activeClipPath.includes('-future-physical')
-    || futurePhysicalIsolation.trailingClipLayer !== 'virtual'
-    || !futurePhysicalIsolation.trailingClipPath.includes('-future-virtual')
-  ) failures.push('future physical/trailing layer isolation');
-  if (emptyPast.activePane !== 'past' || emptyPast.selectedRefId !== null || emptyPast.selectedConceptId !== null || emptyPast.pastConceptCount || emptyPast.syntheticEmptyCount || emptyPast.emptyStateCount !== 1 || !/snapshot/.test(emptyPast.emptyStateText) || emptyPast.edgesTouchingPast) failures.push('empty snapshot semantics');
-  if (
-    emptyPast.activeCenterDelta > 0.04
-    || Math.abs(emptyPast.activeTilt?.topDy) > 1
-    || Math.abs(emptyPast.activeTilt?.bottomDy) > 1
-    || !(emptyPast.nextTilt?.topDy < -20)
-    || !(emptyPast.nextTilt?.bottomDy < -20)
-  ) failures.push('past centered _/ time geometry');
-  if (!lifecycle.headerMovedCard || !lifecycle.headerKeptCamera) failures.push('header drag separation');
-  if (!lifecycle.deskVisibleAfterClose || !lifecycle.focusClassAbsent || !lifecycle.reopenedConnected || lifecycle.reopenedSelected !== 'present.server') failures.push('close and reopen lifecycle');
+  const failures = collectOntologyInteractionFailures({
+    setup, childFocus, macbookFocus, breadcrumbBack, panAndWheel, farLeftClip, farDepthClip,
+    futurePane, futureLayerIsolation, physicalLayer, futurePhysicalIsolation, emptyPast, lifecycle,
+  });
   if (failures.length) {
     throw new Error(`Ontology v2 interaction verification failed (${failures.join(', ')}): ${JSON.stringify({ setup, childFocus, macbookFocus, breadcrumbBack, panAndWheel, farLeftClip, farDepthClip, futurePane, futureLayerIsolation, physicalLayer, futurePhysicalIsolation, emptyPast, lifecycle }, null, 2)}`);
   }
@@ -802,11 +889,41 @@ async function main() {
   }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error);
-  if (stderrBuffer.trim()) console.error(`\n[MCP stderr]\n${stderrBuffer.trim()}`);
-  process.exitCode = 1;
-}).finally(() => {
-  try { proc.stdin.end(); } catch {}
-  setTimeout(() => { try { proc.kill('SIGTERM'); } catch {} }, 100);
-});
+export async function runCli(argv = process.argv.slice(2), env = process.env) {
+  const config = validateOntologyInteractionsConfig(argv, env);
+  proc = config.mcpBin
+    ? spawn(config.mcpBin, ['--connectExisting', '--marionettePort', config.marionettePort, '--enablePrivilegedContext', '--enableScript'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    : spawn('npx', ['-y', config.mcpPackage, '--connectExisting', '--marionettePort', config.marionettePort, '--enablePrivilegedContext', '--enableScript'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const consumeStdout = createBoundedStdoutConsumer(pending, (error) => {
+    try { proc?.stdout?.destroy(error); } catch {}
+    rejectPending(error);
+  });
+  proc.stdout.on('data', consumeStdout);
+  proc.stderr.on('data', (chunk) => { stderrBuffer = (stderrBuffer + chunk.toString()).slice(-MAX_MCP_STDERR_BYTES); });
+  proc.on('error', rejectPending);
+  proc.stdin.on('error', rejectPending);
+  proc.stdout.on('error', rejectPending);
+  proc.stderr.on('error', rejectPending);
+  proc.on('exit', (code, signal) => rejectPending(new Error(`MCP server exited code=${code} signal=${signal}`)));
+  const onSignal = (signal) => {
+    rejectPending(new Error(`Interrupted by ${signal}`));
+    stopMcpChild(proc, 0);
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try {
+    await main(config);
+  } catch (error) {
+    console.error(error);
+    if (stderrBuffer.trim()) console.error(`\n[MCP stderr]\n${stderrBuffer.trim()}`);
+    process.exitCode = 1;
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    stopMcpChild(proc, 100);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCli();
+}

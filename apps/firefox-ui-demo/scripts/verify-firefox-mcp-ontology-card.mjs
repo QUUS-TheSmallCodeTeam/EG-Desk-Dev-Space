@@ -2,80 +2,217 @@
 
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
-const MCP_BIN = process.env.EGDESK_FIREFOX_MCP_BIN || '';
-const MARIONETTE_PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const SCREENSHOT_PATH = process.argv[2] || '/tmp/egdesk-ontology-card-verify.png';
+export const MAX_MCP_STDOUT_BYTES = 32 * 1024 * 1024;
+const MAX_MCP_STDERR_BYTES = 64 * 1024;
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
 const jsSourcePath = fileURLToPath(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url));
 const cssSourcePath = fileURLToPath(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url));
 const graphSourcePath = fileURLToPath(new URL('../overlay/resources/ontology/graph.json', import.meta.url));
 const jsSourceUrl = pathToFileURL(jsSourcePath).href;
-const cssText = readFileSync(cssSourcePath, 'utf8');
-const expectedGraph = JSON.parse(readFileSync(graphSourcePath, 'utf8'));
 
-const proc = MCP_BIN
-  ? spawn(MCP_BIN, [
-  '--connectExisting',
-  '--marionettePort',
-  MARIONETTE_PORT,
-  '--enablePrivilegedContext',
-  '--enableScript',
-], { stdio: ['pipe', 'pipe', 'pipe'] })
-  : spawn('npx', [
-  '-y',
-  MCP_PACKAGE,
-  '--connectExisting',
-  '--marionettePort',
-  MARIONETTE_PORT,
-  '--enablePrivilegedContext',
-  '--enableScript',
-], { stdio: ['pipe', 'pipe', 'pipe'] });
+export function validateOntologyCardConfig(argv = [], env = process.env) {
+  const mcpPackage = String(env?.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest');
+  if (!mcpPackage || mcpPackage.startsWith('-') || /[\u0000-\u001f\u007f]/.test(mcpPackage)) {
+    throw new Error('Invalid EGDESK_FIREFOX_MCP_PACKAGE');
+  }
+  const mcpBin = String(env?.EGDESK_FIREFOX_MCP_BIN || '');
+  if (mcpBin && (/[\u0000-\u001f\u007f]/.test(mcpBin) || mcpBin.split(/[\\/]/).includes('..'))) {
+    throw new Error('Invalid EGDESK_FIREFOX_MCP_BIN');
+  }
+  const marionettePort = String(env?.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(marionettePort)) {
+    throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${marionettePort}`);
+  }
+  const portNum = Number(marionettePort);
+  if (portNum < 1024 || portNum > 65535 || RESERVED_LIVE_PORTS.has(portNum)) {
+    throw new Error(`Refused reserved or out-of-range EGDESK_MARIONETTE_PORT: ${marionettePort}`);
+  }
+  const screenshotPath = argv[0] || '/tmp/egdesk-ontology-card-verify.png';
+  if (typeof screenshotPath !== 'string' || !path.isAbsolute(screenshotPath)
+      || /[\u0000-\u001f\u007f]/.test(screenshotPath) || screenshotPath.split(/[\\/]/).includes('..')) {
+    throw new Error('Screenshot path must be an absolute canonical path without traversal or control bytes');
+  }
+  return { mcpPackage, mcpBin, marionettePort, screenshotPath };
+}
 
+export function createBoundedStdoutConsumer(pendingMap, onOverflow, maxBytes = MAX_MCP_STDOUT_BYTES) {
+  let stdoutBuffer = '';
+  let overflowed = false;
+  return (chunk) => {
+    if (overflowed) return;
+    stdoutBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (Buffer.byteLength(stdoutBuffer, 'utf8') > maxBytes) {
+      overflowed = true;
+      stdoutBuffer = '';
+      onOverflow(new Error(`MCP stdout exceeded maximum buffer size (${maxBytes} bytes)`));
+      return;
+    }
+    let index;
+    while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
+      const line = stdoutBuffer.slice(0, index).trim();
+      stdoutBuffer = stdoutBuffer.slice(index + 1);
+      if (!line.startsWith('{')) continue;
+
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (message && message.id && pendingMap.has(message.id)) {
+        const { resolve, reject } = pendingMap.get(message.id);
+        pendingMap.delete(message.id);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
+      }
+    }
+  };
+}
+
+export function stopMcpChild(child, timeoutMs = 500) {
+  try { child?.stdin?.end(); } catch {}
+  if (!child || child.pid == null || child.exitCode !== null || child.signalCode !== null) return null;
+  const delay = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 500;
+  const timer = setTimeout(() => {
+    if (child.pid != null && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM'); } catch {}
+    }
+  }, delay);
+  timer.unref?.();
+  return timer;
+}
+
+const inRange = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
+const near = (value, target, tolerance) => Number.isFinite(value) && Math.abs(value - target) <= tolerance;
+
+export function collectOntologyCardFailures(data, expectedGraph) {
+  const { check, shellCheck, boundaryCheck, minimapLegendCheck, stackCheck, polishCheck } = data || {};
+  const failures = [];
+  if (!check?.hasApi) failures.push('missing ontology card API');
+  if (
+    !shellCheck?.mounted
+    || shellCheck.kind !== 'ontology'
+    || shellCheck.inputPolicy !== 'adapter-owned'
+    || shellCheck.titlebarCount !== 1
+    || shellCheck.identityCount !== 1
+    || shellCheck.toolbarCount !== 0
+    || shellCheck.progressCount !== 0
+    || shellCheck.resizeHandleCount !== 8
+    || !shellCheck.minimizeDisabled
+    || !shellCheck.maximizeInteractive
+    || !near(shellCheck.titlebarHeight, 32, 0.75)
+  ) failures.push('Ontology Desk Window Shell');
+  if (check?.graphSchemaVersion !== 3 || check.graphSourceHash !== expectedGraph?.sourceHash) failures.push('stale profile graph');
+  if (check?.snapshotCount !== 2 || check.occurrenceCount !== 14 || check.referenceEdgeCount !== 8) failures.push('snapshot occurrence graph');
+  if (check?.timeCoordinateCount !== 3 || check.outerTimeDeckCount !== 0) failures.push('time axis coordinates');
+  if (check?.v2TimeArrowCount !== 2) failures.push('time axis direction');
+  if (check?.activePane !== 'present' || check.activeLayer !== 'virtual') failures.push('initial lens state');
+  if (check?.selectedRefId !== 'present.server' || check.selectedConceptId !== 'server') failures.push('initial reference selection');
+  if (check?.layerPaneCount !== 6 || check.activeCoordinateLayerPaneCount !== 2) failures.push('six time-indexed layer panes');
+  if (check?.rootCompositeCount !== 1) failures.push('selected root composite');
+  if (check?.rootLabelAnchor !== 'middle' || check.rootLegendGapCount !== 0) failures.push('empty selected box centered label');
+  if (check?.directChildCount !== check?.expectedDirectChildCount || check?.directChildCount !== 0) failures.push('same-layer direct-child projection');
+  if (!Array.isArray(check?.crossLayerContextRefs) || check.crossLayerContextRefs.length !== 1 || check.crossLayerContextRefs[0] !== 'present.server.computer') failures.push('cross-layer direct child context');
+  if (check?.pipCount !== check?.expectedPipCount || check?.pipCount !== 1) failures.push('expanded child square pip count');
+  if (!Array.isArray(polishCheck?.pipAspectRatios) || polishCheck.pipAspectRatios.length !== check?.pipCount
+      || polishCheck.pipAspectRatios.some((ratio) => !inRange(ratio, 0.78, 1.28))) failures.push('projected child pip aspect');
+  if (check?.overviewCount !== check?.expectedOverviewCount || check?.overviewCount !== 0) failures.push('snapshot-root-only overview');
+  if (check?.overviewPipCount !== check?.expectedOverviewPipCount || check?.overviewPipCount !== 0) failures.push('snapshot-root-only overview pips');
+  if (check?.emptyPastBoxCount !== 0 || check?.syntheticEmptyBoxCount !== 0) failures.push('empty snapshot rendered concept');
+  if (
+    !inRange(stackCheck?.depthOffset?.y, 85, 115)
+    || !Number.isFinite(stackCheck?.overlap?.width) || stackCheck.overlap.width < 600
+    || !inRange(stackCheck?.overlap?.height, 245, 285)
+    || !(Number.isFinite(stackCheck?.layerHeightRatio) && stackCheck.layerHeightRatio > 0.98 && stackCheck.layerHeightRatio < 1.02)
+    || !Number.isFinite(stackCheck?.virtualSize?.height) || stackCheck.virtualSize.height < 350
+    || !Number.isFinite(stackCheck?.physicalSize?.height) || stackCheck.physicalSize.height < 350
+    || !inRange(stackCheck?.exposedPhysicalHeight, 85, 115)
+    || !(Number.isFinite(stackCheck?.dockClearance) && stackCheck.dockClearance > 24)
+    || !Number.isFinite(stackCheck?.trailingContextHeight) || stackCheck.trailingContextHeight < 20
+    || stackCheck?.layerStrutCount !== 6
+  ) failures.push('partial layer depth');
+  if (
+    check?.planeShadowCount !== 6
+    || check?.behindSurfaceCount !== 3
+    || check?.behindContextCount !== 1
+    || !Number.isFinite(check?.behindContextOpacity) || check.behindContextOpacity < 0.95
+    || check?.frontOcclusionCount !== 1
+    || !check?.frontOcclusionFill
+    || check.frontOcclusionFill === 'none'
+  ) failures.push('layer shading and behind context');
+  if (!stackCheck?.cameraClipPath || stackCheck.depthEdgeClipPath !== stackCheck.cameraClipPath) failures.push('cross-layer edge active-pane clipping');
+  if (
+    stackCheck?.activeNodeClipLayer !== 'virtual'
+    || !String(stackCheck?.activeNodeClipPath || '').includes('-present-virtual')
+    || stackCheck?.trailingNodeClipLayer !== 'physical'
+    || !String(stackCheck?.trailingNodeClipPath || '').includes('-present-physical')
+    || stackCheck?.cameraOverlayClipPath !== stackCheck?.activeNodeClipPath
+  ) failures.push('per-layer occurrence clipping');
+  if (!Array.isArray(check?.coupledCameraKeys) || check.coupledCameraKeys.some((key) => !String(key).endsWith(':coupled-layers'))) failures.push('coupled layer camera');
+  if (
+    !(Number.isFinite(stackCheck?.pastSlant) && stackCheck.pastSlant > 30)
+    || !(Number.isFinite(stackCheck?.futureSlant) && stackCheck.futureSlant > 30)
+    || !(Number.isFinite(stackCheck?.pastTimePlaneTilt?.topDy) && stackCheck.pastTimePlaneTilt.topDy > 30)
+    || !(Number.isFinite(stackCheck?.pastTimePlaneTilt?.bottomDy) && stackCheck.pastTimePlaneTilt.bottomDy > 30)
+    || !(Number.isFinite(stackCheck?.futureTimePlaneTilt?.topDy) && stackCheck.futureTimePlaneTilt.topDy < -30)
+    || !(Number.isFinite(stackCheck?.futureTimePlaneTilt?.bottomDy) && stackCheck.futureTimePlaneTilt.bottomDy < -30)
+  ) failures.push('past \\ present _ future / time-plane tilt');
+  if (check?.temporalEdgeAnchorViolations !== 0 || !Number.isSafeInteger(boundaryCheck?.count) || boundaryCheck.count < 1
+      || boundaryCheck?.violations !== 0 || check?.layerEdgeAnchorViolations !== 0
+      || check?.unknownRenderedEdgeCount !== 0 || check?.edgeLabelCount !== 0) failures.push('boundary-aligned unlabeled edge grammar');
+  if (!check?.sidePaneCounts || Object.values(check.sidePaneCounts).some((count) => !Number.isSafeInteger(count) || count < 0 || count > 5)) failures.push('side pane five item cap');
+  if (stackCheck?.sideLayerClipViolations !== 0) failures.push('side occurrence per-layer clipping');
+  if (!polishCheck?.sideBoxesInsideStage) failures.push('side pane concept clipping');
+  if (!check?.sideLabelPresent) failures.push('side plane labels');
+  if (!Number.isFinite(check?.activeCoordinateWidthRatio) || check.activeCoordinateWidthRatio < 0.52) failures.push('active time-coordinate space use');
+  if (!check?.activeLayerFill || check.activeLayerFill === 'rgb(0, 0, 0)') failures.push('layer pane styling');
+  if (check?.hasSearch || check?.hasInspector) failures.push('deferred search or inspector still mounted');
+  if (!check?.deskChromeVisible || !check?.globalFocusClassAbsent) failures.push('ontology escaped Desk surface');
+  if (check?.minimap?.count !== 1 || check.minimap.layerPaneCount !== 2 || check.minimap.activeTimeCount !== 2
+      || check.minimap.activeLayerCount !== 1 || !Number.isSafeInteger(check.minimap.nodeCount) || check.minimap.nodeCount < 1
+      || check.minimap.selectedNodeCount !== 1 || check.v2MinimapLayerPaneCount !== 2 || check.v2MinimapViewportCount !== 1) failures.push('active-pane minimap structure');
+  if (check?.minimap?.toolCount !== 3 || !check.minimap.toolsInteractive) failures.push('graph minimap controls');
+  if (check?.minimap?.zoomLabel !== '100%') failures.push('minimap zoom label');
+  if (
+    minimapLegendCheck?.contextTitle !== '회사 서버 주변'
+    || minimapLegendCheck?.contextCoordinate !== '현재 · 가상'
+    || minimapLegendCheck?.legendText !== '가상|물리|선택|화면'
+    || minimapLegendCheck?.legendSwatchCount !== 4
+    || !minimapLegendCheck?.overlaysPassClicks
+    || minimapLegendCheck?.scope !== 'active-pane'
+    || minimapLegendCheck?.phase !== 'present'
+    || (minimapLegendCheck?.panePhases || []).join('|') !== 'present'
+    || (minimapLegendCheck?.nodePhases || []).join('|') !== 'present'
+    || !Number.isFinite(minimapLegendCheck?.plotCoverage?.width) || minimapLegendCheck.plotCoverage.width < 0.90
+    || !Number.isFinite(minimapLegendCheck?.plotCoverage?.height) || minimapLegendCheck.plotCoverage.height < 0.90
+  ) failures.push('active-pane distribution minimap');
+  if (!polishCheck?.hasInteractionHint) failures.push('interaction affordance hint');
+  if (check?.mode !== 'composite') failures.push('composite mode');
+  if (!check?.hasSourceRef) failures.push('source ref');
+  if (!check?.dirty) failures.push('agenda dirty');
+  return failures;
+}
+
+let proc = null;
 let nextId = 1;
-let stdoutBuffer = '';
 let stderrBuffer = '';
 const pending = new Map();
 
-proc.stdout.on('data', (chunk) => {
-  stdoutBuffer += chunk.toString();
-  let index;
-  while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
-    const line = stdoutBuffer.slice(0, index).trim();
-    stdoutBuffer = stdoutBuffer.slice(index + 1);
-    if (!line.startsWith('{')) continue;
-
-    const message = JSON.parse(line);
-    if (message.id && pending.has(message.id)) {
-      const { resolve, reject } = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) reject(new Error(JSON.stringify(message.error)));
-      else resolve(message.result);
-    }
-  }
-});
-
-proc.stderr.on('data', (chunk) => {
-  stderrBuffer += chunk.toString();
-});
-
-proc.on('exit', (code, signal) => {
-  for (const { reject } of pending.values()) {
-    reject(new Error(`MCP server exited code=${code} signal=${signal}`));
-  }
+function rejectPending(error) {
+  for (const { reject } of pending.values()) reject(error);
   pending.clear();
-});
+}
 
 function request(method, params = {}, timeoutMs = 15000) {
-  const id = nextId++;
-  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-
   return new Promise((resolve, reject) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) {
+      reject(new Error(`MCP transport unavailable for ${method}`));
+      return;
+    }
+    const id = nextId++;
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Timeout waiting for ${method}`));
-    }, timeoutMs);
+    }, Math.max(0, timeoutMs));
 
     pending.set(id, {
       resolve: (value) => {
@@ -87,10 +224,18 @@ function request(method, params = {}, timeoutMs = 15000) {
         reject(error);
       },
     });
+    try {
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
   });
 }
 
 function notify(method, params = {}) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) return;
   proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
 }
 
@@ -120,7 +265,9 @@ async function callTool(name, args = {}, timeoutMs = 15000) {
   return request('tools/call', { name, arguments: toolArgs }, timeoutMs);
 }
 
-async function main() {
+async function main(config) {
+  const { screenshotPath: SCREENSHOT_PATH } = config;
+  const expectedGraph = JSON.parse(readFileSync(graphSourcePath, 'utf8'));
   await request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
@@ -139,6 +286,11 @@ async function main() {
 
   const remountText = resultText(await callTool('evaluate_privileged_script', {
     expression: `(async () => {
+      const ServicesRef = globalThis.Services || ChromeUtils.importESModule('resource://gre/modules/Services.sys.mjs').Services;
+      const profilePath = ServicesRef.dirsvc.get('ProfD', Ci.nsIFile).path;
+      if (/Library\\/Application Support\\/(?:Firefox|eg-desk)/i.test(profilePath) || /\\.mozilla\\/firefox/i.test(profilePath)) {
+        throw new Error('REFUSED live user Firefox profile: ' + profilePath);
+      }
       const cleanupEntity = (node) => {
         try { if (typeof node._cleanup === 'function') node._cleanup(); } catch {}
         node.remove();
@@ -167,7 +319,6 @@ async function main() {
     style.textContent = await IOUtils.readUTF8(${JSON.stringify(cssSourcePath)});
 
       window.__egdesk = undefined;
-      const ServicesRef = globalThis.Services || ChromeUtils.importESModule('resource://gre/modules/Services.sys.mjs').Services;
       ServicesRef.scriptloader.loadSubScript(${JSON.stringify(jsSourceUrl)}, window, 'UTF-8');
 
       return {
@@ -469,7 +620,9 @@ async function main() {
       });
       return {
         count: routes.length,
-        violations: routes.filter((route) => !route.aligned || route.pointCount !== 4 || route.entryDistance > 1.5 || route.exitDistance > 1.5).length,
+        violations: routes.filter((route) => !(route.aligned && route.pointCount === 4
+          && Number.isFinite(route.entryDistance) && route.entryDistance <= 1.5
+          && Number.isFinite(route.exitDistance) && route.exitDistance <= 1.5)).length,
         routes,
       };
     })()`,
@@ -594,107 +747,10 @@ async function main() {
     })()`,
   }, 30000));
   const polishCheck = parseToolJson(polishCheckText);
-  const failures = [];
-  if (!check.hasApi) failures.push('missing ontology card API');
-  if (
-    !shellCheck?.mounted
-    || shellCheck.kind !== 'ontology'
-    || shellCheck.inputPolicy !== 'adapter-owned'
-    || shellCheck.titlebarCount !== 1
-    || shellCheck.identityCount !== 1
-    || shellCheck.toolbarCount !== 0
-    || shellCheck.progressCount !== 0
-    || shellCheck.resizeHandleCount !== 8
-    || !shellCheck.minimizeDisabled
-    || !shellCheck.maximizeInteractive
-    || Math.abs(shellCheck.titlebarHeight - 32) > 0.75
-  ) failures.push('Ontology Desk Window Shell');
-  if (check.graphSchemaVersion !== 3 || check.graphSourceHash !== expectedGraph.sourceHash) failures.push('stale profile graph');
-  if (check.snapshotCount !== 2 || check.occurrenceCount !== 14 || check.referenceEdgeCount !== 8) failures.push('snapshot occurrence graph');
-  if (check.timeCoordinateCount !== 3 || check.outerTimeDeckCount !== 0) failures.push('time axis coordinates');
-  if (check.v2TimeArrowCount !== 2) failures.push('time axis direction');
-  if (check.activePane !== 'present' || check.activeLayer !== 'virtual') failures.push('initial lens state');
-  if (check.selectedRefId !== 'present.server' || check.selectedConceptId !== 'server') failures.push('initial reference selection');
-  if (check.layerPaneCount !== 6 || check.activeCoordinateLayerPaneCount !== 2) failures.push('six time-indexed layer panes');
-  if (check.rootCompositeCount !== 1) failures.push('selected root composite');
-  if (check.rootLabelAnchor !== 'middle' || check.rootLegendGapCount !== 0) failures.push('empty selected box centered label');
-  if (check.directChildCount !== check.expectedDirectChildCount || check.directChildCount !== 0) failures.push('same-layer direct-child projection');
-  if (check.crossLayerContextRefs.length !== 1 || check.crossLayerContextRefs[0] !== 'present.server.computer') failures.push('cross-layer direct child context');
-  if (check.pipCount !== check.expectedPipCount || check.pipCount !== 1) failures.push('expanded child square pip count');
-  if (polishCheck.pipAspectRatios.some((ratio) => ratio < 0.78 || ratio > 1.28)) failures.push('projected child pip aspect');
-  if (check.overviewCount !== check.expectedOverviewCount || check.overviewCount !== 0) failures.push('snapshot-root-only overview');
-  if (check.overviewPipCount !== check.expectedOverviewPipCount || check.overviewPipCount !== 0) failures.push('snapshot-root-only overview pips');
-  if (check.emptyPastBoxCount !== 0 || check.syntheticEmptyBoxCount !== 0) failures.push('empty snapshot rendered concept');
-  if (
-    stackCheck.depthOffset.y < 85
-    || stackCheck.depthOffset.y > 115
-    || stackCheck.overlap.width < 600
-    || stackCheck.overlap.height < 245
-    || stackCheck.overlap.height > 285
-    || !(stackCheck.layerHeightRatio > 0.98 && stackCheck.layerHeightRatio < 1.02)
-    || stackCheck.virtualSize?.height < 350
-    || stackCheck.physicalSize?.height < 350
-    || stackCheck.exposedPhysicalHeight < 85
-    || stackCheck.exposedPhysicalHeight > 115
-    || !(stackCheck.dockClearance > 24)
-    || stackCheck.trailingContextHeight < 20
-    || stackCheck.layerStrutCount !== 6
-  ) failures.push('partial layer depth');
-  if (
-    check.planeShadowCount !== 6
-    || check.behindSurfaceCount !== 3
-    || check.behindContextCount !== 1
-    || check.behindContextOpacity < 0.95
-    || check.frontOcclusionCount !== 1
-    || !check.frontOcclusionFill
-    || check.frontOcclusionFill === 'none'
-  ) failures.push('layer shading and behind context');
-  if (!stackCheck.cameraClipPath || stackCheck.depthEdgeClipPath !== stackCheck.cameraClipPath) failures.push('cross-layer edge active-pane clipping');
-  if (
-    stackCheck.activeNodeClipLayer !== 'virtual'
-    || !stackCheck.activeNodeClipPath.includes('-present-virtual')
-    || stackCheck.trailingNodeClipLayer !== 'physical'
-    || !stackCheck.trailingNodeClipPath.includes('-present-physical')
-    || stackCheck.cameraOverlayClipPath !== stackCheck.activeNodeClipPath
-  ) failures.push('per-layer occurrence clipping');
-  if (check.coupledCameraKeys.some((key) => !key.endsWith(':coupled-layers'))) failures.push('coupled layer camera');
-  if (
-    !(stackCheck.pastSlant > 30)
-    || !(stackCheck.futureSlant > 30)
-    || !(stackCheck.pastTimePlaneTilt?.topDy > 30)
-    || !(stackCheck.pastTimePlaneTilt?.bottomDy > 30)
-    || !(stackCheck.futureTimePlaneTilt?.topDy < -30)
-    || !(stackCheck.futureTimePlaneTilt?.bottomDy < -30)
-  ) failures.push('past \\ present _ future / time-plane tilt');
-  if (check.temporalEdgeAnchorViolations || boundaryCheck.count < 1 || boundaryCheck.violations || check.layerEdgeAnchorViolations || check.unknownRenderedEdgeCount || check.edgeLabelCount) failures.push('boundary-aligned unlabeled edge grammar');
-  if (Object.values(check.sidePaneCounts || {}).some((count) => count > 5)) failures.push('side pane five item cap');
-  if (stackCheck.sideLayerClipViolations) failures.push('side occurrence per-layer clipping');
-  if (!polishCheck.sideBoxesInsideStage) failures.push('side pane concept clipping');
-  if (!check.sideLabelPresent) failures.push('side plane labels');
-  if (check.activeCoordinateWidthRatio < 0.52) failures.push('active time-coordinate space use');
-  if (!check.activeLayerFill || check.activeLayerFill === 'rgb(0, 0, 0)') failures.push('layer pane styling');
-  if (check.hasSearch || check.hasInspector) failures.push('deferred search or inspector still mounted');
-  if (!check.deskChromeVisible || !check.globalFocusClassAbsent) failures.push('ontology escaped Desk surface');
-  if (check.minimap?.count !== 1 || check.minimap?.layerPaneCount !== 2 || check.minimap?.activeTimeCount !== 2 || check.minimap?.activeLayerCount !== 1 || check.minimap?.nodeCount < 1 || check.minimap?.selectedNodeCount !== 1 || check.v2MinimapLayerPaneCount !== 2 || check.v2MinimapViewportCount !== 1) failures.push('active-pane minimap structure');
-  if (check.minimap?.toolCount !== 3 || !check.minimap?.toolsInteractive) failures.push('graph minimap controls');
-  if (check.minimap?.zoomLabel !== '100%') failures.push('minimap zoom label');
-  if (
-    minimapLegendCheck.contextTitle !== '회사 서버 주변'
-    || minimapLegendCheck.contextCoordinate !== '현재 · 가상'
-    || minimapLegendCheck.legendText !== '가상|물리|선택|화면'
-    || minimapLegendCheck.legendSwatchCount !== 4
-    || !minimapLegendCheck.overlaysPassClicks
-    || minimapLegendCheck.scope !== 'active-pane'
-    || minimapLegendCheck.phase !== 'present'
-    || minimapLegendCheck.panePhases.join('|') !== 'present'
-    || minimapLegendCheck.nodePhases.join('|') !== 'present'
-    || minimapLegendCheck.plotCoverage.width < 0.90
-    || minimapLegendCheck.plotCoverage.height < 0.90
-  ) failures.push('active-pane distribution minimap');
-  if (!polishCheck.hasInteractionHint) failures.push('interaction affordance hint');
-  if (check.mode !== 'composite') failures.push('composite mode');
-  if (!check.hasSourceRef) failures.push('source ref');
-  if (!check.dirty) failures.push('agenda dirty');
+  const failures = collectOntologyCardFailures(
+    { check, shellCheck, boundaryCheck, minimapLegendCheck, stackCheck, polishCheck },
+    expectedGraph,
+  );
   if (failures.length) {
     throw new Error(`Ontology card verification failed (${failures.join(', ')}): ${JSON.stringify({ check, shellCheck, boundaryCheck, minimapLegendCheck, stackCheck, polishCheck }, null, 2)}`);
   }
@@ -715,14 +771,63 @@ async function main() {
   }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  if (stderrBuffer.trim()) {
-    console.error('\n[MCP stderr]');
-    console.error(stderrBuffer.trim());
+export async function runCli(argv = process.argv.slice(2), env = process.env) {
+  const config = validateOntologyCardConfig(argv, env);
+  proc = config.mcpBin
+    ? spawn(config.mcpBin, [
+      '--connectExisting',
+      '--marionettePort',
+      config.marionettePort,
+      '--enablePrivilegedContext',
+      '--enableScript',
+    ], { stdio: ['pipe', 'pipe', 'pipe'] })
+    : spawn('npx', [
+      '-y',
+      config.mcpPackage,
+      '--connectExisting',
+      '--marionettePort',
+      config.marionettePort,
+      '--enablePrivilegedContext',
+      '--enableScript',
+    ], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+  const consumeStdout = createBoundedStdoutConsumer(pending, (error) => {
+    try { proc?.stdout?.destroy(error); } catch {}
+    rejectPending(error);
+  });
+  proc.stdout.on('data', consumeStdout);
+  proc.stderr.on('data', (chunk) => {
+    stderrBuffer = (stderrBuffer + chunk.toString()).slice(-MAX_MCP_STDERR_BYTES);
+  });
+  proc.on('error', rejectPending);
+  proc.stdin.on('error', rejectPending);
+  proc.stdout.on('error', rejectPending);
+  proc.stderr.on('error', rejectPending);
+  proc.on('exit', (code, signal) => {
+    rejectPending(new Error(`MCP server exited code=${code} signal=${signal}`));
+  });
+  const onSignal = (signal) => {
+    rejectPending(new Error(`Interrupted by ${signal}`));
+    stopMcpChild(proc, 0);
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try {
+    await main(config);
+  } catch (error) {
+    console.error(error.stack || error.message || String(error));
+    if (stderrBuffer.trim()) {
+      console.error('\n[MCP stderr]');
+      console.error(stderrBuffer.trim());
+    }
+    process.exitCode = 1;
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    stopMcpChild(proc, 500);
   }
-  process.exitCode = 1;
-}).finally(() => {
-  proc.stdin.end();
-  setTimeout(() => proc.kill('SIGTERM'), 500);
-});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCli();
+}

@@ -28,6 +28,7 @@
 //   a loopback fixture server on an ephemeral port.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FirefoxMcpChatHarness } from './firefox-mcp-chat-harness.mjs';
 import { chrome, loopbackJson } from './egdesk-qa-ui-flow.mjs';
@@ -99,10 +100,13 @@ export function parseCli(argv, now = Date.now()) {
     values.set(key, value);
   }
   assert.ok(values.has('--profile') && values.has('--deadline-utc'), `--profile and --deadline-utc are both required; ${USAGE}`);
+  const profile = values.get('--profile');
+  assert.ok(path.isAbsolute(profile) && !/[\u0000-\u001f\u007f]/.test(profile) && !profile.split(/[\\/]/).includes('..'),
+    '--profile must be an absolute canonical path without traversal or control bytes');
   const port = values.get('--marionette-port') ?? '2829';
   assert.ok(port === '2828' || port === '2829', '--marionette-port must be 2829 (QA default) or 2828');
   return {
-    profile: values.get('--profile'),
+    profile,
     deadlineMs: parseDeadlineUtc(values.get('--deadline-utc'), now),
     marionettePort: Number(port),
     scenarios: scenarios.length ? POPUP_SCENARIOS.filter(item => scenarios.includes(item.id)) : [...POPUP_SCENARIOS],
@@ -241,10 +245,15 @@ export function createPopupFixtureHandler({ role, siteOrigin, providerOrigin }) 
 
 const listenOn = (server, port, address) => new Promise((resolve, reject) => {
   server.once('error', reject);
-  server.listen(port, address, () => { server.off('error', reject); resolve(server.address().port); });
+  server.listen(port, address, () => {
+    server.off('error', reject);
+    server.on('error', () => {});
+    resolve(server.address().port);
+  });
 });
 const closeServer = server => new Promise(resolve => {
-  server.closeAllConnections?.();
+  server?.closeAllConnections?.();
+  if (!server?.listening) { resolve(); return; }
   server.close(() => resolve());
 });
 
@@ -298,7 +307,9 @@ export function chromeGuard() {
 }
 
 export function chromeSetPopupPermission({ origin, allow }) {
-  if (typeof origin !== 'string' || !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(origin)) {
+  const match = typeof origin === 'string' ? /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(origin) : null;
+  const port = match ? Number(match[1]) : 0;
+  if (!match || port < 1024 || port > 65535 || [2828, 2829, 6000, 39218, 39219].includes(port)) {
     throw new Error('Popup permission is only for the loopback fixture site');
   }
   const services = globalThis.Services || ChromeUtils.importESModule('resource://gre/modules/Services.sys.mjs').Services;
@@ -357,7 +368,9 @@ export function chromeReadPopupSurface({ prefix, origins }) {
 }
 
 export function chromeOpenSiteCard({ url, siteOrigin }) {
-  if (typeof siteOrigin !== 'string' || !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(siteOrigin)
+  const match = typeof siteOrigin === 'string' ? /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(siteOrigin) : null;
+  const port = match ? Number(match[1]) : 0;
+  if (!match || port < 1024 || port > 65535 || [2828, 2829, 6000, 39218, 39219].includes(port)
     || typeof url !== 'string' || !url.startsWith(siteOrigin) || !/^\/popup\/[a-z][a-z-]{0,31}$/.test(url.slice(siteOrigin.length))) {
     throw new Error('Only the loopback popup fixture page may be opened');
   }
@@ -405,14 +418,15 @@ export function createChromePopupDriver(harness, origins) {
 }
 
 /** Reads GET /events/recent from the running bridge (BRW-04 opener reports). */
-export function createBridgeEventReader(fetchJson = loopbackJson) {
+export function createBridgeEventReader(fetchJson = loopbackJson, { env } = {}) {
+  const read = route => (env !== undefined ? fetchJson(route, { env }) : fetchJson(route));
   return {
     async seq() {
-      const value = await fetchJson('/events/recent?since=0');
+      const value = await read('/events/recent?since=0');
       return Number.isSafeInteger(value?.seq) ? value.seq : 0;
     },
     async since(seq) {
-      const value = await fetchJson(`/events/recent?since=${Number.isSafeInteger(seq) && seq >= 0 ? seq : 0}`);
+      const value = await read(`/events/recent?since=${Number.isSafeInteger(seq) && seq >= 0 ? seq : 0}`);
       return Array.isArray(value?.events) ? value.events : [];
     },
   };
@@ -514,7 +528,8 @@ export function scenarioChecks(item, facts, expectations = {}) {
     facts.route === 'card' && facts.popupCards.length === 1, { route: facts.route, popupCards: facts.popupCards.length });
   const openerLink = () => check('opener-link', '팝업 카드가 원래 카드를 opener로 기억한다(data-opener-card-id)',
     expectations.openerLink === true,
-    facts.popupCards.length > 0 && facts.popupCards.every(card => card.openerCardId === facts.siteCardId));
+    typeof facts.siteCardId === 'string' && facts.siteCardId.length > 0
+      && facts.popupCards.length > 0 && facts.popupCards.every(card => card.openerCardId === facts.siteCardId));
   switch (item.id) {
     case 'unsized':
       checks.push(cardRoute(true),
@@ -532,7 +547,8 @@ export function scenarioChecks(item, facts, expectations = {}) {
         check('provider-has-opener', '팝업 페이지에서 window.opener가 살아 있다', true, facts.provider?.hasOpener === true),
         check('opener-received-message', '원래 페이지가 팝업의 로그인 완료 메시지를 받았다', true, facts.sitePage?.message === true),
         check('same-container', '팝업 카드가 원래 카드와 같은 계정(컨테이너)을 쓴다', true,
-          facts.popupCards.length > 0 && facts.popupCards.every(card => card.userContextId === facts.siteUserContextId),
+          Number.isSafeInteger(facts.siteUserContextId) && facts.siteUserContextId >= 0
+            && facts.popupCards.length > 0 && facts.popupCards.every(card => card.userContextId === facts.siteUserContextId),
           { site: facts.siteUserContextId, popup: facts.popupCards.map(card => card.userContextId) }),
         openerLink());
       break;
@@ -558,10 +574,11 @@ export function scenarioChecks(item, facts, expectations = {}) {
 }
 
 export function bridgeOpenerCheck(events, facts) {
-  const popupIds = new Set(facts.popupCards.map(card => card.cardId));
+  const siteId = typeof facts?.siteCardId === 'string' && facts.siteCardId.length > 0 ? facts.siteCardId : null;
+  const popupIds = new Set((facts?.popupCards || []).map(card => card.cardId));
   const reports = (Array.isArray(events) ? events : [])
     .filter(event => event?.topic === 'browser.navigated' && popupIds.has(event.payload?.cardId));
-  const withOpener = reports.filter(event => event.payload.openerCardId === facts.siteCardId).length;
+  const withOpener = siteId ? reports.filter(event => event.payload.openerCardId === siteId).length : 0;
   return check('bridge-opener', '헬퍼가 받은 팝업 카드 위치 보고에 원래 카드(openerCardId)가 붙어 있다', true,
     reports.length > 0 && withOpener === reports.length, { reports: reports.length, withOpener });
 }
@@ -700,10 +717,11 @@ export async function runPopupRegression({ driver, fixture, deadlineMs, scenario
 
 export async function runCli(argv = process.argv.slice(2), deps = {}) {
   const {
+    env = process.env,
     createHarness = options => new FirefoxMcpChatHarness(options),
     createDriver = createChromePopupDriver,
     startFixture = startPopupFixture,
-    createBridge = () => createBridgeEventReader(),
+    createBridge = () => createBridgeEventReader(loopbackJson, { env }),
     write = text => process.stdout.write(text),
     setExitCode = code => { process.exitCode = code; },
     now = Date.now,
@@ -736,4 +754,4 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
   return result;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await runCli();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runCli();

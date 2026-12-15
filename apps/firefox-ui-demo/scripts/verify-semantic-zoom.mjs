@@ -16,20 +16,27 @@ function required(name) {
   if (index < 0 || index === args.length - 1 || args.indexOf(name, index + 1) >= 0) throw new Error(USAGE);
   return args[index + 1];
 }
-function localOutput(directory, name) {
+export function localOutput(directory, name) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..'
+      || path.basename(name) !== name || /[\u0000-\u001f\u007f\\/]/.test(name)) {
+    throw new Error(`Invalid QA output filename: ${String(name)}`);
+  }
   const target = path.join(assertQaEvidenceDirectory(directory), name);
   if (fs.existsSync(target)) throw new Error(`Refusing to overwrite QA evidence: ${target}`);
   return target;
 }
-function saveJson(directory, name, value) {
+export function saveJson(directory, name, value) {
   const target = localOutput(directory, name);
   fs.writeFileSync(target, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
   return target;
 }
 async function screenshotInto(harness, directory, name) {
   const source = await harness.screenshot(name);
+  const sourceStat = fs.lstatSync(source);
+  if (!sourceStat.isFile()) throw new Error(`Refusing non-regular screenshot source: ${source}`);
   const target = localOutput(directory, `${name}.png`);
   fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+  fs.chmodSync(target, 0o600);
   return target;
 }
 
@@ -141,7 +148,7 @@ function owned(observation, id) {
   assert.ok(card, `owned Card ${id} is missing`);
   return card;
 }
-function assertStable(observation, baseline, ids) {
+export function assertStable(observation, baseline, ids) {
   assert.equal(observation.chromeUri, 'chrome://browser/content/browser.xhtml');
   assert.equal(observation.hasDock, true);
   assert.deepEqual(observation.browserActor, baseline.browserActor,
@@ -165,12 +172,14 @@ function assertStable(observation, baseline, ids) {
     }
     const screen = card.semantic?.screen;
     const world = card.semantic?.world;
-    assert.ok(screen && world, `${id} semantic geometry missing`);
+    assert.ok(screen && world
+      && [screen.x, screen.y, world.x, world.y, observation.camera?.pan?.x, observation.camera?.pan?.y, observation.camera?.zoom].every(Number.isFinite)
+      && observation.camera.zoom > 0, `${id} semantic geometry missing or non-finite`);
     assert.ok(Math.abs(screen.x - (observation.camera.pan.x + world.x * observation.camera.zoom)) < 1);
     assert.ok(Math.abs(screen.y - (observation.camera.pan.y + world.y * observation.camera.zoom)) < 1);
   }
 }
-function assertLevel(observation, ids, level) {
+export function assertLevel(observation, ids, level) {
   for (const id of ids) {
     const card = owned(observation, id);
     assert.equal(card.level, level, `${id} should project as ${level}`);
@@ -178,8 +187,11 @@ function assertLevel(observation, ids, level) {
     assert.ok(card.proxy, `${id} proxy record missing`);
     assert.equal(card.proxy.level, level);
     assert.equal(card.proxy.kind, card.kind);
-    assert.ok(card.proxy.ariaLabel.includes(card.kind) && card.proxy.ariaLabel.includes(card.proxy.title),
-      `${id} proxy lost title/type accessibility`);
+    assert.ok(typeof card.kind === 'string' && card.kind.length > 0
+      && typeof card.proxy.title === 'string' && card.proxy.title.trim().length > 0
+      && typeof card.proxy.ariaLabel === 'string'
+      && card.proxy.ariaLabel.includes(card.kind) && card.proxy.ariaLabel.includes(card.proxy.title),
+    `${id} proxy lost title/type accessibility`);
     if (level === 'detail') assert.equal(card.proxy.visible, false);
     else {
       assert.notEqual(card.accessibility.ariaHidden, 'true', `${id} proxy is hidden by its Card wrapper`);
@@ -187,17 +199,23 @@ function assertLevel(observation, ids, level) {
       assert.equal(card.accessibility.tabStopViolations, 0, `${id} invisible original retains keyboard tab stops`);
       assert.equal(card.accessibility.focusInsideOriginal, false, `${id} focus remained in invisible original`);
       assert.equal(card.accessibility.proxyInheritedAriaHidden, false, `${id} proxy is hidden from AX`);
-      assert.ok(card.accessibility.proxyTabIndex >= 0, `${id} proxy is not keyboard reachable`);
+      assert.ok(Number.isSafeInteger(card.accessibility.proxyTabIndex) && card.accessibility.proxyTabIndex >= 0,
+        `${id} proxy is not keyboard reachable`);
     }
   }
 }
-function assertCenteredIcon(card) {
+export function assertCenteredIcon(card) {
   const { rect, iconRect } = card.proxy || {};
-  assert.ok(rect && iconRect, `${card.id} icon geometry missing`);
+  assert.ok(rect && iconRect
+    && [rect.cx, rect.cy, rect.width, rect.height, iconRect.cx, iconRect.cy, iconRect.width, iconRect.height].every(Number.isFinite)
+    && rect.width > 0 && rect.height > 0 && iconRect.width > 0 && iconRect.height > 0, `${card.id} icon geometry missing or invalid`);
   assert.ok(Math.abs(rect.cx - iconRect.cx) <= 2, `${card.id} icon not horizontally centered`);
   assert.ok(Math.abs(rect.cy - iconRect.cy) <= 2, `${card.id} icon not vertically centered`);
 }
-function assertNonoverlap(a, b) {
+export function assertNonoverlap(a, b) {
+  assert.ok(a && b
+    && [a.x, a.y, a.width, a.height, b.x, b.y, b.width, b.height].every(Number.isFinite)
+    && a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0, 'invalid rect geometry for non-overlap check');
   const x = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
   const y = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
   assert.ok(x <= 0 || y <= 0, 'independent visible marker/count controls overlap');
@@ -232,13 +250,16 @@ async function main() {
     result.stages.push({ name, observation, screenshot });
     return observation;
   };
-  const setCamera = async zoom => harness.evaluateChrome(`() => {
+  const setCamera = async zoom => {
+    assert.ok(Number.isFinite(zoom) && zoom > 0, 'camera zoom must be a positive finite number');
+    return harness.evaluateChrome(`() => {
     const state = window.__egdesk.state;
     const anchor = { x: window.innerWidth * .42, y: window.innerHeight * .46 };
     state.setCanvasViewportTarget({ zoom: ${zoom},
       pan: { x: anchor.x - 6000 * ${zoom}, y: anchor.y - 3000 * ${zoom} } }, { immediate: true });
     return { zoom: state.zoom, pan: state.pan };
   }`);
+  };
   try {
     harness = new FirefoxMcpChatHarness({ profile, marionettePort: port });
     await harness.connect();
@@ -346,8 +367,9 @@ async function main() {
     assertLevel(outline, ids, 'outline');
     for (const card of outline.cards.filter(item => item.proxy.visible)) {
       assertCenteredIcon(card);
-      assert.ok(card.proxy.titleRect.y < card.proxy.rect.y + card.proxy.rect.height / 3,
-        `${card.id} outline title is not near the upper edge`);
+      assert.ok([card.proxy.titleRect?.y, card.proxy.rect?.y, card.proxy.rect?.height].every(Number.isFinite)
+        && card.proxy.titleRect.y < card.proxy.rect.y + card.proxy.rect.height / 3,
+      `${card.id} outline title is not near the upper edge`);
     }
     await setCamera(.08);
     const marker = await capture('semantic-marker');
@@ -397,8 +419,9 @@ async function main() {
     for (const id of near) assert.equal(owned(cluster, id).proxy.visible, false, 'cluster member proxy should be hidden');
     assertNonoverlap(group.rect, owned(cluster, ids[2]).proxy.rect);
     assert.ok(baseline.wood.backgroundImage.includes('egdesk-desk-woodgrain.jpg'), 'wood asset CSS absent');
-    assert.ok(baseline.wood.opacity > cluster.wood.opacity && cluster.wood.opacity > 0,
-      'wood fade must respond to camera zoom');
+    assert.ok(Number.isFinite(baseline.wood?.opacity) && Number.isFinite(cluster.wood?.opacity)
+      && baseline.wood.opacity > cluster.wood.opacity && cluster.wood.opacity > 0,
+    'wood fade must respond to camera zoom');
     assert.equal(cluster.wood.panX, `${cluster.camera.pan.x}px`);
     assert.equal(cluster.wood.panY, `${cluster.camera.pan.y}px`);
     assert.equal(cluster.wood.zoom, String(cluster.camera.zoom));
@@ -458,7 +481,7 @@ async function main() {
     await waitUntil(() => harness.evaluateChrome(`() => window.__egdesk.state.zoom`), zoom => zoom > .05,
       { timeoutMs: 10000, intervalMs: 80 });
     const clusterClick = await capture('semantic-cluster-click');
-    assert.ok(clusterClick.camera.zoom > .04, 'cluster click did not focus its member region');
+    assert.ok(Number.isFinite(clusterClick.camera?.zoom) && clusterClick.camera.zoom > .04, 'cluster click did not focus its member region');
     assertStable(clusterClick, baseline, ids);
     await setCamera(.08);
     await harness.click(`.egd-semantic-proxy[data-view-id="${ids[0]}"]`);
@@ -466,7 +489,7 @@ async function main() {
       value.camera.zoom >= .75 && value.cards.find(card => card.id === ids[0])?.level === 'detail',
     { timeoutMs: 10000, intervalMs: 80 });
     const proxyClick = await capture('semantic-proxy-click');
-    assert.ok(proxyClick.camera.zoom >= .75, 'single proxy did not restore readable View');
+    assert.ok(Number.isFinite(proxyClick.camera?.zoom) && proxyClick.camera.zoom >= .75, 'single proxy did not restore readable View');
     assert.equal(proxyClick.camera.activeEntityId, ids[0]);
     for (const id of ids) assert.equal(owned(proxyClick, id).ownedNodeIntact, true);
     assert.deepEqual(owned(proxyClick, ids[0]).accessibility.originalChildAria,
@@ -571,13 +594,14 @@ async function main() {
     }`);
     assert.equal(overlap.frontLevel, 'detail');
     assert.equal(overlap.backLevel, 'outline');
-    assert.ok(overlap.frontZ > overlap.backZ);
+    assert.ok(Number.isFinite(overlap.frontZ) && Number.isFinite(overlap.backZ) && overlap.frontZ > overlap.backZ);
     assert.equal(overlap.proxyCenterInFront, true, 'mixed-LOD fixture failed to overlap');
     assert.equal(overlap.hitsFront, true, 'background compact proxy intercepted foreground Detail Browser');
     assert.equal(overlap.hitsBack, false);
     assert.equal(overlap.chatBodySameNode, true);
-    assert.ok(overlap.proxyTabIndex >= 0 && overlap.proxyAriaLabel,
-      'background proxy lost keyboard/AX affordance');
+    assert.ok(Number.isSafeInteger(overlap.proxyTabIndex) && overlap.proxyTabIndex >= 0
+      && typeof overlap.proxyAriaLabel === 'string' && overlap.proxyAriaLabel.length > 0,
+    'background proxy lost keyboard/AX affordance');
     const proxyCanFocus = await harness.evaluateChrome(`() => {
       const proxy = [...document.querySelectorAll('.egd-semantic-proxy[data-view-id]')]
         .find(node => node.dataset.viewId === ${JSON.stringify(chat)});

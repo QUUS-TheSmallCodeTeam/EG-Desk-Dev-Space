@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { chrome, loopbackJson, openChat, replaceFieldText, runUiFlow, sendFromComposer, waitUntil } from './egdesk-qa-ui-flow.mjs';
 import { assertQaFixtureManifest } from './egdesk-chat-qa-profile.mjs';
+import { qaBridgeConfig } from './egdesk-qa-fixture-isolation.mjs';
 import { parseCli, assertBeforeDeadline, observeGuard, waitFor, resizeHeadless, waitStableViewport } from './verify-firefox-mcp-headless-ui-regression.mjs';
 import { prepareRunOutputDesk } from './verify-firefox-mcp-chat-run-outputs-flow.mjs';
 import { taskGateFixtureEnabled, TASK_GATE_SEED_MESSAGE, TASK_GATE_STATE_ROUTE, TASK_GATE_CONTROL_ROUTE,
@@ -120,7 +121,7 @@ async function readTaskGateObservation(read, deadlineMs, now = Date.now) {
     const value = await Promise.race([
       Promise.resolve().then(read),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Task settlement observation timed out')),
-        Math.min(TASK_GATE_SETTLEMENT.readMs, deadlineMs - now())); }),
+        Math.max(0, Math.min(TASK_GATE_SETTLEMENT.readMs, deadlineMs - now()))); }),
     ]);
     const receivedAt = now(), observedAt = value?.diagnostics?.observedAt ?? value?.observedAt;
     assertBeforeDeadline(deadlineMs, receivedAt);
@@ -215,6 +216,8 @@ export async function waitTaskGateOpenChatCamera(harness, before, deadlineMs,
   let goal = null, previous = null;
   return waitTaskGateObservedWindow(harness, () => read(harness), value => {
     assert.equal(value.roomId, before.roomId, 'openChat camera transition changed room; no input permitted');
+    assert.ok([before?.viewport?.width, before?.viewport?.height, value?.viewport?.width, value?.viewport?.height]
+      .every(dimension => Number.isFinite(dimension) && dimension > 0), 'openChat camera transition needs positive finite viewport evidence');
     assert.deepEqual(value.viewport, before.viewport, 'openChat camera transition changed viewport; no input permitted');
     const c = value.camera, actual = [c?.zoom, c?.pan?.x, c?.pan?.y], nextGoal = [c?.zoomTarget, c?.panTarget?.x, c?.panTarget?.y];
     assert.ok([...actual, ...nextGoal].every(Number.isFinite), 'openChat camera transition needs complete camera evidence');
@@ -268,6 +271,7 @@ export function chooseTaskGateScrollKey(target, direction = target?.scrollDirect
   // Ordinary readiness's final guard requires complete geometry. Retain the
   // existing coarse policy when this helper has no measured near-edge proof.
   if (!box || !client) return direction;
+  if (![client.height, client.top, client.bottom, box.height, box.top, box.bottom].every(Number.isFinite)) return direction;
   const room = client.height - box.height;
   const remaining = direction === 'PageDown' ? box.bottom - client.bottom : client.top - box.top;
   return room > 0 && remaining > 0 && remaining <= room
@@ -313,7 +317,11 @@ function taskGateViewport(value) {
 export function parseTaskGateCli(argv, now = Date.now()) {
   const remaining = []; let viewport;
   for (let i = 0; i < argv.length; i += 2) {
-    if (argv[i] !== '--viewport') { remaining.push(argv[i], argv[i + 1]); continue; }
+    if (argv[i] !== '--viewport') {
+      remaining.push(argv[i]);
+      if (i + 1 < argv.length) remaining.push(argv[i + 1]);
+      continue;
+    }
     assert.equal(viewport, undefined, '--viewport cannot be repeated');
     taskGateViewport(argv[i + 1]); viewport = argv[i + 1];
   }
@@ -338,11 +346,20 @@ export function taskGateRowSelector(identity) {
   for (const key of ['graphId', 'taskId', 'gateId']) assert.ok(typeof identity?.[key] === 'string' && identity[key].length > 0 && identity[key].length <= 256);
   return `${testid(TASK_GATE_SELECTORS.row)}[data-graph-id=${JSON.stringify(identity.graphId)}][data-task-id=${JSON.stringify(identity.taskId)}][data-gate-id=${JSON.stringify(identity.gateId)}]`;
 }
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
 export function assertTaskGateEnvironment(env) {
+  assert.ok(env && typeof env === 'object', 'Task gate environment must be an object');
   assert.equal(taskGateFixtureEnabled(env), true);
   assert.ok(typeof env.EGDESK_QA_FIXTURE_TOKEN === 'string' && env.EGDESK_QA_FIXTURE_TOKEN.length >= 16);
-  const port = env.EGDESK_QA_FIXTURE_PORT;
-  assert.ok(typeof port === 'string' && /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && Number(port) !== 39218);
+  const bridge = qaBridgeConfig(env);
+  assert.equal(bridge.fixture, true);
+  assert.ok(Number.isSafeInteger(bridge.port) && bridge.port >= 1 && bridge.port <= 65535 && !RESERVED_LIVE_PORTS.has(bridge.port),
+    'Task gate fixture port must not target reserved live ports (2828/6000/39218/39219)');
+  if (env.EGDESK_MARIONETTE_PORT != null && env.EGDESK_MARIONETTE_PORT !== '') {
+    const mp = String(env.EGDESK_MARIONETTE_PORT);
+    assert.ok(/^[1-9][0-9]{0,4}$/.test(mp) && Number(mp) <= 65535 && !RESERVED_LIVE_PORTS.has(Number(mp)),
+      'EGDESK_MARIONETTE_PORT must not target reserved live ports');
+  }
   return true;
 }
 
@@ -396,8 +413,10 @@ export function assertOneAnswer(before, after, identity, status = 200) {
 }
 
 export function reconciledTaskGateRead(state, identity, afterSequence) {
+  if (!Number.isSafeInteger(afterSequence) || !Array.isArray(state?.requests)) return null;
   return state.requests.findLast(row => {
-    if (row.method !== 'GET' || row.path !== '/tasks/state' || row.sequence <= afterSequence
+    if (!row || row.method !== 'GET' || row.path !== '/tasks/state'
+      || !Number.isSafeInteger(row.sequence) || row.sequence <= afterSequence
       || row.delegated !== true || row.status !== 200) return false;
     const ids = new URLSearchParams(row.query).getAll('graphId'), graph = row.response?.graph;
     const gate = graph?.tasks?.find(task => task.taskId === identity.taskId)?.gates?.find(value => value.gateId === identity.gateId);
@@ -484,7 +503,9 @@ export function assertTaskGateEvidence(evidence) {
     assert.deepEqual(title.identity, evidence.rejected.identity);
     assert.ok(evidence.errorPaint.firstScreenshot && title.focusedScreenshot && title.endScreenshot);
     assert.ok(title.titleFocused?.focused && title.titleFocused.focusVisible && taskGateTitleAtEnd(title.titleEnd));
-    assert.ok(title.titleScroll?.focused && title.titleScroll.moved && title.titleEnd.scrollTop > title.titleBefore.scrollTop);
+    assert.ok(title.titleScroll?.focused && title.titleScroll.moved
+      && Number.isFinite(title.titleBefore?.scrollTop) && Number.isFinite(title.titleEnd?.scrollTop)
+      && title.titleEnd.scrollTop > title.titleBefore.scrollTop);
     assertTaskGateTitleEndPaint(title.endPaint, title.identity);
     const noPost = evidence.noPosts.find(item => item.stage === 'title-keyboard');
     assert.ok(noPost); assertNoContinue(noPost.before, noPost.after, 'title-keyboard');
@@ -804,13 +825,13 @@ export function assertTaskGateFailurePaint(proof, typed, current, identity, thre
   assert.equal(proof.notice.accessibleLabel, `${identity.label.trim()} · ${current.notice.trim()}`,
     'the alert associates the original question and full error');
   const question = proof.errorQuestion;
-  assert.ok(question?.count === 1 && question.styleVisible && question.inside && !question.clipped,
+  assert.ok(question?.count === 1 && question.styleVisible === true && question.inside === true && question.clipped === false,
     'the question title beside the error must be visible and unclipped');
   assert.equal(question.text, identity.label.trim(), 'the displayed title is the actual question');
   assert.equal(question.title, identity.label.trim(), 'the full question is available on the bounded title');
   assert.equal(question.tabIndex, '0', 'the full title can be reached and scrolled with the keyboard');
-  assert.ok(question.fragments?.some(part => part.visible && part.hitCount === 3
-    && part.hits.length === 3 && part.hits.every(hit => hit.owned)),
+  assert.ok(question.fragments?.some(part => part?.visible === true && part.hitCount === 3
+    && Array.isArray(part.hits) && part.hits.length === 3 && part.hits.every(hit => hit?.owned === true)),
   'at least one real title line must be painted and unoccluded');
   for (const key of ['text', 'continue', 'cancel']) {
     const target = proof[key];
@@ -819,8 +840,9 @@ export function assertTaskGateFailurePaint(proof, typed, current, identity, thre
       && target.hits === 9 && target.disabled === false, `${key}: FULL enabled control must be painted and hit at all nine points without scrolling`);
   }
   assert.equal(proof.composer?.selector, '[data-testid="chat-composer"]');
-  assert.ok(proof.composer.count === 1 && proof.composer.visible && proof.composer.inside && !proof.composer.clipped
-    && proof.composer.hits === 9 && !proof.composer.disabled && proof.composer.threadId === threadId,
+  assert.ok(proof.composer.count === 1 && proof.composer.visible === true && proof.composer.inside === true
+    && proof.composer.clipped === false && proof.composer.hits === 9 && proof.composer.disabled === false
+    && proof.composer.threadId === threadId,
   'the same room composer must remain fully reachable in the very same unscrolled paint');
   return true;
 }
@@ -1049,7 +1071,8 @@ export async function runTaskGateFlow({ harness, result, check, capture, defer }
     evidence.titleKeyboard = { identity: text, titleBefore };
     assert.equal(text.label, TASK_GATE_QA_LONG_QUESTION);
     assert.equal(titleBefore.text, text.label);
-    assert.ok(titleBefore.scrollHeight > titleBefore.clientHeight + 1, 'the actual question overflows its bounded title');
+    assert.ok(Number.isFinite(titleBefore.scrollHeight) && Number.isFinite(titleBefore.clientHeight)
+      && titleBefore.scrollHeight > titleBefore.clientHeight + 1, 'the actual question overflows its bounded title');
     await ready(field(text, 'continue')); await press('shift+Tab', field(text, 'continue'));
     const titleFocused = await readTitle();
     evidence.titleKeyboard.titleFocused = titleFocused;
@@ -1070,7 +1093,8 @@ export async function runTaskGateFlow({ harness, result, check, capture, defer }
     evidence.titleKeyboard.titleEnd = titleEnd;
     evidence.titleKeyboard.endPaint = await observeTaskGateFailurePaint(harness, text);
     evidence.titleKeyboard.endScreenshot = await capture('task-gate-long-question-end');
-    assert.ok(titleEnd.scrollTop > titleBefore.scrollTop && taskGateTitleAtEnd(titleEnd));
+    assert.ok(Number.isFinite(titleBefore.scrollTop) && Number.isFinite(titleEnd.scrollTop)
+      && titleEnd.scrollTop > titleBefore.scrollTop && taskGateTitleAtEnd(titleEnd));
     assertTaskGateTitleEndPaint(evidence.titleKeyboard.endPaint, text);
     assertDraftRetained(rejectedUi, await read(text), { notice: true });
     const after = await state(); assertNoContinue(before, after, 'title-keyboard');
