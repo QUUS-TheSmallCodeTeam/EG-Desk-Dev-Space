@@ -501,14 +501,18 @@ export function buildChromeOcclusionHolesClipPath(holes) {
   return `polygon(evenodd, ${pts.join(', ')})`;
 }
 
-// 임시 이름 (Lane BACKBARDIM): 가림 구멍 중 크롬 바 세로 띠([-barHeight-4, 0])와 겹치는 구멍이 있는지 판정.
-export function holesIntersectChromeBar(holes, barHeight = CARD_CHROME_BAR_HEIGHT_PX) {
+// 임시 이름 (Lane BACKBARDIM + TOPCLAMP): 가림 구멍 중 크롬 바 세로 띠와 겹치는 구멍이 있는지 판정.
+// barTopOffset 이 없으면 기존([-barHeight-4, 0]), 상단 고정 시([barTopOffset-4, barTopOffset+barHeight+4]).
+export function holesIntersectChromeBar(holes, barHeight = CARD_CHROME_BAR_HEIGHT_PX, barTopOffset = null) {
   if (!Array.isArray(holes) || holes.length === 0) return false;
-  const topBound = -(Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX)) + 4);
+  const effectiveBarH = Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX));
+  const hasClampedBarTop = typeof barTopOffset === 'number' && Number.isFinite(barTopOffset);
+  const topBound = hasClampedBarTop ? (barTopOffset - 4) : -(effectiveBarH + 4);
+  const bottomBound = hasClampedBarTop ? (barTopOffset + effectiveBarH + 4) : 0;
   for (let i = 0; i < holes.length; i += 1) {
     const h = holes[i];
     if (!h) continue;
-    if (h.top < 0 && h.bottom > topBound) return true;
+    if (h.top < bottomBound && h.bottom > topBound) return true;
   }
   return false;
 }
@@ -2070,13 +2074,17 @@ export function createCardChromeLayerController({
     zStr,
     occlusion,
     effectiveBarHeight,
+    barTopOffset = null,
+    barTopPx = '',
+    topClamped = false,
+    suppressInFocus = false,
     activeAttr,
     selectedAttr,
     narrowAttr,
     densityAttr,
     hybridMode,
   }) => {
-    if (!occludedBarDim || !occlusion?.occluded || !holesIntersectChromeBar(occlusion.holes, effectiveBarHeight)) {
+    if (!occludedBarDim || suppressInFocus || !occlusion?.occluded || !holesIntersectChromeBar(occlusion.holes, effectiveBarHeight, barTopOffset)) {
       if (entry.dim) removeDimEntry(entry);
       return;
     }
@@ -2094,6 +2102,19 @@ export function createCardChromeLayerController({
     if (dim.cache.width !== widthPx) { dim.cache.width = widthPx; dim.item.style.width = widthPx; }
     if (dim.cache.height !== heightPx) { dim.cache.height = heightPx; dim.item.style.height = heightPx; }
     if (dim.cache.zIndex !== zStr) { dim.cache.zIndex = zStr; dim.item.style.zIndex = zStr; }
+    const nextDimBarTop = topClamped ? barTopPx : '';
+    const nextDimBarBottom = topClamped ? 'auto' : '';
+    if (dim.cache.barTop !== nextDimBarTop) { dim.cache.barTop = nextDimBarTop; dim.bar.style.top = nextDimBarTop; }
+    if (dim.cache.barBottom !== nextDimBarBottom) { dim.cache.barBottom = nextDimBarBottom; dim.bar.style.bottom = nextDimBarBottom; }
+    if (topClamped) {
+      if (dim.cache.topClamped !== '1') {
+        dim.cache.topClamped = '1';
+        dim.item.setAttribute(CARD_CHROME_TOP_CLAMPED_ATTR, '1');
+      }
+    } else if (dim.cache.topClamped !== undefined) {
+      delete dim.cache.topClamped;
+      dim.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
+    }
     if (dim.cache.holesRef !== occlusion.holes) {
       dim.cache.holesRef = occlusion.holes;
       const holesClip = buildChromeOcclusionHolesClipPath(occlusion.holes);
@@ -2553,6 +2574,10 @@ export function createCardChromeLayerController({
           try { btn.setAttribute?.('tabindex', '-1'); } catch {}
         }
       }
+      if (entry.titleEditBtn && (entry.titleEditBtn.getAttribute?.('tabindex') !== '-1' || entry.titleEditBtn.tabIndex !== -1)) {
+        try { entry.titleEditBtn.tabIndex = -1; } catch {}
+        try { entry.titleEditBtn.setAttribute?.('tabindex', '-1'); } catch {}
+      }
       for (const node of collectRelocatedBarFocusables(entry)) {
         if (!savedMap.has(node)) {
           const orig = typeof node.getAttribute === 'function' ? node.getAttribute('tabindex') : null;
@@ -2579,6 +2604,7 @@ export function createCardChromeLayerController({
       }
       restoreSavedRelocatedTabIndex(entry);
       const visibleBtns = [];
+      if (entry.titleEditBtn && !entry.titleEditBtn.hidden) visibleBtns.push(entry.titleEditBtn);
       for (const { btn } of entry.buttons.values()) {
         if (btn && !btn.hidden) visibleBtns.push(btn);
       }
@@ -3391,6 +3417,8 @@ export function createCardChromeLayerController({
         entry.metadataSynced = true;
       }
       if (occludedBarDim || entry.dim) {
+        const isTopClampedNow = Boolean(topClampEnabled && m.barTopOffset !== null);
+        const suppressInFocus = Boolean(state?.cardFullscreen?.cardId) && !isFullscreen;
         syncDimEntry(entry, {
           leftPx,
           topPx,
@@ -3399,6 +3427,10 @@ export function createCardChromeLayerController({
           zStr,
           occlusion,
           effectiveBarHeight: m.effectiveBarHeight,
+          barTopOffset: isTopClampedNow ? m.barTopOffset : null,
+          barTopPx: isTopClampedNow ? (entry.cache.barTop || '') : '',
+          topClamped: isTopClampedNow,
+          suppressInFocus,
           activeAttr,
           selectedAttr,
           narrowAttr,
