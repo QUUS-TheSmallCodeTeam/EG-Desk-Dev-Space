@@ -44466,6 +44466,7 @@
         try { state.renderSemanticProjections?.(); } catch {}
       }
       try { state.cardChromeLayer?.setPartialSyncEnabled?.(cardChromePartialSyncCapEnabled); } catch {} // 임시 이름 (Lane PERFCHROME)
+      try { if (CanvasConnectors?.syncConnectorPillScreenAttr?.(document, CanvasConnectors.isConnectorPillScreenCapEnabled?.(bridgeState) === true)) state.canvasConnectors?.syncAll?.(); } catch {} // 임시 이름 (Lane P7CHROME-D): EGDESK_CARD_CHROME_PILL (default off)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};

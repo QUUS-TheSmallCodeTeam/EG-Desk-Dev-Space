@@ -40969,4 +40969,26 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-FOCUSLABEL-END */
 
+/* EGD-DESIGN-V9-CHROMEPILL-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-CHROMEPILL (Lane P7CHROME-D, flag EGDESK_CARD_CHROME_PILL, default off, root attribute data-egd-card-chrome-pill="1").
+   Only while the card chrome layer is on too; with either off none of this applies and SCREENLABELS / the base stay.
+   Pill placed below its line (data-connector-placement="below", written by EGDeskCanvasConnectors only with the flag on): the base writes top = midpoint + 24 canvas px;
+   translateY(24 / zoom - 24) canvas px makes the drop 24 / zoom canvas px = 24 screen px at every zoom, the same distance SCREENLABELS keeps for the lifted tight pill.
+   Label edit field: the surface writes top = pill top + 18 canvas px in the connectors layer; translateY(18 / zoom - 18) canvas px plus scale(1 / zoom) keeps
+   one screen size and its top 18 screen px under the pill centre. The field copies the pill's tight / below marks, so the same lift or drop is added first. */
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-card-chrome-pill="1"] .egd-desk-connector-pill[data-connector-placement="below"] {
+  transform: translate(0, calc(24px / var(--egd-camera-zoom, 1) - 24px)) translate(-50%, -50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-card-chrome-pill="1"] .egd-conn-inline-edit {
+  transform: translate(0, calc(18px / var(--egd-camera-zoom, 1) - 18px)) translateX(-50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+  transform-origin: top center;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-card-chrome-pill="1"] .egd-conn-inline-edit[data-connector-tight="true"] {
+  transform: translate(0, calc(24px - 24px / var(--egd-camera-zoom, 1))) translate(0, calc(18px / var(--egd-camera-zoom, 1) - 18px)) translateX(-50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-card-chrome-pill="1"] .egd-conn-inline-edit[data-connector-placement="below"] {
+  transform: translate(0, calc(24px / var(--egd-camera-zoom, 1) - 24px)) translate(0, calc(18px / var(--egd-camera-zoom, 1) - 18px)) translateX(-50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+}
+/* EGD-DESIGN-V9-CHROMEPILL-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
