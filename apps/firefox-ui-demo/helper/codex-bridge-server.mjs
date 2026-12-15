@@ -2173,6 +2173,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_CHROME_FOCUS_TAB === 'on' ? { chromeFocusTab: true } : {}),
         // Lane TOPCLAMP (임시 이름: EGDESK_CARD_CHROME_TOP_CLAMP, default off): decision 25 option (나) + extra 29 alternative; clamps the card chrome bar inside the viewport/split top edge when the card top rises above it, and hides the bar when the card is fully off-screen.
         ...(process.env.EGDESK_CARD_CHROME_TOP_CLAMP === 'on' ? { cardChromeTopClamp: true } : {}),
+        // Lane ACTIVEBAR (임시 이름: EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD, default off, 결정 16번 대안 (나)): active card chrome bar reuses the existing active card header gradient tokens without altering selection borders, back-bar occlusion, or look-off behavior.
+        ...(process.env.EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD === 'on' ? { cardChromeActiveBarHead: true } : {}),
         // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on; opt out with =off/0/false/no/disabled): Focus View and Maximize frame the card by camera zoom and pan (Lane P2); off returns to the 1x crisp focus stage of before P2 (screen only).
         ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
