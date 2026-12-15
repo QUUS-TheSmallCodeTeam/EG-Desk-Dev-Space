@@ -28,13 +28,24 @@ export function decisionThresholds(overrides = {}) {
   return Object.freeze(out)
 }
 
+const safeText = value => {
+  if (typeof value === 'string') return value
+  if (value == null) return ''
+  try { return String(value) } catch { return '' }
+}
+const probOk = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+
 export function compactText(value, max) {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim()
-  return text.length > max ? `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…` : text
+  const cap = typeof max === 'number' && Number.isFinite(max) && max > 0 ? Math.floor(max) : 120
+  const text = safeText(value).replace(/\s+/g, ' ').trim()
+  return text.length > cap ? `${text.slice(0, Math.max(1, cap - 1)).trimEnd()}…` : text
 }
 
 export function sha256Hex(text) {
-  return createHash('sha256').update(String(text)).digest('hex')
+  let raw = ''
+  if (typeof text === 'string') raw = text
+  else { try { raw = String(text) } catch { raw = '' } }
+  return createHash('sha256').update(raw).digest('hex')
 }
 
 /**
@@ -43,13 +54,16 @@ export function sha256Hex(text) {
  * unique with ' (2)', ' (3)' … so the decision model can tell them apart.
  */
 export function uniqueOptions(entries, { maxLabel = 120 } = {}) {
+  if (!Array.isArray(entries)) return []
+  const labelCap = typeof maxLabel === 'number' && Number.isFinite(maxLabel) && maxLabel >= 7 ? Math.floor(maxLabel) : 120
   const used = new Set()
   return entries.map(entry => {
-    const base = compactText(entry.label, maxLabel - 6) || 'item'
+    const row = entry && typeof entry === 'object' ? entry : {}
+    const base = compactText(row.label, labelCap - 6) || 'item'
     let value = base
     for (let index = 2; used.has(value); index++) value = `${base} (${index})`
     used.add(value)
-    return { value, ...(entry.description ? { description: compactText(entry.description, 240) } : {}), item: entry.item }
+    return { value, ...(row.description ? { description: compactText(row.description, 240) } : {}), item: row.item }
   })
 }
 
@@ -62,15 +76,25 @@ export function choiceQuestion(name, instructions, options) {
     throw new RangeError(`${name} needs ${DECISION_LIMITS.choicesMin} to ${DECISION_LIMITS.choicesMax} options`)
   }
   return { type: 'choice', name, instructions,
-    choices: options.map(option => ({ value: option.value, ...(option.description ? { description: option.description } : {}) })) }
+    choices: options.map(option => {
+      if (!option || typeof option !== 'object') throw new TypeError(`${name} option must be an object`)
+      return { value: option.value, ...(option.description ? { description: option.description } : {}) }
+    }) }
 }
 
 export function scoreQuestion(name, instructions, levels) {
-  return { type: 'score', name, instructions, levels: levels.map(level => ({ label: level.label, ...(level.description ? { description: level.description } : {}) })) }
+  if (!Array.isArray(levels) || levels.length < DECISION_LIMITS.levelsMin || levels.length > DECISION_LIMITS.levelsMax) {
+    throw new RangeError(`${name} needs ${DECISION_LIMITS.levelsMin} to ${DECISION_LIMITS.levelsMax} levels`)
+  }
+  return { type: 'score', name, instructions, levels: levels.map(level => {
+    if (!level || typeof level !== 'object') throw new TypeError(`${name} level must be an object`)
+    return { label: level.label, ...(level.description ? { description: level.description } : {}) }
+  }) }
 }
 
 // Options from a { value: description } table, in table order.
 export function tableOptions(table) {
+  if (!table || typeof table !== 'object' || Array.isArray(table)) return []
   return Object.entries(table).map(([value, description]) => ({ value, description }))
 }
 
@@ -78,8 +102,13 @@ export function tableOptions(table) {
  * readPredicate(answers, name, threshold) → { state: 'yes'|'no'|'unknown', probability }
  */
 export function readPredicate(answers, name, threshold) {
-  const answer = answers?.[name]
-  if (answer?.type !== 'predicate') return { state: 'unknown', probability: null }
+  if (!answers || typeof answers !== 'object' || typeof name !== 'string' || !Object.hasOwn(answers, name)) {
+    return { state: 'unknown', probability: null }
+  }
+  const answer = answers[name]
+  if (!answer || typeof answer !== 'object' || answer.type !== 'predicate' || !probOk(answer.probability) || typeof threshold !== 'number' || !Number.isFinite(threshold)) {
+    return { state: 'unknown', probability: null }
+  }
   return { state: answer.probability >= threshold ? 'yes' : 'no', probability: answer.probability }
 }
 
@@ -90,8 +119,14 @@ export function readPredicate(answers, name, threshold) {
  * An exact tie between the top two options is uncertain even at zero margin.
  */
 export function readChoice(answers, name, { minConfidence, minMargin = 0 } = {}) {
-  const answer = answers?.[name]
-  if (answer?.type !== 'choice') return { state: 'unknown', value: null, confidence: null, margin: null, ranked: [] }
+  const unknown = { state: 'unknown', value: null, confidence: null, margin: null, ranked: [] }
+  if (!answers || typeof answers !== 'object' || typeof name !== 'string' || !Object.hasOwn(answers, name)) return unknown
+  const answer = answers[name]
+  if (!answer || typeof answer !== 'object' || answer.type !== 'choice') return unknown
+  if (typeof answer.choice !== 'string' || !probOk(answer.confidence) || !Array.isArray(answer.probabilities)) return unknown
+  for (const row of answer.probabilities) {
+    if (!row || typeof row !== 'object' || typeof row.value !== 'string' || !probOk(row.probability)) return unknown
+  }
   const ranked = answer.probabilities.slice(0, 3).map(row => ({ value: row.value, probability: row.probability }))
   const top = answer.probabilities[0]?.probability ?? answer.confidence
   const second = answer.probabilities[1]?.probability ?? 0
@@ -99,7 +134,8 @@ export function readChoice(answers, name, { minConfidence, minMargin = 0 } = {})
   const [first, runnerUp] = ranked
   const tiedAtTop = Number.isFinite(runnerUp?.probability) && first?.probability === runnerUp.probability &&
     first.value !== runnerUp.value
-  const accepted = !tiedAtTop && answer.confidence >= minConfidence && margin >= minMargin
+  const barsOk = typeof minConfidence === 'number' && Number.isFinite(minConfidence) && typeof minMargin === 'number' && Number.isFinite(minMargin)
+  const accepted = barsOk && !tiedAtTop && answer.confidence >= minConfidence && margin >= minMargin
   return { state: accepted ? 'accepted' : 'uncertain', value: answer.choice, confidence: answer.confidence, margin, ranked }
 }
 
@@ -114,5 +150,5 @@ export const RECENT_HEADING = "Earlier messages of the person in this conversati
 export const RECENT_ONLY_THIS = ' Judge only the Message itself; the earlier messages are no ground for this answer.'
 export const decisionInput = (message, recent) => {
   const earlier = cleanRecent(recent)
-  return `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
+  return `Message:\n${safeText(message).trim()}` + (earlier.length ? `\n\n${RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
 }

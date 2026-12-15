@@ -31,33 +31,51 @@ export function engineContextConfig({ engineContext, engineChars, engineBytes } 
     chars: Number.isSafeInteger(engineChars) && engineChars >= ENGINE_CONTEXT_MIN_CHARS ? engineChars : null }
 }
 
-const limitOf = limit => ({ bytes: Number.isSafeInteger(limit?.bytes) ? limit.bytes : ENGINE_CONTEXT_DEFAULT_BYTES, chars: Number.isSafeInteger(limit?.chars) ? limit.chars : null })
+const limitOf = limit => ({
+  bytes: Number.isSafeInteger(limit?.bytes) && limit.bytes >= ENGINE_CONTEXT_MIN_BYTES ? limit.bytes : ENGINE_CONTEXT_DEFAULT_BYTES,
+  chars: Number.isSafeInteger(limit?.chars) && limit.chars >= ENGINE_CONTEXT_MIN_CHARS ? limit.chars : null,
+})
+const setOwn = (target, key, value) => Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 const fits = (text, limit) => bytesOf(text) <= limit.bytes && (limit.chars === null || text.length <= limit.chars)
 const textOf = entry => (typeof entry === 'string' ? entry : typeof entry?.value === 'string' ? entry.value : '')
 const isApplication = entry => entry && typeof entry === 'object' && entry.kind === 'application' && typeof entry.value === 'string'
+const isPlainContext = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+function safeCutIndex(text, index) {
+  let cut = Math.max(1, Math.min(text.length, index))
+  if (cut < text.length) {
+    const code = text.charCodeAt(cut - 1)
+    if (code >= 0xd800 && code <= 0xdbff) cut = cut > 1 ? cut - 1 : Math.min(text.length, 2)
+  }
+  return cut
+}
 
 /** Units of an entry: the preamble, then one unit per `[item id=…]` / `[page id=…]` block (a block runs to the next block start). */
-export function entryUnits(value) { return String(value).split(BOUNDARY) }
+export function entryUnits(value) {
+  if (typeof value === 'string') return value.split(BOUNDARY)
+  try { return String(value ?? '').split(BOUNDARY) } catch { return [''] }
+}
 
 // One unit that does not fit by itself, cut at sentence (or line) boundaries into chunks that do; the later chunks carry a "(continued: item id=…)" line.
 function chunkUnit(unit, limit) {
   const headerEnd = unit.indexOf('\n'), header = headerEnd > 0 ? unit.slice(0, headerEnd) : '', body = headerEnd > 0 ? unit.slice(headerEnd + 1) : unit
-  const token = /^\[((?:item|page) id=[^\s\]]+)/.exec(header)?.[1] ?? null
+  const token = /^\[((?:item|page) id=[^\s\]]{1,120})/.exec(header)?.[1] ?? null
   const sentences = body.split(/(?<=[.!?。])\s+|\n+/).filter(Boolean)
   const chunks = []
   let current = header ? [header] : []
   const render = parts => parts.join(' ').replace(/^(\[[^\n]*\]) /, '$1\n')
-  const lead = k => (k ? `(continued: ${token ?? 'item'}, part ${k + 1} of ${sentences.length})\n` : '')
+  const lead = k => (k ? `(continued: ${token ?? 'item'}, part ${k + 1} of ${Math.max(sentences.length, 9999)})\n` : '')
   const room = k => ({ bytes: limit.bytes - bytesOf(lead(k)), chars: limit.chars === null ? null : limit.chars - lead(k).length })
   const flush = () => { if (current.length) chunks.push(current); current = [] }
   for (let sentence of sentences) {
     while (!fits(render([...current, sentence]), room(chunks.length))) {
       if (current.length && current.some(p => p !== header)) { flush(); continue }
-      // one sentence longer than a whole chunk: cut it by code points
+      // one sentence longer than a whole chunk: cut it by code points (never splitting surrogate pairs)
       const budget = room(chunks.length)
       let cut = sentence.length
-      while (cut > 1 && !fits(render([...current, sentence.slice(0, cut)]), budget)) cut = Math.floor(cut * 0.9)
-      current.push(sentence.slice(0, Math.max(1, cut))); flush(); sentence = sentence.slice(Math.max(1, cut)); if (!sentence) break
+      while (cut > 1 && !fits(render([...current, sentence.slice(0, safeCutIndex(sentence, cut))]), budget)) cut = Math.floor(cut * 0.9)
+      const step = safeCutIndex(sentence, cut)
+      current.push(sentence.slice(0, step)); flush(); sentence = sentence.slice(step); if (!sentence) break
     }
     if (sentence) current.push(sentence)
   }
@@ -74,10 +92,11 @@ function chunkUnit(unit, limit) {
  */
 export function splitEngineContext(additionalContext, { limit: given } = {}) {
   const limit = limitOf(given)
-  if (!additionalContext || typeof additionalContext !== 'object') return { context: additionalContext, parts: {}, oversize: [] }
+  if (!isPlainContext(additionalContext)) return { context: additionalContext, parts: {}, oversize: [] }
   const context = {}, parts = {}, oversize = []
+  const usedKeys = new Set(Object.keys(additionalContext))
   for (const [key, entry] of Object.entries(additionalContext)) {
-    if (!isApplication(entry) || fits(entry.value, limit)) { context[key] = entry; continue }
+    if (!isApplication(entry) || fits(entry.value, limit)) { setOwn(context, key, entry); continue }
     const room = n => ({ bytes: limit.bytes - (n ? bytesOf(`${CONTINUED}\n\n`) : 0), chars: limit.chars === null ? null : limit.chars - (n ? CONTINUED.length + 2 : 0) })
     const units = entryUnits(entry.value).flatMap(unit => (fits(unit, room(1)) ? [unit] : chunkUnit(unit, room(1))))
     const groups = []
@@ -88,13 +107,20 @@ export function splitEngineContext(additionalContext, { limit: given } = {}) {
       current.push(unit)
     }
     if (current.length) groups.push(current)
-    const names = groups.map((_, i) => (i === 0 ? key : `${key}_part${i + 1}`))
+    const names = groups.map((_, i) => {
+      if (i === 0) return key
+      let suffix = i + 1
+      let candidate = `${key}_part${suffix}`
+      while (usedKeys.has(candidate)) { suffix += 1; candidate = `${key}_part${suffix}` }
+      usedKeys.add(candidate)
+      return candidate
+    })
     groups.forEach((group, i) => {
       const value = i === 0 ? group.join('\n\n') : `${CONTINUED}\n\n${group.join('\n\n')}`
       if (!fits(value, limit)) oversize.push(names[i])
-      context[names[i]] = { ...entry, value }
+      setOwn(context, names[i], { ...entry, value })
     })
-    if (names.length > 1) parts[key] = names
+    if (names.length > 1) setOwn(parts, key, names)
   }
   return { context, parts, oversize }
 }
@@ -102,7 +128,7 @@ export function splitEngineContext(additionalContext, { limit: given } = {}) {
 /** Entries (application) over the limit: what the engine would cut. */
 export function spilledKeys(additionalContext, { limit: given } = {}) {
   const limit = limitOf(given)
-  if (!additionalContext || typeof additionalContext !== 'object') return []
+  if (!isPlainContext(additionalContext)) return []
   return Object.entries(additionalContext).filter(([, entry]) => isApplication(entry) && !fits(entry.value, limit)).map(([key]) => key)
 }
 
@@ -113,14 +139,17 @@ export function spilledKeys(additionalContext, { limit: given } = {}) {
  */
 export function emulateSpill(additionalContext, { limit: given, scope = 'entry', head = 0.3 } = {}) {
   const limit = limitOf(given), cap = limit.bytes
-  const entries = Object.entries(additionalContext ?? {}).map(([key, entry]) => [key, textOf(entry), isApplication(entry)])
+  if (!isPlainContext(additionalContext)) return { visible: {}, spilled: [] }
+  const safeHead = typeof head === 'number' && Number.isFinite(head) && head >= 0 && head <= 1 ? head : 0.3
+  const entries = Object.entries(additionalContext).map(([key, entry]) => [key, textOf(entry), isApplication(entry)])
   const total = entries.filter(e => e[2]).reduce((n, e) => n + bytesOf(e[1]), 0)
   const visible = {}, spilled = []
   for (const [key, text, application] of entries) {
-    const size = bytesOf(text), over = application && (scope === 'total' ? total > cap : size > cap)
-    if (!over) { visible[key] = text; continue }
-    const keepBytes = scope === 'total' ? Math.max(200, Math.floor(cap * size / total)) : cap, ratio = Math.min(1, keepBytes / size), keep = Math.floor(text.length * ratio), h = Math.floor(keep * head)
-    visible[key] = `${text.slice(0, h)}\n[… ${text.length - keep} characters were written to a file …]\n${text.slice(text.length - (keep - h))}`
+    const size = bytesOf(text), over = application && size > 0 && (scope === 'total' ? total > cap : size > cap)
+    if (!over) { setOwn(visible, key, text); continue }
+    const keepBytes = scope === 'total' ? Math.max(200, Math.floor(cap * size / Math.max(1, total))) : cap
+    const ratio = Math.min(1, keepBytes / size), keep = Math.floor(text.length * ratio), h = Math.floor(keep * safeHead)
+    setOwn(visible, key, `${text.slice(0, h)}\n[… ${text.length - keep} characters were written to a file …]\n${text.slice(text.length - (keep - h))}`)
     spilled.push(key)
   }
   return { visible, spilled }
