@@ -28,8 +28,13 @@ export const MEMBRAIN_AUTO_TEXT = Object.freeze({
 // Lane ONTOLABEL: the closed values a record's judgment chose, kept in the change-log row's provenance (automatic records only). No table, no column: provenance is free JSON.
 export const JUDGED_KINDS = Object.freeze(['fact', 'changed', 'guide'])
 export const JUDGED_THINGS = Object.freeze(['new', 'listed'])
+const asObj = value => (value && typeof value === 'object' ? value : {})
+const safeText = value => (typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : '')
+const AGENT_NOTE_TRANSITIONS = Object.freeze({ complete: MEMBRAIN_AUTO_TEXT.complete, cancel: MEMBRAIN_AUTO_TEXT.cancel, change: MEMBRAIN_AUTO_TEXT.change })
+const ID_CONTROL = /[\u0000-\u001f\u007f]/
 /** judgedOf({ kind, thing }) → { kind, thing } with closed values only, or null. */
-export function judgedOf({ kind, thing } = {}) {
+export function judgedOf(input = {}) {
+  const { kind, thing } = asObj(input)
   return JUDGED_KINDS.includes(kind) && JUDGED_THINGS.includes(thing) ? { kind, thing } : null
 }
 // 0 = the person's own words are never repeated in the line (the name tag is used). A positive number shows own words of at most that many characters as "name: words".
@@ -50,9 +55,10 @@ const OPTIONS = [
 ]
 
 /** Short line for the receipt: the thing's name, with a clip of the text for a fact; a new thing has only the clip. */
-export function autoSummary({ title, kind, message } = {}) {
-  const name = compactText(title, 40)
-  const clip = compactText(message, 40)
+export function autoSummary(input = {}) {
+  const { title, kind, message } = asObj(input)
+  const name = compactText(safeText(title), 40)
+  const clip = compactText(safeText(message), 40)
   if (name && kind !== 'fact') return name
   if (name) return clip ? `${name} (${clip})` : name
   return clip || '새 기록'
@@ -66,7 +72,7 @@ export function autoSummary({ title, kind, message } = {}) {
 export const RECORD_TARGET_ID_CHARS = 200
 export function recordTarget(row) {
   if (!row || typeof row !== 'object') return null
-  const id = value => (typeof value === 'string' && value && value.length <= RECORD_TARGET_ID_CHARS ? value : '')
+  const id = value => (typeof value === 'string' && value.trim() && value.length <= RECORD_TARGET_ID_CHARS && !ID_CONTROL.test(value) ? value : '')
   const added = (Array.isArray(row.added) ? row.added : []).filter(item => item && item.record && typeof item.record === 'object')
   let conceptId = '', snapshotId = ''
   if (row.kind === 'fact_note') conceptId = id(added.find(item => item.collection === 'nodes' && item.record.type === 'fact')?.record.about)
@@ -87,10 +93,11 @@ export const RECEIPT_CHARS = 90
  * provenance.messageHash: a stored value that is byte for byte the person's own message is not repeated (the name alone is the line).
  * Nothing here reads meaning out of words: stored values are joined and clipped. '' means the row holds no such value and the caller falls back to the earlier line.
  */
-export function recordSummary(row, { graph = null, hash = null, ownWordsChars = RECEIPT_OWN_WORDS_CHARS } = {}) {
+export function recordSummary(row, options = {}) {
   if (!row || typeof row !== 'object') return ''
+  const { graph = null, hash = null, ownWordsChars = RECEIPT_OWN_WORDS_CHARS } = asObj(options)
   const T = MEMBRAIN_AUTO_TEXT
-  const name = value => compactText(value, RECEIPT_NAME_CHARS)
+  const name = value => compactText(safeText(value), RECEIPT_NAME_CHARS)
   const added = (Array.isArray(row.added) ? row.added : []).filter(item => item && item.record && typeof item.record === 'object')
   const nodeLabel = id => {
     const made = added.find(item => item.collection === 'nodes' && item.key === id)?.record
@@ -112,9 +119,13 @@ export function recordSummary(row, { graph = null, hash = null, ownWordsChars = 
       const about = name(nodeLabel(item.record.about))
       if (!about) continue
       const value = typeof item.record.value === 'string' ? item.record.value.trim() : ''
-      const own = !value || (said && typeof hash === 'function' && hash(value) === said)
+      let sameHash = false
+      if (value && said && typeof hash === 'function') {
+        try { sameHash = hash(value) === said } catch { sameHash = false }
+      }
+      const own = !value || sameHash
       // the person's own words are not repeated: the stored label of the record (thing and kind of record) is the line
-      if (own && value && ownWordsChars > 0 && value.length <= ownWordsChars) parts.push(T.pair(judged?.thing === 'new' ? about + T.mark + T.newThing : about, value))
+      if (own && value && Number.isFinite(ownWordsChars) && ownWordsChars > 0 && value.length <= ownWordsChars) parts.push(T.pair(judged?.thing === 'new' ? about + T.mark + T.newThing : about, value))
       else if (own && judged) parts.push([about, ...(judged.thing === 'new' ? [T.newThing] : []), T.judged[judged.kind]].join(T.mark))
       else parts.push(own ? (name(item.record.label) || about) : T.pair(about, compactText(value, RECEIPT_VALUE_CHARS)))
     }
@@ -129,8 +140,8 @@ export function recordSummary(row, { graph = null, hash = null, ownWordsChars = 
   }
   if (row.kind === 'agent_note') {
     const note = name(added.find(item => item.collection === 'nodes')?.record.label)
-    const state = T[row.transition]
-    return note ? clip(typeof state === 'string' ? T.pair(note, state) : note) : ''
+    const state = typeof row.transition === 'string' && Object.hasOwn(AGENT_NOTE_TRANSITIONS, row.transition) ? AGENT_NOTE_TRANSITIONS[row.transition] : null
+    return note ? clip(state ? T.pair(note, state) : note) : ''
   }
   if (row.kind === 'complete' || row.kind === 'cancel' || row.kind === 'change') {
     const changes = Array.isArray(row.changes) ? row.changes : []
@@ -151,8 +162,9 @@ export function recordSummary(row, { graph = null, hash = null, ownWordsChars = 
  * recordDetail(row, { graph? }) → the whole stored text of a fact record for the receipt's tooltip ("name: value" per fact, one per line), or ''.
  * Only stored values are joined; other kinds of record have no longer text than their line.
  */
-export function recordDetail(row, { graph = null } = {}) {
+export function recordDetail(row, options = {}) {
   if (!row || typeof row !== 'object' || row.kind !== 'fact_note') return ''
+  const { graph = null } = asObj(options)
   const added = (Array.isArray(row.added) ? row.added : []).filter(item => item && item.record && typeof item.record === 'object')
   const labelOf = id => {
     const node = added.find(item => item.collection === 'nodes' && item.key === id)?.record ?? (Array.isArray(graph?.nodes) ? graph.nodes.find(item => item?.id === id) : null)
@@ -173,29 +185,32 @@ export function recordDetail(row, { graph = null } = {}) {
 // Lane RCPTVALUE (flag EGDESK_RECEIPT_VALUE, default off): what a receipt line adds so a person can tell WHAT was recorded: the fact's own value, else its label, cut short.
 // Read only from the change-log row (the same fact the line names); the person's own words, no new words. '' when the row has no fact, or the line already shows it.
 export const RECEIPT_VALUE_SHOWN_CHARS = 40
-export function recordValue(row, { summary = '' } = {}) {
+export function recordValue(row, options = {}) {
   if (!row || typeof row !== 'object' || row.kind !== 'fact_note') return ''
+  const { summary = '' } = asObj(options)
   const fact = (Array.isArray(row.added) ? row.added : []).find(item => item?.collection === 'nodes' && item.record && typeof item.record === 'object' && item.record.type === 'fact')?.record
   if (!fact) return ''
   const own = typeof fact.value === 'string' && fact.value.trim() ? fact.value : (typeof fact.label === 'string' ? fact.label : '')
   const shown = compactText(own, RECEIPT_VALUE_SHOWN_CHARS)
-  return shown && !String(summary).includes(shown) ? shown : ''
+  return shown && !safeText(summary).includes(shown) ? shown : ''
 }
 
 /** The record as the decision model reads it: the subject's name and the first 200 characters of the recorded text. */
-export function recordedInput({ title, message } = {}) {
-  return `Recorded just now:\n- Subject: ${compactText(title, 80) || '(a new thing)'}\n- Text: ${compactText(message, AUTO_TEXT_CHARS)}`
+export function recordedInput(input = {}) {
+  const { title, message } = asObj(input)
+  return `Recorded just now:\n- Subject: ${compactText(safeText(title), 80) || '(a new thing)'}\n- Text: ${compactText(safeText(message), AUTO_TEXT_CHARS)}`
 }
 
 /**
  * askCorrection({ record, message, client, thresholds?, timeoutMs?, signal? }) → { status: 'cancel'|'correct'|'keep'|'uncertain'|'fallback', receipt? }
  * One choice question (membrain_correction). An unsure, unreadable or failed answer is never an action.
  */
-export async function askCorrection({ record, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function askCorrection(input = {}) {
+  const { record, message, client, thresholds: overrides, timeoutMs, signal } = asObj(input)
   if (!client) return { status: 'fallback', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   let result
-  try { result = await client.decide({ input: `${recordedInput(record)}\n\nMessage:\n${String(message || '').trim()}`, questions: [choiceQuestion('membrain_correction', AUTO_CORRECTION_QUESTION, OPTIONS)], timeoutMs, signal }) }
+  try { result = await client.decide({ input: `${recordedInput(record)}\n\nMessage:\n${safeText(message).trim()}`, questions: [choiceQuestion('membrain_correction', AUTO_CORRECTION_QUESTION, OPTIONS)], timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const read = readChoice(result?.answers, 'membrain_correction', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.correction', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
@@ -223,9 +238,10 @@ export const AUTO_FORBID_TARGET_QUESTION = `The Message asks to forget, delete, 
  * askMemoryForbid({ message, facts, client, thresholds?, timeoutMs?, signal? })
  * -> { status: 'none'|'uncertain'|'fallback'|'do_not_record'|'forbid'|'no_target'|'target_uncertain'|'target_fallback', target?, receipt? }
  */
-export async function askMemoryForbid({ message, facts = [], client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function askMemoryForbid(input = {}) {
+  const { message, facts = [], client, thresholds: overrides, timeoutMs, signal } = asObj(input)
   if (!client) return { status: 'fallback', reason: 'not_configured' }
-  const text = String(message || '').trim()
+  const text = safeText(message).trim()
   if (!text) return { status: 'none' }
   const thresholds = decisionThresholds(overrides)
   let first
@@ -247,10 +263,10 @@ export async function askMemoryForbid({ message, facts = [], client, thresholds:
   const options = uniqueOptions([
     { label: FORBID_TARGET_NONE, description: 'None of the listed memories matches what the Message asks to forget, remove, or undo.', item: null },
     ...list.map(item => {
-      const about = compactText(item.aboutLabel, 40)
-      const shown = compactText(item.displayText || item.rawText || item.label, 80)
+      const about = compactText(safeText(item.aboutLabel), 40)
+      const shown = compactText(safeText(item.displayText) || safeText(item.rawText) || safeText(item.label), 80)
       const label = compactText(about ? `${about}: ${shown}` : shown, 120)
-      const raw = compactText(item.rawText, 160)
+      const raw = compactText(safeText(item.rawText), 160)
       const description = raw && raw !== shown ? raw : (about || 'Stored memory')
       return { label, description, item }
     }),
@@ -274,9 +290,10 @@ export async function askMemoryForbid({ message, facts = [], client, thresholds:
 
 // Round y (O-14, P1-03 & P1-04): verified host outcome for a memory cancel/forbid request on this turn, delivered to the engine before turn/start.
 export const MEMORY_ACTION_RESULT_KEY = 'egdesk_memory_action_result'
-export function memoryActionResultBlock({ status, action = 'revert', summary = '', reason = '' } = {}) {
-  const cleanSummary = compactText(summary, 120)
-  const cleanReason = compactText(reason, 80)
+export function memoryActionResultBlock(input = {}) {
+  const { status, action = 'revert', summary = '', reason = '' } = asObj(input)
+  const cleanSummary = compactText(safeText(summary), 120)
+  const cleanReason = compactText(safeText(reason), 80)
   if (status === 'reverted' || status === 'forbidden') {
     const label = status === 'forbidden' ? 'forbid (removed and blocked from memory)' : 'revert (removed from memory)'
     return [

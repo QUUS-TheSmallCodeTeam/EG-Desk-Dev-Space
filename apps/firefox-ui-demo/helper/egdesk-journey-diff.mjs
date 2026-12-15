@@ -51,8 +51,9 @@ export const FAMILY_SYMBOLS = Object.freeze({
   browser_step: [['helper/egdesk-browser-reflex.mjs', 'decideReflexStep']],
   browser_resume: [['helper/egdesk-browser-task.mjs', 'decideResume']],
 })
+const escapeRegex = text => String(text ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /** The definition line of a function in a source text (a function, method or exported function), or null. */
-export const definitionRegex = name => new RegExp(`^[ \\t]*(?:export[ \\t]+)?(?:async[ \\t]+)?(?:function[ \\t]+)?${name}[ \\t]*\\(`)
+export const definitionRegex = name => new RegExp(`^[ \\t]*(?:export[ \\t]+)?(?:async[ \\t]+)?(?:function[ \\t]+)?${escapeRegex(name)}[ \\t]*\\(`)
 export const familyFiles = family => (Object.hasOwn(FAMILY_FILES, family) ? [...FAMILY_FILES[family].builder, ...FAMILY_FILES[family].wiring] : null)
 
 // ---- bodies as lines ----
@@ -61,10 +62,22 @@ export function flattenBody(body) {
   let value = body
   if (typeof body === 'string') { try { value = JSON.parse(body) } catch { return body.split('\n') } }
   const out = []
+  const seen = new Set()
+  const itemLabel = (x, i) => {
+    if (!x || typeof x !== 'object') return i
+    const candidate = x.name ?? x.role ?? x.type
+    return (typeof candidate === 'string' && candidate) || typeof candidate === 'number' ? candidate : i
+  }
   const walk = (v, p) => {
     if (typeof v === 'string') { for (const line of v.split('\n')) out.push(`${p} | ${line}`) }
-    else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${p}[${x && typeof x === 'object' && (x.name ?? x.role ?? x.type) ? (x.name ?? x.role ?? x.type) : i}]`))
-    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'prompt_cache_key' && !p) continue; walk(x, p ? `${p}.${k}` : k) } // the cache key is derived from the content: noise
+    else if (v && typeof v === 'object') {
+      if (seen.has(v)) { out.push(`${p} = [Circular]`); return }
+      seen.add(v)
+      try {
+        if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${p}[${itemLabel(x, i)}]`))
+        else for (const [k, x] of Object.entries(v)) { if (k === 'prompt_cache_key' && !p) continue; walk(x, p ? `${p}.${k}` : k) } // the cache key is derived from the content: noise
+      } finally { seen.delete(v) }
+    } else if (typeof v === 'bigint') out.push(`${p} = ${v.toString()}n`)
     else out.push(`${p} = ${JSON.stringify(v)}`)
   }
   walk(value, '')
@@ -120,8 +133,12 @@ const agentMessages = step => (step?.seen?.newMessages ?? []).filter(m => m?.by 
 const flowMessages = step => (Array.isArray(step?.seen?.flows) ? step.seen.flows.length : 0)
 const answerOf = a => (!a ? null : a.type === 'predicate' ? { p: a.probability } : a.type === 'choice' ? { v: a.choice, c: a.confidence } : { other: a.type ?? 'missing' })
 export const answerWord = a => (!a ? '-' : a.p !== undefined ? String(Math.round(a.p * 100) / 100) : a.v !== undefined ? `${a.v}@${Math.round((a.c ?? 0) * 100) / 100}` : String(a.other))
-const moved = (a, b) => (!a || !b ? true : a.p !== undefined && b.p !== undefined ? Math.abs(a.p - b.p) >= ANSWER_MOVE - 1e-9
-  : a.v !== undefined && b.v !== undefined ? a.v !== b.v || Math.abs((a.c ?? 0) - (b.c ?? 0)) >= ANSWER_MOVE - 1e-9 : JSON.stringify(a) !== JSON.stringify(b))
+const moved = (a, b) => (!a || !b ? true
+  : a.p !== undefined && b.p !== undefined ? (!Number.isFinite(a.p) || !Number.isFinite(b.p) ? !Object.is(a.p, b.p) : Math.abs(a.p - b.p) >= ANSWER_MOVE - 1e-9)
+  : a.v !== undefined && b.v !== undefined ? a.v !== b.v || (!Number.isFinite(a.c ?? 0) || !Number.isFinite(b.c ?? 0) ? !Object.is(a.c ?? 0, b.c ?? 0) : Math.abs((a.c ?? 0) - (b.c ?? 0)) >= ANSWER_MOVE - 1e-9)
+  : JSON.stringify(a) !== JSON.stringify(b))
+const bodyBytes = value => (typeof value === 'string' ? Buffer.byteLength(value) : value == null ? 0 : Buffer.byteLength(JSON.stringify(value)))
+const setOwnProp = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true })
 
 /** Text of a changed line worth searching the source for: the words after the path, long enough and not data-like. */
 export function pickaxeText(line) {
@@ -140,16 +157,19 @@ export function pickaxeText(line) {
  *   pickaxe(text, files) -> [{ sha, author, subject }]   the commits between the two SHAs whose diff adds or removes this text in those files
  *   symbolCommits(file, name) -> [{ sha, author, subject }]   the commits between the two SHAs that changed the function `name` defined in `file`
  */
-export function buildDiffReport({ old: a, new: b, commitsFor = () => [], pickaxe = () => [], symbolCommits = () => [] }) {
-  const recordedShas = side => new Set(rowsOf(side.results).map(r => r.sha256))
+export function buildDiffReport(input = {}) {
+  const { old: a = {}, new: b = {}, commitsFor = () => [], pickaxe = () => [], symbolCommits = () => [] } = input && typeof input === 'object' ? input : {}
+  const aBodies = Array.isArray(a?.bodies) ? a.bodies : []
+  const bBodies = Array.isArray(b?.bodies) ? b.bodies : []
+  const recordedShas = side => new Set(rowsOf(side?.results).map(r => r.sha256))
   const reproducedOld = recordedShas(a), reproducedNew = recordedShas(b)
-  const side = (s, recorded) => ({ label: s.label ?? null, sha: s.sha ?? null, at: s.results?.at ?? null, hard: hardOf(s.results), soft: softOf(s.results), plan: s.results?.plan?.sha256?.slice(0, 12) ?? null,
-    world: s.results?.world ?? null, replay: { built: s.bodies.length, reproduced: s.bodies.filter(x => recorded.has(x.sha256)).length, recorded: rowsOf(s.results).length,
-      notReproduced: s.bodies.filter(x => !recorded.has(x.sha256)).map(x => ({ step: x.step, family: x.family, names: x.names })) } })
-  const stepsOld = new Map((a.results?.steps ?? []).map(s => [s.id, s])), stepsNew = new Map((b.results?.steps ?? []).map(s => [s.id, s]))
-  const ids = [...new Set([...(b.results?.steps ?? []).map(s => s.id), ...(a.results?.steps ?? []).map(s => s.id)])]
-  const bodiesOld = groupBy(a.bodies, x => stepKey(x.step, x.family)), bodiesNew = groupBy(b.bodies, x => stepKey(x.step, x.family))
-  const rowsOldBy = groupBy(rowsOf(a.results), r => stepKey(r.step, r.family)), rowsNewBy = groupBy(rowsOf(b.results), r => stepKey(r.step, r.family))
+  const side = (s, bodies, recorded) => ({ label: s?.label ?? null, sha: s?.sha ?? null, at: s?.results?.at ?? null, hard: hardOf(s?.results), soft: softOf(s?.results), plan: s?.results?.plan?.sha256?.slice(0, 12) ?? null,
+    world: s?.results?.world ?? null, replay: { built: bodies.length, reproduced: bodies.filter(x => recorded.has(x.sha256)).length, recorded: rowsOf(s?.results).length,
+      notReproduced: bodies.filter(x => !recorded.has(x.sha256)).map(x => ({ step: x.step, family: x.family, names: x.names })) } })
+  const stepsOld = new Map((a?.results?.steps ?? []).map(s => [s.id, s])), stepsNew = new Map((b?.results?.steps ?? []).map(s => [s.id, s]))
+  const ids = [...new Set([...(b?.results?.steps ?? []).map(s => s.id), ...(a?.results?.steps ?? []).map(s => s.id)])]
+  const bodiesOld = groupBy(aBodies, x => stepKey(x.step, x.family)), bodiesNew = groupBy(bBodies, x => stepKey(x.step, x.family))
+  const rowsOldBy = groupBy(rowsOf(a?.results), r => stepKey(r.step, r.family)), rowsNewBy = groupBy(rowsOf(b?.results), r => stepKey(r.step, r.family))
   const changedFamilies = new Map()
   const steps = ids.map(id => {
     const so = stepsOld.get(id) ?? null, sn = stepsNew.get(id) ?? null
@@ -165,7 +185,7 @@ export function buildDiffReport({ old: a, new: b, commitsFor = () => [], pickaxe
     }
     for (const [cid, c] of co) if (!cn.has(cid)) out.checks.removed.push({ id: cid, severity: c.severity })
     out.posted = { oldAgent: so ? agentMessages(so) : null, newAgent: sn ? agentMessages(sn) : null, oldFlows: so ? flowMessages(so) : null, newFlows: sn ? flowMessages(sn) : null }
-    const count = list => (list ?? []).reduce((m, r) => (m[r.family] = (m[r.family] ?? 0) + 1, m), {})
+    const count = list => (list ?? []).reduce((m, r) => { const fam = String(r?.family ?? ''); const prev = Object.hasOwn(m, fam) ? m[fam] : 0; setOwnProp(m, fam, prev + 1); return m }, {})
     out.requests = { old: count(so?.requests), new: count(sn?.requests) }
     // bodies and answers, paired by (step, family, order)
     for (const family of new Set([...(sn?.requests ?? []), ...(so?.requests ?? [])].map(r => r.family))) {
@@ -173,13 +193,15 @@ export function buildDiffReport({ old: a, new: b, commitsFor = () => [], pickaxe
       for (let i = 0; i < Math.max(bo.length, bn.length); i++) {
         const x = bo[i], y = bn[i]
         if (x && y && x.sha256 === y.sha256) continue
-        const entry = { family, ordinal: i + 1, status: !x ? 'added' : !y ? 'removed' : 'changed', names: { old: x?.names ?? null, new: y?.names ?? null },
-          bytes: { old: x ? Buffer.byteLength(x.body) : null, new: y ? Buffer.byteLength(y.body) : null }, reproduced: { old: x ? reproducedOld.has(x.sha256) : null, new: y ? reproducedNew.has(y.sha256) : null }, hunks: [], changedLines: 0, nameChanges: null, pickaxe: [] }
+        const xNames = Array.isArray(x?.names) ? x.names : null
+        const yNames = Array.isArray(y?.names) ? y.names : null
+        const entry = { family, ordinal: i + 1, status: !x ? 'added' : !y ? 'removed' : 'changed', names: { old: xNames, new: yNames },
+          bytes: { old: x ? bodyBytes(x.body) : null, new: y ? bodyBytes(y.body) : null }, reproduced: { old: x ? reproducedOld.has(x.sha256) : null, new: y ? reproducedNew.has(y.sha256) : null }, hunks: [], changedLines: 0, nameChanges: null, pickaxe: [] }
         if (x && y) {
           const d = diffLines(flattenBody(x.body), flattenBody(y.body))
           entry.hunks = d.hunks.sort((p, q) => hunkRank(p) - hunkRank(q) || (q.removed.length + q.added.length) - (p.removed.length + p.added.length)); entry.changedLines = d.changed
-          const so2 = new Set(x.names), sn2 = new Set(y.names)
-          entry.nameChanges = { added: y.names.filter(n => !so2.has(n)), removed: x.names.filter(n => !sn2.has(n)) }
+          const so2 = new Set(xNames ?? []), sn2 = new Set(yNames ?? [])
+          entry.nameChanges = { added: (yNames ?? []).filter(n => !so2.has(n)), removed: (xNames ?? []).filter(n => !sn2.has(n)) }
           // the commits that added or removed the words of the changed lines (a few lines per body, the largest hunks first)
           const files = familyFiles(family) ?? []
           const seen = new Set()
@@ -207,14 +229,14 @@ export function buildDiffReport({ old: a, new: b, commitsFor = () => [], pickaxe
     const builderCommits = spec ? commitsFor(spec.builder) : []
     const builderShas = new Set(builderCommits.map(c => c.sha))
     const wiringCommits = spec ? commitsFor(spec.wiring).filter(c => !builderShas.has(c.sha)) : []
-    const symbols = (FAMILY_SYMBOLS[family] ?? []).map(([file, name]) => ({ file, name, commits: symbolCommits(file, name) }))
+    const symbols = (Object.hasOwn(FAMILY_SYMBOLS, family) ? FAMILY_SYMBOLS[family] : []).map(([file, name]) => ({ file, name, commits: symbolCommits(file, name) }))
     return { family, changedBodies: bodies, builder: spec?.builder ?? null, wiring: spec?.wiring ?? null, mapped: spec !== null, builderCommits, wiringCommits, symbols }
   })
-  return { old: side(a, reproducedOld), new: side(b, reproducedNew), steps, families, draws: drawsOf(a.results, b.results) }
+  return { old: side(a, aBodies, reproducedOld), new: side(b, bBodies, reproducedNew), steps, families, draws: drawsOf(a?.results, b?.results) }
 }
 
 // ---- text ----
-const clip = (text, n = 150) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
+const clip = (text, n = 150) => { const s = String(text ?? ''); return s.length > n ? `${s.slice(0, n - 1)}…` : s }
 const num = n => (n === null || n === undefined ? '-' : n.toLocaleString('en-US'))
 const names = list => (list ? list.join(',') : '-')
 const short = list => { const t = names(list); return t.length > 60 ? `${t.slice(0, 59)}…` : t }
@@ -231,7 +253,10 @@ export function drawsOf(oldResults, newResults) {
   const byFamily = {}, out = { requests: 0, identical: 0, fresh: 0, freshInNewSteps: 0, identicalAnswersSame: 0, identicalAnswersDiffer: 0, byFamily }
   const oldSteps = new Set((oldResults?.steps ?? []).map(step => step.id))
   for (const row of rowsOf(newResults)) {
-    const f = (byFamily[row.family] ??= { requests: 0, identical: 0, fresh: 0 })
+    const fam = String(row?.family ?? '')
+    let f
+    if (Object.hasOwn(byFamily, fam)) f = byFamily[fam]
+    else { f = { requests: 0, identical: 0, fresh: 0 }; setOwnProp(byFamily, fam, f) }
     const twin = (before.get(key(row.step, row)) ?? []).find(x => x.sha256 === row.sha256)
     out.requests++; f.requests++
     if (twin) {
@@ -244,7 +269,8 @@ export function drawsOf(oldResults, newResults) {
 }
 
 /** The report as lines of text. */
-export function formatReport(report, { full = false } = {}) {
+export function formatReport(report, options = {}) {
+  const { full = false } = options && typeof options === 'object' ? options : {}
   const L = []
   const head = s => `${s.label ?? '?'} @ ${s.sha ? s.sha.slice(0, 7) : '?'}${s.at ? ` (${s.at.slice(0, 16)}Z)` : ''}: hard ${s.hard ?? '?'}, soft ${s.soft ?? '?'}`
   L.push(`journey diff: ${head(report.old)}  ->  ${head(report.new)}`)

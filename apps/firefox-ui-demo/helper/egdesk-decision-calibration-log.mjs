@@ -158,9 +158,9 @@ const sideRound = (value, bar, digits) => {
   const scale = 10 ** digits
   let r = Math.round(value * scale) / scale
   const barOk = Number.isFinite(bar) && bar >= 0 && bar <= 1
-  if (barOk && value < bar && r >= bar) r = Math.round((bar - 1 / scale) * scale) / scale
+  if (barOk && value < bar && r >= bar) r = Math.max(0, Math.round((bar - 1 / scale) * scale) / scale)
   if (barOk && value >= bar && r < bar) r = Math.round(bar * scale) / scale
-  return r
+  return r === 0 ? 0 : r
 }
 const probVs = (value, bar, digits) => (Number.isFinite(value) && value >= 0 && value <= 1 ? sideRound(value, bar, digits) : null)
 const prob = value => (Number.isFinite(value) && value >= 0 && value <= 1 ? Math.round(value * 1000) / 1000 : null)
@@ -168,7 +168,13 @@ const word = (set, value) => (typeof value === 'string' && set.has(value) ? valu
 const count = (value, max) => (Number.isSafeInteger(value) && value >= 0 ? Math.min(value, max) : null)
 const errorCode = error => (typeof error?.code === 'string' && error.code) || error?.name || 'Error'
 const defaultLog = message => { try { process.stderr.write(`[egdesk-decision] ${message}\n`) } catch {} }
-const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+const MAX_DATE_MS = 8.64e15
+const dayOf = ms => {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return null
+  const iso = new Date(ms).toISOString().slice(0, 10)
+  return DAY_RE.test(iso) ? iso : null
+}
 const put = (out, key, value) => { if (value !== null && value !== undefined) out[key] = value }
 
 function judgment(raw) {
@@ -193,8 +199,9 @@ function judgment(raw) {
 export function normalizeEntry(raw, now = Date.now()) {
   if (!record(raw)) return null
   const feature = word(FEATURES, raw.feature), mode = word(MODES, raw.mode)
-  if (!feature || !mode) return null
-  const entry = { feature, mode, day: dayOf(now) }
+  const day = dayOf(now)
+  if (!feature || !mode || !day) return null
+  const entry = { feature, mode, day }
   const list = Array.isArray(raw.judgments) ? raw.judgments.slice(0, MAX_JUDGMENTS).map(judgment).filter(Boolean) : []
   entry.judgments = list
   // Which decision provider answered (round l, EGDESK_DECISION_FALLBACK): a closed word, absent when the flag is off.
@@ -246,7 +253,7 @@ function normalizeOutcome(raw, feature = null) {
   if (!record(raw)) return null
   const out = {}
   put(out, 'run', word(RUN, raw.run)); put(out, 'toolActivities', count(raw.toolActivities, 1000))
-  const next = typeof raw.next === 'string' && NEXT_LABELS[feature]?.includes(raw.next) ? raw.next : null
+  const next = typeof raw.next === 'string' && typeof feature === 'string' && Object.hasOwn(NEXT_LABELS, feature) && NEXT_LABELS[feature].includes(raw.next) ? raw.next : null
   put(out, 'next', next)
   if (feature === 'draft_check') put(out, 'posted', typeof raw.posted === 'string' && POSTED_LABELS.includes(raw.posted) ? raw.posted : null)
   // Board reply screening: how many of the Agent's excerpts the owner kept or removed. Small integers only.
@@ -256,7 +263,7 @@ function normalizeOutcome(raw, feature = null) {
 
 function readPrivateFile(file) {
   let fd
-  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) } catch (error) {
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) } catch (error) {
     if (error.code === 'ENOENT') return { missing: true }
     throw error
   }
@@ -276,7 +283,8 @@ function parseFile(text, now) {
   if (!record(data) || !Number.isSafeInteger(data.version) || data.version < OLDEST_READABLE || !Array.isArray(data.entries)) throw new Error('not a calibration log')
   const keep = []
   for (const row of data.entries) {
-    const entry = normalizeEntry(row, Date.parse(`${row?.day}T00:00:00Z`))
+    if (!record(row) || typeof row.day !== 'string' || !DAY_RE.test(row.day)) continue
+    const entry = normalizeEntry(row, Date.parse(`${row.day}T00:00:00Z`))
     if (entry && row.day === entry.day) { const outcome = normalizeOutcome(row.outcome, entry.feature); keep.push(outcome ? { ...entry, outcome } : entry) }
   }
   return { entries: keep }
@@ -286,15 +294,20 @@ function parseFile(text, now) {
  * openCalibrationLog({ dataDir, log?, now? }) → { status, record(entry)→id|null, complete(id, outcome)→boolean, entries() }
  * status: 'saved' | 'missing' | 'recovered' | 'unavailable'. A broken or unavailable file only means nothing is kept on disk.
  */
-export function openCalibrationLog({ dataDir, log = defaultLog, now = Date.now } = {}) {
+export function openCalibrationLog(options = {}) {
+  const { dataDir, log = defaultLog, now = Date.now } = record(options) ? options : {}
   const say = message => { try { log(message) } catch {} }
   let status = 'unavailable', dir = null, file = null, writable = false
   let entries = []
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const cleanDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(cleanDir) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(cleanDir)
+    dir = realpathSync.native(cleanDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, CALIBRATION_FILE)
   } catch (error) { say(`decision calibration log unavailable (${errorCode(error)})`); dir = null; file = null }
@@ -317,10 +330,12 @@ export function openCalibrationLog({ dataDir, log = defaultLog, now = Date.now }
 
   function prune() {
     const cutoff = dayOf(now() - RETENTION_DAYS * 86400000)
-    entries = entries.filter(e => e.day >= cutoff).slice(-MAX_ENTRIES)
+    entries = (cutoff ? entries.filter(e => e.day >= cutoff) : entries).slice(-MAX_ENTRIES)
     while (entries.length > 1 && Buffer.byteLength(JSON.stringify({ version: CALIBRATION_VERSION, entries })) > MAX_BYTES) entries.shift()
   }
   function write() {
+    const dirStat = lstatSync(dir)
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ version: CALIBRATION_VERSION, entries })}\n`
     const tmp = path.join(dir, `${CALIBRATION_FILE}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
     let fd = null

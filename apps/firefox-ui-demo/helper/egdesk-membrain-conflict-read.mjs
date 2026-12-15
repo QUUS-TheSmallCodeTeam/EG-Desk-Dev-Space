@@ -11,7 +11,8 @@ export const CONFLICT_READ_MAX_PARTNERS = 3
 
 const INACTIVE_FACT_STATUSES = new Set(['retracted', 'superseded'])
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const oneLine = (value, max) => { const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''; return text.length > max ? `${text.slice(0, max - 1)}…` : text }
+const safeStr = value => (typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : '')
+const oneLine = (value, max) => { const text = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''; return text.length > max ? `${text.slice(0, max - 1)}…` : text }
 
 /**
  * conflictReadView(graph) → { hidden: Set<id>, notes: Map<id, string> }
@@ -22,7 +23,7 @@ const oneLine = (value, max) => { const text = typeof value === 'string' ? value
 export function conflictReadView(graph) {
   const hidden = new Set(), notes = new Map()
   if (!record(graph)) return { hidden, notes }
-  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && node.type === 'fact' && typeof node.id === 'string')
+  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && node.type === 'fact' && typeof node.id === 'string' && node.id.length > 0)
   const byId = new Map(nodes.map(node => [node.id, node]))
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
   const rowByNodeId = new Map()
@@ -32,13 +33,13 @@ export function conflictReadView(graph) {
       if (item?.collection === 'nodes' && typeof item.key === 'string' && !rowByNodeId.has(item.key)) rowByNodeId.set(item.key, row)
     }
   }
-  const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
+  const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || (typeof node?.decisionOwner === 'string' && ['person', 'human', 'user'].includes(node.decisionOwner.toLowerCase()))
   const isExplicitlyPersonConfirmed = (node, row) => isPersonProtected(node) ||
     row?.provenance?.confirmedByPerson === true ||
     (record(row?.provenance) && row.provenance.auto !== true && typeof row.provenance.confirmationId === 'string' && row.provenance.confirmationId.trim().length > 0)
   const personSuperseded = new Set()
   for (const edge of Array.isArray(graph.edges) ? graph.edges : []) {
-    if (record(edge) && edge.relation === 'supersedes' && edge.resolvedBy === 'person' && typeof edge.target === 'string') {
+    if (record(edge) && edge.relation === 'supersedes' && edge.resolvedBy === 'person' && typeof edge.target === 'string' && edge.target.length > 0 && edge.source !== edge.target) {
       personSuperseded.add(edge.target)
     }
   }
@@ -46,15 +47,17 @@ export function conflictReadView(graph) {
   for (const node of nodes) {
     const row = rowByNodeId.get(node.id) ?? null
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
-    info.set(node.id, { at: typeof row?.at === 'string' ? row.at : null, auto, changeId: typeof row?.changeId === 'string' ? row.changeId : null })
-    if (typeof node.supersededBy === 'string' && node.supersededBy && (auto || personSuperseded.has(node.id))) hidden.add(node.id)
+    const cleanAt = typeof row?.at === 'string' ? (oneLine(row.at, 80) || null) : null
+    const cleanChangeId = typeof row?.changeId === 'string' ? (oneLine(row.changeId, 80) || null) : null
+    info.set(node.id, { at: cleanAt, auto, changeId: cleanChangeId })
+    if (typeof node.supersededBy === 'string' && node.supersededBy && node.supersededBy !== node.id && (auto || personSuperseded.has(node.id))) hidden.add(node.id)
     const status = typeof node.status === 'string' ? node.status.trim().toLowerCase() : ''
     if (INACTIVE_FACT_STATUSES.has(status) && (!isExplicitlyPersonConfirmed(node, row) || personSuperseded.has(node.id))) hidden.add(node.id)
   }
   const partners = new Map()
   const join = (a, b) => { if (!partners.has(a)) partners.set(a, []); const list = partners.get(a); if (!list.includes(b)) list.push(b) }
   for (const edge of Array.isArray(graph.edges) ? graph.edges : []) {
-    if (!record(edge) || edge.relation !== 'contradicts' || !byId.has(edge.source) || !byId.has(edge.target)) continue
+    if (!record(edge) || edge.relation !== 'contradicts' || !byId.has(edge.source) || !byId.has(edge.target) || edge.source === edge.target) continue
     if (hidden.has(edge.source) || hidden.has(edge.target)) continue
     join(edge.source, edge.target); join(edge.target, edge.source)
   }
@@ -79,7 +82,7 @@ const KO_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|까지는|부
 const ANAPHORA_RE = /(?:^|[\s])(?:그\s*서버|그\s*프로젝트|그\s*환경|그\s*주제|그거|그것|거기|그쪽|그분|해당)(?:$|[\s은는이가을를의에로도만와과])/
 
 export function normalizeRecallKey(raw) {
-  return String(raw ?? '').normalize('NFKC').toLowerCase().replace(/[\s\-_·.,/?!()[\]{}:;"']+/g, '')
+  return safeStr(raw).normalize('NFKC').toLowerCase().replace(/[\s\-_·.,/?!()[\]{}:;"']+/g, '')
 }
 
 function aliasReadabilityScore(text) {
@@ -118,10 +121,13 @@ export function dedupeConflictCandidateAliases(node) {
 /** Filters links to known non-self targets and removes duplicate { type, to } pairs. */
 export function dedupeConflictCandidateLinks(rawLinks, known, selfId) {
   const out = []
+  if (!known || typeof known.has !== 'function') return out
   const seen = new Set()
   for (const link of Array.isArray(rawLinks) ? rawLinks : []) {
     if (!record(link) || !known.has(link.to) || link.to === selfId) continue
-    const sig = `${link.type}\0${link.to}`
+    const typeKey = typeof link.type === 'string' ? link.type : link.type == null ? '' : null
+    if (typeKey === null) continue
+    const sig = `${typeKey}\0${safeStr(link.to)}`
     if (seen.has(sig)) continue
     seen.add(sig)
     out.push(link)
@@ -130,7 +136,7 @@ export function dedupeConflictCandidateLinks(rawLinks, known, selfId) {
 }
 
 function extractRecallTokens(text) {
-  const clean = String(text ?? '').normalize('NFKC').trim()
+  const clean = safeStr(text).normalize('NFKC').trim()
   if (!clean) return { compact: '', tokens: [], bigrams: [] }
   const compact = normalizeRecallKey(clean)
   const rawParts = clean.split(/[\s,/?!()[\]{}:;"']+/).filter(Boolean)
@@ -177,9 +183,11 @@ function termMinLen(compact) {
  * Matches Korean spacing/hyphen variants (e.g. 회사서버 <-> 회사 서버, 오리온-QA <-> 오리온 QA) and merged aliases,
  * optionally pulling in linked facts/snapshots for matched subjects and resolving Korean pronouns from recentQueries.
  */
-export function findRecallCandidatesForQuery(candidates, query, { limit = 12, includeLinked = true, recentQueries = [] } = {}) {
-  if (!Array.isArray(candidates) || !candidates.length) return []
-  const qStr = String(query ?? '').normalize('NFKC').trim()
+export function findRecallCandidatesForQuery(candidates, query, options = {}) {
+  const { limit = 12, includeLinked = true, recentQueries = [] } = record(options) ? options : {}
+  const maxResults = typeof limit === 'number' && Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 12
+  if (!Array.isArray(candidates) || !candidates.length || maxResults === 0) return []
+  const qStr = safeStr(query).normalize('NFKC').trim()
   if (!qStr) return []
 
   const parsed = extractRecallTokens(qStr)
@@ -290,7 +298,7 @@ export function findRecallCandidatesForQuery(candidates, query, { limit = 12, in
     .map((candidate, index) => ({ candidate, index, score: scores.get(candidate?.id) ?? 0 }))
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || a.index - b.index)
-    .slice(0, Math.max(0, limit))
+    .slice(0, maxResults)
     .map(item => item.candidate)
 }
 

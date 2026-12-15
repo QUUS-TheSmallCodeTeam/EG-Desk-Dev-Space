@@ -7,7 +7,7 @@ const PREFIX = 'BOARD_AGENT_ASK_'
 const CODE = /^egask1-[a-f0-9]{32}$/
 const CODE_IN_TEXT = /egask1-[a-f0-9]{32}/i
 const SHA = /^[a-f0-9]{64}$/
-const VERSION = /^[a-f0-9-]{36}$/
+const VERSION = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const CODE_TTL = 7 * 24 * 60 * 60 * 1000
 const TICKET_TTL = 120_000
@@ -55,7 +55,14 @@ const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 // An explicit model route is a subscription binding, even if its model name happens
 // to match the API model. Never quietly change its payer, account or provider.
 const compatibleDraft = active => !!active && active.body.model == null
-const knownStore = new Set(['BOARD_NOT_FOUND', 'BOARD_NOT_ACTIVE', 'INVALID_BOARD_ID', 'INVALID_PROFILE_ID', 'BOARD_AGENT_ASK_POLICY_CONFLICT', 'BOARD_AGENT_ASK_LIFECYCLE_CONFLICT'])
+const knownStoreStatus = Object.freeze({
+  BOARD_NOT_FOUND: 404,
+  BOARD_NOT_ACTIVE: 409,
+  INVALID_BOARD_ID: 400,
+  INVALID_PROFILE_ID: 400,
+  BOARD_AGENT_ASK_POLICY_CONFLICT: 409,
+  BOARD_AGENT_ASK_LIFECYCLE_CONFLICT: 409,
+})
 const validateExcerpts = excerpts => {
   if (!Array.isArray(excerpts) || excerpts.length > 8) invalid()
   return excerpts.map(excerpt => txt(excerpt, 1500))
@@ -65,7 +72,7 @@ const validateExcerpts = excerpts => {
 // Numbers and closed words only: no excerpt/question text, ids, names or keys.
 function screeningEntry(mode, observed, attached) {
   if (!observed || (mode !== 'advisory' && mode !== 'on')) return null
-  const judgments = observed.probabilities.map(p => ({ q: 'relevance', p, threshold: observed.bar, kind: 'board', would: p >= observed.bar ? 'attach' : 'skip' }))
+  const judgments = (Array.isArray(observed.probabilities) ? observed.probabilities : []).map(p => ({ q: 'relevance', p, threshold: observed.bar, kind: 'board', would: p >= observed.bar ? 'attach' : 'skip' }))
     .sort((a, b) => b.p - a.p)
   // L1 cycle 12: whether each excerpt is still in effect today (a relevant one below the bar is dated and left out of the answer).
   const current = Array.isArray(observed.inEffect) ? observed.inEffect.map(p => ({ q: 'in_effect', p, threshold: observed.inEffectBar, kind: 'board', would: p >= observed.inEffectBar ? 'accept' : 'reject' })).sort((a, b) => b.p - a.p) : []
@@ -74,7 +81,8 @@ function screeningEntry(mode, observed, attached) {
     ...(observed.failure ? { fallback: observed.failure } : {}), attached }
 }
 
-export function createBoardAgentAskService({ desk, profiles, selectContext, decisionStatus, draft, draftPreview, calibrationLog = null, now = Date.now } = {}) {
+export function createBoardAgentAskService(options = {}) {
+  const { desk, profiles, selectContext, decisionStatus, draft, draftPreview, calibrationLog = null, now = Date.now } = options && typeof options === 'object' ? options : {}
   const pending = new Map(), running = new Map()
   let closed = false
   const available = () => !closed && !!(desk && profiles && selectContext)
@@ -104,7 +112,7 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
     const current = !!policy && sameProfile(active, policy)
     const draftStatus = current ? readDraft(active) : null
     const decision = readDecision()
-    const codeActive = current && !!policy.codeDigest && !policy.codeUsed && policy.codeExpiresAt > now()
+    const codeActive = current && !!policy.codeDigest && !policy.codeUsed && Number.isFinite(policy.codeExpiresAt) && policy.codeExpiresAt > now()
     return {
       policy: policy ? { version: policy.version, profileId: policy.profileId, profileName: policy.profileName,
         profileRevision: policy.profileRevision, excerpts: policy.excerpts, publicInstructions: policy.publicInstructions,
@@ -157,7 +165,8 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
     if (action !== 'get' && result.lifecycle !== 'active') abortBoard(boardId)
     return result
   }
-  function prepare(input, { signal } = {}) {
+  function prepare(input, options = {}) {
+    const { signal } = options && typeof options === 'object' ? options : {}
     checkAvailable()
     shape(input, ['boardId', 'request', 'mode', 'requester'], ['boardId', 'request', 'mode'])
     const { boardId, mode } = input
@@ -169,7 +178,8 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
     const request = inspectedRequest(input.request)
     const board = desk.boardAgentAskIdentity(boardId)
     const policy = desk.boardAgentAskPolicy(boardId)
-    if (!policy || !policy.codeDigest || policy.codeUsed || policy.codeExpiresAt <= now() || !safeEquals(policy.codeDigest, codeDigest(boardId, policy.version, request.askCode))) {
+    const nowMs = now()
+    if (!policy || !policy.codeDigest || policy.codeUsed || !Number.isFinite(nowMs) || !Number.isFinite(policy.codeExpiresAt) || policy.codeExpiresAt <= nowMs || !safeEquals(policy.codeDigest, codeDigest(boardId, policy.version, request.askCode))) {
       fail('CODE_INVALID', 'This question code is expired, used, or not valid for this Board; reply manually', 409)
     }
     const active = profileFor(policy.profileId)
@@ -183,10 +193,10 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
     const publicInstructions = mode === 'draft' ? txt(policy.publicInstructions, 1200, { empty: true }) : ''
     const { question, requestId, requestDigest } = request
     // Expired entries are cheap to sweep; never evict a still-confirmable preview.
-    for (const [key, item] of pending) if (item.expiresAt <= now()) pending.delete(key)
+    for (const [key, item] of pending) if (!Number.isFinite(item.expiresAt) || item.expiresAt <= nowMs) pending.delete(key)
     if (pending.size >= MAX_PENDING) fail('BUSY', 'Too many Board ask previews; cancel one or wait', 429)
     const ticket = randomBytes(32).toString('hex')
-    const expiresAt = Math.min(now() + TICKET_TTL, policy.codeExpiresAt)
+    const expiresAt = Math.min(nowMs + TICKET_TTL, policy.codeExpiresAt)
     const entry = { boardId, board, mode, requester, expiresAt, version: policy.version, codeDigest: policy.codeDigest,
       profileId: policy.profileId, profileHash: active.hash, profileRevision: active.revision, question, requestId, requestDigest,
       excerpts, publicInstructions, replyStyle, decisionMode: d?.mode, decisionModel: d?.model, decisionBinding: d?.bindingId,
@@ -200,11 +210,12 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
       draftInstructions: f ? draftPreview?.(replyStyle, publicInstructions) ?? null : null, ...(requester ? { requester: { ...requester } } : {}) }
   }
   function isCurrent(item, consumed) {
-    if (closed || item.controller?.signal.aborted || now() >= item.expiresAt) return false
+    const nowMs = now()
+    if (closed || item.controller?.signal.aborted || !Number.isFinite(nowMs) || !Number.isFinite(item.expiresAt) || nowMs >= item.expiresAt) return false
     try {
       if (!sameValue(desk.boardAgentAskIdentity(item.boardId), item.board)) return false
       const policy = desk.boardAgentAskPolicy(item.boardId)
-      if (policy?.version !== item.version || policy.codeDigest !== item.codeDigest || policy.codeUsed !== consumed || now() >= policy.codeExpiresAt) return false
+      if (policy?.version !== item.version || !safeEquals(policy.codeDigest, item.codeDigest) || policy.codeUsed !== consumed || !Number.isFinite(policy.codeExpiresAt) || nowMs >= policy.codeExpiresAt) return false
       const active = profileFor(item.profileId)
       if (active?.revision !== item.profileRevision || active.hash !== item.profileHash) return false
       const f = item.mode === 'draft' ? readDraft(active) : null
@@ -213,7 +224,8 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
       return item.decisionMode === d?.mode && item.decisionModel === d?.model && item.decisionBinding === d?.bindingId && item.draftModel === f?.model && item.draftBinding === f?.bindingId
     } catch { return false }
   }
-  async function run(input, { signal } = {}) {
+  async function run(input, options = {}) {
+    const { signal } = options && typeof options === 'object' ? options : {}
     checkAvailable()
     shape(input, ['ticket', 'confirm'])
     const { ticket } = input
@@ -269,11 +281,11 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
       const result = await draft.draft({ question: item.question, excerpts: evidence, publicInstructions: item.publicInstructions,
         replyStyle: item.replyStyle, model: item.draftModel, bindingId: item.draftBinding, signal: item.controller.signal, isCurrent: current })
       if (!current()) stale()
-      const answer = result?.answer ?? ''
+      const answer = txt(result?.answer ?? '', REVIEW_TEXT_BYTES.answer, { empty: true })
       finalRun = 'completed'
-      return { mode: item.mode, answer: txt(answer, REVIEW_TEXT_BYTES.answer, { empty: true }), source: 'draft', ...(screening ? { screening } : {}), ...(item.requester ? { requester: { ...item.requester } } : {}) }
+      return { mode: item.mode, answer, source: 'draft', ...(screening ? { screening } : {}), ...(item.requester ? { requester: { ...item.requester } } : {}) }
     } catch (error) {
-      if (!current()) stale()
+      if (!current()) { finalRun = 'cancelled'; stale() }
       finalRun = 'failed'
       if (error instanceof BoardAskError) throw error
       fail('RUN_FAILED', 'The Board Agent ask could not finish; review manually', 502)
@@ -296,6 +308,11 @@ export function createBoardAgentAskService({ desk, profiles, selectContext, deci
 }
 
 export function boardAskPublicError(error) {
-  if (error instanceof BoardAskError || knownStore.has(error?.code)) return { status: error.httpStatus, code: error.code, error: error.message }
+  if (error instanceof BoardAskError) return { status: error.httpStatus, code: error.code, error: error.message }
+  if (error && typeof error === 'object' && typeof error.code === 'string' && Object.hasOwn(knownStoreStatus, error.code)) {
+    const status = Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : knownStoreStatus[error.code]
+    const message = typeof error.message === 'string' && error.message ? error.message : 'Board Agent ask could not be completed'
+    return { status, code: error.code, error: message }
+  }
   return { status: 500, code: PREFIX + 'FAILED', error: 'Board Agent ask could not be completed' }
 }

@@ -149,7 +149,8 @@ export function validateResolverSignals(input) {
   }), 'visible').sort(byRef)
   if (signals.visible.filter(item => item.focused).length > 1) invalid('At most one visible resource can be focused')
   signals.cluster = list(input.cluster, RESOLVER_LIMITS.clusters, 'cluster').map((group, i) => {
-    const refs = list(group, RESOLVER_LIMITS.clusterSize, `cluster[${i}]`).map((ref, j) => token(ref, `cluster[${i}][${j}]`))
+    if (!Array.isArray(group) || group.length > RESOLVER_LIMITS.clusterSize) invalid(`cluster[${i}] must be an array of at most ${RESOLVER_LIMITS.clusterSize} items`)
+    const refs = group.map((ref, j) => token(ref, `cluster[${i}][${j}]`))
     if (new Set(refs).size !== refs.length) invalid(`cluster[${i}] repeats a ref`)
     return refs.sort()
   }).sort((a, b) => (a.join('|') < b.join('|') ? -1 : a.join('|') > b.join('|') ? 1 : 0))
@@ -294,8 +295,10 @@ function merge(entries, item, source) {
 //   out (unless the person picked it explicitly) and counted in omittedByUser.
 // matchingBoards: saved Boards whose text matched the typed words, best first
 //   ([{ boardId }]); the active Board and refs already reported are skipped.
-export function resolveContext(signals, { now = Date.now(), suggest = CONTEXT_SUGGEST_DEFAULT, matchingBoards = [] } = {}) {
-  if (!Number.isSafeInteger(now)) throw new TypeError('now must be a millisecond timestamp')
+export function resolveContext(signals, options = {}) {
+  const { now = Date.now(), suggest = CONTEXT_SUGGEST_DEFAULT, matchingBoards = [] } = options && typeof options === 'object' ? options : {}
+  if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('now must be a millisecond timestamp')
+  if (!plain(signals)) invalid('signals must be an object')
   const settings = suggest === CONTEXT_SUGGEST_DEFAULT ? suggest : normalizeContextSuggest(suggest)
   const implicitAllowed = settings.mode === 'always' || (settings.mode === 'firstMessage' && signals.firstMessage === true)
   const omitted = { omittedByMode: 0, omittedByUser: 0 }
@@ -310,6 +313,7 @@ export function resolveContext(signals, { now = Date.now(), suggest = CONTEXT_SU
   signals.cluster.forEach((refs, index) => refs.forEach(ref => join(ref, `group:${index}`)))
   const anchors = [...entries.values()].filter(entry => entry.sources.has('explicit') || entry.focused).map(entry => entry.ref)
   const recentEnough = at => at !== undefined && at <= now + FUTURE_SKEW_MS && now - at <= RECENT_WINDOW_MS
+  const boundedSeenAt = at => (at !== undefined && at <= now + FUTURE_SKEW_MS ? at : 0)
   const scopes = signals.account?.scopes || []
   const candidates = []
   for (const entry of entries.values()) {
@@ -335,7 +339,7 @@ export function resolveContext(signals, { now = Date.now(), suggest = CONTEXT_SU
     }
     if (entry.accountScope && !scopes.includes(entry.accountScope)) candidate.excludedBy = 'otherAccount'
     else if (entry.permission === 'denied') candidate.excludedBy = 'noPermission'
-    candidates.push({ candidate, lastSeen: Math.max(entry.lastInteractedAt ?? 0, entry.at ?? 0), area: entry.area || 0, searchRank: Infinity })
+    candidates.push({ candidate, lastSeen: Math.max(boundedSeenAt(entry.lastInteractedAt), boundedSeenAt(entry.at)), area: entry.area || 0, searchRank: Infinity })
   }
   // CTX-03 matchingBoard: ids and the reason code only; titles and snippets stay with the Board.
   const boardsSeen = new Set()
@@ -362,7 +366,7 @@ export function resolveContext(signals, { now = Date.now(), suggest = CONTEXT_SU
 
 export function validateResolverChoice(value) {
   if (!plain(value) || Object.keys(value).some(key => !['resolutionId', 'chosen'].includes(key))) throw chatError('INVALID_RESOLVER_CHOICE', 'contextResolution needs resolutionId and chosen refs only', 400)
-  if (typeof value.resolutionId !== 'string' || !/^[\da-f-]{36}$/i.test(value.resolutionId)) throw chatError('INVALID_RESOLVER_CHOICE', 'Invalid resolutionId', 400)
+  if (typeof value.resolutionId !== 'string' || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value.resolutionId)) throw chatError('INVALID_RESOLVER_CHOICE', 'Invalid resolutionId', 400)
   const chosen = value.chosen ?? []
   if (!Array.isArray(chosen) || chosen.length > RESOLVER_LIMITS.chosen || chosen.some(ref => typeof ref !== 'string' || !TOKEN.test(ref)) || new Set(chosen).size !== chosen.length) {
     throw chatError('INVALID_RESOLVER_CHOICE', `chosen must list at most ${RESOLVER_LIMITS.chosen} distinct candidate refs`, 400)
@@ -373,6 +377,7 @@ export function validateResolverChoice(value) {
 // The '왜 이것이 붙었나' evidence kept with the run binding: identifiers, codes
 // and scores only. No titles, URLs, paths or captured text.
 export function resolverRecord(resolutionId, resolution, chosenSources = new Map()) {
+  const chosenMap = chosenSources && typeof chosenSources.has === 'function' && typeof chosenSources.get === 'function' ? chosenSources : new Map()
   return {
     resolutionId, resolvedAt: resolution.resolvedAt, signalsDigest: resolution.signalsDigest,
     policy: resolution.policy, board: resolution.board ? { ...resolution.board } : null,
@@ -380,8 +385,8 @@ export function resolverRecord(resolutionId, resolution, chosenSources = new Map
       ref: candidate.ref, kind: candidate.kind, score: candidate.score, reasons: [...candidate.reasons],
       requiresConsent: candidate.requiresConsent,
       ...(candidate.excludedBy ? { excludedBy: candidate.excludedBy } : {}),
-      chosen: chosenSources.has(candidate.ref),
-      ...(chosenSources.has(candidate.ref) ? { sourceId: chosenSources.get(candidate.ref) } : {}),
+      chosen: chosenMap.has(candidate.ref),
+      ...(chosenMap.has(candidate.ref) ? { sourceId: chosenMap.get(candidate.ref) } : {}),
     })),
   }
 }

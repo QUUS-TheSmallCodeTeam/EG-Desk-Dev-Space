@@ -18,6 +18,8 @@ const CONTENT_WALK_BUDGET_MS = 1000
 // Pattern from BloopAI/vibe-kanban (Apache-2.0)
 // crates/services/src/services/file_search.rs:247-254 — pattern only.
 export const DEFAULT_SEARCH_IGNORES = Object.freeze(['.git', 'node_modules', 'target', 'dist', 'build'])
+const DEFAULT_SEARCH_IGNORES_FOLDED = new Set(DEFAULT_SEARCH_IGNORES.map(name => name.normalize('NFC').toLocaleLowerCase()))
+const OPEN_NOFOLLOW_NONBLOCK = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)
 const GIT_NOT_READY = new Set(['GIT_UNAVAILABLE'])
 const toNative = posixPath => path.join(...posixPath.split('/'))
 const toPosix = nativePath => nativePath.split(path.sep).join('/')
@@ -103,6 +105,36 @@ function decodedText(bytes) {
   catch { return null }
 }
 
+async function readBounded(file, limit) {
+  const chunks = []
+  let total = 0
+  const chunkSize = Math.min(64 * 1024, limit + 1)
+  while (true) {
+    const buf = Buffer.allocUnsafe(chunkSize)
+    const { bytesRead } = await file.read(buf, 0, buf.length, null)
+    if (bytesRead === 0) break
+    total += bytesRead
+    if (total > limit) return null
+    chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
+  }
+  return total === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total)
+}
+
+async function checkPathComponents(rootPath, nativeRelative) {
+  if (!nativeRelative) return 'ok'
+  if (nativeRelative.includes('\0')) return 'escape'
+  const parts = nativeRelative.split(path.sep)
+  let current = rootPath
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return 'escape'
+    current = path.join(current, part)
+    const stat = await fs.lstat(current, { bigint: true }).catch(() => null)
+    if (!stat) return 'missing'
+    if (stat.isSymbolicLink()) return 'symlink'
+  }
+  return 'ok'
+}
+
 // Myers O((N+M)·D) shortest edit script over line ids (E. Myers, "An O(ND)
 // Difference Algorithm and Its Variations", 1986 — the algorithm jsdiff and git
 // use; written here from the paper, no code copied). Returns matched [i, j]
@@ -152,7 +184,8 @@ const DIFF_BUDGET_MS = 100
 // {baseStartLine, baseLines, currentStartLine, currentLines} (1-based, no
 // context lines). Two edits far apart are two entries. Past the edit or time
 // budget it falls back to the single shared-head/tail block it used before.
-export function lineDiff(before, after, { now = Date.now, maxEdits = DIFF_MAX_EDITS, budgetMs = DIFF_BUDGET_MS } = {}) {
+export function lineDiff(before, after, options = {}) {
+  const { now = Date.now, maxEdits = DIFF_MAX_EDITS, budgetMs = DIFF_BUDGET_MS } = options && typeof options === 'object' ? options : {}
   if (before === after) return []
   const left = before.split('\n')
   const right = after.split('\n')
@@ -163,6 +196,7 @@ export function lineDiff(before, after, { now = Date.now, maxEdits = DIFF_MAX_ED
   while (leftEnd > start && rightEnd > start && left[leftEnd - 1] === right[rightEnd - 1]) { leftEnd--; rightEnd-- }
   const single = [{ baseStartLine: start + 1, baseLines: left.slice(start, leftEnd), currentStartLine: start + 1, currentLines: right.slice(start, rightEnd) }]
   if (leftEnd === start || rightEnd === start) return single
+  if (!Number.isInteger(maxEdits) || maxEdits < 0 || !Number.isFinite(budgetMs)) return single
   // Lines become small integers so the inner loop compares numbers; the map
   // lives only for this call and is never stored or logged.
   const ids = new Map()
@@ -197,7 +231,8 @@ export function lineDiff(before, after, { now = Date.now, maxEdits = DIFF_MAX_ED
  * The legacy original-save and review-mutation endpoints refuse every write;
  * checking a hash/identity before rename or unlink is not a conditional operation.
  */
-export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId = randomUUID, now = Date.now, onRootRegistered = null, gitReview = createEGDeskGitReview() } = {}) {
+export function createEGDeskFileService(options = {}) {
+  const { draftStore, createOnlyAdapter, makeId = randomUUID, now = Date.now, onRootRegistered = null, gitReview = createEGDeskGitReview() } = options && typeof options === 'object' ? options : {}
   if (!draftStore || !['create', 'get', 'compareAndSwap'].every(key => typeof draftStore[key] === 'function')) {
     fail('DRAFT_STORE_REQUIRED', 'A managed compare-and-swap draft store is required')
   }
@@ -217,6 +252,8 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     if (!root) fail('UNKNOWN_ROOT', 'Root handle is not authorized')
     const stat = await fs.lstat(root.path, { bigint: true }).catch(() => fail('ROOT_UNAVAILABLE', 'Authorized root is unavailable'))
     if (!stat.isDirectory() || stat.isSymbolicLink() || !sameIdentity(stat, root.identity)) fail('ROOT_CHANGED', 'Authorized root identity changed')
+    const real = await fs.realpath(root.path).catch(() => fail('ROOT_UNAVAILABLE', 'Authorized root is unavailable'))
+    if (real !== root.path) fail('ROOT_CHANGED', 'Authorized root identity changed')
     return root
   }
 
@@ -226,11 +263,15 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     const root = await checkedRoot(resource.rootId)
     const target = path.join(root.path, resource.relativePath)
     if (!inside(root.path, target)) fail('ROOT_ESCAPE', 'Resource is outside its authorized root')
+    const componentState = await checkPathComponents(root.path, resource.relativePath)
+    if (componentState === 'escape') fail('ROOT_ESCAPE', 'Resource is outside its authorized root')
+    if (componentState === 'symlink') fail('SYMLINK', 'Symbolic links are not followed')
+    if (componentState === 'missing') fail('RESOURCE_UNAVAILABLE', 'Resource is missing')
     const stat = await fs.lstat(target, { bigint: true }).catch(() => fail('RESOURCE_UNAVAILABLE', 'Resource is missing'))
     if (stat.isSymbolicLink()) fail('SYMLINK', 'Symbolic links are not followed')
     if (!sameIdentity(stat, resource.identity)) fail('RESOURCE_CHANGED', 'Resource identity changed; reopen it')
     if (requiredKind && resource.kind !== requiredKind) fail('WRONG_KIND', `Expected a ${requiredKind}`)
-    const real = await fs.realpath(target)
+    const real = await fs.realpath(target).catch(() => fail('RESOURCE_UNAVAILABLE', 'Resource is missing'))
     if (!inside(root.path, real)) fail('ROOT_ESCAPE', 'Resource resolved outside its authorized root')
     return { root, resource, target, stat }
   }
@@ -242,12 +283,15 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
   }
 
   async function registerRoot(absolutePath) {
-    if (typeof absolutePath !== 'string' || !path.isAbsolute(absolutePath)) fail('INVALID_ROOT', 'Picker must provide an absolute directory path')
-    const initial = await fs.lstat(absolutePath, { bigint: true })
+    if (typeof absolutePath !== 'string' || !absolutePath || absolutePath.includes('\0') || !path.isAbsolute(absolutePath)) fail('INVALID_ROOT', 'Picker must provide an absolute directory path')
+    // Strip trailing separators and `.` segments before lstat so POSIX `link/`
+    // or `link/.` never dereferences a symlinked root directory.
+    const normalized = path.resolve(absolutePath)
+    const initial = await fs.lstat(normalized, { bigint: true }).catch(() => fail('ROOT_UNAVAILABLE', 'Selected root is unavailable'))
     if (!initial.isDirectory() || initial.isSymbolicLink()) fail('INVALID_ROOT', 'Root must be a real directory, not a symbolic link')
-    const real = await fs.realpath(absolutePath)
-    const stat = await fs.lstat(real, { bigint: true })
-    if (!sameIdentity(initial, stat)) fail('ROOT_CHANGED', 'Root changed during authorization')
+    const real = await fs.realpath(normalized).catch(() => fail('ROOT_UNAVAILABLE', 'Selected root is unavailable'))
+    const stat = await fs.lstat(real, { bigint: true }).catch(() => fail('ROOT_UNAVAILABLE', 'Selected root is unavailable'))
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameIdentity(initial, stat)) fail('ROOT_CHANGED', 'Root changed during authorization')
     const rootId = makeId()
     roots.set(rootId, { path: real, identity: { dev: stat.dev, ino: stat.ino } })
     const directoryId = handle(rootId, '', 'directory', stat)
@@ -257,15 +301,19 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     return { rootId, directoryId, name: path.basename(real), displayPath: real, capability: saveAsAvailable ? 'read-and-create-only' : 'read-and-managed-copy', saveAsAvailable }
   }
 
-  async function listDirectory({ directoryId, limit, cursor = 0 }) {
-    const { root, resource, target } = await checkedResource(directoryId, 'directory')
+  async function listDirectory({ directoryId, limit, cursor = 0 } = {}) {
+    const { root, resource, target, stat: dirStat } = await checkedResource(directoryId, 'directory')
     const pageSize = positiveLimit(limit, 100, MAX_LIST)
     if (!Number.isInteger(cursor) || cursor < 0) fail('INVALID_CURSOR', 'Cursor must be a non-negative integer')
     const names = []
-    const directory = await fs.opendir(target)
+    const directory = await fs.opendir(target).catch(() => fail('RESOURCE_UNAVAILABLE', 'Directory is unavailable'))
     for await (const entry of directory) {
       if (names.length >= MAX_DIRECTORY_ENTRIES) fail('DIRECTORY_TOO_LARGE', 'Directory exceeds the 10,000-entry listing limit')
       names.push(entry.name)
+    }
+    const afterDirStat = await fs.lstat(target, { bigint: true }).catch(() => null)
+    if (!afterDirStat || !afterDirStat.isDirectory() || afterDirStat.isSymbolicLink() || !sameIdentity(afterDirStat, dirStat)) {
+      fail('RESOURCE_CHANGED', 'Directory changed during listing')
     }
     names.sort((a, b) => a.localeCompare(b))
     const entries = []
@@ -282,7 +330,8 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
   // Regular, non-symlink file or directory strictly inside the root, as a new
   // opaque handle; null for anything else (missing, symlink, escaped, special).
   async function handleForRelative(root, rootId, nativeRelative, wantKind = null) {
-    if (!nativeRelative || path.isAbsolute(nativeRelative)) return null
+    if (typeof nativeRelative !== 'string' || !nativeRelative || nativeRelative.includes('\0') || path.isAbsolute(nativeRelative)) return null
+    if (await checkPathComponents(root.path, nativeRelative) !== 'ok') return null
     const target = path.join(root.path, nativeRelative)
     if (!inside(root.path, target) || target === root.path) return null
     const stat = await fs.lstat(target, { bigint: true }).catch(() => null)
@@ -313,7 +362,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
       for await (const dirent of directory) {
         if (visited >= visitLimit || shouldStop()) { stoppedInsideDirectory = true; break }
         const name = dirent.name
-        if (!includeIgnored && DEFAULT_SEARCH_IGNORES.includes(name)) continue
+        if (!includeIgnored && DEFAULT_SEARCH_IGNORES_FOLDED.has(foldName(name))) continue
         visited++
         const relativePath = path.join(current.relativePath, name)
         const stat = await fs.lstat(path.join(root.path, relativePath), { bigint: true }).catch(() => null)
@@ -335,7 +384,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     let listed
     try { listed = await gitReview?.listFiles?.(root.path) }
     catch { return null }
-    if (!listed) return null
+    if (!listed || !Array.isArray(listed.paths)) return null
     const candidates = new Map()
     for (const filePath of listed.paths) {
       const parts = filePath.split('/')
@@ -358,9 +407,9 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     return { matches, visited: listed.paths.length, truncated: listed.truncated || stoppedAtLimit, scope: 'names', source: 'git-index' }
   }
 
-  async function search({ rootId, query, limit, maxVisits = MAX_SEARCH_VISITS, maxDepth = MAX_SEARCH_DEPTH, includeIgnored = false }) {
+  async function search({ rootId, query, limit, maxVisits = MAX_SEARCH_VISITS, maxDepth = MAX_SEARCH_DEPTH, includeIgnored = false } = {}) {
     const root = await checkedRoot(rootId)
-    if (typeof query !== 'string' || !query.trim() || query.length > 256) fail('INVALID_QUERY', 'Search query must contain 1–256 characters')
+    if (typeof query !== 'string' || !query.trim() || query.length > 256 || query.includes('\0')) fail('INVALID_QUERY', 'Search query must contain 1–256 characters')
     if (typeof includeIgnored !== 'boolean') fail('INVALID_OPTION', 'includeIgnored must be a boolean')
     const resultLimit = positiveLimit(limit, 50, MAX_SEARCH)
     const visitLimit = positiveLimit(maxVisits, MAX_SEARCH_VISITS, MAX_SEARCH_VISITS)
@@ -387,12 +436,14 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     if (stat.size > BigInt(MAX_CONTENT_FILE_BYTES)) return null
     const target = path.join(root.path, nativeRelative)
     let file
-    try { file = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) }
+    try { file = await fs.open(target, OPEN_NOFOLLOW_NONBLOCK) }
     catch { return null }
     try {
       const opened = await file.stat({ bigint: true })
       if (!sameIdentity(opened, stat) || !opened.isFile() || opened.size > BigInt(MAX_CONTENT_FILE_BYTES)) return null
-      const text = decodedText(await file.readFile())
+      const bytes = await readBounded(file, MAX_CONTENT_FILE_BYTES)
+      if (bytes == null) return null
+      const text = decodedText(bytes)
       return text == null ? null : text.split('\n')
     } catch { return null }
     finally { await file.close().catch(() => {}) }
@@ -524,20 +575,28 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     } catch (error) { throw gitError(error) }
   }
 
-  async function readFile({ fileId }) {
+  async function readFile({ fileId } = {}) {
     const { resource, target, stat } = await checkedResource(fileId, 'file')
     if (!stat.isFile()) fail('WRONG_KIND', 'Expected a regular file')
     if (stat.size > BigInt(MAX_READ_BYTES)) fail('FILE_TOO_LARGE', 'File exceeds the 8 MiB exact-read limit', { size: sizeNumber(stat), limit: MAX_READ_BYTES })
-    const file = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+    let file
+    try { file = await fs.open(target, OPEN_NOFOLLOW_NONBLOCK) }
+    catch (error) {
+      if (error?.code === 'ELOOP') fail('SYMLINK', 'Symbolic links are not followed')
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') fail('RESOURCE_CHANGED', 'File changed before read')
+      fail('RESOURCE_UNAVAILABLE', 'File could not be opened')
+    }
     try {
       const before = await file.stat({ bigint: true })
-      if (!sameIdentity(before, stat)) fail('RESOURCE_CHANGED', 'File changed before read')
-      const bytes = await file.readFile()
+      if (!before.isFile() || !sameIdentity(before, stat)) fail('RESOURCE_CHANGED', 'File changed before read')
+      if (before.size > BigInt(MAX_READ_BYTES)) fail('FILE_TOO_LARGE', 'File exceeds the 8 MiB exact-read limit', { size: sizeNumber(before), limit: MAX_READ_BYTES })
+      const bytes = await readBounded(file, MAX_READ_BYTES)
+      if (bytes == null) fail('FILE_TOO_LARGE', 'File exceeds the 8 MiB exact-read limit', { limit: MAX_READ_BYTES })
       const after = await file.stat({ bigint: true })
       if (!sameIdentity(after, before) || after.size !== before.size || after.mtimeNs !== before.mtimeNs || bytes.length !== sizeNumber(after)) fail('RESOURCE_CHANGED', 'File changed during read')
       const currentPathStat = await fs.lstat(target, { bigint: true }).catch(() => fail('RESOURCE_CHANGED', 'File moved during read'))
       if (!sameIdentity(currentPathStat, before) || currentPathStat.isSymbolicLink()) fail('RESOURCE_CHANGED', 'File path changed during read')
-      const real = await fs.realpath(target)
+      const real = await fs.realpath(target).catch(() => fail('RESOURCE_CHANGED', 'File moved during read'))
       if (!inside((await checkedRoot(resource.rootId)).path, real)) fail('ROOT_ESCAPE', 'File resolved outside its authorized root')
       const digest = hash(bytes)
       const diskRevision = revisionFor(after, digest)
@@ -578,6 +637,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     const keys = ['fileId', 'draftId', 'head', 'revision']
     if (!captureRef || typeof captureRef !== 'object' || Array.isArray(captureRef) ||
       Object.keys(captureRef).some(key => !keys.includes(key)) ||
+      keys.some(key => !Object.hasOwn(captureRef, key)) ||
       keys.slice(0, 3).some(key => typeof captureRef[key] !== 'string' || !captureRef[key] || captureRef[key].length > 512) ||
       !Number.isSafeInteger(captureRef.revision) || captureRef.revision < 0) {
       fail('INVALID_CAPTURE_REF', 'An exact managed working-copy reference is required')
@@ -587,6 +647,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
       fail('CAPTURE_STALE', 'Working copy changed; select the current revision again')
     }
     if (typeof draft.text !== 'string' || typeof draft.name !== 'string' || !draft.name ||
+      draft.name === '.' || draft.name === '..' || draft.name.includes('/') || draft.name.includes('\\') ||
       path.basename(draft.name) !== draft.name || draft.name.includes('\0') ||
       draft.text.includes('\0') || !draft.text.isWellFormed()) fail('INVALID_DRAFT', 'Managed working copy is invalid')
     const bytes = Buffer.from(draft.text, 'utf8')
@@ -656,6 +717,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     if (typeof operationId !== 'string' || !operationId) fail('OPERATION_ID_REQUIRED', 'Operation ID is required')
     const { root, resource: directoryResource, stat: directoryStat } = await checkedResource(directoryId, 'directory')
     validLeaf(fileName)
+    checkedText(draft.text)
     const bytes = Buffer.from(draft.text, 'utf8')
     try {
       const receipt = await createOnlyAdapter.createFile({
@@ -665,7 +727,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
         directoryIdentity: { dev: String(directoryStat.dev), ino: String(directoryStat.ino) },
         fileName, bytes, operationId,
       })
-      if (receipt?.created !== true || receipt.sha256 !== hash(bytes) || receipt.size !== bytes.length || !/^\d+$/.test(receipt.dev) || !/^\d+$/.test(receipt.ino)) fail('READBACK_FAILED', 'Native create-only receipt did not match the draft', { created: receipt?.created === true ? true : null, fileMayExist: true })
+      if (receipt?.created !== true || receipt.sha256 !== hash(bytes) || receipt.size !== bytes.length || typeof receipt.dev !== 'string' || typeof receipt.ino !== 'string' || !/^\d+$/.test(receipt.dev) || !/^\d+$/.test(receipt.ino)) fail('READBACK_FAILED', 'Native create-only receipt did not match the draft', { created: receipt?.created === true ? true : null, fileMayExist: true })
       const identity = { dev: BigInt(receipt.dev), ino: BigInt(receipt.ino) }
       return { mode: 'create-only-save-as', targetName: fileName, resourceId: handle(directoryResource.rootId, path.join(directoryResource.relativePath, fileName), 'file', identity), sha256: receipt.sha256, size: receipt.size, originalUpdated: false }
     } catch (error) {
@@ -684,12 +746,13 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
   // inside the connected root, so the File view can open it at a line. Absolute
   // paths must lie lexically under the root's real path (nothing outside is
   // touched); relative paths may not climb with '..'. Never follows symlinks.
-  async function resolvePath({ rootId, path: requested }) {
+  async function resolvePath({ rootId, path: requested } = {}) {
     const root = await checkedRoot(rootId)
     if (typeof requested !== 'string' || !requested || requested.length > MAX_RESOLVE_PATH || requested.includes('\0')) fail('INVALID_PATH', 'A file path of at most 4096 characters is required')
     let candidate = requested
     if (/^file:/i.test(candidate)) {
       try { candidate = fileURLToPath(candidate) } catch { fail('INVALID_PATH', 'The file link could not be read') }
+      if (!candidate || candidate.includes('\0')) fail('INVALID_PATH', 'The file link could not be read')
     }
     let nativeRelative
     if (path.isAbsolute(candidate)) {
