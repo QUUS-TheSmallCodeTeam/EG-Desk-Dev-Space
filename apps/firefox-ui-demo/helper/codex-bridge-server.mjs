@@ -2153,6 +2153,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_CARD_CHROME_LAYER) ? { cardChromeLayer: true } : {}),
         // Lane N3OPT-D (임시 이름: EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID, default off): at zoom <= 40%, resting cards show a 6px gap-safe top grip strip and active/selected/hovered cards expand to a 24px compact bar (including 25% outline/marker).
         ...(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID === 'on' ? { lowZoomGripHybrid: true } : {}),
+        // Lane N6CORNER (임시 이름: EGDESK_CHROME_CORNER_HANDLE_OUTSET, default off): moves Layer 2 card chrome NW/NE resize corner handles outward (top: -44px; left/right: -12px) independently of EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID to remove the 2x2px chrome bar corner overlap.
+        ...(process.env.EGDESK_CHROME_CORNER_HANDLE_OUTSET === 'on' ? { chromeCornerHandleOutset: true } : {}),
         // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
         // Lane N4FIX2 (임시 이름: EGDESK_WIDGET_TITLE_EDIT_BUTTON, default off): owner decision ② option A, a pencil button in the widget card chrome bar opens the existing widget title editor in the bar title place
