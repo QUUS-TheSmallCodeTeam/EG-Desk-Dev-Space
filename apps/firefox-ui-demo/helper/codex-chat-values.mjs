@@ -11,25 +11,54 @@ const argumentValue = String.raw`(?:(?:"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[
 const credentialArgument = new RegExp(String.raw`(^|[\s(])((?:--(?:password|passwd|pwd|password-file|token|access[-_]token|refresh[-_]token|session[-_]token|bearer[-_]token|private[-_]token|api[-_]?key|secret|client[-_]secret|secret[-_]access[-_]key|access[-_]key(?:[-_]id)?|authorization|auth|user|proxy-user|cookie)|-[uUp])(?:\s*=\s*|\s+))${argumentValue}`, 'gi')
 const attachedCredentialArgument = new RegExp(String.raw`(^|[\s(])(-[uUp])(${argumentValue})`, 'g')
 const masked = (match, prefix = '', label = '[REDACTED]') => prefix + label + (match.slice(prefix.length).match(/\r\n|\r|\n/g) || []).join('')
+const secretKeyName = /(?:password|passwd|secret|api[_-]?key|token|cookie|authorization)/i
+const secretFieldPrefix = /(?<![\w-])(["']?[\w-]+["']?\s*[:=]\s*)/g
+const secretFieldValue = /(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)/y
+
+function redactSecretFields(text) {
+  let out = '', last = 0
+  secretFieldPrefix.lastIndex = 0
+  for (let match; (match = secretFieldPrefix.exec(text)); ) {
+    if (!secretKeyName.test(match[1])) continue
+    secretFieldValue.lastIndex = match.index + match[0].length
+    const val = secretFieldValue.exec(text)
+    if (!val) continue
+    out += text.slice(last, match.index) + match[1] + '[REDACTED]'
+    last = secretFieldPrefix.lastIndex = val.index + val[0].length
+  }
+  return last === 0 ? text : out + text.slice(last)
+}
+
+export function safeSlice(text, limit) {
+  if (typeof text !== 'string') return ''
+  if (limit === Infinity || limit === undefined) return text
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return ''
+  if (limit >= text.length) return text
+  let end = Math.trunc(limit)
+  if (end > 0 && end < text.length) {
+    const hi = text.charCodeAt(end - 1), lo = text.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--
+  }
+  return text.slice(0, end)
+}
 
 // No raw tool arguments/results, diffs, environment or reasoning enter public state.
 // Text that is intentionally public still gets common credential patterns redacted.
 export function publicText(value, limit = MAX_TEXT) {
   if (typeof value !== 'string') return ''
-  return value
+  const redacted = redactSecretFields(value
     .replace(credentialArgument, (match, lead, flag) => masked(match, lead + flag))
     .replace(attachedCredentialArgument, (match, lead, flag) => masked(match, lead + flag))
-    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[REDACTED]@')
+    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[REDACTED]@')
     .replace(/(\b(?:proxy-)?authorization\s*[:=]\s*)Digest\s+[^"'\r\n]*/gi, (match, prefix) => masked(match, prefix))
     .replace(/(\b(?:proxy-)?authorization\s*[:=]\s*)(?:(?:basic|bearer|token|negotiate)\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi, (match, prefix) => masked(match, prefix))
     .replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^"'\r\n]*/gi, '$1[REDACTED]')
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, match => masked(match, '', '[REDACTED PRIVATE KEY]'))
     .replace(/\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)\b/g, '[REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED]')
-    .replace(/\b(Bearer\s+)\S+/gi, '$1[REDACTED]')
-    .replace(/(?<![\w-])((?:["']?[\w-]*(?:password|passwd|secret|api[_-]?key|token|cookie|authorization)[\w-]*["']?)\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)/gi, '$1[REDACTED]')
+    .replace(/\b(Bearer\s+)\S+/gi, '$1[REDACTED]'))
     .replace(/([?&](?:token|key|code|secret|access_token|api_key)=)[^&#\s]+/gi, '$1[REDACTED]')
-    .slice(0, limit)
+  return safeSlice(redacted, limit)
 }
 
 export function publicNetworkContext(value) {

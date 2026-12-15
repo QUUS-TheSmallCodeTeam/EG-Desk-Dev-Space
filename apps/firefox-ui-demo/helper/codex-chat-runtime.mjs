@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { lstatSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { retryFact, toolProgress, waitMonitor } from './egdesk-engine-wait-status.mjs'
-import { chatError, explicitFileLinks, MAX_TEXT, publicError, publicNetworkContext, publicText, validateChatCwd, verifyLocalFile } from './codex-chat-values.mjs'
+import { chatError, explicitFileLinks, MAX_TEXT, publicError, publicNetworkContext, publicText, safeSlice, validateChatCwd, verifyLocalFile } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA, requestedExecutionPolicy, loadQaThreadOverrides, verifyQaNativeThread, verifyQaMcpIsolation, QA_TURN_OVERRIDES } from './codex-chat-execution-policy.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
@@ -290,15 +290,23 @@ function mcpResultCounts(result) {
   return { resultImageCount: images, resultTextBytes: textBytes }
 }
 
+// O(N) backward scan equivalent to text.replace(/\S+$/, ''), avoiding O(N^2) backtracking on long non-whitespace runs.
+function stripTrailingToken(text) {
+  if (typeof text !== 'string' || !text) return ''
+  let end = text.length
+  while (end > 0 && !/\s/.test(text[end - 1])) end--
+  return end === text.length ? text : text.slice(0, end)
+}
+
 // Shared by live events and history. In particular, reasoning.content, raw tool
 // input/results, diffs and shell output never enter the retained state or SSE.
 function safeItem(item) {
   if (!item || !idText(item.id)) return null
   const base = { id: item.id, type: item.type }
   switch (item.type) {
-    case 'agentMessage': return { ...base, text: typeof item.text === 'string' ? item.text.slice(0, MAX_PUBLIC_EVENT_TEXT) : '', phase: ['commentary', 'final_answer'].includes(item.phase) ? item.phase : null, truncated: typeof item.text === 'string' && item.text.length > MAX_PUBLIC_EVENT_TEXT }
+    case 'agentMessage': return { ...base, text: typeof item.text === 'string' ? safeSlice(item.text, MAX_PUBLIC_EVENT_TEXT) : '', phase: ['commentary', 'final_answer'].includes(item.phase) ? item.phase : null, truncated: typeof item.text === 'string' && item.text.length > MAX_PUBLIC_EVENT_TEXT }
     case 'userMessage': {
-      const text = (Array.isArray(item.content) ? item.content : []).filter(part => part.type === 'text').map(part => part.text || '').join('\n')
+      const text = (Array.isArray(item.content) ? item.content : []).filter(part => part && typeof part === 'object' && part.type === 'text').map(part => typeof part.text === 'string' ? part.text : '').join('\n')
       return { ...base, clientId: idText(item.clientId), text: publicText(text), truncated: text.length > MAX_TEXT }
     }
     case 'reasoning': return { ...base, summary: Array.isArray(item.summary) ? item.summary.slice(0, 20).map(text => publicText(text, 4000)) : [] }
@@ -311,8 +319,8 @@ function safeItem(item) {
     }
     case 'fileChange': return {
       ...base, status: ITEM_STATUS.has(item.status) ? item.status : 'inProgress',
-      changes: Array.isArray(item.changes) ? item.changes.slice(0, 30).map(change => ({
-        path: typeof change.path === 'string' ? change.path.slice(0, 4096) : '',
+      changes: Array.isArray(item.changes) ? item.changes.slice(0, 30).filter(change => change && typeof change === 'object').map(change => ({
+        path: typeof change.path === 'string' ? safeSlice(change.path, 4096) : '',
         kind: ['add', 'update', 'delete'].includes(change.kind?.type) ? change.kind.type : 'update',
       })) : [],
     }
@@ -340,7 +348,7 @@ function safeItem(item) {
         taskPreview: publicText(item.prompt, 160) || null,
         model: idText(item.model) ? publicText(item.model, 120) || null : null,
         agentStates: states.slice(0, MAX_SUBAGENTS * 2).filter(([threadId]) => idText(threadId)).slice(0, MAX_SUBAGENTS)
-          .map(([threadId, value]) => ({ threadId, state: AGENT_STATE[value?.status] || 'unknown', message: publicText(value?.message, 500) || null })),
+          .map(([threadId, value]) => ({ threadId, state: Object.hasOwn(AGENT_STATE, value?.status) ? AGENT_STATE[value.status] : 'unknown', message: publicText(value?.message, 500) || null })),
         truncated: receivers.length > MAX_SUBAGENTS || states.length > MAX_SUBAGENTS,
       }
     }
@@ -656,7 +664,7 @@ export function boardContextBlock({ members, recipient, leadProfileId = null, re
   // The oldest quoted messages go first when the block is too long.
   let block = build(recent)
   while (recent.length && block.length > MAX_BOARD_BLOCK) { recent.shift(); block = build(recent) }
-  return block.slice(0, MAX_BOARD_BLOCK)
+  return safeSlice(block, MAX_BOARD_BLOCK)
 }
 
 function boardRecentMessages(value) {
@@ -681,7 +689,8 @@ const CHANNEL_CONTEXT = Object.freeze({
   direct: 'Reply destination: direct conversation (DM). Address the person in this thread. Your reply is not posted to a Board. Do not infer who can access stored records.',
 })
 function channelContextBlock(kind, { project, captures, shared }) {
-  return '<egdesk-channel>\n' + CHANNEL_CONTEXT[kind] + '\n' +
+  const line = Object.hasOwn(CHANNEL_CONTEXT, kind) ? CHANNEL_CONTEXT[kind] : CHANNEL_CONTEXT.unverified
+  return '<egdesk-channel>\n' + line + '\n' +
     `Desk evidence for this turn: project workspace resolved: ${project ? 'yes' : 'no'}; prepared source snapshots: ${captures}; explicitly shared message batches attached: ${shared}. Availability is not evidence that you read a source.\n` +
     'The place where this chat is displayed does not change its audience. A visible card is not necessarily shared with you. Use only context actually supplied or read under this run’s permissions.\n' +
     'Keep work updates separate from your conversational answer. Distinguish what you observed, what you inferred, and what an action result confirms. Do not claim to have changed a card or notified another room without confirmation.\n</egdesk-channel>'
@@ -809,11 +818,11 @@ function cleanNotification(method, p, engineId = 'codex') {
     return item ? { ...base, item } : null
   }
   if (method === 'item/agentMessage/delta' || method === 'item/reasoning/summaryTextDelta' || method === 'item/plan/delta') {
-    return idText(p.itemId) ? { ...base, itemId: p.itemId, delta: typeof p.delta === 'string' ? p.delta.slice(0, MAX_TEXT) : '' } : null
+    return idText(p.itemId) ? { ...base, itemId: p.itemId, delta: typeof p.delta === 'string' ? safeSlice(p.delta, MAX_TEXT) : '' } : null
   }
   if (method === 'turn/plan/updated') return {
     ...base, explanation: publicText(p.explanation, 2000),
-    plan: Array.isArray(p.plan) ? p.plan.slice(0, 40).map(step => ({ step: publicText(step.step, 1000), status: ['pending', 'inProgress', 'completed'].includes(step.status) ? step.status : 'pending' })) : [],
+    plan: Array.isArray(p.plan) ? p.plan.slice(0, 40).filter(step => step && typeof step === 'object').map(step => ({ step: publicText(step.step, 1000), status: ['pending', 'inProgress', 'completed'].includes(step.status) ? step.status : 'pending' })) : [],
   }
   if (method === 'error') return { ...base, error: publicError(p.error, 'TURN_ERROR', engineId), willRetry: p.willRetry === true }
   if (method === 'egdesk/engine/rateLimit') {
@@ -930,24 +939,7 @@ export class CodexChatRuntime {
       }
       // Adapter RPC IDs are not Codex RPC IDs. Even a late Claude response
       // must never fall through to the Codex responder after its broker closes.
-      let adapter = this.engines.adapters().find(candidate => candidate.owns?.(id))
-      if (!adapter) {
-        const threadId = claudeRpcThreadId(id)
-        if (threadId) {
-          if (this.threadEngine(threadId) !== 'claude') return false
-          adapter = this.engineOf(threadId)
-          if (!adapter) return false
-        } else {
-          const agyThreadId = antigravityRpcThreadId(id)
-          if (agyThreadId) {
-            if (this.threadEngine(agyThreadId) !== 'antigravity') return false
-            adapter = this.engineOf(agyThreadId)
-            if (!adapter) return false
-          }
-        }
-      }
-      const reply = adapter ? (...args) => adapter.respond(...args) : this.nativeRespond
-      return slot ? reply(id, result, error, slot) : error === undefined ? reply(id, result) : reply(id, result, error)
+      return this.deliverAdapterResponse(id, result, error, slot)
     }
     this.store = store
     this.requireStore = requireStore
@@ -1006,7 +998,6 @@ export class CodexChatRuntime {
       egressFor: key => { const run = this.commandJudgeRuns.get(key); return run && !TERMINAL.has(run.status) ? this.decisionEgressFor(run) : null } })
     this.deletedConversations = new Set() // clientThreadId of a conversation the person deleted (forgetConversation): its runs say nothing more
     this.inRunMessageQueue = new WeakMap() // run -> [{ requestId, localMessageId, text, at, state }]: messages typed while it works (inRunMessages flag)
-    this.openItemVerdicts = new Map() // requestId -> { items, verdict, record, note }: what the open-item resolver decided for that message (flag decisionContext.openItems), bounded
     this.openItemVerdicts = new Map() // requestId -> { items, verdict, record, note }: what the open-item resolver decided for that message (flag decisionContext.openItems), bounded
     this.carriedInRun = new Map() // clientThreadId -> [text]: messages its run ended without acting on; they open the next turn's input
     // c33: the first-event watchdog (developer flag, default off): engineStall = { firstEventMs } | null
@@ -1125,6 +1116,27 @@ export class CodexChatRuntime {
     this.childReadsPending = new Set()
     // threadId → when its row was last announced for new activity lines.
     this.childLineEmits = new Map()
+  }
+
+  deliverAdapterResponse(id, result, error, slot) {
+    let adapter = this.engines.adapters().find(candidate => candidate.owns?.(id))
+    if (!adapter) {
+      const threadId = claudeRpcThreadId(id)
+      if (threadId) {
+        if (this.threadEngine(threadId) !== 'claude') return false
+        adapter = this.engineOf(threadId)
+        if (!adapter) return false
+      } else {
+        const agyThreadId = antigravityRpcThreadId(id)
+        if (agyThreadId) {
+          if (this.threadEngine(agyThreadId) !== 'antigravity') return false
+          adapter = this.engineOf(agyThreadId)
+          if (!adapter) return false
+        }
+      }
+    }
+    const reply = adapter ? (...args) => adapter.respond(...args) : this.nativeRespond
+    return slot ? reply(id, result, error, slot) : error === undefined ? reply(id, result) : reply(id, result, error)
   }
 
   assertReady(engineId = 'codex', engineProfileId = null) {
@@ -1529,7 +1541,7 @@ export class CodexChatRuntime {
   }
 
   additionalToolContext(preparedProviders) {
-    const context = {}
+    const context = Object.create(null)
     for (const [provider, prepared] of preparedProviders) {
       if (!prepared) continue
       let entries
@@ -1542,7 +1554,8 @@ export class CodexChatRuntime {
         context[key] = value
       }
     }
-    return Object.keys(context).length ? context : null
+    const pairs = Object.entries(context)
+    return pairs.length ? Object.fromEntries(pairs) : null
   }
 
   dispatchToolProvider(provider, run, event) {
@@ -1700,7 +1713,14 @@ export class CodexChatRuntime {
   }
 
   importLocalHistory({ clientThreadId, importId, snapshot }) {
-    const stack = [snapshot]
+    // Serialize once to freeze toJSON() / getters, detect cycles immediately, and cap size before traversing.
+    let serialized
+    try { serialized = JSON.stringify(snapshot) }
+    catch { throw chatError('INVALID_CHAT_RECORD', 'Legacy snapshot must be finite JSON data', 400) }
+    if (typeof serialized !== 'string') throw chatError('INVALID_CHAT_RECORD', 'Legacy snapshot must be finite JSON data', 400)
+    if (Buffer.byteLength(serialized) > 64 * 1024 * 1024) throw chatError('CHAT_PAYLOAD_TOO_LARGE', 'Legacy snapshot exceeds the storage limit; nothing was imported', 413)
+    const clean = JSON.parse(serialized)
+    const stack = [clean]
     let visited = 0
     while (stack.length) {
       const value = stack.pop()
@@ -1708,9 +1728,15 @@ export class CodexChatRuntime {
       if (typeof value === 'string' && publicText(value, value.length) !== value) {
         throw chatError('PRIVATE_CHAT_PAYLOAD', 'Legacy snapshot contains unsanitized private text; nothing was imported', 400)
       }
-      if (value && typeof value === 'object') stack.push(...Object.values(value))
+      if (value && typeof value === 'object') {
+        if (Array.isArray(value)) {
+          for (let i = 0; i < value.length; i++) stack.push(value[i])
+        } else {
+          for (const v of Object.values(value)) stack.push(v)
+        }
+      }
     }
-    return this.assertStore().importSnapshot({ clientThreadId, importId, snapshot })
+    return this.assertStore().importSnapshot({ clientThreadId, importId, snapshot: clean })
   }
 
   eventTimestamp() {
@@ -1807,8 +1833,18 @@ export class CodexChatRuntime {
     else this.engineState(engineId).epoch++
     this.streamId = randomUUID()
     this.seq = 0
-    for (const map of [this.directChatBindings, this.threads, this.threadResumeCwds, this.threadToolOwners, this.threadToolManifests, this.threadToolManifestStatus, this.threadSessions, this.pendingStarts, this.pendingResumes]) {
+    const resetClientThreads = new Set()
+    for (const [cid, thread] of this.threads) if (ownThread(cid) && thread?.clientThreadId) resetClientThreads.add(thread.clientThreadId)
+    for (const [, run] of own) if (run?.clientThreadId) resetClientThreads.add(run.clientThreadId)
+    for (const map of [this.directChatBindings, this.threads, this.threadResumeCwds, this.threadToolOwners, this.threadToolManifests, this.threadToolManifestStatus, this.threadSessions, this.pendingStarts, this.pendingResumes, this.ownFolders, this.roomSelections, this.freshInternalCache, this.openProposals]) {
       for (const conversationId of [...map.keys()]) if (ownThread(conversationId)) map.delete(conversationId)
+    }
+    if (this.claudeReportedModels) {
+      for (const conversationId of [...this.claudeReportedModels.keys()]) if (ownThread(conversationId)) this.claudeReportedModels.delete(conversationId)
+    }
+    for (const clientThreadId of resetClientThreads) {
+      this.sharedInbox.delete(clientThreadId)
+      this.earlierEvidence?.delete(clientThreadId)
     }
     for (const set of [this.browserRegisteredThreads, this.loadedThreads, this.uncertainThreads, this.incompleteHistory, this.resumeGapThreads]) {
       for (const conversationId of [...set]) if (ownThread(conversationId)) set.delete(conversationId)
@@ -1819,7 +1855,16 @@ export class CodexChatRuntime {
         for (const cid of [...cache.keys()]) if (ownChild(cid)) cache.delete(cid)
       }
     }
-    for (const [key, run] of own) { this.ownedRuns.delete(run); this.runs.delete(key) }
+    for (const [key, run] of own) {
+      const guarded = this.topicAnswerGuards.get(run)
+      if (guarded) this.discardTopicAnswer(guarded, 'reset')
+      this.releaseBrowserRunHold(run)
+      this.stopConversationFlow(run, 'reset')
+      this.waitStatus?.progress(run, false, true)
+      if (this.commandJudgeRuns.delete(key)) this.engineCommands.forget(key)
+      this.ownedRuns.delete(run); this.runs.delete(key)
+    }
+    for (const [cid, hb] of [...this.heartbeatThreads]) if (ownThread(cid)) this.stopHeartbeat(hb, 'reset')
     for (const map of [this.qaOutputMarkersByRun, this.rawMessages, this.visibleMessages, this.persistedRunStates]) {
       for (const key of [...map.keys()]) if (ownThread(this.keyConversation(key))) map.delete(key)
     }
@@ -1833,7 +1878,13 @@ export class CodexChatRuntime {
 
   forgetPendingRequests(engineId, matches = cid => this.threadEngine(cid) === engineId) {
     for (const map of [this.pendingApprovals, this.pendingUserInputs]) {
-      for (const [id, pending] of [...map]) if (matches(pending.conversationId)) { map.delete(id); this.dropElicitationTimer(id) }
+      for (const [id, pending] of [...map]) if (matches(pending.conversationId)) {
+        map.delete(id)
+        this.dropElicitationTimer(id)
+        const wasPending = pending.status === 'pending'
+        pending.status = 'cancelled'
+        if (wasPending && typeof pending.resolve === 'function') { try { pending.resolve('cancel') } catch {} }
+      }
     }
     for (const [id, pending] of [...this.dynamicRequestProviders]) if (matches(pending.run.conversationId)) this.dynamicRequestProviders.delete(id)
   }
@@ -1875,6 +1926,8 @@ export class CodexChatRuntime {
       if (guarded?.state === 'holding') { if (guarded.kind === 'draft') void this.releaseDraftOriginal(run, guarded); else this.discardTopicAnswer(guarded, 'restart') }
       this.stopConversationFlow(run, processLost ? 'restart' : 'disconnect')
       if (TERMINAL.has(run.status)) continue
+      this.releaseBrowserRunHold(run)
+      this.waitStatus?.progress(run, false, true)
       this.closeHeldOutput(run, processLost ? 'failed' : 'unknown')
       run.status = processLost ? 'failed' : 'unknown'
       run.historyComplete = false
@@ -2043,7 +2096,10 @@ export class CodexChatRuntime {
     else run[collection].push(value)
     if (run[collection].length > MAX_ITEMS) {
       const removed = run[collection].shift()
-      if (collection === 'messages') this.rawMessages.delete(`${run.answerId}/${removed.id}`)
+      if (collection === 'messages') {
+        this.rawMessages.delete(`${run.answerId}/${removed.id}`)
+        this.visibleMessages.delete(`${run.answerId}/${removed.id}`)
+      }
       if (collection === 'activities') this.rawMessages.delete(`${run.answerId}/summary:${removed.id}`)
       run.truncated = true
     }
@@ -3875,7 +3931,14 @@ export class CodexChatRuntime {
         } catch { this.storeHealthy = false }
       }
       throw error
-    } finally { if (this.pendingStarts.get(cid) === pending) this.pendingStarts.delete(cid) }
+    } finally {
+      if (this.pendingStarts.get(cid) === pending) this.pendingStarts.delete(cid)
+      if (pending.buffer.length && epoch === this.epochOf(engine.id, slot)) {
+        for (const event of pending.buffer.splice(0)) if ((event.method === 'dynamic' || event.method === 'approval') && this.eventRouteMatches(event.inbound)) {
+          try { this.respond(event.rpcId, null, { code: -32000, message: 'Turn start failed before binding' }, this.threadOperationSlot(event.threadId)) } catch {}
+        }
+      }
+    }
   }
 
   // ---- Open items (L1 c32; flag decisionContext.openItems, default off; see egdesk-open-items.mjs) ----
@@ -3948,7 +4011,7 @@ export class CodexChatRuntime {
   async applyOpenItems(cid, body, context, dfLocal = null) {
     const v = context.requestId ? this.openItemVerdicts.get(context.requestId) : null
     if (!v) { await this.readGateHookReply(cid, body.message); return null }
-    const states = {}
+    const states = Object.create(null)
     if (v.verdict.status === 'settled') {
       const item = v.verdict.item, source = item.source, conversationKey = context.clientThreadId || cid
       try {
@@ -4160,7 +4223,14 @@ export class CodexChatRuntime {
       this.uncertainThreads.delete(cid)
       this.trimRuns()
       return result
-    } finally { if (this.pendingResumes.get(cid) === pending) this.pendingResumes.delete(cid) }
+    } finally {
+      if (this.pendingResumes.get(cid) === pending) this.pendingResumes.delete(cid)
+      if (pending.buffer.length && epoch === this.epochOf(engineId, slot)) {
+        for (const event of pending.buffer.splice(0)) if ((event.method === 'dynamic' || event.method === 'approval') && this.eventRouteMatches(event.inbound)) {
+          try { this.respond(event.rpcId, null, { code: -32000, message: 'Thread resume failed before binding' }, this.threadOperationSlot(event.threadId)) } catch {}
+        }
+      }
+    }
   }
 
   async resume(body) {
@@ -4686,7 +4756,7 @@ export class CodexChatRuntime {
     let quote = null
     if (run.status === 'completed') {
       const answer = [...run.messages].reverse().find(m => m.role === 'assistant' && m.status === 'complete' && m.text?.trim() && (m.phase === 'final_answer' || m.phase == null))
-      if (answer) quote = { role: 'agent', author: blockLine(run.board?.label || 'Agent', 80), text: answer.text.slice(0, 4000), ...(answer.text.length > 4000 || answer.projectionTruncated ? { truncated: true } : {}) }
+      if (answer) quote = { role: 'agent', author: blockLine(run.board?.label || 'Agent', 80), text: safeSlice(answer.text, 4000), ...(answer.text.length > 4000 || answer.projectionTruncated ? { truncated: true } : {}) }
     }
     void Promise.resolve().then(() => chain.resume(quote)).catch(() => {})
   }
@@ -4720,7 +4790,7 @@ export class CodexChatRuntime {
     // the message stream. Deltas, fallback terminal text, snapshots and work notes are not speech here.
     if (!entry || entry.speech || item.phase !== 'final_answer' || item.completionConfirmed !== true || !message.localMessageId || !message.text.trim()) return
     // Already redacted public text, JSON-quoted below. Do not rewrite markup or newlines.
-    entry.speech = { role: 'agent', author: blockLine(run.board.label || 'Agent', 80), text: message.text.slice(0, 4000),
+    entry.speech = { role: 'agent', author: blockLine(run.board.label || 'Agent', 80), text: safeSlice(message.text, 4000),
       ...(message.text.length > 4000 || message.projectionTruncated ? { truncated: true } : {}) }
     this.tryBoardPeerSpeech(entry)
   }
@@ -4937,8 +5007,13 @@ export class CodexChatRuntime {
       throw chatError('PROFILE_CEILING_FORBIDDEN', 'This Agent profile does not allow that action', 403)
     }
     if (body.decision === 'acceptForSession' && approval.commandGate?.enforce === true) {
+      const approvalEpoch = this.runEpoch(run)
       const assessed = await approval.commandGate.result
-      if (approval.status !== 'pending' || TERMINAL.has(run.status)) throw chatError('STALE_APPROVAL', 'Approval is stale, already answered, or belongs to another run', 409)
+      if (this.pendingApprovals.get(approval.approvalId) !== approval || approval.status !== 'pending' ||
+          this.runs.get(run.answerId) !== run || TERMINAL.has(run.status) || !this.runConnected(run) ||
+          this.runEpoch(run) !== approvalEpoch) {
+        throw chatError('STALE_APPROVAL', 'Approval is stale, already answered, or belongs to another run', 409)
+      }
       if (assessed?.approval === true) throw chatError('COMMAND_RISK_SESSION_FORBIDDEN', 'This command is high risk; it can be approved one time only', 403)
     }
     // D-C3: [이번만 허락] answers this one question; [거절] declines it.
@@ -5035,7 +5110,7 @@ export class CodexChatRuntime {
 
   inboundEventRoute(message, engineId, slot) {
     if (!engineId) return null // direct legacy/internal invocations
-    const p = message.params || {}
+    const p = plainRecord(message?.params) ? message.params : {}
     return { engineId, slot, epoch: this.epochOf(engineId, slot),
       threadId: idText(p.threadId || p.thread?.id), parentThreadId: idText(p.thread?.parentThreadId || p.parentThreadId) }
   }
@@ -5087,6 +5162,7 @@ export class CodexChatRuntime {
   }
 
   handleNotification(message, engineId, slot) {
+    if (!plainRecord(message)) return Promise.resolve()
     if (this.internalTurns.feed(message)) return Promise.resolve() // a private fork turn, not a run
     if (message.method === 'thread/settings/updated' && engineId === 'codex') {
       this.observeCodexSetting(message, slot)
@@ -5130,6 +5206,7 @@ export class CodexChatRuntime {
   }
 
   handleServerRequest(message, engineId, slot) {
+    if (!plainRecord(message)) return Promise.resolve()
     this.noteEngineEvent(message)
     if (this.internalTurns.declines(message)) { // the private fork may not act: every request is refused
       this.respond(message.id, null, { code: -32000, message: 'Not available in a private turn' }, slot || this.threadOperationSlot(idText(message.params?.threadId)))
@@ -5138,9 +5215,11 @@ export class CodexChatRuntime {
     this.markEngineActivity(message)
     const inbound = this.inboundEventRoute(message, engineId, slot)
     if (!this.eventRouteMatches(inbound)) return Promise.resolve()
-    const p = message.params || {}
+    const p = plainRecord(message.params) ? message.params : {}
     if (message.method === 'item/tool/call') {
-      if (typeof p.tool !== 'string' || typeof p.callId !== 'string' || JSON.stringify(p.arguments ?? {}).length > 65536) {
+      let argsJson = null
+      try { argsJson = JSON.stringify(p.arguments ?? {}) } catch { argsJson = null }
+      if (typeof p.tool !== 'string' || typeof p.callId !== 'string' || (p.namespace != null && typeof p.namespace !== 'string') || typeof argsJson !== 'string' || argsJson.length > 65536) {
         this.respond(message.id, null, { code: -32602, message: 'Invalid dynamic tool request' }, slot || this.threadOperationSlot(idText(p.threadId)))
         return Promise.resolve()
       }
@@ -5210,7 +5289,10 @@ export class CodexChatRuntime {
         this.truncated = true
         if (event.method === 'turn/completed' || event.method === 'item/completed') {
           const expendable = pending.buffer.findIndex(entry => entry.method.endsWith('/delta') || OUTPUT_METHODS.has(entry.method))
-          pending.buffer.splice(expendable < 0 ? 0 : expendable, 1)
+          const dropped = pending.buffer.splice(expendable < 0 ? 0 : expendable, 1)[0]
+          if (dropped && (dropped.method === 'approval' || dropped.method === 'dynamic')) {
+            this.respond(dropped.rpcId, null, { code: -32000, message: 'Bridge event buffer is full' }, this.threadOperationSlot(dropped.threadId))
+          }
           pending.buffer.push(event)
         } else if (event.method === 'approval' || event.method === 'dynamic') this.respond(event.rpcId, null, { code: -32000, message: 'Bridge event buffer is full' }, this.threadOperationSlot(event.threadId))
       }
@@ -5237,12 +5319,14 @@ export class CodexChatRuntime {
     if (!this.eventRouteMatches(event.inbound)) return
     if (event.method === 'serverRequest/resolved') {
       for (const [id, approval] of this.pendingApprovals) if (approval.rpcId === event.requestId && approval.conversationId === event.threadId) {
+        approval.status = 'resolved'
         this.pendingApprovals.delete(id)
         this.dropElicitationTimer(id)
         const run = this.runs.get(runKey(approval.conversationId, approval.runId))
         if (run) { run.pendingApprovals = run.pendingApprovals.filter(a => a.approvalId !== id); this.emit(run, 'approval.resolved', { approvalId: id }) }
       }
       for (const [id, input] of this.pendingUserInputs) if (input.rpcId === event.requestId && input.conversationId === event.threadId) {
+        input.status = 'resolved'
         this.pendingUserInputs.delete(id)
         const run = this.runs.get(runKey(input.conversationId, input.runId))
         if (run) { run.pendingUserInputs = run.pendingUserInputs.filter(item => item.userInputId !== id); this.emit(run, 'userInput.resolved', { userInputId: id }) }
@@ -5361,9 +5445,9 @@ export class CodexChatRuntime {
       case 'item/reasoning/summaryTextDelta': {
         const old = run.activities.find(a => a.id === event.itemId)
         const key = `${run.answerId}/summary:${event.itemId}`
-        const raw = ((this.rawMessages.get(key) || '') + event.delta).slice(0, 4000)
+        const raw = safeSlice((this.rawMessages.get(key) || '') + event.delta, 4000)
         this.rawMessages.set(key, raw)
-        const text = publicText(raw.replace(/\S+$/, ''), 4000)
+        const text = publicText(stripTrailingToken(raw), 4000)
         this.put(run, 'activities', { id: event.itemId, kind: 'summary', status: 'inProgress', title: 'Summary', detail: { text }, sourceRefs: [] })
         const previous = old?.detail?.text || ''
         this.emit(run, 'summary.delta', { text, delta: text.startsWith(previous) ? text.slice(previous.length) : '', itemId: event.itemId }, event.itemId)
@@ -5397,7 +5481,7 @@ export class CodexChatRuntime {
     if (event.nativeMethod === USER_INPUT_METHOD) return this.receiveUserInput(run, event)
     if (event.nativeMethod === ELICITATION_METHOD && this.isComputerServer(run, event.serverName)) return this.receiveComputerElicitation(run, event)
     const kinds = { 'item/commandExecution/requestApproval': 'commandExecution', 'item/fileChange/requestApproval': 'fileChange' }
-    const kind = kinds[event.nativeMethod]
+    const kind = Object.hasOwn(kinds, event.nativeMethod) ? kinds[event.nativeMethod] : null
     // AGENT-04: an action outside the Agent's ceiling is declined without a
     // card; the turn continues and the activity says why. Never auto-accepted.
     const refusal = kind && !TERMINAL.has(run.status) ? ceilingApprovalRefusal(run.toolCeiling, { kind, network: event.isNetworkApproval }) : null
@@ -5451,7 +5535,7 @@ export class CodexChatRuntime {
       ...(acceptDisabledReason ? { acceptDisabledReason } : {}),
       reason: [networkReason, event.reason, acceptDisabledReason].filter(Boolean).join('\n'),
       ...(command ? { command } : {}), ...(cwd ? { cwd } : {}),
-      paths: activity?.detail?.changes?.map(change => change.path) || activity?.sourceRefs.map(ref => ref.target.path) || [],
+      paths: activity?.detail?.changes?.map(change => change.path) || activity?.sourceRefs?.map(ref => ref?.target?.path).filter(Boolean) || [],
     }
     this.pendingApprovals.set(approvalId, { ...pending, rpcId: event.rpcId, conversationId: run.conversationId, runId: run.runId, ...(gate ? { commandGate: gate } : {}) })
     run.pendingApprovals.push(pending)
@@ -5632,7 +5716,10 @@ export class CodexChatRuntime {
     for (const [id, approval] of [...this.pendingApprovals]) {
       if (approval.kind !== 'computerElicitation' || approval.conversationId !== run.conversationId || approval.runId !== run.runId) continue
       this.dropElicitationTimer(id)
-      if (approval.status === 'pending') try { this.answerComputerCard(approval, { action: 'cancel' }, 'cancel') } catch {}
+      if (approval.status === 'pending') {
+        approval.status = 'cancelled'
+        try { this.answerComputerCard(approval, { action: 'cancel' }, 'cancel') } catch {}
+      }
     }
   }
 
@@ -7290,7 +7377,14 @@ export class CodexChatRuntime {
     } catch (error) {
       hold.cancelled = true
       await fail(error)
-    } finally { if (this.pendingStarts.get(cid) === pending) this.pendingStarts.delete(cid) }
+    } finally {
+      if (this.pendingStarts.get(cid) === pending) this.pendingStarts.delete(cid)
+      if (pending.buffer.length && hold.epoch === this.epochOf(engine.id, slot)) {
+        for (const event of pending.buffer.splice(0)) if ((event.method === 'dynamic' || event.method === 'approval') && this.eventRouteMatches(event.inbound)) {
+          try { this.respond(event.rpcId, null, { code: -32000, message: 'Turn start failed before binding' }, this.threadOperationSlot(event.threadId)) } catch {}
+        }
+      }
+    }
   }
 
   /**
@@ -7311,7 +7405,7 @@ export class CodexChatRuntime {
 
   // c20: each selected card's title as the card shows it (the source label), for the entry's per-card question (Browser data, page_text)
   browserEntryTitles(body) {
-    const titles = {}
+    const titles = Object.create(null)
     for (const source of Array.isArray(body?.selectedSources) ? body.selectedSources : []) {
       if (source?.kind === 'browser' && typeof source?.sourceRef?.viewId === 'string' && typeof source.label === 'string' && source.label.trim()) titles[source.sourceRef.viewId] = source.label.trim().slice(0, 120)
     }
@@ -7319,7 +7413,7 @@ export class CodexChatRuntime {
   }
 
   browserEntryHosts(body) {
-    const hosts = {}
+    const hosts = Object.create(null)
     for (const source of Array.isArray(body?.selectedSources) ? body.selectedSources : []) {
       const host = hostOf(source?.sourceRef?.uri)
       if (host && typeof source?.sourceRef?.viewId === 'string') hosts[source.sourceRef.viewId] = host
@@ -7773,6 +7867,9 @@ export class CodexChatRuntime {
     for (const [threadId, live] of [...this.heartbeatThreads]) if (native.has(threadId) || (hb && live === hb)) this.heartbeatThreads.delete(threadId)
     out.postedNote = this.postedInstead.delete(key)
     this.stoppedCommands.delete(key)
+    this.sharedInbox?.delete(key)
+    this.earlierEvidence?.delete(key)
+    this.engineStalls?.delete(key)
     out.carriedMessages = this.carriedInRun.get(key)?.length ?? 0; this.carriedInRun.delete(key)
     const held = this.heldAttention?.length ?? 0
     this.heldAttention = (this.heldAttention ?? []).filter(row => row.sourceKey !== key && !native.has(row.sourceKey))
@@ -7780,6 +7877,7 @@ export class CodexChatRuntime {
     const ids = [key, ...native]
     for (const map of [this.turnMemoryDelivered, this.contextDelivered, this.turnMemoryShadow, this.turnMemoryLatest]) for (const id of ids) if (map.delete(id)) out.memoryReceipts++
     for (const id of ids) if (this.turnMemoryNoted.delete(id)) out.notes++
+    for (const id of ids) this.openProposals?.delete(id)
     if (!current()) return stopped()
     try { out.browserTasks = this.browserTaskStore?.forget?.(key) ?? 0 } catch { out.browserTasks = 0 }
     for (const [name, forget] of this.conversationForgetters) {
@@ -7843,6 +7941,15 @@ export class CodexChatRuntime {
       Array.isArray(out.history.backups) && Object.keys(out.history).every(field => ['deleted', 'rows', 'backups'].includes(field))
     if (deleted || empty) {
       for (const preparation of this.pendingSendPreparations) preparation.deleted(store, key)
+    }
+    if (deleted || empty || !store) {
+      this.roomSwitches?.delete(key)
+      for (const id of ids) {
+        this.ownFolders?.delete(id)
+        this.roomSelections?.delete(id)
+        this.freshInternalCache?.delete(id)
+        this.claudeReportedModels?.delete(id)
+      }
     }
     if (deleted) {
       storeRouteBuckets.delete(routeGenKey)
@@ -8913,7 +9020,7 @@ export class CodexChatRuntime {
       const ended = a.status === 'inProgress' ? 'is still running' : exit === 0 ? `finished${took} with exit code 0, which means the command itself reported success`
         : exit !== null ? `finished${took} with exit code ${exit}, which means the command itself reported a failure` : a.status === 'failed' ? `failed${took} (no exit code reported)` : `finished${took} (no exit code reported)`
       const state = judged.filter(x => x.runKey === run.answerId && x.itemId === a.id).at(-1)?.state
-      const reading = TERMINAL_STATES[state] ? ` The command check read its output as: ${TERMINAL_STATES[state]}` : ''
+      const reading = Object.hasOwn(TERMINAL_STATES, state) ? ` The command check read its output as: ${TERMINAL_STATES[state]}` : ''
       let tail = ''
       // A short output is kept whole in the head; a long one as head + tail (the last lines are in the tail).
       try { const kept = this.runOutputs.commandOutput(run.answerId, a.id); tail = kept ? lastLines(kept.tail || kept.head) : '' } catch { tail = '' }
@@ -9145,13 +9252,13 @@ export class CodexChatRuntime {
   // heartbeat as flat facts (numbers, booleans, closed labels; no text), under the heartbeat's facts-only provider contract.
   /** c27: resolves when the commands of this conversation that were told to stop have been recorded; never longer than STOP_RECORD_WAIT_MS (the kill grace is 2 s). */
   async settlePendingStops(room) {
+    let timer = null
     try {
       const waits = this.toolProviders.map(provider => provider.stopSettled?.(room)).filter(Boolean)
       if (!waits.length) return
-      let timer = null
       await Promise.race([Promise.all(waits), new Promise(resolve => { timer = this.setTimer(resolve, STOP_RECORD_WAIT_MS) })])
-      if (timer !== null) this.clearTimer(timer)
     } catch { /* the wait only avoids a missed note */ }
+    finally { if (timer !== null) this.clearTimer(timer) }
   }
 
   // ---- c33: the first-event watchdog ----
@@ -9595,7 +9702,15 @@ export class CodexChatRuntime {
     if (!run?.ownTools || !run.ownFolder || typeof text !== 'string' || !text) return text
     const engine = this.threads.get(run.conversationId)?.cwd ?? this.ownNeutralFolder()
     if (typeof engine !== 'string' || !path.isAbsolute(engine) || engine === run.ownFolder) return text
-    const from = new Set([engine]); try { from.add(realpathSync(engine)) } catch { /* not on disk: the plain form only */ }
+    const stripSlash = value => value.length > 1 ? value.replace(/\/+$/, '') : value
+    const from = new Set()
+    const base = stripSlash(engine)
+    if (base.length > 1 && base !== stripSlash(run.ownFolder)) from.add(base)
+    try {
+      const real = stripSlash(realpathSync(engine))
+      if (real.length > 1 && real !== stripSlash(run.ownFolder)) from.add(real)
+    } catch { /* not on disk: the plain form only */ }
+    if (!from.size) return text
     let out = text
     for (const prefix of from) {
       let at = 0, next = ''
@@ -10810,7 +10925,7 @@ export class CodexChatRuntime {
         })
       }
     } else if (item.type === 'subAgentActivity' && item.agentThreadId && item.agentThreadId !== run.conversationId) {
-      const state = ACTIVITY_STATE[item.kind]
+      const state = Object.hasOwn(ACTIVITY_STATE, item.kind) ? ACTIVITY_STATE[item.kind] : null
       updates.push({ threadId: item.agentThreadId, label: item.agentPath, model: item.model, ...(state ? { state, revive: item.kind === 'started' || item.kind === 'interacted' } : {}) })
     }
     this.updateSubAgentRows(run, updates, announce)
@@ -10895,7 +11010,7 @@ export class CodexChatRuntime {
     // never manufacture a public answer. Never accept tool input or reasoning here.
     const c = this.channelOutput.get(run)
     for (const [id, raw] of c.held) {
-      const text = publicText(raw.length === MAX_TEXT ? raw.replace(/\S+$/, '') : raw, 4000)
+      const text = publicText(raw.length === MAX_TEXT ? stripTrailingToken(raw) : raw, 4000)
       if (!text) continue
       const note = c.notes.has(id)
       const a = { id: (note ? 'work-note:' : 'unclassified:') + id, kind: note ? 'workNote' : 'unclassifiedOutput',
@@ -11065,18 +11180,18 @@ export class CodexChatRuntime {
     message.status = 'streaming'
     const key = `${run.answerId}/${itemId}`
     const combined = (this.rawMessages.get(key) ?? message.text) + delta
-    const raw = combined.slice(0, MAX_PUBLIC_EVENT_TEXT)
+    const raw = safeSlice(combined, MAX_PUBLIC_EVENT_TEXT)
     this.rawMessages.set(key, raw)
     if (combined.length > MAX_PUBLIC_EVENT_TEXT) run.truncated = true
     // Retain an unfinished token across deltas so split credentials are redacted
     // before they reach SSE. Completed items flush their authoritative text.
-    const safe = publicText(raw.replace(/\S+$/, ''), MAX_PUBLIC_EVENT_TEXT)
+    const safe = publicText(stripTrailingToken(raw), MAX_PUBLIC_EVENT_TEXT)
     const previous = this.visibleMessages.get(key) || ''
     if (!safe.startsWith(previous)) return
     const addition = safe.slice(previous.length)
     if (!addition) return
     this.visibleMessages.set(key, safe)
-    message.text = safe.slice(0, MAX_TEXT)
+    message.text = safeSlice(safe, MAX_TEXT)
     if (safe.length > MAX_TEXT) { run.truncated = true; message.projectionTruncated = true }
     this.emit(run, 'message.delta', { messageId: itemId, delta: addition, ...(safe.length > MAX_TEXT ? { projectionTruncated: true } : {}) }, itemId)
     this.emitLegacy({ type: 'assistant-delta', conversationId: run.conversationId, messageId: run.answerId, delta: addition })
@@ -11163,7 +11278,7 @@ export class CodexChatRuntime {
         // snapshot must not shorten or replace it. Seed the next delta's prefix.
         const raw = incoming.startsWith(retained) ? incoming : retained
         this.rawMessages.set(key, raw)
-        message.text = publicText(staged ? raw.replace(/\S+$/, '') : raw, MAX_TEXT)
+        message.text = publicText(staged ? stripTrailingToken(raw) : raw, MAX_TEXT)
       } else if (!completed && existing?.text) message.text = existing.text
       this.put(run, 'messages', message)
       if (assistant && announce) {
@@ -11246,7 +11361,7 @@ export class CodexChatRuntime {
       activity.detail = { tool: item.tool, status: item.status, receiverCount: item.receiverThreadIds.length, states: item.agentStates.map(entry => entry.state) }
     } else if (item.type === 'subAgentActivity') {
       activity.title = 'Sub-agent'
-      activity.detail = { status: item.kind, state: ACTIVITY_STATE[item.kind] || 'unknown' }
+      activity.detail = { status: item.kind, state: Object.hasOwn(ACTIVITY_STATE, item.kind) ? ACTIVITY_STATE[item.kind] : 'unknown' }
     } else return
     this.put(run, 'activities', activity)
     if (announce) this.emit(run, completed ? 'activity.completed' : 'activity.started', activity, item.id)
@@ -11339,7 +11454,7 @@ export class CodexChatRuntime {
     const remainingAntigravityApprovals = this.runEngine(run) === 'antigravity'
       ? run.pendingApprovals.map(item => item.approvalId).filter(Boolean)
       : []
-    for (const [id, approval] of this.pendingApprovals) if (approval.conversationId === run.conversationId && approval.runId === run.runId) this.pendingApprovals.delete(id)
+    for (const [id, approval] of this.pendingApprovals) if (approval.conversationId === run.conversationId && approval.runId === run.runId) { approval.status = 'cancelled'; this.pendingApprovals.delete(id) }
     for (const [id, pending] of this.dynamicRequestProviders) if (pending.run === run) this.dynamicRequestProviders.delete(id)
     run.pendingApprovals = []
     for (const approvalId of remainingAntigravityApprovals) this.emit(run, 'approval.resolved', { approvalId })
@@ -11451,8 +11566,8 @@ export class CodexChatRuntime {
     const target = plainRecord(event.arguments?.target) ? event.arguments.target : null
     const refused = refusedResult(code, [HOST_LEASE_CODES.USER_CONTROL, HOST_LEASE_CODES.INPUT_HELD].includes(code) && target ? { nextCall: { tool: 'capture', arguments: { target } } } : {})
     // Fixed result text, not a provider diagnostic: answered as it is.
-    this.nativeRespond(event.rpcId, { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify(refused) }] })
-    this.noteComputerActivity(run, key, { status: 'declined', title: COMPUTER_HOLD_TITLES[code] || COMPUTER_HOLD_TITLES[HOST_LEASE_CODES.CONTROL_UNAVAILABLE], detail: { tool: publicText(event.tool, 120), code } })
+    this.deliverAdapterResponse(event.rpcId, { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify(refused) }] }, undefined, this.threadOperationSlot(event.threadId))
+    this.noteComputerActivity(run, key, { status: 'declined', title: Object.hasOwn(COMPUTER_HOLD_TITLES, code) ? COMPUTER_HOLD_TITLES[code] : COMPUTER_HOLD_TITLES[HOST_LEASE_CODES.CONTROL_UNAVAILABLE], detail: { tool: publicText(event.tool, 120), code } })
     return true
   }
 
@@ -11468,7 +11583,7 @@ export class CodexChatRuntime {
     if (!run || TERMINAL.has(run.status) || run.computerYield || !this.ownedRuns.has(run)) return false
     run.computerYield = { reason, bestEffort: true, at: this.now() }
     this.emit(run, 'computer.yielded', { runId: run.runId, ...run.computerYield })
-    this.noteComputerActivity(run, `yield:${reason}`, { status: 'completed', title: COMPUTER_YIELD_TITLES[reason], detail: { reason, bestEffort: true } })
+    this.noteComputerActivity(run, `yield:${reason}`, { status: 'completed', title: Object.hasOwn(COMPUTER_YIELD_TITLES, reason) ? COMPUTER_YIELD_TITLES[reason] : COMPUTER_YIELD_TITLES.stopped, detail: { reason, bestEffort: true } })
     void this.interrupt({ conversationId: run.conversationId, runId: run.runId }).catch(() => {})
     return true
   }

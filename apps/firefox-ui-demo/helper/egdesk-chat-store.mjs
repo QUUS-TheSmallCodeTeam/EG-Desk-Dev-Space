@@ -74,6 +74,18 @@ function combineReferences(...values) {
   const parts = values.filter(Boolean).map(references)
   return Object.fromEntries(['context', 'artifact', 'board'].map(type => [type, [...new Set(parts.flatMap(part => part[type]))].sort()]))
 }
+function safeSlice(text, limit) {
+  if (typeof text !== 'string') return ''
+  if (limit === Infinity || limit === undefined) return text
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return ''
+  if (limit >= text.length) return text
+  let end = Math.trunc(limit)
+  if (end > 0 && end < text.length) {
+    const hi = text.charCodeAt(end - 1), lo = text.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--
+  }
+  return text.slice(0, end)
+}
 function publicJson(value, name = 'public record', maxBytes = MAX_RECORD_BYTES) {
   const seen = new Set()
   function visit(part, depth) {
@@ -93,7 +105,10 @@ function publicJson(value, name = 'public record', maxBytes = MAX_RECORD_BYTES) 
   }
   visit(value, 0)
   const serialized = JSON.stringify(value)
+  if (typeof serialized !== 'string') fail('INVALID_CHAT_RECORD', `${name} must be finite JSON data`)
   if (Buffer.byteLength(serialized) > maxBytes) fail('CHAT_PAYLOAD_TOO_LARGE', `${name} exceeds the storage limit; nothing was written`, 413)
+  // Re-verify the serialized output so prototype/non-enumerable toJSON() or mutating getters cannot bypass PRIVATE_KEYS or depth limits.
+  visit(JSON.parse(serialized), 0)
   return serialized
 }
 function parse(value) {
@@ -187,11 +202,16 @@ export function roomMemberKey(member) {
 export function roomMembersFromLegacy({ participants, participantRoles, selfName = '나', resolveProfileId = () => null, addedAt } = {}) {
   const clean = name => typeof name === 'string' ? Array.from(name.normalize('NFC').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim()).slice(0, MEMBER_LABEL_CHARS).join('').trim() : ''
   const roles = participantRoles && typeof participantRoles === 'object' && !Array.isArray(participantRoles) ? participantRoles : {}
+  const normalizedRoles = new Map()
+  for (const [rawKey, roleValue] of Object.entries(roles)) {
+    const key = clean(rawKey)
+    if (key && !normalizedRoles.has(key)) normalizedRoles.set(key, roleValue)
+  }
   const members = [], keys = new Set()
   for (const raw of Array.isArray(participants) ? participants : []) {
     const name = clean(raw)
     if (!name) continue
-    const given = typeof raw === 'string' && own(roles, raw) ? roles[raw] : undefined
+    const given = typeof raw === 'string' && own(roles, raw) ? roles[raw] : normalizedRoles.get(name)
     const self = name === clean(selfName)
     const role = ROOM_MEMBER_ROLES.includes(given) ? given : self ? 'owner' : 'member'
     const resolved = self ? null : resolveProfileId(name)
@@ -210,7 +230,9 @@ function savedEvent(row, db) {
   if (!row) return null
   const refs = { contextRefs: [], artifactRefs: [], boardRefs: [] }
   for (const ref of db.prepare('SELECT ref_type, ref_id FROM event_refs WHERE local_conversation_id=? AND seq=? ORDER BY ref_type, ref_id').all(row.local_conversation_id, row.seq)) {
-    refs[`${ref.ref_type}Refs`].push(ref.ref_id)
+    const key = `${ref.ref_type}Refs`
+    if (!own(refs, key)) fail('STORE_CORRUPT', 'Saved chat data has an invalid reference type; database was not reset', 500)
+    refs[key].push(ref.ref_id)
   }
   return {
     seq: row.seq, eventId: row.event_id, ts: row.ts, event: row.event,
@@ -382,6 +404,7 @@ function backupVersion(db, filename, version) {
 // only that conversation's rows go, from the tables the backup has, children first, overwritten (secure_delete), and the copy is rewritten
 // without free pages (VACUUM). Owner decision, L2 c18.
 const CONVERSATION_TABLES = ['event_refs', 'topic_answer_guards', 'events', 'messages', 'runs', 'run_project_origins', 'native_runs', 'native_messages', 'imports', 'room_members', 'requests', 'threads']
+const BACKUP_CONVERSATION_TABLES = [...CONVERSATION_TABLES, 'room_account_segments']
 const BACKUP_VERSIONS = [1, 2, 3, 4]
 function scrubBackups(filename, clientThreadId, localConversationId) {
   const out = []
@@ -402,7 +425,7 @@ function scrubBackups(filename, clientThreadId, localConversationId) {
         // A zero-row retry still scrubs a retained backup. A known generation
         // must match both keys in this copy, under this copy's write lock.
         if (row && (localConversationId === null || row.local_conversation_id === localConversationId)) {
-          for (const table of CONVERSATION_TABLES) if (present.has(table)) rows += Number(copy.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(row.local_conversation_id).changes)
+          for (const table of BACKUP_CONVERSATION_TABLES) if (present.has(table)) rows += Number(copy.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(row.local_conversation_id).changes)
         }
         copy.exec('COMMIT')
       } catch (error) { try { copy.exec('ROLLBACK') } catch { /* keep the error */ } throw error }
@@ -460,7 +483,7 @@ function initialize(db, filename) {
 
 /** Synchronous local-only event store. The caller admits public records before writing. */
 export function openChatStore({ dataDir, ownerScope } = {}) {
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local desktop/profile ownerScope are required')
+  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || dataDir.includes('\0') || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local desktop/profile ownerScope are required')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   const stat = lstatSync(dataDir)
   // Resolve parent aliases (for example macOS /var) but reject a linked store itself.
@@ -594,10 +617,13 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     const messages = runCheckpoint.messages
     for (let index = 0; index < messages.length; index++) {
       const message = messages[index]
+      if (!message || typeof message !== 'object' || Array.isArray(message)) fail('INVALID_CHAT_RECORD', 'Checkpoint message must be a public object')
       const nativeKey = typeof message.id === 'string' ? message.id : typeof message.messageId === 'string' ? message.messageId : String(index)
-      const localMessageId = typeof message.localMessageId === 'string' ? message.localMessageId : `lm-${digest(`${localRunId}\0${nativeKey}`).slice(0, 32)}`
-      const messageId = typeof message.messageId === 'string' && message.messageId.trim() ? message.messageId : null
-      appendCore(row, { eventKey: `${eventKey}:message:${index}`, ts, event: 'message.checkpoint', requestId, localRunId, localMessageId, runId: runCheckpoint.runId ?? null, messageId, details: {}, message, refs: references(message), project })
+      const localMessageId = message.localMessageId === undefined || message.localMessageId === null
+        ? `lm-${digest(`${localRunId}\0${nativeKey}`).slice(0, 32)}`
+        : identifier(message.localMessageId, 'localMessageId')
+      const messageId = typeof message.messageId === 'string' && message.messageId.trim() && message.messageId.length <= 512 && !message.messageId.includes('\0') ? message.messageId : null
+      appendCore(row, { eventKey: `${eventKey}:message:${index}`, ts, event: 'message.checkpoint', requestId, localRunId, localMessageId, runId: optionalIdentifier(runCheckpoint.runId, 'runId'), messageId, details: {}, message, refs: references(message), project })
     }
   }
   function create(input) {
@@ -609,6 +635,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       return publicThread(existing)
     }
     const localConversationId = identifier(input.localConversationId ?? randomUUID(), 'localConversationId')
+    if (db.prepare('SELECT 1 FROM threads WHERE local_conversation_id=?').get(localConversationId)) fail('CONVERSATION_CONFLICT', 'localConversationId already belongs to another conversation', 409)
     const createdAt = time(input.createdAt ?? Date.now(), 'createdAt')
     const title = input.title === undefined ? null : input.title
     if (title !== null && (typeof title !== 'string' || title.length > 1000)) fail('INVALID_CHAT_RECORD', 'Invalid conversation title')
@@ -661,11 +688,14 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     fail('LOCAL_RUN_ID_REQUIRED', 'Checkpoint requires localRunId, native runId, or requestId')
   }
 
-  function verifiedUtterance(store, { clientThreadId, conversationId, agentId, ownerHash, localMessageId, role, seq = null }, maxChars, board = null) {
-    ensureOpen(); const row = requireThread(clientThreadId), id = row.local_conversation_id
+  function verifiedUtterance(store, args, maxChars, board = null) {
+    ensureOpen()
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+    const { clientThreadId, conversationId, agentId, ownerHash, localMessageId, role, seq = null } = args
+    const row = requireThread(clientThreadId), id = row.local_conversation_id
     // Round k (L87): a Board Thread speaker's thread is not a one-Agent DM; board = { roomClientThreadId, boardId } swaps the DM check for a per-run one below.
-    if (!conversationId || row.conversation_id !== conversationId || (!board && row.agent_profile_id !== agentId) || !ownerHash ||
-        !['user','assistant'].includes(role) || !localMessageId || (!board && store.getNativeAudience(conversationId) !== agentId)) return null
+    if (!conversationId || typeof conversationId !== 'string' || row.conversation_id !== conversationId || (!board && row.agent_profile_id !== agentId) || !ownerHash ||
+        !['user','assistant'].includes(role) || typeof localMessageId !== 'string' || !localMessageId || (!board && store.getNativeAudience(conversationId) !== agentId)) return null
     let claudeRun = false // Round m (L168): a Claude run's answer carries no phase (its one text item is the final answer)
     const message = q.message.get(id, localMessageId)
     if (!message?.request_id) return null
@@ -839,6 +869,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       ensureOpen(); page(0, limit)
       let boundary = null
       if (cursor !== null) {
+        if (typeof cursor !== 'string' || cursor.length > 4096) fail('INVALID_CHAT_QUERY', 'Invalid conversation cursor')
         try { boundary = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) } catch { fail('INVALID_CHAT_QUERY', 'Invalid conversation cursor') }
         if (!Array.isArray(boundary) || boundary.length !== 2 || !Number.isSafeInteger(boundary[0]) || typeof boundary[1] !== 'string') fail('INVALID_CHAT_QUERY', 'Invalid conversation cursor')
       }
@@ -857,7 +888,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const localMessageId = identifier(input.localMessageId, 'localMessageId')
       const ts = time(input.ts)
       const message = parse(publicJson(input.message, 'accepted user message'))
-      if (message.role !== 'user' || typeof message.text !== 'string') fail('INVALID_CHAT_RECORD', 'Accepted request requires exact public user message')
+      if (!message || typeof message !== 'object' || Array.isArray(message) || message.role !== 'user' || typeof message.text !== 'string') fail('INVALID_CHAT_RECORD', 'Accepted request requires exact public user message')
       const messageHash = hash(message)
       return tx(() => {
         const prior = q.request.get(row.local_conversation_id, requestId)
@@ -872,7 +903,12 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
         return { accepted: true, message: parse(q.message.get(row.local_conversation_id, localMessageId).public_json), request: request(q.request.get(row.local_conversation_id, requestId)) }
       })
     },
-    getRequest({ clientThreadId, requestId }) { ensureOpen(); const row = requireThread(clientThreadId); return request(q.request.get(row.local_conversation_id, identifier(requestId, 'requestId'))) },
+    getRequest(input) {
+      ensureOpen()
+      if (!input || typeof input !== 'object' || Array.isArray(input)) fail('INVALID_CHAT_RECORD', 'Request lookup requires clientThreadId and requestId')
+      const row = requireThread(input.clientThreadId)
+      return request(q.request.get(row.local_conversation_id, identifier(input.requestId, 'requestId')))
+    },
     // Called only by the runtime after an accepted native turn and its durable
     // request/native binding. UI history imports cannot create this record.
     bindRunProjectOrigin(input) {
@@ -948,7 +984,8 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const localRunId = input.localRunId === undefined ? null : identifier(input.localRunId, 'localRunId')
       const requestId = input.requestId === undefined ? null : identifier(input.requestId, 'requestId')
       const message = parse(publicJson(input.message, 'public message'))
-      const messageId = typeof message.messageId === 'string' && message.messageId.trim() ? message.messageId : null
+      if (!message || typeof message !== 'object' || Array.isArray(message)) fail('INVALID_CHAT_RECORD', 'A public user/assistant message object is required')
+      const messageId = typeof message.messageId === 'string' && message.messageId.trim() && message.messageId.length <= 512 && !message.messageId.includes('\0') ? message.messageId : null
       return tx(() => {
         appendCore(row, { eventKey, ts: time(input.ts), event: 'message.updated', requestId, localRunId, localMessageId, messageId, details: {}, message, refs: combineReferences(input, message) })
         return parse(q.message.get(row.local_conversation_id, localMessageId).public_json)
@@ -961,14 +998,19 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const event = identifier(input.event, 'event')
       const ts = time(input.ts)
       const checkpoint = input.runCheckpoint === undefined ? null : parse(publicJson(input.runCheckpoint, 'public v2 run'))
-      const requestId = input.requestId === undefined ? checkpoint?.requestId ?? null : identifier(input.requestId, 'requestId')
-      const runId = input.runId === undefined ? checkpoint?.runId ?? null : identifier(input.runId, 'runId')
-      const localRunId = resolveLocalRunId(row, input.localRunId, runId, requestId, checkpoint !== null)
-      if (checkpoint && (!Array.isArray(checkpoint.messages) || (checkpoint.runId && runId && checkpoint.runId !== runId))) fail('INVALID_CHAT_RECORD', 'Checkpoint must be a full public run matching the native runId')
+      if (input.runCheckpoint !== undefined && (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint) || !Array.isArray(checkpoint.messages))) {
+        fail('INVALID_CHAT_RECORD', 'Checkpoint must be a full public run matching the native runId')
+      }
+      const requestId = input.requestId === undefined ? optionalIdentifier(checkpoint?.requestId, 'requestId') : identifier(input.requestId, 'requestId')
+      const runId = input.runId === undefined ? optionalIdentifier(checkpoint?.runId, 'runId') : identifier(input.runId, 'runId')
+      const localMessageId = optionalIdentifier(input.localMessageId, 'localMessageId')
+      const messageId = optionalIdentifier(input.messageId, 'messageId')
+      if (checkpoint && checkpoint.runId != null && runId && checkpoint.runId !== runId) fail('INVALID_CHAT_RECORD', 'Checkpoint must be a full public run matching the native runId')
       const details = input.details === undefined ? {} : parse(publicJson(input.details, 'public event details'))
       if (!details || Array.isArray(details) || typeof details !== 'object') fail('INVALID_CHAT_RECORD', 'Event details must be a public object')
       return tx(() => {
-        const result = appendCore(row, { eventKey, ts, event, details, requestId, localRunId, localMessageId: input.localMessageId ?? null, runId, messageId: input.messageId ?? null, runCheckpoint: checkpoint, refs: combineReferences(input, details, checkpoint) })
+        const localRunId = resolveLocalRunId(row, input.localRunId, runId, requestId, checkpoint !== null)
+        const result = appendCore(row, { eventKey, ts, event, details, requestId, localRunId, localMessageId, runId, messageId, runCheckpoint: checkpoint, refs: combineReferences(input, details, checkpoint) })
         if (checkpoint && result.inserted) checkpointMessages(row, eventKey, ts, localRunId, requestId, checkpoint, result.checkpointProjected)
         return result.record
       })
@@ -982,7 +1024,10 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     bindTopicAnswer(clientThreadId, requestId, runId) {
       ensureOpen(); const row = requireThread(clientThreadId)
       const id = identifier(runId, 'runId')
-      const changed = db.prepare('UPDATE topic_answer_guards SET run_id=? WHERE local_conversation_id=? AND request_id=? AND (run_id IS NULL OR run_id=?)').run(id, row.local_conversation_id, identifier(requestId, 'requestId'), id)
+      const reqId = identifier(requestId, 'requestId')
+      const conflict = db.prepare('SELECT request_id FROM topic_answer_guards WHERE local_conversation_id=? AND run_id=?').get(row.local_conversation_id, id)
+      if (conflict && conflict.request_id !== reqId) fail('TOPIC_ANSWER_BINDING', 'Scoped answer binding is unavailable', 409)
+      const changed = db.prepare('UPDATE topic_answer_guards SET run_id=? WHERE local_conversation_id=? AND request_id=? AND (run_id IS NULL OR run_id=?)').run(id, row.local_conversation_id, reqId, id)
       if (changed.changes !== 1) fail('TOPIC_ANSWER_BINDING', 'Scoped answer binding is unavailable', 409)
     },
     cancelTopicAnswer(clientThreadId, requestId) {
@@ -1005,14 +1050,16 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     // L1 c21 (the runtime calls this only with its roomAccount flag on): the room continues on another account of the same engine. Its
     // native thread so far is recorded as an earlier segment (with the account its EG-Desk memory was written under), and the room is
     // re-pinned to the new account with no native thread yet: the next send starts one there. The table is created on first use.
-    switchRoomAccount({ clientThreadId, engineProfileId, memoryOwnerKey = null }) {
+    switchRoomAccount(input) {
       ensureOpen()
+      shape(input, ['clientThreadId', 'engineProfileId', 'memoryOwnerKey'])
+      const { clientThreadId, engineProfileId, memoryOwnerKey = null } = input
       return tx(() => {
         const row = requireThread(clientThreadId), slot = identifier(engineProfileId, 'engineProfileId')
         db.exec('CREATE TABLE IF NOT EXISTS room_account_segments (local_conversation_id TEXT NOT NULL, seq INTEGER NOT NULL, conversation_id TEXT, engine_id TEXT, engine_profile_id TEXT, memory_owner_key TEXT, switched_at INTEGER NOT NULL, PRIMARY KEY (local_conversation_id, seq))')
         const n = db.prepare('SELECT COUNT(*) AS n FROM room_account_segments WHERE local_conversation_id=?').get(row.local_conversation_id).n
         const first = n ? db.prepare('SELECT memory_owner_key FROM room_account_segments WHERE local_conversation_id=? ORDER BY seq LIMIT 1').get(row.local_conversation_id).memory_owner_key : null
-        const owner = first ?? (typeof memoryOwnerKey === 'string' && memoryOwnerKey ? memoryOwnerKey.slice(0, 512) : null)
+        const owner = first ?? (typeof memoryOwnerKey === 'string' && memoryOwnerKey ? safeSlice(memoryOwnerKey, 512) : null)
         db.prepare('INSERT INTO room_account_segments VALUES (?, ?, ?, ?, ?, ?, ?)').run(row.local_conversation_id, n + 1, row.conversation_id ?? null, row.engine_id ?? null, row.engine_profile_id ?? null, owner, Date.now())
         db.prepare('UPDATE threads SET conversation_id=NULL, engine_profile_id=? WHERE local_conversation_id=?').run(slot, row.local_conversation_id)
         return { clientThreadId: row.client_thread_id, engineProfileId: slot, previous: { conversationId: row.conversation_id ?? null, engineProfileId: row.engine_profile_id ?? null } }
@@ -1259,8 +1306,10 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
      * that Agent's run in this room, and the room must still be bound to boardId. Another Agent's line, a person's line addressed to someone else,
      * or a line of another Board fails here, so it can never be stored or reused as this Agent's.
      */
-    boardSpeechSource({ clientThreadId, roomClientThreadId, boardId, agentId, ownerHash, localMessageId, role, seq = null }) {
+    boardSpeechSource(args) {
       ensureOpen()
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+      const { clientThreadId, roomClientThreadId, boardId, agentId, ownerHash, localMessageId, role, seq = null } = args
       if (typeof boardId !== 'string' || !boardId || typeof roomClientThreadId !== 'string' || !roomClientThreadId || typeof agentId !== 'string' || !agentId) return null
       const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
       if (!row?.conversation_id) return null
@@ -1276,7 +1325,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     },
     topicHistoryAdjacent(clientThreadId, afterSeq, beforeUserId) {
       ensureOpen(); const room = requireThread(clientThreadId), id = room.local_conversation_id
-      const current = beforeUserId === null ? { first_seq: room.last_seq + 1 } : q.message.get(id, beforeUserId)
+      const current = beforeUserId === null ? { first_seq: room.last_seq + 1 } : (typeof beforeUserId === 'string' && beforeUserId ? q.message.get(id, beforeUserId) : null)
       if (!current || !Number.isSafeInteger(afterSeq) || afterSeq < 0 || afterSeq >= current.first_seq) return false
       // A lost reply may leave only the accepted event and a dispatching/unknown request,
       // but no projected run. Neither a missing run nor a resume can prove a complete slice.
@@ -1297,11 +1346,13 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     // completed native run. A terminal snapshot, imported row or commentary alone is not proof.
     // Round l (L126, flag EGDESK_BOARD_TOPIC, default off in the callers): board = { roomClientThreadId, boardId } asks for the pair of one Agent's own
     // Board Thread (the same per-run check as boardSpeechSource, 20000 characters, one requestId and runId). Without board, a Board run is still refused.
-    topicPairSource({ clientThreadId, conversationId, agentId, ownerHash, user, assistant, board = null }) {
+    topicPairSource(args) {
       ensureOpen()
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+      const { clientThreadId, conversationId, agentId, ownerHash, user, assistant, board = null } = args
       const scope = { clientThreadId, conversationId, agentId, ownerHash }
       if (board && (typeof board.boardId !== 'string' || !board.boardId || typeof board.roomClientThreadId !== 'string' || !board.roomClientThreadId)) return null
-      if (!user?.localMessageId || !assistant?.localMessageId || !Number.isSafeInteger(assistant.seq)) return null
+      if (!user || typeof user.localMessageId !== 'string' || !user.localMessageId || !assistant || typeof assistant.localMessageId !== 'string' || !assistant.localMessageId || !Number.isSafeInteger(assistant.seq)) return null
       const u = verifiedUtterance(this, { ...scope, localMessageId: user.localMessageId, role: 'user', seq: user.seq ?? null }, 20000, board)
       const a = u && verifiedUtterance(this, { ...scope, localMessageId: assistant.localMessageId, role: 'assistant', seq: assistant.seq }, 20000, board)
       if (!a || a.requestId !== u.requestId || a.localRunId !== u.localRunId || a.runId !== u.runId || a.seq <= u.seq) return null
@@ -1320,6 +1371,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       ensureOpen(); const row = requireThread(clientThreadId)
       let beforeSeq = Number.MAX_SAFE_INTEGER
       if (beforeMessageId !== null) {
+        if (typeof beforeMessageId !== 'string' || !beforeMessageId) return null
         const current = q.message.get(row.local_conversation_id, beforeMessageId)
         if (!current || parse(current.public_json)?.role !== 'user') return null
         beforeSeq = current.last_seq
@@ -1377,8 +1429,12 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     const importId = identifier(input.importId, 'importId')
     const snapshotJson = publicJson(input.snapshot, 'public v2 snapshot', MAX_IMPORT_BYTES)
     const snapshot = parse(snapshotJson)
-    if (snapshot.protocolVersion !== 2 || !Array.isArray(snapshot.runs) || typeof snapshot.truncated !== 'boolean' || typeof snapshot.historyComplete !== 'boolean') fail('INVALID_CHAT_RECORD', 'Import requires an existing public v2 chat snapshot')
-    if (snapshot.runs.some(run => (run.conversationId && snapshot.conversationId && run.conversationId !== snapshot.conversationId) || (run.clientThreadId && run.clientThreadId !== clientThreadId))) fail('INVALID_CHAT_RECORD', 'Snapshot runs must belong to the selected thread')
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || snapshot.protocolVersion !== 2 || !Array.isArray(snapshot.runs) || typeof snapshot.truncated !== 'boolean' || typeof snapshot.historyComplete !== 'boolean') fail('INVALID_CHAT_RECORD', 'Import requires an existing public v2 chat snapshot')
+    if (snapshot.runs.some(run => !run || typeof run !== 'object' || Array.isArray(run) || !Array.isArray(run.messages) || (run.conversationId && snapshot.conversationId && run.conversationId !== snapshot.conversationId) || (run.clientThreadId && run.clientThreadId !== clientThreadId))) fail('INVALID_CHAT_RECORD', 'Snapshot runs must belong to the selected thread')
+    for (const run of snapshot.runs) {
+      optionalIdentifier(run.requestId, 'requestId')
+      optionalIdentifier(run.runId, 'runId')
+    }
     const payloadHash = digest(snapshotJson)
     const reasons = [
       snapshot.truncated || snapshot.runs.some(run => run.truncated) ? 'snapshot-truncated' : null,
@@ -1406,15 +1462,16 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     appendCore(row, { eventKey: `import:${importId}`, ts, event: 'history.imported', details: { importId, runCount: snapshot.runs.length, truncated: snapshot.truncated, historyComplete: snapshot.historyComplete } })
     for (let index = 0; index < snapshot.runs.length; index++) {
       const run = snapshot.runs[index]
-      const nativeRunId = typeof run.runId === 'string' ? run.runId : null
+      const nativeRunId = optionalIdentifier(run.runId, 'runId')
+      const runRequestId = optionalIdentifier(run.requestId, 'requestId')
       const mapped = nativeRunId ? db.prepare('SELECT local_run_id FROM native_runs WHERE local_conversation_id=? AND run_id=?').get(row.local_conversation_id, nativeRunId) : null
       const suppliedLocalRunId = run.localRunId == null ? null : identifier(run.localRunId, 'localRunId')
       if (mapped && suppliedLocalRunId && mapped.local_run_id !== suppliedLocalRunId) fail('NATIVE_MAPPING_CONFLICT', 'Imported local run ID disagrees with existing native mapping', 409)
       const localRunId = suppliedLocalRunId ?? mapped?.local_run_id ?? `lr-${digest(`${row.local_conversation_id}\0${nativeRunId ?? `${importId}:${index}`}`).slice(0, 32)}`
       if (q.run.get(row.local_conversation_id, localRunId)) continue // Preserve canonical captured run.
       const eventKey = `import:${importId}:run:${index}`
-      appendCore(row, { eventKey, ts, event: 'run.imported', requestId: run.requestId ?? null, localRunId, runId: nativeRunId, details: {}, runCheckpoint: run, refs: references(run) })
-      checkpointMessages(row, eventKey, ts, localRunId, run.requestId ?? null, run)
+      appendCore(row, { eventKey, ts, event: 'run.imported', requestId: runRequestId, localRunId, runId: nativeRunId, details: {}, runCheckpoint: run, refs: references(run) })
+      checkpointMessages(row, eventKey, ts, localRunId, runRequestId, run)
       if (nativeRunId) bind(row, { localRunId, runId: nativeRunId })
     }
     db.prepare('INSERT INTO imports VALUES (?, ?, ?, ?)').run(row.local_conversation_id, importId, payloadHash, 'imported')
