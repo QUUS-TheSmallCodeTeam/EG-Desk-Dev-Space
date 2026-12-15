@@ -58,6 +58,12 @@ export const CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR = 'data-egd-n3opt-d';
 export const CARD_CHROME_CORNER_HANDLE_OUTSET_FLAG = 'EGDESK_CHROME_CORNER_HANDLE_OUTSET';
 export const CARD_CHROME_CORNER_HANDLE_OUTSET_CAPABILITY = 'chromeCornerHandleOutset';
 export const CARD_CHROME_CORNER_HANDLE_OUTSET_ROOT_ATTR = 'data-egd-chrome-corner-outset';
+// 임시 이름 (Lane BACKBARDIM, 대표님 결정 16번 대안 나): 앞 카드에 가려진 뒤 카드 크롬 바를 숨기는 대신 흐리게 표시하고,
+// 가려진 영역의 클릭·호버·드래그는 앞 카드가 받도록 분리한다(기본 꺼짐).
+export const CARD_CHROME_OCCLUDED_BAR_DIM_FLAG = 'EGDESK_CHROME_OCCLUDED_BAR_DIM';
+export const CARD_CHROME_OCCLUDED_BAR_DIM_CAPABILITY = 'chromeOccludedBarDim';
+export const CARD_CHROME_OCCLUDED_BAR_DIM_ROOT_ATTR = 'data-egd-chrome-occluded-bar-dim';
+export const CARD_CHROME_OCCLUDED_DIM_ATTR = 'data-chrome-occluded-dim';
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 
@@ -311,6 +317,56 @@ export function buildChromeOcclusionClipPath(region, holes) {
   return `polygon(evenodd, ${pts.join(', ')})`;
 }
 
+// 임시 이름 (Lane BACKBARDIM): 가려진 구멍(holes) 영역만 남기는 역방향 clip-path.
+// computeChromeOcclusionHoles 가 반환한 서로 겹치지 않는 사각형들의 합집합만 그려,
+// 포인터 비활성(pointer-events: none) 흐림 복제 바가 가려진 부분에만 겹쳐 보이게 한다.
+export function buildChromeOcclusionHolesClipPath(holes) {
+  if (!Array.isArray(holes) || holes.length === 0) return '';
+  const h0 = holes[0];
+  const h0l = occlusionRound(h0.left);
+  const h0t = occlusionRound(h0.top);
+  const h0r = occlusionRound(h0.right);
+  const h0b = occlusionRound(h0.bottom);
+  if (holes.length === 1) {
+    return `polygon(evenodd, ${h0l}px ${h0t}px, ${h0r}px ${h0t}px, ${h0r}px ${h0b}px, ${h0l}px ${h0b}px)`;
+  }
+  const origin = `${h0l}px ${h0t}px`;
+  const pts = new Array(5 + (holes.length - 1) * 6);
+  pts[0] = origin;
+  pts[1] = `${h0r}px ${h0t}px`;
+  pts[2] = `${h0r}px ${h0b}px`;
+  pts[3] = `${h0l}px ${h0b}px`;
+  pts[4] = origin;
+  let idx = 5;
+  for (let i = 1; i < holes.length; i += 1) {
+    const h = holes[i];
+    const hl = occlusionRound(h.left);
+    const ht = occlusionRound(h.top);
+    const hr = occlusionRound(h.right);
+    const hb = occlusionRound(h.bottom);
+    const hOrigin = `${hl}px ${ht}px`;
+    pts[idx++] = hOrigin;
+    pts[idx++] = `${hr}px ${ht}px`;
+    pts[idx++] = `${hr}px ${hb}px`;
+    pts[idx++] = `${hl}px ${hb}px`;
+    pts[idx++] = hOrigin;
+    pts[idx++] = origin;
+  }
+  return `polygon(evenodd, ${pts.join(', ')})`;
+}
+
+// 임시 이름 (Lane BACKBARDIM): 가림 구멍 중 크롬 바 세로 띠([-barHeight-4, 0])와 겹치는 구멍이 있는지 판정.
+export function holesIntersectChromeBar(holes, barHeight = CARD_CHROME_BAR_HEIGHT_PX) {
+  if (!Array.isArray(holes) || holes.length === 0) return false;
+  const topBound = -(Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX)) + 4);
+  for (let i = 0; i < holes.length; i += 1) {
+    const h = holes[i];
+    if (!h) continue;
+    if (h.top < 0 && h.bottom > topBound) return true;
+  }
+  return false;
+}
+
 // 임시 이름 (Lane P1F-d, R2-H1; Lane P1FE 공유; Lane PERFOCC 최적화): 쌓임 순서상 위에 있는 카드(z-index 가 크거나, 같으면 DOM 에서 뒤)에 가려지는 크롬·오버레이 영역을 계산한다.
 // target/occluders: { screenRect, z, order }. 반환: { region, holes, clipPath, occluded }.
 // region·origin 을 생략하면 기존 크롬 바 항목(항목 왼쪽 위 기준, 위쪽 바 높이 32px 포함) 동작 그대로 유지한다.
@@ -501,6 +557,11 @@ export function isLowZoomGripHybridCapEnabled(bridgeState) {
 // 임시 이름 (Lane N6CORNER): NW/NE 모서리 손잡이 외곽 이동 단독 플래그 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
 export function isChromeCornerHandleOutsetCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_CORNER_HANDLE_OUTSET_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane BACKBARDIM): 가려진 뒤 카드 바 흐림 표시 단독 플래그 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isChromeOccludedBarDimCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_OCCLUDED_BAR_DIM_CAPABILITY] === true;
 }
 
 // 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(40% 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 40% 초과 32px 바).
@@ -1110,6 +1171,8 @@ export function createCardChromeLayerController({
   initialLowZoomGripHybrid = false,
   // 임시 이름 (Lane N6CORNER): NW/NE 모서리 크기 조절 손잡이 외곽 이동 단독 플래그(기본 꺼짐)
   initialCornerHandleOutset = false,
+  // 임시 이름 (Lane BACKBARDIM): 가려진 뒤 카드 바 흐림 표시(클릭·호버·드래그 제외) 단독 플래그(기본 꺼짐)
+  initialOccludedBarDim = false,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -1147,6 +1210,7 @@ export function createCardChromeLayerController({
   let focusTabPolicyEnabled = Boolean(initialFocusTabPolicyEnabled); // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
   let lowZoomGripHybrid = initialLowZoomGripHybrid === true; // 임시 이름 (Lane N3OPT-D): 기본 꺼짐
   let cornerHandleOutset = initialCornerHandleOutset === true; // 임시 이름 (Lane N6CORNER): 기본 꺼짐
+  let occludedBarDim = initialOccludedBarDim === true; // 임시 이름 (Lane BACKBARDIM): 기본 꺼짐
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -1168,8 +1232,15 @@ export function createCardChromeLayerController({
     }
     savedMap.clear();
   };
+  // 임시 이름 (Lane BACKBARDIM): 가려진 뒤 카드 바 흐림 복제 DOM 정리.
+  const removeDimEntry = (entry) => {
+    const dim = entry?.dim;
+    if (!dim) return;
+    entry.dim = null;
+    try { dim.item.remove(); } catch {}
+  };
   // cardId -> entry. 임시 이름 (Lane N4FIX): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소를 되돌리는 표.
-  const entries = new CardChromeEntryMap((entry) => { restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2): 편집 입력 칸도
+  const entries = new CardChromeEntryMap((entry) => { removeDimEntry(entry); restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2, BACKBARDIM): 편집 입력 칸·흐림 복제 바도 정리
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
@@ -1241,6 +1312,11 @@ export function createCardChromeLayerController({
       } else {
         try { root.removeAttribute?.(CARD_CHROME_CORNER_HANDLE_OUTSET_ROOT_ATTR); } catch {}
       }
+      if (occludedBarDim) {
+        try { root.setAttribute?.(CARD_CHROME_OCCLUDED_BAR_DIM_ROOT_ATTR, '1'); } catch {}
+      } else {
+        try { root.removeAttribute?.(CARD_CHROME_OCCLUDED_BAR_DIM_ROOT_ATTR); } catch {}
+      }
     } else if (everEnabled) {
       try {
         if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
@@ -1250,6 +1326,7 @@ export function createCardChromeLayerController({
       try { root.removeAttribute?.(CARD_CHROME_LAYER_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_CORNER_HANDLE_OUTSET_ROOT_ATTR); } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_OCCLUDED_BAR_DIM_ROOT_ATTR); } catch {}
     }
   };
 
@@ -1534,10 +1611,144 @@ export function createCardChromeLayerController({
       actionsEl,
       buttons,
       resizeEls,
+      dim: null, // 임시 이름 (Lane BACKBARDIM): 플래그 켜짐 + 가림 시에만 지연 생성되는 포인터 비활성 흐림 복제 바
       savedRelocatedTabIndex: new Map(), // 임시 이름 (Lane FOCUSTAB)
       metadataSynced: false,
       cache: {},
     };
+  };
+
+  // 임시 이름 (Lane BACKBARDIM): 가려진 뒤 카드 크롬 바의 시각 전용 흐림 복제 요소.
+  // pointer-events: none + aria-hidden="true" + 비대화형 span 만 사용해 클릭·호버·드래그·Tab·접근성 트리에 일절 개입하지 않는다.
+  const buildDimEntry = (entry) => {
+    const dimItem = doc.createElement('div');
+    dimItem.className = 'egd-card-chrome-dim-item';
+    dimItem.setAttribute('aria-hidden', 'true');
+    dimItem.setAttribute(CARD_CHROME_OCCLUDED_DIM_ATTR, '1');
+    dimItem.setAttribute('data-dim-card-id', entry.cardId);
+    dimItem.setAttribute('data-dim-card-kind', entry.kind);
+    dimItem.style.pointerEvents = 'none';
+
+    const dimBar = doc.createElement('div');
+    dimBar.className = 'egd-card-chrome-dim-bar';
+    dimBar.setAttribute('aria-hidden', 'true');
+    dimBar.style.pointerEvents = 'none';
+
+    const dimGrip = doc.createElement('span');
+    dimGrip.className = 'egd-card-chrome-dim-grip';
+    dimGrip.setAttribute('aria-hidden', 'true');
+    dimGrip.appendChild(iconOf('grip', 'egd-ui-icon'));
+
+    const dimKindIcon = doc.createElement('span');
+    dimKindIcon.className = 'egd-card-chrome-dim-kind-icon';
+    dimKindIcon.setAttribute('aria-hidden', 'true');
+    dimKindIcon.appendChild(iconOf(KIND_ICON_BY_CARD_KIND[entry.kind] || 'square', 'egd-ui-icon'));
+
+    const dimTitle = doc.createElement('span');
+    dimTitle.className = 'egd-card-chrome-dim-title';
+    dimTitle.setAttribute('aria-hidden', 'true');
+
+    const dimActions = doc.createElement('span');
+    dimActions.className = 'egd-card-chrome-dim-actions';
+    dimActions.setAttribute('aria-hidden', 'true');
+
+    const dimButtons = new Map();
+    for (const spec of CHROME_BUTTON_SPECS) {
+      const btn = doc.createElement('span');
+      btn.className = `egd-card-chrome-dim-btn egd-card-chrome-dim-btn-${spec.key}`;
+      btn.setAttribute('aria-hidden', 'true');
+      btn.hidden = true;
+      btn.appendChild(iconOf(spec.icon, 'egd-ui-icon'));
+      dimActions.appendChild(btn);
+      dimButtons.set(spec.key, btn);
+    }
+
+    dimBar.appendChild(dimGrip);
+    dimBar.appendChild(dimKindIcon);
+    dimBar.appendChild(dimTitle);
+    dimBar.appendChild(dimActions);
+    dimItem.appendChild(dimBar);
+
+    if (typeof host.insertBefore === 'function' && entry.item.parentNode === host) {
+      host.insertBefore(dimItem, entry.item);
+    } else {
+      host.appendChild(dimItem);
+    }
+
+    return {
+      item: dimItem,
+      bar: dimBar,
+      titleEl: dimTitle,
+      buttons: dimButtons,
+      cache: {},
+    };
+  };
+
+  // 임시 이름 (Lane BACKBARDIM): 가려진 구멍이 크롬 바 띠와 겹칠 때만 흐림 복제 바를 동기화하고, 아니면 즉시 제거한다.
+  const syncDimEntry = (entry, {
+    leftPx,
+    topPx,
+    widthPx,
+    heightPx,
+    zStr,
+    occlusion,
+    effectiveBarHeight,
+    activeAttr,
+    selectedAttr,
+    narrowAttr,
+    densityAttr,
+    hybridMode,
+  }) => {
+    if (!occludedBarDim || !occlusion?.occluded || !holesIntersectChromeBar(occlusion.holes, effectiveBarHeight)) {
+      if (entry.dim) removeDimEntry(entry);
+      return;
+    }
+    const dim = entry.dim || (entry.dim = buildDimEntry(entry));
+    if (!dim.item.isConnected) {
+      if (typeof host.insertBefore === 'function' && entry.item.parentNode === host) {
+        host.insertBefore(dim.item, entry.item);
+      } else {
+        host.appendChild(dim.item);
+      }
+    }
+    if (dim.item.hidden) dim.item.hidden = false;
+    if (dim.cache.left !== leftPx) { dim.cache.left = leftPx; dim.item.style.left = leftPx; }
+    if (dim.cache.top !== topPx) { dim.cache.top = topPx; dim.item.style.top = topPx; }
+    if (dim.cache.width !== widthPx) { dim.cache.width = widthPx; dim.item.style.width = widthPx; }
+    if (dim.cache.height !== heightPx) { dim.cache.height = heightPx; dim.item.style.height = heightPx; }
+    if (dim.cache.zIndex !== zStr) { dim.cache.zIndex = zStr; dim.item.style.zIndex = zStr; }
+    if (dim.cache.holesRef !== occlusion.holes) {
+      dim.cache.holesRef = occlusion.holes;
+      const holesClip = buildChromeOcclusionHolesClipPath(occlusion.holes);
+      if (dim.cache.clipPath !== holesClip) {
+        dim.cache.clipPath = holesClip;
+        dim.item.style.clipPath = holesClip;
+      }
+    }
+    if (dim.cache.active !== activeAttr) { dim.cache.active = activeAttr; dim.item.setAttribute('data-active', activeAttr); }
+    if (dim.cache.selected !== selectedAttr) { dim.cache.selected = selectedAttr; dim.item.setAttribute('data-selected', selectedAttr); }
+    if (dim.cache.narrow !== narrowAttr) { dim.cache.narrow = narrowAttr; dim.item.setAttribute('data-narrow', narrowAttr); }
+    if (dim.cache.density !== densityAttr) { dim.cache.density = densityAttr; dim.item.setAttribute('data-chrome-density', densityAttr); }
+    if (hybridMode !== null) {
+      if (dim.cache.hybridMode !== hybridMode) {
+        dim.cache.hybridMode = hybridMode;
+        dim.item.setAttribute('data-chrome-low-zoom', hybridMode);
+      }
+    } else if (dim.cache.hybridMode !== undefined) {
+      delete dim.cache.hybridMode;
+      dim.item.removeAttribute?.('data-chrome-low-zoom');
+    }
+    const title = entry.cache.title || '';
+    if (dim.cache.title !== title) {
+      dim.cache.title = title;
+      dim.titleEl.textContent = title;
+    }
+    for (const [key, { btn }] of entry.buttons) {
+      const dimBtn = dim.buttons.get(key);
+      if (!dimBtn) continue;
+      const wantHidden = Boolean(btn.hidden);
+      if (dimBtn.hidden !== wantHidden) dimBtn.hidden = wantHidden;
+    }
   };
 
   // 임시 이름 (Lane N4FIX): 옛 제목 줄이 실제로 숨겨지는 조건(CSS 와 같음: 층 켜짐, 첫 브라우저 집중 아님, 카드가 층의 직계 자식)에서만 옮긴다.
@@ -2453,11 +2664,15 @@ export function createCardChromeLayerController({
 
       if (!focusTabPolicyEnabled) {
         if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
-        if (!layout.visible) continue;
+        if (!layout.visible) {
+          if (entry.dim) removeDimEntry(entry);
+          continue;
+        }
       } else {
         const shouldHide = !layout.visible && focusExcluded;
         if (entry.item.hidden !== shouldHide) entry.item.hidden = shouldHide;
         if (shouldHide) {
+          if (entry.dim) removeDimEntry(entry);
           applyFocusTabExclusion(entry, true);
           if (entry.cache.offscreen !== '1') {
             entry.cache.offscreen = '1';
@@ -2467,6 +2682,7 @@ export function createCardChromeLayerController({
           continue;
         }
         if (!layout.visible) {
+          if (entry.dim) removeDimEntry(entry);
           // 임시 이름 (Lane FOCUSTAB): 데스크에서 화면 밖 카드 바는 숨기지 않고 화면 위쪽(음수 y, overflow:hidden 클립 영역)에 한 번만 주차해 Tab 순서를 유지한다.
           const parkLeft = '0px';
           const parkTop = `${CARD_CHROME_OFFSCREEN_PARK_TOP_PX}px`;
@@ -2606,6 +2822,22 @@ export function createCardChromeLayerController({
       if (metadataSyncedNow) {
         syncEntryMetadata(entry, card);
         entry.metadataSynced = true;
+      }
+      if (occludedBarDim || entry.dim) {
+        syncDimEntry(entry, {
+          leftPx,
+          topPx,
+          widthPx,
+          heightPx,
+          zStr,
+          occlusion,
+          effectiveBarHeight: m.effectiveBarHeight,
+          activeAttr,
+          selectedAttr,
+          narrowAttr,
+          densityAttr,
+          hybridMode: m.hybridMode,
+        });
       }
       if (focusTabPolicyEnabled) {
         const nextFocusExcluded = focusExcluded ? '1' : '0';
@@ -2970,6 +3202,19 @@ export function createCardChromeLayerController({
     return cornerHandleOutset;
   };
 
+  // 임시 이름 (Lane BACKBARDIM): 가려진 뒤 카드 바 흐림 표시 단독 플래그 동적 전환(기본 꺼짐).
+  const setOccludedBarDim = (next) => {
+    const target = next === true;
+    if (target === occludedBarDim) return occludedBarDim;
+    occludedBarDim = target;
+    if (!occludedBarDim) {
+      for (const entry of entries.values()) removeDimEntry(entry);
+    }
+    applyRootAttr(enabled);
+    if (enabled && !destroyed) scheduleSync();
+    return occludedBarDim;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
   let lookObserver = null;
   if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
@@ -3035,6 +3280,9 @@ export function createCardChromeLayerController({
     setLowZoomGripHybrid, // 임시 이름 (Lane N3OPT-D)
     isCornerHandleOutset: () => cornerHandleOutset, // 임시 이름 (Lane N6CORNER)
     setCornerHandleOutset, // 임시 이름 (Lane N6CORNER)
+    isOccludedBarDim: () => occludedBarDim, // 임시 이름 (Lane BACKBARDIM)
+    setOccludedBarDim, // 임시 이름 (Lane BACKBARDIM)
+    getDimItemForCard: (cardId) => entries.get(cardId)?.dim?.item || null, // 임시 이름 (Lane BACKBARDIM)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF
