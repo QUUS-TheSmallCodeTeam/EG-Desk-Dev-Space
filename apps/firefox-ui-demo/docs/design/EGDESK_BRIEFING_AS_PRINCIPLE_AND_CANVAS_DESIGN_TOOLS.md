@@ -143,7 +143,7 @@
 
 ## 8. 단일 `egdesk` MCP 도구·첫 호출 지침 및 에이전트 자동 주입 동작 (2026-12-15)
 
-- **무엇이 바뀌었나** (커밋 `f6d09ba1`, `b9c52dbc`, `7c6dfcbd`, `c8e8edce`, `61eadd25`, `7aa802e9`):
+- **무엇이 바뀌었나** (커밋 `f6d09ba1`, `b9c52dbc`, `7c6dfcbd`, `c8e8edce`, `61eadd25`, `7aa802e9`, `20cccbc4`, `0587b8c1`):
   1. **단일 진입점 MCP stdio 서버 (`helper/egdesk-mcp-stdio.mjs`, `helper/egdesk-mcp-core.mjs`, 모두 `임시 이름(승인 전)`)**:
      - `tools/list`에 도구 1개(`egdesk`, 입력 `{ action?, args?, sessionToken? }`)만 노출한다. 프로토콜 버전 `'2025-11-25'`, `'2025-06-18'`, `'2025-03-26'`, `'2024-11-05'`를 협상하고 `initialize.instructions`로 첫 호출 규약을 안내한다.
      - **첫 호출(`action` 없음, 지침 훅)**: 로컬 브리지 루프백 6개 GET 경로(`/v1/desk/inspect`, `/v1/brief/context`, `/v1/desk/current`, `/v1/screen/snapshot`, `/v1/state`, `/v1/resource-utilization`, 기본 타임아웃 `4000ms`, 응답 본문 스트리밍 상한 `EGDESK_MCP_MAX_RESPONSE_BYTES = 4 MiB`, `redirect: 'error'`)에서 `sanitizeGuidanceText`(`임시 이름(승인 전)`, `EGDeskTextSanitizer.sys.mjs` 기반 private key·key/value·PII 마스킹 포함)로 살균한 실시간 상황(`board`, `visibleCards` 최대 60, `selectedCards`, `ongoingWork`, 미읽기 항목 `unavailable` 및 `status: 'ok'|'partial'|'unreachable'`)을 읽은 **뒤** 세션별(`sessions` Map, 최대 `512`개)로 `guided = true`와 `sessionToken`(`egd-sess-<32 hex>`)을 발급한다(조회 중 취소 시 `GUIDANCE_ABORTED`).
