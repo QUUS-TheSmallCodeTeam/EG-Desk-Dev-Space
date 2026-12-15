@@ -13,19 +13,25 @@ import { publicAuthIdentityKey } from './codex-auth-state.mjs'
 //   failureOf(id) -> { kind, cause, at } | null   only while the profile is signed in as the account the failure was recorded for
 export function createProfileAccessFailures({ authOf, enabled = () => true, now = Date.now, limit = 16 } = {}) {
   if (typeof authOf !== 'function') throw new TypeError('authOf is required')
+  const maxProfiles = Number.isSafeInteger(limit) && limit >= 1 ? limit : 16
   const failures = new Map(), trackers = new Map()
   const on = () => { try { return enabled() === true } catch { return false } }
-  const safeAuth = id => { try { return authOf(id) ?? null } catch { return null } }
+  const safeAuth = id => { try { const a = authOf(id); return a && typeof a === 'object' && !Array.isArray(a) ? a : null } catch { return null } }
   function trackerFor(id) {
     let tracker = trackers.get(id)
     if (!tracker) {
-      tracker = createAccountAccessTracker({
+      let self
+      self = createAccountAccessTracker({
         auth: () => ({ ...(safeAuth(id) ?? {}), accessFailure: failures.get(id) ?? null }),
-        update: patch => { if (patch.accessFailure) failures.set(id, patch.accessFailure); else failures.delete(id) },
+        update: patch => {
+          if (trackers.get(id) !== self) return
+          if (patch.accessFailure) failures.set(id, patch.accessFailure); else failures.delete(id)
+        },
         now,
       })
+      tracker = self
       trackers.set(id, tracker)
-      while (trackers.size > limit) { const oldest = trackers.keys().next().value; trackers.delete(oldest); failures.delete(oldest) }
+      while (trackers.size > maxProfiles) { const oldest = trackers.keys().next().value; trackers.delete(oldest); failures.delete(oldest) }
     }
     return tracker
   }
@@ -33,11 +39,17 @@ export function createProfileAccessFailures({ authOf, enabled = () => true, now 
     notify(id, message) { if (!on() || typeof id !== 'string' || !id) return false; try { return trackerFor(id).notify(message) } catch { return false } },
     request(id, method, dispatch) {
       if (!on() || method !== 'turn/start' || typeof id !== 'string' || !id) return dispatch()
-      const identity = (() => { const auth = safeAuth(id); return auth?.isLoggedIn === true ? publicAuthIdentityKey(auth) : null })()
-      return trackerFor(id).request(method, dispatch, () => { const auth = safeAuth(id); return auth?.isLoggedIn === true && publicAuthIdentityKey(auth) === identity })
+      const startAuth = safeAuth(id)
+      const wasLoggedIn = startAuth?.isLoggedIn === true
+      const identity = wasLoggedIn ? publicAuthIdentityKey(startAuth) : null
+      return trackerFor(id).request(method, dispatch, () => {
+        if (!wasLoggedIn) return false
+        const auth = safeAuth(id)
+        return auth?.isLoggedIn === true && publicAuthIdentityKey(auth) === identity
+      })
     },
     failureOf(id) {
-      if (!on() || typeof id !== 'string') return null
+      if (!on() || typeof id !== 'string' || !id) return null
       const auth = safeAuth(id), failure = publicAccessFailure(failures.get(id))
       if (!failure || auth?.isLoggedIn !== true || failure.identity !== publicAuthIdentityKey(auth)) return null
       return { kind: failure.kind, cause: failure.cause, at: failure.at }

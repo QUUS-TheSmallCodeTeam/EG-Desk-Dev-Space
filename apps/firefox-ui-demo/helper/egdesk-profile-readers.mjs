@@ -9,23 +9,35 @@ import { NativeReaderClient } from './egdesk-native-reader.mjs'
 //                     it never falls back to the shared account)
 //   handleNotification(id, message) / handleServerRequest(id, message) -> true when that profile's reader owns the thread (so the bridge does not forward it)
 //   all() -> the readers created so far
-export function createProfileReaders({ enabled = () => false, isProfileSlot, request, respond, ownerKey, makeClient = options => new NativeReaderClient(options) } = {}) {
-  if (typeof isProfileSlot !== 'function' || typeof request !== 'function' || typeof respond !== 'function' || typeof ownerKey !== 'function') throw new TypeError('isProfileSlot, request, respond and ownerKey are required')
+export function createProfileReaders(options) {
+  const { enabled = () => false, isProfileSlot, request, respond, ownerKey, makeClient = opts => new NativeReaderClient(opts) } = options && typeof options === 'object' ? options : {}
+  if (typeof isProfileSlot !== 'function' || typeof request !== 'function' || typeof respond !== 'function' || typeof ownerKey !== 'function' || typeof makeClient !== 'function') {
+    throw new TypeError('isProfileSlot, request, respond and ownerKey are required')
+  }
   const clients = new Map()
   const on = () => { try { return enabled() === true } catch { return false } }
+  const validSlot = id => { if (typeof id !== 'string' || !id) return false; try { return isProfileSlot(id) === true } catch { return false } }
   return Object.freeze({
     forProfile(id) {
-      if (!on() || !isProfileSlot(id)) return undefined
+      if (!on() || !validSlot(id)) return undefined
       let client = clients.get(id)
-      if (!client) {
-        client = makeClient({ request: (method, params) => request(id, method, params), respond: (rpcId, result, error) => respond(id, rpcId, result, error), getOwnerKey: () => ownerKey(id) })
+      if (client) {
+        clients.delete(id)
         clients.set(id, client)
-        while (clients.size > 16) clients.delete(clients.keys().next().value)
+        return client
+      }
+      client = makeClient({ request: (method, params) => request(id, method, params), respond: (rpcId, result, error) => respond(id, rpcId, result, error), getOwnerKey: () => ownerKey(id) })
+      clients.set(id, client)
+      while (clients.size > 16) {
+        const oldestKey = clients.keys().next().value
+        const evicted = clients.get(oldestKey)
+        clients.delete(oldestKey)
+        try { evicted?.disconnect?.({ processLost: true }) } catch {}
       }
       return client
     },
-    handleNotification(id, message) { try { return clients.get(id)?.handleNotification?.(message) === true } catch { return false } },
-    handleServerRequest(id, message) { try { return clients.get(id)?.handleServerRequest?.(message) === true } catch { return false } },
+    handleNotification(id, message) { if (typeof id !== 'string' || !id) return false; try { return clients.get(id)?.handleNotification?.(message) === true } catch { return false } },
+    handleServerRequest(id, message) { if (typeof id !== 'string' || !id) return false; try { return clients.get(id)?.handleServerRequest?.(message) === true } catch { return false } },
     all: () => [...clients.values()],
   })
 }

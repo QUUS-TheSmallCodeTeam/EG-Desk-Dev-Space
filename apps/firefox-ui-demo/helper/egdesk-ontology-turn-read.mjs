@@ -28,28 +28,46 @@ function ontologyDeliveryBlock(row) {
   return '[item id=' + header(row.id) + ' kind=' + row.kind + ' time=' + row.timeSlice +
     (row.status ? ' status=' + header(compactText(row.status, 40)) : '') + (row.sourceRef ? ' source=' + header(row.sourceRef) : '') + ']\n' + text
 }
+const SHA256_HEX = /^[0-9a-f]{64}$/
+const nonEmptyString = value => typeof value === 'string' && value.length > 0
+const actorOf = run => (typeof run?.profileBinding?.profileId === 'string' && run.profileBinding.profileId ? run.profileBinding.profileId : null)
+
 export function createOntologyTurnRead({ enabled, readGraph, options }) {
   const grants = new WeakMap()
+  const isEnabled = () => { try { return typeof enabled === 'function' && enabled() === true } catch { return false } }
   return {
     providerId: 'egdesk-ontology-turn-read',
-    specs: route => enabled() && ['codex', 'claude'].includes(route?.engineId) ? [structuredClone(SPEC)] : [],
+    specs: route => isEnabled() && ['codex', 'claude'].includes(route?.engineId) ? [structuredClone(SPEC)] : [],
     bindDelivery(run, result, engineContext, current) {
+      if (!run || typeof run !== 'object') return
       grants.delete(run)
       const entry = engineContext?.[DECISION_CONTEXT_KEY]
-      if (!enabled() || entry?.kind !== 'application' || !entry.value || entry.value !== result?.extraContext?.[DECISION_CONTEXT_KEY] ||
-          result.status !== 'ready' || !(result.deliveredKeys instanceof Map) || typeof current !== 'function') return
-      const refs = new Map([...result.deliveredKeys].filter(([id]) => id.startsWith('ontology:') || id.startsWith('ontology-snapshot:')))
-      if (refs.size) grants.set(run, { refs, current, actor: run.profileBinding?.profileId ?? null })
+      if (!isEnabled() || !nonEmptyString(run.conversationId) || !nonEmptyString(run.runId)
+          || entry?.kind !== 'application' || !nonEmptyString(entry.value)
+          || entry.value !== result?.extraContext?.[DECISION_CONTEXT_KEY]
+          || result.status !== 'ready' || !(result.deliveredKeys instanceof Map) || typeof current !== 'function') return
+      const refs = new Map()
+      for (const [id, revision] of result.deliveredKeys) {
+        if (typeof id === 'string' && (id.startsWith('ontology:') || id.startsWith('ontology-snapshot:'))
+            && typeof revision === 'string' && SHA256_HEX.test(revision)) refs.set(id, revision)
+      }
+      if (refs.size) grants.set(run, { refs, current, actor: actorOf(run), conversationId: run.conversationId, runId: run.runId })
     },
-    cancelRun: run => grants.delete(run),
+    cancelRun: run => (run && typeof run === 'object' ? grants.delete(run) : false),
     dispatch(run, event) {
       try {
+        if (!run || typeof run !== 'object' || !event || typeof event !== 'object') return denied()
         const grant = grants.get(run), args = event.arguments, ref = args?.ref
-        if (!grant || !enabled() || event.tool !== TURN_READ_TOOL || event.namespace || event.threadId !== run.conversationId || event.turnId !== run.runId ||
-            typeof ref !== 'string' || !Object.hasOwn(args, 'ref') || Object.keys(args).length !== 1 || !grant.refs.has(ref) || grant.current() !== true ||
-            grant.actor !== (run.profileBinding?.profileId ?? null)) return denied()
+        if (!grant || !isEnabled() || event.tool !== TURN_READ_TOOL || event.namespace
+            || !nonEmptyString(run.conversationId) || !nonEmptyString(run.runId)
+            || run.conversationId !== grant.conversationId || run.runId !== grant.runId
+            || event.threadId !== grant.conversationId || event.turnId !== grant.runId
+            || !args || typeof args !== 'object' || Array.isArray(args)
+            || typeof ref !== 'string' || !Object.hasOwn(args, 'ref') || Object.keys(args).length !== 1
+            || !grant.refs.has(ref) || grant.current() !== true
+            || grant.actor !== actorOf(run)) return denied()
         // Authority is host-only. Reconstruct from the current scoped graph, not stored plaintext. Even a previously delivered item can disappear.
-        const view = options(grant.actor), agentProfileId = view.agentScope?.agentProfileId === grant.actor ? grant.actor : null
+        const view = options(grant.actor), agentProfileId = view?.agentScope?.agentProfileId === grant.actor ? grant.actor : null
         const row = candidatesFromOntologyGraph(readGraph(), { ...view, agentScope: { agentProfileId } }).find(row => row.id === ref)
         if (!row) return denied()
         const evidence = ontologyDeliveryBlock(row), revision = evidence && sha256Hex(evidence)

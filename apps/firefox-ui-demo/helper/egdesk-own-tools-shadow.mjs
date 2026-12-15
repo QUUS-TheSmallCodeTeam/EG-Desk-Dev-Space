@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { classifyCommand } from './egdesk-terminal-command-gate.mjs'
 import { executorAssess } from './egdesk-command-executor.mjs'
@@ -14,13 +15,28 @@ export const SHADOW_WOULD = Object.freeze(['would_run', 'would_ask', 'would_refu
 const FILE_CODES = Object.freeze({ FILE_OUTSIDE_FOLDER: 'outside_folder', FILE_PROTECTED: 'protected_path', FILE_SYMLINK_ESCAPE: 'symlink_escape', FILE_SYMLINK: 'symlink',
   FILE_PATH_INVALID: 'invalid_path', FILE_UNREADABLE: 'invalid_path' })
 export const SHADOW_REASONS = Object.freeze(['no_folder', 'outside_folder', 'protected_path', 'symlink_escape', 'symlink', 'invalid_path', 'kept_file_delete'])
-const inside = (root, target) => target === root || target.startsWith(`${root}${path.sep}`)
+const inside = (root, target) => {
+  const rel = path.relative(root, target)
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel))
+}
 
 /** What the command tool would do with a command Codex ran (assess: the runtime's predicate judgement, or null). */
-export async function shadowCommand({ command, cwd = null, root, home, assess = null, conversationId = null, turnId = null }) {
-  if (typeof root !== 'string' || !path.isAbsolute(root)) return { subject: 'command', would: 'would_refuse', reasons: ['no_folder'] }
-  const where = typeof cwd === 'string' && path.isAbsolute(cwd) ? path.resolve(cwd) : root
-  if (!inside(root, where)) return { subject: 'command', would: 'would_refuse', reasons: ['outside_folder'] }
+export async function shadowCommand(options) {
+  const { command, cwd = null, root, home, assess = null, conversationId = null, turnId = null } = options && typeof options === 'object' ? options : {}
+  if (typeof root !== 'string' || !root || root.includes('\0') || !path.isAbsolute(root)) return { subject: 'command', would: 'would_refuse', reasons: ['no_folder'] }
+  const normRoot = path.resolve(root)
+  let where = normRoot
+  if (cwd !== null && cwd !== undefined) {
+    if (typeof cwd !== 'string' || !cwd || cwd.includes('\0')) return { subject: 'command', would: 'would_refuse', reasons: ['invalid_path'] }
+    where = path.resolve(normRoot, cwd)
+  }
+  if (!inside(normRoot, where)) return { subject: 'command', would: 'would_refuse', reasons: ['outside_folder'] }
+  try {
+    const realRoot = fs.realpathSync.native(normRoot)
+    const realWhere = fs.realpathSync.native(where)
+    if (!inside(realRoot, realWhere)) return { subject: 'command', would: 'would_refuse', reasons: ['symlink_escape'] }
+    where = realWhere
+  } catch { /* synthetic or non-existent path: lexical containment already verified */ }
   const floor = classifyCommand(command, { cwd: where, home }).floor
   if (floor.length) return { subject: 'command', would: 'would_ask', reasons: floor }
   const assessed = await executorAssess(assess, { home })({ command, cwd: where, conversationId, turnId })
@@ -28,14 +44,22 @@ export async function shadowCommand({ command, cwd = null, root, home, assess = 
 }
 
 /** What the file rules would do with one change Codex made (kind add | update | delete). */
-export async function shadowFileChange({ filePath, kind, root, inspect = null }) {
-  if (typeof root !== 'string' || !path.isAbsolute(root)) return { subject: 'file_change', fileKind: kind, would: 'would_refuse', reasons: ['no_folder'] }
-  const relative = typeof filePath === 'string' && path.isAbsolute(filePath) ? path.relative(root, filePath) : filePath
+export async function shadowFileChange(options) {
+  const { filePath, kind, root, inspect = null } = options && typeof options === 'object' ? options : {}
+  if (typeof root !== 'string' || !root || root.includes('\0') || !path.isAbsolute(root)) return { subject: 'file_change', fileKind: kind, would: 'would_refuse', reasons: ['no_folder'] }
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) return { subject: 'file_change', fileKind: kind, would: 'would_refuse', reasons: ['invalid_path'] }
+  const normRoot = path.resolve(root)
+  const relative = path.isAbsolute(filePath) ? path.relative(normRoot, filePath) : filePath
   let r
-  try { r = await resolveTarget(root, relative || '', { write: true }) } catch { r = { error: 'FILE_PATH_INVALID' } }
-  if (r.error) return { subject: 'file_change', fileKind: kind, would: 'would_refuse', reasons: [FILE_CODES[r.error] ?? 'invalid_path'] }
+  try { r = await resolveTarget(normRoot, relative || '', { write: true }) } catch { r = { error: 'FILE_PATH_INVALID' } }
+  if (r.error) return { subject: 'file_change', fileKind: kind, would: 'would_refuse', reasons: [Object.hasOwn(FILE_CODES, r.error) ? FILE_CODES[r.error] : 'invalid_path'] }
   if (kind !== 'delete') return { subject: 'file_change', fileKind: kind, would: 'would_run', reasons: [] } // a create or a diff: shown and undoable
   let generated = false
-  try { const t = typeof inspect === 'function' ? (await inspect({ cwd: r.root, paths: [r.target] }))?.targets?.[r.target] : null; generated = t?.ignored === true && t?.trackedFiles === 0 } catch { generated = false }
+  try {
+    const inspected = typeof inspect === 'function' ? await inspect({ cwd: r.root, paths: [r.target] }) : null
+    const targets = inspected?.targets
+    const t = targets && typeof targets === 'object' && Object.hasOwn(targets, r.target) ? targets[r.target] : null
+    generated = t?.ignored === true && t?.trackedFiles === 0
+  } catch { generated = false }
   return generated ? { subject: 'file_change', fileKind: kind, would: 'would_run', reasons: [] } : { subject: 'file_change', fileKind: kind, would: 'would_ask', reasons: ['kept_file_delete'] }
 }

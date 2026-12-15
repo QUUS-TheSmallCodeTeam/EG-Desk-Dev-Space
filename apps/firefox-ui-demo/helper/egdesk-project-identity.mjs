@@ -12,11 +12,33 @@
 
 export const PROJECT_RECONNECT_STATES = Object.freeze(['connected', 'missing', 'not-a-directory', 'identity-changed'])
 
+const CANONICAL_DIGITS = /^(?:0|[1-9]\d{0,38})$/
+
+function normalizeIdentityField(value) {
+  if (typeof value === 'bigint') return value >= 0n && value.toString().length <= 39 ? value.toString() : null
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? String(value) : null
+  if (typeof value === 'string') return CANONICAL_DIGITS.test(value) ? value : null
+  return null
+}
+
+function isCanonicalProjectPath(value) {
+  if (typeof value !== 'string' || !value || value.includes('\0')) return false
+  if (value.startsWith('/')) {
+    if (value.length === 1 || value.endsWith('/')) return false
+    return !value.slice(1).split('/').some(seg => !seg || seg === '.' || seg === '..')
+  }
+  if (/^[A-Za-z]:[\\/]/.test(value)) {
+    if (value.length <= 3 || /[\\/]$/.test(value)) return false
+    return !value.slice(3).split(/[\\/]/).some(seg => !seg || seg === '.' || seg === '..')
+  }
+  return false
+}
+
 /** {dev, ino} as number, bigint or digit string → {dev, ino} as digit strings; null when it is not an identity. */
 export function normalizeFolderIdentity(identity) {
-  if (!identity || typeof identity !== 'object') return null
-  const dev = String(identity.dev), ino = String(identity.ino)
-  if (!/^\d+$/.test(dev) || !/^\d+$/.test(ino)) return null
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return null
+  const dev = normalizeIdentityField(identity.dev), ino = normalizeIdentityField(identity.ino)
+  if (dev === null || ino === null) return null
   return { dev, ino }
 }
 
@@ -31,7 +53,7 @@ export function sameFolderIdentity(left, right) {
  * match alone is never enough (a folder replaced at the same path differs).
  */
 export function sameProjectFolder(described, project) {
-  return !!described && !!project && typeof described.absolutePath === 'string' && described.absolutePath !== ''
+  return !!described && !!project && isCanonicalProjectPath(described.absolutePath)
     && described.absolutePath === project.workspaceRoot && sameFolderIdentity(described.identity, project.identity)
 }
 
@@ -42,6 +64,7 @@ export function sameProjectFolder(described, project) {
  */
 export function projectReconnectState(project, stat) {
   if (!stat) return 'missing'
-  if (!stat.isDirectory?.() || stat.isSymbolicLink?.()) return 'not-a-directory'
+  if (typeof stat !== 'object' || typeof stat.isDirectory !== 'function' || typeof stat.isSymbolicLink !== 'function') return 'not-a-directory'
+  if (stat.isDirectory() !== true || stat.isSymbolicLink() !== false) return 'not-a-directory'
   return sameFolderIdentity({ dev: stat.dev, ino: stat.ino }, project?.identity) ? 'connected' : 'identity-changed'
 }
