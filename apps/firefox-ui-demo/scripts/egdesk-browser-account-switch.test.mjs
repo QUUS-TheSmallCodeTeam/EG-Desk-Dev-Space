@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as AccountContext from '../overlay/resources/EGDeskBrowserAccountContext.sys.mjs';
 import * as Identity from '../overlay/resources/EGDeskBrowserIdentity.sys.mjs';
+import * as ErrorText from '../overlay/resources/EGDeskErrorText.sys.mjs';
 
 // Synthetic services and cards only: no Firefox, container, login or network.
 const source = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
@@ -60,6 +61,7 @@ function harness({ windowGlobal = { hasBeforeUnload: false, hasUserInteraction: 
       return { version: 1, userContextId, profileScopeId: SCOPE, browserIdentityKey: key, containerName: name };
     },
     boardNotice: message => log.notices.push(message),
+    ErrorText,
     window: { confirm: message => { log.confirms.push(message); return confirm; }, setTimeout() {}, addEventListener() {}, removeEventListener() {} },
     state: { boards: { projections: { p1: projection } } },
     isCardFullscreen: () => false,

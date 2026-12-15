@@ -89,15 +89,9 @@ export function createFileCardZone(deps) {
         };
         const details = packet?.details && typeof packet.details === 'object' && !Array.isArray(packet.details)
           ? sanitizeDetails(packet.details) : undefined;
-        // 임시 이름 (TLOBJ3 / R4-L9): 공유 오류 해석기 호출(단독 컴파일 시험에서는 FileCardState가 없으므로 가드).
-        const hasSharedErrorText = typeof FileCardState !== 'undefined' && typeof FileCardState?.extractErrorText === 'function';
-        const errorText = hasSharedErrorText
-          ? FileCardState.extractErrorText(packet?.error, { ignoreErrorCodes: ['FILE_REQUEST_FAILED'] })
-          : (typeof packet?.error === 'string' && packet.error.trim() && packet.error.trim() !== '[object Object]' ? packet.error.trim() : '');
-        const errorCode = (typeof FileCardState !== 'undefined' && typeof FileCardState?.extractErrorCode === 'function'
-          ? FileCardState.extractErrorCode(packet)
-          : (typeof packet?.code === 'string' && packet.code.trim() ? packet.code.trim() : '')) || undefined;
-        throw Object.assign(new Error(errorText),
+        const errorText = FileCardState.extractErrorText(packet?.error, { ignoreErrorCodes: ['FILE_REQUEST_FAILED'] });
+        const errorCode = FileCardState.extractErrorCode(packet) || undefined;
+        throw Object.assign(new Error(errorText || '파일 요청을 완료하지 못했습니다.'),
           { code: errorCode, status: response.status, ...(details ? { details } : {}) });
       }
       return packet;
@@ -671,7 +665,10 @@ export function createFileCardZone(deps) {
           rootNeedsReconnect = result.errors.some(error => error.scope === 'root');
           if (result.errors.length) {
             notice.hidden = false;
-            const restoreDetails = result.errors.map(error => formatErrorText(error)).filter(Boolean).join(' ');
+            const restoreDetails = result.errors
+              .map(error => formatErrorText(typeof error === 'string' ? error : error?.message))
+              .filter(Boolean)
+              .join(' ');
             notice.textContent = result.draftRestored
               ? '보관된 작업사본을 열었습니다. 원본 폴더는 다시 연결해야 합니다. 원본 권한을 자동으로 복원하지 않았습니다.'
               : restoreDetails

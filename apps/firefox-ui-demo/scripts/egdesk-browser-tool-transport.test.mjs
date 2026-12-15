@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { readSurfaceSource } from './egdesk-surface-source.mjs'
 import { captureInputSources } from '../overlay/resources/EGDeskInputContext.sys.mjs'
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs'
+import * as ErrorText from '../overlay/resources/EGDeskErrorText.sys.mjs'
 
 globalThis.JSWindowActorParent ||= class {}
 const BrowserAgentReceipts = await import('../overlay/resources/EGDeskBrowserAgentRuntimeParent.sys.mjs')
@@ -35,9 +36,9 @@ function cardTools({ browser, query, bindingCheck = () => {}, activity = () => {
   const remaining = new Function('Date', 'browserToolClock', 'BROWSER_TOOL_REPLY_MARGIN_MS',
     `${budgetSource}\nreturn browserToolRemainingBudget`)({ now }, now, 500)
   return new Function('assertBrowserToolBinding', 'xulBrowser', 'showAgentActivity', 'browserAgentActorRequest',
-    'card', 'BrowserAgentReceipts', 'browserToolRemainingBudget', 'toolDialogs', 'window',
+    'card', 'BrowserAgentReceipts', 'browserToolRemainingBudget', 'toolDialogs', 'window', 'ErrorText',
     `${toolActSource}\nreturn { act: browserToolAct, reconcile: browserToolReconcile }`)(
-    bindingCheck, browser, activity, query, { id: 'browser-a' }, BrowserAgentReceipts, remaining, dialogs, scheduler)
+    bindingCheck, browser, activity, query, { id: 'browser-a' }, BrowserAgentReceipts, remaining, dialogs, scheduler, ErrorText)
 }
 const toolBindingSource = between('    const browserToolBinding = (roomKey) => {', '    const assertBrowserToolBinding = (expected) => {')
 const interruptBody = between('      async interrupt(threadId = state.codex.activeThreadId) {', '      },\n      subscribe(listener) {')
