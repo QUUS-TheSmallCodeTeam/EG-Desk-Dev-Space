@@ -946,8 +946,9 @@ test('owned real watcher reaches an in-memory SSE client without a listener or p
   const fixture = setup(t, { projectFile: true, watch: true }), { handler } = fixture;
   const headers = { host: '127.0.0.1:49318', 'content-type': 'application/json' };
   const frames = [], frameWaiters = new Set(), req = Object.assign(new EventEmitter(), { method: 'GET', url: '/events?chatProtocol=2', headers });
-  const res = { writeHead(status) { assert.equal(status, 200); }, write(wire) { frames.push(wire); for (const wake of frameWaiters) wake(); return true; } };
+  const res = { writeHead(status) { assert.equal(status, 200); }, write(wire) { frames.push(wire); for (const wake of [...frameWaiters]) wake(); return true; } };
   await handler(req, res);
+  t.after(() => req.emit('close'));
   const send = (route, body, more = {}) => request(handler, 'POST', route, body, more.token ? TOKEN : null,
     () => {}, { ...headers, ...Object.fromEntries(Object.entries(more.headers || {}).map(([key, value]) => [key.toLowerCase(), value])) });
   assert.equal((await send('/__qa/project-file/config', { pickerResults: ['select-owned'] }, { token: true })).status, 200);

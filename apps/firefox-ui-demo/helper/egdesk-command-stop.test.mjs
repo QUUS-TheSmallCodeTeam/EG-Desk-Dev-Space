@@ -82,12 +82,20 @@ test('only the stopped run\'s commands stop; a command that was not running is u
   const one = { answerId: 'a1', runId: 'r1' }, two = { answerId: 'a2', runId: 'r2' }
   const first = call(provider, one, 'sleep 600', 'c1'), second = call(provider, two, 'sleep 700', 'c2')
   await until(() => procs.spawned.length === 2)
+  // Concurrent dispatches await fs.realpath on the libuv threadpool, so spawn order
+  // (and therefore fake PID assignment 7000/7001) is not guaranteed under CPU load.
+  // Identify each run's child by its distinct command rather than assuming index 0/1.
+  const firstProc = procs.spawned.find(entry => entry.command === 'sleep 600')
+  const secondProc = procs.spawned.find(entry => entry.command === 'sleep 700')
+  assert.ok(firstProc && secondProc, 'both runs spawned their distinct commands')
+  assert.notEqual(firstProc.child.pid, secondProc.child.pid, 'each run has its own process group PID')
   provider.cancelRun(one); provider.cancelRun(one)
   assert.equal(parse(await first).status, 'stopped')
-  assert.deepEqual(procs.signals.map(s => s[0]), [7000], 'only the first run\'s process group was signalled, once')
-  procs.spawned[1].child.emit('close', 0, null)
+  assert.deepEqual(procs.signals.map(s => s[0]), [firstProc.child.pid], 'only the first run\'s process group was signalled, once')
+  secondProc.child.emit('close', 0, null)
   assert.equal(parse(await second).status, 'ran', 'the other run finished normally')
   provider.cancelRun({ answerId: 'nobody' }) // nothing running: nothing happens
+  assert.deepEqual(procs.signals.map(s => s[0]), [firstProc.child.pid], 'stopping an idle run sends no extra signals')
 })
 
 test('a stop that arrives while the command waits for the gate starts nothing; a stopped run starts nothing', async () => {

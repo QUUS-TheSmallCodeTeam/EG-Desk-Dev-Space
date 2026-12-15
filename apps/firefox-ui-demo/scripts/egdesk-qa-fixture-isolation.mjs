@@ -62,6 +62,7 @@ function originFileFixtureOptIn(env) {
 }
 
 export function qaBridgeConfig(env = process.env) {
+  if (!env || typeof env !== 'object') fail('invalid fixture environment');
   // The room-picker result seam belongs only to explicit project QA. Reject
   // mixed modes before bootstrap writes any copied source or preferences.
   projectFileFixtureEnabled(env);
@@ -83,8 +84,8 @@ export function qaBridgeConfig(env = process.env) {
     return { fixture: false, host: '127.0.0.1', port: 39218, origin: 'http://127.0.0.1:39218' };
   }
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,4}$/.test(value)
-      || Number(value) > 65535 || Number(value) === 39218) {
-    fail('explicit EGDESK_QA_FIXTURE_PORT must be a valid port other than 39218');
+      || Number(value) > 65535 || Number(value) === 39218 || Number(value) === 39219) {
+    fail('explicit EGDESK_QA_FIXTURE_PORT must be a valid port other than 39218/39219');
   }
   return { fixture: true, host: '127.0.0.1', port: Number(value), origin: `http://127.0.0.1:${value}` };
 }
@@ -104,16 +105,21 @@ function infoOrNull(file) {
 }
 
 function safeFile(file, root) {
-  if (!file.startsWith(root + path.sep)) fail('file escaped QA root');
-  for (let current = file; current !== root; current = path.dirname(current)) {
+  const canonicalRoot = path.resolve(root);
+  const resolvedFile = path.resolve(file);
+  if (resolvedFile !== file || !resolvedFile.startsWith(canonicalRoot + path.sep)) fail('file escaped QA root');
+  for (let current = resolvedFile; current !== canonicalRoot; ) {
     const info = fs.lstatSync(current);
     if (info.isSymbolicLink() || fs.realpathSync.native(current) !== current
-        || !isOwnedAndPrivate(current, info) || (current === file
+        || !isOwnedAndPrivate(current, info) || (current === resolvedFile
           ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())) {
       fail(`noncanonical, linked or unowned file: ${file}`);
     }
+    const parent = path.dirname(current);
+    if (parent === current) fail('file escaped QA root');
+    current = parent;
   }
-  return fs.readFileSync(file);
+  return fs.readFileSync(resolvedFile);
 }
 
 export function assertFreshQaFixtureProfile(profilePath) {
@@ -329,7 +335,7 @@ export function transformQaFixtureSource(name, original, port, { projectFileFixt
   let text = original;
   const replacements = { endpointUrls: 0, helperPortConstants: 0 };
   for (const [rules, key] of [[ENDPOINT_RULES, 'endpointUrls'], [CONSTANT_RULES, 'helperPortConstants']]) {
-    for (const literal of rules[name] || []) {
+    for (const literal of (Object.hasOwn(rules, name) ? rules[name] : [])) {
       const count = text.split(literal).length - 1;
       text = text.split(literal).join(literal.replace('39218', String(port)));
       replacements[key] += count;
@@ -337,7 +343,7 @@ export function transformQaFixtureSource(name, original, port, { projectFileFixt
   }
   // New endpoint syntax must be explicitly reviewed; never leave a live bridge
   // endpoint behind or silently expand the replacement allowlist.
-  if (/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):39218\b|\b(?:EGDESK_)?HELPER_PORT\s*=\s*39218\b/.test(text)) {
+  if (/(?:https?|wss?):\/\/(?:127\.0\.0\.1|localhost|\[::1\]):3921[89]\b|\b(?:EGDESK_)?HELPER_PORT\s*=\s*39218\b/.test(text)) {
     fail(`unapproved production endpoint remains in ${name}`);
   }
   if (projectFileFixture && name === QA_PROJECT_PICKER_FILE) {
@@ -392,9 +398,30 @@ function expectedFiles(profile, port, projectFileFixture = false, runOutputsFixt
   return files;
 }
 
+const FORBIDDEN_MANIFEST_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function assertCleanManifestValue(value, depth = 0) {
+  if (!value || typeof value !== 'object') return;
+  if (depth > 32) fail('corrupt provenance manifest');
+  if (Array.isArray(value)) {
+    for (const item of value) assertCleanManifestValue(item, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_MANIFEST_KEYS.has(key)) fail('profile/port/source/provenance manifest mismatch');
+    assertCleanManifestValue(value[key], depth + 1);
+  }
+}
+
 function readManifest(profile) {
   const file = path.join(profile, QA_ISOLATION_MANIFEST);
-  return JSON.parse(safeFile(file, profile).toString('utf8'));
+  let parsed;
+  try { parsed = JSON.parse(safeFile(file, profile).toString('utf8')); }
+  catch (error) {
+    if (String(error?.message || '').startsWith('QA fixture isolation:') || error?.code === 'ENOENT') throw error;
+    fail('profile/port/source/provenance manifest mismatch');
+  }
+  assertCleanManifestValue(parsed);
+  return parsed;
 }
 
 function qaFixtureSourceFiles(env) {
@@ -408,6 +435,16 @@ function qaFixtureSourceFiles(env) {
 }
 
 function checkManifest(manifest, profile, config, files, qaSourceFiles) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    fail('profile/port/source/provenance manifest mismatch');
+  }
+  const expectedKeys = qaSourceFiles !== undefined
+    ? ['kind', 'qaOnly', 'profile', 'host', 'port', 'origin', 'files', 'qaSourceFiles']
+    : ['kind', 'qaOnly', 'profile', 'host', 'port', 'origin', 'files'];
+  if (Object.keys(manifest).length !== expectedKeys.length
+      || expectedKeys.some(key => !Object.hasOwn(manifest, key))) {
+    fail('profile/port/source/provenance manifest mismatch');
+  }
   if (manifest.kind !== 'egdesk-qa-fixture-isolation-v1' || manifest.profile !== profile
       || manifest.host !== config.host || manifest.port !== config.port
       || manifest.origin !== config.origin || manifest.qaOnly !== true
