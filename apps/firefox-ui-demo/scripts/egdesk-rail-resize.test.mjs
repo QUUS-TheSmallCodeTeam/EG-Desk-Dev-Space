@@ -53,7 +53,7 @@ test('1. V9-RAILRESIZE CSS block keeps left hover cushion at 0 while preserving 
 
   const rules = readCssRules(blockCss);
   assert.equal(rules.length, 2);
-  assert.deepEqual(rules[0].selectors, [':root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail::before']);
+  assert.deepEqual(rules[0].selectors, [':root.egd-design-virtual #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"]::before']);
   assert.equal(Object.fromEntries(rules[0].declarations).inset, '-4px -7px -4px 0');
   assert.deepEqual(rules[1].selectors, [':root.egd-design-virtual #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"]']);
   assert.equal(Object.fromEntries(rules[1].declarations).transform, 'translateX(0)');
@@ -291,6 +291,7 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
       const rightCushionHit = document.elementFromPoint(rr.right + 4, railMidY);
       const topCushionHit = document.elementFromPoint(rr.left + rr.width / 2, rr.top - 2);
       const bottomCushionHit = document.elementFromPoint(rr.left + rr.width / 2, rr.bottom + 2);
+      const fixedBeforeLeft = getComputedStyle(railEl, '::before').left;
 
       const scroller = chatCard.querySelector('.egd-codex-messages');
       scroller.scrollTop = 0;
@@ -414,6 +415,7 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
         rightCushionHitRail: rightCushionHit === railEl || railEl.contains(rightCushionHit),
         topCushionHitRail: topCushionHit === railEl || railEl.contains(topCushionHit),
         bottomCushionHitRail: bottomCushionHit === railEl || railEl.contains(bottomCushionHit),
+        fixedBeforeLeft,
         afterDownClick,
         afterThumbDrag,
         chatEastDeltaW,
@@ -440,14 +442,40 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
       };
     }
 
+    // R6 L5: Look ON (.egd-design-virtual) + Chrome Layer OFF -> world rail in #egd-canvas-layer restores -7px left hover cushion
+    chromeCtrl.setEnabled(false);
+    overlays.setEnabled(false);
+    chatCard.style.left = '100px';
+    chatCard.style.top = '100px';
+    chatCard.style.width = '472px';
+    chatCard.style.height = '420px';
+    state.activeEntityId = 'card-chat';
+    await applyCam(1, 60, 40);
+    const worldRailEl = document.getElementById('egd-card-scroll-rail');
+    const wrr = worldRailEl.getBoundingClientRect();
+    const wMidY = Math.round((wrr.top + wrr.bottom) / 2);
+    const worldBeforeCs = getComputedStyle(worldRailEl, '::before');
+    const worldLeftCushionHit = document.elementFromPoint(wrr.left - 4, wMidY);
+    const worldRailCheck = {
+      lookOn: document.documentElement.classList.contains('egd-design-virtual'),
+      parentIsLayer: worldRailEl.parentNode === layer,
+      chromeFixedAttr: worldRailEl.dataset.chromeFixed ?? null,
+      visibleAttr: worldRailEl.dataset.visible ?? null,
+      beforeLeft: worldBeforeCs.left,
+      beforeRight: worldBeforeCs.right,
+      beforeTop: worldBeforeCs.top,
+      beforeBottom: worldBeforeCs.bottom,
+      leftCushionHitRail: worldLeftCushionHit === worldRailEl || worldRailEl.contains(worldLeftCushionHit),
+    };
+
     railCtrl.dispose();
     overlays.destroy();
     chromeCtrl.destroy();
-    return zoomResults;
+    return { zoomResults, worldRailCheck };
   })()`);
 
   for (const z of [0.4, 1, 2]) {
-    const r = result[`z${z}`];
+    const r = result.zoomResults[`z${z}`];
     assert.equal(r.handleHits, 8, `zoom ${z}: all 8px of east resize handle hit resize-e`);
     assert.equal(r.railHits, 0, `zoom ${z}: 0px of east resize handle shadowed by scroll rail`);
     assert.equal(r.fracHandleHits, 8, `zoom ${z}: all 8px hit resize-e on fractional .4 right edge`);
@@ -456,6 +484,7 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
     assert.equal(r.rightCushionHitRail, true, `zoom ${z}: scroll rail right hover cushion preserved`);
     assert.equal(r.topCushionHitRail, true, `zoom ${z}: scroll rail top hover cushion preserved`);
     assert.equal(r.bottomCushionHitRail, true, `zoom ${z}: scroll rail bottom hover cushion preserved`);
+    assert.equal(r.fixedBeforeLeft, '0px', `zoom ${z}: screen-fixed rail ::before left cushion stays 0px`);
     assert.ok(r.afterDownClick > 0, `zoom ${z}: scroll rail step button scrolls card (${r.afterDownClick})`);
     assert.ok(r.afterThumbDrag > r.afterDownClick, `zoom ${z}: scroll rail thumb drag scrolls card further (${r.afterThumbDrag} > ${r.afterDownClick})`);
     assert.ok(Math.abs(r.chatEastDeltaW - 60 / z) <= 0.01, `zoom ${z}: chat east resize from 7.5px offset = ${60 / z} (got ${r.chatEastDeltaW})`);
@@ -480,6 +509,18 @@ test('4. Headless Gecko proof: all 8px of east handle resize, rail hover/drag/cl
     assert.ok(Math.abs(r.brFracNorthDeltaH - 30 / z) <= 0.01, `zoom ${z}: L4 fractional north delta = ${30 / z} (got ${r.brFracNorthDeltaH})`);
     assert.ok(Math.abs(r.brFracNorthBottomDrift) <= 0.01, `zoom ${z}: L4 fractional north keeps bottom edge pinned (drift ${r.brFracNorthBottomDrift})`);
   }
+
+  // R6 L5: Look ON + Chrome Layer OFF restores world rail -7px left hover cushion
+  const wr = result.worldRailCheck;
+  assert.equal(wr.lookOn, true, 'L5: virtual look is active');
+  assert.equal(wr.parentIsLayer, true, 'L5: world rail is mounted in #egd-canvas-layer when chrome layer is OFF');
+  assert.equal(wr.chromeFixedAttr, null, 'L5: world rail does not carry data-chrome-fixed');
+  assert.equal(wr.visibleAttr, '1', 'L5: world rail is visible');
+  assert.equal(wr.beforeLeft, '-7px', 'L5: world rail ::before left hover cushion is restored to -7px');
+  assert.equal(wr.beforeRight, '-7px', 'L5: world rail ::before right hover cushion stays -7px');
+  assert.equal(wr.beforeTop, '-4px', 'L5: world rail ::before top hover cushion stays -4px');
+  assert.equal(wr.beforeBottom, '-4px', 'L5: world rail ::before bottom hover cushion stays -4px');
+  assert.equal(wr.leftCushionHitRail, true, 'L5: world rail left hover cushion (-4px) receives pointer hits');
 });
 
 function extractSurfaceFunction(source, name) {
