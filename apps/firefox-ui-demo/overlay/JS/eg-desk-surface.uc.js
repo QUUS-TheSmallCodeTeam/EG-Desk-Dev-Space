@@ -35130,6 +35130,18 @@
               if (input.clientWidth === composerWidth && body.clientHeight === composerBodyHeight) return;
               composerWidth = input.clientWidth;
               composerBodyHeight = body.clientHeight;
+              // ALLFLAGS2-COMPOSER-DEFER-BEGIN (임시 이름: 레인 ALLFLAGS2 표식). EGDESK_FOCUS_LOOKOFF 와 EGDESK_CARD_CHROME_LOOKOFF 를 함께 켠 룩 꺼짐에서만
+              // (루트 속성 둘 다 '1'. 크롬 층 쪽 속성은 룩 꺼짐 + 플래그 켬 + 층 활성일 때만 붙는다: EGDeskCardChromeLayer.sys.mjs syncLookOffFallback)
+              // 이 관찰자 안에서 입력 칸 높이를 바로 바꾸지 않고 다음 프레임에 맞춘다. 룩 꺼짐 전환에서 본문 높이와 입력 칸 높이가 한 번에 바뀌어
+              // ResizeObserver 반복 경고가 콘솔 오류로 남던 조합이다. 그 밖에는 아래 줄 그대로(바로 맞춤).
+              const allflags2Root = input.ownerDocument?.documentElement; // 임시 이름 (레인 ALLFLAGS2)
+              if (allflags2Root?.getAttribute?.('data-egd-focus-lookoff') === '1'
+                  && allflags2Root.getAttribute('data-egd-card-chrome-lookoff') === '1'
+                  && typeof input.ownerDocument?.defaultView?.requestAnimationFrame === 'function') {
+                input.ownerDocument.defaultView.requestAnimationFrame(() => resizeComposer());
+                return;
+              }
+              // ALLFLAGS2-COMPOSER-DEFER-END
               resizeComposer();
             });
             composerObserver.observe(input);
