@@ -169,7 +169,9 @@ export function runBounded(file, args, { env = process.env, cwd = os.tmpdir(), t
     try { child = spawnImpl(file, args, { env, cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }) }
     catch { finish(null); return }
     timer = setTimeout(() => { timedOut = true; stop(); finish(null) }, timeoutMs)
+    timer.unref?.()
     child.stdout?.setEncoding?.('utf8')
+    child.stdout?.on('error', () => { stop(); finish(null) })
     child.stdout?.on('data', chunk => {
       if (settled) return
       const text = String(chunk)

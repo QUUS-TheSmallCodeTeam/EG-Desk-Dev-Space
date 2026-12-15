@@ -101,7 +101,9 @@ export class BrowserToolTransport {
       timer?.unref?.()
       entry.timer = timer
       this.pending.set(wireRequestId, entry)
-      if (!client.send(`event: browser-tool-request\ndata: ${data}\n\n`)) {
+      let sent = false
+      try { sent = Boolean(client.send(`event: browser-tool-request\ndata: ${data}\n\n`)) } catch { sent = false }
+      if (!sent) {
         this.clearTimer(timer)
         this.pending.delete(wireRequestId)
         reject(fail('BROWSER_UI_DISCONNECTED', 'Browser UI stream could not accept the request'))

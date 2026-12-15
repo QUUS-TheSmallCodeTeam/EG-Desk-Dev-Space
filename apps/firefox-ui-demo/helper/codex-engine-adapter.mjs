@@ -17,7 +17,7 @@ export const CODEX_CAPABILITIES = Object.freeze([
 ])
 
 const publicVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(value) ? value : null
-const AUTH_METHODS = { chatgpt: 'chatgpt', chatgptAuthTokens: 'chatgpt', apikey: 'apiKey', apiKey: 'apiKey' }
+const AUTH_METHODS = Object.freeze(Object.assign(Object.create(null), { chatgpt: 'chatgpt', chatgptAuthTokens: 'chatgpt', apikey: 'apiKey', apiKey: 'apiKey' }))
 const VERSION_STATUSES = new Set(['supported', 'untested', 'unsupported'])
 
 /**

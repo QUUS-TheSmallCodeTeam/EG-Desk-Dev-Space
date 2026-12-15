@@ -67,7 +67,7 @@ export const ENGINE_ERRORS = Object.freeze({
 })
 
 export function engineError(code, message) {
-  const known = ENGINE_ERRORS[code]
+  const known = typeof code === 'string' && Object.hasOwn(ENGINE_ERRORS, code) ? ENGINE_ERRORS[code] : null
   if (!known) throw chatError('INVALID_ENGINE_ERROR', 'Unknown engine error code', 500)
   return chatError(code, message || known.message, known.httpStatus)
 }

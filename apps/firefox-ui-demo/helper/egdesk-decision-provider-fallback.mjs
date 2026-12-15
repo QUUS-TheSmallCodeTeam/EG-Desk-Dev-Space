@@ -67,8 +67,8 @@ export const PROVIDER_SETTINGS = Object.freeze({
 // for the fallback call and for OpenAI as main alike. The rest list and the Gemini table are untouched. Read from the environment at call time like the other flags.
 export const DECISION_OPENAI_TABLE_FLAG = 'EGDESK_DECISION_OPENAI_TABLE'
 export const decisionOpenAiTableIsGemini = (env = process.env) => env?.[DECISION_OPENAI_TABLE_FLAG] === 'gemini'
-export const providerThresholds = (provider, env = process.env) => (provider === 'openai' && decisionOpenAiTableIsGemini(env) ? PROVIDER_SETTINGS.gemini : (PROVIDER_SETTINGS[provider] ?? PROVIDER_SETTINGS.gemini)).thresholds
-export const providerRuns = (provider, kind) => !kind || !(PROVIDER_SETTINGS[provider]?.rest ?? []).includes(kind)
+export const providerThresholds = (provider, env = process.env) => (provider === 'openai' && decisionOpenAiTableIsGemini(env) ? PROVIDER_SETTINGS.gemini : (typeof provider === 'string' && Object.hasOwn(PROVIDER_SETTINGS, provider) ? PROVIDER_SETTINGS[provider] : PROVIDER_SETTINGS.gemini)).thresholds
+export const providerRuns = (provider, kind) => !kind || !(typeof provider === 'string' && Object.hasOwn(PROVIDER_SETTINGS, provider) ? PROVIDER_SETTINGS[provider].rest : []).includes(kind)
 
 // ---- re-expressing a provider's answer for the shared bars ----
 const SHARED = DEFAULT_DECISION_THRESHOLDS
@@ -152,7 +152,7 @@ export function createFallbackDecisionClient({ main, other, now = Date.now } = {
   const pin = error => {
     const code = error?.code
     if (DAY_PIN_CODES.has(code)) pinnedUntil = Math.max(nextKstMidnight(now()), Number.isFinite(error?.retryAfterMs) ? now() + error.retryAfterMs : 0)
-    else if (SHORT_PIN_MS[code]) pinnedUntil = now() + SHORT_PIN_MS[code]
+    else if (typeof code === 'string' && Object.hasOwn(SHORT_PIN_MS, code)) pinnedUntil = now() + SHORT_PIN_MS[code]
     else return
     pinnedCode = code
   }

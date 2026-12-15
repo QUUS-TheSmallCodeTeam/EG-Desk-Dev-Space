@@ -10,7 +10,7 @@ export const INHERITED_MCP_KINDS = Object.freeze(['browser', 'desktop', 'repl', 
 // What a Chat activity row shows for an MCP tool call (mcpToolCall controlKind):
 // 'computer' is a server that can drive the Mac (kind 'desktop').
 export const MCP_CONTROL_KINDS = Object.freeze(['computer', 'browser', 'repl', 'other'])
-const CONTROL_KIND = Object.freeze({ desktop: 'computer', browser: 'browser', repl: 'repl', other: 'other' })
+const CONTROL_KIND = Object.freeze(Object.assign(Object.create(null), { desktop: 'computer', browser: 'browser', repl: 'repl', other: 'other' }))
 export const mcpControlKind = kind => CONTROL_KIND[kind] || 'other'
 // The stronger of two control kinds; a lookup never weakens what the call itself showed.
 export const strongerControlKind = (a, b) => MCP_CONTROL_KINDS[Math.min(...[a, b].map(kind => {

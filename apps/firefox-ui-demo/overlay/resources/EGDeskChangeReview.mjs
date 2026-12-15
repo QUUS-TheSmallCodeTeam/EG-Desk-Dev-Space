@@ -105,7 +105,12 @@ export function reviewChunks(beforeText, currentText) {
  */
 export function revertChunks(currentText, chunks, indexes) {
   const lines = rawLines(currentText)
-  const chosen = [...new Set(indexes)].map(index => chunks[index]).filter(Boolean).sort((a, b) => b.currentStartLine - a.currentStartLine)
+  const list = Array.isArray(chunks) ? chunks : []
+  const chosen = [...new Set(Array.isArray(indexes) ? indexes : [])]
+    .filter(index => Number.isInteger(index) && index >= 0 && index < list.length)
+    .map(index => list[index])
+    .filter(Boolean)
+    .sort((a, b) => b.currentStartLine - a.currentStartLine)
   for (const chunk of chosen) {
     const at = chunk.currentStartLine - 1
     const found = lines.slice(at, at + chunk.currentLines.length)
@@ -255,14 +260,17 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   const files = changes.slice(0, CHANGE_REVIEW_LIMITS.maxFiles).map(change => ({ change, fileId: null, text: null, sha256: null, target: null, chunks: [], chunkStatus: 'empty', actions: null, selected: new Set(), confirmDelete: false, removed: false, conflict: null, deletion: null, node: null }))
   let lastRevert = null
   let disposed = false
+  let mutating = false
+  let loadSeq = 0
 
-  const announce = message => { status.textContent = message; onState(snapshot()) }
+  const announce = message => { if (disposed) return; status.textContent = message; onState(snapshot()) }
   const showError = cause => {
+    if (disposed) return
     error.textContent = cause?.code === 'SOURCE_CHANGED' ? '파일이 열 때와 달라 쓰지 않았습니다. 다시 읽은 내용과의 비교를 아래에 보여 줍니다.' : cause?.code === 'CHUNK_DRIFT' ? '파일이 그 사이 바뀌어 덩어리를 찾지 못했습니다. 다시 읽어 왔습니다.' : cause?.message || String(cause)
     error.hidden = false
     announce('작업에 실패했습니다. 파일은 그대로입니다.')
   }
-  async function act(work) { error.hidden = true; try { await work() } catch (cause) { showError(cause) } }
+  async function act(work) { if (disposed) return; error.hidden = true; try { await work() } catch (cause) { if (!disposed) showError(cause) } }
   const snapshot = () => ({ files: files.map(file => ({ path: file.target?.path || file.change?.path || '', change: file.target?.change || null, chunks: file.chunks.length, selected: [...file.selected], removed: file.removed, sha256: file.sha256, conflict: !!file.conflict, ...(file.deletion ? { deletion: file.deletion } : {}) })), canUndo: !!lastRevert })
   const shortHash = value => typeof value === 'string' && value ? value.slice(0, 12) : COMMON_STATUS_COPY.unknown
   // The helper's receipt (requested) and a fresh read of the file (observed)
@@ -281,24 +289,29 @@ export function createChangeReview({ document, service, rootId, changes = [], al
     if (lastRevert?.fileId === file.fileId) lastRevert = null
   }
 
-  async function loadFile(file) {
-    file.selected.clear(); file.confirmDelete = false
-    file.fileId = null; file.text = null; file.sha256 = null; file.deletion = null
+  async function loadFile(file, isCurrent = () => !disposed) {
+    if (disposed || !isCurrent()) return false
+    let fileId = null, text = null, sha256 = null, deletion = null
     if (isDeletion(file.change)) {
       // A deletion has nothing to put back here (no overwrite, D-X1), but the
       // review still shows what was removed and whether the path is really
       // gone now — observed through the same root, never assumed.
-      try { file.deletion = (await service.resolvePath({ rootId, path: reviewPathOf(file.change) }))?.kind === 'file' ? 'present' : 'gone' }
-      catch (cause) { file.deletion = ['RESOURCE_UNAVAILABLE', 'UNKNOWN_RESOURCE', 'NOT_IN_ROOT'].includes(cause?.code) ? 'gone' : 'unknown' }
+      try { deletion = (await service.resolvePath({ rootId, path: reviewPathOf(file.change) }))?.kind === 'file' ? 'present' : 'gone' }
+      catch (cause) { deletion = ['RESOURCE_UNAVAILABLE', 'UNKNOWN_RESOURCE', 'NOT_IN_ROOT'].includes(cause?.code) ? 'gone' : 'unknown' }
     } else if (!file.removed) {
       try {
         const found = await service.resolvePath({ rootId, path: reviewPathOf(file.change) })
+        if (disposed || !isCurrent()) return false
         if (found?.kind === 'file') {
           const read = await service.readFile({ fileId: found.id })
-          if (read?.kind === 'text') { file.fileId = found.id; file.text = read.text; file.sha256 = read.sha256 }
+          if (disposed || !isCurrent()) return false
+          if (read?.kind === 'text') { fileId = found.id; text = read.text; sha256 = read.sha256 }
         }
       } catch {}
     }
+    if (disposed || !isCurrent()) return false
+    file.selected.clear(); file.confirmDelete = false
+    file.fileId = fileId; file.text = text; file.sha256 = sha256; file.deletion = deletion
     file.target = reviewTargetFromChange(file.change, file.text)
     const review = file.target.change === 'update' || file.target.change === 'rename'
       ? (file.target.beforeText == null ? { status: 'empty', chunks: [] } : reviewChunks(file.target.beforeText, file.text))
@@ -306,6 +319,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
     file.chunks = review.chunks
     file.chunkStatus = review.status
     file.actions = reviewActions(file.target, file.text, file.chunks)
+    return true
   }
 
   function isDeletion(change) {
@@ -342,7 +356,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
       if (typeof file.conflict.reviewedText === 'string' && typeof file.text === 'string') {
         conflict.append(renderDiffView({ document, files: [fileDiffFromTexts({ path, oldText: file.conflict.reviewedText, newText: file.text })], openFiles: 1 }))
       } else conflict.append(el(document, 'p', 'egdesk-change-review-note', '지금 파일을 읽지 못해 비교를 보여 주지 못했습니다.'))
-      conflict.append(makeButton(document, '지금 내용으로 계속', 'egdesk-change-review-conflict-continue', () => { file.conflict = null; rerender(index); announce('지금 파일 내용을 기준으로 검토합니다.') }))
+      conflict.append(makeButton(document, '지금 내용으로 계속', 'egdesk-change-review-conflict-continue', () => { if (disposed) return; file.conflict = null; rerender(index); announce('지금 파일 내용을 기준으로 검토합니다.') }))
       node.append(conflict)
     }
     if (typeof onOpenFile === 'function' && file.fileId) node.append(makeButton(document, '파일 열기', 'egdesk-change-review-open', () => onOpenFile({ path, line: file.chunks[0]?.currentStartLine || 1 })))
@@ -361,6 +375,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
         const row = el(document, 'li', 'egdesk-change-review-chunk')
         const label = chunkLabel(chunk)
         const pick = makeButton(document, '선택', 'egdesk-change-review-pick', () => {
+          if (disposed) return
           if (file.selected.has(chunk.index)) file.selected.delete(chunk.index); else file.selected.add(chunk.index)
           pick.setAttribute('aria-pressed', String(file.selected.has(chunk.index)))
           revertSelected.disabled = !file.selected.size
@@ -379,7 +394,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
     }
     if (canDelete && file.actions?.deleteFile) {
       if (!file.confirmDelete) {
-        node.append(makeButton(document, '파일 삭제 제안', 'egdesk-change-review-delete', () => { file.confirmDelete = true; rerender(index); announce('삭제할지 확인해 주세요.') }))
+        node.append(makeButton(document, '파일 삭제 제안', 'egdesk-change-review-delete', () => { if (disposed) return; file.confirmDelete = true; rerender(index); announce('삭제할지 확인해 주세요.') }))
       } else {
         const confirm = el(document, 'div', 'egdesk-change-review-delete-confirm')
         confirm.setAttribute('role', 'group')
@@ -387,7 +402,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
         confirm.append(
           el(document, 'p', `${CSS_PREFIX}-delete-question`, 'Agent가 만든 그대로인 이 파일을 삭제할까요?'),
           makeButton(document, '삭제', 'egdesk-change-review-delete-yes', () => act(() => deleteFile(index))),
-          makeButton(document, '취소', 'egdesk-change-review-delete-no', () => { file.confirmDelete = false; rerender(index); announce('삭제하지 않았습니다.') }))
+          makeButton(document, '취소', 'egdesk-change-review-delete-no', () => { if (disposed) return; file.confirmDelete = false; rerender(index); announce('삭제하지 않았습니다.') }))
         node.append(confirm)
       }
     }
@@ -395,7 +410,9 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   }
 
   function rerender(index) {
+    if (disposed) return
     const file = files[index]
+    if (!file) return
     const next = renderFile(file, index)
     const children = [...list.children]
     const at = file.node ? children.indexOf(file.node) : -1
@@ -405,6 +422,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   }
 
   function renderSummary() {
+    if (disposed) return
     const total = files.reduce((sum, file) => sum + file.chunks.length, 0)
     const deleted = files.filter(file => file.target?.change === 'delete').length
     summary.textContent = files.length ? `파일 ${files.length}개 · 덩어리 ${total}개${deleted ? ` · 삭제 ${deleted}개` : ''}` : '검토할 변경이 없습니다.'
@@ -412,8 +430,14 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   }
 
   async function load() {
-    for (const file of files) await loadFile(file)
     if (disposed) return snapshot()
+    const seq = ++loadSeq
+    const isCurrent = () => !disposed && seq === loadSeq
+    for (const file of files) {
+      if (!isCurrent()) return snapshot()
+      if (!(await loadFile(file, isCurrent))) return snapshot()
+    }
+    if (!isCurrent()) return snapshot()
     list.replaceChildren()
     files.forEach((file, index) => { file.node = null; rerender(index) })
     renderSummary()
@@ -422,85 +446,112 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   }
 
   async function reloadFile(index) {
-    await loadFile(files[index])
+    if (disposed || !files[index]) return false
+    if (!(await loadFile(files[index], () => !disposed))) return false
+    if (disposed) return false
     rerender(index)
     renderSummary()
+    return true
   }
 
   async function revert(index, chunkIndexes) {
     const file = files[index]
-    if (!canRevert || !file?.actions?.revertChunks || !file.fileId || !chunkIndexes.length) return null
-    let text
-    try { text = revertChunks(file.text, file.chunks, chunkIndexes) }
-    catch (cause) { await reloadFile(index); throw cause }
-    const previous = { text: file.text, sha256: file.sha256 }
-    let result
-    try { result = await service.revertReviewed({ fileId: file.fileId, expectedSha256: file.sha256, text, operationId: operationId('review-revert') }) }
-    catch (cause) {
-      if (cause?.code === 'SOURCE_CHANGED') { markConflict(file, cause); await reloadFile(index) }
-      throw cause
+    if (disposed || mutating || !canRevert || !file?.actions?.revertChunks || !file.fileId || !Array.isArray(chunkIndexes) || !chunkIndexes.length) return null
+    mutating = true
+    try {
+      let text
+      try { text = revertChunks(file.text, file.chunks, chunkIndexes) }
+      catch (cause) { await reloadFile(index); throw cause }
+      const previous = { text: file.text, sha256: file.sha256 }
+      const targetFileId = file.fileId
+      let result
+      try { result = await service.revertReviewed({ fileId: targetFileId, expectedSha256: previous.sha256, text, operationId: operationId('review-revert') }) }
+      catch (cause) {
+        if (!disposed && cause?.code === 'SOURCE_CHANGED') { markConflict(file, cause); await reloadFile(index) }
+        throw cause
+      }
+      if (disposed) return result
+      file.conflict = null
+      // Undo is offered only against a result the re-read actually confirmed.
+      lastRevert = null
+      const candidateUndo = { index, fileId: targetFileId, previousText: previous.text, previousSha256: previous.sha256, sha256: result?.sha256 }
+      await reloadFile(index)
+      if (disposed) return result
+      if (!result?.unchanged && typeof result?.sha256 === 'string' && file.sha256 === result.sha256) lastRevert = candidateUndo
+      renderSummary()
+      announce(observedNote(file, result, `덩어리 ${chunkIndexes.length}개를 되돌렸습니다`))
+      return result
+    } finally {
+      mutating = false
     }
-    file.conflict = null
-    lastRevert = { index, fileId: file.fileId, previousText: previous.text, previousSha256: previous.sha256, sha256: result?.sha256 }
-    await reloadFile(index)
-    // Undo is offered only against a result the re-read actually confirmed.
-    if (result?.unchanged || typeof result?.sha256 !== 'string' || file.sha256 !== result.sha256) lastRevert = null
-    renderSummary()
-    announce(observedNote(file, result, `덩어리 ${chunkIndexes.length}개를 되돌렸습니다`))
-    return result
   }
 
   async function undoLastRevert() {
-    if (!canRevert || !lastRevert) return null
+    if (disposed || mutating || !canRevert || !lastRevert) return null
     const { index, previousText, sha256 } = lastRevert
     const file = files[index]
     if (!file?.fileId) { lastRevert = null; renderSummary(); return null }
-    let result
-    try { result = await service.revertReviewed({ fileId: file.fileId, expectedSha256: sha256, text: previousText, operationId: operationId('review-undo') }) }
-    catch (cause) {
-      if (cause?.code === 'SOURCE_CHANGED') { markConflict(file, cause); await reloadFile(index) }
-      throw cause
+    mutating = true
+    try {
+      let result
+      try { result = await service.revertReviewed({ fileId: file.fileId, expectedSha256: sha256, text: previousText, operationId: operationId('review-undo') }) }
+      catch (cause) {
+        if (!disposed && cause?.code === 'SOURCE_CHANGED') { markConflict(file, cause); await reloadFile(index) }
+        throw cause
+      }
+      if (disposed) return result
+      lastRevert = null
+      file.conflict = null
+      await reloadFile(index)
+      if (disposed) return result
+      announce(observedNote(file, result, '되돌리기를 취소했습니다'))
+      return result
+    } finally {
+      mutating = false
     }
-    lastRevert = null
-    file.conflict = null
-    await reloadFile(index)
-    announce(observedNote(file, result, '되돌리기를 취소했습니다'))
-    return result
   }
 
   async function deleteFile(index) {
     const file = files[index]
-    if (!canDelete || !file?.actions?.deleteFile || !file.fileId) return null
-    let result
-    try { result = await service.deleteCreated({ fileId: file.fileId, expectedSha256: file.sha256, operationId: operationId('review-delete') }) }
-    catch (cause) {
-      if (cause?.code === 'SOURCE_CHANGED') { markConflict(file, cause); await reloadFile(index) }
-      throw cause
-    }
-    if (lastRevert?.index === index) lastRevert = null
-    // Observed, not assumed: the path must no longer resolve to a file.
-    let observed = 'gone'
-    try { observed = (await service.resolvePath({ rootId, path: reviewPathOf(file.change) }))?.kind === 'file' ? 'present' : 'gone' }
-    catch (cause) { observed = ['RESOURCE_UNAVAILABLE', 'UNKNOWN_RESOURCE', 'NOT_IN_ROOT'].includes(cause?.code) ? 'gone' : 'unknown' }
-    if (observed === 'present') {
-      await reloadFile(index)
-      announce('삭제 요청은 끝났지만 파일이 아직 있습니다. 지금 내용을 기준으로 다시 표시합니다.')
+    if (disposed || mutating || !canDelete || !file?.actions?.deleteFile || !file.fileId) return null
+    mutating = true
+    try {
+      let result
+      try { result = await service.deleteCreated({ fileId: file.fileId, expectedSha256: file.sha256, operationId: operationId('review-delete') }) }
+      catch (cause) {
+        if (!disposed && cause?.code === 'SOURCE_CHANGED') { markConflict(file, cause); await reloadFile(index) }
+        throw cause
+      }
+      if (disposed) return result
+      if (lastRevert?.index === index) lastRevert = null
+      // Observed, not assumed: the path must no longer resolve to a file.
+      let observed = 'gone'
+      try { observed = (await service.resolvePath({ rootId, path: reviewPathOf(file.change) }))?.kind === 'file' ? 'present' : 'gone' }
+      catch (cause) { observed = ['RESOURCE_UNAVAILABLE', 'UNKNOWN_RESOURCE', 'NOT_IN_ROOT'].includes(cause?.code) ? 'gone' : 'unknown' }
+      if (disposed) return result
+      if (observed === 'present') {
+        await reloadFile(index)
+        if (disposed) return result
+        announce('삭제 요청은 끝났지만 파일이 아직 있습니다. 지금 내용을 기준으로 다시 표시합니다.')
+        return result
+      }
+      file.removed = true
+      file.chunks = []
+      file.actions = null
+      file.conflict = null
+      rerender(index)
+      renderSummary()
+      announce(observed === 'gone' ? 'Agent가 만든 파일을 지웠습니다 · 파일이 더 이상 없는 것을 확인했습니다.' : 'Agent가 만든 파일 삭제 요청은 끝났지만 결과를 다시 읽어 확인하지 못했습니다.')
       return result
+    } finally {
+      mutating = false
     }
-    file.removed = true
-    file.chunks = []
-    file.actions = null
-    file.conflict = null
-    rerender(index)
-    renderSummary()
-    announce(observed === 'gone' ? 'Agent가 만든 파일을 지웠습니다 · 파일이 더 이상 없는 것을 확인했습니다.' : 'Agent가 만든 파일 삭제 요청은 끝났지만 결과를 다시 읽어 확인하지 못했습니다.')
-    return result
   }
 
   return {
     element, load, snapshot,
     revert: (index, chunkIndexes) => revert(index, chunkIndexes),
     undoLastRevert, deleteFile,
-    dispose() { disposed = true; element.remove?.() },
+    dispose() { disposed = true; loadSeq++; element.remove?.() },
   }
 }

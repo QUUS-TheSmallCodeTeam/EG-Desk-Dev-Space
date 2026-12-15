@@ -236,6 +236,8 @@ export function createAcpClient({
       throw error
     }
     child.stdin?.on('error', () => {})
+    child.stdout?.on('error', () => {})
+    child.stderr?.on('error', () => {})
     child.stdout?.setEncoding?.('utf8')
     child.stdout?.on('data', chunk => {
       if (state === 'exited') return
@@ -267,16 +269,25 @@ export function createAcpClient({
     child.on('error', error => settleExit(null, null, error))
     child.on('close', (code, signal) => settleExit(code, signal))
 
-    const initResult = await request('initialize', {
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-      },
-      clientInfo,
-    }, { timeoutMs: T.initializeMs, allowStarting: true })
+    let initResult
+    try {
+      initResult = await request('initialize', {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        clientInfo,
+      }, { timeoutMs: T.initializeMs, allowStarting: true })
+    } catch (error) {
+      if (state !== 'exited') await close({ graceMs: 0 }).catch(() => {})
+      throw error
+    }
 
-    if (state !== 'starting') throw Object.assign(new Error('ACP closed during initialize'), { code: 'ACP_PROCESS_EXITED' })
+    if (state !== 'starting') {
+      if (state !== 'exited') await close({ graceMs: 0 }).catch(() => {})
+      throw Object.assign(new Error('ACP closed during initialize'), { code: 'ACP_PROCESS_EXITED' })
+    }
     const caps = initResult?.agentCapabilities && typeof initResult.agentCapabilities === 'object' ? initResult.agentCapabilities : {}
     const sessionCaps = caps.sessionCapabilities || caps.session_capabilities || {}
     const mcpCaps = caps.mcpCapabilities || caps.mcp_capabilities || {}

@@ -229,6 +229,8 @@ export function runBoundedAgy(file, args, { env = process.env, cwd = null, timeo
     child.stderr?.setEncoding?.('utf8')
     child.stdout?.on('data', chunk => append(chunk, 'stdout'))
     child.stderr?.on('data', chunk => append(chunk, 'stderr'))
+    child.stdout?.on('error', () => { stop(); finish(null) })
+    child.stderr?.on('error', () => { stop(); finish(null) })
     child.on('error', () => finish(null))
     child.on('close', code => finish(Number.isInteger(code) ? code : null))
   })

@@ -171,7 +171,7 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
   const find = id => profiles.find(row => row.id === id) || null
   const isDefault = id => Object.values(DEFAULT_ENGINE_PROFILE_IDS).includes(id)
   const engineOf = id => (isDefault(id) ? id.split('-')[0] : find(id)?.engine ?? null)
-  const activeId = engine => (engine === 'claude' && active.claude && find(active.claude) ? active.claude : DEFAULT_ENGINE_PROFILE_IDS[engine])
+  const activeId = engine => (engine === 'claude' && active.claude && find(active.claude) ? active.claude : (typeof engine === 'string' && Object.hasOwn(DEFAULT_ENGINE_PROFILE_IDS, engine) ? DEFAULT_ENGINE_PROFILE_IDS[engine] : null))
 
   function assertPrivateDir(target) {
     const stat = lstatSync(target)

@@ -57,12 +57,12 @@ const FILE_TOOLS = new Map([['Edit', 'file_path'], ['Write', 'file_path'], ['Mul
 // 'Task' is the pre-2.1.63 name of the Agent tool (agent-sdk/subagents).
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
 const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking'])
-const PLAN_STATUS = { pending: 'pending', in_progress: 'inProgress', completed: 'completed' }
-const TASK_AGENT_STATE = { completed: 'completed', failed: 'errored', stopped: 'interrupted' }
+const PLAN_STATUS = Object.freeze(Object.assign(Object.create(null), { pending: 'pending', in_progress: 'inProgress', completed: 'completed' }))
+const TASK_AGENT_STATE = Object.freeze(Object.assign(Object.create(null), { completed: 'completed', failed: 'errored', stopped: 'interrupted' }))
 // Representative Codex error causes so today's runtime (publicErrorKind reads
 // codexErrorInfo first) derives the same kind as classifyClaudeError. The
 // value never leaves publicError; only kind does.
-const KIND_INFO = { auth: 'unauthorized', quota: 'usageLimitExceeded', permission: 'sandboxError', network: 'serverOverloaded', model: 'badRequest' }
+const KIND_INFO = Object.freeze(Object.assign(Object.create(null), { auth: 'unauthorized', quota: 'usageLimitExceeded', permission: 'sandboxError', network: 'serverOverloaded', model: 'badRequest' }))
 const HTTP_KINDS = new Map([[401, 'auth'], [403, 'permission'], [429, 'quota']])
 // result.terminal_reason values (official enum); the kind per value is a judgement.
 const TERMINAL_REASON_KINDS = new Map([

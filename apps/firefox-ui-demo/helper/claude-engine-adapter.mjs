@@ -910,14 +910,14 @@ export function createClaudeEngineAdapter(options = {}) {
         // Synchronous from here: no stdout line can arrive between these steps.
         const started = session.translator.beginTurn(turnId)
         session.activeTurn = { turnId, interruptRequested: false }
-        session.turnsStarted++
-        session.lastTurnId = turnId
         try {
           proc.transport.sendUserMessage(content)
         } catch (error) {
           session.activeTurn = null
           throw definite(engineError('ENGINE_UNAVAILABLE', 'Claude did not accept the message'), typeof error?.code === 'string' ? error.code : 'CLAUDE_WRITE_FAILED')
         }
+        session.turnsStarted++
+        session.lastTurnId = turnId
         session.lastUsedAt = now()
         for (const event of started) deliver('notification', event)
         return { turn: { id: turnId, status: 'inProgress', items: [] } }
