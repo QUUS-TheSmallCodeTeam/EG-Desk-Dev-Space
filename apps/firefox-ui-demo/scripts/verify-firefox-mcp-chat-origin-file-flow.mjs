@@ -26,7 +26,8 @@ export function chatOriginFileOptions(argv, env = process.env, now = Date.now())
     assert.ok(['--profile', '--deadline-utc'].includes(argv[i]) && argv[i + 1] && !argv[i + 1].startsWith('--') && !args.has(argv[i]), 'Expected --profile PATH and optional --deadline-utc UTC_ISO_TIMESTAMP');
     args.set(argv[i], argv[i + 1]);
   }
-  assert.ok(args.get('--profile') && path.isAbsolute(args.get('--profile')), 'Explicit absolute profile required');
+  const profile = args.get('--profile');
+  assert.ok(profile && path.isAbsolute(profile) && path.resolve(profile) === profile, 'Explicit canonical absolute profile required');
   assert.equal(chatOriginFileFixtureEnabled(env), true);
   assert.equal(env.MOZ_HEADLESS, '1', 'Main-owned headless QA only');
   assert.equal(String(env.EGDESK_MARIONETTE_PORT || '2829'), '2829');
@@ -178,7 +179,7 @@ export function originEditorVisible(value) {
   const inside = (outer, x = true, y = true) => valid(outer)
     && (!x || value.rect.left >= outer.left - 0.5 && value.rect.right <= outer.right + 0.5)
     && (!y || value.rect.top >= outer.top - 0.5 && value.rect.bottom <= outer.bottom + 0.5);
-  return inside(value.viewport) && value.clips.every(clip => inside(clip.rect, clip.x, clip.y));
+  return inside(value.viewport) && value.clips.every(clip => clip && typeof clip.x === 'boolean' && typeof clip.y === 'boolean' && inside(clip.rect, clip.x, clip.y));
 }
 export function readOriginEditorGeometry(node) {
   if (!node) return null;
@@ -192,9 +193,13 @@ export function readOriginEditorGeometry(node) {
     if (n === node) continue;
     const x = /^(auto|scroll|hidden|clip)$/.test(style.overflowX), y = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
     if (x || y) {
-      const b = n.getBoundingClientRect(), sx = b.width / n.offsetWidth, sy = b.height / n.offsetHeight;
-      const left = b.left + n.clientLeft * sx, top = b.top + n.clientTop * sy;
-      const width = n.clientWidth * sx, height = n.clientHeight * sy;
+      const b = n.getBoundingClientRect();
+      const sx = typeof n.offsetWidth === 'number' ? (n.offsetWidth > 0 ? b.width / n.offsetWidth : 0) : 1;
+      const sy = typeof n.offsetHeight === 'number' ? (n.offsetHeight > 0 ? b.height / n.offsetHeight : 0) : 1;
+      const left = b.left + (Number.isFinite(n.clientLeft) ? n.clientLeft : 0) * sx;
+      const top = b.top + (Number.isFinite(n.clientTop) ? n.clientTop : 0) * sy;
+      const width = (Number.isFinite(n.clientWidth) ? n.clientWidth : b.width) * sx;
+      const height = (Number.isFinite(n.clientHeight) ? n.clientHeight : b.height) * sy;
       clips.push({ x, y, rect: { left, top, width, height, right: left + width, bottom: top + height } });
     }
   }
@@ -205,7 +210,9 @@ export function readOriginEditorGeometry(node) {
   return { styledVisible, rect, clips, hits,
     viewport: { left: 0, top: 0, right: view.innerWidth, bottom: view.innerHeight, width: view.innerWidth, height: view.innerHeight },
     scrollTop: node.scrollTop, scrollLeft: node.scrollLeft,
-    contentFits: node.clientHeight > 0 && node.clientWidth > 0 && node.scrollTop === 0 && node.scrollLeft === 0
+    contentFits: Number.isFinite(node.clientHeight) && Number.isFinite(node.clientWidth)
+      && Number.isFinite(node.scrollHeight) && Number.isFinite(node.scrollWidth)
+      && node.clientHeight > 0 && node.clientWidth > 0 && node.scrollTop === 0 && node.scrollLeft === 0
       && node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1 };
 }
 
@@ -219,7 +226,7 @@ export async function observeChatOriginFileUi(harness, target) {
       if (!node?.isConnected) return false;
       const r = node.getBoundingClientRect();
       if (!(r.width > 0 && r.height > 0)) return false;
-      for (let n = node; n; n = n.parentElement) { const s = getComputedStyle(n); if (n.hidden || s.display === 'none' || s.visibility === 'hidden') return false; }
+      for (let n = node; n; n = n.parentElement) { const s = getComputedStyle(n); if (n.hidden || s.display === 'none' || s.visibility === 'hidden' || s.visibility === 'collapse' || Number(s.opacity) === 0) return false; }
       return true;
     };
     const painted = node => {
@@ -346,7 +353,7 @@ export function assertOriginRoomProjectReview(view, peer, room, status, afterSeq
   assert.equal(originEditorVisible(view.effective.geometry), true, 'The effective project and full path must be visibly readable');
   const reads = peer.requests.filter(row => row.path === '/v1/files/projects/room-default' && row.request?.roomId === room.clientThreadId);
   const read = reads.at(-1);
-  assert.ok(read?.sequence > afterSequence, 'A fresh UI room-default HTTP read is required after fixture preparation');
+  assert.ok(Number.isSafeInteger(afterSequence) && Number.isSafeInteger(read?.sequence) && read.sequence > afterSequence, 'A fresh UI room-default HTTP read is required after fixture preparation');
   assert.equal(read.method, 'POST'); assert.equal(read.status, 200); assert.equal(read.delegated, true);
   assert.deepEqual(read.query, {}); assert.deepEqual(read.request, { roomId: room.clientThreadId });
   assert.equal(read.response?.ok, true);

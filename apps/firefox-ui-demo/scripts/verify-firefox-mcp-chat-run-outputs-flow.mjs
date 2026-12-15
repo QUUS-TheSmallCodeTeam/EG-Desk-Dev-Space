@@ -43,7 +43,7 @@ export function chatRunOutputsOptions(argv, env = process.env, now = Date.now())
     values.set(argv[i], argv[i + 1])
   }
   const profile = values.get('--profile')
-  assert.ok(profile && path.isAbsolute(profile), 'An explicit absolute QA profile is required')
+  assert.ok(profile && path.isAbsolute(profile) && path.resolve(profile) === profile, 'An explicit canonical absolute QA profile is required')
   assert.equal(chatRunOutputsFixtureEnabled(env), true, 'Explicit run-outputs fixture mode required')
   assert.notEqual(env.EGDESK_QA_CLAUDE_FIXTURE, '1', 'This verifier uses the ordinary synthetic Codex scenario, not a Claude fixture')
   assert.equal(env.MOZ_HEADLESS, '1', 'This verifier is Main-owned headless-only QA')
@@ -160,6 +160,7 @@ export function assertRunOutputViewPersistence(before, after) {
   assert.ok(before.length >= 2 && before.some(entry => entry.ui.result) && before.some(entry => entry.ui.diffCount === 1),
     'Open command output and retained diff must both participate')
   assert.ok(before.some(entry => entry.ui.localScroll.some(node => node.className.split(' ').includes('egdesk-run-result-tail')
+    && Number.isFinite(node.top) && Number.isFinite(node.scrollHeight) && Number.isFinite(node.clientHeight)
     && node.top > 0 && node.scrollHeight > node.clientHeight)), 'Native local output scroll must be nonzero before SSE')
   const readingState = entries => entries.map(({ scope, ui }) => {
     assert.equal(ui.count, 1)
@@ -198,12 +199,15 @@ export function assertRunOutputUi(ui, { outcome, headline, marker, unavailable =
 }
 
 export function assertRunOutputMetaLayout(layout) {
-  assert.ok(layout?.visible && Array.isArray(layout.parts) && layout.parts.length === 3, 'Command, duration and exit metadata must all render')
-  assert.ok(layout.cardOverflowX <= 1 && layout.metaOverflowX <= 1, 'Result metadata must not overflow horizontally')
+  const validBox = box => box && ['left', 'right', 'top', 'bottom', 'width', 'height'].every(key => Number.isFinite(box[key]))
+    && box.width > 0 && box.height > 0 && box.right > box.left && box.bottom > box.top
+  assert.ok(layout?.visible === true && Array.isArray(layout.parts) && layout.parts.length === 3, 'Command, duration and exit metadata must all render')
+  assert.ok(Number.isFinite(layout.cardOverflowX) && layout.cardOverflowX <= 1
+    && Number.isFinite(layout.metaOverflowX) && layout.metaOverflowX <= 1, 'Result metadata must not overflow horizontally')
   const card = layout.card
-  assert.ok(card && card.width > 0 && card.height > 0)
+  assert.ok(validBox(card))
   for (const part of layout.parts) {
-    assert.ok(part.width > 0 && part.height > 0 && part.left >= card.left - 0.5 && part.right <= card.right + 0.5,
+    assert.ok(validBox(part) && part.left >= card.left - 0.5 && part.right <= card.right + 0.5,
       'Each metadata label must fit its result card')
   }
   for (let i = 0; i < layout.parts.length; i++) for (let j = i + 1; j < layout.parts.length; j++) {
@@ -227,7 +231,7 @@ export function runOutputClickAction(value) {
   if (!inside(body, true, false) || !inside(viewport, true, false)) return 'blocked'
   if (rect.top < body.top && value.scrollTop > 0.5) return 'PageUp'
   if (rect.bottom > body.bottom && value.scrollTop < value.maxScroll - 0.5) return 'PageDown'
-  return inside(body) && inside(viewport) && value.clips.every(clip => inside(clip.rect, clip.x, clip.y))
+  return inside(body) && inside(viewport) && value.clips.every(clip => clip && typeof clip.x === 'boolean' && typeof clip.y === 'boolean' && inside(clip.rect, clip.x, clip.y))
     && value.hittable === true ? 'ready' : 'blocked'
 }
 
@@ -242,7 +246,7 @@ export async function observeRunOutputClickTarget(harness, selector) {
     let visible = !!node && node.isConnected;
     for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
       const style = getComputedStyle(ancestor);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) visible = false;
+      if (ancestor.hidden || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) visible = false;
       if (ancestor === node) continue;
       const x = /^(auto|scroll|hidden|clip)$/.test(style.overflowX), y = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
       if (x || y) clips.push({ rect: box(ancestor), x, y });

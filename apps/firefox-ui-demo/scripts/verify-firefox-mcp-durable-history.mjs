@@ -5,24 +5,81 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { assertQaFixtureManifest } from './egdesk-chat-qa-profile.mjs';
 import { assertPlainRenderedMessage } from './egdesk-chat-qa-contract.sys.mjs';
 import { createProductionHistoryHttp } from './verify-chat-history-restart.mjs';
 import { readCanonical } from './egdesk-chat-history-shape-b-qa-adapter.mjs';
-import { chrome, openChat, option, runUiFlow, visible, waitUntil } from './egdesk-qa-ui-flow.mjs';
+import { QA_MARIONETTE_PORT, resolveQaMarionettePort } from './firefox-mcp-chat-harness.mjs';
+import { chrome, openChat, runUiFlow, visible, waitUntil } from './egdesk-qa-ui-flow.mjs';
 
-const phase = option('--phase');
-if (!['before', 'after'].includes(phase)) throw new Error('--phase must be before or after');
 const TEST_KIND = 'egdesk-firefox-durable-chat-reopen-v1';
-const screenshotName = phase === 'before' ? 'durable-chat-before-firefox-restart' : 'durable-chat-after-firefox-restart';
+const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024;
 
-function guardedJson(file) {
+function assertCleanCheckpointJson(value, depth = 0) {
+  if (!value || typeof value !== 'object') return;
+  if (depth > 32) throw new Error('QA checkpoint JSON nesting exceeded');
+  if (Array.isArray(value)) {
+    for (const item of value) assertCleanCheckpointJson(item, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_JSON_KEYS.has(key)) throw new Error(`QA checkpoint contains forbidden key: ${key}`);
+    assertCleanCheckpointJson(value[key], depth + 1);
+  }
+}
+
+export function pathExistsNoFollow(target) {
+  try { fs.lstatSync(target); return true; }
+  catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
+}
+
+export function parseDurableHistoryOptions(argv = process.argv.slice(2), env = process.env) {
+  let phase = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--phase') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--') || phase !== null) throw new Error('--phase must be specified once as before or after');
+      phase = value;
+      i++;
+    }
+  }
+  if (!['before', 'after'].includes(phase)) throw new Error('--phase must be before or after');
+  const marionettePort = resolveQaMarionettePort(env.EGDESK_MARIONETTE_PORT || QA_MARIONETTE_PORT);
+  if (marionettePort === 2828) {
+    throw new Error('Refusing live Firefox Marionette port 2828; use an isolated QA port (e.g. 2829)');
+  }
+  return {
+    phase,
+    marionettePort,
+    screenshotName: phase === 'before' ? 'durable-chat-before-firefox-restart' : 'durable-chat-after-firefox-restart',
+  };
+}
+
+export function guardedJson(file) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) {
+    throw new Error('QA checkpoint path must be absolute');
+  }
   const info = fs.lstatSync(file);
-  if (!info.isFile() || info.isSymbolicLink() || info.uid !== process.getuid() ||
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.uid !== process.getuid() ||
       (info.mode & 0o022) !== 0 || fs.realpathSync.native(file) !== file) {
     throw new Error('QA checkpoint must be a canonical user-owned regular file');
   }
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || opened.size > MAX_CHECKPOINT_BYTES) {
+      throw new Error('QA checkpoint changed or exceeded byte limit');
+    }
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(fd, 'utf8')); }
+    catch (error) { throw new Error(`Invalid QA checkpoint JSON (${path.basename(file)}): ${error.message}`); }
+    assertCleanCheckpointJson(parsed);
+    return parsed;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 async function readRoomList(harness, ids) {
@@ -125,6 +182,7 @@ async function savedDraft(harness, threadId, draft) {
   }, { threadId, draft });
 }
 
+export async function runDurableHistoryFlow({ phase, screenshotName }, env = process.env) {
 await runUiFlow(`durable-history-${phase}`, async ({ harness, check, capture, result }) => {
   result.providerTurn = 'not-run; synthetic local-history import only';
   const manifest = assertQaFixtureManifest(harness.profile);
@@ -136,7 +194,7 @@ await runUiFlow(`durable-history-${phase}`, async ({ harness, check, capture, re
   const pagination = guardedJson(paginationPath);
   check('HTTP seed belongs to this guarded backend', httpCheckpoint.dataDir === manifest.backendDataDir
     && pagination.dataDir === manifest.backendDataDir);
-  const http = createProductionHistoryHttp();
+  const http = createProductionHistoryHttp(globalThis.fetch, { env });
   const health = await http.health();
   check('attached bridge is production but native Codex remains unavailable',
     health.ok === true && health.fixture !== true && health.appServerReady === false);
@@ -225,7 +283,7 @@ await runUiFlow(`durable-history-${phase}`, async ({ harness, check, capture, re
     active.stopButtons === 0 && active.liveRequests === 0);
 
   if (phase === 'before') {
-    if (fs.existsSync(uiCheckpointPath)) throw new Error('UI checkpoint already exists; do not overwrite prior QA evidence');
+    if (pathExistsNoFollow(uiCheckpointPath)) throw new Error('UI checkpoint already exists; do not overwrite prior QA evidence');
     const draft = `EGDESK_QA_HISTORY_DRAFT_${randomBytes(6).toString('hex')}`;
     await harness.fill('[data-testid="chat-composer"]', draft);
     await waitUntil(() => readActiveChat(harness), value => value.draft === draft && value.composer === draft);
@@ -259,3 +317,9 @@ await runUiFlow(`durable-history-${phase}`, async ({ harness, check, capture, re
   result.visibleRoomCount = rooms.rows.length;
   result.refs = { attachmentSources: sourceIds.length, briefings: briefingIds.length, packets: packetIds.length };
 });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { await runDurableHistoryFlow(parseDurableHistoryOptions(process.argv.slice(2), process.env), process.env); }
+  catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
+}

@@ -1,61 +1,137 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
-const MARIONETTE_PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const SCREENSHOT_PATH = process.argv[2] || '/tmp/egdesk-browser-controls-verify.png';
-
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
+const MAX_MCP_BUFFER_BYTES = 32 * 1024 * 1024;
 const jsSourcePath = fileURLToPath(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url));
 const cssSourcePath = fileURLToPath(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url));
 const jsSourceUrl = pathToFileURL(jsSourcePath).href;
-const cssText = readFileSync(cssSourcePath, 'utf8');
 
-const proc = spawn('npx', [
-  '-y',
-  MCP_PACKAGE,
-  '--connectExisting',
-  '--marionettePort',
-  MARIONETTE_PORT,
-  '--enablePrivilegedContext',
-  '--enableScript',
-], { stdio: ['pipe', 'pipe', 'pipe'] });
+export function resolveBrowserControlsConfig(argv = process.argv.slice(2), env = process.env) {
+  const mcpPackage = env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
+  const portText = String(env.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(portText)) {
+    throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${portText}`);
+  }
+  const marionettePort = Number(portText);
+  if (marionettePort < 1024 || marionettePort > 65535 || RESERVED_LIVE_PORTS.has(marionettePort)) {
+    throw new Error(`Refusing reserved or invalid Marionette port ${marionettePort}; use an isolated QA port (e.g. 2829)`);
+  }
+  let screenshotPath = null;
+  if (argv[0] !== undefined && argv[0] !== '') {
+    if (typeof argv[0] !== 'string' || /[\u0000-\u001f\u007f]/.test(argv[0])) {
+      throw new Error('Invalid screenshot path');
+    }
+    try {
+      if (fs.lstatSync(argv[0]).isSymbolicLink()) {
+        throw new Error(`Refusing symlink screenshot path: ${argv[0]}`);
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    screenshotPath = argv[0];
+  }
+  return { mcpPackage, marionettePort: String(marionettePort), screenshotPath };
+}
 
+export function evaluateBrowserControlsCheck(check) {
+  const failures = [];
+  if (!check?.hasBrowserApi || !check?.hasControls) failures.push('browser runtime api');
+  if (check?.afterNav?.uri !== 'https://example.com/browser-control-b') failures.push('navigate state');
+  if (!check?.finalState?.uri || check?.sourceUri !== check.finalState.uri) failures.push('source ref follows current uri');
+  if (!check?.duplicateCreated || check?.duplicateUri !== 'https://example.com/browser-control-b') failures.push('duplicate card');
+  if (check?.reloadResult !== true || check?.stopResult !== true) failures.push('reload/stop command');
+  if (!check?.homeResult || check?.afterHome?.uri !== 'https://duckduckgo.com/') failures.push('home command');
+  if (check?.afterTypedEnter?.uri !== 'https://example.org/browser%20typed?x=1') failures.push('address bar enter normalization');
+  if (check?.enterDefaultPrevented !== true) failures.push('address bar enter default prevention');
+  if (!check?.afterTypedEnter?.uri || check.escapeValueBefore !== check.afterTypedEnter.uri || check.escapeValueAfter !== check.afterTypedEnter.uri) failures.push('address bar escape restore');
+  if (!check?.afterTypedEnter?.uri || check.emptyBlurValue !== check.afterTypedEnter.uri) failures.push('address bar empty blur restore');
+  if (check?.afterBack?.uri !== 'https://duckduckgo.com/' || check?.afterForward?.uri !== 'https://example.org/browser%20typed?x=1') failures.push('local back/forward history');
+  if (!Number.isSafeInteger(check?.finalState?.historyLength) || check.finalState.historyLength < 4 || check.finalState.historyIndex !== check.finalState.historyLength - 1) failures.push('history snapshot');
+  if (check?.homeUri !== 'https://example.org/browser%20typed?x=1') failures.push('final current uri');
+  if (!Array.isArray(check?.buttonTitles) || !check.buttonTitles.includes('홈') || !check.buttonTitles.includes('복제') || !check.buttonTitles.includes('더보기')) failures.push('toolbar controls');
+  if (!check?.pageTitle || !check?.pageStatus || !check?.securityText) failures.push('browser chrome status');
+  if (!check?.menuOpen || !Array.isArray(check?.menuLabels) || check.menuLabels.length < 5 || !check.menuLabels.includes('URL 복사')) failures.push('browser menu');
+  if (
+    !check?.deskWindowShell?.mounted
+    || check.deskWindowShell.kind !== 'browser'
+    || check.deskWindowShell.inputPolicy !== 'native-content'
+    || check.deskWindowShell.titlebarCount !== 1
+    || check.deskWindowShell.identityCount !== 1
+    || check.deskWindowShell.toolbarCount !== 1
+    || check.deskWindowShell.progressCount !== 1
+    || check.deskWindowShell.resizeHandleCount !== 8
+    || !check.deskWindowShell.minimizeDisabled
+    || !check.deskWindowShell.maximizeInteractive
+    || !Number.isFinite(check.deskWindowShell.titlebarHeight)
+    || Math.abs(check.deskWindowShell.titlebarHeight - 32) > 0.75
+  ) failures.push('Browser Desk Window Shell');
+  if (!check?.dirty) failures.push('agenda dirty');
+  return failures;
+}
+
+let proc = null;
 let nextId = 1;
+let privilegedContext = null;
 let stdoutBuffer = '';
 let stderrBuffer = '';
 const pending = new Map();
 
-proc.stdout.on('data', (chunk) => {
-  stdoutBuffer += chunk.toString();
-  let index;
-  while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
-    const line = stdoutBuffer.slice(0, index).trim();
-    stdoutBuffer = stdoutBuffer.slice(index + 1);
-    if (!line.startsWith('{')) continue;
-
-    const message = JSON.parse(line);
-    if (message.id && pending.has(message.id)) {
-      const { resolve, reject } = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) reject(new Error(JSON.stringify(message.error)));
-      else resolve(message.result);
-    }
-  }
-});
-
-proc.stderr.on('data', (chunk) => {
-  stderrBuffer += chunk.toString();
-});
-
-proc.on('exit', (code, signal) => {
-  for (const { reject } of pending.values()) {
-    reject(new Error(`MCP server exited code=${code} signal=${signal}`));
-  }
+function rejectAllPending(error) {
+  for (const { reject } of pending.values()) reject(error);
   pending.clear();
-});
+}
+
+function startMcp(config) {
+  proc = spawn('npx', [
+    '--no-install',
+    config.mcpPackage,
+    '--connectExisting',
+    '--marionettePort',
+    config.marionettePort,
+    '--enablePrivilegedContext',
+    '--enableScript',
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+  proc.stdout.on('data', (chunk) => {
+    stdoutBuffer += chunk.toString();
+    if (stdoutBuffer.length > MAX_MCP_BUFFER_BYTES) {
+      stdoutBuffer = '';
+      rejectAllPending(new Error('MCP stdout exceeded maximum buffer size'));
+      return;
+    }
+    let index;
+    while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
+      const line = stdoutBuffer.slice(0, index).trim();
+      stdoutBuffer = stdoutBuffer.slice(index + 1);
+      if (!line.startsWith('{')) continue;
+
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (message?.id && pending.has(message.id)) {
+        const { resolve, reject } = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
+      }
+    }
+  });
+
+  proc.stderr.on('data', (chunk) => {
+    stderrBuffer = (stderrBuffer + chunk.toString()).slice(-16000);
+  });
+
+  proc.on('error', (error) => rejectAllPending(error));
+  proc.stdin.on('error', (error) => rejectAllPending(error));
+  proc.on('exit', (code, signal) => {
+    rejectAllPending(new Error(`MCP server exited code=${code} signal=${signal}`));
+  });
+}
 
 function request(method, params = {}, timeoutMs = 45000) {
   const id = nextId++;
@@ -105,7 +181,7 @@ async function callTool(name, args = {}, timeoutMs = 45000) {
   // firefox-devtools-mcp >= 0.7: evaluate_privileged_script takes `function`
   // (callable string) instead of `expression`. Wrap legacy IIFE expressions.
   if (name === 'evaluate_privileged_script' && typeof toolArgs.expression === 'string') {
-    toolArgs = { function: `() => (\n${toolArgs.expression}\n)` };
+    toolArgs = { context: privilegedContext, function: `() => (\n${toolArgs.expression}\n)` };
   }
   return request('tools/call', { name, arguments: toolArgs }, timeoutMs);
 }
@@ -154,7 +230,8 @@ function remountExpression(styleId) {
   })()`;
 }
 
-async function main() {
+async function main(config) {
+  startMcp(config);
   await request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
@@ -166,7 +243,16 @@ async function main() {
   const contextText = resultText(contexts);
   const contextMatch = contextText.match(/\s([0-9a-f-]{36}): chrome:\/\/browser\/content\/browser\.xhtml/);
   if (!contextMatch) throw new Error(`Firefox chrome context not found.\n${contextText}`);
+  privilegedContext = contextMatch[1];
   await callTool('select_privileged_context', { contextId: contextMatch[1] });
+
+  parseToolJson(resultText(await callTool('evaluate_privileged_script', {
+    expression: `(() => {
+      const dir = Services.dirsvc.get('ProfD', Ci.nsIFile);
+      if (!dir.leafName.startsWith('egdesk-chat-test-')) throw new Error('Use a disposable egdesk-chat-test-* profile; this test remounts the UI and clears saved state.');
+      return { profile: dir.path };
+    })()`,
+  })));
 
   const remount = parseToolJson(resultText(await callTool('evaluate_privileged_script', {
     expression: remountExpression('egd-browser-controls-live-style'),
@@ -289,42 +375,18 @@ async function main() {
     })()`,
   }, 30000)));
 
-  const failures = [];
-  if (!check.hasBrowserApi || !check.hasControls) failures.push('browser runtime api');
-  if (check.afterNav?.uri !== 'https://example.com/browser-control-b') failures.push('navigate state');
-  if (check.sourceUri !== check.finalState?.uri) failures.push('source ref follows current uri');
-  if (!check.duplicateCreated || check.duplicateUri !== 'https://example.com/browser-control-b') failures.push('duplicate card');
-  if (check.reloadResult !== true || check.stopResult !== true) failures.push('reload/stop command');
-  if (!check.homeResult || check.afterHome?.uri !== 'https://duckduckgo.com/') failures.push('home command');
-  if (check.afterTypedEnter?.uri !== 'https://example.org/browser%20typed?x=1') failures.push('address bar enter normalization');
-  if (check.enterDefaultPrevented !== true) failures.push('address bar enter default prevention');
-  if (check.escapeValueBefore !== check.afterTypedEnter?.uri || check.escapeValueAfter !== check.afterTypedEnter?.uri) failures.push('address bar escape restore');
-  if (check.emptyBlurValue !== check.afterTypedEnter?.uri) failures.push('address bar empty blur restore');
-  if (check.afterBack?.uri !== 'https://duckduckgo.com/' || check.afterForward?.uri !== 'https://example.org/browser%20typed?x=1') failures.push('local back/forward history');
-  if ((check.finalState?.historyLength || 0) < 4 || check.finalState?.historyIndex !== check.finalState.historyLength - 1) failures.push('history snapshot');
-  if (check.homeUri !== 'https://example.org/browser%20typed?x=1') failures.push('final current uri');
-  if (!check.buttonTitles.includes('홈') || !check.buttonTitles.includes('복제') || !check.buttonTitles.includes('더보기')) failures.push('toolbar controls');
-  if (!check.pageTitle || !check.pageStatus || !check.securityText) failures.push('browser chrome status');
-  if (!check.menuOpen || check.menuLabels.length < 5 || !check.menuLabels.includes('URL 복사')) failures.push('browser menu');
-  if (
-    !check.deskWindowShell?.mounted
-    || check.deskWindowShell.kind !== 'browser'
-    || check.deskWindowShell.inputPolicy !== 'native-content'
-    || check.deskWindowShell.titlebarCount !== 1
-    || check.deskWindowShell.identityCount !== 1
-    || check.deskWindowShell.toolbarCount !== 1
-    || check.deskWindowShell.progressCount !== 1
-    || check.deskWindowShell.resizeHandleCount !== 8
-    || !check.deskWindowShell.minimizeDisabled
-    || !check.deskWindowShell.maximizeInteractive
-    || Math.abs(check.deskWindowShell.titlebarHeight - 32) > 0.75
-  ) failures.push('Browser Desk Window Shell');
-  if (!check.dirty) failures.push('agenda dirty');
+  const failures = evaluateBrowserControlsCheck(check);
   if (failures.length) {
     throw new Error(`Browser controls verification failed (${failures.join(', ')}): ${JSON.stringify(check, null, 2)}`);
   }
 
-  const screenshot = resultText(await callTool('screenshot_page', { saveTo: SCREENSHOT_PATH }, 30000));
+  let screenshotPath = config.screenshotPath;
+  if (!screenshotPath) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-browser-controls-'));
+    fs.chmodSync(dir, 0o700);
+    screenshotPath = path.join(dir, 'egdesk-browser-controls-verify.png');
+  }
+  const screenshot = resultText(await callTool('screenshot_page', { saveTo: screenshotPath }, 30000));
 
   const lifecycle = parseToolJson(resultText(await callTool('evaluate_privileged_script', {
     expression: `(async () => {
@@ -391,10 +453,16 @@ async function main() {
       return {
         before,
         resized,
-        resizedLarger: resized.width > before.width + 20 && resized.height > before.height + 15,
+        resizedLarger: Number.isFinite(before.width) && Number.isFinite(before.height)
+          && Number.isFinite(resized.width) && Number.isFinite(resized.height)
+          && resized.width > before.width + 20 && resized.height > before.height + 15,
         maximized,
         restoredAfterMaximize:
-          Math.abs(restored.width - resized.width) <= 1
+          Number.isFinite(restored.width) && Number.isFinite(resized.width)
+          && Number.isFinite(restored.height) && Number.isFinite(resized.height)
+          && Number.isFinite(restored.left) && Number.isFinite(resized.left)
+          && Number.isFinite(restored.top) && Number.isFinite(resized.top)
+          && Math.abs(restored.width - resized.width) <= 1
           && Math.abs(restored.height - resized.height) <= 1
           && Math.abs(restored.left - resized.left) <= 1
           && Math.abs(restored.top - resized.top) <= 1,
@@ -444,7 +512,7 @@ async function main() {
   console.log(JSON.stringify({
     ok: true,
     contextId: contextMatch[1],
-    screenshot: SCREENSHOT_PATH,
+    screenshot: screenshotPath,
     remount,
     check,
     lifecycle,
@@ -453,14 +521,22 @@ async function main() {
   }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  if (stderrBuffer.trim()) {
-    console.error('\n[MCP stderr]');
-    console.error(stderrBuffer.trim());
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const config = resolveBrowserControlsConfig(process.argv.slice(2), process.env);
+    await main(config);
+  } catch (error) {
+    console.error(error?.stack || error?.message || String(error));
+    if (stderrBuffer.trim()) {
+      console.error('\n[MCP stderr]');
+      console.error(stderrBuffer.trim());
+    }
+    process.exitCode = 1;
+  } finally {
+    try { proc?.stdin?.end(); } catch {}
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const timer = setTimeout(() => { try { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM'); } catch {} }, 500);
+      timer.unref?.();
+    }
   }
-  process.exitCode = 1;
-}).finally(() => {
-  proc.stdin.end();
-  setTimeout(() => proc.kill('SIGTERM'), 500);
-});
+}

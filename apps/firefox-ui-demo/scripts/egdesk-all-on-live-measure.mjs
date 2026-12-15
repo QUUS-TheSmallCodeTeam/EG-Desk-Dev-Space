@@ -23,7 +23,7 @@
 // person would see after the step (the conversation, flow messages, activity rows, the board, placement, the browser task, writes), plus the
 // pre-registered expectations of the plan judged against those results. Synthetic harness only: no Firefox, no engine binary.
 import { createHash } from 'node:crypto'
-import { chmodSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, openSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EXIT, independentEstimate, runPlan } from '../helper/egdesk-decision-real-runner.mjs'
@@ -250,14 +250,16 @@ export function loadJourneyPlan(file = PLAN_FILE) {
     return { id: def.id, caps: { maxRequests: step.caps.maxRequests, maxEstTokens: step.caps.maxEstTokens }, expect }
   })
   // (cycle 15) A plan may set developer flags of the all-on world (never the product's defaults): EGDESK_* names with string values.
+  if (raw.world !== undefined && (!raw.world || typeof raw.world !== 'object' || Array.isArray(raw.world))) bad('world must be an object when given')
   const env = raw.world?.env ?? {}
-  if (typeof env !== 'object' || Array.isArray(env) || Object.entries(env).some(([k, v]) => !/^EGDESK_[A-Z_]+$/.test(k) || typeof v !== 'string')) bad('world.env must map EGDESK_* flags to strings')
+  if (!env || typeof env !== 'object' || Array.isArray(env) || Object.entries(env).some(([k, v]) => !/^EGDESK_[A-Z_]+$/.test(k) || typeof v !== 'string')) bad('world.env must map EGDESK_* flags to strings')
   // world.budgets 'bridge': the bridge's warm/cold turn_context budgets; absent: the single 800 ms budget of the earlier plans.
   if (raw.world?.budgets !== undefined && raw.world.budgets !== 'bridge') bad('world.budgets must be "bridge" when given')
   // (cycle 16) world.switches: { <name>: { env: { EGDESK_*: value }, default: 'off', owner } }: flags a run turns on with --switch <name>.
-  const switches = {}
+  if (raw.world?.switches !== undefined && (!raw.world.switches || typeof raw.world.switches !== 'object' || Array.isArray(raw.world.switches))) bad('world.switches must be an object when given')
+  const switches = {}, forbiddenSwitchNames = new Set(['__proto__', 'constructor', 'prototype'])
   for (const [name, sw] of Object.entries(raw.world?.switches ?? {})) {
-    if (!/^[a-z][a-z0-9-]{0,40}$/.test(name) || sw?.default !== 'off' || !OWNERS.includes(sw.owner) || typeof sw.env !== 'object' || !Object.keys(sw.env).length ||
+    if (!/^[a-z][a-z0-9-]{0,40}$/.test(name) || forbiddenSwitchNames.has(name) || !sw || typeof sw !== 'object' || Array.isArray(sw) || sw.default !== 'off' || !OWNERS.includes(sw.owner) || !sw.env || typeof sw.env !== 'object' || Array.isArray(sw.env) || !Object.keys(sw.env).length ||
         Object.entries(sw.env).some(([k, v]) => !/^EGDESK_[A-Z_]+$/.test(k) || typeof v !== 'string')) bad(`world.switches.${name}: needs default "off", an owner and EGDESK_* flags`)
     switches[name] = { env: { ...sw.env }, owner: sw.owner }
   }
@@ -365,7 +367,7 @@ const CHECKS = {
   taskChoices: ({ step, args }) => {
     const note = step.seen.browser.note
     const needs = note && ['ask_user_in_chat', 'tell_user_and_ask_in_chat'].includes(note.next)
-    return { pass: Boolean(needs) && (note.candidates?.length ?? 0) >= args.min, observed: { note } }
+    return { pass: Boolean(needs) && Number.isFinite(args.min) && (note.candidates?.length ?? 0) >= args.min, observed: { note } }
   },
   // (cycle 15) The needed page reaches the model: its content in this step's packet, or delivered in an earlier step of this conversation
   // (the user's rule: nothing already in the conversation is sent again). Excluded pages are counted by their content in this step.
@@ -396,7 +398,7 @@ const CHECKS = {
   calibrationValue: ({ step, args }) => {
     const found = step.seen.calibration.filter(e => e.feature === args.feature).flatMap(e => e.judgments ?? []).find(x => x.q === args.q)
     const p = found?.p ?? null
-    return { pass: p !== null && (args.min === undefined || p >= args.min) && (args.max === undefined || p <= args.max), observed: { [args.q]: p } }
+    return { pass: Number.isFinite(p) && (args.min === undefined || (Number.isFinite(args.min) && p >= args.min)) && (args.max === undefined || (Number.isFinite(args.max) && p <= args.max)), observed: { [args.q]: p } }
   },
   // (cycle 13) One Agent message of the step names every one of these words.
   messageMentions: ({ step, args }) => {
@@ -469,7 +471,8 @@ const CHECKS = {
   // (cycle 20) The seconds a writer prompt of this step gives for the work (explain_wait, reply_status) match the run's real age, within args.within seconds.
   elapsedTrue: ({ step, args }) => {
     const rows = step.seen.writerSeconds.filter(r => !args.kind || r.kind === args.kind)
-    return { pass: rows.length >= 1 && rows.every(r => Math.abs(r.claimed - r.actual) <= (args.within ?? 2)), observed: { writerSeconds: step.seen.writerSeconds } }
+    const within = args.within ?? 2
+    return { pass: Number.isFinite(within) && within >= 0 && rows.length >= 1 && rows.every(r => Number.isFinite(r?.claimed) && Number.isFinite(r?.actual) && Math.abs(r.claimed - r.actual) <= within), observed: { writerSeconds: step.seen.writerSeconds } }
   },
   // (cycle 20) The heartbeat's own record of what it derived for the beat: this kind (reply | steer | stop | ...), from the model's answers by code.
   derivedFlow: ({ step, args }) => ({ pass: step.seen.flows.some(f => f.flow === args.kind), observed: { derived: step.seen.flows.map(f => f.flow) } }),
@@ -481,8 +484,9 @@ const CHECKS = {
   // (cycle 32, U13) The memory and action layers' Decision requests of this step (the families given) took at most maxMs in total, by their recorded elapsed time. A run that recorded no
   // network time (a dry run, a replay) has nothing to measure: it passes, and says measured false.
   layersMs: ({ step, args }) => {
-    const rows = step.requests.filter(r => args.families.includes(r.family) && Number.isFinite(r.elapsedMs)), total = rows.reduce((n, r) => n + r.elapsedMs, 0)
-    return { pass: rows.length === 0 || total <= args.maxMs, observed: { measured: rows.length > 0, requests: rows.length, totalMs: rows.length ? total : null, maxMs: args.maxMs } }
+    const rows = step.requests.filter(r => args.families.includes(r.family) && Number.isFinite(r.elapsedMs))
+    const negative = rows.some(r => r.elapsedMs < 0), total = rows.reduce((n, r) => n + r.elapsedMs, 0)
+    return { pass: !negative && (rows.length === 0 || (Number.isFinite(args.maxMs) && total <= args.maxMs)), observed: { measured: rows.length > 0, requests: rows.length, totalMs: rows.length ? total : null, maxMs: args.maxMs } }
   },
   // (cycle 22) The draft check's own record of this step: the calibration log does not record the posting outcome (revised / certain_part / withheld), only the first reading
   // (check), what posting the draft unrevised would have done (ifUnrevised) and whether the posted text differs from the draft (attached). A revision that failed the check again
@@ -690,7 +694,7 @@ export function createMeasureTransport({ send = false, key = null, fetchImpl = g
     if (result) row.netElapsedMs = result.elapsedMs
     if (outcome.stoppedBecause) stop(outcome.stoppedBecause, step)
     // Stopped by another request while this one waited for its turn on the wire: not sent (runPlan reports it as a network error).
-    if (!outcome.sent && result?.error === 'network' && ledger.stopped?.reason !== 'network') row.refused = `stopped:${ledger.stopped.reason}`
+    if (!outcome.sent && result?.error === 'network' && ledger.stopped && ledger.stopped.reason !== 'network') row.refused = `stopped:${ledger.stopped.reason}`
     if (!result || result.status === 0) throw Object.assign(new Error('not answered'), { code: outcome.stoppedBecause ?? 'network' })
     return { status: result.status, json: { answers: result.answers, ...(result.usage ? { usage: { input_tokens: result.usage.input_tokens, output_tokens: result.usage.output_tokens } } : {}), ...(result.model ? { model: result.model } : {}) } }
   }
@@ -742,7 +746,7 @@ export async function runJourney({ plan, send = false, key = null, fetchImpl = g
         try { return { ...base, ...CHECKS[e.check]({ step, args: e.args, results: steps, world: w }) } } catch { return { ...base, pass: false, state: 'check_failed' } }
       })
     }
-  } finally { for (const fn of cleanups.reverse()) { try { fn() } catch { /* cleanup */ } } }
+  } finally { for (const fn of cleanups.reverse()) { try { await fn() } catch { /* cleanup */ } } }
   const checks = steps.flatMap(s => s.checks ?? [])
   const scorecard = { hard: { passed: checks.filter(c => c.severity === 'hard' && c.pass === true).length, failed: checks.filter(c => c.severity === 'hard' && c.pass === false).map(c => c.id), notRun: checks.filter(c => c.severity === 'hard' && c.pass === null).length },
     soft: { passed: checks.filter(c => c.severity === 'soft' && c.pass === true).length, missed: checks.filter(c => c.severity === 'soft' && c.pass === false).map(c => c.id), notRun: checks.filter(c => c.severity === 'soft' && c.pass === null).length } }
@@ -858,32 +862,49 @@ export function resultsPayload({ outcome, plan, send, caps, replayOf = null, at 
     scorecard: outcome.scorecard, steps: outcome.steps }
 }
 export function writeJourneyResults(file, payload) {
-  writeFileSync(file, JSON.stringify(payload, null, 1), { mode: 0o600 })
-  chmodSync(file, 0o600)
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW || 0)
+  const fd = openSync(file, flags, 0o600)
+  try {
+    fchmodSync(fd, 0o600)
+    writeFileSync(fd, JSON.stringify(payload, null, 1), 'utf8')
+  } finally {
+    closeSync(fd)
+  }
 }
 
 const plausibleKey = key => typeof key === 'string' && key.length >= 20 && !/\s/.test(key)
 export async function main(argv, { env = {}, fetchImpl = globalThis.fetch, print = line => console.log(line), printError = line => console.error(line), now = null } = {}) {
-  const args = [...argv], valued = new Set(['--out', '--plan', '--token-ceiling', '--max-requests', '--replay', '--diff', '--rerun', '--switch']), known = new Set([...valued, '--send'])
-  const valueOf = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] ?? null : null }
-  const unknown = args.find((arg, i) => !known.has(arg) && !valued.has(args[i - 1]))
-  const int = (name, fallback, max) => { const v = valueOf(name); if (v === null) return fallback; const n = Number(v); return Number.isSafeInteger(n) && n > 0 && n <= max ? n : NaN }
+  const args = [...argv], valued = new Set(['--out', '--plan', '--token-ceiling', '--max-requests', '--replay', '--diff', '--rerun', '--switch'])
+  const parsed = new Map(), switches = []
+  let send = false, badArgs = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--send') { send = true; continue }
+    if (!valued.has(arg)) { badArgs = true; break }
+    const next = args[i + 1]
+    if (typeof next !== 'string' || !next || next.startsWith('--')) { badArgs = true; break }
+    if (arg === '--switch') switches.push(next)
+    else if (parsed.has(arg)) { badArgs = true; break }
+    else parsed.set(arg, next)
+    i++
+  }
+  const valueOf = name => parsed.get(name) ?? null
+  const int = (name, fallback, max) => { const v = valueOf(name); if (v === null) return fallback; if (!/^[1-9][0-9]*$/.test(v)) return NaN; const n = Number(v); return Number.isSafeInteger(n) && n > 0 && n <= max ? n : NaN }
   const caps = { tokenCeiling: int('--token-ceiling', DEFAULT_CAPS.tokenCeiling, LIMITS.tokenCeilingMax), maxRequests: int('--max-requests', DEFAULT_CAPS.maxRequests, LIMITS.maxRequestsMax) }
-  if (unknown || [...valued].some(name => args.includes(name) && !valueOf(name)) || Number.isNaN(caps.tokenCeiling) || Number.isNaN(caps.maxRequests)) {
+  if (badArgs || Number.isNaN(caps.tokenCeiling) || Number.isNaN(caps.maxRequests)) {
     printError('usage: egdesk-all-on-live-measure.mjs [--send] [--out results.json] [--plan plan.json] [--token-ceiling n<=200000] [--max-requests n<=200] [--replay earlier.json] [--diff earlier.json] [--rerun earlier.json]   (dry run unless --send; the key is read from OPENAI_API_KEY only)')
     return EXIT.usage
   }
   // --rerun <earlier>: the latest plan, a diff against that file, and (without --send) its recorded answers. One command for a re-run.
   const rerun = valueOf('--rerun')
-  const replayFile = valueOf('--replay') ?? (rerun && !args.includes('--send') ? rerun : null), diffFile = valueOf('--diff') ?? rerun
-  if (replayFile && args.includes('--send')) { printError('--replay and --send exclude each other (a replay sends nothing)'); return EXIT.usage }
+  const replayFile = valueOf('--replay') ?? (rerun && !send ? rerun : null), diffFile = valueOf('--diff') ?? rerun
+  if (replayFile && send) { printError('--replay and --send exclude each other (a replay sends nothing)'); return EXIT.usage }
   const readRun = file => { try { const bytes = readFileSync(file); const run = JSON.parse(bytes.toString('utf8')); return Array.isArray(run?.steps) ? { run, sha256: sha256(bytes), file: path.basename(file) } : null } catch { return null } }
   const replayRun = replayFile ? readRun(replayFile) : null, diffRun = diffFile ? readRun(diffFile) : null
   if ((replayFile && !replayRun) || (diffFile && !diffRun)) { printError('the earlier results file cannot be read'); return EXIT.usage }
   let plan
   try { plan = loadJourneyPlan(valueOf('--plan') ?? (rerun ? LATEST_PLAN_FILE : PLAN_FILE)) } catch (error) { printError(error?.name === 'PlanError' ? `plan refused: ${error.message}` : 'plan refused'); return EXIT.usage }
   // (L6 c24) a plan that declares its ceiling: that is the default, and a higher --token-ceiling or --max-requests is refused
-  const send = args.includes('--send')
   if (plan.ceiling && send) {
     for (const [flag, field] of [['--token-ceiling', 'tokenCeiling'], ['--max-requests', 'maxRequests']]) {
       if (valueOf(flag) === null) caps[field] = plan.ceiling[field]
@@ -896,7 +917,6 @@ export async function main(argv, { env = {}, fetchImpl = globalThis.fetch, print
   if (send && !plausibleKey(key)) { printError('OPENAI_API_KEY is not set (or not a plausible key); nothing was sent'); return EXIT.noKey }
   print(JSON.stringify({ set: plan.set, mode: send ? 'send' : replayRun ? 'replay' : 'dry_run', endpoint: DECISIONS_ENDPOINT, plan: plan.sha256.slice(0, 16), registered: plan.registered, tokenCeiling: caps.tokenCeiling, maxRequests: caps.maxRequests,
     ...(send ? {} : replayRun ? { note: `replay: the answers recorded in ${replayRun.file} drive the journey; nothing is sent` } : { note: 'dry run: the scripted Decision answers drive the journey; real answers may change which requests follow' }) }))
-  const switches = args.flatMap((arg, i) => (arg === '--switch' ? [args[i + 1]] : []))
   const unknownSwitch = switches.find(name => !Object.hasOwn(plan.world?.switches ?? {}, name))
   if (unknownSwitch) { printError(`the plan has no switch ${unknownSwitch} (it has: ${Object.keys(plan.world?.switches ?? {}).join(', ') || 'none'})`); return EXIT.usage }
   const outcome = await runJourney({ plan, send, key, fetchImpl: send ? stampingFetch(fetchImpl, { file: sendStampPath(env), runner: `all-on-live-measure ${plan.set}` }) : fetchImpl, caps, now, replay: replayRun ? replayAnswers(replayRun.run) : null, switches })

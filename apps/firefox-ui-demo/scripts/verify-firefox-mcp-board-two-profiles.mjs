@@ -20,6 +20,29 @@ import {createDecisionBudget} from '../helper/egdesk-decision-client.mjs';
 import {loadTeamApps} from '../helper/egdesk-joint-miniapp-runner.mjs';
 import { startJointServer } from '../helper/egdesk-joint-board-server.mjs';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+export function writePrivateNoFollow(file, content) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(file, flags, 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, content);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+export async function cleanupOwnedProcesses(owned, { waitMs = 4000, killWaitMs = 1000 } = {}) {
+  for (const p of [...owned].reverse()) {
+    try { await p.h?.close(); } catch {}
+    if (p.child && p.child.exitCode === null && p.child.signalCode === null) {
+      try { p.child.kill('SIGTERM'); } catch {}
+      await Promise.race([p.exited?.catch?.(() => {}) ?? Promise.resolve(), wait(waitMs)]);
+      if (p.child.exitCode === null && p.child.signalCode === null) {
+        try { p.child.kill('SIGKILL'); } catch {}
+        await Promise.race([p.exited?.catch?.(() => {}) ?? Promise.resolve(), wait(killWaitMs)]);
+      }
+    }
+  }
+}
 const bounded = async (fn, goal, label, ms = 18000) => {
   const until = Date.now() + ms;
   let last;
@@ -87,7 +110,10 @@ export async function verify({ executable, loaderSource, evidence }) {
     console.log('ok:', s);
   };
   let providerCalls = 0,fixtureDecisions=0,decisionHandler,fixtureMode='on';
+  const stubErrors = [];
   const qa = fs.mkdtempSync(path.join(os.tmpdir(), 'joint-board-proof-'));
+  fs.chmodSync(qa, 0o700);
+  const ownEvidence = !evidence;
   evidence = evidence || qa;
   fs.mkdirSync(evidence, { recursive: true });
   async function boot(index) {
@@ -107,23 +133,31 @@ export async function verify({ executable, loaderSource, evidence }) {
       MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1',
       ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
     };
-    const child = spawn(
-      executable,
-      [
-        '-profile',
-        p.profile,
-        '--no-remote',
-        '--purgecaches',
-        '--marionette',
-        '--remote-debugging-port',
-        String(p.remote),
-        '--remote-allow-hosts',
-        'localhost',
-        'about:blank',
-      ],
-      { env, stdio: ['ignore', 'ignore', fs.openSync(path.join(qa, 'firefox-' + index + '.log'), 'a', 0o600)] },
-    );
-    const proc = { child, h: null, exited: once(child, 'exit') };
+    const logFd = fs.openSync(path.join(qa, 'firefox-' + index + '.log'), 'a', 0o600);
+    let child;
+    try {
+      child = spawn(
+        executable,
+        [
+          '-profile',
+          p.profile,
+          '--no-remote',
+          '--purgecaches',
+          '--marionette',
+          '--remote-debugging-port',
+          String(p.remote),
+          '--remote-allow-hosts',
+          'localhost',
+          'about:blank',
+        ],
+        { env, stdio: ['ignore', 'ignore', logFd] },
+      );
+    } finally {
+      fs.closeSync(logFd);
+    }
+    const exited = once(child, 'exit');
+    exited.catch(() => {});
+    const proc = { child, h: null, exited };
     owned.push(proc);
     await bounded(
       async () => {
@@ -203,10 +237,11 @@ export async function verify({ executable, loaderSource, evidence }) {
         await h.clickPoint({x:proof.x,y:proof.y});
       } finally {
         proof.trusted = await evaluate(() => {
-          const {observe,trusted} = window.__egdeskBoardProofPointer;
-          window.removeEventListener('click',observe,true);
+          const state = window.__egdeskBoardProofPointer;
+          if (!state) return false;
+          window.removeEventListener('click', state.observe, true);
           delete window.__egdeskBoardProofPointer;
-          return trusted;
+          return state.trusted;
         });
       }
       assert.equal(proof.trusted,true,JSON.stringify(proof));
@@ -293,16 +328,24 @@ export async function verify({ executable, loaderSource, evidence }) {
   }
   try {
     stub = http.createServer(async (req, res) => {
-      if(req.method==='GET'&&req.url==='/decision/status'){res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({configured:true,mode:fixtureMode,model:'gpt-6-luna',savedAt:1}));return;}
-      if(req.url.startsWith('/decision/board-presentation/'))res.once('finish',()=>console.log('fixture transport:',req.url,res.statusCode));
-      if(decisionHandler&&await decisionHandler(req,res,new URL(req.url,'http://127.0.0.1')))return;
-      if (req.method === 'POST' && /\/(chat\/send|chat\/board\/send|decisions|responses)(?:\?|$)/.test(req.url))
-        providerCalls++;
-      res.writeHead(503, { 'content-type': 'application/json' });
-      res.end('{"available":false}');
+      try {
+        if(req.method==='GET'&&req.url==='/decision/status'){res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({configured:true,mode:fixtureMode,model:'gpt-6-luna',savedAt:1}));return;}
+        if(req.url.startsWith('/decision/board-presentation/'))res.once('finish',()=>console.log('fixture transport:',req.url,res.statusCode));
+        if(decisionHandler&&await decisionHandler(req,res,new URL(req.url,'http://127.0.0.1')))return;
+        if (req.method === 'POST' && /\/(chat\/send|chat\/board\/send|decisions|responses)(?:\?|$)/.test(req.url))
+          providerCalls++;
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end('{"available":false}');
+      } catch (err) {
+        stubErrors.push(err);
+        if (!res.headersSent) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: String(err?.message || err) }));
+        }
+      }
     });
     const bridgePort = await listen(stub);
-    decisionHandler=createBoardPresentationHttpHandler({port:bridgePort,credentials:{getApiKey:()=> 'synthetic-not-a-provider-key',savedAt:()=>1},getMode:()=>fixtureMode,budget:createDecisionBudget({monthlyInputTokenCap:200}),fetchImpl:async(_neverNetwork,init)=>{fixtureDecisions++;const packet=JSON.parse(init.body);assert.ok(![taskTitle,boardTitle,privateTitle,'receiver','partner','sender','jb1.'].some(s=>init.body.includes(s)));assert.equal(packet.questions[0].name,'board_view');const choices=packet.questions[0].choices.map(x=>typeof x==='string'?x:x.value);const image=packet.input[0].content.find(x=>x.type==='input_image');assert.equal(image?.detail,'low');assert.ok(image.image_url.startsWith('data:image/png;base64,'));const content=packet.input[0].content.find(x=>x.type==='input_json').data;assert.ok(content.selected.every(x=>x.scene?.target));assert.ok(content.composition||content.visualComposition||JSON.stringify(content).includes('readability'));fs.writeFileSync(path.join(evidence,'joint-decision-input.png'),Buffer.from(image.image_url.split(',')[1],'base64'));const pick=choices.find(x=>x.includes('인계 보기'))||choices.find(x=>x.includes('작업과 참고'))||choices.find(x=>x.includes('전체 정돈'))||choices.find(x=>x.includes('나란히'))||choices.find(x=>x.includes('전체 보기'))||choices[0];return Response.json({answers:[{type:'choice',name:'board_view',choice:pick,confidence:.96,probabilities:[{value:pick,probability:.96},{value:choices.find(x=>x!==pick),probability:.04}]}],usage:{input_tokens:10}});}});
+    decisionHandler=createBoardPresentationHttpHandler({port:bridgePort,credentials:{getApiKey:()=> 'synthetic-not-a-provider-key',savedAt:()=>1},getMode:()=>fixtureMode,budget:createDecisionBudget({monthlyInputTokenCap:200}),fetchImpl:async(_neverNetwork,init)=>{fixtureDecisions++;const packet=JSON.parse(init.body);assert.ok(![taskTitle,boardTitle,privateTitle,'receiver','partner','sender','jb1.'].some(s=>init.body.includes(s)));assert.equal(packet.questions[0].name,'board_view');const choices=packet.questions[0].choices.map(x=>typeof x==='string'?x:x.value);const image=packet.input[0].content.find(x=>x.type==='input_image');assert.equal(image?.detail,'low');assert.ok(image.image_url.startsWith('data:image/png;base64,'));const content=packet.input[0].content.find(x=>x.type==='input_json').data;assert.ok(content.selected.every(x=>x.scene?.target));assert.ok(content.composition||content.visualComposition||JSON.stringify(content).includes('readability'));writePrivateNoFollow(path.join(evidence,'joint-decision-input.png'),Buffer.from(image.image_url.split(',')[1],'base64'));const pick=choices.find(x=>x.includes('인계 보기'))||choices.find(x=>x.includes('작업과 참고'))||choices.find(x=>x.includes('전체 정돈'))||choices.find(x=>x.includes('나란히'))||choices.find(x=>x.includes('전체 보기'))||choices[0];return Response.json({answers:[{type:'choice',name:'board_view',choice:pick,confidence:.96,probabilities:[{value:pick,probability:.96},{value:choices.find(x=>x!==pick),probability:.04}]}],usage:{input_tokens:10}});}});
     const fixtureEnv = {
       EGDESK_QA_FIXTURE_TRANSPORT: '1',
       EGDESK_QA_FIXTURE_PORT: String(bridgePort),
@@ -322,7 +365,7 @@ export async function verify({ executable, loaderSource, evidence }) {
       prepareQaFirefox(p.profile, { mode: 'automation', marionette: m, remote: r, env: fixtureEnv });
       profiles.push({ profile: p.profile, env: fixtureEnv, marionette: m, remote: r });
     }
-    const appDescriptor=path.join(qa,'apps-private','runner.json');const appWorker=spawn(process.execPath,[fileURLToPath(new URL('./start-verified-team-apps.mjs',import.meta.url)),appDescriptor],{env:{PATH:path.dirname(process.execPath),HOME:qa},stdio:['ignore','ignore','inherit']});const appRun={child:appWorker,h:null,exited:once(appWorker,'exit')};owned.push(appRun);await bounded(()=>Promise.resolve(fs.existsSync(appDescriptor)),Boolean,'operator started local team runner');const teamApps=loadTeamApps(appDescriptor);assert.equal(await teamApps.verify(),true);
+    const appDescriptor=path.join(qa,'apps-private','runner.json');const appWorker=spawn(process.execPath,[fileURLToPath(new URL('./start-verified-team-apps.mjs',import.meta.url)),appDescriptor],{env:{PATH:path.dirname(process.execPath),HOME:qa},stdio:['ignore','ignore','inherit']});const appExited=once(appWorker,'exit');appExited.catch(()=>{});const appRun={child:appWorker,h:null,exited:appExited};owned.push(appRun);await bounded(()=>{if(appWorker.exitCode!==null||appWorker.signalCode!==null)throw Error('local team runner exited early');return Promise.resolve(fs.existsSync(appDescriptor));},Boolean,'operator started local team runner');const teamApps=loadTeamApps(appDescriptor);assert.equal(await teamApps.verify(),true);
     store = createJointStore(path.join(qa, 'service.sqlite'),{teamApps});
     const keys = {
       a: store.issueAccount('sender', '서윤'),
@@ -505,6 +548,7 @@ export async function verify({ executable, loaderSource, evidence }) {
     mark('third human receives only one card, no Board, geometry or roster; zero provider requests');
     await b.shut();
     await a.shut();
+    assert.equal(stubErrors.length, 0, stubErrors[0]?.message || 'fixture stub handler error');
     const info = {
       checks,
       profileCount: 2,
@@ -512,23 +556,22 @@ export async function verify({ executable, loaderSource, evidence }) {
       providerCalls,fixtureDecisions,
       evidence: ['joint-owner.png', 'joint-recipient.png'],
     };
-    fs.writeFileSync(path.join(evidence, 'verification.json'), JSON.stringify(info, null, 2));
+    writePrivateNoFollow(path.join(evidence, 'verification.json'), JSON.stringify(info, null, 2));
     return info;
   } finally {
-    decisionHandler?.invalidate();
-    for (const p of owned.reverse()) {
-      await p.h?.close().catch(() => {});
-      if (p.child.exitCode === null && p.child.signalCode === null) {
-        p.child.kill('SIGTERM');
-        await Promise.race([p.exited.catch(() => {}), wait(4000)]);
-      }
-    }
+    try { decisionHandler?.invalidate(); } catch {}
+    await cleanupOwnedProcesses(owned);
     for (const server of [service, stub])
       if (server) {
-        server.closeAllConnections();
-        await new Promise((r) => server.close(r));
+        try {
+          server.closeAllConnections?.();
+          await new Promise((r) => server.close(r));
+        } catch {}
       }
-    store?.close();
+    try { store?.close(); } catch {}
+    if (!ownEvidence) {
+      try { fs.rmSync(qa, { recursive: true, force: true }); } catch {}
+    }
   }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -21,9 +21,10 @@ export function firstCodexAuthOptions(argv, env = process.env, now = Date.now())
   const validPort = value => typeof value === 'string' && /^[1-9][0-9]{0,4}$/.test(value)
     && Number(value) >= 1024 && Number(value) <= 65535;
   assert.ok(validPort(marionetteText) && validPort(remoteText), 'Explicit valid QA automation ports are required');
+  const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
   const marionettePort = Number(marionetteText), remoteAgentPort = Number(remoteText);
-  assert.ok(marionettePort !== remoteAgentPort && ![39218, 39219].includes(marionettePort)
-    && ![39218, 39219].includes(remoteAgentPort), 'Automation ports must be distinct from each other and the personal bridge');
+  assert.ok(marionettePort !== remoteAgentPort && !RESERVED_LIVE_PORTS.has(marionettePort)
+    && !RESERVED_LIVE_PORTS.has(remoteAgentPort), 'Automation ports must be distinct from each other and reserved live Firefox/bridge ports');
   assert.ok(profile && path.isAbsolute(profile) && path.resolve(profile) === profile, 'An explicit canonical QA profile path is required');
   assert.ok(evidenceRoot && path.isAbsolute(evidenceRoot) && path.resolve(evidenceRoot) === evidenceRoot, 'An explicit canonical evidence root is required');
   assert.equal(env.EGDESK_QA_FIXTURE_TRANSPORT, '1');
@@ -41,7 +42,7 @@ export function firstCodexAuthOptions(argv, env = process.env, now = Date.now())
     }
   }
   const bridge = qaBridgeConfig(env);
-  assert.ok(![marionettePort, remoteAgentPort, 39218, 39219].includes(bridge.port), 'Fixture must use its own port');
+  assert.ok(!RESERVED_LIVE_PORTS.has(bridge.port) && bridge.port !== marionettePort && bridge.port !== remoteAgentPort, 'Fixture must use its own port');
   assert.match(utc || '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/, 'A UTC deadline is required');
   const deadlineMs = Date.parse(utc);
   assert.ok(Number.isFinite(deadlineMs) && deadlineMs - now >= 240_000 && deadlineMs - now <= 15 * 60_000,
@@ -92,7 +93,7 @@ export function assertFirstCodexSend(peer, before, options) {
   assert.equal(peer.observed.sends.length, 1);
   const send = peer.observed.sends[0];
   assert.equal(send.message, before.draft); assert.equal(send.clientThreadId, before.wireClientThreadId);
-  assert.equal(send.profileEnabled, false); assert.ok(!send.engineId || send.engineId === 'codex');
+  assert.equal(send.profileEnabled, false); assert.ok(send.engineId == null || send.engineId === 'codex');
   assert.equal(send.scenario, 'TEXT_ONLY');
   for (const field of ['agentProfile', 'systemPrompt', 'toolMode']) assert.equal(Object.hasOwn(send, field), false, field);
   assert.equal(peer.runs.length, 1); assert.equal(peer.runs[0].runId, send.runId);
@@ -141,7 +142,7 @@ async function observeTarget(harness, selector, chrome) {
     let visible = !!node?.isConnected, clipped = false, hitCount = 0;
     for (let current = node; current && r; current = current.parentElement) {
       const style = getComputedStyle(current), box = current.getBoundingClientRect();
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) visible = false;
+      if (current.hidden || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) visible = false;
       if (current !== node && ((/(auto|scroll|hidden|clip)/.test(style.overflowX) && (r.left < box.left || r.right > box.right))
         || (/(auto|scroll|hidden|clip)/.test(style.overflowY) && (r.top < box.top || r.bottom > box.bottom)))) clipped = true;
     }
