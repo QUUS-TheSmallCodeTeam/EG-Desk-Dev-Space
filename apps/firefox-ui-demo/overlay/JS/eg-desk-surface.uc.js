@@ -35885,6 +35885,11 @@
 
     const connect = () => {
       if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (disposed || source)) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (disposed) return;
+      if (source) {
+        try { source.close(); } catch {}
+        source = null;
+      }
       try {
         source = new EventSource('http://127.0.0.1:39217/events');
       } catch (error) {
@@ -35892,6 +35897,7 @@
         scheduleReconnect();
         return;
       }
+      const currentSource = source;
 
       const GESTURE_STATUS_COPY = Object.freeze({
         ready: '입력 보조: 켜짐',
@@ -35899,16 +35905,23 @@
         active: (ms) => `입력 보조: 동작 중 (${ms}ms)`,
       });
 
-      source.addEventListener('ready', () => {
+      currentSource.addEventListener('ready', () => {
+        if (disposed || source !== currentSource) return;
         if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { consecutiveFailures = 0; dormant = false; unbindWakeListeners(); } // EGDESK_IDLE_QUIET_POLLING (default on)
         updateStatus(lastLatency == null ? GESTURE_STATUS_COPY.ready : GESTURE_STATUS_COPY.latency(lastLatency), 'on');
       });
 
-      source.addEventListener('gesture', (event) => {
+      currentSource.addEventListener('gesture', (event) => {
+        if (disposed || source !== currentSource) return;
         try {
           const payload = JSON.parse(event.data);
-          lastLatency = Math.max(0, Date.now() - payload.tsMs);
-          updateStatus(GESTURE_STATUS_COPY.active(lastLatency), 'on');
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+          if (typeof payload.tsMs === 'number' && Number.isFinite(payload.tsMs)) {
+            lastLatency = Math.max(0, Date.now() - payload.tsMs);
+            updateStatus(GESTURE_STATUS_COPY.active(lastLatency), 'on');
+          } else {
+            updateStatus(lastLatency == null ? GESTURE_STATUS_COPY.ready : GESTURE_STATUS_COPY.latency(lastLatency), 'on');
+          }
           if (typeof state.nativeGestureHook === 'function') {
             state.nativeGestureHook(payload);
           }
@@ -35917,8 +35930,9 @@
         }
       });
 
-      source.onerror = () => {
-        try { source?.close(); } catch {}
+      currentSource.onerror = () => {
+        if (disposed || source !== currentSource) return;
+        try { currentSource.close(); } catch {}
         source = null;
         scheduleReconnect();
       };
@@ -36037,6 +36051,9 @@
     let streamReady = false;
     let source = null;
     let reconnectTimer = null;
+    let bridgeDisposed = false;
+    let connectSeq = 0;
+    let activeConnectToken = null;
     let browserTransportId = null;
     let browserTransportSource = null;
     let detachBrowserToolTransport = null;
@@ -36148,8 +36165,11 @@
     }
 
     function syncProtocolRun(run, { liveEvent = true } = {}) {
-      if (!run) return;
-      const threadId = run.localThreadId || state.codex.threads.find(thread => ChatState.clientThreadBinding(thread) === run.clientThreadId || thread.conversationId === run.conversationId)?.id;
+      if (!run || typeof run !== 'object') return;
+      const threadId = run.localThreadId || state.codex.threads.find(thread =>
+        (run.clientThreadId && ChatState.clientThreadBinding(thread) === run.clientThreadId)
+        || (run.conversationId && thread.conversationId === run.conversationId)
+      )?.id;
       if (!threadId || !getCodexThreadById(state.codex, threadId)) return;
       const previous = getCodexThreadById(state.codex, threadId);
       if (ChatState.nativeBindingHeld(previous)) return;
@@ -36168,7 +36188,7 @@
           liveEvent && message.runId === run.runId && message.conversationId === run.conversationId
             ? { ...message, liveRevision, localHistory: false } : message),
       }));
-      for (const message of run.messages) bindMessageToThread(message.id, threadId);
+      for (const message of Array.isArray(run.messages) ? run.messages : []) if (message?.id) bindMessageToThread(message.id, threadId);
       if (thread && run.authorName) markUserMessagesReadBy(threadId, run.authorName);
       attachMemoRepliesFromRun(run);   // CNV-06: a memo question's answer joins its memo (D-K5)
     }
@@ -36879,8 +36899,27 @@
     let procedureUiState = null; // Round g (L61): the open procedure panel (list, editor, run), or null
     let procedureToken = 0;
     const fetchJson = async (path, options = {}) => {
-      if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Invalid bridge path');
-      const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), {
+      if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(path)) {
+        throw new Error('Invalid bridge path');
+      }
+      const rawPathname = path.split(/[?#]/, 1)[0];
+      if (rawPathname.split('/').some(seg => {
+        if (seg === '.' || seg === '..') return true;
+        try { const dec = decodeURIComponent(seg); return dec === '.' || dec === '..' || dec.includes('/') || dec.includes('\\'); }
+        catch { return true; }
+      })) {
+        throw new Error('Invalid bridge path');
+      }
+      const targetUrl = bridgeUrl(`http://127.0.0.1:39218${path}`);
+      if (typeof URL === 'function') {
+        const parsed = new URL(targetUrl);
+        if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || parsed.username || parsed.password) {
+          throw new Error('Invalid bridge path');
+        }
+      } else if (!/^http:\/\/127\.0\.0\.1(?::\d+)?\//.test(targetUrl)) {
+        throw new Error('Invalid bridge path');
+      }
+      const response = await fetch(targetUrl, {
         ...options,
         headers: {
           'Content-Type': 'application/json',
@@ -37503,12 +37542,12 @@
     }
 
     const scheduleReconnect = () => {
-      if (reconnectTimer) return;
+      if (bridgeDisposed || reconnectTimer) return;
       const failures = state.codex.bridgeFailures || 0;
       const delay = failures <= 1 ? 1200 : Math.min(8000, 1200 * Math.pow(2, Math.min(3, failures - 1)));
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
-        connect();
+        if (!bridgeDisposed) void connect();
       }, delay);
     };
 
@@ -37640,7 +37679,8 @@
     };
 
     const handleEvent = (event) => {
-      if (event?.type?.startsWith('assistant-')) return;
+      if (!event || typeof event !== 'object' || typeof event.type !== 'string') return;
+      if (event.type.startsWith('assistant-')) return;
       // A disabled view must not render or renew a lease. Once visible again,
       // reconcile only rows confirmed finished while it was hidden.
       if (hiddenBrowserStops && state.codex.browserStepsUi === true) {
@@ -37767,7 +37807,7 @@
             provider: event.provider || state.codex.provider,
             protocolVersion: Number(event.v || state.codex.protocolVersion || 0),
             authStatus: status,
-            isStartingLogin: Boolean(status.loginInProgress),
+            isStartingLogin: Boolean(status?.loginInProgress),
           });
           return;
         }
@@ -37871,6 +37911,7 @@
           return;
         }
         case 'auth-status':
+          if (!event.status || typeof event.status !== 'object') return;
           if (
             event.status?.loginInProgress &&
             buildCodexVerificationUrl(event.status) &&
@@ -37878,18 +37919,18 @@
           ) {
             ensureCodexAuthBrowserCard(buildCodexVerificationUrl(event.status), event.status.authSessionId);
           }
-          update({ authStatus: event.status, isStartingLogin: Boolean(event.status.loginInProgress) });
+          update({ authStatus: event.status, isStartingLogin: Boolean(event.status?.loginInProgress) });
           return;
         case 'login-started':
           update({ isStartingLogin: true, loginLog: '', error: null });
           return;
         case 'login-output':
-          update({ loginLog: `${state.codex.loginLog}${event.chunk}` });
+          update({ loginLog: `${state.codex.loginLog || ''}${event.chunk ?? ''}` });
           return;
         case 'login-finished':
           update({
-            isStartingLogin: Boolean(event.status.loginInProgress),
-            authStatus: event.status,
+            isStartingLogin: Boolean(event.status?.loginInProgress),
+            authStatus: event.status || state.codex.authStatus,
             error: event.success ? null : 'Codex 로그인이 완료되지 않았습니다. 아래 인증 로그를 확인해 주세요.',
           });
           return;
@@ -37942,9 +37983,22 @@
       streamReady = false;
       // RT-07: a new connection confirms the Desk store again before saving there.
       deskStoreSync().markOffline();
+      let attemptSeq = 0;
+      const attemptCurrent = () => !bridgeDisposed && attemptSeq === connectSeq && epochScope.valid(token);
       try {
+      if (bridgeDisposed) return;
+      if (reconnectTimer) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      attemptSeq = ++connectSeq;
+      if (activeConnectToken && activeConnectToken !== token) {
+        try { activeConnectToken.controller?.abort?.(); } catch {}
+      }
+      activeConnectToken = token;
       try {
         const bridgeState = await fetchJson('/v1/state', { signal: token.signal, headers: await bridgeStateHeaders() });
+        if (bridgeDisposed || attemptSeq !== connectSeq) return;
         if (!epochScope.valid(token)) return;
         engineStatus.cancel();
         const status = bridgeState?.auth || state.codex.authStatus;
@@ -37960,7 +38014,7 @@
           provider: bridgeState?.provider || state.codex.provider,
           protocolVersion: Number(bridgeState?.protocolVersion || 0),
           authStatus: status,
-          isStartingLogin: Boolean(status.loginInProgress),
+          isStartingLogin: Boolean(status?.loginInProgress),
           connected: true,
           error: null,
           ...bridgeConnectionFields(bridgeState),
@@ -38050,17 +38104,17 @@
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
       } catch (error) {
-        if (!epochScope.valid(token)) return;
+        if (!attemptCurrent()) return;
         try {
           const status = await fetchJson('/auth/status', { signal: token.signal });
-          if (!epochScope.valid(token)) return;
-          update({ authStatus: status, isStartingLogin: Boolean(status.loginInProgress), connected: true, error: null,
+          if (!attemptCurrent()) return;
+          update({ authStatus: status, isStartingLogin: Boolean(status?.loginInProgress), connected: true, error: null,
             ...bridgeConnectionFields(null), ...bridgeSessionFields(null), ...bridgeNativeContextField(null) });
           // An older bridge without /v1/state: preferences only, as before.
           portableBridgeObserved(null);
           void deskStoreBridgeObserved(null);
         } catch (fallbackError) {
-          if (!epochScope.valid(token)) return;
+          if (!attemptCurrent()) return;
           // The screen says '다시 연결 중…' by state; the raw message is kept
           // for the folded '자세히' only.
           update({
@@ -38073,10 +38127,11 @@
         }
       }
 
-      if (!epochScope.valid(token)) return;
+      if (!attemptCurrent()) return;
       if (state.codex.connected) void loadProfileCatalog();
       const streamEpoch = epochScope.current();
       if (source) {
+        clearBrowserToolTransport({ revoke: true });
         try { source.close(); } catch {}
         source = null;
       }
@@ -38181,7 +38236,7 @@
         try { if (screenRecorder?.active?.()) void Promise.resolve(screenRecorder.stop('bridge-lost')).catch(() => {}); } catch {} // 임시 이름 (H0CWINFIX): 'bridge-lost'; round 20261215 H0CWINFIX: a window-source recording in this window ends with the lost bridge and closes its own file, so the stopped record button matches what records
         scheduleReconnect();
       };
-      } finally { epochScope.finish(token); }
+      } finally { if (activeConnectToken === token) activeConnectToken = null; epochScope.finish(token); }
     };
 
     const clearMemoManualSendNotice = (threadId, kind = 'memo') => {
@@ -38214,6 +38269,37 @@
       }, 7000);
       emit();
     };
+
+    const disposeCodexBridge = () => {
+      if (bridgeDisposed) return;
+      bridgeDisposed = true;
+      connectSeq++;
+      if (reconnectTimer) { window.clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (localRetryTimer) { window.clearTimeout(localRetryTimer); localRetryTimer = null; }
+      forgetContextSuggestions();
+      try { engineStatus.cancel(); } catch {}
+      if (activeConnectToken) {
+        try { activeConnectToken.controller?.abort?.(); } catch {}
+        activeConnectToken = null;
+      }
+      clearBrowserToolTransport({ revoke: true });
+      streamReady = false;
+      try { source?.close(); } catch {}
+      source = null;
+      if (typeof memoManualSendNotices !== 'undefined' && memoManualSendNotices) {
+        for (const notice of memoManualSendNotices.values()) {
+          try { window.clearTimeout(notice.timer); notice.scope?.finish?.(); notice.watch?.release?.(); } catch {}
+        }
+        memoManualSendNotices.clear();
+      }
+      if (typeof chatEditedDraftNotices !== 'undefined' && chatEditedDraftNotices) {
+        for (const notice of chatEditedDraftNotices.values()) {
+          try { window.clearTimeout(notice.timer); notice.scope?.finish?.(); notice.watch?.release?.(); } catch {}
+        }
+        chatEditedDraftNotices.clear();
+      }
+    };
+    window.addEventListener?.('unload', disposeCodexBridge, { once: true });
 
     connect();
 
@@ -45022,6 +45108,7 @@
 
   function handleVisualBriefBridgeEvent(event) {
     if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated' && event.type !== 'brief.note.updated' && event.type !== 'brief.approval.updated')) return false;
+    if (typeof event !== 'object') return false;
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
     const host = deskVisualBriefHost();
     if (!host) return false;
@@ -45046,27 +45133,42 @@
   function sanitizeInspectText(raw, { kind = null } = {}) {
     let s = typeof raw === 'string' ? raw : '';
     if (!s) return '';
-    try {
-      if (kind === 'file' && typeof TextSanitizer?.sanitizeChatDropFileLabel === 'function') {
+    if (kind === 'file' && typeof TextSanitizer?.sanitizeChatDropFileLabel === 'function') {
+      try {
         const lbl = TextSanitizer.sanitizeChatDropFileLabel(s);
         if (typeof lbl === 'string' && lbl) s = lbl;
-      }
-      if (typeof TextSanitizer?.sanitizeChatDropText === 'function') {
+      } catch {}
+    }
+    if (typeof TextSanitizer?.sanitizeChatDropText === 'function') {
+      try {
         const cleaned = TextSanitizer.sanitizeChatDropText(s, 160);
         if (typeof cleaned === 'string') s = cleaned;
-      }
-      if (typeof TextSanitizer?.redactLocalPathsInSnippet === 'function') {
+      } catch {}
+    }
+    if (typeof TextSanitizer?.redactLocalPathsInSnippet === 'function') {
+      try {
         const pathClean = TextSanitizer.redactLocalPathsInSnippet(s);
         if (typeof pathClean === 'string') s = pathClean;
-      }
-      if (typeof TextSanitizer?.redactSensitiveText === 'function') {
+      } catch {}
+    }
+    if (typeof TextSanitizer?.redactSensitiveText === 'function') {
+      try {
         const res = TextSanitizer.redactSensitiveText(s);
         s = typeof res === 'string' ? res : (typeof res?.text === 'string' ? res.text : s);
-      }
-    } catch {}
+      } catch {}
+    }
     return s
-      .replace(/file:\/\/\/[^\s"'<>]+/gi, '[local-file]')
-      .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]');
+      .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/gi, '$1 ')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g, '[REDACTED]')
+      .replace(/\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi, '$1[REDACTED]@')
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]')
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED]')
+      .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/gi, '[REDACTED]')
+      .replace(/([?&](?:code|token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|auth|key)=)[^&#\s"'<>]+/gi, '$1[REDACTED]')
+      .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g, '[REDACTED]')
+      .replace(/file:\/\/[^\s"'<>]+/gi, '[local-file]')
+      .replace(/(?:\/Users\/|\/home\/|\/private\/(?:var|tmp)\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'<>|]+/g, '[local-path]');
   }
 
   function buildLiveDeskInspectSnapshot() {
@@ -45075,6 +45177,10 @@
     for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
       if (!card.id || card.hidden || card.classList?.contains?.('egd-side-dock-card')) continue;
       const g = persistentEntityGeometry(card);
+      const gx = Number.isFinite(g?.x) ? Math.round(g.x) : 0;
+      const gy = Number.isFinite(g?.y) ? Math.round(g.y) : 0;
+      const gw = Number.isFinite(g?.width) && g.width > 0 ? Math.round(g.width) : 0;
+      const gh = Number.isFinite(g?.height) && g.height > 0 ? Math.round(g.height) : 0;
       const kind = cardKindForPersistence(card);
       const rawTitle = card.querySelector('.egd-card-title, .egd-widget-card-title, .egd-result-card-title, .egd-file-card-title, .egd-chat-card-title')?.textContent
         || card.getAttribute('aria-label') || kind;
@@ -45082,11 +45188,11 @@
         id: card.id,
         kind,
         title: sanitizeInspectText(String(rawTitle || '').trim(), { kind }).slice(0, 96),
-        geometry: { x: Math.round(g.x), y: Math.round(g.y), width: Math.round(g.width), height: Math.round(g.height) },
+        geometry: { x: gx, y: gy, width: gw, height: gh },
         collapsed: card.classList.contains('egd-card-collapsed'),
         widgetType: card._widgetRecord?.widgetType || null,
       });
-      maxRight = Math.max(maxRight, g.x + g.width);
+      if (Number.isFinite(gx + gw)) maxRight = Math.max(maxRight, gx + gw);
     }
     const frames = (state.entityFrames?.listFrames?.() || []).map(f => ({
       id: f.frameId || f.id,
@@ -45094,7 +45200,9 @@
       label: sanitizeInspectText(f.label || ''),
       cardIds: Array.isArray(f.cardIds) ? [...f.cardIds] : [],
       collapsed: Boolean(f.collapsed),
-      bounds: f.bounds ? { ...f.bounds } : null,
+      bounds: f.bounds && [f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height].every(Number.isFinite)
+        ? { x: Math.round(f.bounds.x), y: Math.round(f.bounds.y), width: Math.round(f.bounds.width), height: Math.round(f.bounds.height) }
+        : null,
     }));
     const connectors = (state.canvasConnectors?.list?.() || []).map(c => ({
       id: c.id,
@@ -45126,39 +45234,122 @@
       return { ok: true, result: buildLiveDeskInspectSnapshot() };
     }
 
+    const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const RESERVED_DOM_IDS = new Set([
+      'egd-desk-rail', 'egd-dock', 'egd-hud', 'egd-canvas-viewport', 'egd-canvas-layer',
+      'egd-entity-frames-layer', 'egd-card-chrome-layer', 'egd-card-chrome-overlays',
+      'egd-side-dock', 'egd-focus-capsule', 'egd-focus-view-exit', 'egd-desk-history',
+      'egd-review-dialog', 'egd-portable-dialog', 'egd-board-agent-ask-dialog',
+      'egd-unified-debug-drawer', 'egd-agenda-switcher', 'egd-rail-search-results',
+      'egd-desk-minimap', 'egd-agent-follow-pill', 'egd-storyline-hud', 'egd-board-notice',
+    ]);
+    const stripProtoKeys = (value, depth = 0) => {
+      if (depth > 8 || value === null || typeof value !== 'object') return value;
+      if (Array.isArray(value)) return value.map(item => stripProtoKeys(item, depth + 1));
+      const out = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (BLOCKED_KEYS.has(k)) continue;
+        out[k] = stripProtoKeys(v, depth + 1);
+      }
+      return out;
+    };
+    const sanitizeDeskSafeId = (raw, maxLen = 96, { rejectReserved = false } = {}) => {
+      if (typeof raw !== 'string') return '';
+      const cleaned = raw.trim().replace(/[^\p{L}\p{N}_:./-]/gu, '').slice(0, maxLen);
+      if (!cleaned || BLOCKED_KEYS.has(cleaned)) return '';
+      if (rejectReserved && RESERVED_DOM_IDS.has(cleaned)) return '';
+      return cleaned;
+    };
+    const sanitizeDeskEntityId = (raw) => {
+      if (typeof raw !== 'string') return '';
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 96 || !/^[A-Za-z0-9][A-Za-z0-9_:-]{0,95}$/.test(trimmed)) return '';
+      if (BLOCKED_KEYS.has(trimmed) || RESERVED_DOM_IDS.has(trimmed)) return '';
+      return trimmed;
+    };
+    const clampNum = (val, min, max) => (typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(min, Math.min(max, Math.round(val)))
+      : null);
+    const sanitizeDeskGeometry = (raw, { minWidth = 160, minHeight = 100, fallback = null } = {}) => {
+      const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+      if (!obj && !fallback) return null;
+      const x = clampNum(obj?.x, -20000, 20000);
+      const y = clampNum(obj?.y, -20000, 20000);
+      const width = clampNum(obj?.width, minWidth, 2400);
+      const height = clampNum(obj?.height, minHeight, 2000);
+      if (fallback) {
+        return {
+          x: x ?? fallback.x,
+          y: y ?? fallback.y,
+          width: width ?? fallback.width,
+          height: height ?? fallback.height,
+        };
+      }
+      const out = {};
+      if (x !== null) out.x = x;
+      if (y !== null) out.y = y;
+      if (width !== null) out.width = width;
+      if (height !== null) out.height = height;
+      return Object.keys(out).length ? out : null;
+    };
+    const sanitizeDeskBrowserUrl = (raw) => {
+      if (typeof raw !== 'string' || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+      const trimmed = raw.trim();
+      if (!trimmed || /\s/.test(trimmed)) return null;
+      if (!/^https?:\/\//i.test(trimmed) || /^https?:\/\/[^/?#]*[@\\]/i.test(trimmed)) return null;
+      try {
+        const parsed = new URL(trimmed);
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin === 'null') return null;
+        if (parsed.username || parsed.password || !parsed.hostname) return null;
+        if (!parsed.hostname.startsWith('[') && parsed.hostname.split('.').some(label => !label)) return null;
+        return parsed.href;
+      } catch {
+        return null;
+      }
+    };
+
+    payload = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+    const safePayload = payload;
+    const safeUndoGroupId = () => sanitizeDeskSafeId(safePayload.undoGroupId, 96) || `ugrp-${Date.now().toString(36)}`;
+
     if (op === 'arrange') {
-      const undoGroupId = payload.undoGroupId || `ugrp-${Date.now().toString(36)}`;
+      const undoGroupId = safeUndoGroupId();
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
       const movedItems = [];
       const createdCards = [];
       const skippedMutex = [];
 
-      for (const reqCard of payload.openCards || []) {
-        if (!reqCard || typeof reqCard !== 'object') continue;
+      const openCardsList = Array.isArray(safePayload.openCards) ? safePayload.openCards.slice(0, 32) : [];
+      for (const reqCard of openCardsList) {
+        if (!reqCard || typeof reqCard !== 'object' || Array.isArray(reqCard)) continue;
         if (reqCard.kind === 'memo') {
           const text = String(reqCard.text || '').slice(0, 420);
-          const point = reqCard.geometry && Number.isFinite(reqCard.geometry.x) && Number.isFinite(reqCard.geometry.y)
-            ? { x: reqCard.geometry.x, y: reqCard.geometry.y }
+          const safeGeom = sanitizeDeskGeometry(reqCard.geometry, { minWidth: 160, minHeight: 100 });
+          const point = safeGeom && Number.isFinite(safeGeom.x) && Number.isFinite(safeGeom.y)
+            ? { x: safeGeom.x, y: safeGeom.y }
             : undefined;
           const memo = spawnMemoCard({ restore: true, text, point });
           if (memo) {
-            if (reqCard.geometry) applyPersistentEntityGeometry(memo, reqCard.geometry);
+            if (safeGeom) applyPersistentEntityGeometry(memo, safeGeom);
             createdCards.push({ id: memo.id, kind: 'memo', geometry: persistentEntityGeometry(memo), text });
           }
-        } else if (reqCard.kind === 'browser' && typeof reqCard.url === 'string' && /^https?:\/\//i.test(reqCard.url.trim())) {
-          const url = reqCard.url.trim();
+        } else if (reqCard.kind === 'browser') {
+          const url = sanitizeDeskBrowserUrl(reqCard.url);
+          if (!url) continue;
+          const safeGeom = sanitizeDeskGeometry(reqCard.geometry, { minWidth: 240, minHeight: 150 });
           const card = spawnBrowserCard(url, { openMode: 'new', background: true });
           if (card) {
-            if (reqCard.geometry) applyPersistentEntityGeometry(card, reqCard.geometry);
+            if (safeGeom) applyPersistentEntityGeometry(card, safeGeom);
             createdCards.push({ id: card.id, kind: 'browser', url, geometry: persistentEntityGeometry(card) });
           }
         }
       }
 
       const beforeRectById = new Map();
-      for (const place of payload.placements || []) {
-        if (!place?.cardId) continue;
+      const placementsList = Array.isArray(safePayload.placements) ? safePayload.placements.slice(0, 128) : [];
+      for (const place of placementsList) {
+        if (!place || typeof place !== 'object' || typeof place.cardId !== 'string' || !place.cardId.trim()) continue;
         const card = document.getElementById(place.cardId);
         if (!isDeskCanvasCard(card) || isCardFullscreen(card)) continue;
         // Same-card human interaction mutex (Philosophy #5): never overwrite a card a human is actively dragging/editing.
@@ -45181,60 +45372,61 @@
         markAgendaDirty('move-card', card);
       }
 
-      const sanitizeDeskSafeId = (raw, maxLen = 96) => (typeof raw === 'string'
-        ? raw.trim().replace(/[^\p{L}\p{N}_:./-]/gu, '').slice(0, maxLen)
-        : '');
       const touchedFrames = [];
       let frameCreateSeq = 0;
-      for (const fOp of payload.frames || []) {
-        if (!fOp || typeof fOp !== 'object' || !state.entityFrames) continue;
-        const action = fOp.action || 'create';
+      const framesList = Array.isArray(safePayload.frames) ? safePayload.frames.slice(0, 64) : [];
+      for (const fOp of framesList) {
+        if (!fOp || typeof fOp !== 'object' || Array.isArray(fOp) || !state.entityFrames) continue;
+        const action = typeof fOp.action === 'string' ? fOp.action : 'create';
+        const safeOpFrameId = sanitizeDeskSafeId(fOp.frameId, 96);
         if (action === 'create') {
           frameCreateSeq += 1;
           const validCardIds = [];
           for (const cid of Array.isArray(fOp.cardIds) ? fOp.cardIds : []) {
+            if (typeof cid !== 'string' || !cid) continue;
             const c = document.getElementById(cid);
             if (!isDeskCanvasCard(c)) continue;
             validCardIds.push(cid);
             if (!beforeRectById.has(cid)) beforeRectById.set(cid, persistentEntityGeometry(c));
           }
-          const safeFrameId = sanitizeDeskSafeId(fOp.frameId, 96) || null;
+          const safeFrameId = safeOpFrameId || null;
           const safeSubjectId = sanitizeDeskSafeId(fOp.subjectId, 96)
             || (safeFrameId ? `subj:${safeFrameId}` : `desk-frame-${Date.now().toString(36)}-${frameCreateSeq}`);
+          const safeLabel = typeof fOp.label === 'string' && fOp.label.trim() ? fOp.label.trim().slice(0, 96) : '작업 묶음';
           const created = state.entityFrames.promoteSubject?.({
             frameId: safeFrameId,
             subjectId: safeSubjectId,
-            label: fOp.label || '작업 묶음',
+            label: safeLabel,
             cardIds: validCardIds,
             skipLeftNudge: validCardIds.length > 0,
             skipCameraGlide: true,
           });
           const frameId = created?.frame?.frameId || created?.frameId || created?.id || null;
           if (frameId) touchedFrames.push(frameId);
-        } else if (action === 'bind' && fOp.frameId && fOp.cardId) {
+        } else if (action === 'bind' && safeOpFrameId && typeof fOp.cardId === 'string' && fOp.cardId) {
           const c = document.getElementById(fOp.cardId);
           if (isDeskCanvasCard(c)) {
             if (!beforeRectById.has(fOp.cardId)) beforeRectById.set(fOp.cardId, persistentEntityGeometry(c));
-            const existingFrame = state.entityFrames.getFrame?.(fOp.frameId);
+            const existingFrame = state.entityFrames.getFrame?.(safeOpFrameId);
             for (const memberId of Array.isArray(existingFrame?.cardIds) ? existingFrame.cardIds : []) {
               const memberCard = document.getElementById(memberId);
               if (isDeskCanvasCard(memberCard) && !beforeRectById.has(memberId)) {
                 beforeRectById.set(memberId, persistentEntityGeometry(memberCard));
               }
             }
-            state.entityFrames.bindCard?.(fOp.frameId, fOp.cardId);
-            touchedFrames.push(fOp.frameId);
+            state.entityFrames.bindCard?.(safeOpFrameId, fOp.cardId);
+            touchedFrames.push(safeOpFrameId);
           }
-        } else if (action === 'unbind' && fOp.cardId) {
-          state.entityFrames.unbindCard?.(fOp.cardId, fOp.frameId || null);
-        } else if (action === 'collapse' && fOp.frameId) {
-          state.entityFrames.toggleCollapse?.(fOp.frameId, true);
-          touchedFrames.push(fOp.frameId);
-        } else if (action === 'expand' && fOp.frameId) {
-          state.entityFrames.toggleCollapse?.(fOp.frameId, false);
-          touchedFrames.push(fOp.frameId);
-        } else if (action === 'remove' && fOp.frameId) {
-          state.entityFrames.removeFrame?.(fOp.frameId);
+        } else if (action === 'unbind' && typeof fOp.cardId === 'string' && fOp.cardId) {
+          state.entityFrames.unbindCard?.(fOp.cardId, safeOpFrameId || null);
+        } else if (action === 'collapse' && safeOpFrameId) {
+          state.entityFrames.toggleCollapse?.(safeOpFrameId, true);
+          touchedFrames.push(safeOpFrameId);
+        } else if (action === 'expand' && safeOpFrameId) {
+          state.entityFrames.toggleCollapse?.(safeOpFrameId, false);
+          touchedFrames.push(safeOpFrameId);
+        } else if (action === 'remove' && safeOpFrameId) {
+          state.entityFrames.removeFrame?.(safeOpFrameId);
         }
       }
 
@@ -45269,24 +45461,34 @@
 
     if (op === 'connect') {
       if (!state.canvasConnectors) return { ok: false, status: 503, error: 'Canvas connectors unavailable' };
-      const undoGroupId = payload.undoGroupId || `ugrp-${Date.now().toString(36)}`;
+      const undoGroupId = safeUndoGroupId();
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors.serialize();
-      const action = payload.action || 'add';
+      const action = typeof safePayload.action === 'string' ? safePayload.action : 'add';
+      const safeConnId = sanitizeDeskSafeId(safePayload.id, 128);
       let outcome = null;
       if (action === 'remove') {
-        const removed = state.canvasConnectors.remove(payload.id);
+        if (!safeConnId) return { ok: false, status: 400, error: '커넥터를 찾을 수 없습니다.' };
+        const removed = state.canvasConnectors.remove(safeConnId);
         if (!removed) return { ok: false, status: 404, error: '커넥터를 찾을 수 없습니다.' };
-        outcome = { removedId: payload.id };
+        outcome = { removedId: safeConnId };
       } else if (action === 'update') {
-        const updated = state.canvasConnectors.update(payload.id, payload.patch || {});
-        if (!updated.ok) return { ok: false, status: 404, error: '커넥터를 수정할 수 없습니다.' };
+        if (!safeConnId) return { ok: false, status: 400, error: '커넥터를 수정할 수 없습니다.' };
+        const rawPatch = safePayload.patch && typeof safePayload.patch === 'object' && !Array.isArray(safePayload.patch) ? safePayload.patch : {};
+        const updated = state.canvasConnectors.update(safeConnId, stripProtoKeys(rawPatch));
+        if (!updated?.ok) return { ok: false, status: 404, error: '커넥터를 수정할 수 없습니다.' };
         outcome = { connector: updated.connector };
       } else {
-        const check = CanvasConnectors?.validateAgentConnectorSpec ? CanvasConnectors.validateAgentConnectorSpec(payload) : { ok: true, connector: payload };
-        if (!check.ok) return { ok: false, status: 400, reason: check.reason, error: check.error };
+        const cleanSpec = stripProtoKeys(safePayload);
+        if (cleanSpec.id !== undefined) {
+          const validId = sanitizeDeskSafeId(cleanSpec.id, 128);
+          if (validId) cleanSpec.id = validId;
+          else delete cleanSpec.id;
+        }
+        const check = CanvasConnectors?.validateAgentConnectorSpec ? CanvasConnectors.validateAgentConnectorSpec(cleanSpec) : { ok: true, connector: cleanSpec };
+        if (!check?.ok) return { ok: false, status: 400, reason: check?.reason, error: check?.error };
         const added = state.canvasConnectors.add(check.connector);
-        if (!added.ok) return { ok: false, status: 400, error: added.reason || '커넥터 생성 실패' };
+        if (!added?.ok) return { ok: false, status: 400, error: added?.reason || '커넥터 생성 실패' };
         outcome = { connector: added.connector };
       }
       const afterConnectors = state.canvasConnectors.serialize();
@@ -45299,59 +45501,64 @@
     }
 
     if (op === 'annotate') {
-      const undoGroupId = payload.undoGroupId || `ugrp-${Date.now().toString(36)}`;
+      const undoGroupId = safeUndoGroupId();
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
       const createdCards = [];
       const createdShapes = [];
       let createdId = null;
       let widgetWarnings = []; // 임시 이름: 거부한 아트보드 색·참조 목록(없으면 응답 형식 그대로)
+      const safeRequestedId = sanitizeDeskEntityId(safePayload.id) || undefined;
 
-      if (payload.kind === 'widget') {
-        const validated = VisualWidgets?.validateVisualWidgetSpec?.(payload.spec);
+      if (safePayload.kind === 'widget') {
+        const cleanSpec = stripProtoKeys(safePayload.spec);
+        const validated = VisualWidgets?.validateVisualWidgetSpec?.(cleanSpec);
         if (!validated?.ok) {
           return { ok: false, status: 400, reason: validated?.reason || 'invalid-widget', error: validated?.error || '유효하지 않은 위젯 사양입니다.' };
         }
         if (Array.isArray(validated.warnings)) widgetWarnings = validated.warnings;
+        const safeGeom = sanitizeDeskGeometry(safePayload.geometry, { minWidth: 320, minHeight: 150 });
         const card = spawnVisualWidgetCard({
-          id: payload.id,
+          id: safeRequestedId,
           spec: validated.widget,
-          geometry: payload.geometry || null,
+          geometry: safeGeom,
           quietReveal: true,
           activate: false,
         });
         if (!card) return { ok: false, status: 500, error: '시각 위젯 카드 생성에 실패했습니다.' };
         createdId = card.id;
         createdCards.push({ id: card.id, kind: 'widget', widget: cloneJson(card._widgetRecord), geometry: persistentEntityGeometry(card) });
-      } else if (payload.kind === 'memo') {
-        const text = String(payload.text || '').slice(0, 420);
-        const point = payload.geometry && Number.isFinite(payload.geometry.x) && Number.isFinite(payload.geometry.y)
-          ? { x: payload.geometry.x, y: payload.geometry.y }
+      } else if (safePayload.kind === 'memo') {
+        const text = String(safePayload.text || '').slice(0, 420);
+        const safeGeom = sanitizeDeskGeometry(safePayload.geometry, { minWidth: 160, minHeight: 100 });
+        const point = safeGeom && Number.isFinite(safeGeom.x) && Number.isFinite(safeGeom.y)
+          ? { x: safeGeom.x, y: safeGeom.y }
           : undefined;
         const memo = spawnMemoCard({ restore: true, text, point });
         if (!memo) return { ok: false, status: 500, error: '메모 카드 생성에 실패했습니다.' };
-        if (payload.id && typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(memo, payload.id);
-        if (payload.geometry) applyPersistentEntityGeometry(memo, payload.geometry);
+        if (safeRequestedId && typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(memo, safeRequestedId);
+        if (safeGeom) applyPersistentEntityGeometry(memo, safeGeom);
         createdId = memo.id;
         createdCards.push({ id: memo.id, kind: 'memo', text, geometry: persistentEntityGeometry(memo) });
-      } else if (payload.kind === 'highlight' || payload.kind === 'arrow') {
+      } else if (safePayload.kind === 'highlight' || safePayload.kind === 'arrow') {
         const canvasLayer = document.getElementById('egd-canvas-layer');
-        const g = payload.geometry || { x: 200, y: 160, width: 220, height: 140 };
-        const shape = createCanvasShape(payload.kind);
+        const g = sanitizeDeskGeometry(safePayload.geometry, { minWidth: 16, minHeight: 16, fallback: { x: 200, y: 160, width: 220, height: 140 } });
+        const shape = createCanvasShape(safePayload.kind);
         if (!shape || !canvasLayer) return { ok: false, status: 500, error: '도형 주석 생성에 실패했습니다.' };
-        if (payload.id && !document.getElementById(payload.id)) {
-          shape.id = payload.id;
-          if (shape._sourceRef) shape._sourceRef.id = payload.id;
+        if (safeRequestedId && !document.getElementById(safeRequestedId)) {
+          shape.id = safeRequestedId;
+          if (shape._sourceRef) shape._sourceRef.id = safeRequestedId;
         }
-        if (payload.label) {
-          shape.title = payload.label;
-          shape.setAttribute('aria-label', payload.label);
+        if (typeof safePayload.label === 'string' && safePayload.label.trim()) {
+          const safeLabel = safePayload.label.trim().slice(0, 120);
+          shape.title = safeLabel;
+          shape.setAttribute('aria-label', safeLabel);
         }
         canvasLayer.appendChild(shape);
         updateCanvasShapeGeometry(
           shape,
           { x: g.x, y: g.y },
-          { x: g.x + (g.width || 220), y: g.y + (g.height || 140) },
+          { x: g.x + g.width, y: g.y + g.height },
           { defaultSize: true }
         );
         createdId = shape.id;
@@ -45373,8 +45580,8 @@
 
     if (op === 'choreograph') {
       if (!state.spatialStoryline?.register) return { ok: false, status: 503, error: 'Storyline controller unavailable' };
-      const reg = state.spatialStoryline.register(payload);
-      if (!reg.ok) return { ok: false, status: 400, error: reg.error || 'Storyline 등록 실패' };
+      const reg = state.spatialStoryline.register(stripProtoKeys(safePayload));
+      if (!reg?.ok) return { ok: false, status: 400, error: reg?.error || 'Storyline 등록 실패' };
       return {
         ok: true,
         result: {
@@ -56286,7 +56493,7 @@
       const card = matches[0], browser = card._xulBrowser;
       const native = browser.browsingContext?.originAttributes;
       const id = browserIdentityModule().browserUserContextId(browser);
-      if (!native || id === null || native.userContextId !== id) return null;
+      if (!native || id === null || native.userContextId !== id || !Number.isInteger(native.privateBrowsingId) || native.privateBrowsingId < 0) return null;
       for (const attrs of [openWindowInfo?.originAttributes, params?.openerOriginAttributes]) {
         if (attrs && (attrs.userContextId !== id || attrs.privateBrowsingId !== native.privateBrowsingId)) return null;
       }
@@ -56299,45 +56506,62 @@
   function browserPopupExternalAllowed(uri, openWindowInfo, params, request) {
     try {
       const constants = (globalThis.Ci || Components.interfaces).nsIBrowserDOMWindow;
-      if (!uri?.spec || openWindowInfo || !request || request.where !== constants.OPEN_DEFAULTWINDOW ||
+      const rawUriSpec = uri?.spec;
+      const spec = typeof rawUriSpec === 'string' ? rawUriSpec : '';
+      if (!spec || openWindowInfo || !request || request.where !== constants.OPEN_DEFAULTWINDOW ||
           !Number.isSafeInteger(request.flags) || !(request.flags & constants.OPEN_EXTERNAL) ||
           (request.flags & ~(constants.OPEN_EXTERNAL | constants.OPEN_NO_OPENER | constants.OPEN_NO_REFERRER)) ||
           request.csp || params?.openWindowInfo || params?.openerBrowser || params?.referrerInfo ||
           (params && params.isPrivate !== false)) return false;
+      if (/[\u0000-\u0020\u007f]/.test(spec) || /^https?:\/\/[^/?#]*[@\\]/i.test(spec)) return false;
       const principal = request.principal;
       if (!principal || (principal.isSystemPrincipal !== true && principal.isNullPrincipal !== true)) return false;
       const defaultAttributes = attrs => !!attrs && attrs.userContextId === 0 && attrs.privateBrowsingId === 0 &&
+        (attrs.firstPartyDomain == null || attrs.firstPartyDomain === '') &&
+        (attrs.partitionKey == null || attrs.partitionKey === '') &&
+        (attrs.geckoViewPrivateBrowsingId == null || attrs.geckoViewPrivateBrowsingId === 0) &&
+        (attrs.inIsolatedMozBrowser == null || attrs.inIsolatedMozBrowser === false) &&
         Object.values(attrs).every(value => value == null || value === '' || value === 0 || value === false);
       if (!defaultAttributes(principal.originAttributes) ||
           (params?.openerOriginAttributes && !defaultAttributes(params.openerOriginAttributes))) return false;
       const { PrivateBrowsingUtils } = ChromeUtils.importESModule('resource://gre/modules/PrivateBrowsingUtils.sys.mjs');
       if (PrivateBrowsingUtils.isWindowPrivate(window)) return false;
-      const parsed = new URL(uri.spec);
-      return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password;
+      const parsed = new URL(spec);
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin === 'null' || parsed.username || parsed.password || !parsed.hostname) return false;
+      if (!parsed.hostname.startsWith('[') && parsed.hostname.split('.').some(label => !label)) return false;
+      return true;
     } catch { return false; }
   }
 
   function spawnBrowserPopup(uri, openWindowInfo, params = null, options = {}) {
     const source = browserPopupSource(openWindowInfo, params);
-    const externalDefault = !source && !options.deferInitialLoad &&
-      browserPopupExternalAllowed(uri, openWindowInfo, params, options.externalRequest);
+    const opts = options && typeof options === 'object' ? options : {};
+    let rawSpec = null;
+    try { const specVal = uri?.spec; rawSpec = typeof specVal === 'string' ? specVal : null; } catch { rawSpec = null; }
+    const snapshotUri = rawSpec !== null ? { spec: rawSpec } : null;
+    const externalDefault = !source && !opts.deferInitialLoad &&
+      browserPopupExternalAllowed(snapshotUri, openWindowInfo, params, opts.externalRequest);
     if (!source && !externalDefault) {
       try { openWindowInfo?.cancel?.(); } catch {}
-      boardNotice('팝업의 원래 분리 환경을 확인할 수 없어 열지 않았습니다.'); return null;
+      try { boardNotice('팝업의 원래 분리 환경을 확인할 수 없어 열지 않았습니다.'); } catch {}
+      return null;
     }
     try {
       const sourceAttributes = source?._xulBrowser?.browsingContext?.originAttributes;
-      return spawnBrowserCard(options.deferInitialLoad ? 'about:blank' : uri ? uri.spec : 'about:blank',
+      const launchUrl = opts.deferInitialLoad ? 'about:blank'
+        : externalDefault ? new URL(rawSpec).href
+          : rawSpec || 'about:blank';
+      return spawnBrowserCard(launchUrl,
         { openMode: 'new', requireNativeBrowser: true, ...(externalDefault ? { requireDefaultContext: true } : {}),
         ...(sourceAttributes ? { expectedOriginAttributes: { userContextId: sourceAttributes.userContextId,
           privateBrowsingId: sourceAttributes.privateBrowsingId } } : {}),
-        ...(options.deferInitialLoad ? { deferInitialLoad: true } : {}), ...(source?._sourceRef ? { sourceRef: source._sourceRef } : {}),
+        ...(opts.deferInitialLoad ? { deferInitialLoad: true } : {}), ...(source?._sourceRef ? { sourceRef: source._sourceRef } : {}),
         ...(source?._browserIdentity ? { browserIdentity: source._browserIdentity } : {}),
         ...(source?.id ? { popupOpenerCardId: source.id } : {}),
         ...(openWindowInfo ? { openWindowInfo } : {}) });
     } catch {
       try { openWindowInfo?.cancel?.(); } catch {}
-      boardNotice('팝업의 분리 환경을 안전하게 열지 못했습니다.');
+      try { boardNotice('팝업의 분리 환경을 안전하게 열지 못했습니다.'); } catch {}
       return null;
     }
   }
@@ -60173,9 +60397,20 @@
   let deskRecoveryStore = null;
   function recoveryStore() {
     if (!deskRecoveryStore) deskRecoveryStore = RecoveryState.createDeskRecoveryStore({
-      read: key => servicesRef().prefs.prefHasUserValue(key) ? servicesRef().prefs.getStringPref(key) : null,
+      read: key => {
+        try {
+          const prefs = servicesRef().prefs;
+          if (!prefs.prefHasUserValue(key)) return null;
+          try { return prefs.getStringPref(key); } catch { return ''; }
+        } catch { return null; }
+      },
       write: (key, value) => servicesRef().prefs.setStringPref(key, value),
-      listKeys: prefix => servicesRef().prefs.getChildList(prefix),
+      listKeys: prefix => {
+        try {
+          const keys = servicesRef().prefs.getChildList(prefix);
+          return Array.isArray(keys) ? keys : [];
+        } catch { return []; }
+      },
     });
     return deskRecoveryStore;
   }
@@ -60196,21 +60431,47 @@
   }
 
   // Resolves {status, body}; throws when the bridge cannot be reached or the time runs out.
-  async function deskStoreRequest(method, path, body, { timeoutMs = 10000, signal } = {}) {
+  async function deskStoreRequest(method, path, body, options = {}) {
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    const { timeoutMs = 10000, signal } = options && typeof options === 'object' ? options : {};
+    if (typeof method !== 'string' || !/^[A-Z]+$/i.test(method.trim())) {
+      throw new Error('Invalid bridge method');
+    }
+    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(path)) {
+      throw new Error('Invalid bridge path');
+    }
+    const rawPathname = path.split(/[?#]/, 1)[0];
+    if (rawPathname.split('/').some(seg => {
+      if (seg === '.' || seg === '..') return true;
+      try { const dec = decodeURIComponent(seg); return dec === '.' || dec === '..' || dec.includes('/') || dec.includes('\\'); }
+      catch { return true; }
+    })) {
+      throw new Error('Invalid bridge path');
+    }
+    const targetUrl = bridgeUrl(`http://127.0.0.1:39218${path}`);
+    if (typeof URL === 'function') {
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || parsed.username || parsed.password) {
+        throw new Error('Invalid bridge path');
+      }
+    } else if (!/^http:\/\/127\.0\.0\.1(?::\d+)?\//.test(targetUrl)) {
+      throw new Error('Invalid bridge path');
+    }
     if (signal?.aborted) throw Object.assign(new Error('Desk request cancelled'), { name: 'AbortError' });
-    signal?.addEventListener('abort', abort, { once: true });
-    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.floor(timeoutMs), 2147483647) : 10000;
+    const abort = () => controller.abort();
+    let timer = 0;
     try {
-      const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), {
+      signal?.addEventListener('abort', abort, { once: true });
+      timer = window.setTimeout(() => controller.abort(), safeTimeoutMs);
+      const response = await fetch(targetUrl, {
         method, signal: controller.signal, headers: { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       let payload = null;
       try { payload = await response.json(); } catch { /* An empty or non-JSON answer. */ }
       return { status: response.status, body: payload };
-    } finally { window.clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+    } finally { if (timer) window.clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
   // L6 c18, idle warm-up of the Decisions endpoint (pref egdesk.decisionWarmup "advisory" | "on"; default off: the post below never happens).
   // Typing in a chat composer tells the bridge, at most once a minute and with a closed word only, that a Decisions request may be coming; the
@@ -60855,9 +61116,11 @@
   // '폴더에서 보기' for a file the bridge named under the home folder.
   function revealPortableFile(displayPath) {
     try {
-      if (typeof displayPath !== 'string' || !displayPath.startsWith('~/') || displayPath.includes('..')) throw new Error('path');
+      if (typeof displayPath !== 'string' || !displayPath.startsWith('~/') || displayPath.includes('..') || /[\\\u0000-\u001f\u007f]/.test(displayPath)) throw new Error('path');
+      const parts = displayPath.slice(2).split('/').filter(Boolean);
+      if (!parts.length || parts.some(part => part === '.' || part === '..')) throw new Error('path');
       const file = servicesRef().dirsvc.get('Home', Ci.nsIFile);
-      for (const part of displayPath.slice(2).split('/')) if (part) file.append(part);
+      for (const part of parts) file.append(part);
       file.reveal();
     } catch { boardNotice('파일 위치를 열지 못했습니다. 다운로드 폴더의 EG-Desk 폴더를 확인해 주세요.'); }
   }
@@ -61069,9 +61332,12 @@
   }
 
   const deskHistory = { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false, message: null, failed: false };
+  let deskHistorySeq = 0;
 
   function closeDeskHistoryPanel({ restoreFocus = false } = {}) {
     const panel = document.getElementById('egd-desk-history');
+    deskHistorySeq += 1;
+    deskHistory.loading = false;
     if (!panel) return;
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) closeDeskHistoryPanel.cache = panel; // DRAWER-REUSE
     panel.remove();
@@ -61112,19 +61378,22 @@
 
   async function requestDeskHistoryPage({ more = false, focusFirst = false } = {}) {
     if (deskHistory.loading) return;
+    const seq = deskHistorySeq;
     deskHistory.loading = true;
     if (more) renderDeskHistoryPanel('more');
     try {
-      await loadDeskHistoryPage({ more, focusFirst });
+      await loadDeskHistoryPage({ more, focusFirst, seq });
     } finally {
-      deskHistory.loading = false;
-      if (document.getElementById('egd-desk-history')) renderDeskHistoryPanel();
+      if (seq === deskHistorySeq) {
+        deskHistory.loading = false;
+        if (document.getElementById('egd-desk-history')) renderDeskHistoryPanel();
+      }
     }
   }
 
-  async function loadDeskHistoryPage({ more = false, focusFirst = false } = {}) {
+  async function loadDeskHistoryPage({ more = false, focusFirst = false, seq = deskHistorySeq } = {}) {
     const page = await deskStoreSync().generations({ before: more ? deskHistory.page?.nextBefore : undefined });
-    if (!document.getElementById('egd-desk-history')) return;
+    if (seq !== deskHistorySeq || !document.getElementById('egd-desk-history')) return;
     if (page.unavailable || page.error) {
       Object.assign(deskHistory, { message: '복구 기록을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.', failed: true });
     } else {
@@ -65008,14 +65277,15 @@
 
   function toggleAgentCameraFollow(opts = {}) {
     if (!agentCameraFollowInstance) return false;
+    const options = opts && typeof opts === 'object' ? opts : {};
     const willFollow = agentCameraFollowInstance.isFollowing?.() !== true;
     const thread = state.codex?.threads?.find(row => row.id === state.codex.activeThreadId);
-    const clientThreadId = opts.clientThreadId || thread?.clientBindingId || thread?.id || null;
+    const clientThreadId = options.clientThreadId || thread?.clientBindingId || thread?.id || null;
     if (willFollow && state.codex) {
-      if (!clientThreadId || typeof opts.runId !== 'string' || !opts.runId.trim()) return false;
+      if (!clientThreadId || typeof options.runId !== 'string' || !options.runId.trim()) return false;
       // Board members may have separate conversations. Never guess on a run-id collision.
       if (thread && state.codex.chatProtocol?.runs) {
-        const matching = ChatState.runsForThread(state.codex.chatProtocol, thread).filter(run => run.runId === opts.runId && ChatState.isRunBusy(run));
+        const matching = ChatState.runsForThread(state.codex.chatProtocol, thread).filter(run => run.runId === options.runId && ChatState.isRunBusy(run));
         if (matching.length !== 1 || matching[0].stopRequested || (matching[0].clientThreadId && matching[0].clientThreadId !== clientThreadId)) return false;
       }
     }
@@ -65027,7 +65297,7 @@
     if (willFollow && inFocusMode && typeof exitCardFullscreen === 'function') {
       exitCardFullscreen(null, { immediate: true, skipFocusRestore: true });
     }
-    const next = agentCameraFollowInstance.toggleFollowing({ ...opts, clientThreadId });
+    const next = agentCameraFollowInstance.toggleFollowing({ ...options, clientThreadId });
     syncWorkingBubbleFollowState();
     return next;
   }
@@ -65043,7 +65313,7 @@
     if (typeof cardId !== 'string' || !cardId || cardId.trim() !== cardId) return null;
     const taskFrame = detail.source === 'browser.task.step';
     if (taskFrame && state.codex?.chatProtocol?.runs) {
-      const room = state.codex.threads.find(row => ChatState.clientThreadBinding(row) === detail.clientThreadId);
+      const room = (Array.isArray(state.codex.threads) ? state.codex.threads : []).find(row => ChatState.clientThreadBinding(row) === detail.clientThreadId);
       if (!room) return null;
       const runs = ChatState.runsForThread(state.codex.chatProtocol, room).filter(run => run.runId === detail.runId && ChatState.isRunBusy(run));
       const run = runs[0];
@@ -65053,9 +65323,10 @@
     const card = document.getElementById(cardId);
     if (card && !card.classList?.contains('egd-browser-card')) return null;
     if (!taskFrame && !card?.isConnected) return null;
-    const action = detail.action || {};
+    const action = detail.action && typeof detail.action === 'object' ? detail.action : {};
     const op = String(action.type || action.action || detail.notification?.actionType || '').toLowerCase();
-    const scrollDeltaY = Number(action.deltaY ?? action.dy ?? action.y ?? 0) || 0;
+    const rawScrollDeltaY = Number(action.deltaY ?? action.dy ?? action.y ?? 0);
+    const scrollDeltaY = Number.isFinite(rawScrollDeltaY) ? rawScrollDeltaY : 0;
     const scroll = op.includes('scroll') && (scrollDeltaY !== 0 || ['up', 'top', 'down', 'bottom'].includes(action.direction));
     // The controller orders task frames before deciding whether a cue is appropriate.
     const click = ['click', 'fill', 'type', 'submit', 'press', 'select'].includes(op);
@@ -65070,10 +65341,14 @@
 
   function installAgentCameraFollow(canvasViewport) {
     if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+    const readSafeCamera = () => ({
+      pan: { x: Number.isFinite(state.pan?.x) ? state.pan.x : 0, y: Number.isFinite(state.pan?.y) ? state.pan.y : 0 },
+      zoom: Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1,
+    });
     if (PreziTour) {
       state.preziTour = {
         planArc: (opts = {}) => PreziTour.planPreziCameraArc({
-          fromCamera: { pan: { x: state.pan.x, y: state.pan.y }, zoom: state.zoom || 1 },
+          fromCamera: readSafeCamera(),
           viewport: safeViewportRect(),
           reducedMotion: prefersReducedMotion(),
           ...opts,
@@ -65099,8 +65374,9 @@
       mountRoot: document.documentElement,
       eventTarget: window,
       getViewport: () => safeViewportRect(),
-      getCamera: () => ({ pan: { x: state.pan.x, y: state.pan.y }, zoom: state.zoom || 1 }),
+      getCamera: readSafeCamera,
       setCameraTarget: (camera, opts = {}) => {
+        if (!camera || !Number.isFinite(camera.pan?.x) || !Number.isFinite(camera.pan?.y) || !Number.isFinite(camera.zoom) || camera.zoom <= 0) return;
         state.setCanvasViewportTarget?.(camera, { immediate: opts?.immediate === true });
       },
       resolveCardElement: (cardId) => {
@@ -65109,7 +65385,9 @@
       },
       resolveCardRect: (cardId) => {
         const card = document.getElementById(cardId);
-        return card?.isConnected ? persistentEntityGeometry(card) : null;
+        if (!card?.isConnected || !card.classList?.contains?.('egd-browser-card')) return null;
+        const rect = persistentEntityGeometry(card);
+        return rect && Number.isFinite(rect.x) && Number.isFinite(rect.y) && Number.isFinite(rect.width) && rect.width > 0 && Number.isFinite(rect.height) && rect.height > 0 ? rect : null;
       },
       onStart: () => {
         state.cameraFollowRevision = (state.cameraFollowRevision || 0) + 1;
@@ -65148,10 +65426,18 @@
     });
     window.addEventListener('keydown', onAgentFollowKeyDown, true);
     window.addEventListener('egdesk:browser-agent-action', onBrowserAgentAction);
-    const origAgentFollowDestroy = agentCameraFollowInstance.destroy;
-    agentCameraFollowInstance.destroy = () => {
+    const createdFollowInstance = agentCameraFollowInstance;
+    let followDestroyed = false;
+    const origAgentFollowDestroy = createdFollowInstance.destroy;
+    createdFollowInstance.destroy = () => {
+      if (followDestroyed) return;
+      followDestroyed = true;
       window.removeEventListener('keydown', onAgentFollowKeyDown, true);
       window.removeEventListener('egdesk:browser-agent-action', onBrowserAgentAction);
+      if (agentCameraFollowInstance === createdFollowInstance) {
+        agentCameraFollowInstance = null;
+        if (state) state.agentCameraFollow = null;
+      }
       if (typeof origAgentFollowDestroy === 'function') origAgentFollowDestroy();
     };
 
@@ -65191,12 +65477,15 @@
         zoom: Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1,
       }),
       applyCamera: (cam) => {
-        if (!cam) return;
+        if (!cam || typeof cam !== 'object') return;
+        const hasValidPan = Number.isFinite(cam.pan?.x) && Number.isFinite(cam.pan?.y);
+        const hasValidZoom = Number.isFinite(cam.zoom) && cam.zoom > 0;
+        if (!hasValidPan && !hasValidZoom) return;
         const targetPan = {
-          x: Number.isFinite(cam.pan?.x) ? cam.pan.x : (state.pan?.x || 0),
-          y: Number.isFinite(cam.pan?.y) ? cam.pan.y : (state.pan?.y || 0),
+          x: Number.isFinite(cam.pan?.x) ? cam.pan.x : (Number.isFinite(state.pan?.x) ? state.pan.x : 0),
+          y: Number.isFinite(cam.pan?.y) ? cam.pan.y : (Number.isFinite(state.pan?.y) ? state.pan.y : 0),
         };
-        const targetZoom = Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : (state.zoom || 1);
+        const targetZoom = hasValidZoom ? cam.zoom : (Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1);
         if (typeof state.setCanvasViewportTarget === 'function') {
           state.setCanvasViewportTarget({ pan: targetPan, zoom: targetZoom }, { immediate: true });
         } else {
@@ -65214,17 +65503,25 @@
         if (targetKind !== 'card') {
           const frame = state.entityFrames?.getFrame?.(targetId);
           if (frame) {
-            const fid = frame.frameId || frame.id;
-            const frameEl = document.querySelector(`#egd-entity-frames-layer > .egd-entity-frame[data-frame-id="${CSS.escape(fid)}"]`);
-            const rect = frame.collapsed && frame.collapsedSize
-              ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
-              : frame.bounds;
-            return { kind: 'frame', id: fid, rect, element: frameEl || null };
+            const fid = String(frame.frameId || frame.id || '');
+            const bounds = frame.bounds;
+            if (!fid || !bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) return null;
+            const escapedFid = typeof CSS !== 'undefined' && typeof CSS?.escape === 'function'
+              ? CSS.escape(fid)
+              : fid.replace(/["\\]/g, '\\$&');
+            const frameEl = document.querySelector(`#egd-entity-frames-layer > .egd-entity-frame[data-frame-id="${escapedFid}"]`);
+            const rect = frame.collapsed && frame.collapsedSize && Number.isFinite(frame.collapsedSize.width) && Number.isFinite(frame.collapsedSize.height)
+              ? { x: bounds.x, y: bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
+              : bounds;
+            if (!Number.isFinite(rect.width) || rect.width <= 0 || !Number.isFinite(rect.height) || rect.height <= 0) return null;
+            return { kind: 'frame', id: fid, rect, element: frameEl?.isConnected !== false ? (frameEl || null) : null };
           }
         }
         const card = document.getElementById(targetId);
         if (isDeskCanvasCard(card) && !card.hidden) {
-          return { kind: 'card', id: card.id, rect: persistentEntityGeometry(card), element: card };
+          const rect = persistentEntityGeometry(card);
+          if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.width) || rect.width <= 0 || !Number.isFinite(rect.height) || rect.height <= 0) return null;
+          return { kind: 'card', id: card.id, rect, element: card };
         }
         return null;
       },
@@ -65265,6 +65562,16 @@
         : document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce'),
     });
 
+    const createdStoryline = spatialStorylineInstance;
+    const origStorylineDispose = createdStoryline.dispose;
+    createdStoryline.dispose = () => {
+      if (spatialStorylineInstance === createdStoryline) {
+        spatialStorylineInstance = null;
+        if (state) state.spatialStoryline = null;
+      }
+      if (typeof origStorylineDispose === 'function') origStorylineDispose();
+    };
+
     state.spatialStoryline = spatialStorylineInstance;
     return spatialStorylineInstance;
   }
@@ -65284,9 +65591,7 @@
     }
     const briefLayer = (typeof spatialBriefLayerEl !== 'undefined' && spatialBriefLayerEl)
       || (typeof document !== 'undefined' ? document.getElementById?.('egd-spatial-brief-layer') : null);
-    if (briefLayer) {
-      briefLayer._egdEmptyHintObserved = false;
-    }
+    if (briefLayer) briefLayer._egdEmptyHintObserved = false;
     try { preziArcPlayerInstance?.cancel?.(); } catch {}
     try { spatialBriefControllerInstance?.clear?.(); } catch {}
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
@@ -65302,6 +65607,24 @@
     try { state.cardScrollRail?.dispose?.(); } catch {}
     try { if (typeof screenLabelsUnwatch === 'function') screenLabelsUnwatch(); screenLabelsUnwatch = null; } catch {}
     try { if (typeof resourceGadgetHud !== 'undefined' && resourceGadgetHud) { resourceGadgetHud.destroy?.(); resourceGadgetHud = null; } } catch {}
+    try { agentCameraFollowInstance = null; } catch {}
+    try { spatialStorylineInstance = null; } catch {}
+    try { canvasConnectorsRuntime = null; } catch {}
+    try { entityFramesRuntime = null; } catch {}
+    try { cardDragSnapRuntime = null; } catch {}
+    try {
+      if (typeof state !== 'undefined' && state) {
+        state.agentCameraFollow = null;
+        state.spatialStoryline = null;
+        state.canvasDesignBar = null;
+        state.canvasConnectors = null;
+        state.entityFrames = null;
+        state.cardChromeOverlays = null;
+        state.cardChromeLayerA11y = null;
+        state.cardChromeLayer = null;
+        state.cardScrollRail = null;
+      }
+    } catch {}
   }
 
   function boot() {
