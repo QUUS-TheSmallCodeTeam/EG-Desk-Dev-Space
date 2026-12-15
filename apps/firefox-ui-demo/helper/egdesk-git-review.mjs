@@ -200,14 +200,31 @@ const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /** Fixed-string match ranges in UTF-16 indexes (the content search contract). */
 export function contentMatchRanges(line, query, caseSensitive = false) {
   if (typeof query !== 'string' || !query) return []
-  const pattern = new RegExp(escapeRegExp(query), caseSensitive ? 'gu' : 'giu')
-  const ranges = []
-  for (const match of String(line).matchAll(pattern)) {
-    if (!match[0]) break
-    ranges.push({ start: match.index, end: match.index + match[0].length })
-    if (ranges.length >= 50) break
+  const text = String(line)
+  const flags = caseSensitive ? 'gu' : 'giu'
+  const matchFor = needle => {
+    const pattern = new RegExp(escapeRegExp(needle), flags)
+    const found = []
+    for (const match of text.matchAll(pattern)) {
+      if (!match[0]) break
+      found.push({ start: match.index, end: match.index + match[0].length })
+      if (found.length >= 50) break
+    }
+    return found
   }
-  return ranges
+  const direct = matchFor(query)
+  if (direct.length) return direct
+  const nfc = query.normalize('NFC')
+  if (nfc !== query) {
+    const nfcMatches = matchFor(nfc)
+    if (nfcMatches.length) return nfcMatches
+  }
+  const nfd = query.normalize('NFD')
+  if (nfd !== query && nfd !== nfc) {
+    const nfdMatches = matchFor(nfd)
+    if (nfdMatches.length) return nfdMatches
+  }
+  return []
 }
 
 /** Keep long (minified) lines bounded around the first match. */
