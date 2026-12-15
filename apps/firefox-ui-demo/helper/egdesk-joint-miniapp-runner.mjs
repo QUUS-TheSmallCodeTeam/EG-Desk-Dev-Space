@@ -4,7 +4,7 @@ import { Agent, request } from 'node:http';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 
 const TYPES = Object.freeze(['shipment', 'inspection']);
-const STATES = { shipment: ['ready', 'picked', 'delivered'], inspection: ['waiting', 'pass', 'hold'] };
+const STATES = Object.freeze({ shipment: Object.freeze(['ready', 'picked', 'delivered']), inspection: Object.freeze(['waiting', 'pass', 'hold']) });
 const SIGNATURE = 'x-egdesk-signature';
 const HEX_MAC = /^[a-f0-9]{64}$/;
 const JSON_TYPE = 'application/json';
@@ -13,7 +13,7 @@ const TIMEOUT = 2000;
 const agent = new Agent({ keepAlive: false }); // Do not use the proxy-configurable global agent.
 
 function readDescriptor(file) {
-  if (typeof process.getuid !== 'function' || typeof file !== 'string' || !isAbsolute(file) ||
+  if (typeof process.getuid !== 'function' || typeof file !== 'string' || file.includes('\0') || !isAbsolute(file) ||
       file.endsWith('/') || ['.', '..'].includes(basename(file)) || normalize(file) !== file) {
     throw Error('Expected an absolute runner descriptor path');
   }
@@ -36,7 +36,7 @@ function readDescriptor(file) {
   const fd = openSync(join(canonical, basename(file)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600 || st.size < 1 || st.size > LIMIT) {
+    if (!st.isFile() || st.nlink !== 1 || st.uid !== uid || (st.mode & 0o7777) !== 0o600 || st.size < 1 || st.size > LIMIT) {
       throw Error('Runner descriptor must be an owner-only (0600) regular file');
     }
     const buf = Buffer.alloc(LIMIT + 1);
@@ -105,14 +105,18 @@ export function loadTeamApps(file) {
       await exchange('GET', '/v1/catalog', '', { catalog: TYPES });
       return true;
     },
-    async step(input, { signal } = {}) {
+    async step(input, options = {}) {
+      const { signal } = options && typeof options === 'object' ? options : {};
+      if (signal !== undefined && signal !== null && !(signal instanceof AbortSignal)) {
+        throw TypeError('Invalid runner abort signal');
+      }
       if (!input || typeof input !== 'object' || Array.isArray(input) || Reflect.ownKeys(input).length !== 3 ||
           !['type', 'from', 'to'].every(field => Object.hasOwn(input, field))) throw Error('Invalid runner step fields');
       const { type, from, to } = input;
       if (!TYPES.includes(type) || !STATES[type].includes(from) || !STATES[type].includes(to)) {
         throw Error('Invalid runner step values');
       }
-      return exchange('POST', '/v1/step', JSON.stringify({ type, from, to }), { type, state: to }, signal);
+      return exchange('POST', '/v1/step', JSON.stringify({ type, from, to }), { type, state: to }, signal ?? undefined);
     },
   });
 }

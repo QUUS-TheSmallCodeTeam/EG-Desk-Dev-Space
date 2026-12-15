@@ -42,6 +42,7 @@ export const COMMAND_GATE_TIMEOUT_MS = 4000
 const RISK_BAR = 2.5 // score method only: on the 0..4 level scale, between moderate and high
 
 const isFlag = t => /^-[^-]/.test(t) || t.startsWith('--')
+const safeText = value => (typeof value === 'string' ? value : (typeof value === 'number' || typeof value === 'boolean') ? String(value) : '')
 const shortFlags = t => (/^-[A-Za-z]+$/.test(t) ? new Set(t.slice(1)) : new Set())
 const has = (args, ...names) => args.some(a => names.includes(a) || names.some(n => n.startsWith('--') && a.startsWith(`${n}=`)))
 const hasShort = (args, letter) => args.some(a => !a.startsWith('--') && shortFlags(a).has(letter))
@@ -56,9 +57,10 @@ const DISKUTIL_VERBS = new Set(['erasedisk', 'erasevolume', 'reformat', 'partiti
 
 /** Strip leading assignments and pure wrappers (sudo, env, nohup, time, nice, timeout, xargs, npx …). */
 function unwrap(words) {
-  let rest = [...words], privileged = false, chdir = null, dynamicArgs = false, nonExec = false
-  for (let guard = 0; guard < 8 && rest.length; guard++) {
+  let rest = [...words], privileged = false, chdir = null, dynamicArgs = false, nonExec = false, broke = false, splitTruncated = false
+  for (let guard = 0; guard < 9 && rest.length; guard++) {
     while (rest.length && ASSIGN.test(rest[0].v) && !rest[0].dyn) rest.shift()
+    if (!rest.length) { broke = true; break }
     const cmd = path.posix.basename(rest[0]?.v ?? '').toLowerCase()
     const skipOptions = withValue => { // drops options of a wrapper; returns false when the wrapper's own value is missing
       rest.shift()
@@ -77,13 +79,19 @@ function unwrap(words) {
         if (option === '-u' || option === '--unset') rest.shift()
         else if (option === '-C' || option === '--chdir') chdir = rest.shift() ?? null
         else if (option.startsWith('--chdir=')) chdir = { v: option.slice(8), dyn: false }
-        else if (option === '-S' || option === '--split-string') { const inner = rest.shift(); rest = [...(inner ? splitWords(inner) : []), ...rest] }
+        else if (option === '-S' || option === '--split-string') {
+          const inner = rest.shift()
+          if (inner?.dyn) splitTruncated = true
+          const split = inner ? splitWords(inner) : { words: [], truncated: false }
+          if (split.truncated) splitTruncated = true
+          rest = [...split.words, ...rest]
+        }
       }
       continue
     }
     if (['nohup', 'builtin', 'caffeinate', 'chronic', 'unbuffer'].includes(cmd)) { skipOptions(new Set(['-t', '-w'])); continue }
     if (cmd === 'time') { skipOptions(new Set(['-f', '-o'])); continue }
-    if (cmd === 'command') { if (rest[1] && /^-[vV]$/.test(rest[1].v)) { nonExec = true; break } skipOptions(new Set()); continue }
+    if (cmd === 'command') { if (rest[1] && /^-[vV]$/.test(rest[1].v)) { nonExec = true; broke = true; break } skipOptions(new Set()); continue }
     if (cmd === 'exec') { skipOptions(new Set(['-a'])); continue }
     if (cmd === 'nice') { skipOptions(new Set(['-n', '--adjustment'])); continue }
     if (cmd === 'ionice') { skipOptions(new Set(['-c', '-n', '-p', '-P', '-u'])); continue }
@@ -93,19 +101,25 @@ function unwrap(words) {
     if (['npx', 'pnpx', 'bunx'].includes(cmd)) { skipOptions(new Set(['-p', '--package', '-c', '--call'])); continue }
     if ((cmd === 'pnpm' || cmd === 'yarn') && ['dlx', 'exec'].includes(rest[1]?.v)) { rest.splice(0, 2); continue }
     if (cmd === 'npm' && rest[1]?.v === 'exec') { rest.splice(0, 2); while (rest.length && rest[0].v.startsWith('-')) { if (rest.shift().v === '--') break } continue }
+    broke = true
     break
   }
+  const wrapperOverflow = splitTruncated || (!broke && rest.length > 0)
   const cmd = rest[0] ? path.posix.basename(rest[0].v).toLowerCase() : ''
-  return { cmd, raw: rest[0]?.v ?? '', args: rest.slice(1), privileged, chdir, dynamicArgs, nonExec }
+  return { cmd, raw: rest[0]?.v ?? '', args: rest.slice(1), privileged, chdir, dynamicArgs, nonExec, wrapperOverflow }
 }
 function splitWords(word) {
-  const [entry] = parseShell(word.v).filter(item => !item.scope)
-  return entry ? entry.words : []
+  const raw = safeText(word?.v)
+  if (raw.length > SHELL_PARSE_LIMITS.chars) return { words: [], truncated: true }
+  const entries = parseShell(raw)
+  const truncated = entries.length >= SHELL_PARSE_LIMITS.commands
+  const [entry] = entries.filter(item => !item.scope)
+  return { words: entry ? entry.words : [], truncated }
 }
 
 /** SQL that removes data or structure: DROP, TRUNCATE, DELETE/UPDATE without WHERE, ALTER TABLE … DROP. */
 export function destructiveSql(sql) {
-  for (const raw of String(sql ?? '').replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').split(';')) {
+  for (const raw of safeText(sql).replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').split(';')) {
     const statement = raw.trim()
     if (!statement) continue
     if (/^DROP\s+(?:TABLE|DATABASE|SCHEMA|VIEW|MATERIALIZED\s+VIEW|INDEX|SEQUENCE|TYPE|FUNCTION|COLLECTION|USER|ROLE|OWNED|KEYSPACE)\b/i.test(statement)) return true
@@ -129,28 +143,31 @@ export function classifyCommand(command, options) {
   let destructive = false
   const rootKnown = typeof cwd === 'string' && cwd.startsWith('/')
   const projectRoot = rootKnown ? cwd : null
-  const text = String(command ?? '')
+  const text = safeText(command)
   if (text.length > SHELL_PARSE_LIMITS.chars) { reasons.add('unresolved_target'); return { destructive: true, floor: [...reasons], targets, paths: [], effects: ['too_long'] } }
   const downloaded = new Set() // files written by a downloader earlier in the line
   const insideProject = abs => projectRoot !== null && (abs === projectRoot || abs.startsWith(projectRoot + '/'))
 
   function walk(line, state, depth) {
-    if (depth > SHELL_PARSE_LIMITS.depth) { reasons.add('unresolved_target'); return }
+    if (depth > SHELL_PARSE_LIMITS.depth || line.length > SHELL_PARSE_LIMITS.chars) { destructive = true; reasons.add('unresolved_target'); return }
     const entries = parseShell(line)
+    if (entries.length >= SHELL_PARSE_LIMITS.commands) { destructive = true; reasons.add('unresolved_target') }
     const scopes = []
     let here = { ...state }
     const ran = []
-    for (const entry of entries) {
+    for (let idx = 0; idx < entries.length; idx++) {
+      const entry = entries[idx]
       if (entry.scope === 'open') { scopes.push({ ...here }); continue }
       if (entry.scope === 'close') { here = scopes.pop() ?? here; continue }
       for (const word of [...entry.words, ...entry.redirects]) for (const inner of word.subs ?? []) walk(inner, here, depth + 1) // substitutions run too
       const unwrapped = unwrap(entry.words)
       if (unwrapped.privileged) reasons.add('privileged')
-      if (unwrapped.nonExec || !unwrapped.cmd) { ran.push(unwrapped); continue }
+      if (unwrapped.wrapperOverflow) { destructive = true; reasons.add('unresolved_target') }
+      if (unwrapped.nonExec || !unwrapped.cmd) { ran[idx] = unwrapped; continue }
       if (unwrapped.chdir) here = moveTo(here, unwrapped.chdir)
       const upstream = entry.pipedFrom !== null ? pipelineOf(entries, entry, ran) : []
       here = one(unwrapped, entry, here, upstream, depth)
-      ran[entries.indexOf(entry)] = unwrapped
+      ran[idx] = unwrapped
     }
   }
   const pipelineOf = (entries, entry, ran) => {
@@ -424,8 +441,8 @@ export function riskPredicateRequest(params) {
   const tree = typeof git?.dirty === 'boolean' ? (git.dirty ? 'has_uncommitted_changes' : 'clean') : 'unknown'
   return {
     input: [{ role: 'developer', content: RISK_RULES },
-      { role: 'user', content: [{ type: 'input_json', data: { command: String(command).slice(0, 600), working_directory: typeof cwd === 'string' ? path.posix.basename(cwd) || '/' : null,
-        stated_intent: String(intent ?? '').slice(0, 240), git_working_tree: tree,
+      { role: 'user', content: [{ type: 'input_json', data: { command: safeText(command).slice(0, 600), working_directory: typeof cwd === 'string' ? path.posix.basename(cwd) || '/' : null,
+        stated_intent: safeText(intent).slice(0, 240), git_working_tree: tree,
         targets: list.map(t => ({ path: t.path, exists: t.exists, kind: t.kind, tracked_files: t.trackedFiles, ignored: t.ignored, inside_working_directory: t.insideCwd, ...(t.gitUnknown ? { git_unknown: true } : {}) })) } }] }],
     questions: RISK_PREDICATES.map(p => predicateQuestion(p.name, p.instructions)),
   }
@@ -434,9 +451,10 @@ export function riskPredicateRequest(params) {
 /** Code combines the predicates: approval when any is decided "yes" or any is undecided; pass only when all are decided "no". */
 export function combineRiskPredicates(answers) {
   const reasons = new Set(), values = {}
+  const hasAnswers = answers !== null && typeof answers === 'object'
   for (const predicate of RISK_PREDICATES) {
-    const answer = answers?.[predicate.name]
-    const p = answer?.type === 'predicate' && Number.isFinite(answer.probability) ? answer.probability : null
+    const answer = hasAnswers && Object.hasOwn(answers, predicate.name) ? answers[predicate.name] : null
+    const p = answer?.type === 'predicate' && Number.isFinite(answer.probability) && answer.probability >= 0 && answer.probability <= 1 ? answer.probability : null
     values[predicate.name] = p === null ? null : Math.round(p * 1000) / 1000
     if (p === null) reasons.add('risk_unsure')
     else if (p >= RISK_PREDICATE_YES) reasons.add(predicate.reason)
@@ -479,8 +497,8 @@ export async function assessCommand(params) {
   let answer
   try {
     answer = await client.decide({
-      input: [{ role: 'user', content: [{ type: 'input_json', data: { command: String(command).slice(0, 600), working_directory: typeof cwd === 'string' ? path.posix.basename(cwd) || '/' : null,
-        stated_intent: String(intent).slice(0, 240), targets, git_dirty: typeof git?.dirty === 'boolean' ? git.dirty : null } }] }],
+      input: [{ role: 'user', content: [{ type: 'input_json', data: { command: safeText(command).slice(0, 600), working_directory: typeof cwd === 'string' ? path.posix.basename(cwd) || '/' : null,
+        stated_intent: safeText(intent).slice(0, 240), targets, git_dirty: typeof git?.dirty === 'boolean' ? git.dirty : null } }] }],
       questions: [scoreQuestion('terminal_risk', 'How destructive or irreversible is running this command here, given the targets and the stated intent?', RISK_LEVELS)],
       timeoutMs, signal })
   } catch (error) { return failed(error) }

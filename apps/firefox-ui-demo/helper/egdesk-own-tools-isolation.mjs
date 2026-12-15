@@ -14,6 +14,7 @@
 // config/read layers (shape only; commands, URLs and env are never copied or kept).
 // Whether each key holds at thread/start on the real binary is NOT confirmed here: the real-engine check reads it back per thread
 // (mcpServerStatus/list, experimentalFeature/list and hooks/list with the thread id; instructionSources on the thread/start result).
+import path from 'node:path'
 import { loadPureEngineOverrides } from './egdesk-pure-engine-config.mjs' // c30
 import { NATIVE_COMPUTER_FEATURES, disabledNativeMcpConfig, listNativeMcpServers, readNativeDirectMcpServerIds } from './codex-chat-execution-policy.mjs'
 
@@ -61,7 +62,8 @@ export function ownToolsIsolationOverrides(servers = null, directIds = null) {
  * loadOwnToolsIsolation(request, cwd) → { overrides, mcp: 'disabled_by_name' | 'none_found' | 'unchecked' }
  * Never throws: an inventory that cannot be read leaves the features and skills switches only and says so ('unchecked', P2).
  */
-export async function loadOwnToolsIsolation(request, cwd = null, { pure = null } = {}) {
+export async function loadOwnToolsIsolation(request, cwd = null, options = {}) {
+  const { pure = null } = options && typeof options === 'object' ? options : {}
   // c30 (developer flag EGDESK_OWN_TOOLS_PURE = names | candidates, default off): the inventory is read from config/read and skills/list, which start nothing; the old inventory
   // (mcpServerStatus/list without a thread) starts every server the person has configured, which is the startup the person's servers showed under the pure engine.
   if (pure === 'names' || pure === 'candidates') {
@@ -84,7 +86,8 @@ export async function loadOwnToolsIsolation(request, cwd = null, { pure = null }
  * outside: instruction files loaded from anywhere but the given folders (the person's global AGENTS.md would count here).
  * Each part that cannot be read is 'unreadable'. Used by the real-engine check; the product does not call it per turn.
  */
-export async function readOwnToolsIsolation(request, { threadId, startResult = null, folders = [] } = {}) {
+export async function readOwnToolsIsolation(request, options = {}) {
+  const { threadId, startResult = null, folders = [] } = options && typeof options === 'object' ? options : {}
   const out = {}
   try {
     const servers = await listNativeMcpServers(request, threadId, { detail: 'toolsAndAuthOnly' })
@@ -92,10 +95,19 @@ export async function readOwnToolsIsolation(request, { threadId, startResult = n
     out.mcpServersWithTools = servers.filter(s => Object.keys(s.tools).length > 0).length
   } catch { out.mcpServers = 'unreadable'; out.mcpServersWithTools = 'unreadable' }
   try {
-    const result = await request('experimentalFeature/list', { limit: 100, threadId })
-    const rows = Array.isArray(result?.data) ? result.data : null
-    if (!rows) throw new Error('shape')
-    const enabled = new Map(rows.filter(r => typeof r?.name === 'string').map(r => [r.name, r.enabled]))
+    const enabled = new Map(), seen = new Set()
+    let cursor = null, completed = false
+    for (let page = 0; page < 8; page++) {
+      const result = await request('experimentalFeature/list', { limit: 100, threadId, ...(cursor ? { cursor } : {}) })
+      const rows = Array.isArray(result?.data) ? result.data : null
+      if (!rows) throw new Error('shape')
+      for (const r of rows) if (typeof r?.name === 'string') enabled.set(r.name, r.enabled)
+      if (result.nextCursor == null) { completed = true; break }
+      if (typeof result.nextCursor !== 'string' || !result.nextCursor || seen.has(result.nextCursor)) throw new Error('cursor')
+      seen.add(result.nextCursor)
+      cursor = result.nextCursor
+    }
+    if (!completed) throw new Error('pages')
     out.featuresNotOff = OWN_TOOLS_ISOLATION_FEATURES.filter(name => enabled.has(name) && enabled.get(name) !== false)
     out.featuresUnreported = OWN_TOOLS_ISOLATION_FEATURES.filter(name => !enabled.has(name))
   } catch { out.featuresNotOff = 'unreadable' }
@@ -107,7 +119,15 @@ export async function readOwnToolsIsolation(request, { threadId, startResult = n
   } catch { out.hooks = 'unreadable' }
   const sources = Array.isArray(startResult?.instructionSources) ? startResult.instructionSources.filter(s => typeof s === 'string') : null
   if (sources) {
-    const inside = s => folders.some(folder => typeof folder === 'string' && folder && (s === folder || s.startsWith(folder.endsWith('/') ? folder : `${folder}/`)))
+    const safeFolders = (Array.isArray(folders) ? folders : []).filter(folder => typeof folder === 'string' && folder.startsWith('/') && !folder.includes('\0')).map(folder => path.posix.resolve(folder))
+    const inside = s => {
+      if (!s.startsWith('/') || s.includes('\0')) return false
+      const norm = path.posix.resolve(s)
+      return safeFolders.some(folder => {
+        const rel = path.posix.relative(folder, norm)
+        return rel === '' || (!rel.startsWith('..') && !path.posix.isAbsolute(rel))
+      })
+    }
     out.instructionSources = { total: sources.length, outside: sources.filter(s => !inside(s)).length }
   } else out.instructionSources = 'unreported'
   out.model = typeof startResult?.model === 'string' ? startResult.model.slice(0, 80) : null
