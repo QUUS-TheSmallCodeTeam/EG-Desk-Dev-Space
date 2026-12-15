@@ -1747,3 +1747,308 @@ test('5. R6 M1: outline/marker 카드가 섞인 줌 아웃 장면에서 syncCame
   overlays.destroy();
   chromeLayer.destroy();
 });
+
+test('6. CHROMESMALL (R6CACHE LAYER_TRANSFORM_RE): parses Gecko-shortened pan.y=0 transform, fast path matches layout-read path identically, and real Headless Gecko verifies CSSOM serialization + 0-read fast path', async (t) => {
+  // Part A: Unit & before/after equivalence for parseLayerCameraTransform
+  const legacyRe = /^translate\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px\s*\)\s*scale\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*\)$/i;
+  const legacyParse = (s) => {
+    if (typeof s !== 'string' || !s) return null;
+    const m = s.trim().match(legacyRe);
+    if (!m) return null;
+    const panX = parseFloat(m[1]);
+    const panY = parseFloat(m[2]);
+    const zoom = parseFloat(m[3]);
+    if (!Number.isFinite(panX) || !Number.isFinite(panY) || !Number.isFinite(zoom) || zoom <= 0) return null;
+    return { panX, panY, zoom };
+  };
+
+  // Full 2-arg form: exact before/after equivalence
+  for (const s of [
+    'translate(0px, 0px) scale(1)',
+    'translate(120px, -45.5px) scale(1.25)',
+    'translate(-0.5px, 2e2px) scale(0.4)',
+    '  TRANSLATE( 12.25px , 34.75px )  SCALE( 2 ) ',
+  ]) {
+    assert.deepEqual(CardChromeLayer.parseLayerCameraTransform(s), legacyParse(s), `2-arg parity: ${s}`);
+  }
+
+  // Shortened 1-arg Gecko CSSOM form (pan.y = 0 omitted): legacy failed (null), new equals explicit ", 0px"
+  for (const [shortForm, fullForm, expected] of [
+    ['translate(0px) scale(1)', 'translate(0px, 0px) scale(1)', { panX: 0, panY: 0, zoom: 1 }],
+    ['translate(120px) scale(1.25)', 'translate(120px, 0px) scale(1.25)', { panX: 120, panY: 0, zoom: 1.25 }],
+    ['translate(-45.5px) scale(0.4)', 'translate(-45.5px, 0px) scale(0.4)', { panX: -45.5, panY: 0, zoom: 0.4 }],
+    ['translate(-0px) scale(1)', 'translate(0px, 0px) scale(1)', { panX: 0, panY: 0, zoom: 1 }],
+    ['translate(1.5e2px) scale(2)', 'translate(150px, 0px) scale(2)', { panX: 150, panY: 0, zoom: 2 }],
+  ]) {
+    assert.equal(legacyParse(shortForm), null, `pre-fix regex could not parse shortened form: ${shortForm}`);
+    assert.deepEqual(CardChromeLayer.parseLayerCameraTransform(shortForm), expected, `shortened parse: ${shortForm}`);
+    assert.deepEqual(
+      CardChromeLayer.parseLayerCameraTransform(shortForm),
+      CardChromeLayer.parseLayerCameraTransform(fullForm),
+      `shortened form equals 2-arg form: ${shortForm}`,
+    );
+  }
+
+  // Invalid / non-px / non-positive scale forms still rejected
+  for (const bad of [
+    '',
+    'none',
+    'translate(10%, 0px) scale(1)',
+    'translate(10%) scale(1)',
+    'translate(10px) scale(0)',
+    'translate(10px) scale(-1)',
+    'translate(10px) rotate(5deg)',
+    'translate(10px, 20px, 30px) scale(1)',
+    'translate(10px, 20%) scale(1)',
+  ]) {
+    assert.equal(CardChromeLayer.parseLayerCameraTransform(bad), null, `rejects invalid transform: ${bad}`);
+  }
+
+  // Part B: Fast-path vs layout-read equivalence on identical shortened pan.y=0 inputs
+  const env = createInstrumentedDom({ viewportWidth: 1280, viewportHeight: 720 });
+  const { doc, win, viewport, layer } = env;
+  const camera = { pan: { x: 40, y: 60 }, zoom: 1 };
+  const state = { pan: camera.pan, zoom: 1, activeEntityId: 'card-back', cardFullscreen: null, surface: {} };
+  const back = makeCard(doc, camera, { id: 'card-back', left: 100, top: 140, width: 420, height: 340, title: '뒤 카드' });
+  back.card.classList.add('egd-entity-active', 'egd-entity-selected');
+  back.card.style.zIndex = '40015';
+  const front = makeCard(doc, camera, { id: 'card-front', left: 380, top: 80, width: 380, height: 360, title: '앞 카드' });
+  front.card.style.zIndex = '40050';
+  layer.append(back.card, front.card);
+
+  let overlays = null;
+  const chromeLayer = CardChromeLayer.createCardChromeLayerController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    state,
+    getCamera: () => camera,
+    isLookOn: () => true,
+    initialEnabled: true,
+  });
+  const railCtrl = createDeskCardScrollRailController({
+    document: doc,
+    window: win,
+    layer,
+    state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (c) => overlays?.computeRailGeometry?.(c) || null,
+  });
+  overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    chromeLayerHost: chromeLayer.host,
+    state,
+    getCamera: () => camera,
+    pinToSideDock: () => {},
+    onRailHostChange: () => { railCtrl.syncGeometry(); },
+    onSyncGeometry: (precomputed) => { railCtrl.syncGeometry(precomputed); },
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+      outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+      attr: CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR,
+    },
+    initialEnabled: true,
+  });
+  overlays.setFrameCoordinator(chromeLayer);
+  chromeLayer.setSyncPartner(overlays);
+
+  // Warm cache with an initial non-zero y pose
+  camera.pan.x = 40; camera.pan.y = 60; camera.zoom = 1;
+  state.pan.x = 40; state.pan.y = 60; state.zoom = 1;
+  layer.style.transform = 'translate(40px, 60px) scale(1)';
+  chromeLayer.syncNow();
+  await railCtrl.syncImmediate();
+  chromeLayer.syncNow();
+
+  const snapshotAll = () => {
+    const snapBar = (id) => {
+      const item = chromeLayer.getItemForCard(id);
+      return item ? {
+        left: item.style.left,
+        top: item.style.top,
+        width: item.style.width,
+        height: item.style.height,
+        zIndex: item.style.zIndex,
+        clipPath: item.style.clipPath || '',
+        occluded: item.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR) || '',
+      } : null;
+    };
+    const ring = overlays.getRingForCard(back.card.id);
+    return {
+      backBar: snapBar(back.card.id),
+      frontBar: snapBar(front.card.id),
+      ring: ring ? {
+        left: ring.style.left,
+        top: ring.style.top,
+        width: ring.style.width,
+        height: ring.style.height,
+        clipPath: ring.style.clipPath || '',
+        occluded: ring.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR) || '',
+      } : null,
+      quickbar: {
+        left: overlays.quickbar.style.left,
+        top: overlays.quickbar.style.top,
+        clipPath: overlays.quickbar.style.clipPath || '',
+        occluded: overlays.quickbar.getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR) || '',
+      },
+      rail: {
+        left: railCtrl.element.style.left,
+        top: railCtrl.element.style.top,
+        height: railCtrl.element.style.height,
+        slotClipPath: overlays.railSlot.style.clipPath || '',
+      },
+    };
+  };
+
+  const panZeroPoses = [
+    { panX: 0, zoom: 1, shortened: 'translate(0px) scale(1)' },
+    { panX: 120, zoom: 1.25, shortened: 'translate(120px) scale(1.25)' },
+    { panX: -80.5, zoom: 0.64, shortened: 'translate(-80.5px) scale(0.64)' },
+  ];
+
+  for (const pose of panZeroPoses) {
+    camera.pan.x = pose.panX;
+    camera.pan.y = 0;
+    camera.zoom = pose.zoom;
+    state.pan.x = pose.panX;
+    state.pan.y = 0;
+    state.zoom = pose.zoom;
+    layer.style.transform = pose.shortened;
+
+    // 1) Fast path via syncCameraNow(): must take 0-read fast path
+    env.resetCounters();
+    chromeLayer.syncCameraNow();
+    assert.equal(env.getTotalGbcrCalls(), 0, `${pose.shortened}: fast path reads 0 getBoundingClientRect`);
+    assert.equal(env.getForcedLayouts(), 0, `${pose.shortened}: fast path causes 0 forced layouts`);
+    const fastSnap = snapshotAll();
+
+    // 2) Full layout-read path via syncNow(): must read layout and produce identical result
+    env.resetCounters();
+    chromeLayer.syncNow();
+    assert.ok(env.getCardGbcrCalls(back.card.id) > 0, `${pose.shortened}: layout-read path actually reads card gBCR`);
+    const layoutSnap = snapshotAll();
+
+    assert.deepEqual(fastSnap, layoutSnap, `${pose.shortened}: fast path output equals layout-read output`);
+  }
+
+  railCtrl.dispose();
+  overlays.destroy();
+  chromeLayer.destroy();
+
+  // Part C: Headless Gecko CSSOM serialization & 0-read fast-path equivalence proof
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'card-chrome-layer-transform-re-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  await gecko.setViewport(1280, 720);
+
+  const geckoRes = await gecko.eval(`(async () => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(surfaceCss)};
+    document.head.appendChild(style);
+    document.body.style.margin = '0';
+    document.documentElement.classList.add('egd-design-virtual');
+
+    const layerMod = await import(${JSON.stringify(chromeLayerDataUrl)});
+
+    const viewport = document.createElement('div');
+    viewport.id = 'egd-canvas-viewport';
+    viewport.style.cssText = 'position:fixed; left:0; top:0; width:1280px; height:720px; overflow:hidden;';
+    const layer = document.createElement('div');
+    layer.id = 'egd-canvas-layer';
+    layer.style.cssText = 'position:absolute; left:0; top:0; transform-origin:0 0;';
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    // Verify Gecko's exact CSSOM serialization when pan.y === 0
+    const probeCases = [
+      'translate(0px, 0px) scale(1)',
+      'translate(120px, 0px) scale(1.25)',
+      'translate(-45.5px, 0px) scale(0.5)',
+    ];
+    const serialized = [];
+    for (const raw of probeCases) {
+      layer.style.transform = raw;
+      const out = layer.style.transform;
+      serialized.push({ raw, out, parsed: layerMod.parseLayerCameraTransform(out) });
+    }
+
+    const card = document.createElement('div');
+    card.id = 'gecko-card';
+    card.className = 'egd-canvas-card egd-desk-window egd-chat-card egd-entity-active';
+    card.style.cssText = 'position:absolute; left:120px; top:160px; width:400px; height:300px; z-index:40015;';
+    card.innerHTML = '<div class="egd-chat-card-head"><div class="egd-chat-card-header"><span class="egd-chat-card-title">카드</span></div></div>';
+    layer.appendChild(card);
+
+    let cardGbcr = 0;
+    let vpGbcr = 0;
+    const origCardGbcr = card.getBoundingClientRect.bind(card);
+    const origVpGbcr = viewport.getBoundingClientRect.bind(viewport);
+    card.getBoundingClientRect = () => { cardGbcr += 1; return origCardGbcr(); };
+    viewport.getBoundingClientRect = () => { vpGbcr += 1; return origVpGbcr(); };
+
+    const camera = { pan: { x: 40, y: 60 }, zoom: 1 };
+    const state = { pan: camera.pan, zoom: 1, activeEntityId: 'gecko-card', cardFullscreen: null, surface: {} };
+    layer.style.transform = 'translate(40px, 60px) scale(1)';
+
+    const ctrl = layerMod.createCardChromeLayerController({
+      window, document, viewport, layer, state,
+      getCamera: () => camera,
+      isLookOn: () => true,
+      initialEnabled: true,
+    });
+    ctrl.syncNow();
+
+    // Move camera to pan.y = 0 -> Gecko serializes layer.style.transform to 'translate(120px) scale(1.25)'
+    camera.pan.x = 120; camera.pan.y = 0; camera.zoom = 1.25;
+    state.pan.x = 120; state.pan.y = 0; state.zoom = 1.25;
+    layer.style.transform = 'translate(120px, 0px) scale(1.25)';
+    const actualTransform = layer.style.transform;
+
+    cardGbcr = 0; vpGbcr = 0;
+    ctrl.syncCameraNow();
+    const fastReads = { cardGbcr, vpGbcr };
+    const item = ctrl.getItemForCard('gecko-card');
+    const fastStyle = {
+      left: item.style.left,
+      top: item.style.top,
+      width: item.style.width,
+      height: item.style.height,
+    };
+
+    cardGbcr = 0; vpGbcr = 0;
+    ctrl.syncNow();
+    const layoutReads = { cardGbcr, vpGbcr };
+    const layoutStyle = {
+      left: item.style.left,
+      top: item.style.top,
+      width: item.style.width,
+      height: item.style.height,
+    };
+
+    ctrl.destroy();
+    return { serialized, actualTransform, fastReads, layoutReads, fastStyle, layoutStyle };
+  })()`);
+
+  assert.equal(geckoRes.serialized[0].out, 'translate(0px) scale(1)', 'Gecko CSSOM serializes pan.y=0 as 1-arg translate(0px)');
+  assert.equal(geckoRes.serialized[1].out, 'translate(120px) scale(1.25)', 'Gecko CSSOM serializes pan.y=0 as 1-arg translate(120px)');
+  assert.equal(geckoRes.serialized[2].out, 'translate(-45.5px) scale(0.5)', 'Gecko CSSOM serializes negative pan.x with pan.y=0 as 1-arg translate');
+  assert.deepEqual(geckoRes.serialized[0].parsed, { panX: 0, panY: 0, zoom: 1 });
+  assert.deepEqual(geckoRes.serialized[1].parsed, { panX: 120, panY: 0, zoom: 1.25 });
+  assert.deepEqual(geckoRes.serialized[2].parsed, { panX: -45.5, panY: 0, zoom: 0.5 });
+  assert.equal(geckoRes.actualTransform, 'translate(120px) scale(1.25)');
+  assert.equal(geckoRes.fastReads.cardGbcr, 0, 'Gecko fast path performs 0 card gBCR reads when pan.y=0');
+  assert.equal(geckoRes.fastReads.vpGbcr, 0, 'Gecko fast path performs 0 viewport gBCR reads when pan.y=0');
+  assert.ok(geckoRes.layoutReads.cardGbcr > 0, 'Gecko layout-read syncNow reads card gBCR');
+  assert.deepEqual(geckoRes.fastStyle, geckoRes.layoutStyle, 'Gecko fast path produces identical chrome geometry to layout-read path');
+});

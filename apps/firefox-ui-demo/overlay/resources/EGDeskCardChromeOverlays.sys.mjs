@@ -54,6 +54,10 @@ export const CARD_CHROME_QUICKBAR_HEIGHT_PX = 36;
 export const CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX = 212;
 // 임시 이름 (Lane OVERLAYOCC): 사이드 고정 단추가 숨겨진 2단추(jointManaged 등) 빠른 작업 막대 기본 폭 추정치.
 export const CARD_CHROME_QUICKBAR_COMPACT_FALLBACK_WIDTH_PX = 132;
+// 임시 이름 (Lane CHROMESMALL, P1FE-r3): 첫 표시 미실측 1프레임의 가림 영역 보수적 여유 폭(px).
+// 실측 전(quickbar.hidden true->false 또는 단추 구성 최초 전환) 1프레임에 한해 실제 폭이 기본 추정(212px/132px)을
+// 넘더라도 오른쪽 끝 클릭 탈취와 왼쪽 가림 시 우측 비가림 단추 잘림을 막고, 다음 프레임 1회 실측 후 정확한 폭으로 수렴한다.
+export const CARD_CHROME_QUICKBAR_UNMEASURED_OCCLUSION_PAD_PX = 160;
 export const CARD_CHROME_QUICKBAR_GAP_PX = 8;
 export const CARD_CHROME_TOPBAR_SAFE_Y_PX = 56;
 export const CARD_CHROME_BOTTOM_SAFE_MARGIN_PX = 12;
@@ -402,6 +406,18 @@ export function computeQuickbarPlacement(cardRect, {
 
   const pinnedY = Math.round(Math.max(topSafeY, Math.min(safeBottom - h, topSafeY)));
   return { left: centeredLeft, top: pinnedY, placement: 'pinned-top' };
+}
+
+// 임시 이름 (Lane CHROMESMALL, P1FE-r3): 빠른 작업 막대 가림 계산 폭 결정.
+// 실측이 끝난 프레임(widthMeasured=true)은 실측 폭을 그대로 반환하고, 최초 미실측 1프레임만 보수적 여유 폭을 더해
+// 기본 추정 폭(212px/132px)보다 긴 문구·글꼴에서도 첫 프레임 클릭 탈취·우측 단추 잘림을 방지한다.
+export function resolveQuickbarOcclusionWidth(measuredBarW, {
+  widthMeasured = true,
+  unmeasuredPad = CARD_CHROME_QUICKBAR_UNMEASURED_OCCLUSION_PAD_PX,
+} = {}) {
+  const baseW = Math.max(40, parseNum(measuredBarW, CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX));
+  if (widthMeasured) return baseW;
+  return baseW + Math.max(0, parseNum(unmeasuredPad, CARD_CHROME_QUICKBAR_UNMEASURED_OCCLUSION_PAD_PX));
 }
 
 // 임시 이름 (Lane P1FE): 주입된 P1F-d computeChromeOcclusion 을 재사용해 오버레이 요소(선택 링·빠른 작업 막대·스크롤 레일 자리)의 가림 구멍과 clip-path 를 계산한다.
@@ -792,24 +808,28 @@ export function createCardChromeOverlaysController({
     const cachedLayoutSize = lastQuickbarSizeByLayout[quickbarLayoutKey] || null;
     let measuredBarW = cachedLayoutSize?.w || fallbackBarW;
     let measuredBarH = cachedLayoutSize?.h || CARD_CHROME_QUICKBAR_HEIGHT_PX;
+    let quickbarWidthMeasured = Boolean(cachedLayoutSize?.measured);
     let needsQuickbarMeasure = false;
     if (showQuickbar && !quickbar.hidden && sideDockMatchesDom && typeof quickbar.getBoundingClientRect === 'function') {
       if (fastCamera && quickbarSizeCache && quickbarSizeCache.wasVisible && quickbarSizeCache.layoutKey === quickbarLayoutKey) {
         measuredBarW = quickbarSizeCache.w;
         measuredBarH = quickbarSizeCache.h;
+        quickbarWidthMeasured = Boolean(quickbarSizeCache.measured);
       } else {
         try {
           const qb = quickbar.getBoundingClientRect();
-          if (qb && qb.width >= 60) measuredBarW = qb.width;
+          const hasMeasuredW = Boolean(qb && qb.width >= 60);
+          if (hasMeasuredW) measuredBarW = qb.width;
           if (qb && qb.height >= 24) measuredBarH = qb.height;
-          quickbarSizeCache = { w: measuredBarW, h: measuredBarH, wasVisible: true, layoutKey: quickbarLayoutKey };
-          lastQuickbarSizeByLayout[quickbarLayoutKey] = { w: measuredBarW, h: measuredBarH };
+          quickbarWidthMeasured = hasMeasuredW;
+          quickbarSizeCache = { w: measuredBarW, h: measuredBarH, measured: hasMeasuredW, wasVisible: true, layoutKey: quickbarLayoutKey };
+          lastQuickbarSizeByLayout[quickbarLayoutKey] = { w: measuredBarW, h: measuredBarH, measured: hasMeasuredW };
           quickbarMeasureAttempted.delete(quickbarLayoutKey);
         } catch {}
       }
     } else if (showQuickbar) {
       if (cachedLayoutSize) {
-        quickbarSizeCache = { w: cachedLayoutSize.w, h: cachedLayoutSize.h, wasVisible: true, layoutKey: quickbarLayoutKey };
+        quickbarSizeCache = { w: cachedLayoutSize.w, h: cachedLayoutSize.h, measured: Boolean(cachedLayoutSize.measured), wasVisible: true, layoutKey: quickbarLayoutKey };
       } else {
         quickbarSizeCache = null;
         if (!fastCamera && !quickbarMeasureAttempted.has(quickbarLayoutKey) && typeof quickbar.getBoundingClientRect === 'function') {
@@ -932,12 +952,13 @@ export function createCardChromeOverlaysController({
 
         if (quickbarPlacement && activeQuickbarTarget) {
           const qbStack = stackByCard.get(activeQuickbarTarget.card);
+          const qbOccW = resolveQuickbarOcclusionWidth(measuredBarW, { widthMeasured: quickbarWidthMeasured });
           const qbRect = {
             left: quickbarPlacement.left,
             top: quickbarPlacement.top,
-            width: measuredBarW,
+            width: qbOccW,
             height: measuredBarH,
-            right: quickbarPlacement.left + measuredBarW,
+            right: quickbarPlacement.left + qbOccW,
             bottom: quickbarPlacement.top + measuredBarH,
           };
           quickbarOcclusion = qbStack

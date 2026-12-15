@@ -2610,3 +2610,89 @@ test('FOCUSFRAME: safeViewportRect skips hidden chrome gBCR in focus mode; ambie
   envVal = 'off';
   assert.equal(clockFlagFn(), false, 'non-on values stay off');
 });
+
+test('CHROMESMALL (R8-L4): cameraFocusZoomOn exposes virtualWatch dependency, preserves exact runtime parity, and fails fast when a harness omits designVirtualWatch', () => {
+  const fnSrc = extractFunction(surfaceJs, 'cameraFocusZoomOn');
+  assert.match(fnSrc, /function cameraFocusZoomOn\(\s*virtualWatch\s*=\s*designVirtualWatch\s*\)/, 'signature explicitly exposes virtualWatch = designVirtualWatch');
+
+  // 1. Before/after equivalence across full valid runtime matrix (default closure & explicit injection)
+  const legacyCameraFocusZoomOn = (capEnabled, watch) => (
+    capEnabled !== false && watch?.isOn?.() === true
+  );
+  const watches = [
+    ['null (boot fallback)', null],
+    ['look off', { isOn: () => false }],
+    ['look on', { isOn: () => true }],
+    ['empty object', {}],
+  ];
+  for (const capEnabled of [true, false]) {
+    for (const [label, watch] of watches) {
+      const expected = legacyCameraFocusZoomOn(capEnabled, watch);
+
+      // 1a) Via closure binding (production path)
+      const viaClosure = compileFunction(
+        `let cameraFocusZoomCapEnabled = ${capEnabled};\n${fnSrc}\nreturn cameraFocusZoomOn;`,
+        ['designVirtualWatch'],
+      )(watch);
+      assert.equal(viaClosure(), expected, `closure parity (cap=${capEnabled}, ${label})`);
+
+      // 1b) Via explicit argument injection (works even without designVirtualWatch in scope)
+      const viaArg = compileFunction(
+        `let cameraFocusZoomCapEnabled = ${capEnabled};\n${fnSrc}\nreturn cameraFocusZoomOn;`,
+        [],
+      )();
+      assert.equal(viaArg(watch), expected, `explicit arg parity (cap=${capEnabled}, ${label})`);
+    }
+  }
+
+  // 2. Missing designVirtualWatch binding in scope fails immediately with ReferenceError (not silent false/1x)
+  for (const capEnabled of [true, false]) {
+    const missingBindingFn = compileFunction(
+      `let cameraFocusZoomCapEnabled = ${capEnabled};\n${fnSrc}\nreturn cameraFocusZoomOn;`,
+      [],
+    )();
+    assert.throws(
+      () => missingBindingFn(),
+      (err) => err instanceof ReferenceError && /designVirtualWatch/.test(err.message),
+      `missing designVirtualWatch throws ReferenceError immediately (cap=${capEnabled})`,
+    );
+  }
+
+  // 3. Declared-but-undefined designVirtualWatch (e.g. forgotten compileFunction arg) fails immediately with TypeError
+  const undefinedBindingFn = compileFunction(
+    `let cameraFocusZoomCapEnabled = true;\n${fnSrc}\nreturn cameraFocusZoomOn;`,
+    ['designVirtualWatch'],
+  )(undefined);
+  assert.throws(
+    () => undefinedBindingFn(),
+    (err) => err instanceof TypeError && /virtualWatch|designVirtualWatch/.test(err.message),
+    'undefined designVirtualWatch throws TypeError immediately',
+  );
+
+  // 4. End-to-end harness omission check: focusStageSyncFrame calling extracted cameraFocusZoomOn without designVirtualWatch fails fast instead of silently taking 1x
+  const brokenHarness = compileFunction(
+    `
+      let cameraFocusZoomCapEnabled = true;
+      const state = { surface: { initialBrowserFocus: false } };
+      ${fnSrc}
+      ${extractFunction(surfaceJs, 'focusStageSyncFrame')}
+      return focusStageSyncFrame;
+    `,
+    ['FocusStage', 'CameraFocus', 'document', 'exitFocusSplit', 'parsePxNumber'],
+  )(
+    FocusStage,
+    CameraFocus,
+    { getElementById: () => null },
+    () => {},
+    (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
+  );
+  assert.throws(
+    () => brokenHarness(
+      { id: 'c1', style: { maxWidth: '', maxHeight: '' } },
+      { mode: 'focus', rect: { left: '100px', top: '100px' }, _focusStageApplied: false },
+      { left: 0, top: 0, width: 1280, height: 720 },
+    ),
+    (err) => err instanceof ReferenceError && /designVirtualWatch/.test(err.message),
+    'harness extracting focusStageSyncFrame + cameraFocusZoomOn without designVirtualWatch fails fast',
+  );
+});

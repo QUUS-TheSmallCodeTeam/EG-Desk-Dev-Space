@@ -86,14 +86,17 @@
   // 임시 이름: EGDeskCameraFocus (레인 P2 카메라 전용 집중 보기)
   let CameraFocus = null;
   try { CameraFocus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCameraFocus.sys.mjs'); } catch (error) { console.warn(TAG, 'p2.cameraFocus', error); }
-  // 임시 이름 (Lane P2F / LOOKOFF2FIX: EGDESK_CAMERA_FOCUS_ZOOM / capability cameraFocusZoom, default on; opt out with =off/0/false/no/disabled):
+  // 임시 이름 (Lane P2F / LOOKOFF2FIX / CHROMESMALL R8-L4: EGDESK_CAMERA_FOCUS_ZOOM / capability cameraFocusZoom, default on; opt out with =off/0/false/no/disabled):
   // Focus View and Maximize frame the card by camera zoom and pan (Lane P2) only while the virtual look is on (same principle as cardChromeLayerOn).
   // Off (flag off or look off) keeps the 1x crisp focus stage of before P2. Screen only.
+  // designVirtualWatch 의존을 명시 인자(기본값 designVirtualWatch)로 드러내, 하네스가 룩 연결을 빠뜨리면 조용히 1배로 떨어지지 않고 즉시 ReferenceError/TypeError 로 드러나게 한다.
   let cameraFocusZoomCapEnabled = true;
-  function cameraFocusZoomOn() {
+  function cameraFocusZoomOn(virtualWatch = designVirtualWatch) {
+    if (virtualWatch === undefined) {
+      throw new TypeError('cameraFocusZoomOn requires virtualWatch (designVirtualWatch binding is missing or undefined)');
+    }
     return cameraFocusZoomCapEnabled !== false
-      && typeof designVirtualWatch !== 'undefined'
-      && designVirtualWatch?.isOn?.() === true;
+      && virtualWatch?.isOn?.() === true;
   }
   function bridgeCameraFocusZoomField(bridgeState) {
     if (bridgeState?.capabilities) {
