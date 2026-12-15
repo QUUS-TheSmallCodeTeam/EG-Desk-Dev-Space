@@ -901,3 +901,205 @@ test('6. SAMEFRAME syncCameraNow fast-camera path applies Option D (6px rail / 2
   overlaysCtrl.destroy();
   layerCtrl.destroy();
 });
+
+test('7. Lane GRIP50 (임시 이름): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD defaults unchanged to 0.405 and switches threshold cleanly (e.g. 0.505)', () => {
+  assert.equal(CardChromeLayer.CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD, 0.405, 'default threshold constant unchanged at 0.405');
+  assert.equal(CardChromeLayer.CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_FLAG, 'EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD');
+  assert.equal(CardChromeLayer.CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_CAPABILITY, 'lowZoomGripHybridThreshold');
+  assert.ok(
+    BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD'),
+    'registered in BRIDGE_COMPOSITION.notReproduced.flags',
+  );
+
+  // Bridge parser + conditional spread
+  const parserDecl = bridgeSrc.match(/^const parseLowZoomGripHybridThreshold = .+$/m)?.[0];
+  assert.ok(parserDecl, 'bridge defines parseLowZoomGripHybridThreshold');
+  const spreadLine = bridgeSrc
+    .split('\n')
+    .map(l => l.trim())
+    .find(l => l.startsWith('...(') && l.includes('process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD') && l.includes('lowZoomGripHybridThreshold:'));
+  assert.ok(spreadLine, 'bridge exposes lowZoomGripHybridThreshold conditional spread');
+  const evalThresholdCap = (env) => new Function('process', `${parserDecl}\nreturn { ${spreadLine.replace(/,$/, '')} };`)({ env });
+
+  assert.deepEqual(evalThresholdCap({}), {}, 'unset omits lowZoomGripHybridThreshold (default 0.405 unchanged)');
+  for (const invalid of ['', ' ', 'off', 'on', '0', '0.0', '0.04', '1', '1.0', '1.5', '-0.5', '0.505px', 'NaN', 'Infinity', '0x1']) {
+    assert.deepEqual(evalThresholdCap({ EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD: invalid }), {}, `invalid "${invalid}" omits capability`);
+    assert.equal(CardChromeLayer.parseLowZoomHybridThresholdFlag(invalid), null, `module parser rejects "${invalid}"`);
+  }
+  for (const [raw, expected] of [['0.405', 0.405], ['0.505', 0.505], [' 0.505 ', 0.505], ['.505', 0.505], ['0.5', 0.5], ['0.605', 0.605], ['0.05', 0.05], ['0.99', 0.99]]) {
+    assert.deepEqual(evalThresholdCap({ EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD: raw }), { lowZoomGripHybridThreshold: expected }, `bridge accepts "${raw}"`);
+    assert.equal(CardChromeLayer.parseLowZoomHybridThresholdFlag(raw), expected, `module parser accepts "${raw}"`);
+  }
+
+  // Capability reader defaults to 0.405 on null/unset/invalid, uses valid numeric override
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap(null), 0.405);
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap({ capabilities: {} }), 0.405);
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap({ capabilities: { lowZoomGripHybridThreshold: 0 } }), 0.405);
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap({ capabilities: { lowZoomGripHybridThreshold: 1.2 } }), 0.405);
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap({ capabilities: { lowZoomGripHybridThreshold: 'bad' } }), 0.405);
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap({ capabilities: { lowZoomGripHybridThreshold: 0.505 } }), 0.505);
+  assert.equal(CardChromeLayer.getLowZoomGripHybridThresholdCap({ capabilities: { lowZoomGripHybridThreshold: '0.505' } }), 0.505);
+
+  // Surface wiring
+  assert.match(surfaceJs, /lowZoomGripHybridThresholdCap/, 'surface wires lowZoomGripHybridThreshold capability');
+  assert.match(surfaceJs, /setLowZoomGripHybridThreshold/, 'surface updates chrome layer threshold dynamically');
+  assert.match(surfaceJs, /initialLowZoomGripHybridThreshold/, 'surface passes initial threshold into chrome layer controller');
+
+  // Pure mode resolution across zoom 0.405 / 0.45 / 0.5 / 0.505 / 0.55 x threshold 0.405 / 0.505
+  for (const [zoom, threshold, interactive, expected] of [
+    [0.405, 0.405, false, { mode: 'rail', barHeight: 6 }],
+    [0.405, 0.405, true, { mode: 'compact', barHeight: 24 }],
+    [0.45, 0.405, false, { mode: 'normal', barHeight: 32 }],
+    [0.45, 0.405, true, { mode: 'normal', barHeight: 32 }],
+    [0.5, 0.405, false, { mode: 'normal', barHeight: 32 }],
+    [0.55, 0.405, false, { mode: 'normal', barHeight: 32 }],
+    [0.45, 0.505, false, { mode: 'rail', barHeight: 6 }],
+    [0.45, 0.505, true, { mode: 'compact', barHeight: 24 }],
+    [0.5, 0.505, false, { mode: 'rail', barHeight: 6 }],
+    [0.5, 0.505, true, { mode: 'compact', barHeight: 24 }],
+    [0.505, 0.505, false, { mode: 'rail', barHeight: 6 }],
+    [0.55, 0.505, false, { mode: 'normal', barHeight: 32 }],
+    [0.55, 0.505, true, { mode: 'normal', barHeight: 32 }],
+  ]) {
+    assert.deepEqual(
+      CardChromeLayer.resolveLowZoomHybridMode({ enabled: true, zoom, interactive, threshold }),
+      expected,
+      `zoom=${zoom}, threshold=${threshold}, interactive=${interactive}`,
+    );
+  }
+});
+
+test('8. Lane GRIP50: controller threshold matrix (0.45/0.5/0.55 x 0.405/0.505), dynamic switching, and R4-L8 bar min-width alignment in layer & overlays', () => {
+  // Pure R4-L8 bar min-width helper
+  assert.equal(CardChromeLayer.resolveChromeBarMinWidth({ hybridMode: null, barHeight: 32 }), 32);
+  assert.equal(CardChromeLayer.resolveChromeBarMinWidth({ hybridMode: 'normal', barHeight: 32 }), 32);
+  assert.equal(CardChromeLayer.resolveChromeBarMinWidth({ hybridMode: 'compact', barHeight: 24 }), 104);
+  assert.equal(CardChromeLayer.resolveChromeBarMinWidth({ hybridMode: 'rail', barHeight: 6 }), 28);
+
+  const dom = createMiniDom();
+  const state = { pan: { x: 0, y: 0 }, zoom: 0.45, activeEntityId: 'c-narrow-front' };
+  // Narrow active front card: world 180px * 0.45 = 81px screen width (< 104px compact min-width)
+  // Back card sits to the right, behind the overhanging x=[81..104] region of the front compact bar.
+  dom.makeCard({ id: 'c-back', x: 200, y: 120, w: 400, h: 360, z: 40010, active: false, sem: 'detail', title: '뒤 카드', withBoardMenu: true });
+  const cBack = dom.doc.getElementById('c-back');
+  cBack.classList.add('egd-entity-selected');
+  dom.makeCard({ id: 'c-narrow-front', x: 100, y: 180, w: 180, h: 360, z: 40030, active: true, sem: 'detail', title: '좁은 앞 카드', withBoardMenu: true });
+  // Higher card overlapping ONLY the overhanging right tip (x=130..149) of c-narrow-front's compact bar (left=45, width=81..104 -> right=149)
+  dom.makeCard({ id: 'c-top-over-tip', x: 290, y: 120, w: 200, h: 360, z: 40040, active: false, sem: 'detail', title: '최상단 카드' });
+
+  const layerCtrl = CardChromeLayer.createCardChromeLayerController({
+    window: dom.win,
+    document: dom.doc,
+    viewport: dom.viewport,
+    layer: dom.layer,
+    state,
+    getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+    initialEnabled: true,
+    initialLowZoomGripHybrid: true,
+    // initialLowZoomGripHybridThreshold omitted -> defaults to 0.405
+  });
+  const overlaysCtrl = ChromeOverlays.createCardChromeOverlaysController({
+    window: dom.win,
+    document: dom.doc,
+    viewport: dom.viewport,
+    layer: dom.layer,
+    chromeLayerHost: layerCtrl.host,
+    state,
+    getCamera: () => ({ pan: state.pan, zoom: state.zoom }),
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+    },
+    initialEnabled: true,
+  });
+  let lastShared = null;
+  const wrappedPartner = {
+    readWithContext(shared) {
+      lastShared = shared;
+      return overlaysCtrl.readWithContext(shared);
+    },
+    writeWithContext(snap) {
+      return overlaysCtrl.writeWithContext(snap);
+    },
+  };
+  overlaysCtrl.setFrameCoordinator(layerCtrl);
+  layerCtrl.setSyncPartner(wrappedPartner);
+
+  // Default threshold 0.405 at zoom 0.45 -> normal (32px, barMinWidth=32)
+  assert.equal(layerCtrl.getLowZoomGripHybridThreshold(), 0.405);
+  layerCtrl.syncNow();
+  assert.equal(layerCtrl.getItemForCard('c-back').getAttribute('data-chrome-low-zoom'), 'normal');
+  assert.equal(layerCtrl.getItemForCard('c-narrow-front').getAttribute('data-chrome-low-zoom'), 'normal');
+  assert.equal(layerCtrl.getItemForCard('c-top-over-tip').getAttribute('data-chrome-low-zoom'), 'normal');
+  assert.equal(lastShared.chromeBarHeights.get('c-narrow-front'), 32);
+  assert.equal(lastShared.chromeBarMinWidths.get('c-narrow-front'), 32);
+  // At 0.45 with threshold 0.405: c-narrow-front screenLeft=45, screenWidth=81, normal barW=max(81,32)=81 -> right=126.
+  // c-top-over-tip left = 290*0.45 = 130.5 -> does not overlap normal bar [45..126], only outset (+16 -> 142) touches it.
+  // Back card ring at left=200*0.45=90, top=120*0.45=54: front bar at y=[81-32..81]=[49..81], x=[45..126] overlaps back ring [90..126].
+  const ringClipDefault45 = overlaysCtrl.getRingForCard('c-back').style.clipPath;
+  assert.ok(ringClipDefault45.includes('polygon(evenodd,'), 'back ring occluded by front card at 0.45/0.405');
+
+  // Switch threshold to 0.505 dynamically -> at zoom 0.45, resting cards become rail (6px, minW=28), active front becomes compact (24px, minW=104)
+  assert.equal(layerCtrl.setLowZoomGripHybridThreshold(0.505), 0.505);
+  dom.flushRaf();
+  assert.equal(layerCtrl.getItemForCard('c-back').getAttribute('data-chrome-low-zoom'), 'compact', 'selected card is compact at 0.45/0.505');
+  assert.equal(layerCtrl.getItemForCard('c-top-over-tip').getAttribute('data-chrome-low-zoom'), 'rail', 'resting card is rail at 0.45/0.505');
+  assert.equal(layerCtrl.getItemForCard('c-narrow-front').getAttribute('data-chrome-low-zoom'), 'compact', 'active card is compact at 0.45/0.505');
+  assert.equal(lastShared.chromeBarHeights.get('c-narrow-front'), 24);
+  assert.equal(lastShared.chromeBarMinWidths.get('c-narrow-front'), 104, 'R4-L8: compact bar shares 104px min width');
+  assert.equal(lastShared.chromeBarHeights.get('c-top-over-tip'), 6);
+  assert.equal(lastShared.chromeBarMinWidths.get('c-top-over-tip'), 28, 'R4-L8: rail bar shares 28px min width');
+
+  // R4-L8 proof in Overlays: front compact bar overhangs from x=45 to x=45+104=149 (card right is 126).
+  // Back card starts at x=90: [36..40.5] is the exposed gap between c-narrow-front body (x=126 -> 36px) and c-top-over-tip (x=130.5 -> 40.5px),
+  // which MUST be clipped at y=[3..27] (compact bar height 24px above y=81 -> local y=27..3) by the 104px compact bar overhang!
+  const ringClip505At45 = overlaysCtrl.getRingForCard('c-back').style.clipPath;
+  assert.ok(ringClip505At45.includes('36px 3px, 40.5px 3px, 40.5px 27px, 36px 27px'), `R4-L8: back ring hole covers compact bar overhang gap [36..40.5] (got ${ringClip505At45})`);
+
+  // Hide c-top-over-tip temporarily so the full 104px overhang of c-narrow-front is directly observable on c-back's ring:
+  // right edge = 45 + 104 = 149 -> 59px from c-back left (90).
+  const cTopOverTip = dom.doc.getElementById('c-top-over-tip');
+  cTopOverTip.hidden = true;
+  layerCtrl.syncNow();
+  const ringClipFullOverhang = overlaysCtrl.getRingForCard('c-back').style.clipPath;
+  assert.ok(ringClipFullOverhang.includes('36px 3px, 59px 3px, 59px 27px, 36px 27px'), `R4-L8: back ring hole reaches full 104px compact bar overhang 59px (got ${ringClipFullOverhang})`);
+  cTopOverTip.hidden = false;
+  layerCtrl.syncNow();
+
+  // R4-L8 proof in Layer: c-top-over-tip (left=130.5) overlaps c-narrow-front's compact bar overhang [130.5..149] (local x=[85.5..104]).
+  // computeChromeOcclusion with barMinWidth=104 clips that overhang cleanly!
+  const frontItemClip505 = layerCtrl.getItemForCard('c-narrow-front').style.clipPath;
+  assert.equal(layerCtrl.getItemForCard('c-narrow-front').getAttribute(CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR), '1');
+  assert.ok(frontItemClip505.includes('120px'), `R4-L8: front compact chrome occlusion region reaches 104+16=120px (got ${frontItemClip505})`);
+
+  // Invalid dynamic threshold resets safely to default 0.405
+  assert.equal(layerCtrl.setLowZoomGripHybridThreshold('invalid'), 0.405);
+  assert.equal(layerCtrl.getLowZoomGripHybridThreshold(), 0.405);
+  assert.equal(layerCtrl.setLowZoomGripHybridThreshold(0.505), 0.505);
+
+  // At zoom 0.50 with threshold 0.505 -> still low-zoom (rail / compact, 104px min-width)
+  state.zoom = 0.5;
+  layerCtrl.syncNow();
+  assert.equal(layerCtrl.getItemForCard('c-top-over-tip').getAttribute('data-chrome-low-zoom'), 'rail');
+  assert.equal(layerCtrl.getItemForCard('c-narrow-front').getAttribute('data-chrome-low-zoom'), 'compact');
+  assert.equal(lastShared.chromeBarMinWidths.get('c-narrow-front'), 104);
+
+  // At zoom 0.55 with threshold 0.505 -> crosses above threshold back to normal (32px, barMinWidth=32)
+  state.zoom = 0.55;
+  layerCtrl.syncNow();
+  assert.equal(layerCtrl.getItemForCard('c-top-over-tip').getAttribute('data-chrome-low-zoom'), 'normal');
+  assert.equal(layerCtrl.getItemForCard('c-narrow-front').getAttribute('data-chrome-low-zoom'), 'normal');
+  assert.equal(lastShared.chromeBarHeights.get('c-narrow-front'), 32);
+  assert.equal(lastShared.chromeBarMinWidths.get('c-narrow-front'), 32);
+
+  // Turning hybrid OFF clears chromeBarMinWidths to null (b94b1ab1 identity) even when threshold was 0.505
+  state.zoom = 0.45;
+  layerCtrl.setLowZoomGripHybrid(false);
+  dom.flushRaf();
+  assert.equal(lastShared.chromeBarHeights, null);
+  assert.equal(lastShared.chromeBarMinWidths, null);
+  assert.equal(layerCtrl.getItemForCard('c-top-over-tip').getAttribute('data-chrome-low-zoom'), null);
+
+  overlaysCtrl.destroy();
+  layerCtrl.destroy();
+});

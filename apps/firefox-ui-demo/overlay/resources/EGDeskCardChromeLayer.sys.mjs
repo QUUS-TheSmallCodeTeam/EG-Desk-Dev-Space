@@ -51,8 +51,16 @@ export const CARD_CHROME_HEAD_ROW_RELOCATE_CLASSES = Object.freeze(['egd-ontolog
 export const CARD_CHROME_LOWZOOM_HYBRID_FLAG = 'EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID';
 export const CARD_CHROME_LOWZOOM_HYBRID_CAPABILITY = 'lowZoomGripHybrid';
 export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD = 0.405;
+// 임시 이름 (Lane GRIP50): 저배율 손잡이 띠 경계 선택 설정(미설정 시 기본 0.405 불변, 예: 0.505 로 주면 50% 이하까지 적용).
+export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_FLAG = 'EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD';
+export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_CAPABILITY = 'lowZoomGripHybridThreshold';
+export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_MIN = 0.05;
+export const CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_MAX = 0.99;
 export const CARD_CHROME_LOWZOOM_HYBRID_RAIL_HEIGHT_PX = 6;
 export const CARD_CHROME_LOWZOOM_HYBRID_COMPACT_HEIGHT_PX = 24;
+// 임시 이름 (Lane GRIP50, R4-L8): N3OPTD CSS 의 바 최소 폭(compact 104px, rail 28px)과 가림 사각형 폭 하한을 일치시킨다.
+export const CARD_CHROME_LOWZOOM_HYBRID_COMPACT_MIN_WIDTH_PX = 104;
+export const CARD_CHROME_LOWZOOM_HYBRID_RAIL_MIN_WIDTH_PX = 28;
 export const CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR = 'data-egd-n3opt-d';
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
@@ -315,6 +323,7 @@ export function computeChromeOcclusion(target, occluders, {
   region: customRegion = null,
   origin = null,
   barHeight = CARD_CHROME_BAR_HEIGHT_PX, // 임시 이름 (Lane N3OPT-D): 저배율 6px/24px 바 높이에 맞춘 가림 영역
+  barMinWidth = null, // 임시 이름 (Lane GRIP50, R4-L8): 저배율 콤팩트(104px)·레일(28px)·일반(32px) 바 최소 폭 하한
   sorted = false, // 임시 이름 (Lane PERFOCC): occluders 가 (z, order) 오름차순이면 위에서부터 훑다 대상 아래에서 멈춤
 } = {}) {
   const rect = target?.screenRect;
@@ -332,11 +341,12 @@ export function computeChromeOcclusion(target, occluders, {
     region = { left: rl, top: rt, right: rr, bottom: rb };
   } else {
     const effectiveBarH = Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX));
+    const effectiveBarMinW = Number.isFinite(barMinWidth) && barMinWidth >= 0 ? barMinWidth : effectiveBarH;
     region = {
       left: -outset,
       top: -(effectiveBarH + outset),
-      // 좁은 바는 최소 barHeight 폭이라 카드보다 넓을 수 있다.
-      right: Math.max(rect.width, effectiveBarH) + outset,
+      // 좁은 바는 모드별 최소 폭(일반 32px, 저배율 콤팩트 104px, 레일 28px)이라 카드보다 넓을 수 있다.
+      right: Math.max(rect.width, effectiveBarMinW) + outset,
       bottom: rect.height + outset,
     };
   }
@@ -494,7 +504,54 @@ export function isLowZoomGripHybridCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_LOWZOOM_HYBRID_CAPABILITY] === true;
 }
 
-// 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(40% 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 40% 초과 32px 바).
+// 임시 이름 (Lane GRIP50): 저배율 손잡이 띠 경계 환경변수 문자열 파서(0.05~0.99 범위의 소수만 허용, 그 외 null).
+export function parseLowZoomHybridThresholdFlag(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^0?\.\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n)
+    && n >= CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_MIN
+    && n <= CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_MAX
+    ? n
+    : null;
+}
+
+// 임시 이름 (Lane GRIP50): 숫자 또는 문자열 경계 값을 검증해 반환(미설정·범위 밖이면 기본 0.405 유지).
+export function resolveLowZoomHybridThreshold(value, fallback = CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value)
+      && value >= CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_MIN
+      && value <= CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_MAX
+      ? value
+      : fallback;
+  }
+  if (typeof value === 'string') {
+    const parsed = parseLowZoomHybridThresholdFlag(value);
+    return parsed !== null ? parsed : fallback;
+  }
+  return fallback;
+}
+
+// 임시 이름 (Lane GRIP50): 브리지 능력에서 저배율 경계 읽기(없거나 잘못된 값이면 기본 0.405 불변).
+export function getLowZoomGripHybridThresholdCap(bridgeState) {
+  return resolveLowZoomHybridThreshold(
+    bridgeState?.capabilities?.[CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD_CAPABILITY],
+    CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD,
+  );
+}
+
+// 임시 이름 (Lane GRIP50, R4-L8): 현재 저배율 모드에 맞는 크롬 바 최소 폭 하한(compact 104px, rail 28px, normal 32px).
+export function resolveChromeBarMinWidth({
+  hybridMode = null,
+  barHeight = CARD_CHROME_BAR_HEIGHT_PX,
+} = {}) {
+  if (hybridMode === 'compact') return CARD_CHROME_LOWZOOM_HYBRID_COMPACT_MIN_WIDTH_PX;
+  if (hybridMode === 'rail') return CARD_CHROME_LOWZOOM_HYBRID_RAIL_MIN_WIDTH_PX;
+  return Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX));
+}
+
+// 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(경계 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 경계 초과 32px 바).
 export function resolveLowZoomHybridMode({
   enabled = false,
   fullscreen = false,
@@ -506,7 +563,8 @@ export function resolveLowZoomHybridMode({
     return { mode: 'normal', barHeight: CARD_CHROME_BAR_HEIGHT_PX };
   }
   const z = parseNum(zoom, 1);
-  if (z > threshold) {
+  const t = parseNum(threshold, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD);
+  if (z > t) {
     return { mode: 'normal', barHeight: CARD_CHROME_BAR_HEIGHT_PX };
   }
   if (interactive) {
@@ -1097,8 +1155,10 @@ export function createCardChromeLayerController({
   createIcon = null,
   initialEnabled = true,
   initialFocusTabPolicyEnabled = false, // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
-  // 임시 이름 (Lane N3OPT-D): 40% 이하 6px 손잡이 띠 + 활성·선택·호버 24px 콤팩트 바(기본 꺼짐)
+  // 임시 이름 (Lane N3OPT-D): 저배율 6px 손잡이 띠 + 활성·선택·호버 24px 콤팩트 바(기본 꺼짐)
   initialLowZoomGripHybrid = false,
+  // 임시 이름 (Lane GRIP50): 저배율 손잡이 띠 경계(미지정 시 기본 0.405 불변)
+  initialLowZoomGripHybridThreshold = CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -1135,6 +1195,7 @@ export function createCardChromeLayerController({
   let requested = false; // 임시 이름 (Lane P1F-d): setEnabled 로 요청된 값. 실제 켜짐(enabled)은 여기에 룩 켜짐을 더한 값.
   let focusTabPolicyEnabled = Boolean(initialFocusTabPolicyEnabled); // 임시 이름 (Lane FOCUSTAB, 기본 꺼짐)
   let lowZoomGripHybrid = initialLowZoomGripHybrid === true; // 임시 이름 (Lane N3OPT-D): 기본 꺼짐
+  let lowZoomGripHybridThreshold = resolveLowZoomHybridThreshold(initialLowZoomGripHybridThreshold, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD); // 임시 이름 (Lane GRIP50): 미지정 시 기본 0.405 불변
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -2026,6 +2087,7 @@ export function createCardChromeLayerController({
     const measuredRealRect = new WeakSet();
     const chromeBarCards = new WeakSet();
     const chromeBarHeights = lowZoomGripHybrid ? new Map() : null; // 임시 이름 (Lane N3OPT-D + P1FE): 카드별 실효 바 높이 공유(꺼짐 시 null)
+    const chromeBarMinWidths = lowZoomGripHybrid ? new Map() : null; // 임시 이름 (Lane GRIP50, R4-L8): 카드별 실효 바 최소 폭 공유(꺼짐 시 null)
     for (const card of candidates) {
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
       let screenRect = tryFastProjectedRect(card);
@@ -2055,10 +2117,13 @@ export function createCardChromeLayerController({
           fullscreen: isFullscreen,
           zoom: camera?.zoom,
           interactive: active || selected || hoveredCardId === card.id || focusedCardId === card.id || activeDrag?.card === card || activeResize?.card === card,
+          threshold: lowZoomGripHybridThreshold,
         })
         : null;
       const effectiveBarHeight = hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX;
+      const effectiveBarMinWidth = resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
       if (chromeBarHeights) chromeBarHeights.set(card.id, effectiveBarHeight);
+      if (chromeBarMinWidths) chromeBarMinWidths.set(card.id, effectiveBarMinWidth);
       const isSemanticProxy = lowZoomGripHybrid && isCardSemanticChromeHidden(card);
       const resizable = cardHasResizableHits(card) && !(lowZoomGripHybrid && (isSemanticProxy || hybrid?.mode === 'rail'));
       const layout = computeChromeLayoutState(screenRect, {
@@ -2081,6 +2146,7 @@ export function createCardChromeLayerController({
         selected,
         hybridMode: hybrid ? hybrid.mode : null,
         effectiveBarHeight,
+        effectiveBarMinWidth,
         occlusion: null,
       });
     }
@@ -2284,7 +2350,7 @@ export function createCardChromeLayerController({
       }
     }
 
-    const nextOcclusionByCard = new Map(); // 임시 이름 (Lane PERFOCC3): card -> { occ, l, t, w, h, bh } (그 프레임의 대상 사각형 값과 함께 보관)
+    const nextOcclusionByCard = new Map(); // 임시 이름 (Lane PERFOCC3): card -> { occ, l, t, w, h, bh, bw } (그 프레임의 대상 사각형 값과 함께 보관)
     if (visibleLayerMeasured.length > 0) {
       let needCompute = visibleLayerMeasured;
       if (occReuseMode !== 0) {
@@ -2296,21 +2362,22 @@ export function createCardChromeLayerController({
           let reuse = false;
           if (cached) {
             if (occReuseMode === 1) {
-              reuse = cached.bh === m.effectiveBarHeight && r.width === cached.w && r.height === cached.h
+              reuse = cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth && r.width === cached.w && r.height === cached.h
                 && isOcclusionGridExactRect(r.left, r.top, r.width, r.height)
                 && isOcclusionGridExactRect(cached.l, cached.t, cached.w, cached.h)
                 && (r.left - cached.l) === panDx && (r.top - cached.t) === panDy;
             } else if (!changedCards.has(m.card)
               && r.left === cached.l && r.top === cached.t && r.width === cached.w && r.height === cached.h
-              && cached.bh === m.effectiveBarHeight) {
+              && cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth) {
               const st = stackByCard.get(m.card);
               if (st.z > maxChangedZ || (st.z === maxChangedZ && st.order > maxChangedOrder)) {
                 reuse = true;
               } else {
                 const occBarH = Math.max(0, parseNum(m.effectiveBarHeight, CARD_CHROME_BAR_HEIGHT_PX)); // 임시 이름 (Lane PERFOCC3): N3OPT-D 바 높이와 같은 영역
+                const occBarMinW = Number.isFinite(m.effectiveBarMinWidth) && m.effectiveBarMinWidth >= 0 ? m.effectiveBarMinWidth : occBarH;
                 const regL = r.left - occOutset;
                 const regT = r.top - (occBarH + occOutset);
-                const regR = r.left + (Math.max(r.width, occBarH) + occOutset);
+                const regR = r.left + (Math.max(r.width, occBarMinW) + occOutset);
                 const regB = r.top + (r.height + occOutset);
                 reuse = chgMaxR <= regL || chgMinL >= regR || chgMaxB <= regT || chgMinT >= regB;
               }
@@ -2318,7 +2385,7 @@ export function createCardChromeLayerController({
           }
           if (reuse) {
             m.occlusion = cached.occ;
-            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight });
+            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth });
           } else {
             needCompute.push(m);
           }
@@ -2341,9 +2408,10 @@ export function createCardChromeLayerController({
           }
           const r = m.screenRect;
           const occBarH = Math.max(0, parseNum(m.effectiveBarHeight, CARD_CHROME_BAR_HEIGHT_PX)); // 임시 이름 (Lane PERFOCC3)
+          const occBarMinW = Number.isFinite(m.effectiveBarMinWidth) && m.effectiveBarMinWidth >= 0 ? m.effectiveBarMinWidth : occBarH;
           const regL = r.left - occOutset;
           const regT = r.top - (occBarH + occOutset);
-          const regR = r.left + (Math.max(r.width, occBarH) + occOutset);
+          const regR = r.left + (Math.max(r.width, occBarMinW) + occOutset);
           const regB = r.top + (r.height + occOutset);
           if (regL < needMinL) needMinL = regL;
           if (regT < needMinT) needMinT = regT;
@@ -2366,11 +2434,11 @@ export function createCardChromeLayerController({
           const m = needCompute[i];
           const st = stackByCard.get(m.card);
           const occ = candOccluders.length > 0
-            ? computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, barHeight: m.effectiveBarHeight })
+            ? computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, barHeight: m.effectiveBarHeight, barMinWidth: m.effectiveBarMinWidth })
             : emptyOcc;
           m.occlusion = occ;
           const r = m.screenRect;
-          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight });
+          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth });
         }
       }
     }
@@ -2403,11 +2471,12 @@ export function createCardChromeLayerController({
           cameraOnly,
           fastCamera: useFastCamera, // 임시 이름 (Lane SAMEFRAME)
           eligibleCardIds,
-          // 임시 이름 (Lane P1FE + PERF + N3OPT-D): Phase 1 에서 수집한 가림 목록·계산 함수·크롬 바 대상 집합·실효 바 높이를 정적 import 없이 공유한다.
+          // 임시 이름 (Lane P1FE + PERF + N3OPT-D + GRIP50): Phase 1 에서 수집한 가림 목록·계산 함수·크롬 바 대상 집합·실효 바 높이·바 최소 폭을 정적 import 없이 공유한다.
           occluders,
           stackByCard,
           chromeBarCards,
           chromeBarHeights,
+          chromeBarMinWidths,
           computeChromeOcclusion,
           collectChromeOccluders,
           occlusionOutset: CARD_CHROME_OCCLUSION_OUTSET_PX,
@@ -2943,6 +3012,15 @@ export function createCardChromeLayerController({
     return lowZoomGripHybrid;
   };
 
+  // 임시 이름 (Lane GRIP50): 저배율 손잡이 띠 적용 경계 동적 변경(미지정·범위 밖이면 기본 0.405 유지).
+  const setLowZoomGripHybridThreshold = (next) => {
+    const target = resolveLowZoomHybridThreshold(next, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD);
+    if (target === lowZoomGripHybridThreshold) return lowZoomGripHybridThreshold;
+    lowZoomGripHybridThreshold = target;
+    if (enabled && lowZoomGripHybrid && !destroyed) scheduleSync();
+    return lowZoomGripHybridThreshold;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
   let lookObserver = null;
   if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
@@ -3006,6 +3084,8 @@ export function createCardChromeLayerController({
     setFocusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
     isLowZoomGripHybrid: () => lowZoomGripHybrid, // 임시 이름 (Lane N3OPT-D)
     setLowZoomGripHybrid, // 임시 이름 (Lane N3OPT-D)
+    getLowZoomGripHybridThreshold: () => lowZoomGripHybridThreshold, // 임시 이름 (Lane GRIP50)
+    setLowZoomGripHybridThreshold, // 임시 이름 (Lane GRIP50)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF

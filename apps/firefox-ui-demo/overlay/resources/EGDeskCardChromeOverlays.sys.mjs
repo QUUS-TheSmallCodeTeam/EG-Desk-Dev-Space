@@ -748,6 +748,7 @@ export function createCardChromeOverlaysController({
     const sharedRects = shared?.screenRects || null;
     const sharedChromeBarCards = shared?.chromeBarCards || null;
     const sharedChromeBarHeights = shared?.chromeBarHeights || null; // 임시 이름 (Lane N3OPT-D + P1FE): 카드별 실효 바 높이(꺼짐 시 null -> 32px)
+    const sharedChromeBarMinWidths = shared?.chromeBarMinWidths || null; // 임시 이름 (Lane GRIP50, R4-L8): 카드별 실효 바 최소 폭(꺼짐 시 null -> barH)
     // Round 20261215 Main merge: P7FIX eligibility (eligibleCardIds, marker/outline excluded) wins, then P1FE shared set, then the standalone check.
     const hasBarForCard = (card) => (shared?.eligibleCardIds
       ? shared.eligibleCardIds.has(card.id)
@@ -758,6 +759,13 @@ export function createCardChromeOverlaysController({
         if (Number.isFinite(h) && h >= 0) return h;
       }
       return CARD_CHROME_BAR_HEIGHT_PX;
+    };
+    const barMinWidthForCard = (card, barH) => {
+      if (card?.id && typeof sharedChromeBarMinWidths?.get === 'function') {
+        const w = sharedChromeBarMinWidths.get(card.id);
+        if (Number.isFinite(w) && w >= 0) return w;
+      }
+      return barH;
     };
 
     const ringItems = [];
@@ -900,7 +908,7 @@ export function createCardChromeOverlaysController({
             && c.dataset?.sideDockPinned !== 'true') {
             const r = rec.screenRect;
             const barH = barHeightForCard(c);
-            const barW = Math.max(r.width, barH);
+            const barW = Math.max(r.width, barMinWidthForCard(c, barH));
             if (barH > 0) {
               overlayOccluders.push({
                 card: c,
