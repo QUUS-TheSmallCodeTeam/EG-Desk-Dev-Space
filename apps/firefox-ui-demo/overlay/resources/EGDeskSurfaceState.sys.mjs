@@ -13,8 +13,22 @@ export function shouldFocusInitialBrowser({ lifecycle, deskSession, legacyStore,
   return !deskSession && !legacyStore && (!lifecycle || lifecycle.mode === 'desk');
 }
 
+function safeSurfaceStr(raw) {
+  if (typeof raw === 'string') return raw;
+  if (raw === null || raw === undefined) return '';
+  try { return String(raw); } catch { return ''; }
+}
+
 export function fitSurfaceCamera(rect, available, maxZoom = 0.85) {
-  const zoom = Math.min(maxZoom, available.width / Math.max(1, rect.width), available.height / Math.max(1, rect.height));
+  const safeMaxZoom = Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 0.85;
+  if (
+    !rect || !available
+    || ![rect.x, rect.y, rect.width, rect.height, available.left, available.top, available.width, available.height].every(Number.isFinite)
+    || available.width <= 0 || available.height <= 0
+  ) {
+    return { zoom: 1, pan: { x: 0, y: 0 } };
+  }
+  const zoom = Math.min(safeMaxZoom, available.width / Math.max(1, rect.width), available.height / Math.max(1, rect.height));
   return {
     zoom,
     pan: {
@@ -306,7 +320,7 @@ export function canvasPathBox(points, pad = 6) {
 }
 
 export function normalizeCanvasLabelText(value, max = CANVAS_LABEL_MAX_LENGTH) {
-  return String(value ?? '')
+  return safeSurfaceStr(value)
     .replace(/\r\n?/g, '\n')
     .replace(/ /g, ' ')
     .replace(/[ \t]+\n/g, '\n')
@@ -322,7 +336,11 @@ const ROTATE_TRANSFORM = /^rotate\(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?deg\)$/i;
 // points only for a freehand path and text only for a label.
 export function canvasShapeRuntime(type, fields = {}) {
   const runtime = { transform: typeof fields.transform === 'string' ? fields.transform : '' };
-  for (const key of LINE_FIELDS) runtime[key] = fields[key] != null && fields[key] !== '' ? String(fields[key]) : null;
+  for (const key of LINE_FIELDS) {
+    const raw = fields[key];
+    const s = raw != null && raw !== '' ? safeSurfaceStr(raw) : '';
+    runtime[key] = s || null;
+  }
   if (type === 'path') runtime.points = normalizeCanvasPathPoints(fields.points);
   if (type === 'label') runtime.text = normalizeCanvasLabelText(fields.text);
   return runtime;
@@ -332,7 +350,11 @@ export function restoreCanvasShape(record) {
   const type = CANVAS_SHAPE_TYPES.includes(record?.type) ? record.type : 'rect';
   const runtime = record?.runtimeState && typeof record.runtimeState === 'object' ? record.runtimeState : {};
   const line = {};
-  for (const key of LINE_FIELDS) line[key] = runtime[key] != null && runtime[key] !== '' ? String(runtime[key]) : null;
+  for (const key of LINE_FIELDS) {
+    const raw = runtime[key];
+    const s = raw != null && raw !== '' ? safeSurfaceStr(raw) : '';
+    line[key] = s || null;
+  }
   return {
     type,
     transform: typeof runtime.transform === 'string' && ROTATE_TRANSFORM.test(runtime.transform) ? runtime.transform : '',
@@ -344,17 +366,19 @@ export function restoreCanvasShape(record) {
 
 // Board region: 24px inner padding around its members and a 36px title row.
 export function boardRegionRect(memberRects, { padding = 24, titleHeight = 36, fallback = { x: 40, y: 80 } } = {}) {
+  const pad = Number.isFinite(padding) && padding >= 0 ? padding : 24;
+  const titleH = Number.isFinite(titleHeight) && titleHeight >= 0 ? titleHeight : 36;
   const rects = (Array.isArray(memberRects) ? memberRects : []).filter(rect => rect
     && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite));
   if (!rects.length) {
     const x = Number.isFinite(fallback?.x) ? fallback.x : 40;
     const y = Number.isFinite(fallback?.y) ? fallback.y : 80;
-    return { x, y, width: 340, height: titleHeight + padding * 2 };
+    return { x, y, width: 340, height: titleH + pad * 2 };
   }
-  const x = Math.min(...rects.map(rect => rect.x)) - padding;
-  const y = Math.min(...rects.map(rect => rect.y)) - padding - titleHeight;
-  const right = Math.max(...rects.map(rect => rect.x + rect.width)) + padding;
-  const bottom = Math.max(...rects.map(rect => rect.y + rect.height)) + padding;
+  const x = Math.min(...rects.map(rect => rect.x)) - pad;
+  const y = Math.min(...rects.map(rect => rect.y)) - pad - titleH;
+  const right = Math.max(...rects.map(rect => rect.x + rect.width)) + pad;
+  const bottom = Math.max(...rects.map(rect => rect.y + rect.height)) + pad;
   return { x, y, width: right - x, height: bottom - y };
 }
 
@@ -499,7 +523,11 @@ export function nearestFreeCanvasSpot({ width, height, target, occupied = [], ga
 export function placeCanvasView({ size, safe, occupied = [], anchor = null, gap = 24 } = {}) {
   const width = size?.width;
   const height = size?.height;
-  if (!(width > 0 && height > 0) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)) return null;
+  if (
+    !(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)
+    || !(Number.isFinite(gap) && gap >= 0)
+    || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)
+  ) return null;
   const center = Number.isFinite(anchor?.x) && Number.isFinite(anchor?.y)
     ? anchor : { x: (safe.left + safe.right) / 2, y: (safe.top + safe.bottom) / 2 };
   const fits = width <= safe.right - safe.left && height <= safe.bottom - safe.top;
@@ -507,6 +535,7 @@ export function placeCanvasView({ size, safe, occupied = [], anchor = null, gap 
   const inside = nearestFreeCanvasSpot({ width, height, target, occupied, gap, bounds: safe });
   if (inside) return { x: Math.round(inside.x), y: Math.round(inside.y), width, height, inView: fits };
   const outside = nearestFreeCanvasSpot({ width, height, target, occupied, gap, reach: { width: safe.right - safe.left, height: safe.bottom - safe.top } });
+  if (!outside) return null;
   return { x: Math.round(outside.x), y: Math.round(outside.y), width, height, inView: false };
 }
 
@@ -516,7 +545,11 @@ export function placeCanvasView({ size, safe, occupied = [], anchor = null, gap 
 // the caller then frames both. Occupied rects never move. Null for unusable input.
 export function placeBesideOpener({ size, opener, safe, occupied = [], gap = 24 } = {}) {
   const width = size?.width, height = size?.height;
-  if (!(width > 0 && height > 0) || !worldBox(opener) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)) return null;
+  if (
+    !(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)
+    || !(Number.isFinite(gap) && gap >= 0)
+    || !worldBox(opener) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)
+  ) return null;
   const clamp = (value, low, high) => Math.round(high < low ? low : Math.min(high, Math.max(low, value)));
   const rects = (Array.isArray(occupied) ? occupied : []).filter(worldBox);
   const free = (x, y) => rects.every(r => x + width + gap <= r.x || x >= r.x + r.width + gap || y + height + gap <= r.y || y >= r.y + r.height + gap);
@@ -540,7 +573,7 @@ export function placeBesideOpener({ size, opener, safe, occupied = [], gap = 24 
 // left edge, where the bar is, is aligned instead.
 export function revealRectPan(rect, safe, { pan, zoom } = {}) {
   if (!pan || !Number.isFinite(pan.x) || !Number.isFinite(pan.y)) return null;
-  if (!worldBox(rect) || !(zoom > 0) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)) {
+  if (!worldBox(rect) || !(Number.isFinite(zoom) && zoom > 0) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)) {
     return { x: pan.x, y: pan.y };
   }
   const axis = (start, size, offset, low, high) => {
@@ -573,7 +606,7 @@ export function semanticDetailZoomFloor(views = []) {
 // Null when they cannot share the safe area, so the new View shows alone.
 export function pairedRevealCamera(rects, safe, { pan, zoom, minZoom = 0 } = {}) {
   const boxes = (Array.isArray(rects) ? rects : []).filter(worldBox);
-  if (boxes.length < 2 || !(zoom > 0) || !pan || !Number.isFinite(pan.x) || !Number.isFinite(pan.y)
+  if (boxes.length < 2 || !(Number.isFinite(zoom) && zoom > 0) || !pan || !Number.isFinite(pan.x) || !Number.isFinite(pan.y)
     || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite)) return null;
   const left = Math.min(...boxes.map(rect => rect.x));
   const top = Math.min(...boxes.map(rect => rect.y));
@@ -627,11 +660,18 @@ export function deskMinimapCaption(zoom, count) {
 // Desk Minimap (UX-02). A world rect ({ left, top, width, height }) in the
 // minimap's pixel frame: `bounds`, `scale` and offsets come from its model.
 export function minimapBox(rect, model, minSize = 3) {
+  const safeMin = Number.isFinite(minSize) && minSize >= 0 ? minSize : 3;
+  if (
+    !rect || !model?.bounds
+    || ![rect.left, rect.top, rect.width, rect.height, model.offsetX, model.offsetY, model.bounds.left, model.bounds.top, model.scale].every(Number.isFinite)
+  ) {
+    return { left: 0, top: 0, width: safeMin, height: safeMin };
+  }
   return {
     left: Math.round(model.offsetX + (rect.left - model.bounds.left) * model.scale),
     top: Math.round(model.offsetY + (rect.top - model.bounds.top) * model.scale),
-    width: Math.max(minSize, Math.round(rect.width * model.scale)),
-    height: Math.max(minSize, Math.round(rect.height * model.scale)),
+    width: Math.max(safeMin, Math.round(rect.width * model.scale)),
+    height: Math.max(safeMin, Math.round(rect.height * model.scale)),
   };
 }
 
@@ -639,7 +679,7 @@ export function minimapBox(rect, model, minSize = 3) {
 // is wide enough to read it; a smaller box keeps a name-less handle.
 export function minimapBoardRegions({ regions = [], model, activeId = null, labelMinWidth = 48, labelMinHeight = 14 } = {}) {
   if (!model?.bounds || ![model.bounds.left, model.bounds.top, model.offsetX, model.offsetY].every(Number.isFinite)
-      || !(model.scale > 0)) return [];
+      || !(Number.isFinite(model.scale) && model.scale > 0)) return [];
   return (Array.isArray(regions) ? regions : []).filter(region => region?.id != null && region.rect
     && [region.rect.left, region.rect.top, region.rect.width, region.rect.height].every(Number.isFinite)
     && region.rect.width > 0 && region.rect.height > 0).map(region => {
@@ -1033,28 +1073,68 @@ export function browserAgentTimelineRows(entries = [], { limit = BROWSER_AGENT_T
 
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 export function ownedProjectionMembers(projection, ownership) {
-  return projection.members.map(member => member.viewId).filter(id => ownership[id] === projection.id);
+  if (!projection || !Array.isArray(projection.members) || !ownership || typeof ownership !== 'object') return [];
+  return projection.members
+    .map(member => member?.viewId)
+    .filter(id => typeof id === 'string' && Object.hasOwn(ownership, id) && ownership[id] === projection.id);
 }
 export function missingProjectionMembers(projection, existingIds) {
-  const present = new Set(existingIds);
-  return projection.members.filter(member => !present.has(member.viewId));
+  if (!projection || !Array.isArray(projection.members)) return [];
+  const present = new Set(existingIds && typeof existingIds !== 'string' && typeof existingIds[Symbol.iterator] === 'function' ? existingIds : []);
+  return projection.members.filter(member => member && !present.has(member.viewId));
 }
 // These are view-reference fields in Board payloads. Resource identity,
 // labels, URLs and arbitrary object keys are opaque, even when they equal a view ID.
 const VIEW_FIELDS = new Set(['cardId', 'sourceCardId', 'targetCardId', 'viewId', 'sourceViewId', 'targetViewId', 'entityId', 'cardIds', 'viewIds', 'memberCardIds']);
-export function remapMemberReferences(value, ids, field = '') {
-  if (typeof value === 'string') return VIEW_FIELDS.has(field) && Object.hasOwn(ids, value) ? ids[value] : value;
-  if (Array.isArray(value)) return value.map(item => remapMemberReferences(item, ids, field));
+export function remapMemberReferences(value, ids, field = '', seen = new WeakSet()) {
+  const map = ids && typeof ids === 'object' ? ids : null;
+  if (typeof value === 'string') return map && VIEW_FIELDS.has(field) && Object.hasOwn(map, value) ? map[value] : value;
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, remapMemberReferences(item, ids, key)]));
+  if (seen.has(value)) return Array.isArray(value) ? [] : {};
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map(item => remapMemberReferences(item, map, field, seen));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, remapMemberReferences(item, map, key, seen)]));
+  } finally {
+    seen.delete(value);
+  }
 }
 
 export function recoverDeskSnapshot(snapshot, restore) {
   if (snapshot == null) return { restored: false, protected: false, reason: null };
-  const validRecord = record => record && typeof record.id === 'string' && typeof record.type === 'string';
+  if (typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+  }
+  const hasCorruptGeom = record => {
+    for (const key of ['x', 'y', 'width', 'height']) {
+      const val = record[key];
+      if (typeof val === 'number' && (!Number.isFinite(val) || ((key === 'width' || key === 'height') && val < 0))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const validRecord = record => Boolean(
+    record && typeof record === 'object'
+    && typeof record.id === 'string' && record.id.trim().length > 0
+    && typeof record.type === 'string' && record.type.trim().length > 0
+    && !hasCorruptGeom(record),
+  );
   if (snapshot.unreadable || !snapshot.agenda?.id || !Array.isArray(snapshot.cards) || !Array.isArray(snapshot.shapes)
       || !snapshot.cards.every(validRecord) || !snapshot.shapes.every(validRecord)) {
     return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+  }
+  if (snapshot.camera !== undefined && snapshot.camera !== null) {
+    const cam = snapshot.camera;
+    const badZoom = cam.zoom !== undefined && !(Number.isFinite(cam.zoom) && cam.zoom > 0);
+    const badPan = cam.pan !== undefined && (
+      !cam.pan || typeof cam.pan !== 'object'
+      || (cam.pan.x !== undefined && !Number.isFinite(cam.pan.x))
+      || (cam.pan.y !== undefined && !Number.isFinite(cam.pan.y))
+    );
+    if (typeof cam !== 'object' || Array.isArray(cam) || badZoom || badPan) {
+      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+    }
   }
   const projections = snapshot.boardProjections?.projections;
   if (snapshot.boardProjections && (!projections || typeof projections !== 'object' || Array.isArray(projections)
@@ -1089,9 +1169,10 @@ export function boardProjectReference(project) {
 
 export function planBoardProjection(snapshot, projectionId) {
   if (!snapshot?.agenda?.id || !projectionId) throw new Error('Board and projection IDs are required');
-  const cards = snapshot.cards || [];
-  const shapes = snapshot.shapes || [];
-  const ids = [...new Set([...(snapshot.agenda.memberCardIds || []), ...cards.map(x => x.id), ...shapes.map(x => x.id)].filter(Boolean))];
+  const cards = (Array.isArray(snapshot.cards) ? snapshot.cards : []).filter(x => x && typeof x === 'object');
+  const shapes = (Array.isArray(snapshot.shapes) ? snapshot.shapes : []).filter(x => x && typeof x === 'object');
+  const memberCardIds = Array.isArray(snapshot.agenda.memberCardIds) ? snapshot.agenda.memberCardIds : [];
+  const ids = [...new Set([...memberCardIds, ...cards.map(x => x.id), ...shapes.map(x => x.id)].filter(id => typeof id === 'string' && id))];
   const idMap = Object.fromEntries(ids.map((id, index) => [id, `${projectionId}-member-${index}`]));
   // An anchor outside the saved membership stays missing in this opening,
   // even if another Board has a live card with that old ID. Keep its inverse
@@ -1116,12 +1197,14 @@ export function planBoardProjection(snapshot, projectionId) {
 // Only explicitly owned members are considered. Unrelated Canvas records cannot leak in.
 export function snapshotBoardProjection(projection, records, now = Date.now()) {
   const snapshot = copy(projection.source);
-  const inverse = Object.fromEntries(Object.entries(projection.idMap).map(([source, view]) => [view, source]));
+  const recs = records && typeof records === 'object' ? records : {};
+  const inverse = Object.fromEntries(Object.entries(projection.idMap || {}).map(([source, view]) => [view, source]));
   snapshot.savedAt = now;
   snapshot.cards = [];
   snapshot.shapes = [];
-  for (const member of projection.members) {
-    const live = records[member.viewId];
+  for (const member of Array.isArray(projection.members) ? projection.members : []) {
+    const rawLive = Object.hasOwn(recs, member.viewId) ? recs[member.viewId] : null;
+    const live = rawLive && typeof rawLive === 'object' ? rawLive : null;
     const record = copy(live || member.record);
     // Fallback records already use saved source IDs; only live memo records
     // need the inverse translation. Text, reply IDs and source refs are opaque.

@@ -406,6 +406,12 @@ function looksLikeSecretValue(value) {
   return false;
 }
 
+function safeCoerceString(raw) {
+  if (typeof raw === 'string') return raw;
+  if (raw === null || raw === undefined) return '';
+  try { return String(raw); } catch { return ''; }
+}
+
 /**
  * Sanitizes a URL (Lane P6S-b / TLREDACT2):
  * - http(s) and other non-file schemes: keeps ONLY origin + path with token-shaped segments masked;
@@ -415,7 +421,7 @@ function looksLikeSecretValue(value) {
  *   `origin: 'local-file'`, `path: null`, `pathRedacted: true`.
  * - data: payloads are masked; length is capped.
  */
-export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
+export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars, _depth = 0) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return { url: '', origin: null, path: null, queryRedacted: false };
   }
@@ -439,10 +445,10 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
       queryRedacted: true,
     };
   }
-  const wrappedScheme = /^(blob|view-source|jar):/i.exec(input);
-  if (wrappedScheme && (wrappedScheme[1].toLowerCase() === 'blob' || /^file:/i.test(input.slice(wrappedScheme[0].length)))) {
+  const wrappedScheme = _depth < 4 ? /^(blob|view-source|jar):/i.exec(input) : null;
+  if (wrappedScheme) {
     const prefix = wrappedScheme[1].toLowerCase();
-    const inner = sanitizeUrl(input.slice(wrappedScheme[0].length), Math.max(16, maxChars - wrappedScheme[0].length));
+    const inner = sanitizeUrl(input.slice(wrappedScheme[0].length), Math.max(16, maxChars - wrappedScheme[0].length), _depth + 1);
     return {
       url: `${prefix}:${inner.url}`,
       origin: inner.origin,
@@ -467,8 +473,17 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars) {
         pathRedacted: true,
       };
     }
-    const { text, redacted } = sanitizeText(input, { maxChars });
-    return { url: text, origin: null, path: null, queryRedacted: redacted };
+    const startsWithScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(input);
+    let fallback = input;
+    let stripped = false;
+    if (startsWithScheme) {
+      fallback = fallback.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/"'<>?#]+@/i, '$1');
+      const qIdx = fallback.search(/[?#]/);
+      if (qIdx !== -1) fallback = fallback.slice(0, qIdx);
+      stripped = fallback !== input;
+    }
+    const { text, redacted } = sanitizeText(fallback, { maxChars, _skipUrlPattern: startsWithScheme });
+    return { url: text, origin: null, path: null, queryRedacted: stripped || redacted };
   }
 
   let queryRedacted = false;
@@ -630,7 +645,7 @@ export function sanitizeHeaders(headers) {
     const name = rawName.trim().toLowerCase();
     if (SENSITIVE_HEADER_RE.test(name)) continue;
     if (!SAFE_METADATA_HEADERS.has(name)) continue;
-    const value = String(rawValue ?? '').trim().slice(0, 160);
+    const value = safeCoerceString(rawValue).trim().slice(0, 160);
     if (value) out[name] = value;
   }
   return out;
@@ -835,6 +850,7 @@ const TEXT_SECRET_PATTERNS = [
   // URLs embedded inside text (http/https and DB/remote schemes): origin + masked path only,
   // so userinfo (user:password@), query, and fragment never survive.
   {
+    isUrlPattern: true,
     re: /\b(?:https?|wss?|ftp|sftp|ssh|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|jdbc:[a-z0-9]+):\/\/[^\s"'<>]+/gi,
     replace: match => {
       const jdbc = /^jdbc:/i.test(match);
@@ -842,30 +858,43 @@ const TEXT_SECRET_PATTERNS = [
       return jdbc ? `jdbc:${cleaned}` : cleaned;
     },
   },
+  // Embedded data: URLs in free text
+  {
+    re: /\bdata:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9=.+-]+)*,[^\s"'<>]+/gi,
+    replace: match => sanitizeUrl(match).url,
+  },
   // Any remaining scheme://user:password@ credentials
   {
     re: /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/@:"'<>]+:[^\s/@"'<>]+@/gi,
     replace: (_, scheme) => `${scheme}${REDACTED_VALUE}@`,
   },
-  // DB CLI inline password flag (mysql/mariadb/mysqldump -p<secret> with no space)
+  // DB CLI inline password flag (mysql/mariadb/mysqldump -p<secret> or -p'<secret>' / -p"<secret>")
   {
-    re: /(\b(?:mysql|mariadb|mysqldump)\b[^\n]*?\s-p)(?!\[REDACTED\])([^\s"']+)/gi,
-    replace: (_, prefix) => `${prefix}${REDACTED_VALUE}`,
+    re: /(\b(?:mysql|mariadb|mysqldump)\b[^\n]{0,200}?\s-p)(?:(["'])(?!\[REDACTED\])([^"'\r\n]+)\2|(?!\[REDACTED\])([^\s"']+))/gi,
+    replace: (_, prefix, quote) => (quote ? `${prefix}${quote}${REDACTED_VALUE}${quote}` : `${prefix}${REDACTED_VALUE}`),
   },
-  // CLI flags carrying secrets (--password xx, --token=xx)
+  // CLI flags carrying secrets (--password xx, --password "xx", --token=xx)
   {
-    re: /(--(?:password|passwd|pass|token|secret|api-key|apikey|auth-token|access-key|secret-key|private-key)(?:\s+|=))(?!\[REDACTED\])([^\s"']+)/gi,
-    replace: (_, prefix) => `${prefix}${REDACTED_VALUE}`,
+    re: /(--(?:password|passwd|pass|token|secret|api-key|apikey|auth-token|access-key|secret-key|private-key)(?:\s+|=))(?:(["'])(?!\[REDACTED\])([^"'\r\n]+)\2|(?!\[REDACTED\])([^\s"']+))/gi,
+    replace: (_, prefix, quote) => (quote ? `${prefix}${quote}${REDACTED_VALUE}${quote}` : `${prefix}${REDACTED_VALUE}`),
   },
   // Compound env/config keys (DB_PASSWORD=, PGPASSWORD=, aws_secret_access_key =, MYSQL_PWD=, GITHUB_TOKEN:)
   {
-    re: /(\b[A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]*\s*["']?\s*[:=]\s*["']?)(?!\[REDACTED\])([^\s"',;&)}\]]{2,})(["']?)/gi,
-    replace: (_, prefix, _val, suffix) => `${prefix}${REDACTED_VALUE}${suffix}`,
+    re: /((?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,64}?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]{0,64}["']?[ \t]*[:=][ \t]*)(?:(["'])(?!\[REDACTED\])([^"'\r\n]{2,})\2|(["']?)(?!\[REDACTED\])([^\s"',;&)}\]]{2,})(["']?))/gi,
+    replace: (_, prefix, quote, _qval, openQ, _val, closeQ) => (
+      quote
+        ? `${prefix}${quote}${REDACTED_VALUE}${quote}`
+        : `${prefix}${openQ || ''}${REDACTED_VALUE}${closeQ || ''}`
+    ),
   },
   // Sensitive key=value or "key": "value" patterns (skip already-redacted values)
   {
-    re: /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|token|secret|password|passwd|pwd|auth(?:orization)?|session(?:[_-]?id)?|cookie|set-cookie|otp|totp|auth[_-]?code|code|jwt|bearer|client[_-]?secret)\b\s*["']?\s*[:=]\s*["']?)(?!\[REDACTED\])([^\s"',;&)}\]]{3,})(["']?)/gi,
-    replace: (_, prefix, _val, suffix) => `${prefix}${REDACTED_VALUE}${suffix}`,
+    re: /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|token|secret|password|passwd|pwd|auth(?:orization)?|session(?:[_-]?id)?|cookie|set-cookie|otp|totp|auth[_-]?code|code|jwt|bearer|client[_-]?secret)\b["']?[ \t]*[:=][ \t]*)(?:(["'])(?!\[REDACTED\])([^"'\r\n]{3,})\2|(["']?)(?!\[REDACTED\])([^\s"',;&)}\]]{3,})(["']?))/gi,
+    replace: (_, prefix, quote, _qval, openQ, _val, closeQ) => (
+      quote
+        ? `${prefix}${quote}${REDACTED_VALUE}${quote}`
+        : `${prefix}${openQ || ''}${REDACTED_VALUE}${closeQ || ''}`
+    ),
   },
   // Long hex secrets (32+ hex chars)
   {
@@ -920,8 +949,8 @@ function redactHighEntropyRun(run) {
  * Redacts token/secret patterns and enforces a strict character limit.
  * Never returns raw credentials or unbounded text.
  */
-export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars } = {}) {
-  let str = typeof raw === 'string' ? raw : String(raw ?? '');
+export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars, _skipUrlPattern = false } = {}) {
+  let str = safeCoerceString(raw);
   const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : TIMELINE_LIMITS.consoleMaxChars;
   let truncated = false;
   // Bound regex work. Anything cut here lies far beyond the output limit, so a secret split by
@@ -932,20 +961,24 @@ export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars }
     truncated = true;
   }
   let redacted = false;
+  // Strip non-whitespace control chars (e.g. NUL bytes) BEFORE secret/PEM matching so injected
+  // control chars cannot split PEM headers or tokens and get stripped afterward.
+  str = str.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
   // Multi-line blocks first (before newlines are folded).
   str = str.replace(PRIVATE_KEY_BLOCK_RE, () => {
     redacted = true;
     return REDACTED_VALUE;
   });
-  // Normalize control chars (except single space) so JSONL stays single-line readable
-  str = str.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+  // Normalize whitespace control chars so JSONL stays single-line readable
+  str = str.replace(/[\r\n\t]+/g, ' ');
   // Local file:// (and blob:/view-source:/jar:file://) URLs embedded inside text, including spaces & balanced parens.
   const afterFileUrls = redactEmbeddedFileUrls(str);
   if (afterFileUrls !== str) {
     redacted = true;
     str = afterFileUrls;
   }
-  for (const { re, replace } of TEXT_SECRET_PATTERNS) {
+  for (const { re, replace, isUrlPattern } of TEXT_SECRET_PATTERNS) {
+    if (_skipUrlPattern && isUrlPattern) continue;
     const next = str.replace(re, (...args) => {
       const out = replace(...args);
       if (out !== args[0]) redacted = true;
@@ -977,7 +1010,8 @@ export function createLineRedactionBuffer({
   let inPrivateKey = false;
   const emit = typeof onLine === 'function' ? onLine : () => {};
 
-  function emitLine(line) {
+  function emitLine(rawLine) {
+    const line = safeCoerceString(rawLine).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
     if (inPrivateKey) {
       if (PRIVATE_KEY_END_RE.test(line)) inPrivateKey = false;
       emit({ text: REDACTED_VALUE, redacted: true, truncated: false });
@@ -995,7 +1029,7 @@ export function createLineRedactionBuffer({
 
   return {
     push(chunk) {
-      const text = typeof chunk === 'string' ? chunk : String(chunk ?? '');
+      const text = safeCoerceString(chunk);
       if (!text) return;
       pending += text;
       let nl = pending.search(/\r?\n/);
@@ -1068,11 +1102,12 @@ export function buildConsoleEventData({
   maxChars = TIMELINE_LIMITS.consoleMaxChars,
 } = {}) {
   const formatted = sanitizeConsoleArgs(args, { maxChars });
-  const fileInfo = filename ? sanitizeUrl(String(filename), 256) : null;
+  const safeFile = safeCoerceString(filename);
+  const fileInfo = safeFile ? sanitizeUrl(safeFile, 256) : null;
   const line = parseFiniteInt(lineNumber);
   const col = parseFiniteInt(columnNumber);
   return {
-    level: String(level || 'log').slice(0, 24),
+    level: (safeCoerceString(level) || 'log').slice(0, 24),
     ...(includeConsoleText === true ? { text: formatted.text, redacted: formatted.redacted } : {}),
     textLength: formatted.text.length,
     truncated: formatted.truncated,
@@ -1100,15 +1135,16 @@ export function buildJsErrorEventData({
   includeConsoleText = false,
   maxChars = TIMELINE_LIMITS.errorMaxChars,
 } = {}) {
-  const sanitized = sanitizeText(String(message || ''), { maxChars });
-  const fileInfo = filename ? sanitizeUrl(String(filename), 256) : null;
+  const sanitized = sanitizeText(safeCoerceString(message), { maxChars });
+  const safeFile = safeCoerceString(filename);
+  const fileInfo = safeFile ? sanitizeUrl(safeFile, 256) : null;
   const line = parseFiniteInt(lineNumber);
   const col = parseFiniteInt(columnNumber);
   const frames = Array.isArray(stack) && stack.length
     ? normalizeStackFrames(stack, TIMELINE_LIMITS.stackMaxFrames)
     : [];
   return {
-    level: String(level || 'error').slice(0, 24),
+    level: (safeCoerceString(level) || 'error').slice(0, 24),
     ...(includeConsoleText === true ? { message: sanitized.text, redacted: sanitized.redacted } : {}),
     textLength: sanitized.text.length,
     truncated: sanitized.truncated,
@@ -1172,10 +1208,10 @@ function isSensitiveFieldText(raw) {
  */
 export function isSensitiveElementInfo(info = {}) {
   if (!info || typeof info !== 'object') return false;
-  const inputType = String(info.inputType || info.type || '').toLowerCase();
+  const inputType = safeCoerceString(info.inputType || info.type).toLowerCase();
   if (inputType === 'password') return true;
   if (info.sensitiveAttr === true || info.privateAttr === true) return true;
-  const autocomplete = String(info.autocomplete || '').toLowerCase();
+  const autocomplete = safeCoerceString(info.autocomplete).toLowerCase();
   if (SENSITIVE_AUTOCOMPLETE_RE.test(autocomplete)) return true;
   const fields = [
     info.autocomplete,
@@ -1198,7 +1234,7 @@ export function isSensitiveElementInfo(info = {}) {
  */
 export function describeTouchedElement(info = {}, eventType = 'click') {
   const sensitiveField = isSensitiveElementInfo(info);
-  const tag = String(info.tag || info.tagName || 'unknown').toLowerCase().slice(0, 32);
+  const tag = (safeCoerceString(info.tag || info.tagName) || 'unknown').toLowerCase().slice(0, 32);
   const id = typeof info.id === 'string' && info.id.trim() ? info.id.trim().slice(0, 64) : null;
   const role = typeof info.role === 'string' && info.role.trim() ? info.role.trim().slice(0, 40) : null;
   const name = typeof info.name === 'string' && info.name.trim() ? info.name.trim().slice(0, 64) : null;
@@ -1214,7 +1250,7 @@ export function describeTouchedElement(info = {}, eventType = 'click') {
     : null;
   const selectorHint = id ? `${tag}#${id}` : name ? `${tag}[name="${name}"]` : role ? `${tag}[role="${role}"]` : tag;
   return {
-    eventType: String(eventType || 'click').slice(0, 24),
+    eventType: (safeCoerceString(eventType) || 'click').slice(0, 24),
     tag,
     ...(id ? { id } : {}),
     ...(role ? { role } : {}),
@@ -1428,7 +1464,7 @@ export function normalizeStackFrames(frames, maxFrames = TIMELINE_LIMITS.stackMa
   if (!Array.isArray(frames)) return [];
   const out = [];
   for (const frame of frames) {
-    const rawFile = String(frame?.filename || frame?.source || '');
+    const rawFile = safeCoerceString(frame?.filename || frame?.source);
     // Filter Firefox internal chrome/resource/moz-src/actor frames so only page frames remain
     if (/^(?:chrome|resource|moz-extension|moz-src):\/\//i.test(rawFile)) continue;
     const compact = compactStackFrame(frame);
@@ -1642,6 +1678,7 @@ function sanitizeDataValue(value, depth = 0) {
     for (const [k, v] of Object.entries(value)) {
       if (count >= 40) break;
       if (v === undefined) continue;
+      if (k === '__proto__' || k === 'prototype' || k === 'constructor') continue;
       const normKey = k.replace(/[_-]/g, '').toLowerCase();
       if (FORBIDDEN_DATA_KEYS.has(normKey)) continue;
       if (normKey === 'headers' || normKey === 'requestheaders' || normKey === 'responseheaders') {
@@ -1663,7 +1700,7 @@ function sanitizeDataValue(value, depth = 0) {
     }
     return out;
   }
-  return String(value).slice(0, 120);
+  return safeCoerceString(value).slice(0, 120);
 }
 
 /**
@@ -1684,7 +1721,7 @@ export function buildTimelineEntry({
   includeConsoleText = false,
 } = {}) {
   if (!VALID_SOURCES.has(source)) {
-    throw new TypeError(`Invalid timeline source: ${String(source)}`);
+    throw new TypeError(`Invalid timeline source: ${safeCoerceString(source) || typeof source}`);
   }
   const safeWallMs = parseFiniteInt(wallMs) ?? Date.now();
   const safeStartMs = parseFiniteInt(startedAtMs) ?? safeWallMs;

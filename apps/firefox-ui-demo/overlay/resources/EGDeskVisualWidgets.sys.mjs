@@ -215,6 +215,15 @@ const MAX_ARTBOARD_WARNINGS = 24; // 임시 이름
 const SAFE_TRANSFORM_RE = /^(?:(?:translate|rotate|scale)\(\s*-?\d+(?:\.\d+)?(?:\s*[,\s]\s*-?\d+(?:\.\d+)?){0,2}\s*\)\s*)+$/;
 const MAX_ARTBOARD_SVG_NODES = 240;
 const MAX_ARTBOARD_SVG_DEPTH = 8;
+const MAX_ARTBOARD_SVG_VISITED = 2048;
+const MAX_ARTBOARD_SVG_NUM_LEN = 24;
+const MAX_ARTBOARD_SVG_VIEWBOX_LEN = 96;
+
+function safePrimitiveString(raw) {
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') return String(raw);
+  return '';
+}
 
 // 임시 이름: 거부한 아트보드 속성을 검증 결과 warnings 로 모은다. budget.warnings 가 배열일 때만 쌓는다(없으면 조용히 버림).
 function noteArtboardWarning(budget, warning) {
@@ -225,7 +234,7 @@ function noteArtboardWarning(budget, warning) {
     return;
   }
   const where = budget.where || 'svg';
-  const value = warning.value === undefined ? undefined : cleanStr(String(warning.value), 48);
+  const value = warning.value === undefined ? undefined : cleanStr(safePrimitiveString(warning.value), 48);
   const subject = warning.attr ? `${warning.attr}="${value ?? ''}"` : '';
   const message = ARTBOARD_WARNING_MESSAGES[warning.code]
     ? ARTBOARD_WARNING_MESSAGES[warning.code](where, warning.tag, subject)
@@ -250,6 +259,8 @@ function finishArtboardWarnings(budget) {
 }
 
 function sanitizeArtboardSvgNode(raw, budget, depth) {
+  budget.visited = (budget.visited || 0) + 1;
+  if (budget.visited > MAX_ARTBOARD_SVG_VISITED) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (depth > MAX_ARTBOARD_SVG_DEPTH || budget.count >= MAX_ARTBOARD_SVG_NODES) return null;
   const tag = typeof raw.tag === 'string' ? raw.tag.trim() : '';
@@ -258,13 +269,24 @@ function sanitizeArtboardSvgNode(raw, budget, depth) {
 
   const attrs = {};
   if (raw.attrs && typeof raw.attrs === 'object' && !Array.isArray(raw.attrs)) {
+    let seenAttrs = 0;
     for (const [key, rawVal] of Object.entries(raw.attrs)) {
+      if (++seenAttrs > 256) break;
       if (rawVal === null || rawVal === undefined) continue;
-      if (key.startsWith('on') || key === 'style' || key === 'href' || key === 'xlink:href') continue;
+      const lowerKey = key.toLowerCase();
+      if (
+        lowerKey.startsWith('on')
+        || lowerKey === 'style'
+        || lowerKey === 'href'
+        || lowerKey === 'xlink:href'
+        || lowerKey === 'xmlns'
+        || lowerKey.startsWith('xmlns:')
+      ) continue;
+      if (typeof rawVal !== 'string' && typeof rawVal !== 'number') continue;
       const val = String(rawVal).trim();
       if (!val) continue;
       if (ARTBOARD_SVG_NUM_ATTRS.has(key)) {
-        if (SAFE_NUM_RE.test(val)) attrs[key] = val;
+        if (val.length <= MAX_ARTBOARD_SVG_NUM_LEN && SAFE_NUM_RE.test(val)) attrs[key] = val;
       } else if (ARTBOARD_SVG_COLOR_ATTRS.has(key)) {
         if (SAFE_COLOR_KEYWORD_RE.test(val) || SAFE_COLOR_TOKEN_RE.test(val) || SAFE_LOCAL_URL_RE.test(val)) {
           attrs[key] = val;
@@ -302,7 +324,7 @@ function sanitizeArtboardSvgNode(raw, budget, depth) {
   if (Array.isArray(raw.children) && raw.children.length) {
     const kids = [];
     for (const child of raw.children) {
-      if (budget.count >= MAX_ARTBOARD_SVG_NODES) break;
+      if (budget.count >= MAX_ARTBOARD_SVG_NODES || (budget.visited || 0) >= MAX_ARTBOARD_SVG_VISITED) break;
       const cleanChild = sanitizeArtboardSvgNode(child, budget, depth + 1);
       if (cleanChild) kids.push(cleanChild);
     }
@@ -313,12 +335,16 @@ function sanitizeArtboardSvgNode(raw, budget, depth) {
 
 export function sanitizeArtboardSvg(raw, budget = { count: 0 }) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rawVb = typeof raw.viewBox === 'string' ? raw.viewBox.trim().replace(/\s+/g, ' ') : '0 0 360 240';
-  const viewBox = SAFE_VIEWBOX_RE.test(rawVb) ? rawVb : '0 0 360 240';
+  const rawVb = typeof raw.viewBox === 'string' && raw.viewBox.length <= 256
+    ? raw.viewBox.trim().replace(/\s+/g, ' ')
+    : '0 0 360 240';
+  const viewBox = rawVb.length <= MAX_ARTBOARD_SVG_VIEWBOX_LEN && SAFE_VIEWBOX_RE.test(rawVb)
+    ? rawVb
+    : '0 0 360 240';
   const rawChildren = Array.isArray(raw.children) ? raw.children : [];
   const children = [];
   for (const child of rawChildren) {
-    if (budget.count >= MAX_ARTBOARD_SVG_NODES) break;
+    if (budget.count >= MAX_ARTBOARD_SVG_NODES || (budget.visited || 0) >= MAX_ARTBOARD_SVG_VISITED) break;
     const cleanChild = sanitizeArtboardSvgNode(child, budget, 1);
     if (cleanChild) children.push(cleanChild);
   }
@@ -432,8 +458,12 @@ function cleanTone(raw, fallback = 'neutral') {
 }
 
 function finiteNum(raw, fallback = 0) {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(n) ? n : fallback;
+  try {
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function el(doc, tag, opts = {}, children = []) {
@@ -530,7 +560,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
   if (!raw || typeof raw !== 'object') {
     return { ok: false, error: '위젯 사양 객체가 필요합니다.' };
   }
-  const widgetType = String(raw.widgetType || raw.type || '').trim().toLowerCase();
+  const widgetType = safePrimitiveString(raw.widgetType || raw.type || '').trim().toLowerCase();
   if (!VISUAL_WIDGET_TYPES.includes(widgetType)) {
     return {
       ok: false,
@@ -549,7 +579,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
   if (widgetType === 'compare') {
     const variant = raw.variant === 'matrix' || raw.variant === 'quadrant' ? raw.variant : 'side-by-side';
     if (variant === 'matrix') {
-      const columns = Array.isArray(raw.columns) ? raw.columns.slice(0, 12).map(c => cleanStr(String(c), 40)).filter(Boolean).slice(0, 6) : [];
+      const columns = Array.isArray(raw.columns) ? raw.columns.slice(0, 12).map(c => cleanStr(safePrimitiveString(c), 40)).filter(Boolean).slice(0, 6) : [];
       const rows = Array.isArray(raw.rows) ? raw.rows.slice(0, 8).map(row => ({
         label: cleanStr(row?.label || '', 48),
         recommended: Boolean(row?.recommended),
@@ -587,7 +617,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
           xLabel: cleanStr(raw.xLabel || '영향도', 32),
           yLabel: cleanStr(raw.yLabel || '실행 용이성', 32),
           quadrants: Array.isArray(raw.quadrants) && raw.quadrants.length === 4
-            ? raw.quadrants.map(q => cleanStr(String(q), 24))
+            ? raw.quadrants.map(q => cleanStr(safePrimitiveString(q), 24))
             : ['우선 실행', '전략 투자', '보류', '단기 개선'],
           points,
           updatedAt: now,
@@ -600,7 +630,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
       badge: cleanStr(side?.badge || '', 24),
       tone: cleanTone(side?.tone, 'neutral'),
       summary: cleanStr(side?.summary || '', 120),
-      points: Array.isArray(side?.points) ? side.points.slice(0, 12).map(p => cleanStr(String(p), 96)).filter(Boolean).slice(0, 6) : [],
+      points: Array.isArray(side?.points) ? side.points.slice(0, 12).map(p => cleanStr(safePrimitiveString(p), 96)).filter(Boolean).slice(0, 6) : [],
     });
     const left = normSide(raw.left, '안 A');
     const right = normSide(raw.right, '안 B');
@@ -628,7 +658,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
     if (variant === 'metrics') {
       const items = Array.isArray(raw.items) ? raw.items.slice(0, 6).map(item => ({
         label: cleanStr(item?.label || '', 40),
-        value: cleanStr(String(item?.value ?? ''), 32),
+        value: cleanStr(safePrimitiveString(item?.value ?? ''), 32),
         delta: cleanStr(item?.delta || '', 28),
         tone: cleanTone(item?.tone, 'neutral'),
       })).filter(i => i.label && i.value) : [];
@@ -734,7 +764,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
         id: cleanStr(layer?.id || `layer-${idx + 1}`, 32),
         title: cleanStr(layer?.title || '', 48),
         tone: cleanTone(layer?.tone, 'neutral'),
-        items: Array.isArray(layer?.items) ? layer.items.slice(0, 12).map(s => cleanStr(String(s), 36)).filter(Boolean).slice(0, 6) : [],
+        items: Array.isArray(layer?.items) ? layer.items.slice(0, 12).map(s => cleanStr(safePrimitiveString(s), 36)).filter(Boolean).slice(0, 6) : [],
       })).filter(l => l.title) : [];
       if (layers.length < 1) return { ok: false, error: '계층 도식 위젯에는 최소 1개 이상의 계층이 필요합니다.' };
       return { ok: true, widget: { id, widgetType, variant, title, subtitle, layers, updatedAt: now } };
@@ -764,7 +794,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
   const headline = cleanStr(raw.headline || raw.title || '', 100);
   const targetLabel = cleanStr(raw.targetLabel || '', 96);
   const previewLines = Array.isArray(raw.previewLines)
-    ? raw.previewLines.slice(0, 12).map(l => cleanStr(String(l), 140)).filter(Boolean).slice(0, 6)
+    ? raw.previewLines.slice(0, 12).map(l => cleanStr(safePrimitiveString(l), 140)).filter(Boolean).slice(0, 6)
     : [];
   if (!headline) {
     return { ok: false, error: '승인 위젯에는 실행할 작업 제목(headline)이 필요합니다.' };
