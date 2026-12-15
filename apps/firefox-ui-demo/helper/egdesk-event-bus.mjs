@@ -196,7 +196,7 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
   function publish({ topic, owner, payload } = {}) {
     if (closed) return null
     const scope = ownerOf(owner)
-    const normalize = NORMALIZERS[topic]
+    const normalize = typeof topic === 'string' && Object.hasOwn(NORMALIZERS, topic) ? NORMALIZERS[topic] : null
     if (!normalize) fail('Unknown workflow event topic', 'WORKFLOW_EVENT_TOPIC')
     const clean = normalize(payload)
     const at = now()
@@ -308,7 +308,7 @@ export function createWorkflowEventHttpHandler({ bus, owner, port = 39218, maxBr
       if (req.method !== 'POST') throw workflowEventError('WORKFLOW_METHOD', 'Use POST', 405)
       const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
       exactKeys(body, ['cardId', 'kind', 'url'], ['openerCardId', 'closedBy'])
-      const topic = BROWSER_KINDS[body.kind]
+      const topic = typeof body.kind === 'string' && Object.hasOwn(BROWSER_KINDS, body.kind) ? BROWSER_KINDS[body.kind] : null
       if (!topic) fail('kind must be navigated, oauthCompleted, loaded or popupClosed')
       if ((body.kind === 'popupClosed') !== Object.hasOwn(body, 'closedBy')) fail('closedBy belongs to popupClosed only')
       const location = publicBrowserLocation(body.url)

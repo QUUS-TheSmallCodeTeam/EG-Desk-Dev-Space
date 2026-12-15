@@ -1608,7 +1608,13 @@ export function createAntigravityCardMcpServer({
             send(403, { error: 'Forbidden host' })
             return
           }
-          const pathname = new URL(req.url || '/', `http://${host}:${listeningPort}`).pathname
+          let pathname
+          try {
+            pathname = new URL(req.url || '/', `http://${host}:${listeningPort}`).pathname
+          } catch {
+            send(400, { error: 'Invalid request URL' })
+            return
+          }
           if (pathname !== '/mcp') {
             send(404, { error: 'Not found' })
             return

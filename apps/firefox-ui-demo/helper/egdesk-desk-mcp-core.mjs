@@ -20,14 +20,33 @@ export const DESK_MCP_SERVER_INFO = Object.freeze({
   version: '1.0.0',
 })
 export const DESK_DEFAULT_BRIDGE_PORT = 39218
+const DESK_DEFAULT_FETCH_TIMEOUT_MS = 15000
+
+function isLoopbackDeskOrigin(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:') return false
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) return false
+    if (parsed.username || parsed.password) return false
+    const port = Number(parsed.port)
+    return Number.isInteger(port) && port >= 1024 && port <= 65535 && parsed.pathname === '/' && !parsed.search && !parsed.hash
+  } catch {
+    return false
+  }
+}
 
 export function resolveDeskBridgeBaseUrl({ baseUrl = null, port = null, env = process.env } = {}) {
   if (typeof baseUrl === 'string' && baseUrl.trim()) {
-    return baseUrl.trim().replace(/\/+$/, '')
+    const normalized = `${baseUrl.trim().replace(/\/+$/, '')}/`
+    if (!isLoopbackDeskOrigin(normalized)) {
+      throw new TypeError(`EG-Desk bridge URL must be loopback http://127.0.0.1:<port> (got ${baseUrl.slice(0, 80)})`)
+    }
+    return normalized.slice(0, -1)
   }
   const rawPort = port ?? env?.EGDESK_BRIDGE_PORT ?? env?.EGDESK_BRIEF_PORT ?? DESK_DEFAULT_BRIDGE_PORT
   const parsed = Number.parseInt(String(rawPort), 10)
-  const safePort = Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : DESK_DEFAULT_BRIDGE_PORT
+  const safePort = Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535 ? parsed : DESK_DEFAULT_BRIDGE_PORT
   return `http://127.0.0.1:${safePort}`
 }
 
@@ -196,22 +215,33 @@ export function createDeskMcpServer({
   port = null,
   env = process.env,
   fetchImpl = fetch,
+  timeoutMs = DESK_DEFAULT_FETCH_TIMEOUT_MS,
 } = {}) {
   const origin = resolveDeskBridgeBaseUrl({ baseUrl, port, env })
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DESK_DEFAULT_FETCH_TIMEOUT_MS
 
   async function bridgeFetch(path, { method = 'GET', body = null } = {}) {
-    const res = await fetchImpl(`${origin}${path}`, {
-      method,
-      headers: {
-        Origin: origin,
-        'Sec-Fetch-Site': 'same-origin',
-        ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
-      },
-      ...(body !== null ? { body: JSON.stringify(body) } : {}),
-    })
-    let data = null
-    try { data = await res.json() } catch { data = null }
-    return { status: res.status, ok: res.ok, data }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error('Bridge request timed out')), effectiveTimeoutMs)
+    timer.unref?.()
+    try {
+      const res = await fetchImpl(`${origin}${path}`, {
+        method,
+        redirect: 'error',
+        signal: controller.signal,
+        headers: {
+          Origin: origin,
+          'Sec-Fetch-Site': 'same-origin',
+          ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body !== null ? { body: JSON.stringify(body) } : {}),
+      })
+      let data = null
+      try { data = await res.json() } catch { data = null }
+      return { status: res.status, ok: res.ok, data }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async function callTool(name, args = {}) {

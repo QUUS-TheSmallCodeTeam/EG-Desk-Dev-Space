@@ -292,10 +292,14 @@ export async function openWorkflowRuntime({
       files.close()
       // The router and SSE are detached; only remaining observers receive accepted events.
       const events = bus.close({ drain: true })
-      // A slow observer must not extend the writable lifetime of the task store.
-      const tasks = Promise.allSettled([graph?.drain?.(), stores?.ledger?.drain?.()]).then(() => {
-        try { stores?.close?.() } catch { /* already closed */ }
-      })
+      // A slow observer must not extend the writable lifetime of the task store,
+      // but allow one microtask tick for taskChat.close() rejections to queue their ledger rollback before closing SQLite.
+      const tasks = Promise.resolve()
+        .then(() => Promise.allSettled([graph?.drain?.(), stores?.ledger?.drain?.()]))
+        .then(() => Promise.allSettled([graph?.drain?.(), stores?.ledger?.drain?.()]))
+        .then(() => {
+          try { stores?.close?.() } catch { /* already closed */ }
+        })
       closing = Promise.all([tasks, events]).then(() => {})
       return closing
     },
@@ -334,8 +338,10 @@ function sameThreadChat(chat, { wanted }) {
   if (!['send', 'interrupt', 'resume', 'snapshot'].every(key => typeof chat?.[key] === 'function')) return chat
   const waiting = []
   let timer = null
+  let closed = false
   const busy = conversationId => typeof chat.conversationBusy === 'function' && chat.conversationBusy(conversationId)
   function pump() {
+    if (closed) return
     for (let index = 0; index < waiting.length;) {
       const entry = waiting[index]
       if (busy(entry.body.conversationId)) { index += 1; continue }
@@ -350,6 +356,7 @@ function sameThreadChat(chat, { wanted }) {
   }
   return {
     send(body, internal) {
+      if (closed) return Promise.reject(nativeTaskError('TASK_FENCED', 'The workflow runtime closed before the conversation was free'))
       const conversationId = body?.conversationId
       if (typeof conversationId !== 'string' || (!busy(conversationId) && !waiting.some(entry => entry.body.conversationId === conversationId))) {
         return internal === undefined ? chat.send(body) : chat.send(body, internal)
@@ -360,6 +367,14 @@ function sameThreadChat(chat, { wanted }) {
     resume: (...args) => chat.resume(...args),
     snapshot: (...args) => chat.snapshot(...args),
     pump,
-    close() { if (timer) clearTimeout(timer); timer = null },
+    close() {
+      closed = true
+      if (timer) clearTimeout(timer)
+      timer = null
+      const pending = waiting.splice(0, waiting.length)
+      for (const entry of pending) {
+        entry.reject(nativeTaskError('TASK_FENCED', 'The workflow runtime closed before the conversation was free'))
+      }
+    },
   }
 }

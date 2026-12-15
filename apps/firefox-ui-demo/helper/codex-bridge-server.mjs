@@ -1747,11 +1747,14 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
   dispatchEvent: (event) => {
     let chosenId = null
     let chosenClient = null
-    for (const [tid, cli] of deskSurfaceClients.entries()) {
-      if (cli && !cli.closed) {
-        chosenId = tid
-        chosenClient = cli
+    for (const [tid, cli] of [...deskSurfaceClients.entries()]) {
+      if (!cli || cli.closed) {
+        deskSurfaceClients.delete(tid)
+        handleDeskToolsHttp.onClientClose(tid)
+        continue
       }
+      chosenId = tid
+      chosenClient = cli
     }
     if (!chosenClient) return { ok: false }
     if (!chosenClient.send(`data: ${JSON.stringify({ ...event, transportId: chosenId })}\n\n`)) {
@@ -1761,7 +1764,18 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
     }
     return { ok: true, transportId: chosenId }
   },
-  clientCount: () => deskSurfaceClients.size,
+  clientCount: () => {
+    let count = 0
+    for (const [tid, cli] of [...deskSurfaceClients.entries()]) {
+      if (!cli || cli.closed) {
+        deskSurfaceClients.delete(tid)
+        handleDeskToolsHttp.onClientClose(tid)
+        continue
+      }
+      count += 1
+    }
+    return count
+  },
   getOfflineContext: () => {
     let screenSnapshot = null
     let deskCurrent = null
@@ -1872,26 +1886,26 @@ async function dispatchBridgeRoute(req, res, url) {
       Connection: 'keep-alive',
     })
     let browserTransportId = null
+    const releaseDeskSurface = () => {
+      if (!browserTransportId) return
+      deskSurfaceClients.delete(browserTransportId)
+      handleDeskToolsHttp.onClientClose(browserTransportId)
+    }
     const client = new BoundedSseClient(res, {
       chatProtocol: url.searchParams.get('chatProtocol') === '2' ? 2 : 1,
-      onClose: () => { clients.delete(client); windowWatch.left(clients.size); if (browserTransportId) browserTransport.closeClient(browserTransportId) },
+      onClose: () => { clients.delete(client); windowWatch.left(clients.size); if (browserTransportId) browserTransport.closeClient(browserTransportId); releaseDeskSurface() },
     })
     clients.add(client); windowWatch.arrived()
     if (client.chatProtocol === 2) {
       browserTransportId = browserTransport.registerClient(client)
       if (browserTransportId) {
         deskSurfaceClients.set(browserTransportId, client)
-        const tid = browserTransportId
-        res.on('close', () => {
-          deskSurfaceClients.delete(tid)
-          handleDeskToolsHttp.onClientClose(tid)
-        })
+        res.on('close', releaseDeskSurface)
       }
     }
     const readySent = client.send(`retry: 1000\nevent: ready\ndata: ${JSON.stringify({ ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) })}\n\n`)
-    if (browserTransportId && (!readySent || res.destroyed || res.writableEnded)) {
-      deskSurfaceClients.delete(browserTransportId)
-      handleDeskToolsHttp.onClientClose(browserTransportId)
+    if (browserTransportId && (!readySent || client.closed || res.destroyed || res.writableEnded)) {
+      releaseDeskSurface()
     }
     return
   }

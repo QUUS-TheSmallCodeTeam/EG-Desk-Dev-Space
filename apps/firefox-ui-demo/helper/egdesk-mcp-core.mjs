@@ -1848,20 +1848,9 @@ export function createEgdeskMcpServer({ // 임시 이름
     ? createHttpMcpForwarder({ url: cardHttpUrl, nonce: cardHttpNonce, fetchImpl, timeoutMs })
     : null
 
-  let bridgeDeskCurrent = null
-  let bridgeScreenSnapshot = null
-  let bridgeSourceReadFailed = false // 임시 이름 (R5-L4)
-  const bridgeBackedCardReader = useCustomActions
-    ? null
-    : createEgdeskReadOnlyCardReader({
-        getDeskStore: () => (bridgeDeskCurrent ? { current: () => bridgeDeskCurrent } : null),
-        getScreenSnapshot: () => bridgeScreenSnapshot,
-      })
-  const delegatedCardServer = useCustomActions
-    ? null
-    : (cardServer || createAntigravityCardMcpServer({
-        cardReader: cardReader || bridgeBackedCardReader,
-      }))
+  const delegatedCardServer = !useCustomActions && (cardServer || cardReader)
+    ? (cardServer || createAntigravityCardMcpServer({ cardReader }))
+    : null
 
   const customExecutorByName = new Map()
   let catalog
@@ -1946,16 +1935,17 @@ export function createEgdeskMcpServer({ // 임시 이름
       }
     }
 
-    bridgeDeskCurrent = deskCurrentRes.ok && plainObject(deskCurrentRes.data) ? deskCurrentRes.data : null
+    const deskCurrent = deskCurrentRes.ok && plainObject(deskCurrentRes.data) ? deskCurrentRes.data : null
     const deskOk = deskCurrentRes.ok && plainObject(deskCurrentRes.data?.state)
     const screenOk = screenRes.ok && plainObject(screenRes.data?.snapshot)
     const screenUnavailableExpected = !screenRes.ok && !screenRes.networkError && screenRes.status === 404
-    bridgeSourceReadFailed = !deskOk || (!screenOk && !screenUnavailableExpected)
+    const sourceReadFailed = !deskOk || (!screenOk && !screenUnavailableExpected)
+    let screenSnapshot = null
     if (screenOk) {
-      bridgeScreenSnapshot = screenRes.data.snapshot
+      screenSnapshot = screenRes.data.snapshot
     } else if (inspectRes.ok && Array.isArray(inspectRes.data?.cards)) {
       const boardTitle = typeof inspectRes.data?.board?.title === 'string' ? inspectRes.data.board.title : ''
-      bridgeScreenSnapshot = {
+      screenSnapshot = {
         activeBoard: boardTitle,
         windows: inspectRes.data.cards.map(c => {
           const opaque = isOpaqueCardEntry(c, c.kind || c.type)
@@ -1972,7 +1962,7 @@ export function createEgdeskMcpServer({ // 임시 이름
       }
     } else if (briefCtxRes.ok && Array.isArray(briefCtxRes.data?.cards)) {
       const boardTitle = typeof briefCtxRes.data?.board?.title === 'string' ? briefCtxRes.data.board.title : ''
-      bridgeScreenSnapshot = {
+      screenSnapshot = {
         activeBoard: boardTitle,
         windows: briefCtxRes.data.cards.map(c => {
           const opaque = isOpaqueCardEntry(c, c.kind || c.type)
@@ -1987,18 +1977,19 @@ export function createEgdeskMcpServer({ // 임시 이름
           }
         }),
       }
-    } else {
-      bridgeScreenSnapshot = null
     }
 
     const activeBoardId =
-      bridgeDeskCurrent?.state?.activeBoardId
-      || bridgeDeskCurrent?.state?.agenda?.id
-      || bridgeDeskCurrent?.state?.desk?.activeAgendaId
+      deskCurrent?.state?.activeBoardId
+      || deskCurrent?.state?.agenda?.id
+      || deskCurrent?.state?.desk?.activeAgendaId
       || null
     return {
       ok: true,
       sessionContext: activeBoardId ? { boardId: activeBoardId } : {},
+      deskCurrent,
+      screenSnapshot,
+      sourceReadFailed,
     }
   }
 
@@ -2010,42 +2001,68 @@ export function createEgdeskMcpServer({ // 임시 이름
           { signal },
         )
         if (reply?.error) {
-          return toolError('INVALID_ARGS', extractErrorText(reply.error) || 'Card tool call rejected', {
-            action,
-            argsSchema: actionEntry.argsSchema,
-          })
+          return {
+            result: toolError('INVALID_ARGS', extractErrorText(reply.error) || 'Card tool call rejected', {
+              action,
+              argsSchema: actionEntry.argsSchema,
+            }),
+            bridgeSnapshot: null,
+          }
         }
-        return enrichErrorWithSchema(reply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry)
+        return {
+          result: enrichErrorWithSchema(reply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry),
+          bridgeSnapshot: null,
+        }
       } catch (err) {
-        return toolError('EGDESK_CARD_MCP_UNREACHABLE', extractErrorText(err) || 'Failed to reach card MCP server', {
-          action,
-        })
+        return {
+          result: toolError('EGDESK_CARD_MCP_UNREACHABLE', extractErrorText(err) || 'Failed to reach card MCP server', {
+            action,
+          }),
+          bridgeSnapshot: null,
+        }
       }
     }
 
     let sessionContext = {}
+    let bridgeSnapshot = null
+    let targetCardServer = delegatedCardServer
     if (!cardServer && !cardReader) {
       const refreshed = await refreshBridgeCardSnapshot(signal)
       if (!refreshed.ok) {
-        return toolError(refreshed.code, refreshed.message, {
-          bridgeOrigin: origin,
-          action,
-        })
+        return {
+          result: toolError(refreshed.code, refreshed.message, {
+            bridgeOrigin: origin,
+            action,
+          }),
+          bridgeSnapshot: { deskCurrent: null, screenSnapshot: null, sourceReadFailed: true },
+        }
       }
       sessionContext = refreshed.sessionContext
+      bridgeSnapshot = refreshed
+      const callReader = createEgdeskReadOnlyCardReader({
+        getDeskStore: () => (refreshed.deskCurrent ? { current: () => refreshed.deskCurrent } : null),
+        getScreenSnapshot: () => refreshed.screenSnapshot,
+      })
+      targetCardServer = createAntigravityCardMcpServer({ cardReader: callReader })
     }
 
-    const rpcReply = await delegatedCardServer.handleRpc(
+    const rpcReply = await targetCardServer.handleRpc(
       { jsonrpc: JSONRPC, id: ++cardRpcSeq, method: 'tools/call', params: { name: action, arguments: args } },
       sessionContext,
     )
     if (rpcReply?.error) {
-      return toolError('INVALID_ARGS', extractErrorText(rpcReply.error) || 'Card tool call rejected', {
-        action,
-        argsSchema: actionEntry.argsSchema,
-      })
+      return {
+        result: toolError('INVALID_ARGS', extractErrorText(rpcReply.error) || 'Card tool call rejected', {
+          action,
+          argsSchema: actionEntry.argsSchema,
+        }),
+        bridgeSnapshot,
+      }
     }
-    return enrichErrorWithSchema(rpcReply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry)
+    return {
+      result: enrichErrorWithSchema(rpcReply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry),
+      bridgeSnapshot,
+    }
   }
 
   async function handleGuidanceCall({ signal = null, sessionId = null } = {}) {
@@ -2310,22 +2327,22 @@ export function createEgdeskMcpServer({ // 임시 이름
       return enrichErrorWithSchema(res, actionEntry)
     }
     if (actionEntry.group === 'card') {
+      const { result: res, bridgeSnapshot } = await callCardAction(actionName, actionArgs, actionEntry, { signal })
       if (legacyRedactor) {
-        const res = await callCardAction(actionName, actionArgs, actionEntry, { signal })
         // Round 20261215 R9FIX (M1): only the bridge-backed reader re-reads the desk state and screen snapshot inside callCardAction
         // (refreshBridgeCardSnapshot). The external card MCP forwarder and an injected cardServer/cardReader read nothing from the bridge
         // there, so their replies are judged on sources the redactor reads itself: a failed read empties host, url and title (R5-L4, fail
         // closed) instead of passing a never-read snapshot with sourceReadFailed=false. The engine path (customActions) returns above, unchanged.
         if (externalCardForwarder || cardServer || cardReader) return legacyRedactor.redactResult(actionName, res, { signal })
-        // 카드 읽기 직전에 다시 읽은 데스크 상태·화면 스냅샷으로 판정한다(같은 출처, 추가 요청 없음).
+        // 카드 읽기 직전에 다시 읽은 데스크 상태·화면 스냅샷으로 판정한다(같은 출처, 추가 요청 없음, 동시 호출 간 격리).
         return legacyRedactor.redactResult(actionName, res, {
           signal,
-          deskState: bridgeDeskCurrent?.state ?? null,
-          screenSnapshot: bridgeScreenSnapshot ?? null,
-          sourceReadFailed: bridgeSourceReadFailed,
+          deskState: bridgeSnapshot?.deskCurrent?.state ?? null,
+          screenSnapshot: bridgeSnapshot?.screenSnapshot ?? null,
+          sourceReadFailed: bridgeSnapshot ? bridgeSnapshot.sourceReadFailed : true,
         })
       }
-      return callCardAction(actionName, actionArgs, actionEntry, { signal })
+      return res
     }
 
     return toolError('UNKNOWN_ACTION', `Unsupported action group for '${actionName}'`, {

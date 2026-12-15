@@ -46,9 +46,15 @@ export async function listWorkspaceFiles(folder, limits = PREFETCH_LIMITS) {
 /** The text of one listed file, or null: inside the folder (real path), a regular file, unchanged since the listing, text (no NUL byte), valid UTF-8 as far as read. */
 export async function readWorkspaceFile(folder, listed, limits = PREFETCH_LIMITS) {
   try {
-    const root = await realpath(folder), full = path.join(root, ...listed.rel.split('/'))
+    if (typeof listed?.rel !== 'string' || !listed.rel || listed.rel.includes('\0')) return null
+    const root = await realpath(folder)
+    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+    const full = path.join(root, ...listed.rel.split('/'))
+    if (!full.startsWith(rootPrefix)) return null
+    const linkStat = await lstat(full)
+    if (!linkStat.isFile()) return null
     const real = await realpath(full)
-    if (real !== full && !real.startsWith(root + path.sep)) return null
+    if (!real.startsWith(rootPrefix)) return null
     const stat = await lstat(real)
     if (!stat.isFile() || !sameFile({ size: stat.size, mtimeMs: stat.mtimeMs }, listed)) return null
     const handle = await open(real, 'r')
@@ -69,9 +75,11 @@ export async function readWorkspaceFile(folder, listed, limits = PREFETCH_LIMITS
 export async function readNowWorkspaceFile(folder, rel, limits = PREFETCH_LIMITS) {
   try {
     if (typeof rel !== 'string' || !rel || rel.includes('\0')) return null
-    const root = await realpath(folder), full = path.join(root, ...rel.replace(/^\.\//, '').split('/'))
+    const root = await realpath(folder)
+    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+    const full = path.join(root, ...rel.replace(/^\.\//, '').split('/'))
     const real = await realpath(full)
-    if (real !== root && !real.startsWith(root + path.sep)) return null
+    if (!real.startsWith(rootPrefix)) return null
     const stat = await lstat(real)
     if (!stat.isFile()) return null
     const handle = await open(real, 'r')

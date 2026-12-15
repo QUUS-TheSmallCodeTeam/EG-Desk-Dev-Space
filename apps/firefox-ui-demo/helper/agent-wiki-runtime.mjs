@@ -4554,7 +4554,7 @@ export function createAgentWikiHttpHandler({
 } = {}) {
   return async function handleAgentWikiHttp(req, res, url) {
     const route = url.pathname
-    if (!route.startsWith('/v1/agent-wiki')) return false
+    if (route !== '/v1/agent-wiki' && !route.startsWith('/v1/agent-wiki/')) return false
     if (!enabled()) {
       send(res, 404, { ok: false, code: 'AGENT_WIKI_DISABLED', error: 'Agent Wiki routes are disabled' })
       return true

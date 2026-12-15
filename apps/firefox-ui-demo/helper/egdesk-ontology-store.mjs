@@ -1844,6 +1844,7 @@ export class OntologyStore {
         const nextRelations = node.relations && typeof node.relations === 'object' ? {} : null;
         if (nextRelations) {
           for (const [rel, targets] of Object.entries(node.relations)) {
+            if (rel === '__proto__' || rel === 'constructor' || rel === 'prototype') continue;
             if (!Array.isArray(targets)) { nextRelations[rel] = targets; continue; }
             const seen = new Set();
             const kept = [];
@@ -2030,6 +2031,7 @@ export class OntologyStore {
       } else if (plain(source.abbreviations) && (!target.abbreviations || plain(target.abbreviations))) {
         nextAbbr = plain(target.abbreviations) ? { ...target.abbreviations } : {};
         for (const [k, v] of Object.entries(source.abbreviations)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
           if (!Object.prototype.hasOwnProperty.call(nextAbbr, k)) {
             nextAbbr[k] = structuredClone(v);
             abbrChanged = true;
@@ -2042,8 +2044,9 @@ export class OntologyStore {
         const addEntries = (relObj) => {
           if (!plain(relObj)) return;
           for (const [rel, targets] of Object.entries(relObj)) {
+            if (rel === '__proto__' || rel === 'constructor' || rel === 'prototype') continue;
             if (!Array.isArray(targets)) continue;
-            const list = next[rel] || [];
+            const list = Object.hasOwn(next, rel) ? next[rel] : [];
             const seen = new Set(list);
             for (const rawT of targets) {
               const t = rawT === sourceId ? targetId : rawT;

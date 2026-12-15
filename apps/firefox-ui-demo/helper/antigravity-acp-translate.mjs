@@ -181,9 +181,12 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
     truncatedText: 0,
   }
 
+  const FORBIDDEN_COUNTER_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const MAX_COUNTER_KEYS = 64
   const bump = (bucket, key) => {
-    const k = typeof key === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(key) ? key : 'other'
-    bucket[k] = (bucket[k] || 0) + 1
+    const raw = typeof key === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(key) && !FORBIDDEN_COUNTER_KEYS.has(key) ? key : 'other'
+    const slot = Object.hasOwn(bucket, raw) || Object.keys(bucket).length < MAX_COUNTER_KEYS ? raw : 'other'
+    bucket[slot] = (Object.hasOwn(bucket, slot) ? bucket[slot] : 0) + 1
   }
   const n = (method, params, turnId = currentTurn) => ({ method, params: { threadId, turnId, ...params } })
 
