@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import * as EscapeLayerStack from '../overlay/resources/EGDeskLayerStack.sys.mjs';
 import * as SurfaceKeys from '../overlay/resources/surface/EGDeskSurfaceKeys.mjs';
 import * as ChatFirstComposer from '../overlay/resources/EGDeskChatFirstComposer.sys.mjs';
+import * as SpatialTour from '../overlay/resources/EGDeskSpatialTour.sys.mjs';
 
 const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -1095,4 +1096,402 @@ test('7. R5 M1: flag ON + canvas selection + active chat card composer Esc colla
   offRt.document.body.focus();
   assert.equal(offRt.dispatchKey(offRt.document.body, 'keydown', { key: 'Escape' }).defaultPrevented, false, 'flag OFF: outside Esc untouched');
   assert.deepEqual(offRt.selectedIds(), ['chat-card-1', 'card-2'], 'flag OFF: selection untouched');
+});
+
+test('8. ESCSELM1 follow-up: spatialStoryline hasHigherOverlay ignores selection layer only when egdesk.escClearSelection is ON (flag OFF parity + higher overlay negative controls)', () => {
+  const selectionSlice = sliceBetween(
+    surfaceSource,
+    '  function setActiveEntity(entity) {',
+    '\n  function viewportToCanvasPoint(',
+  );
+  const escHelperSlice = sliceBetween(
+    surfaceSource,
+    '  const ESC_CLEAR_SELECTION_PREF =',
+    '\n  // ---- Escape layers (UX-06) ----',
+  );
+  const installSlice = sliceBetween(
+    surfaceSource,
+    '  function installEscapeLayers() {',
+    '\n  installEscapeLayers();',
+  );
+  const readPrefSlice = sliceBetween(
+    surfaceSource,
+    '  function readSurfacePref(key) {',
+    '\n  function writeSurfacePref(',
+  );
+  const storylineSlice = sliceBetween(
+    surfaceSource,
+    '  let spatialStorylineInstance = null;',
+    '\n  let wave34UnloadBound = false;',
+  );
+
+  function mountStorylineEnv({ prefType = 0, prefValue = undefined } = {}) {
+    const PREF_INVALID = 0;
+    const PREF_STRING = 32;
+    const PREF_INT = 64;
+    const PREF_BOOL = 128;
+    let curPref = { type: prefType, value: prefValue };
+
+    const winListeners = [];
+    const ids = new Map();
+    const allNodes = [];
+    let capturedHasHigherOverlay = null;
+
+    const document = {
+      activeElement: null,
+      body: null,
+      documentElement: null,
+      getElementById: (id) => ids.get(id) || null,
+      querySelector: (selector) => document.querySelectorAll(selector)[0] || null,
+      querySelectorAll: (selector) => {
+        const alts = String(selector).split(',').map(s => s.trim()).filter(Boolean);
+        return allNodes.filter(n => n.isConnected && alts.some(alt => matchesSimple(n, alt)));
+      },
+      createElement: (tag) => makeNode(tag),
+    };
+
+    function makeNode(localName = 'div', { id = '', classes = [], attrs = {}, parent = null, rect = { width: 240, height: 180 } } = {}) {
+      const cls = new Set(classes);
+      const attrMap = new Map(Object.entries(attrs));
+      const children = [];
+      const node = {
+        id,
+        localName: String(localName).toLowerCase(),
+        tagName: String(localName).toUpperCase(),
+        ownerDocument: document,
+        parentNode: parent,
+        children,
+        isConnected: true,
+        hidden: false,
+        textContent: '',
+        style: {},
+        dataset: {},
+        classList: {
+          add: (...names) => names.forEach(n => cls.add(n)),
+          remove: (...names) => names.forEach(n => cls.delete(n)),
+          contains: (name) => cls.has(name),
+          toggle: (name, force) => {
+            const next = force === undefined ? !cls.has(name) : !!force;
+            if (next) cls.add(name); else cls.delete(name);
+            return next;
+          },
+        },
+        getAttribute: (name) => {
+          if (name === 'id') return node.id || null;
+          if (name === 'class') return [...cls].join(' ');
+          return attrMap.has(name) ? attrMap.get(name) : null;
+        },
+        setAttribute: (name, value) => {
+          if (name === 'id') { node.id = String(value); ids.set(node.id, node); return; }
+          if (name === 'class') { cls.clear(); String(value).split(/\s+/).filter(Boolean).forEach(c => cls.add(c)); return; }
+          if (name === 'hidden') node.hidden = true;
+          attrMap.set(name, String(value));
+        },
+        removeAttribute: (name) => {
+          if (name === 'hidden') node.hidden = false;
+          attrMap.delete(name);
+        },
+        appendChild: (child) => {
+          if (child && typeof child === 'object') {
+            child.parentNode = node;
+            children.push(child);
+          }
+          return child;
+        },
+        replaceChildren: (...items) => {
+          children.length = 0;
+          for (const item of items) node.appendChild(item);
+        },
+        remove: () => {
+          node.isConnected = false;
+          if (node.id && ids.get(node.id) === node) ids.delete(node.id);
+        },
+        contains: (other) => {
+          let cur = other;
+          while (cur) {
+            if (cur === node) return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        },
+        closest: (selector) => {
+          const alts = String(selector).split(',').map(s => s.trim()).filter(Boolean);
+          let cur = node;
+          while (cur) {
+            if (alts.some(alt => matchesSimple(cur, alt))) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, ...rect, right: rect.width, bottom: rect.height }),
+        focus: () => { document.activeElement = node; },
+        blur: () => { if (document.activeElement === node) document.activeElement = document.body; },
+      };
+      if (parent) parent.appendChild(node);
+      if (id) ids.set(id, node);
+      allNodes.push(node);
+      return node;
+    }
+
+    document.documentElement = makeNode('html');
+    document.body = makeNode('body', { parent: document.documentElement });
+    document.activeElement = document.body;
+
+    let nextTimer = 1;
+    const timers = new Map();
+    const window = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      performance: { now: () => 1000 },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      requestAnimationFrame: (fn) => { const id = nextTimer++; timers.set(id, fn); return id; },
+      cancelAnimationFrame: (id) => { timers.delete(id); },
+      addEventListener: (type, handler, opts = false) => {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        winListeners.push({ type, handler, capture });
+      },
+      removeEventListener: (type, handler, opts = false) => {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const idx = winListeners.findIndex(e => e.type === type && e.handler === handler && e.capture === capture);
+        if (idx >= 0) winListeners.splice(idx, 1);
+      },
+    };
+
+    const state = {
+      pan: { x: 0, y: 0 },
+      zoom: 1,
+      activeEntityId: null,
+      canvasSelectionRevision: 0,
+      cardFullscreen: null,
+      canvasConnectors: { isConnectMode: () => false },
+      surface: { initialBrowserFocus: false },
+      railSearch: { open: false },
+      agenda: { switcherOpen: false, activeAgendaId: 'board-1' },
+      boards: { activeProjectionId: null, projections: {} },
+      codex: { threadMenu: null, memberMenu: null, engineMenu: null, messageMenu: null, agentPeek: null },
+      codexBridge: {
+        closeMemberMenu() { state.codex.memberMenu = null; },
+        closeThreadMenu() { state.codex.threadMenu = null; },
+        closeEngineMenu() { state.codex.engineMenu = null; },
+        closeMessageMenu() { state.codex.messageMenu = null; },
+        closeAgentPeek() { state.codex.agentPeek = null; },
+      },
+      resetWheelSession() {},
+      cardScrollRail: { sync() {} },
+      cardChromeOverlays: { scheduleSync() {} },
+      setCanvasViewportTarget(cam) {
+        if (cam?.pan) state.pan = { ...cam.pan };
+        if (Number.isFinite(cam?.zoom)) state.zoom = cam.zoom;
+      },
+      refreshSemanticProjections() {},
+    };
+
+    const escapeLayers = EscapeLayerStack.createLayerStack({ rank: EscapeLayerStack.escapeRank });
+    const registerEscapeLayer = (layer) => {
+      SurfaceKeys.registeredEscapeLayer(layer.id, layer.kind);
+      const id = escapeLayers.push(layer);
+      return () => escapeLayers.remove(id);
+    };
+    const servicesRef = () => ({
+      prefs: {
+        PREF_INVALID,
+        PREF_STRING,
+        PREF_INT,
+        PREF_BOOL,
+        getPrefType: () => curPref.type,
+        getBoolPref: (_key, fallback = false) => (curPref.type === PREF_BOOL ? curPref.value : fallback),
+        getStringPref: (_key, fallback = '') => {
+          if (curPref.type === PREF_INVALID) return fallback;
+          if (curPref.type !== PREF_STRING) throw new Error('NS_ERROR_UNEXPECTED');
+          return curPref.value;
+        },
+      },
+    });
+    const wrappedSpatialTour = {
+      ...SpatialTour,
+      createStorylineController(opts) {
+        capturedHasHigherOverlay = opts.hasHigherOverlay;
+        return SpatialTour.createStorylineController(opts);
+      },
+    };
+
+    const env = {
+      window,
+      document,
+      state,
+      CSS: { escape: (s) => String(s) },
+      SpatialTour: wrappedSpatialTour,
+      EscapeLayerStack,
+      escapeLayers,
+      registerEscapeLayer,
+      SurfaceKeys,
+      servicesRef,
+      isDeskCanvasCard: (el) => Boolean(el?.classList?.contains?.('egd-canvas-card')),
+      persistentEntityGeometry: () => ({ x: 100, y: 100, width: 420, height: 320 }),
+      refreshDeskMinimap: () => {},
+      safeViewportRect: () => ({ left: 0, top: 44, width: 1280, height: 676 }),
+      prefersReducedMotion: () => false,
+      zoomRailCardClearanceSync: () => {},
+      syncViewportAgendaRail: () => {},
+      syncBrowserCardWheelLock: () => {},
+      boardRegionMenu: null,
+      deskMenu: null,
+      closeBoardRegionMenu: () => {},
+      closeDeskMenu: () => {},
+      closeMinimapStack: () => {},
+      closeAgendaCloseGuard: () => {},
+      closeRailSearchPanel: () => { state.railSearch.open = false; },
+      closeAgendaSwitcher: () => { state.agenda.switcherOpen = false; },
+      closeBoardHistoryPanel: () => {},
+      closeDeskHistoryPanel: () => {},
+      closeDeskMinimap: () => {},
+      setHudPresentationHidden: () => {},
+      exitCardFullscreen: () => { state.cardFullscreen = null; },
+      closeMaximizeHudPeek: () => {},
+      memoRelink: null,
+      forwardingEscape: false,
+      closeBoardAgentAsk: () => {},
+      closeReviewDialog: () => {},
+      KeyboardEvent: class {
+        constructor(type, init) { Object.assign(this, { type, ...init, defaultPrevented: false }); }
+        preventDefault() { this.defaultPrevented = true; }
+        stopPropagation() {}
+      },
+    };
+
+    const api = new Function(
+      ...Object.keys(env),
+      `${readPrefSlice}\n${selectionSlice}\n${escHelperSlice}\n${installSlice}\n${storylineSlice}\ninstallEscapeLayers();\nconst storyline = installSpatialStoryline();\nreturn { setActiveEntity, setSelectedEntities, escClearSelectionOn, storyline };`,
+    )(...Object.values(env));
+
+    const c1 = makeNode('div', { id: 'card-1', classes: ['egd-canvas-card'], parent: document.body });
+    const c2 = makeNode('div', { id: 'card-2', classes: ['egd-canvas-card'], parent: document.body });
+
+    const pressEsc = (target = document.body) => {
+      const ev = {
+        type: 'keydown',
+        key: 'Escape',
+        target,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+      };
+      for (const entry of winListeners.slice()) {
+        if (entry.type === 'keydown' && entry.capture) entry.handler(ev);
+      }
+      if (!ev.stopped) {
+        for (const entry of winListeners.slice()) {
+          if (entry.type === 'keydown' && !entry.capture) entry.handler(ev);
+        }
+      }
+      return ev;
+    };
+
+    const selectedIds = () => document.querySelectorAll('.egd-entity-selected').map(n => n.id);
+    const registerAndPlay = () => {
+      const reg = api.storyline.register({
+        id: 'sl-esc-test',
+        title: 'Storyline',
+        steps: [
+          { targetId: 'card-1', targetKind: 'card', dwellMs: 4000 },
+          { targetId: 'card-2', targetKind: 'card', dwellMs: 4000 },
+        ],
+      });
+      assert.equal(reg.ok, true);
+      api.storyline.start();
+      assert.equal(api.storyline.isPlaying(), true);
+    };
+
+    return {
+      ...api,
+      state,
+      document,
+      escapeLayers,
+      c1,
+      c2,
+      makeNode,
+      pressEsc,
+      selectedIds,
+      registerAndPlay,
+      hasHigherOverlay: () => capturedHasHigherOverlay(),
+      setPref: (type, value) => { curPref = { type, value }; },
+    };
+  }
+
+  // 1. Flag OFF (default): exact baseline parity — selection layer is closed, and even a synthetic selection layer still counts as higher overlay when flag is OFF.
+  const off = mountStorylineEnv({ prefType: 0, prefValue: undefined });
+  assert.equal(off.escClearSelectionOn(), false);
+  off.setSelectedEntities([off.c1, off.c2], off.c1);
+  assert.equal(off.escapeLayers.top(), null);
+  assert.equal(off.hasHigherOverlay(), false);
+
+  const syntheticId = off.escapeLayers.push({ id: 'synthetic-selection', kind: 'selection', isOpen: () => true, dismiss: () => true });
+  assert.equal(off.hasHigherOverlay(), true, 'flag OFF preserves baseline escapeLayers.top() behavior without selection exception');
+  off.escapeLayers.remove(syntheticId);
+
+  off.registerAndPlay();
+  const offEv = off.pressEsc();
+  assert.equal(offEv.defaultPrevented, true);
+  assert.equal(off.storyline.isPlaying(), false, 'flag OFF: Esc stops playing storyline');
+  assert.deepEqual(off.selectedIds(), ['card-1', 'card-2'], 'flag OFF: selection untouched');
+  off.storyline.dispose();
+
+  // 2. Flag ON (both about:config bool true and string "on"):
+  for (const [label, prefCfg] of [
+    ['bool true', { prefType: 128, prefValue: true }],
+    ['string on', { prefType: 32, prefValue: 'on' }],
+  ]) {
+    const on = mountStorylineEnv(prefCfg);
+    assert.equal(on.escClearSelectionOn(), true, `${label}: flag ON`);
+    on.setSelectedEntities([on.c1, on.c2], on.c1);
+    assert.equal(on.escapeLayers.top()?.id, 'canvas-selection', `${label}: selection layer is top`);
+    assert.equal(on.hasHigherOverlay(), false, `${label}: selection layer alone is NOT a higher overlay`);
+
+    // Playing storyline stops on Esc even with selected cards, preserving selection.
+    on.registerAndPlay();
+    const evPlay = on.pressEsc();
+    assert.equal(evPlay.defaultPrevented, true, `${label}: playing storyline handled Esc`);
+    assert.equal(on.storyline.isPlaying(), false, `${label}: playing storyline stopped on Esc despite selection`);
+    assert.deepEqual(on.selectedIds(), ['card-1', 'card-2'], `${label}: selection preserved when stopping storyline`);
+
+    // Negative control A: higher escape layer (menu) on top of selection still returns true and wins Esc before storyline.
+    on.storyline.start();
+    assert.equal(on.storyline.isPlaying(), true);
+    on.state.codex.threadMenu = { threadId: 't1' };
+    assert.equal(on.escapeLayers.top()?.id, 'chat-menu');
+    assert.equal(on.hasHigherOverlay(), true, `${label}: menu layer above selection still counts as higher overlay`);
+    const evMenu = on.pressEsc();
+    assert.equal(evMenu.defaultPrevented, true);
+    assert.equal(on.state.codex.threadMenu, null, `${label}: menu closed first`);
+    assert.equal(on.storyline.isPlaying(), true, `${label}: storyline yielded while menu was open`);
+    assert.deepEqual(on.selectedIds(), ['card-1', 'card-2'], `${label}: selection preserved`);
+
+    // Next Esc (menu closed, only selection remains) stops storyline.
+    assert.equal(on.hasHigherOverlay(), false);
+    const evAfterMenu = on.pressEsc();
+    assert.equal(evAfterMenu.defaultPrevented, true);
+    assert.equal(on.storyline.isPlaying(), false, `${label}: storyline stops once higher layer is closed`);
+    assert.deepEqual(on.selectedIds(), ['card-1', 'card-2']);
+
+    // Negative control B: visible DOM blocking overlay (#egd-desk-minimap) still returns true even when only selection layer is open.
+    const minimap = on.makeNode('section', { id: 'egd-desk-minimap', parent: on.document.body, rect: { width: 280, height: 200 } });
+    assert.equal(on.hasHigherOverlay(), true, `${label}: visible DOM blocking overlay still counts as higher overlay`);
+    minimap.remove();
+    assert.equal(on.hasHigherOverlay(), false);
+
+    // Negative control C: fullscreen or connect mode still returns true.
+    on.state.cardFullscreen = { cardId: 'card-1', mode: 'focus' };
+    assert.equal(on.hasHigherOverlay(), true, `${label}: fullscreen still counts as higher overlay`);
+    on.state.cardFullscreen = null;
+    assert.equal(on.hasHigherOverlay(), false);
+
+    on.storyline.dispose();
+  }
 });

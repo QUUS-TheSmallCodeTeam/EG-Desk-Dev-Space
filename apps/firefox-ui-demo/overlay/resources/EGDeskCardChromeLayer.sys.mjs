@@ -2753,18 +2753,21 @@ export function createCardChromeLayerController({
       try { revealCard(card); } catch {}
     }
   };
-  // 임시 이름 (Lane FOCUSTAB): focusin 리스너는 정책이 켜졌을 때만 붙인다(꺼짐에서는 focusin 리스너를 두지 않음).
-  // R7FIX(R7-L1): 아래 host scroll 리스너는 정책과 상관없이 늘 붙고 파괴 때 떼며, 꺼짐에서는 처리기가 바로 끝난다.
-  let hostFocusInAttached = false;
-  const syncHostFocusInListener = () => {
+  // 임시 이름 (Lane FOCUSTAB, R7-L1): focusin·scroll 리스너는 모두 정책이 켜졌을 때만 붙이고 끄거나 파괴할 때 뗀다(꺼짐에서는 리스너를 두지 않음).
+  let hostFocusTabListenersAttached = false; // 임시 이름
+  const syncHostFocusTabListeners = () => { // 임시 이름
     const want = focusTabPolicyEnabled && !destroyed;
-    if (want === hostFocusInAttached) return;
-    hostFocusInAttached = want;
-    if (want) host.addEventListener?.('focusin', onHostFocusIn);
-    else host.removeEventListener?.('focusin', onHostFocusIn);
+    if (want === hostFocusTabListenersAttached) return;
+    hostFocusTabListenersAttached = want;
+    if (want) {
+      host.addEventListener?.('focusin', onHostFocusIn);
+      host.addEventListener?.('scroll', onHostScroll);
+    } else {
+      host.removeEventListener?.('focusin', onHostFocusIn);
+      host.removeEventListener?.('scroll', onHostScroll);
+    }
   };
-  syncHostFocusInListener();
-  host.addEventListener?.('scroll', onHostScroll);
+  syncHostFocusTabListeners();
   layer.addEventListener?.('click', guardLegacyControlEvent, true);
   layer.addEventListener?.('keydown', guardLegacyControlEvent, true);
   layer.addEventListener?.('mousedown', guardLegacyDragEvent, true);
@@ -2919,7 +2922,7 @@ export function createCardChromeLayerController({
     const target = Boolean(next);
     if (target === focusTabPolicyEnabled) return focusTabPolicyEnabled;
     focusTabPolicyEnabled = target;
-    syncHostFocusInListener(); // 임시 이름 (Lane FOCUSTAB)
+    syncHostFocusTabListeners(); // 임시 이름 (Lane FOCUSTAB, R7-L1)
     if (!focusTabPolicyEnabled) {
       clearFocusTabPolicyAttrs();
     }
@@ -2964,8 +2967,7 @@ export function createCardChromeLayerController({
     disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
     try { lookObserver?.disconnect(); } catch {}
     clearAllEntries();
-    if (hostFocusInAttached) { hostFocusInAttached = false; host.removeEventListener?.('focusin', onHostFocusIn); } // 임시 이름 (Lane FOCUSTAB)
-    host.removeEventListener?.('scroll', onHostScroll);
+    syncHostFocusTabListeners(); // 임시 이름 (Lane FOCUSTAB, R7-L1)
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
     layer.removeEventListener?.('keydown', guardLegacyControlEvent, true);
     layer.removeEventListener?.('mousedown', guardLegacyDragEvent, true);
