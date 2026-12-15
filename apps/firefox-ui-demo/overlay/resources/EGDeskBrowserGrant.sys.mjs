@@ -60,7 +60,7 @@ export function browserSitePatterns(site) {
   const host = canonicalHost(site);
   if (!host) return [];
   // An IP or single-label host is one exact host; a domain covers its subdomains.
-  return /^\d+(?:\.\d+){3}$/.test(host) || !host.includes('.') ? [host] : [host, `*.${host}`];
+  return host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host) || !host.includes('.') ? [host] : [host, `*.${host}`];
 }
 
 // The helper's navigation policy for one conversation (D-B1: same site plus
@@ -112,7 +112,9 @@ export function browserGrantState(grant, current, { now = Date.now(), idleMs = B
   if (CARD_FIELDS.some(field => grant[field] !== current[field])) return { valid: false, reason: 'card-changed' };
   if (ACCOUNT_FIELDS.some(field => grant[field] !== current[field])) return { valid: false, reason: 'account-changed' };
   const lastUsedAt = Number.isFinite(grant.lastUsedAt) ? grant.lastUsedAt : grant.grantedAt;
-  if (!Number.isFinite(lastUsedAt) || now - lastUsedAt > idleMs) return { valid: false, reason: 'idle' };
+  if (!Number.isFinite(now) || !Number.isFinite(idleMs) || idleMs < 0 || !Number.isFinite(lastUsedAt) || now - lastUsedAt > idleMs) {
+    return { valid: false, reason: 'idle' };
+  }
   // The Card may sit on its granted site or on a site this conversation allowed;
   // a person steering it elsewhere ends the grant (D-B3 site change).
   const site = browserGrantSite(current.url, siteForHost);

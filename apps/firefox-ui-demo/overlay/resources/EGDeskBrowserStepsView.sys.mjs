@@ -45,7 +45,7 @@ const id = (value, max = 160) => (typeof value === 'string' && value.length > 0 
 /** 'egdesk_browser_fill', 'TYPE_TEXT', 'fill' -> 'fill'; unknown -> 'other'. */
 export function browserStepOp(value) {
   const raw = String(value ?? '').trim().toLowerCase().replace(/^egdesk_browser_/, '').replace(/[\s-]+/g, '_');
-  return OP_ALIASES[raw] || 'other';
+  return Object.hasOwn(OP_ALIASES, raw) ? OP_ALIASES[raw] : 'other';
 }
 
 /** 'decision' when the Browser request came from the Decision model's reflex loop (its calls are named
@@ -62,7 +62,7 @@ export function browserStepActor(request) {
 }
 
 export function browserEngineName(engineId) {
-  return ENGINE_NAMES[engineId] || '대화 모델';
+  return typeof engineId === 'string' && Object.hasOwn(ENGINE_NAMES, engineId) ? ENGINE_NAMES[engineId] : '대화 모델';
 }
 
 /** One step as shown, or null when it cannot be placed (no room, task or order). Only an explicitly live frame keeps a classified value. */
@@ -155,8 +155,10 @@ const subject = name => `${name}${name === '대화 모델' ? '이' : '가'}`;
 /** One line: "결정 모델 · 검색칸에 '검색어' 입력 · 0.3초", "Claude가 이어받음 (값 필요)". */
 export function browserStepLine(step, { engineId = null } = {}) {
   const engine = browserEngineName(engineId);
-  const handoffWord = step.op === 'handoff' ? HANDOFF_REASONS[step.reason] ?? HANDOFF_REASONS[step.status] ?? ''
-    : HANDOFF_STATUSES.has(step.status) ? HANDOFF_REASONS[step.reason] ?? HANDOFF_REASONS[step.status] : null;
+  const ownReason = typeof step.reason === 'string' && Object.hasOwn(HANDOFF_REASONS, step.reason) ? HANDOFF_REASONS[step.reason] : undefined;
+  const ownStatus = typeof step.status === 'string' && Object.hasOwn(HANDOFF_REASONS, step.status) ? HANDOFF_REASONS[step.status] : undefined;
+  const handoffWord = step.op === 'handoff' ? ownReason ?? ownStatus ?? ''
+    : HANDOFF_STATUSES.has(step.status) ? ownReason ?? ownStatus : null;
   if (handoffWord !== null) {
     const text = `${subject(engine)} 이어받음${handoffWord ? ` (${handoffWord})` : ''}`;
     return { kind: 'handoff', by: 'model', who: engine, text, time: '', ok: step.ok, line: text };
@@ -171,7 +173,7 @@ export function browserStepLine(step, { engineId = null } = {}) {
       case 'click': return target ? `'${target}' 누름` : '누름';
       case 'press': return `${step.key || target || 'Enter'} 키 누름`;
       case 'select': return target ? `${display !== undefined ? `‘${target}’` : target}에서 ${value}선택` : `${value}선택`;
-      case 'scroll': return `${SCROLL_WORDS[step.direction] || ''} 스크롤`.trim();
+      case 'scroll': return `${typeof step.direction === 'string' && Object.hasOwn(SCROLL_WORDS, step.direction) ? SCROLL_WORDS[step.direction] : ''} 스크롤`.trim();
       case 'navigate': return target ? `${target} 열기` : '페이지 이동';
       case 'observe': return '화면 읽음';
       case 'wait': return '페이지 기다림';
@@ -215,7 +217,7 @@ export function browserActionCaption({ by = 'model', engineId = null, action = {
       case 'click': case 'pointer-click': return label ? `'${label}' 누름` : '누름';
       case 'fill': case 'type': case 'type-text': return `${label || '입력란'}에 입력`;
       case 'press': return `${action.key || 'Enter'} 키 누름`;
-      case 'scroll': return `${SCROLL_WORDS[action.direction] || ''} 스크롤`.trim();
+      case 'scroll': return `${typeof action.direction === 'string' && Object.hasOwn(SCROLL_WORDS, action.direction) ? SCROLL_WORDS[action.direction] : ''} 스크롤`.trim();
       case 'navigate': return action.host ? `${action.host} 열기` : '페이지 이동';
       case 'select': return label ? `${label}에서 선택` : '선택';
       default: return null;

@@ -96,10 +96,12 @@ export function setSiteDefault(store, siteKey, choice) {
 
 /** Drop entries that point to a context which no longer exists. */
 export function pruneSiteDefaults(store, usableKeys) {
-  const keys = usableKeys instanceof Set ? usableKeys : new Set();
+  const keys = Object.prototype.toString.call(usableKeys) === '[object Set]' || Array.isArray(usableKeys)
+    ? new Set(usableKeys)
+    : (typeof usableKeys?.has === 'function' ? usableKeys : new Set());
   const sites = {};
   for (const [site, entry] of Object.entries(store?.sites || {})) {
-    if (entry.context.kind === 'default' || keys.has(entry.context.browserIdentityKey)) sites[site] = entry;
+    if (entry?.context?.kind === 'default' || keys.has(entry?.context?.browserIdentityKey)) sites[site] = entry;
   }
   return { version: 1, profileScopeId: store?.profileScopeId ?? null, sites };
 }
@@ -111,10 +113,12 @@ export function pruneSiteDefaults(store, usableKeys) {
  */
 export function resolveSiteDefault(store, url, { baseDomain = null, usableKeys = new Set() } = {}) {
   const site = siteKeyForUrl(url, baseDomain);
-  const entry = site ? store?.sites?.[site] : null;
-  if (!entry) return { mode: 'ask', site };
+  const storeSites = store?.sites;
+  const entry = site && storeSites && typeof storeSites === 'object' && Object.hasOwn(storeSites, site)
+    ? storeSites[site] : null;
+  if (!entry || !entry.context) return { mode: 'ask', site };
   if (entry.context.kind === 'default') return { mode: 'always', site, context: { kind: 'default' } };
-  if (!usableKeys.has(entry.context.browserIdentityKey)) {
+  if (!usableKeys?.has?.(entry.context.browserIdentityKey)) {
     return { mode: 'ask', site, reason: 'context-unavailable' };
   }
   return { mode: 'always', site, context: { ...entry.context } };
@@ -139,8 +143,10 @@ export function accountPickerModel({ currentUserContextId = 0, contexts = [], ur
   }
   const current = rows.find(row => row.userContextId === currentUserContextId) || null;
   const site = siteKeyForUrl(url, baseDomain);
-  const entry = site ? store?.sites?.[site] : null;
-  const remembered = entry
+  const storeSites = store?.sites;
+  const entry = site && storeSites && typeof storeSites === 'object' && Object.hasOwn(storeSites, site)
+    ? storeSites[site] : null;
+  const remembered = entry?.context
     ? rows.find(row => entry.context.kind === 'default' ? row.kind === 'default'
       : row.browserIdentityKey === entry.context.browserIdentityKey) || null
     : null;

@@ -55916,6 +55916,7 @@
       browserStepDisplay.dispose();
       disposeAgentControl();
       try { card._cardLease?.dispose(); } catch {}
+      try { ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollFrames.sys.mjs').forgetBrowserWheelLock?.(xulBrowser); } catch {}
       unregisterBrowserAuthorizer = null;
       presentation.dispose();
       delete card._browserPresentation;
@@ -63948,6 +63949,7 @@
       remove: (id) => {
         const ok = store.removeConnector(id);
         if (ok) {
+          if (inlineEditorEl?.getAttribute?.('data-connector-id') === id) closeInlineLabelEditor();
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
@@ -63955,7 +63957,10 @@
         return ok;
       },
       removeForTarget: (kind, id) => {
+        controller.clearTargetInteraction?.(kind, id);
         const removed = store.removeConnectorsForTarget(kind, id);
+        const editingId = inlineEditorEl?.getAttribute?.('data-connector-id');
+        if (editingId && !store.getConnector(editingId)) closeInlineLabelEditor();
         if (removed > 0) {
           controller.syncAll();
           syncMemoTethers();
@@ -63975,6 +63980,8 @@
       list: (filter) => store.listConnectors(filter),
       serialize: () => store.serialize(),
       hydrate: (data) => {
+        closeInlineLabelEditor();
+        controller.cancelPortDrag?.();
         const n = store.hydrate(data);
         controller.syncAll();
         syncMemoTethers();
