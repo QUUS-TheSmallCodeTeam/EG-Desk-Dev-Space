@@ -3,21 +3,27 @@
 export const JOURNAL_LIMITS = Object.freeze({ entries: 200, keys: 50 })
 const keyOf = (clientThreadId, cardId) => JSON.stringify([clientThreadId, cardId])
 
-export function createActJournal({ maxEntries = JOURNAL_LIMITS.entries, maxKeys = JOURNAL_LIMITS.keys } = {}) {
+export function createActJournal(options) {
+  const { maxEntries = JOURNAL_LIMITS.entries, maxKeys = JOURNAL_LIMITS.keys } = options && typeof options === 'object' ? options : {}
+  const entriesCap = Number.isSafeInteger(maxEntries) && maxEntries >= 1 ? maxEntries : JOURNAL_LIMITS.entries
+  const keysCap = Number.isSafeInteger(maxKeys) && maxKeys >= 1 ? maxKeys : JOURNAL_LIMITS.keys
   const keys = new Map() // most recently written last
   return {
     record(clientThreadId, cardId, entry) {
-      if (typeof clientThreadId !== 'string' || typeof cardId !== 'string' || !entry || typeof entry !== 'object') return
+      if (typeof clientThreadId !== 'string' || !clientThreadId || typeof cardId !== 'string' || !cardId || !entry || typeof entry !== 'object' || Array.isArray(entry)) return
+      let snapshot
+      try { snapshot = structuredClone(entry) } catch { return }
       const key = keyOf(clientThreadId, cardId)
       const list = keys.get(key) ?? []
       keys.delete(key)
-      list.push(entry)
-      if (list.length > maxEntries) list.splice(0, list.length - maxEntries)
+      list.push(snapshot)
+      if (list.length > entriesCap) list.splice(0, list.length - entriesCap)
       keys.set(key, list)
-      while (keys.size > maxKeys) keys.delete(keys.keys().next().value)
+      while (keys.size > keysCap) keys.delete(keys.keys().next().value)
     },
     /** The acts of the most recent run (by runId) on this card in this thread, oldest first; [] when none. */
     lastRun(clientThreadId, cardId) {
+      if (typeof clientThreadId !== 'string' || !clientThreadId || typeof cardId !== 'string' || !cardId) return []
       const list = keys.get(keyOf(clientThreadId, cardId)) ?? []
       if (!list.length) return []
       const runId = list[list.length - 1].runId

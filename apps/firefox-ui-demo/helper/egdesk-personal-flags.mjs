@@ -8,15 +8,46 @@
 import fs from 'node:fs'
 
 export const PERSONAL_FLAGS_FILE = 'egdesk-personal-flags.json'
+const MAX_PERSONAL_FLAGS_BYTES = 64 * 1024
 const NAME = /^EGDESK_[A-Z0-9_]{1,64}$/
 // Round p (Main, owner request 12-02 "이지데스크 안에 채팅도 코덱스 6.2 아스트라로"): a model id such as gpt-6.2-astra has dots, so a dot is allowed inside a value
 // (never first, never two in a row; still no slash, space or anything path-like). EGDESK_CODEX_MODEL is then checked again by the launch builder.
 const VALUE = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,31}$/
 
+function readSafeFlagsFile(file) {
+  if (typeof file !== 'string' || !file || file.includes('\0') || /[\\/]$/.test(file)) return null
+  let fd
+  try {
+    const lstat = fs.lstatSync(file)
+    if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.nlink !== 1 || lstat.size > MAX_PERSONAL_FLAGS_BYTES) return null
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)
+    fd = fs.openSync(file, flags)
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_PERSONAL_FLAGS_BYTES) return null
+    if (process.platform !== 'win32' && (stat.uid !== process.getuid() || (stat.mode & 0o022) !== 0)) return null
+    const buf = Buffer.alloc(stat.size + 1)
+    let total = 0
+    while (total < buf.length) {
+      const n = fs.readSync(fd, buf, total, buf.length - total, total)
+      if (n === 0) break
+      total += n
+      if (total > MAX_PERSONAL_FLAGS_BYTES) return null
+    }
+    return buf.subarray(0, total).toString('utf8')
+  } catch { return null }
+  finally { if (fd !== undefined) { try { fs.closeSync(fd) } catch {} } }
+}
+
 /** The valid flags in the file, or {} when there is no usable file. */
-export function readPersonalFlags(file, { readFile = fs.readFileSync } = {}) {
+export function readPersonalFlags(file, options) {
+  const readFile = options && typeof options === 'object' ? options.readFile : undefined
   let data
-  try { data = JSON.parse(readFile(file, 'utf8')) } catch { return {} }
+  try {
+    if (typeof file !== 'string' || !file || file.includes('\0') || /[\\/]$/.test(file)) return {}
+    const raw = typeof readFile === 'function' ? readFile(file, 'utf8') : readSafeFlagsFile(file)
+    if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_PERSONAL_FLAGS_BYTES) return {}
+    data = JSON.parse(raw)
+  } catch { return {} }
   const source = data && typeof data === 'object' && !Array.isArray(data) ? (data.flags && typeof data.flags === 'object' && !Array.isArray(data.flags) ? data.flags : data) : {}
   const flags = {}
   for (const [name, value] of Object.entries(source)) if (NAME.test(name) && typeof value === 'string' && VALUE.test(value)) flags[name] = value
@@ -26,11 +57,16 @@ export function readPersonalFlags(file, { readFile = fs.readFileSync } = {}) {
 /** Fills the env with the file's flags that the env does not already set (an empty string counts as not set). Returns { applied, kept }. */
 export function applyPersonalFlags(env, file, options) {
   const applied = [], kept = []
+  if (!env || typeof env !== 'object') return { applied, kept }
   for (const [name, value] of Object.entries(readPersonalFlags(file, options))) {
-    if (typeof env[name] === 'string' && env[name] !== '') { kept.push(name); continue }
+    if (Object.hasOwn(env, name) && typeof env[name] === 'string' && env[name] !== '') { kept.push(name); continue }
     env[name] = value; applied.push(name)
   }
   return { applied, kept }
 }
 
-export const describePersonalFlags = ({ applied, kept }) => `personal flags: ${applied.length} set from settings, ${kept.length} kept (explicitly set)`
+export const describePersonalFlags = result => {
+  const applied = Array.isArray(result?.applied) ? result.applied.length : 0
+  const kept = Array.isArray(result?.kept) ? result.kept.length : 0
+  return `personal flags: ${applied} set from settings, ${kept} kept (explicitly set)`
+}

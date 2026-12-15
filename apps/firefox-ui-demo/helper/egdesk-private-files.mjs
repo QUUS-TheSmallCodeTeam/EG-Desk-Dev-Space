@@ -7,13 +7,23 @@ import { execFileSync } from 'node:child_process';
 // chmod/uid do not describe Windows file ownership. Keep the same write
 // boundary using the actual owner SID and DACL, including inherited rules.
 export function isSafeWindowsAcl(acl, mask = 0o022) {
-  if (!/^S-\d-(?:\d+-)*\d+$/.test(acl?.self || '') || acl.owner !== acl.self
+  if (!Number.isInteger(mask) || mask <= 0 || mask > 0o7777) return false;
+  if (!acl || typeof acl !== 'object' || typeof acl.self !== 'string'
+      || !/^S-\d-(?:\d+-)*\d+$/.test(acl.self) || acl.owner !== acl.self
       || !Array.isArray(acl.rules) || !acl.rules.length) return false;
   const allowed = new Set([acl.self, 'S-1-5-18', 'S-1-5-32-544']);
-  const forbidden = mask & 0o044 ? 0x001f01ff : 0x000d0156;
-  return acl.rules.every(rule => typeof rule.sid === 'string'
-    && Number.isSafeInteger(rule.rights) && typeof rule.allow === 'boolean'
-    && (!rule.allow || allowed.has(rule.sid) || (rule.rights & forbidden) === 0));
+  // Include Windows generic and system-security ACCESS_MASK bits (GENERIC_READ/WRITE/EXECUTE/ALL,
+  // MAXIMUM_ALLOWED, ACCESS_SYSTEM_SECURITY) so non-expanded ACEs cannot bypass the mask.
+  const forbidden = ((mask & 0o044) ? 0xf31f01ff : (0x530d0156 | ((mask & 0o011) ? 0x20000020 : 0))) >>> 0;
+  for (let i = 0; i < acl.rules.length; i++) {
+    if (!Object.hasOwn(acl.rules, i)) return false;
+    const rule = acl.rules[i];
+    if (!rule || typeof rule !== 'object' || typeof rule.sid !== 'string' || !rule.sid
+        || !Number.isSafeInteger(rule.rights) || rule.rights < -0x80000000 || rule.rights > 0xffffffff
+        || typeof rule.allow !== 'boolean') return false;
+    if (rule.allow && !allowed.has(rule.sid) && (((rule.rights >>> 0) & forbidden) !== 0)) return false;
+  }
+  return true;
 }
 
 function windowsAcl(target) {
@@ -38,8 +48,34 @@ $acl=Get-Acl -LiteralPath $target;
     }));
 }
 
-export function isOwnedAndPrivate(target, info = fs.lstatSync(target), mask = 0o022) {
-  if (info.isSymbolicLink() || fs.realpathSync.native(target) !== target) return false;
-  if (process.platform !== 'win32') return info.uid === process.getuid() && (info.mode & mask) === 0;
-  return isSafeWindowsAcl(windowsAcl(target), mask);
+export function isOwnedAndPrivate(target, info, mask = 0o022) {
+  if (typeof target !== 'string' || !target || target.includes('\0')
+      || !path.isAbsolute(target) || (target.length > 1 && /[\\/]$/.test(target))) return false;
+  if (!Number.isInteger(mask) || mask <= 0 || mask > 0o7777) return false;
+  try {
+    const diskInfo = fs.lstatSync(target);
+    if (diskInfo.isSymbolicLink() || !(diskInfo.isFile() || diskInfo.isDirectory())) return false;
+    if (diskInfo.isFile() && diskInfo.nlink !== 1) return false;
+    const given = info === undefined ? diskInfo : info;
+    if (!given || typeof given !== 'object' || typeof given.isSymbolicLink !== 'function'
+        || given.isSymbolicLink()) return false;
+    if (typeof given.isFile === 'function' && typeof given.isDirectory === 'function'
+        && !(given.isFile() || given.isDirectory())) return false;
+    if (typeof given.isFile === 'function' && given.isFile()
+        && given.nlink !== undefined && Number(given.nlink) !== 1) return false;
+    if (given.dev !== undefined && given.ino !== undefined
+        && (BigInt(given.dev) !== BigInt(diskInfo.dev) || BigInt(given.ino) !== BigInt(diskInfo.ino))) return false;
+    if (fs.realpathSync.native(target) !== target) return false;
+    if (process.platform !== 'win32') {
+      const uid = process.getuid();
+      if (!Number.isInteger(given.uid) || !Number.isInteger(given.mode)) return false;
+      const givenType = given.mode & fs.constants.S_IFMT;
+      if (givenType !== 0 && givenType !== fs.constants.S_IFREG && givenType !== fs.constants.S_IFDIR) return false;
+      return given.uid === uid && diskInfo.uid === uid
+        && (given.mode & mask) === 0 && (diskInfo.mode & mask) === 0;
+    }
+    return isSafeWindowsAcl(windowsAcl(target), mask);
+  } catch {
+    return false;
+  }
 }

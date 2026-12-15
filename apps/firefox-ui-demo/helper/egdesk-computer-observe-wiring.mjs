@@ -14,20 +14,37 @@ export const COMPUTER_OBSERVE_TIMEOUTS = Object.freeze({ readyMs: 12_000, listMs
  *   getHostControl() → createHostControl(...) result (read lazily); ensureAgent() starts the helper once
  *   attach(agent): the bridge calls it with the agent its hostControl makes (makeAgent), so the provider asks that same helper
  */
-export function createComputerObserveWiring({ env = process.env, getChat, getHostControl, ownPids = [process.pid, process.ppid], timeouts = {} } = {}) {
+const positiveMs = (value, fallback) => (Number.isSafeInteger(value) && value > 0 ? value : fallback)
+
+export function createComputerObserveWiring(options) {
+  const { env = process.env, getChat, getHostControl, ownPids = [process.pid, process.ppid], timeouts = {} } = options && typeof options === 'object' ? options : {}
   if (!computerObserveEnabled(env)) return null
   if (typeof getChat !== 'function' || typeof getHostControl !== 'function') throw new TypeError('computer observe needs getChat and getHostControl')
-  const T = { ...COMPUTER_OBSERVE_TIMEOUTS, ...timeouts }
+  const rawTimeouts = timeouts && typeof timeouts === 'object' ? timeouts : {}
+  const T = {
+    readyMs: positiveMs(rawTimeouts.readyMs, COMPUTER_OBSERVE_TIMEOUTS.readyMs),
+    listMs: positiveMs(rawTimeouts.listMs, COMPUTER_OBSERVE_TIMEOUTS.listMs),
+    captureMs: positiveMs(rawTimeouts.captureMs, COMPUTER_OBSERVE_TIMEOUTS.captureMs),
+    elementsMs: positiveMs(rawTimeouts.elementsMs, COMPUTER_OBSERVE_TIMEOUTS.elementsMs),
+  }
   let agent = null
-  const extraDeny = String(env?.EGDESK_COMPUTER_DENY ?? '').split(',').map(item => item.trim()).filter(item => /^[A-Za-z0-9.-]{1,255}$/.test(item))
+  const rawDeny = typeof env?.EGDESK_COMPUTER_DENY === 'string' ? env.EGDESK_COMPUTER_DENY : ''
+  const extraDeny = rawDeny.split(',').map(item => item.trim()).filter(item => /^[A-Za-z0-9.-]{1,255}$/.test(item))
   const current = () => { if (!agent) throw Object.assign(new Error('The host helper is not available'), { code: 'HOST_AGENT_UNAVAILABLE' }); return agent }
   const host = {
     async ready() {
-      getHostControl().ensureAgent()
+      getHostControl()?.ensureAgent?.()
       const live = current()
+      const starting = Promise.resolve().then(() => live.start())
+      starting.catch(() => {})
       let timer
       try {
-        await Promise.race([live.start(), new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('The host helper did not become ready'), { code: 'HOST_AGENT_TIMEOUT' })), T.readyMs); timer.unref?.() })])
+        await Promise.race([
+          starting,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('The host helper did not become ready'), { code: 'HOST_AGENT_TIMEOUT' })), T.readyMs)
+          }),
+        ])
       } finally { clearTimeout(timer) }
     },
     listApps: () => current().listApps({ timeoutMs: T.listMs }),

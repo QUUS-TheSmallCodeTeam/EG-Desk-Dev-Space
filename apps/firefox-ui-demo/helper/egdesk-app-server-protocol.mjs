@@ -9,40 +9,74 @@ export const PROTOCOL_FIXTURE = new URL('../scripts/real-engine/protocol-0171.js
 let loaded = null
 export const loadProtocol = () => loaded ??= JSON.parse(fs.readFileSync(PROTOCOL_FIXTURE, 'utf8'))
 
-const typeOf = v => (v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v)
-const typeOk = (want, v) => (Array.isArray(want) ? want : [want]).some(t => t === typeOf(v) || (t === 'number' && typeof v === 'number') || (t === 'integer' && Number.isInteger(v)))
+const typeOf = v => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'number' ? (!Number.isFinite(v) ? 'non-finite-number' : Number.isInteger(v) ? 'integer' : 'number') : typeof v)
+const typeOk = (want, v) => {
+  const actual = typeOf(v)
+  return (Array.isArray(want) ? want : [want]).some(t => t === actual || (t === 'number' && actual === 'integer'))
+}
 
-function check(schema, value, at, defs, errors, depth = 0) {
+function jsonEqual(a, b, seen = new WeakSet(), depth = 0) {
+  if (a === b) return typeof a === 'number' ? Number.isFinite(a) : true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || depth > 60) return false
+  if (seen.has(b)) return false
+  seen.add(b)
+  try {
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+      for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i], seen, depth + 1)) return false
+      return true
+    }
+    const keysA = Object.keys(a), keysB = Object.keys(b)
+    if (keysA.length !== keysB.length) return false
+    for (const k of keysA) if (!Object.hasOwn(b, k) || !jsonEqual(a[k], b[k], seen, depth + 1)) return false
+    return true
+  } finally { seen.delete(b) }
+}
+
+const safeJson = v => { try { return JSON.stringify(v) } catch { return String(v) } }
+
+function check(schema, value, at, defs, errors, depth = 0, ancestors = new WeakSet()) {
   if (schema === true || schema === undefined) return
   if (schema === false) return void errors.push(`${at}: not allowed`)
   if (depth > 60) return void errors.push(`${at}: schema too deep`)
+  if (value && typeof value === 'object' && ancestors.has(value)) return void errors.push(`${at}: circular reference`)
   if (schema.$ref) {
     const name = String(schema.$ref).replace(/^#\/definitions\//, '')
-    if (!defs[name]) return void errors.push(`${at}: unknown schema ${name}`)
-    return check(defs[name], value, at, defs, errors, depth + 1)
+    if (!Object.hasOwn(defs, name)) return void errors.push(`${at}: unknown schema ${name}`)
+    return check(defs[name], value, at, defs, errors, depth + 1, ancestors)
   }
-  for (const key of ['oneOf', 'anyOf']) if (schema[key]) {
-    const attempts = schema[key].map(branch => { const e = []; check(branch, value, at, defs, e, depth + 1); return e })
+  for (const key of ['oneOf', 'anyOf']) if (Array.isArray(schema[key])) {
+    if (schema[key].length === 0) { errors.push(`${at}: matches none of 0 alternatives (closest: n/a)`); continue }
+    const attempts = schema[key].map(branch => { const e = []; check(branch, value, at, defs, e, depth + 1, ancestors); return e })
     if (!attempts.some(e => e.length === 0)) {
       const best = attempts.reduce((a, b) => (b.length < a.length ? b : a))
       errors.push(`${at}: matches none of ${schema[key].length} alternatives (closest: ${best[0] ?? 'n/a'})`)
     }
   }
-  if (schema.allOf) for (const part of schema.allOf) check(part, value, at, defs, errors, depth + 1)
-  if (schema.const !== undefined && JSON.stringify(schema.const) !== JSON.stringify(value)) errors.push(`${at}: must be ${JSON.stringify(schema.const)}`)
-  if (schema.enum && !schema.enum.some(e => JSON.stringify(e) === JSON.stringify(value))) errors.push(`${at}: must be one of ${JSON.stringify(schema.enum).slice(0, 120)}`)
-  if (schema.type !== undefined && !typeOk(schema.type, value)) return void errors.push(`${at}: expected ${JSON.stringify(schema.type)}, got ${typeOf(value)}`)
+  if (Array.isArray(schema.allOf)) for (const part of schema.allOf) check(part, value, at, defs, errors, depth + 1, ancestors)
+  if (schema.const !== undefined && !jsonEqual(schema.const, value)) errors.push(`${at}: must be ${safeJson(schema.const)}`)
+  if (Array.isArray(schema.enum) && !schema.enum.some(e => jsonEqual(e, value))) errors.push(`${at}: must be one of ${safeJson(schema.enum).slice(0, 120)}`)
+  if (schema.type !== undefined && !typeOk(schema.type, value)) return void errors.push(`${at}: expected ${safeJson(schema.type)}, got ${typeOf(value)}`)
   if (typeof value === 'number') {
+    if (!Number.isFinite(value)) { errors.push(`${at}: expected finite number, got ${value}`); return }
     if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${at}: below ${schema.minimum}`)
     if (schema.maximum !== undefined && value > schema.maximum) errors.push(`${at}: above ${schema.maximum}`)
   }
-  if (Array.isArray(value) && schema.items) value.forEach((item, i) => check(schema.items, item, `${at}[${i}]`, defs, errors, depth + 1))
+  if (Array.isArray(value) && schema.items) {
+    ancestors.add(value)
+    try { value.forEach((item, i) => check(schema.items, item, `${at}[${i}]`, defs, errors, depth + 1, ancestors)) }
+    finally { ancestors.delete(value) }
+  }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    for (const name of schema.required ?? []) if (!(name in value)) errors.push(`${at}.${name}: required`)
-    for (const [name, part] of Object.entries(schema.properties ?? {})) if (name in value) check(part, value[name], `${at}.${name}`, defs, errors, depth + 1)
-    if (schema.additionalProperties !== undefined && schema.additionalProperties !== true) {
-      for (const name of Object.keys(value)) if (!(name in (schema.properties ?? {}))) check(schema.additionalProperties, value[name], `${at}.${name}`, defs, errors, depth + 1)
-    }
+    const props = schema.properties ?? {}
+    for (const name of schema.required ?? []) if (!Object.hasOwn(value, name)) errors.push(`${at}.${name}: required`)
+    ancestors.add(value)
+    try {
+      for (const [name, part] of Object.entries(props)) if (Object.hasOwn(value, name)) check(part, value[name], `${at}.${name}`, defs, errors, depth + 1, ancestors)
+      if (schema.additionalProperties !== undefined && schema.additionalProperties !== true) {
+        for (const name of Object.keys(value)) if (!Object.hasOwn(props, name)) check(schema.additionalProperties, value[name], `${at}.${name}`, defs, errors, depth + 1, ancestors)
+      }
+    } finally { ancestors.delete(value) }
   }
 }
 
@@ -50,11 +84,13 @@ export const MESSAGE_KINDS = Object.freeze(['notification', 'serverRequest', 'cl
 
 /** kind: notification | serverRequest (params) | clientRequest (params) | result (a method's result) | response (to a server request) */
 export function validateMessage(kind, method, value) {
-  const protocol = loadProtocol(), schema = protocol.messages[`${kind}:${method}`]
+  if (typeof kind !== 'string' || typeof method !== 'string') return ['$: invalid message kind or method']
+  const protocol = loadProtocol(), key = `${kind}:${method}`
+  const schema = Object.hasOwn(protocol.messages, key) ? protocol.messages[key] : null
   if (!schema) return [`$: no ${kind} ${method} in the 0.171 subset`]
   const errors = []
   check(schema, value, '$', protocol.definitions, errors)
   return errors
 }
 
-export const knownMessage = (kind, method) => `${kind}:${method}` in loadProtocol().messages
+export const knownMessage = (kind, method) => typeof kind === 'string' && typeof method === 'string' && Object.hasOwn(loadProtocol().messages, `${kind}:${method}`)
