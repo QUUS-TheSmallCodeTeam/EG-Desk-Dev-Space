@@ -8056,7 +8056,9 @@
     }
     document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
     const fromCamera = { pan: { ...state.pan }, zoom: state.zoom };
-    const startAt = performance.now();
+    // 임시 이름 (Lane FOCUSFRAME / M7): anchor reveal exit clock to first painted rAF only when focusClockOnFirstFrame is on.
+    const useFirstFrameClock = typeof focusClockOnFirstFrameOn === 'function' && focusClockOnFirstFrameOn();
+    let startAt = useFirstFrameClock ? null : performance.now();
     const dur = Math.max(80, durationMs);
     let appliedAnyFrame = false;
     const step = (now) => {
@@ -8065,7 +8067,9 @@
         deskRevealResetState();
         return;
       }
-      const t = Math.min(1, Math.max(0, (now - startAt) / dur));
+      const ts = useFirstFrameClock && !Number.isFinite(now) ? performance.now() : now;
+      if (startAt === null) startAt = ts;
+      const t = Math.min(1, Math.max(0, (ts - startAt) / dur));
       if (smooth) {
         const viewport = typeof document?.getElementById === 'function' ? document.getElementById('egd-canvas-viewport') : null;
         if (t === 0 && !appliedAnyFrame) {

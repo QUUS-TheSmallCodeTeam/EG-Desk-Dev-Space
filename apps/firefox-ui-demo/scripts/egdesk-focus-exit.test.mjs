@@ -83,6 +83,7 @@ function makeClassList(set) {
 
 function createFocusExitHarness({
   smooth = false,
+  firstFrameClock = false, // 임시 이름 (Lane FOCUSFRAME / M7): false | true | 'pref' | 'env'
   deskRevealOn = true,
   initialZoom = 0.4,
   initialPan = { x: 120, y: 80 },
@@ -90,6 +91,7 @@ function createFocusExitHarness({
   focusPan = { x: 240, y: 120 },
   ambientOn = true,
   reducedMotion = false, // 임시 이름 (Lane R10FIX): focusReducedMotionNow 가 읽는 data-egd-motion="reduce" 를 흉내 낸다.
+  revealReducedMotion = false, // 임시 이름 (Lane M7): deskRevealAnimateTo 의 prefersReducedMotion() 을 흉내 낸다.
 } = {}) {
   let now = 1000;
   let rafSeq = 0;
@@ -358,6 +360,8 @@ function createFocusExitHarness({
     const AMBIENT_CHROME_OVERLAP_IDS = ${JSON.stringify(AMBIENT_CHROME_OVERLAP_IDS)};
     const AMBIENT_CHROME_OVERLAP_ATTR = ${JSON.stringify(AMBIENT_CHROME_OVERLAP_ATTR)};
     const AMBIENT_CHROME_REST_ATTR = ${JSON.stringify(AMBIENT_CHROME_REST_ATTR)};
+    const FOCUS_CLOCK_ON_FIRST_FRAME_PREF = 'egdesk.focusClockOnFirstFrame';
+    ${extractFunction(surfaceJs, 'focusClockOnFirstFrameOn')}
     ${extractFunction(surfaceJs, 'focusExitSmoothOn')}
     ${extractFunction(surfaceJs, 'cancelFocusExitPostSync')}
     ${extractFunction(surfaceJs, 'flushFocusExitPostSyncNow')}
@@ -375,6 +379,7 @@ function createFocusExitHarness({
     ${extractFunction(surfaceJs, 'exitCardFullscreen')}
     ${revealBlock}
     return {
+      focusClockOnFirstFrameOn,
       focusExitSmoothOn,
       bridgeDeskRevealTransitionField,
       deskRevealTransitionOn,
@@ -402,8 +407,17 @@ function createFocusExitHarness({
   const syncBrowserCardWheelLock = () => {};
   const syncZoomOutControlScaleCss = () => { metrics.syncZoomOutScaleCalls++; };
   const perfZoomCompositeFrame = (_vp, settled) => { metrics.perfZoomCompositeCalls.push(Boolean(settled)); };
-  const readSurfacePref = (pref) => (pref === 'egdesk.focusExitSmooth' && smooth ? 'on' : '');
-  const servicesRef = () => ({ prefs: { getStringPref: () => '' }, env: { get: () => '' } });
+  const readSurfacePref = (pref) => {
+    if (pref === 'egdesk.focusExitSmooth' && smooth) return 'on';
+    if (pref === 'egdesk.focusClockOnFirstFrame' && (firstFrameClock === true || firstFrameClock === 'pref')) return 'on';
+    return '';
+  };
+  const servicesRef = () => ({
+    prefs: { getStringPref: () => '' },
+    env: {
+      get: (k) => (k === 'EGDESK_FOCUS_CLOCK_ON_FIRST_FRAME' && firstFrameClock === 'env' ? 'on' : ''),
+    },
+  });
   const persistentEntityGeometry = (c) => ({
     x: parseFloat(c.style.left),
     y: parseFloat(c.style.top),
@@ -424,7 +438,7 @@ function createFocusExitHarness({
   )(
     { importESModule: () => DeskReveal }, console, '[test]', windowObj, documentObj, state,
     FocusStage, CameraFocus, SurfaceState, {},
-    persistentEntityGeometry, () => false, { isOn: () => true },
+    persistentEntityGeometry, () => Boolean(revealReducedMotion), { isOn: () => true },
     () => {}, () => {}, 0.01, 4, windowObj.performance,
     syncSideDockTriggers, syncViewportAgendaRail, restoreHudAfterCardFullscreen,
     syncAllBrowserCardWheelLocks, syncBrowserCardWheelLock, syncZoomOutControlScaleCss,
@@ -438,11 +452,11 @@ function createFocusExitHarness({
   api.bridgeDeskRevealTransitionField({ capabilities: { deskRevealTransition: deskRevealOn } });
   if (deskRevealOn) api.deskRevealOnFocusStart(cardById.get('card-chat'));
 
-  const stepRaf = (dt = 16) => {
+  const stepRaf = (dt = 16, overrideTs = undefined, hasOverride = false) => {
     now += dt;
     const batch = [...rafs.entries()];
     rafs.clear();
-    for (const [, fn] of batch) fn(now);
+    for (const [, fn] of batch) fn(hasOverride ? overrideTs : now);
     return batch.length;
   };
   const drainAll = (maxSteps = 40) => {
@@ -724,4 +738,180 @@ test('FOCUSEXIT 8 (R10 L5). ambientChromeOnSelectionChange does not read state w
   make(true, st2)();
   assert.equal(st2._focusExitAmbientPending, undefined);
   assert.equal(syncCalls, 2, 'flag ON without deferred layout syncs immediately');
+});
+
+// 임시 이름 (Lane M7 / FOCUSFRAME): egdesk.focusClockOnFirstFrame / EGDESK_FOCUS_CLOCK_ON_FIRST_FRAME 가 켜지면
+// deskRevealAnimateTo 도 첫 그려지는 rAF 타임스탬프를 시작 시각으로 고정해 첫 프레임 건너뛰기를 막는다(꺼짐은 기존 계약 100% 유지).
+test('FOCUSEXIT 9 (M7). deskRevealAnimateTo honors focusClockOnFirstFrame on 60ms & 280ms pre-rAF stalls while OFF keeps baseline jump', () => {
+  const fromCam = { pan: { x: 240, y: 120 }, zoom: 1.25 };
+  const toCam = { pan: { x: 120, y: 80 }, zoom: 0.4 };
+  const dur = DeskReveal.REVEAL_DURATION_MS;
+  const poseAt60 = DeskReveal.interpolateRevealCamera(fromCam, toCam, 60 / dur);
+  const poseAt16 = DeskReveal.interpolateRevealCamera(fromCam, toCam, 16 / dur);
+
+  // 1. Default OFF (baseline negative control): 60ms pre-rAF stall jumps >50% of ease-out curve on frame 1; 280ms stall instant-commits.
+  const off60 = createFocusExitHarness({ smooth: false, firstFrameClock: false, deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(off60.api.focusClockOnFirstFrameOn(), false, 'focusClockOnFirstFrame defaults OFF');
+  assert.equal(off60.api.exitCardFullscreen(), true);
+  off60.stepRaf(60);
+  assert.equal(off60.metrics.cameraTargets.length, 1);
+  assert.ok(Math.abs(off60.metrics.cameraTargets[0].zoom - poseAt60.zoom) < 1e-6, 'OFF jumps straight to t=60/280 on frame 1');
+  assert.ok(off60.metrics.cameraTargets[0].zoom < 0.8, 'OFF skips over half the zoom-out curve on 60ms stall');
+  off60.drainAll();
+
+  const off280 = createFocusExitHarness({ smooth: false, firstFrameClock: false, deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(off280.api.exitCardFullscreen(), true);
+  off280.stepRaf(280);
+  assert.equal(off280.state.zoom, 0.4, 'OFF completes immediately on a 280ms pre-rAF stall');
+  assert.equal(off280.state.cardFullscreen, null, 'OFF commits exit on frame 1 under 280ms stall');
+
+  // 2. ON via both pref and env (smooth=false): 60ms pre-rAF stall starts cleanly at t=0 (fromCamera), frame 2 moves by 16ms delta, final state matches OFF.
+  for (const mode of ['pref', 'env']) {
+    const on60 = createFocusExitHarness({ smooth: false, firstFrameClock: mode, deskRevealOn: true, initialZoom: 0.4 });
+    assert.equal(on60.api.focusClockOnFirstFrameOn(), true, `${mode}: focusClockOnFirstFrame activates`);
+    assert.equal(on60.api.exitCardFullscreen(), true);
+    on60.stepRaf(60); // 60ms pre-rAF stall -> frame 1 anchors startAt=1060, t=0
+    assert.equal(on60.metrics.cameraTargets.length, 1, `${mode}: frame 1 applies start pose`);
+    assert.ok(Math.abs(on60.metrics.cameraTargets[0].zoom - fromCam.zoom) < 1e-9, `${mode}: frame 1 stays at exact fromCamera (progress === 0)`);
+    assert.ok(on60.state.cardFullscreen, `${mode}: still in focus context on frame 1`);
+    assert.ok(on60.rootClasses.has(DeskReveal.DESK_REVEALING_CLASS), `${mode}: revealing class remains active`);
+
+    on60.stepRaf(16); // +16ms after frame 1 -> t = 16/280 (NOT 76/280)
+    assert.equal(on60.metrics.cameraTargets.length, 2, `${mode}: frame 2 applies first motion step`);
+    assert.ok(Math.abs(on60.metrics.cameraTargets[1].zoom - poseAt16.zoom) < 1e-6, `${mode}: frame 2 matches exact 16ms delta (${on60.metrics.cameraTargets[1].zoom} vs ${poseAt16.zoom})`);
+    assert.ok(on60.state.cardFullscreen, `${mode}: not committed prematurely`);
+
+    on60.stepRaf(dur - 16); // +280ms from frame 1 -> t = 1, commit
+    assert.equal(on60.state.zoom, 0.4, `${mode}: finishes at exact target zoom`);
+    assert.equal(on60.state.cardFullscreen, null, `${mode}: commits exit at frame1 + durationMs`);
+    on60.drainAll();
+    assert.deepEqual(on60.snapshotFinal(), off60.snapshotFinal(), `${mode}: final screen state matches OFF`);
+
+    // 280ms pre-rAF cold stall must NOT instant-commit on frame 1
+    const on280 = createFocusExitHarness({ smooth: false, firstFrameClock: mode, deskRevealOn: true, initialZoom: 0.4 });
+    assert.equal(on280.api.exitCardFullscreen(), true);
+    on280.stepRaf(280);
+    assert.ok(Math.abs(on280.state.zoom - fromCam.zoom) < 1e-9, `${mode}: 280ms stall still anchors at fromCamera on frame 1`);
+    assert.ok(on280.state.cardFullscreen, `${mode}: 280ms stall does not commit early`);
+    on280.stepRaf(140);
+    assert.ok(on280.state.zoom < fromCam.zoom && on280.state.zoom > toCam.zoom, `${mode}: midpoint glides smoothly after 280ms stall`);
+    on280.stepRaf(140);
+    assert.equal(on280.state.zoom, 0.4);
+    assert.equal(on280.state.cardFullscreen, null);
+  }
+
+  // 3. ON combined with focusExitSmooth=on: frame 1 anchors clock and skips no-op apply; frame 2 starts smoothly at +16ms delta (NOT +76ms).
+  const smoothOn = createFocusExitHarness({ smooth: true, firstFrameClock: 'env', deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(smoothOn.api.exitCardFullscreen(), true);
+  smoothOn.stepRaf(60); // frame 1 anchors startAt=1060, t=0, smooth skips no-op camera apply
+  assert.equal(smoothOn.metrics.cameraTargets.length, 0, 'smooth+ffclock skips redundant fromCamera apply on frame 1');
+  assert.equal(smoothOn.state.zoom, fromCam.zoom, 'smooth+ffclock keeps exact fromCamera on frame 1');
+  assert.equal(smoothOn.state._focusStageTransitionInFlight, true);
+
+  smoothOn.stepRaf(16); // +16ms from frame 1 -> t = 16/280
+  assert.equal(smoothOn.metrics.cameraTargets.length, 1);
+  assert.ok(Math.abs(smoothOn.metrics.cameraTargets[0].zoom - poseAt16.zoom) < 1e-6, 'smooth+ffclock frame 2 matches exact 16ms delta');
+  assert.ok(smoothOn.metrics.perfZoomCompositeCalls.includes(false), 'perfZoomCompositeFrame(vp, false) active on glide');
+
+  smoothOn.stepRaf(dur - 16);
+  assert.equal(smoothOn.state.zoom, 0.4);
+  assert.equal(smoothOn.state.cardFullscreen, null);
+  assert.equal(smoothOn.state._focusStageTransitionInFlight, false);
+  assert.equal(smoothOn.metrics.perfZoomCompositeCalls.at(-1), true);
+  smoothOn.drainAll();
+  assert.deepEqual(smoothOn.snapshotFinal(), off60.snapshotFinal(), 'smooth+ffclock final screen state matches OFF');
+
+  // Smooth + ffclock under 280ms pre-rAF cold stall also does not instant-commit
+  const smooth280 = createFocusExitHarness({ smooth: true, firstFrameClock: 'pref', deskRevealOn: true, initialZoom: 0.4 });
+  smooth280.api.exitCardFullscreen();
+  smooth280.stepRaf(280);
+  assert.equal(smooth280.metrics.cameraTargets.length, 0);
+  assert.ok(smooth280.state.cardFullscreen, 'smooth+ffclock 280ms stall does not commit early');
+  smooth280.stepRaf(16);
+  assert.ok(Math.abs(smooth280.state.zoom - poseAt16.zoom) < 1e-6);
+  smooth280.drainAll();
+  assert.equal(smooth280.state.cardFullscreen, null);
+});
+
+test('FOCUSEXIT 10 (M7). focusClockOnFirstFrame preserves reduced-motion, duration<=0 floor, cancellation/supersede, returnToFocus, and non-finite rAF timestamps', () => {
+  // 1. prefers-reduced-motion still snaps synchronously with 0 reveal animation rAFs (identical to OFF)
+  const reducedOff = createFocusExitHarness({ smooth: false, firstFrameClock: false, deskRevealOn: true, initialZoom: 0.4, revealReducedMotion: true });
+  assert.equal(reducedOff.api.exitCardFullscreen(), true);
+  const reduced = createFocusExitHarness({ smooth: false, firstFrameClock: 'env', deskRevealOn: true, initialZoom: 0.4, revealReducedMotion: true });
+  assert.equal(reduced.api.exitCardFullscreen(), true);
+  assert.equal(reduced.metrics.cameraTargets.length, 1, 'reduced-motion snaps camera in a single synchronous apply');
+  assert.equal(reduced.state.zoom, 0.4, 'reduced-motion snaps camera immediately');
+  assert.equal(reduced.state.cardFullscreen, null, 'reduced-motion commits exit immediately');
+  assert.equal(reduced.rafs.size, reducedOff.rafs.size, 'reduced-motion schedules no extra rAF beyond baseline commit observers');
+  reduced.drainAll();
+  reducedOff.drainAll();
+  assert.equal(reduced.metrics.cameraTargets.length, 1, 'reduced-motion produces zero animation frames on subsequent rAFs');
+  assert.deepEqual(reduced.snapshotFinal(), reducedOff.snapshotFinal(), 'reduced-motion final state matches OFF');
+
+  // 2. durationMs <= 0 preserves Math.max(80, durationMs) 80ms floor without NaN and anchors to first rAF
+  const zeroDur = createFocusExitHarness({ smooth: false, firstFrameClock: 'pref', deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(zeroDur.api.deskRevealAnimateTo({ pan: { x: 120, y: 80 }, zoom: 0.4 }, { durationMs: 0, commitOnDone: true }), true);
+  zeroDur.stepRaf(60); // anchors at t=0
+  assert.equal(zeroDur.state.zoom, 1.25, 'durationMs=0 anchors at fromCamera on frame 1');
+  assert.ok(zeroDur.state.cardFullscreen);
+  zeroDur.stepRaf(40); // t=0.5 of 80ms floor
+  assert.ok(Number.isFinite(zeroDur.state.zoom) && zeroDur.state.zoom < 1.25 && zeroDur.state.zoom > 0.4, 'durationMs=0 interpolates smoothly over 80ms floor');
+  zeroDur.stepRaf(40); // t=1.0 -> commits
+  assert.equal(zeroDur.state.zoom, 0.4);
+  assert.equal(zeroDur.state.cardFullscreen, null);
+
+  // 3. Rapid supersede before frame 1 (double Esc / re-trigger) cancels old rAF and anchors cleanly on new frame 1
+  const sup = createFocusExitHarness({ smooth: false, firstFrameClock: 'env', deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(sup.api.exitCardFullscreen(), true);
+  assert.equal(sup.rafs.size, 1);
+  // Supersede before first rAF runs
+  assert.equal(sup.api.deskRevealAnimateTo({ pan: { x: 120, y: 80 }, zoom: 0.4 }, { durationMs: 280, commitOnDone: true }), true);
+  assert.equal(sup.rafs.size, 1, 'old rAF cancelled cleanly on supersede');
+  sup.stepRaf(75); // frame 1 of superseding animation -> anchors cleanly at t=0
+  assert.equal(sup.state.zoom, 1.25);
+  assert.ok(sup.state.cardFullscreen);
+  sup.stepRaf(280);
+  assert.equal(sup.state.zoom, 0.4);
+  assert.equal(sup.state.cardFullscreen, null);
+
+  // 4. Mid-exit supersede by returnToFocus (Cmd+ reverse) + smooth=true flushes ambient pending without committing exit
+  const rev = createFocusExitHarness({ smooth: true, firstFrameClock: 'pref', deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(rev.api.exitCardFullscreen(), true);
+  rev.stepRaf(60); // frame 1 anchor
+  rev.stepRaf(80); // mid-exit glide
+  const midZoom = rev.state.zoom;
+  assert.ok(midZoom < 1.25 && midZoom > 0.4);
+  assert.equal(rev.api.deskRevealAnimateTo({ pan: { x: 240, y: 120 }, zoom: 1.25 }, { durationMs: 200, commitOnDone: false, returnToFocus: true }), true);
+  rev.stepRaf(60); // reverse frame 1 anchors cleanly at midZoom (skips no-op under smooth)
+  assert.equal(rev.state.zoom, midZoom, 'returnToFocus anchors on first rAF without jumping back');
+  const beforeRevDone = rev.metrics.ambientSyncStateCalls;
+  rev.stepRaf(16);
+  assert.ok(rev.state.zoom > midZoom && rev.state.zoom < 1.25, 'returnToFocus glides smoothly toward focusCamera');
+  rev.drainAll();
+  assert.equal(rev.state.zoom, 1.25, 'returnToFocus finishes at focusCamera');
+  assert.ok(rev.state.cardFullscreen, 'returnToFocus does not commit exit');
+  assert.equal(rev.rootClasses.has(DeskReveal.DESK_REVEALING_CLASS), false);
+  assert.equal(rev.state._focusStageTransitionInFlight, false);
+  assert.equal(rev.state._focusExitAmbientPending, false);
+  assert.ok(rev.metrics.ambientSyncStateCalls > beforeRevDone, 'returnToFocus flushes deferred ambient sync');
+
+  // 5. Abort before frame 1 (rapid re-entry / reset) leaves zero dangling rAFs or in-flight flags
+  const abortPre = createFocusExitHarness({ smooth: true, firstFrameClock: 'env', deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(abortPre.api.exitCardFullscreen(), true);
+  assert.equal(abortPre.rafs.size, 1);
+  abortPre.api.deskRevealResetState();
+  assert.equal(abortPre.rafs.size, 0, 'abort before frame 1 cancels rAF');
+  assert.equal(abortPre.state._focusStageTransitionInFlight, false, 'abort before frame 1 clears in-flight flag');
+  assert.equal(abortPre.rootClasses.has(DeskReveal.DESK_REVEALING_CLASS), false);
+
+  // 6. Non-finite rAF timestamp (undefined) falls back to performance.now() cleanly without NaN
+  const undefTs = createFocusExitHarness({ smooth: false, firstFrameClock: 'pref', deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(undefTs.api.exitCardFullscreen(), true);
+  undefTs.stepRaf(60, undefined, true); // frame 1 receives undefined -> falls back to performance.now() (1060)
+  assert.equal(undefTs.state.zoom, 1.25, 'undefined rAF ts anchors cleanly via performance.now()');
+  undefTs.stepRaf(140, undefined, true); // +140ms -> midpoint
+  assert.ok(Number.isFinite(undefTs.state.zoom) && undefTs.state.zoom < 1.25 && undefTs.state.zoom > 0.4);
+  undefTs.stepRaf(140, undefined, true); // +280ms -> complete
+  assert.equal(undefTs.state.zoom, 0.4);
+  assert.equal(undefTs.state.cardFullscreen, null);
 });
