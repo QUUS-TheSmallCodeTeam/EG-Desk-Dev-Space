@@ -1127,6 +1127,8 @@ export function createCardChromeOverlaysController({
           ? `${state?.boards?.activeProjectionId || ''}|${state?.boardSelectionRevision || 0}|${state?.activeBoardId || state?.boardId || ''}`
           : '';
         const currentLookOn = occlusionCacheEnabled ? quickbarLookAllowed() : true;
+        // 임시 이름 (Lane R10L3 (가)): 장치 픽셀 비율도 캐시 키에 넣는다(꺼짐 경로는 읽지 않음).
+        const currentDpr = occlusionCacheEnabled ? (win?.devicePixelRatio || 1) : 1;
         const hasCoordinatedEpoch = Boolean(shared && typeof shared.occCacheEpoch === 'number');
 
         let canReuseOverlayOcc = false;
@@ -1141,6 +1143,7 @@ export function createCardChromeOverlaysController({
           && prevOverlayOccCache.fullscreenKey === currentFullscreenKey
           && prevOverlayOccCache.boardKey === currentBoardKey
           && prevOverlayOccCache.lookOn === currentLookOn
+          && prevOverlayOccCache.dpr === currentDpr // 임시 이름 (Lane R10L3 (가))
           && prevOverlayOccCache.occOutset === occOutset
           && prevOverlayOccCache.baseCount === baseOccluders.length) {
           let geomOk = false;
@@ -1272,6 +1275,7 @@ export function createCardChromeOverlaysController({
             fullscreenKey: currentFullscreenKey,
             boardKey: currentBoardKey,
             lookOn: currentLookOn,
+            dpr: currentDpr, // 임시 이름 (Lane R10L3 (가))
             occOutset,
             baseCount,
             barHas,
@@ -1442,8 +1446,6 @@ export function createCardChromeOverlaysController({
                 tAtCompute: railRect.top,
                 w: railRect.width,
                 h: railRect.height,
-                panDx0: totalDx,
-                panDy0: totalDy,
                 occ: railOcclusion,
               };
             }

@@ -1043,3 +1043,236 @@ test('10. PERFOCC ON one-way pure pan (non-round-trip): 0 recomputations and exa
     onFx.destroy();
   }
 });
+
+// ---- 임시 이름 (Lane R10L3): R10 검토 낮음 L3 (가)(나)(다) 회귀 시험 ----
+// 음성 대조는 시험 안에 고치기 전 코드 조각(R10L3_BASELINE_*)을 두고 같은 입력으로 돌려, 그 조각이 같은 단언에 걸리는지로 확인한다.
+const R10L3_LAYER_SRC = fs.readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardChromeLayer.sys.mjs'), 'utf8').replace(/\r\n/g, '\n');
+const R10L3_OVERLAYS_SRC = fs.readFileSync(path.join(appDir, 'overlay/resources/EGDeskCardChromeOverlays.sys.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+// 고치기 전(perfocc 병합본) sameTopologyBase 식
+const R10L3_BASELINE_LAYER_TOPOLOGY = `
+      !occTopologyDirty
+      && prevOcc
+      && prevOcc.zoom === camera.zoom
+      && prevOcc.vpLeft === vpLeftNum
+      && prevOcc.vpTop === vpTopNum
+      && prevOcc.directCards.length === directCount
+      && (!occlusionCacheEnabled || (
+        prevOcc.vpW === viewportWidth
+        && prevOcc.vpH === viewportHeight
+        && prevOcc.boardKey === currentBoardKey
+        && prevOcc.fullscreenKey === currentFullscreenKey
+        && prevOcc.lookOn === currentLookOn
+      ))`;
+// 고치기 전 prevOverlayOccCache 재사용 키 식
+const R10L3_BASELINE_OVERLAY_KEY = `occlusionCacheEnabled && prevOverlayOccCache
+          && prevOverlayOccCache.zoom === camera.zoom
+          && prevOverlayOccCache.vpLeft === vpRect.left
+          && prevOverlayOccCache.vpTop === vpRect.top
+          && prevOverlayOccCache.vpW === vpW
+          && prevOverlayOccCache.vpH === vpH
+          && prevOverlayOccCache.fullscreenKey === currentFullscreenKey
+          && prevOverlayOccCache.boardKey === currentBoardKey
+          && prevOverlayOccCache.lookOn === currentLookOn
+          && prevOverlayOccCache.occOutset === occOutset
+          && prevOverlayOccCache.baseCount === baseOccluders.length`;
+// 고치기 전 railEntry 기록 조각
+const R10L3_BASELINE_RAIL_ENTRY = `prevOverlayOccCache.railEntry = {
+                card: railCard,
+                z: railStack.z,
+                order: railStack.order,
+                outset: occOutset,
+                l0: railRect.left - totalDx,
+                t0: railRect.top - totalDy,
+                lAtCompute: railRect.left,
+                tAtCompute: railRect.top,
+                w: railRect.width,
+                h: railRect.height,
+                panDx0: totalDx,
+                panDy0: totalDy,
+                occ: railOcclusion,
+              };`;
+// 고치기 전 isCameraSynced 첫 줄 조건(perfchrome 병합본, lightDirtyIds 포함)
+const R10L3_BASELINE_CAMERA_SYNCED_GUARD = 'destroyed || !enabled || pendingFullSync || dirtyMetadataIds.size > 0 || lightDirtyIds.size > 0';
+
+const r10l3Between = (src, startMarker, endMarker, label) => {
+  const s = src.indexOf(startMarker);
+  assert.ok(s >= 0, `${label}: start marker found`);
+  const e = src.indexOf(endMarker, s + startMarker.length);
+  assert.ok(e > s, `${label}: end marker found`);
+  return src.slice(s + startMarker.length, e);
+};
+const r10l3StripLineComments = (code) => code.replace(/\/\/[^\n]*/g, '');
+const r10l3Eval = (expr, ctx) => {
+  const names = Object.keys(ctx);
+  // eslint-disable-next-line no-new-func
+  return Boolean(new Function(...names, `return (${r10l3StripLineComments(expr)});`)(...names.map((n) => ctx[n])));
+};
+
+test('11. R10L3 (가) PERFOCC ON: devicePixelRatio change without resize invalidates layer + overlay occlusion caches (coordinated and standalone), steady DPR still reuses, OFF never reads DPR; baseline key fragments miss it', () => {
+  // (1) 코드 조각: 지금 식은 DPR 만 다를 때 재사용을 거부하고, 고치기 전 조각은 재사용한다(결함)
+  const layerExpr = r10l3Between(R10L3_LAYER_SRC, 'const sameTopologyBase = Boolean(', '\n    );\n', 'sameTopologyBase').replace(/,\s*$/, '');
+  const prevOcc = { zoom: 0.3, vpLeft: 0, vpTop: 0, directCards: [1, 2], vpW: 1280, vpH: 720, boardKey: 'b', fullscreenKey: 'f', lookOn: true, dpr: 1 };
+  const layerCtx = (dpr, enabled = true) => ({ occTopologyDirty: false, prevOcc, camera: { zoom: 0.3 }, vpLeftNum: 0, vpTopNum: 0, directCount: 2, occlusionCacheEnabled: enabled, viewportWidth: 1280, viewportHeight: 720, currentBoardKey: 'b', currentFullscreenKey: 'f', currentLookOn: true, currentDpr: enabled ? dpr : 1 });
+  assert.equal(r10l3Eval(layerExpr, layerCtx(1)), true, 'current: same DPR keeps the topology base');
+  assert.equal(r10l3Eval(layerExpr, layerCtx(2)), false, 'current: DPR 1 -> 2 drops the topology base');
+  assert.equal(r10l3Eval(R10L3_BASELINE_LAYER_TOPOLOGY, layerCtx(2)), true, 'baseline fragment: DPR change alone still reused (the L3 (가) gap)');
+  assert.equal(r10l3Eval(layerExpr, layerCtx(2, false)), r10l3Eval(R10L3_BASELINE_LAYER_TOPOLOGY, layerCtx(2, false)), 'OFF: current equals baseline');
+
+  const overlayExpr = r10l3Between(R10L3_OVERLAYS_SRC, 'if (occlusionCacheEnabled && prevOverlayOccCache\n', ') {\n          let geomOk = false;', 'overlay key');
+  const prevOverlayOccCache = { zoom: 0.3, vpLeft: 0, vpTop: 0, vpW: 1280, vpH: 720, fullscreenKey: 'f', boardKey: 'b', lookOn: true, dpr: 1, occOutset: 2, baseCount: 3 };
+  const overlayCtx = (dpr) => ({ occlusionCacheEnabled: true, prevOverlayOccCache, camera: { zoom: 0.3 }, vpRect: { left: 0, top: 0 }, vpW: 1280, vpH: 720, currentFullscreenKey: 'f', currentBoardKey: 'b', currentLookOn: true, currentDpr: dpr, occOutset: 2, baseOccluders: [1, 2, 3] });
+  const overlayCurrent = (dpr) => r10l3Eval(`occlusionCacheEnabled && prevOverlayOccCache\n${overlayExpr}`, overlayCtx(dpr));
+  assert.equal(overlayCurrent(1), true, 'current overlay key: same DPR reusable');
+  assert.equal(overlayCurrent(2), false, 'current overlay key: DPR change not reusable');
+  assert.equal(r10l3Eval(R10L3_BASELINE_OVERLAY_KEY, overlayCtx(2)), true, 'baseline overlay fragment: DPR change still reusable (the L3 (가) gap)');
+
+  // (2) 실행: 가림 캐시 켬 픽스처에서 DPR 만 바꾸고 순수 팬 1틱
+  const offFx = createDeskFixture({ cardCount: 16, zoom: 0.3, occlusionCache: false, overlapActiveRail: true });
+  const onFx = createDeskFixture({ cardCount: 16, zoom: 0.3, occlusionCache: true, overlapActiveRail: true });
+  const dprReads = { off: 0, on: 0 };
+  const installDpr = (fx, key) => {
+    let dpr = 1;
+    Object.defineProperty(fx.win, 'devicePixelRatio', { configurable: true, get() { dprReads[key] += 1; return dpr; } });
+    return (next) => { dpr = next; };
+  };
+  const setOffDpr = installDpr(offFx, 'off');
+  const setOnDpr = installDpr(onFx, 'on');
+  const pan = (fxs, dx, dy, sync) => {
+    for (const fx of fxs) {
+      fx.camera.pan.x += dx;
+      fx.camera.pan.y += dy;
+      fx.setLayerTransform();
+      sync(fx);
+    }
+  };
+  try {
+    offFx.ctrl.syncNow();
+    onFx.ctrl.syncNow();
+    pan([offFx, onFx], 12, 8, (fx) => fx.ctrl.syncCameraNow());
+    onFx.ctrl.resetOcclusionCacheStats();
+    onFx.overlays.resetOcclusionCacheStats();
+    pan([offFx, onFx], 12, 8, (fx) => fx.ctrl.syncCameraNow());
+    assert.equal(onFx.ctrl.getOcclusionCacheStats().layerComputeCalls, 0, 'steady DPR: pure pan reuses the layer cache');
+    assert.equal(onFx.overlays.getOcclusionCacheStats().overlayComputeCalls, 0, 'steady DPR: pure pan reuses the overlay cache');
+
+    setOffDpr(2);
+    setOnDpr(2);
+    onFx.ctrl.resetOcclusionCacheStats();
+    onFx.overlays.resetOcclusionCacheStats();
+    pan([offFx, onFx], 12, 8, (fx) => fx.ctrl.syncCameraNow());
+    assert.ok(onFx.ctrl.getOcclusionCacheStats().layerComputeCalls >= 1, `DPR 1 -> 2: layer occlusion recomputed (got ${onFx.ctrl.getOcclusionCacheStats().layerComputeCalls})`);
+    assert.ok(onFx.overlays.getOcclusionCacheStats().overlayOccludersBuildCount >= 1, 'DPR 1 -> 2: overlay occluders rebuilt');
+    assert.ok(onFx.overlays.getOcclusionCacheStats().overlayComputeCalls >= 1, 'DPR 1 -> 2: overlay occlusion recomputed');
+    assert.deepEqual(onFx.snapshotOcclusionDom(), offFx.snapshotOcclusionDom(), 'DPR change: ON matches OFF');
+
+    onFx.ctrl.resetOcclusionCacheStats();
+    onFx.overlays.resetOcclusionCacheStats();
+    pan([offFx, onFx], 12, 8, (fx) => fx.ctrl.syncCameraNow());
+    assert.equal(onFx.ctrl.getOcclusionCacheStats().layerComputeCalls, 0, 'steady DPR 2: reuse resumes (key is stable, not always invalidating)');
+    assert.equal(onFx.overlays.getOcclusionCacheStats().overlayComputeCalls, 0, 'steady DPR 2: overlay reuse resumes');
+    assert.deepEqual(onFx.snapshotOcclusionDom(), offFx.snapshotOcclusionDom());
+
+    // 단독 Overlays(코디네이터 없음)도 자기 키로 무효화
+    for (const fx of [offFx, onFx]) {
+      fx.overlays.setFrameCoordinator(null);
+      fx.ctrl.setSyncPartner(null);
+      fx.overlays.syncNow();
+    }
+    pan([offFx, onFx], 12, 8, (fx) => fx.overlays.syncNow());
+    onFx.overlays.resetOcclusionCacheStats();
+    pan([offFx, onFx], 12, 8, (fx) => fx.overlays.syncNow());
+    assert.equal(onFx.overlays.getOcclusionCacheStats().overlayOccludersBuildCount, 0, 'standalone steady DPR: reuse');
+    setOffDpr(1);
+    setOnDpr(1);
+    onFx.overlays.resetOcclusionCacheStats();
+    pan([offFx, onFx], 12, 8, (fx) => fx.overlays.syncNow());
+    assert.ok(onFx.overlays.getOcclusionCacheStats().overlayOccludersBuildCount >= 1, 'standalone DPR 2 -> 1: overlay occluders rebuilt');
+    assert.ok(onFx.overlays.getOcclusionCacheStats().overlayComputeCalls >= 1, 'standalone DPR 2 -> 1: overlay occlusion recomputed');
+    assert.deepEqual(onFx.snapshotOcclusionDom().rings, offFx.snapshotOcclusionDom().rings);
+    assert.deepEqual(onFx.snapshotOcclusionDom().rail, offFx.snapshotOcclusionDom().rail);
+
+    // 꺼짐 경로는 DPR 을 한 번도 읽지 않는다(꺼짐 = 기준과 같음)
+    assert.equal(dprReads.off, 0, 'OFF never reads devicePixelRatio');
+    assert.ok(dprReads.on > 0, 'ON reads devicePixelRatio for the cache key');
+  } finally {
+    offFx.destroy();
+    onFx.destroy();
+  }
+});
+
+test('12. R10L3 (나) railEntry keeps only fields that the reuse check reads: panDx0/panDy0 removed (baseline fragment had 2 unread fields), rail reuse unchanged', () => {
+  const unreadKeys = (entryLiteral, reuseBlock) => {
+    const body = r10l3StripLineComments(entryLiteral.slice(entryLiteral.indexOf('{') + 1, entryLiteral.lastIndexOf('}')));
+    const keys = [...body.matchAll(/^\s*([A-Za-z_$][\w$]*)\s*:/gm)].map((m) => m[1]);
+    assert.ok(keys.length >= 5, `entry keys parsed (${keys.join(',')})`);
+    return keys.filter((k) => !new RegExp(`\\bcached\\.${k}\\b`).test(reuseBlock));
+  };
+  const reuseBlock = r10l3Between(R10L3_OVERLAYS_SRC, 'const cached = prevOverlayOccCache.railEntry;', 'if (!reused) {', 'rail reuse block');
+  const entryStart = R10L3_OVERLAYS_SRC.indexOf('prevOverlayOccCache.railEntry = {');
+  assert.ok(entryStart > 0, 'railEntry literal found');
+  const entryLiteral = R10L3_OVERLAYS_SRC.slice(entryStart, R10L3_OVERLAYS_SRC.indexOf('};', entryStart) + 2);
+  assert.deepEqual(unreadKeys(entryLiteral, reuseBlock), [], 'current railEntry: every field is read by the reuse check');
+  assert.deepEqual(unreadKeys(R10L3_BASELINE_RAIL_ENTRY, reuseBlock), ['panDx0', 'panDy0'], 'baseline fragment: panDx0/panDy0 were written but never read');
+  assert.doesNotMatch(R10L3_OVERLAYS_SRC, /panD[xy]0/, 'no panDx0/panDy0 left in Overlays');
+  assert.doesNotMatch(R10L3_LAYER_SRC, /panD[xy]0/, 'no panDx0/panDy0 in Layer');
+
+  // 실행: 순수 팬에서 레일 가림 재사용과 결과는 그대로
+  const offFx = createDeskFixture({ cardCount: 16, zoom: 0.3, occlusionCache: false, overlapActiveRail: true });
+  const onFx = createDeskFixture({ cardCount: 16, zoom: 0.3, occlusionCache: true, overlapActiveRail: true });
+  try {
+    offFx.ctrl.syncNow();
+    onFx.ctrl.syncNow();
+    onFx.overlays.resetOcclusionCacheStats();
+    for (let f = 0; f < 8; f += 1) {
+      for (const fx of [offFx, onFx]) {
+        fx.camera.pan.x += 12;
+        fx.camera.pan.y += 8;
+        fx.setLayerTransform();
+        fx.ctrl.syncCameraNow();
+      }
+      assert.deepEqual(onFx.snapshotOcclusionDom().rail, offFx.snapshotOcclusionDom().rail, `frame ${f}: rail occlusion ON = OFF`);
+    }
+    assert.ok(onFx.overlays.getOcclusionCacheStats().overlayReuseHits >= 1, 'rail/ring reuse still hits on pure pan');
+    assert.equal(onFx.overlays.getOcclusionCacheStats().overlayComputeCalls, 0, 'pure pan: no overlay recomputation');
+  } finally {
+    offFx.destroy();
+    onFx.destroy();
+  }
+});
+
+test('13. R10L3 (다) isCameraSynced is false while a partial dirty-card sync is pending (PERFOCC ON) and true again after the flush; OFF unchanged; baseline guard missed it', () => {
+  // (1) 코드 조각
+  const guardBlock = r10l3Between(R10L3_LAYER_SRC, 'const isCameraSynced = () => {', ') return false;', 'isCameraSynced guard');
+  const guardExpr = r10l3StripLineComments(guardBlock).replace(/^[\s\S]*?\bif\s*\(/, '');
+  const ctx = (over = {}) => ({ destroyed: false, enabled: true, pendingFullSync: false, pendingDirtyCardSync: false, occlusionCacheEnabled: true, dirtyMetadataIds: new Set(), lightDirtyIds: new Set(), ...over });
+  assert.equal(r10l3Eval(guardExpr, ctx()), false, 'current: clean state passes the guard');
+  assert.equal(r10l3Eval(guardExpr, ctx({ pendingDirtyCardSync: true })), true, 'current: pending dirty-card sync (ON) is not synced');
+  assert.equal(r10l3Eval(R10L3_BASELINE_CAMERA_SYNCED_GUARD, ctx({ pendingDirtyCardSync: true })), false, 'baseline guard: pending dirty-card sync slipped through (the L3 (다) gap)');
+  for (const over of [{}, { pendingFullSync: true }, { dirtyMetadataIds: new Set(['card-1']) }, { lightDirtyIds: new Set(['card-2']) }, { destroyed: true }, { enabled: false }, { occlusionCacheEnabled: false, pendingDirtyCardSync: true }]) {
+    assert.equal(r10l3Eval(guardExpr, ctx(over)), r10l3Eval(R10L3_BASELINE_CAMERA_SYNCED_GUARD, ctx(over)), `same as baseline for ${JSON.stringify(Object.keys(over))}`);
+  }
+
+  // (2) 실행
+  const onFx = createDeskFixture({ cardCount: 8, zoom: 0.5, occlusionCache: true });
+  const offFx = createDeskFixture({ cardCount: 8, zoom: 0.5, occlusionCache: false });
+  try {
+    for (const fx of [onFx, offFx]) {
+      fx.ctrl.syncNow();
+      fx.flushRaf();
+      assert.equal(fx.ctrl.isCameraSynced(), true, 'synced after a flush');
+    }
+    onFx.ctrl.scheduleDirtyCardSync();
+    assert.equal(onFx.ctrl.isCameraSynced(), false, 'ON: pending partial dirty-card sync -> not synced');
+    onFx.flushRaf();
+    assert.equal(onFx.ctrl.isCameraSynced(), true, 'ON: synced again after the queued flush');
+
+    offFx.ctrl.scheduleDirtyCardSync();
+    assert.equal(offFx.ctrl.isCameraSynced(), true, 'OFF: unchanged from before (the flag-off path never sets this pending state itself)');
+    offFx.flushRaf();
+    assert.equal(offFx.ctrl.isCameraSynced(), true);
+  } finally {
+    onFx.destroy();
+    offFx.destroy();
+  }
+});
