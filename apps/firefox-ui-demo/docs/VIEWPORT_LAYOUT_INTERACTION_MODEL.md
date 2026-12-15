@@ -818,7 +818,7 @@ The model is aligned only if:
 - **알려진 한계**:
   - 첫 실행 브라우저 집중 화면(`.egd-initial-browser-focus`)에서는 카드 크롬 층 전체가 숨겨지고 기존 카드 제어가 우회된다.
   - 크롬리스 카드(`data-chromeless="true"` / `.egd-widget-chromeless`), 접힌 카드(`.egd-card-collapsed`), `outline`·`marker` 시맨틱 축약 카드(단, `EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID=on`일 때는 `outline` 상시·`marker` 활성/호버 시 허용), 사이드 독 카드는 크롬 층 대상에서 제외된다(다만 `#egd-canvas-layer` 직계 카드라면 뒤 카드 크롬 가려짐 계산의 가림 대상에는 포함된다).
-  - `EGDESK_CARD_CHROME_KB_RESIZE` / `egdesk.cardChromeKbResize`는 크롬 `Services.env`/`Services.prefs` 직접 읽기이며 브리지 `/v1/state` capability나 `BRIDGE_COMPOSITION`에는 광고되지 않는다.
+  - `EGDESK_CARD_CHROME_KB_RESIZE` / `egdesk.cardChromeKbResize`는 크롬 `Services.env`/`Services.prefs` 직접 읽기이며 브리지 `/v1/state` capability나 `BRIDGE_COMPOSITION`에는 광고되지 않는다. 다만 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에는 일부러 재현하지 않는 플래그로 한 번 등록돼 있다(nextround C3).
   - 카드 우클릭 컨텍스트 메뉴 판별(`eg-desk-surface.uc.js`)은 여전히 `.egd-card-header, .egd-chat-card-header` 기준이며 `.egd-card-chrome-bar`는 포함하지 않는다.
   - 집중 보기 자원 가젯의 초기 레이아웃 전 측정 크기가 `0`이면 슬롯 크기가 기본 `{ width: 120, height: 30 }`으로 폴백한다. 빠른 작업 막대도 첫 표시 측정 전에는 `212px`/`132px` 폴백 폭으로 배치하며(가림 계산은 `+160px` 보수 확장, `67452392`), 다음 프레임 실측으로 수렴한다.
 - **대표님 결정 대기 항목**:
@@ -883,7 +883,7 @@ The model is aligned only if:
 - **알려진 한계**:
   - 드래그 중 창 포커스 이탈(`window blur`) 시에는 마키 상자만 닫히고 `Esc`와 달리 이전 선택 스냅샷은 복원되지 않는다(`mousedown`에서 이미 선택이 해제됨).
   - `4px` 이하 클릭은 선택을 비우기만 하며 항목을 선택하지 않는다.
-  - `EGDESK_MARQUEE_SHAPE_FOLLOW` / `egdesk.marqueeShapeFollow`는 크롬 직접 읽기이며 브리지 `/v1/state` capability나 `BRIDGE_COMPOSITION`에는 광고되지 않는다.
+  - `EGDESK_MARQUEE_SHAPE_FOLLOW` / `egdesk.marqueeShapeFollow`는 크롬 직접 읽기이며 브리지 `/v1/state` capability나 `BRIDGE_COMPOSITION`에는 광고되지 않는다. 다만 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에는 일부러 재현하지 않는 플래그로 한 번 등록돼 있다(marqlist `2350e3a5`).
 - **대표님 결정 대기 항목**:
   - `EGDeskCanvasMarquee.sys.mjs` 및 내부 도우미 함수 임시 이름 확정 여부, `blur` 시 이전 선택 복원 여부, `EGDESK_MARQUEE_SHAPE_FOLLOW` / `egdesk.marqueeShapeFollow`(결정 추가 28 대안: 카드 드래그 시 마퀴 선택 도형 동반 이동 및 도형 동반 드래그 중 `Esc` 전체 원복 동작)의 채택·기본값·임시 이름 확정 여부.
 
@@ -959,7 +959,7 @@ The model is aligned only if:
   - 모듈: `helper/egdesk-screen-recording.mjs`, `helper-native/screen-recorder/main.swift`, `overlay/resources/EGDeskRecordingHud.sys.mjs`, `overlay/resources/EGDeskRecordingMask.sys.mjs`, `overlay/resources/EGDeskRecordingCamera.sys.mjs`, `overlay/resources/EGDeskRecordingTimelineCore.sys.mjs`, `overlay/resources/EGDeskRecordingTimeline.sys.mjs`, `overlay/resources/EGDeskRecordingTimelineParent.sys.mjs`, `overlay/resources/EGDeskRecordingTimelineChild.sys.mjs`, `helper/egdesk-recording-timeline.mjs`, `helper/codex-bridge-server.mjs`, `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-RECBUTTON`, `EGD-DESIGN-V9-RECCAM`, 모두 `임시 이름(승인 전)`).
   - 시험: `helper/egdesk-screen-recording-p6a.test.mjs`, `helper/egdesk-recording-safety.test.mjs`, `scripts/egdesk-recording-p6a.test.mjs`, `scripts/egdesk-recording-camera.test.mjs`, `scripts/egdesk-recording-camera-safety.test.mjs`, `scripts/build-screen-recorder.test.mjs`, `helper/egdesk-recording-timeline.test.mjs`, `helper/egdesk-recording-timeline-safety.test.mjs`(`tlobj3`·`tlpin` 추가분 포함), `helper/egdesk-screen-recording-closing.test.mjs`, `helper/egdesk-recording-leftover.test.mjs`, `helper/egdesk-recording-report-check.test.mjs`, `helper/egdesk-screen-recording-firstmask.test.mjs`, `scripts/egdesk-recording-bridge-lost.test.mjs`.
 - **알려진 한계**:
-  - `EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT`는 `/v1/state` `capabilities`나 `BRIDGE_COMPOSITION`으로 광고되지 않는다. 따라서 **크롬 쪽만**(`egdesk.recordingTimelineConsoleText` pref 또는 Firefox env) 켜고 브리지 `EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT=on`을 켜지 않으면 크롬이 보낸 본문이 브리지 `buildTimelineEntry` 단계에서 제거되고, 반대로 **브리지 쪽만** 켜고 크롬 쪽을 켜지 않으면 크롬(`EGDeskRecordingTimeline.sys.mjs`)이 처음부터 본문을 빼고 전송한다.
+  - `EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT`는 `/v1/state` `capabilities`나 `BRIDGE_COMPOSITION`으로 광고되지 않는다. 따라서 **크롬 쪽만**(`egdesk.recordingTimelineConsoleText` pref 또는 Firefox env) 켜고 브리지 `EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT=on`을 켜지 않으면 크롬이 보낸 본문이 브리지 `buildTimelineEntry` 단계에서 제거되고, 반대로 **브리지 쪽만** 켜고 크롬 쪽을 켜지 않으면 크롬(`EGDeskRecordingTimeline.sys.mjs`)이 처음부터 본문을 빼고 전송한다. 이 플래그도 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에는 일부러 재현하지 않는 플래그로 한 번 등록돼 있다(nextround C3).
   - `EGDESK_RECORDING_MASK_HOLD_UNTIL_FIRST=on`은 `helper-native/screen-recorder/main.swift:60`의 `60000ms` 상한에 맞춰 `MASK_HOLD_MAX_MS = 60000`으로 제한되므로, 60초를 넘는 녹화에서 60초 동안 첫 마스크가 끝내 도착하지 않으면 60초 이후에는 가림이 풀린다.
   - `EGDESK_RECORDING_REPORT_CHECK=on`은 macOS `lsof`/`ps` 전용이며(Windows에서는 모두 거부), 실사용 런처에서 Firefox가 소켓을 자식 프로세스에 두면 pid 불일치로 보고가 거부될 수 있다.
   - 크롬 측 타임라인은 브리지 세션 미오픈(`409`) 또는 통신 오류 시 메모리에 최대 `400`건 / `10초`(`PENDING_MAX_ENTRIES`, `PENDING_MAX_AGE_MS`)만 대기한 뒤 버리며, 로컬 파일 폴백 저장은 하지 않는다.
