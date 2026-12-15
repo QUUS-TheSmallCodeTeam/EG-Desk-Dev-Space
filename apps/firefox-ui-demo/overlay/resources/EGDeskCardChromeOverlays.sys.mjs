@@ -573,6 +573,37 @@ export function resolveQuickbarOcclusionWidth(measuredBarW, {
   return baseW + Math.max(0, parseNum(unmeasuredPad, CARD_CHROME_QUICKBAR_UNMEASURED_OCCLUSION_PAD_PX));
 }
 
+// 순수 산술로 앞 카드의 실제 렌더 크롬 바 사각형을 계산한다(추가 레이아웃 읽기 0).
+// - 일반 좁은 카드(< 120px, barH=32, barMinW=32, 2차 바 미표시): width:auto; min-width:32px; margin-bottom:2px 손잡이 알약.
+// - 저배율 6px 띠(N3OPT-D rail: barH=6, barMinW=28): 가운데 정렬, 폭 max(28, min(48, cardW * 0.56)).
+// - 그 외(일반 >= 120px, 저배율 콤팩트 min-width:104px, 2차 바 표시): left=r.left, width=max(cardW, barMinW).
+function resolveFrontChromeBarRect(r, barH, barMinW, clampedBounds) {
+  let barLeft = r.left;
+  let barW = Math.max(r.width, barMinW);
+  let barTop = clampedBounds ? clampedBounds.top : (r.top - barH);
+  let barBottom = clampedBounds ? clampedBounds.bottom : r.top;
+  if (barH === CARD_CHROME_BAR_HEIGHT_PX
+    && barMinW === CARD_CHROME_BAR_HEIGHT_PX
+    && r.width < CARD_CHROME_QUICKBAR_NARROW_WIDTH_PX) {
+    barW = CARD_CHROME_BAR_HEIGHT_PX;
+    if (!clampedBounds) {
+      barTop = r.top - barH - 2;
+      barBottom = r.top - 2;
+    }
+  } else if (barH === 6 && barMinW === 28) {
+    barW = Math.max(28, Math.min(48, r.width * 0.56));
+    barLeft = r.left + (r.width - barW) / 2;
+  }
+  return {
+    left: barLeft,
+    top: barTop,
+    width: barW,
+    height: barBottom - barTop,
+    right: barLeft + barW,
+    bottom: barBottom,
+  };
+}
+
 // 임시 이름 (Lane P1FE): 주입된 P1F-d computeChromeOcclusion 을 재사용해 오버레이 요소(선택 링·빠른 작업 막대·스크롤 레일 자리)의 가림 구멍과 clip-path 를 계산한다.
 // computeOcclusion 이 없으면(단독 실행 등) 잘라 내기를 생략하고 빈 결과를 반환한다.
 // origin 을 생략하면 elementRect 왼쪽 위(요소 자체 좌표), #egd-card-chrome-rail-slot 처럼 뷰포트 전체 자리면 { left: 0, top: 0 } 을 넘긴다.
@@ -1197,6 +1228,7 @@ export function createCardChromeOverlaysController({
             const pBarHas = prevOverlayOccCache.barHas;
             const pBarH = prevOverlayOccCache.barH;
             const pBarW = prevOverlayOccCache.barW;
+            const pBarLeftRel = prevOverlayOccCache.barLeftRel;
             const pBarTopRel = prevOverlayOccCache.barTopRel;
             for (let i = 0; i < baseOccluders.length; i += 1) {
               const rec = baseOccluders[i];
@@ -1212,13 +1244,15 @@ export function createCardChromeOverlaysController({
               const activeBar = hasBar && barH > 0 ? 1 : 0;
               if (pBarHas[i] !== activeBar) { barOk = false; break; }
               if (activeBar) {
-                const barW = Math.max(r.width, barMinWidthForCard(c, barH));
                 const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
                   ? sharedChromeBarClampedBounds.get(c.id) || null
                   : null;
-                const barTopRel = clampedBounds ? (clampedBounds.top - r.top) : -barH;
-                if (pBarH[i] !== barH
-                  || Math.abs(pBarW[i] - barW) > OVERLAY_OCCLUSION_PURE_PAN_EPS
+                const barRect = resolveFrontChromeBarRect(r, barH, barMinWidthForCard(c, barH), clampedBounds);
+                const barLeftRel = barRect.left - r.left;
+                const barTopRel = barRect.top - r.top;
+                if (pBarH[i] !== barRect.height
+                  || Math.abs(pBarW[i] - barRect.width) > OVERLAY_OCCLUSION_PURE_PAN_EPS
+                  || Math.abs(pBarLeftRel[i] - barLeftRel) > OVERLAY_OCCLUSION_PURE_PAN_EPS
                   || Math.abs(pBarTopRel[i] - barTopRel) > OVERLAY_OCCLUSION_PURE_PAN_EPS) {
                   barOk = false;
                   break;
@@ -1234,6 +1268,7 @@ export function createCardChromeOverlaysController({
           const barHas = new Uint8Array(baseCount);
           const barH = new Float64Array(baseCount);
           const barW = new Float64Array(baseCount);
+          const barLeftRel = new Float64Array(baseCount);
           const barTopRel = new Float64Array(baseCount);
           const baseCards = hasCoordinatedEpoch ? null : new Array(baseCount);
           const baseZs = hasCoordinatedEpoch ? null : new Array(baseCount);
@@ -1260,13 +1295,15 @@ export function createCardChromeOverlaysController({
             );
             const bh = hasBar ? barHeightForCard(c) : 0;
             if (hasBar && bh > 0) {
-              barHas[i] = 1;
-              barH[i] = bh;
-              barW[i] = Math.max(r.width, barMinWidthForCard(c, bh));
               const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
                 ? sharedChromeBarClampedBounds.get(c.id) || null
                 : null;
-              barTopRel[i] = clampedBounds ? (clampedBounds.top - r.top) : -bh;
+              const barRect = resolveFrontChromeBarRect(r, bh, barMinWidthForCard(c, bh), clampedBounds);
+              barHas[i] = 1;
+              barH[i] = barRect.height;
+              barW[i] = barRect.width;
+              barLeftRel[i] = barRect.left - r.left;
+              barTopRel[i] = barRect.top - r.top;
             }
           }
           totalDx = hasCoordinatedEpoch ? parseNum(shared.occEpochPanDx, 0) : 0;
@@ -1287,6 +1324,7 @@ export function createCardChromeOverlaysController({
             barHas,
             barH,
             barW,
+            barLeftRel,
             barTopRel,
             baseCards,
             baseZs,
@@ -1315,25 +1353,16 @@ export function createCardChromeOverlaysController({
               && c.dataset?.sideDockPinned !== 'true') {
               const r = rec.screenRect;
               const barH = barHeightForCard(c);
-              const barW = Math.max(r.width, barMinWidthForCard(c, barH));
               if (barH > 0) {
                 const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
                   ? sharedChromeBarClampedBounds.get(c.id) || null
                   : null;
-                const barTop = clampedBounds ? clampedBounds.top : (r.top - barH);
-                const barBottom = clampedBounds ? clampedBounds.bottom : r.top;
+                const barRect = resolveFrontChromeBarRect(r, barH, barMinWidthForCard(c, barH), clampedBounds);
                 overlayOccluders.push({
                   card: c,
                   z: rec.z,
                   order: rec.order,
-                  screenRect: {
-                    left: r.left,
-                    top: barTop,
-                    width: barW,
-                    height: barH,
-                    right: r.left + barW,
-                    bottom: barBottom,
-                  },
+                  screenRect: barRect,
                 });
               }
             }

@@ -3530,6 +3530,17 @@ export function createCardChromeLayerController({
     // (1) 직전 프레임과 입력(직계 카드 순서·쌓임·숨김·그려짐·사각형)이 같으면 영향받지 않는 카드의 결과 재사용,
     // (2) 재계산 대상보다 아래이거나 대상 영역 합집합 밖인 가림 카드는 미리 제외, (3) 정렬 사본을 위에서부터 훑다 대상 아래에서 멈춤.
     const occOutset = CARD_CHROME_OCCLUSION_OUTSET_PX;
+    // 임시 이름 (Lane M5): 2분할 집중 보기(FOCUS_SPLIT_DIVIDER_PX=8px) 두 칸은 크기 조절 손잡이 없이 나란히 놓이므로
+    // 바깥 여유를 초점 테두리(4px)까지만 잡아 8px 구분선 너머 이웃 칸이 가림 구멍을 만들지 않게 한다(일반 데스크는 기존 16px 불변).
+    const splitSecondaryCardId = (fullscreenState?.mode === 'focus' && fullscreenCardId && fullscreenState?.split?.cardId)
+      ? fullscreenState.split.cardId
+      : null;
+    const splitOccKey = splitSecondaryCardId ? `${fullscreenCardId}|${splitSecondaryCardId}` : '';
+    const occOutsetForMeasured = (m) => (
+      splitSecondaryCardId && (m.card.id === fullscreenCardId || m.card.id === splitSecondaryCardId)
+        ? Math.min(occOutset, 4)
+        : occOutset
+    );
     const emptyOcc = { clipPath: '', occluded: false };
     const visibleLayerMeasured = [];
     for (let i = 0; i < measured.length; i += 1) {
@@ -3550,7 +3561,7 @@ export function createCardChromeLayerController({
       ? `${state?.boards?.activeProjectionId || ''}|${state?.boardSelectionRevision || 0}|${state?.activeBoardId || state?.boardId || ''}`
       : '';
     const currentFullscreenKey = occlusionCacheEnabled
-      ? `${fullscreenCardId || ''}|${fullscreenState?.mode || ''}|${fullscreenState?.split ? '1' : '0'}|${fullscreenState?.secondaryCardId || ''}`
+      ? `${fullscreenCardId || ''}|${fullscreenState?.mode || ''}|${fullscreenState?.split ? '1' : '0'}|${fullscreenState?.split?.cardId || fullscreenState?.secondaryCardId || ''}`
       : '';
     const currentLookOn = occlusionCacheEnabled ? lookOn() : true;
     // 임시 이름 (Lane R10L3 (가)): resize 없이 장치 픽셀 비율만 바뀌면(같은 CSS 크기의 1x/2x 모니터 이동) 가림 캐시를 버린다. 꺼짐 경로는 읽지 않는다.
@@ -3572,9 +3583,10 @@ export function createCardChromeLayerController({
         && prevOcc.dpr === currentDpr // 임시 이름 (Lane R10L3 (가))
       )),
     );
-    let sameDirectOrder = sameTopologyBase;
-    let sameStackHiddenPainted = sameTopologyBase;
-    if (sameTopologyBase) {
+    const sameSplitOcc = Boolean(prevOcc && prevOcc.splitOccKey === splitOccKey);
+    let sameDirectOrder = sameTopologyBase && sameSplitOcc;
+    let sameStackHiddenPainted = sameTopologyBase && sameSplitOcc;
+    if (sameTopologyBase && sameSplitOcc) {
       for (let order = 0; order < directCount; order += 1) {
         if (prevOcc.directCards[order] !== directCards[order]) {
           sameDirectOrder = false;
@@ -3770,12 +3782,13 @@ export function createCardChromeLayerController({
               if (st.z > maxChangedZ || (st.z === maxChangedZ && st.order > maxChangedOrder)) {
                 reuse = true;
               } else {
+                const mOutset = occOutsetForMeasured(m);
                 const occBarH = Math.max(0, parseNum(m.effectiveBarHeight, CARD_CHROME_BAR_HEIGHT_PX)); // 임시 이름 (Lane PERFOCC3): N3OPT-D 바 높이와 같은 영역
                 const occBarMinW = Number.isFinite(m.effectiveBarMinWidth) && m.effectiveBarMinWidth >= 0 ? m.effectiveBarMinWidth : occBarH;
-                const regL = r.left - occOutset;
-                const regT = m.barTopOffset !== null ? (r.top + m.barTopOffset) : (r.top - (occBarH + occOutset));
-                const regR = r.left + (Math.max(r.width, occBarMinW) + occOutset);
-                const regB = r.top + (Math.max(r.height, m.barTopOffset !== null ? (m.barTopOffset + occBarH) : r.height) + occOutset);
+                const regL = r.left - mOutset;
+                const regT = m.barTopOffset !== null ? (r.top + m.barTopOffset) : (r.top - (occBarH + mOutset));
+                const regR = r.left + (Math.max(r.width, occBarMinW) + mOutset);
+                const regB = r.top + (Math.max(r.height, m.barTopOffset !== null ? (m.barTopOffset + occBarH) : r.height) + mOutset);
                 reuse = chgMaxR <= regL || chgMinL >= regR || chgMaxB <= regT || chgMinT >= regB;
               }
             }
@@ -3800,6 +3813,7 @@ export function createCardChromeLayerController({
         let needMaxB = -Infinity;
         for (let i = 0; i < needCompute.length; i += 1) {
           const m = needCompute[i];
+          const mOutset = occOutsetForMeasured(m);
           const st = stackByCard.get(m.card);
           if (st.z < minZ || (st.z === minZ && st.order < minOrder)) {
             minZ = st.z;
@@ -3808,10 +3822,10 @@ export function createCardChromeLayerController({
           const r = m.screenRect;
           const occBarH = Math.max(0, parseNum(m.effectiveBarHeight, CARD_CHROME_BAR_HEIGHT_PX)); // 임시 이름 (Lane PERFOCC3)
           const occBarMinW = Number.isFinite(m.effectiveBarMinWidth) && m.effectiveBarMinWidth >= 0 ? m.effectiveBarMinWidth : occBarH;
-          const regL = r.left - occOutset;
-          const regT = m.barTopOffset !== null ? (r.top + m.barTopOffset) : (r.top - (occBarH + occOutset));
-          const regR = r.left + (Math.max(r.width, occBarMinW) + occOutset);
-          const regB = r.top + (Math.max(r.height, m.barTopOffset !== null ? (m.barTopOffset + occBarH) : r.height) + occOutset);
+          const regL = r.left - mOutset;
+          const regT = m.barTopOffset !== null ? (r.top + m.barTopOffset) : (r.top - (occBarH + mOutset));
+          const regR = r.left + (Math.max(r.width, occBarMinW) + mOutset);
+          const regB = r.top + (Math.max(r.height, m.barTopOffset !== null ? (m.barTopOffset + occBarH) : r.height) + mOutset);
           if (regL < needMinL) needMinL = regL;
           if (regT < needMinT) needMinT = regT;
           if (regR > needMaxR) needMaxR = regR;
@@ -3831,6 +3845,7 @@ export function createCardChromeLayerController({
         if (candOccluders.length > 1) candOccluders.sort((a, b) => (a.z - b.z) || (a.order - b.order));
         for (let i = 0; i < needCompute.length; i += 1) {
           const m = needCompute[i];
+          const mOutset = occOutsetForMeasured(m);
           const st = stackByCard.get(m.card);
           let occ = emptyOcc;
           if (candOccluders.length > 0) {
@@ -3839,7 +3854,7 @@ export function createCardChromeLayerController({
               : (typeof globalThis.performance?.now === 'function' ? () => globalThis.performance.now() : null);
             const t0 = readNow ? readNow() : 0;
             occCacheStats.layerComputeCalls += 1;
-            occ = computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, barHeight: m.effectiveBarHeight, barMinWidth: m.effectiveBarMinWidth, barTopOffset: m.barTopOffset });
+            occ = computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, outset: mOutset, barHeight: m.effectiveBarHeight, barMinWidth: m.effectiveBarMinWidth, barTopOffset: m.barTopOffset });
             if (readNow) occCacheStats.layerComputeMs += (readNow() - t0);
           }
           m.occlusion = occ;
@@ -3876,6 +3891,7 @@ export function createCardChromeLayerController({
       vpH: viewportHeight,
       boardKey: currentBoardKey,
       fullscreenKey: currentFullscreenKey,
+      splitOccKey,
       lookOn: currentLookOn,
       dpr: currentDpr, // 임시 이름 (Lane R10L3 (가))
       directCards,
