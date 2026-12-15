@@ -40316,21 +40316,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-N3OPTD-END */
 
-/* EGD-DESIGN-V9-ACTIVEBAR-BEGIN */
-/* 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나), EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD / data-egd-active-bar-head="1", 기본 꺼짐):
-   플래그가 켜지면 크롬 층의 활성 카드 바 배경에 기존 활성 카드 머리 그라데이션(--egdv-b-head-top-active → --egdv-b-head-base,
-   크롬 층은 카드 밖이라 미정의 시 기존 루트 활성 머리 토큰 --egdv-header-tint → --egd-surface-elevated 로 귀결)을 재사용한다.
-   새 색·새 토큰 없음. 선택(selected) 테두리 구분과 가려진 뒤 바 처리, 룩 꺼짐 동작은 그대로 유지. */
-:root.egd-design-virtual[data-egd-active-bar-head="1"] .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
-  background: linear-gradient(180deg, var(--egdv-b-head-top-active, var(--egdv-header-tint)), var(--egdv-b-head-base, var(--egd-surface-elevated)));
-}
-@media (prefers-contrast: more), (forced-colors: active) {
-  :root.egd-design-virtual[data-egd-active-bar-head="1"] .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
-    background: var(--egd-surface-elevated);
-  }
-}
-/* EGD-DESIGN-V9-ACTIVEBAR-END */
-
 /* EGD-DESIGN-V9-RAILRESIZE-BEGIN */
 /* 임시 이름: EGD-DESIGN-V9-RAILRESIZE (Lane RAILRESIZE, IE2E 7장 D4).
    활성 카드 동쪽 크기 조절 손잡이(8px, .egd-card-chrome-resize-e)의 오른쪽 6px 를 덮던
@@ -40656,5 +40641,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: var(--egd-primary);
 }
 /* EGD-DESIGN-V9-TOPCLAMP-END */
+
+/* EGD-DESIGN-V9-ACTIVEBAR-BEGIN */
+/* 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나), EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD / data-egd-active-bar-head="1", 기본 꺼짐):
+   플래그가 켜지면 크롬 층의 활성 카드 바 배경에 기존 활성 카드 머리 그라데이션(--egdv-b-head-top-active → --egdv-b-head-base,
+   크롬 층은 카드 밖이라 미정의 시 기존 루트 활성 머리 토큰 --egdv-header-tint → --egd-surface-elevated 로 귀결)을 재사용한다.
+   새 색·새 토큰 없음. 선택(selected) 테두리 구분과 가려진 뒤 바 처리, 룩 꺼짐 동작은 그대로 유지. */
+:root.egd-design-virtual[data-egd-active-bar-head="1"] .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
+  background: linear-gradient(180deg, var(--egdv-b-head-top-active, var(--egdv-header-tint)), var(--egdv-b-head-base, var(--egd-surface-elevated)));
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual[data-egd-active-bar-head="1"] .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar {
+    background: var(--egd-surface-elevated);
+  }
+}
+/* EGD-DESIGN-V9-ACTIVEBAR-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
