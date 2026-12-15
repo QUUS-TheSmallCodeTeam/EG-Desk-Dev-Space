@@ -23346,7 +23346,36 @@
       }
 
       // 3. Keep Board group name labels clear of all landmark tiles, markers, clusters, and chrome rails
-      const labelObstacles = [...resolvedOutlines, ...resolvedMarkers, ...allChromeRects];
+      const detailChromeObstacles = [];
+      const rootEl = document?.documentElement;
+      const chromeLayerOn = Boolean(rootEl && (rootEl.getAttribute?.('data-egd-card-chrome-layer') === '1' || rootEl.dataset?.egdCardChromeLayer === '1'));
+      if (chromeLayerOn && state?.focusViewQuietChrome?.isOn?.() !== true) {
+        const hybridOn = rootEl.getAttribute?.('data-egd-n3opt-d') === '1';
+        const hybridThreshold = Number(state?.cardChromeLayer?.getLowZoomGripHybridThreshold?.()) || 0.405;
+        for (const entry of (entries?.values?.() || [])) {
+          const card = entry?.card;
+          const r = entry?.rect;
+          if (!card || !r || !entry.inView || card.hidden || card.dataset?.closeState || card.isConnected === false) continue;
+          const cl = card.classList;
+          if (!cl?.contains?.('egd-canvas-card') || cl.contains('egd-card-collapsed') || cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') continue;
+          if (card.dataset?.chromeless === 'true' || cl.contains('egd-widget-chromeless')) continue;
+          if (cl.contains('egd-card-fullscreen') || (state?.cardFullscreen?.cardId && card.id === state.cardFullscreen.cardId)) continue;
+          const sem = String(entry.level || card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
+          const interactive = Boolean(cl.contains('egd-entity-active') || cl.contains('egd-entity-selected') || (card.id && state?.activeEntityId === card.id));
+          if (sem === 'marker' && !(hybridOn && interactive)) continue;
+          if (sem === 'outline' && !hybridOn) continue;
+          if (!card.querySelector?.('.egd-chat-card-header, .egd-card-header') && !cl.contains('egd-board-missing')) continue;
+          let barH = 32, barX = r.x, barY = r.y - 32, barW = r.width;
+          if (hybridOn && zoom <= hybridThreshold) {
+            if (interactive) { barH = 24; barW = Math.max(r.width, 104); barY = r.y - barH; }
+            else { barH = 6; barW = Math.max(28, Math.min(48, r.width * 0.56)); barX = r.x + (r.width - barW) / 2; barY = r.y - barH; }
+          } else if (r.width < 120) {
+            barW = 32; barY = r.y - 34;
+          }
+          detailChromeObstacles.push({ id: `${card.id || 'card'}:chrome-bar`, x: barX, y: barY, width: barW, height: barH });
+        }
+      }
+      const labelObstacles = [...resolvedOutlines, ...resolvedMarkers, ...detailChromeObstacles, ...allChromeRects];
       const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
       const seenHeads = new Set();
       const labelTargets = [];
@@ -29071,6 +29100,44 @@
     }
     return null;
   }
+  function focusViewQuietChromeCardChromeBarRect(card, box, level, zoom) {
+    if (!card || !box || !(box.width > 0 && box.height > 0)) return null;
+    const root = document?.documentElement;
+    if (!root || (root.getAttribute?.('data-egd-card-chrome-layer') !== '1' && root.dataset?.egdCardChromeLayer !== '1')) return null;
+    const cl = card.classList;
+    if (!cl?.contains?.('egd-canvas-card') || card.hidden || card.dataset?.closeState || card.isConnected === false) return null;
+    if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return null;
+    if (cl.contains('egd-card-collapsed')) return null;
+    if (card.dataset?.chromeless === 'true' || cl.contains('egd-widget-chromeless')) return null;
+    if (cl.contains('egd-card-fullscreen') || (state?.cardFullscreen?.cardId && card.id === state.cardFullscreen.cardId)) return null;
+    const sem = String(level || card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
+    const hybridOn = root.getAttribute?.('data-egd-n3opt-d') === '1';
+    const interactive = Boolean(cl.contains('egd-entity-active') || cl.contains('egd-entity-selected') || (card.id && state?.activeEntityId === card.id));
+    if (sem === 'marker' && !(hybridOn && interactive)) return null;
+    if (sem === 'outline' && !hybridOn) return null;
+    if (!card.querySelector?.('.egd-chat-card-header, .egd-card-header') && !cl.contains('egd-board-missing')) return null;
+    const hybridThreshold = Number(state?.cardChromeLayer?.getLowZoomGripHybridThreshold?.()) || 0.405;
+    let barH = 32;
+    let barX = box.x;
+    let barY = box.y - barH;
+    let barW = box.width;
+    if (hybridOn && zoom <= hybridThreshold) {
+      if (interactive) {
+        barH = 24;
+        barW = Math.max(box.width, 104);
+        barY = box.y - barH;
+      } else {
+        barH = 6;
+        barW = Math.max(28, Math.min(48, box.width * 0.56));
+        barX = box.x + (box.width - barW) / 2;
+        barY = box.y - barH;
+      }
+    } else if (box.width < 120) {
+      barW = 32;
+      barY = box.y - barH - 2;
+    }
+    return { id: `${box.id || card.id || 'card'}:chrome-bar`, x: barX, y: barY, width: barW, height: barH };
+  }
   function focusViewQuietChromeResolveBoardLabels({ entries, clusterButtons, layer, zoom } = {}) {
     if (!focusViewQuietChromeOn() || !(zoom > 0)) {
       focusViewQuietChromeResetAllBoardLabels();
@@ -29087,7 +29154,11 @@
       for (const entry of (entries?.values?.() || [])) {
         if (entry?.card) seenCards.add(entry.card);
         const box = focusViewQuietChromeEntryScreenRect(entry, zoom);
-        if (box) obstacles.push(box);
+        if (box) {
+          obstacles.push(box);
+          const barBox = focusViewQuietChromeCardChromeBarRect(entry?.card, box, entry?.level, zoom);
+          if (barBox) obstacles.push(barBox);
+        }
       }
       for (const card of Array.from(layer?.querySelectorAll?.('.egd-canvas-card') || [])) {
         if (!card || seenCards.has(card) || card.hidden || card.dataset?.closeState || card.isConnected === false) continue;
@@ -29095,7 +29166,10 @@
         seenCards.add(card);
         const r = card.getBoundingClientRect?.();
         if (r && r.width > 0 && r.height > 0) {
-          obstacles.push({ id: card.id || 'card', x: r.left, y: r.top, width: r.width, height: r.height });
+          const box = { id: card.id || 'card', x: r.left, y: r.top, width: r.width, height: r.height };
+          obstacles.push(box);
+          const barBox = focusViewQuietChromeCardChromeBarRect(card, box, '', zoom);
+          if (barBox) obstacles.push(barBox);
         }
       }
       for (const button of (clusterButtons?.values?.() || [])) {
@@ -57908,6 +57982,7 @@
           focusCard: (card, opts) => focusCanvasCard(card, opts),
           revealCard: (card) => (typeof revealOpenCanvasCard === 'function' ? revealOpenCanvasCard(card) : null), // 임시 이름 (Lane FOCUSTAB)
           toggleFullscreen: (card) => toggleCardFullscreen(card),
+          closeCard: (card) => (typeof closeCanvasCard === 'function' ? closeCanvasCard(card) : null),
           startPanDrag: (ev) => state.startCanvasPanDrag?.(ev),
           markAgendaDirty: (reason, card) => markAgendaDirty(reason, card),
           onGeometryMutated: () => {
