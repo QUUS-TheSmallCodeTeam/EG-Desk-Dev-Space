@@ -1270,6 +1270,10 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
           apply();
         };
         const prefersReducedMotion = () => focusReducedMotionNow();
+        // T1 load stabilization: anchor FocusStage's 220ms glide clock to the first painted rAF
+        // via ensureFocusStageAnimator()'s existing startOnFirstFrame hook so heavy CPU contention
+        // before the first rAF cannot collapse the enter/exit glide into a single settle frame.
+        const focusClockOnFirstFrameOn = () => true;
         ${realSurfaceCode.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')}
         state.setCanvasViewportTarget = setCanvasViewportTarget;
         return { apply, cameraFocusZoomOn, enterCardFocusView, enterCardFullscreen, exitCardFullscreen, syncCardFullscreenLayout, getAnimator: () => focusStageAnimator };
@@ -1377,13 +1381,14 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
       return res;
     };
 
-    const waitTransitionDone = async (maxMs = 1500) => {
+    const waitTransitionDone = async (maxMs = 4000) => {
       const deadline = performance.now() + maxMs;
       while (performance.now() < deadline) {
         if (!document.documentElement.classList.contains(FocusStage.FOCUS_TRANSITION_CLASS)) break;
         await new Promise((r) => requestAnimationFrame(r));
       }
       await waitNextTask();
+      return !document.documentElement.classList.contains(FocusStage.FOCUS_TRANSITION_CLASS);
     };
 
     const realFocusEnter = [];
@@ -1400,13 +1405,13 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
       hasCardFullscreenClass: chatCard.classList.contains('egd-card-fullscreen'),
       railVisibleInFocus: rail.element.dataset.visible === '1' && !rail.element.hidden,
     };
-    await waitTransitionDone();
+    const enterSettled = await waitTransitionDone();
     activeFocusLog = null;
 
     const realFocusExit = [];
     activeFocusLog = realFocusExit;
     const exitOk = surfaceApi.exitCardFullscreen(chatCard);
-    await waitTransitionDone();
+    const exitSettled = await waitTransitionDone();
     activeFocusLog = null;
     const focusStateAfterExit = {
       exitOk,
@@ -1418,7 +1423,7 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
     rail.dispose();
     overlays.destroy();
     chromeLayer.destroy();
-    return { realApplyPan, realApplyZoom, realFocusEnter, realFocusExit, focusStateInFocus, focusStateAfterExit };
+    return { realApplyPan, realApplyZoom, realFocusEnter, realFocusExit, focusStateInFocus, focusStateAfterExit, enterSettled, exitSettled };
   })()`);
 
   const assertOrderOnAll = (samples, label) => {
@@ -1461,18 +1466,28 @@ test('3. Headless Gecko proof: 0px lag for chrome bar, selection ring, quickbar,
   assert.equal(realResult.focusStateInFocus.hasFocusActive, true);
   assert.equal(realResult.focusStateInFocus.hasCardFullscreenClass, true);
   assert.equal(realResult.focusStateInFocus.railVisibleInFocus, false, 'real enterCardFullscreen hid scroll rail in Gecko');
+  assert.equal(realResult.enterSettled, true, 'realFocusEnter transition settled within waitTransitionDone(4000)');
   assert.ok(realResult.realFocusEnter.length >= 2, `realFocusEnter captured >=2 animated frames through real apply() (got ${realResult.realFocusEnter.length})`);
+  assert.ok(
+    Math.abs(realResult.realFocusEnter[realResult.realFocusEnter.length - 1].zoom - realResult.realFocusEnter[0].zoom) > 0.1,
+    `realFocusEnter spanned distinct camera zooms (${realResult.realFocusEnter[0].zoom} -> ${realResult.realFocusEnter[realResult.realFocusEnter.length - 1].zoom})`,
+  );
   assertOrderOnAll(realResult.realFocusEnter, 'realFocusEnter');
   assertMetricMax(realResult.realFocusEnter, 'barBottomErr', 0.15, 'realFocusEnter');
   assertMetricMax(realResult.realFocusEnter, 'barLeftErr', 0.15, 'realFocusEnter');
   assertMetricMax(realResult.realFocusEnter, 'barWidthErr', 0.15, 'realFocusEnter');
   assert.equal(maxOf(realResult.realFocusEnter, 'ringErr'), null, 'realFocusEnter: ChromeOverlays suppresses selection ring while card is in focus');
 
+  assert.equal(realResult.exitSettled, true, 'realFocusExit transition settled within waitTransitionDone(4000)');
   assert.equal(realResult.focusStateAfterExit.exitOk, true, 'real exitCardFullscreen succeeded in Gecko');
   assert.equal(realResult.focusStateAfterExit.cardFullscreen, null);
   assert.equal(realResult.focusStateAfterExit.hasFocusActive, false);
   assert.equal(realResult.focusStateAfterExit.hasCardFullscreenClass, false);
   assert.ok(realResult.realFocusExit.length >= 2, `realFocusExit captured >=2 animated frames through real apply() (got ${realResult.realFocusExit.length})`);
+  assert.ok(
+    Math.abs(realResult.realFocusExit[realResult.realFocusExit.length - 1].zoom - realResult.realFocusExit[0].zoom) > 0.1,
+    `realFocusExit spanned distinct camera zooms (${realResult.realFocusExit[0].zoom} -> ${realResult.realFocusExit[realResult.realFocusExit.length - 1].zoom})`,
+  );
   assertOrderOnAll(realResult.realFocusExit, 'realFocusExit');
   assertMetricMax(realResult.realFocusExit, 'barBottomErr', 0.15, 'realFocusExit');
   assertMetricMax(realResult.realFocusExit, 'barLeftErr', 0.15, 'realFocusExit');
