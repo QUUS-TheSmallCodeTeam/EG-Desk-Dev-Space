@@ -226,7 +226,17 @@ export function openWorkingStore({ graph = null, dbFile = null, seed = null, see
 
 // ---- graph change record (replay) ------------------------------------------------------------------------------------------------------------
 const COLLECTION_KEYS = { nodes: 'id', snapshots: 'snapshotId', occurrences: 'refId', edges: 'id', referenceEdges: 'id' }
-const clip = (text, n = 80) => { const s = String(text ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s }
+const clip = (text, n = 80) => {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (s.length <= n) return s
+  let end = Math.max(1, n - 1)
+  if (end > 0 && end < s.length) {
+    const prev = s.charCodeAt(end - 1)
+    const next = s.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return `${s.slice(0, end)}…`
+}
 /** before/after graphs → what changed: per collection added/removed/changed ids, snapshot time slices, the new log rows. Compact; the graphs themselves are not stored. */
 export function graphChange(before, after) {
   const out = { counts: {}, added: {}, removed: {}, changed: {}, snapshots: [], log: [] }

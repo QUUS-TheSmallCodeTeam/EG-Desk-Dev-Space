@@ -5,7 +5,18 @@ export const ontologyWindowLogEnabled = value => value === 'on'
 export const SNIPPET_MAX = 40
 export const ROOM_MAX = 40
 
-const oneLine = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '')
+const oneLine = (value, max) => {
+  if (typeof value !== 'string') return ''
+  const clean = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (clean.length <= max) return clean
+  let end = max
+  if (end > 0 && end < clean.length) {
+    const prev = clean.charCodeAt(end - 1)
+    const next = clean.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return clean.slice(0, end)
+}
 
 /** What the confirmation path adds to the change record's provenance for the screen: the room's name and a short piece of the message (each at most 40 characters). */
 export function windowLogProvenance(options) {

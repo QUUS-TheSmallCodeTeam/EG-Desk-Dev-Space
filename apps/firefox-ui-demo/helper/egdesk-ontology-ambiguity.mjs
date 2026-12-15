@@ -3,6 +3,8 @@
 // same subject, or multiple distinct boundaries for the same term_sense). It never applies keyword rules and never decides
 // whether the person's message is ambiguous: it only reports the structural candidates so the answering model can judge.
 
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+
 export const AMBIGUITY_HINT_RULE = [
   'Ontology ambiguity note (structural candidates only; judge from the person’s message):',
   'The ontology targets below each have multiple distinct snapshot, occurrence, or sense candidates.',
@@ -23,7 +25,14 @@ const ONTOLOGY_SLICES = Object.freeze({ past: 'past', present: 'present', future
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const oneLine = (value, max) => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  if (text.length <= max) return text
+  let end = Math.max(1, max - 1)
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1)
+    const next = text.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return `${text.slice(0, end)}…`
 }
 const normTerm = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
 
@@ -52,12 +61,20 @@ export function ontologyAmbiguityView(graph) {
   const byCandidateId = new Map()
   if (!record(graph)) return { byCandidateId }
 
-  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && typeof node.id === 'string')
+  const blockedIds = new Set()
+  for (const list of [graph.prohibitions, graph.tombstones, graph.doNotRemember, graph.forbidRules]) {
+    if (!Array.isArray(list)) continue
+    for (const r of list) {
+      const id = typeof r === 'string' ? r.trim() : (record(r) ? (r.factId ?? r.nodeId ?? r.targetId ?? r.snapshotId ?? r.refId ?? r.id) : null)
+      if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
+    }
+  }
+  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && typeof node.id === 'string' && !isProhibitedRecord(node) && !blockedIds.has(node.id) && !blockedIds.has(node.subjectId) && !blockedIds.has(node.about))
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const nodeLabel = new Map(nodes.map(node => [node.id, oneLine(node.label || node.id, 80)]))
 
   const snapshots = (Array.isArray(graph.snapshots) ? graph.snapshots : []).filter(
-    s => record(s) && typeof s.snapshotId === 'string' && typeof s.subjectId === 'string',
+    s => record(s) && typeof s.snapshotId === 'string' && typeof s.subjectId === 'string' && !isProhibitedRecord(s) && !blockedIds.has(s.snapshotId) && !blockedIds.has(s.id) && !blockedIds.has(s.subjectId),
   )
   const snapshotById = new Map(snapshots.map(s => [s.snapshotId, s]))
 
@@ -65,7 +82,7 @@ export function ontologyAmbiguityView(graph) {
   const rawOccurrences = Array.isArray(graph.occurrences) && graph.occurrences.length
     ? graph.occurrences
     : snapshots.flatMap(s => (Array.isArray(s.occurrences) ? s.occurrences.map(o => ({ ...o, snapshotId: s.snapshotId, subjectId: s.subjectId, timeSlice: s.timeSlice, status: s.status })) : []))
-  const occurrences = rawOccurrences.filter(o => record(o) && typeof o.refId === 'string' && typeof o.conceptId === 'string' && typeof o.snapshotId === 'string' && snapshotById.has(o.snapshotId))
+  const occurrences = rawOccurrences.filter(o => record(o) && !isProhibitedRecord(o) && typeof o.refId === 'string' && typeof o.conceptId === 'string' && typeof o.snapshotId === 'string' && snapshotById.has(o.snapshotId) && !blockedIds.has(o.refId) && !blockedIds.has(o.conceptId) && !blockedIds.has(o.subjectId))
   const occByRef = new Map(occurrences.map(o => [o.refId, o]))
 
   // Group snapshots by subjectId and compute per-snapshot distinctive concepts and shared concepts.
@@ -170,10 +187,10 @@ export function ontologyAmbiguityView(graph) {
     byCandidateId.set(`ontology:${conceptId}`, entry)
   }
 
-  // Group active term_sense nodes by normalized term: >= 2 distinct boundaries is a structural sense ambiguity.
+  // Group active term_sense / Dream ConceptSense nodes by normalized term: >= 2 distinct boundaries is a structural sense ambiguity.
   const sensesByTerm = new Map()
   for (const node of nodes) {
-    if (node.type !== 'term_sense' || node.supersededBy || typeof node.term !== 'string' || typeof node.boundary !== 'string') continue
+    if ((node.type !== 'term_sense' && node.type !== 'ConceptSense') || node.supersededBy || typeof node.term !== 'string' || typeof node.boundary !== 'string') continue
     const k = normTerm(node.term)
     if (!k) continue
     if (!sensesByTerm.has(k)) sensesByTerm.set(k, [])

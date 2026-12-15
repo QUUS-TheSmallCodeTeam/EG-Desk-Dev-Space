@@ -1,8 +1,19 @@
 import { resolveEvidence, literalSpan } from './egdesk-membrain-dream-evidence.mjs'
 // Host-only compiler. No model-provided patches, ids for new rows, paths, scope or permissions.
 import { createHash } from 'node:crypto'
-import { nodeVisibleTo } from './egdesk-ontology-agent-scope.mjs'
+import { graphForAgent, isProhibitedRecord, nodeVisibleTo } from './egdesk-ontology-agent-scope.mjs'
 const digest = (s) => createHash('sha256').update(s).digest('hex').slice(0, 24)
+const nfc = (s) => (typeof s === 'string' ? s.normalize('NFC') : s)
+const clipSafe = (s, max) => {
+  if (typeof s !== 'string' || s.length <= max) return s
+  let end = max
+  if (end > 0 && end < s.length) {
+    const prev = s.charCodeAt(end - 1)
+    const next = s.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return s.slice(0, end)
+}
 const requireFit = (v, code) => {
   if (!v) throw new Error(code)
 }
@@ -29,8 +40,10 @@ function ownerNames(graph, snapshots, snapshot, part) {
   )
   if (!others.length) return null
   const names = []
+  const visited = new Set()
   let cur = part
-  while (cur) {
+  while (cur && !visited.has(cur.refId)) {
+    visited.add(cur.refId)
     if (!others.some((s) => s.occurrences.some((o) => o.conceptId === cur.conceptId))) {
       const n = graph.nodes.find((n) => n.id === cur.conceptId)
       names.push(cur.label, n?.label, ...(n?.aliases ?? []), ...localNamesOf(cur.conceptId))
@@ -40,10 +53,14 @@ function ownerNames(graph, snapshots, snapshot, part) {
   return names.filter(Boolean).map(norm)
 }
 const unchanged = /그대로|변경하지 않|바꾸지 않|unchanged|unchanged from/i
-const doneToday = (s) =>
-  /오늘|today/i.test(s) &&
-  /늘린|늘렸|올렸|교체했|설치했|upgraded|increased|installed|replaced/i.test(s) &&
-  !/[?？]|예정|계획|할까|않았|did not|if /i.test(s)
+const doneToday = (s) => {
+  const clean = nfc(String(s ?? ''))
+  return (
+    /오늘|today/i.test(clean) &&
+    /늘린|늘렸|올렸|교체했|설치했|upgraded|increased|installed|replaced/i.test(clean) &&
+    !/[?？]|예정|계획|할까|않았|did not|if /i.test(clean)
+  )
+}
 const DREAM_CANDIDATE_MAX = 64
 const DREAM_CANDIDATE_TITLE_MAX = 80
 const DREAM_CANDIDATE_ITEM_MAX = 40
@@ -68,7 +85,7 @@ const DREAM_CHILD_TYPES = new Set([
 const shortText = (v, max = DREAM_CANDIDATE_TITLE_MAX) => {
   if (typeof v !== 'string') return ''
   const clean = v.replace(/\s+/g, ' ').trim()
-  return clean.length > max ? clean.slice(0, max) : clean
+  return clipSafe(clean, max)
 }
 const isSelfDescriptionNode = (n) =>
   n?.synthetic === true ||
@@ -78,12 +95,13 @@ const isSelfDescriptionNode = (n) =>
 
 // Host-only permission-filtered candidate catalog (short titles and structure only; never bodies, fact values, or other Agents' private records).
 export function dreamCandidates(graph, profile, { maxCandidates = DREAM_CANDIDATE_MAX } = {}) {
-  const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : []
-  const nodes = rawNodes.filter((n) => n && typeof n.id === 'string' && n.id.trim() && nodeVisibleTo(n, profile))
+  const safeGraph = graph && typeof graph === 'object' ? graphForAgent(graph, profile ?? null) : null
+  const rawNodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []
+  const nodes = rawNodes.filter((n) => n && typeof n.id === 'string' && n.id.trim() && !isProhibitedRecord(n) && nodeVisibleTo(n, profile))
   const visibleById = new Map(nodes.map((n) => [n.id, n]))
-  const rawSnapshots = Array.isArray(graph?.snapshots) ? graph.snapshots : []
-  const visibleSnapshots = rawSnapshots.filter((s) => s && typeof s.id === 'string' && visibleById.has(s.id))
-  const rawEdges = Array.isArray(graph?.edges) ? graph.edges : []
+  const rawSnapshots = Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots : []
+  const visibleSnapshots = rawSnapshots.filter((s) => s && typeof s.id === 'string' && !isProhibitedRecord(s) && visibleById.has(s.id))
+  const rawEdges = Array.isArray(safeGraph?.edges) ? safeGraph.edges : []
   const limit = Number.isInteger(maxCandidates) && maxCandidates > 0 ? Math.min(maxCandidates, 400) : DREAM_CANDIDATE_MAX
   const out = []
   const coveredNodeIds = new Set()
@@ -203,22 +221,26 @@ export function dreamCandidates(graph, profile, { maxCandidates = DREAM_CANDIDAT
 }
 
 export function dreamGraphDigest(graph, profile) {
-  const nodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(
-    (n) => n && typeof n.id === 'string' && nodeVisibleTo(n, profile),
+  const safeGraph = graph && typeof graph === 'object' ? graphForAgent(graph, profile ?? null) : null
+  const nodes = (Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).filter(
+    (n) => n && typeof n.id === 'string' && !isProhibitedRecord(n) && nodeVisibleTo(n, profile),
   )
   const visibleIds = new Set(nodes.map((n) => n.id))
-  const snapshots = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).filter(
-    (s) => s && typeof s.id === 'string' && visibleIds.has(s.id),
+  const snapshots = (Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots : []).filter(
+    (s) => s && typeof s.id === 'string' && !isProhibitedRecord(s) && visibleIds.has(s.id),
   )
-  const edges = (Array.isArray(graph?.edges) ? graph.edges : []).filter(
-    (e) => e && visibleIds.has(e.source) && visibleIds.has(e.target),
+  const edges = (Array.isArray(safeGraph?.edges) ? safeGraph.edges : []).filter(
+    (e) => e && !isProhibitedRecord(e) && visibleIds.has(e.source) && visibleIds.has(e.target),
   )
   return createHash('sha256').update(JSON.stringify({ nodes, snapshots, edges })).digest('hex')
 }
 
 export function dreamSlice(graph, window, profile, { factSplit = false, selectedIds = null } = {}) {
-  const nodes = graph.nodes.filter((n) => nodeVisibleTo(n, profile)),
+  const safeGraph = graph && typeof graph === 'object' ? graphForAgent(graph, profile ?? null) : { nodes: [], snapshots: [], edges: [] }
+  const nodes = (Array.isArray(safeGraph.nodes) ? safeGraph.nodes : []).filter((n) => !isProhibitedRecord(n) && nodeVisibleTo(n, profile)),
     words = norm(window.map((t) => t.text + ' ' + (t.answer ?? '')).join(' '))
+  const visibleIds = new Set(nodes.map((n) => n.id))
+  const safeSnapshots = Array.isArray(safeGraph.snapshots) ? safeGraph.snapshots : []
   const ids = new Set(
     nodes
       .filter((n) =>
@@ -232,9 +254,8 @@ export function dreamSlice(graph, window, profile, { factSplit = false, selected
       .map((n) => n.id),
   )
   const hasSelected = selectedIds != null
-  const visibleIds = hasSelected ? new Set(nodes.map((n) => n.id)) : null
   if (hasSelected) {
-    const visibleSnaps = graph.snapshots.filter((s) => visibleIds.has(s.id))
+    const visibleSnaps = safeSnapshots.filter((s) => visibleIds.has(s.id))
     const snapBySnapId = new Map(visibleSnaps.map((s) => [s.snapshotId, s]))
     const snapsBySubject = new Map()
     for (const s of visibleSnaps) {
@@ -250,14 +271,14 @@ export function dreamSlice(graph, window, profile, { factSplit = false, selected
       }
     }
   }
-  const snapshots = graph.snapshots.filter(
+  const snapshots = safeSnapshots.filter(
     (s) =>
-      nodes.some((n) => n.id === s.id) &&
+      visibleIds.has(s.id) &&
       (ids.has(s.id) ||
         s.occurrences.some((o) => ids.has(o.conceptId) || words.includes(norm(o.label || o.conceptId)))),
   )
   const subjects = new Set(snapshots.map((s) => s.subjectId))
-  const all = graph.snapshots.filter((s) => subjects.has(s.subjectId) && nodes.some((n) => n.id === s.id))
+  const all = safeSnapshots.filter((s) => subjects.has(s.subjectId) && visibleIds.has(s.id))
   for (const s of all) {
     ids.add(s.id)
     for (const o of s.occurrences) ids.add(o.conceptId)
@@ -270,9 +291,9 @@ export function dreamSlice(graph, window, profile, { factSplit = false, selected
       [n.term, n.boundary, n.carrier, n.concept].some((l) => typeof l === 'string' && l && words.includes(norm(l)))
     )
       ids.add(n.id)
-  if (hasSelected && Array.isArray(graph.edges)) {
+  if (hasSelected && Array.isArray(safeGraph.edges)) {
     let added = false
-    for (const e of graph.edges) {
+    for (const e of safeGraph.edges) {
       if (
         ['includes-part', 'states', 'in-boundary'].includes(e?.relation) &&
         ids.has(e.source) &&
@@ -521,7 +542,7 @@ export function compileDream({
     for (const e of evidence)
       for (const scope of [...reportedScopes, ...previousScopes]) {
         if (scope.turnId !== e.turnId || scope.start >= e.end || e.start >= scope.end) continue
-        requireFit(kind === 'source_statement' && op.source === scope.source, 'reported_scope_only')
+        requireFit(kind === 'source_statement' && nfc(op.source) === nfc(scope.source), 'reported_scope_only')
       }
   }
   const key = digest(JSON.stringify([conversationId, profile, op]))
@@ -533,7 +554,7 @@ export function compileDream({
           reportedScopes: reportedScopes
             .filter(
               (scope) =>
-                scope.source === op.source &&
+                nfc(scope.source) === nfc(op.source) &&
                 evidence.some((e) => e.turnId === scope.turnId && e.start < scope.end && e.end > scope.start),
             )
             .map(({ turnId, start, end, source }) => ({ turnId, start, end, source })),
@@ -558,7 +579,7 @@ export function compileDream({
   }
   const fields = {},
     node = (nodeId) => {
-      const n = graph.nodes.find((n) => n.id === nodeId && nodeVisibleTo(n, profile))
+      const n = graph.nodes.find((n) => n.id === nodeId && !isProhibitedRecord(n) && nodeVisibleTo(n, profile))
       requireFit(n && allowed.nodes.some((n) => n.id === nodeId), 'unknown_node')
       return n
     }
@@ -578,7 +599,7 @@ export function compileDream({
       type,
       label,
       body,
-      summary: body.slice(0, 160),
+      summary: clipSafe(body, 160),
       layer: 'virtual',
       path: 'ontology/dream/' + nid + '.md',
       ontologyPath: 'dream/' + nid + '.md',
@@ -641,7 +662,7 @@ export function compileDream({
       evidence.some((e) => freshIds.includes(e.turnId) && moods.includes(e.mood) && literalSpan(e.quote, value)),
       'intent_mood_mismatch',
     )
-    const subjectId = 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', topic]))
+    const subjectId = 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', nfc(topic)]))
     if (!graph.nodes.some((n) => n.id === subjectId)) make(subjectId, 'world_subject', topic, topic)
     entry.subjectId = subjectId
     const personal = kind === 'person_state'
@@ -805,7 +826,7 @@ export function compileDream({
           (c) =>
             mentioned(c, names) &&
             !peers.some((p) => mentioned(c, p.names)) &&
-            !/[?？]|아니라|않았|did not|didn't|rather than/i.test(c),
+            !/[?？]|아니라|않았|did not|didn't|rather than/i.test(nfc(c)),
         )
       if (names && !ownerClause) {
         entry.kind = 'dream_hold'
@@ -817,7 +838,9 @@ export function compileDream({
       const cite = (clause) => {
         if (!clause) return
         const t = fresh.find((t) => t.text.includes(clause))
+        if (!t) return
         const span = literalSpan(t.text, clause.trim())
+        if (!span) return
         if (!evidence.some((e) => e.turnId === t.id && e.start <= span.start && e.end >= span.end))
           evidence.push({ turnId: t.id, ...span })
       }
@@ -845,12 +868,12 @@ export function compileDream({
       if (accomplished && names)
         for (const { other, p, names: otherNames } of peers) {
           const unchangedClause = clauses.find(
-            (c) => unchanged.test(c) && mentioned(c, otherNames) && !mentioned(c, names),
+            (c) => unchanged.test(nfc(c)) && mentioned(c, otherNames) && !mentioned(c, names),
           )
           if (
             !unchangedClause ||
             !valueClauses.some(
-              (c) => mentioned(c, names) && /늘린 건|늘린 것은|바꾼 건|교체한 건|actually|rather|was the/i.test(c),
+              (c) => mentioned(c, names) && /늘린 건|늘린 것은|바꾼 건|교체한 건|actually|rather|was the/i.test(nfc(c)),
             )
           )
             continue
@@ -918,9 +941,10 @@ export function compileDream({
       direct &&
       graph.nodes.some(
         (n) =>
-          n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', topic])) &&
+          n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', nfc(topic)])) &&
           n.type === 'world_subject' &&
-          n.label === topic &&
+          nfc(n.label) === nfc(topic) &&
+          !isProhibitedRecord(n) &&
           nodeVisibleTo(n, profile),
       )
     requireFit((knownTopic || literal(topic)) && statement, 'unquoted_statement')
@@ -933,7 +957,7 @@ export function compileDream({
       'invalid_statement',
     )
     const ensure = (type, label, scopeId = conversationId) => {
-      const key = 'dream-' + digest(JSON.stringify([profile, scopeId, type, label]))
+      const key = 'dream-' + digest(JSON.stringify([profile, scopeId, type, nfc(label)]))
       if (!graph.nodes.some((n) => n.id === key) && !entry.added.some((r) => r.key === key))
         make(key, type, label, label, { layer: op.layer })
       return key
@@ -948,14 +972,15 @@ export function compileDream({
       requireFit(op.parts === undefined || (Array.isArray(op.parts) && op.parts.length <= 20), 'invalid_parts')
       const parts = [...new Set((op.parts ?? []).map((v) => literal(text(v, 100))))]
       requireFit(parts.every(Boolean), 'unquoted_part')
+      const basisToSlice = { completed: 'past', ongoing: 'present', intended: 'future' }
       requireFit(
-        { completed: 'past', ongoing: 'present', intended: 'future' }[op.temporalBasis] === op.timeSlice,
+        typeof op.temporalBasis === 'string' && Object.hasOwn(basisToSlice, op.temporalBasis) && basisToSlice[op.temporalBasis] === op.timeSlice,
         'time_basis_mismatch',
       )
       // A part's id includes its owner, not merely its display name. Never cross room or profile.
       const ownSubject = (n) =>
         n.type === 'world_subject' &&
-        n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', n.label]))
+        n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', nfc(n.label)]))
       const partIds = new Set(
         graph.edges
           .filter((e) => e.relation === 'includes-part')
@@ -966,7 +991,7 @@ export function compileDream({
             return owner &&
               p &&
               norm(p.label.split(/[（(]/)[0]) === norm(topic.split(/[（(]/)[0]) &&
-              (!op.ownerTopic || owner.label === op.ownerTopic)
+              (!op.ownerTopic || nfc(owner.label) === nfc(op.ownerTopic))
               ? [p.id]
               : []
           }),
@@ -974,7 +999,7 @@ export function compileDream({
       requireFit(partIds.size <= 1, 'ambiguous_world_part')
       // A purpose may refer to the equipment's *configuration* rather than an independently inventoried part.
       // Only re-use its owner when an accepted present configuration is itself quoted in this evidence.
-      const owner = op.ownerTopic && graph.nodes.find((n) => ownSubject(n) && n.label === op.ownerTopic)
+      const owner = op.ownerTopic && graph.nodes.find((n) => ownSubject(n) && nfc(n.label) === nfc(op.ownerTopic))
       const configuredOwner =
         owner &&
         !partIds.size &&
@@ -1022,17 +1047,20 @@ export function compileDream({
       if (referenced !== 'unknown') {
         const cue = text(op.referencedTimeQuote, 1000)
         requireFit(literalSpan(statement, cue), 'unquoted_referenced_time')
+        const cueNfc = nfc(cue)
         // An isolated, unambiguous time adverb cannot be assigned to the opposite slice.
-        const explicit = /^(?:현재|지금|currently|now|at present)$/iu.test(cue)
+        const explicit = /^(?:현재|지금|currently|now|at present)$/iu.test(cueNfc)
           ? 'present'
-          : /^(?:어제|예전|과거|yesterday|previously)$/iu.test(cue)
+          : /^(?:어제|예전|과거|yesterday|previously)$/iu.test(cueNfc)
             ? 'past'
-            : /^(?:내일|향후|앞으로|tomorrow)$/iu.test(cue)
+            : /^(?:내일|향후|앞으로|tomorrow)$/iu.test(cueNfc)
               ? 'future'
               : null
         requireFit(!explicit || explicit === referenced, 'referenced_time_mismatch')
       }
       const carrier = ensure('statement_source', source)
+      const sourceNfc = nfc(source)
+      const statementNfc = nfc(statement)
       make(id, 'source_statement', topic, statement, {
         topic,
         statement,
@@ -1041,12 +1069,12 @@ export function compileDream({
         statedTimeSlice: turns.some(
           (t) =>
             freshIds.includes(t.id) &&
-            t.text
+            nfc(t.text)
               .split(/[.!?。！？;\n]+/)
               .some(
                 (c) =>
-                  c.includes(source) &&
-                  c.includes(statement) &&
+                  c.includes(sourceNfc) &&
+                  c.includes(statementNfc) &&
                   /라고\s*한\s*것|라고\s*(?:말했|했었)|이미.{0,50}말했|already said|previously stated/i.test(c),
               ),
         )
@@ -1071,11 +1099,11 @@ export function compileDream({
     requireFit(assertion, 'unquoted_assertion')
     const known = (key) =>
       literal(key) ||
-      allowed.nodes.some((n) => n.carrier === name && n.locator === bound && [n.carrier, n.locator].includes(key))
+      allowed.nodes.some((n) => nfc(n.carrier) === nfc(name) && nfc(n.locator) === nfc(bound) && [nfc(n.carrier), nfc(n.locator)].includes(nfc(key)))
     requireFit(known(name) && known(bound), 'unquoted_context')
     const holder = sense ? bound : name,
       holderType = sense ? 'Boundary' : 'DocumentCarrier'
-    const holderId = 'dream-' + digest(JSON.stringify([holderType, profile, holder]))
+    const holderId = 'dream-' + digest(JSON.stringify([holderType, profile, nfc(holder)]))
     if (!graph.nodes.some((n) => n.id === holderId))
       make(holderId, holderType, holder, holder, { layer: sense ? 'virtual' : 'physical' })
     if (sense) {

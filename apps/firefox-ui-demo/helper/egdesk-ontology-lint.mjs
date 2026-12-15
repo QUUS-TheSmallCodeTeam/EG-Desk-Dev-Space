@@ -11,12 +11,22 @@ const list = value => (Array.isArray(value) ? value : [])
 const text = value => (typeof value === 'string' && value ? value : null)
 const keyOf = value => (typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : '')
 const findingId = (kind, ...parts) => `${kind}:${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 12)}`
-const PROHIBITED_STATES = new Set(['prohibited', 'forbidden', 'do_not_remember'])
+const PROHIBITED_STATES = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'tombstoned', 'tombstone', 'prohibition'])
 const isProhibited = item => Boolean(item && typeof item === 'object' && (
-  item.prohibited === true || item.forbidden === true || item.doNotRemember === true
+  item.prohibited === true || item.forbidden === true || item.forbid === true || item.doNotRemember === true
   || PROHIBITED_STATES.has(keyOf(item.status)) || PROHIBITED_STATES.has(keyOf(item.memoryPolicy))
   || PROHIBITED_STATES.has(keyOf(item.type)) || PROHIBITED_STATES.has(keyOf(item.kind))
 ))
+const collectLintBlockedIds = (graph, rawNodes) => {
+  const blocked = new Set(rawNodes.filter(isProhibited).map(node => node.id))
+  for (const rules of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+    for (const rule of list(rules)) {
+      const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
+      if (id) blocked.add(id)
+    }
+  }
+  return blocked
+}
 
 /** Pure normalized subject key: NFKC + lowercase + strips whitespace, underscores, slashes, middle dots, bullets, and Unicode dashes. */
 export function normalizeSubjectKey(value) {
@@ -28,11 +38,7 @@ export function normalizeSubjectKey(value) {
 export function lintOntologyGraph(graph) {
   const isObject = item => item !== null && typeof item === 'object'
   const rawNodes = list(graph?.nodes).filter(node => text(node?.id))
-  const blockedNodeIds = new Set(rawNodes.filter(isProhibited).map(node => node.id))
-  for (const rule of list(graph?.prohibitions)) {
-    const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
-    if (id) blockedNodeIds.add(id)
-  }
+  const blockedNodeIds = collectLintBlockedIds(graph, rawNodes)
   const nodes = rawNodes.filter(node => !blockedNodeIds.has(node.id) && !blockedNodeIds.has(node.about) && !blockedNodeIds.has(node.subjectId))
   const edges = list(graph?.edges).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.source) && !blockedNodeIds.has(item.target) && !blockedNodeIds.has(item.declaredBy))
   const snapshots = list(graph?.snapshots).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.id) && !blockedNodeIds.has(item.subjectId))
@@ -147,11 +153,7 @@ export function lintOntologyGraph(graph) {
  */
 export function findNearDuplicateSubjects(graph) {
   const rawNodes = list(graph?.nodes).filter(node => node && typeof node === 'object' && text(node.id))
-  const blocked = new Set(rawNodes.filter(isProhibited).map(node => node.id))
-  for (const rule of list(graph?.prohibitions)) {
-    const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
-    if (id) blocked.add(id)
-  }
+  const blocked = collectLintBlockedIds(graph, rawNodes)
   const isSubjectNode = node => !blocked.has(node.id)
     && node.type !== 'fact'
     && node.type !== 'agent_note'

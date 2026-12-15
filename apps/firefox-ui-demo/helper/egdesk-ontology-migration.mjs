@@ -80,15 +80,20 @@ export function readOntologySeed(options) {
   if (typeof graph.sourceRoot !== 'string' || !graph.sourceRoot || graph.sourceRoot.includes('\0') || path.isAbsolute(graph.sourceRoot)
       || graph.sourceRoot.split(/[\\/]/).some(part => !part || part === '.' || part === '..')) fail('Graph sourceRoot must be a relative source directory');
   const sources = new Map();
+  const sourcesByNfc = new Map();
   const sourceParts = [];
   for (const filename of markdownFiles(root)) {
     const content = readRegularFileNoFollow(filename, 'Markdown source');
     const sourcePath = path.posix.join(graph.sourceRoot, path.relative(root, filename).split(path.sep).join('/'));
-    sources.set(sourcePath, { path: sourcePath, bytes: content, sha256: createHash('sha256').update(content).digest('hex') });
+    const entry = { path: sourcePath, bytes: content, sha256: createHash('sha256').update(content).digest('hex') };
+    sources.set(sourcePath, entry);
+    const nfcKey = sourcePath.normalize('NFC');
+    if (!sourcesByNfc.has(nfcKey)) sourcesByNfc.set(nfcKey, entry);
     sourceParts.push(content.toString('utf8'));
   }
   const sourceHash = createHash('sha1').update(sourceParts.join('\n---SOURCE---\n')).digest('hex');
   if (graph.sourceHash !== sourceHash) fail('Ontology graph and Markdown sources differ. Regenerate the graph (npm run ontology:graph) before importing; no database was opened.', 'ONTOLOGY_STALE_SEED');
+  const rootNfcPrefix = root.normalize('NFC').endsWith(path.sep) ? root.normalize('NFC') : `${root.normalize('NFC')}${path.sep}`;
   for (const node of graph.nodes) {
     if (node.path == null) continue;
     if (typeof node.path !== 'string' || typeof node.ontologyPath !== 'string' || !node.ontologyPath
@@ -101,9 +106,11 @@ export function readOntologySeed(options) {
       stat = lstatSync(filename);
       realFile = realpathSync.native(filename);
     } catch { fail(`Source must be a non-symlink file: ${node.id}`); }
-    if (!stat.isFile() || stat.isSymbolicLink() || realFile !== filename) fail(`Source must be a non-symlink file: ${node.id}`);
+    const realNfc = realFile.normalize('NFC');
+    const fileNfc = filename.normalize('NFC');
+    if (!stat.isFile() || stat.isSymbolicLink() || realNfc !== fileNfc || !realNfc.startsWith(rootNfcPrefix)) fail(`Source must be a non-symlink file: ${node.id}`);
     const expectedPath = path.posix.join(graph.sourceRoot, relative.split(path.sep).join('/'));
-    if (node.path !== expectedPath || !sources.has(node.path)) fail(`Graph source path does not match the archived document: ${node.id}`);
+    if (node.path.normalize('NFC') !== expectedPath.normalize('NFC') || (!sources.has(node.path) && !sourcesByNfc.has(node.path.normalize('NFC')))) fail(`Graph source path does not match the archived document: ${node.id}`);
   }
   return { graph, rawGraphJson, sourceDocuments: [...sources.values()], sourceLabel };
 }

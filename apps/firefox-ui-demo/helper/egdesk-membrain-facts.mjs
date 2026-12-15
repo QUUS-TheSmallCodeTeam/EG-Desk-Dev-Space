@@ -130,7 +130,7 @@ export const NEW_THING_KINDS_RESEARCH = Object.freeze({
 // 'several new things + the facts' proposal. The count is shown as a number ('4개 이상' for the open-ended choice). The engine then names the things (at most MAX_MULTI_THINGS) and one fact line each.
 export const MAX_MULTI_THINGS = 6
 // 을/를 by the last syllable's final consonant ('3개' → 를, '4개 이상' → 을)
-const objectParticle = word => { const code = String(word).trim().slice(-1).charCodeAt(0); return code >= 0xac00 && code <= 0xd7a3 && (code - 0xac00) % 28 !== 0 ? '을' : '를' }
+const objectParticle = word => { const text = String(word ?? '').normalize('NFC').trim(); const code = text.charCodeAt(text.length - 1); return code >= 0xac00 && code <= 0xd7a3 && (code - 0xac00) % 28 !== 0 ? '을' : '를' }
 export const MULTI_THING_TEXT = Object.freeze({
   count: (n, plus) => `${n}개${plus ? ' 이상' : ''}`,
   confirm: (count, said) => `이 대화에서 말한 새 대상 ${count}${objectParticle(count)} 온톨로지에 만들고 각각에 사실을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "${said}"`,

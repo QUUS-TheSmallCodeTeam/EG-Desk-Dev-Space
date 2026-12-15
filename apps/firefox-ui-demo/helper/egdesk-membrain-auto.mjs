@@ -179,7 +179,14 @@ export function recordDetail(row, options = {}) {
     lines.push(about ? MEMBRAIN_AUTO_TEXT.pair(about, value) : value)
   }
   const text = lines.join('\n')
-  return text.length > RECEIPT_DETAIL_CHARS ? text.slice(0, RECEIPT_DETAIL_CHARS - 1) + '…' : text
+  if (text.length <= RECEIPT_DETAIL_CHARS) return text
+  let end = Math.max(1, RECEIPT_DETAIL_CHARS - 1)
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1)
+    const next = text.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return text.slice(0, end) + '…'
 }
 
 // Lane RCPTVALUE (flag EGDESK_RECEIPT_VALUE, default off): what a receipt line adds so a person can tell WHAT was recorded: the fact's own value, else its label, cut short.

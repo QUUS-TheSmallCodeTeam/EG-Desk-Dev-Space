@@ -210,22 +210,33 @@ export function createDreamCandidateSelector({
     if (!items.length) {
       return { status: 'empty', reason: 'no_candidates', selectedIds: [], steps: [], sourceHash }
     }
+const clipSafe = (value, max) => {
+  const s = String(value ?? '')
+  if (s.length <= max) return s
+  let end = max
+  if (end > 0 && end < s.length) {
+    const prev = s.charCodeAt(end - 1)
+    const next = s.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return s.slice(0, end)
+}
     // Send only numbered short titles and structure. Never send internal IDs, raw bodies, fact values, or assistant text.
     const catalog = items.map((c, i) => ({
       index: i + 1,
-      kind: typeof c.kind === 'string' ? c.kind.slice(0, 40) : 'concept',
-      title: c.title.slice(0, 80),
+      kind: typeof c.kind === 'string' ? clipSafe(c.kind, 40) : 'concept',
+      title: clipSafe(c.title, 80),
       ...(Array.isArray(c.aliases) && c.aliases.length
-        ? { aliases: c.aliases.slice(0, 6).map((a) => String(a).slice(0, 40)) }
+        ? { aliases: c.aliases.slice(0, 6).map((a) => clipSafe(a, 40)) }
         : {}),
       ...(Array.isArray(c.slices) && c.slices.length
-        ? { slices: c.slices.slice(0, 6).map((s) => String(s).slice(0, 40)) }
+        ? { slices: c.slices.slice(0, 6).map((s) => clipSafe(s, 40)) }
         : {}),
       ...(Array.isArray(c.parts) && c.parts.length
-        ? { parts: c.parts.slice(0, 12).map((p) => String(p).slice(0, 40)) }
+        ? { parts: c.parts.slice(0, 12).map((p) => clipSafe(p, 40)) }
         : {}),
-      ...(typeof c.boundary === 'string' && c.boundary ? { boundary: c.boundary.slice(0, 60) } : {}),
-      ...(typeof c.locator === 'string' && c.locator ? { locator: c.locator.slice(0, 60) } : {}),
+      ...(typeof c.boundary === 'string' && c.boundary ? { boundary: clipSafe(c.boundary, 60) } : {}),
+      ...(typeof c.locator === 'string' && c.locator ? { locator: clipSafe(c.locator, 60) } : {}),
     }))
     let input
     try {

@@ -1,4 +1,5 @@
 import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions, RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_DROPPED } from './egdesk-membrain-branch.mjs'
@@ -93,14 +94,34 @@ export const MAX_LINKS = 24
 
 const labelOfOccurrence = (occurrence, nodes) => compactText(occurrence?.label || nodes.get(occurrence?.conceptId)?.label || occurrence?.conceptId || '', 80)
 
+const collectProhibitedIds = graph => {
+  const blocked = new Set()
+  for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+    if (!Array.isArray(list)) continue
+    for (const rule of list) {
+      const id = typeof rule === 'string' ? rule.trim() : (rule && typeof rule === 'object' ? (rule.factId ?? rule.nodeId ?? rule.targetId ?? rule.snapshotId ?? rule.refId ?? rule.id) : null)
+      if (typeof id === 'string' && id.trim()) blocked.add(id.trim())
+    }
+  }
+  return blocked
+}
+
 /** The subjects of the graph (one per snapshot subject): { subjectId, label, hasPresent, hasPlan, description }. */
 export function subjectsOfGraph(graph, { detail = false, planOnly = false } = {}) {
-  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node === 'object').map(node => [node.id, node]))
+  const blocked = collectProhibitedIds(graph)
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node === 'object' && !isProhibitedRecord(node) && !blocked.has(node.id)).map(node => [node.id, node]))
+  const occsBySnap = new Map()
+  for (const item of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
+    if (!item || typeof item.snapshotId !== 'string' || isProhibitedRecord(item) || blocked.has(item.refId) || blocked.has(item.conceptId)) continue
+    let list = occsBySnap.get(item.snapshotId)
+    if (!list) { list = []; occsBySnap.set(item.snapshotId, list) }
+    list.push(item)
+  }
   const out = new Map()
   for (const snapshot of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
-    if (!snapshot?.subjectId) continue
+    if (!snapshot?.subjectId || isProhibitedRecord(snapshot) || blocked.has(snapshot.snapshotId) || blocked.has(snapshot.id) || blocked.has(snapshot.subjectId)) continue
     const entry = out.get(snapshot.subjectId) ?? { subjectId: snapshot.subjectId, label: '', hasPresent: false, hasPlan: false, parts: [], nowParts: [], planParts: [], planRoot: '' }
-    const occurrences = (Array.isArray(graph.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === snapshot.snapshotId)
+    const occurrences = occsBySnap.get(snapshot.snapshotId) ?? []
     const root = occurrences.find(item => item.parentRef == null)
     if (root && (!entry.label || snapshot.timeSlice === 'present')) entry.label = labelOfOccurrence(root, nodes)
     if (snapshot.timeSlice === 'present') entry.hasPresent = true
@@ -331,7 +352,8 @@ export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime,
 
 /** Concepts the engine may reuse: real targets only (never the ontology's own description pages, snapshots or subjects' own pages). */
 export function conceptPool(graph, { limit = 160 } = {}) {
-  return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node.id === 'string' && node.snapshotId == null && node.timeSlice == null
+  const blocked = collectProhibitedIds(graph)
+  return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node.id === 'string' && !blocked.has(node.id) && !isProhibitedRecord(node) && node.snapshotId == null && node.timeSlice == null
     && !isOntologySelfDescription(node)
     && node.scope == null && node.type !== 'fact' && node.type !== 'agent_note').slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
 }

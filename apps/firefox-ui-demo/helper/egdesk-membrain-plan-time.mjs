@@ -208,8 +208,8 @@ export function planTimeSuffix(plannedTime) {
 /** The engine's quoted words, verified against the message: the exact text or null. */
 export function checkTimeExpression(value, message) {
   if (typeof value !== 'string') return null
-  const text = value.trim()
-  return text && text.length <= 80 && !/[\r\n\0]/.test(text) && String(message ?? '').includes(text) ? text : null
+  const text = value.normalize('NFC').trim()
+  return text && text.length <= 80 && !/[\r\n\0]/.test(text) && String(message ?? '').normalize('NFC').includes(text) ? text : null
 }
 
 /** The stored value: { expression, basis, unit, start, end }. A non-sending base with no quoted words has nothing to record. */

@@ -276,11 +276,12 @@ function collectSubjectTermCompacts(primaryCandidates) {
 
 function candidateTextMatchesAttribute(rawText, normCompactText, attrTok) {
   if (!attrTok || attrTok.length < 2) return false
+  const cleanRaw = String(rawText ?? '').normalize('NFKC')
   if (/^[a-z0-9]{2}$/.test(attrTok)) {
-    return new RegExp(`(?:^|[^a-z0-9])${attrTok}(?:$|[^a-z0-9])`, 'i').test(rawText)
+    return new RegExp(`(?:^|[^a-z0-9])${attrTok}(?:$|[^a-z0-9])`, 'i').test(cleanRaw)
   }
   if (/^[a-z0-9]+$/.test(attrTok)) {
-    return new RegExp(`(?:^|[^a-z0-9])${attrTok}(?:$|[^a-z0-9])`, 'i').test(rawText) || normCompactText.includes(attrTok)
+    return new RegExp(`(?:^|[^a-z0-9])${attrTok}(?:$|[^a-z0-9])`, 'i').test(cleanRaw) || normCompactText.includes(attrTok)
   }
   return normCompactText.includes(attrTok)
 }

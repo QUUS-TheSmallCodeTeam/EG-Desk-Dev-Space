@@ -30,16 +30,53 @@ const punctuation = new Map(
     '）': ')',
   }),
 )
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff
+const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff
+const isHangulL = (code) => code >= 0x1100 && code <= 0x1112
+const isHangulV = (code) => code >= 0x1161 && code <= 0x1175
+const isHangulT = (code) => code >= 0x11a8 && code <= 0x11c2
+const isHangulLV = (code) => code >= 0xac00 && code <= 0xd7a3 && (code - 0xac00) % 28 === 0
+const COMBINING_MARK_RE = /\p{M}/u
+const isCombiningAt = (text, idx) => {
+  if (idx < 0 || idx >= text.length) return false
+  const cp = text.codePointAt(idx)
+  return cp !== undefined && COMBINING_MARK_RE.test(String.fromCodePoint(cp))
+}
+const nextClusterEnd = (text, start) => {
+  let end = start + (text.codePointAt(start) > 0xffff ? 2 : 1)
+  const firstCode = text.charCodeAt(start)
+  if (isHangulL(firstCode)) {
+    if (end < text.length && isHangulV(text.charCodeAt(end))) {
+      end += 1
+      if (end < text.length && isHangulT(text.charCodeAt(end))) end += 1
+    }
+  } else if (isHangulLV(firstCode)) {
+    if (end < text.length && isHangulT(text.charCodeAt(end))) end += 1
+  }
+  while (end < text.length && isCombiningAt(text, end)) {
+    end += text.codePointAt(end) > 0xffff ? 2 : 1
+  }
+  return end
+}
 function indexText(text) {
   let key = ''
-  const offsets = []
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (/\s/u.test(c)) continue
-    key += punctuation.get(c) ?? c
-    offsets.push(i)
+  const starts = []
+  const ends = []
+  for (let i = 0; i < text.length; ) {
+    const clusterEnd = nextClusterEnd(text, i)
+    const rawCluster = text.slice(i, clusterEnd)
+    if (!/^\s+$/u.test(rawCluster)) {
+      const nfcCluster = rawCluster.length === 1 ? rawCluster : rawCluster.normalize('NFC')
+      const mapped = nfcCluster.length === 1 ? (punctuation.get(nfcCluster) ?? nfcCluster) : nfcCluster
+      key += mapped
+      for (let k = 0; k < mapped.length; k++) {
+        starts.push(i)
+        ends.push(clusterEnd)
+      }
+    }
+    i = clusterEnd
   }
-  return { key, offsets }
+  return { key, starts, ends }
 }
 function numericEdges(raw, start, end) {
   const digit = (c) => c !== undefined && /[0-9]/u.test(c)
@@ -55,24 +92,36 @@ function numericEdges(raw, start, end) {
     (sep(raw[end - 1]) && digit(raw[end - 2]) && digit(raw[end]))
   return !badStart && !badEnd
 }
-const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff
-const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff
 const splitsSurrogate = (text, start, end) =>
   (start > 0 && isHighSurrogate(text.charCodeAt(start - 1)) && isLowSurrogate(text.charCodeAt(start))) ||
   (end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end)))
+const splitsTrailingCluster = (text, idx) => {
+  if (idx <= 0 || idx >= text.length) return false
+  if (isCombiningAt(text, idx)) return true
+  const code = text.charCodeAt(idx)
+  const prev = text.charCodeAt(idx - 1)
+  if (isHangulV(code) && isHangulL(prev)) return true
+  if (isHangulT(code) && (isHangulV(prev) || isHangulLV(prev))) return true
+  return false
+}
+const splitsCluster = (text, start, end) =>
+  splitsSurrogate(text, start, end) || splitsTrailingCluster(text, start) || splitsTrailingCluster(text, end)
 export function literalSpan(raw, quote) {
   if (typeof raw !== 'string' || typeof quote !== 'string' || !quote.trim()) return null
   for (let at = raw.indexOf(quote); at >= 0; at = raw.indexOf(quote, at + 1)) {
     const end = at + quote.length
-    if (numericEdges(raw, at, end)) return { start: at, end, quote: raw.slice(at, end) }
+    if (!splitsCluster(raw, at, end) && numericEdges(raw, at, end)) return { start: at, end, quote: raw.slice(at, end) }
   }
   const source = indexText(raw),
     key = indexText(quote).key
   if (!key) return null
   for (let at = source.key.indexOf(key); at >= 0; at = source.key.indexOf(key, at + 1)) {
-    const start = source.offsets[at],
-      end = source.offsets[at + key.length - 1] + 1
-    if (numericEdges(raw, start, end)) return { start, end, quote: raw.slice(start, end) }
+    const endIdx = at + key.length - 1
+    if (at > 0 && source.starts[at] === source.starts[at - 1]) continue
+    if (endIdx + 1 < source.starts.length && source.starts[endIdx + 1] === source.starts[endIdx]) continue
+    const start = source.starts[at],
+      end = source.ends[endIdx]
+    if (!splitsCluster(raw, start, end) && numericEdges(raw, start, end)) return { start, end, quote: raw.slice(start, end) }
   }
   return null
 }
