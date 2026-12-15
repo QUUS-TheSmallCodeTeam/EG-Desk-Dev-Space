@@ -16080,6 +16080,9 @@
     // 보이는 스토리라인 HUD가 열려 있으면 최하위 선택 해제 층은 양보한다(위에서 하나만 원칙, 꺼짐은 무영향).
     if (state.dragSnap?.isDragging?.() === true || state.entityFrames?.isDragging?.() === true || state.canvasPlacementDragActive?.() === true) return false;
     if (typeof isStorylineHudOpenForEsc === 'function' && isStorylineHudOpenForEsc()) return false; // 임시 이름 (Lane R10FIX, R10 L2): 단독 추출 시 방어
+    if (isStorylineHudOpenForEsc()) return false;
+    // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐): 열린 온톨로지 그래프 노드 카드가 먼저 닫히도록 선택 해제 층이 양보한다.
+    if (typeof escTopOnlyOn === 'function' && escTopOnlyOn() && typeof ontologyGraphCardOpenForEsc === 'function' && ontologyGraphCardOpenForEsc()) return false;
     if (state.activeEntityId) return true;
     try {
       return !!document.querySelector?.('.egd-entity-active, .egd-entity-selected');
@@ -16093,6 +16096,49 @@
     if (typeof setActiveEntity === 'function') setActiveEntity(null);
     if (!hadActive && typeof setSelectedEntities === 'function') setSelectedEntities([], null);
     return true;
+  }
+  // 임시 이름 (Lane ESCIME): egdesk.escTopOnly 또는 EGDESK_ESC_TOP_ONLY, 기본 꺼짐. 켜면 Esc 한 번은 위에서 하나만 처리한다.
+  // 앞선 처리기가 이미 쓴 Esc(defaultPrevented)나 열린 메뉴 안에서 누른 Esc 는 드래그 취소, 따라가기 중단,
+  // 강조 도구 해제 같은 아래 처리기가 양보한다. 꺼짐이면 아래 세 함수는 어느 처리기의 동작도 바꾸지 않는다.
+  const ESC_TOP_ONLY_PREF = 'egdesk.escTopOnly'; // 임시 이름
+  function escTopOnlyOn() { // 임시 이름 (Lane ESCIME)
+    try {
+      const env = globalThis.Services?.env;
+      const raw = typeof env?.get === 'function' ? String(env.get('EGDESK_ESC_TOP_ONLY') || '').trim().toLowerCase() : '';
+      if (raw === '1' || raw === 'on' || raw === 'true') return true;
+      const prefs = typeof servicesRef === 'function' ? servicesRef()?.prefs : null;
+      if (!prefs || typeof prefs.getBoolPref !== 'function') return false;
+      if (typeof prefs.getPrefType === 'function' && prefs.PREF_BOOL !== undefined
+        && prefs.getPrefType(ESC_TOP_ONLY_PREF) !== prefs.PREF_BOOL) return false;
+      return prefs.getBoolPref(ESC_TOP_ONLY_PREF, false) === true;
+    } catch {
+      return false;
+    }
+  }
+  function escTopOnlyYields(ev) { // 임시 이름 (Lane ESCIME): 플래그가 켜져 있고 위층이 이 Esc 를 가질 때만 true
+    if (!ev || !escTopOnlyOn()) return false;
+    if (ev.defaultPrevented) return true;
+    const inMenu = node => !!(node && typeof node.closest === 'function' && node.closest('[role="menu"]'));
+    if (inMenu(ev.target)) return true;
+    try { return inMenu(typeof document !== 'undefined' ? document.activeElement : null); } catch { return false; }
+  }
+  function ontologyGraphCardOpenForEsc({ insideFullscreen = false } = {}) { // 임시 이름 (Lane ESCIME)
+    try {
+      const nodes = typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('.egd-ontology-graph-node-card') : [];
+      for (const node of nodes) {
+        if (!node || node.isConnected === false || node.hidden) continue;
+        const host = typeof node.closest === 'function' ? node.closest('.egd-ontology-card') : null;
+        if (host && (host.hidden || host.isConnected === false)) continue;
+        if (insideFullscreen) {
+          const fsId = state.cardFullscreen?.cardId;
+          const fsCard = fsId ? document.getElementById(fsId) : null;
+          if (!fsCard || typeof fsCard.contains !== 'function' || !fsCard.contains(node)) continue;
+        }
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   // ---- Escape layers (UX-06) ----
@@ -16339,6 +16385,11 @@
         kind: topKind,
         inside: escapeLayers.topContains(target),
       });
+      // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐): 집중 보기·전체 화면 카드 안에 열린 온톨로지 노드 카드는
+      // 그 카드의 window bubble 처리기가 먼저 닫도록 bubble 층이 양보한다.
+      if (route.act && phase === 'bubble' && (topKind === 'focus' || topKind === 'fullscreen')
+        && typeof escTopOnlyOn === 'function' && escTopOnlyOn()
+        && typeof ontologyGraphCardOpenForEsc === 'function' && ontologyGraphCardOpenForEsc({ insideFullscreen: true })) return;
       if (route.act) { escapeLayers.handleEscape(ev); return; }
       if (phase === 'bubble' && typeof deskRevealHandleEscape === 'function' && deskRevealHandleEscape(ev, zone, escapeLayers.top()?.kind ?? null)) { ev.preventDefault(); return; } // EGDESK_DESK_REVEAL_TRANSITION (default off)
       // 집중 보기 with a page focused: the page had the key first; one it left
@@ -18686,6 +18737,9 @@
     const onDesignBarKeyDown = (ev) => {
       if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
       if (ev.key !== 'Escape') return;
+      // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐): 위층이 이미 쓴 Esc 는 디자인 바가 양보하고, 강조 도구 해제는 이 Esc 를 소비한다.
+      const escTopOnly = typeof escTopOnlyOn === 'function' && escTopOnlyOn();
+      if (escTopOnly && ev.defaultPrevented) return;
       if (closeWidgetMenu()) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -18693,6 +18747,7 @@
       }
       const activeEl = document.activeElement;
       if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('input, textarea, [contenteditable]')) return;
+      if (escTopOnly && typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev)) return;
       if (state.canvasConnectors?.isConnectMode?.()) {
         state.canvasConnectors.setConnectMode(false);
         syncBarState();
@@ -18704,6 +18759,10 @@
         if (typeof setDockTool === 'function') setDockTool('select');
         else state.activeTool = 'select';
         syncBarState();
+        if (escTopOnly) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
       }
     };
     window.addEventListener('keydown', onDesignBarKeyDown, true);
@@ -57857,6 +57916,7 @@
         ? canvasMarquee.isMarqueeCancelKey(ev)
         : (ev.key === 'Escape' && ev.isComposing !== true && ev.keyCode !== 229 && ev.which !== 229);
       if (!isCancel) return;
+      if (typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev)) return; // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐)
       cancelActiveMarquee({ restore: true });
       ev.preventDefault();
       ev.stopPropagation();
@@ -61757,6 +61817,8 @@
     const onKeyEvent = (ev) => {
       if (!activeDrag) return;
       if (ev.key === 'Escape' && ev.type === 'keydown') {
+        if (ev.isComposing || ev.keyCode === 229) return; // 조합 중 Esc 는 입력기 몫(IMECHECK 선례, Lane ESCIME)
+        if (typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev)) return; // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐)
         const hadSnapOrPan = Boolean(activeDrag.snapZone || activeDrag.chatDropTarget || dragSnapPreview?.isVisible?.() || edgePanLoop?.isRunning?.());
         activeDrag.snapCancelled = true;
         activeDrag.snapZone = null;
@@ -62862,6 +62924,8 @@
     const onFrameKeyEvent = (ev) => {
       if (!draggingFrame) return;
       if (ev.key === 'Escape' && ev.type === 'keydown') {
+        if (ev.isComposing || ev.keyCode === 229) return; // 조합 중 Esc 는 입력기 몫(IMECHECK 선례, Lane ESCIME)
+        if (typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev)) return; // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐)
         const hadChatTarget = Boolean(draggingFrame.chatDropTarget);
         draggingFrame.chatCancelled = true;
         draggingFrame.chatDropTarget = state.cardDragToChat?.setChatDropHighlight?.(draggingFrame.chatDropTarget, null) || null;
@@ -64185,6 +64249,7 @@
     const onAgentFollowKeyDown = (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if ((ev.key === 'Escape' || ev.code === 'Escape') && agentCameraFollowInstance?.isFollowing?.()) {
+        if (typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev)) return; // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐)
         if (agentCameraFollowInstance.onUserInput('escape')) {
           ev.preventDefault();
         }
@@ -64193,7 +64258,10 @@
     const onBrowserAgentAction = (ev) => {
       routeBrowserAgentActionToFollow(ev?.detail);
     };
-    if (canvasViewport) agentCameraFollowInstance.attachInputListeners(canvasViewport);
+    if (canvasViewport) agentCameraFollowInstance.attachInputListeners(canvasViewport, {
+      // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐): 캔버스 안 메뉴가 가진 Esc 에는 따라가기 중단이 양보한다. 꺼짐이면 늘 false.
+      shouldYieldEscape: ev => typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev),
+    });
     window.addEventListener('keydown', onAgentFollowKeyDown, true);
     window.addEventListener('egdesk:browser-agent-action', onBrowserAgentAction);
     const origAgentFollowDestroy = agentCameraFollowInstance.destroy;

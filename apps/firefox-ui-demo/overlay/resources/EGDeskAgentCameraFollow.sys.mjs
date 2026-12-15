@@ -780,9 +780,11 @@ export function createAgentCameraFollowController({
     return { ok: true, resumed: true, cardId: cid };
   };
 
-  const attachInputListeners = target => {
+  const attachInputListeners = (target, options) => {
     detachInputListeners();
     if (!target || typeof target.addEventListener !== 'function') return false;
+    // 임시 이름 (Lane ESCIME): 부르는 쪽이 넘긴 Esc 양보 판정. 넘기지 않거나 false 면 지금과 같다.
+    const shouldYieldEscape = typeof options?.shouldYieldEscape === 'function' ? options.shouldYieldEscape : null;
 
     const findClosestInEvent = (ev, selectors, { requireNonEmptyId = false } = {}) => {
       const selList = Array.isArray(selectors) ? selectors : [selectors];
@@ -852,6 +854,9 @@ export function createAgentCameraFollowController({
         onHumanCardInteraction({ cardId: cid, reason: 'keydown' });
       }
       if (ev?.key === 'Escape' || ev?.code === 'Escape') {
+        let yieldEscape = false;
+        try { yieldEscape = shouldYieldEscape ? shouldYieldEscape(ev) === true : false; } catch { yieldEscape = false; }
+        if (yieldEscape) return;
         if (onUserInput('escape')) {
           ev?.preventDefault?.();
         }

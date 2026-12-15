@@ -1898,7 +1898,11 @@ export function createCardChromeLayerController({
     if (!card._egdLayerChromeOrigCancel) {
       card._egdLayerChromeOrigCancel = typeof prevCancel === 'function' ? prevCancel : null;
       card._egdCancelDrag = () => {
-        if (activeDrag && activeDrag.card === card) activeDrag = null;
+        if (activeDrag && activeDrag.card === card) {
+          activeDrag = null;
+          // Lane ESCIME: 취소된 드래그는 놓기 때 endActivePointerOp 가 표식을 지우지 못하므로 여기서 지운다(읽는 곳 없는 내부 표식).
+          delete card._egdLayerChromeDragActive;
+        }
         if (activeResize && activeResize.card === card) activeResize = null;
         try { card._egdLayerChromeOrigCancel?.(); } catch {}
       };
