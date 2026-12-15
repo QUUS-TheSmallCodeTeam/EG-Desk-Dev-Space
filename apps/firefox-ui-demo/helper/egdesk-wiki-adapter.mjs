@@ -855,6 +855,17 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   }
 
   const expectedScope = `agent:${agentId}`
+  // Preserve UTF-16 surrogate pairs when clipping Agent wiki fields so SQLite never stores U+FFFD replacement chars.
+  const clip = (text, n) => {
+    if (typeof text !== 'string' || text.length <= n) return text
+    let end = n
+    if (end > 0 && end < text.length) {
+      const hi = text.charCodeAt(end - 1)
+      const lo = text.charCodeAt(end)
+      if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end -= 1
+    }
+    return text.slice(0, end)
+  }
   const q = {
     get: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND id = ?'),
     upsert: db.prepare(`INSERT INTO agent_wiki_pages

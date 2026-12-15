@@ -164,10 +164,17 @@ export class ImmutableContextStore {
 
   async getRecord(ownerKey, kind, id) {
     if (!uuid(id)) fail('INVALID_RECORD_ID', 'Invalid record ID')
-    let record
-    try { record = JSON.parse(await readFile(path.join(await this.directory(ownerKey, kind), `${id}.json`), 'utf8')) } catch (error) {
+    let raw
+    try { raw = await readFile(path.join(await this.directory(ownerKey, kind), `${id}.json`), 'utf8') } catch (error) {
       if (error.code === 'ENOENT') fail('CONTEXT_NOT_FOUND', 'Context is unavailable for this account', 404)
       throw error
+    }
+    let record
+    try { record = JSON.parse(raw) } catch {
+      fail('SNAPSHOT_CORRUPT', 'Stored context record is unreadable', 409)
+    }
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      fail('SNAPSHOT_CORRUPT', 'Stored context record is invalid', 409)
     }
     if (record.ownerScope !== this.ownerScope(ownerKey) || record.id !== id) fail('CONTEXT_FORBIDDEN', 'Context ownership mismatch', 403)
     return record
@@ -221,7 +228,11 @@ export class ImmutableContextStore {
     if (names.length > 2000) fail('CONTEXT_INDEX_LIMIT', 'Context index requires explicit archival before further listing', 409)
     const found = []
     for (const name of names) {
-      const record = await this.getRecord(ownerKey, kind, name.slice(0, -5))
+      let record
+      try { record = await this.getRecord(ownerKey, kind, name.slice(0, -5)) } catch (error) {
+        if (error?.code === 'CONTEXT_NOT_FOUND' || error?.code === 'SNAPSHOT_CORRUPT') continue
+        throw error
+      }
       if (predicate(record)) found.push(record)
     }
     return found
@@ -355,28 +366,33 @@ export class ImmutableContextStore {
     }
     if (bytes.length > this.maxCaptureBytes) fail('CAPTURE_LIMIT', 'Captured content exceeds the byte limit; no silent clipping is permitted', 413)
     assertActive()
-    const rawHash = await this.blob(ownerKey, bytes)
-    assertActive()
-    const deliveredText = text === null ? null : publicText(text, Infinity)
-    const projectionHash = deliveredText === null ? null : await this.blob(ownerKey, Buffer.from(deliveredText))
-    assertActive()
-    if (managedCheck) {
-      await managedCheck()
+    const persist = async () => {
       assertActive()
+      const rawHash = await this.blob(ownerKey, bytes)
+      assertActive()
+      const deliveredText = text === null ? null : publicText(text, Infinity)
+      const projectionHash = deliveredText === null ? null : await this.blob(ownerKey, Buffer.from(deliveredText))
+      assertActive()
+      if (managedCheck) {
+        await managedCheck()
+        assertActive()
+      }
+      const sourceId = randomUUID()
+      const manifest = {
+        version: 1, sourceId, snapshotId: sourceId, id: sourceId, uiId: small(attachment.id), clientThreadId,
+        ...(engine ? { engine: engineProvenance(engine) } : {}),
+        hash: rawHash, revision: rawHash, capturedAt: kind !== 'file' && Number.isFinite(attachment.capturedAt) ? attachment.capturedAt : this.now(), storedAt: this.now(),
+        kind, label: source.title, source, sourceRef: { ...source },
+        captureScope: { type: scope.type, locator: small(scope.locator, 2000) }, truncated,
+        capture: { coverage: { scope: scope.type, complete: !truncated, limits: small(coverage.limits, 2000), description: small(coverage.description, 2000), provenance } },
+        shape: sourceShape(deliveredText, mime, fileName),
+        payloads: { source: { hash: rawHash, byteLength: bytes.length }, projection: projectionHash ? { hash: projectionHash, byteLength: Buffer.byteLength(deliveredText) } : null },
+        transformations: projectionHash && projectionHash !== rawHash ? [{ type: 'credential-redaction', fromHash: rawHash, toHash: projectionHash }] : [],
+      }
+      await this.putRecord(ownerKey, 'sources', manifest, sourceId)
+      return manifest
     }
-    const sourceId = randomUUID()
-    const manifest = {
-      version: 1, sourceId, snapshotId: sourceId, id: sourceId, uiId: small(attachment.id), clientThreadId,
-      ...(engine ? { engine: engineProvenance(engine) } : {}),
-      hash: rawHash, revision: rawHash, capturedAt: kind !== 'file' && Number.isFinite(attachment.capturedAt) ? attachment.capturedAt : this.now(), storedAt: this.now(),
-      kind, label: source.title, source, sourceRef: { ...source },
-      captureScope: { type: scope.type, locator: small(scope.locator, 2000) }, truncated,
-      capture: { coverage: { scope: scope.type, complete: !truncated, limits: small(coverage.limits, 2000), description: small(coverage.description, 2000), provenance } },
-      shape: sourceShape(deliveredText, mime, fileName),
-      payloads: { source: { hash: rawHash, byteLength: bytes.length }, projection: projectionHash ? { hash: projectionHash, byteLength: Buffer.byteLength(deliveredText) } : null },
-      transformations: projectionHash && projectionHash !== rawHash ? [{ type: 'credential-redaction', fromHash: rawHash, toHash: projectionHash }] : [],
-    }
-    await this.putRecord(ownerKey, 'sources', manifest, sourceId)
+    const manifest = await (toolOutput ? persist() : this._withRetentionLock(ownerKey, persist))
     assertActive()
     if (managedCheck) {
       await managedCheck()

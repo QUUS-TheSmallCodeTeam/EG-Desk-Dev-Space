@@ -186,8 +186,15 @@ export async function openEGDeskProjectStore(options = {}) {
   await created.close()
   await fs.chmod(databasePath, 0o600)
   const { DatabaseSync } = await import('node:sqlite')
-  const db = new DatabaseSync(databasePath)
-  try { initializeProjects(db) } catch (cause) { db.close(); throw cause }
+  let db
+  try {
+    db = new DatabaseSync(databasePath)
+    initializeProjects(db)
+  } catch (cause) {
+    try { db?.close() } catch { /* Keep the original failure. */ }
+    if (['PROJECT_STORE_CORRUPT', 'UNSUPPORTED_PROJECT_STORE_VERSION', 'INVALID_STORE_SCOPE'].includes(cause?.code)) throw cause
+    fail('PROJECT_STORE_CORRUPT', 'Project store is damaged; nothing was reset', 500)
+  }
   const selectProject = db.prepare('SELECT payload FROM projects WHERE id = ?')
   const allProjects = db.prepare('SELECT payload FROM projects ORDER BY id')
   const upsertProject = db.prepare('INSERT INTO projects (id, payload) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload')
