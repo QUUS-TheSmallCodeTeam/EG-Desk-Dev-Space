@@ -20136,11 +20136,12 @@
     const existing = getBrowserCardById(state.codex.authCardEntityId);
     const safeUrl = buildCodexVerificationUrl({ authUrl: url });
     if (!safeUrl) return null;
+    url = safeUrl;
     const safeSessionId = authSessionId == null ? '' : String(authSessionId);
     if (existing && existing.isConnected !== false) {
       existing.dataset.codexAuthSessionId = safeSessionId;
       existing.dataset.codexRole = 'auth';
-      try { existing._xulBrowser?.setAttribute('src', safeUrl); } catch (error) { console.warn(TAG, 'auth card src update failed', error); }
+      try { existing._xulBrowser?.setAttribute('src', url); } catch (error) { console.warn(TAG, 'auth card src update failed', error); }
       bindCardSourceRef(existing, browserSourceRef(safeUrl, { scope: 'codex-auth', accountId: safeSessionId }));
       existing.style.zIndex = String(++cardZ);
       setActiveEntity(existing);
@@ -33590,29 +33591,37 @@
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainController() {
       const Membrain = membrainModule();
-      membrainChat ||= Membrain.createMembrainController({
-        fetch: async (...args) => {
+      if (membrainChat) return membrainChat;
+      const rawFetch = fetch;
+      const rawWindow = window;
+      {
+      const fetch = async (...args) => {
+        if (!isHudAlive()) throw Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
+        const response = await rawFetch(...args);
+        if (!isHudAlive()) throw Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
+        return response;
+      };
+      const window = {
+        setTimeout: (cb, ms) => {
           if (!isHudAlive()) throw Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
-          const response = await fetch(...args);
-          if (!isHudAlive()) throw Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
-          return response;
-        },
-        sleep: ms => new Promise((resolve, reject) => {
-          if (!isHudAlive()) { reject(Object.assign(new Error('HUD disposed'), { name: 'AbortError' })); return; }
           const delay = Number.isFinite(ms) && ms > 0 ? Math.min(ms, 60000) : 0;
-          const entry = { id: 0, reject };
-          entry.id = window.setTimeout(() => {
+          const entry = { id: 0, reject: err => cb({ then(_ok, fail) { fail(err); } }) };
+          entry.id = rawWindow.setTimeout(() => {
             membrainTimers.delete(entry);
-            if (!isHudAlive()) reject(Object.assign(new Error('HUD disposed'), { name: 'AbortError' }));
-            else resolve();
+            if (!isHudAlive()) entry.reject(Object.assign(new Error('HUD disposed'), { name: 'AbortError' }));
+            else cb();
           }, delay);
           membrainTimers.add(entry);
-        }),
+          return entry.id;
+        },
+      };
+      membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)),
         invalidate: () => { if (isHudAlive() && membrainLastCodex) render(membrainLastCodex); },
         failLineOn: () => typeof membrainFailLineOn === 'function' && membrainFailLineOn(),
         unsureOn: () => typeof membrainUnsureOn === 'function' && membrainUnsureOn(),
         refreshOntology: () => { if (!isHudAlive()) return; for (const card of document.querySelectorAll('.egd-ontology-card')) if (card.isConnected !== false) card._ontologyReload?.(); },
         changed: (kind, facts) => { if (typeof memoryFxApplied === 'function') memoryFxApplied(kind, facts); } }); // V9-ONTOFX: look on only
+      }
       return membrainChat;
     }
     let pendingMessageScroll = null;
@@ -46673,8 +46682,8 @@
 
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
-    if (!card.id) return;
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+    if (!card.id) return;
     if (typeof cancelFocusExitPostSync === 'function') cancelFocusExitPostSync(); // 임시 이름 (Lane FOCUSEXIT)
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     try { state.canvasConnectors?.setConnectMode?.(false); } catch {}
@@ -47046,12 +47055,12 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
-    if (!card.id) return false;
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
       try { card._setWindowCollapsed(false, { quiet: true }); } catch {}
     }
+    if (!card.id) return false;
     state.agentCameraFollow?.onUserInput?.('focus');
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (!isCardFullscreen(card)) {
@@ -48285,9 +48294,9 @@
     const position = MemoState.memoPosition(memo, cards);
     const anchorState = memo.anchor.kind !== 'card' ? 'free' : !position || position.missing ? 'missing' : 'attached';
     root.dataset.memoAnchor = anchorState;
-    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true'
-        && Number.isFinite(position.x) && Number.isFinite(position.y)) {
-      if (!(typeof isCardFullscreen === 'function' && isCardFullscreen(root))
+    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true') {
+      if (Number.isFinite(position.x) && Number.isFinite(position.y)
+        && !(typeof isCardFullscreen === 'function' && isCardFullscreen(root))
         && !root.classList?.contains?.('egd-card-focus-split-secondary')) {
         const left = `${Math.round(position.x)}px`, top = `${Math.round(position.y)}px`;
         if (root.style.left !== left) root.style.left = left;
@@ -48529,14 +48538,18 @@
       ev.preventDefault(); ev.stopPropagation();
       const swallow = new AbortController();
       let swallowTimer = 0;
+      let armingSwallow = true;
       const releaseSwallow = () => {
-        if (swallowTimer) { window.clearTimeout(swallowTimer); swallowTimer = 0; }
+        if (armingSwallow) return;
+        if (swallowTimer) { window.clearTimeout?.(swallowTimer); swallowTimer = 0; }
         swallow.abort();
       };
-      swallowTimer = window.setTimeout(releaseSwallow, 1500);
       window.addEventListener('click', (click) => { click.preventDefault(); click.stopPropagation(); }, { capture: true, signal: swallow.signal });
       window.addEventListener('mouseup', () => window.setTimeout(releaseSwallow, 0), { capture: true, once: true, signal: swallow.signal });
       window.addEventListener('blur', releaseSwallow, { once: true, signal: swallow.signal });
+      window.addEventListener('unload', releaseSwallow, { once: true, signal: swallow.signal });
+      swallowTimer = window.setTimeout(() => { swallowTimer = 0; releaseSwallow(); }, 1500);
+      armingSwallow = false;
       const card = ev.target?.closest?.('.egd-canvas-card');
       stop();
       relinkMemoTo(root, card, mode);
@@ -48898,11 +48911,10 @@
       const sending = root.dataset.memoAsking === 'true';
       const now = Date.now();
       const rows = pending.map((ask, index) => {
-        const askedDate = ask.askedAt ? new Date(ask.askedAt) : null;
-        const validAskedAt = Boolean(askedDate && Number.isFinite(askedDate.getTime()));
+        const validAskedAt = Boolean(ask.askedAt && Number.isFinite(new Date(ask.askedAt).getTime()));
         return el('span', { class: 'egd-memo-ask-pending', data: { testid: 'memo-ask-pending', askId: ask.askId, agentId: ask.agentId } },
         ...(typeof memoWaitingWords === 'function' ? memoWaitingWords(pendingNames[index]) : [`${pendingNames[index]} 답 기다리는 중`]),
-        ...(validAskedAt ? [el('time', { class: 'egd-memo-ask-elapsed', datetime: askedDate.toISOString(), title: `${formatMessageTime(ask.askedAt)}에 물었습니다`,
+        ...(validAskedAt ? [el('time', { class: 'egd-memo-ask-elapsed', datetime: new Date(ask.askedAt).toISOString(), title: `${formatMessageTime(ask.askedAt)}에 물었습니다`,
           data: { testid: 'memo-ask-elapsed', askedAt: String(ask.askedAt) } }, MemoState.memoWaitLabel(ask.askedAt, now))] : []),
         el('button', { type: 'button', class: 'egd-memo-ask-open', title: '이 질문을 보낸 대화를 엽니다.', data: { testid: 'memo-ask-open' },
           onclick: (ev) => { ev.stopPropagation(); openMemoAskInChat(ask); } }, '대화에서 보기'),
@@ -48973,19 +48985,19 @@
   // a saved MemoRecord to restore; anchorCards default to what is on screen.
   function spawnMemoCard(options = {}) {
     ensureMemoAnchorObserver();
-    const opts = options && typeof options === 'object' ? options : {};
+    options = options && typeof options === 'object' ? options : {};
     const cards = memoAnchorCandidates();
     const now = Date.now();
     let memo = null;
     try {
-      memo = opts.record ? MemoState.normalizeMemoRecord(opts.record, { now }) : MemoState.createMemoRecord({
-        id: opts.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      memo = options.record ? MemoState.normalizeMemoRecord(options.record, { now }) : MemoState.createMemoRecord({
+        id: options.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         seq: MemoState.nextMemoSeq(memoCards().map(root => root._memoRecord)),
-        point: opts.point, cards, target: opts.target || null, text: opts.text || '', now,
+        point: options.point, cards, target: options.target || null, text: options.text || '', now,
       });
     } catch (error) {
       // A saved record that cannot be read becomes a Board '구성원 다시 확인' placeholder, not a blank memo.
-      if (opts.restore) { console.warn(TAG, 'memo restore refused', error); return null; }
+      if (options.restore) { console.warn(TAG, 'memo restore refused', error); return null; }
       throw error;
     }
     const frame = MemoState.memoFrame(memo);
@@ -48997,8 +49009,8 @@
     const shell = spawnDeskWindowShell({
       id: `egd-memo-card-${++cardSeq}`, kind: 'memo', className: 'egd-memo-card', bodyClassName: 'egd-memo-card-body',
       toolbar: true,
-      minWidth: frameW, minHeight: frameH, activate: !opts.restore && opts.keepFocus !== true,
-      createDirtyReason: opts.restore ? 'restore-memo' : 'create-memo',
+      minWidth: frameW, minHeight: frameH, activate: !options.restore && options.keepFocus !== true,
+      createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
       style: {
         left: `${Math.round(posX)}px`, top: `${Math.round(posY)}px`, width: `${frameW}px`, height: `${frameH}px`,
         ...(typeof cardZ === 'number' && Number.isFinite(cardZ) ? { zIndex: String(++cardZ) } : {}),
