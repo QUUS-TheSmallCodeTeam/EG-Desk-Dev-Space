@@ -579,19 +579,21 @@ function parseNum(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-// 임시 이름 (Lane SAMEFRAME): #egd-canvas-layer 의 translate(panX, panY) scale(zoom) 파싱 및 순수 산술 투영 헬퍼.
+// 임시 이름 (Lane SAMEFRAME, CHROMESMALL): #egd-canvas-layer 의 translate(panX[, panY]) scale(zoom) 파싱 및 순수 산술 투영 헬퍼.
 // 카메라 전용 동일 프레임 동기화에서 레이아웃 읽기 없이(0 forced layout) 정확한 화면 사각형을 계산한다.
-const LAYER_TRANSFORM_RE = /^translate\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px\s*\)\s*scale\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*\)$/i;
+// CSS Transforms Level 1 직렬화 규칙상 pan.y === 0 일 때 Gecko CSSOM 은 두 번째 인자를 생략해
+// `translate(<panX>px) scale(<zoom>)` 로 직렬화하므로 `, <panY>px` 를 선택 그룹으로 허용한다(생략 시 panY = 0).
+const LAYER_TRANSFORM_RE = /^translate\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px(?:\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px)?\s*\)\s*scale\(\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*\)$/i;
 
 export function parseLayerCameraTransform(transformStr) {
   if (typeof transformStr !== 'string' || !transformStr) return null;
   const m = transformStr.trim().match(LAYER_TRANSFORM_RE);
   if (!m) return null;
-  const panX = parseFloat(m[1]);
-  const panY = parseFloat(m[2]);
+  const rawPanX = parseFloat(m[1]);
+  const rawPanY = m[2] === undefined ? 0 : parseFloat(m[2]);
   const zoom = parseFloat(m[3]);
-  if (!Number.isFinite(panX) || !Number.isFinite(panY) || !Number.isFinite(zoom) || zoom <= 0) return null;
-  return { panX, panY, zoom };
+  if (!Number.isFinite(rawPanX) || !Number.isFinite(rawPanY) || !Number.isFinite(zoom) || zoom <= 0) return null;
+  return { panX: rawPanX === 0 ? 0 : rawPanX, panY: rawPanY === 0 ? 0 : rawPanY, zoom };
 }
 
 function cardGeometrySignature(card) {
