@@ -8578,6 +8578,84 @@
     } catch {}
     return {};
   }
+  // 임시 이름 (Lane D5C; EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP, default off): wide tables and unwrapped wide blocks in a Desk card clip horizontally
+  // instead of breaking character-by-character, mark overflowing wrappers and their existing Focus-view chrome entry with data-egd-desk-h-overflow="1"
+  // (no new button, no new UI text), and let Focus view / Side-Dock scroll horizontally. Off: root class and observers are never touched.
+  let DeskWideTable = null;
+  try { DeskWideTable = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDeskWideTable.sys.mjs'); } catch (error) { console.warn(TAG, 'design.deskWideTable', error); }
+  let deskWideTableRootObserver = null, deskWideTableCanvasObserver = null, deskWideTableChromeObserver = null, deskWideTableRaf = 0;
+  function ensureDeskWideTableObservers() {
+    if (typeof MutationObserver !== 'function') return false;
+    let attached = false;
+    if (!deskWideTableRootObserver && document.documentElement) {
+      deskWideTableRootObserver = new MutationObserver(() => { deskWideTableScheduleSync(); });
+      deskWideTableRootObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      attached = true;
+    }
+    if (!deskWideTableCanvasObserver) {
+      const canvasLayer = document.getElementById?.('egd-canvas-layer');
+      if (canvasLayer) {
+        deskWideTableCanvasObserver = new MutationObserver(() => { deskWideTableScheduleSync(); });
+        deskWideTableCanvasObserver.observe(canvasLayer, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+        attached = true;
+      }
+    }
+    if (!deskWideTableChromeObserver) {
+      const chromeLayer = document.getElementById?.('egd-card-chrome-layer');
+      if (chromeLayer) {
+        deskWideTableChromeObserver = new MutationObserver(() => { deskWideTableScheduleSync(); });
+        deskWideTableChromeObserver.observe(chromeLayer, { childList: true });
+        attached = true;
+      }
+    }
+    return attached;
+  }
+  function deskWideTableScheduleSync() {
+    if (deskWideTableRaf) return;
+    const run = () => {
+      deskWideTableRaf = 0;
+      try {
+        ensureDeskWideTableObservers();
+        DeskWideTable?.syncDeskWideTableOverflow?.(document);
+      } catch {}
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      deskWideTableRaf = window.requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  }
+  function deskWideTableDisconnectObservers() {
+    try { deskWideTableRootObserver?.disconnect?.(); } catch {}
+    try { deskWideTableCanvasObserver?.disconnect?.(); } catch {}
+    try { deskWideTableChromeObserver?.disconnect?.(); } catch {}
+    deskWideTableRootObserver = null;
+    deskWideTableCanvasObserver = null;
+    deskWideTableChromeObserver = null;
+    if (deskWideTableRaf && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      try { window.cancelAnimationFrame(deskWideTableRaf); } catch {}
+    }
+    deskWideTableRaf = 0;
+  }
+  function bridgeDeskWideTableClipField(bridgeState) {
+    try {
+      const capability = bridgeState?.capabilities?.designDeskWideTableClip;
+      const changed = DeskWideTable?.applyDeskWideTableClip?.(document.documentElement, capability) === true;
+      const on = DeskWideTable?.deskWideTableClipOn?.(capability) === true;
+      if (!changed && !on) return {};
+      if (!on) {
+        deskWideTableDisconnectObservers();
+        DeskWideTable.syncDeskWideTableOverflow(document);
+        return {};
+      }
+      const attached = ensureDeskWideTableObservers();
+      if (changed || attached) {
+        DeskWideTable.syncDeskWideTableOverflow(document);
+        deskWideTableScheduleSync();
+      }
+    } catch {}
+    return {};
+  }
 
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
@@ -36984,6 +37062,7 @@
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
           ...bridgeDeskCodeWrapField(bridgeState), // 임시 이름 (Lane D5A): EGDESK_DESIGN_DESK_CODE_WRAP (default off)
+          ...bridgeDeskWideTableClipField(bridgeState), // 임시 이름 (Lane D5C): EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP (default off)
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
@@ -39808,6 +39887,7 @@
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
           ...bridgeDeskCodeWrapField(bridgeState), // 임시 이름 (Lane D5A): EGDESK_DESIGN_DESK_CODE_WRAP (default off)
+          ...bridgeDeskWideTableClipField(bridgeState), // 임시 이름 (Lane D5C): EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP (default off)
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)

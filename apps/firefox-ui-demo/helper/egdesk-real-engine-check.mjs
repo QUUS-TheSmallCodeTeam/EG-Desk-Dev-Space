@@ -215,6 +215,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_DESIGN_ARRANGE_GAP', // lane GAP: wider clear space for arranging actions on the screen only (saved coordinates untouched), default off
            'EGDESK_DESIGN_HEADER_ONE', // round n (lane HDR): one-line card head through a capability (screen only), default off
            'EGDESK_DESIGN_DESK_CODE_WRAP', // 임시 이름 (lane D5A): code lines in a Desk card wrap at the card width through a capability (screen only, one root class), default off
+           'EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP', // 임시 이름 (lane D5C): wide tables in a Desk card stay unwrapped and clip horizontally with an overflow cue to the existing Focus-view entry (screen only, one root class), default off
            'EGDESK_DESIGN_VIRTUAL', // round m (L187): the 'virtual' look on through the capability, default off
            'EGDESK_DESIGN_QUIET_EMPTY', // 12-01: head cells without a value rest unseen (screen only, one root class), default off
            'EGDESK_SCREEN_MAP', // round m (L162): the screen's summary kept in the bridge for GET /v1/screen/snapshot, default off
