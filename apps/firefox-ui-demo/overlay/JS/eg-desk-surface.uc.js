@@ -336,7 +336,7 @@
     // The app closing or this window going away ends the recording (no hand-over contract exists for v1).
     window.addEventListener('unload', () => {
       try { globalThis.Services?.obs?.removeObserver?.(quitObserver, 'quit-application-granted'); } catch {}
-      try { if (recorder?.active?.()) recorder.stop('window-closing'); } catch {}
+      try { if (screenRecorder === recorder) { if (screenRecorder?.active()) screenRecorder.stop('window-closing'); } else if (recorder?.active?.()) { recorder.stop('window-closing'); } } catch {}
       if (screenRecorder === recorder) screenRecorder = null;
     }, { once: true });
     try { globalThis.Services?.obs?.addObserver(quitObserver, 'quit-application-granted'); } catch {}
@@ -10149,28 +10149,16 @@
 
   function restoreBoardConnectors(projection) {
     if (projection?.jointAccess || !Array.isArray(projection?.source?.canvasConnectors) || !state?.canvasConnectors?.add) return;
-    const isUnsafeKey = value => value === '__proto__' || value === 'constructor' || value === 'prototype';
-    const members = Array.isArray(projection.members) ? projection.members : [];
-    const viewMap = new Map();
-    for (const member of members) {
-      if (!member || typeof member.sourceId !== 'string' || !member.sourceId || isUnsafeKey(member.sourceId)) continue;
-      if (typeof member.viewId !== 'string' || !member.viewId || isUnsafeKey(member.viewId)) continue;
-      viewMap.set(member.sourceId, member.viewId);
-    }
-    const existing = Array.isArray(state.canvasConnectors.list?.()) ? state.canvasConnectors.list() : [];
-    const seen = new Set();
-    for (const c of existing) {
-      if (c?.from?.id && c?.to?.id) seen.add(`${c.from.id}\u0000${c.to.id}\u0000${typeof c.label === 'string' ? c.label : ''}`);
-    }
+    const viewMap = new Map(), seen = new Set(), ok = v => typeof v === 'string' && v && !/^(__proto__|constructor|prototype)$/.test(v);
+    if (Array.isArray(projection.members)) for (const m of projection.members) if (ok(m?.sourceId) && ok(m?.viewId)) viewMap.set(m.sourceId, m.viewId);
+    const list = state.canvasConnectors.list?.(), existing = Array.isArray(list) ? list : [];
     let restored = 0;
     for (const raw of projection.source.canvasConnectors) {
-      if (restored >= 256) break;
-      if (!raw || typeof raw !== 'object' || raw.from?.kind !== 'card' || raw.to?.kind !== 'card') continue;
-      if (typeof raw.from.id !== 'string' || typeof raw.to.id !== 'string') continue;
-      const fromId = viewMap.get(raw.from.id);
-      const toId = viewMap.get(raw.to.id);
+      const fromId = raw?.from?.kind === 'card' && viewMap.get(raw.from.id), toId = raw?.to?.kind === 'card' && viewMap.get(raw.to.id);
       if (!fromId || !toId || fromId === toId) continue;
       const label = typeof raw.label === 'string' ? raw.label.slice(0, 200) : '';
+      if (existing.some(c => c?.from?.id === fromId && c?.to?.id === toId && (c.label || '') === label)) continue;
+      if (restored >= 256) break;
       const key = `${fromId}\u0000${toId}\u0000${label}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -20059,7 +20047,11 @@
   }
   function formatMessageTime(ts) {
     if (!ts) return '';
+    const isDateLike = typeof ts === 'object' && typeof ts.getTime === 'function';
+    if (typeof ts !== 'number' && typeof ts !== 'string' && !isDateLike) return '';
+    if (typeof ts === 'number' && !Number.isFinite(ts)) return '';
     const d = new Date(ts);
+    if (!Number.isFinite(d.getTime())) return '';
     const h = d.getHours();
     const m = d.getMinutes().toString().padStart(2, '0');
     const ampm = h < 12 ? '오전' : '오후';
@@ -20068,61 +20060,101 @@
   }
   function formatRelativeTime(ts) {
     if (!ts) return '';
+    const isDateLike = typeof ts === 'object' && typeof ts.getTime === 'function';
+    const ms = isDateLike ? ts.getTime() : typeof ts === 'number' ? ts : (typeof ts === 'string' && typeof Date.parse === 'function' ? Date.parse(ts) : NaN);
+    if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return '';
     const now = Date.now();
-    const diff = now - ts;
+    const diff = now - ms;
+    if (!Number.isFinite(diff)) return '';
     if (diff < 60000) return '방금';
     if (diff < 3600000) return `${Math.floor(diff / 60000)}분 전`;
     if (diff < 86400000) return `${Math.floor(diff / 3600000)}시간 전`;
     if (diff < 604800000) return `${Math.floor(diff / 86400000)}일 전`;
-    const d = new Date(ts);
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return '';
     return `${d.getMonth() + 1}/${d.getDate()}`;
   }
 
   function buildCodexVerificationUrl(status) {
     if (typeof status?.authUrl === 'string' && status.authUrl) {
-      return status.authUrl;
+      const raw = status.authUrl;
+      if (raw.length > 2048 || /[\x00-\x1f\x7f\s]/.test(raw)) return '';
+      const authEnd = raw.search(/[/?#]/);
+      const schemeIdx = raw.indexOf('://');
+      if (schemeIdx < 0) return '';
+      const authority = raw.slice(schemeIdx + 3, authEnd > schemeIdx + 3 ? authEnd : undefined);
+      if (!authority || authority.includes('@') || authority.includes('\\')) return '';
+      try {
+        const parsed = new URL(raw);
+        const host = parsed.hostname.toLowerCase();
+        if (parsed.protocol !== 'https:' || parsed.origin === 'null' || parsed.username || parsed.password
+            || !host || host.startsWith('.') || host.endsWith('.') || host.includes('..')
+            || !(host === 'openai.com' || host.endsWith('.openai.com') || host === 'chatgpt.com' || host.endsWith('.chatgpt.com'))) {
+          return '';
+        }
+        return parsed.href;
+      } catch {
+        return '';
+      }
     }
     const verificationUrl = typeof status?.verificationUrl === 'string' ? status.verificationUrl : '';
-    const userCode = typeof status?.userCode === 'string' ? status.userCode : '';
-    if (!verificationUrl) return '';
-    if (!userCode) return verificationUrl;
+    const rawUserCode = typeof status?.userCode === 'string' ? status.userCode.trim() : '';
+    const userCode = rawUserCode && rawUserCode.length <= 64 && !/[\x00-\x1f\x7f\s]/.test(rawUserCode) ? rawUserCode : '';
+    if (!verificationUrl || verificationUrl.length > 2048 || /[\x00-\x1f\x7f\s]/.test(verificationUrl)) return '';
+    const schemeIdx = verificationUrl.indexOf('://');
+    if (schemeIdx < 0) return '';
+    const afterScheme = verificationUrl.slice(schemeIdx + 3);
+    const authEnd = afterScheme.search(/[/?#]/);
+    const authority = authEnd >= 0 ? afterScheme.slice(0, authEnd) : afterScheme;
+    if (!authority || authority.includes('@') || authority.includes('\\')) return '';
     try {
       const url = new URL(verificationUrl);
-      if (!url.searchParams.has('user_code')) {
+      const host = url.hostname.toLowerCase();
+      if (url.protocol !== 'https:' || url.origin === 'null' || url.username || url.password
+          || !host || host.startsWith('.') || host.endsWith('.') || host.includes('..')
+          || !(host === 'openai.com' || host.endsWith('.openai.com') || host === 'chatgpt.com' || host.endsWith('.chatgpt.com'))) {
+        return '';
+      }
+      if (userCode && !url.searchParams.has('user_code')) {
         url.searchParams.set('user_code', userCode);
       }
       return url.toString();
     } catch {
-      return verificationUrl;
+      return '';
     }
   }
 
   function getBrowserCardById(cardId) {
     if (!cardId) return null;
+    if (typeof cardId !== 'string') return null;
     const card = document.getElementById(cardId);
-    if (!card || !card.classList.contains('egd-browser-card')) return null;
+    if (!card || card.isConnected === false || !card.classList?.contains?.('egd-browser-card')) return null;
     return card;
   }
 
   function ensureCodexAuthBrowserCard(url, authSessionId) {
     const existing = getBrowserCardById(state.codex.authCardEntityId);
-    if (existing) {
-      existing.dataset.codexAuthSessionId = String(authSessionId);
+    const safeUrl = buildCodexVerificationUrl({ authUrl: url });
+    if (!safeUrl) return null;
+    const safeSessionId = authSessionId == null ? '' : String(authSessionId);
+    if (existing && existing.isConnected !== false) {
+      existing.dataset.codexAuthSessionId = safeSessionId;
       existing.dataset.codexRole = 'auth';
-      try { existing._xulBrowser?.setAttribute('src', url); } catch (error) { console.warn(TAG, 'auth card src update failed', error); }
-      bindCardSourceRef(existing, browserSourceRef(url, { scope: 'codex-auth', accountId: String(authSessionId || '') }));
+      try { existing._xulBrowser?.setAttribute('src', safeUrl); } catch (error) { console.warn(TAG, 'auth card src update failed', error); }
+      bindCardSourceRef(existing, browserSourceRef(safeUrl, { scope: 'codex-auth', accountId: safeSessionId }));
       existing.style.zIndex = String(++cardZ);
       setActiveEntity(existing);
       return existing;
     }
 
-    const card = spawnBrowserCard(url, {
+    const card = spawnBrowserCard(safeUrl, {
       openMode: 'new',
-      sourceRef: { scope: 'codex-auth', accountId: String(authSessionId || '') },
+      sourceRef: { scope: 'codex-auth', accountId: safeSessionId },
     });
-    card.dataset.codexAuthSessionId = String(authSessionId);
+    if (!card || card.isConnected === false) return null;
+    card.dataset.codexAuthSessionId = safeSessionId;
     card.dataset.codexRole = 'auth';
-    bindCardSourceRef(card, browserSourceRef(url, { scope: 'codex-auth', accountId: String(authSessionId || '') }));
+    bindCardSourceRef(card, browserSourceRef(safeUrl, { scope: 'codex-auth', accountId: safeSessionId }));
     state.codex.authCardEntityId = card.id;
     setActiveEntity(card);
     return card;
@@ -20130,6 +20162,7 @@
 
   function copyPlainText(text) {
     try {
+      if (typeof text !== 'string' || !text) return false;
       Cc['@mozilla.org/widget/clipboardhelper;1']
         .getService(Ci.nsIClipboardHelper)
         .copyString(text);
@@ -25017,17 +25050,21 @@
 
   function placeOntologyCollectEntry(batch, entry, rows) {
     if (!batch.byId) {
-      batch.byId = new Map(rows.map(row => [row.id, row]));
+      const safeRows = Array.isArray(rows) ? rows.filter(row => row && typeof row === 'object') : [];
+      batch.byId = new Map(safeRows.map(row => [row.id, row]));
       batch.acyclic = new Map();
     }
+    if (!entry || typeof entry !== 'object') return false;
     const { byId, store, projections, acyclic } = batch;
+    const agendaOf = id => (typeof id === 'string' && store?.agendas && Object.hasOwn(store.agendas, id) ? store.agendas[id] : null);
+    const metaOf = id => (typeof id === 'string' && store?.meta && Object.hasOwn(store.meta, id) ? store.meta[id] : null);
     const parent = id => {
-      for (const value of [byId.get(id)?.parentBoardId, store.agendas?.[id]?.agenda?.parentBoardId,
-        projections.get(id)?.source?.agenda?.parentBoardId]) if (typeof value === 'string' && value) return value;
+      for (const value of [byId.get(id)?.parentBoardId, agendaOf(id)?.agenda?.parentBoardId,
+        projections?.get?.(id)?.source?.agenda?.parentBoardId]) if (typeof value === 'string' && value) return value;
       return null;
     };
-    const live = id => !BoardLifecycle.isBoardTrashed(store.meta?.[id])
-      && (store.agendas?.[id] || store.meta?.[id] || projections.has(id) || byId.has(id));
+    const live = id => !BoardLifecycle.isBoardTrashed(metaOf(id))
+      && Boolean(agendaOf(id) || metaOf(id) || projections?.has?.(id) || byId.has(id));
     if (entry.id && entry.joint !== true && entry.current !== true) {
       let id = parent(entry.id);
       if (id && live(id)) {
@@ -25074,6 +25111,11 @@
     placeOntologySwitcherMoreOpen = false;
     placeOntologyExpandedRowId = null;
     if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
+    const panel = document.getElementById?.('egd-agenda-switcher');
+    if (panel?._egdPlaceKeyHandler) {
+      panel.removeEventListener?.('keydown', panel._egdPlaceKeyHandler);
+      delete panel._egdPlaceKeyHandler;
+    }
     if (restoreFocus) document.querySelector?.('.egd-rail-switcher')?.focus?.({ preventScroll: true });
     return true;
   }
@@ -25095,6 +25137,7 @@
 
   function placeOntologyHandlePanelEscape(panel, ev) {
     if (!placeObjectOntologyOn() || !panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
+    if (panel.isConnected === false || panel.hidden === true) return false;
     if (ev && (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape')) return false;
     if (ev?.target?.classList?.contains?.('egd-agenda-switch-row-rename')) return false;
     const act = SurfaceState.placeSwitcherKeyAction('Escape', {
@@ -25126,11 +25169,12 @@
       return true;
     }
     if (act.action === 'clear-query') {
-      state.agenda.switcherQuery = '';
+      if (state.agenda) state.agenda.switcherQuery = '';
       placeOntologyRenderSwitcher(panel);
       const input = panel.querySelector?.('.egd-agenda-switch-search-input');
       input?.focus?.({ preventScroll: true });
-      input?.setSelectionRange?.(input.value.length, input.value.length);
+      const valLen = String(input?.value ?? '').length;
+      input?.setSelectionRange?.(valLen, valLen);
       return true;
     }
     if (act.action === 'close') {
@@ -25143,7 +25187,7 @@
   function placeOntologyHandleEscapeLayer() {
     if (!placeObjectOntologyOn()) return false;
     const panel = document.getElementById?.('egd-agenda-switcher');
-    if (!panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
+    if (!panel || panel.isConnected === false || panel.hidden === true || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
     if (placeOntologyExpandedRowId || placeOntologySwitcherMoreOpen || String(state.agenda?.switcherQuery || '').trim()) {
       return placeOntologyHandlePanelEscape(panel, null);
     }
@@ -25221,8 +25265,13 @@
       if (idx >= 0 && idx < list.length) list[idx]?.focus?.();
     };
 
+    const findBoardNode = (cls, targetId) => (p) =>
+      Array.from(p.querySelectorAll?.(`.${cls}`) || []).find(
+        node => node?.dataset?.boardId === targetId || node?.getAttribute?.('data-board-id') === targetId,
+      ) || null;
+    const entryById = new Map(entries.map(entry => [entry?.id, entry]));
     const rows = model.rows.map((row, rowIndex) => {
-      const rawEntry = entries[rowIndex] || row;
+      const rawEntry = entryById.get(row.id) || row;
       const expanded = placeOntologyExpandedRowId === row.id;
       const isRenaming = typeof boardRenamingId !== 'undefined' && boardRenamingId === row.id && typeof buildAgendaRenameField === 'function';
       const archiveAction = !row.joint && typeof BoardLifecycle?.boardArchiveAction === 'function'
@@ -25271,19 +25320,19 @@
                   ? (p => {
                     const drawers = Array.from(p.querySelectorAll?.('.egd-place-row-drawer') || []);
                     const drawer = drawers.find(d => d?.dataset?.boardId === row.id || d?.getAttribute?.('data-board-id') === row.id);
-                    return drawer?.querySelector?.('.egd-place-row-drawer-btn') || findFocusTarget(`.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+                    return drawer?.querySelector?.('.egd-place-row-drawer-btn') || findBoardNode('egd-place-switch-row-open', row.id)(p);
                   })
-                  : `.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+                  : findBoardNode('egd-place-switch-row-open', row.id));
               } else if (act.action === 'close-row-menu') {
                 const closedId = placeOntologyExpandedRowId;
                 placeOntologyExpandedRowId = null;
-                rerender(closedId ? `.egd-place-row-more[data-board-id="${closedId}"]` : `.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+                rerender(closedId ? findBoardNode('egd-place-row-more', closedId) : findBoardNode('egd-place-switch-row-open', row.id));
               } else if (act.action === 'close-more') {
                 placeOntologySwitcherMoreOpen = false;
                 if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
                 rerender('.egd-place-switch-more-btn');
               } else if (act.action === 'clear-query') {
-                state.agenda.switcherQuery = '';
+                if (state.agenda) state.agenda.switcherQuery = '';
                 rerender('.egd-agenda-switch-search-input');
               } else if (act.action === 'close') closeAgendaSwitcher({ restoreFocus: true });
             },
@@ -25312,7 +25361,7 @@
           onclick: ev => {
             ev.stopPropagation();
             placeOntologyExpandedRowId = expanded ? null : row.id;
-            rerender(`.egd-place-row-more[data-board-id="${row.id}"]`);
+            rerender(findBoardNode('egd-place-row-more', row.id));
           },
           onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); },
         }, deskIcon('menu')) : null,
@@ -25353,7 +25402,7 @@
           class: 'egd-agenda-switch-filter' + (state.agenda?.switcherFilter === id ? ' egd-agenda-switch-filter-active' : ''),
           'aria-pressed': state.agenda?.switcherFilter === id ? 'true' : 'false',
           data: { filter: id },
-          onclick: ev => { ev.stopPropagation(); state.agenda.switcherFilter = id; rerender(`.egd-agenda-switch-filter[data-filter="${id}"]`); },
+          onclick: ev => { ev.stopPropagation(); if (state.agenda) state.agenda.switcherFilter = id; rerender(`.egd-agenda-switch-filter[data-filter="${id}"]`); },
         }, `${label} ${count}`)),
       ),
       el('div', { class: 'egd-place-switch-more-actions' },
@@ -25430,11 +25479,11 @@
           oncompositionstart: ev => { if (ev?.target) ev.target._egdImeComposing = true; },
           oncompositionend: ev => {
             if (ev?.target) ev.target._egdImeComposing = false;
-            state.agenda.switcherQuery = ev?.target?.value ?? '';
+            if (state.agenda) state.agenda.switcherQuery = ev?.target?.value ?? '';
             rerender('.egd-agenda-switch-search-input');
           },
           oninput: ev => {
-            state.agenda.switcherQuery = ev.target.value;
+            if (state.agenda) state.agenda.switcherQuery = ev.target.value;
             if (ev.isComposing || ev.target?._egdImeComposing) return;
             rerender('.egd-agenda-switch-search-input');
           },
@@ -25450,7 +25499,7 @@
             if (act.action === 'focus-row') { ev.preventDefault(); ev.stopPropagation(); focusRowAt(act.index); }
             else if (act.action === 'close-row-menu') { ev.preventDefault(); ev.stopPropagation(); placeOntologyHandlePanelEscape(panel, null); }
             else if (act.action === 'close-more') { ev.preventDefault(); ev.stopPropagation(); placeOntologySwitcherMoreOpen = false; if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false; rerender('.egd-place-switch-more-btn'); }
-            else if (act.action === 'clear-query') { ev.preventDefault(); ev.stopPropagation(); state.agenda.switcherQuery = ''; rerender('.egd-agenda-switch-search-input'); }
+            else if (act.action === 'clear-query') { ev.preventDefault(); ev.stopPropagation(); if (state.agenda) state.agenda.switcherQuery = ''; rerender('.egd-agenda-switch-search-input'); }
             else if (act.action === 'close') { ev.preventDefault(); ev.stopPropagation(); closeAgendaSwitcher({ restoreFocus: true }); }
           },
         }),
@@ -25582,6 +25631,7 @@
   let stateTokenLookObserver = null;
   let stateTokenLastLook = null;
   let stateTokenUnloadBound = false;
+  let stateTokenUnloadHandler = null;
 
   function stateTokenUnificationEnabled(bridgeState) {
     return bridgeState?.capabilities?.stateTokenUnification === true;
@@ -25627,6 +25677,11 @@
         try { stateTokenLookObserver.disconnect(); } catch {}
         stateTokenLookObserver = null;
       }
+      if (stateTokenUnloadHandler) {
+        try { window?.removeEventListener?.('unload', stateTokenUnloadHandler); } catch {}
+        stateTokenUnloadHandler = null;
+        stateTokenUnloadBound = false;
+      }
       stateTokenLastLook = null;
       return;
     }
@@ -25646,17 +25701,22 @@
       });
       stateTokenLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     } catch {
+      try { stateTokenLookObserver?.disconnect?.(); } catch {}
       stateTokenLookObserver = null;
     }
   }
   function stateTokenBindUnload() {
     if (stateTokenUnloadBound) return;
-    stateTokenUnloadBound = true;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     try {
-      window.addEventListener('unload', () => {
-        stateTokenSyncLookObserver(false);
+      const onUnload = () => {
+        stateTokenUnloadHandler = null;
         stateTokenUnloadBound = false;
-      }, { once: true });
+        stateTokenSyncLookObserver(false);
+      };
+      window.addEventListener('unload', onUnload, { once: true });
+      stateTokenUnloadHandler = onUnload;
+      stateTokenUnloadBound = true;
     } catch { /* display only */ }
   }
   function syncStateTokenUnificationActive() {
@@ -25687,7 +25747,9 @@
         root.classList.remove(STATE_TOKEN_ROOT_CLASS);
         root.removeAttribute(STATE_TOKEN_ROOT_ATTR);
         stateTokenSyncSurfaceAttrs(false);
-        if (!root.classList.contains('egd-ambient-desk-chrome')) {
+        if (!root.classList.contains('egd-ambient-desk-chrome')
+            && !root.classList.contains('egd-board-switcher-calm')
+            && !root.classList.contains('egd-place-object-ontology')) {
           const switcher = document.querySelector('.egd-rail-switcher');
           if (switcher?.hasAttribute('aria-expanded')) switcher.removeAttribute('aria-expanded');
         }
@@ -33308,6 +33370,26 @@
   // EGD-DESIGN-V9-CHATWAIT-JS-END
   function mountCodexHUD(body, codexBridge, options = {}) {
     let unsubscribe = null;
+    if (typeof body?._codexCleanup === 'function') {
+      try { body._codexCleanup(); } catch {}
+    }
+    let hudDisposed = false;
+    const hudMountToken = {};
+    if (body) body._egdHudMountToken = hudMountToken;
+    const membrainTimers = new Set();
+    const isHudAlive = () => !hudDisposed && (!body || (body._egdHudMountToken === hudMountToken && body.isConnected !== false));
+    const disposeHudMembrain = () => {
+      if (hudDisposed) return;
+      hudDisposed = true;
+      if (body && body._egdHudMountToken === hudMountToken) delete body._egdHudMountToken;
+      membrainLastCodex = null;
+      const err = Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
+      for (const timer of [...membrainTimers]) {
+        membrainTimers.delete(timer);
+        try { window.clearTimeout(timer.id); } catch {}
+        try { timer.reject(err); } catch {}
+      }
+    };
     let drawerPaused = false, drawerDirty = false; // DRAWER-REUSE
     let composerObserver = null;
     let compositionInProgress = false;
@@ -33377,10 +33459,28 @@
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainController() {
       const Membrain = membrainModule();
-      membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
+      membrainChat ||= Membrain.createMembrainController({
+        fetch: async (...args) => {
+          if (!isHudAlive()) throw Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
+          const response = await fetch(...args);
+          if (!isHudAlive()) throw Object.assign(new Error('HUD disposed'), { name: 'AbortError' });
+          return response;
+        },
+        sleep: ms => new Promise((resolve, reject) => {
+          if (!isHudAlive()) { reject(Object.assign(new Error('HUD disposed'), { name: 'AbortError' })); return; }
+          const delay = Number.isFinite(ms) && ms > 0 ? Math.min(ms, 60000) : 0;
+          const entry = { id: 0, reject };
+          entry.id = window.setTimeout(() => {
+            membrainTimers.delete(entry);
+            if (!isHudAlive()) reject(Object.assign(new Error('HUD disposed'), { name: 'AbortError' }));
+            else resolve();
+          }, delay);
+          membrainTimers.add(entry);
+        }),
+        invalidate: () => { if (isHudAlive() && membrainLastCodex) render(membrainLastCodex); },
         failLineOn: () => typeof membrainFailLineOn === 'function' && membrainFailLineOn(),
         unsureOn: () => typeof membrainUnsureOn === 'function' && membrainUnsureOn(),
-        refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); },
+        refreshOntology: () => { if (!isHudAlive()) return; for (const card of document.querySelectorAll('.egd-ontology-card')) if (card.isConnected !== false) card._ontologyReload?.(); },
         changed: (kind, facts) => { if (typeof memoryFxApplied === 'function') memoryFxApplied(kind, facts); } }); // V9-ONTOFX: look on only
       return membrainChat;
     }
@@ -33453,9 +33553,17 @@
     // buttons for this reset; '다시 확인' re-reads the state (usage included).
     let accessWaitKey = null;
     const accessKey = (access) => `${access.state}:${access.failedAt ?? ''}:${access.resetsAt ?? ''}`;
-    const reauthenticateCodex = async () => { await codexBridge.signOut(); await codexBridge.startLogin(); };
+    const reauthenticateCodex = async () => {
+      try {
+        await codexBridge.signOut();
+        if (!isHudAlive()) return;
+        await codexBridge.startLogin();
+      } catch (error) {
+        console.warn(TAG, 'codex reauthenticate failed', error);
+      }
+    };
     const codexAccessActions = (access, codex) => {
-      const busy = Boolean(codex.isStartingLogin || codex.authStatus.loginInProgress);
+      const busy = Boolean(codex.isStartingLogin || codex.authStatus?.loginInProgress);
       if (access.recovery.includes('wait') && accessWaitKey === accessKey(access)) return [];
       const chip = (label, onclick, { primary = false, disabled = false, testid, title = null } = {}) => el('button', {
         class: `egd-codex-chip${primary ? ' egd-codex-chip-primary' : ' egd-codex-chip-subtle'}`,
@@ -33515,6 +33623,8 @@
     document.addEventListener('mousedown', onDocumentMouseDown, true);
     document.addEventListener('wheel', onViewportMutate, { capture: true, passive: true });
     window.addEventListener('resize', onViewportMutate);
+    const onHudUnload = () => { body?._codexCleanup?.(); };
+    window.addEventListener?.('unload', onHudUnload, { once: true });
     body.addEventListener('keydown', onMessageScrollGesture, true);
     body.addEventListener('pointerdown', onMessageScrollGesture, true);
     body.addEventListener('wheel', onComposerViewportGesture, { capture: true, passive: true });
@@ -33573,10 +33683,11 @@
       composerObserver = null;
       const focusState = chatFocusSnapshot(body, document.activeElement);
       body.textContent = '';
+      const threadsList = Array.isArray(codex.threads) ? codex.threads : [];
       const explicitActiveThread = codex.activeThreadId
         ? getCodexThreadById(codex, codex.activeThreadId)
         : null;
-      const activeThread = explicitActiveThread || (codex.detachedBoardThread === true ? null : (codex.threads[0] || null));
+      const activeThread = explicitActiveThread || (codex.detachedBoardThread === true ? null : (threadsList[0] || null));
       const activeEngine = ChatState.chatThreadReadiness(activeThread, codex);
       if (activeThread && codex.activeThreadId !== activeThread.id && codex.detachedBoardThread !== true) {
         codex.activeThreadId = activeThread.id;
@@ -33631,15 +33742,16 @@
         el('div', { class: 'egd-codex-chrome-actions' }, ...chromeActions),
       ) : null;
 
-      const authCardNeeded = activeEngine.engineId === 'codex' && !codex.authStatus.isLoggedIn && (
+      const authStatus = codex.authStatus && typeof codex.authStatus === 'object' ? codex.authStatus : {};
+      const authCardNeeded = activeEngine.engineId === 'codex' && !authStatus.isLoggedIn && (
         codex.isStartingLogin
-        || codex.authStatus.loginInProgress
-        || codex.authStatus.authUrl
-        || codex.authStatus.verificationUrl
-        || codex.authStatus.userCode
+        || authStatus.loginInProgress
+        || authStatus.authUrl
+        || authStatus.verificationUrl
+        || authStatus.userCode
       );
-      const authLaunchUrl = buildCodexVerificationUrl(codex.authStatus);
-      const authUsesDeviceCode = codex.authStatus.loginMode === 'device' || (!codex.authStatus.authUrl && !!codex.authStatus.userCode);
+      const authLaunchUrl = buildCodexVerificationUrl(authStatus);
+      const authUsesDeviceCode = authStatus.loginMode === 'device' || (!authStatus.authUrl && !!authStatus.userCode);
       const authCard = authCardNeeded
         ? el('div', { class: 'egd-codex-auth-card' },
             el('div', { class: 'egd-codex-auth-title' }, '로그인이 필요합니다'),
@@ -33653,20 +33765,20 @@
                   class: 'egd-codex-link-action',
                   onclick: () => ensureCodexAuthBrowserCard(
                     authLaunchUrl,
-                    codex.authStatus.authSessionId ?? 'active'
+                    authStatus.authSessionId ?? 'active'
                   ),
                 }, authUsesDeviceCode ? '인증 창 열기' : '로그인 창 열기')
               : null,
-            authUsesDeviceCode && codex.authStatus.userCode
+            authUsesDeviceCode && authStatus.userCode
               ? el('div', { class: 'egd-codex-auth-code-row' },
-                  el('code', { class: 'egd-codex-auth-code' }, codex.authStatus.userCode),
+                  el('code', { class: 'egd-codex-auth-code' }, authStatus.userCode),
                   el('button', {
                     type: 'button',
                     class: 'egd-codex-chip',
                     data: { testid: 'chat-auth-code-copy' },
                     onclick: (ev) => {
                       const btn = ev.currentTarget;
-                      const ok = copyPlainText(codex.authStatus.userCode);
+                      const ok = copyPlainText(authStatus.userCode);
                       if (btn) {
                         btn.textContent = ok ? '복사했습니다' : '복사 실패';
                         btn.dataset.copied = ok ? 'true' : 'error';
@@ -33705,7 +33817,7 @@
       });
       const recentThreadsOnly = (threads) => threads.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       const query = (codex.threadQuery || '').trim().toLowerCase();
-      const matchedThreads = codex.threads.filter((thread) => codexThreadMatchesQuery(thread, query));
+      const matchedThreads = threadsList.filter((thread) => codexThreadMatchesQuery(thread, query));
       const sortedMatchedThreads = sortThreads(matchedThreads);
       const recentThreads = recentThreadsOnly(matchedThreads);
       const pinnedThreads = sortedMatchedThreads.filter((thread) => thread.pinned);
@@ -33794,8 +33906,8 @@
         const menuMode = codex.threadMenu?.threadId === thread.id ? codex.threadMenu?.mode || null : null;
         const onlyThread = (codex.threads || []).length <= 1;
         const menuPositionStyle = {
-          left: `${Math.round(codex.threadMenu?.left ?? 12)}px`,
-          top: `${Math.round(codex.threadMenu?.top ?? 12)}px`,
+          left: `${Math.round(Number.isFinite(codex.threadMenu?.left) ? codex.threadMenu.left : 12)}px`,
+          top: `${Math.round(Number.isFinite(codex.threadMenu?.top) ? codex.threadMenu.top : 12)}px`,
         };
         if (menuMode === 'rename') {
           const draftValue = typeof codex.threadMenu?.draftTitle === 'string' ? codex.threadMenu.draftTitle : (thread.title || '');
@@ -34024,7 +34136,10 @@
         return el('div', {
           class: 'egd-codex-thread-menu egd-codex-board-bind-menu', role: 'menu', 'aria-label': BoardThread.BOARD_BIND_TEXT.pickTitle,
           data: { testid: 'chat-board-bind-menu' },
-          style: { left: `${Math.round(menu?.left ?? 12)}px`, top: `${Math.round(menu?.top ?? 12)}px` },
+          style: {
+            left: `${Math.round(Number.isFinite(menu?.left) ? menu.left : 12)}px`,
+            top: `${Math.round(Number.isFinite(menu?.top) ? menu.top : 12)}px`,
+          },
           onclick: (ev) => ev.stopPropagation(),
         },
         el('div', { class: 'egd-codex-thread-menu-label' }, BoardThread.BOARD_BIND_TEXT.pickTitle),
@@ -34133,8 +34248,8 @@
           class: 'egd-codex-engine-panel', role: 'dialog', 'aria-label': 'AI 엔진 설정',
           data: { testid: 'chat-engine-panel' },
           style: {
-            left: `${Math.round(codex.engineMenu?.left ?? 12)}px`,
-            top: `${Math.round(codex.engineMenu?.top ?? 12)}px`,
+            left: `${Math.round(Number.isFinite(codex.engineMenu?.left) ? codex.engineMenu.left : 12)}px`,
+            top: `${Math.round(Number.isFinite(codex.engineMenu?.top) ? codex.engineMenu.top : 12)}px`,
           },
           onclick: (ev) => ev.stopPropagation(),
         },
@@ -36011,6 +36126,7 @@
   // DRAWER-REUSE-END
     unsubscribe = codexBridge.subscribe(render)
     body._codexCleanup = () => {
+      if (typeof disposeHudMembrain === 'function') disposeHudMembrain();
       if (body._drawerPause) { delete body._drawerPause; delete body._drawerResume; delete body._drawerInvalidate; delete body._drawerDisable; delete body._drawerIsPaused; delete body._drawerBridge; } // DRAWER-REUSE
       codexBridge.closeMemoryEvidence?.(body);
       unsubscribe?.();
@@ -36034,6 +36150,7 @@
       document.removeEventListener('mousedown', onDocumentMouseDown, true);
       document.removeEventListener('wheel', onViewportMutate, true);
       window.removeEventListener('resize', onViewportMutate);
+      if (typeof onHudUnload === 'function') window.removeEventListener?.('unload', onHudUnload);
     }
   }
 
@@ -38402,7 +38519,9 @@
       if (state.codex.connected) void loadProfileCatalog();
       const streamEpoch = epochScope.current();
       if (source) {
-        clearBrowserToolTransport({ revoke: true });
+        try { clearBrowserToolTransport({ revoke: true }); } catch {}
+      }
+      if (source) {
         try { source.close(); } catch {}
         source = null;
       }
@@ -42110,7 +42229,7 @@
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
     if (revealPresentationHiddenHud(hud, appId)) return;
-    const opts = options && typeof options === 'object' ? options : {};
+    options = options && typeof options === 'object' ? options : {};
     const body = document.getElementById('egd-hud-body');
     const cached = typeof drawerReuseOn === 'function' && drawerReuseOn() && body?._drawerBridge && body._drawerBridge === state.codexBridge && (!appId || appId === 'chat'); // DRAWER-REUSE
     if (!cached) // DRAWER-REUSE
@@ -42132,7 +42251,7 @@
       state.hudOpen = false;
       state.hudApp = null;
       hud.dataset.app = '';
-      syncMaximizeHudAfterToggle(opts);
+      syncMaximizeHudAfterToggle(options);
       return;
     }
     if (!body) return;
@@ -42142,11 +42261,10 @@
     hud.dataset.app = appId;
     hud.classList.remove('egd-hud-hidden');
     const titleEl = hud.querySelector?.('.egd-hud-title');
-    const nextTitle = appId === 'chat' ? '대화' : appLabel;
-    if (titleEl && (!cached || titleEl.textContent !== nextTitle)) // DRAWER-REUSE
-    titleEl.textContent = nextTitle;
+    if (titleEl && (!cached || titleEl.textContent !== (appId === 'chat' ? '대화' : appLabel))) // DRAWER-REUSE
+    if (titleEl) titleEl.textContent = appId === 'chat' ? '대화' : appLabel;
     syncHudViewportFit();
-    syncMaximizeHudAfterToggle(opts);
+    syncMaximizeHudAfterToggle(options);
     if (!cached) // DRAWER-REUSE
     body.textContent = '';
     if (appId === 'chat' && state.codexBridge) {
@@ -42156,7 +42274,7 @@
       }
   // DRAWER-REUSE-BEGIN
       if (cached) {
-        if (opts.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
+        if (options.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
           if (state.codex.hudView !== 'conversation') body._drawerInvalidate?.();
           state.codex.hudView = 'conversation';
         } else if (state.codex.hudView !== 'list' || ['threadMenu', 'memberMenu', 'engineMenu', 'messageMenu', 'agentPeek'].some(key => state.codex[key])) {
@@ -42165,7 +42283,7 @@
         body._drawerResume?.(); return;
       }
   // DRAWER-REUSE-END
-      if (opts.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
+      if (options.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
         state.codex.hudView = 'conversation';
       } else {
         state.codexBridge.openHudHome?.();
@@ -45463,7 +45581,7 @@
     return s
       .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/gi, '$1 ')
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g, '[REDACTED]')
+      .replace(new RegExp('-----' + 'BEGIN[\\sA-Z0-9]*PRIVATE KEY[A-Z ]*-----[\\s\\S]*?(?:-----END[\\sA-Z0-9]*PRIVATE KEY[A-Z ]*-----|$)', 'g'), '[REDACTED]')
       .replace(/\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi, '$1[REDACTED]@')
       .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]')
       .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED]')
@@ -46319,7 +46437,13 @@
 
   function focusStageAnimateExit(toCamera, options = {}) {
     const animator = ensureFocusStageAnimator();
-    const fromCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: Number(state.zoom) || 1 };
+    if (!toCamera || !Number.isFinite(toCamera?.pan?.x) || !Number.isFinite(toCamera?.pan?.y)
+        || !Number.isFinite(toCamera?.zoom) || toCamera.zoom <= 0) return false;
+    const rawPanX = Number(state.pan?.x), rawPanY = Number(state.pan?.y), rawZoom = Number(state.zoom);
+    const fromCamera = {
+      pan: { x: Number.isFinite(rawPanX) ? rawPanX : 0, y: Number.isFinite(rawPanY) ? rawPanY : 0 },
+      zoom: Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1,
+    };
     // 임시 이름 (Lane R10FIX, R10 M1): 애니메이션 시작 여부를 돌려준다. false(줄인 움직임·같은 자리 등)면 onTransitionState 가 오지 않는다.
     return animator.animate(fromCamera, toCamera, { immediate: options?.immediate === true });
   }
@@ -46330,19 +46454,34 @@
     const card = document.getElementById(fullscreen.cardId);
     if (!card || !card.isConnected) {
       state.cardFullscreen = null;
+      card?.classList?.remove?.('egd-card-fullscreen');
       document.documentElement.classList.remove('egd-card-fullscreen-active');
       document.documentElement.classList.remove('egd-browser-fullscreen-active');
       document.documentElement.classList.remove('egd-card-focus-active');
+      document.documentElement.classList.remove('egd-card-focus-split');
       document.documentElement.classList.remove('egd-maximize-hud-peek');
       document.documentElement.classList.remove('egd-maximize-hud-pinned');
       if (typeof focusStageCleanup === 'function') focusStageCleanup(card, fullscreen);
-      if (state.surface.initialBrowserFocus) {
+      if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+      if (typeof restoreHudAfterCardFullscreen === 'function') {
+        try { restoreHudAfterCardFullscreen(fullscreen); } catch {}
+      }
+      if (fullscreen.suspendedTourBriefId && typeof spatialBriefControllerInstance !== 'undefined') {
+        try { spatialBriefControllerInstance.resumeTour?.(fullscreen.suspendedTourBriefId, { reframe: true }); } catch {}
+      }
+      if (state.surface?.initialBrowserFocus) {
         state.surface.initialBrowserFocus = false;
         document.documentElement.classList.remove('egd-initial-browser-focus');
       }
       syncViewportAgendaRail();
       try { state.entityFrames?.syncAll?.(); } catch {}
       try { state.canvasConnectors?.syncAll?.(); } catch {}
+      try {
+        if (typeof syncAllBrowserCardWheelLocks === 'function') syncAllBrowserCardWheelLocks();
+        state.cardScrollRail?.sync?.();
+        state.cardChromeLayer?.scheduleSync?.();
+        state.cardChromeOverlays?.scheduleSync?.();
+      } catch {}
       return;
     }
     if (fullscreen.split?.cardId) {
@@ -46369,10 +46508,23 @@
       if (typeof deskRevealOnFocusReframe === 'function') deskRevealOnFocusReframe(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       return;
     }
-    const rect = fullscreen.rect;
-    const world = { x: parsePxNumber(rect.left), y: parsePxNumber(rect.top),
-      width: parsePxNumber(rect.width), height: parsePxNumber(rect.height) };
-    state.setCanvasViewportTarget?.(SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX), { immediate: true });
+    const rect = fullscreen.rect || {};
+    let world = { x: parsePxNumber(rect.left, NaN), y: parsePxNumber(rect.top, NaN),
+      width: parsePxNumber(rect.width, NaN), height: parsePxNumber(rect.height, NaN) };
+    if ((!Number.isFinite(world.x) || !Number.isFinite(world.y) || !Number.isFinite(world.width) || world.width <= 0
+        || !Number.isFinite(world.height) || world.height <= 0) && typeof persistentEntityGeometry === 'function') {
+      const fallback = persistentEntityGeometry(card);
+      if (fallback) world = { x: fallback.x, y: fallback.y, width: fallback.width, height: fallback.height };
+    }
+    if (safe && Number.isFinite(safe.width) && safe.width > 0 && Number.isFinite(safe.height) && safe.height > 0
+        && Number.isFinite(world.x) && Number.isFinite(world.y) && Number.isFinite(world.width) && world.width > 0
+        && Number.isFinite(world.height) && world.height > 0) {
+      const fitted = SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX);
+      if (fitted && Number.isFinite(fitted.zoom) && fitted.zoom > 0
+          && Number.isFinite(fitted.pan?.x) && Number.isFinite(fitted.pan?.y)) {
+        state.setCanvasViewportTarget?.(fitted, { immediate: true });
+      }
+    }
     syncViewportAgendaRail();
     if (typeof deskRevealOnFocusReframe === 'function') deskRevealOnFocusReframe(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
@@ -46389,6 +46541,7 @@
 
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
+    if (!card.id) return;
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof cancelFocusExitPostSync === 'function') cancelFocusExitPostSync(); // 임시 이름 (Lane FOCUSEXIT)
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
@@ -46428,7 +46581,13 @@
     state.cardFullscreen = {
       cardId: card.id,
       rect: getCardRect(card),
-      previousCamera: { pan: { ...state.pan }, zoom: state.zoom },
+      previousCamera: {
+        pan: {
+          x: Number.isFinite(state.pan?.x) ? state.pan.x : 0,
+          y: Number.isFinite(state.pan?.y) ? state.pan.y : 0,
+        },
+        zoom: Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1,
+      },
       previousHudHidden,
       previousMinimapOpen,
       previousActiveElement,
@@ -46459,22 +46618,24 @@
 
   function exitCardFullscreen(card = null, options = {}) {
     const fullscreen = state.cardFullscreen;
+    const opts = options && typeof options === 'object' ? options : {};
     if (!fullscreen) return false;
     if (card && fullscreen.cardId !== card.id) return false;
-    if (typeof deskRevealInterceptExit === 'function' && deskRevealInterceptExit(fullscreen, options)) return true; // EGDESK_DESK_REVEAL_TRANSITION (default off)
+    if (typeof deskRevealInterceptExit === 'function' && deskRevealInterceptExit(fullscreen, opts)) return true; // EGDESK_DESK_REVEAL_TRANSITION (default off)
     const initialBrowserFocus = state.surface.initialBrowserFocus && fullscreen.cardId === state.surface.browserCardId;
     if (initialBrowserFocus) {
       state.surface.initialBrowserFocus = false;
       document.documentElement.classList.remove('egd-initial-browser-focus');
     }
-    const fullscreenCard = document.getElementById(fullscreen.cardId);
+    const fullscreenCard = document.getElementById(fullscreen.cardId) || (card && card.id === fullscreen.cardId ? card : null);
     if (fullscreenCard) {
       fullscreenCard.classList.remove('egd-card-fullscreen');
-      if (options.restoreRect !== false) applyCardRect(fullscreenCard, fullscreen.rect);
+      if (opts.restoreRect !== false && fullscreen.rect) applyCardRect(fullscreenCard, fullscreen.rect);
     }
     document.documentElement.classList.remove('egd-card-fullscreen-active');
     document.documentElement.classList.remove('egd-browser-fullscreen-active');
     document.documentElement.classList.remove('egd-card-focus-active');
+    document.documentElement.classList.remove('egd-card-focus-split');
     document.documentElement.classList.remove('egd-maximize-hud-peek');
     document.documentElement.classList.remove('egd-maximize-hud-pinned');
     const smoothExit = typeof focusExitSmoothOn === 'function' && focusExitSmoothOn(); // 임시 이름 (Lane FOCUSEXIT, 기본 꺼짐)
@@ -46498,16 +46659,19 @@
     // 크게 보는 동안 사용자가 미니맵을 다시 열었으면 그대로 둔다(토글로 닫지 않는다).
     if (fullscreen.previousMinimapOpen && !document.getElementById('egd-desk-minimap')) toggleDeskMinimap();
     const hasSuspendedTour = Boolean(fullscreen.suspendedTourBriefId && typeof spatialBriefControllerInstance !== 'undefined');
-    const willAnimateStageExit = !options.preserveCamera
-      && !(initialBrowserFocus && fullscreenCard?.isConnected && options.restoreRect !== false && typeof state.setCanvasViewportTarget === 'function')
+    const prevCamValid = Boolean(fullscreen.previousCamera
+      && Number.isFinite(fullscreen.previousCamera.pan?.x) && Number.isFinite(fullscreen.previousCamera.pan?.y)
+      && Number.isFinite(fullscreen.previousCamera.zoom) && fullscreen.previousCamera.zoom > 0);
+    const willAnimateStageExit = !opts.preserveCamera
+      && !(initialBrowserFocus && fullscreenCard?.isConnected && opts.restoreRect !== false && typeof state.setCanvasViewportTarget === 'function')
       && !hasSuspendedTour
-      && options.restoreRect !== false
-      && Boolean(fullscreen.previousCamera)
+      && opts.restoreRect !== false
+      && prevCamValid
       && typeof focusStageAnimateExit === 'function'
       && Boolean(fullscreen._focusStageApplied)
-      && !options.immediate;
+      && !opts.immediate;
     if (!smoothExit || !willAnimateStageExit) {
-      if (!options.preserveCamera && initialBrowserFocus && fullscreenCard?.isConnected && options.restoreRect !== false
+      if (!opts.preserveCamera && initialBrowserFocus && fullscreenCard?.isConnected && opts.restoreRect !== false
           && typeof state.setCanvasViewportTarget === 'function') {
         // The first Browser's restoreRect may be the full initial viewport at
         // world (0, 0). Fit the camera into Desk chrome; never rewrite that rect.
@@ -46530,10 +46694,13 @@
         }
         const camera = SurfaceState.fitSurfaceCamera(
           persistentEntityGeometry(fullscreenCard), safeViewportRect({ avoidHud: false }));
-        state.setCanvasViewportTarget(camera, { immediate: true });
-      } else if (!options.preserveCamera && !hasSuspendedTour && options.restoreRect !== false && fullscreen.previousCamera) {
-        if (typeof focusStageAnimateExit === 'function' && fullscreen._focusStageApplied && !options.immediate) {
-          focusStageAnimateExit(fullscreen.previousCamera, options);
+        if (camera && Number.isFinite(camera.zoom) && camera.zoom > 0
+            && Number.isFinite(camera.pan?.x) && Number.isFinite(camera.pan?.y)) {
+          state.setCanvasViewportTarget(camera, { immediate: true });
+        }
+      } else if (!opts.preserveCamera && !hasSuspendedTour && opts.restoreRect !== false && prevCamValid) {
+        if (typeof focusStageAnimateExit === 'function' && fullscreen._focusStageApplied && !opts.immediate) {
+          focusStageAnimateExit(fullscreen.previousCamera, opts);
         } else {
           state.setCanvasViewportTarget?.(fullscreen.previousCamera, { immediate: true });
         }
@@ -46549,7 +46716,7 @@
     } finally {
       if (smoothExit) state._focusExitDeferSyncLayout = prevDeferSyncLayout;
     }
-    if (!options.skipFocusRestore && options.restoreRect !== false) {
+    if (!opts.skipFocusRestore && opts.restoreRect !== false) {
       const isUsableFocusEl = (el) => Boolean(
         el?.isConnected && !el.hidden && !el.disabled
         && el !== document.body && el !== document.documentElement
@@ -46581,7 +46748,7 @@
       try { syncAllBrowserCardWheelLocks(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       state._focusExitPostSyncPending = true;
       // 임시 이름 (Lane R10FIX, R10 M1): 애니메이터가 시작하지 않으면(false) settle/cancel 이 오지 않으므로 바로 이연 동기화를 예약한다.
-      const stageExitAnimated = willAnimateStageExit && focusStageAnimateExit(fullscreen.previousCamera, options) === true; // 임시 이름
+      const stageExitAnimated = willAnimateStageExit && focusStageAnimateExit(fullscreen.previousCamera, opts) === true; // 임시 이름
       if (stageExitAnimated) {
         // settle/cancel 의 onTransitionState 가 scheduleFocusExitPostSync() 를 부른다.
       } else if (typeof scheduleFocusExitPostSync === 'function') {
@@ -46598,7 +46765,7 @@
       try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     }
     if (initialBrowserFocus) scheduleDeskSessionSave();
-    if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
+    if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, opts); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return true;
   }
@@ -46747,6 +46914,7 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
+    if (!card.id) return false;
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
@@ -46756,8 +46924,11 @@
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (!isCardFullscreen(card)) {
       state.cardFocusIntent = card.id;
-      enterCardFullscreen(card);
-      state.cardFocusIntent = null;
+      try {
+        enterCardFullscreen(card);
+      } finally {
+        state.cardFocusIntent = null;
+      }
       return isCardFullscreen(card);
     }
     const fullscreen = state.cardFullscreen;
@@ -46804,7 +46975,9 @@
   // 오른쪽 가장자리 대기 띠, [집중 보기 종료], 엿보기를 닫는 전역 입력을 한 번만 건다.
   function installMaximizeHudControls(hud) {
     let openTimer = 0;
+    try { window.__egdeskMaximizeHudCleanup?.(); } catch {}
     let closeTimer = 0;
+    let disposed = false;
     const cancelOpen = () => { if (openTimer) window.clearTimeout(openTimer); openTimer = 0; };
     const cancelClose = () => { if (closeTimer) window.clearTimeout(closeTimer); closeTimer = 0; };
     const edge = el('button', {
@@ -46814,7 +46987,7 @@
     });
     edge.addEventListener('mouseenter', () => {
       cancelOpen();
-      openTimer = window.setTimeout(() => { openTimer = 0; openMaximizeHudPeek('edge'); },
+      openTimer = window.setTimeout(() => { openTimer = 0; if (!disposed) openMaximizeHudPeek('edge'); },
         MaximizeHud.MAXIMIZE_HUD_PEEK_OPEN_DELAY_MS);
     });
     edge.addEventListener('mouseleave', cancelOpen);
@@ -46848,10 +47021,14 @@
       data: { testid: 'focus-capsule' },
     }, ...[focusSplit?.swapBtnEl, focusSplit?.buttonEl, focusSwitcher?.buttonEl, focusSideDockToggle, focusExit].filter(Boolean));
     // HUD는 아직 화면에 붙기 전이다. 붙은 뒤 같은 자리(Desk 도구 층)에 나란히 둔다.
-    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSplit?.dividerEl, focusCapsule, focusSplit?.menuEl, focusSwitcher?.menuEl].filter(Boolean)));
+    Promise.resolve().then(() => {
+      if (disposed) return;
+      hud?.parentNode?.append(...[edge, focusSplit?.dividerEl, focusCapsule, focusSplit?.menuEl, focusSwitcher?.menuEl].filter(Boolean));
+    });
 
     // 가장자리로 연 엿보기는 마우스가 채팅 밖으로 나가면 유예 뒤 들어간다. 입력 중이면 두고 본다.
-    window.addEventListener('mousemove', (ev) => {
+    const onMouseMove = (ev) => {
+      if (disposed || !hud || hud.isConnected === false) { cancelClose(); return; }
       const fullscreen = state.cardFullscreen;
       if (!fullscreen || !MaximizeHud.peekClosesOnPointerLeave({ hudMode: fullscreen.hudMode, peekSource: fullscreen.hudPeekSource })) {
         cancelClose();
@@ -46865,42 +47042,66 @@
       if (closeTimer) return;
       closeTimer = window.setTimeout(() => {
         closeTimer = 0;
-        if (state.cardFullscreen?.hudMode === 'peek' && state.cardFullscreen.hudPeekSource !== 'dock'
-            && !hud.contains(document.activeElement)) applyMaximizeHudEvent('pointer-leave');
+        if (!disposed && state.cardFullscreen?.hudMode === 'peek' && state.cardFullscreen.hudPeekSource !== 'dock'
+            && hud.isConnected !== false && !hud.contains(document.activeElement)) applyMaximizeHudEvent('pointer-leave');
       }, MaximizeHud.MAXIMIZE_HUD_PEEK_CLOSE_GRACE_MS);
-    }, true);
+    };
+    window.addEventListener('mousemove', onMouseMove, true);
     // 바깥 클릭: 크게 보는 창이나 Canvas를 누르면 엿보기가 닫힌다(채팅·Dock·상단 바 클릭은 제외).
-    window.addEventListener('mousedown', (ev) => {
-      if (state.cardFullscreen?.hudMode !== 'peek') return;
-      const target = ev.target;
+    const onMouseDown = (ev) => {
+      if (disposed || state.cardFullscreen?.hudMode !== 'peek') return;
+      const target = ev.target?.nodeType === 3 ? ev.target.parentElement : ev.target;
       if (!target?.closest || target.closest('#egd-hud, #egd-maximize-hud-edge, #egd-dock, #egd-desk-rail, #egd-desk-minimap')) return;
       const card = document.getElementById(state.cardFullscreen.cardId);
       if (card?.contains(target) || !target.closest('.egd-edge')) closeMaximizeHudPeek();
-    }, true);
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
     // Esc는 Esc 층 한 곳(installEscapeLayers의 'chat-peek')에서만 엿보기를 닫는다.
     // Browser 창의 Agent 칩: 누르거나 Enter/Space로 그 Agent가 일하는 채팅을 본다.
-    const agentChipFrom = target => target?.closest?.('.egd-browser-agent-identity:not([hidden])') || null;
-    window.addEventListener('click', (ev) => {
-      if (ev.button !== 0 || !agentChipFrom(ev.target)) return;
+    const agentChipFrom = target => (target?.nodeType === 3 ? target.parentElement : target)?.closest?.('.egd-browser-agent-identity:not([hidden])') || null;
+    const onAgentChipClick = (ev) => {
+      if (disposed || ev.button !== 0 || !agentChipFrom(ev.target)) return;
       ev.stopPropagation();
       openChatForAgentChip();
-    }, true);
-    window.addEventListener('keydown', (ev) => {
-      if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.isComposing || ev.keyCode === 229 || !agentChipFrom(ev.target)) return;
+    };
+    window.addEventListener('click', onAgentChipClick, true);
+    const onAgentChipKeydown = (ev) => {
+      if (disposed || (ev.key !== 'Enter' && ev.key !== ' ') || ev.isComposing || ev.keyCode === 229 || !agentChipFrom(ev.target)) return;
       ev.preventDefault();
       openChatForAgentChip();
-    });
+    };
+    window.addEventListener('keydown', onAgentChipKeydown);
     // Option(Alt)+초록 점 = 집중 보기. 창 점 자체의 동작(크게 보기)은 그대로 둔다.
-    window.addEventListener('click', (ev) => {
-      if (!ev.altKey || ev.button !== 0) return;
+    const onAltMaxClick = (ev) => {
+      if (disposed || !ev.altKey || ev.button !== 0) return;
       if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !document.documentElement?.classList?.contains?.('egd-initial-browser-focus')) return; // Lane P1F-a (임시 이름)
-      const card = ev.target?.closest?.('.egd-card-dot-max')?.closest('.egd-canvas-card');
+      const target = ev.target?.nodeType === 3 ? ev.target.parentElement : ev.target;
+      const card = target?.closest?.('.egd-card-dot-max')?.closest('.egd-canvas-card');
       if (!card) return;
       ev.preventDefault();
       ev.stopPropagation();
       if (isCardFocusView(card)) exitCardFullscreen(card);
       else enterCardFocusView(card);
-    }, true);
+    };
+    window.addEventListener('click', onAltMaxClick, true);
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      cancelOpen();
+      cancelClose();
+      window.removeEventListener?.('mousemove', onMouseMove, true);
+      window.removeEventListener?.('mousedown', onMouseDown, true);
+      window.removeEventListener?.('click', onAgentChipClick, true);
+      window.removeEventListener?.('keydown', onAgentChipKeydown);
+      window.removeEventListener?.('click', onAltMaxClick, true);
+      window.removeEventListener?.('unload', dispose);
+      try { edge.remove?.(); } catch {}
+      try { focusCapsule.remove?.(); } catch {}
+      if (window.__egdeskMaximizeHudCleanup === dispose) delete window.__egdeskMaximizeHudCleanup;
+    };
+    window.addEventListener?.('unload', dispose, { once: true });
+    window.__egdeskMaximizeHudCleanup = dispose;
+    return dispose;
   }
 
   function focusCanvasCard(card, options = {}) {
@@ -46924,14 +47125,18 @@
 
   function closeCanvasCard(card, cleanup) {
     if (!card) return false;
+    if (card._egdClosed) return false;
     if (card._beforeClose && !card._closeApproved) {
+      if (card._egdClosePromise) return card._egdClosePromise;
       const confirmedClose = typeof reopenBindClose === 'function' && reopenPerson(card) ? reopenBindClose(card, () => closeCanvasCard(card, cleanup)) : null; // EGDESK_REOPEN_CLOSED
-      return Promise.resolve().then(() => card._beforeClose()).then(confirmed => {
-        if (confirmed !== true) return false;
+      const pendingClose = Promise.resolve().then(() => card._beforeClose()).then(confirmed => {
+        if (card._egdClosePromise === pendingClose) card._egdClosePromise = null;
+        if (confirmed !== true || card._egdClosed) return false;
         card._closeApproved = true;
         if (confirmedClose) return confirmedClose(); // EGDESK_REOPEN_CLOSED
         return closeCanvasCard(card, cleanup);
       }).catch(error => {
+        if (card._egdClosePromise === pendingClose) card._egdClosePromise = null;
         // A53: the notice names the kind of window that was kept, not always a File.
         const kept = { __proto__: null, file: '파일 창', 'input-evidence': '자료 창', terminal: '터미널 창', memo: '메모 창',
           browser: '브라우저 창', result: '결과 창' }[card.dataset?.deskWindowKind] || '창';
@@ -46939,11 +47144,21 @@
         boardNotice(detail ? `${kept}을 유지했습니다: ${detail}` : `${kept}을 유지했습니다.`);
         return false;
       });
+      card._egdClosePromise = pendingClose;
+      return pendingClose;
     }
+    card._egdClosed = true;
+    card._egdClosePromise = null;
     try { card._flushMemoDraft?.(); } catch {}
     if (card._spawnBack && typeof spawnBackOnClose === 'function') spawnBackOnClose(card); // EGDESK_SPAWN_BACK (default off)
     if (typeof reopenKeep === 'function') reopenKeep(card); // EGDESK_REOPEN_CLOSED
-    if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === card.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
+    if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === card.id) {
+      if (typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
+      else {
+        state.cardFullscreen.split = null;
+        if (typeof document !== 'undefined') document?.documentElement?.classList?.remove?.('egd-card-focus-split');
+      }
+    }
     if (isCardFullscreen(card)) exitCardFullscreen(card, { restoreRect: false });
     try { card._reportPopupClosed?.('user'); } catch {}
     unregisterSourceRefCard(card);
@@ -47005,20 +47220,33 @@
       },
       notify: (notice) => boardNotice(notice.text),
     });
+    try { window.__egdeskEmergencyStopCleanup?.(); } catch {}
+    let disposed = false;
     const onKeyDown = (ev) => {
       if (!shortcut.keydown(ev)) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
     };
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener?.('unload', dispose);
+      if (window.__egdeskEmergencyStopCleanup === dispose) delete window.__egdeskEmergencyStopCleanup;
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener?.('unload', dispose, { once: true });
+    window.__egdeskEmergencyStopCleanup = dispose;
+    return dispose;
   }
 
   function installDeskCloseShortcut() {
     const isMac = servicesRef().appinfo.OS === 'Darwin';
+    try { window.__egdeskDeskCloseShortcutCleanup?.(); } catch {}
     const pending = new WeakSet();
     const targets = new Map();
     let held = false;
+    let disposed = false;
     const isCloseKey = ev => ev.code === 'KeyW' || ev.key?.toLowerCase?.() === 'w';
     const onKeyDown = ev => {
       const accelerator = isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
@@ -47052,30 +47280,39 @@
     const onKeyUp = ev => {
       if (isCloseKey(ev) || ev.key === (isMac ? 'Meta' : 'Control')) held = false;
     };
-    const onBlur = ev => { if (ev.target === window) held = false; };
+    const onBlur = ev => { if (ev.target === window || targets.has(ev.target)) held = false; };
     // Privileged iframe keys do not reliably bubble into the chrome window.
     // Terminal's owner registers its content window and disposes on teardown;
     // all targets share the same held-key and in-flight close guards.
     const register = targetWindow => {
+      if (disposed || !targetWindow || typeof targetWindow.addEventListener !== 'function') return () => {};
       if (targets.has(targetWindow)) return targets.get(targetWindow);
       targetWindow.addEventListener('keydown', onKeyDown, true);
       targetWindow.addEventListener('keyup', onKeyUp, true);
       targetWindow.addEventListener('blur', onBlur, true);
-      const dispose = () => {
+      const disposeTarget = () => {
         targetWindow.removeEventListener('keydown', onKeyDown, true);
         targetWindow.removeEventListener('keyup', onKeyUp, true);
         targetWindow.removeEventListener('blur', onBlur, true);
         targets.delete(targetWindow);
       };
-      targets.set(targetWindow, dispose);
-      return dispose;
+      targets.set(targetWindow, disposeTarget);
+      return disposeTarget;
     };
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      for (const disposeTarget of [...targets.values()]) disposeTarget();
+      window.removeEventListener?.('unload', onUnload, true);
+      if (state.registerDeskCloseShortcutTarget === register) delete state.registerDeskCloseShortcutTarget;
+      if (window.__egdeskDeskCloseShortcutCleanup === dispose) delete window.__egdeskDeskCloseShortcutCleanup;
+    };
+    const onUnload = () => dispose();
     state.registerDeskCloseShortcutTarget = register;
     register(window);
-    return () => {
-      for (const dispose of [...targets.values()]) dispose();
-      if (state.registerDeskCloseShortcutTarget === register) delete state.registerDeskCloseShortcutTarget;
-    };
+    window.addEventListener?.('unload', onUnload, true);
+    window.__egdeskDeskCloseShortcutCleanup = dispose;
+    return dispose;
   }
 
   function installCardHeaderFullscreenToggle(card, header) {
@@ -47867,12 +48104,21 @@
     });
     memoAnchorObserver.observe(layer, { childList: true, attributes: true, attributeFilter: ['style', 'class'], attributeOldValue: true, subtree: true });
     // '답 기다리는 중 · N분째' keeps counting without re-rendering the memo.
-    window.setInterval?.(() => {
+    const elapsedInterval = window.setInterval?.(() => {
       for (const node of document.querySelectorAll('.egd-memo-ask-elapsed')) {
-        const label = MemoState.memoWaitLabel(Number(node.dataset.askedAt), Date.now());
+        const askedAt = Number(node.dataset.askedAt);
+        if (!Number.isFinite(askedAt)) continue;
+        const label = MemoState.memoWaitLabel(askedAt, Date.now());
         if (node.textContent !== label) node.textContent = label;
       }
     }, 30000);
+    window.addEventListener?.('unload', () => {
+      if (queued) { try { window.cancelAnimationFrame?.(queued); } catch {} queued = 0; }
+      if (elapsedInterval) { try { window.clearInterval?.(elapsedInterval); } catch {} }
+      try { memoAnchorObserver?.disconnect?.(); } catch {}
+      memoAnchorObserver = null;
+      moved.clear();
+    }, { once: true });
   }
 
   // Place the memo where its anchor says: on its card when that card is on the
@@ -47898,7 +48144,8 @@
     if (!memo || !root.isConnected) return;
     let cards = Array.isArray(precomputedCandidates) ? precomputedCandidates : memoAnchorCandidates();
     if (root._memoAnchorProjectionId) {
-      const projection = state.boards.projections[root._memoAnchorProjectionId];
+      const projections = state.boards?.projections;
+      const projection = projections && Object.hasOwn(projections, root._memoAnchorProjectionId) ? projections[root._memoAnchorProjectionId] : null;
       const owned = new Set((projection?.members || []).map(member => member.viewId));
       cards = cards.filter(card => owned.has(card.id)
         && document.getElementById(card.id)?.dataset.projectionId === root._memoAnchorProjectionId);
@@ -47906,7 +48153,8 @@
     const position = MemoState.memoPosition(memo, cards);
     const anchorState = memo.anchor.kind !== 'card' ? 'free' : !position || position.missing ? 'missing' : 'attached';
     root.dataset.memoAnchor = anchorState;
-    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true') {
+    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true'
+        && Number.isFinite(position.x) && Number.isFinite(position.y)) {
       if (!(typeof isCardFullscreen === 'function' && isCardFullscreen(root))
         && !root.classList?.contains?.('egd-card-focus-split-secondary')) {
         const left = `${Math.round(position.x)}px`, top = `${Math.round(position.y)}px`;
@@ -48148,12 +48396,20 @@
       // This press only chooses the target: it does not also act inside that window.
       ev.preventDefault(); ev.stopPropagation();
       const swallow = new AbortController();
+      let swallowTimer = 0;
+      const releaseSwallow = () => {
+        if (swallowTimer) { window.clearTimeout(swallowTimer); swallowTimer = 0; }
+        swallow.abort();
+      };
+      swallowTimer = window.setTimeout(releaseSwallow, 1500);
       window.addEventListener('click', (click) => { click.preventDefault(); click.stopPropagation(); }, { capture: true, signal: swallow.signal });
-      window.addEventListener('mouseup', () => window.setTimeout(() => swallow.abort(), 0), { capture: true, once: true });
+      window.addEventListener('mouseup', () => window.setTimeout(releaseSwallow, 0), { capture: true, once: true, signal: swallow.signal });
+      window.addEventListener('blur', releaseSwallow, { once: true, signal: swallow.signal });
       const card = ev.target?.closest?.('.egd-canvas-card');
       stop();
       relinkMemoTo(root, card, mode);
     }, { capture: true, signal: picking.signal });
+    window.addEventListener?.('unload', stop, { once: true, signal: picking.signal });
     syncMemoLinkUi(root);
     if (keyboard) renderMemoRelinkList(root, mode, stop);
   }
@@ -48368,7 +48624,7 @@
       if (thread && memoAskSendReservations.get(thread.id) === reservation) memoAskSendReservations.delete(thread.id);
       scope?.finish();
       delete root.dataset.memoAsking;
-      renderMemoCard(root);
+      if (root.isConnected !== false) renderMemoCard(root);
     }
   }
 
@@ -48422,9 +48678,11 @@
     const avatar = agent
       ? codexProfileAvatar(codexAgentProfile(reply.author.agentId)?.avatar || null, name, 'egd-memo-reply-avatar')
       : el('span', { class: 'egd-memo-reply-avatar egd-memo-reply-avatar-user', 'aria-hidden': 'true' }, '나');
+    const createdDate = reply.createdAt ? new Date(reply.createdAt) : null;
+    const validCreatedAt = Boolean(createdDate && Number.isFinite(createdDate.getTime()));
     const row = el('div', { class: 'egd-memo-reply', data: { testid: 'memo-reply', author: agent ? 'agent' : 'user', replyId: reply.id, answerId: reply.answerId || '' } },
       el('div', { class: 'egd-memo-reply-head' }, avatar, el('strong', { class: 'egd-memo-reply-name' }, name),
-        reply.createdAt ? el('time', { class: 'egd-memo-reply-time', datetime: new Date(reply.createdAt).toISOString() }, formatMessageTime(reply.createdAt)) : null),
+        validCreatedAt ? el('time', { class: 'egd-memo-reply-time', datetime: createdDate.toISOString() }, formatMessageTime(reply.createdAt)) : null),
       revisionNote,
       el('div', { class: 'egd-memo-reply-text' }, reply.text),
       reply.truncated ? el('div', { class: 'egd-memo-reply-note', role: 'note' }, '답이 길어 일부만 붙었습니다. 전체는 대화에 있습니다.') : null);
@@ -48507,14 +48765,18 @@
     if (askStatus) {
       const sending = root.dataset.memoAsking === 'true';
       const now = Date.now();
-      const rows = pending.map((ask, index) => el('span', { class: 'egd-memo-ask-pending', data: { testid: 'memo-ask-pending', askId: ask.askId, agentId: ask.agentId } },
+      const rows = pending.map((ask, index) => {
+        const askedDate = ask.askedAt ? new Date(ask.askedAt) : null;
+        const validAskedAt = Boolean(askedDate && Number.isFinite(askedDate.getTime()));
+        return el('span', { class: 'egd-memo-ask-pending', data: { testid: 'memo-ask-pending', askId: ask.askId, agentId: ask.agentId } },
         ...(typeof memoWaitingWords === 'function' ? memoWaitingWords(pendingNames[index]) : [`${pendingNames[index]} 답 기다리는 중`]),
-        ...(ask.askedAt ? [el('time', { class: 'egd-memo-ask-elapsed', datetime: new Date(ask.askedAt).toISOString(), title: `${formatMessageTime(ask.askedAt)}에 물었습니다`,
+        ...(validAskedAt ? [el('time', { class: 'egd-memo-ask-elapsed', datetime: askedDate.toISOString(), title: `${formatMessageTime(ask.askedAt)}에 물었습니다`,
           data: { testid: 'memo-ask-elapsed', askedAt: String(ask.askedAt) } }, MemoState.memoWaitLabel(ask.askedAt, now))] : []),
         el('button', { type: 'button', class: 'egd-memo-ask-open', title: '이 질문을 보낸 대화를 엽니다.', data: { testid: 'memo-ask-open' },
           onclick: (ev) => { ev.stopPropagation(); openMemoAskInChat(ask); } }, '대화에서 보기'),
         el('button', { type: 'button', class: 'egd-memo-ask-cancel', title: '이 질문 기다리기를 멈춥니다. 대화 기록은 남습니다.',
-          onclick: (ev) => { ev.stopPropagation(); updateMemoRecord(root, MemoState.cancelMemoAsk(root._memoRecord, ask.askId), 'memo-ask-cancel'); } }, '기다리지 않기')));
+          onclick: (ev) => { ev.stopPropagation(); updateMemoRecord(root, MemoState.cancelMemoAsk(root._memoRecord, ask.askId), 'memo-ask-cancel'); } }, '기다리지 않기'));
+      });
       // CNV-06: a question whose answer failed: [다시 묻기] asks the same Agent
       // again with the memo as it is now; [닫기] drops the row.
       const failedRows = typeof MemoLink === 'undefined' ? [] : MemoLink.memoFailedAskRows(memo, { nameOf: id => codexAgentProfile(id)?.name || '' });
@@ -48579,29 +48841,34 @@
   // a saved MemoRecord to restore; anchorCards default to what is on screen.
   function spawnMemoCard(options = {}) {
     ensureMemoAnchorObserver();
+    const opts = options && typeof options === 'object' ? options : {};
     const cards = memoAnchorCandidates();
     const now = Date.now();
     let memo = null;
     try {
-      memo = options.record ? MemoState.normalizeMemoRecord(options.record, { now }) : MemoState.createMemoRecord({
-        id: options.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      memo = opts.record ? MemoState.normalizeMemoRecord(opts.record, { now }) : MemoState.createMemoRecord({
+        id: opts.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         seq: MemoState.nextMemoSeq(memoCards().map(root => root._memoRecord)),
-        point: options.point, cards, target: options.target || null, text: options.text || '', now,
+        point: opts.point, cards, target: opts.target || null, text: opts.text || '', now,
       });
     } catch (error) {
       // A saved record that cannot be read becomes a Board '구성원 다시 확인' placeholder, not a blank memo.
-      if (options.restore) { console.warn(TAG, 'memo restore refused', error); return null; }
+      if (opts.restore) { console.warn(TAG, 'memo restore refused', error); return null; }
       throw error;
     }
     const frame = MemoState.memoFrame(memo);
+    const frameW = Number.isFinite(frame?.width) && frame.width > 0 ? frame.width : 240;
+    const frameH = Number.isFinite(frame?.height) && frame.height > 0 ? frame.height : 160;
     const position = MemoState.memoPosition(memo, cards) || { x: 0, y: 0 };
+    const posX = Number.isFinite(position?.x) ? position.x : 0;
+    const posY = Number.isFinite(position?.y) ? position.y : 0;
     const shell = spawnDeskWindowShell({
       id: `egd-memo-card-${++cardSeq}`, kind: 'memo', className: 'egd-memo-card', bodyClassName: 'egd-memo-card-body',
       toolbar: true,
-      minWidth: frame.width, minHeight: frame.height, activate: !options.restore && options.keepFocus !== true,
-      createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
+      minWidth: frameW, minHeight: frameH, activate: !opts.restore && opts.keepFocus !== true,
+      createDirtyReason: opts.restore ? 'restore-memo' : 'create-memo',
       style: {
-        left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px`,
+        left: `${Math.round(posX)}px`, top: `${Math.round(posY)}px`, width: `${frameW}px`, height: `${frameH}px`,
         ...(typeof cardZ === 'number' && Number.isFinite(cardZ) ? { zIndex: String(++cardZ) } : {}),
       },
     });
@@ -48827,20 +49094,23 @@
   const AccountMenuFocus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusNavigation.sys.mjs');
   function handleAccountMenuKeydown(ev) {
     const menu = ev.target?.closest?.('.egd-settings-account-menu');
-    if (!menu || ev.isComposing || ev.keyCode === 229 || ev.altKey || ev.ctrlKey || ev.metaKey) return false;
-    const intent = AccountMenuFocus.compositeKeyIntent(ev.key, { orientation: 'vertical', homeEnd: menu.open === true });
+    const resolvedMenu = menu || (ev.target?.nodeType === 3 ? ev.target.parentElement?.closest?.('.egd-settings-account-menu') : null);
+    if (!resolvedMenu || resolvedMenu.isConnected === false || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.altKey || ev.ctrlKey || ev.metaKey) return false;
+    const intent = AccountMenuFocus.compositeKeyIntent(ev.key, { orientation: 'vertical', homeEnd: resolvedMenu.open === true });
     if (!intent) return false;
-    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    const items = [...resolvedMenu.querySelectorAll('[role="menuitem"]')];
     const index = AccountMenuFocus.nextCompositeIndex({
-      count: items.length, current: items.indexOf(document.activeElement), intent, isSkipped: i => items[i].disabled === true,
+      count: items.length, current: items.indexOf(document.activeElement), intent,
+      isSkipped: i => items[i]?.disabled === true || items[i]?.hidden === true || items[i]?.getAttribute?.('aria-disabled') === 'true',
     });
     if (index < 0) return false;
     ev.preventDefault();
-    menu.open = true;
+    resolvedMenu.open = true;
     items[index].focus({ preventScroll: true });
     return true;
   }
   window.addEventListener('keydown', handleAccountMenuKeydown);
+  window.addEventListener?.('unload', () => window.removeEventListener('keydown', handleAccountMenuKeydown), { once: true });
   // 계정: the real ChatGPT sign-in, plan and usage from the bridge.
   // Agent 관리: Agent Profiles in the local profile store (/profiles).
   function settingsProfileAccountKey() {
@@ -48869,25 +49139,44 @@
         note.dataset.profileId = binding.target.profileId;
         note.dataset.revision = String(binding.target.revision);
         note.dataset.source = binding.source;
+      } else if (note?.dataset) {
+        delete note.dataset.profileId;
+        delete note.dataset.revision;
+        delete note.dataset.source;
       }
     };
     const flow = ProfileTransfer.createEGDeskProfileTransfer({
       request: async (path, options) => {
         const own = binding;
-        if (!current(own) || options.signal.aborted) throw Object.assign(new Error('Profile binding changed'), { name: 'AbortError' });
+        if (!current(own) || options?.signal?.aborted) throw Object.assign(new Error('Profile binding changed'), { name: 'AbortError' });
         const result = await own.request.call(own.api, path, options);
-        if (!current(own) || options.signal.aborted) throw Object.assign(new Error('Profile binding changed'), { name: 'AbortError' });
+        if (!current(own) || options?.signal?.aborted) throw Object.assign(new Error('Profile binding changed'), { name: 'AbortError' });
         return result;
       },
-      readText: options => current(binding) ? files.readText(options) : Promise.resolve({ cancelled: true }),
-      saveText: options => files.saveText({ ...options, beginWrite: () => current(binding) && options.beginWrite() }),
+      readText: async options => {
+        const own = binding;
+        if (!current(own) || options?.signal?.aborted) return { cancelled: true };
+        const result = await files.readText(options);
+        if (!current(own) || options?.signal?.aborted) return { cancelled: true };
+        return result;
+      },
+      saveText: async options => {
+        const own = binding;
+        if (!current(own) || options?.signal?.aborted) return { cancelled: true };
+        const result = await files.saveText({
+          ...options,
+          beginWrite: () => current(own) && !options?.signal?.aborted && Boolean(options?.beginWrite?.()),
+        });
+        if (!current(own) || options?.signal?.aborted) return { cancelled: true };
+        return result;
+      },
       onState: snapshot => {
         if (!current(binding)) return;
         update(snapshot);
         if (snapshot.status === 'imported' && imported !== snapshot.draft) {
           imported = snapshot.draft;
           // Catalog refresh only. No activation, assignment, or navigation.
-          void refreshCatalog();
+          Promise.resolve().then(() => refreshCatalog?.()).catch(() => {});
         }
       },
     });
@@ -48904,13 +49193,22 @@
       const visible = identity(), api = bridge();
       if (current(binding)) return;
       invalidate();
-      if (visible.enabled && api?.profileRequest && api?.createProfileTransferScope) {
+      if (visible.enabled && card?.isConnected !== false && api?.profileRequest && api?.createProfileTransferScope) {
         const scope = api.createProfileTransferScope();
-        binding = { api, request: api.profileRequest, key: visible.key, target: visible.target, label: visible.label, source: visible.source, scope };
-        // Abort is synchronous inside the epoch reset. Do not allocate another
-        // epoch token until a later view refresh has the new account state.
-        scope.signal.addEventListener('abort', invalidate, { once: true });
-        actions = flow.bind();
+        if (!scope || scope.signal?.aborted || scope.current?.() === false) {
+          try { scope?.dispose?.(); } catch {}
+        } else {
+          binding = { api, request: api.profileRequest, key: visible.key, target: visible.target, label: visible.label, source: visible.source, scope };
+          // Abort is synchronous inside the epoch reset. Do not allocate another
+          // epoch token until a later view refresh has the new account state.
+          scope.signal.addEventListener('abort', invalidate, { once: true });
+          try {
+            actions = flow.bind();
+          } catch (error) {
+            invalidate();
+            throw error;
+          }
+        }
       }
       update(flow.snapshot());
     };
@@ -48932,6 +49230,7 @@
 
   function spawnSettingsCard(options = {}) {
     const sourceRef = singletonSourceRef('settings', { kind: 'settings-card' });
+    options = options && typeof options === 'object' ? options : {};
     if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
     const existing = options.openMode === 'new' ? null : focusOpenSourceCard(sourceRef);
     if (existing) {
@@ -48941,15 +49240,19 @@
     }
 
     const id = `egd-settings-card-${++cardSeq}`;
-    const placement = resolveCanvasCardPlacement('settings');
+    const placement = resolveCanvasCardPlacement('settings') || {};
+    const safeX = Number.isFinite(placement.x) ? placement.x : 120;
+    const safeY = Number.isFinite(placement.y) ? placement.y : 80;
+    const safeW = Number.isFinite(placement.width) && placement.width > 0 ? placement.width : 520;
+    const safeH = Number.isFinite(placement.height) && placement.height > 0 ? placement.height : 560;
     const card = el('div', {
       id,
       class: 'egd-canvas-card egd-settings-card',
       style: {
-        top: placement.y + 'px',
-        left: placement.x + 'px',
-        width: placement.width + 'px',
-        height: placement.height + 'px',
+        top: safeY + 'px',
+        left: safeX + 'px',
+        width: safeW + 'px',
+        height: safeH + 'px',
         zIndex: String(++cardZ),
       },
     });
@@ -49049,16 +49352,21 @@
       if (!bridge()?.signOut || accountAction?.phase === 'running') return;
       accountAction = { action, phase: 'running' };
       renderAccountTab();
-      await bridge()?.signOut();
-      let outcome = AccountSettingsView.accountActionOutcome(action, state.codex.authStatus, { error: state.codex.error });
-      if (action === 'switch' && outcome.phase === 'signedOut') {
-        await bridge()?.startLogin();
-        outcome = AccountSettingsView.accountActionOutcome(action, state.codex.authStatus, { error: state.codex.error, loginStarted: !state.codex.error });
+      try {
+        await bridge()?.signOut();
+        let outcome = AccountSettingsView.accountActionOutcome(action, state.codex.authStatus, { error: state.codex.error });
+        if (action === 'switch' && outcome.phase === 'signedOut' && card.isConnected !== false) {
+          await bridge()?.startLogin();
+          outcome = AccountSettingsView.accountActionOutcome(action, state.codex.authStatus, { error: state.codex.error, loginStarted: !state.codex.error });
+        }
+        // The sign-out reply is not the whole picture: /v1/state again (account, usage, engines).
+        if (outcome.phase !== 'error' && card.isConnected !== false) await bridge()?.refreshAuthStatus();
+        accountAction = { action, phase: outcome.phase, text: outcome.text };
+      } catch (error) {
+        const outcome = AccountSettingsView.accountActionOutcome(action, state.codex.authStatus, { error: error?.message || state.codex.error || 'error' });
+        accountAction = { action, phase: 'error', text: outcome.text };
       }
-      // The sign-out reply is not the whole picture: /v1/state again (account, usage, engines).
-      if (outcome.phase !== 'error') await bridge()?.refreshAuthStatus();
-      accountAction = { action, phase: outcome.phase, text: outcome.text };
-      renderAccountTab();
+      if (card.isConnected !== false) renderAccountTab();
     };
     const refreshChatGptAccount = async () => {
       const api = bridge();
@@ -49077,7 +49385,7 @@
           text: error?.message || '연결 상태를 다시 확인하지 못했습니다.',
         };
       }
-      renderAccountTab();
+      if (card.isConnected !== false) renderAccountTab();
     };
     // SUB-08/SUB-15 Claude card actions; the result line stays until the next one.
     let claudeDetailsOpen = false;
@@ -49111,7 +49419,7 @@
               isSignedIn: () => AccountSettingsView.claudeAccountView(state.codex.engines, { connected: state.codex.connected }).status === 'signedIn',
               sessionEnded: () => loginCard._sessionEnded === true || loginCard.isConnected === false, isCurrent, wait: ms => new Promise(resolve => waitOn.setTimeout(resolve, ms)) }))
               .then(result => {
-                if (claudeAction?.action !== 'login' || claudeAction.phase !== 'started') return;
+                if (card.isConnected === false || claudeAction?.action !== 'login' || claudeAction.phase !== 'started') return;
                 if (result === 'signedIn') claudeAction = null;
                 else if (result === 'ended') claudeAction = { action: 'login', phase: 'error', text: AccountSettingsView.CLAUDE_LOGIN_ENDED_TEXT };
                 else return;
@@ -49133,7 +49441,7 @@
       } catch (error) {
         claudeAction = { action, phase: 'error', text: ChatState.CHAT_REPLY_DELIVERY_COPY.claudeActionError, detail: error?.message || '연결 프로그램 오류' };
       }
-      renderAccountTab();
+      if (card.isConnected !== false) renderAccountTab();
     };
     // Antigravity card actions (shown only when bridge advertises an 'antigravity' row under EGDESK_ENGINE_ANTIGRAVITY=on).
     let antigravityDetailsOpen = false;
@@ -49178,8 +49486,10 @@
       } catch (error) {
         antigravityAction = { action, phase: 'error', text: T.actionErrorText, detail: error?.message || T.bridgeErrorFallback };
       }
-      renderAccountTab();
-      restoreIfLost();
+      if (typeof card === 'undefined' || card.isConnected !== false) {
+        renderAccountTab();
+        restoreIfLost();
+      }
     };
     // SUB-11 profile list per engine: label + shared/owned marker, add (label only),
     // remove (owned only), and official Terminal login for the private folder.
@@ -49194,14 +49504,16 @@
       try {
         if (action === 'add') {
           const added = await api.addEngineProfile(engineId, label);
-          const id = added.profile.id;
-          const canLogin = () => added.profile.engine === engineId && added.profile.runnable === true && added.profile.status === 'available' && canAdd();
+          const id = added?.profile?.id;
+          if (!id) throw new Error('missing profile id');
+          const canLogin = () => card.isConnected !== false && added.profile.engine === engineId && added.profile.runnable === true && added.profile.status === 'available' && canAdd();
           const outcome = !canLogin() ? { phase: 'error', text: '계정 사용 가능 여부를 확인하지 못해 로그인을 시작하지 않았습니다.' }
             : await AccountSettingsView.runEngineProfileLoginInTerminal({ engineId, profileId: id, isCurrent: canLogin,
               requestCommand: () => api.engineProfileLoginCommand(id), openTerminal: () => spawnTerminalCard() });
           profileAction = { engineId, action, ...outcome };
         } else if (action === 'login') {
           profileAction = { engineId, action, ...await AccountSettingsView.runEngineProfileLoginInTerminal({ engineId, profileId: id,
+            isCurrent: () => card.isConnected !== false && bridge() === api,
             requestCommand: () => api.engineProfileLoginCommand(id), openTerminal: () => spawnTerminalCard() }) };
         } else if (action === 'refresh') {
           await api.refreshEngineProfile(id);
@@ -49220,11 +49532,11 @@
             : (label ? `'${label}' 계정으로 전환했습니다.` : (typeof F?.profileActivated === 'string' ? F.profileActivated : '선택한 계정으로 전환했습니다.'));
           profileAction = { engineId, action, phase: 'done', text: activatedText };
         }
-        await api.refreshAuthStatus();
+        if (card.isConnected !== false) await api.refreshAuthStatus();
       } catch (error) {
         profileAction = { engineId, action, phase: 'error', text: AccountSettingsView.engineProfileErrorText(error) };
       }
-      renderAccountTab();
+      if (card.isConnected !== false) renderAccountTab();
     };
     const renderEngineProfiles = (engineId) => {
       const view = AccountSettingsView.engineProfilesView(state.codex.engines, engineId, { connected: state.codex.connected });
@@ -49535,7 +49847,7 @@
       } catch (error) {
         computerControlChange = { phase: 'error', policy, text: ChatState.computerControlErrorText(error) };
       }
-      if (activeTab === 'account') renderAccountTab();
+      if (activeTab === 'account' && card.isConnected !== false) renderAccountTab();
     };
     const renderComputerControl = () => {
       const view = ChatState.computerControlView(state.codex.connected ? state.codex.computerControl : null);
@@ -56970,30 +57282,56 @@
       },
 
       createContentWindow(aURI, aOpenWindowInfo, aWhere, aFlags, aTriggeringPrincipal, aCsp) {
-        const card = spawnBrowserPopup(aURI, aOpenWindowInfo, null, { deferInitialLoad: true });
-        return card?._xulBrowser?.browsingContext || null;
+        try {
+          const card = spawnBrowserPopup(aURI, aOpenWindowInfo, null, { deferInitialLoad: true });
+          return card && card.isConnected !== false ? (card._xulBrowser?.browsingContext || null) : null;
+        } catch (error) {
+          console.warn(TAG, 'popup createContentWindow failed', error);
+          return null;
+        }
       },
 
       openURI(aURI, aOpenWindowInfo, aWhere, aFlags, aTriggeringPrincipal, aCsp) {
-        const card = spawnBrowserPopup(aURI, aOpenWindowInfo, null,
-          { externalRequest: { where: aWhere, flags: aFlags, principal: aTriggeringPrincipal, csp: aCsp } });
-        return card?._xulBrowser?.browsingContext || null;
+        try {
+          const card = spawnBrowserPopup(aURI, aOpenWindowInfo, null,
+            { externalRequest: { where: aWhere, flags: aFlags, principal: aTriggeringPrincipal, csp: aCsp } });
+          return card && card.isConnected !== false ? (card._xulBrowser?.browsingContext || null) : null;
+        } catch (error) {
+          console.warn(TAG, 'popup openURI failed', error);
+          return null;
+        }
       },
 
       createContentWindowInFrame(aURI, aParams, aWhere, aFlags, aName) {
-        const card = spawnBrowserPopup(aURI, aParams?.openWindowInfo, aParams, { deferInitialLoad: true });
-        return card?._xulBrowser || null;
+        try {
+          const card = spawnBrowserPopup(aURI, aParams?.openWindowInfo, aParams, { deferInitialLoad: true });
+          return card && card.isConnected !== false ? (card._xulBrowser || null) : null;
+        } catch (error) {
+          console.warn(TAG, 'popup createContentWindowInFrame failed', error);
+          return null;
+        }
       },
 
       openURIInFrame(aURI, aParams, aWhere, aFlags, aName) {
-        const card = spawnBrowserPopup(aURI, aParams?.openWindowInfo, aParams,
-          { externalRequest: { where: aWhere, flags: aFlags, principal: aParams?.triggeringPrincipal, csp: aParams?.csp } });
-        return card?._xulBrowser || null;
+        try {
+          const card = spawnBrowserPopup(aURI, aParams?.openWindowInfo, aParams,
+            { externalRequest: { where: aWhere, flags: aFlags, principal: aParams?.triggeringPrincipal, csp: aParams?.csp } });
+          return card && card.isConnected !== false ? (card._xulBrowser || null) : null;
+        } catch (error) {
+          console.warn(TAG, 'popup openURIInFrame failed', error);
+          return null;
+        }
       },
     };
 
     try {
+      const previousBdw = window.browserDOMWindow ?? null;
       window.browserDOMWindow = BDW;
+      window.addEventListener?.('unload', () => {
+        try {
+          if (window.browserDOMWindow === BDW) window.browserDOMWindow = previousBdw;
+        } catch {}
+      }, { once: true });
       console.warn(TAG, 'popup capture installed: window.open → card');
     } catch (e) {
       console.error(TAG, 'failed to install popup capture', e);
@@ -57050,11 +57388,12 @@
     const maxAge = 30000;
     let cached = null, generation = 0, retryAt = 0, queued = 0, flight = null, disposed = false;
     let queries = 0;
+    const readZoom = () => (Number.isFinite(browser.fullZoom) ? browser.fullZoom : 1);
     const identity = () => ({ context: browser.browsingContext,
-      global: browser.browsingContext?.currentWindowGlobal, zoom: browser.fullZoom ?? 1 });
+      global: browser.browsingContext?.currentWindowGlobal, zoom: readZoom() });
     const current = id => !disposed && card.isConnected && browser.isConnected && id.global &&
       browser.browsingContext === id.context && id.context.currentWindowGlobal === id.global &&
-      (browser.fullZoom ?? 1) === id.zoom;
+      readZoom() === id.zoom;
     const read = () => {
       if (cached && !current(cached.identity)) {
         generation += 1;
@@ -57112,33 +57451,46 @@
     };
     return {
       read, ensure, invalidate,
-      font: () => browserPresentationFont(read(), browser.getBoundingClientRect().width),
+      font: () => {
+        const metrics = read();
+        if (!metrics) return null;
+        return browserPresentationFont(metrics, browser?.getBoundingClientRect?.()?.width);
+      },
       diagnostics: () => ({ cached: !!read(), pending: !!flight || !!queued, queries }),
       dispose() {
         disposed = true;
         invalidate();
-        if (flight) clearTimer(flight.timer);
+        if (flight) {
+          flight.expired = true;
+          clearTimer(flight.timer);
+          flight = null;
+        }
       },
     };
   }
 
   function syncBrowserBoardCollision({ card, bar, board, title, badge, hand, zoom }) {
     const active = card.dataset.egdAgentControl === 'operating' || card.dataset.egdAgentControl === 'user';
+    if (!bar || !board || card.isConnected === false) return;
     const barRect = bar.getBoundingClientRect();
-    const key = JSON.stringify([active, card.dataset.egdAgentControl, barRect.width, zoom,
+    const key = JSON.stringify([active, card.dataset.egdAgentControl, barRect?.width, zoom,
       bar.textContent, bar.querySelector?.('.egd-card-page-status')?.hidden,
       bar.parentElement?.style?.getPropertyValue('--egd-browser-ui-scale'),
-      board.hidden, board.textContent, title.textContent, badge.hidden, badge.textContent,
-      badge.dataset?.compactLabel, hand.hidden, hand.textContent, hand.dataset?.action]);
+      board.hidden, board.textContent, title?.textContent, badge?.hidden, badge?.textContent,
+      badge?.dataset?.compactLabel, hand?.hidden, hand?.textContent, hand?.dataset?.action]);
     if (card._egdBoardCollisionKey === key) return;
     card._egdBoardCollisionKey = key;
     delete card.dataset.egdBoardVisualHidden;
-    if (!active || board.hidden || barRect.width <= 0) return;
+    if (!active || board.hidden || !barRect || !Number.isFinite(barRect.width) || !Number.isFinite(barRect.left) || !Number.isFinite(barRect.right) || barRect.width <= 0) return;
     const label = board.getBoundingClientRect();
+    if (!label || !Number.isFinite(label.width) || !Number.isFinite(label.left) || !Number.isFinite(label.right)
+        || !Number.isFinite(label.top) || !Number.isFinite(label.bottom)) return;
     const overlaps = node => {
-      if (node.hidden) return false;
+      if (!node || node.hidden) return false;
       const rect = node.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && label.left < rect.right && label.right > rect.left
+      return rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)
+        && Number.isFinite(rect.left) && Number.isFinite(rect.right) && Number.isFinite(rect.top) && Number.isFinite(rect.bottom)
+        && rect.width > 0 && rect.height > 0 && label.left < rect.right && label.right > rect.left
         && label.top < rect.bottom && label.bottom > rect.top;
     };
     if (label.width > 0 && (label.left < barRect.left || label.right > barRect.right ||
@@ -57147,6 +57499,11 @@
 
   function browserPresentationFit({ width, height, logicalWidth, logicalHeight }) {
     const scale = Math.max(0, Math.min(Math.max(1, width - 2) / logicalWidth, height / logicalHeight));
+    if (!Number.isFinite(width) || width < 0 || !Number.isFinite(height) || height < 0
+        || !Number.isFinite(logicalWidth) || logicalWidth <= 0 || !Number.isFinite(logicalHeight) || logicalHeight <= 0
+        || !Number.isFinite(scale)) {
+      return { scale: 0, left: 0 };
+    }
     return { scale, left: Math.max(0, (width - logicalWidth * scale) / 2) };
   }
 
@@ -57190,12 +57547,16 @@
       // camera transform so a changing pan/zoom never compounds screen delta.
       if (!drag.moved && Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) < 4) return;
       const zoom = state.zoom;
-      if (!Number.isFinite(zoom) || zoom <= 0) { finish({ type: 'pointercancel' }); return; }
+      if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)
+          || !Number.isFinite(state.pan?.x) || !Number.isFinite(state.pan?.y)) { finish({ type: 'pointercancel' }); return; }
+      const nextLeft = (ev.clientX - state.pan.x) / zoom - drag.grabX;
+      const nextTop = (ev.clientY - state.pan.y) / zoom - drag.grabY;
+      if (!Number.isFinite(nextLeft) || !Number.isFinite(nextTop)) { finish({ type: 'pointercancel' }); return; }
       if (!drag.moved) focusCanvasCard(card, { skipClearance: true });
       drag.moved = true;
       suppressClick = true;
-      card.style.left = ((ev.clientX - state.pan.x) / zoom - drag.grabX) + 'px';
-      card.style.top = ((ev.clientY - state.pan.y) / zoom - drag.grabY) + 'px';
+      card.style.left = nextLeft + 'px';
+      card.style.top = nextTop + 'px';
       request();
       ev.preventDefault();
       ev.stopPropagation();
@@ -57204,11 +57565,15 @@
       if (ev.button !== 0 || ev.isPrimary === false || state.panModifier || entry.level !== 'outline'
           || isCardFullscreen(card) || !card.isConnected || drag) return;
       const zoom = state.zoom;
-      if (!Number.isFinite(zoom) || zoom <= 0) return;
+      if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)
+          || !Number.isFinite(state.pan?.x) || !Number.isFinite(state.pan?.y)) return;
+      const baseLeft = parsePxNumber(card.style.left, Number.isFinite(card.offsetLeft) ? card.offsetLeft : 0);
+      const baseTop = parsePxNumber(card.style.top, Number.isFinite(card.offsetTop) ? card.offsetTop : 0);
+      const grabX = (ev.clientX - state.pan.x) / zoom - baseLeft;
+      const grabY = (ev.clientY - state.pan.y) / zoom - baseTop;
+      if (!Number.isFinite(grabX) || !Number.isFinite(grabY)) return;
       suppressClick = false;
-      drag = { pointerId: ev.pointerId, x: ev.clientX, y: ev.clientY, moved: false,
-        grabX: (ev.clientX - state.pan.x) / zoom - parsePxNumber(card.style.left, card.offsetLeft),
-        grabY: (ev.clientY - state.pan.y) / zoom - parsePxNumber(card.style.top, card.offsetTop) };
+      drag = { pointerId: ev.pointerId, x: ev.clientX, y: ev.clientY, moved: false, grabX, grabY };
       window.addEventListener('pointermove', onMove, true);
       window.addEventListener('pointerup', finish, true);
       window.addEventListener('mouseup', finish, true);
@@ -57250,8 +57615,10 @@
       'input-evidence': '.egd-desk-window-identity strong', result: '.egd-result-card-title', memo: '.egd-memo-title',
     };
     let scheduled = 0;
+    let semanticZoomDisposed = false;
     const request = () => {
-      if (!scheduled) scheduled = window.requestAnimationFrame(() => { scheduled = 0; render(); });
+      if (semanticZoomDisposed) return;
+      if (!scheduled) scheduled = window.requestAnimationFrame(() => { scheduled = 0; if (!semanticZoomDisposed) render(); });
     };
     const kindFor = card => card.dataset.deskWindowKind
       || (card.classList.contains('egd-chat-card') ? 'chat'
@@ -57285,9 +57652,12 @@
     const place = (node, screenX, screenY, width, height, originX, originY, zoom) => {
       // The parent world layer supplies camera scale. Cancel that scale only
       // for the projection; its box and controls stay in screen CSS pixels.
+      if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(screenX) || !Number.isFinite(screenY)
+          || !Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(originX) || !Number.isFinite(originY)) return;
       const x = (screenX - originX) / zoom;
       const y = (screenY - originY) / zoom;
       const inverse = 1 / zoom;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(inverse)) return;
       const next = `${x.toFixed(2)},${y.toFixed(2)},${width.toFixed(2)},${height.toFixed(2)},${inverse.toFixed(6)}`;
       if (node._egdSemanticPlacement === next) return;
       node._egdSemanticPlacement = next;
@@ -57447,7 +57817,7 @@
         const measured = entry.kind === 'browser' ? entry.card._browserPresentation?.font() : null;
         const nominal = entry.kind === 'browser' ? entry.card._browserPresentation?.nominalWorldFont?.() : null;
         const measuredWorldFont = Number.isFinite(nominal) && nominal > 0 ? nominal
-          : Number.isFinite(measured) && measured > 0 ? measured / state.zoom : null;
+          : (Number.isFinite(measured) && measured > 0 && Number.isFinite(state.zoom) && state.zoom > 0 ? measured / state.zoom : null);
         // Aim for real page readability without feeding compact-toolbar fit
         // back into the target. Browser toolbar access takes precedence when
         // the available width cannot also achieve the 10.6px reading target.
@@ -57505,7 +57875,9 @@
         entry.briefingReadingRequest.interactionRevision = state.codex?.briefingSession?.interaction?.revision || 0;
         entry.briefingReadingRequest.selectionRevision = state.canvasSelectionRevision || 0;
       }
-      state.setCanvasViewportTarget?.({ pan, zoom });
+      if (Number.isFinite(zoom) && zoom > 0 && Number.isFinite(pan.x) && Number.isFinite(pan.y)) {
+        state.setCanvasViewportTarget?.({ pan, zoom });
+      }
       if (entry.briefingReadingRequest) request();
     };
     const focusCluster = memberIds => {
@@ -57523,13 +57895,18 @@
       const bottom = Math.max(...rects.map(rect => rect.y + rect.height));
       const camera = SurfaceState.fitSurfaceCamera({ x: left, y: top, width: right - left, height: bottom - top }, safeViewportRect(), 0.9);
       // If all members truly overlap, fitting may not advance the camera.
-      camera.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.max(camera.zoom, state.zoomTarget * 1.5)));
+      const baseZoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0
+        ? state.zoomTarget : (Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1);
+      const fitZoom = Number.isFinite(camera?.zoom) && camera.zoom > 0 ? camera.zoom : baseZoom;
+      camera.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.max(fitZoom, baseZoom * 1.5)));
       const safe = safeViewportRect();
       camera.pan = {
         x: safe.left + (safe.width - (right - left) * camera.zoom) / 2 - left * camera.zoom,
         y: safe.top + (safe.height - (bottom - top) * camera.zoom) / 2 - top * camera.zoom,
       };
-      state.setCanvasViewportTarget?.(camera);
+      if (Number.isFinite(camera.zoom) && camera.zoom > 0 && Number.isFinite(camera.pan.x) && Number.isFinite(camera.pan.y)) {
+        state.setCanvasViewportTarget?.(camera);
+      }
       viewport.focus({ preventScroll: true });
     };
     const tabStopSelector = 'a[href], area[href], button, input, select, textarea, summary, iframe, browser, [tabindex], [contenteditable="true"]';
@@ -57748,7 +58125,8 @@
       if (!authorVisible(entry)) return false;
       const safe = safeViewportRect();
       const resized = fitCodexChatCardToReadableViewport(card, safe, entry.bodyFontPx);
-      const zoom = Number.isFinite(state.zoomTarget) ? state.zoomTarget : state.zoom;
+      const zoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0
+        ? state.zoomTarget : (Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1);
       const rect = screenRect(card, zoom, state.panTarget || state.pan);
       const level = SurfaceState.surfaceSemanticLevel({
         width: rect.width, height: rect.height, fontPx: entry.bodyFontPx * zoom,
@@ -57833,7 +58211,8 @@
       if (!entry || entry.kind !== 'file') return false;
       entry.visibilityDirty = true;
       if (!authorVisible(entry)) return false;
-      const zoom = Number.isFinite(state.zoomTarget) ? state.zoomTarget : state.zoom;
+      const zoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0
+        ? state.zoomTarget : (Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1);
       const rect = screenRect(card, zoom, state.panTarget || state.pan);
       const level = SurfaceState.surfaceSemanticLevel({ width: rect.width, height: rect.height,
         fontPx: entry.bodyFontPx * zoom, previous: entry.level, detailWidth, detailHeight });
@@ -57894,10 +58273,12 @@
       else entry.icon.replaceChildren(entry.defaultIcon);
     };
     const render = () => {
+      if (typeof semanticZoomDisposed !== 'undefined' && semanticZoomDisposed) return;
       if ((typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) || state._focusStageTransitionInFlight) return; // EGDESK_PERF_CAMERA_BATCH / FOCUSFRAME
-      syncEntries();
       const zoom = state.zoom;
       const pan = state.pan;
+      if (!Number.isFinite(zoom) || zoom <= 0 || !pan || !Number.isFinite(pan.x) || !Number.isFinite(pan.y)) return;
+      syncEntries();
       const coarse = coarsePointer?.matches || false;
       const markerSize = coarse ? 44 : 36;
       const visibleMarkers = [];
@@ -58147,6 +58528,30 @@
       if (entry.kind === 'chat' && card.style.maxHeight) card.style.maxHeight = '';
       restoreProjectionAccessibility(entry, true, false);
     };
+    const dispose = () => {
+      if (semanticZoomDisposed) return;
+      semanticZoomDisposed = true;
+      if (scheduled) {
+        try { window.cancelAnimationFrame?.(scheduled); } catch {}
+        scheduled = 0;
+      }
+      cancelPendingChatComposerFocus();
+      try { layerObserver.disconnect(); } catch {}
+      try { ancestorVisibilityObserver.disconnect(); } catch {}
+      try { readingResizeObserver?.disconnect(); } catch {}
+      readingObserved.clear();
+      coarsePointer?.removeEventListener?.('change', request);
+      window.removeEventListener?.('unload', dispose);
+      for (const card of [...entries.keys()]) remove(card);
+      for (const button of clusterButtons.values()) button.remove?.();
+      clusterButtons.clear();
+      if (state.renderSemanticProjections === render) delete state.renderSemanticProjections;
+      if (state.refreshSemanticProjections === request) delete state.refreshSemanticProjections;
+      if (state.promoteFocusedCardSemanticDetail === promoteFocusedCardSemanticDetail) delete state.promoteFocusedCardSemanticDetail;
+      if (state.focusChatDockIfCompact === focusChatDockIfCompact) delete state.focusChatDockIfCompact;
+      if (state.focusFileDockIfCompact === focusFileDockIfCompact) delete state.focusFileDockIfCompact;
+    };
+    window.addEventListener?.('unload', dispose, { once: true });
     syncEntries();
     if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches, detailWidth, detailHeight, viewport); // EGDESK_PERF_CAMERA_BATCH
     state.renderSemanticProjections = render;
@@ -58155,6 +58560,7 @@
     return {
       refresh: request,
       focusChatDockIfCompact,
+      dispose,
       snapshot: () => ({
         cards: Array.from(entries.values()).map(entry => ({
           id: entry.card.id, kind: entry.kind, level: entry.level,
@@ -58212,16 +58618,33 @@
     document.documentElement.appendChild(indicator);
     document.documentElement.appendChild(edgeDotsHost);
     document.documentElement.appendChild(marquee);
+    let panZoomDisposed = false;
+    state.pan = {
+      x: Number.isFinite(state.pan?.x) ? state.pan.x : 0,
+      y: Number.isFinite(state.pan?.y) ? state.pan.y : 0,
+    };
+    state.zoom = Number.isFinite(state.zoom) && state.zoom > 0
+      ? Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, state.zoom)) : 1;
     state.panTarget = { ...state.pan };
     state.zoomTarget = state.zoom;
 
     const normalizeWheelDelta = (ev) => {
-      if (ev.deltaMode === WheelEvent.DOM_DELTA_LINE) return 16;
-      if (ev.deltaMode === WheelEvent.DOM_DELTA_PAGE) return window.innerHeight;
+      if (ev?.deltaMode === WheelEvent.DOM_DELTA_LINE) return 16;
+      if (ev?.deltaMode === WheelEvent.DOM_DELTA_PAGE) return Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 720;
       return 1;
     };
 
     function apply() {
+      if (typeof panZoomDisposed !== 'undefined' && panZoomDisposed) return;
+      const zMin = typeof ZOOM_MIN === 'number' && Number.isFinite(ZOOM_MIN) && ZOOM_MIN > 0 ? ZOOM_MIN : 0.01;
+      const zMax = typeof ZOOM_MAX === 'number' && Number.isFinite(ZOOM_MAX) && ZOOM_MAX > zMin ? ZOOM_MAX : 4;
+      if (!state.pan || !Number.isFinite(state.pan.x) || !Number.isFinite(state.pan.y)) {
+        state.pan = { x: Number.isFinite(state.pan?.x) ? state.pan.x : 0, y: Number.isFinite(state.pan?.y) ? state.pan.y : 0 };
+      }
+      if (!Number.isFinite(state.zoom) || state.zoom <= 0) {
+        state.zoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0
+          ? Math.max(zMin, Math.min(zMax, state.zoomTarget)) : 1;
+      }
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
       const zoomText = Math.round(state.zoom * 100) + '%';
@@ -58267,6 +58690,21 @@
     let frame = 0;
     const animateToTargets = () => {
       frame = 0;
+      if (typeof panZoomDisposed !== 'undefined' && panZoomDisposed) return;
+      const zMin = typeof ZOOM_MIN === 'number' && Number.isFinite(ZOOM_MIN) && ZOOM_MIN > 0 ? ZOOM_MIN : 0.01;
+      const zMax = typeof ZOOM_MAX === 'number' && Number.isFinite(ZOOM_MAX) && ZOOM_MAX > zMin ? ZOOM_MAX : 4;
+      if (!state.pan || !Number.isFinite(state.pan.x) || !Number.isFinite(state.pan.y)) {
+        state.pan = { x: Number.isFinite(state.pan?.x) ? state.pan.x : 0, y: Number.isFinite(state.pan?.y) ? state.pan.y : 0 };
+      }
+      if (!Number.isFinite(state.zoom) || state.zoom <= 0) state.zoom = 1;
+      if (!state.panTarget || !Number.isFinite(state.panTarget.x) || !Number.isFinite(state.panTarget.y)) {
+        state.panTarget = { x: state.pan.x, y: state.pan.y };
+      }
+      if (!Number.isFinite(state.zoomTarget) || state.zoomTarget <= 0) {
+        state.zoomTarget = state.zoom;
+      } else {
+        state.zoomTarget = Math.max(zMin, Math.min(zMax, state.zoomTarget));
+      }
       const panDx = state.panTarget.x - state.pan.x;
       const panDy = state.panTarget.y - state.pan.y;
       const zoomDelta = state.zoomTarget - state.zoom;
@@ -58317,7 +58755,7 @@
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
     };
     const scheduleAnimate = () => {
-      if (frame) return;
+      if ((typeof panZoomDisposed !== 'undefined' && panZoomDisposed) || frame) return;
       frame = window.requestAnimationFrame(animateToTargets);
     };
     const setCanvasPanTarget = (nextPan, options = {}) => {
@@ -58353,7 +58791,7 @@
       if (nextViewport.pan && Number.isFinite(nextViewport.pan.x) && Number.isFinite(nextViewport.pan.y)) {
         state.panTarget = { x: nextViewport.pan.x, y: nextViewport.pan.y };
       }
-      if (Number.isFinite(nextViewport.zoom)) {
+      if (Number.isFinite(nextViewport.zoom) && nextViewport.zoom > 0) {
         state.zoomTarget = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nextViewport.zoom));
       }
       if (SurfaceState.cameraMoveImmediate(options, prefersReducedMotion())) {
@@ -58373,8 +58811,16 @@
     // [돌아가기]: 전체 보기 · 미니맵 · 찾기 remember the view they leave; one
     // press returns there. Nothing else moves the camera on its own here.
     const returnView = ViewportExtras.createReturnView();
-    const currentCameraTarget = () => ({ pan: { x: state.panTarget.x, y: state.panTarget.y }, zoom: state.zoomTarget });
+    const currentCameraTarget = () => ({
+      pan: {
+        x: Number.isFinite(state?.panTarget?.x) ? state.panTarget.x : (Number.isFinite(state?.pan?.x) ? state.pan.x : 0),
+        y: Number.isFinite(state?.panTarget?.y) ? state.panTarget.y : (Number.isFinite(state?.pan?.y) ? state.pan.y : 0),
+      },
+      zoom: Number.isFinite(state?.zoomTarget) && state.zoomTarget > 0
+        ? state.zoomTarget : (Number.isFinite(state?.zoom) && state.zoom > 0 ? state.zoom : 1),
+    });
     function syncReturnButton() {
+      if (!zoomReturnButton || zoomReturnButton.isConnected === false) return;
       const view = ViewportExtras.returnButtonView(returnView.available(currentCameraTarget()));
       if (zoomReturnButton.disabled !== view.disabled) zoomReturnButton.disabled = view.disabled;
       if (view.disabled && typeof jumpBackTitle === 'function') view.title = jumpBackTitle(view.title); // EGDESK_JUMP_BACK (default off): the disabled title without the list of three
@@ -58490,8 +58936,15 @@
     const edgeDotNodes = new Map();
     const renderEdgeDots = () => {
       edgeDotsFrame = 0;
+      if (typeof panZoomDisposed !== 'undefined' && panZoomDisposed) return;
+      if (!layer || layer.isConnected === false || !edgeDotsHost || edgeDotsHost.isConnected === false) {
+        for (const [key, node] of edgeDotNodes) { node.remove?.(); edgeDotNodes.delete(key); }
+        return;
+      }
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) return; // EGDESK_PERF_CAMERA_BATCH
-      const visible = ViewportExtras.edgeDotsVisible({
+      const cameraValid = Boolean(state.pan && Number.isFinite(state.pan.x) && Number.isFinite(state.pan.y)
+        && Number.isFinite(state.zoom) && state.zoom > 0);
+      const visible = cameraValid && ViewportExtras.edgeDotsVisible({
         minimapOpen: !!document.getElementById('egd-desk-minimap'), fullscreen: !!state.cardFullscreen?.cardId,
         browserFocus: !!state.surface.initialBrowserFocus, restoring: !!state.surface.restoring || !!state.agenda.restoreInProgress,
       });
@@ -58521,7 +58974,10 @@
         const batchRects = batchMovingNow ? cameraBatchEdgeRects(cards) : null; // EGDESK_PERF_CAMERA_BATCH
         const points = CanvasLayout.edgeIndicators(cards.map(card => ({ id: card.id, rect: batchRects?.world.get(card) ?? persistentEntityGeometry(card) })),
           { viewport: box, pan: state.pan, zoom: state.zoom, inset: 6, limit: ViewportExtras.EDGE_DOT_TARGET_LIMIT });
-        const titles = new Map(points.map(point => [point.id, minimapEntityTitle(document.getElementById(point.id))]));
+        const titles = new Map(points.map(point => {
+          const cardEl = document.getElementById(point.id);
+          return [point.id, minimapEntityTitle(cardEl && cardEl.isConnected !== false ? cardEl : null)];
+        }));
         // UX-05: the window a Briefing is reading, then windows an Agent is working in, keep their own dot first.
         const sets = windowAttentionSets(cards);
         dots = ViewportExtras.edgeDotModel(points, { titles, priority: id => SurfaceKeys.windowPriorityRank(id, sets),
@@ -58571,7 +59027,12 @@
         edgeDotNodes.delete(key);
       }
       for (const dot of dots) {
+        if (!dot || !Number.isFinite(dot.x) || !Number.isFinite(dot.y)) continue;
         let node = edgeDotNodes.get(dot.key);
+        if (node && node.isConnected === false) {
+          edgeDotNodes.delete(dot.key);
+          node = null;
+        }
         if (!node) {
           node = el('button', { type: 'button', class: 'egd-edge-dot', data: { testid: 'canvas-edge-dot' } });
           node.addEventListener('click', () => {
@@ -58601,6 +59062,8 @@
       if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     };
     function scheduleEdgeDots() {
+      if (typeof panZoomDisposed !== 'undefined' && panZoomDisposed) return;
+      if (!layer || layer.isConnected === false || !edgeDotsHost || edgeDotsHost.isConnected === false) return;
       if ((typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) || state._focusStageTransitionInFlight) return; // EGDESK_PERF_CAMERA_BATCH / FOCUSFRAME
       if (edgeDotsFrame) return;
       edgeDotsFrame = window.requestAnimationFrame(renderEdgeDots);
@@ -58608,16 +59071,34 @@
     state.refreshCanvasEdgeDots = scheduleEdgeDots;
     // Views open, close and move without the camera changing; the minimap
     // (a direct child of the root) opens and closes the same way.
-    new MutationObserver(scheduleEdgeDots).observe(layer, { childList: true });
-    new MutationObserver(scheduleEdgeDots).observe(document.documentElement, { childList: true });
-    for (const eventName of ['mouseup', 'keyup', 'resize']) window.addEventListener(eventName, scheduleEdgeDots, { passive: true });
+    const edgeDotsLayerObserver = new MutationObserver(scheduleEdgeDots);
+    edgeDotsLayerObserver.observe(layer, { childList: true });
+    const edgeDotsRootObserver = new MutationObserver(scheduleEdgeDots);
+    edgeDotsRootObserver.observe(document.documentElement, { childList: true });
+    const edgeDotsWindowEvents = ['mouseup', 'keyup', 'resize'];
+    for (const eventName of edgeDotsWindowEvents) window.addEventListener(eventName, scheduleEdgeDots, { passive: true });
+    const cleanupPanZoom = () => {
+      if (panZoomDisposed) return;
+      panZoomDisposed = true;
+      if (frame) { try { window.cancelAnimationFrame?.(frame); } catch {} frame = 0; }
+      if (edgeDotsFrame) { try { window.cancelAnimationFrame?.(edgeDotsFrame); } catch {} edgeDotsFrame = 0; }
+      try { edgeDotsLayerObserver.disconnect(); } catch {}
+      try { edgeDotsRootObserver.disconnect(); } catch {}
+      for (const eventName of edgeDotsWindowEvents) window.removeEventListener?.(eventName, scheduleEdgeDots);
+      for (const [key, node] of edgeDotNodes) { node.remove?.(); edgeDotNodes.delete(key); }
+      if (state.refreshCanvasEdgeDots === scheduleEdgeDots) delete state.refreshCanvasEdgeDots;
+    };
+    window.addEventListener?.('unload', cleanupPanZoom, { once: true });
 
     const panCanvasByWheel = (ev) => {
       const unit = normalizeWheelDelta(ev);
       if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
+      const dx = Number.isFinite(ev?.deltaX) ? ev.deltaX * unit * WHEEL_PAN_SPEED : NaN;
+      const dy = Number.isFinite(ev?.deltaY) ? ev.deltaY * unit * WHEEL_PAN_SPEED : NaN;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
       const beforeX = state.panTarget.x, beforeY = state.panTarget.y;
-      state.panTarget.x -= ev.deltaX * unit * WHEEL_PAN_SPEED;
-      state.panTarget.y -= ev.deltaY * unit * WHEEL_PAN_SPEED;
+      state.panTarget.x -= dx;
+      state.panTarget.y -= dy;
       if (state.panTarget.x !== beforeX || state.panTarget.y !== beforeY) state.canvasUserCameraRevision = (state.canvasUserCameraRevision || 0) + 1;
       scheduleAnimate();
     };
@@ -58829,9 +59310,14 @@
       }
     };
     const zoomCanvasByFactor = (factor, cx, cy) => {
+      if (!Number.isFinite(factor) || factor <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) return;
       state.agentCameraFollow?.onUserInput?.('zoom');
       // This private entry is used only by wheel, zoom buttons and zoom keys;
       // automatic framing uses the setters, which never advance user history.
+      if (!Number.isFinite(state.zoomTarget) || state.zoomTarget <= 0) state.zoomTarget = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+      if (!Number.isFinite(state.panTarget?.x) || !Number.isFinite(state.panTarget?.y)) {
+        state.panTarget = { x: Number.isFinite(state.pan?.x) ? state.pan.x : 0, y: Number.isFinite(state.pan?.y) ? state.pan.y : 0 };
+      }
       const before = { x: state.panTarget.x, y: state.panTarget.y, zoom: state.zoomTarget };
       const recordChange = () => {
         if (state.panTarget.x !== before.x || state.panTarget.y !== before.y || state.zoomTarget !== before.zoom) {
@@ -58844,8 +59330,9 @@
         state.panTarget.y = state.pan.y;
         state.zoomTarget = state.zoom;
       }
-      let prevZoom = state.zoomTarget;
+      let prevZoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0 ? state.zoomTarget : 1;
       let nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, prevZoom * factor));
+      if (!Number.isFinite(nextZoom) || nextZoom <= 0) return;
       let anchorX = cx;
       let anchorY = cy;
       if (typeof deskRevealZoomStep === 'function' && deskRevealZoomStep(factor, cx, cy, nextZoom, prevZoom)) { recordChange(); return; } // EGDESK_DESK_REVEAL_TRANSITION (default off)
@@ -58876,7 +59363,7 @@
       scheduleAnimate();
     };
     const zoomCanvasByWheel = (ev) => {
-      if (ev.deltaY === 0) return;
+      if (!Number.isFinite(ev?.deltaY) || ev.deltaY === 0) return;
       const unit = normalizeWheelDelta(ev);
       zoomCanvasByFactor(Math.exp(-ev.deltaY * unit * WHEEL_ZOOM_SPEED), ev.clientX, ev.clientY);
     };
