@@ -199,17 +199,23 @@ export function createAntigravityBridgeWiring({
         ...(legacyCardRedactor ? {
           redactToolResult: (toolName, result) => {
             let deskState = null
+            let sourceReadFailed = false // 임시 이름 (R5-L4)
             try {
               const store = typeof getDeskStore === 'function' ? getDeskStore() : getDeskStore
               const current = store?.current?.()
               if (current?.state && typeof current.state === 'object') deskState = current.state
-            } catch {}
+              else sourceReadFailed = true
+            } catch {
+              sourceReadFailed = true
+            }
             let screenSnapshot = null
             try {
               const snap = typeof getScreenSnapshot === 'function' ? getScreenSnapshot() : getScreenSnapshot
               if (snap && typeof snap === 'object') screenSnapshot = snap
-            } catch {}
-            return legacyCardRedactor.redactResult(toolName, result, { deskState, screenSnapshot })
+            } catch {
+              sourceReadFailed = true
+            }
+            return legacyCardRedactor.redactResult(toolName, result, { deskState, screenSnapshot, sourceReadFailed })
           },
         } : {}),
         onEvent: event => {

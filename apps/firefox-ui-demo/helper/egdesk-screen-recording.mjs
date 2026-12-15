@@ -19,7 +19,7 @@ import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.
 //     and dialogs (e.g. the software-update window) are in the video, every other app's window is not, even when it is in front of the Desk.
 //     The tool follows new/closed windows of that pid (filter refresh every second). The old fixed screen rectangle ('os', ffmpeg avfoundation) is REMOVED:
 //     it recorded whatever app was on top of that rectangle (a real incident). Mask: the tool masks boxes it receives on stdin before encoding;
-//     the window-side producer of those boxes is not connected yet, so the sidecar says mask 'none' unless a window report 'mask' arrives.
+//     the sidecar says mask 'none' unless a window report 'mask' arrives.
 //     Stopped by 'q' on the tool's stdin (SIGINT, then SIGKILL as fallbacks); the recording is a list of MP4 parts (<id>.mp4, <id>.s2.mp4, ...; a part closes on roll every 60 s or after a writer failure, and the next frame opens a new one; sidecar 'segments' has per-part hash, bytes, time range, real error). No Screen Recording permission -> a clear refusal.
 //   'window': the Desk window's own drawSnapshot + MediaRecorder (masked, but only the main window; separate windows are not seen).
 // Flag off (default): every route answers 404 {status:'off'}. A recording existing is a record, not proof that any work succeeded.
@@ -274,7 +274,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     filter: { kind: 'include-windows-of-pid', pid: rec.firefoxPid ?? null, windowCount: rec.windowIds?.length ?? 0, windowIds: rec.windowIds ?? [],
       note: 'only windows owned by this process are in the filter (SCContentFilter display:including:); other apps never reach a frame' },
     mask: rec.maskRevisions?.length ? 'recorder-stdin' : 'none',
-    maskNote: rec.maskRevisions?.length ? 'boxes from the window were painted black in the recorder before encoding' : 'no mask: the recorder supports stdin masks but the window-side producer is not connected yet (next job); a sensitive field of EG-Desk itself is visible',
+    maskNote: rec.maskRevisions?.length ? 'boxes from the window were painted black in the recorder before encoding' : 'no mask: a sensitive field of EG-Desk itself is visible',
     maskRevision: rec.maskRev ?? 0, maskRevisions: rec.maskRevisions ?? [],
     intervals: (rec.filterLog ?? []).map((e, i, a) => ({ fromMs: e.atMs, toMs: a[i + 1]?.atMs ?? null, windows: e.windows, windowIds: e.windowIds, maskRevision: e.maskRev })),
     owner: { kind: 'bridge-http', label: rec.label }, initiator: rec.initiator ?? 'http', userInitiated: rec.userInitiated === true, /* 임시 이름 (round 20261215 P6S-a / R2-H3) */ runtime: { app: 'EG-Desk', bridgePid: pid, firefoxPid: rec.firefoxPid ?? null }, node: { kind: 'egdesk-owned-windows', surface: 'desk' },

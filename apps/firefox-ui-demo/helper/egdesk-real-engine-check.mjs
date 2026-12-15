@@ -231,6 +231,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ENGINE_ANTIGRAVITY_RESUME', // Cross-restart session continuation for Antigravity (`session/load` with bounded history-summary fallback); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP', // Read-only EG-Desk card tools exposed to Antigravity sessions via local MCP server (`session/new.mcpServers`); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE', // Read-only live Browser Card DOM observation (`egdesk_browser_observe`) wired into Antigravity card MCP (`listLiveCards`/`observeLiveCard`); default off
+           'EGDESK_SINGLE_TOOL_MCP', // 임시 이름: single `egdesk` MCP tool auto-injection for Antigravity/Claude/Codex bridge adapters (default on in bridge, opt out =off/0/false/no/disabled); not reproduced in the real-engine check
+           'EGDESK_LEGACY_TOOL_REDACT', // 임시 이름: apply guidance redaction and room scope to legacy read MCP tools (`desk_inspect`, `egdesk_canvas_context`, `egdesk_list_cards`, `egdesk_read_card`), default off; runs in MCP servers/bridge wiring, not in the check
            'EGDESK_DECISION_PROVIDER', 'EGDESK_GEMINI_DECISION_KEY_FILE',
            'EGDESK_DECISION_FALLBACK', 'EGDESK_DECISION_OPENAI_TABLE', 'EGDESK_DECISION_PROVIDER_AUTO', 'EGDESK_DECISION_PROVIDER_UI', 'EGDESK_DECISION_GEMINI_TIER'], // Z-GEMINI-DUAL-KEY: dual paid/free Gemini API key slots and manual tier switching, default off; // round l (L121): provider status line and per-provider key save/clear on the settings screen, default off; // round l (L102): per-provider settings and the other provider as fallback, default off; the check runs the OpenAI client alone; // L41: which decision provider and its key file; the check runs the OpenAI client
   },

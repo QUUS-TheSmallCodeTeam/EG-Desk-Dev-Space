@@ -944,7 +944,7 @@ The model is aligned only if:
   - `EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT`는 `/v1/state` `capabilities`나 `BRIDGE_COMPOSITION`으로 광고되지 않는다. 따라서 Firefox pref `egdesk.recordingTimelineConsoleText`만 켜고 브리지 `EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT=on`을 켜지 않으면 크롬이 보낸 본문도 브리지 `buildTimelineEntry` 단계에서 제거된다.
   - 크롬 측 타임라인은 브리지 세션 미오픈(`409`) 또는 통신 오류 시 메모리에 최대 `400`건 / `10초`(`PENDING_MAX_ENTRIES`, `PENDING_MAX_AGE_MS`)만 대기한 뒤 버리며, 로컬 파일 폴백 저장은 하지 않는다.
   - 파일 HTTP 감시(`observeFileHttp`)는 항상 `cardId: null`로 기록하며, `EGDeskRecordingTimelineChild`는 `allFrames: false`로 브라우저 카드 최상위 문서에만 붙는다.
-  - `egdesk-screen-recording.mjs`는 `maskRevisions`가 비어 있을 때 사이드카 `maskNote`에 옛 안내 문구가 남아 있다. 네이티브 녹화기 마이크 권한이 미결정(`notDetermined`)이면 권한 팝업을 띄우지 않으므로 소리 없이 영상만 녹화된다.
+  - 네이티브 녹화기 마이크 권한이 미결정(`notDetermined`)이면 권한 팝업을 띄우지 않으므로 소리 없이 영상만 녹화된다.
   - 터미널 출력 텍스트 캡처는 이번 라운드에서 제외되었다(바이트·줄 수만 기록).
   - 자유 텍스트 `file://` 경계는 휴리스틱이다. 확장자도 경로 구분자도 없는 이름 뒤의 괄호 설명 같은 산문은 `[local-file]` 뒤에 그대로 남고(시험 고정: `opened file:///Users/minsoo/README (see notes.txt)` -> `opened [local-file] (see notes.txt)`), 확장자가 없는 파일은 `.확장자` 표식 없이 `[local-file]`만 남는다.
   - 본문 재귀 제거는 키 이름(`text`·`message`·`args`·`arguments`)만 보고 지우므로, 다른 키(예: `detail`) 아래 문자열은 지우지 않고 문자열 살균(`sanitizeText`)만 거친다.
