@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const realRoot = fs.realpathSync(root);
+const MAX_LINK_TARGET_BYTES = 16 * 1024 * 1024;
 const files = {
   governance: "docs/codex/egdesk-product-documentation-governance.md",
   owner: "docs/codex/egdesk-product-interaction-trace-atlas-editorial-ledger.md",
@@ -63,6 +65,28 @@ function anchors(text) {
   return found;
 }
 
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function resolveContainedTarget(targetPath) {
+  let canonical;
+  try {
+    canonical = fs.realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+  const rootPrefix = realRoot === path.sep ? path.sep : `${realRoot}${path.sep}`;
+  if (canonical !== realRoot && !canonical.startsWith(rootPrefix)) {
+    return null;
+  }
+  return canonical;
+}
+
 function localLinkErrors(file, text, cache) {
   const errors = [];
   for (const target of ids(text, /\[[^\]]*\]\(([^)]+)\)/g)) {
@@ -70,17 +94,35 @@ function localLinkErrors(file, text, cache) {
     if (/^(?:https?:|mailto:|app:|plugin:)/.test(clean)) continue;
     const hash = clean.indexOf("#");
     const rawPath = hash < 0 ? clean : clean.slice(0, hash);
-    const fragment = hash < 0 ? "" : decodeURIComponent(clean.slice(hash + 1));
-    const resolved = rawPath
-      ? path.resolve(path.dirname(file), decodeURIComponent(rawPath)) : file;
+    const rawFragment = hash < 0 ? "" : clean.slice(hash + 1);
+    const decodedPath = rawPath ? safeDecodeURIComponent(rawPath) : "";
+    const fragment = rawFragment ? safeDecodeURIComponent(rawFragment) : "";
+    if (decodedPath === null || fragment === null) {
+      errors.push(`${path.relative(root, file)}: malformed URI in link ${target}`);
+      continue;
+    }
+    const resolved = decodedPath
+      ? path.resolve(path.dirname(file), decodedPath) : file;
     if (!fs.existsSync(resolved)) {
       errors.push(`${path.relative(root, file)}: missing target ${target}`);
       continue;
     }
-    if (fragment && fs.statSync(resolved).isFile()) {
-      if (!cache.has(resolved)) cache.set(resolved, anchors(fs.readFileSync(resolved, "utf8")));
-      if (!cache.get(resolved).has(fragment)) {
-        errors.push(`${path.relative(root, file)}: missing anchor ${target}`);
+    const canonical = resolveContainedTarget(resolved);
+    if (!canonical) {
+      errors.push(`${path.relative(root, file)}: link escapes repository root ${target}`);
+      continue;
+    }
+    if (fragment) {
+      const stat = fs.statSync(canonical);
+      if (stat.isFile()) {
+        if (stat.size > MAX_LINK_TARGET_BYTES) {
+          errors.push(`${path.relative(root, file)}: link target exceeds size limit ${target}`);
+          continue;
+        }
+        if (!cache.has(canonical)) cache.set(canonical, anchors(fs.readFileSync(canonical, "utf8")));
+        if (!cache.get(canonical).has(fragment)) {
+          errors.push(`${path.relative(root, file)}: missing anchor ${target}`);
+        }
       }
     }
   }
@@ -200,7 +242,7 @@ function validate() {
     failures.push("question body and routing registry differ");
   }
 
-  const statusCounts = {};
+  const statusCounts = Object.create(null);
   const referencedReviews = new Set();
   for (const row of rows) {
     const q = row[0].replaceAll("`", "");

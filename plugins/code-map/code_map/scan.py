@@ -7,7 +7,10 @@ import hashlib
 import os
 import posixpath
 import re
+import stat
 import subprocess
+
+from . import store as store_mod
 
 MAX_PARSE_BYTES = 1000000
 MAX_UNTRACKED = 2000
@@ -60,18 +63,123 @@ TEST_JS = re.compile(r'^(?P<stem>.+)\.(?:test|spec)(?P<ext>\.(?:m?[jt]sx?|cjs|ct
 TEST_PY = re.compile(r'^(?:test_(?P<a>.+)|(?P<b>.+)_test)\.py$')
 
 
+SAFE_GIT_CONFIG = (
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'protocol.file.allow=never',
+    '-c', 'core.pager=cat',
+    '-c', 'diff.external=',
+)
+
+
 class GitError(RuntimeError):
     pass
 
 
-def git(cwd, *args, stdin=None):
+def _git_env(extra_config=None):
+    env = dict(os.environ)
+    env['GIT_TERMINAL_PROMPT'] = '0'
+    if extra_config:
+        try:
+            count = max(0, int(env.get('GIT_CONFIG_COUNT') or '0'))
+        except ValueError:
+            count = 0
+        for key, value in extra_config:
+            if not key or '\0' in key or '\0' in value:
+                continue
+            env['GIT_CONFIG_KEY_%d' % count] = key
+            env['GIT_CONFIG_VALUE_%d' % count] = value
+            count += 1
+        env['GIT_CONFIG_COUNT'] = str(count)
+    return env
+
+
+def git(cwd, *args, stdin=None, extra_config=None):
     try:
-        out = subprocess.run(('git', '-C', cwd) + args, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        out = subprocess.run(
+            ('git', '-C', cwd) + SAFE_GIT_CONFIG + args,
+            input=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60,
+            env=_git_env(extra_config),
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise GitError(str(error))
     if out.returncode != 0:
         raise GitError(out.stderr.decode('utf-8', 'replace').strip()[:300])
     return out.stdout
+
+
+def _neutralized_filter_config(root):
+    """Disable any configured filter/diff external drivers (including subsections containing '=') via GIT_CONFIG_*."""
+    try:
+        raw = git(root, 'config', '-z', '--name-only', '--get-regexp',
+                  r'^(filter|diff)\..*\.(clean|smudge|process|textconv|command|required)$')
+    except GitError:
+        return []
+    seen = set()
+    overrides = []
+    for item in raw.decode('utf-8', 'surrogateescape').split('\0'):
+        key = item.strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        overrides.append((key, 'false' if key.endswith('.required') else ''))
+    return overrides
+
+
+def _c_quote_git_path(path):
+    """C-quote a path for `git hash-object --stdin-paths` when it contains quotes, backslashes, or control characters."""
+    needs_quote = path.startswith('"') or any(
+        ch in ('"', '\\', '\n', '\r', '\t') or ord(ch) < 0x20 or ord(ch) == 0x7F
+        for ch in path
+    )
+    if not needs_quote:
+        return path
+    out = ['"']
+    for ch in path:
+        code = ord(ch)
+        if ch == '\\':
+            out.append('\\\\')
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == '\n':
+            out.append('\\n')
+        elif ch == '\r':
+            out.append('\\r')
+        elif ch == '\t':
+            out.append('\\t')
+        elif code < 0x20 or code == 0x7F:
+            out.append('\\%03o' % code)
+        else:
+            out.append(ch)
+    out.append('"')
+    return ''.join(out)
+
+
+def safe_repo_file_path(root, rel):
+    """Return canonical path when `rel` is a normalized relative path to a regular non-symlink file strictly inside `root`."""
+    if not isinstance(rel, str) or not rel or '\0' in rel:
+        return None
+    if rel.startswith('/') or os.path.isabs(rel) or '\\' in rel:
+        return None
+    parts = rel.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        return None
+    try:
+        canon_root = os.path.realpath(root)
+        full = os.path.join(canon_root, *parts)
+        st = os.lstat(full)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None
+        canon_full = os.path.realpath(full)
+    except (OSError, ValueError):
+        return None
+    root_prefix = '/' if canon_root == '/' else canon_root + os.sep
+    if canon_full == canon_root or not canon_full.startswith(root_prefix):
+        return None
+    return canon_full
 
 
 def repo_info(cwd):
@@ -104,29 +212,55 @@ def list_files(root):
     """Tracked files with their index blob (working blob when changed), plus untracked files git does not ignore."""
     entries = {}
     for item in split_z(git(root, 'ls-files', '-s', '-z')):
-        meta, _, path = item.partition('\t')
-        mode, blob, _stage = meta.split(' ')[:3]
+        meta, sep, path = item.partition('\t')
+        if not sep or not path:
+            continue
+        parts = meta.split(' ')
+        if len(parts) < 3:
+            continue
+        mode, blob, _stage = parts[:3]
         if mode == '160000' or path in entries:
             continue
         entries[path] = {'path': path, 'blob': blob, 'tracked': True, 'link': mode == '120000'}
-    changed = set(split_z(git(root, 'diff', '--name-only', '-z')))
+    filter_overrides = _neutralized_filter_config(root)
+    changed = set(split_z(git(root, 'diff-files', '--no-ext-diff', '--no-textconv', '--name-only', '-z',
+                              extra_config=filter_overrides)))
     untracked = split_z(git(root, 'ls-files', '-o', '--exclude-standard', '-z'))[:MAX_UNTRACKED]
     for path in untracked:
         entries[path] = {'path': path, 'blob': None, 'tracked': False, 'link': False}
+    canon_root = os.path.realpath(root)
+    root_prefix = '/' if canon_root == '/' else canon_root + os.sep
     rehash = []
     for path, entry in list(entries.items()):
-        full = os.path.join(root, path)
-        if not os.path.lexists(full) or (os.path.isdir(full) and not os.path.islink(full)):
+        full = os.path.join(canon_root, path)
+        try:
+            st = os.lstat(full)
+        except OSError:
             del entries[path]
             continue
+        if stat.S_ISLNK(st.st_mode):
+            entry['link'] = True
+            entry['size'] = st.st_size
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            del entries[path]
+            continue
+        entry['size'] = st.st_size
         try:
-            entry['size'] = os.lstat(full).st_size
+            canon_full = os.path.realpath(full)
         except OSError:
-            entry['size'] = None
-        if (path in changed or not entry['tracked']) and not entry['link']:
+            canon_full = ''
+        if canon_full == canon_root or not canon_full.startswith(root_prefix):
+            entry['link'] = True
+            continue
+        if path in changed or not entry['tracked']:
             rehash.append(path)
     if rehash:
-        hashes = git(root, 'hash-object', '--stdin-paths', stdin=('\n'.join(rehash) + '\n').encode('utf-8', 'surrogateescape')).decode().split()
+        quoted = '\n'.join(_c_quote_git_path(p) for p in rehash) + '\n'
+        hashes = git(root, 'hash-object', '--no-filters', '--stdin-paths',
+                     stdin=quoted.encode('utf-8', 'surrogateescape')).decode().split()
+        if len(hashes) != len(rehash):
+            raise GitError('git hash-object returned %d hashes for %d paths' % (len(hashes), len(rehash)))
         for path, blob in zip(rehash, hashes):
             entries[path]['blob'] = blob
     return [entries[p] for p in sorted(entries)]
@@ -137,14 +271,34 @@ def lang_of(path):
 
 
 def read_text(root, path, size):
-    if size is None or size > MAX_PARSE_BYTES:
+    if size is None or size < 0 or size > MAX_PARSE_BYTES:
         return None
+    safe_path = safe_repo_file_path(root, path)
+    if safe_path is None:
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
     try:
-        with open(os.path.join(root, path), 'rb') as handle:
+        fd = os.open(safe_path, flags)
+    except OSError:
+        return None
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PARSE_BYTES:
+            return None
+        handle = os.fdopen(fd, 'rb')
+        fd_owned = False
+        with handle:
             data = handle.read(MAX_PARSE_BYTES + 1)
     except OSError:
         return None
-    if b'\0' in data[:8192]:
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(data) > MAX_PARSE_BYTES or b'\0' in data[:8192]:
         return None
     return data.decode('utf-8', 'replace')
 
@@ -323,17 +477,27 @@ def refresh_file(store, root, rel, session=None):
 
     Notes on the file itself go stale on any change; notes on a symbol go stale when its fingerprint changed or it is gone.
     Notes on the other methods of the same file stay as they were."""
+    rel = store_mod.norm_path(rel)
+    if not rel or '#' in rel:
+        raise store_mod.StoreError('refresh path must be a repository-relative file path')
     old = store.file_nodes(root, rel)
-    full = os.path.join(root, rel)
     nodes, edges = [], []
     old_file = old.get(rel)
-    if os.path.isfile(full) and not os.path.islink(full):
+    safe_path = safe_repo_file_path(root, rel)
+    size = None
+    if safe_path is not None:
         try:
-            blob = git(root, 'hash-object', '--', rel).decode().strip() or None
+            st = os.lstat(safe_path)
+            if stat.S_ISREG(st.st_mode):
+                size = st.st_size
+        except OSError:
+            size = None
+    if size is not None:
+        try:
+            blob = git(root, 'hash-object', '--no-filters', '--', rel).decode().strip() or None
         except GitError:
             blob = None
         lang = lang_of(rel)
-        size = os.path.getsize(full)
         tracked = old_file['tracked'] if old_file else 0
         nodes.append({'path': rel, 'kind': 'file', 'name': posixpath.basename(rel), 'parent': posixpath.dirname(rel), 'blob': blob,
                       'lang': lang, 'size': size, 'tracked': tracked})
@@ -395,9 +559,14 @@ def touched_lines(text, payload, rel):
 
 def touched_symbols(store, root, rel, payload):
     """Symbol paths (innermost: a method rather than its class) that contain the lines this edit is about to change."""
-    full = os.path.join(root, rel)
+    safe_path = safe_repo_file_path(root, rel)
+    if safe_path is None:
+        return []
     try:
-        size = os.path.getsize(full)
+        st = os.lstat(safe_path)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        size = st.st_size
     except OSError:
         return []
     text = read_text(root, rel, size)

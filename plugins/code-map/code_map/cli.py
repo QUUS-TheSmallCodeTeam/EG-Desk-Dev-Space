@@ -2,6 +2,8 @@
 import argparse
 import json
 import os
+import shlex
+import stat
 import sys
 
 from . import export as export_mod
@@ -14,6 +16,7 @@ from . import wm as wm_mod
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENTRY = os.path.join(HERE, 'bin', 'code_map.py')
+MAX_IMPORT_BYTES = 64 * 1024 * 1024
 
 
 def open_repo(cwd):
@@ -21,9 +24,10 @@ def open_repo(cwd):
     return info, store_mod.open_store(scan_mod.db_path(info))
 
 
-def codex_config():
+def codex_config(entry=None):
     """Snippets for ~/.codex/config.toml (MCP) and ~/.codex/hooks.json or <repo>/.codex/hooks.json (hooks), with this checkout's paths."""
-    command = 'python3 "%s" hook' % ENTRY
+    entry = ENTRY if entry is None else entry
+    command = 'python3 %s hook' % shlex.quote(entry)
     hooks_json = {'hooks': {
         'SessionStart': [{'matcher': 'startup|resume|clear|compact', 'hooks': [{'type': 'command', 'command': command + ' SessionStart', 'timeout': 30}]}],
         'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': command + ' UserPromptSubmit', 'timeout': 10}]}],
@@ -31,9 +35,76 @@ def codex_config():
         'PostToolUse': [{'matcher': 'apply_patch|Edit|Write', 'hooks': [{'type': 'command', 'command': command + ' PostToolUse', 'timeout': 10}]}],
         'Stop': [{'hooks': [{'type': 'command', 'command': command + ' Stop', 'timeout': 10}]}],
     }}
-    toml = '[mcp_servers.code_map]\ncommand = "python3"\nargs = [%s, "mcp"]\n' % json.dumps(ENTRY)
+    toml = '[mcp_servers.code_map]\ncommand = "python3"\nargs = [%s, "mcp"]\n' % json.dumps(entry)
     return '# ~/.codex/config.toml (or a trusted <repo>/.codex/config.toml)\n' + toml + \
            '\n# ~/.codex/hooks.json (or a trusted <repo>/.codex/hooks.json); review them once in /hooks\n' + json.dumps(hooks_json, indent=2) + '\n'
+
+
+def _read_bounded_stdin(max_bytes):
+    buf = getattr(sys.stdin, 'buffer', None)
+    if buf is not None:
+        raw = buf.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError('hook stdin exceeds maximum size (%d bytes)' % max_bytes)
+        return raw.decode('utf-8')
+    text = sys.stdin.read(max_bytes + 1)
+    if len(text) > max_bytes or len(text.encode('utf-8', 'replace')) > max_bytes:
+        raise ValueError('hook stdin exceeds maximum size (%d bytes)' % max_bytes)
+    return text
+
+
+def _read_bounded_file(path, max_bytes):
+    try:
+        st = os.stat(path)
+    except OSError as error:
+        raise store_mod.StoreError('cannot read %s: %s' % (path, error))
+    if not stat.S_ISREG(st.st_mode):
+        raise store_mod.StoreError('import path must be a regular file')
+    if st.st_size > max_bytes:
+        raise store_mod.StoreError('input exceeds maximum size (%d bytes)' % max_bytes)
+    try:
+        with open(path, 'rb') as handle:
+            raw = handle.read(max_bytes + 1)
+    except OSError as error:
+        raise store_mod.StoreError('cannot read %s: %s' % (path, error))
+    if len(raw) > max_bytes:
+        raise store_mod.StoreError('input exceeds maximum size (%d bytes)' % max_bytes)
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError as error:
+        raise store_mod.StoreError('input is not valid UTF-8: %s' % error)
+
+
+def _write_file_nofollow(path, text):
+    if os.path.lexists(path):
+        try:
+            st = os.lstat(path)
+        except OSError as error:
+            raise store_mod.StoreError('cannot write %s: %s' % (path, error))
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise store_mod.StoreError('refusing to overwrite symlink or non-regular file: %s' % path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(path, flags, 0o644)
+    except OSError as error:
+        raise store_mod.StoreError('cannot write %s: %s' % (path, error))
+    fd_owned = True
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise store_mod.StoreError('refusing to write non-regular file: %s' % path)
+        handle = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
+        fd_owned = False
+        with handle:
+            handle.write(text)
+    except OSError as error:
+        raise store_mod.StoreError('cannot write %s: %s' % (path, error))
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def main(argv):
@@ -75,7 +146,12 @@ def main(argv):
         mcp_server.serve(cwd=cwd)
         return 0
     if args.command == 'hook':
-        text = hooks.main(args.event, sys.stdin.read())
+        try:
+            stdin_text = _read_bounded_stdin(hooks.MAX_HOOK_STDIN_BYTES)
+        except (OSError, ValueError) as error:
+            hooks.log_error(None, error)
+            return 0
+        text = hooks.main(args.event, stdin_text)
         if text:
             sys.stdout.write(text + '\n')
         return 0
@@ -89,6 +165,9 @@ def main(argv):
         info, store = open_repo(cwd)
     except scan_mod.GitError as problem:
         sys.stderr.write('not a git repository: %s\n' % problem)
+        return 1
+    except store_mod.StoreError as problem:
+        sys.stderr.write('refused: %s\n' % problem)
         return 1
     try:
         root = info['root']
@@ -106,7 +185,8 @@ def main(argv):
                 store.set_setting(args.key, args.value)
             print('%s: %s' % (args.key, store.setting(args.key, 'off')))
         elif args.command == 'search':
-            print(views.search_view(store.search(root, args.query, limit=args.limit), args.query))
+            limit = max(1, min(100, args.limit))
+            print(views.search_view(store.search(root, args.query, limit=limit), args.query))
         elif args.command == 'node':
             print(views.node_view(store, root, store_mod.norm_path(args.path)))
         elif args.command == 'note':
@@ -116,14 +196,13 @@ def main(argv):
         elif args.command == 'export':
             text = export_mod.export_notes(store)
             if args.out:
-                with open(args.out, 'w', encoding='utf-8', newline='\n') as handle:
-                    handle.write(text)
+                _write_file_nofollow(args.out, text)
                 print('wrote %d notes to %s' % (text.count('\n') - 1, args.out))
             else:
                 sys.stdout.write(text)
         elif args.command == 'import':
-            with open(args.file, encoding='utf-8') as handle:
-                counts = export_mod.import_notes(store, handle.read())
+            raw_text = _read_bounded_file(args.file, MAX_IMPORT_BYTES)
+            counts = export_mod.import_notes(store, raw_text)
             print('added %d, updated %d, kept %d, errors %d' % (counts['added'], counts['updated'], counts['kept'], len(counts['errors'])))
             for line in counts['errors'][:20]:
                 print('  ' + line)
@@ -138,6 +217,9 @@ def main(argv):
         return 0
     except store_mod.StoreError as problem:
         sys.stderr.write('refused: %s\n' % problem)
+        return 1
+    except OSError as problem:
+        sys.stderr.write('io error: %s\n' % problem)
         return 1
     finally:
         store.close()

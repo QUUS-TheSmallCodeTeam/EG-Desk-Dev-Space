@@ -1,78 +1,128 @@
 #!/usr/bin/env python3
 """Execute JS in Firefox chrome context via Marionette. Keeps session alive."""
-import socket, json, sys, pathlib
+import errno
+import json
+import os
+import socket
+import stat
+import sys
 
 HOST, PORT = '127.0.0.1', 2828
+MAX_HEADER_BYTES = 16
+MAX_PACKET_BYTES = 16 * 1024 * 1024
+MAX_SCRIPT_BYTES = 4 * 1024 * 1024
 
-def recv_pkt(s, timeout=10):
+
+def recv_pkt(s, timeout=10, max_bytes=MAX_PACKET_BYTES):
     s.settimeout(timeout)
-    data = b''
+    header = bytearray()
     try:
         while True:
-            chunk = s.recv(65536)
-            if not chunk:
+            byte = s.recv(1)
+            if not byte:
+                return None
+            if byte == b':':
                 break
-            data += chunk
-            if b':' in data:
-                colon = data.index(b':')
-                try:
-                    length = int(data[:colon])
-                    if len(data) >= colon + 1 + length:
-                        return json.loads(data[colon+1:colon+1+length])
-                except ValueError:
-                    pass
+            if not (b'0' <= byte <= b'9'):
+                raise ValueError('invalid Marionette length prefix')
+            header.extend(byte)
+            if len(header) > MAX_HEADER_BYTES:
+                raise ValueError('Marionette length prefix too long')
+        if not header:
+            raise ValueError('empty Marionette length prefix')
+        length = int(header.decode('ascii'))
+        if length < 0 or length > max_bytes:
+            raise ValueError(f'Marionette packet length out of bounds: {length}')
+        payload = bytearray()
+        while len(payload) < length:
+            chunk = s.recv(min(65536, length - len(payload)))
+            if not chunk:
+                raise ValueError('truncated Marionette packet')
+            payload.extend(chunk)
+        return json.loads(payload.decode('utf-8'))
     except socket.timeout:
-        if data:
-            try:
-                colon = data.index(b':')
-                return json.loads(data[colon+1:colon+1+int(data[:colon])])
-            except:
-                pass
-    return None
+        return None
+
 
 def send_cmd(s, cmd_id, method, params=None):
     msg = [0, cmd_id, method, params or {}]
-    p = json.dumps(msg).encode()
-    s.sendall(f"{len(p)}:".encode() + p)
+    p = json.dumps(msg).encode('utf-8')
+    s.sendall(f"{len(p)}:".encode('ascii') + p)
+
+
+def load_script(arg, max_bytes=MAX_SCRIPT_BYTES):
+    if not isinstance(arg, str):
+        raise ValueError('script argument must be a string')
+    is_existing_path = False
+    st = None
+    if '\0' not in arg:
+        try:
+            st = os.stat(arg)
+            is_existing_path = True
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                raise ValueError(f'cannot access script file {arg}: {exc}') from exc
+    if is_existing_path:
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f'script path is not a regular file: {arg}')
+        if st.st_size > max_bytes:
+            raise ValueError(f'script file exceeds maximum size ({max_bytes} bytes): {arg}')
+        with open(arg, 'rb') as handle:
+            raw = handle.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError(f'script file exceeds maximum size ({max_bytes} bytes): {arg}')
+        return raw.decode('utf-8'), True
+    if len(arg.encode('utf-8')) > max_bytes:
+        raise ValueError(f'inline script exceeds maximum size ({max_bytes} bytes)')
+    return arg, False
+
 
 def main():
     if len(sys.argv) < 2:
         print("Usage: python3 mrun.py <js_file_or_code>")
         sys.exit(1)
-    
+
     arg = sys.argv[1]
     try:
-        js_code = pathlib.Path(arg).read_text()
+        js_code, from_file = load_script(arg)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+    if from_file:
         print(f"[File] {arg} ({len(js_code)} chars)")
-    except:
-        js_code = arg
-    
+
     s = socket.socket()
-    s.settimeout(10)
-    s.connect((HOST, PORT))
-    
-    # Greeting
-    recv_pkt(s)
-    
+    session_open = False
     cid = 1
-    # New session
-    send_cmd(s, cid, "WebDriver:NewSession", {"capabilities": {"alwaysMatch": {"acceptInsecureCerts": True}}})
-    recv_pkt(s, timeout=15)
-    cid += 1
-    
-    # Chrome context
-    send_cmd(s, cid, "Marionette:SetContext", {"value": "chrome"})
-    recv_pkt(s)
-    cid += 1
-    
-    # Execute
-    send_cmd(s, cid, "WebDriver:ExecuteScript", {"script": js_code, "args": []})
-    result = recv_pkt(s, timeout=30)
-    if result:
-        if result[0] == 1:
+    try:
+        s.settimeout(10)
+        s.connect((HOST, PORT))
+
+        # Greeting
+        recv_pkt(s)
+
+        # New session
+        send_cmd(s, cid, "WebDriver:NewSession", {"capabilities": {"alwaysMatch": {"acceptInsecureCerts": True}}})
+        session_res = recv_pkt(s, timeout=15)
+        if isinstance(session_res, list) and len(session_res) >= 4 and session_res[0] == 1 and not session_res[2]:
+            session_open = True
+        cid += 1
+
+        # Chrome context
+        send_cmd(s, cid, "Marionette:SetContext", {"value": "chrome"})
+        recv_pkt(s)
+        cid += 1
+
+        # Execute
+        send_cmd(s, cid, "WebDriver:ExecuteScript", {"script": js_code, "args": []})
+        result = recv_pkt(s, timeout=30)
+        if isinstance(result, list) and len(result) >= 4 and result[0] == 1:
             if result[2]:
                 err = result[2]
-                print(f"[ERROR] {err.get('error','?')}: {err.get('message','')[:2000]}")
+                if isinstance(err, dict):
+                    print(f"[ERROR] {err.get('error', '?')}: {str(err.get('message', ''))[:2000]}")
+                else:
+                    print(f"[ERROR] {str(err)[:2000]}")
             else:
                 val = result[3]
                 if isinstance(val, dict) and 'value' in val:
@@ -83,18 +133,26 @@ def main():
                     print(out)
                 else:
                     print(json.dumps(out, ensure_ascii=False, indent=2)[:4000])
-        else:
+        elif result is not None:
             print(json.dumps(result, ensure_ascii=False)[:4000])
-    else:
-        print("[No result]")
-    
-    cid += 1
-    send_cmd(s, cid, "WebDriver:DeleteSession", {})
-    try:
-        recv_pkt(s, timeout=2)
-    except:
-        pass
-    s.close()
+        else:
+            print("[No result]")
+    except (OSError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        if session_open:
+            try:
+                cid += 1
+                send_cmd(s, cid, "WebDriver:DeleteSession", {})
+                recv_pkt(s, timeout=2)
+            except (OSError, ValueError):
+                pass
+        try:
+            s.close()
+        except OSError:
+            pass
+
 
 if __name__ == '__main__':
     main()
