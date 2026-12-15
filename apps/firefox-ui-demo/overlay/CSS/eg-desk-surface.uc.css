@@ -41543,6 +41543,49 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: none;
   pointer-events: none;
 }
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-dim-card-kind="browser"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar,
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-dim-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar {
+  min-width: 240px;
+}
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-dim-card-kind="memo"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar {
+  min-width: 220px;
+}
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-dim-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar {
+  min-width: 180px;
+}
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-narrow="1"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar {
+  width: 100%;
+  max-width: none;
+  padding: 0 6px 0 8px;
+  justify-content: flex-start;
+  border-bottom: none;
+  border-radius: var(--egd-radius-md) var(--egd-radius-md) 0 0;
+  margin-bottom: 0;
+}
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-narrow="1"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar > .egd-card-chrome-dim-title {
+  display: block;
+}
+:root.egd-design-virtual[data-egd-chrome-occluded-bar-dim="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-dim-item[data-narrow="1"][data-chrome-subbar="visible"] > .egd-card-chrome-dim-bar > .egd-card-chrome-dim-actions {
+  display: inline-flex;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-chrome-layer-pill="1"] #egd-card-chrome-pill-host {
+  z-index: 0;
+}
+:root.egd-design-virtual:has(#egd-hud:not(.egd-hud-hidden, [hidden])) #egd-side-dock-collapsed-tab {
+  display: none;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-toolbar .egdesk-file-connections {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-toolbar button.egdesk-file-project-connect {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

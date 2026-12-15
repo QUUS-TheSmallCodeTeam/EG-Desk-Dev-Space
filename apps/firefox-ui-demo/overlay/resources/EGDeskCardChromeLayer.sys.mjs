@@ -910,6 +910,14 @@ export function resolveCardChromeSubbarHeight(kind) {
   return 0;
 }
 
+// 임시 이름 (승인 대기): 2차 바가 보일 때 크롬 바·2차 바의 최소 화면 폭(px). CSS min-width(240/220/180/240)와 일치.
+export function resolveCardChromeSubbarMinWidth(kind) {
+  if (kind === 'browser' || kind === 'chat') return 240;
+  if (kind === 'memo') return 220;
+  if (kind === 'ontology') return 180;
+  return 0;
+}
+
 // 임시 이름 (Lane P7CHROME-B, 결정 43-3): 최소화 타일(.egd-minimized-tile) 층 2 표시·크기 순수 판정.
 // 40% 이하(<=0.405)에서는 활성·선택·호버·초점 카드에만 96x96px 화면 고정 타일로 보이고, 비활성 카드에서는 숨긴다.
 export function resolveCardChromeMinimizedTileState({
@@ -2628,6 +2636,12 @@ export function createCardChromeLayerController({
       delete dim.cache.topClamped;
       dim.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
     }
+    const nextDimSubbarMode = dimSubbarLift > 0 ? 'visible' : '';
+    if (dim.cache.subbarMode !== nextDimSubbarMode) {
+      dim.cache.subbarMode = nextDimSubbarMode;
+      if (nextDimSubbarMode) dim.item.setAttribute('data-chrome-subbar', nextDimSubbarMode);
+      else dim.item.removeAttribute?.('data-chrome-subbar');
+    }
     if (dim.cache.holesRef !== occlusion.holes) {
       dim.cache.holesRef = occlusion.holes;
       const holesClip = buildChromeOcclusionHolesClipPath(occlusion.holes);
@@ -2853,6 +2867,46 @@ export function createCardChromeLayerController({
       entry.bar.hidden = false;
     }
   };
+  const restoreMinimizedTileNodeToCard = (entry, card = null) => {
+    if (!entry) return false;
+    const rec = entry.minimizedRelocation;
+    entry.minimizedRelocation = null;
+    const targetCard = card || entry.card || null;
+    if (partialSyncEnabled && rec?.node) selfMovedNodes.delete(rec.node);
+    if (targetCard && targetCard._egdChromeMinimizedTileNode && (!rec?.node || targetCard._egdChromeMinimizedTileNode === rec.node)) {
+      try { delete targetCard._egdChromeMinimizedTileNode; } catch {}
+    }
+    if (rec?.node && rec.parent && typeof rec.parent.insertBefore === 'function') {
+      try {
+        if (!entry.minimizedSlot || rec.node.parentNode === entry.minimizedSlot) {
+          if (rec.next && rec.next.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.next);
+          else if (rec.prev && rec.prev.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.prev.nextSibling || null);
+          else rec.parent.insertBefore(rec.node, null);
+          return true;
+        }
+      } catch { /* ignore in mock DOMs */ }
+    }
+    return false;
+  };
+  const ensureMinimizedSlot = (entry, card) => {
+    if (entry.minimizedSlot) return entry.minimizedSlot;
+    const slot = doc.createElement('div');
+    slot.className = 'egd-card-chrome-minimized-tile';
+    slot.setAttribute('data-testid', 'card-chrome-minimized-tile');
+    slot.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0) return;
+      const liveCard = doc.getElementById?.(card.id) || card;
+      if (!liveCard?.isConnected) return;
+      if (ev.target?.closest?.('button, .egd-minimized-tile-btn, [data-no-window-drag]')) {
+        focusCard?.(liveCard, { skipClearance: true });
+        return;
+      }
+      startDragForCard(liveCard, ev);
+    });
+    entry.item.appendChild(slot);
+    entry.minimizedSlot = slot;
+    return slot;
+  };
   const syncMinimizedTileRelocation = (entry, card, minimizedTileState) => {
     try {
       if (!cardChromeSubbarOn || !minimizedTileState?.active || !legacyTitleRowHidden(card)) {
@@ -2860,6 +2914,37 @@ export function createCardChromeLayerController({
           if (partialSyncEnabled && entry.minimizedRelocation?.node) selfMovedNodes.delete(entry.minimizedRelocation.node);
           restoreMinimizedTileRelocation(entry, card);
           clearMinimizedTileEntryAttrs(entry, card);
+        }
+        return;
+      }
+      if (!minimizedTileState.visible) {
+        if (entry.minimizedRelocation) {
+          restoreMinimizedTileNodeToCard(entry, card);
+        }
+        const restingTileNode = findCardMinimizedTileElement(card);
+        if (!restingTileNode) {
+          if (entry.minimizedSlot) {
+            try { entry.minimizedSlot.remove?.(); } catch {}
+            entry.minimizedSlot = null;
+          }
+          clearMinimizedTileEntryAttrs(entry, card);
+          return;
+        }
+        const slot = ensureMinimizedSlot(entry, card);
+        if (entry.bar && !entry.bar.hidden) {
+          entry.bar.hidden = true;
+        }
+        if (entry.cache.minimizedMode !== 'hidden') {
+          entry.cache.minimizedMode = 'hidden';
+          if (entry.item.dataset) entry.item.dataset.chromeMinimized = 'hidden';
+          entry.item.setAttribute('data-chrome-minimized', 'hidden');
+        }
+        if (slot && slot.hidden !== true) {
+          slot.hidden = true;
+        }
+        if (card.getAttribute?.('data-egd-min-tile-host') !== 'hidden') {
+          if (card.dataset) card.dataset.egdMinTileHost = 'hidden';
+          card.setAttribute?.('data-egd-min-tile-host', 'hidden');
         }
         return;
       }
@@ -2880,23 +2965,7 @@ export function createCardChromeLayerController({
           clearMinimizedTileEntryAttrs(entry, card);
           return;
         }
-        if (!entry.minimizedSlot) {
-          const slot = doc.createElement('div');
-          slot.className = 'egd-card-chrome-minimized-tile';
-          slot.setAttribute('data-testid', 'card-chrome-minimized-tile');
-          slot.addEventListener('mousedown', (ev) => {
-            if (ev.button !== 0) return;
-            const liveCard = doc.getElementById?.(card.id) || card;
-            if (!liveCard?.isConnected) return;
-            if (ev.target?.closest?.('button, .egd-minimized-tile-btn, [data-no-window-drag]')) {
-              focusCard?.(liveCard, { skipClearance: true });
-              return;
-            }
-            startDragForCard(liveCard, ev);
-          });
-          entry.item.appendChild(slot);
-          entry.minimizedSlot = slot;
-        }
+        ensureMinimizedSlot(entry, card);
         entry.minimizedRelocation = {
           node: tileNode,
           parent: tileNode.parentNode,
@@ -2913,14 +2982,14 @@ export function createCardChromeLayerController({
       if (entry.bar && !entry.bar.hidden) {
         entry.bar.hidden = true;
       }
-      const nextMode = minimizedTileState.visible ? 'visible' : 'hidden';
+      const nextMode = 'visible';
       if (entry.cache.minimizedMode !== nextMode) {
         entry.cache.minimizedMode = nextMode;
         if (entry.item.dataset) entry.item.dataset.chromeMinimized = nextMode;
         entry.item.setAttribute('data-chrome-minimized', nextMode);
       }
-      if (entry.minimizedSlot && entry.minimizedSlot.hidden !== !minimizedTileState.visible) {
-        entry.minimizedSlot.hidden = !minimizedTileState.visible;
+      if (entry.minimizedSlot && entry.minimizedSlot.hidden !== false) {
+        entry.minimizedSlot.hidden = false;
       }
       if (card.getAttribute?.('data-egd-min-tile-host') !== nextMode) {
         if (card.dataset) card.dataset.egdMinTileHost = nextMode;
@@ -3619,9 +3688,11 @@ export function createCardChromeLayerController({
       const effectiveBarHeight = minimizedTileState?.active ? 0 : (hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX);
       const effectiveBarMinWidth = minimizedTileState?.active ? 0 : resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
       let subbarState = null;
+      let subbarCardKind = '';
       if (cardChromeSubbarOn && !minimizedTileState?.active) {
         const cardKind = detectCardKind(card);
         if (cardKind === 'browser' || cardKind === 'memo' || cardKind === 'ontology' || cardKind === 'chat') {
+          subbarCardKind = cardKind;
           const existingEntry = entries.get(card.id);
           const existingRec = existingEntry?.subbarRelocation || null;
           const existingValid = Boolean(existingRec?.node && (!existingRec.parent || existingRec.parent.isConnected !== false));
@@ -3638,6 +3709,7 @@ export function createCardChromeLayerController({
         }
       }
       const effectiveSubbarHeight = subbarState ? subbarState.height : 0;
+      const effectiveSubbarMinWidth = subbarState?.visible ? resolveCardChromeSubbarMinWidth(subbarCardKind) : 0;
       if (chromeBarHeights && !minimizedTileState?.active) chromeBarHeights.set(card.id, effectiveBarHeight + effectiveSubbarHeight);
       if (chromeBarMinWidths && !minimizedTileState?.active) chromeBarMinWidths.set(card.id, effectiveBarMinWidth);
       const isSemanticProxy = lowZoomGripHybrid && isCardSemanticChromeHidden(card);
@@ -3652,9 +3724,12 @@ export function createCardChromeLayerController({
         topClamp: minimizedTileState?.active ? false : topClampEnabled,
       });
       const barTopOffset = (!minimizedTileState?.active && topClampEnabled && layout.topClamped) ? layout.barTopOffset : null;
+      const baseBarHeight = effectiveBarHeight;
+      const occBarHeight = barTopOffset !== null ? baseBarHeight : (baseBarHeight + effectiveSubbarHeight);
+      const occBarMinWidth = Math.max(effectiveBarMinWidth, effectiveSubbarMinWidth);
       if (chromeBarClampedBounds && layout.visible && barTopOffset !== null) {
         const clampedTop = screenRect.top + barTopOffset;
-        chromeBarClampedBounds.set(card.id, { top: clampedTop, bottom: clampedTop + effectiveBarHeight });
+        chromeBarClampedBounds.set(card.id, { top: clampedTop, bottom: clampedTop + baseBarHeight });
       }
       const zVal = parseInt(card.style?.zIndex, 10);
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
@@ -3667,8 +3742,9 @@ export function createCardChromeLayerController({
         active,
         selected,
         hybridMode: hybrid ? hybrid.mode : null,
-        effectiveBarHeight,
-        effectiveBarMinWidth,
+        baseBarHeight,
+        effectiveBarHeight: occBarHeight,
+        effectiveBarMinWidth: occBarMinWidth,
         barTopOffset,
         subbarState,
         minimizedTileState,
@@ -4400,7 +4476,7 @@ export function createCardChromeLayerController({
           heightPx,
           zStr,
           occlusion,
-          effectiveBarHeight: m.effectiveBarHeight,
+          effectiveBarHeight: m.baseBarHeight,
           barTopOffset: isTopClampedNow ? m.barTopOffset : null,
           barTopPx: isTopClampedNow ? (entry.cache.barTop || '') : '',
           topClamped: isTopClampedNow,

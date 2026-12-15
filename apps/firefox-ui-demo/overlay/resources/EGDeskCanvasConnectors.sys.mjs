@@ -547,14 +547,163 @@ export function computeConnectorPillWorldBox(pillPlacement, {
   };
 }
 
+function measurePillRectOverlap(pillBox, rect, pad = 0) {
+  if (!pillBox || !rect) return { ow: 0, oh: 0, area: 0, centerInside: false, pillRatio: 0, rectRatio: 0 };
+  const cx = pillBox.x;
+  const cy = pillBox.y;
+  const hw = Number.isFinite(pillBox.halfWidth) && pillBox.halfWidth > 0 ? pillBox.halfWidth : 0;
+  const hh = Number.isFinite(pillBox.halfHeight) && pillBox.halfHeight > 0 ? pillBox.halfHeight : 0;
+  const pillArea = hw > 0 && hh > 0 ? (2 * hw) * (2 * hh) : 0;
+  const rl = rect.x - pad;
+  const rt = rect.y - pad;
+  const rr = rect.x + rect.width + pad;
+  const rb = rect.y + rect.height + pad;
+  const centerInside = cx >= rect.x && cx <= rect.x + rect.width && cy >= rect.y && cy <= rect.y + rect.height;
+  const ow = Math.max(0, Math.min(cx + hw, rr) - Math.max(cx - hw, rl));
+  const oh = Math.max(0, Math.min(cy + hh, rb) - Math.max(cy - hh, rt));
+  const area = ow * oh;
+  const rectArea = rect.width * rect.height;
+  return {
+    ow,
+    oh,
+    area,
+    centerInside,
+    pillRatio: pillArea > 0 ? area / pillArea : 0,
+    rectRatio: rectArea > 0 ? area / rectArea : 0,
+  };
+}
+
+function pillHitsObstacleRect(pillBox, rect, safeZoom = 1) {
+  const m = measurePillRectOverlap(pillBox, rect, 0);
+  if (m.centerInside) return true;
+  if (m.pillRatio >= 0.08) return true;
+  const minOverlapWorld = 4 / (safeZoom > 0 ? safeZoom : 1);
+  if (m.ow >= minOverlapWorld && m.oh >= minOverlapWorld && (m.ow >= rect.width * 0.5 || m.oh >= rect.height * 0.5)) {
+    return true;
+  }
+  return false;
+}
+
+export function parseCubicBezierFromPath(d) {
+  if (typeof d !== 'string') return null;
+  const match = /^M\s*([-+]?(?:\d+\.?\d*|\.\d+))\s+([-+]?(?:\d+\.?\d*|\.\d+))\s+C\s*([-+]?(?:\d+\.?\d*|\.\d+))\s+([-+]?(?:\d+\.?\d*|\.\d+))\s*,\s*([-+]?(?:\d+\.?\d*|\.\d+))\s+([-+]?(?:\d+\.?\d*|\.\d+))\s*,\s*([-+]?(?:\d+\.?\d*|\.\d+))\s+([-+]?(?:\d+\.?\d*|\.\d+))$/.exec(d.trim());
+  if (!match) return null;
+  const nums = match.slice(1).map(Number);
+  if (nums.some(n => !Number.isFinite(n))) return null;
+  return {
+    p1x: nums[0], p1y: nums[1],
+    c1x: nums[2], c1y: nums[3],
+    c2x: nums[4], c2y: nums[5],
+    p2x: nums[6], p2y: nums[7],
+  };
+}
+
+export function evalCubicBezier(bez, t) {
+  const u = 1 - t;
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return {
+    x: u3 * bez.p1x + 3 * u2 * t * bez.c1x + 3 * u * t2 * bez.c2x + t3 * bez.p2x,
+    y: u3 * bez.p1y + 3 * u2 * t * bez.c1y + 3 * u * t2 * bez.c2y + t3 * bez.p2y,
+  };
+}
+
+// 임시 이름(승인 대기): CFM-04/05 — 커넥터 알약이 자기 끝점 카드 본문 또는 Layer-2 크롬 바·최소화 타일·스크롤 레일과 겹치면
+// 곡선 B(t) 위의 가장 가까운 빈 지점으로 옮겨 본문/크롬 침범을 방지한다. 겹치지 않으면 원래 배치를 0px 오차로 유지한다.
+export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
+  fromRect = null,
+  toRect = null,
+  cardRects = [],
+  obstacleRects = [],
+  label = '',
+  zoom = 1,
+  screenLabels = false,
+  screenBelow = false,
+  tightLiftPx = 24,
+} = {}) {
+  if (!pillPlacement || !geom?.d) return pillPlacement;
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const endpoints = [];
+  const normFrom = readRawTargetRect(fromRect);
+  const normTo = readRawTargetRect(toRect);
+  if (normFrom) endpoints.push(normFrom);
+  if (normTo) endpoints.push(normTo);
+  const obstacles = Array.isArray(obstacleRects) ? obstacleRects.map(readRawTargetRect).filter(Boolean) : [];
+  if (endpoints.length === 0 && obstacles.length === 0) return pillPlacement;
+
+  const boxOf = (placement) => computeConnectorPillWorldBox(placement, {
+    label,
+    zoom: safeZoom,
+    screenLabels,
+    screenBelow,
+    tightLiftPx,
+  });
+
+  const initialBox = boxOf(pillPlacement);
+  const invadesEndpoints = (box) => endpoints.some((r) => {
+    const m = measurePillRectOverlap(box, r, 0);
+    return m.centerInside || m.pillRatio >= 0.45;
+  });
+  const hitsObstacles = (box) => obstacles.some(r => pillHitsObstacleRect(box, r, safeZoom));
+
+  if (!invadesEndpoints(initialBox) && !hitsObstacles(initialBox)) {
+    return pillPlacement;
+  }
+
+  const bez = parseCubicBezierFromPath(geom.d);
+  if (!bez) return pillPlacement;
+
+  const otherCards = Array.isArray(cardRects) ? cardRects.map(readRawTargetRect).filter(Boolean) : [];
+  const endPad = 3 / safeZoom;
+  const obsPad = 2 / safeZoom;
+
+  const tCandidates = [];
+  for (let step = 1; step <= 16; step += 1) {
+    const delta = step * 0.025;
+    if (0.5 + delta <= 0.901) tCandidates.push(0.5 + delta);
+    if (0.5 - delta >= 0.099) tCandidates.push(0.5 - delta);
+  }
+
+  let fallbackClear = null;
+  for (let i = 0; i < tCandidates.length; i += 1) {
+    const pt = evalCubicBezier(bez, tCandidates[i]);
+    const cand = {
+      ...pillPlacement,
+      x: round1(pt.x),
+      y: round1(pt.y),
+      tight: false,
+      placement: 'center',
+    };
+    const box = boxOf(cand);
+    const hitsAnyCard = otherCards.some((r) => {
+      const m = measurePillRectOverlap(box, r, 0);
+      return m.centerInside || m.pillRatio >= 0.10;
+    });
+    if (hitsAnyCard) continue;
+    if (invadesEndpoints(box) || hitsObstacles(box)) continue;
+    const paddedClean = endpoints.every(r => measurePillRectOverlap(box, r, endPad).area === 0)
+      && obstacles.every(r => measurePillRectOverlap(box, r, obsPad).area === 0)
+      && otherCards.every(r => measurePillRectOverlap(box, r, 0).area === 0);
+    if (paddedClean) return cand;
+    if (!fallbackClear) fallbackClear = cand;
+  }
+
+  return fallbackClear || pillPlacement;
+}
+
 export function isConnectorPillOccluded(pillBox, connector, targets = [], {
   connectMode = false,
   editing = false,
   minAreaRatio = 0.5,
+  includeEndpoints = false,
+  extraObstacleRects = null,
+  zoom = 1,
 } = {}) {
   if (connectMode || editing) return false;
   if (!pillBox || !Number.isFinite(pillBox.x) || !Number.isFinite(pillBox.y)) return false;
-  if (!connector?.from || !connector?.to || !Array.isArray(targets) || targets.length === 0) return false;
+  if (!connector?.from || !connector?.to) return false;
 
   const fromKey = endpointKey(connector.from);
   const toKey = endpointKey(connector.to);
@@ -565,20 +714,30 @@ export function isConnectorPillOccluded(pillBox, connector, targets = [], {
   const pillArea = hw > 0 && hh > 0 ? (2 * hw) * (2 * hh) : 0;
   const threshold = Number.isFinite(minAreaRatio) && minAreaRatio > 0 && minAreaRatio <= 1 ? minAreaRatio : 0.5;
 
-  for (let i = 0; i < targets.length; i += 1) {
-    const t = targets[i];
-    if (isOccluderCardExcluded(t)) continue;
-    const tk = endpointKey(t);
-    if (tk === fromKey || tk === toKey) continue;
-    const r = readRawTargetRect(t.rect);
-    if (!r) continue;
-    if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
-      return true;
+  if (Array.isArray(targets) && targets.length > 0) {
+    for (let i = 0; i < targets.length; i += 1) {
+      const t = targets[i];
+      if (isOccluderCardExcluded(t)) continue;
+      const tk = endpointKey(t);
+      if (!includeEndpoints && (tk === fromKey || tk === toKey)) continue;
+      const r = readRawTargetRect(t.rect);
+      if (!r) continue;
+      if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
+        return true;
+      }
+      if (pillArea > 0) {
+        const ow = Math.max(0, Math.min(cx + hw, r.x + r.width) - Math.max(cx - hw, r.x));
+        const oh = Math.max(0, Math.min(cy + hh, r.y + r.height) - Math.max(cy - hh, r.y));
+        if ((ow * oh) / pillArea >= threshold) return true;
+      }
     }
-    if (pillArea > 0) {
-      const ow = Math.max(0, Math.min(cx + hw, r.x + r.width) - Math.max(cx - hw, r.x));
-      const oh = Math.max(0, Math.min(cy + hh, r.y + r.height) - Math.max(cy - hh, r.y));
-      if ((ow * oh) / pillArea >= threshold) return true;
+  }
+  if (Array.isArray(extraObstacleRects) && extraObstacleRects.length > 0) {
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    for (let i = 0; i < extraObstacleRects.length; i += 1) {
+      const r = readRawTargetRect(extraObstacleRects[i]);
+      if (!r) continue;
+      if (pillHitsObstacleRect(pillBox, r, safeZoom)) return true;
     }
   }
   return false;
@@ -1429,8 +1588,14 @@ export function createCanvasConnectorController({
     const currentZoom = readCurrentZoom();
     const screenLabelsOn = isScreenLabelsModeOn();
     const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
+    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom);
+    const excludedTargetKeys = new Set();
+    for (let i = 0; i < liveTargets.length; i += 1) {
+      const t = liveTargets[i];
+      if (isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
+    }
 
-    for (const { item, geom } of activeItems) {
+    for (const { item, geom, fromRect, toRect } of activeItems) {
       const strokeColor = stateStrokeColor(item.state);
       const group = createSvgEl(doc, 'g', {
         class: 'egd-desk-connector-group',
@@ -1479,18 +1644,35 @@ export function createCanvasConnectorController({
         cardRects,
         screenBelow: pillScreenOn, // 임시 이름 (Lane P7CHROME-D)
       });
+      const fromExcluded = excludedTargetKeys.has(endpointKey(item.from));
+      const toExcluded = excludedTargetKeys.has(endpointKey(item.to));
+      const resolvedPlacement = resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
+        fromRect: fromExcluded ? null : fromRect,
+        toRect: toExcluded ? null : toRect,
+        cardRects,
+        obstacleRects: layer2Obstacles,
+        label: item.label,
+        zoom: currentZoom,
+        screenLabels: screenLabelsOn,
+        screenBelow: screenBelowOn,
+      });
       const pillWrap = doc.createElement('div');
       pillWrap.className = 'egd-desk-connector-pill';
       pillWrap.setAttribute('data-connector-id', item.id);
       pillWrap.setAttribute('data-connector-state', item.state);
-      if (pillPlacement.tight) pillWrap.setAttribute('data-connector-tight', 'true');
+      if (resolvedPlacement.tight) pillWrap.setAttribute('data-connector-tight', 'true');
       if (pillScreenOn && pillPlacement.placement === 'below') pillWrap.setAttribute(CONNECTOR_PILL_PLACEMENT_ATTR, 'below'); // 임시 이름 (Lane P7CHROME-D)
+      if (resolvedPlacement !== pillPlacement && resolvedPlacement.placement !== 'below') {
+        for (const attrName of pillWrap.getAttributeNames?.() || []) {
+          if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+        }
+      }
       pillWrap.setAttribute('data-testid', 'desk-connector-pill');
       pillWrap.setAttribute('data-no-window-drag', 'true');
-      pillWrap.style.left = `${round1(pillPlacement.x)}px`;
-      pillWrap.style.top = `${round1(pillPlacement.y)}px`;
-      if (pillPlacement.maxWidthPx > 0) {
-        pillWrap.style.maxWidth = `${pillPlacement.maxWidthPx}px`;
+      pillWrap.style.left = `${round1(resolvedPlacement.x)}px`;
+      pillWrap.style.top = `${round1(resolvedPlacement.y)}px`;
+      if (resolvedPlacement.maxWidthPx > 0) {
+        pillWrap.style.maxWidth = `${resolvedPlacement.maxWidthPx}px`;
       }
 
       const dotBtn = doc.createElement('button');
@@ -1550,8 +1732,8 @@ export function createCanvasConnectorController({
       pillWrap.appendChild(removeBtn);
 
       labelsLayerEl.appendChild(pillWrap);
-      pillWrap._egdPillPlacement = pillPlacement;
-      const pillBox = computeConnectorPillWorldBox(pillPlacement, {
+      pillWrap._egdPillPlacement = resolvedPlacement;
+      const pillBox = computeConnectorPillWorldBox(resolvedPlacement, {
         label: item.label,
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
@@ -1560,6 +1742,9 @@ export function createCanvasConnectorController({
       const occluded = isConnectorPillOccluded(pillBox, item, liveTargets, {
         connectMode,
         editing: editingConnectorId === item.id,
+        includeEndpoints: true,
+        extraObstacleRects: layer2Obstacles,
+        zoom: currentZoom,
       });
       applyPillOcclusionState(pillWrap, occluded);
     }
@@ -1612,6 +1797,44 @@ export function createCanvasConnectorController({
     }
   }
 
+  function collectLayer2ChromeObstacleRects(zoom = 1) {
+    if (!doc || !canvasLayer || typeof doc.getElementById !== 'function' || typeof canvasLayer.getBoundingClientRect !== 'function') {
+      return [];
+    }
+    const l2 = doc.getElementById('egd-card-chrome-layer');
+    if (!l2 || l2.hidden || typeof l2.querySelectorAll !== 'function') return [];
+    let layerRect;
+    try { layerRect = canvasLayer.getBoundingClientRect(); } catch { return []; }
+    if (!layerRect || !Number.isFinite(layerRect.left) || !Number.isFinite(layerRect.top)) return [];
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const out = [];
+    const readComputed = typeof win?.getComputedStyle === 'function' ? (el) => { try { return win.getComputedStyle(el); } catch { return null; } } : null;
+    const pushNode = (el) => {
+      if (!el || el.hidden || typeof el.getBoundingClientRect !== 'function') return;
+      const parentItem = el.closest?.('.egd-card-chrome-item');
+      if (parentItem && parentItem.hidden) return;
+      if (readComputed) {
+        const cs = readComputed(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) === 0)) return;
+      }
+      let r;
+      try { r = el.getBoundingClientRect(); } catch { return; }
+      if (!r || !(r.width > 1 && r.height > 1) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return;
+      out.push({
+        x: (r.left - layerRect.left) / safeZoom,
+        y: (r.top - layerRect.top) / safeZoom,
+        width: r.width / safeZoom,
+        height: r.height / safeZoom,
+      });
+    };
+    try {
+      for (const el of Array.from(l2.querySelectorAll('.egd-card-chrome-bar, .egd-card-chrome-subbar, .egd-card-chrome-minimized-tile, #egd-card-scroll-rail[data-visible="1"]') || [])) {
+        pushNode(el);
+      }
+    } catch {}
+    return out;
+  }
+
   function syncPillOcclusion() {
     if (disposed || !labelsLayerEl) return 0;
     const pills = Array.from(labelsLayerEl.children || []).filter(
@@ -1630,6 +1853,7 @@ export function createCanvasConnectorController({
     const currentZoom = readCurrentZoom();
     const screenLabelsOn = isScreenLabelsModeOn();
     const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
+    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom);
     let occludedCount = 0;
     for (let i = 0; i < pills.length; i += 1) {
       const pillWrap = pills[i];
@@ -1652,6 +1876,9 @@ export function createCanvasConnectorController({
       const occluded = isConnectorPillOccluded(pillBox, item, liveTargets, {
         connectMode,
         editing: editingConnectorId === item.id,
+        includeEndpoints: true,
+        extraObstacleRects: layer2Obstacles,
+        zoom: currentZoom,
       });
       applyPillOcclusionState(pillWrap, occluded);
       if (occluded) occludedCount += 1;
