@@ -10,7 +10,7 @@ export const ENGINE_STALL_FLAG = 'EGDESK_ENGINE_STALL_FIRST_EVENT_MS'
 /** The milliseconds from the flag value, or null (off): an integer within the limits; anything else is off, never a guess. */
 export function stallConfigFromEnv(env = {}) {
   const raw = env?.[ENGINE_STALL_FLAG]
-  if (typeof raw !== 'string' || !/^\d{4,6}$/.test(raw)) return null
+  if (typeof raw !== 'string' || !/^[1-9]\d{3,5}$/.test(raw)) return null
   const ms = Number(raw)
   return ms >= ENGINE_STALL_LIMITS.minMs && ms <= ENGINE_STALL_LIMITS.maxMs ? { firstEventMs: ms } : null
 }
@@ -21,7 +21,7 @@ export function stallConfigFromEnv(env = {}) {
  */
 export function isProgressEvent(message) {
   if (!eventTurnId(message)) return false
-  const method = String(message?.method ?? '')
+  const method = typeof message?.method === 'string' ? message.method : ''
   if (method === 'turn/started') return false
   if ((method === 'item/started' || method === 'item/completed') && message?.params?.item?.type === 'userMessage') return false
   return true
@@ -34,31 +34,41 @@ export function eventTurnId(message) {
   return null
 }
 
+const isArmedMs = value => Number.isFinite(value) && value > 0
+const nonNegCount = value => (Number.isFinite(value) && value >= 0 ? value : 0)
+
 /**
  * c36: what a conversation's record says about the watchdog. `log` is the runtime's list of stall facts (one per turn that stalled: stalls = interrupts of that turn, recovered true = the retry spoke).
  * { armed: ms | null, source: 'option' | 'script' | null, stalls, rescued, failed, interrupts, retries }
  */
-export function stallRecord({ armed = null, source = null, log = [] } = {}) {
+export function stallRecord(options = {}) {
+  const { armed = null, source = null, log = [] } = options && typeof options === 'object' ? options : {}
   const facts = Array.isArray(log) ? log.filter(f => f && typeof f === 'object') : []
   const rescued = facts.filter(f => f.recovered === true).length, failed = facts.length - rescued
-  return { armed: Number.isFinite(armed) ? armed : null, source: Number.isFinite(armed) ? source : null, stalls: facts.length, rescued, failed, interrupts: facts.reduce((n, f) => n + (Number.isSafeInteger(f.count) ? f.count : 1), 0), retries: facts.filter(f => f.retried === true).length }
+  const armedMs = isArmedMs(armed) ? armed : null
+  return { armed: armedMs, source: armedMs !== null ? source : null, stalls: facts.length, rescued, failed, interrupts: facts.reduce((n, f) => n + (Number.isSafeInteger(f.count) && f.count >= 0 ? f.count : 1), 0), retries: facts.filter(f => f.retried === true).length }
 }
 
 /** Two records of one conversation (the segments around a restart) as one. */
 export function mergeStallRecords(a, b) {
   if (!a) return b ?? null
   if (!b) return a
-  return { armed: a.armed ?? b.armed, source: a.source ?? b.source, stalls: a.stalls + b.stalls, rescued: a.rescued + b.rescued, failed: a.failed + b.failed, interrupts: a.interrupts + b.interrupts, retries: a.retries + b.retries }
+  const armed = isArmedMs(a.armed) ? a.armed : isArmedMs(b.armed) ? b.armed : null
+  const source = isArmedMs(a.armed) ? (a.source ?? null) : isArmedMs(b.armed) ? (b.source ?? null) : null
+  return { armed, source, stalls: nonNegCount(a.stalls) + nonNegCount(b.stalls), rescued: nonNegCount(a.rescued) + nonNegCount(b.rescued), failed: nonNegCount(a.failed) + nonNegCount(b.failed), interrupts: nonNegCount(a.interrupts) + nonNegCount(b.interrupts), retries: nonNegCount(a.retries) + nonNegCount(b.retries) }
 }
 
 /** The run summary: { armed (conversations), stalls, rescued, failed, interrupts, retries } and its one line. */
 export function stallTotals(records) {
-  const list = (Array.isArray(records) ? records : []).map(r => r?.stallWatchdog).filter(Boolean)
-  return list.reduce((t, s) => ({ armed: t.armed + (s.armed !== null ? 1 : 0), stalls: t.stalls + s.stalls, rescued: t.rescued + s.rescued, failed: t.failed + s.failed, interrupts: t.interrupts + s.interrupts, retries: t.retries + s.retries }), { armed: 0, stalls: 0, rescued: 0, failed: 0, interrupts: 0, retries: 0 })
+  const list = (Array.isArray(records) ? records : []).map(r => r?.stallWatchdog).filter(s => s && typeof s === 'object')
+  return list.reduce((t, s) => ({ armed: t.armed + (isArmedMs(s.armed) ? 1 : 0), stalls: t.stalls + nonNegCount(s.stalls), rescued: t.rescued + nonNegCount(s.rescued), failed: t.failed + nonNegCount(s.failed), interrupts: t.interrupts + nonNegCount(s.interrupts), retries: t.retries + nonNegCount(s.retries) }), { armed: 0, stalls: 0, rescued: 0, failed: 0, interrupts: 0, retries: 0 })
 }
 export const stallLine = totals => `stalls: ${totals.stalls}, rescued: ${totals.rescued}, failed: ${totals.failed}`
 
 /** The closed fact kept for the heartbeat and the run: numbers and words only. */
-export function stallFact({ afterMs, stalls, recovered }) {
-  return Object.freeze({ stalled: true, afterMs, count: stalls, retried: stalls >= 1 && recovered !== null, recovered: recovered === true, outcome: recovered === true ? 'recovered' : 'failed' })
+export function stallFact(options = {}) {
+  const { afterMs, stalls, recovered } = options && typeof options === 'object' ? options : {}
+  const waitMs = Number.isFinite(afterMs) && afterMs >= 0 ? afterMs : 0
+  const count = Number.isSafeInteger(stalls) && stalls >= 0 ? stalls : 0
+  return Object.freeze({ stalled: true, afterMs: waitMs, count, retried: count >= 1 && recovered !== null && recovered !== undefined, recovered: recovered === true, outcome: recovered === true ? 'recovered' : 'failed' })
 }

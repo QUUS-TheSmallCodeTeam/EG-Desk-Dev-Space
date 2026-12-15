@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import { createEGDeskFileHttpAdapter } from './egdesk-file-http.mjs'
@@ -11,23 +12,39 @@ export const INTEGRATION_NODE_VERSION = PINNED_NODE_VERSION
 
 // Check before opening SQLite, creating a data directory, or starting Codex.
 // The pinned version is the project runtime, not a claim about every newer Node.
-export function requireEGDeskNodeRuntime({ version = process.versions.node, hasSqlite = isBuiltin('node:sqlite') } = {}) {
+export function requireEGDeskNodeRuntime(options = {}) {
+  const { version = process.versions.node, hasSqlite = isBuiltin('node:sqlite') } = options && typeof options === 'object' ? options : {}
   const match = typeof version === 'string' && version.match(/^(\d+)\.(\d+)\.(\d+)$/)
   if (!match || Number(match[1]) < 24) {
-    throw Object.assign(new Error(`EG-Desk requires Node.js ${MINIMUM_NODE_VERSION} or newer for managed file drafts (node:sqlite); detected ${version || 'unknown'}. Project pin: Node.js ${INTEGRATION_NODE_VERSION}. Use a supported Node executable to start the bridge.`), { code: 'EGDESK_NODE_VERSION_REQUIRED' })
+    const label = typeof version === 'string' && version ? version : 'unknown'
+    throw Object.assign(new Error(`EG-Desk requires Node.js ${MINIMUM_NODE_VERSION} or newer for managed file drafts (node:sqlite); detected ${label}. Project pin: Node.js ${INTEGRATION_NODE_VERSION}. Use a supported Node executable to start the bridge.`), { code: 'EGDESK_NODE_VERSION_REQUIRED' })
   }
-  if (!hasSqlite) {
+  if (hasSqlite !== true) {
     throw Object.assign(new Error(`Node.js ${version} does not provide node:sqlite. EG-Desk managed file drafts require a Node.js 24+ build with this builtin; project pin: ${INTEGRATION_NODE_VERSION}.`), { code: 'EGDESK_SQLITE_REQUIRED' })
   }
   const sqliteRuntime = assertPatchedSqliteRuntime()
   return Object.freeze({ version, minimumVersion: MINIMUM_NODE_VERSION, integrationBaseline: INTEGRATION_NODE_VERSION, sqliteBuiltin: true, sqliteVersion: sqliteRuntime.sqliteVersion })
 }
 
+function assertNotSymlinkIfPresent(target, label) {
+  let stat
+  try { stat = lstatSync(target) } catch (error) { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return; throw error }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new TypeError(`${label} must be a non-symlink directory`)
+}
+
 // Product-local file authority is intentionally not derived from Codex auth,
 // HTTP body fields, or the subscription account. The adapter owns body bounds.
-export function createEGDeskFileMount({ dataDir, port = 39218, nativeExecutable, nodeRuntime = {}, platform = process.platform, createHttpAdapter = createEGDeskFileHttpAdapter, createNativeAdapter = createEGDeskNativeCreateOnlyAdapter, onRootRegistered = null } = {}) {
+export function createEGDeskFileMount(options = {}) {
+  const { dataDir, port = 39218, nativeExecutable, nodeRuntime = {}, platform = process.platform, createHttpAdapter = createEGDeskFileHttpAdapter, createNativeAdapter = createEGDeskNativeCreateOnlyAdapter, onRootRegistered = null } = options && typeof options === 'object' ? options : {}
   const runtime = requireEGDeskNodeRuntime(nodeRuntime)
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw new TypeError('File dataDir must be an absolute app-owned path')
+  const cleanDataDir = typeof dataDir === 'string' ? dataDir.replace(platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') : ''
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix
+  if (typeof dataDir !== 'string' || dataDir.includes('\0') || !cleanDataDir || (!path.isAbsolute(cleanDataDir) && !pathImpl.isAbsolute(cleanDataDir))) {
+    throw new TypeError('File dataDir must be an absolute app-owned path')
+  }
+  const draftDirectory = path.join(cleanDataDir, 'file-drafts')
+  assertNotSymlinkIfPresent(cleanDataDir, 'File dataDir')
+  assertNotSymlinkIfPresent(draftDirectory, 'File draftDirectory')
   // The descriptor-relative helper currently implements POSIX only. Keep
   // managed drafts/reading available on Windows without advertising Save As.
   const native = platform === 'win32' && createNativeAdapter === createEGDeskNativeCreateOnlyAdapter
@@ -44,8 +61,8 @@ export function createEGDeskFileMount({ dataDir, port = 39218, nativeExecutable,
         if (cause?.code === 'EGDESK_NATIVE_REFUSED' && cause.nativeStatus === 5 && cause.created === false && cause.fileMayExist !== true) {
           throw new FileSurfaceError('TARGET_EXISTS', 'Save As never overwrites an existing file', { created: false, fileMayExist: false })
         }
-        if (!/^EGDESK_NATIVE_[A-Z_]+$/.test(cause?.code || '')) throw cause
-        const failure = new FileSurfaceError(cause.code, cause.message, {
+        if (typeof cause?.code !== 'string' || !/^EGDESK_NATIVE_[A-Z_]+$/.test(cause.code)) throw cause
+        const failure = new FileSurfaceError(cause.code, typeof cause.message === 'string' && cause.message ? cause.message : 'Native Save As failed', {
           created: cause.created ?? null, fileMayExist: cause.fileMayExist !== false,
           ...(Number.isInteger(cause.nativeStatus) ? { nativeStatus: cause.nativeStatus } : {}),
         })
@@ -56,21 +73,30 @@ export function createEGDeskFileMount({ dataDir, port = 39218, nativeExecutable,
   }
   // onRootRegistered({rootId, absolutePath}) lets the bridge watch a connected
   // root (RT-06); it is backend-only and never sees a renderer-supplied path.
-  const adapter = createHttpAdapter({ draftDirectory: path.join(dataDir, 'file-drafts'), localOwnerScope: 'egdesk-local', createOnlyAdapter, port, ...(onRootRegistered ? { onRootRegistered } : {}) })
+  const adapter = createHttpAdapter({ draftDirectory, localOwnerScope: 'egdesk-local', createOnlyAdapter, port, ...(onRootRegistered ? { onRootRegistered } : {}) })
   // Backend-only bridge from local file authority into immutable context.
   // Renderer bodies provide opaque references, never bytes, paths or an owner.
   const managedFileView = Object.freeze({
     ownerScope: 'egdesk-local',
-    resolveCaptureSource: ({ captureRef, assertActive }) => adapter.resolveCaptureSource({ ownerScope: 'egdesk-local', captureRef, assertActive }),
+    resolveCaptureSource: args => {
+      const { captureRef, assertActive } = args && typeof args === 'object' ? args : {}
+      return adapter.resolveCaptureSource({ ownerScope: 'egdesk-local', captureRef, assertActive })
+    },
   })
   return {
     runtime,
     managedFileView,
     // Server-only chat hook. IDs select existing associations; neither a UI
     // path nor an AI account can change this mount's local file authority.
-    resolveProjectWorkspace: ({ boardId = null, roomId = null, projectTarget, expectedRoomProject } = {}) => adapter.resolveProjectWorkspace({ ownerScope: 'egdesk-local', boardId, roomId,
-      ...(projectTarget !== undefined ? { projectTarget } : {}), ...(expectedRoomProject !== undefined ? { expectedRoomProject } : {}) }),
-    resolveRunProjectOrigin: ({ origin, assertActive } = {}) => adapter.resolveRunProjectOrigin({ ownerScope: 'egdesk-local', origin, assertActive }),
+    resolveProjectWorkspace: args => {
+      const { boardId = null, roomId = null, projectTarget, expectedRoomProject } = args && typeof args === 'object' ? args : {}
+      return adapter.resolveProjectWorkspace({ ownerScope: 'egdesk-local', boardId, roomId,
+        ...(projectTarget !== undefined ? { projectTarget } : {}), ...(expectedRoomProject !== undefined ? { expectedRoomProject } : {}) })
+    },
+    resolveRunProjectOrigin: args => {
+      const { origin, assertActive } = args && typeof args === 'object' ? args : {}
+      return adapter.resolveRunProjectOrigin({ ownerScope: 'egdesk-local', origin, assertActive })
+    },
     handle: (req, res, url) => adapter.handle(req, res, { url }),
     close: () => adapter.close(),
   }

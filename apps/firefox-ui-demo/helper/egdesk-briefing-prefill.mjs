@@ -17,11 +17,16 @@ export const requestKey = want => createHash('sha256').update(JSON.stringify(wan
 
 /** createPrefillStore({ now, limits }) -> { begin(key), claim(key), has(key), size } ; an entry: { speculate(engine, want), serve(want), stats() } */
 export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
-  const L = { ...PREFILL_LIMITS, ...limits }, entries = new Map()
+  const L = {
+    entries: Number.isSafeInteger(limits?.entries) && limits.entries >= 1 ? limits.entries : PREFILL_LIMITS.entries,
+    ttlMs: Number.isFinite(limits?.ttlMs) && limits.ttlMs >= 0 ? limits.ttlMs : PREFILL_LIMITS.ttlMs,
+    replyMax: Number.isSafeInteger(limits?.replyMax) && limits.replyMax >= 1 ? limits.replyMax : PREFILL_LIMITS.replyMax,
+  }
+  const entries = new Map()
   const drop = () => { for (const [k, e] of entries) if (now() - e.at > L.ttlMs) entries.delete(k); while (entries.size > L.entries) entries.delete(entries.keys().next().value) }
   return {
-    get size() { return entries.size },
-    has: key => entries.has(key),
+    get size() { drop(); return entries.size },
+    has: key => { drop(); return entries.has(key) },
     begin(key) {
       drop()
       if (entries.has(key)) return null
@@ -31,8 +36,17 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
       let judging = 0, judgesDone = false, waiters = []
       const wake = () => { if (judging === 0 && judgesDone) { const w = waiters; waiters = []; for (const r of w) r() } }
       const entry = { at: now(), claimed: false, counts,
-        judging: delta => { judging += delta; wake() }, judgesFinished: () => { judgesDone = true; wake() },
-        idle: (maxMs = 15_000) => (judging === 0 && judgesDone ? Promise.resolve() : new Promise(resolve => { const t = setTimeout(resolve, maxMs); t.unref?.(); waiters.push(() => { clearTimeout(t); resolve() }) })),
+        judging: delta => { judging = Math.max(0, judging + (Number.isFinite(delta) ? delta : 0)); wake() }, judgesFinished: () => { judgesDone = true; wake() },
+        idle: (maxMs = 15_000) => {
+          if (judging === 0 && judgesDone) return Promise.resolve()
+          const waitMs = Number.isFinite(maxMs) && maxMs >= 0 ? maxMs : 15_000
+          return new Promise(resolve => {
+            const done = () => { clearTimeout(t); resolve() }
+            const t = setTimeout(() => { waiters = waiters.filter(w => w !== done); resolve() }, waitMs)
+            t.unref?.()
+            waiters.push(done)
+          })
+        },
         /** send the engine request now (the engine is a private-turn function; it never throws, it answers null) and remember its reply by the request's hash */
         speculate(engine, want) {
           const k = requestKey(want)
@@ -40,7 +54,7 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
           if (replies.has(k)) return replies.get(k).promise
           counts.sent++
           const slot = { failure: null, promise: null }
-          slot.promise = Promise.resolve().then(() => engine(want)).then(reply => { if (reply === null || reply === undefined) { counts.nullReplies++; slot.failure = typeof engine.lastFailure === 'function' ? engine.lastFailure() : null } return reply ?? null }, () => null)
+          slot.promise = Promise.resolve().then(() => engine(want)).then(reply => { if (reply === null || reply === undefined) { counts.nullReplies++; slot.failure = typeof engine.lastFailure === 'function' ? engine.lastFailure() : null } return reply ?? null }, () => { counts.nullReplies++; return null })
           replies.set(k, slot)
           return slot.promise
         },
@@ -51,14 +65,16 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
           replies.delete(k)
           const reply = await slot.promise
           if (reply === null) { counts.missed++; return undefined }
+          let cloned
+          try { cloned = structuredClone(reply) } catch { counts.missed++; return undefined }
           counts.served++
-          return structuredClone(reply)
+          return cloned
         } }
       entries.set(key, entry); drop()
       return entry
     },
     /** the entry of this answer, once: the route that claims it owns its replies */
-    claim(key) { const e = entries.get(key); if (!e || e.claimed) return null; e.claimed = true; return e },
+    claim(key) { drop(); const e = entries.get(key); if (!e || e.claimed) return null; e.claimed = true; return e },
   }
 }
 

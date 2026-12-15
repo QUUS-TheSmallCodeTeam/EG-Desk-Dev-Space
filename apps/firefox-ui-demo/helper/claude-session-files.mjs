@@ -27,9 +27,11 @@ const MAX_PROJECTS = 5000
 
 /** The exact names that belong to one session inside one project folder. */
 export function belongsToSession(name, sessionId) {
+  if (typeof name !== 'string' || typeof sessionId !== 'string' || !UUID.test(sessionId)) return false
+  if (name.includes('/') || name.includes('\\') || name.includes('\0')) return false
   return name === `${sessionId}.jsonl` || name === sessionId ||
-    (name.startsWith(`${sessionId}.orphaned-`) && name.endsWith('.jsonl') && !name.includes('/') && !name.includes('\\')) ||
-    name.startsWith(`${sessionId}.jsonl.superseded-`)
+    (name.startsWith(`${sessionId}.orphaned-`) && name.endsWith('.jsonl') && name.length > sessionId.length + '.orphaned-.jsonl'.length) ||
+    (name.startsWith(`${sessionId}.jsonl.superseded-`) && name.length > sessionId.length + '.jsonl.superseded-'.length)
 }
 
 /**
@@ -39,8 +41,11 @@ export function belongsToSession(name, sessionId) {
  * state 'deleted': everything of this session that was found under the listed paths is gone (files may be 0: nothing was there).
  * state 'remains': something could not be removed or checked (reason: invalid | not_recorded | linked | not_owner | failed | too_many_projects).
  */
-export function deleteClaudeSessionFiles({ configDir, sessionId, recorded = false, uid = typeof process.getuid === 'function' ? process.getuid() : null, platform = process.platform } = {}) {
-  if (typeof sessionId !== 'string' || !UUID.test(sessionId) || typeof configDir !== 'string' || !(platform === 'win32' ? path.win32 : path.posix).isAbsolute(configDir) || configDir.includes('\0')) return { state: 'remains', files: 0, reason: 'invalid' }
+export function deleteClaudeSessionFiles(options = {}) {
+  const { configDir, sessionId, recorded = false, uid = typeof process.getuid === 'function' ? process.getuid() : null, platform = process.platform } = options && typeof options === 'object' ? options : {}
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix
+  const cleanDir = typeof configDir === 'string' ? configDir.replace(platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') : ''
+  if (typeof sessionId !== 'string' || !UUID.test(sessionId) || typeof configDir !== 'string' || configDir.includes('\0') || !cleanDir || !pathImpl.isAbsolute(cleanDir)) return { state: 'remains', files: 0, reason: 'invalid' }
   if (recorded !== true) return { state: 'remains', files: 0, reason: 'not_recorded' }
   let files = 0, reason = null
   const note = why => { reason ??= why }
@@ -51,12 +56,14 @@ export function deleteClaudeSessionFiles({ configDir, sessionId, recorded = fals
     if (!mine(info)) return note('not_owner')
     try { rmSync(target, { recursive: info.isDirectory(), force: false }); files++ } catch { note('failed') }
   }
-  const config = stat(configDir)
+  const config = stat(cleanDir)
   if (config === undefined) return { state: 'remains', files, reason }
   if (config === null) return { state: 'deleted', files: 0 } // no Claude data at all
   if (!config.isDirectory() || config.isSymbolicLink()) return { state: 'remains', files: 0, reason: 'linked' }
-  const projects = path.join(configDir, 'projects'), top = stat(projects)
+  if (!mine(config)) return { state: 'remains', files: 0, reason: 'not_owner' }
+  const projects = path.join(cleanDir, 'projects'), top = stat(projects)
   if (top && (!top.isDirectory() || top.isSymbolicLink())) note('linked')
+  else if (top && !mine(top)) note('not_owner')
   else if (top) {
     let names = []
     try { names = readdirSync(projects) } catch { note('failed') }
@@ -64,6 +71,7 @@ export function deleteClaudeSessionFiles({ configDir, sessionId, recorded = fals
     else for (const project of names) {
       const folder = path.join(projects, project), info = stat(folder)
       if (!info || !info.isDirectory() || info.isSymbolicLink()) continue // a file or a link in projects/ is not a project folder
+      if (!mine(info)) { note('not_owner'); continue }
       let entries = []
       try { entries = readdirSync(folder) } catch { note('failed'); continue }
       for (const name of entries) {
@@ -74,7 +82,11 @@ export function deleteClaudeSessionFiles({ configDir, sessionId, recorded = fals
     }
   }
   for (const dir of SESSION_DIRS) {
-    const target = path.join(configDir, dir, sessionId), entry = stat(target)
+    const parent = stat(path.join(cleanDir, dir))
+    if (parent === undefined || parent === null) continue
+    if (!parent.isDirectory() || parent.isSymbolicLink()) { note('linked'); continue }
+    if (!mine(parent)) { note('not_owner'); continue }
+    const target = path.join(cleanDir, dir, sessionId), entry = stat(target)
     if (entry) remove(target, entry)
   }
   return reason ? { state: 'remains', files, reason } : { state: 'deleted', files }

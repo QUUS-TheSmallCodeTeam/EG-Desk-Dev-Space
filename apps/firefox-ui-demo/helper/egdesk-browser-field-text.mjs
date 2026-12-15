@@ -1,3 +1,4 @@
+import { publicText } from './codex-chat-values.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 
@@ -12,12 +13,17 @@ const QUOTED = /["“”„'‘’「」『』《》]([^"“”„'‘’「」�
 const ACTION_WORD = /^(검색|입력|적어|넣어|찾아|열어|열고|눌러|클릭|요약|정리|이동|들어가|알려|보여|가서|가줘|틀어|재생|보내|해줘|해주세요|해서|하고|하면|해봐|줘|주세요|좀|search|type|enter|find|open|click|go|look|please|and|then)/i
 const PARTICLE = ['이라고', '라고', '에서', '에게', '한테', '으로', '을', '를', '은', '는', '에', '로']
 const EDGE_PUNCTUATION = /^[\s.,!?~…·:;()[\]{}<>]+|[\s.,!?~…·:;()[\]{}<>]+$/g
+const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
+const SENSITIVE_FIELD = /password|passcode|비밀번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|verification\s*code|security\s*code|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|계좌\s*번호|api[_ -]?key|access[_ -]?token|secret/i
 const stripParticle = word => { for (const p of PARTICLE) if (word.length - p.length >= 2 && word.endsWith(p)) return word.slice(0, -p.length); return null }
+const sanitizeText = value => String(value ?? '').normalize('NFC').replace(CONTROL_OR_BIDI, ' ')
+const isSensitiveFieldLabel = label => SENSITIVE_FIELD.test(label) || label === 'Sensitive field'
+const containsSecretOrRedaction = text => text.includes('[REDACTED') || publicText(text, text.length + 64) !== text
 export const NO_FIELD_TEXT = 'none of these'
 // a1/a2: the field an UNDECIDED step (the loop's 'uncertain' escalation) is about, for the callers that fill a field with the person's own words: a text field among the step's top two
 // choices (a1), else the page's only text field (a2, soleField: the real DuckDuckGo step spread over 47 options and ranked none in its top two). null: none (the step pauses as before).
 export function undecidedField(result) {
-  const ranked = (Array.isArray(result?.ranked) ? result.ranked : []).slice(0, 2).map(row => row?.value).find(value => /^\[F\d+\]/.test(value ?? ''))
+  const ranked = (Array.isArray(result?.ranked) ? result.ranked : []).slice(0, 2).map(row => row?.value).find(value => typeof value === 'string' && /^\[F\d+\]/.test(value))
   if (ranked) return ranked
   return typeof result?.soleField === 'string' && /^\[F\d+\]/.test(result.soleField) ? result.soleField : null
 }
@@ -27,12 +33,18 @@ export function undecidedField(result) {
  */
 export function candidateSpans(texts) {
   const out = []
-  const add = span => { const value = compactText(String(span ?? '').replace(EDGE_PUNCTUATION, ''), 80); if (value && value !== NO_FIELD_TEXT && !out.includes(value)) out.push(value) }
-  const list = (Array.isArray(texts) ? texts : [texts]).filter(text => typeof text === 'string' && text.trim()).map(text => compactText(text, FIELD_TEXT_LIMITS.message))
+  const add = span => {
+    const value = compactText(sanitizeText(span).replace(EDGE_PUNCTUATION, ''), 80)
+    if (value && value !== NO_FIELD_TEXT && !value.includes('[REDACTED') && !out.includes(value)) out.push(value)
+  }
+  const list = (Array.isArray(texts) ? texts : [texts])
+    .filter(text => typeof text === 'string' && text.trim())
+    .map(text => compactText(publicText(sanitizeText(text)), FIELD_TEXT_LIMITS.message))
   for (const text of list) for (const match of text.matchAll(QUOTED)) add(match[1])
   for (const text of list) {
     const segments = [[]]
     for (const raw of text.replace(QUOTED, ' ').split(/\s+/)) {
+      if (raw.includes('[REDACTED')) { if (segments.at(-1).length) segments.push([]); continue }
       const word = raw.replace(EDGE_PUNCTUATION, '')
       if (!word) continue
       if (ACTION_WORD.test(word)) { if (segments.at(-1).length) segments.push([]); continue }
@@ -54,19 +66,29 @@ export function candidateSpans(texts) {
 
 const SPAN_RULES = 'You choose what EG-Desk types into one text field of a web page for the person. Choose the text exactly as it should be typed, or none when no listed text belongs in this field.'
 /** pickFieldText({ client, goal, message?, field, host?, spans, thresholds?, ... }) -> { text|null, confidence, usage }: one choice question (+ none). Throws DecisionError. */
-export async function pickFieldText({ client, goal, message = null, field, host = null, spans, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal, authorizeDispatch }) {
+export async function pickFieldText({ client, goal, message = null, field, host = null, spans, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal, authorizeDispatch } = {}) {
+  const label = compactText(sanitizeText(field), 80) || 'text field'
+  if (!client || typeof client.decide !== 'function' || isSensitiveFieldLabel(label)) return { text: null, confidence: null, usage: null }
   const t = decisionThresholds(thresholds)
-  const list = (Array.isArray(spans) ? spans : []).filter(span => typeof span === 'string' && span && span !== NO_FIELD_TEXT).slice(0, FIELD_TEXT_LIMITS.spans)
+  const seen = new Set(), list = []
+  for (const raw of Array.isArray(spans) ? spans : []) {
+    if (typeof raw !== 'string') continue
+    const span = sanitizeText(raw).trim()
+    if (!span || span === NO_FIELD_TEXT || seen.has(span) || containsSecretOrRedaction(span)) continue
+    seen.add(span)
+    list.push(span)
+    if (list.length >= FIELD_TEXT_LIMITS.spans) break
+  }
   if (!list.length) return { text: null, confidence: null, usage: null }
-  const label = compactText(field, 80) || 'text field'
-  const evidence = [`Request: ${compactText(goal, FIELD_TEXT_LIMITS.goal)}`, ...(typeof message === 'string' && message.trim() ? [`The person's message: ${compactText(message, FIELD_TEXT_LIMITS.message)}`] : []),
-    `Field: "${label.replace(/"/g, "'")}"${host ? ` on ${host}` : ''}`].join('\n')
+  const safeHost = typeof host === 'string' ? compactText(sanitizeText(host), 120) : ''
+  const evidence = [`Request: ${compactText(publicText(sanitizeText(goal)), FIELD_TEXT_LIMITS.goal)}`, ...(typeof message === 'string' && message.trim() ? [`The person's message: ${compactText(publicText(sanitizeText(message)), FIELD_TEXT_LIMITS.message)}`] : []),
+    `Field: "${label.replace(/"/g, "'")}"${safeHost ? ` on ${safeHost}` : ''}`].join('\n')
   const result = await client.decide({
     input: [{ role: 'developer', content: SPAN_RULES }, { role: 'user', content: evidence }],
     questions: [choiceQuestion('field_text', `Which text should be typed into the field "${label.replace(/"/g, "'")}" to do this request?`, [...list.map(value => ({ value })), { value: NO_FIELD_TEXT, description: 'No listed text belongs in this field.' }])],
     timeoutMs, signal, authorizeDispatch,
   })
-  const picked = readChoice(result.answers, 'field_text', { minConfidence: t.choice, minMargin: t.margin })
-  return { text: picked.state === 'accepted' && picked.value !== NO_FIELD_TEXT && list.includes(picked.value) ? picked.value : null, confidence: picked.confidence, usage: result.usage ?? null }
+  const picked = readChoice(result?.answers, 'field_text', { minConfidence: t.choice, minMargin: t.margin })
+  return { text: picked.state === 'accepted' && picked.value !== NO_FIELD_TEXT && list.includes(picked.value) ? picked.value : null, confidence: picked.confidence, usage: result?.usage ?? null }
 }
 
