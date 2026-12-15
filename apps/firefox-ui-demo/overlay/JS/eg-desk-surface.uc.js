@@ -57912,6 +57912,27 @@
     let pan = null;
     let marqueeSel = null;
     let shapeDraw = null;
+    // 임시 이름 (Lane LEFTDRAG, EGDESK_LEFT_DRAG_PAN / egdesk.leftDragPan, 기본 꺼짐): 켬일 때 선택 도구의 빈 캔버스 왼쪽 끌기 = 캔버스 이동,
+    // Shift 끌기 = 선택 사각형. pendingLeftPan = 누른 뒤 임계값을 넘기 전(그 안에서 놓으면 클릭: 이동 없음).
+    // 꺼짐이면 둘 다 쓰이지 않는다(해석기가 'pending-pan' 을 돌려주지 않음).
+    let pendingLeftPan = null; // 임시 이름
+    const leftDragPanOn = () => !!canvasMarquee?.isLeftDragPanEnabled?.({ // 임시 이름
+      env: globalThis.Services?.env,
+      prefs: globalThis.Services?.prefs,
+      readPref: typeof readSurfacePref === 'function' ? readSurfacePref : null,
+    });
+    // 임시 이름 (Lane LEFTDRAG): 왼쪽 끌기에서 시작한 이동만 멈춘다(가운데 버튼·⌘·Space·손 도구 이동은 안 건드림).
+    const cancelLeftDragPan = () => {
+      const had = !!pendingLeftPan || !!pan?.leftDrag;
+      pendingLeftPan = null;
+      if (pan?.leftDrag) {
+        pan = null;
+        delete document.documentElement.dataset.egdPanDragging;
+        syncPanModeCursor();
+      }
+      return had;
+    };
+    state.cancelLeftDragPan = cancelLeftDragPan; // 임시 이름: 창 blur 에서 부름
     const cancelActiveMarquee = ({ restore = false } = {}) => { // 임시 이름
       if (!marqueeSel) return false;
       const prevSelection = marqueeSel.prevSelection || null;
@@ -57958,6 +57979,8 @@
           panModifier: !!state.panModifier,
           activeTool: state.activeTool,
           isShapeTool: activeToolIsShape(),
+          // 임시 이름 (Lane LEFTDRAG, 기본 꺼짐): 카드 전체화면(집중 보기·최대화·두 칸)에서는 지금 규칙 그대로(Space 이동·줄 휠 규칙과 같은 제외).
+          leftDragPan: leftDragPanOn() && !state.cardFullscreen?.cardId,
         })
         : (ev.metaKey || state.panModifier || state.activeTool === 'hand' ? 'pan'
           : state.activeTool === 'label' ? 'label'
@@ -57965,6 +57988,13 @@
           : activeToolIsShape() ? 'shape' : 'marquee');
       if (canvasAction === 'pan') {
         beginCanvasPan(ev);
+        return;
+      }
+      if (canvasAction === (canvasMarquee?.LEFT_DRAG_PAN_PENDING_ACTION || 'pending-pan')) { // 임시 이름 (Lane LEFTDRAG, 켬일 때만)
+        // 빈 캔버스 클릭의 선택 해제는 선택 사각형·이동 경로와 같이 누를 때 한다. 이동은 임계값을 넘긴 뒤에만 시작한다.
+        setActiveEntity(null);
+        pendingLeftPan = { x: ev.clientX, y: ev.clientY, px: state.panTarget.x, py: state.panTarget.y };
+        ev.preventDefault();
         return;
       }
       if (canvasAction === 'label') {
@@ -58020,6 +58050,31 @@
       marquee.style.height = '0px';
       ev.preventDefault();
     });
+    // 임시 이름 (Lane LEFTDRAG, 켬일 때만 할 일이 있음): 아래 기존 mousemove 보다 먼저 붙어 같은 이벤트에서 먼저 돈다.
+    // 임계값을 넘으면 누른 점 기준의 이동(pan)을 만들고, 실제 이동은 기존 처리기가 그대로 한다(기존 처리기는 바뀜 없음).
+    const leftDragPanMove = (ev) => { // 임시 이름
+      if (!pendingLeftPan && !pan?.leftDrag) return;
+      // 왼쪽 버튼이 이미 떼졌는데 mouseup 을 못 받은 경우(창 밖 등): 멈춘다. buttons 를 모르면 그대로 둔다.
+      if (typeof ev.buttons === 'number' && (ev.buttons & 1) === 0) {
+        cancelLeftDragPan();
+        return;
+      }
+      if (!pendingLeftPan) return;
+      const start = pendingLeftPan;
+      const moved = canvasMarquee?.hasLeftDragPanMoved
+        ? canvasMarquee.hasLeftDragPanMoved(start.x, start.y, ev.clientX, ev.clientY)
+        : Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 4;
+      if (!moved) return;
+      // 누른 점 기준으로 이동한다(잡은 캔버스 점이 포인터를 따라감).
+      pendingLeftPan = null;
+      pan = { x: start.x, y: start.y, px: start.px, py: start.py, leftDrag: true };
+      document.documentElement.dataset.egdPanDragging = 'true';
+      syncPanModeCursor();
+    };
+    window.addEventListener('mousemove', leftDragPanMove);
+    // 임시 이름 (Lane LEFTDRAG): 임계값 안에서 놓음 = 클릭(선택 해제는 누를 때 했고, 이동 없음). 이미 시작한 이동은 기존 mouseup 이 끝낸다.
+    const leftDragPanUp = () => { pendingLeftPan = null; }; // 임시 이름
+    window.addEventListener('mouseup', leftDragPanUp);
     window.addEventListener('mousemove', (ev) => {
       if (pan) {
         const beforeX = state.panTarget.x, beforeY = state.panTarget.y;
@@ -58422,6 +58477,7 @@
         marqueeSel = null;
         marquee.style.display = 'none';
       }
+      state.cancelLeftDragPan?.(); // 임시 이름 (Lane LEFTDRAG): 선택 사각형처럼 창을 떠나면 왼쪽 끌기 이동도 멈춤(꺼짐이면 할 일 없음)
       state.panModifier = false;
       if (!pan) delete document.documentElement.dataset.egdPanDragging;
       syncPanModeCursor();

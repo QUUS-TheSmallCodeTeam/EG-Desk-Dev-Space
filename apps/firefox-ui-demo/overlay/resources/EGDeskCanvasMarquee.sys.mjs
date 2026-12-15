@@ -35,6 +35,16 @@ export function isEmptyDeskTarget(target, { viewport = null, layer = null } = {}
     || !!target.classList?.contains?.('egd-board-region');
 }
 
+// 임시 이름 (Lane LEFTDRAG, 기본 꺼짐): 켬일 때 빈 캔버스 왼쪽 누름이 돌려주는 값. 바로 이동하지 않고,
+// 누른 점에서 LEFT_DRAG_PAN_THRESHOLD_PX 를 넘게 움직였을 때만 캔버스 이동이 된다(그 안에서 놓으면 클릭).
+export const LEFT_DRAG_PAN_PENDING_ACTION = 'pending-pan'; // 임시 이름
+
+// 임시 이름 (Lane LEFTDRAG): 켬일 때 선택 사각형을 여는 수정키 = Shift 단독(Alt·Ctrl·⌘ 없이).
+// 카드 머리줄의 Shift+클릭 선택(uc.js shiftSelect)과 같은 조건이다.
+export function isLeftDragMarqueeModifier(ev) {
+  return !!ev && typeof ev === 'object' && ev.shiftKey === true && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
+}
+
 // 임시 이름
 export function resolveEmptyCanvasMouseDownAction(ev, ctx = {}) {
   if (!ev || typeof ev !== 'object') return 'ignore';
@@ -44,11 +54,29 @@ export function resolveEmptyCanvasMouseDownAction(ev, ctx = {}) {
   if (ctx.placeOntologyHandled) return 'place-ontology-board-draw';
   if (ev.metaKey) return 'pan';
   const tool = ctx.activeTool || 'select';
+  // 임시 이름 (Lane LEFTDRAG, 기본 꺼짐): 켬(ctx.leftDragPan === true)이고 선택 도구일 때만 맨 끌기와 Shift 끌기의 역할을 맞바꾼다.
+  // Shift 단독 = 선택 사각형, Space(panModifier, Shift 없이) = 지금처럼 바로 이동, 그 밖의 왼쪽 누름 = 끌면 이동.
+  // 손·글상자·연필·도형 도구, 가운데 버튼, ⌘, 보드 그리기는 위아래의 지금 규칙 그대로다.
+  if (ctx.leftDragPan === true && tool === 'select' && !ctx.isShapeTool) {
+    if (isLeftDragMarqueeModifier(ev)) return 'marquee';
+    return ctx.panModifier ? 'pan' : LEFT_DRAG_PAN_PENDING_ACTION;
+  }
   if (ctx.panModifier || tool === 'hand') return 'pan';
   if (tool === 'label') return 'label';
   if (tool === 'pencil') return 'pencil';
   if (ctx.isShapeTool) return 'shape';
   return 'marquee';
+}
+
+// 임시 이름 (Lane LEFTDRAG): 클릭과 끌기를 가르는 거리(px). 선택 사각형 minDragPx, 카드 Shift+클릭(uc.js shiftPick),
+// 보드 이동(boardMoveApply)이 쓰는 4px 와 같은 값이고, 같은 '넘으면 끌기' 규칙(> 4)이다.
+export const LEFT_DRAG_PAN_THRESHOLD_PX = 4; // 임시 이름
+
+// 임시 이름 (Lane LEFTDRAG): 누른 점(startX, startY)에서 지금 점(x, y)까지 임계값을 넘게 움직였는지.
+export function hasLeftDragPanMoved(startX, startY, x, y, { thresholdPx = LEFT_DRAG_PAN_THRESHOLD_PX } = {}) {
+  if (![startX, startY, x, y].every(Number.isFinite)) return false;
+  const limit = Number.isFinite(thresholdPx) && thresholdPx >= 0 ? thresholdPx : LEFT_DRAG_PAN_THRESHOLD_PX;
+  return Math.hypot(x - startX, y - startY) > limit;
 }
 
 // 임시 이름
@@ -205,6 +233,42 @@ export function isMarqueeShapeFollowEnabled({ env = null, prefs = null, readPref
       }
       if ((type === strType || type === 0) && typeof prefs.getStringPref === 'function') {
         const prefParsed = parseShapeFollowToken(prefs.getStringPref(MARQUEE_SHAPE_FOLLOW_PREF, ''));
+        if (prefParsed !== null) return prefParsed;
+      }
+    }
+  } catch { /* ignore pref read error */ }
+  return false;
+}
+
+// 임시 이름 (Lane LEFTDRAG, 기본 꺼짐): 빈 캔버스 왼쪽 버튼 끌기 = 캔버스 이동, 선택 사각형 = Shift 끌기.
+export const LEFT_DRAG_PAN_FLAG = 'EGDESK_LEFT_DRAG_PAN'; // 임시 이름
+export const LEFT_DRAG_PAN_PREF = 'egdesk.leftDragPan'; // 임시 이름
+
+// 임시 이름 (Lane LEFTDRAG): 기본 꺼짐. 읽는 순서와 값 해석은 isMarqueeShapeFollowEnabled 와 같다
+// (env 가 읽히는 값이면 env, 아니면 pref; on/true/1/yes/enabled = 켬, 읽을 수 없거나 없으면 꺼짐).
+export function isLeftDragPanEnabled({ env = null, prefs = null, readPref = null } = {}) {
+  try {
+    if (env && typeof env.get === 'function') {
+      const envParsed = parseShapeFollowToken(env.get(LEFT_DRAG_PAN_FLAG));
+      if (envParsed !== null) return envParsed;
+    }
+  } catch { /* ignore env read error */ }
+  try {
+    if (typeof readPref === 'function') {
+      const prefParsed = parseShapeFollowToken(readPref(LEFT_DRAG_PAN_PREF));
+      if (prefParsed !== null) return prefParsed;
+    }
+  } catch { /* ignore pref read error */ }
+  try {
+    if (prefs) {
+      const boolType = Number.isInteger(prefs.PREF_BOOL) ? prefs.PREF_BOOL : 128;
+      const strType = Number.isInteger(prefs.PREF_STRING) ? prefs.PREF_STRING : 32;
+      const type = typeof prefs.getPrefType === 'function' ? prefs.getPrefType(LEFT_DRAG_PAN_PREF) : 0;
+      if (type === boolType && typeof prefs.getBoolPref === 'function') {
+        return prefs.getBoolPref(LEFT_DRAG_PAN_PREF, false) === true;
+      }
+      if ((type === strType || type === 0) && typeof prefs.getStringPref === 'function') {
+        const prefParsed = parseShapeFollowToken(prefs.getStringPref(LEFT_DRAG_PAN_PREF, ''));
         if (prefParsed !== null) return prefParsed;
       }
     }
