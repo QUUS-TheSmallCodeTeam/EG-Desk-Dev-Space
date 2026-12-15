@@ -71,6 +71,10 @@ export function talkUndoLayoutTarget(result) {
 export function createTalkUndoLayoutController({ fetch: doFetch, apply = () => ({ ok: false, status: 'none' }), invalidate = () => {} } = {}) {
   const entries = new Map();
   const watched = new Set();
+  const keepEntry = (key, value) => {
+    entries.set(key, value);
+    if (entries.size > 400) entries.delete(entries.keys().next().value);
+  };
   let markerPromise = null;
   const headers = async () => {
     markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
@@ -88,10 +92,10 @@ export function createTalkUndoLayoutController({ fetch: doFetch, apply = () => (
       }
     },
     due: key => watched.has(key) && !entries.has(key),
-    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
+    skip(key) { if (key && !entries.has(key)) keepEntry(key, { status: 'none' }); },
     async ensure(key, request) {
       if (!watched.has(key) || entries.has(key) || !request) return;
-      entries.set(key, { status: 'asking' });
+      keepEntry(key, { status: 'asking' });
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/talk-undo-layout-intent`, {
           method: 'POST',
@@ -110,12 +114,12 @@ export function createTalkUndoLayoutController({ fetch: doFetch, apply = () => (
           }
           const finalStatus = outcome?.status || (target.status === 'undo_layout' ? 'undone' : target.status === 'redo_layout' ? 'redone' : target.status);
           const finalMessage = text(outcome?.message) || text(target.receiptText) || text(target.message);
-          entries.set(key, { status: finalStatus, action: target.action, message: finalMessage });
+          keepEntry(key, { status: finalStatus, action: target.action, message: finalMessage });
         } else {
-          entries.set(key, { status: 'none' });
+          keepEntry(key, { status: 'none' });
         }
       } catch {
-        entries.set(key, { status: 'none' });
+        keepEntry(key, { status: 'none' });
       }
       try { invalidate(); } catch { /* drawing only */ }
     },

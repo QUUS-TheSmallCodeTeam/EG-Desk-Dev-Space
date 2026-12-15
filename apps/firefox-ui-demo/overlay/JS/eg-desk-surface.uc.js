@@ -11158,6 +11158,8 @@
     const projection = Object.assign(existing, {
       title: next.title,
       source: next.source,
+      idMap: next.idMap,
+      bindings: next.bindings,
       members: next.members,
       offset: { x: 0, y: 0 },
       dirty: false,
@@ -12063,6 +12065,7 @@
     try { state.entityFrames?.hydrate?.({ version: 1, frames: [] }); } catch {}
     try { state.canvasConnectors?.hydrate?.({ version: 1, connectors: [] }); } catch {}
     try { state.spatialStoryline?.stop?.({ reason: 'board-restore', keepHud: false }); } catch {}
+    try { state.canvasLayoutHistory?.clear?.(); } catch {}
     return true;
   }
 
