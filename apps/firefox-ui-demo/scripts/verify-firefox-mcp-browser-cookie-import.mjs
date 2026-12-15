@@ -484,7 +484,7 @@ async function waitFor(condition, deadlineMs, signal, limitMs = 30000) {
   while (Date.now() < end) {
     assertRunning(deadlineMs, signal);
     if (await condition()) return;
-    await sleep(Math.min(150, end - Date.now()));
+    await sleep(Math.max(0, Math.min(150, end - Date.now())));
   }
   throw new OwnedQaConditionTimeout('owned QA condition timed out');
 }
@@ -1273,10 +1273,11 @@ export async function stopOwnedChild(child, owned) {
     const done = () => { clearTimeout(timer); child.off('exit', done); resolve(); };
     const timer = setTimeout(done, 10000);
     child.once('exit', done);
-    try { child.kill('SIGTERM'); } catch (error) { clearTimeout(timer); child.off('exit', done); reject(error); }
-    if (child.exitCode != null || child.signalCode != null) done();
+    let signaled;
+    try { signaled = child.kill('SIGTERM'); } catch (error) { clearTimeout(timer); child.off('exit', done); reject(error); return; }
+    if ((signaled === false && child.pid == null) || child.exitCode != null || child.signalCode != null) done();
   });
-  if (child.exitCode == null && child.signalCode == null) throw new Error('owned process did not terminate');
+  if (child.exitCode == null && child.signalCode == null && child.pid != null) throw new Error('owned process did not terminate');
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
@@ -1341,8 +1342,16 @@ export async function runCli(argv = process.argv.slice(2)) {
     stage = 'profile'; assertRunning(options.deadlineMs, interruption.signal);
     const loader = createLoader(runDir, options.loaderSource);
     const prepared = prepareProfile({ loader: loader.path, fixturePort: fixture.port });
-    fs.appendFileSync(path.join(prepared.profile, 'user.js'),
-      '\nuser_pref("browser.cache.disk.enable", false);\nuser_pref("privacy.userContext.enabled", true);\n', { encoding: 'utf8' });
+    const userJsFd = fs.openSync(path.join(prepared.profile, 'user.js'),
+      fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      assert.ok(fs.fstatSync(userJsFd).isFile(), 'profile user.js must be a regular file');
+      fs.writeFileSync(userJsFd,
+        '\nuser_pref("browser.cache.disk.enable", false);\nuser_pref("privacy.userContext.enabled", true);\n',
+        { encoding: 'utf8' });
+    } finally {
+      fs.closeSync(userJsFd);
+    }
     if (options.expectedSurfaceSha256) assert.equal(prepared.isolation.files['JS/eg-desk-surface.uc.js']?.originalSha256,
       options.expectedSurfaceSha256, 'surface source does not match requested revision');
     instrumentOwnedPopupCounters(prepared, runDir);
@@ -1369,7 +1378,20 @@ export async function runCli(argv = process.argv.slice(2)) {
       '--marionette', '--remote-debugging-port', String(REMOTE_PORT), '--remote-allow-hosts', 'localhost', 'about:blank'],
     { env: childEnvironment(paths.geckodriver), cwd: prepared.profile, stdio: ['ignore', 'pipe', 'pipe'] });
     firefox.stdout.resume(); firefox.stderr.resume();
-    await new Promise((resolve, reject) => { firefox.once('spawn', resolve); firefox.once('error', reject); });
+    await new Promise((resolve, reject) => {
+      const onSpawn = () => {
+        firefox.off('error', onError);
+        resolve();
+      };
+      const onError = error => {
+        firefox.off('spawn', onSpawn);
+        firefox = null;
+        reject(error);
+      };
+      firefox.once('spawn', onSpawn);
+      firefox.once('error', onError);
+    });
+    firefox.on('error', () => {});
     assert.equal(firefox.spawnargs.filter(value => value === '-profile').length, 1);
     assert.equal(fs.realpathSync.native(firefox.spawnargs[firefox.spawnargs.indexOf('-profile') + 1]), prepared.profile);
     await waitForOwnedListener(MARIONETTE_PORT, firefox, options.deadlineMs, interruption.signal);

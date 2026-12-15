@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { chrome, loopbackJson, runUiFlow, selectorForId } from './egdesk-qa-ui-flow.mjs';
 import { portableTransferFixtureEnabled } from './egdesk-portable-transfer-fixture.mjs';
-import { validateQaFixtureIsolation, QA_PORTABLE_TRANSFER_FILES, QA_PORTABLE_PICKER_FILE } from './egdesk-qa-fixture-isolation.mjs';
+import { qaBridgeConfig, validateQaFixtureIsolation, QA_PORTABLE_TRANSFER_FILES, QA_PORTABLE_PICKER_FILE } from './egdesk-qa-fixture-isolation.mjs';
 import { parseCli, assertBeforeDeadline, observeGuard, resizeHeadless, waitStableViewport,
   waitFor, observeTargets, targetIssues, captureHeadlessScreenshot } from './verify-firefox-mcp-headless-ui-regression.mjs';
 
@@ -26,6 +26,7 @@ export function assertPortableEnvironment(env = process.env) {
   assert.equal(portableTransferFixtureEnabled(env), true);
   assert.ok(typeof env.EGDESK_QA_FIXTURE_TOKEN === 'string' && env.EGDESK_QA_FIXTURE_TOKEN.length >= 16,
     'Canonical EGDESK_QA_FIXTURE_TOKEN required');
+  qaBridgeConfig(env);
   return true;
 }
 
@@ -500,7 +501,8 @@ export const observePortableUi = harness => chrome(harness, portableUiDom);
 export const observePortableText = (harness, selector, needle = null) => chrome(harness, portableTextDom, { selector, needle });
 export const observePortableSettingsNavigation = (harness, selector, settingsId) => chrome(harness, portableSettingsNavigationDom, { selector, settingsId });
 export function portableTextVisible(paint, expected, needle = null) {
-  return paint?.count === 1 && paint.text === expected && paint.needle === needle && paint.matches > 0 &&
+  return paint?.count === 1 && paint.text === expected && paint.needle === needle
+    && Number.isSafeInteger(paint.matches) && paint.matches > 0 &&
     (needle == null || paint.matches === 1) && paint.missing === 0 && paint.visible && paint.fragments.length > 0 &&
     paint.fragments.every(r => r.inside && r.hits.length === 3 && r.hits.every(Boolean));
 }
@@ -549,6 +551,9 @@ export async function navigatePortableSettings({ read, wheelAt, clickPoint, paus
     }
     assert.ok(step < 12, 'Settings target was not revealed within the bounded wheel budget');
     const r = value.targetRect, c = value.viewport;
+    assert.ok(!!r && !!c && [r.left, r.top, r.right, r.bottom, r.height, c.left, c.top, c.right, c.bottom].every(Number.isFinite)
+      && r.height > 0 && c.right > c.left && c.bottom > c.top,
+    'Settings target or viewport geometry is non-finite');
     assert.ok(r.left >= c.left && r.right <= c.right && r.height + 24 <= c.bottom - c.top,
       'Target cannot fit the visible Settings scroll area');
     const delta = r.top < c.top + 12 ? r.top - c.top - 12 : r.bottom > c.bottom - 12 ? r.bottom - c.bottom + 12 : 0;

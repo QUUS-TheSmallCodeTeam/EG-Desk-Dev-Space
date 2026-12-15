@@ -17,7 +17,48 @@ const BROWSER_TOOL_NAMES = Object.freeze({ observe: 'egdesk_browser_observe',
   click: 'egdesk_browser_click', fill: 'egdesk_browser_fill' });
 const QA_CASES = Object.freeze(['native', 'source', 'browser', 'browser-negative', 'browser-relay']);
 const MODEL_FREE_BROWSER_CASES = Object.freeze(['browser-negative', 'browser-relay']);
+const RESERVED_LIVE_PORTS = Object.freeze([39218, 39219, 2828, 6000]);
+const MAX_BROWSER_FIXTURE_BYTES = 256 * 1024;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+function writeRegularFileNoFollow(filePath, content, mode = 0o600) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(filePath, flags, mode);
+  try {
+    assert.ok(fs.fstatSync(fd).isFile(), 'QA source file must be a regular file');
+    fs.writeFileSync(fd, content);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function readBoundedText(response, maxBytes = MAX_BROWSER_FIXTURE_BYTES) {
+  if (typeof response?.body?.getReader !== 'function') {
+    const text = await response.text();
+    assert.ok(Buffer.byteLength(text, 'utf8') <= maxBytes,
+      `owned Browser fixture response exceeded ${maxBytes} bytes`);
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`owned Browser fixture response exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(buf);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const required = (value, label) => { assert.ok(value, label); return value; };
 
@@ -35,7 +76,11 @@ export function assertHiddenMarkerOutsideModelAdmission({ marker, message, title
 }
 
 export function nativeReadCommand(file) {
+  assert.ok(typeof file === 'string', 'fixture path is required');
   assert.match(file, /^\/[a-zA-Z0-9_./-]+$/, 'fixture path needs shell-safe canonical characters');
+  const segments = file.split('/');
+  assert.ok(!segments.includes('..') && !segments.includes('.') && !file.includes('//')
+    && (file === '/' || !file.endsWith('/')), 'fixture path must be canonical without traversal');
   return `sed -n '1,2p' '${file}'`;
 }
 
@@ -85,6 +130,7 @@ export function assertQaExecutionMode(cases, env = process.env) {
       assert.equal(env.EGDESK_QA_BROWSER_NEGATIVE_HEADLESS, '1', 'Browser relay acceptance is headless-only');
     }
     assert.equal(env.EGDESK_QA_FIXTURE_TRANSPORT, '1', 'model-free Browser probes require the explicit fixture backend');
+    assert.notEqual(env.EGDESK_QA_REAL_TURN, '1', 'real-turn gate is forbidden for model-free Browser probes');
     assert.ok(typeof env.EGDESK_QA_FIXTURE_TOKEN === 'string' && env.EGDESK_QA_FIXTURE_TOKEN.length >= 16,
       'a fixture backend token is required');
   } else {
@@ -170,8 +216,9 @@ export function parseResumeSourceOptions({ threadId, root, sourceId, originalHas
   assert.equal(resumeEmptyThreadId, null, '--resume-source cannot also resume an empty room');
   assert.match(threadId || '', /^thread-dm-[a-z0-9]{7}$/,
     '--resume-source must name one generated DM thread');
-  assert.ok(typeof root === 'string' && path.isAbsolute(root),
-    '--resume-source-root must be an explicit absolute QA run directory');
+  assert.ok(typeof root === 'string' && path.isAbsolute(root) && path.resolve(root) === root
+    && !/[\u0000-\u001f\u007f]/.test(root),
+  '--resume-source-root must be an explicit canonical absolute QA run directory');
   assert.match(sourceId || '', /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/,
     '--resume-source-id must be the exact captured source UUID');
   assert.match(originalHash || '', /^[a-f0-9]{64}$/,
@@ -772,6 +819,9 @@ document.getElementById('qa-changed').appendChild(node)});</script></body></html
 
 export async function assertBrowserFixtureServerReady(fixture, fetchImpl = fetch) {
   assertBrowserFixtureConfig(fixture?.url, fixture?.marker);
+  const parsed = new URL(fixture.url);
+  assert.ok(!RESERVED_LIVE_PORTS.includes(Number(parsed.port)),
+    'Browser fixture URL cannot target a reserved live port');
   const response = await fetchImpl(fixture.url, {
     method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
   });
@@ -779,14 +829,14 @@ export async function assertBrowserFixtureServerReady(fixture, fetchImpl = fetch
   assert.equal(response?.url, fixture.url, 'owned Browser fixture request changed URL');
   assert.match(response?.headers?.get?.('content-type') || '', /^text\/html(?:;|$)/i,
     'owned Browser fixture is not HTML');
-  assert.equal(await response.text(), browserFixtureHtml(fixture.marker),
+  assert.equal(await readBoundedText(response, MAX_BROWSER_FIXTURE_BYTES), browserFixtureHtml(fixture.marker),
     'owned Browser fixture body differs from the bounded local document');
   return true;
 }
 
 export function createBrowserFixtureHandler({ port, pathMarker, marker }) {
   assert.ok(Number.isSafeInteger(port) && port >= 1024 && port <= 65535
-    && ![39218, 39219, 2828, 6000].includes(port),
+    && !RESERVED_LIVE_PORTS.includes(port),
   'Browser fixture port must be separately leased by Main');
   const url = `http://127.0.0.1:${port}/egdesk-qa/${pathMarker}`;
   assertBrowserFixtureConfig(url, marker);
@@ -819,14 +869,41 @@ async function serveBrowserFixture() {
   const fixture = createBrowserFixtureHandler({ port, pathMarker, marker });
   const server = createServer(fixture.handle);
   await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', resolve);
+    const onError = error => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, '127.0.0.1');
+  });
+  server.on('error', error => {
+    process.stderr.write(`browser fixture server error: ${error?.message || String(error)}\n`);
   });
   process.stdout.write(`${JSON.stringify({ kind: 'egdesk-browser-qa-fixture', url: fixture.url,
     marker: fixture.marker, listening: true, pid: process.pid })}\n`);
+  let deadlineTimer = null;
+  const shutdown = () => {
+    if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+    server.closeAllConnections?.();
+    server.close();
+  };
+  const onSignal = () => shutdown();
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  server.once('close', () => {
+    if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  });
   const stopAtDeadline = () => {
-    if (Date.now() >= deadlineMs) { server.close(); return; }
-    setTimeout(stopAtDeadline, Math.min(60000, deadlineMs - Date.now())).unref?.();
+    if (Date.now() >= deadlineMs) { shutdown(); return; }
+    deadlineTimer = setTimeout(stopAtDeadline, Math.max(0, Math.min(60000, deadlineMs - Date.now())));
+    deadlineTimer.unref?.();
   };
   stopAtDeadline();
 }
@@ -1432,7 +1509,7 @@ export function installQaSendWitness(expected) {
     const bridge = expected.bridge;
     if (!bridge || typeof bridge.fixture !== 'boolean' || bridge.host !== '127.0.0.1'
         || !Number.isSafeInteger(bridge.port) || bridge.port < 1 || bridge.port > 65535
-        || (bridge.fixture ? bridge.port === 39218 : bridge.port !== 39218)
+        || (bridge.fixture ? (bridge.port === 39218 || bridge.port === 39219) : bridge.port !== 39218)
         || bridge.origin !== `http://127.0.0.1:${bridge.port}`) throw new Error('Invalid QA witness bridge endpoint');
     const route = `${bridge.origin}/chat/send`;
     const original = window.fetch;
@@ -2436,7 +2513,11 @@ export function assertBrowserNegativeProbeResults(proof) {
 const probeId = prefix => `${prefix}-${randomBytes(8).toString('hex')}`;
 
 export function browserViewportChanged(before, after) {
-  return Boolean(before && after && ['width', 'height', 'devicePixelRatio'].some(key => before[key] !== after[key]));
+  if (!before || !after) return false;
+  const keys = ['width', 'height', 'devicePixelRatio'];
+  if (!keys.every(key => Number.isFinite(before[key]) && before[key] > 0
+      && Number.isFinite(after[key]) && after[key] > 0)) return false;
+  return keys.some(key => before[key] !== after[key]);
 }
 
 async function ownedNegativeBrowserSnapshot(harness, cardId, ownerTag, fixture) {
@@ -2684,7 +2765,8 @@ export function assertBrowserCameraSurfaceIsolation(proof) {
   for (const surface of [visible, offscreen, afterClick]) {
     assert.ok(surface?.cardId === proof.cardId && /^[1-9][0-9]*$/.test(surface.browsingContextId)
       && validRect(surface.rect)
-      && surface.viewport?.width > 0 && surface.viewport?.height > 0,
+      && Number.isFinite(surface.viewport?.width) && surface.viewport.width > 0
+      && Number.isFinite(surface.viewport?.height) && surface.viewport.height > 0,
     'camera case lacks measured Card/context/screen rectangles');
     assert.equal(surface.browsingContextId, visible.browsingContextId, 'camera change replaced the browsing context');
     assert.deepEqual(surface.worldRect, visible.worldRect, 'camera case moved or resized the Card world rect');
@@ -2987,7 +3069,8 @@ function assertReloadControlHit(control) {
   const rect = control.rect, viewport = control.viewport;
   assert.ok(rect && ['left', 'top', 'right', 'bottom', 'width', 'height'].every(key => Number.isFinite(rect[key]))
     && rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0
-    && rect.right <= viewport?.width && rect.bottom <= viewport?.height,
+    && Number.isFinite(viewport?.width) && Number.isFinite(viewport?.height)
+    && rect.right <= viewport.width && rect.bottom <= viewport.height,
   'reload control is not fully inside the actual viewport');
   assert.ok(control.hitPoints?.length === 9 && control.hitPoints.every(point => point.hitsTarget === true
     && point.x > rect.left && point.x < rect.right && point.y > rect.top && point.y < rect.bottom),
@@ -4248,6 +4331,10 @@ async function main() {
       required(option('--browser-fixture-url'), '--browser-fixture-url is required for Browser QA'),
       required(option('--browser-fixture-marker'), '--browser-fixture-marker is required for Browser QA'))
     : null;
+  if (browserFixture) {
+    assert.ok(!RESERVED_LIVE_PORTS.includes(Number(new URL(browserFixture.url).port)),
+      'Browser fixture URL cannot target a reserved live port');
+  }
   const profile = required(option('--profile', process.env.EGDESK_FIREFOX_PROFILE), '--profile is required');
   assertBeforeDeadline(deadlineMs);
   assertQaAttachMode(cases);
@@ -4359,7 +4446,7 @@ async function main() {
     check('production source capture binds original file bytes', reference.hash === originalHash);
     if (!prepared) {
       assertBeforeDeadline(deadlineMs);
-      fs.writeFileSync(sourceFile, `Public EG-Desk changed live QA source.\n${fixtures.changedNonce}\n`, { flag: 'w', mode: 0o600 });
+      writeRegularFileNoFollow(sourceFile, `Public EG-Desk changed live QA source.\n${fixtures.changedNonce}\n`, 0o600);
       result.sourceStage = 'owned-live-file-changed';
     }
     const currentHash = prepared?.currentHash || sha256(fs.readFileSync(sourceFile));
