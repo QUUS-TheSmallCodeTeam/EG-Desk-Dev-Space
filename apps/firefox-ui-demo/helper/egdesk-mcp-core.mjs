@@ -23,6 +23,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { extractErrorCode, extractErrorText } from './egdesk-error-text.mjs'
 
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, claudeToolResultBound } from './egdesk-claude-limits.mjs'
 import {
@@ -976,8 +977,8 @@ async function fetchBridgeJson({
     return {
       ok: false,
       status: response.status,
-      code: data?.code || `HTTP_${response.status}`,
-      message: data?.error || `EG-Desk bridge returned HTTP ${response.status}`,
+      code: extractErrorCode(data) || `HTTP_${response.status}`,
+      message: extractErrorText(data?.error) || `EG-Desk bridge returned HTTP ${response.status}`,
       data,
     }
   }
@@ -1998,14 +1999,14 @@ export function createEgdeskMcpServer({ // 임시 이름
           { signal },
         )
         if (reply?.error) {
-          return toolError('INVALID_ARGS', reply.error.message || 'Card tool call rejected', {
+          return toolError('INVALID_ARGS', extractErrorText(reply.error) || 'Card tool call rejected', {
             action,
             argsSchema: actionEntry.argsSchema,
           })
         }
         return enrichErrorWithSchema(reply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry)
       } catch (err) {
-        return toolError('EGDESK_CARD_MCP_UNREACHABLE', err?.message || 'Failed to reach card MCP server', {
+        return toolError('EGDESK_CARD_MCP_UNREACHABLE', extractErrorText(err) || 'Failed to reach card MCP server', {
           action,
         })
       }
@@ -2028,7 +2029,7 @@ export function createEgdeskMcpServer({ // 임시 이름
       sessionContext,
     )
     if (rpcReply?.error) {
-      return toolError('INVALID_ARGS', rpcReply.error.message || 'Card tool call rejected', {
+      return toolError('INVALID_ARGS', extractErrorText(rpcReply.error) || 'Card tool call rejected', {
         action,
         argsSchema: actionEntry.argsSchema,
       })

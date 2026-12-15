@@ -6,6 +6,7 @@
 // and never accepts non-loopback target URLs.
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 const HEADER_NAME = 'X-EGDesk-Mcp-Nonce'
 export const MAX_LINE_BYTES = 256 * 1024
@@ -124,7 +125,7 @@ export function attachStdioMcpBridge({
           writeLine({
             jsonrpc: '2.0',
             id: message.id,
-            error: { code: -32603, message: typeof error?.message === 'string' ? error.message.slice(0, 300) : 'MCP bridge error' },
+            error: { code: -32603, message: (extractErrorText(error) || 'MCP bridge error').slice(0, 300) },
           })
         }
       }

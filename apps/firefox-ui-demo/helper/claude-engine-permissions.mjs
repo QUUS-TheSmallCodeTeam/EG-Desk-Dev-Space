@@ -31,6 +31,8 @@
 // never put in a notification and must never be persisted (question texts are
 // object keys in the answer Claude reads, see askAnswersToUpdatedInput).
 
+import { extractErrorText } from './egdesk-error-text.mjs'
+
 export const CLAUDE_PERMISSION_LIMITS = Object.freeze({
   maxPending: 100, // the runtime keeps at most 100 pending approvals (MAX_ITEMS)
   maxInputChars: 8 * 1024 * 1024, // same as one translated stream-json line
@@ -129,7 +131,7 @@ export function classifyControlMessage(value) {
     const requestId = idText(response?.request_id)
     if (!requestId) return { kind: 'invalid' }
     const ok = response.subtype === 'success'
-    return { kind: 'controlResponse', requestId, ok, response: ok ? plainObject(response.response) || {} : null, error: ok ? null : (typeof response.error === 'string' ? response.error.slice(0, 500) : 'error') }
+    return { kind: 'controlResponse', requestId, ok, response: ok ? plainObject(response.response) || {} : null, error: ok ? null : (extractErrorText(response.error) || 'error').slice(0, 500) }
   }
   return { kind: 'sdkMessage' }
 }

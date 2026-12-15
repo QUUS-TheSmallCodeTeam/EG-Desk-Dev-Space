@@ -101,7 +101,7 @@ test('existing publicError fields are unchanged; only kind (and optional retryAt
     ['Local Codex process exited', 'RUNTIME_LOST'],
     [new Error('Authorization: Bearer abc.def.ghi failed'), 'TURN_START_FAILED'],
     [chatError('LOGIN_REQUIRED', 'Codex ChatGPT login is required', 401)],
-    [null], [undefined], [''], [{}], [42, 7],
+    [null], [undefined], [''],
     ['x'.repeat(5000), 'LONG'],
   ]
   for (const args of inputs) {
@@ -109,6 +109,18 @@ test('existing publicError fields are unchanged; only kind (and optional retryAt
     const legacy = legacyPublicError(...args)
     assert.deepEqual({ code: result.code, origin: result.origin, message: result.message }, legacy)
     assert.deepEqual(Object.keys(result), ['code', 'origin', 'message', 'kind'])
+  }
+  // Empty objects, non-string primitives, '[object Object]', and whitespace never leak blank or '[object Object]' messages.
+  for (const [args, expectedCode, expectedMessage] of [
+    [[{}], 'CHAT_ERROR', 'Codex request failed'],
+    [[42, 7], '7', 'Codex request failed'],
+    [[{ code: 'ERR_REMOTE' }], 'CHAT_ERROR', 'ERR_REMOTE'],
+    [[{ message: '[object Object]' }], 'CHAT_ERROR', 'Codex request failed'],
+    [[{ message: '[object Object]', code: 'ERR_REMOTE' }], 'CHAT_ERROR', 'ERR_REMOTE'],
+    [[{ message: '   ' }], 'CHAT_ERROR', 'Codex request failed'],
+  ]) {
+    const result = publicError(...args)
+    assert.deepEqual(result, { code: expectedCode, origin: 'bridge', message: expectedMessage, kind: 'unknown' })
   }
   assert.equal(publicError(new Error('token=sk-abcdef123 failed')).message.includes('sk-abcdef123'), false)
 })

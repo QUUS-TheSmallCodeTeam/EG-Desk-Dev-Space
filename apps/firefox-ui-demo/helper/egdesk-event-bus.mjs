@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 /**
  * RT-06 workflow event bus: one normalized stream for things that happen
@@ -326,7 +327,7 @@ export function createWorkflowEventHttpHandler({ bus, owner, port = 39218, maxBr
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
       const code = typeof error?.code === 'string' && /^[A-Z_]+$/.test(error.code) ? error.code : 'WORKFLOW_EVENT_ERROR'
-      sendJson(res, status, { code, error: status === 500 ? 'Workflow event could not be accepted' : error.message })
+      sendJson(res, status, { code, error: status === 500 ? 'Workflow event could not be accepted' : (extractErrorText(error) || 'Workflow event could not be accepted') })
     }
     return true
   }

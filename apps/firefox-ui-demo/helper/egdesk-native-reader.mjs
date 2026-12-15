@@ -1,4 +1,5 @@
 import { chatError, publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { disabledNativeMcpConfig, readNativeDirectMcpServerIds } from './codex-chat-execution-policy.mjs'
 import { createHash } from 'node:crypto'
 
@@ -224,7 +225,7 @@ export class NativeReaderClient {
     const p = message.params || {}
     let event
     if (message.method === 'item/completed' && p.item?.type === 'agentMessage') event = { kind: 'text', turnId: p.turnId, text: p.item.text }
-    else if (message.method === 'turn/completed') event = { kind: 'end', turnId: p.turn?.id, status: p.turn?.status, error: publicText(p.turn?.error?.message, 1000) }
+    else if (message.method === 'turn/completed') event = { kind: 'end', turnId: p.turn?.id, status: p.turn?.status, error: publicText(extractErrorText(p.turn?.error), 1000) }
     else if (message.method === 'item/started' && ['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'webSearch'].includes(p.item?.type)) event = { kind: 'violation', turnId: p.turnId }
     else return true // In particular, never retain raw reasoning notifications.
     if (event.kind === 'end' && ['completed', 'interrupted', 'failed'].includes(event.status)) {

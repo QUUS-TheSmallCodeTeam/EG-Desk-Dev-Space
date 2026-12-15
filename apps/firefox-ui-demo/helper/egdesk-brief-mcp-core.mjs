@@ -8,6 +8,7 @@
 //   - Never reads/prints secrets, never writes arbitrary files, bounded timeouts.
 
 import { configuredBridgePort, bridgeOrigin } from './egdesk-bridge-ports.mjs'
+import { extractErrorCode, extractErrorText } from './egdesk-error-text.mjs'
 import {
   SENSITIVE_EMAIL_RE,
   redactSensitiveText,
@@ -564,8 +565,8 @@ async function bridgeJsonFetch({
     return {
       ok: false,
       status: response.status,
-      code: data?.code || `HTTP_${response.status}`,
-      message: data?.error || `EG-Desk bridge returned HTTP ${response.status}`,
+      code: extractErrorCode(data) || `HTTP_${response.status}`,
+      message: extractErrorText(data?.error) || `EG-Desk bridge returned HTTP ${response.status}`,
       details: data?.errors || null,
     }
   }

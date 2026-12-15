@@ -18,6 +18,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import {
   isSensitivePreviewUrl,
@@ -1223,7 +1224,7 @@ export function createEgdeskReadOnlyCardReader({
             const errCode = /^[A-Z0-9_]{1,64}$/.test(live.error.code) ? live.error.code : 'BROWSER_OBSERVATION_UNAVAILABLE'
             liveError = {
               code: errCode,
-              message: cleanLine(live.error.message, 200) || 'Live Browser observation unavailable',
+              message: cleanLine(extractErrorText(live.error.message), 200) || 'Live Browser observation unavailable',
             }
           } else {
             const livePolicy = cardSecurityPolicy(live, screen)

@@ -16,6 +16,7 @@
 //                             requests are declined with JSON-RPC -32601.
 import { spawn as nodeSpawn } from 'node:child_process'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 export const ACP_PROTOCOL_VERSION = 1
 export const ACP_CLIENT_LIMITS = Object.freeze({
@@ -68,7 +69,7 @@ export function splitModelAndThoughtLevel(modelId) {
 }
 
 function makeRpcError(error) {
-  const rawMessage = typeof error?.message === 'string' && error.message.trim() ? error.message : 'ACP request failed'
+  const rawMessage = extractErrorText(error) || 'ACP request failed'
   const err = new Error(publicText(rawMessage, 1000))
   err.code = error?.code ?? 'ACP_ERROR'
   if (error?.data !== undefined) err.data = error.data
@@ -127,7 +128,7 @@ export function createAcpClient({
 
   function respond(id, result, error) {
     if (error !== undefined && error !== null) {
-      writeJson({ jsonrpc: '2.0', id, error: { code: Number.isInteger(error.code) ? error.code : -32000, message: publicText(String(error.message || 'error'), 500) } })
+      writeJson({ jsonrpc: '2.0', id, error: { code: Number.isInteger(error.code) ? error.code : -32000, message: publicText(extractErrorText(error), 500) || 'error' } })
     } else {
       writeJson({ jsonrpc: '2.0', id, result })
     }
@@ -207,9 +208,9 @@ export function createAcpClient({
       ...(fatalError?.code ? { errorCode: fatalError.code, errorMessage: fatalError.message } : {}),
     }
     const reason = fatalError
-      ? Object.assign(new Error(publicText(fatalError.message || 'Antigravity ACP frame error', 500)), { ...exitInfo, code: fatalError.code || 'ACP_ERROR' })
+      ? Object.assign(new Error(publicText(extractErrorText(fatalError), 500) || 'Antigravity ACP frame error'), { ...exitInfo, code: fatalError.code || 'ACP_ERROR' })
       : spawnError
-        ? Object.assign(new Error(publicText(spawnError.message || 'Failed to spawn agy acp', 500)), { code: spawnError.code || 'ACP_SPAWN_FAILED' })
+        ? Object.assign(new Error(publicText(extractErrorText(spawnError), 500) || 'Failed to spawn agy acp'), { code: spawnError.code || 'ACP_SPAWN_FAILED' })
         : Object.assign(new Error(`Antigravity ACP process exited${exitInfo.code !== null ? ` (code ${exitInfo.code})` : exitInfo.signal ? ` (${exitInfo.signal})` : ''}`), { ...exitInfo, code: 'ACP_PROCESS_EXITED' })
     for (const waiter of [...closeWaiters]) {
       try { waiter() } catch {}

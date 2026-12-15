@@ -1,5 +1,6 @@
 import { MAX_GATE_ANSWER_CHARS, MAX_GATE_CHOICES } from './egdesk-task-graph.mjs'
 import { MAX_PLAN_INSTRUCTIONS, MAX_PLAN_TASKS } from './egdesk-task-plans.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 /**
  * Dynamic tool egdesk_propose_plan for ordinary (not bounded/QA) Agent threads.
@@ -120,7 +121,7 @@ export function createPlanToolProvider({ plans, schemaReady = () => true } = {})
       try {
         plan = await service.propose({ run, args: event.arguments })
       } catch (error) {
-        if (error?.code === 'PLAN_INVALID') return respond(true, { status: 'invalid', code: 'PLAN_INVALID', reason: String(error.message).slice(0, 500) })
+        if (error?.code === 'PLAN_INVALID') return respond(true, { status: 'invalid', code: 'PLAN_INVALID', reason: (extractErrorText(error) || 'PLAN_INVALID').slice(0, 500) })
         return respond(false, { error: { code: typeof error?.code === 'string' ? error.code : 'PLAN_FAILED' } })
       }
       try {

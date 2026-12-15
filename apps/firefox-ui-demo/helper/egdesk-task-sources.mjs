@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { MAX_TEXT, publicText, validateChatCwd } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { MAX_GATE_ANSWER_CHARS } from './egdesk-task-graph.mjs'
 import { nativeTaskError } from './egdesk-task-native-store.mjs'
 import { openWorkflowStore, readLegacyFile } from './egdesk-workflow-store.mjs'
@@ -256,7 +257,7 @@ export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, so
       sendJson(res, 201, await sources.register(body, expectedOwner))
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
-      sendJson(res, status, { code: typeof error?.code === 'string' ? error.code : 'TASK_SOURCE_ERROR', error: status === 500 ? 'Task source could not be prepared' : error.message })
+      sendJson(res, status, { code: typeof error?.code === 'string' ? error.code : 'TASK_SOURCE_ERROR', error: status === 500 ? 'Task source could not be prepared' : (extractErrorText(error) || 'Task source could not be prepared') })
     }
     return true
   }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 const metadata = entry => ({
   shell: entry.shell, shellId: entry.shellId, shellLabel: entry.shellLabel,
@@ -52,7 +53,7 @@ export class TerminalSessionRegistry {
       }
       dataSubscription = nativeProcess.onData(onData)
       errorSubscription = nativeProcess.onError?.(error => {
-        if (this.active.get(id) === entry) entry.nativeError = publicText(error?.message || 'Terminal driver error', 2000)
+        if (this.active.get(id) === entry) entry.nativeError = publicText(extractErrorText(error), 2000) || 'Terminal driver error'
       })
       exitSubscription = nativeProcess.onExit(receipt => {
         const isolated = nativeProcess.requiresWorkerExitReceipt === true
@@ -72,7 +73,7 @@ export class TerminalSessionRegistry {
     } else {
       const onExit = (exitCode, signal) => this.confirmExit(entry, exitCode, signal, 'process.exit')
       const onError = error => {
-        if (this.active.get(id) === entry) entry.nativeError = publicText(error?.message || 'Terminal process error', 2000)
+        if (this.active.get(id) === entry) entry.nativeError = publicText(extractErrorText(error), 2000) || 'Terminal process error'
       }
       const onClose = () => {
         // Node can emit close after a spawn error without ever emitting exit.
@@ -286,7 +287,7 @@ export class TerminalSessionRegistry {
         entry.stopRequested = false
         entry.stopRequestedAt = previousTime
       }
-      return { ...this.snapshot(id), ok: false, code: 'KILL_FAILED', error: publicText(error?.message || 'Terminal stop request failed', 2000) }
+      return { ...this.snapshot(id), ok: false, code: 'KILL_FAILED', error: publicText(extractErrorText(error), 2000) || 'Terminal stop request failed' }
     }
     const accepted = result => {
       if (result === false) throw new Error('Terminal process did not accept the stop request')
@@ -306,7 +307,7 @@ export class TerminalSessionRegistry {
     if (!state.ok) return state
     if (entry.stopRequested) return { ...state, ok: false, code: 'SESSION_STOPPING', error: 'Terminal session is stopping' }
     const failed = error => ({ ...this.snapshot(id), ok: false, code: 'WRITE_FAILED',
-      error: publicText(error?.message || 'Terminal write failed', 2000) })
+      error: publicText(extractErrorText(error), 2000) || 'Terminal write failed' })
     const accepted = () => {
       const current = this.snapshot(id)
       if (!current.ok || entry.stopRequested) return { ...current, ok: false,
@@ -335,7 +336,7 @@ export class TerminalSessionRegistry {
     if (!entry.usePty) return { ...state, ok: false, code: 'RESIZE_UNSUPPORTED',
       error: 'Pipe terminal sessions do not support PTY resizing', resized: false, resizeSupported: false }
     const failed = error => ({ ...this.snapshot(id), ok: false, code: 'RESIZE_FAILED', resized: false,
-      error: publicText(error?.message || 'Terminal resize failed', 2000) })
+      error: publicText(extractErrorText(error), 2000) || 'Terminal resize failed' })
     const accepted = () => {
       const current = this.snapshot(id)
       if (!current.ok || entry.stopRequested) return { ...current, ok: false, resized: false,

@@ -26,6 +26,7 @@ import { HOST_AGENT_INPUT_MONITOR } from './egdesk-host-agent.mjs'
 import { EMERGENCY_STOP_CHORD, HOST_GATE_CODES, createHostInputGate } from './egdesk-host-input-gate.mjs'
 import { HOST_LEASE_CODES, createHostLease, hostLaneKey } from './egdesk-host-lease.mjs'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 export const HOST_CONTROL_SSE_EVENT = 'host.control'
 export const HOST_CONTROL_ACTIONS = Object.freeze(['pause', 'stop', 'stopApp', 'handBack', 'emergencyStop'])
@@ -253,7 +254,7 @@ export function createHostControlHttpHandler(hostControl, { port = 39218 } = {})
       const body = await readJsonBody(req, { maxBytes: 1024 })
       sendJson(res, 200, await hostControl.control(body))
     } catch (error) {
-      sendJson(res, error.httpStatus || 500, { code: typeof error.code === 'string' ? error.code : 'HOST_CONTROL_ERROR', error: String(error.message || 'Host control failed').slice(0, 500) })
+      sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'HOST_CONTROL_ERROR', error: (extractErrorText(error) || 'Host control failed').slice(0, 500) })
     }
     return true
   }

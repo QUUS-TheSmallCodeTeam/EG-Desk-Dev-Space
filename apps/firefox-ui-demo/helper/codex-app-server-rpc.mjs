@@ -1,4 +1,6 @@
 // Transport-independent JSON-RPC. Importing this module never starts Codex.
+import { extractErrorText } from './egdesk-error-text.mjs'
+
 export class AppServerRpc {
   constructor({ send, onNotification = () => {}, onRequest = () => {}, timeoutMs = 30000, experimentalApi = false }) {
     this.send = send
@@ -67,7 +69,10 @@ export class AppServerRpc {
     this.pending.delete(message.id)
     clearTimeout(pending.timer)
     if (message.error) {
-      pending.reject(Object.assign(new Error(message.error.message || 'Codex request failed'), { code: message.error.code }))
+      const rawMessage = typeof message.error?.message === 'string' && extractErrorText(message.error.message)
+        ? message.error.message
+        : (extractErrorText(message.error) || 'Codex request failed')
+      pending.reject(Object.assign(new Error(rawMessage), { code: message.error?.code }))
     } else pending.resolve(message.result)
   }
 

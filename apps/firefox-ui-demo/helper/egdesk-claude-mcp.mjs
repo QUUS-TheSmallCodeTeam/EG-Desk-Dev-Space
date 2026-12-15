@@ -25,6 +25,7 @@
 // through without being recorded; stats() holds counters with fixed keys only.
 
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, claudeToolResultBound } from './egdesk-claude-limits.mjs'
 
 export const EGDESK_MCP_SERVER_NAME = 'egdesk'
@@ -119,7 +120,7 @@ function dataUrl(value) {
  */
 export function callToolResultFromResponse(result, error) {
   if (error !== undefined || !plainObject(result) || typeof result.success !== 'boolean' || !Array.isArray(result.contentItems)) {
-    const message = publicText(typeof error?.message === 'string' ? error.message : 'EG-Desk refused the tool call', 300) || 'EG-Desk refused the tool call'
+    const message = publicText(extractErrorText(error), 300) || 'EG-Desk refused the tool call'
     return { content: [{ type: 'text', text: JSON.stringify({ error: { code: 'EGDESK_TOOL_REFUSED', message } }) }], isError: true }
   }
   const content = []

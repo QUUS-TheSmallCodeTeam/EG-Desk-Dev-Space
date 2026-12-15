@@ -5,6 +5,7 @@ import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { createActJournal } from './egdesk-browser-procedure-journal.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { DEFAULT_NAVIGATION_POLICY, evaluateNavigation, formResultLanded, normalizeNavigationPolicy, sitePatternsFromInput } from './egdesk-browser-url-policy.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 // Lane A/native adapter: chrome /chat/send includes selectedSources from the
 // submitted Chat draft before it is cleared. Never infer action authority from
@@ -291,7 +292,7 @@ function dialogOf(value) {
 const OBSCURED_PATTERN = /target (?:is|became) obscured(?: before click)? by ([A-Za-z0-9 #._=:/-]{1,160}); observe again/
 function obscuredByOf(response) {
   const value = typeof response?.obscuredBy === 'string' ? response.obscuredBy
-    : OBSCURED_PATTERN.exec(String(response?.error || ''))?.[1]
+    : OBSCURED_PATTERN.exec(extractErrorText(response?.error))?.[1]
   return typeof value === 'string' && /^[A-Za-z0-9 #._=:/-]{1,160}$/.test(value) ? value : null
 }
 function validateArgs(tool, args) {
@@ -1105,7 +1106,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       // The helper's conclusion, not the UI's claim: a contradicted
       // 'not-dispatched' is reported as unknown.
       const dispatchPhase = response.dispatchPhase === 'dispatched' ? 'dispatched' : 'unknown'
-      throw Object.assign(new Error(response.error || 'Browser action was not confirmed; do not retry blindly'),
+      throw Object.assign(new Error(extractErrorText(response.error) || 'Browser action was not confirmed; do not retry blindly'),
         { code: 'BROWSER_ACTION_UNVERIFIED', timing: { ...trace }, dispatchPhase,
           dispatched: dispatchPhase === 'dispatched' ? true : 'unknown', ...(dialog ? { dialog } : {}) })
     }
@@ -1347,7 +1348,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
         throw Object.assign(new Error('History move was not sent; observe this Browser Card again'),
           { code: 'BROWSER_OBSERVATION_STALE', staleBy: staleReasonOf(response.error), dispatchPhase: 'not-dispatched', dispatched: false, timing: { ...trace } })
       }
-      throw Object.assign(new Error(response?.error || 'History move was not confirmed'),
+      throw Object.assign(new Error(extractErrorText(response?.error) || 'History move was not confirmed'),
         { code: 'BROWSER_ACTION_UNVERIFIED', timing: { ...trace }, dispatchPhase: 'unknown', dispatched: 'unknown' })
     }
     const dispatched = receipt.actor === 'chrome' && receipt.inputRoute === 'chrome-history' &&
