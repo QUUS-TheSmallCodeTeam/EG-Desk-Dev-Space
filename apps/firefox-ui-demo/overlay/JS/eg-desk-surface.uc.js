@@ -16080,7 +16080,6 @@
     // 보이는 스토리라인 HUD가 열려 있으면 최하위 선택 해제 층은 양보한다(위에서 하나만 원칙, 꺼짐은 무영향).
     if (state.dragSnap?.isDragging?.() === true || state.entityFrames?.isDragging?.() === true || state.canvasPlacementDragActive?.() === true) return false;
     if (typeof isStorylineHudOpenForEsc === 'function' && isStorylineHudOpenForEsc()) return false; // 임시 이름 (Lane R10FIX, R10 L2): 단독 추출 시 방어
-    if (isStorylineHudOpenForEsc()) return false;
     // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐): 열린 온톨로지 그래프 노드 카드가 먼저 닫히도록 선택 해제 층이 양보한다.
     if (typeof escTopOnlyOn === 'function' && escTopOnlyOn() && typeof ontologyGraphCardOpenForEsc === 'function' && ontologyGraphCardOpenForEsc()) return false;
     if (state.activeEntityId) return true;
