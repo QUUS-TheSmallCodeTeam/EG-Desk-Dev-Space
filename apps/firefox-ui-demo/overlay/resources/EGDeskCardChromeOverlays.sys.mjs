@@ -42,6 +42,9 @@ export const CARD_CHROME_QUICKBAR_ID = 'egd-card-chrome-quickbar';
 export const CARD_CHROME_QUICKBAR_HIDE_AT_1X_FLAG = 'EGDESK_QUICKBAR_HIDE_AT_1X';
 export const CARD_CHROME_QUICKBAR_HIDE_AT_1X_CAPABILITY = 'quickbarHideAtZoomOne';
 export const CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD = 1;
+// 임시 이름 (Lane PERFXLATE, 기본 꺼짐): 오버레이(선택 링·빠른 작업 막대) translate3d 이동 및 레일 기하 캐시 재사용.
+export const CARD_CHROME_TRANSLATE_FLAG = 'EGDESK_CARD_CHROME_TRANSLATE';
+export const CARD_CHROME_TRANSLATE_CAPABILITY = 'cardChromeTranslate';
 
 // 임시 이름 (Lane QBARN2, P7 재감사 N-2 선택지): 기본 꺼짐 플래그/능력 — 크롬 바가 full·compact 로 보이는 카드(0.4x 포함)에서 빠른 작업 막대를 숨기고, outline/marker/narrow/tight·크롬 없는 카드에서만 표시.
 export const CARD_CHROME_QUICKBAR_HIDE_WHEN_CHROME_BAR_FLAG = 'EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR';
@@ -184,6 +187,26 @@ function parseNum(value, fallback = 0) {
 // 임시 이름 (Lane QBAR, Option B): default-off capability predicate (strictly true).
 export function isQuickbarHideAtZoomOneCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_QUICKBAR_HIDE_AT_1X_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFXLATE): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromeTranslateCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_TRANSLATE_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
+export function formatOverlayTranslate3d(x, y) {
+  const nx = Number.isFinite(x) ? x : 0;
+  const ny = Number.isFinite(y) ? y : 0;
+  return `translate3d(${nx}px, ${ny}px, 0)`;
+}
+
+// 임시 이름 (Lane PERFXLATE): 레이아웃 읽기 없이 레일 대상 카드의 인라인 기하·클래스·시맨틱 단계 서명을 만든다.
+function readRailCardGeometrySignature(card) {
+  if (!card) return '';
+  const s = card.style || {};
+  const sem = String(card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
+  return `${s.left || ''}|${s.top || ''}|${s.width || ''}|${s.height || ''}|${s.maxWidth || ''}|${s.maxHeight || ''}|${s.minWidth || ''}|${s.minHeight || ''}|${s.zIndex || ''}|${s.transform || ''}|${s.display || ''}|${card.hidden ? '1' : '0'}|${card.className || ''}|${sem}`;
 }
 
 // 임시 이름 (Lane QBAR, Option B): hides quickbar when zoom >= threshold (default 1.0) only while enabled === true.
@@ -527,6 +550,7 @@ export function createCardChromeOverlaysController({
   initialEnabled = true,
   initialHideQuickbarAtZoomOne = false, // 임시 이름 (Lane QBAR, Option B): default off
   initialHideQuickbarWhenChromeBar = false, // 임시 이름 (Lane QBARN2, Option N-2): default off
+  initialTranslatePosition = false, // 임시 이름 (Lane PERFXLATE): default off
 } = {}) {
   if (!doc || !viewport || !layer) return null;
   const parentHost = chromeLayerHost || doc.getElementById?.('egd-card-chrome-layer') || null;
@@ -614,6 +638,8 @@ export function createCardChromeOverlaysController({
   let enabled = false;
   let hideQuickbarAtZoomOne = initialHideQuickbarAtZoomOne === true; // 임시 이름 (Lane QBAR)
   let hideQuickbarWhenChromeBar = initialHideQuickbarWhenChromeBar === true; // 임시 이름 (Lane QBARN2)
+  let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): default off
+  let lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE): Phase 1 계산 레일 기하 재사용 캐시
   let destroyed = false;
   let rafId = 0;
   let frameCoordinator = null; // 임시 이름: Lane PERF single-rAF coordinator (EGDeskCardChromeLayer)
@@ -945,6 +971,20 @@ export function createCardChromeOverlaysController({
         if (geom) railGeometry = { ...geom, cardId: railCard.id };
       }
     }
+    if (translatePositionEnabled && railGeometry && railCard) {
+      lastRailGeometrySnapshot = {
+        card: railCard,
+        cardId: railCard.id,
+        geom: railGeometry,
+        cameraKey: `${camera.pan.x}|${camera.pan.y}|${camera.zoom}`,
+        layerTransform: String(layer.style?.transform || ''),
+        winW: win?.innerWidth || 0,
+        winH: win?.innerHeight || 0,
+        cardSig: readRailCardGeometrySignature(railCard),
+      };
+    } else if (!railGeometry) {
+      lastRailGeometrySnapshot = null;
+    }
 
     // 임시 이름 (Lane P1FE + PERF): Phase 1 READ 에서만 가림 구멍을 계산한다(공유 occluders/stackByCard 재사용, 미주입 시 생략).
     const occCompute = shared?.computeChromeOcclusion || occlusionHelpers?.computeChromeOcclusion || null;
@@ -1125,8 +1165,8 @@ export function createCardChromeOverlaysController({
         rings.set(card.id, rec);
       }
 
-      const leftPx = `${Math.round(screenRect.left * 10) / 10}px`;
-      const topPx = `${Math.round(screenRect.top * 10) / 10}px`;
+      const leftNum = Math.round(screenRect.left * 10) / 10;
+      const topNum = Math.round(screenRect.top * 10) / 10;
       const widthPx = `${Math.round(screenRect.width * 10) / 10}px`;
       const heightPx = `${Math.round(screenRect.height * 10) / 10}px`;
       const zStr = String(zIndex);
@@ -1147,8 +1187,18 @@ export function createCardChromeOverlaysController({
         rec.el.dataset.hasChromeBar = chromeBarAttr;
         rec.el.setAttribute('data-has-chrome-bar', chromeBarAttr);
       }
-      if (rec.cache.left !== leftPx) { rec.cache.left = leftPx; rec.el.style.left = leftPx; }
-      if (rec.cache.top !== topPx) { rec.cache.top = topPx; rec.el.style.top = topPx; }
+      if (translatePositionEnabled) {
+        const ringTransform = formatOverlayTranslate3d(leftNum, topNum);
+        if (rec.cache.left !== '0px') { rec.cache.left = '0px'; rec.el.style.left = '0px'; }
+        if (rec.cache.top !== '0px') { rec.cache.top = '0px'; rec.el.style.top = '0px'; }
+        if (rec.cache.transform !== ringTransform) { rec.cache.transform = ringTransform; rec.el.style.transform = ringTransform; }
+      } else {
+        const leftPx = `${leftNum}px`;
+        const topPx = `${topNum}px`;
+        if (rec.cache.transform) { rec.cache.transform = ''; rec.el.style.transform = ''; }
+        if (rec.cache.left !== leftPx) { rec.cache.left = leftPx; rec.el.style.left = leftPx; }
+        if (rec.cache.top !== topPx) { rec.cache.top = topPx; rec.el.style.top = topPx; }
+      }
       if (rec.cache.width !== widthPx) { rec.cache.width = widthPx; rec.el.style.width = widthPx; }
       if (rec.cache.height !== heightPx) { rec.cache.height = heightPx; rec.el.style.height = heightPx; }
       if (rec.cache.zIndex !== zStr) { rec.cache.zIndex = zStr; rec.el.style.zIndex = zStr; }
@@ -1226,8 +1276,6 @@ export function createCardChromeOverlaysController({
     }
 
     quickbarCardId = activeCard.id;
-    const qbLeft = `${quickbarPlacement.left}px`;
-    const qbTop = `${quickbarPlacement.top}px`;
     const qbZ = String(Math.max(activeZ + 4, 40060));
     if (quickbar.hidden) quickbar.hidden = false;
     if (quickbar.getAttribute?.('aria-hidden') !== 'false') quickbar.setAttribute('aria-hidden', 'false');
@@ -1241,8 +1289,18 @@ export function createCardChromeOverlaysController({
       quickbar.dataset.placement = quickbarPlacement.placement;
       quickbar.setAttribute('data-placement', quickbarPlacement.placement);
     }
-    if (quickbarCache.left !== qbLeft) { quickbarCache.left = qbLeft; quickbar.style.left = qbLeft; }
-    if (quickbarCache.top !== qbTop) { quickbarCache.top = qbTop; quickbar.style.top = qbTop; }
+    if (translatePositionEnabled) {
+      const qbTransform = formatOverlayTranslate3d(quickbarPlacement.left, quickbarPlacement.top);
+      if (quickbarCache.left !== '0px') { quickbarCache.left = '0px'; quickbar.style.left = '0px'; }
+      if (quickbarCache.top !== '0px') { quickbarCache.top = '0px'; quickbar.style.top = '0px'; }
+      if (quickbarCache.transform !== qbTransform) { quickbarCache.transform = qbTransform; quickbar.style.transform = qbTransform; }
+    } else {
+      const qbLeft = `${quickbarPlacement.left}px`;
+      const qbTop = `${quickbarPlacement.top}px`;
+      if (quickbarCache.transform) { quickbarCache.transform = ''; quickbar.style.transform = ''; }
+      if (quickbarCache.left !== qbLeft) { quickbarCache.left = qbLeft; quickbar.style.left = qbLeft; }
+      if (quickbarCache.top !== qbTop) { quickbarCache.top = qbTop; quickbar.style.top = qbTop; }
+    }
     if (quickbarCache.zIndex !== qbZ) { quickbarCache.zIndex = qbZ; quickbar.style.zIndex = qbZ; }
     if (occlusionEnabled) {
       const qbClip = quickbarOcclusion?.clipPath || '';
@@ -1338,6 +1396,7 @@ export function createCardChromeOverlaysController({
 
   const onResize = () => {
     dockRectCache = null;
+    lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
     clearQuickbarSizeCaches();
     scheduleSync();
   };
@@ -1351,6 +1410,7 @@ export function createCardChromeOverlaysController({
       cancelLocalRaf();
       disconnectLayerObserver();
       dockRectCache = null;
+      lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
       clearQuickbarSizeCaches();
       clearRings();
       clearCardObservers();
@@ -1376,6 +1436,7 @@ export function createCardChromeOverlaysController({
     destroyed = true;
     enabled = false;
     frameCoordinator = null;
+    lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
     cancelLocalRaf();
     disconnectLayerObserver();
     clearRings();
@@ -1403,6 +1464,16 @@ export function createCardChromeOverlaysController({
     return hideQuickbarWhenChromeBar;
   };
 
+  // 임시 이름 (Lane PERFXLATE): translate3d 위치 갱신 및 레일 기하 캐시 재사용 동적 전환(기본 꺼짐).
+  const setTranslatePositionEnabled = (next) => {
+    const target = next === true;
+    if (target === translatePositionEnabled) return translatePositionEnabled;
+    translatePositionEnabled = target;
+    if (!translatePositionEnabled) lastRailGeometrySnapshot = null;
+    if (enabled && !destroyed) scheduleSync();
+    return translatePositionEnabled;
+  };
+
   setEnabled(initialEnabled);
   // 임시 이름 (Lane P1F-d, R2-H2 / Lane LOFIX): starting off (capability or look off) changes nothing in setEnabled, so hide every overlay container here.
   if (!enabled) {
@@ -1423,6 +1494,8 @@ export function createCardChromeOverlaysController({
     setHideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
     isHideQuickbarWhenChromeBar: () => hideQuickbarWhenChromeBar, // 임시 이름 (Lane QBARN2)
     setHideQuickbarWhenChromeBar, // 임시 이름 (Lane QBARN2)
+    isTranslatePositionEnabled: () => translatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
+    setTranslatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
     setFrameCoordinator: (coordinator) => { // 임시 이름: Lane PERF single-rAF coordinator
       frameCoordinator = coordinator || null;
       if (frameCoordinator) cancelLocalRaf();
@@ -1433,7 +1506,37 @@ export function createCardChromeOverlaysController({
     getRailHost: () => (enabled && !destroyed ? railSlot : null),
     computeRailGeometry: (card) => {
       if (!enabled || destroyed || !card) return null;
-      return computeScrollRailScreenGeometry(card, readViewportRect(viewport, win), readCamera());
+      const cam = readCamera();
+      if (translatePositionEnabled && lastRailGeometrySnapshot) {
+        const snap = lastRailGeometrySnapshot;
+        const camKey = `${cam.pan.x}|${cam.pan.y}|${cam.zoom}`;
+        const layerTf = String(layer.style?.transform || '');
+        const curWinW = win?.innerWidth || 0;
+        const curWinH = win?.innerHeight || 0;
+        if (snap.card === card
+          && snap.cardId === card.id
+          && snap.cameraKey === camKey
+          && snap.layerTransform === layerTf
+          && snap.winW === curWinW
+          && snap.winH === curWinH
+          && snap.cardSig === readRailCardGeometrySignature(card)) {
+          return snap.geom;
+        }
+      }
+      const geom = computeScrollRailScreenGeometry(card, readViewportRect(viewport, win), cam);
+      if (translatePositionEnabled && geom) {
+        lastRailGeometrySnapshot = {
+          card,
+          cardId: card.id,
+          geom: { ...geom, cardId: card.id },
+          cameraKey: `${cam.pan.x}|${cam.pan.y}|${cam.zoom}`,
+          layerTransform: String(layer.style?.transform || ''),
+          winW: win?.innerWidth || 0,
+          winH: win?.innerHeight || 0,
+          cardSig: readRailCardGeometrySignature(card),
+        };
+      }
+      return geom;
     },
     getRingForCard: (cardId) => rings.get(cardId)?.el || null,
     getRingCount: () => rings.size,

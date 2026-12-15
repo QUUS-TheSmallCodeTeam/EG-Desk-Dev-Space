@@ -40657,4 +40657,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-TOPCLAMP-END */
 
+/* EGD-DESIGN-V9-PERFXLATE-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-PERFXLATE (Lane PERFXLATE, EGDESK_CARD_CHROME_TRANSLATE / data-egd-card-chrome-translate="1", default off).
+   Layer 2 화면 고정 스크롤 레일을 translate3d 로 이동할 때 transform 전환(150ms)에 의한 프레임 지연을 막는다. */
+:root.egd-design-virtual[data-egd-card-chrome-translate="1"]:not([data-egd-motion="reduce"]) #egd-card-chrome-rail-slot > #egd-card-scroll-rail.egd-card-scroll-rail[data-chrome-fixed="1"] {
+  transition-property: opacity, width, border-color, box-shadow;
+}
+/* EGD-DESIGN-V9-PERFXLATE-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
