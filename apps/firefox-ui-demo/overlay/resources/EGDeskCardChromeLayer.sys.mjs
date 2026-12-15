@@ -2025,36 +2025,39 @@ export function createCardChromeLayerController({
     }
   };
 
-  const endActivePointerOp = (commit = true) => {
+  const endActivePointerOp = (commit = true, { schedule = true } = {}) => {
     if (activeDrag) {
       const { card, moved } = activeDrag;
       activeDrag = null;
       dragRectSession = null; // 임시 이름 (Lane PERFCHROME): 끌기가 끝나면 다음 동기화는 전체 실측
       if (card) {
+        const connected = card.isConnected !== false;
         delete card._egdLayerChromeDragActive;
         try { card._egdOnChromeDragEnd?.(); } catch {}
-        if (commit && moved) {
+        if (commit && moved && connected) {
           try { markAgendaDirty?.('move-card', card); } catch {}
         }
       }
-      scheduleSync();
+      if (schedule) scheduleSync();
     }
     if (activeResize) {
       const { card, moved } = activeResize;
       activeResize = null;
       if (card) {
+        const connected = card.isConnected !== false;
         delete card._egdLayerChromeResizeActive;
-        if (commit && moved) {
+        if (commit && moved && connected) {
           try { markAgendaDirty?.('resize-card', card); } catch {}
           try { card._deskWindowShell?.notifyResize?.(); } catch {}
         }
       }
-      scheduleSync();
+      if (schedule) scheduleSync();
     }
   };
 
   const onWindowMouseMove = (ev) => {
     if (!activeDrag && !activeResize) return;
+    if (!Number.isFinite(ev?.clientX) || !Number.isFinite(ev?.clientY)) return;
     const zoom = Math.max(0.01, parseNum(readCamera().zoom, 1));
     if (activeDrag) {
       const { card } = activeDrag;
@@ -2109,6 +2112,7 @@ export function createCardChromeLayerController({
       card._egdCancelDrag = () => {
         if (activeDrag && activeDrag.card === card) {
           activeDrag = null;
+          dragRectSession = null;
           // Lane ESCIME: 취소된 드래그는 놓기 때 endActivePointerOp 가 표식을 지우지 못하므로 여기서 지운다(읽는 곳 없는 내부 표식).
           delete card._egdLayerChromeDragActive;
         }
@@ -2135,13 +2139,14 @@ export function createCardChromeLayerController({
       focusCard?.(card, { skipClearance: true });
       return;
     }
+    if (activeDrag || activeResize) endActivePointerOp(false, { schedule: false });
     focusCard?.(card, { skipClearance: true });
     const left = parseNum(card.offsetLeft, parseNum(card.style?.left, 0));
     const top = parseNum(card.offsetTop, parseNum(card.style?.top, 0));
     activeDrag = {
       card,
-      startX: ev.clientX,
-      startY: ev.clientY,
+      startX: parseNum(ev.clientX, 0),
+      startY: parseNum(ev.clientY, 0),
       left,
       top,
       moved: false,
@@ -2171,6 +2176,7 @@ export function createCardChromeLayerController({
     }
     if (card.classList?.contains?.('egd-card-fullscreen') || state?.cardFullscreen?.cardId === card.id) return;
     if (card.classList?.contains?.('egd-card-collapsed')) return;
+    if (activeDrag || activeResize) endActivePointerOp(false, { schedule: false });
     focusCard?.(card, { skipClearance: true });
     const style = typeof win?.getComputedStyle === 'function' ? win.getComputedStyle(card) : null;
     const { width, height } = measureResizeStartCssSize(card, style, { width: 320, height: 250 });
@@ -2182,8 +2188,8 @@ export function createCardChromeLayerController({
     activeResize = {
       card,
       edges,
-      startX: ev.clientX,
-      startY: ev.clientY,
+      startX: parseNum(ev.clientX, 0),
+      startY: parseNum(ev.clientY, 0),
       left,
       top,
       width,
@@ -2941,6 +2947,7 @@ export function createCardChromeLayerController({
     const layerId = layer.id || 'egd-canvas-layer';
     for (const card of directCards) {
       if (!isCardEligibleFast(card, { layerId, fullscreenCardId })) continue;
+      if (seen.has(card.id)) continue;
       seen.add(card.id);
       out.push(card);
     }
@@ -3274,6 +3281,9 @@ export function createCardChromeLayerController({
 
     // 임시 이름 (Lane PERFCHROME): 크롬 바 끌기 동안(플래그 켜짐) 같은 카메라·뷰포트·서명에서 이미 실측한 카드 사각형을 그대로 다시 쓴다.
     // 끄는 카드, 머리·속성이 바뀐 카드, 서명(인라인 위치·크기·class·시맨틱 단계)이 바뀐(같이 움직인) 카드만 다시 잰다. 끌기가 끝나면 표를 버리고 전체 실측으로 돌아간다.
+    if ((activeDrag && activeDrag.card?.isConnected === false) || (activeResize && activeResize.card?.isConnected === false)) {
+      endActivePointerOp(false, { schedule: false });
+    }
     let dragSession = null;
     if (partialSyncEnabled && activeDrag?.card) {
       if (!dragRectSession || dragRectSession.drag !== activeDrag) dragRectSession = { drag: activeDrag, rects: new Map() };

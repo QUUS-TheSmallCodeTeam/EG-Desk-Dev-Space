@@ -6,14 +6,35 @@
  * Gecko ChromeUtils.importESModule + Node.js ESM dual-compatible.
  */
 
+function safeStr(raw) {
+  if (typeof raw === 'string') return raw;
+  if (raw === null || raw === undefined) return '';
+  try { return String(raw); } catch { return ''; }
+}
+
+function stripSmuggledControlChars(text) {
+  return text
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/gi, '$1 ')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+}
+
 export const SENSITIVE_PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
 
 export const SENSITIVE_SECRET_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/gi;
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/gi;
+
+export const SENSITIVE_JWT_RE =
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
 
 export const SENSITIVE_BEARER_TOKEN_RE =
-  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi;
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+
+export const SENSITIVE_URL_CREDENTIALS_RE =
+  /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+
+export const SENSITIVE_URL_QUERY_SECRET_RE =
+  /([?&](?:code|token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|auth|key)=)[^&#\s"'<>]+/gi;
 
 export const SENSITIVE_KV_SECRET_RE =
   /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|key)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
@@ -33,7 +54,7 @@ function isLikelyBareSecretValue(rawVal) {
 }
 
 export const SENSITIVE_EMAIL_RE =
-  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g;
 
 export const SENSITIVE_KOREAN_RRN_RE =
   /\b\d{6}-[1-4]\d{6}\b/g;
@@ -45,7 +66,7 @@ export const SENSITIVE_CARD_NUMBER_RE =
   /\b(?:\d{4}[-\s]?){3}\d{4}\b/g;
 
 export const SENSITIVE_LOCAL_PATH_RE =
-  /(?:file:\/\/)?(?:\/Users\/|\/home\/|\/private\/var\/folders\/|[A-Za-z]:\\Users\\)[^\s"'`<>|),;]+/gi;
+  /(?:file:\/\/)?(?:\/Users\/|\/home\/|\/private\/var\/folders\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'`<>|),;]+/gi;
 
 const ABSOLUTE_OR_UNC_PATH_RE = /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i;
 const HOME_OR_TEMP_PATH_RE =
@@ -62,15 +83,20 @@ export function redactSensitiveText(raw, {
   includePii = true,
   preserveBearerPrefix = true,
 } = {}) {
-  let text = String(raw || '');
+  let text = safeStr(raw);
   if (!text) return '';
+  // Defeat control-char / NUL-byte smuggling before secret/PEM/credential regexes run.
+  text = stripSmuggledControlChars(text);
   if (includePrivateKeys) {
     text = text.replace(SENSITIVE_PRIVATE_KEY_RE, placeholder);
   }
   text = text
-    .replace(SENSITIVE_SECRET_TOKEN_RE, placeholder)
-    .replace(SENSITIVE_BEARER_TOKEN_RE, preserveBearerPrefix ? `Bearer ${placeholder}` : placeholder);
+    .replace(SENSITIVE_URL_CREDENTIALS_RE, `$1${placeholder}@`)
+    .replace(SENSITIVE_BEARER_TOKEN_RE, preserveBearerPrefix ? `$1 ${placeholder}` : placeholder)
+    .replace(SENSITIVE_JWT_RE, placeholder)
+    .replace(SENSITIVE_SECRET_TOKEN_RE, placeholder);
   if (includeKeyValues) {
+    text = text.replace(SENSITIVE_URL_QUERY_SECRET_RE, `$1${placeholder}`);
     if (strictBareKeyValues) {
       text = text
         .replace(SENSITIVE_EXPLICIT_KV_SECRET_RE, `$1$2${placeholder}`)
@@ -95,14 +121,15 @@ export function redactSensitiveText(raw, {
  * Redacts local host filesystem paths inside arbitrary text snippets.
  */
 export function redactLocalPathsInSnippet(raw, replacement = '[경로 숨김]') {
-  return String(raw || '').replace(SENSITIVE_LOCAL_PATH_RE, replacement);
+  return stripSmuggledControlChars(safeStr(raw))
+    .replace(SENSITIVE_LOCAL_PATH_RE, replacement);
 }
 
 /**
  * Clips a single-line string with a trailing ellipsis when exceeding maxLen.
  */
 export function clipSingleLineText(raw, maxLen = 220) {
-  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  const clean = safeStr(raw).replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   return clean.length > maxLen
     ? `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
@@ -131,12 +158,13 @@ export function sanitizeChatDropText(raw, maxLen = 220) {
  * strips userinfo, query, and hash, and runs chat-drop text redaction.
  */
 export function sanitizeChatDropUrl(rawUrl, maxLen = 180) {
-  const trimmed = String(rawUrl || '').trim();
+  const trimmed = safeStr(rawUrl).replace(/[\u0000-\u001F\u007F]/g, '').trim();
   if (!trimmed || trimmed === 'about:blank') return '';
+  if (/^(?:(?:view-source|blob|jar):)*(?:javascript|data|vbscript):/i.test(trimmed)) return '';
   let cleaned = '';
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'data:' || parsed.protocol === 'javascript:') return '';
+    if (parsed.protocol === 'data:' || parsed.protocol === 'javascript:' || parsed.protocol === 'vbscript:') return '';
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
@@ -170,7 +198,7 @@ export function extractSafeFileBaseName(raw, {
   collapseAllSlashes = false,
   stripTraversal = true,
 } = {}) {
-  const value = String(raw || '').replace(/\s+/g, ' ').trim();
+  const value = safeStr(raw).replace(/\s+/g, ' ').trim();
   if (!value) return '';
   if (
     ABSOLUTE_OR_UNC_PATH_RE.test(value)
