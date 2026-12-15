@@ -507,6 +507,96 @@
     }
     return chromeBarWheelCached;
   }
+  // WHEELDEV-FLAG-BEGIN (임시 이름: 레인 WHEELDEV 표식). 입력 종류로 데스크 휠 가르기, 기본 꺼짐.
+  // env EGDESK_WHEEL_BY_INPUT(브리지 능력 wheelByInput) 또는 pref egdesk.wheelByInput 이 'on' 일 때만 켜짐(둘 다 임시 이름).
+  // 켬일 때 데스크(카드 전체화면·사이드 독 밖)에서: Ctrl/⌘ 휠 = 지금 경로 그대로, 정밀(PIXEL) 휠 = 어디서나 캔버스 이동,
+  // 줄(LINE)·쪽(PAGE) 휠 = 요소 스크롤만(decideWheelByInput). 꺼짐 = 지금 동작 그대로(아래 함수들은 켬일 때만 무언가를 바꾼다).
+  const WHEEL_BY_INPUT_PREF = 'egdesk.wheelByInput'; // 임시 이름
+  let wheelByInputCapEnabled = false; // 임시 이름: EGDESK_WHEEL_BY_INPUT (default off), 브리지 능력에서 채움
+  let wheelByInputCacheAt = -Infinity; // 임시 이름
+  let wheelByInputPrefCached = false; // 임시 이름
+  function wheelByInputOn() { // 임시 이름
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - wheelByInputCacheAt > 1500) {
+      wheelByInputCacheAt = now;
+      try {
+        let prefVal = typeof readSurfacePref === 'function' ? readSurfacePref(WHEEL_BY_INPUT_PREF) : '';
+        if (prefVal && typeof prefVal === 'object' && prefVal.unreadable) {
+          // about:config 에 JSON 이 아닌 평문 on 으로 넣어도 받는다.
+          prefVal = typeof servicesRef === 'function' ? servicesRef()?.prefs?.getStringPref?.(WHEEL_BY_INPUT_PREF, '') : '';
+        }
+        wheelByInputPrefCached = typeof prefVal === 'string' && prefVal.trim().toLowerCase() === 'on';
+      } catch {
+        wheelByInputPrefCached = false;
+      }
+    }
+    return wheelByInputCapEnabled === true || wheelByInputPrefCached === true;
+  }
+  // 가장 이른 window 캡처 리스너(이 파일이 처음 평가될 때 붙음): 켬일 때 같은 휠 이벤트의 deltaMode 를 다른 리스너보다 먼저 읽어 둔다.
+  // Firefox 는 dom.event.wheel-deltaMode-lines.disabled 때문에 웹 호출자가 deltaX/deltaY 를 먼저 읽으면 LINE 을 PIXEL 로 보고할 수 있다.
+  // 모든 라우터는 wheelInputModeOf() 로 이 값을 쓴다(실측: 크롬 문서·액터는 시스템 호출자라 순서와 무관하게 진짜 값, 보고 참고).
+  const wheelByInputModes = new WeakMap(); // 임시 이름
+  function recordWheelInputMode(ev) { // 임시 이름
+    if (!ev || typeof ev !== 'object' || wheelByInputModes.has(ev) || !wheelByInputOn()) return;
+    let mode = 0;
+    try { mode = Number(ev.deltaMode) || 0; } catch {}
+    wheelByInputModes.set(ev, mode);
+  }
+  function wheelInputModeOf(ev) { // 임시 이름
+    if (ev && typeof ev === 'object') {
+      if (wheelByInputModes.has(ev)) return wheelByInputModes.get(ev);
+      const source = ev.wheelByInputSource; // 터미널 프레임 경로가 만드는 대신 객체는 원래 이벤트를 가리킨다
+      if (source && typeof source === 'object' && wheelByInputModes.has(source)) return wheelByInputModes.get(source);
+    }
+    try { return Number(ev?.deltaMode) || 0; } catch { return 0; }
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+      window.addEventListener('wheel', recordWheelInputMode, { capture: true, passive: true });
+    }
+  } catch {}
+  let wheelByInputModule = null; // 임시 이름
+  function wheelByInputMod() { // 임시 이름: 요소 스크롤 대상 고르기·스크롤 적용 모듈(켬일 때만 읽음)
+    if (wheelByInputModule) return wheelByInputModule;
+    try { wheelByInputModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskWheelByInput.sys.mjs'); } catch { wheelByInputModule = null; }
+    return wheelByInputModule;
+  }
+  // 켬 여부를 카드 스크롤 액터(모든 프레임)에 알리고 Browser 카드 잠금을 다시 맞춘다. 꺼짐에서 시작하면 아무것도 보내지 않는다.
+  let wheelByInputPublished = false; // 임시 이름
+  function syncWheelByInputToPages() { // 임시 이름
+    const on = wheelByInputOn();
+    const was = wheelByInputPublished === true;
+    wheelByInputPublished = on;
+    if (on === was) return;
+    try { ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollFrames.sys.mjs').publishWheelLinePass?.(on); } catch {}
+    try { syncAllBrowserCardWheelLocks(); } catch {}
+  }
+  let wheelByInputPrefObserver = null; // 임시 이름
+  function installWheelByInputPrefObserver() { // 임시 이름
+    wheelByInputCacheAt = -Infinity;
+    syncWheelByInputToPages();
+    if (wheelByInputPrefObserver) return;
+    try {
+      const prefs = typeof servicesRef === 'function' ? servicesRef()?.prefs : globalThis.Services?.prefs;
+      if (typeof prefs?.addObserver !== 'function') return;
+      const obs = {
+        observe(_subject, topic, name) {
+          if (topic !== 'nsPref:changed' || name !== WHEEL_BY_INPUT_PREF) return;
+          wheelByInputCacheAt = -Infinity;
+          syncWheelByInputToPages();
+        },
+      };
+      prefs.addObserver(WHEEL_BY_INPUT_PREF, obs);
+      wheelByInputPrefObserver = obs;
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('unload', () => {
+          try { prefs.removeObserver?.(WHEEL_BY_INPUT_PREF, obs); } catch {}
+          if (wheelByInputPrefObserver === obs) wheelByInputPrefObserver = null;
+        }, { once: true });
+      }
+    } catch {}
+  }
+  // WHEELDEV-FLAG-END
   // D2 휠 매트릭스 (임시 이름: fullscreenPaneTakesWheel): 카드 전체화면(Focus 포함)에서는 일반 휠이 무대를 끌지 않는다. 휠이 놓인 창은 활성이
   // 아니어도(Focus 2분할의 반대쪽 창, 머리줄) 스스로 스크롤하게 둔다. 에이전트가 잠근 카드와 통일 휠 off 는 이전 동작(무대 팬).
   // Lane SIDEDOCKWHEEL: 임시 플래그 egdesk.sideDockWheel 이 켜진 경우 사이드 독 카드도 같은 규칙을 따른다(기본 꺼짐).
@@ -635,8 +725,24 @@
     if (!actor) return null;
     try { return await actor.sendQuery('EGDeskCardScroll:Scroll', payload || {}); } catch { return null; }
   }
+  // 임시 이름 (레인 WHEELDEV): 켬(egdesk.wheelByInput / EGDESK_WHEEL_BY_INPUT)이고 통일 휠이 꺼져 있을 때만 쓰는 같은 잠금 경로.
+  // 켬일 때 데스크의 정밀(PIXEL) 휠은 통일 휠 설정과 무관하게 캔버스를 옮기므로 데스크 Browser 카드 페이지는 잠근다(줄 휠은 액터가 통과시킴).
+  // 집중 보기·사이드 독은 지금처럼 풀린다. 끝일 때는 불리지 않는다.
+  function syncBrowserCardWheelLockByInput(card) { // 임시 이름
+    const lockedByInput = !isCardInFocusOrSideDock(card);
+    const browser = card.querySelector?.('browser');
+    if (browser && ensureCardScrollActor()) {
+      try {
+        if (ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollFrames.sys.mjs').setBrowserWheelLock(browser, lockedByInput)?.ok) return;
+      } catch {}
+    }
+    const actor = getCardScrollActor(card);
+    if (!actor) return;
+    try { actor.sendAsyncMessage('EGDeskCardScroll:SetWheelLock', { locked: lockedByInput }); } catch {}
+  }
   function syncBrowserCardWheelLock(card) {
     if (!card?.isConnected || !card.classList?.contains?.('egd-browser-card')) return;
+    if (typeof wheelByInputOn === 'function' && typeof syncBrowserCardWheelLockByInput === 'function' && wheelByInputOn() && !deskCanvasWheelUnifiedOn()) { syncBrowserCardWheelLockByInput(card); return; } // 임시 이름 (레인 WHEELDEV)
     const locked = deskCanvasWheelUnifiedOn() && !isCardInFocusOrSideDock(card);
     // One state for the whole card page: the top document and every iframe in it
     // (same-process or out-of-process) lock or release together, Focus and Side Dock release all.
@@ -44437,6 +44543,8 @@
       scrollRailCameraDeferCapEnabled = typeof chromeBarWheelRailModule?.isScrollRailCameraDeferCapEnabled === 'function'
         ? chromeBarWheelRailModule.isScrollRailCameraDeferCapEnabled(bridgeState)
         : bridgeState.capabilities.scrollRailCameraDefer === true; // 임시 이름 (Lane PERFRAIL)
+      wheelByInputCapEnabled = bridgeState.capabilities.wheelByInput === true; // 임시 이름 (레인 WHEELDEV): EGDESK_WHEEL_BY_INPUT (default off)
+      try { syncWheelByInputToPages(); } catch {} // 임시 이름 (레인 WHEELDEV): 켬 여부가 바뀌었을 때만 페이지 액터·잠금을 다시 맞춤
       cardChromeLookOffCapEnabled = typeof cardChromeLayerModule?.isCardChromeLookOffCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeLookOffCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME)
@@ -55481,6 +55589,7 @@
       return true;
     };
     const routeWheelToCanvas = (ev) => {
+      if (state.wheelByInputPassed?.(ev)) return; // 임시 이름 (레인 WHEELDEV, 켬일 때만): 줄 휠을 페이지 스스로 스크롤하라고 넘긴 이벤트는 캔버스로 돌리지 않는다
       if (ev.ctrlKey || ev.metaKey) return;
       if (typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(card)) { // D2 휠 매트릭스: 전체화면 창은 활성 여부와 무관하게 스스로 스크롤 (잠긴 카드는 아래 L54 그대로)
         // 임시 이름 (Lane SIDEDOCKWHEEL): 비활성 Browser 카드 위에는 클릭 가로채기 방패(.egd-card-body-capture)가 덮여 있어
@@ -57959,7 +58068,68 @@
       if (at - wheelGuardReadAt > 2000) { wheelGuardReadAt = at; try { wheelGuardIsOn = readSurfacePref('egdesk.wheelScrollGuard') === 'on'; } catch { wheelGuardIsOn = false; } }
       return wheelGuardIsOn;
     };
+    // WHEELDEV-ROUTER-BEGIN (임시 이름: 레인 WHEELDEV 표식). 켬(wheelByInputOn)일 때만 routeCanvasWheel 맨 앞에서 부르는 한 단계(따로 붙는 라우터 아님).
+    // 돌려주는 값: 'consume' = 여기서 처리(호출자가 기본 동작을 막음), 'pass' = 기본 동작(페이지·터미널이 스스로 스크롤)에 맡김,
+    // null = 이 규칙의 대상 아님(Ctrl/⌘ 휠, 카드 전체화면 = 집중 보기·최대화·두 칸, 사이드 독, HUD 패널, 캔버스 밖) → 아래 현행 규칙 그대로.
+    const wheelByInputPassed = new WeakSet(); // 임시 이름
+    state.wheelByInputPassed = (ev) => !!ev && typeof ev === 'object' && wheelByInputPassed.has(ev); // Browser 카드 리스너가 캔버스로 돌리지 않게
+    let wheelByInputRailModule = null; // 임시 이름
+    let wheelByInputBrowserQueue = null; // 임시 이름
+    const decideWheelByInput = (ev) => { // 임시 이름
+      if (!ev || ev.ctrlKey || ev.metaKey) return null; // 1. Ctrl/⌘(핀치 포함) = 지금 줌·팬 경로 그대로
+      if (state.cardFullscreen?.cardId) return null; // 5. 집중 보기·최대화·두 칸 = 지금 그대로
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target || typeof target.closest !== 'function' || !target.closest('#egd-canvas-viewport')) return null;
+      if (target.closest('.egd-side-dock-stack-item') || shouldAllowHudScroll(target)) return null; // 사이드 독 스택·HUD 패널 = 지금 그대로
+      const layerModule = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null;
+      const cardOf = (node) => node?.closest?.('.egd-canvas-card') || layerModule?.resolveCardFromChromeTarget?.(node, document)?.card || null;
+      const hoveredCard = cardOf(target);
+      if (hoveredCard && typeof isCardInFocusOrSideDock === 'function' && isCardInFocusOrSideDock(hoveredCard)) return null; // 사이드 독 카드 = 지금 그대로
+      const mode = typeof wheelInputModeOf === 'function' ? wheelInputModeOf(ev) : (Number(ev.deltaMode) || 0);
+      if (mode !== 1 && mode !== 2) {
+        // 2. 정밀(PIXEL) 휠: 데스크 어디서나 캔버스 이동(빈 캔버스·카드 본문·크롬 바·레일·Browser/Terminal 카드). 페이지 잠금은 그대로.
+        wheelSession.owner = 'canvas';
+        wheelSession.entityId = null;
+        wheelSession.lastTs = performance.now();
+        panCanvasByWheel(ev);
+        return 'consume';
+      }
+      // 3. 줄(LINE)·쪽(PAGE) 휠: 요소 스크롤만, 캔버스는 안 움직인다. 고를 것이 없으면 아무것도 안 함.
+      const Mod = typeof wheelByInputMod === 'function' ? wheelByInputMod() : null;
+      if (typeof Mod?.pickWheelScrollTarget !== 'function') return 'consume';
+      const { axis, raw } = Mod.wheelScrollAxis(ev);
+      if (!raw) return 'consume';
+      if (!wheelByInputRailModule) {
+        try { wheelByInputRailModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollRail.sys.mjs'); } catch {}
+      }
+      const active = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+      const pick = Mod.pickWheelScrollTarget({ target, axis, sign: raw > 0 ? 1 : -1, activeCard: active && active.isConnected !== false ? active : null }, {
+        cardOf,
+        isTerminalFrame: (node, card) => !!node && (card?._termBrowser === node || (node.localName === 'iframe' && !!card?.contains?.(node))),
+        getComputedStyle: typeof window !== 'undefined' && typeof window?.getComputedStyle === 'function' ? window.getComputedStyle.bind(window) : null,
+        findPrimaryScrollableElement: wheelByInputRailModule?.findPrimaryScrollableElement || null,
+        terminalScroller: (card) => { try { return card?._termBrowser?.contentDocument?.querySelector?.('.xterm-viewport') || null; } catch { return null; } },
+      });
+      if (pick.kind === 'browser-native') { wheelByInputPassed.add(ev); return 'pass'; } // 3a. 페이지가 스스로(액터가 줄 휠을 막지 않음)
+      if (pick.kind === 'terminal-native') return 'pass'; // 3a. xterm 이 스스로
+      if (pick.kind === 'browser-actor') { // 3a/3b. 레일과 같은 액터 경로(EGDeskCardScroll:Scroll), 세로만
+        if (!wheelByInputBrowserQueue && typeof Mod.createBrowserScrollQueue === 'function') {
+          wheelByInputBrowserQueue = Mod.createBrowserScrollQueue((card, payload) => (typeof driveBrowserCardScroll === 'function' ? driveBrowserCardScroll(card, payload) : null));
+        }
+        wheelByInputBrowserQueue?.add(pick.card, Math.round(Mod.wheelDeltaPixels(raw, mode, 0) * Mod.BROWSER_SCROLL_SCALE));
+        return 'consume';
+      }
+      if (pick.kind === 'element') Mod.applyElementScroll(pick.node, axis, Mod.wheelDeltaPixels(raw, mode, Mod.visibleSize(pick.node, axis))); // 3a/3b/3c
+      return 'consume';
+    };
+    // WHEELDEV-ROUTER-END
     const routeCanvasWheel = (ev) => {
+      // WHEELDEV (임시 이름): 켬일 때만 입력 종류 규칙이 먼저 본다. 꺼짐 = 아래 현행 규칙 그대로.
+      if (typeof wheelByInputOn === 'function' && typeof decideWheelByInput === 'function' && wheelByInputOn()) {
+        const byInput = decideWheelByInput(ev);
+        if (byInput === 'consume') return true;
+        if (byInput === 'pass') return false;
+      }
       if (ev.target instanceof Element && ev.target.closest('.egd-ontology-stage')) {
         const ontoCard = ev.target.closest('.egd-ontology-card');
         if (typeof deskCanvasWheelUnifiedOn !== 'function' || !deskCanvasWheelUnifiedOn()
@@ -58077,7 +58247,7 @@
       const consumed = routeCanvasWheel({
         target: terminalFrame, clientX, clientY,
         deltaX: ev.deltaX, deltaY: ev.deltaY, deltaMode: ev.deltaMode,
-        ctrlKey: ev.ctrlKey, metaKey: ev.metaKey,
+        ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, shiftKey: ev.shiftKey, wheelByInputSource: ev, // shiftKey·wheelByInputSource: 임시 이름 (레인 WHEELDEV, 켬일 때만 읽음)
       });
       terminalFrameWheelResults.set(ev, consumed);
       return consumed;
@@ -64464,6 +64634,7 @@
       installCanvasPanZoom(canvasViewport, canvasLayer);
       installDeskWheelUnifiedPrefObserver();
       installSideDockWheelPrefObserver();
+      if (typeof installWheelByInputPrefObserver === 'function') installWheelByInputPrefObserver(); // 임시 이름 (레인 WHEELDEV, 기본 꺼짐)
       installCardDragSnapAndEdgePan(canvasViewport, canvasLayer);
       installEntityFrames(canvasLayer);
       installCanvasConnectors(canvasLayer);

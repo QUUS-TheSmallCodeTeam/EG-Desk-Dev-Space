@@ -2202,6 +2202,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_CARD_CHROME_PARTIAL_SYNC === 'on' ? { cardChromePartialSync: true } : {}),
         // Lane P7CHROME-C (임시 이름: EGDESK_CARD_EDGE_SCREEN_PX, default off): with the virtual look on, the canvas card bottom corner radius (and the talk pulse factor) keeps its 100% screen size at every camera zoom; card edge and shadows stay as they are (paint only, screen only).
         ...(process.env.EGDESK_CARD_EDGE_SCREEN_PX === 'on' ? { cardEdgeScreenPx: true } : {}),
+        // Lane WHEELDEV (임시 이름: EGDESK_WHEEL_BY_INPUT, default off): on the Desk a precise (pixel) wheel pans the canvas everywhere and a line/page wheel (ordinary mouse) scrolls only the element under the pointer or the active card; Ctrl/Cmd wheel, Focus/Maximize/2-split and Side-Dock keep today's rules (screen only).
+        ...(process.env.EGDESK_WHEEL_BY_INPUT === 'on' ? { wheelByInput: true } : {}),
         // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on; opt out with =off/0/false/no/disabled): Focus View and Maximize frame the card by camera zoom and pan (Lane P2); off returns to the 1x crisp focus stage of before P2 (screen only).
         ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
