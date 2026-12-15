@@ -1,17 +1,28 @@
 import { spawn } from 'node:child_process'
+import path from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 
-const rootDir = '/Users/minsoocha/Projects/EG-Desk-Dev-Space'
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const rendererUrl = 'http://127.0.0.1:5173'
 const npxCommand = process.platform === 'win32' ? 'npx.cmd' : 'npx'
 const electronCommand = process.platform === 'win32' ? 'electron.cmd' : 'electron'
-const electronEntry = `${rootDir}/dist-electron/main/index.js`
+const electronEntry = path.join(rootDir, 'dist-electron', 'main', 'index.js')
 const shouldLaunchElectron = !process.argv.includes('--no-electron')
 
 let viteReady = false
 let electronBuildReady = false
 let shuttingDown = false
 let electronProcess = null
+
+function safeKill(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    // Ignore ESRCH when the child exited concurrently.
+  }
+}
 
 function pipeLogs(child, prefix) {
   child.stdout?.on('data', (chunk) => {
@@ -26,11 +37,11 @@ function launchElectron() {
   if (!shouldLaunchElectron) return
   if (!viteReady || !electronBuildReady || shuttingDown) return
 
-  if (electronProcess) {
-    electronProcess.kill('SIGTERM')
-  }
+  const previous = electronProcess
+  electronProcess = null
+  safeKill(previous)
 
-  electronProcess = spawn(npxCommand, [electronCommand, electronEntry], {
+  const child = spawn(npxCommand, [electronCommand, electronEntry], {
     cwd: rootDir,
     env: {
       ...process.env,
@@ -38,10 +49,20 @@ function launchElectron() {
     },
     stdio: ['inherit', 'pipe', 'pipe']
   })
-  pipeLogs(electronProcess, 'electron')
+  electronProcess = child
+  pipeLogs(child, 'electron')
 
-  electronProcess.on('exit', (code, signal) => {
+  child.on('error', (error) => {
+    if (electronProcess === child) electronProcess = null
     if (!shuttingDown) {
+      process.stderr.write(`[electron] spawn error: ${error.message}\n`)
+    }
+  })
+
+  child.on('exit', (code, signal) => {
+    const isCurrent = electronProcess === child
+    if (isCurrent) electronProcess = null
+    if (isCurrent && !shuttingDown) {
       process.stderr.write(
         `[electron] exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'null'})\n`
       )
@@ -60,7 +81,7 @@ const viteProcess = spawn(
 )
 pipeLogs(viteProcess, 'vite')
 
-viteProcess.stdout.on('data', (chunk) => {
+viteProcess.stdout?.on('data', (chunk) => {
   const text = chunk.toString()
   if (!viteReady && (text.includes('Local:') || text.includes('ready in'))) {
     viteReady = true
@@ -79,7 +100,7 @@ const tscProcess = spawn(
 )
 pipeLogs(tscProcess, 'tsc')
 
-tscProcess.stdout.on('data', (chunk) => {
+tscProcess.stdout?.on('data', (chunk) => {
   const text = chunk.toString()
   if (!text.includes('Found 0 errors. Watching for file changes.')) return
   electronBuildReady = true
@@ -89,11 +110,26 @@ tscProcess.stdout.on('data', (chunk) => {
 function shutdown(exitCode = 0) {
   if (shuttingDown) return
   shuttingDown = true
-  electronProcess?.kill('SIGTERM')
-  viteProcess.kill('SIGTERM')
-  tscProcess.kill('SIGTERM')
+  safeKill(electronProcess)
+  electronProcess = null
+  safeKill(viteProcess)
+  safeKill(tscProcess)
   process.exit(exitCode)
 }
+
+viteProcess.on('error', (error) => {
+  if (!shuttingDown) {
+    process.stderr.write(`[vite] spawn error: ${error.message}\n`)
+    shutdown(1)
+  }
+})
+
+tscProcess.on('error', (error) => {
+  if (!shuttingDown) {
+    process.stderr.write(`[tsc] spawn error: ${error.message}\n`)
+    shutdown(1)
+  }
+})
 
 viteProcess.on('exit', (code) => {
   if (!shuttingDown) shutdown(code ?? 1)

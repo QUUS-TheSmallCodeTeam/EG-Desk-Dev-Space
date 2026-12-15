@@ -18,12 +18,17 @@ def short(sha):
 def when(ms):
     if not ms:
         return 'never'
-    return time.strftime('%Y-%m-%d %H:%M', time.localtime(ms / 1000.0))
+    try:
+        return time.strftime('%Y-%m-%d %H:%M', time.localtime(ms / 1000.0))
+    except (OverflowError, OSError, ValueError, TypeError):
+        return 'unknown'
 
 
 def note_line(note, text_chars=NOTE_TEXT_CHARS):
     text = ' '.join(note['text'].split())
-    if len(text) > text_chars:
+    if text_chars <= 0:
+        text = ''
+    elif len(text) > text_chars:
         text = text[:text_chars - 1] + '…'
     flags = note['kind'] + ', ' + note['time_state'] + (', stale' if note['stale'] else '')
     return '- %s [%s] %s: %s' % (note['path'] or '(repository)', flags, note['id'], text)
@@ -130,6 +135,10 @@ def search_view(results, query):
 
 
 def clip(text, limit):
+    if limit <= 0:
+        return ''
     if len(text) <= limit:
         return text
+    if limit <= 40:
+        return text[:limit]
     return text[:limit - 40].rstrip() + '\n… (cut; map_node or map_search show the rest)'

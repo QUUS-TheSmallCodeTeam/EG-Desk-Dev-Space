@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const realRoot = fs.realpathSync(root);
+const MAX_LINK_TARGET_BYTES = 16 * 1024 * 1024;
 const documentPath = path.join(
   root,
   "docs/references/design-synthesis/egdesk-capability-scenario-connected-agent-work.md",
@@ -51,22 +53,67 @@ function anchors(value) {
   return result;
 }
 
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function resolveContainedTarget(targetPath) {
+  let canonical;
+  try {
+    canonical = fs.realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+  const rootPrefix = realRoot === path.sep ? path.sep : `${realRoot}${path.sep}`;
+  if (canonical !== realRoot && !canonical.startsWith(rootPrefix)) {
+    return null;
+  }
+  return canonical;
+}
+
 function validateLinks(file, value) {
+  const anchorCache = new Map();
   for (const match of value.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
     const target = match[1].trim();
     if (!target || /^(https?:|mailto:|app:)/.test(target)) continue;
-    const [rawPath, fragment] = target.split("#", 2);
-    const resolved = rawPath
-      ? path.resolve(path.dirname(file), decodeURIComponent(rawPath))
+    const hashIndex = target.indexOf("#");
+    const rawPath = hashIndex < 0 ? target : target.slice(0, hashIndex);
+    const rawFragment = hashIndex < 0 ? "" : target.slice(hashIndex + 1);
+    const decodedPath = rawPath ? safeDecodeURIComponent(rawPath) : "";
+    const decodedFragment = rawFragment ? safeDecodeURIComponent(rawFragment) : "";
+    if (decodedPath === null || decodedFragment === null) {
+      failures.push(`malformed URI in link: ${target}`);
+      continue;
+    }
+    const resolved = decodedPath
+      ? path.resolve(path.dirname(file), decodedPath)
       : file;
     if (!fs.existsSync(resolved)) {
       failures.push(`unresolved link: ${target}`);
       continue;
     }
-    if (fragment && fs.statSync(resolved).isFile()) {
-      const targetText = fs.readFileSync(resolved, "utf8");
-      if (!anchors(targetText).has(decodeURIComponent(fragment).toLowerCase())) {
-        failures.push(`unresolved fragment: ${target}`);
+    const canonical = resolveContainedTarget(resolved);
+    if (!canonical) {
+      failures.push(`link escapes repository root: ${target}`);
+      continue;
+    }
+    if (decodedFragment) {
+      const stat = fs.statSync(canonical);
+      if (stat.isFile()) {
+        if (stat.size > MAX_LINK_TARGET_BYTES) {
+          failures.push(`link target exceeds size limit: ${target}`);
+          continue;
+        }
+        if (!anchorCache.has(canonical)) {
+          anchorCache.set(canonical, anchors(fs.readFileSync(canonical, "utf8")));
+        }
+        if (!anchorCache.get(canonical).has(decodedFragment.toLowerCase())) {
+          failures.push(`unresolved fragment: ${target}`);
+        }
       }
     }
   }

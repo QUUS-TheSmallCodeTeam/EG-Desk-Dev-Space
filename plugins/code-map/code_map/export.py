@@ -26,7 +26,12 @@ def import_notes(store, text):
         except ValueError:
             counts['errors'].append('line %d: not JSON' % number)
             continue
-        if not isinstance(row, dict) or 'code_map_notes' in row:
+        if not isinstance(row, dict):
+            counts['errors'].append('line %d: expected JSON object' % number)
+            continue
+        if 'code_map_notes' in row and 'id' not in row:
+            if row.get('code_map_notes') != HEADER['code_map_notes']:
+                counts['errors'].append('line %d: unsupported code_map_notes version %s' % (number, row.get('code_map_notes')))
             continue
         try:
             counts[store.upsert_note(row)] += 1

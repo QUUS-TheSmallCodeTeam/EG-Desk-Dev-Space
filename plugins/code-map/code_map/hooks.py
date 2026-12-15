@@ -14,6 +14,7 @@ Only that opt-in Stop check ever holds the agent back. Any error prints nothing,
 import json
 import os
 import re
+import stat
 import traceback
 
 from . import scan as scan_mod
@@ -24,6 +25,7 @@ EDIT_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch')
 PATCH_PATH = re.compile(r'^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$', re.M)
 CONTEXT_CHARS = 4000
 MAX_PATHS = 6
+MAX_HOOK_STDIN_BYTES = 4 * 1024 * 1024
 
 
 def patch_paths(command):
@@ -42,11 +44,18 @@ def target_paths(payload, root):
             raw += patch_paths(data['command'])
     elif tool == 'apply_patch' and isinstance(data, str):
         raw += patch_paths(data)
-    base = payload.get('cwd') or root
+    real_root = os.path.realpath(root)
+    raw_cwd = payload.get('cwd')
+    base = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and '\0' not in raw_cwd else real_root
     out = []
     for item in raw:
-        full = os.path.realpath(item if os.path.isabs(item) else os.path.join(base, item))
-        rel = os.path.relpath(full, root).replace(os.sep, '/')
+        if not isinstance(item, str) or not item or '\0' in item:
+            continue
+        try:
+            full = os.path.realpath(item if os.path.isabs(item) else os.path.join(base, item))
+            rel = os.path.relpath(full, real_root).replace(os.sep, '/')
+        except (OSError, ValueError):
+            continue
         if rel == '.' or rel.startswith('../') or rel == '..':
             continue
         if rel not in out:
@@ -79,8 +88,10 @@ def handle(event, payload):
     """Returns the JSON text to print, or None to print nothing."""
     if not isinstance(payload, dict):
         return None
+    raw_cwd = payload.get('cwd')
+    cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and '\0' not in raw_cwd else os.getcwd()
     try:
-        info = scan_mod.repo_info(payload.get('cwd') or os.getcwd())
+        info = scan_mod.repo_info(cwd)
     except scan_mod.GitError:
         return None
     path = scan_mod.db_path(info)
@@ -89,6 +100,8 @@ def handle(event, payload):
     store = store_mod.open_store(path)
     try:
         root = info['root']
+        raw_session = payload.get('session_id')
+        session = raw_session if isinstance(raw_session, str) else None
         if event == 'SessionStart':
             result = scan_mod.scan(store, root)
             store.prune_events()
@@ -119,13 +132,13 @@ def handle(event, payload):
                         head = 'code-map notes on %s%s' % (rel, new)
                         if touched:
                             near = set(touched)
-                            for path in touched:
-                                near.update(a for a in store_mod.ancestors(path) if '#' in a)
+                            for touched_path in touched:
+                                near.update(a for a in store_mod.ancestors(touched_path) if '#' in a)
                             notes = sorted(notes, key=lambda n: 0 if n['path'] in near else 1 if '#' not in n['path'] and n['path'] == rel else 2 if '#' in n['path'] else 3)
                             head += ' (this edit touches %s; notes on it come first)' % ', '.join(t.split('#', 1)[1] for t in touched)
                         parts.append(views.notes_block(head + ':', notes))
                 else:
-                    result = scan_mod.refresh_file(store, root, rel, session=payload.get('session_id'))
+                    result = scan_mod.refresh_file(store, root, rel, session=session)
                     ids = result['ids']
                     if ids:
                         what = ', '.join(c.split('#', 1)[1] for c in result['changed'][:8])
@@ -137,7 +150,6 @@ def handle(event, payload):
         if event == 'Stop':
             if not stop_check_on(store) or payload.get('stop_hook_active'):
                 return None
-            session = payload.get('session_id')
             notes = store.session_stale_notes(session)
             if not notes:
                 return None
@@ -148,13 +160,38 @@ def handle(event, payload):
         store.close()
 
 
+def _open_append_nofollow(log_path):
+    if os.path.lexists(log_path):
+        st = os.lstat(log_path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise OSError('refusing to append to symlink or non-regular file')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(log_path, flags, 0o600)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise OSError('refusing to append to non-regular file')
+        return os.fdopen(fd, 'a', encoding='utf-8')
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def log_error(payload, error):
     try:
-        info = scan_mod.repo_info((payload or {}).get('cwd') or os.getcwd())
+        raw_cwd = (payload or {}).get('cwd')
+        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and '\0' not in raw_cwd else os.getcwd()
+        info = scan_mod.repo_info(cwd)
         folder = os.path.dirname(scan_mod.db_path(info))
-        if not os.path.isdir(folder):
+        if not folder or not os.path.lexists(folder):
             return  # only next to an existing map: a repository that never used code-map gets no code-map folder from a hook
-        with open(os.path.join(folder, 'hook-errors.log'), 'a', encoding='utf-8') as handle:
+        fst = os.lstat(folder)
+        if stat.S_ISLNK(fst.st_mode) or not stat.S_ISDIR(fst.st_mode):
+            return
+        with _open_append_nofollow(os.path.join(folder, 'hook-errors.log')) as handle:
             handle.write('%s %s\n' % (store_mod.now_ms(), ''.join(traceback.format_exception_only(type(error), error)).strip()[:500]))
     except Exception:
         pass
@@ -163,6 +200,11 @@ def log_error(payload, error):
 def main(event, stdin_text):
     payload = None
     try:
+        if stdin_text is not None:
+            if not isinstance(stdin_text, str):
+                raise ValueError('hook stdin must be text')
+            if len(stdin_text) > MAX_HOOK_STDIN_BYTES or len(stdin_text.encode('utf-8', 'replace')) > MAX_HOOK_STDIN_BYTES:
+                raise ValueError('hook stdin exceeds maximum size (%d bytes)' % MAX_HOOK_STDIN_BYTES)
         payload = json.loads(stdin_text) if stdin_text and stdin_text.strip() else {}
         return handle(event, payload)
     except Exception as error:

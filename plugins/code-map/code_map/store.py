@@ -12,12 +12,16 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import time
 
 SCHEMA_VERSION = 1
 TIME_STATES = ('past', 'present', 'alt', 'future', 'vision')
 NOTE_KINDS = ('note', 'rule', 'decision', 'todo', 'warning')
 MAX_NOTE_CHARS = 4000
+MAX_QUERY_LIMIT = 500
+NOTE_ID_RE = re.compile(r'^n-[0-9a-f]{12}\Z')
+SYMBOL_RE = re.compile(r'^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\Z')
 SECRET_PATTERNS = tuple(re.compile(p) for p in (
     r'AIza[0-9A-Za-z_\-]{30,}',
     r'(?<![A-Za-z0-9])sk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}',
@@ -72,6 +76,8 @@ def norm_path(path):
     """A repository-relative POSIX path, '' for the repository itself; symbols keep '#name'."""
     if not isinstance(path, str):
         raise StoreError('path must be a string')
+    if '\0' in path or '\n' in path or '\r' in path:
+        raise StoreError('path must not contain NUL or newline characters')
     raw = path.strip().replace('\\', '/')
     file_part, sep, symbol = raw.partition('#')
     if file_part.startswith('/') or re.match(r'^[A-Za-z]:', file_part) or file_part.startswith('~'):
@@ -83,7 +89,7 @@ def norm_path(path):
         file_part = ''
     if any(part == '..' for part in file_part.split('/')):
         raise StoreError('path must stay inside the repository')
-    if sep and not re.match(r'^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$', symbol):
+    if sep and not SYMBOL_RE.match(symbol):
         raise StoreError('symbol after # must be an identifier, or Class.method')
     return file_part + ('#' + symbol if sep else '')
 
@@ -94,11 +100,19 @@ def file_of(path):
 
 def repo_relative(path, root):
     """An absolute path inside the repository becomes repository-relative (agents often pass absolute paths); others pass through."""
-    if not isinstance(path, str) or not os.path.isabs(path.split('#', 1)[0]):
+    if not isinstance(path, str):
+        return path
+    if '\0' in path:
+        raise StoreError('path must not contain NUL bytes')
+    if not os.path.isabs(path.split('#', 1)[0]):
         return path
     file_part, sep, symbol = path.partition('#')
+    real_root = os.path.realpath(root)
     real = os.path.realpath(file_part)
-    rel = os.path.relpath(real, root).replace(os.sep, '/')
+    try:
+        rel = os.path.relpath(real, real_root).replace(os.sep, '/')
+    except ValueError:
+        raise StoreError('%s is outside the repository' % file_part)
     if rel == '..' or rel.startswith('../'):
         raise StoreError('%s is outside the repository' % file_part)
     return ('' if rel == '.' else rel) + (sep + symbol if sep else '')
@@ -123,25 +137,75 @@ def contains_secret(text):
     return any(p.search(text) for p in SECRET_PATTERNS)
 
 
+def _clamp_limit(value, default, maximum=MAX_QUERY_LIMIT, minimum=1):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def _reject_symlink_sqlite_files(path):
+    if not isinstance(path, str) or not path or '\0' in path:
+        raise StoreError('invalid database path')
+    abs_path = os.path.abspath(path)
+    folder = os.path.dirname(abs_path)
+    if folder and os.path.lexists(folder):
+        try:
+            fst = os.lstat(folder)
+        except OSError as error:
+            raise StoreError('cannot stat database folder: %s' % error)
+        if stat.S_ISLNK(fst.st_mode) or not stat.S_ISDIR(fst.st_mode):
+            raise StoreError('refusing to use symlink or non-directory database folder: %s' % folder)
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        candidate = abs_path + suffix
+        if os.path.lexists(candidate):
+            try:
+                st = os.lstat(candidate)
+            except OSError as error:
+                raise StoreError('cannot stat database file: %s' % error)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                kind = 'sqlite sidecar' if suffix else 'database file'
+                raise StoreError('refusing to open symlink or non-regular %s: %s' % (kind, candidate))
+
+
 def open_store(path):
-    folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, exist_ok=True)
-    con = sqlite3.connect(path, timeout=5, isolation_level=None)
-    con.row_factory = sqlite3.Row
-    con.execute('PRAGMA busy_timeout = 5000')
-    con.execute('PRAGMA journal_mode = WAL')
-    con.executescript(SCHEMA)
-    if 'session' not in [r['name'] for r in con.execute('PRAGMA table_info(events)')]:
-        con.execute('ALTER TABLE events ADD COLUMN session TEXT')
-    if 'end_line' not in [r['name'] for r in con.execute('PRAGMA table_info(nodes)')]:
-        con.execute('ALTER TABLE nodes ADD COLUMN end_line INTEGER')
-    con.execute('CREATE INDEX IF NOT EXISTS events_session ON events (session, kind)')
-    row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-    if row is None:
-        con.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
-    elif int(row['value']) > SCHEMA_VERSION:
+    if path != ':memory:':
+        _reject_symlink_sqlite_files(path)
+        folder = os.path.dirname(os.path.abspath(path))
+        if folder:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+    try:
+        con = sqlite3.connect(path, timeout=5, isolation_level=None)
+    except sqlite3.Error as error:
+        raise StoreError('cannot open map database: %s' % error)
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute('PRAGMA busy_timeout = 5000')
+        con.execute('PRAGMA journal_mode = WAL')
+        con.executescript(SCHEMA)
+        if 'session' not in [r['name'] for r in con.execute('PRAGMA table_info(events)')]:
+            con.execute('ALTER TABLE events ADD COLUMN session TEXT')
+        if 'end_line' not in [r['name'] for r in con.execute('PRAGMA table_info(nodes)')]:
+            con.execute('ALTER TABLE nodes ADD COLUMN end_line INTEGER')
+        con.execute('CREATE INDEX IF NOT EXISTS events_session ON events (session, kind)')
+        row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        if row is None:
+            con.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+        else:
+            try:
+                version = int(row['value'])
+            except (TypeError, ValueError):
+                raise StoreError('corrupt schema_version in map database')
+            if version > SCHEMA_VERSION:
+                raise StoreError('this map was written by a newer code-map (schema %s)' % row['value'])
+    except StoreError:
         con.close()
-        raise StoreError('this map was written by a newer code-map (schema %s)' % row['value'])
+        raise
+    except sqlite3.Error as error:
+        con.close()
+        raise StoreError('corrupt or unreadable map database: %s' % error)
+    except Exception:
+        con.close()
+        raise
     return Store(con)
 
 
@@ -181,17 +245,19 @@ class Store:
         at = at or now_ms()
         con = self.con
         fields = ('kind', 'name', 'parent', 'blob', 'lang', 'size', 'line', 'end_line', 'tracked')
-        before = {r['path']: tuple(r[f] for f in fields) for r in con.execute('SELECT * FROM nodes WHERE root = ?', (root,))}
         after = {}
         for n in nodes:
             after[n['path']] = (n['kind'], n['name'], n['parent'], n.get('blob'), n.get('lang'), n.get('size'), n.get('line'), n.get('end_line'),
                                 1 if n.get('tracked', 1) else 0)
-        gone = [p for p in before if p not in after or before[p] != after[p]]
-        fresh = [n for n in nodes if n['path'] not in before or before[n['path']] != after[n['path']]]
-        old_edges = {(r['src'], r['dst'], r['kind']) for r in con.execute('SELECT src, dst, kind FROM edges WHERE root = ?', (root,))}
         new_edges = {(e['src'], e['dst'], e['kind']) for e in edges}
+        files = sum(1 for n in nodes if n['kind'] == 'file')
+        symbols = sum(1 for n in nodes if n['kind'] == 'symbol')
         con.execute('BEGIN IMMEDIATE')
         try:
+            before = {r['path']: tuple(r[f] for f in fields) for r in con.execute('SELECT * FROM nodes WHERE root = ?', (root,))}
+            gone = [p for p in before if p not in after or before[p] != after[p]]
+            fresh = [n for n in nodes if n['path'] not in before or before[n['path']] != after[n['path']]]
+            old_edges = {(r['src'], r['dst'], r['kind']) for r in con.execute('SELECT src, dst, kind FROM edges WHERE root = ?', (root,))}
             con.executemany('DELETE FROM nodes WHERE root = ? AND path = ?', [(root, p) for p in gone])
             con.executemany('DELETE FROM search WHERE root = ? AND ref = ?', [(root, 'node:' + p) for p in gone])
             self._insert_nodes(root, fresh)
@@ -200,8 +266,6 @@ class Store:
                             [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else n['path'], n['name']) for n in fresh if n['path']])
             con.executemany('DELETE FROM edges WHERE root = ? AND src = ? AND dst = ? AND kind = ?', [(root,) + e for e in old_edges - new_edges])
             con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)', [(root,) + e for e in new_edges - old_edges])
-            files = sum(1 for n in nodes if n['kind'] == 'file')
-            symbols = sum(1 for n in nodes if n['kind'] == 'symbol')
             con.execute('INSERT INTO roots (root, head, branch, scanned_at, files, symbols) VALUES (?,?,?,?,?,?) '
                         'ON CONFLICT(root) DO UPDATE SET head = excluded.head, branch = excluded.branch, '
                         'scanned_at = excluded.scanned_at, files = excluded.files, symbols = excluded.symbols',
@@ -211,7 +275,8 @@ class Store:
                         (at, root, 'scan', None, 'files=%d symbols=%d stale=%d' % (files, symbols, stale)))
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
         return {'files': files, 'symbols': symbols, 'newly_stale': stale}
 
@@ -242,13 +307,13 @@ class Store:
         """Swap in one file's nodes (the file and its symbols) and its imports, after an edit."""
         con = self.con
         fields = ('kind', 'name', 'parent', 'blob', 'lang', 'size', 'line', 'end_line', 'tracked')
-        before = {p: tuple(r[f] for f in fields) for p, r in self.file_nodes(root, path).items()}
         after = {n['path']: (n['kind'], n['name'], n['parent'], n.get('blob'), n.get('lang'), n.get('size'), n.get('line'), n.get('end_line'),
                              1 if n.get('tracked', 1) else 0) for n in nodes}
-        gone = [p for p in before if p not in after or before[p] != after[p]]
-        fresh = [n for n in nodes if n['path'] not in before or before[n['path']] != after[n['path']]]
         con.execute('BEGIN IMMEDIATE')
         try:
+            before = {p: tuple(r[f] for f in fields) for p, r in self.file_nodes(root, path).items()}
+            gone = [p for p in before if p not in after or before[p] != after[p]]
+            fresh = [n for n in nodes if n['path'] not in before or before[n['path']] != after[n['path']]]
             con.executemany('DELETE FROM nodes WHERE root = ? AND path = ?', [(root, p) for p in gone])
             con.executemany('DELETE FROM search WHERE root = ? AND ref = ?', [(root, 'node:' + p) for p in gone])
             self._insert_nodes(root, fresh)
@@ -258,25 +323,27 @@ class Store:
             con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)', [(root, e['src'], e['dst'], e['kind']) for e in edges])
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
 
     def mark_paths_stale(self, root, paths, session=None, file_path=None, at=None):
         """Mark the live notes on exactly these paths stale (a refreshed file: the file itself and the symbols that changed)."""
         at = at or now_ms()
-        ids = []
-        for path in paths:
-            ids += [r['id'] for r in self.con.execute('SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND path = ?', (path,))]
         con = self.con
         con.execute('BEGIN IMMEDIATE')
         try:
+            ids = []
+            for path in paths:
+                ids += [r['id'] for r in con.execute('SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND path = ?', (path,))]
             if ids:
                 con.executemany('UPDATE notes SET stale = 1 WHERE id = ?', [(i,) for i in ids])
             con.execute('INSERT INTO events (at, root, kind, path, detail, session) VALUES (?,?,?,?,?,?)',
                         (at, root, 'edit', file_path or (paths[0] if paths else None), 'stale=%d changed=%s' % (len(ids), ','.join(p.split('#', 1)[1] for p in paths if '#' in p)[:300]), session))
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
         return ids
 
@@ -311,6 +378,7 @@ class Store:
         return dict(row) if row else None
 
     def children(self, root, path, limit=60):
+        limit = _clamp_limit(limit, 60)
         rows = self.con.execute(
             "SELECT path, kind, name, line FROM nodes WHERE root = ? AND parent = ? "
             "ORDER BY CASE kind WHEN 'folder' THEN 0 WHEN 'file' THEN 1 ELSE 2 END, COALESCE(line, 0), path LIMIT ?",
@@ -326,11 +394,19 @@ class Store:
 
     def add_note(self, path, text, kind='note', time_state='present', author='person', source=None, replaces=None, root=None, at=None):
         path = norm_path(path)
-        text = text.strip() if isinstance(text, str) else ''
+        if not isinstance(text, str):
+            raise StoreError('note text must be a string')
+        text = text.strip()
         if not text:
             raise StoreError('note text is empty')
         if len(text) > MAX_NOTE_CHARS:
             raise StoreError('note text is longer than %d characters' % MAX_NOTE_CHARS)
+        if source is not None and not isinstance(source, str):
+            raise StoreError('source must be a string')
+        if replaces is not None and not isinstance(replaces, str):
+            raise StoreError('replaces must be a string')
+        if author is not None and not isinstance(author, str):
+            raise StoreError('author must be a string')
         if contains_secret(text) or (source and contains_secret(source)):
             raise StoreError('note looks like it contains a secret; not stored')
         if kind not in NOTE_KINDS:
@@ -339,11 +415,11 @@ class Store:
             raise StoreError('time_state must be one of ' + ', '.join(TIME_STATES))
         author = (author or 'person').strip()[:80] or 'person'
         at = at or now_ms()
-        anchor = self.anchor_of(root, path) if root is not None else None
         note_id = 'n-' + secrets.token_hex(6)
         con = self.con
         con.execute('BEGIN IMMEDIATE')
         try:
+            anchor = self.anchor_of(root, path) if root is not None else None
             if replaces:
                 old = con.execute('SELECT id, replaced_by FROM notes WHERE id = ?', (replaces,)).fetchone()
                 if old is None:
@@ -359,19 +435,19 @@ class Store:
                         (at, root, 'note', path, note_id + (' replaces ' + replaces if replaces else '')))
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
         return self.get_note(note_id)
 
     def update_note(self, note_id, text=None, kind=None, time_state=None, confirm=False, root=None, at=None):
         """Edit a note in place, or confirm it still holds after its file changed (clears stale, re-anchors)."""
-        row = self.con.execute('SELECT * FROM notes WHERE id = ?', (note_id,)).fetchone()
-        if row is None:
+        if not isinstance(note_id, str) or not note_id:
             raise StoreError('no note ' + str(note_id))
-        if row['replaced_by']:
-            raise StoreError('note %s was replaced by %s' % (note_id, row['replaced_by']))
         changes = {}
         if text is not None:
+            if not isinstance(text, str):
+                raise StoreError('note text must be a string')
             text = text.strip()
             if not text or len(text) > MAX_NOTE_CHARS or contains_secret(text):
                 raise StoreError('note text is empty, too long, or looks like a secret')
@@ -386,16 +462,22 @@ class Store:
             changes['time_state'] = time_state
         if confirm:
             changes['stale'] = 0
-            if root is not None:
-                anchor = self.anchor_of(root, row['path'])
-                if anchor:
-                    changes['anchor_blob'] = anchor
-        if not changes:
-            return note_dict(row)
-        changes['updated_at'] = at or now_ms()
         con = self.con
         con.execute('BEGIN IMMEDIATE')
         try:
+            row = con.execute('SELECT * FROM notes WHERE id = ?', (note_id,)).fetchone()
+            if row is None:
+                raise StoreError('no note ' + str(note_id))
+            if row['replaced_by']:
+                raise StoreError('note %s was replaced by %s' % (note_id, row['replaced_by']))
+            if not changes:
+                con.execute('COMMIT')
+                return note_dict(row)
+            if confirm and root is not None:
+                anchor = self.anchor_of(root, row['path'])
+                if anchor:
+                    changes['anchor_blob'] = anchor
+            changes['updated_at'] = at or now_ms()
             con.execute('UPDATE notes SET %s WHERE id = ?' % ', '.join(k + ' = ?' for k in changes), tuple(changes.values()) + (note_id,))
             if 'text' in changes:
                 con.execute('DELETE FROM search WHERE ref = ?', ('note:' + note_id,))
@@ -404,7 +486,8 @@ class Store:
                         (changes['updated_at'], root, 'note-update', row['path'], note_id))
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
         return self.get_note(note_id)
 
@@ -415,6 +498,7 @@ class Store:
     def notes_for(self, path, with_ancestors=True, with_symbols=True, limit=40):
         """Live notes on a path: the path itself, its symbols (for a file), then its folders up to the repository."""
         path = norm_path(path)
+        limit = _clamp_limit(limit, 40)
         targets = [path] + (ancestors(path) if with_ancestors else [])
         seen, out = set(), []
         for target in targets:
@@ -435,18 +519,19 @@ class Store:
         """A file was just edited: its notes (and its symbols' notes) may no longer hold."""
         path = file_of(norm_path(path))
         at = at or now_ms()
-        rows = self.con.execute("SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND (path = ? OR path LIKE ? ESCAPE '\\')",
-                                (path, like_escape(path) + '#%')).fetchall()
-        ids = [r['id'] for r in rows]
         con = self.con
         con.execute('BEGIN IMMEDIATE')
         try:
+            rows = con.execute("SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND (path = ? OR path LIKE ? ESCAPE '\\')",
+                               (path, like_escape(path) + '#%')).fetchall()
+            ids = [r['id'] for r in rows]
             if ids:
                 con.executemany('UPDATE notes SET stale = 1 WHERE id = ?', [(i,) for i in ids])
             con.execute('INSERT INTO events (at, root, kind, path, detail, session) VALUES (?,?,?,?,?,?)', (at, root, 'edit', path, 'stale=%d' % len(ids), session))
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
         return ids
 
@@ -477,9 +562,11 @@ class Store:
         return out
 
     def prune_events(self, keep=5000):
+        keep = _clamp_limit(keep, 5000, maximum=1000000, minimum=0)
         self.con.execute('DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM events)', (keep,))
 
     def recent_events(self, limit=20):
+        limit = _clamp_limit(limit, 20)
         return [dict(r) for r in self.con.execute('SELECT * FROM events ORDER BY id DESC LIMIT ?', (limit,))]
 
     def counts(self):
@@ -487,9 +574,11 @@ class Store:
         return {'notes': row['live'], 'stale': row['stale']}
 
     def recent_notes(self, limit=5):
+        limit = _clamp_limit(limit, 5)
         return [note_dict(r) for r in self.con.execute('SELECT * FROM notes WHERE replaced_by IS NULL ORDER BY updated_at DESC, id LIMIT ?', (limit,))]
 
     def stale_notes(self, limit=10):
+        limit = _clamp_limit(limit, 10)
         return [note_dict(r) for r in self.con.execute('SELECT * FROM notes WHERE replaced_by IS NULL AND stale = 1 ORDER BY path, id LIMIT ?', (limit,))]
 
     def notes_by_top_folder(self):
@@ -509,6 +598,7 @@ class Store:
         such as 'test' alone does not pull notes into every prompt.
         """
         terms = query_terms(query)
+        limit = _clamp_limit(limit, 8)
         if not terms:
             return []
         found = {}
@@ -564,7 +654,7 @@ class Store:
                 note = self.get_note(ref[5:])
                 if note and not note['replaced_by']:
                     out.append({'type': 'note', 'path': note['path'], 'hits': hits, 'note': note})
-            else:
+            elif ref.startswith('node:'):
                 node = self.node(root, ref[5:])
                 if node:
                     out.append({'type': node['kind'], 'path': node['path'], 'hits': hits, 'line': node.get('line')})
@@ -577,36 +667,67 @@ class Store:
 
     def upsert_note(self, note):
         """Import one exported note: insert it, or replace an older copy (newer updated_at wins). Returns 'added' | 'updated' | 'kept'."""
+        if not isinstance(note, dict):
+            raise StoreError('exported note must be an object')
         for key in ('id', 'path', 'text', 'kind', 'time_state', 'author', 'created_at', 'updated_at'):
             if key not in note:
                 raise StoreError('exported note lacks ' + key)
-        if not re.match(r'^n-[0-9a-f]{12}$', str(note['id'])):
-            raise StoreError('bad note id ' + str(note['id']))
+        note_id = note['id']
+        if not isinstance(note_id, str) or not NOTE_ID_RE.match(note_id):
+            raise StoreError('bad note id ' + str(note_id))
         path = norm_path(note['path'])
-        if note['kind'] not in NOTE_KINDS or note['time_state'] not in TIME_STATES or contains_secret(str(note['text'])):
-            raise StoreError('note %s has an unknown kind or time state, or looks like a secret' % note['id'])
-        current = self.get_note(note['id'])
-        if current and int(current['updated_at']) >= int(note['updated_at']):
-            return 'kept'
-        values = (path, note['text'], note['kind'], note['time_state'], note['author'], note.get('source'), note.get('anchor_blob'),
-                  int(note['created_at']), int(note['updated_at']), note.get('replaced_by'), 1 if note.get('stale') else 0)
+        text = note['text']
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_NOTE_CHARS:
+            raise StoreError('note %s text is empty, not a string, or longer than %d characters' % (note_id, MAX_NOTE_CHARS))
+        source = note.get('source')
+        if source is not None and not isinstance(source, str):
+            raise StoreError('note %s source must be a string or null' % note_id)
+        if note['kind'] not in NOTE_KINDS or note['time_state'] not in TIME_STATES or contains_secret(text) or (source and contains_secret(source)):
+            raise StoreError('note %s has an unknown kind or time state, or looks like a secret' % note_id)
+        author = note['author']
+        if not isinstance(author, str) or not author.strip():
+            raise StoreError('note %s author must be a non-empty string' % note_id)
+        author = author.strip()[:80]
+        anchor_blob = note.get('anchor_blob')
+        if anchor_blob is not None and not isinstance(anchor_blob, str):
+            raise StoreError('note %s anchor_blob must be a string or null' % note_id)
+        replaced_by = note.get('replaced_by')
+        if replaced_by == '':
+            replaced_by = None
+        if replaced_by is not None and (not isinstance(replaced_by, str) or not NOTE_ID_RE.match(replaced_by)):
+            raise StoreError('note %s has invalid replaced_by' % note_id)
+        raw_created, raw_updated = note['created_at'], note['updated_at']
+        if isinstance(raw_created, bool) or isinstance(raw_updated, bool):
+            raise StoreError('note %s timestamps must be integers' % note_id)
+        try:
+            created_at = int(raw_created)
+            updated_at = int(raw_updated)
+        except (TypeError, ValueError):
+            raise StoreError('note %s timestamps must be integers' % note_id)
+        values = (path, text, note['kind'], note['time_state'], author, source, anchor_blob,
+                  created_at, updated_at, replaced_by, 1 if note.get('stale') else 0)
         con = self.con
         con.execute('BEGIN IMMEDIATE')
         try:
-            if current:
+            current_row = con.execute('SELECT updated_at FROM notes WHERE id = ?', (note_id,)).fetchone()
+            if current_row is not None and int(current_row['updated_at']) >= updated_at:
+                con.execute('COMMIT')
+                return 'kept'
+            if current_row is not None:
                 con.execute('UPDATE notes SET path=?, text=?, kind=?, time_state=?, author=?, source=?, anchor_blob=?, created_at=?, '
-                            'updated_at=?, replaced_by=?, stale=? WHERE id = ?', values + (note['id'],))
+                            'updated_at=?, replaced_by=?, stale=? WHERE id = ?', values + (note_id,))
             else:
                 con.execute('INSERT INTO notes (path, text, kind, time_state, author, source, anchor_blob, created_at, updated_at, replaced_by, stale, id) '
-                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', values + (note['id'],))
-            con.execute('DELETE FROM search WHERE ref = ?', ('note:' + note['id'],))
-            if not note.get('replaced_by'):
-                con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note['id'], '', path, note['text']))
+                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', values + (note_id,))
+            con.execute('DELETE FROM search WHERE ref = ?', ('note:' + note_id,))
+            if replaced_by is None:
+                con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', path, text))
             con.execute('COMMIT')
         except BaseException:
-            con.execute('ROLLBACK')
+            if con.in_transaction:
+                con.execute('ROLLBACK')
             raise
-        return 'updated' if current else 'added'
+        return 'updated' if current_row is not None else 'added'
 
 
 def like_escape(text):

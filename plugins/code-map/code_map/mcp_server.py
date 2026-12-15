@@ -7,6 +7,7 @@ An installed Codex plugin starts this server inside the plugin folder (cwd ".": 
 variables in MCP arguments, and its MCP client offers no roots). The server then cannot know the session's repository,
 so tools/list marks `cwd` as required and the model passes its working directory on every call.
 """
+import collections
 import json
 import os
 import re
@@ -20,6 +21,9 @@ SERVER_VERSION = '0.1.0'
 PLUGIN_ROOT = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 RESULT_CHARS = 12000
+MAX_MCP_LINE_BYTES = 4 * 1024 * 1024
+MAX_MCP_BATCH_LEN = 64
+MAX_OPEN_STORES = 16
 
 CWD = {'type': 'string', 'description': 'A folder inside the repository (default: the session folder).'}
 KIND = {'type': 'string', 'enum': list(store_mod.NOTE_KINDS),
@@ -68,12 +72,12 @@ class Server:
         self.env = env if env is not None else os.environ
         self.cwd = cwd or os.getcwd()
         self.client = {}
-        self.stores = {}
+        self.stores = collections.OrderedDict()
 
     def close(self):
         for store in self.stores.values():
             store.close()
-        self.stores = {}
+        self.stores = collections.OrderedDict()
 
     def author(self):
         explicit = self.env.get('CODE_MAP_AUTHOR')
@@ -106,7 +110,13 @@ class Server:
         return out
 
     def repo(self, args):
-        start = args.get('cwd') or self.default_start()
+        raw_cwd = args.get('cwd')
+        if raw_cwd is not None:
+            if not isinstance(raw_cwd, str) or '\0' in raw_cwd:
+                raise ToolError('cwd must be a valid path string')
+            start = raw_cwd or self.default_start()
+        else:
+            start = self.default_start()
         if not start:
             raise ToolError("code-map does not know this session's repository: call again with cwd set to the session's working directory")
         try:
@@ -116,7 +126,12 @@ class Server:
         path = scan_mod.db_path(info)
         store = self.stores.get(path)
         if store is None:
+            while len(self.stores) >= MAX_OPEN_STORES:
+                _evicted_path, evicted_store = self.stores.popitem(last=False)
+                evicted_store.close()
             store = self.stores[path] = store_mod.open_store(path)
+        else:
+            self.stores.move_to_end(path)
         if store.root_info(info['root']) is None:
             scan_mod.scan(store, info['root'])
         return info, store
@@ -132,7 +147,13 @@ class Server:
             query = args.get('query')
             if not isinstance(query, str) or not query.strip():
                 raise ToolError('query is required')
-            limit = max(1, min(25, int(args.get('limit') or 8)))
+            raw_limit = args.get('limit')
+            if raw_limit is None:
+                limit = 8
+            elif isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+                raise ToolError('limit must be an integer')
+            else:
+                limit = max(1, min(25, raw_limit))
             return views.search_view(store.search(root, query, limit=limit), query)
         if name == 'map_node':
             return views.node_view(store, root, store_mod.norm_path(store_mod.repo_relative(args.get('path', ''), root)))
@@ -155,11 +176,20 @@ class Server:
         if not isinstance(message, dict) or message.get('jsonrpc') != '2.0':
             return error_response(message.get('id') if isinstance(message, dict) else None, -32600, 'invalid request')
         method, msg_id = message.get('method'), message.get('id')
-        params = message.get('params') or {}
+        raw_params = message.get('params')
+        if raw_params is None:
+            params = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            if 'id' not in message:
+                return None
+            return error_response(msg_id, -32602, 'invalid params')
         if 'id' not in message:
             return None
         if method == 'initialize':
-            self.client = params.get('clientInfo') or {}
+            client_info = params.get('clientInfo')
+            self.client = client_info if isinstance(client_info, dict) else {}
             asked = params.get('protocolVersion')
             return result_response(msg_id, {
                 'protocolVersion': asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[1],
@@ -175,8 +205,10 @@ class Server:
             name = params.get('name')
             if name not in {t['name'] for t in TOOLS}:
                 return error_response(msg_id, -32602, 'unknown tool ' + str(name))
+            raw_args = params.get('arguments')
+            call_args = {} if raw_args is None else raw_args
             try:
-                text, is_error = self.call(name, params.get('arguments') or {}), False
+                text, is_error = self.call(name, call_args), False
             except (ToolError, store_mod.StoreError) as problem:
                 text, is_error = str(problem), True
             except Exception as problem:
@@ -193,24 +225,76 @@ def error_response(msg_id, code, text):
     return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': code, 'message': text}}
 
 
-def serve(stdin=None, stdout=None, cwd=None):
+def read_line_bounded(stream, max_bytes=MAX_MCP_LINE_BYTES):
+    """Read one newline-delimited line without buffering more than `max_bytes`; recover framing on oversized lines."""
+    binary = getattr(stream, 'buffer', None)
+    if binary is not None or hasattr(stream, 'read1') or isinstance(getattr(stream, 'mode', ''), str) and 'b' in getattr(stream, 'mode', ''):
+        reader = binary if binary is not None else stream
+        chunk = reader.readline(max_bytes + 1)
+        if not chunk:
+            return ('eof', None)
+        if len(chunk) > max_bytes:
+            if not chunk.endswith(b'\n'):
+                while True:
+                    discard = reader.readline(8192)
+                    if not discard or discard.endswith(b'\n'):
+                        break
+            return ('too_long', None)
+        try:
+            return ('line', chunk.decode('utf-8'))
+        except UnicodeDecodeError:
+            return ('invalid_utf8', None)
+    chunk = stream.readline(max_bytes + 1)
+    if not chunk:
+        return ('eof', None)
+    too_long = len(chunk) > max_bytes or len(chunk.encode('utf-8', 'replace')) > max_bytes
+    if too_long:
+        if not chunk.endswith('\n'):
+            while True:
+                discard = stream.readline(8192)
+                if not discard or discard.endswith('\n'):
+                    break
+        return ('too_long', None)
+    return ('line', chunk)
+
+
+def serve(stdin=None, stdout=None, cwd=None, max_line_bytes=MAX_MCP_LINE_BYTES):
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     server = Server(cwd=cwd)
     try:
-        for line in stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except ValueError:
+        while True:
+            status, line = read_line_bounded(stdin, max_bytes=max_line_bytes)
+            if status == 'eof':
+                break
+            if status == 'too_long':
+                responses = [error_response(None, -32600, 'request exceeds maximum line size')]
+            elif status == 'invalid_utf8':
                 responses = [error_response(None, -32700, 'parse error')]
             else:
-                batch = message if isinstance(message, list) else [message]
-                responses = [r for r in (server.handle(m) for m in batch) if r is not None]
-            for response in responses:
-                stdout.write(json.dumps(response, ensure_ascii=False) + '\n')
-            stdout.flush()
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    responses = [error_response(None, -32700, 'parse error')]
+                else:
+                    if isinstance(message, list):
+                        if not message:
+                            responses = [error_response(None, -32600, 'invalid request')]
+                        elif len(message) > MAX_MCP_BATCH_LEN:
+                            responses = [error_response(None, -32600, 'batch exceeds maximum size')]
+                        else:
+                            responses = [r for r in (server.handle(m) for m in message) if r is not None]
+                    else:
+                        reply = server.handle(message)
+                        responses = [reply] if reply is not None else []
+            try:
+                for response in responses:
+                    stdout.write(json.dumps(response, ensure_ascii=False) + '\n')
+                stdout.flush()
+            except BrokenPipeError:
+                break
     finally:
         server.close()
