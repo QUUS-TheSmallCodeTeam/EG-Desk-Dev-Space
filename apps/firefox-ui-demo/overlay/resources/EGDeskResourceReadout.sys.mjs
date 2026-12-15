@@ -77,7 +77,8 @@ const drawn = new WeakMap();
 // Draws a value into its host once, then only rewrites the cells whose text
 // changed. Returns how many nodes were written (0 when nothing changed).
 export function syncValue(host, value, makeCell) {
-  const signature = `${value.layout}:${value.cells.map(cell => cell.kind).join(',')}`;
+  if (!host || typeof host !== 'object' || !value || !Array.isArray(value.cells) || typeof makeCell !== 'function') return 0;
+  const signature = `${value.layout}:${value.cells.map(cell => cell?.kind ?? '').join(',')}`;
   const state = drawn.get(host);
   if (!state || state.signature !== signature) {
     const nodes = value.cells.map(cell => makeCell(cell));
@@ -100,9 +101,13 @@ export function syncValue(host, value, makeCell) {
 export function createWriteGate() {
   const last = new Map();
   return (key, value, write) => {
-    if (last.has(key) && last.get(key) === value) return false;
-    last.set(key, value);
+    if (typeof write !== 'function') return false;
+    if (last.has(key)) {
+      const prev = last.get(key);
+      if (prev === value || (Number.isNaN(prev) && Number.isNaN(value))) return false;
+    }
     write(value);
+    last.set(key, value);
     return true;
   };
 }

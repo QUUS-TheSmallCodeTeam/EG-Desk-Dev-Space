@@ -20,12 +20,12 @@ export const CARD_CHROME_KB_RESIZE_PREF = 'egdesk.cardChromeKbResize';
 export const CARD_CHROME_KB_RESIZE_TARGET_SELECTOR = '.egd-card-chrome-grip';
 export const CARD_CHROME_KB_RESIZE_STEP_PX = 24;
 
-const RESIZE_ARROWS = Object.freeze({
+const RESIZE_ARROWS = Object.freeze(Object.assign(Object.create(null), {
   ArrowRight: Object.freeze({ dw: 1, dh: 0 }),
   ArrowLeft: Object.freeze({ dw: -1, dh: 0 }),
   ArrowDown: Object.freeze({ dw: 0, dh: 1 }),
   ArrowUp: Object.freeze({ dw: 0, dh: -1 }),
-});
+}));
 
 function parseFlagToken(value) {
   if (value === true || value === 1) return true;
@@ -91,8 +91,8 @@ export function cardChromeKbResizeAction(ev) {
   if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return null;
   if (ev.metaKey || ev.ctrlKey) return null;
   if (!ev.altKey || !ev.shiftKey) return null;
+  if (typeof ev.key !== 'string' || !Object.hasOwn(RESIZE_ARROWS, ev.key)) return null;
   const delta = RESIZE_ARROWS[ev.key];
-  if (!delta) return null;
   return { type: 'resize', dw: delta.dw, dh: delta.dh };
 }
 
@@ -125,6 +125,7 @@ export function computeCardChromeKbResizeRect(rect, action, {
   stepPx = CARD_CHROME_KB_RESIZE_STEP_PX,
 } = {}) {
   if (!rect || !action || action.type !== 'resize') return null;
+  if (!Number.isFinite(action.dw) || !Number.isFinite(action.dh)) return null;
   if (!Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) {
     return null;
   }

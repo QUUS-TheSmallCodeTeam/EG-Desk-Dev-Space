@@ -56,13 +56,14 @@ export function flightPlan({ from, to, viewport, reduced = false } = {}) {
  */
 export function edgePointToward(from, target, safe, inset = FLY_EDGE_INSET) {
   const a = rectCentre(from), b = rectCentre(target);
-  const l = num(safe?.left), t = num(safe?.top), r = num(safe?.right), bt = num(safe?.bottom), pad = num(inset) ?? 0;
+  const l = num(safe?.left), t = num(safe?.top), r = num(safe?.right), bt = num(safe?.bottom), pad = Math.max(0, num(inset) ?? 0);
   if (!a || !b || l === null || t === null || r === null || bt === null) return null;
   const left = l + pad, top = t + pad, right = r - pad, bottom = bt - pad;
   if (right <= left || bottom <= top) return null;
   const inside = p => p.x >= left && p.x <= right && p.y >= top && p.y <= bottom;
   if (!inside(a) || inside(b)) return null;
   const dx = b.x - a.x, dy = b.y - a.y;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
   let k = 1;
   if (dx > 0) k = Math.min(k, (right - a.x) / dx); else if (dx < 0) k = Math.min(k, (left - a.x) / dx);
   if (dy > 0) k = Math.min(k, (bottom - a.y) / dy); else if (dy < 0) k = Math.min(k, (top - a.y) / dy);
@@ -97,9 +98,26 @@ export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, cl
     try {
       if (!element?.classList) return false;
       const earlier = marked.get(element);
-      if (earlier !== undefined && typeof clearTimer === 'function') clearTimer(earlier);
+      if (earlier?.id !== undefined && typeof clearTimer === 'function') {
+        try { clearTimer(earlier.id); } catch { /* already gone */ }
+      }
+      const token = {};
       element.classList.add(FLY_ARRIVE_CLASS);
-      marked.set(element, setTimer(() => { try { marked.delete(element); element.classList.remove(FLY_ARRIVE_CLASS); } catch { /* the element is gone */ } }, FLY_ARRIVE_MS));
+      let id;
+      try {
+        id = setTimer(() => {
+          try {
+            if (marked.get(element)?.token !== token) return;
+            marked.delete(element);
+            element.classList.remove(FLY_ARRIVE_CLASS);
+          } catch { /* the element is gone */ }
+        }, FLY_ARRIVE_MS);
+      } catch {
+        try { element.classList.remove(FLY_ARRIVE_CLASS); } catch { /* already gone */ }
+        marked.delete(element);
+        return false;
+      }
+      marked.set(element, { id, token });
       return true;
     } catch { return false; }
   };
@@ -131,7 +149,12 @@ export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, cl
         if (!plan.moves) return land();
         const token = typeof makeToken === 'function' ? makeToken(plan, kind) : null;
         if (!token) return land();
-        setTimer(() => { try { token.remove?.(); } catch { /* already gone */ } land(); }, removeAfter(plan.ms));
+        try {
+          setTimer(() => { try { token.remove?.(); } catch { /* already gone */ } land(); }, removeAfter(plan.ms));
+        } catch {
+          try { token.remove?.(); } catch { /* already gone */ }
+          return false;
+        }
         return true;
       } catch { return false; }
     },

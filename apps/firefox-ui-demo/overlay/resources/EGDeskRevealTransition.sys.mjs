@@ -86,22 +86,32 @@ export function revealStyleVars(progress, { designOn = false, zoom = 1 } = {}) {
   };
 }
 
+function finiteNum(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function positiveZoom(value, fallback = 1) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.max(0.001, n) : fallback;
+}
+
 /**
  * Straight-line screen-space interpolation between two camera poses using
  * exponential scale + cubic deceleration. Zero drift, zero bounce.
  */
 export function interpolateRevealCamera(fromCamera, toCamera, t) {
   const u = easeOutDecel(t);
-  const fromZoom = Math.max(0.001, Number(fromCamera?.zoom) || 1);
-  const toZoom = Math.max(0.001, Number(toCamera?.zoom) || 1);
+  const fromZoom = positiveZoom(fromCamera?.zoom, 1);
+  const toZoom = positiveZoom(toCamera?.zoom, 1);
   const zoom = fromZoom * Math.pow(toZoom / fromZoom, u);
   const s = Math.abs(toZoom - fromZoom) > 1e-6
     ? (zoom - fromZoom) / (toZoom - fromZoom)
     : u;
-  const fromX = Number(fromCamera?.pan?.x) || 0;
-  const fromY = Number(fromCamera?.pan?.y) || 0;
-  const toX = Number(toCamera?.pan?.x) || 0;
-  const toY = Number(toCamera?.pan?.y) || 0;
+  const fromX = finiteNum(fromCamera?.pan?.x, 0);
+  const fromY = finiteNum(fromCamera?.pan?.y, 0);
+  const toX = finiteNum(toCamera?.pan?.x, 0);
+  const toY = finiteNum(toCamera?.pan?.y, 0);
   return {
     pan: { x: fromX + (toX - fromX) * s, y: fromY + (toY - fromY) * s },
     zoom,
@@ -113,19 +123,25 @@ export function interpolateRevealCamera(fromCamera, toCamera, t) {
  * during focus mode, falling back to canonical Desk chrome insets.
  */
 export function computeDeskSafeRect({ viewport, railRect, dockRect, bagRect, margin = 24 } = {}) {
-  const vw = Math.max(320, Number(viewport?.width) || 1280);
-  const vh = Math.max(240, Number(viewport?.height) || 776);
-  let top = railRect?.height > 0 ? Math.max(margin, railRect.bottom + margin) : 52 + margin;
-  let bottom = dockRect?.height > 0 ? Math.min(vh - margin, dockRect.top - margin) : vh - 58 - margin;
-  let left = bagRect?.width > 0 ? Math.max(margin, bagRect.right + margin) : 123 + margin;
-  let right = Math.max(left + 1, vw - margin);
+  const m = Number.isFinite(margin) && margin >= 0 ? margin : 24;
+  const rawVw = finiteNum(viewport?.width, 0);
+  const rawVh = finiteNum(viewport?.height, 0);
+  const vw = Math.max(320, rawVw > 0 ? rawVw : 1280);
+  const vh = Math.max(240, rawVh > 0 ? rawVh : 776);
+  const hasRail = Number.isFinite(railRect?.height) && railRect.height > 0 && Number.isFinite(railRect?.bottom);
+  const hasDock = Number.isFinite(dockRect?.height) && dockRect.height > 0 && Number.isFinite(dockRect?.top);
+  const hasBag = Number.isFinite(bagRect?.width) && bagRect.width > 0 && Number.isFinite(bagRect?.right);
+  let top = hasRail ? Math.max(m, railRect.bottom + m) : 52 + m;
+  let bottom = hasDock ? Math.min(vh - m, dockRect.top - m) : vh - 58 - m;
+  let left = hasBag ? Math.max(m, bagRect.right + m) : 123 + m;
+  let right = Math.max(left + 1, vw - m);
   if (right <= left + 40) {
-    left = margin;
-    right = Math.max(left + 1, vw - margin);
+    left = m;
+    right = Math.max(left + 1, vw - m);
   }
   if (bottom <= top + 40) {
-    top = margin;
-    bottom = Math.max(top + 1, vh - margin);
+    top = m;
+    bottom = Math.max(top + 1, vh - m);
   }
   return { left, top, right, bottom, width: right - left, height: bottom - top };
 }
@@ -138,21 +154,24 @@ export function computeDeskSafeRect({ viewport, railRect, dockRect, bagRect, mar
 export function computeRevealTargetCamera({
   focusCamera, deskFitCamera, preferredCamera = null, viewport, maxRatio = REVEAL_TARGET_MAX_RATIO,
 } = {}) {
-  const focusZoom = Math.max(0.001, Number(focusCamera?.zoom) || 1);
+  const focusZoom = positiveZoom(focusCamera?.zoom, 1);
   if (preferredCamera && Number.isFinite(preferredCamera.zoom) && preferredCamera.zoom > 0
       && preferredCamera.zoom <= focusZoom * CHROME_REVEAL_RATIO) {
     return {
-      pan: { x: Number(preferredCamera.pan?.x) || 0, y: Number(preferredCamera.pan?.y) || 0 },
+      pan: { x: finiteNum(preferredCamera.pan?.x, 0), y: finiteNum(preferredCamera.pan?.y, 0) },
       zoom: preferredCamera.zoom,
     };
   }
   const base = deskFitCamera && Number.isFinite(deskFitCamera.zoom) && deskFitCamera.zoom > 0
-    ? { pan: { x: Number(deskFitCamera.pan?.x) || 0, y: Number(deskFitCamera.pan?.y) || 0 }, zoom: deskFitCamera.zoom }
-    : { pan: { x: Number(focusCamera?.pan?.x) || 0, y: Number(focusCamera?.pan?.y) || 0 }, zoom: focusZoom };
-  const capZoom = focusZoom * maxRatio;
+    ? { pan: { x: finiteNum(deskFitCamera.pan?.x, 0), y: finiteNum(deskFitCamera.pan?.y, 0) }, zoom: deskFitCamera.zoom }
+    : { pan: { x: finiteNum(focusCamera?.pan?.x, 0), y: finiteNum(focusCamera?.pan?.y, 0) }, zoom: focusZoom };
+  const safeRatio = Number.isFinite(maxRatio) && maxRatio > 0 && maxRatio < 1 ? maxRatio : REVEAL_TARGET_MAX_RATIO;
+  const capZoom = focusZoom * safeRatio;
   if (base.zoom <= capZoom) return base;
-  const cx = (Number(viewport?.width) || 1280) / 2;
-  const cy = (Number(viewport?.height) || 776) / 2;
+  const rawVw = finiteNum(viewport?.width, 0);
+  const rawVh = finiteNum(viewport?.height, 0);
+  const cx = (rawVw > 0 ? rawVw : 1280) / 2;
+  const cy = (rawVh > 0 ? rawVh : 776) / 2;
   const ratio = capZoom / base.zoom;
   return {
     pan: { x: cx - (cx - base.pan.x) * ratio, y: cy - (cy - base.pan.y) * ratio },

@@ -144,23 +144,51 @@ function splitTopLevel(text, separator = ',') {
   return parts.filter(part => part !== '');
 }
 
+const CSS_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
 function functionArgs(text, name) {
   const lower = text.toLowerCase();
   if (!lower.startsWith(`${name}(`) || !text.endsWith(')')) return null;
-  return text.slice(name.length + 1, -1);
+  let depth = 0;
+  for (let i = name.length; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') {
+      depth--;
+      if (depth === 0 && i < text.length - 1) return null;
+    }
+  }
+  return depth === 0 ? text.slice(name.length + 1, -1) : null;
+}
+
+function parseFiniteCssNumber(raw) {
+  if (!raw || !CSS_NUMBER.test(raw)) return NaN;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : NaN;
 }
 
 function parseAlpha(token) {
-  if (token == null) return 1;
+  if (token === undefined) return 1;
+  if (typeof token !== 'string') return NaN;
   const value = token.trim();
-  if (value.endsWith('%')) return clamp01(Number(value.slice(0, -1)) / 100);
-  return clamp01(Number(value));
+  if (!value) return NaN;
+  if (value.endsWith('%')) {
+    const n = parseFiniteCssNumber(value.slice(0, -1));
+    return Number.isFinite(n) ? clamp01(n / 100) : NaN;
+  }
+  const n = parseFiniteCssNumber(value);
+  return Number.isFinite(n) ? clamp01(n) : NaN;
 }
 
 function parseChannel(token) {
+  if (typeof token !== 'string') return NaN;
   const value = token.trim();
-  if (value.endsWith('%')) return Math.min(255, Math.max(0, Number(value.slice(0, -1)) * 2.55));
-  return Math.min(255, Math.max(0, Number(value)));
+  if (!value) return NaN;
+  if (value.endsWith('%')) {
+    const n = parseFiniteCssNumber(value.slice(0, -1));
+    return Number.isFinite(n) ? Math.min(255, Math.max(0, n * 2.55)) : NaN;
+  }
+  const n = parseFiniteCssNumber(value);
+  return Number.isFinite(n) ? Math.min(255, Math.max(0, n)) : NaN;
 }
 
 /** Parses #hex, rgb()/rgba() (comma or space syntax) and `transparent`. */
@@ -181,19 +209,21 @@ export function parseColor(text) {
   let alpha;
   if (body.includes(',')) {
     parts = body.split(',').map(part => part.trim());
-    alpha = parts[3];
+    if (parts.length !== 3 && parts.length !== 4) return null;
+    alpha = parts.length === 4 ? parts[3] : undefined;
   } else {
-    const [channels, slashAlpha] = body.split('/');
-    parts = channels.trim().split(/\s+/);
-    alpha = slashAlpha;
+    const slashParts = body.split('/');
+    if (slashParts.length > 2) return null;
+    parts = slashParts[0].trim().split(/\s+/).filter(Boolean);
+    if (parts.length !== 3) return null;
+    alpha = slashParts.length === 2 ? slashParts[1] : undefined;
   }
-  if (parts.length < 3) return null;
   const color = { r: parseChannel(parts[0]), g: parseChannel(parts[1]), b: parseChannel(parts[2]), a: parseAlpha(alpha) };
   return Object.values(color).every(Number.isFinite) ? color : null;
 }
 
 export function formatHex(color) {
-  const hex = n => Math.round(n).toString(16).padStart(2, '0');
+  const hex = n => Math.min(255, Math.max(0, Math.round(n))).toString(16).padStart(2, '0');
   const base = `#${hex(color.r)}${hex(color.g)}${hex(color.b)}`;
   return color.a >= 1 ? base.toUpperCase() : `${base}${hex(color.a * 255)}`.toUpperCase();
 }
@@ -212,12 +242,15 @@ export function compositeOver(fg, bg) {
  * under 100 scales alpha, channels mix premultiplied.
  */
 export function mixSrgb(first, firstPercent, second, secondPercent) {
+  if (!first || !second) return null;
   let p1 = firstPercent;
   let p2 = secondPercent;
+  if (p1 != null && (typeof p1 !== 'number' || !Number.isFinite(p1) || p1 < 0 || p1 > 100)) return null;
+  if (p2 != null && (typeof p2 !== 'number' || !Number.isFinite(p2) || p2 < 0 || p2 > 100)) return null;
   if (p1 == null && p2 == null) { p1 = 50; p2 = 50; } else if (p1 == null) p1 = 100 - p2;
   else if (p2 == null) p2 = 100 - p1;
   const sum = p1 + p2;
-  if (sum <= 0) return null;
+  if (!Number.isFinite(sum) || sum <= 0) return null;
   const alphaScale = sum < 100 ? sum / 100 : 1;
   const w1 = p1 / sum;
   const w2 = p2 / sum;
@@ -279,6 +312,7 @@ function parseDeclarations(body) {
 
 /** Flat list of style rules with the @media preludes that wrap them. */
 export function readCssRules(cssText) {
+  if (typeof cssText !== 'string') return [];
   const rules = [];
   const walk = (text, media) => {
     let cursor = 0;
@@ -307,9 +341,11 @@ export function readCssRules(cssText) {
  * Unknown features (width, motion …) never apply, so they never feed tokens.
  */
 export function mediaApplies(media, env = {}) {
-  const scheme = env.scheme || 'light';
-  const contrast = env.contrast || 'no-preference';
-  const forced = env.forcedColors === true;
+  if (!Array.isArray(media)) return false;
+  const e = env && typeof env === 'object' ? env : {};
+  const scheme = e.scheme || 'light';
+  const contrast = e.contrast || 'no-preference';
+  const forced = e.forcedColors === true;
   return media.every(prelude => {
     const features = [...prelude.matchAll(/\(([^)]*)\)/g)].map(m => m[1].replace(/\s+/g, ' ').trim().toLowerCase());
     if (!features.length || /\b(not|or)\b|,/.test(prelude.replace(/\([^)]*\)/g, ''))) return false;
@@ -368,17 +404,27 @@ export function resolveColor(expression, props, seen = new Set()) {
   const varBody = functionArgs(value, 'var');
   if (varBody != null) {
     const [name, ...fallback] = splitTopLevel(varBody);
-    if (seen.has(name)) return null;
-    if (name in props) return resolveColor(props[name], props, new Set([...seen, name]));
+    if (!name || seen.has(name)) return null;
+    if (props && typeof props === 'object' && Object.hasOwn(props, name)) {
+      return resolveColor(props[name], props, new Set([...seen, name]));
+    }
     return fallback.length ? resolveColor(fallback.join(','), props, seen) : null;
   }
   const mixBody = functionArgs(value, 'color-mix');
   if (mixBody != null) {
     const [space, ...stops] = splitTopLevel(mixBody);
-    if (space.replace(/\s+/g, ' ').toLowerCase() !== 'in srgb' || stops.length !== 2) return null;
+    if (!space || space.replace(/\s+/g, ' ').toLowerCase() !== 'in srgb' || stops.length !== 2) return null;
     const parsed = stops.map(stop => {
-      const match = /^(.*?)(?:\s+(-?[\d.]+)%)?$/.exec(stop.trim());
-      return { color: resolveColor(match[1], props, seen), percent: match[2] == null ? null : Number(match[2]) };
+      const trimmed = stop.trim();
+      if (trimmed.endsWith('%')) {
+        let i = trimmed.length - 1;
+        while (i > 0 && !/\s/.test(trimmed[i - 1])) i--;
+        const colorPart = trimmed.slice(0, i).trim();
+        const pct = parseFiniteCssNumber(trimmed.slice(i, -1));
+        if (!colorPart || !Number.isFinite(pct)) return { color: null, percent: NaN };
+        return { color: resolveColor(colorPart, props, seen), percent: pct };
+      }
+      return { color: resolveColor(trimmed, props, seen), percent: null };
     });
     if (parsed.some(stop => !stop.color)) return null;
     return mixSrgb(parsed[0].color, parsed[0].percent, parsed[1].color, parsed[1].percent);
@@ -412,13 +458,15 @@ export function readSchemeColors(cssText, env = {}, extra = null) {
  * checked on each canvas in options.bg (default surface and elevated surface).
  */
 export function runContrastChecks(colors, requirements, { level = 'default', label = '' } = {}) {
-  const ratios = CONTRAST_RATIOS[level];
+  const ratios = Object.hasOwn(CONTRAST_RATIOS, level) ? CONTRAST_RATIOS[level] : null;
+  const colorMap = colors && typeof colors === 'object' ? colors : Object.create(null);
+  const readColor = key => (typeof key === 'string' && Object.hasOwn(colorMap, key) ? colorMap[key] : null);
   const rows = [];
   for (const [type, fgName, bgName, options = {}] of requirements) {
-    const minimum = typeof type === 'number' ? type : ratios[type];
+    const minimum = typeof type === 'number' ? type : (ratios && Object.hasOwn(ratios, type) ? ratios[type] : undefined);
     const pair = `${fgName} vs ${bgName}`;
-    const fg = colors[fgName];
-    const bg = colors[bgName];
+    const fg = readColor(fgName);
+    const bg = readColor(bgName);
     if (!fg || !bg) {
       if (options.optional && !fg) continue;
       rows.push({ pair, scheme: label, minimum, ratio: null, pass: false, todo: options.todo || null, reason: `unresolved ${!fg ? fgName : bgName}` });
@@ -426,7 +474,7 @@ export function runContrastChecks(colors, requirements, { level = 'default', lab
     }
     const canvases = bg.a >= 1 ? [null] : (options.bg || ['--egd-surface', '--egd-surface-elevated']);
     for (const canvasName of canvases) {
-      const canvas = canvasName ? colors[canvasName] : undefined;
+      const canvas = canvasName ? (readColor(canvasName) ?? undefined) : undefined;
       const ratio = contrastRatio(fg, bg, canvas);
       rows.push({
         pair: canvasName ? `${pair} on ${canvasName}` : pair,

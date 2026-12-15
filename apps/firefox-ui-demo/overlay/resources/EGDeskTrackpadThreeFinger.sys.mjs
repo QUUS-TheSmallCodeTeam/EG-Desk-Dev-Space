@@ -16,41 +16,53 @@ export const SCROLL_EDGE_EPSILON = 1
 const CARD_SELECTOR = '.egd-canvas-card'
 const BROWSER_CARD_CLASS = 'egd-browser-card'
 
+const finiteOrZero = value => { const n = Number(value); return Number.isFinite(n) ? n : 0 }
+
 /** Finger movement -> scroll vector in CSS px (natural: content follows the fingers). */
 export function scrollVectorFromMove({ dx = 0, dy = 0 } = {}, gain = THREE_FINGER_SCROLL_GAIN, natural = true) {
   const s = natural ? -1 : 1
-  return { x: (Number(dx) || 0) * gain * s, y: (Number(dy) || 0) * gain * s }
+  const g = typeof gain === 'number' && Number.isFinite(gain) ? gain : THREE_FINGER_SCROLL_GAIN
+  const x = finiteOrZero(dx) * g * s
+  const y = finiteOrZero(dy) * g * s
+  return { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y }
 }
 
 const OVERFLOW_SCROLLS = new Set(['auto', 'scroll', 'overlay'])
 /** Can node scroll by (vx, vy) at least a little? A node whose overflow on that axis is not auto/scroll/overlay does not count. */
 export function canScrollToward(node, vx, vy, styleOf = null) {
   if (!node || node.nodeType !== 1) return false
+  const dx = finiteOrZero(vx), dy = finiteOrZero(vy)
+  if (!dx && !dy) return false
   let st = null
   if (typeof styleOf === 'function') { try { st = styleOf(node) } catch { st = null } }
   if (st && (st.display === 'none' || st.visibility === 'hidden')) return false
   const axisOk = (prop, ov) => (st ? OVERFLOW_SCROLLS.has(String(st[ov] || st.overflow || '')) || node.localName === 'textarea' : true)
-  if (vy) {
-    const max = (Number(node.scrollHeight) || 0) - (Number(node.clientHeight) || 0)
-    const top = Number(node.scrollTop) || 0
-    if (max > SCROLL_EDGE_EPSILON && axisOk('y', 'overflowY') && (vy > 0 ? top < max - SCROLL_EDGE_EPSILON : top > SCROLL_EDGE_EPSILON)) return true
+  if (dy) {
+    const max = finiteOrZero(node.scrollHeight) - finiteOrZero(node.clientHeight)
+    const top = finiteOrZero(node.scrollTop)
+    if (max > SCROLL_EDGE_EPSILON && axisOk('y', 'overflowY') && (dy > 0 ? top < max - SCROLL_EDGE_EPSILON : top > SCROLL_EDGE_EPSILON)) return true
   }
-  if (vx) {
-    const max = (Number(node.scrollWidth) || 0) - (Number(node.clientWidth) || 0)
-    const left = Number(node.scrollLeft) || 0
-    if (max > SCROLL_EDGE_EPSILON && axisOk('x', 'overflowX') && (vx > 0 ? left < max - SCROLL_EDGE_EPSILON : left > SCROLL_EDGE_EPSILON)) return true
+  if (dx) {
+    const max = finiteOrZero(node.scrollWidth) - finiteOrZero(node.clientWidth)
+    const left = finiteOrZero(node.scrollLeft)
+    if (max > SCROLL_EDGE_EPSILON && axisOk('x', 'overflowX') && (dx > 0 ? left < max - SCROLL_EDGE_EPSILON : left > SCROLL_EDGE_EPSILON)) return true
   }
   return false
 }
 
 const defaultCardFromElement = el => (el && typeof el.closest === 'function' ? el.closest(CARD_SELECTOR) : null)
-const defaultIsDeskCard = card => Boolean(card?.isConnected !== false && card.parentElement?.id === 'egd-canvas-layer'
+const defaultIsDeskCard = card => Boolean(card && card.isConnected !== false && card.parentElement?.id === 'egd-canvas-layer'
   && !card.classList?.contains?.('egd-side-dock-card') && !card.classList?.contains?.('egd-card-fullscreen'))
+
+function safeContains(parent, child) {
+  if (!parent || typeof parent.contains !== 'function') return false
+  try { return !!parent.contains(child) } catch { return false }
+}
 
 function targetInCard(card, startEl, vector, { styleOf, findPrimaryScrollableElement }) {
   if (card.classList?.contains?.(BROWSER_CARD_CLASS)) return { kind: 'browser', card, via: startEl ? 'pointer' : 'active' }
-  if (startEl && card.contains?.(startEl)) {
-    for (let node = startEl; node; node = node.parentElement) {
+  if (startEl && safeContains(card, startEl)) {
+    for (let node = startEl, guard = 0; node && guard < 256; node = node.parentElement, guard++) {
       if (canScrollToward(node, vector.x, vector.y, styleOf)) return { kind: 'element', element: node, card, via: 'ancestor' }
       if (node === card) break
     }
@@ -66,15 +78,17 @@ function targetInCard(card, startEl, vector, { styleOf, findPrimaryScrollableEle
 export function pickThreeFingerScrollTarget({ doc, pointer = null, vector = { x: 0, y: 0 }, activeCard = null, isDeskMode = () => true, styleOf = null,
   findPrimaryScrollableElement = null, cardFromElement = defaultCardFromElement, isDeskCard = defaultIsDeskCard } = {}) {
   if (!isDeskMode()) return null
-  if (!vector.x && !vector.y) return null
+  const vx = finiteOrZero(vector?.x), vy = finiteOrZero(vector?.y)
+  if (!vx && !vy) return null
+  const cleanVector = { x: vx, y: vy }
   const deps = { styleOf, findPrimaryScrollableElement }
   let el = null
   if (pointer && Number.isFinite(pointer.x) && Number.isFinite(pointer.y) && typeof doc?.elementFromPoint === 'function') {
     try { el = doc.elementFromPoint(pointer.x, pointer.y) } catch { el = null }
   }
   const hovered = el ? cardFromElement(el) : null
-  if (hovered) return isDeskCard(hovered) ? targetInCard(hovered, el, vector, deps) : null
-  if (activeCard && isDeskCard(activeCard)) return targetInCard(activeCard, null, vector, deps)
+  if (hovered) return isDeskCard(hovered) ? targetInCard(hovered, el, cleanVector, deps) : null
+  if (activeCard && isDeskCard(activeCard)) return targetInCard(activeCard, null, cleanVector, deps)
   return null
 }
 
@@ -84,7 +98,7 @@ export function pickThreeFingerScrollTarget({ doc, pointer = null, vector = { x:
 // 한쪽 플래그만 켬이면 쓰지 않는다(3손가락만 켬 = 위 pickThreeFingerScrollTarget 그대로).
 export function pickThreeFingerTargetByWheelRule({ doc, pointer = null, vector = { x: 0, y: 0 }, pickDeskTarget = null } = {}) {
   if (typeof pickDeskTarget !== 'function') return null
-  const vx = Number(vector?.x) || 0, vy = Number(vector?.y) || 0
+  const vx = finiteOrZero(vector?.x), vy = finiteOrZero(vector?.y)
   if (!vx && !vy) return null
   let el = null
   if (pointer && Number.isFinite(pointer.x) && Number.isFinite(pointer.y) && typeof doc?.elementFromPoint === 'function') {
@@ -102,36 +116,48 @@ export function pickThreeFingerTargetByWheelRule({ doc, pointer = null, vector =
 /**
  * -> { handleBridgeEvent(event) -> boolean, notePointer(x, y), dispose(), stats() }
  * deps: win, doc, isEnabled(), isDeskMode(), getActiveCard(), driveBrowserScroll(card, payload) -> Promise, findPrimaryScrollableElement,
- * cardFromElement, isDeskCard, pickTarget (default pickThreeFingerScrollTarget), gain, natural, requestFrame, styleOf.
+ * cardFromElement, isDeskCard, pickTarget (default pickThreeFingerScrollTarget), gain, natural, requestFrame, cancelFrame, styleOf.
  */
 export function createThreeFingerScrollController({ win = null, doc = null, isEnabled = () => true, isDeskMode = () => true, getActiveCard = () => null,
   driveBrowserScroll = null, findPrimaryScrollableElement = null, cardFromElement, isDeskCard, pickTarget = pickThreeFingerScrollTarget,
-  gain = THREE_FINGER_SCROLL_GAIN, natural = true, requestFrame = null, styleOf = null } = {}) {
+  gain = THREE_FINGER_SCROLL_GAIN, natural = true, requestFrame = null, cancelFrame = null, styleOf = null } = {}) {
   const pointer = { x: NaN, y: NaN, known: false }
-  const pending = { x: 0, y: 0, scheduled: false }
+  const pending = { x: 0, y: 0, scheduled: false, rafId: null }
   const browserSlots = new WeakMap()
   const counts = { start: 0, move: 0, end: 0, applied: 0, browser: 0, none: 0 }
   let last = null
   let disposed = false
+  const usingWinRaf = typeof requestFrame !== 'function' && typeof win?.requestAnimationFrame === 'function'
   const raf = typeof requestFrame === 'function' ? requestFrame
-    : (typeof win?.requestAnimationFrame === 'function' ? cb => win.requestAnimationFrame(cb) : cb => cb())
+    : (usingWinRaf ? cb => win.requestAnimationFrame(cb) : cb => { cb(); return null })
+  const caf = typeof cancelFrame === 'function' ? cancelFrame
+    : (usingWinRaf && typeof win?.cancelAnimationFrame === 'function' ? id => win.cancelAnimationFrame(id) : null)
   const styleFn = styleOf || (typeof win?.getComputedStyle === 'function' ? node => win.getComputedStyle(node) : null)
 
-  const onMouseMove = ev => { pointer.x = ev.clientX; pointer.y = ev.clientY; pointer.known = true }
+  const onMouseMove = ev => {
+    if (!Number.isFinite(ev?.clientX) || !Number.isFinite(ev?.clientY)) return
+    pointer.x = ev.clientX; pointer.y = ev.clientY; pointer.known = true
+  }
   try { win?.addEventListener?.('mousemove', onMouseMove, { capture: true, passive: true }) } catch {}
 
   function flushBrowser(card) {
+    if (disposed || !card || typeof card !== 'object') return
     const slot = browserSlots.get(card)
     if (!slot || slot.inFlight || !slot.delta || typeof driveBrowserScroll !== 'function') return
     const value = slot.delta
     slot.delta = 0; slot.inFlight = true
     let sent
     try { sent = driveBrowserScroll(card, { mode: 'by', value }) } catch { sent = null }
-    Promise.resolve(sent).catch(() => null).then(() => { slot.inFlight = false; if (slot.delta && card?.isConnected !== false) flushBrowser(card) })
+    Promise.resolve(sent).catch(() => null).then(() => {
+      slot.inFlight = false
+      if (disposed || card?.isConnected === false) { slot.delta = 0; return }
+      if (slot.delta) flushBrowser(card)
+    })
   }
 
   function apply() {
     pending.scheduled = false
+    pending.rafId = null
     const vector = { x: pending.x, y: pending.y }
     pending.x = 0; pending.y = 0
     if (disposed || !isEnabled()) return
@@ -143,7 +169,8 @@ export function createThreeFingerScrollController({ win = null, doc = null, isEn
     last = target ? { kind: target.kind, via: target.via, cardId: target.card?.id || null, vector } : { kind: 'none', vector }
     if (!target) { counts.none++; return }
     if (target.kind === 'browser') {
-      const dy = Math.round(vector.y)
+      if (!target.card || typeof target.card !== 'object') return
+      const dy = Math.round(finiteOrZero(vector.y))
       if (!dy) return
       const slot = browserSlots.get(target.card) || { delta: 0, inFlight: false }
       browserSlots.set(target.card, slot)
@@ -153,9 +180,14 @@ export function createThreeFingerScrollController({ win = null, doc = null, isEn
       return
     }
     const el = target.element
-    const left = Math.round(vector.x), top = Math.round(vector.y)
-    if (typeof el.scrollBy === 'function') { try { el.scrollBy({ left, top, behavior: 'instant' }) } catch { el.scrollTop += top; el.scrollLeft += left } }
-    else { el.scrollTop = (Number(el.scrollTop) || 0) + top; el.scrollLeft = (Number(el.scrollLeft) || 0) + left }
+    if (!el || typeof el !== 'object') return
+    const left = Math.round(finiteOrZero(vector.x)), top = Math.round(finiteOrZero(vector.y))
+    if (typeof el.scrollBy === 'function') {
+      try { el.scrollBy({ left, top, behavior: 'instant' }) }
+      catch { el.scrollTop = finiteOrZero(el.scrollTop) + top; el.scrollLeft = finiteOrZero(el.scrollLeft) + left }
+    } else {
+      el.scrollTop = finiteOrZero(el.scrollTop) + top; el.scrollLeft = finiteOrZero(el.scrollLeft) + left
+    }
     counts.applied++
   }
 
@@ -168,7 +200,17 @@ export function createThreeFingerScrollController({ win = null, doc = null, isEn
     counts.move++
     const v = scrollVectorFromMove(event, gain, natural)
     pending.x += v.x; pending.y += v.y
-    if (!pending.scheduled) { pending.scheduled = true; raf(apply) }
+    if (!pending.scheduled) {
+      pending.scheduled = true
+      try {
+        const id = raf(apply)
+        if (pending.scheduled) pending.rafId = id ?? null
+      } catch {
+        pending.scheduled = false
+        pending.rafId = null
+        pending.x = 0; pending.y = 0
+      }
+    }
     return true
   }
 
@@ -176,6 +218,14 @@ export function createThreeFingerScrollController({ win = null, doc = null, isEn
     handleBridgeEvent,
     notePointer: (x, y) => onMouseMove({ clientX: x, clientY: y }),
     stats: () => ({ ...counts, last, pointer: pointer.known ? { x: pointer.x, y: pointer.y } : null }),
-    dispose() { disposed = true; try { win?.removeEventListener?.('mousemove', onMouseMove, { capture: true }) } catch {} },
+    dispose() {
+      disposed = true
+      const id = pending.rafId
+      pending.rafId = null
+      pending.scheduled = false
+      pending.x = 0; pending.y = 0
+      if (id != null && typeof caf === 'function') { try { caf(id) } catch {} }
+      try { win?.removeEventListener?.('mousemove', onMouseMove, { capture: true }) } catch {}
+    },
   }
 }
