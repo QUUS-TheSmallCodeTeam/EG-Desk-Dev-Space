@@ -4,7 +4,7 @@
 //! Strictly read-only: never opens or writes `map.sqlite`, never mutates notes or exports,
 //! never auto-confirms (`auto_confirmed: false`), and never allows confirmation on a shallow clone.
 
-use super::{basename, dirname, git, imports_in, lang_of, parsed_lang, repo_id, symbols_in, test_target, MAX_PARSE_BYTES};
+use super::{basename, dirname, git, imports_in, is_hex_oid, lang_of, parsed_lang, repo_id, symbols_in, test_target, MAX_PARSE_BYTES};
 use crate::notes::norm_path;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -80,8 +80,15 @@ struct ChangedFile {
 }
 
 fn resolve_commit(root: &str, rev: &str) -> Result<String, String> {
+    if rev.is_empty() || rev.contains('\0') {
+        return Err("invalid commit revision".into());
+    }
     let out = git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")], None)?;
-    Ok(std::str::from_utf8(&out).map_err(|e| e.to_string())?.trim().to_string())
+    let oid = std::str::from_utf8(&out).map_err(|e| e.to_string())?.trim().to_string();
+    if !is_hex_oid(&oid) {
+        return Err(format!("invalid commit oid for rev {rev}"));
+    }
+    Ok(oid)
 }
 
 fn shallow_boundaries(root: &str) -> HashSet<String> {
@@ -111,7 +118,7 @@ fn list_commits(root: &str, from_oid: Option<&str>, to_oid: &str, max_commits: u
         None => to_oid.to_string(),
     };
     let max_arg = max_commits.to_string();
-    let out = git(root, &["rev-list", "--topo-order", "--parents", "-n", &max_arg, &range], None)?;
+    let out = git(root, &["rev-list", "--topo-order", "--parents", "-n", &max_arg, "--end-of-options", &range, "--"], None)?;
     let text = std::str::from_utf8(&out).map_err(|e| e.to_string())?;
     let mut commits = Vec::new();
     for line in text.lines() {
@@ -151,12 +158,12 @@ fn changed_files(root: &str, commit: &CommitMeta, shallow_set: &HashSet<String>)
     let raw = if let Some(p1) = commit.parents.first() {
         // For both regular commits (1 parent) and merges (2+ parents), diff against the first parent
         // shows the net file changes introduced into the target line of history.
-        git(root, &["diff-tree", "--no-commit-id", "-r", "--name-status", "-z", "-M", p1, &commit.oid], None)?
+        git(root, &["diff-tree", "--no-commit-id", "--no-ext-diff", "--no-textconv", "-r", "--name-status", "-z", "-M", p1, &commit.oid, "--"], None)?
     } else if shallow_set.contains(&commit.oid) {
         // A shallow boundary commit has truncated parents locally; never fabricate a root-addition diff.
         return Ok(Vec::new());
     } else {
-        git(root, &["diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z", &commit.oid], None)?
+        git(root, &["diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "-r", "--name-status", "-z", &commit.oid, "--"], None)?
     };
     parse_name_status_z(&raw)
 }
@@ -194,6 +201,9 @@ fn read_blob_text(
         return Ok(None);
     }
     let blob_oid = cols.next().ok_or("missing blob id")?;
+    if !is_hex_oid(blob_oid) {
+        return Err("invalid blob id".into());
+    }
     let size: u64 = cols.next().ok_or("missing blob size")?.parse().map_err(|_| "invalid blob size")?;
     if size > MAX_PARSE_BYTES {
         cache.insert(key, None);
@@ -283,7 +293,8 @@ fn word_contains(haystack: &str, needle: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
@@ -302,7 +313,8 @@ fn path_ref_contains(haystack: &str, target_path: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }

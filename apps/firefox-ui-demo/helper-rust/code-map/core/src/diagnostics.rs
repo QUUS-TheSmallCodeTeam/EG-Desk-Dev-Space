@@ -11,7 +11,8 @@ use crate::bundles::{
     TechnicalSymbol,
 };
 use crate::scan::{
-    anchor_moves, basename, dirname, git, lang_of, read_text, CommitRelation, CommitRelationKind, MAX_PARSE_BYTES,
+    anchor_moves, basename, dirname, git, lang_of, read_text, repo_info, safe_repo_file_path, CommitRelation,
+    CommitRelationKind, MAX_PARSE_BYTES,
 };
 use crate::store::Store;
 use serde_json::{json, Value};
@@ -208,23 +209,27 @@ fn fetch_commit_timestamps_ms(root: &str, relations: &[CommitRelation]) -> HashM
     if unique.is_empty() {
         return HashMap::new();
     }
-    let mut args: Vec<&str> = Vec::with_capacity(unique.len() + 3);
-    args.push("show");
-    args.push("-s");
-    args.push("--format=%H %ct");
-    args.extend(unique);
-    let Ok(out) = git(root, &args, None) else {
-        return HashMap::new();
-    };
-    let Ok(text) = std::str::from_utf8(&out) else {
-        return HashMap::new();
-    };
     let mut map = HashMap::new();
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        if let (Some(oid), Some(sec_str)) = (parts.next(), parts.next()) {
-            if let Ok(sec) = sec_str.parse::<i64>() {
-                map.insert(oid.to_string(), sec.saturating_mul(1000));
+    for chunk in unique.chunks(256) {
+        let mut args: Vec<&str> = Vec::with_capacity(chunk.len() + 5);
+        args.push("show");
+        args.push("-s");
+        args.push("--format=%H %ct");
+        args.push("--end-of-options");
+        args.extend_from_slice(chunk);
+        args.push("--");
+        let Ok(out) = git(root, &args, None) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&out) else {
+            continue;
+        };
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(oid), Some(sec_str)) = (parts.next(), parts.next()) {
+                if let Ok(sec) = sec_str.parse::<i64>() {
+                    map.insert(oid.to_string(), sec.saturating_mul(1000));
+                }
             }
         }
     }
@@ -336,7 +341,8 @@ fn contains_ascii_phrase(lower: &str, phrase: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
@@ -363,12 +369,16 @@ fn contains_unnegated_ascii_phrase(lower: &str, phrase: &str) -> bool {
                 return true;
             }
         }
-        start = abs + 1;
+        let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
 
 fn contains_unnegated_korean(text: &str, token: &str, neg_prefixes: &[&str]) -> bool {
+    if token.is_empty() {
+        return false;
+    }
     let mut start = 0;
     while let Some(pos) = text[start..].find(token) {
         let abs = start + pos;
@@ -480,20 +490,31 @@ fn policy_polarity(text: &str) -> Option<Polarity> {
     classify_axis(pos, neg)
 }
 
-fn conflicting_conclusion_axis(text_a: &str, text_b: &str) -> Option<PolarityAxis> {
+type PolarityTriple = (Option<Polarity>, Option<Polarity>, Option<Polarity>);
+
+fn note_polarities(text: &str) -> PolarityTriple {
+    (activation_polarity(text), wiring_polarity(text), policy_polarity(text))
+}
+
+fn conflicting_polarities_axis(pa: PolarityTriple, pb: PolarityTriple) -> Option<PolarityAxis> {
     let checks: [(PolarityAxis, Option<Polarity>, Option<Polarity>); 3] = [
-        (PolarityAxis::Activation, activation_polarity(text_a), activation_polarity(text_b)),
-        (PolarityAxis::Wiring, wiring_polarity(text_a), wiring_polarity(text_b)),
-        (PolarityAxis::Policy, policy_polarity(text_a), policy_polarity(text_b)),
+        (PolarityAxis::Activation, pa.0, pb.0),
+        (PolarityAxis::Wiring, pa.1, pb.1),
+        (PolarityAxis::Policy, pa.2, pb.2),
     ];
-    for (axis, pa, pb) in checks {
-        if let (Some(a), Some(b)) = (pa, pb) {
+    for (axis, a, b) in checks {
+        if let (Some(a), Some(b)) = (a, b) {
             if a != b {
                 return Some(axis);
             }
         }
     }
     None
+}
+
+#[cfg(test)]
+fn conflicting_conclusion_axis(text_a: &str, text_b: &str) -> Option<PolarityAxis> {
+    conflicting_polarities_axis(note_polarities(text_a), note_polarities(text_b))
 }
 
 fn claims_unwired(text: &str) -> bool {
@@ -536,7 +557,8 @@ fn contains_ident(haystack: &str, needle: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
@@ -588,11 +610,11 @@ fn is_public_symbol(sym: &TechnicalSymbol, lang: Option<&str>, source: Option<&s
 
 fn load_source_text(root: Option<&str>, file_path: Option<&str>) -> Option<String> {
     let (r, f) = (root?, file_path?);
-    let full = format!("{r}/{f}");
-    let size = std::fs::symlink_metadata(&full)
+    let safe_path = safe_repo_file_path(r, f)?;
+    let size = std::fs::symlink_metadata(&safe_path)
         .ok()
-        .filter(|m| m.is_file())
-        .map(|m| m.len() as i64)?;
+        .filter(|m| m.file_type().is_file())
+        .and_then(|m| i64::try_from(m.len()).ok())?;
     if size as u64 > MAX_PARSE_BYTES {
         return None;
     }
@@ -709,7 +731,7 @@ pub fn diagnose_bundles(
                         ))
                     } else if !newer_commits.is_empty() {
                         let latest = &newer_commits[0];
-                        let short_sha = &latest[..latest.len().min(8)];
+                        let short_sha: String = latest.chars().take(8).collect();
                         Some(make_diagnostic(
                             DiagnosticKind::Stale,
                             DiagnosticReason::StaleNotUpdatedAfterCommit,
@@ -819,6 +841,10 @@ pub fn diagnose_bundles(
             if group.len() < 2 {
                 continue;
             }
+            let polarities: Vec<Option<PolarityTriple>> = group
+                .iter()
+                .map(|n| if n.time_state == "present" { Some(note_polarities(&n.text)) } else { None })
+                .collect();
             for i in 0..group.len() {
                 for j in (i + 1)..group.len() {
                     let a = group[i];
@@ -850,8 +876,8 @@ pub fn diagnose_bundles(
                         ));
                     }
 
-                    if a.time_state == "present" && b.time_state == "present" {
-                        if let Some(axis) = conflicting_conclusion_axis(&a.text, &b.text) {
+                    if let (Some(pa), Some(pb)) = (polarities[i], polarities[j]) {
+                        if let Some(axis) = conflicting_polarities_axis(pa, pb) {
                             contradictions.push(make_diagnostic(
                                 DiagnosticKind::Contradiction,
                                 DiagnosticReason::ContradictionConflictingConclusions,
@@ -1056,8 +1082,9 @@ pub fn diagnose_target(
     target: &str,
     options: &DiagnosticOptions,
 ) -> Result<CrossLayerDiagnostics, String> {
-    let bundles = query_bundles(root, store, target, &options.bundle)?;
-    diagnose_bundles(Some(root), &bundles, options)
+    let info = repo_info(root)?;
+    let bundles = query_bundles(&info.root, store, target, &options.bundle)?;
+    diagnose_bundles(Some(&info.root), &bundles, options)
 }
 
 #[cfg(test)]

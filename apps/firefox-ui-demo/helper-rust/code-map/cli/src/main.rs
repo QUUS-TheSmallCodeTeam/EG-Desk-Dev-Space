@@ -27,15 +27,20 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
 
 const VALUED: [&str; 8] = ["--cwd", "--limit", "--kind", "--time", "--source", "--replaces", "--session", "--out"];
 const FLAGS: [&str; 3] = ["--json", "--notes-only", "--specific"];
+const MAX_HOOK_STDIN_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_IMPORT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 fn fail(message: &str, code: u8) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(code)
 }
 
-fn codex_config() -> String {
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "code-map".into());
-    let command = format!("\"{exe}\" hook");
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn codex_config_for(exe: &str) -> String {
+    let command = format!("{} hook", shell_quote(exe));
     let hook = |event: &str, timeout: u32| json!([{"type": "command", "command": format!("{command} {event}"), "timeout": timeout}]);
     let hooks_json = json!({"hooks": {
         "SessionStart": [{"matcher": "startup|resume|clear|compact", "hooks": hook("SessionStart", 30)}],
@@ -52,12 +57,48 @@ fn codex_config() -> String {
     )
 }
 
+fn codex_config() -> String {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "code-map".into());
+    codex_config_for(&exe)
+}
+
+fn read_bounded_reader<R: std::io::Read>(reader: R, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    reader.take(max_bytes + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("input exceeds maximum size ({max_bytes} bytes)"));
+    }
+    String::from_utf8(buf).map_err(|e| e.to_string())
+}
+
+fn read_bounded_file(path: &str, max_bytes: u64) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("import path must be a regular file".into());
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("input exceeds maximum size ({max_bytes} bytes)"));
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    read_bounded_reader(file, max_bytes)
+}
+
 fn main() -> ExitCode {
     let mut positional: Vec<String> = Vec::new();
     let mut options: HashMap<&'static str, String> = HashMap::new();
     let mut flags: Vec<&'static str> = Vec::new();
     let mut raw = std::env::args().skip(1);
+    let mut after_double_dash = false;
     while let Some(arg) = raw.next() {
+        if after_double_dash {
+            positional.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            continue;
+        }
         if let Some(key) = VALUED.iter().find(|k| **k == arg) {
             match raw.next() {
                 Some(v) => {
@@ -83,10 +124,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         "hook" => {
-            let mut input = String::new();
-            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
-            if let Some(text) = hooks::main(positional.get(1).map(String::as_str).unwrap_or(""), &input) {
-                println!("{text}");
+            if let Ok(input) = read_bounded_reader(std::io::stdin(), MAX_HOOK_STDIN_BYTES) {
+                if let Some(text) = hooks::main(positional.get(1).map(String::as_str).unwrap_or(""), &input) {
+                    println!("{text}");
+                }
             }
             return ExitCode::SUCCESS;
         }
@@ -161,12 +202,13 @@ fn main() -> ExitCode {
             if as_json {
                 let (live, stale) = map.counts();
                 let scanned = map.root_info(&root);
+                let rid = scan::repo_id(&root).ok();
                 Ok(json!({
                     "root": root, "head": info.head, "branch": info.branch, "map": db,
                     "scanned_at": scanned.as_ref().map(|r| r.scanned_at), "files": scanned.as_ref().map(|r| r.files),
                     "symbols": scanned.as_ref().map(|r| r.symbols), "notes": live, "stale_notes": stale,
                     "symbol_extractor": map.meta("symbol_extractor"), "stop_check": hooks::stop_check_on(&map),
-                    "repo_id": scan::repo_id(&root).ok().and_then(|r| r.id), "shallow": scan::repo_id(&root).map(|r| r.shallow).unwrap_or(false),
+                    "repo_id": rid.as_ref().and_then(|r| r.id.as_deref()), "shallow": rid.as_ref().map(|r| r.shallow).unwrap_or(false),
                 })
                 .to_string())
             } else {
@@ -185,11 +227,17 @@ fn main() -> ExitCode {
             _ => Err(USAGE.to_string()),
         },
         "search" => match positional.get(1) {
-            Some(q) => {
-                let limit = options.get("--limit").and_then(|v| v.parse().ok()).unwrap_or(10);
-                map.search(&root, q, limit, flags.contains(&"--notes-only"), flags.contains(&"--specific"))
-                    .map(|v| if as_json { json!(v).to_string() } else { hooks::search_view(&v, q) })
-            }
+            Some(q) => match options.get("--limit") {
+                Some(v) => match v.parse::<usize>() {
+                    Ok(limit) => map
+                        .search(&root, q, limit, flags.contains(&"--notes-only"), flags.contains(&"--specific"))
+                        .map(|v| if as_json { json!(v).to_string() } else { hooks::search_view(&v, q) }),
+                    Err(_) => Err(format!("invalid --limit: {v}")),
+                },
+                None => map
+                    .search(&root, q, 10, flags.contains(&"--notes-only"), flags.contains(&"--specific"))
+                    .map(|v| if as_json { json!(v).to_string() } else { hooks::search_view(&v, q) }),
+            },
             None => Err(USAGE.to_string()),
         },
         "node" => path_arg(1, Some("")).and_then(|p| {
@@ -241,7 +289,7 @@ fn main() -> ExitCode {
             }
         }),
         "import" => match positional.get(1) {
-            Some(file) => match std::fs::read_to_string(file) {
+            Some(file) => match read_bounded_file(file, MAX_IMPORT_FILE_BYTES) {
                 Ok(text) => {
                     let c = export::import_notes(&mut map, &text);
                     let mut out = format!("added {}, updated {}, kept {}, errors {}", c.added, c.updated, c.kept, c.errors.len());
@@ -281,5 +329,28 @@ fn main() -> ExitCode {
         }
         Err(problem) if problem == USAGE => fail(USAGE, 2),
         Err(problem) => fail(&format!("refused: {problem}"), 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_config_shell_quotes_metacharacters_safely() {
+        let evil = "/tmp/dir$(touch pwn)/a\"b`id`'c/code-map";
+        let cfg = codex_config_for(evil);
+        let json_start = cfg.find('{').expect("hooks json present");
+        let hooks: serde_json::Value = serde_json::from_str(&cfg[json_start..]).expect("valid hooks json");
+        let cmd = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(cmd, "'/tmp/dir$(touch pwn)/a\"b`id`'\\''c/code-map' hook SessionStart");
+        assert!(!cmd.starts_with('"'), "must use POSIX single quotes, not double quotes");
+    }
+
+    #[test]
+    fn bounded_reader_rejects_oversized_payload() {
+        let data = vec![b'a'; 128];
+        assert!(read_bounded_reader(data.as_slice(), 64).is_err());
+        assert_eq!(read_bounded_reader(data.as_slice(), 128).unwrap().len(), 128);
     }
 }

@@ -5,10 +5,14 @@
 use crate::notes::{contains_secret, norm_path, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
 use crate::store::Store;
 use regex::Regex;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::OnceLock;
+
+const MAX_WM_DEPTH: usize = 64;
+const MAX_WM_BYTES: u64 = 16 * 1024 * 1024;
 
 fn e<T: std::fmt::Display>(err: T) -> String {
     err.to_string()
@@ -54,29 +58,50 @@ impl Store {
             }
         }
         let id = shown(&note["id"]);
-        if !ID.get_or_init(|| Regex::new(r"^n-[0-9a-f]{12}$").unwrap()).is_match(&id) {
+        let id_re = ID.get_or_init(|| Regex::new(r"^n-[0-9a-f]{12}$").unwrap());
+        if !id_re.is_match(&id) {
             return Err(format!("bad note id {id}"));
         }
         let path = norm_path(note["path"].as_str().ok_or("path must be a string")?)?;
-        let (kind, time_state, text) = (shown(&note["kind"]), shown(&note["time_state"]), shown(&note["text"]));
-        if !NOTE_KINDS.contains(&kind.as_str()) || !TIME_STATES.contains(&time_state.as_str()) || contains_secret(&text) {
+        let text = note["text"].as_str().ok_or("text must be a string")?;
+        if text.trim().is_empty() || text.chars().count() > MAX_NOTE_CHARS {
+            return Err(format!("note {id} text is empty or longer than {MAX_NOTE_CHARS} characters"));
+        }
+        let (kind, time_state) = (shown(&note["kind"]), shown(&note["time_state"]));
+        let source = match note.get("source") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err(format!("note {id} source must be a string or null")),
+        };
+        if !NOTE_KINDS.contains(&kind.as_str())
+            || !TIME_STATES.contains(&time_state.as_str())
+            || contains_secret(text)
+            || source.map(contains_secret).unwrap_or(false)
+        {
             return Err(format!("note {id} has an unknown kind or time state, or looks like a secret"));
         }
         let created = int_of(&note["created_at"]).ok_or("created_at must be a number")?;
         let updated = int_of(&note["updated_at"]).ok_or("updated_at must be a number")?;
-        let current = self.get_note(&id);
-        if let Some(c) = &current {
-            if c["updated_at"].as_i64().unwrap_or(0) >= updated {
-                return Ok("kept");
-            }
-        }
-        let source = note.get("source").and_then(Value::as_str);
         let anchor = note.get("anchor_blob").and_then(Value::as_str);
-        let replaced_by = note.get("replaced_by").and_then(Value::as_str);
+        let replaced_by = match note.get("replaced_by") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.is_empty() => None,
+            Some(Value::String(s)) if id_re.is_match(s) => Some(s.as_str()),
+            Some(_) => return Err(format!("note {id} has invalid replaced_by")),
+        };
         let stale = truthy(note.get("stale")) as i64;
         let author = shown(&note["author"]);
         let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
-        if current.is_some() {
+        let current_updated: Option<i64> = tx
+            .query_row("SELECT updated_at FROM notes WHERE id = ?1", [&id], |r| r.get(0))
+            .optional()
+            .map_err(e)?;
+        if let Some(cur_u) = current_updated {
+            if cur_u >= updated {
+                return Ok("kept");
+            }
+        }
+        if current_updated.is_some() {
             tx.execute(
                 "UPDATE notes SET path=?1, text=?2, kind=?3, time_state=?4, author=?5, source=?6, anchor_blob=?7, created_at=?8, updated_at=?9, replaced_by=?10, stale=?11 WHERE id = ?12",
                 params![path, text, kind, time_state, author, source, anchor, created, updated, replaced_by, stale, id],
@@ -89,11 +114,11 @@ impl Store {
         }
         .map_err(e)?;
         tx.execute("DELETE FROM search WHERE ref = ?1", [format!("note:{id}")]).map_err(e)?;
-        if !truthy(note.get("replaced_by")) {
+        if replaced_by.is_none() {
             tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), path, text]).map_err(e)?;
         }
         tx.commit().map_err(e)?;
-        Ok(if current.is_some() { "updated" } else { "added" })
+        Ok(if current_updated.is_some() { "updated" } else { "added" })
     }
 }
 
@@ -149,7 +174,10 @@ pub fn wm_entries(data: &Value) -> Vec<(String, String, String)> {
         let t = t.and_then(Value::as_str).filter(|t| TIME_STATES.contains(t)).unwrap_or("present");
         out.insert(path, (note.to_string(), t.to_string()));
     }
-    fn walk(out: &mut BTreeMap<String, (String, String)>, node: &serde_json::Map<String, Value>, prefix: &str) {
+    fn walk(out: &mut BTreeMap<String, (String, String)>, node: &serde_json::Map<String, Value>, prefix: &str, depth: usize) {
+        if depth >= MAX_WM_DEPTH {
+            return;
+        }
         for (key, value) in node {
             let Some(obj) = value.as_object() else { continue };
             if !(obj.contains_key("note") || obj.contains_key("t") || obj.contains_key("children")) {
@@ -159,7 +187,7 @@ pub fn wm_entries(data: &Value) -> Vec<(String, String, String)> {
             put(out, &path, obj.get("note"), obj.get("t"));
             if let Some(children) = obj.get("children").and_then(Value::as_object) {
                 let next = if path.ends_with('/') { path.clone() } else { format!("{path}/") };
-                walk(out, children, &next);
+                walk(out, children, &next, depth + 1);
             }
         }
     }
@@ -177,7 +205,7 @@ pub fn wm_entries(data: &Value) -> Vec<(String, String, String)> {
         }
     } else {
         let tree = map.get("tree").and_then(Value::as_object).unwrap_or(map);
-        walk(&mut out, tree, "");
+        walk(&mut out, tree, "", 0);
     }
     out.into_iter().map(|(p, (n, t))| (p, n, t)).collect()
 }
@@ -231,7 +259,20 @@ pub fn import_wm(store: &mut Store, data: &Value, root: Option<&str>, source: Op
 }
 
 pub fn load_wm(path: &str) -> Result<(Value, String), String> {
-    let text = std::fs::read_to_string(path).map_err(e)?;
+    let meta = std::fs::metadata(path).map_err(e)?;
+    if !meta.file_type().is_file() {
+        return Err("wm file-map path must be a regular file".into());
+    }
+    if meta.len() > MAX_WM_BYTES {
+        return Err(format!("wm file-map exceeds maximum size ({MAX_WM_BYTES} bytes)"));
+    }
+    let file = std::fs::File::open(path).map_err(e)?;
+    let mut buf = Vec::new();
+    file.take(MAX_WM_BYTES + 1).read_to_end(&mut buf).map_err(e)?;
+    if buf.len() as u64 > MAX_WM_BYTES {
+        return Err(format!("wm file-map exceeds maximum size ({MAX_WM_BYTES} bytes)"));
+    }
+    let text = String::from_utf8(buf).map_err(e)?;
     let data: Value = serde_json::from_str(&text).map_err(e)?;
     let mut label = String::from("wm file-map");
     if let Some(map) = data.as_object() {

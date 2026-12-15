@@ -399,7 +399,8 @@ fn word_contains(haystack: &str, needle: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = haystack[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
@@ -995,6 +996,8 @@ mod tests {
         assert!(!mentions_symbol("const alphabet = 1", "alpha"));
         assert!(mentions_symbol("const s = new Store(); s.add_note('x')", "Store.add_note"));
         assert!(!mentions_symbol("const s = new Store(); s.get_note('x')", "Store.add_note"));
+        assert!(mentions_symbol("const a계산 = 1; const y = 계산();", "계산"));
+        assert!(!mentions_symbol("const a계산 = 1;", "계산"));
     }
 
     #[test]
