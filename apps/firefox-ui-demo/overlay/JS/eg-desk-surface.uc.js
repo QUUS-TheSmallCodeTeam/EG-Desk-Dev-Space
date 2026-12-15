@@ -22312,7 +22312,10 @@
     const card = entry.card;
     const isRestore = zoomLandmarksIsRestoreCard(card);
     const kind = SurfaceState.normalizeLandmarkKind(entry.kind, { isRestore });
-    const title = (entry.titleNode?.textContent || card.querySelector?.('strong')?.textContent || card.getAttribute?.('aria-label') || '').trim();
+    const rawTitleText = typeof formatSemanticTitleNodeText === 'function'
+      ? formatSemanticTitleNodeText(entry.titleNode)
+      : (entry.titleNode?.textContent || '');
+    const title = (rawTitleText || card.querySelector?.('strong')?.textContent || card.getAttribute?.('aria-label') || '').trim();
     if (kind === 'browser') {
       const mask = zoomLandmarksMaskModule();
       const cache = zoomLandmarksThumbCache();
@@ -44209,6 +44212,24 @@
   let cardChromeLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
   let cardChromeSubbarCapEnabled = false; // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
   let focusLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFFOCUS): EGDESK_FOCUS_LOOKOFF (default off)
+  let focusHideBoardLabelCapEnabled = false; // 임시 이름 (Lane FOCUSLABEL): EGDESK_FOCUS_HIDE_BOARD_LABEL (default off)
+  let tileTitleSeparatorCapEnabled = false; // 임시 이름 (Lane FOCUSLABEL): EGDESK_TILE_TITLE_SEPARATOR (default off)
+  function syncFocusHideBoardLabelAttr() { // 임시 이름 (Lane FOCUSLABEL)
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (!root) return;
+    if (focusHideBoardLabelCapEnabled) root.setAttribute('data-egd-focus-hide-board-label', '1');
+    else root.removeAttribute('data-egd-focus-hide-board-label');
+  }
+  function formatSemanticTitleNodeText(node) { // 임시 이름 (Lane FOCUSLABEL)
+    if (!node) return '';
+    if (typeof tileTitleSeparatorCapEnabled !== 'undefined' && tileTitleSeparatorCapEnabled && node.childNodes?.length > 1) {
+      const parts = Array.from(node.childNodes)
+        .map(n => String(n.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (parts.length > 1) return parts.join(' · ');
+    }
+    return String(node.textContent || '').trim();
+  }
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -44354,6 +44375,13 @@
       try { state.cardChromeOverlays?.setOcclusionCacheEnabled?.(cardChromeOcclusionCacheCapEnabled); } catch {} // 임시 이름 (Lane PERFOCC)
       try { state.cardChromeLayer?.setCardChromeSubbar?.(cardChromeSubbarCapEnabled); } catch {} // 임시 이름 (Lane P7CHROME-A)
       try { if (typeof FocusStage !== 'undefined') FocusStage?.syncFocusLookOffStyle?.(document, focusLookOffCapEnabled); } catch {} // 임시 이름 (Lane LOOKOFFFOCUS): 룩 꺼짐 집중 보기 알약·자석 포트 자리
+      const prevTileTitleSeparator = tileTitleSeparatorCapEnabled;
+      focusHideBoardLabelCapEnabled = bridgeState.capabilities.focusHideBoardLabel === true; // 임시 이름 (Lane FOCUSLABEL)
+      tileTitleSeparatorCapEnabled = bridgeState.capabilities.tileTitleSeparator === true; // 임시 이름 (Lane FOCUSLABEL)
+      syncFocusHideBoardLabelAttr(); // 임시 이름 (Lane FOCUSLABEL)
+      if (prevTileTitleSeparator !== tileTitleSeparatorCapEnabled) {
+        try { state.renderSemanticProjections?.(); } catch {}
+      }
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -55918,7 +55946,10 @@
           : card.classList.contains('egd-settings-card') ? 'settings' : 'view');
     const titleFor = entry => {
       const node = entry.titleNode;
-      return (node?.textContent || entry.card.getAttribute('aria-label') || entry.card._sourceRef?.path
+      const nodeText = typeof formatSemanticTitleNodeText === 'function'
+        ? formatSemanticTitleNodeText(node)
+        : (node?.textContent || '');
+      return (nodeText || entry.card.getAttribute('aria-label') || entry.card._sourceRef?.path
         || entry.kind).trim() || entry.kind;
     };
     const screenRect = (card, zoom, pan) => {
