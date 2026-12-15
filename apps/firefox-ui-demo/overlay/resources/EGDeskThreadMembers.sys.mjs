@@ -20,7 +20,12 @@ export function memberAgentLinks(thread) {
   const links = {};
   for (const name of namesOf(thread)) {
     if (!own(saved, name) || !saved[name] || typeof saved[name] !== 'object') continue;
-    links[name] = { profileId: isProfileId(saved[name].profileId) ? saved[name].profileId : null, avatar: displayProfileAvatar(saved[name].avatar) };
+    Object.defineProperty(links, name, {
+      value: { profileId: isProfileId(saved[name].profileId) ? saved[name].profileId : null, avatar: displayProfileAvatar(saved[name].avatar) },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return links;
 }
@@ -116,14 +121,15 @@ function memberStatus(runs, labels, { roomAgentName, connected }) {
 export function memberChipViews(thread, { profiles = [], runs = [], roomAgentName = BASE_AGENT_NAME, connected = true, selfName = SELF_NAME, limit = 4 } = {}) {
   if (thread?.type !== 'group') return { chips: [], more: 0 };
   const names = namesOf(thread);
+  const max = limit === Number.POSITIVE_INFINITY ? names.length : (Number.isInteger(limit) && limit >= 0 ? limit : 4);
   const links = memberAgentLinks(thread);
   const catalog = Array.isArray(profiles) ? profiles : [];
-  const chips = names.slice(0, limit).map((name) => {
+  const chips = names.slice(0, max).map((name) => {
     const self = name === selfName;
-    const link = links[name] || null;
+    const link = own(links, name) ? links[name] : null;
     const profile = link?.profileId ? catalog.find(row => row?.id === link.profileId) || null : null;
     const label = text(profile?.name) || name;
-    const given = thread.participantRoles?.[name];
+    const given = own(thread.participantRoles, name) ? thread.participantRoles[name] : undefined;
     const role = own(ROLE_LABELS, given) ? given : self ? 'owner' : 'member';
     const boardStatus = self || !link?.profileId ? null : boardMemberState(link.profileId, {
       runs, routes: thread.boardRoutes || {}, connectedRunView: run => agentWorkingView(run, { connected }) });
@@ -137,7 +143,7 @@ export function memberChipViews(thread, { profiles = [], runs = [], roomAgentNam
       title: [label, ROLE_LABELS[role], status?.label, manageable ? '멤버 관리' : null].filter(Boolean).join(' · '),
     };
   });
-  return { chips, more: Math.max(0, names.length - limit) };
+  return { chips, more: Math.max(0, names.length - max) };
 }
 
 /**
@@ -151,7 +157,8 @@ export function hudMemberRowView(thread, { limit = 5, ...options } = {}) {
   const { chips } = memberChipViews(thread, { ...options, selfName, limit: Number.POSITIVE_INFINITY });
   const agents = chips.filter(chip => !chip.self);
   if (!agents.length) return null;
-  const faces = agents.slice(0, Math.max(1, limit));
+  const max = Number.isInteger(limit) && limit >= 1 ? limit : 5;
+  const faces = agents.slice(0, max);
   const summary = agents.filter(chip => chip.status).map(chip => `${chip.label} ${chip.status.label}`).join(' · ');
   return { faces, more: agents.length - faces.length, summary: summary || null, label: `참여 Agent ${agents.length}명` };
 }

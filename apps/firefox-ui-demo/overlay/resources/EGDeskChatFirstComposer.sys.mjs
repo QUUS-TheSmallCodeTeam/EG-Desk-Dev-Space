@@ -104,7 +104,7 @@ const APPROVAL_RUN_STATUSES = Object.freeze({
 });
 
 const ATTACH_INTENT_PATTERNS = Object.freeze([
-  /(?:이|저|방금|열린|옆|현재)?\s*(?:카드|브라우저|웹페이지|페이지|문서|파일|메모|자료|화면|탭|링크|스크린샷|이미지|PDF|표).{0,14}(?:첨부|붙여|붙이|참고|참조|읽어|보고|봐줘|봐|같이|함께|확인|비교|요약|분석)/i,
+  /(?:카드|브라우저|웹페이지|페이지|문서|파일|메모|자료|화면|탭|링크|스크린샷|이미지|PDF|표).{0,14}(?:첨부|붙여|붙이|참고|참조|읽어|보고|봐줘|봐|같이|함께|확인|비교|요약|분석)/i,
   /(?:첨부해|첨부할|첨부해서|자료\s*(?:첨부|붙여|붙이|추가|선택)|파일\s*(?:첨부|붙여|붙이|올려|추가)|카드\s*(?:첨부|붙여|붙이|선택|추가)|참고할\s*자료)/i,
   /\b(?:attach|attached|add\s+(?:this\s+|the\s+)?(?:card|file|doc|document|page|tab|source)|refer\s+to\s+(?:this|the)\s+(?:card|file|page|doc|memo|browser)|use\s+(?:this|the)\s+(?:card|browser|file|memo))\b/i,
 ]);

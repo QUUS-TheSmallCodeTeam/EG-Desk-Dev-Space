@@ -35,7 +35,7 @@ const SHARE_ERROR_TEXT = Object.freeze({
 });
 export function shareErrorText(error) {
   const code = typeof error === 'string' ? error : error?.code;
-  return (typeof code === 'string' && SHARE_ERROR_TEXT[code]) || '메시지를 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+  return (typeof code === 'string' && Object.hasOwn(SHARE_ERROR_TEXT, code) && SHARE_ERROR_TEXT[code]) || '메시지를 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 }
 
 // ── choosing ────────────────────────────────────────────────────────────────
@@ -92,13 +92,23 @@ const publicCopies = messages => (Array.isArray(messages) ? messages : [])
 
 function withSharedIn(routing, entry) {
   const base = routing || emptyRouting();
-  const sharedIn = base.sharedIn.filter(share => share.shareId !== entry.shareId);
+  const existing = Array.isArray(base.sharedIn) ? base.sharedIn : [];
+  const sharedIn = existing.filter(share => share?.shareId !== entry.shareId);
   return { ...base, sharedIn: orderShares([...sharedIn, entry]) };
 }
 function withSharedOut(routing, { shareId, toClientThreadId, localMessageIds, ts }) {
   const base = routing || emptyRouting();
-  const sharedOut = { ...base.sharedOut };
-  for (const localMessageId of localMessageIds || []) if (idText(localMessageId)) sharedOut[localMessageId] = { shareId, toClientThreadId, ts: ts ?? null };
+  const sharedOut = { ...(base.sharedOut && typeof base.sharedOut === 'object' ? base.sharedOut : {}) };
+  for (const localMessageId of Array.isArray(localMessageIds) ? localMessageIds : []) {
+    if (idText(localMessageId)) {
+      Object.defineProperty(sharedOut, localMessageId, {
+        value: { shareId, toClientThreadId, ts: ts ?? null },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
   return { ...base, sharedOut };
 }
 
@@ -123,14 +133,16 @@ export function routingWithEvents(routing, events) {
 // Right after POST /chat/share answers, both rooms show the move before the
 // store is read again: the DM marks what left, the Board Thread shows the copies.
 export function routingAfterSend(routing, result, localMessageIds, ts = Date.now()) {
+  if (!result || !idText(result.shareId)) return routing || emptyRouting();
   return withSharedOut(routing, { shareId: result.shareId, toClientThreadId: idText(result.toClientThreadId), localMessageIds, ts });
 }
 export function routingAfterReceive(routing, result, copies, ts = Date.now()) {
+  if (!result || !idText(result.shareId)) return routing || emptyRouting();
   return withSharedIn(routing, { shareId: result.shareId, seq: null, ts, fromClientThreadId: idText(result.fromClientThreadId),
     localMessageIds: publicCopies(copies).map(message => message.localMessageId).filter(Boolean), messages: publicCopies(copies) });
 }
 
-export const sharedOutMark = (routing, message) => (message?.localMessageId && routing?.sharedOut?.[message.localMessageId]) || null;
+export const sharedOutMark = (routing, message) => (typeof message?.localMessageId === 'string' && routing?.sharedOut && typeof routing.sharedOut === 'object' && Object.hasOwn(routing.sharedOut, message.localMessageId) && routing.sharedOut[message.localMessageId]) || null;
 
 // Each block of copies sits before the first bubble saved after it; a block
 // newer than every bubble (or not yet saved) closes the conversation.
@@ -195,18 +207,33 @@ export function mentionSpans(text, { selfNames = USER_MENTION_NAMES, agentNames 
   const unitIndex = []; let units = 0;
   for (const char of chars) { unitIndex.push(units); units += char.length; }
   unitIndex.push(units);
-  const masked = chars.map((char, index) => spans.some(span => unitIndex[index] >= span.start && unitIndex[index] < span.end) ? ' ' : char);
-  const names = [...selfNames.map(name => ({ name, kind: 'user' })), ...agentNames.filter(Boolean).map(name => ({ name, kind: 'agent' }))]
+  let spanIdx = 0;
+  const masked = chars.map((char, index) => {
+    const unit = unitIndex[index];
+    while (spanIdx < spans.length && spans[spanIdx].end <= unit) spanIdx++;
+    return spanIdx < spans.length && unit >= spans[spanIdx].start && unit < spans[spanIdx].end ? ' ' : char;
+  });
+  const selfList = Array.isArray(selfNames) ? selfNames : [];
+  const agentList = Array.isArray(agentNames) ? agentNames : [];
+  const names = [...selfList.map(name => ({ name, kind: 'user' })), ...agentList.filter(Boolean).map(name => ({ name, kind: 'agent' }))]
     .filter(entry => typeof entry.name === 'string' && entry.name.trim())
     .sort((a, b) => b.name.length - a.name.length);
   for (const entry of names) {
     const token = [...`@${entry.name}`];
-    for (let at = 0; at + token.length <= masked.length; at++) {
-      if (token.some((char, offset) => masked[at + offset] !== char)) continue;
-      const before = masked[at - 1], after = masked[at + token.length];
-      if ((before !== undefined && !BEFORE_OK.test(before)) || (after !== undefined && !AFTER_OK.test(after))) continue;
-      spans.push({ start: unitIndex[at], end: unitIndex[at + token.length], kind: entry.kind, name: entry.name, profileId: null, text: `@${entry.name}` });
-      masked.fill(' ', at, at + token.length);
+    const tokenLen = token.length;
+    for (let at = 0; at + tokenLen <= masked.length; at++) {
+      if (masked[at] !== '@') continue;
+      const before = masked[at - 1];
+      if (before !== undefined && !BEFORE_OK.test(before)) continue;
+      const after = masked[at + tokenLen];
+      if (after !== undefined && !AFTER_OK.test(after)) continue;
+      let matched = true;
+      for (let offset = 1; offset < tokenLen; offset++) {
+        if (masked[at + offset] !== token[offset]) { matched = false; break; }
+      }
+      if (!matched) continue;
+      spans.push({ start: unitIndex[at], end: unitIndex[at + tokenLen], kind: entry.kind, name: entry.name, profileId: null, text: `@${entry.name}` });
+      masked.fill(' ', at, at + tokenLen);
     }
   }
   return spans.sort((a, b) => a.start - b.start);
@@ -253,9 +280,9 @@ export const threadAgentNames = (thread, selfMember = '나') => (thread?.partici
 // How many unread Agent lines in this room call the person by name. The
 // badge clears with the room's unread count when the room opens.
 export function userMentionBadge(thread, selfNames = USER_MENTION_NAMES) {
-  const unread = Number.isSafeInteger(thread?.unreadCount) ? thread.unreadCount : 0;
+  const unread = Number.isSafeInteger(thread?.unreadCount) && thread.unreadCount > 0 ? thread.unreadCount : 0;
   if (!unread || thread.type !== 'group') return 0;
-  return (thread.messages || []).slice(-unread).filter(message => message.role !== 'user' && mentionsUser(message.content, selfNames)).length;
+  return (Array.isArray(thread.messages) ? thread.messages : []).slice(-unread).filter(message => message && message.role !== 'user' && mentionsUser(message.content, selfNames)).length;
 }
 
 export const sharedCopyAuthor = message => message.role === 'assistant' ? 'Agent' : '나';

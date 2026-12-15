@@ -13,7 +13,7 @@ export function threadKindView(type) {
   return type === 'group' ? KIND_VIEWS.group : KIND_VIEWS.dm;
 }
 
-const validTime = (value) => Number.isFinite(value) && value > 0;
+const validTime = (value) => Number.isFinite(value) && value > 0 && !Number.isNaN(new Date(value).getTime());
 
 // Local calendar day, so a line appears where the reader's date changes.
 export function dayKey(at) {

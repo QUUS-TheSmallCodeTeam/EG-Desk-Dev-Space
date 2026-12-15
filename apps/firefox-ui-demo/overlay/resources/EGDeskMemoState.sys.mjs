@@ -28,6 +28,7 @@ const CHAT_ANSWER_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,299}\/[A-Za-z0-9][A-Za-z0-
 const answerIdentifier = value => token(value) || (typeof value === 'string' && CHAT_ANSWER_ID.test(value) ? value : null);
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const msTime = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const safeNow = value => msTime(value) ?? Date.now();
 const memoRevision = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const knownMemoBasis = memo => [...memo.asks, ...memo.replies].some(item => memoRevision(item.basedOnMemoRevision) !== null);
 const round1 = value => Math.round(value * 10) / 10;
@@ -176,7 +177,8 @@ export function normalizeMemoRecord(raw, { now = Date.now() } = {}) {
   const revision = memoRevision(raw.revision);
   if (revision !== null) memo.revision = revision; // Legacy records stay unknown, not versioned retroactively.
   memo.resolved = raw.resolved === true;
-  memo.createdAt = msTime(raw.createdAt) ?? now;
+  const ts = safeNow(now);
+  memo.createdAt = msTime(raw.createdAt) ?? ts;
   memo.updatedAt = Math.max(memo.createdAt, msTime(raw.updatedAt) ?? memo.createdAt);
   const replies = [];
   const replyIds = new Set(), answerIds = new Set();
@@ -215,8 +217,9 @@ export function normalizeMemoRecord(raw, { now = Date.now() } = {}) {
 export function memoAnchorAt(point, cards = []) {
   const at = worldPoint(point);
   if (!at) return null;
-  for (let index = cards.length - 1; index >= 0; index -= 1) {
-    const card = cards[index];
+  const list = Array.isArray(cards) ? cards : [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const card = list[index];
     const cardId = token(card?.id);
     const rect = card?.rect;
     if (!cardId || !validRect(rect)) continue;
@@ -253,20 +256,21 @@ export function createMemoRecord({ id, seq, point, cards = [], target = null, te
 // A memo that sat beside its window (offset) and lands on empty Canvas stays
 // linked to that window; a memo lifted off the window it lay on comes free.
 export function moveMemo(memo, point, cards = [], { now = Date.now() } = {}) {
-  let anchor = memoAnchorAt(point, cards);
+  const list = Array.isArray(cards) ? cards : [];
+  let anchor = memoAnchorAt(point, list);
   if (!anchor) throw new Error('메모를 둘 자리가 없습니다.');
   if (anchor.kind === 'canvas' && memo.anchor?.kind === 'card' && memo.anchor.offset) {
-    const current = cards.find(card => card?.id === memo.anchor.cardId && validRect(card.rect));
+    const current = list.find(card => card?.id === memo.anchor.cardId && validRect(card.rect));
     if (current) anchor = memoAnchorBeside(point, { ...current, label: current.label || memo.anchor.label }) || anchor;
   }
-  return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // [다시 연결]: pin the memo, where it is now, to the window the user chose.
 export function attachMemoToCard(memo, card, point, { now = Date.now() } = {}) {
   const anchor = token(card?.id) !== memo.id ? memoAnchorBeside(point, card) : null;
   if (!anchor) throw new Error('메모를 이을 대상을 찾을 수 없습니다.');
-  return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // The thin line from a memo to the window it is pinned to, in world
@@ -304,7 +308,8 @@ export function memoPosition(memo, cards = []) {
   const anchor = memo?.anchor;
   if (anchor?.kind === 'canvas') return { x: anchor.x, y: anchor.y, attached: false, missing: false };
   if (anchor?.kind !== 'card') return null;
-  const card = cards.find(item => item?.id === anchor.cardId && validRect(item.rect));
+  const list = Array.isArray(cards) ? cards : [];
+  const card = list.find(item => item?.id === anchor.cardId && validRect(item.rect));
   if (card) {
     return { x: round1(card.rect.x + anchor.x * card.rect.width + (anchor.offset?.x || 0)),
       y: round1(card.rect.y + anchor.y * card.rect.height + (anchor.offset?.y || 0)), attached: true, missing: false };
@@ -332,19 +337,19 @@ export function editMemoText(memo, text, { now = Date.now() } = {}) {
     ...[...memo.asks, ...memo.replies].map(item => memoRevision(item.basedOnMemoRevision) ?? 0));
   const revision = previous + 1;
   // Never wrap an exhausted counter into a falsely matching historical version.
-  return { ...memo, text: next, revision: Number.isSafeInteger(revision) ? revision : undefined, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, text: next, revision: Number.isSafeInteger(revision) ? revision : undefined, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 export function setMemoResolved(memo, resolved, { now = Date.now() } = {}) {
   const next = resolved === true;
   if (next === memo.resolved) return memo;
-  return { ...memo, resolved: next, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, resolved: next, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // Penpot numbers threads per file; here per Board: next number after the
 // highest one in use.
 export function nextMemoSeq(memos = []) {
-  return memos.reduce((max, memo) => Number.isSafeInteger(memo?.seq) && memo.seq > max ? memo.seq : max, 0) + 1;
+  return (Array.isArray(memos) ? memos : []).reduce((max, memo) => Number.isSafeInteger(memo?.seq) && memo.seq > max ? memo.seq : max, 0) + 1;
 }
 
 export function linkMemo(memo, targetViewId, label, { now = Date.now() } = {}) {
@@ -353,12 +358,12 @@ export function linkMemo(memo, targetViewId, label, { now = Date.now() } = {}) {
   const others = memo.links.filter(link => link.targetViewId !== id);
   if (others.length >= MEMO_LIMITS.links) throw new Error(`메모 하나에는 ${MEMO_LIMITS.links}개까지 이을 수 있습니다.`);
   const links = normLinks([...others, { targetViewId: id, label }], memo.id);
-  return { ...memo, links, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, links, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 export function unlinkMemo(memo, targetViewId, { now = Date.now() } = {}) {
   if (!memo.links.some(link => link.targetViewId === targetViewId)) return memo;
-  return { ...memo, links: memo.links.filter(link => link.targetViewId !== targetViewId), updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, links: memo.links.filter(link => link.targetViewId !== targetViewId), updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // JSON Canvas 1.0 edges for export or drawing: memo node -> card node.
@@ -424,14 +429,15 @@ export function recordMemoAsk(memo, draft, { now = Date.now(), requestId, thread
   if (!askId || !agentId) throw new Error('질문 기록이 올바르지 않습니다.');
   if (memo.asks.some(item => item.askId === askId)) return memo;
   if (memo.asks.length >= MEMO_LIMITS.asks) throw new Error('이 메모의 질문 기록이 가득 찼습니다.');
-  const ask = { askId, agentId, status: 'pending', askedAt: now };
+  const ts = safeNow(now);
+  const ask = { askId, agentId, status: 'pending', askedAt: ts };
   // This is the submitted draft's snapshot, not the possibly edited memo at acceptance.
   const basedOn = memoRevision(draft.basedOnMemoRevision);
   if (basedOn !== null) ask.basedOnMemoRevision = basedOn;
   if (token(requestId)) ask.requestId = requestId;
   if (token(threadId)) ask.threadId = threadId;
   const observedBody = memoRevision(memo.revision) === null && basedOn === 0 && !knownMemoBasis(memo);
-  return { ...memo, ...(observedBody ? { revision: 0 } : {}), asks: [...memo.asks, ask], updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, ...(observedBody ? { revision: 0 } : {}), asks: [...memo.asks, ask], updatedAt: Math.max(memo.updatedAt, ts) };
 }
 
 // The memo and pending ask a Chat request belongs to, or null.
@@ -471,7 +477,7 @@ export function cancelMemoAsk(memo, askId, { now = Date.now() } = {}) {
   if (index < 0) return memo;
   const asks = memo.asks.slice();
   asks[index] = { ...asks[index], status: 'cancelled' };
-  return { ...memo, asks, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, asks, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // The run behind a pending question ended without an answer.
@@ -480,7 +486,7 @@ export function failMemoAsk(memo, askId, { now = Date.now() } = {}) {
   if (index < 0) return memo;
   const asks = memo.asks.slice();
   asks[index] = { ...asks[index], status: 'failed' };
-  return { ...memo, asks, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, asks, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // [닫기] or a successful [다시 묻기] on a failed question: no row any more.
@@ -489,7 +495,7 @@ export function clearFailedMemoAsk(memo, askId, { now = Date.now() } = {}) {
   if (index < 0) return memo;
   const asks = memo.asks.slice();
   asks[index] = { ...asks[index], status: 'cancelled' };
-  return { ...memo, asks, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, asks, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 export const failedMemoAsks = memo => (memo?.asks || []).filter(item => item.status === 'failed');
@@ -498,11 +504,10 @@ export const failedMemoAsks = memo => (memo?.asks || []).filter(item => item.sta
 // and is pinned to the Canvas, no longer following that window.
 export function detachMemo(memo, point, { now = Date.now() } = {}) {
   if (memo?.anchor?.kind !== 'card') return memo;
-  const x = Number(point?.x), y = Number(point?.y);
-  const at = Number.isFinite(x) && Number.isFinite(y) ? { x, y } : memo.anchor.at;
+  const at = finite(point?.x) && finite(point?.y) ? { x: point.x, y: point.y } : memo.anchor.at;
   const anchor = normAnchor({ kind: 'canvas', x: at?.x, y: at?.y });
   if (!anchor) throw new Error('메모를 둘 자리가 없습니다.');
-  return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, now) };
+  return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 export const pendingMemoAsks = memo => (memo?.asks || []).filter(item => item.status === 'pending');
@@ -526,7 +531,8 @@ export function appendMemoReply(memo, reply = {}, { now = Date.now() } = {}) {
   const used = new Set(memo.replies.map(item => item.id));
   let n = memo.replies.length + 1;
   while (used.has(`reply-${n}`)) n += 1;
-  const next = { id: `reply-${n}`, author, text, createdAt: now };
+  const ts = safeNow(now);
+  const next = { id: `reply-${n}`, author, text, createdAt: ts };
   let asks = memo.asks;
   if (author.kind === 'agent') {
     next.answerId = answerId;
@@ -550,5 +556,5 @@ export function appendMemoReply(memo, reply = {}, { now = Date.now() } = {}) {
   } else if (text.length > MEMO_LIMITS.reply) {
     throw new Error(`답글은 ${MEMO_LIMITS.reply}자까지 쓸 수 있습니다.`);
   }
-  return { memo: { ...memo, replies: [...memo.replies, next], asks, updatedAt: Math.max(memo.updatedAt, now) }, appended: true, reason: null };
+  return { memo: { ...memo, replies: [...memo.replies, next], asks, updatedAt: Math.max(memo.updatedAt, ts) }, appended: true, reason: null };
 }

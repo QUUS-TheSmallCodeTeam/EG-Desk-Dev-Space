@@ -379,7 +379,7 @@ export function countThreadsTurns(threads) {
         memoryEventCount += 1;
       }
     }
-    if (typeof thread.turnCount === 'number' && thread.turnCount > 0) {
+    if (typeof thread.turnCount === 'number' && Number.isFinite(thread.turnCount) && thread.turnCount > 0) {
       chatTurnCount = Math.max(chatTurnCount, Math.floor(thread.turnCount));
     }
   }
