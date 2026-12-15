@@ -296,8 +296,10 @@ export function updateInputSourceChange(node, value, scrollBody = null) {
     loading: '원본 변경 정보 확인 중', active: '추적 범위에서 감지된 변경 없음',
     missing: '변경 추적 기록 없음 · 최신 여부 미확인', failed: '원본 변경 정보를 확인하지 못했습니다',
   };
-  const text = value.state === 'stale' ? ({ fileChanged: '캡처 후 파일 변경 감지', navigated: '캡처 후 브라우저 페이지 이동 감지' })[value.reason]
-    || '캡처 후 원본 변경 감지' : messages[value.state] || messages.failed;
+  const staleReasons = { fileChanged: '캡처 후 파일 변경 감지', navigated: '캡처 후 브라우저 페이지 이동 감지' };
+  const text = value.state === 'stale'
+    ? (typeof value.reason === 'string' && Object.hasOwn(staleReasons, value.reason) ? staleReasons[value.reason] : '캡처 후 원본 변경 감지')
+    : (typeof value.state === 'string' && Object.hasOwn(messages, value.state) ? messages[value.state] : messages.failed);
   const before = scrollBody?.getBoundingClientRect?.(), top = scrollBody?.scrollTop, left = scrollBody?.scrollLeft;
   const scale = before?.height / scrollBody?.offsetHeight;
   const anchor = top > 0 && scale > 0 ? [...scrollBody.querySelectorAll('[data-testid="chat-input-delivery"], [data-testid="chat-input-source-details"], pre')]
@@ -404,7 +406,7 @@ export function sourceChangeIndex(response, conversationId) {
         || !['active', 'stale'].includes(source.state) || !['browser', 'file'].includes(source.kind)) continue;
     const changedAt = source.state === 'stale' && Number.isFinite(source.changedAt) && source.changedAt >= 0 ? source.changedAt : null;
     const entry = Object.freeze({ viewId: source.viewId, kind: source.kind, state: source.state, changedAt,
-      reason: source.state === 'stale' ? (CHANGE_REASON_TEXT[source.reason] ? source.reason : 'unknown') : null });
+      reason: source.state === 'stale' ? (typeof source.reason === 'string' && Object.hasOwn(CHANGE_REASON_TEXT, source.reason) ? source.reason : 'unknown') : null });
     const previous = byView.get(source.viewId);
     // One card can have several earlier captures: any stale one marks it, newest first.
     if (!previous || (entry.state === 'stale' && (previous.state !== 'stale' || (entry.changedAt ?? 0) > (previous.changedAt ?? 0)))) byView.set(source.viewId, entry);
@@ -435,7 +437,7 @@ export const sourceChangeIndexKey = index => index
   : null;
 
 export function sourceChangeText(entry) {
-  return entry?.state === 'stale' ? CHANGE_REASON_TEXT[entry.reason] || '보낸 뒤 원본이 바뀜' : '';
+  return entry?.state === 'stale' ? (typeof entry.reason === 'string' && Object.hasOwn(CHANGE_REASON_TEXT, entry.reason) ? CHANGE_REASON_TEXT[entry.reason] : '보낸 뒤 원본이 바뀜') : '';
 }
 
 // '바뀜' for one composer attachment, or null.

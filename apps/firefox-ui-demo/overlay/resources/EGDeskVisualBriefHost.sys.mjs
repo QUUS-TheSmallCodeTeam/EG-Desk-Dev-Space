@@ -71,7 +71,9 @@ export function isSafeBriefExternalUrl(raw) {
   if (!trimmed || trimmed.length > 2048) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
   } catch {
     return false;
   }
@@ -202,7 +204,7 @@ export function computeSpotlightCameraTarget(rect, viewport, {
   const availW = Math.max(120, vWidth - padding * 2);
   const availH = Math.max(120, vHeight - padding * 2);
   const bandKey = level === 'entity' ? 'entity-frame' : level;
-  const band = typeof bandKey === 'string' && PREZI_LEVEL_ZOOM_BANDS[bandKey] ? PREZI_LEVEL_ZOOM_BANDS[bandKey] : null;
+  const band = typeof bandKey === 'string' && Object.hasOwn(PREZI_LEVEL_ZOOM_BANDS, bandKey) ? PREZI_LEVEL_ZOOM_BANDS[bandKey] : null;
   const hasZoomHint = typeof zoomHint === 'number' && Number.isFinite(zoomHint) && zoomHint > 0;
 
   let targetZoom;

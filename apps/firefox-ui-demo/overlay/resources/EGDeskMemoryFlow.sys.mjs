@@ -16,8 +16,12 @@ export function flowLayout(flow) {
   const top = label(flow.title,0,0)+12;
   for (const [i,s] of flow.snapshots.entries()) {
     const x = i*step;
-    let y = label(`${FLOW_TEXT[s.time]} · ${s.title}${s.source?.at ? ' · '+s.source.at.slice(0,10) : ''}`,x,top,s.source);
-    for (const p of s.parts) y = label(`${FLOW_TEXT[p.layer] || p.layer} · ${p.title}`,x+8,y,p.source);
+    const timeLabel = typeof s.time === 'string' && Object.hasOwn(FLOW_TEXT, s.time) ? FLOW_TEXT[s.time] : String(s.time ?? '');
+    let y = label(`${timeLabel} · ${s.title}${s.source?.at ? ' · '+s.source.at.slice(0,10) : ''}`,x,top,s.source);
+    for (const p of s.parts) {
+      const layerLabel = typeof p.layer === 'string' && Object.hasOwn(FLOW_TEXT, p.layer) ? FLOW_TEXT[p.layer] : p.layer;
+      y = label(`${layerLabel} · ${p.title}`,x+8,y,p.source);
+    }
   }
   let y = height+20;
   const fact = (f,x,y) => label([f.source?.at?.slice(0,10), f.text].filter(Boolean).join(' · '),x,y,f.source);

@@ -91,7 +91,10 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
   const back = direction === 'past'
   if (direction !== 'future' && !back) return null
   if (!Number.isFinite(sentAt) || !Object.hasOwn(TIME_UNITS, unit)) return null
+  if (month !== null && (!Number.isInteger(month) || month < 1 || month > 12)) return null
+  if (day !== null && (!Number.isInteger(day) || day < 1 || day > 31)) return null
   const today = seoulDate(sentAt)
+  if (!Number.isFinite(today.year) || !Number.isFinite(today.month) || !Number.isFinite(today.day)) return null
   const counts = back ? PAST_OFFSET_COUNT : OFFSET_COUNT
   const count = Object.hasOwn(counts, offset) ? counts[offset] : null
   const named = offset === 'named'
@@ -130,7 +133,8 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
       monthNumber = month; year = yearOfMonth(month)
     }
     const last = daysIn(year, monthNumber)
-    const span = { whole: [1, last], early: [1, 10], mid: [11, 20], late: [21, last] }[part]
+    const monthSpans = { whole: [1, last], early: [1, 10], mid: [11, 20], late: [21, last] }
+    const span = typeof part === 'string' && Object.hasOwn(monthSpans, part) ? monthSpans[part] : null
     return span ? { start: iso(year, monthNumber, span[0]), end: iso(year, monthNumber, span[1]) } : null
   }
   if (unit === 'week') {
@@ -142,7 +146,8 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
     }
     if (month === null) return null
     const year = yearOfMonth(month), last = daysIn(year, month)
-    const span = { week_1: [1, 7], week_2: [8, 14], week_3: [15, 21], week_4: [22, 28], week_last: [last - 6, last] }[part]
+    const weekSpans = { week_1: [1, 7], week_2: [8, 14], week_3: [15, 21], week_4: [22, 28], week_last: [last - 6, last] }
+    const span = typeof part === 'string' && Object.hasOwn(weekSpans, part) ? weekSpans[part] : null
     return span ? { start: iso(year, month, span[0]), end: iso(year, month, span[1]) } : null
   }
   // day

@@ -33,6 +33,9 @@ export function createVisualBriefStore({
   let items = []
   let seq = 0
 
+  const safeTs = value => (Number.isSafeInteger(value) && value > 0 ? value : 0)
+  const nextMonotonicTs = brief => Math.max(now(), Math.max(safeTs(brief?.updatedAt), safeTs(brief?.createdAt)) + 1)
+
   function loadFromDisk() {
     if (!filePath) return
     try {
@@ -42,7 +45,8 @@ export function createVisualBriefStore({
       const loaded = []
       const seen = new Set()
       for (const candidate of parsed.briefs.slice(0, cap)) {
-        const res = validateVisualBrief(candidate, { now: candidate?.createdAt || now(), assignId: false })
+        const seedTs = safeTs(candidate?.createdAt) || now()
+        const res = validateVisualBrief(candidate, { now: seedTs, assignId: false })
         if (!res.ok || seen.has(res.brief.id)) continue
         seen.add(res.brief.id)
         loaded.push(res.brief)
@@ -215,7 +219,7 @@ export function createVisualBriefStore({
           status: block.status,
         }
       }
-      const ts = Math.max(now(), (brief.updatedAt || brief.createdAt || 0) + 1)
+      const ts = nextMonotonicTs(brief)
       block.status = normalizedDecision
       block.decidedAt = ts
       brief.updatedAt = ts
@@ -259,7 +263,7 @@ export function createVisualBriefStore({
         return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
       }
 
-      const ts = Math.max(now(), (brief.updatedAt || brief.createdAt || 0) + 1)
+      const ts = nextMonotonicTs(brief)
       const cleanText = sanitizeBriefUserNoteText(text, VISUAL_BRIEF_LIMITS.maxUserNoteChars)
       const currentNotes = Array.isArray(brief.userNotes) ? brief.userNotes.map(n => ({ ...n })) : []
       const blocks = Array.isArray(brief.blocks) ? brief.blocks : []
@@ -371,7 +375,7 @@ export function createVisualBriefStore({
 
       const cleanTitle = sanitizeBriefUserNoteText(typeof title === 'string' ? title : '', 120).replace(/\n+/g, ' ').trim() || '내 메모'
       const cleanBody = sanitizeBriefUserNoteText(typeof body === 'string' ? body : '', 600) || '새 메모'
-      const ts = Math.max(now(), (existing.updatedAt || existing.createdAt || 0) + 1)
+      const ts = nextMonotonicTs(existing)
 
       const candidate = structuredClone(existing)
       candidate.blocks = [
@@ -451,7 +455,7 @@ export function createVisualBriefStore({
       }
 
       const removedNodeId = `sb-${existing.id}-${cleanBlockId}`
-      const ts = Math.max(now(), (existing.updatedAt || existing.createdAt || 0) + 1)
+      const ts = nextMonotonicTs(existing)
       const candidate = structuredClone(existing)
       candidate.blocks = remainingBlocks
       if (Array.isArray(candidate.userNotes) && candidate.userNotes.length > 0) {
@@ -510,7 +514,7 @@ export function createVisualBriefStore({
         return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
       }
       const existing = items[existingIdx]
-      const ts = Math.max(now(), (existing.updatedAt || existing.createdAt || 0) + 1)
+      const ts = nextMonotonicTs(existing)
 
       let nextCandidate = structuredClone(existing)
 
