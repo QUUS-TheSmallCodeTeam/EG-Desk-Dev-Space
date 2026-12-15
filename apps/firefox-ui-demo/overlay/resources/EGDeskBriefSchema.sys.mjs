@@ -120,6 +120,8 @@ export const VISUAL_BRIEF_LIMITS = Object.freeze({
 const TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/;
 const PLAIN_OBJ = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const FINITE = v => typeof v === 'number' && Number.isFinite(v);
+const safePrimitiveString = v => (typeof v === 'string' ? v : (FINITE(v) || typeof v === 'boolean' ? String(v) : ''));
+const safeFiniteNumber = v => (typeof v === 'number' ? v : (typeof v === 'string' && v.trim() ? Number(v.trim()) : NaN));
 
 function cleanSingleLine(value, max) {
   if (typeof value !== 'string') return '';
@@ -567,7 +569,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           continue;
         }
         const label = cleanSingleLine(item.label, 64);
-        const value = cleanSingleLine(String(item.value ?? ''), 48);
+        const value = cleanSingleLine(safePrimitiveString(item.value), 48);
         if (!label || !value) {
           errors.push(`${prefix}.items[${i}]: requires non-empty label and value`);
           continue;
@@ -763,7 +765,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
             if (typeof cell === 'string') return { text: cleanSingleLine(cell, 120) || '-', tone: 'neutral' };
             if (PLAIN_OBJ(cell)) {
               return {
-                text: cleanSingleLine(String(cell.text ?? ''), 120) || '-',
+                text: cleanSingleLine(safePrimitiveString(cell.text), 120) || '-',
                 tone: pickEnum(cell.tone, VISUAL_BRIEF_TONES, 'neutral'),
               };
             }
@@ -859,7 +861,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           continue;
         }
         const label = cleanSingleLine(item.label, 64);
-        const num = typeof item.value === 'number' ? item.value : Number(item.value);
+        const num = safeFiniteNumber(item.value);
         if (!label || !FINITE(num) || num < 0) {
           errors.push(`${prefix}.items[${i}]: requires non-empty label and non-negative finite numeric value`);
           continue;
@@ -883,7 +885,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       }
       const subtitle = cleanSingleLine(raw.subtitle, 180);
       const unit = cleanSingleLine(raw.unit, 20);
-      const rawMax = typeof raw.max === 'number' ? raw.max : Number(raw.max);
+      const rawMax = safeFiniteNumber(raw.max);
       const maxVal = FINITE(rawMax) && rawMax > 0 ? Math.round(rawMax * 100) / 100 : null;
       return {
         ...base,
@@ -1157,8 +1159,8 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           continue;
         }
         const label = cleanSingleLine(p.label ?? p.name, 40);
-        const px = typeof p.x === 'number' ? p.x : Number(p.x);
-        const py = typeof p.y === 'number' ? p.y : Number(p.y);
+        const px = safeFiniteNumber(p.x);
+        const py = safeFiniteNumber(p.y);
         if (!label || !FINITE(px) || !FINITE(py)) {
           errors.push(`${prefix}.points[${i}]: requires non-empty label and finite x/y (0..100)`);
           continue;
@@ -3135,7 +3137,7 @@ export function sanitizeCanvasContext(raw) {
     const cardId = cleanToken(item.cardId ?? item.id);
     if (!cardId || seen.has(cardId)) continue;
     seen.add(cardId);
-    const rawKind = String(item.kind ?? item.type ?? 'card').toLowerCase().trim();
+    const rawKind = safePrimitiveString(item.kind ?? item.type ?? 'card').toLowerCase().trim();
     const kind = ALLOWED_CONTEXT_KINDS.includes(rawKind) ? rawKind : 'card';
     const title = sanitizeContextTitle(item.title ?? item.label, 120) || cardId;
     const host = safePublicHost(item.host ?? item.url ?? '');
@@ -3532,8 +3534,10 @@ export function shouldAutoPresentVisualBrief(input = {}) {
       chatPointerLine: formatVisualBriefChatPointer({ title: src.title, blockCount: blocks.length }),
     };
   }
-  const cardCount = Number.isFinite(Number(src.cardCount)) ? Math.max(0, Math.floor(Number(src.cardCount))) : 0;
-  const fileCount = Number.isFinite(Number(src.fileCount)) ? Math.max(0, Math.floor(Number(src.fileCount))) : 0;
+  const rawCardCount = safeFiniteNumber(src.cardCount);
+  const rawFileCount = safeFiniteNumber(src.fileCount);
+  const cardCount = FINITE(rawCardCount) ? Math.max(0, Math.floor(rawCardCount)) : 0;
+  const fileCount = FINITE(rawFileCount) ? Math.max(0, Math.floor(rawFileCount)) : 0;
   const reasons = [];
   if (src.hasComparison === true) reasons.push('comparison');
   if (src.hasArchitecture === true) reasons.push('architecture');

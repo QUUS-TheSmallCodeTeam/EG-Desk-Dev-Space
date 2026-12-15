@@ -73,7 +73,8 @@ function oneLine(value, max) {
 }
 // Same clean-up as the screen's label text (normalizeCanvasLabelText).
 function labelText(value) {
-  return String(value ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  const raw = typeof value === 'string' ? value : (finite(value) ? String(value) : '')
+  return raw.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 function httpUrl(value) {
   if (typeof value !== 'string') return null

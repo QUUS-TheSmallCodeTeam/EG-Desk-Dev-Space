@@ -101,7 +101,7 @@ function isPlainObject(v) {
 }
 
 function clampInt(raw, min, max) {
-  if (raw === null || raw === undefined || typeof raw === 'boolean' || Array.isArray(raw)) return null
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null
   if (typeof raw === 'string' && !raw.trim()) return null
   const n = typeof raw === 'number' ? raw : Number(raw)
   if (!Number.isFinite(n)) return null
@@ -348,7 +348,7 @@ export function validateDeskAnnotatePayload(body) {
   if (!isPlainObject(body)) {
     return { ok: false, error: 'annotate 요청 본문 객체가 필요합니다.' }
   }
-  const kind = String(body.kind || '').trim().toLowerCase()
+  const kind = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : ''
   if (!ALLOWED_ANNOTATE_KINDS.has(kind)) {
     return {
       ok: false,
@@ -372,7 +372,8 @@ export function validateDeskAnnotatePayload(body) {
   if (kind === 'widget') {
     const rawSpec = isPlainObject(body.spec) ? body.spec : body
     const spec = stripDangerousKeysDeep(rawSpec) || {}
-    const widgetType = String(spec.widgetType || spec.type || '').trim().toLowerCase()
+    const rawWidgetType = typeof spec.widgetType === 'string' ? spec.widgetType : (typeof spec.type === 'string' ? spec.type : '')
+    const widgetType = rawWidgetType.trim().toLowerCase()
     if (!ALLOWED_WIDGET_TYPES.has(widgetType)) {
       return {
         ok: false,
@@ -468,7 +469,8 @@ export function validateDeskChoreographPayload(body) {
 }
 
 function clampErrorStatus(raw) {
-  const n = Number(raw)
+  if (typeof raw !== 'number' && typeof raw !== 'string') return 400
+  const n = typeof raw === 'number' ? raw : (raw.trim() ? Number(raw.trim()) : NaN)
   if (Number.isInteger(n) && n >= 400 && n <= 599) return n
   return 400
 }
