@@ -2,17 +2,42 @@
 // interrupted, so the tool result (stopped, how long, the signal, the output so far) never reaches it, and on the next turn the model cannot say what happened to the command
 // (Main's check-7w: "whether it completed or was cut off cannot be confirmed"). The runtime keeps this one fact per conversation and gives it to the NEXT turn once, as EG-Desk
 // context (the way the posted-answer note is), and to the draft check as known evidence, so a plain statement of it is supported. Facts only; no instruction to the model.
+import { publicText, safeSlice } from './codex-chat-values.mjs'
+
 export const STOPPED_COMMAND_KEY = 'egdesk_stopped_command'
 export const STOPPED_COMMAND_LIMITS = Object.freeze({ commandChars: 300, outputChars: 800 })
-const clip = (v, n) => String(v ?? '').replace(/\r/g, '').slice(0, n)
-const tailOf = (v, n) => { const t = String(v ?? '').replace(/\r/g, '').replace(/\s+$/, ''); return t.length > n ? `…${t.slice(-n)}` : t }
+const CMD_CONTROL_OR_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
+const OUT_CONTROL_OR_BIDI = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
+const safeSuffix = (text, n) => {
+  if (text.length <= n) return text
+  let start = text.length - n
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1), lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start++
+  }
+  return text.slice(start)
+}
+const clip = (v, n) => safeSlice(publicText(String(v ?? '').normalize('NFC').replace(/[\r\n]+/g, ' ').replace(CMD_CONTROL_OR_BIDI, '').replace(/`+/g, "'").trim(), Infinity), n)
+const tailOf = (v, n) => {
+  if (typeof v !== 'string' || !v) return ''
+  const cleaned = v.replace(/\r/g, '').replace(OUT_CONTROL_OR_BIDI, '').normalize('NFC').replace(/\s+$/, '')
+  if (!cleaned) return ''
+  const windowSize = Math.max(n * 4, 4096)
+  const truncatedStart = cleaned.length > windowSize
+  const sample = truncatedStart ? safeSuffix(cleaned, windowSize) : cleaned
+  const masked = publicText(sample, Infinity)
+  if (masked.length > n) return `…${safeSuffix(masked, n)}`
+  return truncatedStart ? `…${masked}` : masked
+}
 
 /** The fact from the executor's record of a stopped command (null when it was not stopped or there is no command line). */
 export function stoppedCommandFact(record) {
   if (!record || record.stopped !== true || typeof record.command !== 'string' || !record.command.trim()) return null
   const L = STOPPED_COMMAND_LIMITS
+  const command = clip(record.command, L.commandChars)
+  if (!command) return null
   return Object.freeze({
-    command: clip(record.command.trim(), L.commandChars),
+    command,
     durationMs: Number.isFinite(record.durationMs) && record.durationMs >= 0 ? Math.round(record.durationMs) : null,
     signal: typeof record.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(record.signal) ? record.signal : null,
     exitCode: Number.isSafeInteger(record.exitCode) ? record.exitCode : null,
@@ -20,11 +45,15 @@ export function stoppedCommandFact(record) {
   })
 }
 
-export const seconds = ms => `${(Math.round(ms / 100) / 10).toFixed(1)} s`
+export const seconds = ms => {
+  const n = Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 100) / 10 : 0
+  return `${(n === 0 ? 0 : n).toFixed(1)} s`
+}
 
 /** The sentences, shared by the next turn's block and the draft check's evidence. */
 function lines(fact, { output = true } = {}) {
-  const out = [`The command \`${fact.command}\` was stopped at the person's request${fact.durationMs !== null ? ` after ${seconds(fact.durationMs)}` : ''}.`,
+  const hasDuration = Number.isFinite(fact?.durationMs) && fact.durationMs >= 0
+  const out = [`The command \`${fact.command}\` was stopped at the person's request${hasDuration ? ` after ${seconds(fact.durationMs)}` : ''}.`,
     `EG-Desk ended its process${fact.signal ? ` with signal ${fact.signal}` : ''}: the command did not run to its end${fact.exitCode === null ? ' and has no exit code' : ''}, and its process has exited.`]
   if (output) out.push(fact.outputTail ? `Output printed before it was stopped (last part):\n${fact.outputTail}` : 'It had printed no output before it was stopped.')
   return out

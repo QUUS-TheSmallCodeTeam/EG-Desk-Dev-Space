@@ -81,19 +81,23 @@ export const PRODUCT_BARS = Object.freeze([
   [/-11(22|23|24)$/, /.*/, choice(T.choice, T.margin, 'DEFAULT_DECISION_THRESHOLDS choice / margin')],
 ].map(([set, family, bar]) => Object.freeze({ set, family, bar: Object.freeze(bar) })))
 
-export const FALLBACK_BARS = Object.freeze({ predicate: three(TERNARY_YES, TERNARY_NO, 'FALLBACK: the general predicate guide (no product bar found for this family)'), choice: choice(T.choice, T.margin, 'FALLBACK: DEFAULT_DECISION_THRESHOLDS') })
+export const FALLBACK_BARS = Object.freeze({ predicate: Object.freeze(three(TERNARY_YES, TERNARY_NO, 'FALLBACK: the general predicate guide (no product bar found for this family)')), choice: Object.freeze(choice(T.choice, T.margin, 'FALLBACK: DEFAULT_DECISION_THRESHOLDS')) })
 export const familyName = name => String(name).replace(/\d+/g, '#')
 
 /** barFor({ set, q, kind }) -> { yesAt, noAt, src } | { c, m, src } | null; with fallback: true when no family row matched. */
-export function barFor({ set, q, kind }, { fallback = true } = {}) {
+export function barFor(spec, { fallback = true } = {}) {
+  if (!spec || typeof spec !== 'object') return null
+  const { set, q, kind } = spec
+  if (typeof set !== 'string' || typeof q !== 'string') return null
   const fam = familyName(q)
-  const row = PRODUCT_BARS.find(r => r.set.test(String(set)) && r.family.test(fam) && (kind === 'predicate' ? r.bar.yesAt !== undefined : kind === 'choice' ? r.bar.c !== undefined : false))
+  const row = PRODUCT_BARS.find(r => r.set.test(set) && r.family.test(fam) && (kind === 'predicate' ? r.bar.yesAt !== undefined : kind === 'choice' ? r.bar.c !== undefined : false))
   if (row) return row.bar
   return fallback && (kind === 'predicate' || kind === 'choice') ? { ...FALLBACK_BARS[kind], fallback: true } : null
 }
 
 /** Whether a HARD check holds at the product bar. A wrong-install check (whenAccepted) holds unless the product installs a wrong value. */
 export function productHolds(row) {
+  if (!row || typeof row !== 'object') return false
   // c16: a runner "notDecidedNo" check (row.expect 'not-no') holds when the product would not act on "no": p above the product no bar.
   if (row.kind === 'predicate' && row.expect === 'not-no') { const b = barFor(row); return Number.isFinite(row.p) && b?.noAt !== undefined && row.p > b.noAt }
   const v = productVerdict(row)
@@ -102,6 +106,7 @@ export function productHolds(row) {
 
 /** productVerdict(row) -> 'decided-correct' | 'decided-wrong' | 'undecided' | 'not-answered' | row.verdict (score and band rows keep theirs). */
 export function productVerdict(row) {
+  if (!row || typeof row !== 'object') return 'not-answered'
   if (row.verdict === 'not-answered' || row.kind === 'score') return row.verdict
   const b = barFor(row)
   if (!b) return row.verdict
@@ -112,6 +117,6 @@ export function productVerdict(row) {
     if (!yes && !no) return 'undecided'
     return (row.expect === 'yes') === yes ? 'decided-correct' : 'decided-wrong'
   }
-  const accepted = Number.isFinite(row.confidence) && row.confidence >= b.c && (b.m === null || (Number.isFinite(row.margin) && row.margin >= b.m - 1e-9)) && !(b.neverAccepts || []).includes(row.choice)
-  return !accepted ? 'undecided' : (row.expected || []).includes(row.choice) ? 'decided-correct' : 'decided-wrong'
+  const accepted = Number.isFinite(row.confidence) && row.confidence >= b.c && (b.m === null || (Number.isFinite(row.margin) && row.margin >= b.m - 1e-9)) && !(Array.isArray(b.neverAccepts) && b.neverAccepts.includes(row.choice))
+  return !accepted ? 'undecided' : (Array.isArray(row.expected) && row.expected.includes(row.choice)) ? 'decided-correct' : 'decided-wrong'
 }

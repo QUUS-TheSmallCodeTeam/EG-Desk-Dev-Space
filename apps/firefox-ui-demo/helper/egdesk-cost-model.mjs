@@ -62,9 +62,15 @@ export const COST_FEATURES = Object.freeze([
     latency: { cls: 'after', text: 'after a command ends; a model can only lower health to unknown', boundsMs: {}, at: 'helper/egdesk-run-conditions.mjs' } },
 ])
 
-const median = a => { const x = a.filter(Number.isFinite).sort((p, q) => p - q); return x.length ? x[Math.floor((x.length - 1) / 2)] : null }
-const range = a => { const x = a.filter(Number.isFinite); return x.length ? [Math.min(...x), Math.max(...x)] : null }
-const round2 = n => Math.round(n * 100) / 100
+const nonNeg = n => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? (n === 0 ? 0 : n) : null)
+const normZero = n => (n === 0 ? 0 : n)
+const median = a => { const x = a.filter(Number.isFinite).map(normZero).sort((p, q) => p - q); return x.length ? x[Math.floor((x.length - 1) / 2)] : null }
+const range = a => {
+  let lo = Infinity, hi = -Infinity, seen = false
+  for (const v of a) { if (!Number.isFinite(v)) continue; const n = normZero(v); if (n < lo) lo = n; if (n > hi) hi = n; seen = true }
+  return seen ? [lo, hi] : null
+}
+const round2 = n => normZero(Math.round(n * 100) / 100)
 
 /** Where in a turn a request family sits (the classes follow the latency facts above). */
 export const TURN_CLASSES = Object.freeze({ pre: ['turn_context', 'memory_triage', 'memory_fetch'], post: ['draft_check', 'memory_write', 'briefing', 'work_placement'], run: ['heartbeat', 'command_judge'], browser: ['browser_entry', 'browser_step', 'browser_resume'] })
@@ -79,20 +85,21 @@ export const CUMULATIVE_ORDER = Object.freeze([['decisionContext', ['turn_contex
  *   requests: evidence rows' requests ([{ src: 'runner', set, tokens, elapsedMs, questions, first, repeat }]), the family plans
  * Pure; reads no file and sends nothing.
  */
-export function buildCostModel({ journey, requests = [] }) {
-  const sends = journey.steps.flatMap(step => step.sends || [])
+export function buildCostModel({ journey, requests = [] } = {}) {
+  const rawSteps = Array.isArray(journey?.steps) ? journey.steps.filter(s => s && typeof s === 'object') : []
+  const sends = rawSteps.flatMap(step => (Array.isArray(step.sends) ? step.sends : []).filter(x => x && typeof x === 'object'))
   const turns = sends.filter(x => x.inRun === false).length, inRun = sends.filter(x => x.inRun === true).length
   if (!(turns > 0)) throw new RangeError('the journey has no turn')
-  const jreq = journey.steps.flatMap(step => (step.requests || []).map(r => ({ step: step.id, family: r.family, tokens: r.usage?.input_tokens ?? null, ms: r.elapsedMs, q: Array.isArray(r.questions) ? r.questions.length : r.questions })))
-  const plans = requests.filter(r => r.src === 'runner' && !r.repeat)
-  const tokensOf = list => list.reduce((t, r) => t + (r.tokens ?? 0), 0)
+  const jreq = rawSteps.flatMap(step => (Array.isArray(step.requests) ? step.requests : []).filter(r => r && typeof r === 'object').map(r => ({ step: step.id, family: r.family, tokens: nonNeg(r.usage?.input_tokens), ms: nonNeg(r.elapsedMs), q: Array.isArray(r.questions) ? r.questions.length : nonNeg(r.questions) })))
+  const plans = (Array.isArray(requests) ? requests : []).filter(r => r && typeof r === 'object' && r.src === 'runner' && !r.repeat)
+  const tokensOf = list => list.reduce((t, r) => t + (nonNeg(r.tokens) ?? 0), 0)
   const flags = COST_FEATURES.map(feature => {
     const jr = jreq.filter(r => feature.families.includes(r.family)), pl = plans.filter(r => feature.sets.includes(r.set))
     return { id: feature.id, flag: feature.flag, unit: feature.unit, latency: feature.latency,
       journey: jr.length ? { requests: jr.length, perTurn: round2(jr.length / turns), tokens: tokensOf(jr), tokensPerTurn: Math.round(tokensOf(jr) / turns),
         perRequest: { tokensMedian: median(jr.map(r => r.tokens)), tokensRange: range(jr.map(r => r.tokens)), msMedian: median(jr.map(r => r.ms)), msRange: range(jr.map(r => r.ms)), questionsMedian: median(jr.map(r => r.q)) }, steps: [...new Set(jr.map(r => r.step))] } : null,
-      plans: pl.length ? { sets: [...new Set(pl.map(r => r.set))], requests: pl.length, perRequest: { tokensMedian: median(pl.map(r => r.tokens)), tokensRange: range(pl.map(r => r.tokens)),
-        msWarmMedian: median(pl.filter(r => !r.first).map(r => r.elapsedMs)), msFirstMedian: median(pl.filter(r => r.first).map(r => r.elapsedMs)), questionsMedian: median(pl.map(r => r.questions)) } } : null }
+      plans: pl.length ? { sets: [...new Set(pl.map(r => r.set))], requests: pl.length, perRequest: { tokensMedian: median(pl.map(r => nonNeg(r.tokens))), tokensRange: range(pl.map(r => nonNeg(r.tokens))),
+        msWarmMedian: median(pl.filter(r => !r.first).map(r => nonNeg(r.elapsedMs))), msFirstMedian: median(pl.filter(r => r.first).map(r => nonNeg(r.elapsedMs))), questionsMedian: median(pl.map(r => nonNeg(r.questions))) } } : null }
   })
   let families = []
   const cumulative = CUMULATIVE_ORDER.map(([label, add]) => {
@@ -100,11 +107,13 @@ export function buildCostModel({ journey, requests = [] }) {
     const jr = jreq.filter(r => families.includes(r.family))
     return { label, requests: jr.length, requestsPerTurn: round2(jr.length / turns), tokens: tokensOf(jr), tokensPerTurn: Math.round(tokensOf(jr) / turns) }
   })
-  const steps = journey.steps.filter(step => (step.requests || []).length).map(step => {
-    const row = { step: step.id, title: step.title, userSend: (step.sends || []).map(x => (x.inRun ? 'in-run' : 'turn')).join('+') || '-' }
+  const steps = rawSteps.filter(step => Array.isArray(step.requests) && step.requests.length).map(step => {
+    const row = { step: step.id, title: step.title, userSend: (Array.isArray(step.sends) ? step.sends : []).filter(x => x && typeof x === 'object').map(x => (x.inRun ? 'in-run' : 'turn')).join('+') || '-' }
     for (const c of Object.keys(TURN_CLASSES)) {
-      const list = (step.requests || []).filter(r => classOf(r.family) === c)
-      row[c] = { requests: list.length, tokens: list.reduce((t, r) => t + (r.usage?.input_tokens ?? 0), 0), msMax: list.length ? Math.max(...list.map(r => r.elapsedMs)) : null, msSum: list.length ? list.reduce((t, r) => t + r.elapsedMs, 0) : null }
+      const list = step.requests.filter(r => r && typeof r === 'object' && classOf(r.family) === c)
+      const msVals = list.map(r => nonNeg(r.elapsedMs)).filter(v => v !== null)
+      const msBounds = range(msVals)
+      row[c] = { requests: list.length, tokens: list.reduce((t, r) => t + (nonNeg(r.usage?.input_tokens) ?? 0), 0), msMax: msBounds ? msBounds[1] : null, msSum: msVals.length ? msVals.reduce((t, v) => t + v, 0) : null }
     }
     return row
   })

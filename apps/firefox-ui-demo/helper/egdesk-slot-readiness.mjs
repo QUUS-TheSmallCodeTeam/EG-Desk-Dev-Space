@@ -8,20 +8,27 @@ import { CODEX_ENGINE_PROFILE_ID } from './codex-engine-adapter.mjs'
 // Neither server being down changes the other's answer. `shared()` -> { schemaMatch, qaReadOnly, ready } (read fresh on every call);
 // `profiles.capabilities(id)` -> { dynamicTools, qaReadOnly, ... } (egdesk-native-capabilities capabilitiesOf, per binary).
 export const isProfileSlot = id => typeof id === 'string' && id !== '' && id !== CODEX_ENGINE_PROFILE_ID
+const isSharedSlot = id => id === undefined || id === null || id === '' || id === CODEX_ENGINE_PROFILE_ID
 
 export function createSlotReadiness({ shared, profiles } = {}) {
   if (typeof shared !== 'function' || typeof profiles?.capabilities !== 'function') throw new TypeError('shared() and profiles.capabilities() are required')
   const sharedNow = () => { try { const s = shared(); return s && typeof s === 'object' ? s : {} } catch { return {} } }
-  const profileNow = id => { try { return profiles.capabilities(id) ?? {} } catch { return {} } }
+  const profileNow = id => { try { const c = profiles.capabilities(id); return c && typeof c === 'object' ? c : {} } catch { return {} } }
   return Object.freeze({
     /** route: { engineId, engineProfileId } (what the runtime hands every tool provider) -> may the provider offer its native tools? */
     schemaReady(route) {
       const id = route?.engineProfileId
-      return isProfileSlot(id) ? profileNow(id).dynamicTools === true : sharedNow().schemaMatch === true && sharedNow().ready === true
+      if (isProfileSlot(id)) return profileNow(id).dynamicTools === true
+      if (!isSharedSlot(id)) return false
+      const s = sharedNow()
+      return s.schemaMatch === true && s.ready === true
     },
     /** slot: the engine profile id the turn runs on (undefined / the default = the shared slot) -> may bounded (QA) execution start? */
     qaReady(slot) {
-      return isProfileSlot(slot) ? profileNow(slot).qaReadOnly === true : sharedNow().qaReadOnly === true && sharedNow().ready === true
+      if (isProfileSlot(slot)) return profileNow(slot).qaReadOnly === true
+      if (!isSharedSlot(slot)) return false
+      const s = sharedNow()
+      return s.qaReadOnly === true && s.ready === true
     },
   })
 }

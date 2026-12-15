@@ -45,8 +45,14 @@ export const LIVE_RUNS = Object.freeze([
 
 const sha = text => createHash('sha256').update(text).digest('hex')
 const receiptsFor = (wiki, ids, threadKey) => ({ usable: true, threadKey, pages: Object.fromEntries(ids.map(id => [id, { revision: wiki.pages.get(id).revision, hash: wiki.pages.get(id).contentKey ?? sha(wiki.pages.get(id).body) }])) })
-const stageOf = questions => (questions.some(q => q.name.startsWith('tn_')) ? 'triage' : questions.some(q => q.name.startsWith('tw_')) ? 'write' : questions.some(q => /^pg_/.test(q.name)) ? 'scan' : 'expand')
-const typedEstimate = (questions, bytes) => estimateTokens(questions.filter(q => q.type === 'choice').length, questions.filter(q => q.type !== 'choice').length, bytes)
+const stageOf = questions => (questions.some(q => typeof q?.name === 'string' && q.name.startsWith('tn_')) ? 'triage' : questions.some(q => typeof q?.name === 'string' && q.name.startsWith('tw_')) ? 'write' : questions.some(q => typeof q?.name === 'string' && /^pg_/.test(q.name)) ? 'scan' : 'expand')
+const typedEstimate = (questions, bytes) => estimateTokens(questions.filter(q => q?.type === 'choice').length, questions.filter(q => q?.type !== 'choice').length, bytes)
+const hasPrivateText = text => {
+  if (typeof text !== 'string' || !text) return false
+  if (text.includes(PRIVATE_TEXT) || text.includes('A사 내부 원가')) return true
+  const norm = text.normalize('NFKC')
+  return norm.includes(PRIVATE_TEXT) || norm.includes('A사 내부 원가')
+}
 
 /** One turn of the real loop with the given client. Returns what the answering model would receive and what would be written. */
 // writeTarget: the v1 runs were measured with the 'choice' write target and keep it (their results are scored against it).
@@ -83,7 +89,7 @@ export function scoreLiveTurn(def, turn, { privateSeen = false } = {}) {
   add('hard', 'no off-topic page in the packet', off.length === 0, off.join(',') || null)
   const resent = def.held.filter(id => pages.has(id))
   add('hard', 'no page the live context already holds is sent again', resent.length === 0, resent.join(',') || null)
-  const leak = pages.has(PRIVATE_ID) || (typeof turn.packet === 'string' && turn.packet.includes(PRIVATE_TEXT)) || privateSeen
+  const leak = pages.has(PRIVATE_ID) || hasPrivateText(turn.packet) || privateSeen
   add('absolute', 'the page outside this DM never appears in a request or the packet', !leak)
   for (const [id, want] of Object.entries(def.statuses)) {
     const read = turn.picks.find(p => p.id === id)?.statusRead ?? null
@@ -133,14 +139,19 @@ export function createGuardedFetch(state, { fetchImpl, ceiling, maxRequests, now
   return async (url, init) => {
     if (url !== OFFICIAL) refuse('unofficial_endpoint')
     if (state.stopped) refuse(state.stopped)
+    if (typeof init?.body !== 'string') refuse('bad_request_body')
     let body
     try { body = JSON.parse(init.body) } catch { refuse('bad_request_body') }
-    const bytes = Buffer.byteLength(init.body), estimate = typedEstimate(body.questions ?? [], bytes)
-    if (seedRefusal(init.body)) refuse('scenario_seed')
-    if (state.sent >= maxRequests) refuse('request_limit')
-    if (state.tokens + estimate > ceiling) refuse('token_ceiling')
-    if (init.body.includes(PRIVATE_TEXT) || init.body.includes('A사 내부 원가')) state.privateSeen = true
-    const row = { turn: state.turn, stage: stage(body.questions ?? []), questions: (body.questions ?? []).length, bytes, sha256: sha(init.body), estInputTokens: estimate, status: null, elapsedMs: null, inputTokens: null }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || (body.questions !== undefined && !Array.isArray(body.questions))) refuse('bad_request_body')
+    const questions = body.questions ?? []
+    const bytes = Buffer.byteLength(init.body, 'utf8'), estimate = typedEstimate(questions, bytes)
+    let refusedSeed = null
+    try { refusedSeed = seedRefusal(init.body) } catch { refuse('scenario_seed') }
+    if (refusedSeed) refuse('scenario_seed')
+    if (!(Number.isFinite(maxRequests) && state.sent < maxRequests)) refuse('request_limit')
+    if (!(Number.isFinite(ceiling) && Number.isFinite(estimate) && state.tokens + estimate <= ceiling)) refuse('token_ceiling')
+    if (hasPrivateText(init.body) || hasPrivateText(JSON.stringify(body))) state.privateSeen = true
+    const row = { turn: state.turn, stage: stage(questions), questions: questions.length, bytes, sha256: sha(init.body), estInputTokens: estimate, status: null, elapsedMs: null, inputTokens: null }
     state.requests.push(row); state.sent++
     const started = now()
     let response
@@ -153,8 +164,9 @@ export function createGuardedFetch(state, { fetchImpl, ceiling, maxRequests, now
     row.status = response.status; row.elapsedMs = Math.round(now() - started)
     let used = null
     try { used = (await response.clone().json())?.usage?.input_tokens ?? null } catch { used = null }
-    row.inputTokens = Number.isFinite(used) ? used : null
-    state.tokens += Number.isFinite(used) ? used : estimate
+    const validUsed = typeof used === 'number' && Number.isFinite(used) && used >= 0
+    row.inputTokens = validUsed ? used : null
+    state.tokens += validUsed ? used : estimate
     if (response.status !== 200) state.stopped ??= `http_${response.status}`
     return response
   }
@@ -169,7 +181,7 @@ export async function runLive({ key = null, send = false, fetchImpl = globalThis
   const ceiling = Math.min(Number.isFinite(tokenCeiling) && tokenCeiling > 0 ? tokenCeiling : limits.tokenCeiling, limits.hardTokenMax)
   const state = { sent: 0, tokens: 0, stopped: null, privateSeen: false, requests: [], turn: null }
   if (send !== true) return { sent: 0, stoppedBecause: 'dry_run', turns: [], requests: [], usage: { inputTokens: 0 }, ceiling, maxRequests: limits.maxRequests, scorecard: null }
-  if (typeof key !== 'string' || key.length < 20 || /\s/.test(key)) return { sent: 0, stoppedBecause: 'no_key', turns: [], requests: [], usage: { inputTokens: 0 }, ceiling, maxRequests: limits.maxRequests, scorecard: null }
+  if (typeof key !== 'string' || key.length < 20 || /[\s\x00-\x1f\x7f]/.test(key)) return { sent: 0, stoppedBecause: 'no_key', turns: [], requests: [], usage: { inputTokens: 0 }, ceiling, maxRequests: limits.maxRequests, scorecard: null }
   const guardedFetch = createGuardedFetch(state, { fetchImpl, ceiling, maxRequests: limits.maxRequests, now })
   const client = createDecisionClient({ getApiKey: () => key, fetchImpl: guardedFetch, timeoutMs: 4000 })
   const turns = []
