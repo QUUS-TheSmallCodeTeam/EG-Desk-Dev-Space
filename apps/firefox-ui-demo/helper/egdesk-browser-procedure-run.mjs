@@ -18,21 +18,33 @@ import { taskStepEvent, withBrowserTaskActivity } from './egdesk-browser-task.mj
 
 export const CHANGE_LOOKS = 3 // re-observations after a refused act on a changing page (L55's bound), then cannot_proceed page_changing
 export const PROCEDURE_RUN_STATUSES = Object.freeze(['done', 'needs_confirm', 'needs_value', 'human_step', 'cannot_proceed'])
+const MAX_PROCEDURE_STEPS = 100
 const STALE_CODES = new Set(['BROWSER_OBSERVATION_STALE', 'BROWSER_TARGET_STALE'])
 const CODE = /^[A-Za-z][A-Za-z0-9_]{2,63}$/
 // the controls only the person operates, by their own name (the sensitive-label vocabulary of the reflex loop, plus sign-in words)
 const PERSON_LABEL = /password|passcode|비밀번호|패스워드|\bpin\b|otp|인증\s*번호|보안\s*코드|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|로그인|sign[\s-]?in|log[\s-]?in/i
-const STEP_OP = Object.freeze({ navigate: 'open', history: 'open', fill: 'fill', select: 'select', click: 'press', press: 'press', scroll: 'scroll' })
+const isPersonLabel = value => PERSON_LABEL.test(String(value ?? '').normalize('NFC'))
+const STEP_OP = Object.freeze(Object.assign(Object.create(null), { navigate: 'open', history: 'open', fill: 'fill', select: 'select', click: 'press', press: 'press', scroll: 'scroll' }))
+const WIRE_STATUS = Object.freeze(Object.assign(Object.create(null), { needs_confirm: 'confirm_needed', needs_value: 'needs_value', human_step: 'person_only_controls' }))
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-export const labelKey = value => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+export const labelKey = value => String(value ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()
 const hostOf = url => { try { return new URL(url).host.toLowerCase() } catch { return null } }
 const codeOf = error => (CODE.test(error?.code ?? '') ? error.code : 'TOOL_FAILED')
 const textOf = step => (typeof step?.value?.text === 'string' ? step.value.text : typeof step?.text === 'string' ? step.text : null)
 
 /** The goal sentence the decision model gets for one step (the step's own words: op, target label, a value's name). Never a value. */
 export function stepGoal(step) {
-  const label = step.target?.label ? JSON.stringify(step.target.label) : 'the page'
-  const what = { fill: `Type into the field ${label}`, select: `Choose an option in ${label}`, click: `Press ${label}`, press: `Press the key ${step.key ?? ''} in ${label}`, scroll: 'Scroll the page', navigate: 'Open the page', history: 'Move in the history' }[step.op] ?? 'Do the step'
+  const label = step?.target?.label ? JSON.stringify(step.target.label) : 'the page'
+  const goals = Object.assign(Object.create(null), {
+    fill: `Type into the field ${label}`,
+    select: `Choose an option in ${label}`,
+    click: `Press ${label}`,
+    press: `Press the key ${step?.key ?? ''} in ${label}`,
+    scroll: 'Scroll the page',
+    navigate: 'Open the page',
+    history: 'Move in the history',
+  })
+  const what = typeof step?.op === 'string' && Object.hasOwn(goals, step.op) ? goals[step.op] : 'Do the step'
   return `${what}. Pick the element on the page that is this saved step's target.`
 }
 
@@ -67,8 +79,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     try { onStep?.(run, event) } catch { /* an observer never affects the run */ }
   }
   const finish = (status, extra = {}) => {
-    const wire = { needs_confirm: 'confirm_needed', needs_value: 'needs_value', human_step: 'person_only_controls' }
-    emit({ op: 'end', code: extra.code ?? wire[status], ok: status === 'done', stepMs: clock() - started }, 'decision', status)
+    emit({ op: 'end', code: extra.code ?? (Object.hasOwn(WIRE_STATUS, status) ? WIRE_STATUS[status] : undefined), ok: status === 'done', stepMs: clock() - started }, 'decision', status)
     return { status, ...extra, done }
   }
   const call = (name, args) => tools.callTool(name, args)
@@ -81,6 +92,8 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   const settle = async forLoad => { try { await call('egdesk_browser_wait', { cardId, for: forLoad ? 'load' : 'idle', timeoutMs: forLoad ? 10000 : 5000 }) } catch (error) { if (isBrowserUserHold(error)) throw error } }
 
   async function work() {
+    if (procedure.steps.length > MAX_PROCEDURE_STEPS) return finish('cannot_proceed', { code: 'too_many_steps' })
+    if (procedure.steps.some(step => !record(step) || typeof step.id !== 'string' || !step.id)) return finish('cannot_proceed', { code: 'step_invalid' })
     const bound = bindProcedureParams(procedure, values && typeof values === 'object' ? values : {})
     const steps = bound.steps
     let from = 0
@@ -117,7 +130,9 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   async function startPage() {
     const start = procedure.start
     if (!record(start) || typeof start.url !== 'string') return null
+    if (signal?.aborted) return finish('cannot_proceed', { stepId: null, index: -1, code: 'aborted' })
     const first = await observe()
+    if (signal?.aborted) return finish('cannot_proceed', { stepId: null, index: -1, code: 'aborted' })
     if (hostOf(first.snapshot.url) === String(start.host ?? '').toLowerCase()) return null
     const t0 = clock()
     const meta = { op: 'open', target: start.host }
@@ -156,6 +171,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
       }
       const planned = plan(step, element, { observationId, snapshot })
       if (planned.stop) return finish('cannot_proceed', { ...where, code: planned.stop })
+      if (signal?.aborted) return finish('cannot_proceed', { ...where, code: 'aborted' })
       const t0 = clock()
       const meta = stepMeta(step, element, planned.tool)
       try {
@@ -171,12 +187,13 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
       await settle(planned.loads === true)
       return null
     }
-    emit({ failed: 'egdesk_browser_observe', ok: false, stepMs: 0, code: 'page_changing', op: STEP_OP[step.op], target: step.target?.label })
+    emit({ failed: 'egdesk_browser_observe', ok: false, stepMs: 0, code: 'page_changing', op: Object.hasOwn(STEP_OP, step.op) ? STEP_OP[step.op] : undefined, target: step.target?.label })
     return finish('cannot_proceed', { ...where, code: 'page_changing' })
   }
 
   async function findTarget(step, snapshot, change) {
-    const elements = Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements : []
+    const elements = (Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements : [])
+      .filter(element => record(element) && typeof element.ref === 'string' && element.ref && element.disabled !== true)
     const match = matchTarget(elements, step.target)
     if (match.element) return match.element
     if (typeof decide !== 'function') return null
@@ -184,18 +201,18 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     let chosen = null
     try { chosen = await decide({ step, goal: stepGoal(step), snapshot, elements: offered, candidates: match.candidates, change }) } catch (error) { if (isBrowserUserHold(error)) throw error; chosen = null }
     const ref = typeof chosen === 'string' ? chosen : record(chosen) ? chosen.ref : null
-    return offered.find(element => element.ref === ref && element.disabled !== true) ?? null
+    return typeof ref === 'string' && ref ? (offered.find(element => element.ref === ref) ?? null) : null
   }
 
   // What stays with the person even when the procedure saved it: sign-in and credential controls, a permission grant; and a payment or delete press the saved step did not mark for confirmation.
   function guardTarget(step, element, snapshot, where) {
     const label = String(element.label ?? '')
-    if (PERSON_LABEL.test(label) || label === 'Sensitive field' || element.sensitive === true) return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
+    if (isPersonLabel(label) || label === 'Sensitive field' || element.sensitive === true) return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
     if (!['click', 'press'].includes(step.op) && !(step.op === 'fill' || step.op === 'select')) return null
     let category = 'none'
     try { category = classifyAction({ mode: 'activate', label, role: element.role, tag: element.tag, url: snapshot.url })?.category ?? 'none' } catch { category = 'none' }
     if (category === 'grant') return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
-    if (['click', 'press'].includes(step.op) && ['pay', 'delete'].includes(category) && !step.confirm) return finish('needs_confirm', { ...where, confirm: category === 'pay' ? 'payment' : 'delete', code: 'confirm_needed' })
+    if (['click', 'press'].includes(step.op) && ['pay', 'delete'].includes(category) && !step.confirm && !confirmedIds.has(step.id)) return finish('needs_confirm', { ...where, confirm: category === 'pay' ? 'payment' : 'delete', code: 'confirm_needed' })
     return null
   }
 
@@ -223,7 +240,8 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
         const postcondition = ['url', 'visible-text'].includes(expect?.kind) && expect.value ? { kind: expect.kind, value: expect.value } : { kind: 'target-value', value: String(element.value ?? '') }
         return { tool: 'egdesk_browser_press', args: { ...base, ref: element.ref, expectedTarget: expectedTargetOf(element), key: step.key, ...(['Enter', 'Space'].includes(step.key) || expect ? { postcondition } : {}) }, loads: step.key === 'Enter' }
       }
-      default: { // click
+      case 'click': {
+        if (!element) return { stop: 'step_invalid' }
         const expect = step.expect
         if (String(element.tag).toLowerCase() === 'a' && typeof element.href === 'string' && element.href && expect?.kind !== 'visible-text') {
           const planned = reflexActionArgs({ item: { kind: 'navigate', element } }, { cardId, observationId, snapshot })
@@ -236,12 +254,13 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
         const planned = reflexActionArgs({ item: { kind: 'press', element, named: true } }, { cardId, observationId, snapshot })
         return planned.tool ? { tool: planned.tool, args: planned.args } : { stop: planned.escalate ?? 'press_needs_expected_effect' }
       }
+      default: return { stop: 'step_invalid' }
     }
   }
   const stepMeta = (step, element, tool) => {
-    const op = step.confirm && step.op === 'click' ? 'submit' : STEP_OP[step.op]
+    const op = step.confirm && step.op === 'click' ? 'submit' : (Object.hasOwn(STEP_OP, step.op) ? STEP_OP[step.op] : undefined)
     const target = step.op === 'navigate' || step.op === 'history' ? hostOf(step.url ?? '') ?? step.action : step.target?.label
-    const shown = ['fill', 'select'].includes(step.op) && step.person !== true && !PERSON_LABEL.test(String(element?.label ?? '')) ? textOf(step) : null
+    const shown = ['fill', 'select'].includes(step.op) && step.person !== true && !isPersonLabel(element?.label) ? textOf(step) : null
     return { op, ...(target ? { target } : {}), ...(step.value?.param ? { valueName: step.value.param } : {}), ...(shown !== null ? { displayValue: shown.slice(0, 60) } : {}) }
   }
 

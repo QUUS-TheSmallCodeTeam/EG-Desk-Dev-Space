@@ -51,6 +51,16 @@ const serverToken = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-
 const specName = value => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) ? value : null
 const jsonRpcId = value => typeof value === 'string' ? (value.length <= 300 ? value : undefined)
   : Number.isSafeInteger(value) ? value : undefined
+const boundLimit = (value, fallback, min = 0, max = 1_000_000) => Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback
+const resolveLimits = limits => {
+  const src = plainObject(limits) || {}
+  return {
+    maxTools: boundLimit(src.maxTools, EGDESK_MCP_LIMITS.maxTools, 0),
+    maxPending: boundLimit(src.maxPending, EGDESK_MCP_LIMITS.maxPending, 0),
+    maxToolNameChars: boundLimit(src.maxToolNameChars, EGDESK_MCP_LIMITS.maxToolNameChars, 1),
+    maxDescription: boundLimit(src.maxDescription, EGDESK_MCP_LIMITS.maxDescription, 0),
+  }
+}
 
 /** The --mcp-config value that registers the server with the CLI. */
 export function egdeskMcpConfig(serverName = EGDESK_MCP_SERVER_NAME, { alwaysLoad = false } = {}) {
@@ -79,7 +89,7 @@ export function egdeskAllowedToolsRule(serverName = EGDESK_MCP_SERVER_NAME) {
  * Returns { tools: [{name, description, inputSchema}], routes: Map(mcpName → {namespace, tool}), skipped }.
  */
 export function mcpToolsFromSpecs(specs, { serverName = EGDESK_MCP_SERVER_NAME, limits = {}, alwaysLoad = false } = {}) {
-  const L = { ...EGDESK_MCP_LIMITS, ...limits }
+  const L = resolveLimits(limits)
   const server = serverToken(serverName)
   if (!server) throw new TypeError('mcpToolsFromSpecs requires a server name token')
   const tools = [], routes = new Map()
@@ -119,7 +129,7 @@ function dataUrl(value) {
  * A tool refusal is a tool result Claude can read, not a protocol error.
  */
 export function callToolResultFromResponse(result, error) {
-  if (error !== undefined || !plainObject(result) || typeof result.success !== 'boolean' || !Array.isArray(result.contentItems)) {
+  if (error != null || !plainObject(result) || typeof result.success !== 'boolean' || !Array.isArray(result.contentItems)) {
     const message = publicText(extractErrorText(error), 300) || 'EG-Desk refused the tool call'
     return { content: [{ type: 'text', text: JSON.stringify({ error: { code: 'EGDESK_TOOL_REFUSED', message } }) }], isError: true }
   }
@@ -143,6 +153,7 @@ export function callToolResultFromResponse(result, error) {
  * why and may ask for a narrower read (e.g. egdesk_read_source with a range).
  */
 export function boundedCallToolResult(result, limitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS) {
+  if (!Number.isSafeInteger(limitTokens) || limitTokens <= 0) throw new TypeError('boundedCallToolResult requires a positive limitTokens')
   const bound = claudeToolResultBound(result)
   if (bound <= limitTokens) return { result, bound, limited: false }
   const text = JSON.stringify({ error: { code: 'EGDESK_TOOL_OUTPUT_LIMIT',
@@ -166,7 +177,7 @@ export function boundedCallToolResult(result, limitTokens = CLAUDE_MCP_OUTPUT_LI
 export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = [], serverName = EGDESK_MCP_SERVER_NAME, serverVersion = '1', nextRpcId = null, limits = {}, outputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS } = {}) {
   if (!idText(threadId)) throw new TypeError('createEgdeskClaudeMcp requires a threadId')
   if (!Number.isSafeInteger(outputLimitTokens) || outputLimitTokens <= 0) throw new TypeError('createEgdeskClaudeMcp requires a positive outputLimitTokens')
-  const L = { ...EGDESK_MCP_LIMITS, ...limits }
+  const L = resolveLimits(limits)
   const server = serverToken(serverName)
   if (!server) throw new TypeError('createEgdeskClaudeMcp requires a server name token')
   const catalog = mcpToolsFromSpecs(tools, { serverName: server, limits: L, alwaysLoad: alwaysLoad === true })
@@ -186,8 +197,12 @@ export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = []
     const route = typeof p?.name === 'string' ? catalog.routes.get(p.name) : undefined
     if (!route) return { write: fail(requestId, id, INVALID_PARAMS, 'Unknown tool') }
     if (p.arguments !== undefined && !plainObject(p.arguments)) return { write: fail(requestId, id, INVALID_PARAMS, 'Tool arguments must be an object') }
+    if (byRequest.has(requestId)) return { write: fail(requestId, id, INVALID_REQUEST, 'Duplicate control request id') }
     if (pending.size >= L.maxPending) return { write: fail(requestId, id, INVALID_REQUEST, 'Too many EG-Desk tool calls in flight') }
     const rpcId = makeId()
+    if ((typeof rpcId !== 'string' && !Number.isSafeInteger(rpcId)) || rpcId === '' || pending.has(rpcId)) {
+      return { write: fail(requestId, id, INVALID_REQUEST, 'Duplicate tool call id') }
+    }
     // [추정] Claude names the calling tool_use in _meta; otherwise a local id.
     const callId = idText(plainObject(p._meta)?.['claudecode/toolUseId']) || `mcp-${rpcId}`
     pending.set(rpcId, { requestId, jsonId: id, cancelled: false })
@@ -218,7 +233,9 @@ export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = []
         // Notifications get no JSON-RPC reply; the control request still gets an ack.
         if (rpc.method === 'notifications/cancelled') {
           const target = jsonRpcId(plainObject(rpc.params)?.requestId)
-          for (const entry of pending.values()) if (entry.jsonId === target) { entry.cancelled = true; stats.cancelled++ }
+          if (target !== undefined) {
+            for (const entry of pending.values()) if (entry.jsonId === target && !entry.cancelled) { entry.cancelled = true; stats.cancelled++ }
+          }
         }
         return { write: reply(requestId, { jsonrpc: JSONRPC, result: {} }) }
       }

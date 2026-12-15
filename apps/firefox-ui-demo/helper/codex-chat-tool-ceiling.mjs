@@ -78,7 +78,7 @@ export function ceilingAllowsBrowserTool(ceiling, tool) {
 
 /** The message for a refused Browser tool call. */
 export function browserRefusal(ceiling) {
-  return { axis: 'browser', title: ceiling.browser === 'none' ? CEILING_MESSAGES.browserNone : CEILING_MESSAGES.browserObserve }
+  return { axis: 'browser', title: ceiling?.browser === 'observe' ? CEILING_MESSAGES.browserObserve : CEILING_MESSAGES.browserNone }
 }
 
 /**
@@ -103,7 +103,7 @@ export function computerRefusal(ceiling) {
  * command leaves the sandbox, so it may also write files or reach the
  * network: a read-only or offline ceiling refuses it as well.
  */
-export function ceilingApprovalRefusal(ceiling, { kind, network = false, session = false }) {
+export function ceilingApprovalRefusal(ceiling, { kind, network = false, session = false } = {}) {
   if (!ceiling) return null
   if (kind === 'fileChange') return ceiling.files === 'read' ? { axis: 'files', title: CEILING_MESSAGES.files } : null
   if (kind !== 'commandExecution') return null
@@ -202,17 +202,23 @@ export async function loadCeilingThreadOverrides(request, ceiling, { bounded = f
   return Object.keys(overrides).length ? overrides : null
 }
 
+const UNSAFE_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 /** Adds ceiling overrides; nested config tables merge, other fields are set. */
 export function mergeCeilingOverrides(target, extra) {
-  if (!extra) return target
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return target
   for (const [key, value] of Object.entries(extra)) {
+    if (UNSAFE_MERGE_KEYS.has(key)) continue
     // Round k 2nd lane (L83): a Claude thread's switched-off tool lists (the ceiling's and the harness's) add up; neither may drop the other.
     if (key === 'egdeskDisallowedTools' && Array.isArray(value) && Array.isArray(target[key])) { target[key] = [...new Set([...target[key], ...value])]; continue }
     if (key !== 'config') { target[key] = value; continue }
-    const config = { ...(target.config || {}) }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const config = { ...(target.config && typeof target.config === 'object' && !Array.isArray(target.config) ? target.config : {}) }
     for (const [name, part] of Object.entries(value)) {
-      config[name] = part && typeof part === 'object' && !Array.isArray(part) && config[name] && typeof config[name] === 'object'
-        ? { ...config[name], ...part } : part
+      if (UNSAFE_MERGE_KEYS.has(name)) continue
+      const existing = Object.hasOwn(config, name) ? config[name] : undefined
+      config[name] = part && typeof part === 'object' && !Array.isArray(part) && existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? { ...existing, ...part } : part
     }
     target.config = config
   }
@@ -234,7 +240,7 @@ export async function verifyCeilingNativeThread(request, ceiling, result, thread
   if (!ceilingNarrows(ceiling)) return report
   const sandbox = result?.sandbox
   if (ceiling.files === 'read' && sandbox?.type !== 'readOnly') throw unverified('read-only files')
-  if (ceiling.network === 'off' && !(['readOnly', 'workspaceWrite'].includes(sandbox?.type) && sandbox.networkAccess !== true)) throw unverified('offline network')
+  if (ceiling.network === 'off' && !(['readOnly', 'workspaceWrite'].includes(sandbox?.type) && sandbox.networkAccess === false)) throw unverified('offline network')
   const browserLimited = ceiling.browser !== 'interact'
   if (ceiling.mcp === 'none' || browserLimited) {
     let servers

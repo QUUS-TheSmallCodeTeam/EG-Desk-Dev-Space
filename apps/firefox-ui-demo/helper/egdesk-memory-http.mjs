@@ -122,7 +122,7 @@ async function listCaptures(captures, ctx) {
   const raw = after(await captures.listRecords(scope.ownerKey, 'sources', m => { current(); return m.id === m.sourceId && eligible(m, scope, m) }))
   need(Array.isArray(raw) && raw.length <= 2000) // ImmutableContextStore's own hard index bound.
   const result = [], seen = new Set(); let budget = 16 * 1024 * 1024
-  for (const r of raw.sort((a, b) => b.storedAt - a.storedAt || a.sourceId.localeCompare(b.sourceId)).slice(0, MAX_LIST)) {
+  for (const r of [...raw].sort((a, b) => (Number.isFinite(b.storedAt) ? b.storedAt : 0) - (Number.isFinite(a.storedAt) ? a.storedAt : 0) || a.sourceId.localeCompare(b.sourceId)).slice(0, MAX_LIST)) {
     current(); need(r.id === r.sourceId && eligible(r, scope, r) && !seen.has(r.sourceId)); seen.add(r.sourceId)
     const bytes = r.payloads.source.byteLength + r.payloads.projection.byteLength
     if (bytes > budget) continue
@@ -153,7 +153,7 @@ async function readTrace(evidence, captures, ctx, id) {
 export function memorySourceFor(evidence, scope, id, runs, conversationId) {
   try {
     if (!Array.isArray(runs) || typeof conversationId !== 'string' || !conversationId) return null
-    const mine = runs.filter(run => run && run.conversationId === conversationId && typeof run.localRunId === 'string')
+    const mine = runs.filter(run => run && run.conversationId === conversationId && typeof run.localRunId === 'string' && run.localRunId.length > 0)
     const local = evidence.onlyUsedRun?.(scope, id, mine.map(run => run.localRunId))
     const hit = typeof local === 'string' ? mine.filter(run => run.localRunId === local) : []
     if (hit.length !== 1) return null
@@ -175,7 +175,7 @@ export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, reso
       const action = path.slice(ROOT.length + 1)
       need(ACTIONS.has(action) && path === `${ROOT}/${action}`)
       need(req.method === 'POST', 405)
-      need(/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers['content-type'] || '') && !req.headers['content-encoding'], 415)
+      need(typeof req.headers['content-type'] === 'string' && /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers['content-type']) && !Object.hasOwn(req.headers, 'content-encoding'), 415)
       const len = req.headers['content-length']
       if (len !== undefined) need(/^\d+$/.test(len) && Number(len) <= MAX_BODY, 413)
       const b = await bodyObject(req)
@@ -209,8 +209,9 @@ export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, reso
         if (action === 'speech-enable') need(after(await getMode()) === 'on', 409)
         current()
         if (action === 'speech-enable') {
-          const prev = evidence.speechGrant(scope), generation = prev || evidence.enableSpeech(scope); need(generation && evidence.speechGrant(scope) === generation)
-          if (!prev) fresh = { cancel: () => evidence.disableSpeech(scope, generation) }
+          const prev = evidence.speechGrant(scope), generation = prev || evidence.enableSpeech(scope)
+          if (!prev && generation) fresh = { cancel: () => evidence.disableSpeech(scope, generation) }
+          need(generation && evidence.speechGrant(scope) === generation)
           result = { speechAllowed: true }
         } else {
           need(evidence.clearSpeech(scope) === true && evidence.speechConsentState(scope) === false); result = { speechAllowed: false }

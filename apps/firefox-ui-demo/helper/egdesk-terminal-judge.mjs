@@ -25,13 +25,21 @@ export const TERMINAL_STATE_NAMES = Object.freeze(Object.keys(TERMINAL_STATES))
 export const TERMINAL_JUDGE_TIMEOUT_MS = 1500
 export const TERMINAL_JUDGE_LIMITS = Object.freeze({ tailLines: 30, tailChars: 2400, lineChars: 200, blocks: 12, blockChars: 700, picked: 4, pickedChars: 4000, quietMs: 1500, maxQuietMs: 30_000 })
 
-const PASSWORD_PROMPT = /(?:password|passphrase|passcode|pin|token|secret)[^\n]{0,40}[:?]\s*$/i
+const PASSWORD_PROMPT = /(?:password|passphrase|passcode|pin|token|secret)[^\n]{0,160}[:?]\s*$/i
 const SECRET = [/\b(?:sk|pk|ghp|gho|github_pat|xox[abprs]|AKIA|AIza)[A-Za-z0-9_\-]{10,}/g, /\bBearer\s+[A-Za-z0-9._\-~+/=]{8,}/gi,
   /\b(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+/gi, /\b[A-Za-z0-9+/_\-]{40,}={0,2}/g]
 
+function redactLine(line, lineChars) {
+  const cap = Number.isFinite(lineChars) && lineChars > 0 ? Math.floor(lineChars) : TERMINAL_JUDGE_LIMITS.lineChars
+  // Mask secrets before slicing to cap so a secret straddling the line limit is never clipped below the detector length.
+  let out = line.length > cap + 4096 ? line.slice(0, cap + 4096) : line
+  for (const pattern of SECRET) out = out.replace(pattern, '[redacted]')
+  return out.length > cap ? out.slice(0, cap) + '…' : out
+}
+
 /** The states that are possible for this process now. Decided from process facts only. */
 // `failed`: the runtime was told the command failed without an exit code (an engine reports only a failed status).
-export function enumerateStateOptions({ alive, exitCode = null, failed = false }) {
+export function enumerateStateOptions({ alive, exitCode = null, failed = false } = {}) {
   if (alive) return ['running_output', 'waiting_yn_input', 'waiting_password', 'stuck_in_pager', 'need_user_context', 'cannot_proceed']
   if (failed === true || (Number.isInteger(exitCode) && exitCode !== 0)) return ['completed_error', 'need_user_context', 'cannot_proceed']
   return ['completed_ok', 'completed_error', 'need_user_context', 'cannot_proceed']
@@ -41,8 +49,7 @@ export function enumerateStateOptions({ alive, exitCode = null, failed = false }
 export function redactTail(text, limits = TERMINAL_JUDGE_LIMITS) {
   const lines = stripAnsi(String(text ?? '')).replace(/\r(?!\n)/g, '\n').split('\n').map(line => line.replace(/\s+$/, ''))
   while (lines.length && !lines.at(-1)) lines.pop()
-  let out = lines.slice(-limits.tailLines).map(line => line.length > limits.lineChars ? line.slice(0, limits.lineChars) + '…' : line).join('\n')
-  for (const pattern of SECRET) out = out.replace(pattern, '[redacted]')
+  const out = lines.slice(-limits.tailLines).map(line => redactLine(line, limits.lineChars)).join('\n')
   return out.length > limits.tailChars ? out.slice(-limits.tailChars) : out
 }
 
@@ -78,26 +85,30 @@ function record(calibration, mode, judgments, fallback) {
  */
 export async function judgeTerminalState({ tail = '', alive, exitCode = null, failed = false, egressKind = 'terminal_output', quietMs = 0, mode = 'off', client = null, thresholds, timeoutMs = TERMINAL_JUDGE_TIMEOUT_MS,
   signal, calibration = null, egress = null, cache = null, limits = TERMINAL_JUDGE_LIMITS } = {}) {
+  const safeQuietMs = Number.isFinite(quietMs) && quietMs >= 0 ? quietMs : 0
   const options = enumerateStateOptions({ alive, exitCode, failed })
-  const base = fallbackState({ alive, exitCode, failed, quietMs }, limits)
+  const base = fallbackState({ alive, exitCode, failed, quietMs: safeQuietMs }, limits)
   const text = redactTail(tail, limits)
   // Rule first: a secret prompt is never sent to a model.
-  if (alive && PASSWORD_PROMPT.test(stripAnsi(String(tail)).trimEnd().split('\n').at(-1) || '')) return { state: 'waiting_password', source: 'rule', requests: 0 }
+  const lastLine = stripAnsi(String(tail ?? '')).replace(/\r(?!\n)/g, '\n').trimEnd().split('\n').at(-1) || ''
+  if (alive && PASSWORD_PROMPT.test(lastLine.slice(-512))) return { state: 'waiting_password', source: 'rule', requests: 0 }
   if (options.length === 1) return { state: options[0], source: 'runtime', requests: 0 }
   // Silence has not lasted long enough to say anything yet; a still-running process with no output is just running.
-  if (alive && (quietMs < limits.quietMs || !text)) return { state: 'running_output', source: 'runtime', requests: 0 }
-  const key = `${alive}|${exitCode}|${hashOf(text)}`
-  const cached = cache?.get(key)
-  if (cached) return { ...cached, requests: 0, cached: true }
-  const done = (result, store = true) => { if (store && cache) cache.set(key, result); return result }
+  if (alive && (safeQuietMs < limits.quietMs || !text)) return { state: 'running_output', source: 'runtime', requests: 0 }
   if (mode !== 'advisory' && mode !== 'on') return { state: base, source: 'fallback', fallback: 'mode_off', requests: 0 }
   if (!client?.decide) return { state: base, source: 'fallback', fallback: 'not_configured', requests: 0 }
   if (egress?.allows?.(egressKind) !== true) return { state: base, source: 'fallback', fallback: 'evidence_unavailable', requests: 0 }
+  const key = `${mode}|${Boolean(alive)}|${exitCode}|${failed === true}|${safeQuietMs >= limits.maxQuietMs}|${hashOf(text)}`
+  if (mode === 'on') {
+    const cached = cache?.get(key)
+    if (cached) return { ...cached, requests: 0, cached: true }
+  }
+  const done = (result, store = true) => { if (store && mode === 'on' && cache) cache.set(key, result); return result }
   const th = decisionThresholds(thresholds)
   let answer
   try {
     answer = await client.decide({
-      input: [{ role: 'user', content: [{ type: 'input_json', data: { process: { alive, exit_code: exitCode, quiet_ms: Math.round(quietMs) }, output_tail: text } }] }],
+      input: [{ role: 'user', content: [{ type: 'input_json', data: { process: { alive, exit_code: exitCode, quiet_ms: Math.round(safeQuietMs) }, output_tail: text } }] }],
       questions: [choiceQuestion('terminal_state', 'Which state is this terminal process in, judging from the output tail and process facts? Pick only a listed state.',
         tableOptions(Object.fromEntries(options.map(name => [name, TERMINAL_STATES[name]]))))],
       timeoutMs, signal })
@@ -106,7 +117,7 @@ export async function judgeTerminalState({ tail = '', alive, exitCode = null, fa
     record(calibration, mode, [], code)
     return { state: base, source: 'fallback', fallback: code, requests: 1 }
   }
-  const read = readChoice(answer.answers, 'terminal_state', { minConfidence: th.choice, minMargin: th.margin })
+  const read = readChoice(answer?.answers, 'terminal_state', { minConfidence: th.choice, minMargin: th.margin })
   const valid = read.state === 'accepted' && options.includes(read.value)
   record(calibration, mode, [{ q: 'terminal_state', would: valid ? 'act' : 'hold', top: read.ranked[0]?.probability, second: read.ranked[1]?.probability, threshold: th.choice,
     minMargin: th.margin, confidence: read.confidence, margin: read.margin, options: options.length }])
@@ -130,13 +141,12 @@ export const runtimeReadable = text => !FAILURE_WORDS.test(text) && text.split('
 /** The head of a block: a failure is at the top of its block, so the first lines are kept (never the last), bounded and secret-masked. */
 function blockHead(text, limits) {
   const lines = text.split('\n')
-  let out = lines.slice(0, BLOCK_LINES).map(line => (line.length > limits.lineChars ? line.slice(0, limits.lineChars) + '…' : line)).join('\n')
-  for (const pattern of SECRET) out = out.replace(pattern, '[redacted]')
+  const out = lines.slice(0, BLOCK_LINES).map(line => redactLine(line, limits.lineChars)).join('\n')
   const cut = out.length > limits.blockChars
   return (cut ? out.slice(0, limits.blockChars) : out) + (cut || lines.length > BLOCK_LINES ? '\n…' : '')
 }
 export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
-  const lines = stripAnsi(String(output ?? '')).split('\n')
+  const lines = stripAnsi(String(output ?? '')).replace(/\r\n?/g, '\n').split('\n')
   const blocks = []
   let current = []
   const flush = () => { const text = current.join('\n').trim(); if (text) blocks.push(text); current = [] }
@@ -159,19 +169,29 @@ export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
  * pickRelevantBlocks({ blocks, command, exitCode, mode, client, ... }) → { blocks, source, requests }
  * One predicate per runtime block. Fallback (and advisory): the blocks the runtime marked as failures plus the last block.
  */
-export async function pickRelevantBlocks({ blocks, mode = 'off', client = null, thresholds, timeoutMs = TERMINAL_JUDGE_TIMEOUT_MS, signal, calibration = null,
+export async function pickRelevantBlocks({ blocks = [], mode = 'off', client = null, thresholds, timeoutMs = TERMINAL_JUDGE_TIMEOUT_MS, signal, calibration = null,
   egress = null, egressKind = 'terminal_output', limits = TERMINAL_JUDGE_LIMITS } = {}) {
+  const safeBlocks = Array.isArray(blocks) ? blocks.filter(b => b && typeof b.id === 'string' && typeof b.text === 'string') : []
   const fallback = () => {
-    const marked = blocks.filter(b => b.failureMarker), last = blocks.at(-1)
+    const marked = safeBlocks.filter(b => b.failureMarker), last = safeBlocks.at(-1)
     return [...new Map([...marked, ...(last ? [last] : [])].map(b => [b.id, b])).values()].slice(0, limits.picked)
   }
-  const trim = list => { let total = 0; return list.filter(b => (total += b.text.length) <= limits.pickedChars) }
-  if (!blocks.length) return { blocks: [], source: 'runtime', requests: 0 }
+  const trim = list => {
+    let total = 0
+    const out = []
+    for (const b of list) {
+      if (total + b.text.length > limits.pickedChars) continue
+      total += b.text.length
+      out.push(b)
+    }
+    return out
+  }
+  if (!safeBlocks.length) return { blocks: [], source: 'runtime', requests: 0 }
   if ((mode !== 'advisory' && mode !== 'on') || !client?.decide || egress?.allows?.(egressKind) !== true) return { blocks: trim(fallback()), source: 'fallback', requests: 0 }
   const th = decisionThresholds(thresholds)
   let answer
   try {
-    const safe = blocks // already bounded, head-kept and secret-masked by enumerateLogBlocks
+    const safe = safeBlocks // already bounded, head-kept and secret-masked by enumerateLogBlocks
     answer = await client.decide({ input: [{ role: 'user', content: [{ type: 'input_json', data: { blocks: safe.map(b => ({ id: b.id, text: b.text })) } }] }],
       questions: safe.map(b => predicateQuestion(`log_${b.id}`, `Is log block ${b.id} needed to understand and fix the failure of this command?`)), timeoutMs, signal })
   } catch (error) {
@@ -179,9 +199,9 @@ export async function pickRelevantBlocks({ blocks, mode = 'off', client = null, 
     try { calibration?.record?.({ feature: 'terminal_state', mode, judgments: [], fallback: code }) } catch { /* ignore */ }
     return { blocks: trim(fallback()), source: 'fallback', requests: 1 }
   }
-  const verdicts = blocks.map(b => ({ id: b.id, ...readPredicate(answer.answers, `log_${b.id}`, th.relevant) }))
+  const verdicts = safeBlocks.map(b => ({ id: b.id, ...readPredicate(answer?.answers, `log_${b.id}`, th.relevant) }))
   try { calibration?.record?.({ feature: 'terminal_state', mode, judgments: verdicts.map(v => ({ q: 'log_block', would: v.state === 'yes' ? 'attach' : 'skip', p: v.probability ?? undefined, threshold: th.relevant })) }) } catch { /* ignore */ }
-  const picked = blocks.filter(b => verdicts.find(v => v.id === b.id)?.state === 'yes').slice(0, limits.picked)
+  const picked = safeBlocks.filter(b => verdicts.find(v => v.id === b.id)?.state === 'yes').slice(0, limits.picked)
   // Advisory acts on the runtime's own marks; `shadow` says which blocks the model's answers would have chosen.
   if (mode === 'advisory') return { blocks: trim(fallback()), source: 'fallback', requests: 1, shadow: trim(picked).map(b => b.id) }
   return { blocks: trim(picked.length ? picked : fallback()), source: picked.length ? 'decision' : 'fallback', requests: 1 }
@@ -198,19 +218,23 @@ export async function pickRelevantBlocks({ blocks, mode = 'off', client = null, 
  * Returns { status, repairs, subjectiveTurns, humanHandoffs, trace } with no command text, answer or secret in `trace`.
  */
 export async function runObjectiveLoop({ command, agentOwned = true, deps, maxRepairs = 2, maxPolls = 60 } = {}) {
+  const repairLimit = Number.isInteger(maxRepairs) && maxRepairs >= 0 ? Math.min(maxRepairs, 100) : 2
+  const pollLimit = Number.isInteger(maxPolls) && maxPolls >= 1 ? Math.min(maxPolls, 10_000) : 60
   const trace = []
   const out = { repairs: 0, subjectiveTurns: 0, humanHandoffs: 0, trace }
   const finish = (status, extra = {}) => ({ status, ...out, ...extra })
   for (;;) {
     const gate = await deps.assess(command)
-    trace.push({ step: 'gate', approval: gate.approval, source: gate.source })
-    if (gate.approval) {
+    // Fail closed: unless the gate explicitly returns approval === false, require human approval.
+    const needsApproval = gate?.approval !== false
+    trace.push({ step: 'gate', approval: needsApproval, source: typeof gate?.source === 'string' ? gate.source : 'unknown' })
+    if (needsApproval) {
       out.humanHandoffs++
-      if (await deps.human.approve({ command, reasons: gate.reasons }) !== true) return finish('declined')
+      if (await deps.human.approve({ command, reasons: Array.isArray(gate?.reasons) ? gate.reasons : ['unverified_gate'] }) !== true) return finish('declined')
     }
     const handle = await deps.runtime.start(command)
     let rerun = false
-    for (let poll = 0; poll < maxPolls && !rerun; poll++) {
+    for (let poll = 0; poll < pollLimit && !rerun; poll++) {
       const snap = await handle.poll()
       const judged = await deps.judge(snap)
       trace.push({ step: 'state', state: judged.state, source: judged.source })
@@ -228,7 +252,7 @@ export async function runObjectiveLoop({ command, agentOwned = true, deps, maxRe
         case 'report': return finish('completed_ok')
         case 'handoff_subjective': out.subjectiveTurns++; await deps.subjective({ task: response.reason, command }); return finish('handoff', { reason: response.reason })
         case 'repair': {
-          if (out.repairs >= maxRepairs) { out.subjectiveTurns++; await deps.subjective({ task: 'cannot_proceed', command }); return finish('handoff', { reason: 'cannot_proceed' }) }
+          if (out.repairs >= repairLimit) { out.subjectiveTurns++; await deps.subjective({ task: 'cannot_proceed', command }); return finish('handoff', { reason: 'cannot_proceed' }) }
           const blocks = enumerateLogBlocks(snap.output ?? snap.tail)
           const picked = await deps.pick(blocks, snap)
           trace.push({ step: 'context', blocks: picked.blocks.length, source: picked.source })
