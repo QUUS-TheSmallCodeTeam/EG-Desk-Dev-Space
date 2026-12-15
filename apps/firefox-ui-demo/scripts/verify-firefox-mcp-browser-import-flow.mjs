@@ -21,7 +21,8 @@ import { FX_AUTOCONFIG_PIN, inspectFirefoxInstall, inspectLoaderDirectory } from
 
 export const MARIONETTE_PORT = 28833;
 export const REMOTE_PORT = 60833;
-const EXCLUDED_PORTS = Object.freeze([28831, 60831, 28832, 60832, 39217, 39218]);
+const EXCLUDED_PORTS = Object.freeze([28831, 60831, 28832, 60832, 39217, 39218, 39219, 2828, 6000]);
+const MAX_MCP_STDOUT_BUFFER_BYTES = 32 * 1024 * 1024;
 const OVERLAY = fileURLToPath(new URL('../overlay/', import.meta.url));
 const APP_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -65,7 +66,7 @@ export function assertSupportedPlatform(platform = process.platform) {
 
 export function assertRuntimePathSyntax(value) {
   assert.ok(typeof value === 'string' && path.isAbsolute(value) && path.resolve(value) === value
-    && !/["\n\r\\]/.test(value), 'runtime path must be explicit, absolute, normalized and safe for the sandbox');
+    && !/["\u0000-\u001f\u007f\\]/.test(value), 'runtime path must be explicit, absolute, normalized and safe for the sandbox');
 }
 
 export function assertBeforeDeadline(deadlineMs, now = Date.now()) {
@@ -133,7 +134,10 @@ export function assertEvidenceRoot(root) {
 
 export function sandboxPolicy({ home, firefoxApp, nodeDir, mcpDir, geckoDir, fixturePort, driverPort }) {
   for (const p of [home, firefoxApp, nodeDir, mcpDir, geckoDir]) {
-    assert.ok(path.isAbsolute(p) && !/["\n\r\\]/.test(p), 'unsafe sandbox path');
+    const segments = typeof p === 'string' ? p.split('/') : [];
+    assert.ok(typeof p === 'string' && path.isAbsolute(p) && !/["\u0000-\u001f\u007f\\]/.test(p)
+      && !segments.includes('..') && !segments.includes('.') && !p.includes('//')
+      && (p === '/' || !p.endsWith('/')), 'unsafe sandbox path');
   }
   assert.ok(Number.isInteger(fixturePort) && fixturePort > 0 && fixturePort <= 65535
     && ![MARIONETTE_PORT, REMOTE_PORT, ...EXCLUDED_PORTS].includes(fixturePort), 'unsafe sandbox fixture port');
@@ -434,7 +438,8 @@ export function validateRuntimePaths({ firefox, mcpEntry, geckodriver, node = pr
 
 export function assertSafeRuntimeAllowlist(home, paths) {
   assertRuntimePathSyntax(home);
-  const sensitive = ['Library/Application Support/Firefox', 'Library/Application Support/Google/Chrome',
+  const sensitive = ['Library/Application Support/Firefox', 'Library/Application Support/eg-desk',
+    'Library/Application Support/Google/Chrome',
     'Library/Application Support/Chromium', 'Library/Application Support/BraveSoftware',
     'Library/Application Support/Microsoft Edge', 'Library/Keychains', '.mozilla',
     '.config/google-chrome', '.config/chromium'].map(relative => path.join(home, relative));
@@ -522,6 +527,28 @@ export class IsolatedMcp {
     if (result?.isError || /^Error:/m.test(text.trim())) throw new Error(`${name}: ${text}`);
     return { result, text };
   }
+  _consumeStdoutChunk(chunk) {
+    this.buffer += chunk;
+    if (Buffer.byteLength(this.buffer, 'utf8') > MAX_MCP_STDOUT_BUFFER_BYTES) {
+      this.buffer = '';
+      this.proc?.stdout?.destroy?.();
+      const error = new Error(`MCP stdout exceeded maximum buffer limit (${MAX_MCP_STDOUT_BUFFER_BYTES} bytes)`);
+      for (const item of this.pending.values()) item.reject(error);
+      this.pending.clear();
+      return;
+    }
+    let end;
+    while ((end = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, end).trim();
+      this.buffer = this.buffer.slice(end + 1);
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      const item = this.pending.get(message.id);
+      if (!item) continue;
+      this.pending.delete(message.id);
+      if (message.error) item.reject(new Error(JSON.stringify(message.error))); else item.resolve(message.result);
+    }
+  }
   async connect() {
     assertRunning(this.deadlineMs, this.signal);
     assertQaProfile(this.profile);
@@ -535,16 +562,7 @@ export class IsolatedMcp {
     { env: childEnvironment(this.paths.geckodriver, { entry: this.paths.mcpEntry, driverPort: this.driverPort }),
       cwd: this.profile, stdio: ['pipe', 'pipe', 'pipe'] });
     ownedChildren.add(this.proc);
-    this.proc.stdout.on('data', chunk => {
-      this.buffer += chunk; let end;
-      while ((end = this.buffer.indexOf('\n')) >= 0) {
-        const line = this.buffer.slice(0, end).trim(); this.buffer = this.buffer.slice(end + 1);
-        let message; try { message = JSON.parse(line); } catch { continue; }
-        const item = this.pending.get(message.id); if (!item) continue;
-        this.pending.delete(message.id);
-        if (message.error) item.reject(new Error(JSON.stringify(message.error))); else item.resolve(message.result);
-      }
-    });
+    this.proc.stdout.on('data', chunk => this._consumeStdoutChunk(chunk));
     this.proc.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-5000); });
     const rejectAll = error => { for (const item of this.pending.values()) item.reject(error); this.pending.clear(); };
     this.proc.on('error', rejectAll); this.proc.stdin.on('error', rejectAll);
@@ -998,8 +1016,9 @@ async function observeBrowserCards(mcp) {
 }
 
 export function sameCardGeometry(left, right) {
-  return !!left && !!right && left.id === right.id && ['left', 'top', 'right', 'bottom']
-    .every(key => Math.abs(left.rect[key] - right.rect[key]) < 1);
+  return !!left?.rect && !!right?.rect && left.id === right.id && ['left', 'top', 'right', 'bottom']
+    .every(key => Number.isFinite(left.rect[key]) && Number.isFinite(right.rect[key])
+      && Math.abs(left.rect[key] - right.rect[key]) < 1);
 }
 
 export function sameFullscreenCamera(before, after) {
@@ -1013,6 +1032,8 @@ export function sameFullscreenCamera(before, after) {
   return ['left', 'top', 'right', 'bottom'].every(key => close(before.rect[key], after.rect[key]))
     && ['x', 'y'].every(key => close(before.pan[key], after.pan[key]) && close(before.panTarget[key], after.panTarget[key]))
     && close(before.zoom, after.zoom, 0.001) && close(before.zoomTarget, after.zoomTarget, 0.001)
+    && Number.isFinite(before.viewport.width) && before.viewport.width > 0
+    && Number.isFinite(before.viewport.height) && before.viewport.height > 0
     && before.viewport.width === after.viewport.width && before.viewport.height === after.viewport.height;
 }
 
@@ -1906,9 +1927,12 @@ async function observeMigrationWizard(mcp, result, deadlineMs, fixture) {
 async function stopOwned(child) {
   if (!child || child.exitCode != null || child.signalCode != null) return;
   assert.ok(ownedChildren.has(child), 'Refusing to stop a process not spawned by this verifier');
-  child.kill('SIGTERM');
+  const signaled = child.kill('SIGTERM');
+  if (signaled === false && child.pid == null) return;
   await waitForExit(child, 10000);
-  if (child.exitCode == null && child.signalCode == null) throw new Error(`Owned process ${child.pid} did not terminate`);
+  if (child.exitCode == null && child.signalCode == null && child.pid != null) {
+    throw new Error(`Owned process ${child.pid} did not terminate`);
+  }
 }
 
 // Each operation is attempted even if an earlier close or stop fails. The
@@ -1931,7 +1955,10 @@ export async function cleanupOwnedResources({ mcp, firefox, fixtureServer, stopC
         if (error) reject(error); else resolve();
       };
       const timer = setTimeout(() => finish(new Error('Owned fixture server did not close in time')), 5000);
-      try { fixtureServer.close(finish); } catch (error) { finish(error); }
+      try {
+        fixtureServer.close(finish);
+        fixtureServer.closeAllConnections?.();
+      } catch (error) { finish(error); }
     });
   });
   return { firefoxExited: !firefox || firefox.exitCode != null || firefox.signalCode != null,
@@ -2096,7 +2123,20 @@ export async function runCli(argv = process.argv.slice(2)) {
       firefoxLog = (firefoxLog + chunk).slice(-10000); };
     firefox.stdout.on('data', captureLog);
     firefox.stderr.on('data', captureLog);
-    await new Promise((resolve, reject) => { firefox.once('spawn', resolve); firefox.once('error', reject); });
+    await new Promise((resolve, reject) => {
+      const onSpawn = () => {
+        firefox.off('error', onError);
+        resolve();
+      };
+      const onError = error => {
+        firefox.off('spawn', onSpawn);
+        firefox = null;
+        reject(error);
+      };
+      firefox.once('spawn', onSpawn);
+      firefox.once('error', onError);
+    });
+    firefox.on('error', () => {});
     const profileIndex = firefox.spawnargs.indexOf('-profile');
     assert.ok(profileIndex > 0 && firefox.spawnargs.lastIndexOf('-profile') === profileIndex,
       'Firefox argv must contain exactly one profile argument');
@@ -2182,8 +2222,8 @@ export async function runCli(argv = process.argv.slice(2)) {
     const driverExitUnverified = !!result.contextGuard && result.cleanup.geckodriver.after.state !== 'exited';
     if (result.cleanup.errors.length || !result.cleanup.firefoxExited || !result.cleanup.mcpExited ||
         !result.cleanup.fixtureServerClosed || !result.cleanup.allObservedPortsFree || driverExitUnverified) result.ok = false;
-    fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     process.removeListener('SIGINT', onSigint); process.removeListener('SIGTERM', onSigterm);
+    fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   }
   process.stdout.write(JSON.stringify(result) + '\n');
   if (!result.ok) process.exitCode = 1;

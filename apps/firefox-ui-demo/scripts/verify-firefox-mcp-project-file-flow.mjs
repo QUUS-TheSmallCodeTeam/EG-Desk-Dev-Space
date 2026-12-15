@@ -18,6 +18,44 @@ export const PROJECT_VIEWPORTS = Object.freeze([{ width: 1280, height: 800 }, { 
 export const PROJECT_CAPTURE_STAGES = Object.freeze(['connected-fileview', 'typed-command-editor', 'readable-result', 'terminal-output']);
 const BOARD_NAME = 'Owned QA Project Board — 긴 프로젝트 이름과 전체 경로 접근 확인 — native select apply cancel remove';
 const SCRIPT_NAME = 'Owned QA check';
+const RESERVED_LIVE_PORTS = Object.freeze([2828, 6000, 39218, 39219]);
+const MAX_BRIDGE_JSON_BYTES = 16 * 1024 * 1024;
+
+function assertSafeBridgeRoute(route) {
+  assert.ok(typeof route === 'string' && route.startsWith('/') && !route.startsWith('//')
+    && !/[\u0000-\u001f\u007f\\]/.test(route), 'invalid QA bridge route');
+  const pathname = route.split('?')[0].split('#')[0];
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { throw new Error('invalid QA bridge route'); }
+  for (const candidate of [pathname, decoded]) {
+    if (candidate.split('/').some(segment => segment === '..' || segment === '.') || candidate.includes('\\')) {
+      throw new Error('invalid QA bridge route traversal');
+    }
+  }
+}
+
+async function readBoundedJson(response, maxBytes = MAX_BRIDGE_JSON_BYTES) {
+  if (typeof response?.body?.getReader !== 'function') return await response.json();
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`QA bridge JSON response exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(buf);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
 const testid = id => `[data-testid=${JSON.stringify(id)}]`;
 const writes = state => state.terminalRequests.filter(row => row.route === '/terminal/write');
 const operations = (state, operation) => state.fileRequests.filter(row => row.operation === operation);
@@ -55,11 +93,13 @@ export function assertRunKeptView(before, after) {
   assert.equal(after.activeEntityId, before.activeEntityId, 'terminal execution must not steal the active view');
   assert.equal(after.cardId, before.cardId);
   for (const key of ['zoom', 'zoomTarget']) {
-    assert.ok(Number.isFinite(before.camera?.[key]) && Math.abs(after.camera?.[key] - before.camera[key]) < 0.00001, `${key} changed during execution`);
+    assert.ok(Number.isFinite(before.camera?.[key]) && Number.isFinite(after.camera?.[key])
+      && Math.abs(after.camera[key] - before.camera[key]) < 0.00001, `${key} changed during execution`);
   }
   for (const key of ['pan', 'panTarget']) for (const axis of ['x', 'y']) {
-    assert.ok(Number.isFinite(before.camera?.[key]?.[axis]) && Math.abs(after.camera?.[key]?.[axis] - before.camera[key][axis]) < 0.5,
-      `${key}.${axis} changed during execution`);
+    assert.ok(Number.isFinite(before.camera?.[key]?.[axis]) && Number.isFinite(after.camera?.[key]?.[axis])
+      && Math.abs(after.camera[key][axis] - before.camera[key][axis]) < 0.5,
+    `${key}.${axis} changed during execution`);
   }
   return true;
 }
@@ -68,7 +108,8 @@ export function textFragmentsVisible(paint, expectedText) {
   return paint?.text === expectedText && paint.styleVisible === true && paint.textNodeCount > 0 &&
     paint.missingTextRects === 0 && Array.isArray(paint.fragments) && paint.fragments.length > 0 &&
     paint.fragments.every(fragment => fragment.inside === true && fragment.clipped === false &&
-      fragment.hitCount === 3 && fragment.rect?.width > 0 && fragment.rect?.height > 0);
+      fragment.hitCount === 3 && Number.isFinite(fragment.rect?.width) && fragment.rect.width > 0 &&
+      Number.isFinite(fragment.rect?.height) && fragment.rect.height > 0);
 }
 
 export function fileResultLocationVisible(ui, workspace, expanded) {
@@ -149,6 +190,9 @@ export function assertLongCommandNavigation(proof, command) {
     assert.equal(sample.scriptCommand, expected);
     assert.ok(sample.scriptCommandBox.visible && sample.scriptCommandBox.inside && !sample.scriptCommandBox.clipped);
     assert.ok(sample.commandNavigation.focused);
+    assert.ok(Number.isFinite(sample.commandNavigation.scrollLeft) && sample.commandNavigation.scrollLeft >= 0
+      && Number.isFinite(sample.commandNavigation.scrollWidth) && sample.commandNavigation.scrollWidth > 0
+      && Number.isFinite(sample.commandNavigation.clientWidth) && sample.commandNavigation.clientWidth > 0);
     assert.ok(sample.commandNavigation.scrollWidth > sample.commandNavigation.clientWidth + 100);
   }
   assert.equal(proof.home.commandNavigation.selectionStart, 0);
@@ -601,8 +645,10 @@ export function captureSubjectsVisible(stage, ui, outputMarker, nonce) {
     fullyShown(ui.result.headlineBox) && textFragmentsVisible(ui.result.exitTextPaint, '종료 코드 0') && fullyShown(ui.result.outputBox) &&
     ui.result.text.includes(outputMarker);
   if (stage === 'terminal-output') return ui.terminals?.some(terminal => terminal.level === 'detail' &&
-    terminal.renderedOutput?.some(line => line.text.includes(outputMarker) && line.fullyVisible && line.projectedFontPx >= 10.5) &&
-    terminal.renderedOutput?.some(line => line.text.includes(`[egdesk-run:${nonce}:exit=0]`) && line.fullyVisible && line.projectedFontPx >= 10.5));
+    terminal.renderedOutput?.some(line => line.text.includes(outputMarker) && line.fullyVisible
+      && Number.isFinite(line.projectedFontPx) && line.projectedFontPx >= 10.5) &&
+    terminal.renderedOutput?.some(line => line.text.includes(`[egdesk-run:${nonce}:exit=0]`) && line.fullyVisible
+      && Number.isFinite(line.projectedFontPx) && line.projectedFontPx >= 10.5));
   return fullyShown(ui.fileView) && !!ui.snapshot?.projectId;
 }
 
@@ -611,12 +657,16 @@ export function boardRowFitIssues(value) {
   if (value?.count !== 1 || value?.primaryCount !== 1) issues.push('ambiguous-board-row-or-primary');
   if (value?.primaryContainsSecondary || value?.primaryInsideSecondary) issues.push('secondary-action-not-primary');
   const row = value?.row, clip = value?.clip;
-  if (!row || !clip || !(row.width > 0 && row.height > 0)) issues.push('missing-row-geometry');
+  const rowFinite = !!row && ['left', 'top', 'right', 'bottom', 'width', 'height'].every(key => Number.isFinite(row[key]));
+  const clipFinite = !!clip && ['left', 'top', 'right', 'bottom'].every(key => Number.isFinite(clip[key]));
+  if (!rowFinite || !clipFinite || !(row.width > 0 && row.height > 0)) issues.push('missing-row-geometry');
   else {
     if (row.left < clip.left - 0.5 || row.right > clip.right + 0.5) issues.push('board-row-horizontally-clipped');
     if (row.top < clip.top - 0.5 || row.bottom > clip.bottom + 0.5) issues.push('board-row-vertically-clipped');
   }
-  if ((value?.listOverflowX || 0) > 1) issues.push('board-list-horizontal-overflow');
+  if (value?.listOverflowX != null && (!Number.isFinite(value.listOverflowX) || value.listOverflowX > 1)) {
+    issues.push('board-list-horizontal-overflow');
+  }
   return issues;
 }
 
@@ -650,6 +700,7 @@ export function assertProjectEnvironment(env = process.env) {
   assert.ok(typeof env.EGDESK_QA_FIXTURE_TOKEN === 'string' && env.EGDESK_QA_FIXTURE_TOKEN.length >= 16,
     'EGDESK_QA_FIXTURE_TOKEN for the owned fixture is required');
   assert.equal(env.EGDESK_QA_REAL_TURN, '0');
+  if (env.EGDESK_QA_FIXTURE_PORT != null) qaBridgeConfig(env);
   return true;
 }
 
@@ -662,10 +713,13 @@ export function assertProjectWatchEnvironment(env = process.env) {
     assert.match(env[key] || '', /^[1-9]\d{0,4}$/, `${key} must be explicit`);
     assert.ok(Number(env[key]) <= 65535, `${key} must be a valid port`);
   }
+  assert.ok(!RESERVED_LIVE_PORTS.includes(Number(env.EGDESK_MARIONETTE_PORT)),
+    'EGDESK_MARIONETTE_PORT cannot target a reserved live port');
   assert.notEqual(env.EGDESK_MARIONETTE_PORT, env.EGDESK_QA_FIXTURE_PORT);
   qaBridgeConfig(env); // Also rejects the production bridge port before attach.
   for (const key of ['EGDESK_QA_MCP_ENTRY', 'EGDESK_QA_GECKODRIVER']) {
-    assert.ok(typeof env[key] === 'string' && path.isAbsolute(env[key]), `${key} must be an explicit absolute path`);
+    assert.ok(typeof env[key] === 'string' && path.isAbsolute(env[key]) && path.resolve(env[key]) === env[key]
+      && !/[\u0000-\u001f\u007f]/.test(env[key]), `${key} must be an explicit canonical absolute path`);
   }
   assert.equal(process.platform, 'darwin', 'recursive native watcher QA is macOS-only');
   return true;
@@ -1896,6 +1950,8 @@ export function guardProjectWatchHarness(harness, assertCurrent) {
 export async function projectWatchJson(route, { method = 'GET', body, token, env = process.env, signal,
   deadlineMs, assertCurrent = () => assertBeforeDeadline(deadlineMs), operations = [], fetchImpl = globalThis.fetch } = {}) {
   assertCurrent();
+  assertSafeBridgeRoute(route);
+  assert.ok(typeof method === 'string' && /^[A-Z]{1,16}$/.test(method), 'invalid HTTP method');
   const record = method === 'POST' ? { route, status: 'pending', dispatched: false } : null;
   if (record) operations.push(record);
   try {
@@ -1906,10 +1962,10 @@ export async function projectWatchJson(route, { method = 'GET', body, token, env
       headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { 'X-EGDESK-QA-Token': token } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     assertCurrent();
-    const value = await response.json();
+    const value = await readBoundedJson(response, MAX_BRIDGE_JSON_BYTES);
     assertCurrent();
     if (record) { record.status = response.ok ? 'completed' : 'responded-error'; record.httpStatus = response.status; }
-    if (!response.ok) throw new Error(`${route.split('?')[0]} failed (${response.status}): ${value.code || value.error?.code || value.error || 'request failed'}`);
+    if (!response.ok) throw new Error(`${route.split('?')[0]} failed (${response.status}): ${value?.code || value?.error?.code || value?.error || 'request failed'}`);
     return value;
   } catch (error) {
     if (record?.status === 'pending') record.status = record.dispatched ? 'unknown' : 'not-dispatched';

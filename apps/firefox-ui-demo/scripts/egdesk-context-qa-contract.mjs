@@ -222,11 +222,11 @@ export function assertImmutableContextRead(before, after) {
   return true;
 }
 
-const SOURCE_CHANGE_LABELS = Object.freeze({
+const SOURCE_CHANGE_LABELS = Object.freeze(Object.assign(Object.create(null), {
   loading: '원본 변경 정보 확인 중', active: '추적 범위에서 감지된 변경 없음',
   missing: '변경 추적 기록 없음 · 최신 여부 미확인', failed: '원본 변경 정보를 확인하지 못했습니다',
   fileChanged: '캡처 후 파일 변경 감지', navigated: '캡처 후 브라우저 페이지 이동 감지', unknown: '캡처 후 원본 변경 감지',
-});
+}));
 
 export function assertContextSourceChangeScope(actual, expected) {
   assert.equal(expected.engineId, 'codex', 'CTX04 never falls back from another engine to Codex');
@@ -267,6 +267,7 @@ export function assertContextSourceChangePanel(panel, { scope, state, reason = n
   assert.equal(panel.sourceId, scope.sourceId, 'Historical inspector changed its capture');
   assert.equal(panel.placedBetweenSourceAndDelivery, true, 'Source-change metadata must follow source label and precede delivery');
   assert.equal(panel.statusReadable, true, 'Source-change text must be painted, unclipped and unobscured');
+  assert.ok(state !== 'stale' || ['fileChanged', 'navigated', 'unknown'].includes(reason), 'Unknown expected stale reason');
   const label = SOURCE_CHANGE_LABELS[state === 'stale' ? reason : state];
   assert.ok(label, 'Unknown expected stale reason');
   assert.equal(panel.statusText.split(' · 감지 시각 ')[0], label, 'Source tracking wording must not imply latest-source certainty');
@@ -735,6 +736,12 @@ export function planBriefingPanelWheel(value) {
   assert.equal(panel?.id, 'egd-answer-briefing'); assert.equal(access?.count, 1); assert.equal(access.insidePanel, true);
   assert.equal(access.visible, true); const box = access.rect, client = panel.client, point = access.wheelPoint;
   for (const r of [box, client]) for (const key of ['left', 'top', 'right', 'bottom']) assert.ok(Number.isFinite(r?.[key]));
+  assert.ok(Number.isFinite(panel.clientHeight) && panel.clientHeight > 0
+    && Number.isFinite(panel.scrollTop) && panel.scrollTop >= 0
+    && Number.isFinite(panel.scrollHeight) && panel.scrollHeight >= panel.clientHeight
+    && Number.isFinite(value.viewport?.width) && value.viewport.width > 0
+    && Number.isFinite(value.viewport?.height) && value.viewport.height > 0,
+  'Briefing panel scroll or viewport metrics are non-finite');
   assert.ok(box.right > box.left && box.bottom > box.top && box.bottom - box.top <= client.bottom - client.top - 12,
     'Briefing target cannot fit the existing panel client bounds');
   assert.ok(box.left >= client.left && box.right <= client.right, 'Briefing target is horizontally clipped');
@@ -771,6 +778,7 @@ export function assertBriefingCommentDraft(before, after, { briefing, saved, sou
   for (const reference of before.briefingInputs) assert.deepEqual(after.briefingInputs.find(ref => ref.sourceId === reference.sourceId), reference,
     'Saved comment rewrote an existing immutable attachment');
   for (const id of saved.sourceIds) {
+    assert.ok(sourceHashes && Object.hasOwn(sourceHashes, id), 'Stored capture hash is missing for source');
     text(sourceHashes[id], 'Stored capture hash');
     assert.equal(after.briefingInputs.find(ref => ref.sourceId === id)?.hash, sourceHashes[id], 'Comment draft changed immutable source identity/hash');
   }

@@ -31,6 +31,8 @@ export function parseDeadline(value, now = Date.now()) {
   assert.match(value || '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
     '--deadline-utc must be an explicit whole-second UTC timestamp');
   const deadline = Date.parse(value);
+  assert.ok(Number.isFinite(deadline), 'invalid UTC deadline');
+  assert.ok(Number.isFinite(now), 'invalid reference timestamp');
   assert.equal(new Date(deadline).toISOString(), value.replace('Z', '.000Z'), 'invalid UTC deadline');
   assert.ok(now < deadline, 'deadline must be in the future');
   return deadline;
@@ -220,7 +222,8 @@ export function initialFirstUseIssues(before) {
   if (before?.mode !== 'desk' || !before.initialBrowserFocus || !before.fullscreen ||
       before.browserCount !== 1 || !before.cardId || !before.browserContextId || !before.uri ||
       !Number.isSafeInteger(before.innerWindowId) || before.innerWindowId <= 0 ||
-      !before.sourceUri || !before.world || before.logicalWidth <= 0 || before.logicalHeight <= 0 ||
+      !before.sourceUri || !before.world || !Number.isFinite(before.logicalWidth) || before.logicalWidth <= 0 ||
+      !Number.isFinite(before.logicalHeight) || before.logicalHeight <= 0 ||
       !before.screen || before.shellVisible?.length !== 3 || before.shellVisible.some(Boolean) ||
       before.separateFirstUse) issues.push('not-fresh-live-first-use-browser');
   return issues;
@@ -236,9 +239,12 @@ export function firstUseIssues(before, after) {
       after?.uri !== before?.uri || after?.sourceUri !== before?.sourceUri ||
       after?.logicalWidth !== before?.logicalWidth || after?.logicalHeight !== before?.logicalHeight ||
       JSON.stringify(after?.world) !== JSON.stringify(before?.world)) issues.push('browser-identity-source-or-world-changed');
-  if (!(after?.zoom < before?.zoom - 0.001) ||
-      !(after?.screen?.width < before?.screen?.width - 80) ||
-      !(after?.screen?.height < before?.screen?.height - 80)) issues.push('zoomout-geometry-not-observed');
+  if (!Number.isFinite(before?.zoom) || !Number.isFinite(after?.zoom) || after.zoom <= 0 ||
+      !Number.isFinite(before?.screen?.width) || !Number.isFinite(after?.screen?.width) || after.screen.width <= 0 ||
+      !Number.isFinite(before?.screen?.height) || !Number.isFinite(after?.screen?.height) || after.screen.height <= 0 ||
+      !(after.zoom < before.zoom - 0.001) ||
+      !(after.screen.width < before.screen.width - 80) ||
+      !(after.screen.height < before.screen.height - 80)) issues.push('zoomout-geometry-not-observed');
   return issues;
 }
 
@@ -312,10 +318,12 @@ export function browserPresentationIssues(before, after, { expectDetail = true }
         .some(key => before[key] !== after[key]) ||
       JSON.stringify(before.world) !== JSON.stringify(after.world)) issues.push('browser-identity-viewport-or-world-changed');
   if (expectDetail) {
-    if (after?.level !== 'detail' || !(after.contentFontPx >= 9)) issues.push('readable-content-not-detail');
-    if (!(after?.titleFontPx >= 10.5) || !(after.addressFontPx >= 10.5)) issues.push('two-row-bar-font-too-small');
-    if (!after?.controls?.length || after.controls.some(control => control.width < 31.5 ||
-      control.height < 31.5 || control.hits !== 9)) issues.push('two-row-bar-target-unusable');
+    if (after?.level !== 'detail' || !Number.isFinite(after.contentFontPx) || after.contentFontPx < 9) issues.push('readable-content-not-detail');
+    if (!Number.isFinite(after?.titleFontPx) || after.titleFontPx < 10.5 ||
+      !Number.isFinite(after?.addressFontPx) || after.addressFontPx < 10.5) issues.push('two-row-bar-font-too-small');
+    if (!after?.controls?.length || after.controls.some(control => !Number.isFinite(control?.width) ||
+      control.width < 31.5 || !Number.isFinite(control?.height) || control.height < 31.5 ||
+      control.hits !== 9)) issues.push('two-row-bar-target-unusable');
   } else if (after?.level === 'detail') issues.push('unreadable-content-not-compact');
   return issues;
 }
@@ -673,15 +681,20 @@ export function chatLoginReachable(value) {
   const login = value?.login, box = login?.box;
   return login?.count === 1 && login.text === '로그인' && box?.fullyVisible === true && box.hitCount === 9 && !box.disabled &&
     login.missingTextRects === 0 && login.textFragments.length > 0 &&
-    login.textFragments.every(fragment => fragment.inside && fragment.hitCount === 3 && fragment.rect.width > 0 && fragment.rect.height > 0);
+    login.textFragments.every(fragment => fragment.inside && fragment.hitCount === 3 &&
+      Number.isFinite(fragment.rect?.width) && fragment.rect.width > 0 &&
+      Number.isFinite(fragment.rect?.height) && fragment.rect.height > 0);
 }
 
 export function chatLastLineReachable(value, { caret = false } = {}) {
   const input = value?.input;
   return !!input && input.fullyVisible === true && input.hitCount === 9 && !input.disabled && !input.readOnly &&
-    Number.isFinite(input.lineHeight) && input.lineHeight > 0 && input.contentHeight >= input.lineHeight &&
+    Number.isFinite(input.lineHeight) && input.lineHeight > 0 &&
+    Number.isFinite(input.contentHeight) && input.contentHeight >= input.lineHeight &&
     Number.isFinite(input.projectedFontPx) && input.projectedFontPx >= 10.5 &&
-    Number.isFinite(input.scrollTop) && input.scrollTop >= 0 && input.scrollHeight >= input.clientHeight &&
+    Number.isFinite(input.scrollTop) && input.scrollTop >= 0 &&
+    Number.isFinite(input.scrollHeight) && Number.isFinite(input.clientHeight) &&
+    input.clientHeight > 0 && input.scrollHeight >= input.clientHeight &&
     Math.abs(input.scrollHeight - input.clientHeight - input.scrollTop) <= 1 &&
     (!caret || input.focused && input.selectionStart === input.value.length && input.selectionEnd === input.value.length);
 }
@@ -720,7 +733,10 @@ export function chatDocumentEndKey(platform = process.platform) {
 
 export function nextChatLoginWheel(value) {
   const box = value?.login?.box, scale = value?.messages?.scaleY;
-  assert.ok(box?.rect && box.clip && Number.isFinite(scale) && scale > 0, 'login scroll geometry missing');
+  assert.ok(box?.rect && box.clip && Number.isFinite(scale) && scale > 0
+    && Number.isFinite(box.rect.top) && Number.isFinite(box.rect.bottom) && Number.isFinite(box.rect.height) && box.rect.height >= 0
+    && Number.isFinite(box.clip.top) && Number.isFinite(box.clip.bottom) && box.clip.bottom >= box.clip.top,
+  'login scroll geometry missing');
   if (box.rect.height > box.clip.bottom - box.clip.top + 0.5) return null;
   const offset = box.rect.top < box.clip.top - 0.5 ? box.rect.top - box.clip.top
     : box.rect.bottom > box.clip.bottom + 0.5 ? box.rect.bottom - box.clip.bottom : 0;

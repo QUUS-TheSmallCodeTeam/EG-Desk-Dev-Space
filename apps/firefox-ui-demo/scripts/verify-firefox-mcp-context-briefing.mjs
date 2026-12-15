@@ -40,9 +40,71 @@ export function parseContextQaCli(argv, now = Date.now()) {
 }
 const hook = name => attributeSelector('data-testid', name);
 const camera = harness => chrome(harness, () => ({ pan: { ...window.__egdesk.state.panTarget }, zoom: window.__egdesk.state.zoomTarget }));
-const sameCamera = (a, b) => Math.abs(a.pan.x - b.pan.x) < 0.5 && Math.abs(a.pan.y - b.pan.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 0.001;
+const sameCamera = (a, b) => Number.isFinite(a?.pan?.x) && Number.isFinite(b?.pan?.x)
+  && Number.isFinite(a?.pan?.y) && Number.isFinite(b?.pan?.y)
+  && Number.isFinite(a?.zoom) && Number.isFinite(b?.zoom)
+  && Math.abs(a.pan.x - b.pan.x) < 0.5 && Math.abs(a.pan.y - b.pan.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 0.001;
 const shortError = error => String(error?.message || error).split('\n')[0].slice(0, 300);
 const shortStack = error => String(error?.stack || '').split('\n').filter(line => /^\s+at /.test(line)).slice(0, 8).join('\n').slice(0, 1600);
+const MAX_CONTEXT_JSON_BYTES = 16 * 1024 * 1024;
+
+function assertSafeContextRoute(route) {
+  assert.ok(typeof route === 'string' && route.startsWith('/') && !route.startsWith('//')
+    && !/[\u0000-\u001f\u007f\\]/.test(route), 'invalid Context QA bridge route');
+  const pathname = route.split('?')[0].split('#')[0];
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { throw new Error('invalid Context QA bridge route'); }
+  for (const candidate of [pathname, decoded]) {
+    if (candidate.split('/').some(segment => segment === '..' || segment === '.') || candidate.includes('\\')) {
+      throw new Error('invalid Context QA bridge route traversal');
+    }
+  }
+}
+
+async function readBoundedContextJson(response, maxBytes = MAX_CONTEXT_JSON_BYTES) {
+  if (typeof response?.body?.getReader !== 'function') return await response.json();
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Context QA JSON response exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(buf);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function readRegularFileNoFollow(filePath) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(filePath, flags);
+  try {
+    assert.ok(fs.fstatSync(fd).isFile(), 'QA fixture file must be a regular file');
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function writeRegularFileNoFollow(filePath, content, mode = 0o600) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(filePath, flags, mode);
+  try {
+    assert.ok(fs.fstatSync(fd).isFile(), 'QA fixture file must be a regular file');
+    fs.writeFileSync(fd, content);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 export function summarizeContextObservation(value) {
   if (Array.isArray(value)) return { count: value.length, nodes: value.slice(0, 2).map(summarizeContextObservation) };
@@ -101,7 +163,7 @@ export async function readContextBeforeDeadline(read, deadlineMs, { now = Date.n
   const end = Math.min(deadlineMs, now() + timeoutMs); let timer;
   try {
     const value = await Promise.race([Promise.resolve().then(() => { assertBeforeDeadline(end, now()); return read(); }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Context observation timed out before deadline')), end - now()); })]);
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Context observation timed out before deadline')), Math.max(0, end - now())); })]);
     assertBeforeDeadline(end, now());
     return value;
   } finally { clearTimeout(timer); }
@@ -140,10 +202,12 @@ export async function waitContextBeforeDeadline(read, accept, deadlineMs,
 export async function contextQaJson(route, deadlineMs,
   { method = 'GET', body, env = process.env, now = Date.now, fetchImpl = fetch, includeHttpStatus = false, signal } = {}) {
   assertContextQaEnvironment(env); assertBeforeDeadline(deadlineMs, now());
+  assertSafeContextRoute(route);
+  assert.ok(typeof method === 'string' && /^[A-Z]{1,16}$/.test(method), 'invalid HTTP method');
   const controller = new AbortController(), end = Math.min(deadlineMs, now() + 5000);
   const abort = () => controller.abort(signal.reason);
   if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
-  const timer = setTimeout(() => controller.abort(new Error('Context HTTP deadline reached')), end - now());
+  const timer = setTimeout(() => controller.abort(new Error('Context HTTP deadline reached')), Math.max(0, end - now()));
   let bodyRead = false;
   try {
     controller.signal.throwIfAborted();
@@ -151,11 +215,11 @@ export async function contextQaJson(route, deadlineMs,
       headers: { 'X-EGDESK-QA-Token': env.EGDESK_QA_FIXTURE_TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     controller.signal.throwIfAborted(); assertBeforeDeadline(end, now());
-    const value = await readContextBeforeDeadline(() => response.json(), end, { now, timeoutMs: 5000 });
+    const value = await readContextBeforeDeadline(() => readBoundedContextJson(response, MAX_CONTEXT_JSON_BYTES), end, { now, timeoutMs: 5000 });
     bodyRead = true;
     controller.signal.throwIfAborted(); assertBeforeDeadline(end, now());
     if (includeHttpStatus) return { httpStatus: response.status, body: value };
-    assert.ok(response.ok, `${route.split('?')[0]} failed (${response.status}): ${value.code || value.error || 'request failed'}`);
+    assert.ok(response.ok, `${route.split('?')[0]} failed (${response.status}): ${value?.code || value?.error || 'request failed'}`);
     return value;
   } finally {
     // The read deadline can win before the HTTP timer or parent cancellation.
@@ -624,7 +688,12 @@ export async function runContextSourceChange({ profile, deadlineMs, phase = 'sou
     try { await harness?.close(); } catch (error) { result.cleanupError = error.message; result.automatedAssertionsPassed = false; }
     if (harness?.evidenceDir) {
       result.evidenceFile = path.join(harness.evidenceDir, 'result.json');
-      fs.writeFileSync(result.evidenceFile, `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      try {
+        fs.writeFileSync(result.evidenceFile, `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        result.evidenceError = shortError(error);
+        result.automatedAssertionsPassed = false;
+      }
     }
   }
   return result;
@@ -930,7 +999,7 @@ export async function verifyBriefingComments({ harness, deadlineMs, initial, req
   });
   const readStored = async room => {
     const source = room.sources[0], route = briefingRoute(room); delete route.briefingId;
-    const record = captureContextReadEvidence(await request(`/context/captures/${source.sourceId}?${new URLSearchParams({ ...route, packetId: source.packetId })}`));
+    const record = captureContextReadEvidence(await request(`/context/captures/${encodeURIComponent(source.sourceId)}?${new URLSearchParams({ ...route, packetId: source.packetId })}`));
     assert.equal(record.capture.sourceId, source.sourceId); assert.equal(record.capture.hash, source.captureHash);
     assert.equal(record.delivered.hash, source.payloadHash);
     assertStoredAgentDelivery(record.delivered, { packetId: source.packetId, binding: {
@@ -1220,8 +1289,15 @@ export async function runBriefingComments(options,
   }
   finally {
     try { await harness?.close(); } catch (error) { result.cleanupError = shortError(error); result.automatedAssertionsPassed = false; }
-    if (harness?.evidenceDir) { result.evidenceFile = path.join(harness.evidenceDir, 'result.json');
-      fs.writeFileSync(result.evidenceFile, `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx', mode: 0o600 }); }
+    if (harness?.evidenceDir) {
+      result.evidenceFile = path.join(harness.evidenceDir, 'result.json');
+      try {
+        fs.writeFileSync(result.evidenceFile, `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        result.evidenceError = shortError(error);
+        result.automatedAssertionsPassed = false;
+      }
+    }
   }
   return result;
 }
@@ -1241,7 +1317,7 @@ export async function runLegacyContextBriefing({ profile, deadlineMs, phase }, {
   result.providerTurn = 'fixture-only-no-native-provider';
   result.actions = [];
   const manifest = assertQaFixtureManifest(harness.profile);
-  const health = await loopbackJson('/health');
+  const health = await loopbackJson('/health', { env });
   const initial = await fixtureState();
   check('explicit fixture transport is bound to this exact guarded profile', health.fixture === true && initial.profile === harness.profile);
   check('core input APIs are integrated before any UI test action', await chrome(harness, () =>
@@ -1279,8 +1355,10 @@ export async function runLegacyContextBriefing({ profile, deadlineMs, phase }, {
   });
 
   if (phase === 'restored-range') {
-    observeQaFixtureFile(harness.profile, checkpoint);
-    const saved = JSON.parse(fs.readFileSync(checkpoint, 'utf8'));
+    const observedCheckpoint = observeQaFixtureFile(harness.profile, checkpoint);
+    const savedRaw = readRegularFileNoFollow(checkpoint);
+    assert.equal(fingerprintQaBytes(savedRaw).sha256, observedCheckpoint.sha256, 'Checkpoint changed during read');
+    const saved = JSON.parse(savedRaw.toString('utf8'));
     if (saved.profile !== harness.profile || saved.kind !== 'egdesk-context-qa-restart-v1') throw new Error('Checkpoint is not bound to this profile');
     const before = await fixtureState();
     const target = await chrome(harness, sourceId => {
@@ -1304,7 +1382,7 @@ export async function runLegacyContextBriefing({ profile, deadlineMs, phase }, {
     const relevant = after.context.inspectorReads.filter(item => item.sourceId === saved.rangeSourceId);
     check('the observed GET requested the saved actual range', relevant.at(-1)?.startLine === 201 && relevant.at(-1)?.endLine === 240);
     const pastPacket = captureContextReadEvidence(await loopbackJson(
-      `/context/captures/${saved.packetSourceId}?packetId=${encodeURIComponent(saved.packetId)}`));
+      `/context/captures/${encodeURIComponent(saved.packetSourceId)}?packetId=${encodeURIComponent(saved.packetId)}`, { env }));
     assertStoredAgentDelivery(pastPacket.delivered, { packetId: saved.packetId,
       binding: saved.fixtureIdentity, expectedToolText: saved.packetText });
     await selectQaThread(harness, saved.thread);
@@ -1428,17 +1506,17 @@ export async function runLegacyContextBriefing({ profile, deadlineMs, phase }, {
 
   await clickThen('Preview the selected local file', `${chip(fileInput.id)} ${hook('chat-attachment-inspect')}`, panel, value => !!value.sourceId);
   const preview = await panel();
-  const previewBefore = captureContextReadEvidence(await loopbackJson(`/context/captures/${preview.sourceId}`));
+  const previewBefore = captureContextReadEvidence(await loopbackJson(`/context/captures/${encodeURIComponent(preview.sourceId)}`, { env }));
   check('preview labels captured source and does not invent model delivery', preview.sourceLabel && preview.packetId === null && previewBefore.delivered === null);
   check('first page renders the exact first 200 captured lines', preview.sourceText === originalLines.slice(0, 200).join('\n'));
-  fs.writeFileSync(sourceFile, changedLines.join('\n'));
+  writeRegularFileNoFollow(sourceFile, changedLines.join('\n'), 0o600);
   const changedFile = observeQaFixtureFile(harness.profile, sourceFile);
   const batches = (await fixtureState()).context.captureBatches;
   await clickThen('Read the next captured page after changing the live original', hook('chat-input-next'), panel,
     value => value.sourceText === originalLines.slice(200, 400).join('\n'));
   await clickThen('Return to the prior captured page', hook('chat-input-previous'), panel,
     value => value.sourceText === originalLines.slice(0, 200).join('\n'));
-  const previewAfter = captureContextReadEvidence(await loopbackJson(`/context/captures/${preview.sourceId}`));
+  const previewAfter = captureContextReadEvidence(await loopbackJson(`/context/captures/${encodeURIComponent(preview.sourceId)}`, { env }));
   assertFrozenFileReadAfterMutation({ snapshotBefore: previewBefore, snapshotAfter: previewAfter,
     liveBefore: originalFile, liveAfter: changedFile, expectedSourceText: originalLines.slice(0, 200).join('\n') });
   check('inspector pagination never recaptures the changed live file', (await fixtureState()).context.captureBatches === batches);
@@ -1463,21 +1541,21 @@ export async function runLegacyContextBriefing({ profile, deadlineMs, phase }, {
   assertContextSendBindings(sent, { clientThreadId: thread.wireClientThreadId, sourceIds: run.contextCaptures.map(item => item.sourceId) });
   check('delayed A sends once and never clears newer composer B', sent.message === draftA && (await roomState()).draft === draftB);
   const browserCapture = run.contextCaptures.find(item => item.sourceRef.viewId === browserView);
-  const browserRead = captureContextReadEvidence(await loopbackJson(`/context/captures/${browserCapture.sourceId}`));
+  const browserRead = captureContextReadEvidence(await loopbackJson(`/context/captures/${encodeURIComponent(browserCapture.sourceId)}`, { env }));
   check('Fission Browser capture contains the exact 610 loaded DOM lines from the selected view',
     browserCapture.sourceRef.url === qaBridgeUrl(`/__qa/browser-document/${nonce}`, env)
     && browserCapture.shape.lineCount === 610
     && browserCapture.hash === fingerprintQaBytes(browserText).sha256
     && browserRead.source.text === browserText.split('\n').slice(0, 200).join('\n'));
   const fileCapture = run.contextCaptures.find(item => item.sourceRef.path === sourceFile);
-  const inputBefore = captureContextReadEvidence(await loopbackJson(`/context/captures/${fileCapture.sourceId}`));
+  const inputBefore = captureContextReadEvidence(await loopbackJson(`/context/captures/${encodeURIComponent(fileCapture.sourceId)}`, { env }));
   check('send-time capture records V1, not the older preview V0', fileCapture.hash === changedFile.sha256 && inputBefore.source.text === changedLines.slice(0, 200).join('\n'));
-  fs.writeFileSync(sourceFile, `QA_LIVE_V2_${nonce}\n`);
+  writeRegularFileNoFollow(sourceFile, `QA_LIVE_V2_${nonce}\n`, 0o600);
   const liveV2 = observeQaFixtureFile(harness.profile, sourceFile);
   await control('/__qa/context-release', { runId: run.runId, phase: 'read' });
   const readState = await fixtureState();
   const delivery = readState.context.deliveries.find(item => item.sourceId === fileCapture.sourceId);
-  const inputAfter = captureContextReadEvidence(await loopbackJson(`/context/captures/${fileCapture.sourceId}?packetId=${encodeURIComponent(delivery.packet.packetId)}`));
+  const inputAfter = captureContextReadEvidence(await loopbackJson(`/context/captures/${encodeURIComponent(fileCapture.sourceId)}?packetId=${encodeURIComponent(delivery.packet.packetId)}`, { env }));
   assertFrozenFileReadAfterMutation({ snapshotBefore: inputBefore, snapshotAfter: inputAfter, liveBefore: changedFile,
     liveAfter: liveV2, expectedSourceText: changedLines.slice(0, 200).join('\n') });
   assertStoredAgentDelivery(inputAfter.delivered, { packetId: delivery.packet.packetId,
@@ -1540,7 +1618,7 @@ export async function runLegacyContextBriefing({ profile, deadlineMs, phase }, {
   await capture('briefing-return-and-unsent-step-comment');
   const second = briefing.steps[1].target;
   check('second Briefing step carries the explicit 201–240 restore range', second.range.startLine === 201 && second.range.endLine === 240);
-  const rangeText = (await loopbackJson(`/context/captures/${second.sourceId}?startLine=201&endLine=240`)).source.text;
+  const rangeText = (await loopbackJson(`/context/captures/${encodeURIComponent(second.sourceId)}?startLine=201&endLine=240`, { env })).source.text;
   check('real Briefing navigation materialized that exact evidence range', await chrome(harness, sourceId =>
     [...document.querySelectorAll('.egd-input-evidence-card')].some(card => card._inputReference?.sourceId === sourceId
       && card._inputReference?.presentationRange?.startLine === 201 && card._inputReference?.presentationRange?.endLine === 240), second.sourceId));
