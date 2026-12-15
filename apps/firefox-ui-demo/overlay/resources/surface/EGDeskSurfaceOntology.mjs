@@ -2719,7 +2719,8 @@ export function createOntologyZone(deps) {
           hvm = buildHvm(clearedOpts);
         }
         if (humanCard && H.headerLensHuman) {
-          const lensEl = humanCard.querySelector?.('.egd-ontology-header-lens');
+          const lensEl = humanCard.querySelector?.('.egd-ontology-header-lens')
+            || (humanCard._egdChromeSubbarNode?.classList?.contains?.('egd-ontology-header-lens') ? humanCard._egdChromeSubbarNode : null);
           if (lensEl) lensEl.textContent = H.headerLensHuman;
         }
         const barWrapMaxWidth = 840;
