@@ -22,7 +22,14 @@ export const SKELETON_CHECKS = Object.freeze(['overflow', 'overlap', 'spread'])
 // Lane L7's closed vocabularies (memoryMaterials rows): link types and recorded status.
 const VERSION_LINKS = new Set(['supersedes', 'superseded_by']), LINK_TYPES = new Set(['same_task', 'follows_from', 'decided_in', 'supersedes', 'refers_to', 'superseded_by'])
 const STATUS = new Set(['plan', 'done', 'superseded', 'reported_by_other', 'unknown'])
-const clean = (v, max) => (typeof v === 'string' ? v.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim() : '')
+const safeSlice = (s, max) => {
+  if (typeof s !== 'string' || !Number.isFinite(max) || max <= 0) return ''
+  if (s.length <= max) return s
+  let end = Math.floor(max)
+  if (end > 0 && end < s.length && s.charCodeAt(end - 1) >= 0xd800 && s.charCodeAt(end - 1) <= 0xdbff && s.charCodeAt(end) >= 0xdc00 && s.charCodeAt(end) <= 0xdfff) end--
+  return s.slice(0, end)
+}
+const clean = (v, max) => (typeof v === 'string' ? safeSlice(v.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim(), max).trim() : '')
 const plain = (t, max) => typeof t === 'string' && t.length > 0 && t.length <= max && t === clean(t, max)
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const exactKeys = (v, keys, optional = []) => isObj(v) && keys.every(k => Object.hasOwn(v, k)) && Object.keys(v).every(k => keys.includes(k) || optional.includes(k))
@@ -633,7 +640,7 @@ export function validateFill(guide, reply, { only = null, needTitle = false, mat
   if (Object.keys(reply.items).some(k => !ids.has(k))) return { ok: false, reason: 'extra-item' }
   // Cycle 34: a title longer than its limit is cut at a word, not a reason to refuse the whole reply (a strict output schema cannot state a length, so the schema admits it).
   const whole = !only || needTitle, raw = clean(reply.title, 400)
-  const title = raw.length > guide.titleMax ? clean(raw.slice(0, guide.titleMax).replace(/\s+\S*$/, '') || raw.slice(0, guide.titleMax), guide.titleMax) : raw
+  const title = raw.length > guide.titleMax ? clean(safeSlice(raw, guide.titleMax).replace(/\s+\S*$/, '') || safeSlice(raw, guide.titleMax), guide.titleMax) : raw
   if (whole && !title) return { ok: false, reason: 'no-title' }
   const reported = new Set((Array.isArray(reply.unfillable) ? reply.unfillable : []).filter(u => isObj(u) && ids.has(u.item) && typeof u.slot === 'string').map(u => `${u.item}/${u.slot}`))
   const items = {}, issues = []
@@ -745,7 +752,7 @@ function taggedUnits(answer) {
   // Cycle 42 (check-25br): the answer was cut at answerMax (1200) BEFORE its facts were split, and a real answer is a table whose rows each start with a link to an absolute path: 4,488
   // characters, the fourth row cut in the middle ("| 11-24 15:29 | int/c5 = ...", "| 258개 파일 5930") and eight rows never seen. The link targets go first (they are not facts), then the
   // facts-sized limit; the answer quoted to the judge is still the answerMax one.
-  const raw = stripMarkdownLinks(String(answer ?? '').normalize('NFC')).slice(0, SKELETON_LIMITS.factsAnswerMax)
+  const raw = safeSlice(stripMarkdownLinks(String(answer ?? '').normalize('NFC')), SKELETON_LIMITS.factsAnswerMax)
   if (!/\n/.test(raw)) return [{ text: raw, row: false, structured: false }]
   const out = [], lines = raw.split(/\n/)
   for (let i = 0; i < lines.length; i++) {

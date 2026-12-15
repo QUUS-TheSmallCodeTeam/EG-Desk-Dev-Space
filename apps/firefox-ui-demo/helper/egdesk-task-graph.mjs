@@ -682,16 +682,17 @@ function visibleGraph(graph, recoveryHold, queueReasons) {
 }
 
 export async function openTaskGraph({ store = null, maxConcurrency = 2, execute, interrupt,
-  requestApproval, verifyReceipt, canStart = null, additionalLaunchReason = null, onQueueChange = () => {} } = {}) {
+  requestApproval, verifyReceipt, canStart = null, canActivate = null, additionalLaunchReason = null, onQueueChange = () => {} } = {}) {
   assert(Number.isSafeInteger(maxConcurrency) && maxConcurrency >= 1 && maxConcurrency <= 32,
     'E_TASK_INPUT', 'maxConcurrency must be 1–32');
   for (const [name, callback] of Object.entries({ execute, interrupt, requestApproval, verifyReceipt })) {
     assert(typeof callback === 'function', 'E_TASK_INPUT', `${name} callback is required`);
   }
   assert(canStart === null || typeof canStart === 'function', 'E_TASK_INPUT', 'canStart must be a function');
+  assert(canActivate === null || typeof canActivate === 'function', 'E_TASK_INPUT', 'canActivate must be a function');
   const events = store ? await store.load() : [];
   return new TaskGraphRuntime({ events, store, maxConcurrency, execute, interrupt,
-    requestApproval, verifyReceipt, canStart, additionalLaunchReason, onQueueChange });
+    requestApproval, verifyReceipt, canStart, canActivate, additionalLaunchReason, onQueueChange });
 }
 
 class TaskGraphRuntime {
@@ -703,6 +704,7 @@ class TaskGraphRuntime {
   #requestApproval;
   #verifyReceipt;
   #canStart;
+  #canActivate;
   #additionalLaunchReason;
   #onQueueChange;
   #queueReasons = new Map();
@@ -719,7 +721,7 @@ class TaskGraphRuntime {
   // yet, can be proven never dispatched. Replayed running attempts are unknown.
   #pendingDispatch = new Set();
 
-  constructor({ events, store, maxConcurrency, execute, interrupt, requestApproval, verifyReceipt, canStart = null, additionalLaunchReason, onQueueChange }) {
+  constructor({ events, store, maxConcurrency, execute, interrupt, requestApproval, verifyReceipt, canStart = null, canActivate = null, additionalLaunchReason, onQueueChange }) {
     this.#events = clone(events);
     this.#projection = project(this.#events);
     this.#store = store;
@@ -729,6 +731,7 @@ class TaskGraphRuntime {
     this.#requestApproval = requestApproval;
     this.#verifyReceipt = verifyReceipt;
     this.#canStart = canStart;
+    this.#canActivate = canActivate;
     this.#additionalLaunchReason = additionalLaunchReason;
     this.#onQueueChange = onQueueChange;
     // A reloaded active graph never dispatches, even if its last status was ready.
@@ -889,6 +892,11 @@ class TaskGraphRuntime {
     const graph = this.#scope(scope);
     if (!graph.activated) {
       assert(!graph.cancelRequested, 'E_TASK_STATE', 'cancelled graph cannot activate');
+      if (this.#canActivate) {
+        let allowed = false;
+        try { allowed = this.#canActivate(frozen({ graphId: graph.spec.graphId })) === true; } catch { allowed = false; }
+        assert(allowed, 'E_TASK_STATE', 'graph cannot activate before approval');
+      }
       try {
         await this.#append({ type: 'graph-activated', graphId: graph.spec.graphId });
       } catch (cause) {
@@ -906,6 +914,11 @@ class TaskGraphRuntime {
   async resumeGraph(scope) {
     const graph = this.#scope(scope);
     assert(graph.activated, 'E_TASK_STATE', 'graph is not active');
+    if (this.#canActivate) {
+      let allowed = false;
+      try { allowed = this.#canActivate(frozen({ graphId: graph.spec.graphId })) === true; } catch { allowed = false; }
+      assert(allowed, 'E_TASK_STATE', 'graph cannot resume before approval');
+    }
     assert([...graph.tasks.values()].every((task) => task.state !== 'running'),
       'E_TASK_RECONCILE', 'running attempts require native reconciliation before resume');
     assert(!graph.cancelRequested, 'E_TASK_STATE', 'cancelled graph cannot resume');

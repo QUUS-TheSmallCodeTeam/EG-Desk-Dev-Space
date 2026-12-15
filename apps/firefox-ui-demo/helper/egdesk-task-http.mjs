@@ -46,7 +46,7 @@ export function publicGraph(value) {
  * No client execution settings, raw prompt, native approval or receipt endpoint.
  */
 // hintsOfGraph(graphId) (L1 c26): the room a plan's graph belongs to, so its account is the one checked; undefined = the default sign-in, as before.
-export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, port = 39218, continueGate = null, hintsOfGraph = () => undefined }) {
+export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, port = 39218, continueGate = null, hintsOfGraph = () => undefined, assertGraphApproved = () => {} }) {
   if (typeof ensureAuth !== 'function') throw new TypeError('ensureAuth is required');
   function state(graphId) {
     const native = adapter.getState(graphId);
@@ -106,6 +106,7 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
         await ensureAuth(hintsOfGraph(body.scope.graphId));
         checkOpen?.();
         adapter.assertScope(body.scope, body.boardId);
+        assertGraphApproved(body.scope.graphId);
       }
       if (action === 'cancel') {
         if (body.closeBoard !== undefined && typeof body.closeBoard !== 'boolean') {

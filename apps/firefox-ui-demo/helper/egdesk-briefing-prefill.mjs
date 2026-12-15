@@ -69,12 +69,39 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
           try { cloned = structuredClone(reply) } catch { counts.missed++; return undefined }
           counts.served++
           return cloned
+        },
+        _drop() {
+          replies.clear()
+          judging = 0
+          entry.judgesFinished()
         } }
       entries.set(key, entry); drop()
       return entry
     },
     /** the entry of this answer, once: the route that claims it owns its replies */
     claim(key) { drop(); const e = entries.get(key); if (!e || e.claimed) return null; e.claimed = true; return e },
+    /** drop all cached prefill entries belonging to a deleted conversation */
+    forgetConversation(conversationId) {
+      if (typeof conversationId !== 'string' || !conversationId) return 0
+      const prefix = `${conversationId}/`
+      let dropped = 0
+      for (const [k, entry] of [...entries]) {
+        if (k === conversationId || k.startsWith(prefix)) {
+          entries.delete(k)
+          try { entry._drop?.() } catch {}
+          dropped += 1
+        }
+      }
+      return dropped
+    },
+    clear() {
+      const n = entries.size
+      for (const [k, entry] of [...entries]) {
+        entries.delete(k)
+        try { entry._drop?.() } catch {}
+      }
+      return n
+    },
   }
 }
 

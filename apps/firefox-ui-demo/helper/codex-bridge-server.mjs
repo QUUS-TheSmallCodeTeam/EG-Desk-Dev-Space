@@ -940,6 +940,7 @@ const workPlacement = createWorkPlacement({ client: decisionClient, mode: () => 
 // A conversation the person deleted in the surface (POST /chat/conversation/forget): besides the runtime's own per-conversation state, the
 // briefing bindings of its native conversation, the requester the window told for it, and its work-placement queue and pointer go.
 registerConversationForgetters(chat, { briefingBindings, runRequesters, workPlacement, turnMemoryConfig }) // helper/egdesk-conversation-forgetters.mjs: briefing bindings, run requesters, work placement, pending readings (c17), conversation memory (c18)
+registerConversationForgetters(chat, { boardPresentation: handleBoardPresentationHttp }) // drop cached briefing prefills/lastViews when a conversation is forgotten
 // The window's event streams (/events): when the last one has been gone for 10 s, nobody can read a message, so idle live sessions end
 // (a working run keeps its heartbeat). A single conversation that is closed is told by the surface: POST /chat/session/close.
 const windowWatch = createWindowWatch({ onGone: () => chat.closeIdleSessions() })

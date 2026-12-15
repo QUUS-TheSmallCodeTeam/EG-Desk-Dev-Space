@@ -264,6 +264,13 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
   const briefingBindings = persistedBindings instanceof Map ? persistedBindings : new Map()
   // Cycle 45: prefill entries by answer (egdesk-briefing-prefill.mjs), and the last board the chrome showed per conversation (cards and viewport), which a prefill uses because it starts
   // before the chrome asks. A prefill whose view was not the real one is a miss, never a different board.
+  const safeSlice = (v, max) => {
+    if (typeof v !== 'string' || !Number.isFinite(max) || max <= 0) return ''
+    if (v.length <= max) return v
+    let end = Math.floor(max)
+    if (end > 0 && end < v.length && v.charCodeAt(end - 1) >= 0xd800 && v.charCodeAt(end - 1) <= 0xdbff && v.charCodeAt(end) >= 0xdc00 && v.charCodeAt(end) <= 0xdfff) end--
+    return v.slice(0, end)
+  }
   const prefills = createPrefillStore(), lastViews = new Map()
   async function observe(body) {
     const mode = getMode(), want = body?.flow === 'on' ? 'on' : 'advisory'
@@ -301,7 +308,7 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
     const materials = skeleton && typeof briefing.materialsFor === 'function' ? briefing.materialsFor(answerRun) : []
     const view = body.viewport, viewport = view && [view.x, view.y, view.width, view.height].every(Number.isFinite) && view.width > 0 && view.height > 0 ? { x: view.x, y: view.y, width: view.width, height: view.height } : null
     const gate = createEgressGate(modelDataPermissions({ canvasMaySend: list.some(c => c.maySend === true), ...(skeleton ? { runActive: true, memoryScope: Array.isArray(materials) && materials.length ? { attachedThisTurn: materials.length } : null } : {}) }))
-    const out = skeleton ? await runSkeletonFlow({ request: typeof body.request === 'string' ? body.request.slice(0, 2000) : '', answer: body.report, materials, candidates: list, egress: gate, viewport,
+    const out = skeleton ? await runSkeletonFlow({ request: typeof body.request === 'string' ? safeSlice(body.request, 2000) : '', answer: body.report, materials, candidates: list, egress: gate, viewport,
       currentAnswerId: typeof body.currentAnswerId === 'string' ? body.currentAnswerId.slice(0, 256) : null, judge: route(JUDGES['/decision/briefing-skeleton']), fill: claimed ? cachingFill(engine, claimed) : engine, observeOnly: !live, bindings: briefingBindings, fillCheck: briefing.fillCheck, coverageCheck: briefing.coverage, layers: briefing.layers === 'on', allow: async () => true })
       : await runBriefingFlow({ report: body.report, candidates: list, egress: gate, currentAnswerId: typeof body.currentAnswerId === 'string' ? body.currentAnswerId.slice(0, 256) : null,
       decide: { placement: route(JUDGES['/decision/briefing-placement']), reuse: route(JUDGES['/decision/briefing-reuse']), ...(live ? { check: route(JUDGES['/decision/briefing-check']) } : {}) },
@@ -351,7 +358,7 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
   async function prefill({ run: answerRun, request, candidates, viewport: given } = {}) {
     try {
       if (briefing?.prefill !== 'on' || getMode() !== 'on') return { status: 'skipped', reason: 'off' }
-      const text = typeof request === 'string' ? request.trim().slice(0, 2000) : ''
+      const text = typeof request === 'string' ? safeSlice(request.trim(), 2000) : ''
       if (!text || !answerRun || typeof answerRun.conversationId !== 'string' || typeof answerRun.answerId !== 'string') return { status: 'skipped', reason: 'invalid' }
       if (briefing.order !== 'skeleton' || typeof briefing.engineFor !== 'function' || typeof briefing.materialsFor !== 'function') return { status: 'skipped', reason: 'no-engine' }
       const key = `${answerRun.conversationId}/${answerRun.answerId}`
@@ -481,6 +488,16 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
 
   // Public authority epoch; never expose the credential binding or its secret.
   handle.prefill = prefill
+  handle.forgetConversation = conversationId => {
+    if (typeof conversationId !== 'string' || !conversationId) return 0
+    let dropped = prefills.forgetConversation(conversationId)
+    if (lastViews.delete(conversationId)) dropped += 1
+    const prefix = `${conversationId}/`
+    for (const key of [...briefingFlows]) {
+      if (key === conversationId || key.startsWith(prefix)) { briefingFlows.delete(key); dropped += 1 }
+    }
+    return dropped
+  }
   handle.settingsRevision = () => createHmac('sha256', bindingKey).update('egdesk:board-settings:v1').digest('hex')
   handle.invalidate = () => {
     bindingKey = randomBytes(32)

@@ -38,7 +38,10 @@ const probOk = value => typeof value === 'number' && Number.isFinite(value) && v
 export function compactText(value, max) {
   const cap = typeof max === 'number' && Number.isFinite(max) && max > 0 ? Math.floor(max) : 120
   const text = safeText(value).replace(/\s+/g, ' ').trim()
-  return text.length > cap ? `${text.slice(0, Math.max(1, cap - 1)).trimEnd()}…` : text
+  if (text.length <= cap) return text
+  let end = Math.max(1, cap - 1)
+  if (end > 0 && end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff && text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end--
+  return `${text.slice(0, end).trimEnd()}…`
 }
 
 export function sha256Hex(text) {
