@@ -440,7 +440,7 @@ export function engineProfileLabel(value) {
 }
 
 export function engineProfilesView(engines, engineId, { connected = false } = {}) {
-  const name = ENGINE_NAMES[engineId] || engineId;
+  const name = Object.hasOwn(ENGINE_NAMES, engineId) ? ENGINE_NAMES[engineId] : engineId;
   const row = connected === true ? (Array.isArray(engines) ? engines : []).find(candidate => object(candidate) && candidate.id === engineId) : null;
   const seen = new Set();
   const rows = (Array.isArray(row?.profiles) ? row.profiles : []).filter(profile => object(profile) && PROFILE_ID.test(profile.id) && profile.id.startsWith(`${engineId}-`) && !seen.has(profile.id) && seen.add(profile.id))
@@ -499,18 +499,20 @@ export function runEngineProfileLoginInTerminal({ requestCommand, engineId, prof
 }
 
 /** Korean text for a refused profile change (bridge error codes). */
+const ENGINE_PROFILE_ERROR_TEXT = Object.freeze({
+  ENGINE_PROFILE_BUSY: '진행 중인 대화가 있어 계정을 바꾸지 않았습니다. 끝난 뒤 다시 선택해 주세요.',
+  ENGINE_PROFILE_NOT_YET: '지금은 이 엔진에 새 계정을 추가해 로그인할 수 없습니다.',
+  ENGINE_PROFILE_ACTIVE: '사용 중인 계정은 삭제할 수 없습니다. 다른 계정을 먼저 선택해 주세요.',
+  ENGINE_PROFILE_DEFAULT: '이 컴퓨터 로그인은 삭제할 수 없습니다.',
+  ENGINE_PROFILE_IN_USE: '이 계정으로 진행 중인 대화가 있어 삭제하지 않았습니다.',
+  ENGINE_PROFILE_LIMIT: '이 엔진에는 계정을 더 추가할 수 없습니다.',
+  INVALID_PROFILE_LABEL: ENGINE_PROFILE_LABEL_ERROR,
+  ENGINE_PROFILES_UNAVAILABLE: '이 컴퓨터에 계정 설정을 저장할 수 없습니다.',
+});
 export function engineProfileErrorText(error) {
   const code = text(error?.code);
-  return {
-    ENGINE_PROFILE_BUSY: '진행 중인 대화가 있어 계정을 바꾸지 않았습니다. 끝난 뒤 다시 선택해 주세요.',
-    ENGINE_PROFILE_NOT_YET: '지금은 이 엔진에 새 계정을 추가해 로그인할 수 없습니다.',
-    ENGINE_PROFILE_ACTIVE: '사용 중인 계정은 삭제할 수 없습니다. 다른 계정을 먼저 선택해 주세요.',
-    ENGINE_PROFILE_DEFAULT: '이 컴퓨터 로그인은 삭제할 수 없습니다.',
-    ENGINE_PROFILE_IN_USE: '이 계정으로 진행 중인 대화가 있어 삭제하지 않았습니다.',
-    ENGINE_PROFILE_LIMIT: '이 엔진에는 계정을 더 추가할 수 없습니다.',
-    INVALID_PROFILE_LABEL: ENGINE_PROFILE_LABEL_ERROR,
-    ENGINE_PROFILES_UNAVAILABLE: '이 컴퓨터에 계정 설정을 저장할 수 없습니다.',
-  }[code] || `계정 설정을 바꾸지 못했습니다: ${text(error?.message) || '연결 프로그램 오류'}`;
+  return (Object.hasOwn(ENGINE_PROFILE_ERROR_TEXT, code) ? ENGINE_PROFILE_ERROR_TEXT[code] : null)
+    || `계정 설정을 바꾸지 못했습니다: ${text(error?.message) || '연결 프로그램 오류'}`;
 }
 
 
@@ -606,9 +608,11 @@ const DECISION_NOT_REPLACED_TEXT = Object.freeze({
 const KST_MS = 9 * 3600 * 1000, DAY_MS = 24 * 3600 * 1000;
 function untilText(until, now) {
   const T = DECISION_PROVIDER_UI_TEXT;
-  if (!Number.isFinite(until)) return T.untilSoon;
-  const kst = until + KST_MS, today = Math.floor((now + KST_MS) / DAY_MS), day = Math.floor(kst / DAY_MS);
-  const h = Math.floor((kst % DAY_MS) / 3600000), m = Math.floor((kst % 3600000) / 60000);
+  if (!Number.isFinite(until) || until < 0) return T.untilSoon;
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const kst = until + KST_MS, today = Math.floor((safeNow + KST_MS) / DAY_MS), day = Math.floor(kst / DAY_MS);
+  const msOfDay = ((kst % DAY_MS) + DAY_MS) % DAY_MS;
+  const h = Math.floor(msOfDay / 3600000), m = Math.floor((msOfDay % 3600000) / 60000);
   const clock = m === 0 ? `${h}시` : `${h}시 ${m}분`;
   return day > today ? T.untilTomorrow(clock) : T.untilToday(clock);
 }
@@ -620,13 +624,14 @@ function untilText(until, now) {
  */
 export function decisionProviderView(providers, { now = Date.now(), geminiTier = null } = {}) {
   if (!object(providers) || !object(providers.main) || !object(providers.fallback) || !object(providers.keys)) return null;
-  const T = DECISION_PROVIDER_UI_TEXT, nameOf = word => T.names[word] || null;
+  const T = DECISION_PROVIDER_UI_TEXT, nameOf = word => (Object.hasOwn(T.names, word) ? T.names[word] : null);
   const mainName = nameOf(providers.main.provider);
   if (!mainName) return null;
   const model = typeof providers.main.model === 'string' ? providers.main.model : '';
   const fb = providers.fallback;
+  const fallbackReason = Object.hasOwn(T.reasons, fb.reason) ? T.reasons[fb.reason] : (fb.reason ? T.reasons.other : '');
   const fallback = fb.state === 'ready' ? T.fallbackReady
-    : fb.state === 'active' ? T.fallbackActive([T.reasons[fb.reason] || (fb.reason ? T.reasons.other : ''), fb.ongoing === true && !Number.isFinite(fb.until) ? '' : untilText(fb.until, now)].filter(Boolean).join(', '))
+    : fb.state === 'active' ? T.fallbackActive([fallbackReason, fb.ongoing === true && !Number.isFinite(fb.until) ? '' : untilText(fb.until, now)].filter(Boolean).join(', '))
       : T.fallbackOff;
   const tierView = geminiTier && Array.isArray(geminiTier.slots) ? geminiTier : decisionGeminiTierView(geminiTier);
   const rows = ['gemini', 'openai'].map(word => {
@@ -739,7 +744,7 @@ export function decisionGeminiTierView(geminiTier) {
 
 /** Korean line for a /decision/credential verification status. */
 export function decisionVerificationText(status, provider = null) {
-  const base = DECISION_VERIFICATION_TEXT[status] || DECISION_VERIFICATION_TEXT.unreachable;
+  const base = Object.hasOwn(DECISION_VERIFICATION_TEXT, status) ? DECISION_VERIFICATION_TEXT[status] : DECISION_VERIFICATION_TEXT.unreachable;
   // L121 / Z-GEMINI-DUAL-KEY: with a Gemini provider named (flag on) the same sentences speak of Gemini; without one, exactly the old text
   if (provider !== 'gemini' && provider !== 'gemini_paid' && provider !== 'gemini_free') return base;
   return base.replaceAll('OpenAI', DECISION_PROVIDER_UI_TEXT.names.gemini).replace('gpt-6-luna', 'Gemini 결정 모델');
@@ -783,7 +788,11 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
     modeNote: !mode ? '저장된 모드를 확인할 수 없습니다.' : modeChoices.find(choice => choice.value === mode).note
       + (mode !== 'off' && !configured ? ' 저장된 키가 없어 지금은 요청하지 않습니다.'
         : mode !== 'off' && budget?.cap != null && budget.inputTokens + (Number.isSafeInteger(budget.estimatedInputTokens) ? budget.estimatedInputTokens : 0) >= budget.cap ? ' 이번 달 설정한 한도에 도달해 새 선별 요청을 보내지 않습니다.' : ''),
-    budgetLine: budget ? `이번 달 집계된 입력 ${budget.inputTokens.toLocaleString('en-US')} 토큰${budget.estimatedInputTokens > 0 ? ` + 응답 없이 보낸 요청 ${budget.unmeteredRequests}건 추정 ${budget.estimatedInputTokens.toLocaleString('en-US')}` : ''}${Number.isSafeInteger(budget.cap) ? ` / 상한 ${budget.cap.toLocaleString('en-US')}` : ''}` : null,
+    budgetLine: budget ? (() => {
+      const estTokens = Number.isSafeInteger(budget.estimatedInputTokens) && budget.estimatedInputTokens > 0 ? budget.estimatedInputTokens : 0;
+      const unmetered = Number.isSafeInteger(budget.unmeteredRequests) && budget.unmeteredRequests >= 0 ? budget.unmeteredRequests : 0;
+      return `이번 달 집계된 입력 ${budget.inputTokens.toLocaleString('en-US')} 토큰${estTokens > 0 ? ` + 응답 없이 보낸 요청 ${unmetered}건 추정 ${estTokens.toLocaleString('en-US')}` : ''}${Number.isSafeInteger(budget.cap) ? ` / 상한 ${budget.cap.toLocaleString('en-US')}` : ''}`;
+    })() : null,
     creditNote: gemini ? null : DECISION_CREDIT_NOTE,
   };
 }
@@ -816,7 +825,7 @@ export function decisionCredentialOutcome({ result = null, error = null, provide
   }
   if (error?.code === 'DECISION_KEY_NOT_REPLACED') {
     const verification = typeof error.verification === 'string' ? error.verification : 'unreachable';
-    const why = DECISION_NOT_REPLACED_TEXT[verification] || decisionVerificationText(verification, provider);
+    const why = (Object.hasOwn(DECISION_NOT_REPLACED_TEXT, verification) ? DECISION_NOT_REPLACED_TEXT[verification] : null) || decisionVerificationText(verification, provider);
     return { phase: 'error', verification, text: `${why} · 새 키로 바꾸지 않았습니다. 지금 쓰는 키는 그대로입니다. 기존 키를 삭제한 뒤에는 이 키도 저장할 수 있습니다.` };
   }
   if (error?.code === 'DECISION_KEY_REJECTED') {

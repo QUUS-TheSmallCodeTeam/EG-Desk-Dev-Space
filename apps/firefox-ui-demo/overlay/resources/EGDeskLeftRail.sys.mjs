@@ -15,7 +15,10 @@ import { withRo } from './EGDeskPlaceNav.sys.mjs';
 
 const nameOrder = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 const titleOf = entry => typeof entry?.title === 'string' && entry.title.trim() ? entry.title.trim() : '보드';
-const countOf = value => Math.max(0, Math.round(Number(value) || 0));
+const countOf = value => {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+};
 
 // Rows of the rail's saved Board list.
 //   current — the Board being worked in (selected and open on the Canvas)
@@ -95,7 +98,7 @@ export function boardRailRows(entries, options = {}) {
 
 // Everything the rail draws for its rows; equal signatures need no redraw.
 export function boardRailSignature(rows) {
-  return JSON.stringify((Array.isArray(rows) ? rows : []).map(row => (row.depth === undefined ? [row.id, row.label, row.current, row.open, row.tooltip] : [row.id, row.label, row.current, row.open, row.tooltip, row.depth, row.path ?? null])));
+  return JSON.stringify((Array.isArray(rows) ? rows : []).filter(Boolean).map(row => (row.depth === undefined ? [row.id, row.label, row.current, row.open, row.tooltip] : [row.id, row.label, row.current, row.open, row.tooltip, row.depth, row.path ?? null])));
 }
 
 // ↑/↓ step through the rail's buttons and stop at the ends; Home/End jump.

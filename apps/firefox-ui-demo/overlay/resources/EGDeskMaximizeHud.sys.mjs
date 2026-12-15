@@ -35,7 +35,7 @@ function shortBadgeName(name) {
 
 export function presentationBadge(label, mode) {
   const raw = String(label || '').replace(/\s+/g, ' ').trim();
-  const name = TYPE_LABEL_KO[raw] || raw || CARD_KIND_LABELS.card;
+  const name = (Object.hasOwn(TYPE_LABEL_KO, raw) ? TYPE_LABEL_KO[raw] : '') || raw || CARD_KIND_LABELS.card;
   const focus = mode === 'focus';
   const shortName = shortBadgeName(name);
   const stateText = ` · ${focus ? MODE_COPY.focus : MODE_COPY.maximized}`;
@@ -91,7 +91,7 @@ export function peekClosesOnPointerLeave(hudState) {
 // it, or in the gutter between Chat and the right edge that opened it.
 export function pointerInsidePeekZone(point, hudRect, slack = MAXIMIZE_HUD_PEEK_SLACK_PX) {
   if (!point || !hudRect) return false;
-  if (![point.x, point.y, hudRect.left, hudRect.top, hudRect.bottom].every(Number.isFinite)) return false;
+  if (![point.x, point.y, hudRect.left, hudRect.top, hudRect.bottom, slack].every(Number.isFinite)) return false;
   return point.x >= hudRect.left - slack && point.y >= hudRect.top - slack && point.y <= hudRect.bottom + slack;
 }
 

@@ -183,7 +183,7 @@ export function inputSnapshot(source, captured, { id, capturedAt = Date.now() } 
 export async function captureInputSources(sources, adapters, options = {}) {
   const result = [];
   for (const source of sources || []) {
-    const capture = adapters[source.kind];
+    const capture = adapters && typeof adapters === 'object' && Object.hasOwn(adapters, source.kind) ? adapters[source.kind] : null;
     if (typeof capture !== 'function') throw new Error(`지원하지 않는 첨부: ${source.label || source.kind}`);
     try {
       const captured = await capture(clone(source));
@@ -302,7 +302,7 @@ export function updateInputSourceChange(node, value, scrollBody = null) {
     : (typeof value.state === 'string' && Object.hasOwn(messages, value.state) ? messages[value.state] : messages.failed);
   const before = scrollBody?.getBoundingClientRect?.(), top = scrollBody?.scrollTop, left = scrollBody?.scrollLeft;
   const scale = before?.height / scrollBody?.offsetHeight;
-  const anchor = top > 0 && scale > 0 ? [...scrollBody.querySelectorAll('[data-testid="chat-input-delivery"], [data-testid="chat-input-source-details"], pre')]
+  const anchor = top > 0 && Number.isFinite(scale) && scale > 0 ? [...scrollBody.querySelectorAll('[data-testid="chat-input-delivery"], [data-testid="chat-input-source-details"], pre')]
     .find(part => part.getBoundingClientRect().bottom > before.top) : null;
   const offset = anchor ? anchor.getBoundingClientRect().top - before.top : null;
   node.setAttribute('data-state', value.state);
@@ -312,7 +312,7 @@ export function updateInputSourceChange(node, value, scrollBody = null) {
   // Only this line changes. The source, delivery, selection and focused input
   // nodes are never replaced or focused by a tracking response.
   node.textContent = text;
-  if (value.state === 'stale' && Number.isFinite(value.changedAt)) {
+  if (value.state === 'stale' && Number.isFinite(value.changedAt) && Number.isFinite(new Date(value.changedAt).getTime())) {
     const time = node.ownerDocument.createElement('time');
     time.setAttribute('data-testid', 'chat-input-change-detected-at');
     time.setAttribute('datetime', new Date(value.changedAt).toISOString());
@@ -404,7 +404,8 @@ export function sourceChangeIndex(response, conversationId) {
   for (const source of response.sources.slice(0, 256)) {
     if (!source || typeof source.viewId !== 'string' || !source.viewId || source.viewId.length > 300
         || !['active', 'stale'].includes(source.state) || !['browser', 'file'].includes(source.kind)) continue;
-    const changedAt = source.state === 'stale' && Number.isFinite(source.changedAt) && source.changedAt >= 0 ? source.changedAt : null;
+    const changedAt = source.state === 'stale' && Number.isFinite(source.changedAt) && source.changedAt >= 0
+      && Number.isFinite(new Date(source.changedAt).getTime()) ? source.changedAt : null;
     const entry = Object.freeze({ viewId: source.viewId, kind: source.kind, state: source.state, changedAt,
       reason: source.state === 'stale' ? (typeof source.reason === 'string' && Object.hasOwn(CHANGE_REASON_TEXT, source.reason) ? source.reason : 'unknown') : null });
     const previous = byView.get(source.viewId);
@@ -425,10 +426,11 @@ export const CONTEXT_SOURCE_REFRESH_EVENTS = Object.freeze(['activity.completed'
 export const contextSourceRefreshSignal = eventName => CONTEXT_SOURCE_REFRESH_EVENTS.includes(eventName);
 export function contextSourceRefreshPlan({ cached = null, key, now, signal = false, trailing = false, intervalMs = CONTEXT_SOURCE_REFRESH_MS } = {}) {
   if (!cached || cached.key !== key) return { read: true, delayMs: null };
+  const safeInterval = Number.isFinite(intervalMs) && intervalMs >= 0 ? intervalMs : CONTEXT_SOURCE_REFRESH_MS;
   const elapsed = now - cached.at;
-  if (!cached.loading && (elapsed >= intervalMs || elapsed < 0)) return { read: true, delayMs: null };
+  if (!cached.loading && (!Number.isFinite(elapsed) || elapsed >= safeInterval || elapsed < 0)) return { read: true, delayMs: null };
   if (!signal || trailing) return { read: false, delayMs: null };
-  return { read: false, delayMs: Math.max(0, intervalMs - Math.max(0, elapsed)) };
+  return { read: false, delayMs: Number.isFinite(elapsed) ? Math.max(0, safeInterval - Math.max(0, elapsed)) : safeInterval };
 }
 
 // Stable comparison key: redraw only when what the chips show changes.

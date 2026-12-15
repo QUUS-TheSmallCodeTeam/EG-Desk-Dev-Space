@@ -187,7 +187,7 @@ const INLINE_SECRET_SOURCE =
   String.raw`|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b)`;
 const INLINE_SECRET_RE = new RegExp(INLINE_SECRET_SOURCE, 'gi');
 const INLINE_SECRET_TEST_RE = new RegExp(INLINE_SECRET_SOURCE, 'i');
-const SENSITIVE_PATH_RE = /(?:(?<=")(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^"\r\n]+(?=")|(?<=')(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^'\r\n]+(?=')|(?<=`)(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^`\r\n]+(?=`)|(?:\/(?:Users|home)\/|(?:^|(?<=[\s"'`(=,:]))~\/)(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\/)*[^\s"'`,;)]+|[A-Za-z]:\\Users\\(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\\)*[^\s"'`,;)]+|[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
+const SENSITIVE_PATH_RE = /(?:(?<=")(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^"\r\n]+(?=")|(?<=')(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^'\r\n]+(?=')|(?<=`)(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^`\r\n]+(?=`)|(?:\/(?:Users|home)\/|(?:^|(?<=[\s"'`(=,:]))~\/)(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\/)*[^\s"'`,;)]+|[A-Za-z]:\\Users\\(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\\)*[^\s"'`,;)]+|(?:^|(?<=[\s"'`,;)]))[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
 const SENSITIVE_PATH_TEST_RE = new RegExp(SENSITIVE_PATH_RE.source, 'i');
 const OPAQUE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|sso\.|signin\.|login\.|auth\.)/i;
 const OPAQUE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|sign_in|logout|oauth|oauth2|authorize|sso|auth|authenticate|password|passwd|reset-password|2fa|mfa|totp|billing|checkout|payment|payments|wallet|bank|banking|credit-card|account\/security)(?:\.[a-z0-9]{1,6})?(?:\/|$)/i;
@@ -196,7 +196,7 @@ const SENSITIVE_PATH_SEGMENT_KEY_RE = /^(?:token|tokens|secret|secrets|api[-_]?k
 const PRIVATE_MARKER_SOURCE = String.raw`(?:\[data-private\]|\[data-sensitive\]|data-private|data-sensitive|BROWSER_CARD_OPAQUE)`;
 const PRIVATE_MARKER_RE = new RegExp(PRIVATE_MARKER_SOURCE, 'gi');
 const PRIVATE_MARKER_TEST_RE = new RegExp(PRIVATE_MARKER_SOURCE, 'i');
-const SENSITIVE_INLINE_KEY_PATTERN = String.raw`[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[-_]?key|cookie|nonce|authorization|credential|bearer|private[-_]?key)[A-Za-z0-9_.-]*`;
+const SENSITIVE_INLINE_KEY_PATTERN = String.raw`(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|pwd|api[-_]?key|cookie|nonce|authorization|credential|bearer|private[-_]?key))[A-Za-z0-9_.-]+`;
 const MULTI_COOKIE_HEADER_RE = /\b((?:set-)?cookies?)\s*[:=]\s*([^\s,;'"`{}[\]]+(?:\s*;\s*(?:[^\s,;'"`{}[\]]+=[^\s,;'"`{}[\]]*|HttpOnly|Secure|Partitioned))+;?)/gi;
 const QUOTED_SENSITIVE_KV_RE = new RegExp(
   String.raw`(?:\\?["'` + '`' + String.raw`])?(` + SENSITIVE_INLINE_KEY_PATTERN + String.raw`)(?:\\?["'` + '`' + String.raw`])?\s*[:=]\s*(?:\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|` + '`' + String.raw`(?:[^` + '`' + String.raw`\\]|\\.)*` + '`' + String.raw`)`,
@@ -324,7 +324,7 @@ function sanitizeDebugUrlPathname(rawPathname) {
       continue;
     }
     seg = seg.replace(
-      /(^|[;,:])([A-Za-z0-9_.-]*(?:token|secret|key|auth|session|pass|pwd|cookie|sig|nonce|credential|jwt|bearer)[A-Za-z0-9_.-]*)=([^;,:]+)/gi,
+      /(^|[;,:])(?=[A-Za-z0-9_.-]*?(?:token|secret|key|auth|session|pass|pwd|cookie|sig|nonce|credential|jwt|bearer))([A-Za-z0-9_.-]+)=([^;,:]+)/gi,
       (_m, sep, k) => `${sep}${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`,
     );
     out.push(seg);
@@ -457,7 +457,7 @@ function diagnosticErrorText(value) {
 
 export function sanitizeDebugText(value, maxLen = 200, depth = 0) {
   if (value == null) return '';
-  if (typeof value === 'object' || /^\s*[[{"]/.test(value)) return structuredDebugText(value, maxLen, depth);
+  if (typeof value === 'object' || (typeof value === 'string' && /^\s*[[{"]/.test(value))) return structuredDebugText(value, maxLen, depth);
   let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!text) return '';
   if (PRIVATE_MARKER_TEST_RE.test(text)) {
@@ -494,7 +494,7 @@ export function sanitizeDebugValue(value, depth = 0) {
   if (typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      if (isSensitiveKey(k)) continue;
+      if (k === '__proto__' || isSensitiveKey(k)) continue;
       if (k === 'url' || k === 'uri' || k === 'href') {
         out[k] = sanitizeDebugUrl(v);
       } else {

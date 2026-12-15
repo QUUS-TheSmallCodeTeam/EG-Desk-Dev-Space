@@ -72,7 +72,11 @@ export function siteHostFromUrl(url) {
   return HOST.test(host) ? host : null
 }
 
-const trimFolder = value => value.length > 1 ? value.replace(/[\\/]+$/, '') : value
+const trimFolder = value => {
+  if (/^[\\/]+$/.test(value)) return value[0]
+  if (/^[A-Za-z]:[\\/]+$/.test(value)) return value.slice(0, 3)
+  return value.replace(/[\\/]+$/, '')
+}
 
 // path is the folder itself or inside it (no '..' resolution: paths come from
 // the helper's verified display path and the helper normalizes saved entries).
@@ -87,7 +91,7 @@ export function pathInFolder(path, folder) {
 
 export function siteExcluded(host, neverSuggest) {
   return typeof host === 'string' && !!host && (Array.isArray(neverSuggest) ? neverSuggest : [])
-    .some(entry => entry?.kind === 'site' && (host === entry.host || host.endsWith(`.${entry.host}`)))
+    .some(entry => entry?.kind === 'site' && typeof entry.host === 'string' && entry.host.length > 0 && (host === entry.host || host.endsWith(`.${entry.host}`)))
 }
 
 export function folderExcluded(path, neverSuggest) {
@@ -131,7 +135,7 @@ export function neverSuggestActionLabel(entry) {
   return entry?.kind === 'site' ? `${entry.host} 추천 안 함` : entry?.kind === 'folder' ? '이 폴더 추천 안 함' : ''
 }
 
-const sameEntry = (left, right) => left?.kind === right?.kind && (left.kind === 'site' ? left.host === right.host : left.path === right.path)
+const sameEntry = (left, right) => Boolean(left && right) && left.kind === right.kind && (left.kind === 'site' ? left.host === right.host : left.path === right.path)
 
 /** list + entry → {neverSuggest} for POST, or {error: 'duplicate'|'full'|'invalid'}. */
 export function withNeverSuggest(list, entry) {

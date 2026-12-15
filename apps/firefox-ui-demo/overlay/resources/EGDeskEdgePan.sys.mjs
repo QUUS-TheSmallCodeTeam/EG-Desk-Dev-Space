@@ -19,6 +19,13 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
+function toFiniteNumber(value) {
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'symbol') return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
+
 function resolveSnapZoneKind(snapZoneActive) {
   if (snapZoneActive === true) return 'any';
   if (snapZoneActive === 'focus' || snapZoneActive === 'side-dock') return snapZoneActive;
@@ -78,28 +85,35 @@ export function computeEdgePanVelocity({
     return zeroVelocity(true);
   }
 
-  const x = Number(clientX);
-  const y = Number(clientY);
-  const vw = Number(viewportWidth);
-  const vh = Number(viewportHeight);
+  const x = toFiniteNumber(clientX);
+  const y = toFiniteNumber(clientY);
+  const vw = toFiniteNumber(viewportWidth);
+  const vh = toFiniteNumber(viewportHeight);
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(vw) || !Number.isFinite(vh)) {
     return zeroVelocity(false);
   }
   if (vw <= 0 || vh <= 0) return zeroVelocity(false);
 
-  const margin = Number.isFinite(Number(edgeMarginPx)) && Number(edgeMarginPx) > 0
-    ? Math.min(Number(edgeMarginPx), Math.min(vw, vh) * 0.45)
-    : EDGE_PAN_DEFAULT_MARGIN_PX;
-  const rawMin = Number.isFinite(Number(minSpeedPx)) ? Math.max(0, Number(minSpeedPx)) : EDGE_PAN_DEFAULT_MIN_SPEED_PX;
-  const rawMax = Number.isFinite(Number(maxSpeedPx)) ? Math.max(rawMin, Number(maxSpeedPx)) : Math.max(rawMin, EDGE_PAN_DEFAULT_MAX_SPEED_PX);
-  const safeZoom = Number.isFinite(Number(zoom)) && Number(zoom) > 0
-    ? Math.max(EDGE_PAN_MIN_ZOOM, Number(zoom))
+  const rawMargin = toFiniteNumber(edgeMarginPx);
+  const margin = Math.min(
+    Number.isFinite(rawMargin) && rawMargin > 0 ? rawMargin : EDGE_PAN_DEFAULT_MARGIN_PX,
+    Math.min(vw, vh) * 0.45,
+  );
+  const parsedMin = toFiniteNumber(minSpeedPx);
+  const parsedMax = toFiniteNumber(maxSpeedPx);
+  const parsedZoom = toFiniteNumber(zoom);
+  const parsedMaxDt = toFiniteNumber(maxFrameDeltaMs);
+  const parsedDt = toFiniteNumber(frameDeltaMs);
+  const rawMin = Number.isFinite(parsedMin) ? Math.max(0, parsedMin) : EDGE_PAN_DEFAULT_MIN_SPEED_PX;
+  const rawMax = Number.isFinite(parsedMax) ? Math.max(rawMin, parsedMax) : Math.max(rawMin, EDGE_PAN_DEFAULT_MAX_SPEED_PX);
+  const safeZoom = Number.isFinite(parsedZoom) && parsedZoom > 0
+    ? Math.max(EDGE_PAN_MIN_ZOOM, parsedZoom)
     : 1;
 
-  const maxDt = Number.isFinite(Number(maxFrameDeltaMs)) && Number(maxFrameDeltaMs) > 0
-    ? Number(maxFrameDeltaMs)
+  const maxDt = Number.isFinite(parsedMaxDt) && parsedMaxDt > 0
+    ? parsedMaxDt
     : EDGE_PAN_MAX_FRAME_DELTA_MS;
-  const rawDt = Number.isFinite(Number(frameDeltaMs)) ? Number(frameDeltaMs) : EDGE_PAN_REFERENCE_FRAME_MS;
+  const rawDt = Number.isFinite(parsedDt) ? parsedDt : EDGE_PAN_REFERENCE_FRAME_MS;
   const clampedDt = clamp(rawDt, 0, maxDt);
   if (clampedDt <= 0) return zeroVelocity(false);
 
@@ -164,8 +178,10 @@ export function createEdgePanLoop({
   let rafId = null;
   let running = false;
   let lastTs = null;
+  let generation = 0;
 
   const stop = () => {
+    generation += 1;
     running = false;
     lastTs = null;
     if (rafId !== null) {
@@ -176,23 +192,33 @@ export function createEdgePanLoop({
 
   const tick = ts => {
     if (!running) return null;
+    const tickGen = generation;
     rafId = null;
-    const currentTs = Number.isFinite(ts) ? ts : now();
-    const frameDeltaMs = lastTs === null ? EDGE_PAN_REFERENCE_FRAME_MS : Math.max(0, currentTs - lastTs);
-    lastTs = currentTs;
+    const rawNow = Number.isFinite(ts) ? ts : now();
+    const currentTs = Number.isFinite(rawNow) ? rawNow : null;
+    const frameDeltaMs = (lastTs === null || currentTs === null)
+      ? EDGE_PAN_REFERENCE_FRAME_MS
+      : Math.max(0, currentTs - lastTs);
+    if (currentTs !== null) lastTs = currentTs;
 
-    const input = typeof getState === 'function' ? getState() : null;
-    if (!input) {
-      stop();
-      return null;
+    let velocity;
+    try {
+      const input = typeof getState === 'function' ? getState() : null;
+      if (!input) {
+        stop();
+        return null;
+      }
+
+      velocity = computeEdgePanVelocity({ ...input, frameDeltaMs });
+      if (velocity.active && typeof onStep === 'function') {
+        onStep(velocity);
+      }
+    } catch (err) {
+      if (generation === tickGen) stop();
+      throw err;
     }
 
-    const velocity = computeEdgePanVelocity({ ...input, frameDeltaMs });
-    if (velocity.active && typeof onStep === 'function') {
-      onStep(velocity);
-    }
-
-    if (running) {
+    if (running && generation === tickGen && rafId === null) {
       rafId = requestFrame(tick);
     }
     return velocity;
@@ -200,6 +226,7 @@ export function createEdgePanLoop({
 
   const start = () => {
     if (running) return;
+    generation += 1;
     running = true;
     lastTs = null;
     rafId = requestFrame(tick);
