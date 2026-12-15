@@ -2161,6 +2161,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_CHROME_CORNER_HANDLE_OUTSET === 'on' ? { chromeCornerHandleOutset: true } : {}),
         // Lane GRIP50 (임시 이름: EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD, unset -> default 0.405 unchanged): selectable zoom threshold (e.g. 0.505 for <= 50%) for low-zoom grip hybrid.
         ...(parseLowZoomGripHybridThreshold(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD) ? { lowZoomGripHybridThreshold: parseLowZoomGripHybridThreshold(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD) } : {}),
+        // Lane BACKBARDIM (임시 이름: EGDESK_CHROME_OCCLUDED_BAR_DIM, default off): owner decision 16 option (na), renders the occluded portion of a back card chrome bar dimmed with existing tokens while keeping pointer hit-testing excluded so clicks/hover/drag go to the front card.
+        ...(process.env.EGDESK_CHROME_OCCLUDED_BAR_DIM === 'on' ? { chromeOccludedBarDim: true } : {}),
         // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
         // Lane QBARN2 (임시 이름: EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR, default off): P7 reaudit N-2 option — hides Layer 2 quick-action bar when the active card shows a full/compact chrome bar (including 0.4x), showing quickbar only for outline/marker/narrow/tight/chromeless cards.
