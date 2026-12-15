@@ -280,6 +280,8 @@ export function createAntigravityLiveBrowserObserver({
     if (selectedSources.length > ANTIGRAVITY_LIVE_MAX_CARDS) {
       throw chatError('INVALID_BROWSER_SELECTION', 'Select at most four Browser Cards for live observation', 400)
     }
+    const seenIds = new Set()
+    const seenViewIds = new Set()
     for (const source of selectedSources) {
       if (!plainObject(source) || source.kind !== 'browser' || source.selectedByUser !== true) {
         throw chatError('INVALID_BROWSER_SELECTION', 'Antigravity live card MCP accepts only user-selected Browser Cards', 400)
@@ -293,6 +295,11 @@ export function createAntigravityLiveBrowserObserver({
           (short(clientThreadId) && source.browserToolSelection.threadId !== clientThreadId)) {
         throw chatError('INVALID_BROWSER_SELECTION', 'Browser selection must retain its one-time source token and exact Chat binding', 400)
       }
+      if (seenIds.has(source.id) || seenViewIds.has(source.sourceRef.viewId)) {
+        throw chatError('INVALID_BROWSER_SELECTION', 'Duplicate Browser Card selections are not allowed', 400)
+      }
+      seenIds.add(source.id)
+      seenViewIds.add(source.sourceRef.viewId)
     }
     return selectedSources
   }
@@ -465,7 +472,12 @@ export function createAntigravityLiveBrowserObserver({
       const sourceByCard = new Map(prepared.observableSources.map(src => [src.sourceRef.viewId, src]))
       for (const boundCard of Array.isArray(receipt?.cards) ? receipt.cards : []) {
         const src = sourceByCard.get(boundCard.cardId)
-        const boundPolicy = sourceSecurityPolicy(boundCard?.ui || boundCard?.binding || boundCard)
+        const policies = [boundCard, boundCard?.binding, boundCard?.ui].filter(plainObject).map(sourceSecurityPolicy)
+        const boundPolicy = {
+          privateBrowsing: policies.some(p => p.privateBrowsing),
+          userExcluded: policies.some(p => p.userExcluded),
+          authRole: policies.some(p => p.authRole),
+        }
         const cleanUrl = sanitizeCardUrl(src?.sourceRef?.uri, boundPolicy).url
         const boundBlocked = boundPolicy.privateBrowsing || boundPolicy.userExcluded || boundPolicy.authRole || cleanUrl === null
         const boardId = short(src?.sourceRef?.boardId) ? src.sourceRef.boardId : null
@@ -506,6 +518,8 @@ export function createAntigravityLiveBrowserObserver({
         if (entry.threadId && activeByThread.get(entry.threadId) === entry) {
           activeByThread.delete(entry.threadId)
         }
+        const prior = activeByThread.get(nextThreadId)
+        if (prior && prior !== entry) void releaseEntry(prior)
         entry.threadId = nextThreadId
         activeByThread.set(nextThreadId, entry)
       },
@@ -630,6 +644,7 @@ export function createAntigravityLiveBrowserObserver({
           }, timeoutMs)
         }),
       ])
+      if (disposed || entry.closed || entry.run.status !== 'inProgress') return null
       const snapshot = result?.snapshot
       if (!plainObject(snapshot)) {
         stats.failed++
@@ -696,6 +711,7 @@ export function createAntigravityLiveBrowserObserver({
         visibleText: Array.isArray(snapshot.text) ? snapshot.text : [],
       }
     } catch (error) {
+      if (disposed || entry.closed || entry.run.status !== 'inProgress') return null
       if (error?.code === 'BROWSER_CARD_OPAQUE') {
         card.opaque = true
         card.title = ''

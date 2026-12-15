@@ -77,6 +77,11 @@ function canonicalJson(value, label = 'payload') {
       if (Object.keys(item).length !== item.length) {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} cannot contain sparse arrays`)
       }
+      for (let i = 0; i < item.length; i++) {
+        if (!Object.hasOwn(item, i)) {
+          throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} cannot contain sparse arrays`)
+        }
+      }
       ancestors.add(item)
       const out = item.map(child => normalize(child, depth + 1))
       ancestors.delete(item)
@@ -88,7 +93,7 @@ function canonicalJson(value, label = 'payload') {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} cannot contain symbol keys`)
       }
       ancestors.add(item)
-      const out = {}
+      const out = Object.create(null)
       const keys = Object.keys(item).sort()
       for (const key of keys) {
         const desc = Object.getOwnPropertyDescriptor(item, key)
@@ -418,13 +423,18 @@ function initializeDb(db, filename, readOnly, nowIso) {
   }
 
   const ts = nowIso()
-  db.exec(`BEGIN IMMEDIATE;
-    ${SCHEMA_DDL}
-    PRAGMA user_version = ${ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION};
-    PRAGMA application_id = ${APPLICATION_ID};
-    COMMIT;`)
-  db.prepare(`INSERT INTO ontology_lifecycle_meta (id, schema_version, latest_revision, created_at, updated_at)
-    VALUES (1, ?, 0, ?, ?)`).run(ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION, ts, ts)
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    db.exec(`${SCHEMA_DDL}
+      PRAGMA user_version = ${ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION};
+      PRAGMA application_id = ${APPLICATION_ID};`)
+    db.prepare(`INSERT INTO ontology_lifecycle_meta (id, schema_version, latest_revision, created_at, updated_at)
+      VALUES (1, ?, 0, ?, ?)`).run(ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION, ts, ts)
+    db.exec('COMMIT;')
+  } catch (error) {
+    try { db.exec('ROLLBACK;') } catch { /* preserve original failure */ }
+    throw error
+  }
 }
 
 function hydrateDraft(row) {
@@ -825,7 +835,7 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     if (!isPlainObject(input)) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'updateDraft input must be an object')
     }
-    if (input.promote === true || input.autoPromote === true || input.activate === true || input.autoActivate === true) {
+    if (input.promote === true || input.autoPromote === true || input.activate === true || input.autoActivate === true || input.activateScope !== undefined) {
       throw lifecycleError('ONTOLOGY_DRAFT_SEPARATE_PROMOTION_REQUIRED', 'Draft update cannot implicitly promote or activate')
     }
     const draftId = normalizeIdentifier(input.draftId, 'draftId')
@@ -910,7 +920,7 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     if (!isPlainObject(input)) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'validateDraft input must be an object')
     }
-    if (input.promote === true || input.activate === true) {
+    if (input.promote === true || input.autoPromote === true || input.activate === true || input.autoActivate === true || input.activateScope !== undefined) {
       throw lifecycleError('ONTOLOGY_DRAFT_SEPARATE_PROMOTION_REQUIRED', 'Validation cannot implicitly promote or activate a draft')
     }
     const draftId = normalizeIdentifier(input.draftId, 'draftId')
@@ -1065,7 +1075,7 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     if (!isPlainObject(input)) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'promoteDraft input must be an object')
     }
-    if (input.activate === true || input.autoActivate === true || input.scopeId !== undefined) {
+    if (input.activate === true || input.autoActivate === true || input.scopeId !== undefined || input.activateScope !== undefined) {
       throw lifecycleError(
         'ONTOLOGY_DRAFT_SEPARATE_ACTIVATION_REQUIRED',
         'Promotion creates an immutable revision only; scope activation must be invoked separately via activateScope',

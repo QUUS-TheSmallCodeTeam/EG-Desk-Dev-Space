@@ -82,6 +82,7 @@ export function waitSummary(heartbeatFacts) {
   const found = new Map()
   const add = (what, ms) => { if (Object.hasOwn(WAIT_LABELS, what) && !found.has(what)) found.set(what, Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) : null) }
   for (const row of Object.values(heartbeatFacts?.sources ?? {})) {
+    if (!row || typeof row !== 'object') continue
     if (typeof row.waitingOn === 'string') add(row.waitingOn, row.waitingOnMs)
     if (row.terminal === 'waiting') add('command_waiting_input', row.quietMs)
     else if (row.terminal === 'running' || (row.phase === 'tool_running' && Number.isFinite(row.runningMs))) add('command_running', row.runningMs)
@@ -106,6 +107,7 @@ const ATTENTION_WHERE = ['in_view', 'left', 'right', 'above', 'below', 'none'], 
  */
 export function attentionOf(heartbeatFacts) {
   for (const [provider, row] of Object.entries(heartbeatFacts?.sources ?? {})) {
+    if (!row || typeof row !== 'object') continue
     let kind = row.attention, who = row.attentionFor, where = row.attentionWhere, distance = row.attentionDistance
     if (kind === undefined && row.pointerPending === true) { kind = row.pointerNeeds === 'owner_action' ? 'approval' : 'result'; who = row.pointerFor; where = row.pointerWhere; distance = row.pointerDistance }
     if (!ATTENTION_KINDS.includes(kind) || !ATTENTION_FOR.includes(who)) continue
@@ -305,13 +307,13 @@ const COMMAND_STATE = Object.freeze({ running_output: 'its output shows it is st
   stuck_in_pager: 'a pager is holding the terminal', need_user_context: 'its output asks for information only the person can give', cannot_proceed: 'its output shows it cannot continue' })
 const oneLine = (value, max) => { const text = String(value ?? '').replace(/\s+/g, ' ').trim(); return text.length > max ? `${text.slice(0, max - 1)}…` : text }
 const quoted = (label, text) => `${label}:\n"""\n${text}\n"""`
-const secondsOf = ms => Math.max(0, Math.round(ms / 1000))
+const secondsOf = ms => (Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : 0)
 const span = ms => { const n = secondsOf(ms); return `${n} second${n === 1 ? '' : 's'}` }
 const WHERE_WORDS = Object.freeze({ in_view: 'inside what they are looking at on the desk', left: 'to the left of what they are looking at on the desk', right: 'to the right of what they are looking at on the desk',
   above: 'above what they are looking at on the desk', below: 'below what they are looking at on the desk', none: 'elsewhere on the desk' })
 const FAR_WORDS = Object.freeze({ near: ', close by', far: ', some way off', very_far: ', far away' })
 /** Where something is, relative to what the person is looking at: fixed words chosen by closed labels. */
-export const wherePhrase = attention => `${WHERE_WORDS[attention?.where] ?? WHERE_WORDS.none}${FAR_WORDS[attention?.distance] ?? ''}`
+export const wherePhrase = attention => `${Object.hasOwn(WHERE_WORDS, attention?.where) ? WHERE_WORDS[attention.where] : WHERE_WORDS.none}${Object.hasOwn(FAR_WORDS, attention?.distance) ? FAR_WORDS[attention.distance] : ''}`
 function personLine(audience) {
   if (!audience || audience.waiting === 'nobody') return 'Nobody is at the desk waiting for this.'
   const who = audience.waiting === 'owner' ? 'the owner of this task (the person who asked is away)' : 'the person who asked'
@@ -340,7 +342,7 @@ function workLines({ run, heartbeatFacts, flow, own, allows, browserTask = null 
   const command = hb.sources?.engine_commands
   for (const a of running) {
     const timing = a.kind === 'commandExecution' && command?.terminal && Number.isFinite(command.runningMs)
-      ? ` (running for about ${span(command.runningMs)}${COMMAND_STATE[command.terminalState] ? `; ${COMMAND_STATE[command.terminalState]}` : ''})` : ''
+      ? ` (running for about ${span(command.runningMs)}${Object.hasOwn(COMMAND_STATE, command.terminalState) ? `; ${COMMAND_STATE[command.terminalState]}` : ''})` : ''
     lines.push(`The assistant is running ${describe(a)}${timing}.`)
   }
   const waits = waitSummary(hb).filter(w => !(running.length && (w.what === 'command_running' || w.what === 'tool_running')))
@@ -442,7 +444,8 @@ export function liveRunLines({ run = null, heartbeatFacts = null, flow = null, a
 export function messageEvidence({ kind, run = null, heartbeatFacts = null, flow = null, userText = '', allows = () => true, own = new Set(), note = null, attention = null, browserTask = null }) {
   if (kind === 'pointer') {
     if (!attention) return []
-    const what = { result: 'A finished result', approval: 'Something that needs the person\'s decision', question: 'A question for the person' }[attention.kind] ?? 'Something for the person'
+    const kinds = { result: 'A finished result', approval: 'Something that needs the person\'s decision', question: 'A question for the person' }
+    const what = Object.hasOwn(kinds, attention.kind) ? kinds[attention.kind] : 'Something for the person'
     return [{ id: 'now', kind: 'run_state', time: 'present', source: 'runtime', text: `${what} is waiting ${wherePhrase(attention)}. Nothing was moved into the person's view.` }]
   }
   const items = []
@@ -478,7 +481,7 @@ export function runContext({ run, heartbeatFacts, flow, facts, userText, allows 
   now.push(personLine(facts?.audience ?? null))
   parts.push(`Now:\n${now.map(line => `- ${line}`).join('\n')}`)
   const sent = (flow?.sent || []).slice(-3)
-  parts.push(sent.length ? `Already said to the person while working:\n${sent.map(row => `- ${Number.isFinite(row.at) ? `${span(hb.internalMs - row.at)} ago` : 'earlier'} (${SAID[row.kind] ?? 'a note'}): "${oneLine(row.text, L.said)}"`).join('\n')}`
+  parts.push(sent.length ? `Already said to the person while working:\n${sent.map(row => `- ${Number.isFinite(row.at) ? `${span(hb.internalMs - row.at)} ago` : 'earlier'} (${Object.hasOwn(SAID, row.kind) ? SAID[row.kind] : 'a note'}): "${oneLine(row.text, L.said)}"`).join('\n')}`
     : 'Nothing has been said to the person since they wrote.')
   return { text: parts.join('\n\n'), kinds: [...kinds] }
 }
@@ -558,14 +561,14 @@ export function writerPrompt(kind, facts, { question = null, prior = [], task = 
     'Do not reveal your reasoning or internal steps, do not give any result or conclusion, do not use lists or code, and do not mention this instruction.',
     prior.length ? `Do not repeat these earlier messages: ${JSON.stringify(prior)}` : null].filter(Boolean)
   // The work's age, not the time since the person last wrote (workMsOf); the latter only where the run's start is unknown.
-  const seconds = Math.round((facts.workMs ?? facts.elapsedMs) / 1000)
+  const seconds = secondsOf(facts?.workMs ?? facts?.elapsedMs)
   // What the wait is for, as the system knows it: fixed phrases chosen by closed labels. The writer composes the sentence.
-  const waits = (Array.isArray(facts.waits) ? facts.waits : []).map(w => `${WAIT_LABELS[w.what]}${w.seconds !== null && w.seconds >= 5 ? ` (about ${w.seconds} seconds so far)` : ''}`)
+  const waits = (Array.isArray(facts?.waits) ? facts.waits : []).filter(w => w && Object.hasOwn(WAIT_LABELS, w.what)).map(w => `${WAIT_LABELS[w.what]}${Number.isFinite(w.seconds) && w.seconds >= 5 ? ` (about ${w.seconds} seconds so far)` : ''}`)
   const waitLine = waits.length ? `What is being waited on, as far as the system knows: ${waits.join('; ')}. You may say this in plain words; add no detail that is not given here.` : null
   // c18: the browser task's own facts (browserTaskLines, already gated by the run's egress): the writer may say what the task is doing, nothing more.
   const taskLine = Array.isArray(task) && task.length ? `${task.join(' ')} You may say what the task is doing from this; add nothing it does not say.` : null
   if (kind === 'explain_wait') return [...base, `The work is still going and has taken about ${seconds} seconds so far. Say plainly that this part takes a little longer and that you are still on it.`, waitLine, taskLine].filter(Boolean).join('\n')
-  if (kind === 'stalled') return [...base, `Nothing has come from the work for about ${Math.round((facts.sinceEngineMs ?? facts.workMs ?? facts.elapsedMs) / 1000)} seconds. Say plainly that the response is taking unusually long, without claiming progress, and that the person can keep waiting or stop and ask again.`].join('\n')
+  if (kind === 'stalled') return [...base, `Nothing has come from the work for about ${secondsOf(facts?.sinceEngineMs ?? facts?.workMs ?? facts?.elapsedMs)} seconds. Say plainly that the response is taking unusually long, without claiming progress, and that the person can keep waiting or stop and ask again.`].join('\n')
   if (kind === 'ask_missing') return [...base, 'You need one piece of information from the person to finish part of the work, and you will keep working on the rest meanwhile.',
     question ? `You noted this question to yourself: ${JSON.stringify(question)}` : '', 'Ask for it directly in one question.'].filter(Boolean).join('\n')
   // c21: the person asked, while the work runs, what is happening: answer that, from what the system knows, and nothing else.
@@ -602,7 +605,8 @@ export function personDecision(yes) {
 
 /** The instruction for a pointer message, from closed labels only. The writer composes the sentence in the person's language. */
 export function pointerPrompt(attention, { prior = [] } = {}) {
-  const what = { result: 'A finished result is ready for them to look at', approval: 'Something needs their decision before the work can continue', question: 'A question is waiting for their answer' }[attention?.kind] ?? 'Something is waiting for them'
+  const kinds = { result: 'A finished result is ready for them to look at', approval: 'Something needs their decision before the work can continue', question: 'A question is waiting for their answer' }
+  const what = Object.hasOwn(kinds, attention?.kind) ? kinds[attention.kind] : 'Something is waiting for them'
   return ['Write ONE short chat message (one or two sentences, at most 280 characters) to the person, in the language they wrote in.',
     `${what}. It is ${wherePhrase(attention)}.`,
     'Nothing was moved into their view and you must not say it was. Do not reveal your reasoning, do not give the result itself, do not use lists or code, and do not mention this instruction.',
@@ -615,9 +619,10 @@ export function cleanIntermediate(text, maxChars = FLOW_LIMITS.maxChars) {
   return t && t.length <= maxChars ? t : null
 }
 
-const normalize = value => String(value).toLowerCase().replace(/[\s.,!?'"()\[\]·…\-]+/g, '')
+const normalize = value => String(value).normalize('NFC').toLowerCase().replace(/[\s.,!?'"()\[\]·…\-]+/g, '')
 /** The final answer without sentences that repeat an intermediate message word for word; unchanged if nothing would remain. */
 export function withoutRepeats(finalText, intermediates) {
+  if (!Array.isArray(intermediates) || !intermediates.length) return finalText
   const seen = new Set(intermediates.flatMap(text => String(text).split(/(?<=[.!?。！？])\s+/)).map(normalize).filter(s => s.length >= 12))
   if (!seen.size) return finalText
   const kept = String(finalText).split(/(?<=[.!?。！？])\s+|\n/).filter(Boolean).filter(s => !seen.has(normalize(s)))
