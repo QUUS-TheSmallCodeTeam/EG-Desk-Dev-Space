@@ -115,15 +115,17 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
       description: tool.description || '',
       argsSchema: tool.inputSchema || { type: 'object', properties: {} },
       ...(tool.annotations ? { annotations: tool.annotations } : {}),
-      async execute(args) {
-        const reply = await innerHandleRpc(
+      async execute(args, { callContext = null } = {}) {
+        const liveContext = callContext?.sessionContext ?? sessionContext
+        const liveInner = callContext?.innerHandleRpc ?? innerHandleRpc
+        const reply = await liveInner(
           {
             jsonrpc: JSONRPC,
             id: `ag-call-${++innerSeq}`,
             method: 'tools/call',
             params: { name: tool.name, arguments: args },
           },
-          sessionContext,
+          liveContext,
           sessionNonce,
         )
         if (reply?.error) {
@@ -156,27 +158,29 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
       fetchImpl,
       ...(readFile ? { readFile } : {}),
       customActions,
-      async getGuidanceContext({ origin }) {
-        const rs = sessionContext?.roomScope
+      async getGuidanceContext({ origin, callContext = null }) {
+        const liveContext = callContext?.sessionContext ?? sessionContext
+        const liveInner = callContext?.innerHandleRpc ?? innerHandleRpc
+        const rs = liveContext?.roomScope
         const roomScopeBoardId = typeof rs === 'string' && rs.trim() && rs.trim() !== 'active'
           ? rs.trim()
           : (isPlainObject(rs) && typeof rs.boardId === 'string' && rs.boardId.trim() ? rs.boardId.trim() : null)
-        const scopedBoardId = typeof sessionContext?.boardId === 'string' && sessionContext.boardId.trim()
-          ? sessionContext.boardId.trim()
+        const scopedBoardId = typeof liveContext?.boardId === 'string' && liveContext.boardId.trim()
+          ? liveContext.boardId.trim()
           : roomScopeBoardId
         const board = scopedBoardId ? { id: scopedBoardId, title: '' } : null
 
         if (!hasListCards) {
           return buildScopedUnavailableContext({ origin, board })
         }
-        const cardsReply = await innerHandleRpc(
+        const cardsReply = await liveInner(
           {
             jsonrpc: JSONRPC,
             id: `ag-ctx-${++innerSeq}`,
             method: 'tools/call',
             params: { name: 'egdesk_list_cards', arguments: {} },
           },
-          sessionContext,
+          liveContext,
           sessionNonce,
         )
         let parsed = null
@@ -248,7 +252,7 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
     }
     const key = sessionKeyFor(sessionContext, sessionNonce)
     const core = await getOrCreateSessionCore(sessionContext, sessionNonce, innerHandleRpc)
-    return core.handleMessage(message, { sessionId: key })
+    return core.handleMessage(message, { sessionId: key, callContext: { sessionContext, innerHandleRpc } })
   }
 
   return {
@@ -466,11 +470,18 @@ export function createCodexSingleToolController({ // 임시 이름
   }
 
   function bindThread(threadId, originalTools) {
-    if (typeof threadId !== 'string' || !threadId || !Array.isArray(originalTools) || originalTools.length === 0) {
+    if (typeof threadId !== 'string' || !threadId) {
+      return false
+    }
+    if (!Array.isArray(originalTools) || originalTools.length === 0) {
+      threads.delete(threadId)
       return false
     }
     const parsed = mcpToolsFromSpecs(originalTools, { serverName: EGDESK_MCP_SERVER_NAME })
-    if (parsed.tools.length === 0) return false
+    if (parsed.tools.length === 0) {
+      threads.delete(threadId)
+      return false
+    }
 
     const customActions = parsed.tools.map(tool => {
       const route = parsed.routes.get(tool.name)

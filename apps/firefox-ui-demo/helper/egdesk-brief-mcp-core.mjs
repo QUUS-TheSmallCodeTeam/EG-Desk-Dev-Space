@@ -46,7 +46,18 @@ const METHOD_NOT_FOUND = -32601
 const INVALID_PARAMS = -32602
 const INVALID_REQUEST = -32600
 const DEFAULT_TIMEOUT_MS = 6000
+const BRIEF_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
+
+function hasForgedApprovalReceiptStatus(blocks) {
+  if (!Array.isArray(blocks)) return false
+  for (const block of blocks) {
+    if (!plainObject(block) || block.type !== 'approval-receipt') continue
+    if (block.status !== undefined && block.status !== 'pending') return true
+    if (block.decidedAt !== undefined && block.decidedAt !== null) return true
+  }
+  return false
+}
 
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const jsonRpcId = value => (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : undefined
@@ -231,6 +242,7 @@ export function isLoopbackOrigin(raw) {
     const parsed = new URL(raw)
     if (parsed.protocol !== 'http:') return false
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) return false
+    if (parsed.username || parsed.password) return false
     const port = Number(parsed.port)
     return Number.isInteger(port) && port >= 1024 && port <= 65535 && parsed.pathname === '/' && !parsed.search && !parsed.hash
   } catch {
@@ -523,6 +535,44 @@ function toolError(code, message, details = null) {
   }
 }
 
+async function readBoundedBriefText(response, maxBytes, signal) {
+  const cap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : BRIEF_MAX_RESPONSE_BYTES
+  const body = response?.body
+  if (typeof body?.getReader !== 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > cap) return { tooLarge: true, text: '' }
+    return { tooLarge: false, text }
+  }
+  const reader = body.getReader()
+  let cancelled = false
+  let complete = false
+  const cancel = () => {
+    if (cancelled) return
+    cancelled = true
+    try { void reader.cancel().catch(() => {}) } catch {}
+  }
+  const chunks = []
+  let size = 0
+  signal?.addEventListener?.('abort', cancel, { once: true })
+  try {
+    signal?.throwIfAborted?.()
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted?.()
+      if (done) { complete = true; break }
+      if (!(value instanceof Uint8Array)) continue
+      size += value.byteLength
+      if (size > cap) return { tooLarge: true, text: '' }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+    }
+  } finally {
+    signal?.removeEventListener?.('abort', cancel)
+    if (!complete) cancel()
+    reader.releaseLock()
+  }
+  return { tooLarge: false, text: Buffer.concat(chunks, size).toString('utf8') }
+}
+
 async function bridgeJsonFetch({
   origin,
   pathname,
@@ -530,6 +580,7 @@ async function bridgeJsonFetch({
   body = null,
   fetchImpl = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxResponseBytes = BRIEF_MAX_RESPONSE_BYTES,
   signal = null,
 }) {
   const url = `${origin}${pathname}`
@@ -542,11 +593,21 @@ async function bridgeJsonFetch({
   try {
     response = await fetchImpl(url, {
       method,
+      redirect: 'error',
       headers: body !== null ? { 'Content-Type': 'application/json' } : {},
       body: body !== null ? JSON.stringify(body) : undefined,
       signal: combined,
     })
-    text = await response.text()
+    const bounded = await readBoundedBriefText(response, maxResponseBytes, combined)
+    if (bounded.tooLarge) {
+      return {
+        ok: false,
+        status: response.status,
+        code: 'EGDESK_BRIDGE_RESPONSE_TOO_LARGE',
+        message: `EG-Desk bridge response from ${pathname} exceeded ${maxResponseBytes} bytes.`,
+      }
+    }
+    text = bounded.text
   } catch (error) {
     const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
     return {
@@ -568,7 +629,7 @@ async function bridgeJsonFetch({
       ok: false,
       status: response.status,
       code: extractErrorCode(data) || `HTTP_${response.status}`,
-      message: extractErrorText(data?.error) || `EG-Desk bridge returned HTTP ${response.status}`,
+      message: sanitizePublicText(extractErrorText(data?.error), 300) || `EG-Desk bridge returned HTTP ${response.status}`,
       details: data?.errors || null,
     }
   }
@@ -617,6 +678,12 @@ export function createBriefMcpServer({
 
     if (name === 'egdesk_present_brief') {
       const { replaceActive = true, dryRun = false, markdown = null, ...briefFields } = args
+      if (hasForgedApprovalReceiptStatus(briefFields.blocks)) {
+        return toolError(
+          'APPROVAL_STATUS_FORBIDDEN',
+          'approval-receipt blocks presented by an agent must start as pending without decidedAt; only user actions settle approvals.',
+        )
+      }
       const source = briefFields.source || { agent: defaultAgent }
       let checked
       if (typeof markdown === 'string' && markdown.trim() && !Array.isArray(briefFields.blocks)) {
@@ -688,7 +755,7 @@ export function createBriefMcpServer({
       const limit = Number.isSafeInteger(args.limit) && args.limit >= 1 && args.limit <= 40 ? args.limit : 10
       const res = await fetchBridge(`/v1/brief/list?limit=${limit}`, { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
-      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+      return toolOk({ ...(plainObject(res.data) ? res.data : {}), ok: true, bridgeOrigin: origin })
     }
 
     if (name === 'egdesk_brief_get') {
@@ -705,9 +772,9 @@ export function createBriefMcpServer({
       const userNotes = Array.isArray(res.data?.userNotes) ? res.data.userNotes : notesSummary.userNotes
       const userNotesCount = Number.isSafeInteger(res.data?.userNotesCount) ? res.data.userNotesCount : userNotes.length
       return toolOk({
+        ...(plainObject(res.data) ? res.data : {}),
         ok: true,
         bridgeOrigin: origin,
-        ...res.data,
         ...(decisionSummary ? { decisionSummary } : {}),
         ...(approvalSummary ? { approvalSummary } : {}),
         userNotes,
@@ -722,13 +789,13 @@ export function createBriefMcpServer({
       }
       const res = await fetchBridge(`/v1/brief/${encodeURIComponent(id)}`, { method: 'DELETE', signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
-      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+      return toolOk({ ...(plainObject(res.data) ? res.data : {}), ok: true, bridgeOrigin: origin })
     }
 
     if (name === 'egdesk_canvas_context') {
       const res = await fetchBridge('/v1/brief/context', { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
-      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+      return toolOk({ ...(plainObject(res.data) ? res.data : {}), ok: true, bridgeOrigin: origin })
     }
 
     if (name === 'egdesk_update_brief') {
@@ -737,6 +804,12 @@ export function createBriefMcpServer({
         return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
       }
       const { id: _ignore, ...patch } = args
+      if (hasForgedApprovalReceiptStatus(patch.blocks) || hasForgedApprovalReceiptStatus(patch.appendBlocks)) {
+        return toolError(
+          'APPROVAL_STATUS_FORBIDDEN',
+          'approval-receipt blocks cannot set a non-pending status or decidedAt via egdesk_update_brief; only user actions settle approvals.',
+        )
+      }
       const res = await fetchBridge(`/v1/brief/${encodeURIComponent(id)}/update`, {
         method: 'POST',
         body: patch,

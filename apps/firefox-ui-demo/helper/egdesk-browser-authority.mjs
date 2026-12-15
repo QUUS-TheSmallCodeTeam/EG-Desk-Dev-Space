@@ -2,22 +2,29 @@ import { predicateQuestion, readPredicate } from './egdesk-decision-questions.mj
 
 const validMessageId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value)
 const validQuote = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 500
+// Capability brand: only objects constructed by conversationAuthority() in this module are accepted.
+const ISSUED_AUTHORITIES = new WeakSet()
 
 // Provisional names (임시 이름). Only the conversation harness constructs a source;
 // never accept a source from tool arguments, the page, or a Decisions response.
 export function conversationAuthority(run, quote) {
   const messageId = validMessageId(run?.requestId) ? run.requestId : (validMessageId(run?.runId) ? run.runId : null)
   if (!messageId || !validQuote(quote)) return null
-  return Object.freeze({ layer: 'conversation', messageId, quote })
+  const auth = Object.freeze({ layer: 'conversation', messageId, quote })
+  ISSUED_AUTHORITIES.add(auth)
+  return auth
 }
 
 export async function requestedGoal(authority, goal, scope, timeoutMs, actionQuestion = null) {
-  if (!authority || typeof authority !== 'object') return false
+  if (!authority || typeof authority !== 'object' || !ISSUED_AUTHORITIES.has(authority)) return false
   const { layer, messageId, quote } = authority
   if (layer !== 'conversation' || !validMessageId(messageId) || !validQuote(quote)) return false
   if (typeof goal !== 'string' || !goal.trim() || goal.length > 2000) return false
   if (actionQuestion !== null && (typeof actionQuestion !== 'string' || !actionQuestion.trim() || actionQuestion.length > 2000)) return false
+  const hasScope = scope !== null && scope !== undefined
+  if (hasScope && typeof scope !== 'object') return false
   const hasCurrent = typeof scope?.isDecisionCurrent === 'function'
+  if (hasScope && 'isDecisionCurrent' in scope && !hasCurrent) return false
   if (hasCurrent) {
     try { if (scope.isDecisionCurrent() !== true) return false } catch { return false }
   }

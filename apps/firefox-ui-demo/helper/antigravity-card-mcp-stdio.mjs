@@ -8,11 +8,79 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
+import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 const HEADER_NAME = 'X-EGDesk-Mcp-Nonce'
 const CR_BYTE = Buffer.from([0x0d])
 export const MAX_LINE_BYTES = 256 * 1024
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+
+const safeJsonRpcId = value =>
+  (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : null
+
+function sanitizeBridgeErrorText(raw) {
+  const text = typeof raw === 'string' ? raw : ''
+  if (!text) return 'MCP bridge error'
+  let s = text
+  try {
+    s = redactLocalPathsInSnippet(s)
+    const redacted = redactSensitiveText(s, {
+      placeholder: '[redacted]',
+      includePrivateKeys: true,
+      includeKeyValues: true,
+      includePii: false,
+      preserveBearerPrefix: false,
+    })
+    s = typeof redacted === 'string' ? redacted : (typeof redacted?.text === 'string' ? redacted.text : s)
+  } catch {}
+  return s
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g, '[redacted]')
+    .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]')
+    .slice(0, 300)
+}
+
+async function readBoundedText(response, maxBytes, signal = null) {
+  const cap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : MAX_RESPONSE_BYTES
+  const body = response?.body
+  if (typeof body?.getReader !== 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > cap) {
+      throw new Error(`EG-Desk card MCP response exceeded maximum size (${cap} bytes)`)
+    }
+    return text
+  }
+  const reader = body.getReader()
+  let cancelled = false
+  let complete = false
+  const cancel = () => {
+    if (cancelled) return
+    cancelled = true
+    try { void reader.cancel().catch(() => {}) } catch {}
+  }
+  const chunks = []
+  let size = 0
+  signal?.addEventListener?.('abort', cancel, { once: true })
+  try {
+    signal?.throwIfAborted?.()
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted?.()
+      if (done) { complete = true; break }
+      if (!(value instanceof Uint8Array)) continue
+      size += value.byteLength
+      if (size > cap) {
+        throw new Error(`EG-Desk card MCP response exceeded maximum size (${cap} bytes)`)
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+    }
+  } finally {
+    signal?.removeEventListener?.('abort', cancel)
+    if (!complete) cancel()
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, size).toString('utf8')
+}
 
 const isBrokenPipeError = error => {
   const code = error?.code
@@ -43,12 +111,14 @@ export function createHttpMcpForwarder({
   nonce,
   fetchImpl = fetch,
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  maxResponseBytes = MAX_RESPONSE_BYTES,
   signal = null,
 } = {}) {
   if (!isLoopbackMcpUrl(url) || typeof nonce !== 'string' || !nonce) {
     throw new TypeError('createHttpMcpForwarder requires loopback url and nonce')
   }
   const effectiveTimeoutMs = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_FETCH_TIMEOUT_MS
+  const effectiveMaxBytes = Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0 ? maxResponseBytes : MAX_RESPONSE_BYTES
   return async function forward(message, { signal: callSignal = null } = {}) {
     const signals = [AbortSignal.timeout(effectiveTimeoutMs)]
     if (signal) signals.push(signal)
@@ -68,7 +138,7 @@ export function createHttpMcpForwarder({
       await response.body?.cancel?.().catch(() => {})
       return null
     }
-    const text = await response.text()
+    const text = await readBoundedText(response, effectiveMaxBytes, combinedSignal)
     if (!response.ok) {
       try {
         const parsed = JSON.parse(text)
@@ -120,39 +190,68 @@ export function attachStdioMcpBridge({
     }
   }
 
+  let pendingCount = 0
+  let pausedForBackpressure = false
+  const BACKPRESSURE_HIGH = 64
+  const BACKPRESSURE_LOW = 32
+  const trackEnter = () => {
+    pendingCount++
+    if (!pausedForBackpressure && pendingCount >= BACKPRESSURE_HIGH) {
+      pausedForBackpressure = true
+      try { input.pause?.() } catch {}
+    }
+  }
+  const trackExit = () => {
+    if (pendingCount > 0) pendingCount--
+    if (pausedForBackpressure && !closed && pendingCount <= BACKPRESSURE_LOW) {
+      pausedForBackpressure = false
+      try { input.resume?.() } catch {}
+    }
+  }
+
   const enqueueOversizeError = () => {
+    trackEnter()
     chain = chain.then(() => {
-      if (closed || abortController.signal.aborted) return
-      writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
+      try {
+        if (closed || abortController.signal.aborted) return
+        writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
+      } finally {
+        trackExit()
+      }
     })
   }
 
   const enqueueLine = (rawLine, rawByteLength = Buffer.byteLength(rawLine, 'utf8')) => {
     const line = rawLine.trim()
     if (!line) return
+    trackEnter()
     chain = chain.then(async () => {
-      if (closed || abortController.signal.aborted) return
-      if (rawByteLength > byteCap) {
-        writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
-        return
-      }
-      let message
-      try { message = JSON.parse(line) } catch {
-        writeLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
-        return
-      }
       try {
-        const reply = await forward(message, { signal: abortController.signal })
-        if (reply !== null && reply !== undefined) writeLine(reply)
-      } catch (error) {
         if (closed || abortController.signal.aborted) return
-        if (message && Object.hasOwn(message, 'id') && message.id !== undefined) {
-          writeLine({
-            jsonrpc: '2.0',
-            id: message.id,
-            error: { code: -32603, message: (extractErrorText(error) || 'MCP bridge error').slice(0, 300) },
-          })
+        if (rawByteLength > byteCap) {
+          writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
+          return
         }
+        let message
+        try { message = JSON.parse(line) } catch {
+          writeLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+          return
+        }
+        try {
+          const reply = await forward(message, { signal: abortController.signal })
+          if (reply !== null && reply !== undefined) writeLine(reply)
+        } catch (error) {
+          if (closed || abortController.signal.aborted) return
+          if (message && typeof message === 'object' && Object.hasOwn(message, 'id') && message.id !== undefined) {
+            writeLine({
+              jsonrpc: '2.0',
+              id: safeJsonRpcId(message.id),
+              error: { code: -32603, message: sanitizeBridgeErrorText(extractErrorText(error)) },
+            })
+          }
+        }
+      } finally {
+        trackExit()
       }
     })
   }

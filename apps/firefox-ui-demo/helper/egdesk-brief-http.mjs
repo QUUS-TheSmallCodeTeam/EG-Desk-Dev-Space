@@ -32,6 +32,22 @@ import {
 
 const ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
 
+function hasForgedApprovalBlock(blocks) {
+  if (!Array.isArray(blocks)) return false
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || Array.isArray(block)) continue
+    if (block.type !== 'approval-receipt') continue
+    if (block.status !== undefined && block.status !== 'pending') return true
+    if (block.decidedAt !== undefined && block.decidedAt !== null) return true
+  }
+  return false
+}
+
+function hasSettledApprovalReceipts(brief) {
+  if (!brief || !Array.isArray(brief.blocks)) return false
+  return brief.blocks.some(b => b && b.type === 'approval-receipt' && (b.status === 'approved' || b.status === 'cancelled'))
+}
+
 export function createVisualBriefHttpHandler({
   store,
   enabled = () => true,
@@ -177,6 +193,25 @@ export function createVisualBriefHttpHandler({
           : mdRes.brief
       }
 
+      if (hasForgedApprovalBlock(payload?.blocks)) {
+        reply(res, 403, {
+          ok: false,
+          code: 'APPROVAL_STATUS_FORBIDDEN',
+          error: 'approval-receipt blocks presented via /v1/brief/present must start as pending without decidedAt',
+        })
+        return true
+      }
+      const existingId = typeof payload?.id === 'string' && payload.id.trim() ? payload.id.trim() : null
+      const existingBrief = existingId && typeof store.get === 'function' ? store.get(existingId) : null
+      if (existingBrief && hasSettledApprovalReceipts(existingBrief)) {
+        reply(res, 409, {
+          ok: false,
+          code: 'ALREADY_DECIDED',
+          error: 'Cannot overwrite a Visual Brief containing user-settled approval receipts',
+        })
+        return true
+      }
+
       const result = store.present(payload, { replaceActive })
       if (!result.ok) {
         reply(res, 400, {
@@ -300,6 +335,23 @@ export function createVisualBriefHttpHandler({
       const patch = body && typeof body.brief === 'object' && body.brief !== null && !Array.isArray(body.brief)
         ? body.brief
         : body
+      if (hasForgedApprovalBlock(patch?.blocks) || hasForgedApprovalBlock(patch?.appendBlocks)) {
+        reply(res, 403, {
+          ok: false,
+          code: 'APPROVAL_STATUS_FORBIDDEN',
+          error: 'approval-receipt blocks cannot set a non-pending status or decidedAt via /v1/brief/:id/update',
+        })
+        return true
+      }
+      const existingForUpdate = typeof store.get === 'function' ? store.get(id) : null
+      if (existingForUpdate && hasSettledApprovalReceipts(existingForUpdate) && (Array.isArray(patch?.blocks) || (typeof patch?.markdown === 'string' && patch.markdown.trim()))) {
+        reply(res, 409, {
+          ok: false,
+          code: 'ALREADY_DECIDED',
+          error: 'Cannot replace blocks on a Visual Brief containing user-settled approval receipts',
+        })
+        return true
+      }
       const updated = store.updateBrief(id, patch)
       if (!updated.ok) {
         const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404 : 400

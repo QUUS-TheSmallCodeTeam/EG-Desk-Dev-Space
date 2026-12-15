@@ -13,6 +13,7 @@
  */
 
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 export const DESK_MCP_PROTOCOL_VERSION = '2024-11-05'
 export const DESK_MCP_SERVER_INFO = Object.freeze({
@@ -21,6 +22,71 @@ export const DESK_MCP_SERVER_INFO = Object.freeze({
 })
 export const DESK_DEFAULT_BRIDGE_PORT = 39218
 const DESK_DEFAULT_FETCH_TIMEOUT_MS = 15000
+const DESK_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+function sanitizeDeskErrorText(raw) {
+  const text = typeof raw === 'string' ? raw : ''
+  if (!text) return 'Bridge connection failed'
+  let s = text
+  try {
+    s = redactLocalPathsInSnippet(s)
+    const redacted = redactSensitiveText(s, {
+      placeholder: '[redacted]',
+      includePrivateKeys: true,
+      includeKeyValues: true,
+      includePii: false,
+      preserveBearerPrefix: false,
+    })
+    s = typeof redacted === 'string' ? redacted : (typeof redacted?.text === 'string' ? redacted.text : s)
+  } catch {}
+  return s
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g, '[redacted]')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
+    .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]')
+    .slice(0, 300)
+}
+
+async function readBoundedDeskJson(res, maxBytes, signal) {
+  const cap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : DESK_MAX_RESPONSE_BYTES
+  const body = res?.body
+  if (typeof body?.getReader !== 'function') {
+    if (typeof res?.text === 'function') {
+      const text = await res.text()
+      if (Buffer.byteLength(text, 'utf8') > cap) return { tooLarge: true, data: null }
+      try { return { tooLarge: false, data: text ? JSON.parse(text) : null } } catch { return { tooLarge: false, data: null } }
+    }
+    try { return { tooLarge: false, data: await res.json() } } catch { return { tooLarge: false, data: null } }
+  }
+  const reader = body.getReader()
+  let cancelled = false
+  let complete = false
+  const cancel = () => {
+    if (cancelled) return
+    cancelled = true
+    try { void reader.cancel().catch(() => {}) } catch {}
+  }
+  const chunks = []
+  let size = 0
+  signal?.addEventListener?.('abort', cancel, { once: true })
+  try {
+    signal?.throwIfAborted?.()
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted?.()
+      if (done) { complete = true; break }
+      if (!(value instanceof Uint8Array)) continue
+      size += value.byteLength
+      if (size > cap) return { tooLarge: true, data: null }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+    }
+  } finally {
+    signal?.removeEventListener?.('abort', cancel)
+    if (!complete) cancel()
+    reader.releaseLock()
+  }
+  const text = Buffer.concat(chunks, size).toString('utf8')
+  try { return { tooLarge: false, data: text ? JSON.parse(text) : null } } catch { return { tooLarge: false, data: null } }
+}
 
 function isLoopbackDeskOrigin(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return false
@@ -45,7 +111,8 @@ export function resolveDeskBridgeBaseUrl({ baseUrl = null, port = null, env = pr
     return normalized.slice(0, -1)
   }
   const rawPort = port ?? env?.EGDESK_BRIDGE_PORT ?? env?.EGDESK_BRIEF_PORT ?? DESK_DEFAULT_BRIDGE_PORT
-  const parsed = Number.parseInt(String(rawPort), 10)
+  const portStr = String(rawPort).trim()
+  const parsed = /^\d{4,5}$/.test(portStr) ? Number(portStr) : NaN
   const safePort = Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535 ? parsed : DESK_DEFAULT_BRIDGE_PORT
   return `http://127.0.0.1:${safePort}`
 }
@@ -220,9 +287,11 @@ export function createDeskMcpServer({
   env = process.env,
   fetchImpl = fetch,
   timeoutMs = DESK_DEFAULT_FETCH_TIMEOUT_MS,
+  maxResponseBytes = DESK_MAX_RESPONSE_BYTES,
 } = {}) {
   const origin = resolveDeskBridgeBaseUrl({ baseUrl, port, env })
   const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DESK_DEFAULT_FETCH_TIMEOUT_MS
+  const effectiveMaxBytes = Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0 ? maxResponseBytes : DESK_MAX_RESPONSE_BYTES
 
   async function bridgeFetch(path, { method = 'GET', body = null, signal = null } = {}) {
     const controller = new AbortController()
@@ -246,9 +315,15 @@ export function createDeskMcpServer({
         },
         ...(body !== null ? { body: JSON.stringify(body) } : {}),
       })
-      let data = null
-      try { data = await res.json() } catch { data = null }
-      return { status: res.status, ok: res.ok, data }
+      const read = await readBoundedDeskJson(res, effectiveMaxBytes, controller.signal)
+      if (read.tooLarge) {
+        return {
+          status: 502,
+          ok: false,
+          data: { ok: false, code: 'EGDESK_BRIDGE_RESPONSE_TOO_LARGE', error: `Bridge response exceeded maximum size (${effectiveMaxBytes} bytes)` },
+        }
+      }
+      return { status: res.status, ok: res.ok, data: read.data }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener?.('abort', onAbort)
@@ -283,7 +358,7 @@ export function createDeskMcpServer({
       }
       return toolContent({ ok: false, error: `Unknown tool: ${name}` }, { isError: true })
     } catch (err) {
-      return toolContent({ ok: false, error: extractErrorText(err) || 'Bridge connection failed' }, { isError: true })
+      return toolContent({ ok: false, error: sanitizeDeskErrorText(extractErrorText(err)) }, { isError: true })
     }
   }
 
