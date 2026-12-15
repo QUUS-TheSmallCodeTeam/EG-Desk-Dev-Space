@@ -21728,11 +21728,13 @@
   function ambientChromeScheduleSync() {
     if (!ambientDeskChromeOn() || ambientChromeSyncFrame) return;
     if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
-    if (state._focusStageTransitionInFlight && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) { state._focusExitAmbientPending = true; return; } // 임시 이름 (Lane FOCUSEXIT)
+    // 임시 이름 (Lane FOCUSEXIT)
+    if (state._focusStageTransitionInFlight && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) { state._focusExitAmbientPending = true; return; }
     ambientChromeSyncFrame = window.requestAnimationFrame(() => {
       ambientChromeSyncFrame = 0;
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
-      if (state._focusStageTransitionInFlight && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) { state._focusExitAmbientPending = true; return; } // 임시 이름 (Lane FOCUSEXIT)
+      // 임시 이름 (Lane FOCUSEXIT)
+      if (state._focusStageTransitionInFlight && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) { state._focusExitAmbientPending = true; return; }
       ambientChromeSyncState();
     });
   }
