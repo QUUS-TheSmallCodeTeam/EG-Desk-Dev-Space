@@ -91,9 +91,22 @@ export function normalizeChangeKind(kind) {
 // codex item_builders.rs appends "\n\nMoved to: <path>" to an update diff.
 export function splitMovedTo(diffText) {
   if (typeof diffText !== 'string') return { diff: '', movePath: null }
-  const match = diffText.match(/(?:^|\r?\n)(?:\r?\n)*Moved to: ([^\r\n]+)[\r\n]*$/)
-  if (!match) return { diff: diffText, movePath: null }
-  return { diff: diffText.slice(0, match.index) + (match.index > 0 ? '\n' : ''), movePath: match[1].trim() || null }
+  let end = diffText.length
+  while (end > 0 && (diffText[end - 1] === '\n' || diffText[end - 1] === '\r')) end--
+  const lineStart = diffText.lastIndexOf('\n', end - 1) + 1
+  const lastLine = diffText.slice(lineStart, end)
+  if (!lastLine.startsWith('Moved to: ') || lastLine.length <= 'Moved to: '.length) {
+    return { diff: diffText, movePath: null }
+  }
+  const movePath = lastLine.slice('Moved to: '.length).trim() || null
+  let cut = lineStart
+  while (cut > 0) {
+    if (diffText[cut - 1] === '\n') {
+      cut--
+      if (cut > 0 && diffText[cut - 1] === '\r') cut--
+    } else break
+  }
+  return { diff: diffText.slice(0, cut) + (cut > 0 ? '\n' : ''), movePath }
 }
 
 function hunkRange(start, count) {

@@ -2,6 +2,22 @@ import { randomUUID } from 'node:crypto'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
+const MAX_EXPIRE_KILL_RETRIES = 12
+
+// Return the byte prefix length of `buf` that ends on a complete UTF-8 codepoint boundary.
+// Leaves at most 1..3 trailing incomplete multi-byte bytes in the active buffer until the next chunk arrives.
+function utf8CompletePrefixLength(buf) {
+  const len = buf.length
+  if (!len) return 0
+  let i = len - 1
+  const floor = Math.max(0, len - 4)
+  while (i > floor && (buf[i] & 0xc0) === 0x80) i--
+  const lead = buf[i]
+  if ((lead & 0x80) === 0) return len
+  const expected = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 1
+  return len - i < expected ? i : len
+}
+
 const metadata = entry => ({
   shell: entry.shell, shellId: entry.shellId, shellLabel: entry.shellLabel,
   cols: entry.cols, rows: entry.rows, usePty: entry.usePty,
@@ -42,7 +58,7 @@ export class TerminalSessionRegistry {
       id, process: nativeProcess, usePty, shell, cols, rows,
       shellId, shellLabel, transport, transportReason, windowsBuildNumber,
       createdAt: this.now(), stopRequested: false, stopRequestedAt: null,
-      nativeError: null, output: Buffer.alloc(0), outputTruncated: false,
+      nativeError: null, processClosed: false, output: Buffer.alloc(0), outputTruncated: false,
     }
     this.active.set(id, entry)
     const onData = data => this.appendOutput(id, data)
@@ -52,9 +68,15 @@ export class TerminalSessionRegistry {
         dataSubscription?.dispose?.(); exitSubscription?.dispose?.(); errorSubscription?.dispose?.()
       }
       dataSubscription = nativeProcess.onData(onData)
-      errorSubscription = nativeProcess.onError?.(error => {
+      const onDriverError = error => {
         if (this.active.get(id) === entry) entry.nativeError = publicText(extractErrorText(error), 2000) || 'Terminal driver error'
-      })
+      }
+      if (typeof nativeProcess.onError === 'function') {
+        errorSubscription = nativeProcess.onError(onDriverError)
+      } else if (typeof nativeProcess.on === 'function') {
+        nativeProcess.on('error', onDriverError)
+        errorSubscription = { dispose: () => nativeProcess.removeListener?.('error', onDriverError) }
+      }
       exitSubscription = nativeProcess.onExit(receipt => {
         const isolated = nativeProcess.requiresWorkerExitReceipt === true
         if (isolated && (receipt?.nativeExitConfirmed !== true || receipt.workerCloseConfirmed !== true
@@ -75,17 +97,27 @@ export class TerminalSessionRegistry {
       const onError = error => {
         if (this.active.get(id) === entry) entry.nativeError = publicText(extractErrorText(error), 2000) || 'Terminal process error'
       }
+      const onStreamError = error => {
+        if (this.active.get(id) === entry && !entry.nativeError) entry.nativeError = publicText(extractErrorText(error), 2000) || 'Terminal stream error'
+      }
       const onClose = () => {
+        entry.processClosed = true
         // Node can emit close after a spawn error without ever emitting exit.
         // Closing streams alone is not proof that a tracked process exited.
         if (this.active.get(id) === entry && !entry.nativeError) entry.nativeError = 'Terminal closed without an observed process exit'
-        nativeProcess.stdout?.removeListener('data', onData)
-        nativeProcess.stderr?.removeListener('data', onData)
+        nativeProcess.stdin?.removeListener?.('error', onStreamError)
+        nativeProcess.stdout?.removeListener?.('data', onData)
+        nativeProcess.stdout?.removeListener?.('error', onStreamError)
+        nativeProcess.stderr?.removeListener?.('data', onData)
+        nativeProcess.stderr?.removeListener?.('error', onStreamError)
         nativeProcess.removeListener('exit', onExit)
         nativeProcess.removeListener('error', onError)
       }
+      nativeProcess.stdin?.on?.('error', onStreamError)
       nativeProcess.stdout?.on('data', onData)
+      nativeProcess.stdout?.on?.('error', onStreamError)
       nativeProcess.stderr?.on('data', onData)
+      nativeProcess.stderr?.on?.('error', onStreamError)
       nativeProcess.on('exit', onExit)
       nativeProcess.on('error', onError)
       nativeProcess.once('close', onClose)
@@ -181,6 +213,9 @@ export class TerminalSessionRegistry {
     this.runWatch?.forget?.(entry.id)
     Promise.resolve(this.kill(entry.id)).then(result => {
       if (this.active.get(entry.id) !== entry || result?.code !== 'KILL_FAILED' || lease.timer !== null) return
+      if (entry.processClosed) return
+      lease.killRetries = (lease.killRetries || 0) + 1
+      if (lease.killRetries > MAX_EXPIRE_KILL_RETRIES) return
       lease.timer = this.schedule(() => this.expireLocal(entry, lease.phase), 5000)
       lease.timer?.unref?.()
     })
@@ -198,9 +233,13 @@ export class TerminalSessionRegistry {
     if (!entry.local || entry.local.phase === 'attached') this.runWatch?.observeOutput?.(id, incoming)
     if (entry.output.length + incoming.length > this.maxOutputBytes) entry.outputTruncated = true
     const next = Buffer.concat([entry.output, incoming.subarray(Math.max(0, incoming.length - this.maxOutputBytes))])
+    let offset = Math.max(0, next.length - this.maxOutputBytes)
+    if (offset > 0) {
+      while (offset < next.length && (next[offset] & 0xc0) === 0x80) offset++
+    }
     // Copy the retained suffix so a small receipt cannot keep a huge backing
     // buffer alive after a noisy process exits.
-    entry.output = Buffer.from(next.subarray(Math.max(0, next.length - this.maxOutputBytes)))
+    entry.output = Buffer.from(next.subarray(offset))
   }
 
   confirmExit(entry, exitCode, signal, exitSource, driverEvidence = null) {
@@ -261,13 +300,18 @@ export class TerminalSessionRegistry {
 
   read(id) {
     const state = this.snapshot(id)
-    const entry = this.active.get(id) || this.exitReceipts.get(id)
+    const activeEntry = this.active.get(id)
+    const entry = activeEntry || this.exitReceipts.get(id)
     if (entry?.local?.phase === 'attached' && entry.local.resumedView && entry.local.timer != null) {
       this.cancel(entry.local.timer)
       entry.local.timer = null
     }
-    const data = entry?.output.toString('utf8') || ''
-    if (entry) entry.output = Buffer.alloc(0)
+    let data = ''
+    if (entry?.output.length) {
+      const cut = activeEntry ? utf8CompletePrefixLength(entry.output) : entry.output.length
+      data = cut > 0 ? entry.output.subarray(0, cut).toString('utf8') : ''
+      entry.output = cut < entry.output.length ? Buffer.from(entry.output.subarray(cut)) : Buffer.alloc(0)
+    }
     const runResult = this.runWatch?.take?.(id) ?? null
     const openUrls = this.urlOpen?.take?.(id) ?? [] // c34 (flag EGDESK_TERMINAL_OPEN_URL): addresses a program of this session asked to open, once
     return { ...state, data, ...(runResult ? { runResult } : {}), ...(openUrls.length ? { openUrls } : {}) }

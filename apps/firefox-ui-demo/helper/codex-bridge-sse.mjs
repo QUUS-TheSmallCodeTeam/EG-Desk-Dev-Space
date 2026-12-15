@@ -48,7 +48,9 @@ export class BoundedSseClient {
 
   write(payload, bytes) {
     try {
-      if (!this.response.write(payload)) {
+      const accepted = this.response.write(payload)
+      if (this.closed) return false
+      if (!accepted) {
         this.blocked = true
         this.blockedBytes = bytes
         this.timer = this.setTimer(() => this.close('drain_timeout', true), this.drainTimeoutMs)

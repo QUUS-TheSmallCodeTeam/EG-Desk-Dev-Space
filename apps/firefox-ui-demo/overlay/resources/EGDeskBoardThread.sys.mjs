@@ -62,8 +62,8 @@ export function boardRosterIdentity(members) {
 
 const HANDLE = /@(?:[\p{L}\p{N}_]|-+[\p{L}\p{N}_])[\p{L}\p{N}\p{M}_-]*(?:\.[\p{L}\p{N}\p{M}_-]+)*/uy;
 const RESERVED = /@(all|everyone)(?![\p{L}\p{N}\p{M}_-])/iuy;
-const INLINE_LITERALS = /<[^>\n]*>|"(?:[^"\\\r\n]|\\[^\r\n])*"@[\p{L}\p{N}_.-]+|\[[^\]\n]*\]\(https?:\/\/[^)\n]*\)|(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"'`]+/giu;
-const BOARD_SPANS = new RegExp(INLINE_LITERALS.source + '|\\[[^\\]\\n]{0,200}\\]\\((agent:\\/\\/[^)\\n]*)\\)', 'giu');
+const INLINE_LITERALS = /<[^<>\n]*>|"(?:[^"\\\r\n]|\\[^\r\n])*"@[\p{L}\p{N}_.-]+|\[[^\[\]\n]*\]\(https?:\/\/[^)\n]*\)|(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"'`]+/giu;
+const BOARD_SPANS = new RegExp(INLINE_LITERALS.source + '|\\[[^\\[\\]\\n]{0,200}\\]\\((agent:\\/\\/[^)\\n]*)\\)', 'giu');
 const escaped = (value, index) => {
   let start = index;
   while (start > 0 && value[start - 1] === '\\') start--;

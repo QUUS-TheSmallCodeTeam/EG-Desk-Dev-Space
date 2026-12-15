@@ -580,6 +580,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   let statusToken = 0
   let changesToken = 0
   let diffToken = 0
+  let searchToken = 0
   let fileChangeTimer = null
   // Retain the stream guard with each pending folder. A newer stream may
   // refresh the same folder while a now-stale stream's event is still queued.
@@ -769,8 +770,24 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
         const expanded = item.getAttribute('aria-expanded') === 'true'
         item.setAttribute('aria-expanded', expanded ? 'false' : 'true')
         let children = item.querySelector('[role="group"]')
-        if (!children) { children = el('ul', 'egdesk-file-tree-group'); children.setAttribute('role', 'group'); item.append(children); await appendDirectory(itemHandles.get(item), children, 0, treeGeneration, item.dataset.relativePath) }
-        children.hidden = expanded
+        if (!children) {
+          children = el('ul', 'egdesk-file-tree-group')
+          children.setAttribute('role', 'group')
+          item.append(children)
+          try {
+            const loaded = await appendDirectory(itemHandles.get(item), children, 0, treeGeneration, item.dataset.relativePath)
+            if (!loaded && !children.children?.length && !loadedGroups.has(keyOf(item.dataset.relativePath))) {
+              children.remove()
+              if (item.isConnected !== false) item.setAttribute('aria-expanded', 'false')
+              return
+            }
+          } catch (cause) {
+            children.remove()
+            if (item.isConnected !== false) item.setAttribute('aria-expanded', 'false')
+            throw cause
+          }
+        }
+        children.hidden = item.getAttribute('aria-expanded') !== 'true'
       }) })
     } else {
       item.addEventListener('click', event => {
@@ -959,6 +976,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     loadedGroups.clear(); pendingFolders.clear(); treeDraftsBySource.clear(); gitIndex = createEGDeskGitStateIndex([])
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
     tree.replaceChildren()
+    searchToken++
     searchResults.replaceChildren()
     changeList.replaceChildren(); changesSummary.textContent = ''; changeDiffPanel.hidden = true; delete workspace.dataset.changeDiffActive
     if (!preserveDraft) { setTitle(rootHandle.name || '연결된 폴더'); setEditable(false); viewer.textContent = '트리에서 파일을 선택하세요.' }
@@ -1004,7 +1022,9 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   function setSearchMode(mode) {
     if (mode === 'contents' && !hasContentSearch) return
-    searchMode = mode === 'contents' ? 'contents' : 'names'
+    const nextMode = mode === 'contents' ? 'contents' : 'names'
+    if (nextMode !== searchMode) searchToken++
+    searchMode = nextMode
     for (const radio of [nameModeButton, contentModeButton]) {
       const checked = radio.dataset.mode === searchMode
       radio.setAttribute('aria-checked', String(checked))
@@ -1280,9 +1300,10 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   async function reconnectSource(fileId) {
     if (!draft || typeof service.reconnectDraft !== 'function') return
-    await flush()
     const generation = operation
     const targetDraftId = draft.id
+    await flush()
+    if (!present(generation) || !draft || draft.id !== targetDraftId) return
     const previousFileId = activeFileId
     const reconnected = await service.reconnectDraft({ draftId: draft.id, expectedHead: draft.head, fileId, operationId: operationId('file-reconnect') })
     draftsByFile.delete(previousFileId); draftsByFile.set(fileId, reconnected.draft)
@@ -1393,9 +1414,11 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   async function save() {
     if (!draft) return
-    await flush()
-    const target = draft
     const generation = operation
+    const targetDraftId = draft.id
+    await flush()
+    if (!present(generation) || !draft || draft.id !== targetDraftId) return
+    const target = draft
     savePromise = service.saveDraft({ draftId: target.id, expectedHead: target.head, bufferRevision: target.bufferRevision, operationId: operationId('file-save') })
     try {
       const result = await savePromise
@@ -1666,11 +1689,12 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   async function legacyCheck() {
     if (!draft || !runCheck) return
-    await flush()
-    if (draft.bufferRevision !== draft.savedRevision) { announce('검사 전에 현재 작업사본을 저장하세요.'); return }
-    const targetRevision = draft.savedRevision
     const generation = operation
     const targetDraftId = draft.id
+    await flush()
+    if (!present(generation) || !draft || draft.id !== targetDraftId) return
+    if (draft.bufferRevision !== draft.savedRevision) { announce('검사 전에 현재 작업사본을 저장하세요.'); return }
+    const targetRevision = draft.savedRevision
     const checked = await runCheck({ draftId: draft.id, revision: targetRevision, sha256: draft.savedHash })
     if (!present(generation) || draft?.id !== targetDraftId) return
     checkPanel.replaceChildren(el('h3', 'egdesk-file-check-heading', '검사 결과'), el('pre', 'egdesk-file-check-body', checked?.summary || '검사 결과를 확인할 수 없습니다.'))
@@ -1775,8 +1799,9 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   async function searchContents(rawQuery) {
     const generation = operation
+    const currentSearch = ++searchToken
     const found = await service.searchContents({ rootId: activeRoot.rootId, query: rawQuery, limit: 50 })
-    if (!present(generation)) return
+    if (!present(generation) || currentSearch !== searchToken) return
     searchResults.replaceChildren(el('h3', 'egdesk-file-search-heading', `내용 검색 결과 ${found.matches.length}개${found.truncated ? ' · 일부만 표시' : ''}`))
     for (const match of found.matches) {
       const result = button('', 'egdesk-file-search-result egdesk-file-content-result', () => act(async () => {
@@ -1794,12 +1819,13 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   searchForm.addEventListener('submit', event => { event.preventDefault(); act(async () => {
     if (!activeRoot) { announce('먼저 폴더를 연결하세요.'); return }
     const query = searchInput.value.trim()
-    if (!query) { searchResults.replaceChildren(); announce('검색을 지웠습니다.'); return }
+    if (!query) { searchToken++; searchResults.replaceChildren(); announce('검색을 지웠습니다.'); return }
     // Whitespace is significant in a content query, so it is sent untrimmed.
     if (searchMode === 'contents') { await searchContents(searchInput.value); return }
     const generation = operation
+    const currentSearch = ++searchToken
     const found = await service.search({ rootId: activeRoot.rootId, query, limit: 50 })
-    if (!present(generation)) return
+    if (!present(generation) || currentSearch !== searchToken) return
     searchResults.replaceChildren(el('h3', 'egdesk-file-search-heading', `검색 결과 ${found.matches.length}개${found.truncated ? ' · 일부만 표시' : ''}`))
     for (const match of found.matches) searchResults.append(button(`${match.relativePath} (${match.kind === 'directory' ? '폴더' : '파일'})`, 'egdesk-file-search-result', () => act(async () => {
       if (match.kind === 'file') await (pendingReconnect ? reconnectSource(match.id) : openFile(match.id))
@@ -1831,9 +1857,11 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (timer) { timers.clearTimeout(timer); timer = null }
     try { await flush() }
     catch (cause) { showError(cause); return false }
+    if (timer) { timers.clearTimeout(timer); timer = null }
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
     pendingFolders.clear()
-    disposed = true; token(); treeGeneration++; codeEditor.destroy(); root.remove(); return true
+    changeReview?.dispose(); changeReview = null
+    disposed = true; token(); treeGeneration++; searchToken++; codeEditor.destroy(); root.remove(); return true
   }
   return { element: root, openRoot, openFile, reconnectSource, captureRef, restoreDraft: async ({ fileId, draftId }) => {
     const saved = fileId ? null : await service.readDraft({ draftId })

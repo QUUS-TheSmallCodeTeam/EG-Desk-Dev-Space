@@ -329,6 +329,8 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
   // the names a .gitignore-aware search should see (vibe-kanban TaskForm mode,
   // file_search.rs:257-266); folder names come from file ancestors as in
   // t3code withDirectoryAncestors (WorkspaceSearchIndex.ts:283-295). Pattern only.
+  const foldName = value => value.normalize('NFC').toLocaleLowerCase()
+
   async function searchGitIndex(root, rootId, needle, resultLimit) {
     let listed
     try { listed = await gitReview?.listFiles?.(root.path) }
@@ -339,7 +341,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
       const parts = filePath.split('/')
       if (parts.some(part => !part || part === '.' || part === '..')) continue
       for (let depth = 1; depth <= parts.length; depth++) {
-        if (!parts[depth - 1].toLocaleLowerCase().includes(needle)) continue
+        if (!foldName(parts[depth - 1]).includes(needle)) continue
         const candidate = parts.slice(0, depth).join('/')
         if (!candidates.has(candidate)) candidates.set(candidate, { depth, kind: depth === parts.length ? 'file' : 'directory' })
       }
@@ -363,7 +365,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
     const resultLimit = positiveLimit(limit, 50, MAX_SEARCH)
     const visitLimit = positiveLimit(maxVisits, MAX_SEARCH_VISITS, MAX_SEARCH_VISITS)
     const depthLimit = positiveLimit(maxDepth, MAX_SEARCH_DEPTH, MAX_SEARCH_DEPTH)
-    const needle = query.toLocaleLowerCase()
+    const needle = foldName(query)
     if (!includeIgnored) {
       const viaGit = await searchGitIndex(root, rootId, needle, resultLimit)
       if (viaGit) return viaGit
@@ -373,7 +375,7 @@ export function createEGDeskFileService({ draftStore, createOnlyAdapter, makeId 
       visitLimit, depthLimit, includeIgnored,
       shouldStop: () => matches.length >= resultLimit,
       onEntry: ({ name, relativePath, stat }) => {
-        if (!name.toLocaleLowerCase().includes(needle)) return
+        if (!foldName(name).includes(needle)) return
         const kind = stat.isDirectory() ? 'directory' : 'file'
         matches.push({ id: handle(rootId, relativePath, kind, stat), name, relativePath, kind })
       },

@@ -156,6 +156,8 @@ const CARD_TYPE_LABELS = Object.freeze({
   chat: 'Chat',
 });
 
+const ownLookup = (table, key, fallback = '') => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : fallback);
+
 function createEl(doc, tag, { className = '', attrs = null, data = null, text = null } = {}, children = []) {
   const node = doc.createElement(tag);
   if (className) node.className = className;
@@ -783,7 +785,7 @@ export function collectBriefCanvasTourStops(brief) {
       if (!step || typeof step !== 'object') continue;
       const stepTargets = Array.isArray(step.spotlight) && step.spotlight.length > 0
         ? step.spotlight
-        : (step.level ? [{ label: step.title || VISUAL_BRIEF_PREZI_LEVEL_LABELS[step.level] || step.level, level: step.level, ...(step.parentRef ? { parentRef: step.parentRef } : {}), ...(typeof step.zoomHint === 'number' ? { zoomHint: step.zoomHint } : {}) }] : []);
+        : (step.level ? [{ label: step.title || ownLookup(VISUAL_BRIEF_PREZI_LEVEL_LABELS, step.level, step.level), level: step.level, ...(step.parentRef ? { parentRef: step.parentRef } : {}), ...(typeof step.zoomHint === 'number' ? { zoomHint: step.zoomHint } : {}) }] : []);
       const primaryBlockId = Array.isArray(step.blockIds) && step.blockIds.length ? step.blockIds[0] : '';
       for (const target of stepTargets) {
         if (!target || typeof target !== 'object') continue;
@@ -1090,7 +1092,8 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           unitText ? createEl(doc, 'span', { className: 'egd-vbrief-metric-unit', text: unitText }) : null,
         ]);
         card.appendChild(valRow);
-        const deltaText = `${item.trend ? `${TREND_ARROWS[item.trend] || ''} ` : ''}${nonEmptyText(item.delta)}`.trim();
+        const trendArrow = ownLookup(TREND_ARROWS, item.trend, '');
+        const deltaText = `${trendArrow ? `${trendArrow} ` : ''}${nonEmptyText(item.delta)}`.trim();
         if (deltaText) {
           card.appendChild(createEl(doc, 'div', {
             className: 'egd-vbrief-metric-delta',
@@ -1409,20 +1412,20 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
               type: 'button',
               role: 'checkbox',
               'aria-checked': status === 'done' ? 'true' : 'false',
-              'aria-label': `${item.label} (${CHECK_LABELS[status] || status})`,
-              title: CHECK_LABELS[status] || status,
+              'aria-label': `${item.label} (${ownLookup(CHECK_LABELS, status, status)})`,
+              title: ownLookup(CHECK_LABELS, status, status),
             },
             data: { testid: 'vbrief-check-toggle' },
-            text: CHECK_ICONS[status] || '○',
+            text: ownLookup(CHECK_ICONS, status, '○'),
           });
           icon.addEventListener('click', () => {
             const nextStatus = li.dataset.status === 'done' ? 'todo' : 'done';
             li.dataset.status = nextStatus;
             item.status = nextStatus;
-            icon.textContent = CHECK_ICONS[nextStatus];
+            icon.textContent = ownLookup(CHECK_ICONS, nextStatus, '○');
             icon.setAttribute('aria-checked', nextStatus === 'done' ? 'true' : 'false');
-            icon.setAttribute('aria-label', `${item.label} (${CHECK_LABELS[nextStatus] || nextStatus})`);
-            icon.setAttribute('title', CHECK_LABELS[nextStatus]);
+            icon.setAttribute('aria-label', `${item.label} (${ownLookup(CHECK_LABELS, nextStatus, nextStatus)})`);
+            icon.setAttribute('title', ownLookup(CHECK_LABELS, nextStatus, nextStatus));
             updateProgress();
             if (typeof onChecklistToggle === 'function') {
               onChecklistToggle(block.id, itemIndex, nextStatus);
@@ -1467,7 +1470,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       });
       const calloutTitle = nonEmptyText(block.title);
       const head = createEl(doc, 'div', { className: 'egd-vbrief-callout-head' }, [
-        createEl(doc, 'span', { className: 'egd-vbrief-callout-icon', attrs: { 'aria-hidden': 'true' }, text: CALLOUT_ICONS[tone] || 'i' }),
+        createEl(doc, 'span', { className: 'egd-vbrief-callout-icon', attrs: { 'aria-hidden': 'true' }, text: ownLookup(CALLOUT_ICONS, tone, 'i') }),
         calloutTitle ? createEl(doc, 'strong', { className: 'egd-vbrief-callout-title', text: calloutTitle }) : null,
       ]);
       box.appendChild(head);
@@ -1504,9 +1507,9 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       const list = createEl(doc, 'div', { className: 'egd-vbrief-spotlight-list' });
       for (const target of block.targets || []) {
         const kindLabel = target.cardType
-          ? CARD_TYPE_LABELS[target.cardType] || target.cardType
+          ? ownLookup(CARD_TYPE_LABELS, target.cardType, target.cardType)
           : target.level
-            ? VISUAL_BRIEF_PREZI_LEVEL_LABELS[target.level] || target.level
+            ? ownLookup(VISUAL_BRIEF_PREZI_LEVEL_LABELS, target.level, target.level)
             : target.canvasRect
               ? '캔버스 영역'
               : target.annotationSetId
@@ -1550,14 +1553,15 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       }
       const items = Array.isArray(block.items) ? block.items : [];
       const computedMax = Math.max(
-        block.max || 0,
+        typeof block.max === 'number' && Number.isFinite(block.max) ? block.max : 0,
         ...items.map(i => (typeof i.value === 'number' && Number.isFinite(i.value) ? i.value : 0)),
         1
       );
       const list = createEl(doc, 'div', { className: 'egd-vbrief-barchart-list', attrs: { role: 'list' } });
       for (const item of items) {
-        const pct = Math.max(0, Math.min(100, Math.round((item.value / computedMax) * 1000) / 10));
-        const displayVal = item.valueText || `${item.value}${block.unit ? ` ${block.unit}` : ''}`;
+        const numericVal = typeof item.value === 'number' && Number.isFinite(item.value) ? item.value : 0;
+        const pct = Math.max(0, Math.min(100, Math.round((numericVal / computedMax) * 1000) / 10));
+        const displayVal = item.valueText || `${numericVal}${block.unit ? ` ${block.unit}` : ''}`;
         const barTip = `${item.label}: ${displayVal}${item.caption ? ` - ${item.caption}` : ''}`;
         const refAttr = item.cardRef ? (item.cardRef.cardId || item.cardRef.titleMatch || item.cardRef.cardType || item.label) : '';
         const clickable = Boolean(item.cardRef && typeof onSpotlight === 'function');
@@ -1582,7 +1586,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           preserveAspectRatio: 'none',
           role: 'progressbar',
           'aria-label': barTip,
-          'aria-valuenow': String(item.value),
+          'aria-valuenow': String(numericVal),
           'aria-valuemin': '0',
           'aria-valuemax': String(computedMax),
         });
@@ -1991,7 +1995,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
             tone: act.tone || 'primary',
           },
         }, [
-          createEl(doc, 'span', { className: 'egd-vbrief-action-kind', text: ACTION_KIND_LABELS[act.type] || act.type }),
+          createEl(doc, 'span', { className: 'egd-vbrief-action-kind', text: ownLookup(ACTION_KIND_LABELS, act.type, act.type) }),
           createEl(doc, 'span', { className: 'egd-vbrief-action-body' }, [
             createEl(doc, 'span', { className: 'egd-vbrief-action-label', attrs: { title: act.label }, text: act.label }),
             actDetail ? createEl(doc, 'span', { className: 'egd-vbrief-action-detail', attrs: { title: actDetail }, text: actDetail }) : null,
@@ -2776,7 +2780,7 @@ export function createVisualBriefView({
 
     // Header
     const sourceLabel = currentBrief.source?.label
-      || AGENT_LABELS[currentBrief.source?.agent]
+      || ownLookup(AGENT_LABELS, currentBrief.source?.agent, '')
       || AGENT_LABELS.external;
     const sourceBadge = createEl(doc, 'span', {
       className: 'egd-vbrief-source-badge',
@@ -3771,7 +3775,15 @@ function escHtml(raw) {
 function safeExportHref(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  return /^https?:\/\/[^\s"'<>]+$/i.test(trimmed) ? trimmed : '';
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u0020\u007f"'<>]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password || !parsed.hostname) return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
 }
 
 export function buildBriefExportFilename(brief) {
@@ -3887,7 +3899,7 @@ function renderStandaloneUserNotesHtml(notes) {
 export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
   const checked = validateVisualBrief(brief, { assignId: false });
   const b = checked.ok ? checked.brief : (brief && typeof brief === 'object' ? brief : { title: 'Visual Brief', blocks: [] });
-  const sourceLabel = b.source?.label || AGENT_LABELS[b.source?.agent] || AGENT_LABELS.external;
+  const sourceLabel = b.source?.label || ownLookup(AGENT_LABELS, b.source?.agent, '') || AGENT_LABELS.external;
   const cleanExportTags = Array.isArray(b.tags) ? b.tags.map(nonEmptyText).filter(Boolean) : [];
   const tagsHtml = cleanExportTags.length
     ? `<div class="tags">${cleanExportTags.map(t => `<span class="tag">#${escHtml(t)}</span>`).join('')}</div>`
@@ -3927,7 +3939,8 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
       }
       case 'metrics': {
         const cards = (block.items || []).map(item => {
-          const arrow = item.trend ? `${TREND_ARROWS[item.trend] || ''} ` : '';
+          const trendArrow = ownLookup(TREND_ARROWS, item.trend, '');
+          const arrow = trendArrow ? `${trendArrow} ` : '';
           const delta = item.delta || item.trend ? `<div class="m-delta" data-trend="${escHtml(item.trend || '')}">${escHtml(`${arrow}${item.delta || ''}`.trim())}</div>` : '';
           const cap = item.caption ? `<div class="m-cap">${escHtml(item.caption)}</div>` : '';
           return `<div class="metric" data-tone="${escHtml(item.tone || 'neutral')}"><div class="m-lbl">${escHtml(item.label)}</div><div class="m-val"><span>${escHtml(item.value)}</span>${item.unit ? `<span class="m-unit">${escHtml(item.unit)}</span>` : ''}</div>${delta}${cap}</div>`;
@@ -3982,7 +3995,7 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
           const doneCount = items.filter(it => it.status === 'done').length;
           const lis = items.map(it => {
             const st = it.status || 'todo';
-            const mark = CHECK_ICONS[st] || '○';
+            const mark = ownLookup(CHECK_ICONS, st, '○');
             return `<li class="chk-li" data-status="${escHtml(st)}"><span class="chk-mark" aria-hidden="true">${escHtml(mark)}</span><div class="chk-body"><div class="chk-lbl">${escHtml(it.label)}</div>${it.detail ? `<div class="chk-det">${escHtml(it.detail)}</div>` : ''}</div>${it.owner ? `<span class="badge">${escHtml(it.owner)}</span>` : ''}</li>`;
           }).join('');
           inner = `<div class="chk-prog">${doneCount} / ${items.length} 완료</div><ul class="chk-ul">${lis}</ul>`;
@@ -3994,15 +4007,15 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
         const bullets = Array.isArray(block.bullets) && block.bullets.length
           ? `<ul>${block.bullets.map(bl => `<li>${escHtml(bl)}</li>`).join('')}</ul>`
           : '';
-        inner = `<div class="callout" data-tone="${escHtml(tone)}"><div class="callout-head"><span class="c-ico">${escHtml(CALLOUT_ICONS[tone] || 'i')}</span>${block.title ? `<strong>${escHtml(block.title)}</strong>` : ''}</div>${block.body ? `<p>${escHtml(block.body)}</p>` : ''}${bullets}</div>`;
+        inner = `<div class="callout" data-tone="${escHtml(tone)}"><div class="callout-head"><span class="c-ico">${escHtml(ownLookup(CALLOUT_ICONS, tone, 'i'))}</span>${block.title ? `<strong>${escHtml(block.title)}</strong>` : ''}</div>${block.body ? `<p>${escHtml(block.body)}</p>` : ''}${bullets}</div>`;
         break;
       }
       case 'spotlight': {
         const rows = (block.targets || []).map(t => {
           const kind = t.cardType
-            ? (CARD_TYPE_LABELS[t.cardType] || t.cardType)
+            ? ownLookup(CARD_TYPE_LABELS, t.cardType, t.cardType)
             : t.level
-              ? (VISUAL_BRIEF_PREZI_LEVEL_LABELS[t.level] || t.level)
+              ? ownLookup(VISUAL_BRIEF_PREZI_LEVEL_LABELS, t.level, t.level)
               : '책상 카드';
           const crumb = t.level ? formatBriefPreziBreadcrumb(t) : '';
           const crumbHtml = crumb ? `<span class="badge" data-prezi-level="${escHtml(t.level)}">${escHtml(crumb)}</span>` : '';
@@ -4013,10 +4026,11 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
       }
       case 'bar-chart': {
         const items = Array.isArray(block.items) ? block.items : [];
-        const maxVal = Math.max(block.max || 0, ...items.map(it => (typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0)), 1);
+        const maxVal = Math.max(typeof block.max === 'number' && Number.isFinite(block.max) ? block.max : 0, ...items.map(it => (typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0)), 1);
         const rows = items.map(it => {
-          const pct = Math.max(0, Math.min(100, Math.round((it.value / maxVal) * 1000) / 10));
-          const valText = it.valueText || `${it.value}${block.unit ? ` ${block.unit}` : ''}`;
+          const numericVal = typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0;
+          const pct = Math.max(0, Math.min(100, Math.round((numericVal / maxVal) * 1000) / 10));
+          const valText = it.valueText || `${numericVal}${block.unit ? ` ${block.unit}` : ''}`;
           return `<div class="bar-row"><div class="bar-head"><span>${escHtml(it.label)}</span><strong>${escHtml(valText)}</strong></div><svg class="bar-svg" viewBox="0 0 100 10" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="10" rx="5" ry="5" class="bar-track"/><rect x="0" y="0" width="${pct}" height="10" rx="5" ry="5" class="bar-fill" data-tone="${escHtml(it.tone || 'primary')}"/></svg>${it.caption ? `<div class="m-cap">${escHtml(it.caption)}</div>` : ''}</div>`;
         }).join('');
         inner = `${block.subtitle ? `<p class="sub">${escHtml(block.subtitle)}</p>` : ''}<div class="bar-list">${rows}</div>`;
@@ -4050,7 +4064,7 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
       }
       case 'actions': {
         const acts = (block.items || []).map(act => {
-          const kind = ACTION_KIND_LABELS[act.type] || act.type;
+          const kind = ownLookup(ACTION_KIND_LABELS, act.type, act.type);
           const href = act.type === 'open-url' ? safeExportHref(act.url) : '';
           const targetDesc = act.detail
             || (act.path ? `${act.path}${act.line ? `:${act.line}` : ''}` : '')
