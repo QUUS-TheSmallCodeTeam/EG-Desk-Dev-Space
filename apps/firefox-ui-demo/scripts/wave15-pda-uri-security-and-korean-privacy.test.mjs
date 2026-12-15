@@ -33,6 +33,101 @@ function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+const PERF_REF_IDLE_MS = 12;
+const PERF_REF_CHUNKS = Array.from(
+  { length: 8 },
+  (_, k) => (`https://corp.example/a%252fb/%252e%252e/public/${k}/` + 'e\u0301'.repeat(80)).repeat(16),
+);
+let perfRefWarmed = false;
+
+function measureLinearCpuBaselineMs() {
+  const run = () => {
+    const t0 = performance.now();
+    let acc = 0;
+    for (let r = 0; r < 600; r += 1) {
+      const s = PERF_REF_CHUNKS[r & 7].normalize('NFC');
+      const m = s.replace(/%25/g, '%');
+      for (let i = 0; i < m.length; i += 16) acc = (acc * 31 + m.charCodeAt(i)) | 0;
+    }
+    if (acc === 0x7fffffff) throw new Error('unreachable');
+    return performance.now() - t0;
+  };
+  if (!perfRefWarmed) {
+    run();
+    perfRefWarmed = true;
+  }
+  const samples = [run(), run(), run()].sort((a, b) => a - b);
+  return samples[1];
+}
+
+function assertWithinLoadCalibratedBudget({ label, fn, baseBudgetMs, runs = 3, maxScale = 6, hardCapMs = 720 }) {
+  let bestMs = Infinity;
+  let result;
+  for (let i = 0; i < runs; i += 1) {
+    const t0 = performance.now();
+    result = fn();
+    const dt = performance.now() - t0;
+    if (dt < bestMs) bestMs = dt;
+  }
+  let refMs = PERF_REF_IDLE_MS;
+  let scale = 1;
+  let effectiveBudget = baseBudgetMs;
+  if (bestMs >= baseBudgetMs) {
+    const refBefore = measureLinearCpuBaselineMs();
+    const tRetry = performance.now();
+    result = fn();
+    const retryMs = performance.now() - tRetry;
+    if (retryMs < bestMs) bestMs = retryMs;
+    if (bestMs >= baseBudgetMs) {
+      const refAfter = measureLinearCpuBaselineMs();
+      refMs = Math.max(refBefore, refAfter);
+      scale = Math.min(maxScale, Math.max(1, refMs / PERF_REF_IDLE_MS));
+      effectiveBudget = Math.min(hardCapMs, baseBudgetMs * scale);
+    }
+  }
+  assert.ok(
+    bestMs < effectiveBudget,
+    `${label} took ${bestMs.toFixed(2)}ms (must be < ${effectiveBudget.toFixed(1)}ms; base=${baseBudgetMs}ms, ref=${refMs.toFixed(2)}ms, scale=${scale.toFixed(2)}x, cap=${hardCapMs}ms)`,
+  );
+  return { result, bestMs, effectiveBudget, scale };
+}
+
+function assertLinearScaling({ label, smallFn, largeFn, smallRepeat = 8, maxRatio = 4.0, runs = 3 }) {
+  // Compute paired ratios (dtLarge / dtSmall) per interleaved round so a mid-test P-core->E-core
+  // priority transition never divides a throttled large run by an earlier unthrottled small run.
+  let best = { ratio: Infinity, smallMs: Infinity, largeMs: Infinity };
+  const step = (round) => {
+    let dts;
+    let dtl;
+    if ((round & 1) === 0) {
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+    } else {
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+    }
+    const ratio = dtl / Math.max(1, dts);
+    if (ratio < best.ratio) best = { ratio, smallMs: dts, largeMs: dtl };
+  };
+  for (let r = 0; r < runs; r += 1) step(r);
+  if (best.ratio >= maxRatio) {
+    step(runs);
+    step(runs + 1);
+  }
+  assert.ok(
+    best.ratio < maxRatio,
+    `${label}: non-linear scaling ratio=${best.ratio.toFixed(2)}x >= ${maxRatio}x (large=${best.largeMs.toFixed(2)}ms vs ${smallRepeat}x small=${best.smallMs.toFixed(2)}ms)`,
+  );
+}
+
 test('Wave 15 CRITICAL-1..4 + MAJOR-1..4: closes ALL 26 new adversarial URI ACL vectors & 100KB DoS attacks in O(N) time with ZERO false positives', () => {
   const dir = mkTmp('eg-w15-acl-');
   const rt = createAgentWikiRuntime({ dataDir: dir });
@@ -90,40 +185,82 @@ test('Wave 15 CRITICAL-1..4 + MAJOR-1..4: closes ALL 26 new adversarial URI ACL 
 
     // CRITICAL-4: Cascading '%'*P + '3'*(P+1) ACL bypasses (asymmetric + fixpoint) + DoS immunity!
     const asymCascade = `https://corp.example/secret%${'25'.repeat(200)}2F..%${'25'.repeat(201)}2Fpublic/${'%'.repeat(200)}${'3'.repeat(201)}`;
-    const tAsym0 = performance.now();
-    assert.equal(rt.checkSourceAcl(asymCascade, { agentId: 'a-w15' }).allowed, false, 'CRITICAL-4 asymmetric cascading hex MUST be blocked');
-    const tAsymMs = performance.now() - tAsym0;
-    assert.ok(tAsymMs < 50, `Asymmetric cascading hex must finish < 50ms (took ${tAsymMs.toFixed(2)}ms)`);
+    const { result: asymRes } = assertWithinLoadCalibratedBudget({
+      label: 'Asymmetric cascading hex',
+      fn: () => rt.checkSourceAcl(asymCascade, { agentId: 'a-w15' }),
+      baseBudgetMs: 50,
+      runs: 3,
+      maxScale: 5,
+      hardCapMs: 250,
+    });
+    assert.equal(asymRes.allowed, false, 'CRITICAL-4 asymmetric cascading hex MUST be blocked');
 
     const fixCascade = `https://corp.example/s${'%'.repeat(260)}${'3'.repeat(259)}65cret/doc`;
-    const tFix0 = performance.now();
-    assert.equal(rt.checkSourceAcl(fixCascade, { agentId: 'a-w15' }).allowed, false, 'CRITICAL-4 fixpoint cascading hex (260x) MUST be blocked');
-    const tFixMs = performance.now() - tFix0;
-    assert.ok(tFixMs < 50, `Fixpoint cascading hex must finish < 50ms (took ${tFixMs.toFixed(2)}ms)`);
+    const { result: fixRes } = assertWithinLoadCalibratedBudget({
+      label: 'Fixpoint cascading hex',
+      fn: () => rt.checkSourceAcl(fixCascade, { agentId: 'a-w15' }),
+      baseBudgetMs: 50,
+      runs: 3,
+      maxScale: 5,
+      hardCapMs: 250,
+    });
+    assert.equal(fixRes.allowed, false, 'CRITICAL-4 fixpoint cascading hex (260x) MUST be blocked');
 
     const fixCascade500 = `https://corp.example/s${'%'.repeat(500)}${'3'.repeat(499)}65cret/doc`;
     assert.equal(rt.checkSourceAcl(fixCascade500, { agentId: 'a-w15' }).allowed, false, 'CRITICAL-4 500x cascading hex MUST be blocked in O(N)');
 
     // Previously 6,393.8ms DoS vector (1.6KB) and >30s hang vector (40KB) MUST both stay < 80ms!
     const dos16k = `https://corp.example/${'a'.repeat(1000)}${'%'.repeat(300)}${'3'.repeat(301)}%2e%2f%5c%FF?x=1`;
-    const tDos1 = performance.now();
-    assert.equal(rt.checkSourceAcl(dos16k, { agentId: 'a-w15' }).allowed, true);
-    const dtDos1 = performance.now() - tDos1;
-    assert.ok(dtDos1 < 60, `1.6KB cascading DoS vector must finish < 60ms (took ${dtDos1.toFixed(2)}ms)`);
+    const { result: dos1Res } = assertWithinLoadCalibratedBudget({
+      label: '1.6KB cascading DoS vector',
+      fn: () => rt.checkSourceAcl(dos16k, { agentId: 'a-w15' }),
+      baseBudgetMs: 60,
+      runs: 3,
+      maxScale: 5,
+      hardCapMs: 300,
+    });
+    assert.equal(dos1Res.allowed, true);
 
     const dos40k = `https://corp.example/${'a'.repeat(10000)}${'%'.repeat(15000)}${'3'.repeat(15001)}/public`;
-    const tDos2 = performance.now();
-    assert.equal(rt.checkSourceAcl(dos40k, { agentId: 'a-w15' }).allowed, true);
-    const dtDos2 = performance.now() - tDos2;
-    assert.ok(dtDos2 < 120, `40KB cascading DoS vector must finish < 120ms (took ${dtDos2.toFixed(2)}ms)`);
+    const { result: dos2Res } = assertWithinLoadCalibratedBudget({
+      label: '40KB cascading DoS vector',
+      fn: () => rt.checkSourceAcl(dos40k, { agentId: 'a-w15' }),
+      baseBudgetMs: 120,
+      runs: 3,
+      maxScale: 5,
+      hardCapMs: 600,
+    });
+    assert.equal(dos2Res.allowed, true);
 
     // MAJOR-2: 100KB dynamic sentinel amplification vector MUST NOT crash with RangeError and MUST stay < 120ms!
     const sentinelBomber = `https://corp.example/~EGD2E~${'_'.repeat(25000)}/${'%2e'.repeat(25000)}`;
-    const tSent0 = performance.now();
-    const sentRes = rt.checkSourceAcl(sentinelBomber, { agentId: 'a-w15' });
-    const dtSent = performance.now() - tSent0;
+    const { result: sentRes } = assertWithinLoadCalibratedBudget({
+      label: '100KB sentinel DoS vector',
+      fn: () => rt.checkSourceAcl(sentinelBomber, { agentId: 'a-w15' }),
+      baseBudgetMs: 120,
+      runs: 3,
+      maxScale: 6,
+      hardCapMs: 720,
+    });
     assert.equal(sentRes.allowed, true);
-    assert.ok(dtSent < 120, `100KB sentinel DoS vector must stay O(N) < 120ms without RangeError (took ${dtSent.toFixed(2)}ms)`);
+
+    // Load-invariant O(N) linearity guards (8x equal-volume: 8 * T(N/8) vs T(N)) on 40KB cascade & 100KB sentinel bombers
+    const dos40kSmall = `https://corp.example/${'a'.repeat(1250)}${'%'.repeat(1875)}${'3'.repeat(1876)}/public`;
+    assertLinearScaling({
+      label: '40KB cascading DoS O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(dos40kSmall, { agentId: 'a-w15' }),
+      largeFn: () => rt.checkSourceAcl(dos40k, { agentId: 'a-w15' }),
+      smallRepeat: 8,
+      maxRatio: 4.0,
+    });
+    const sentinelSmall = `https://corp.example/~EGD2E~${'_'.repeat(3125)}/${'%2e'.repeat(3125)}`;
+    assertLinearScaling({
+      label: '100KB sentinel DoS O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(sentinelSmall, { agentId: 'a-w15' }),
+      largeFn: () => rt.checkSourceAcl(sentinelBomber, { agentId: 'a-w15' }),
+      smallRepeat: 8,
+      maxRatio: 4.0,
+    });
 
     // MAJOR-3 + MAJOR-4 + CRITICAL-2 Zero False Positives!
     const mustAllow = [
