@@ -5,6 +5,8 @@
 //   2. two facts that contradict each other are given together, each with its as-of time and source, marked as a disagreement;
 //   3. the mark is an English note to the engine (not person-facing copy). It tells the engine not to pick a side.
 
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+
 export const CONFLICT_READ_NOTE = 'Disagreement between recorded facts: this fact and the fact(s) listed below contradict each other, and nothing recorded shows which one is right. Do not resolve it yourself and do not pick one: tell the person that the records disagree, give each with its time and source, and ask which one is right.'
 export const CONFLICT_READ_VALUE_CHARS = 300
 export const CONFLICT_READ_MAX_PARTNERS = 3
@@ -12,7 +14,17 @@ export const CONFLICT_READ_MAX_PARTNERS = 3
 const INACTIVE_FACT_STATUSES = new Set(['retracted', 'superseded'])
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const safeStr = value => (typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : '')
-const oneLine = (value, max) => { const text = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''; return text.length > max ? `${text.slice(0, max - 1)}…` : text }
+const oneLine = (value, max) => {
+  const text = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
+  if (text.length <= max) return text
+  let end = Math.max(1, max - 1)
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1)
+    const next = text.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return `${text.slice(0, end)}…`
+}
 
 /**
  * conflictReadView(graph) → { hidden: Set<id>, notes: Map<id, string> }
@@ -23,7 +35,15 @@ const oneLine = (value, max) => { const text = typeof value === 'string' ? value
 export function conflictReadView(graph) {
   const hidden = new Set(), notes = new Map()
   if (!record(graph)) return { hidden, notes }
-  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && node.type === 'fact' && typeof node.id === 'string' && node.id.length > 0)
+  const blockedIds = new Set()
+  for (const list of [graph.prohibitions, graph.tombstones, graph.doNotRemember, graph.forbidRules]) {
+    if (!Array.isArray(list)) continue
+    for (const r of list) {
+      const id = typeof r === 'string' ? r.trim() : (record(r) ? (r.factId ?? r.nodeId ?? r.targetId ?? r.id) : null)
+      if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
+    }
+  }
+  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && node.type === 'fact' && typeof node.id === 'string' && node.id.length > 0 && !isProhibitedRecord(node) && !blockedIds.has(node.id) && !blockedIds.has(node.about))
   const byId = new Map(nodes.map(node => [node.id, node]))
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
   const rowByNodeId = new Map()
@@ -78,7 +98,7 @@ const RECALL_STOPWORDS = new Set([
   '지금', '현재', '관련', '대해', '대한', '있어', '없어', '인가요', '인가', '인지', '돼', '됐어', '그', '그거', '거기', '그쪽', '그분', '해당',
   'what', 'when', 'where', 'who', 'how', 'the', 'is', 'are', 'for', 'about',
 ])
-const KO_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이랑|에서|으로|까지|부터|처럼|보다|하고|이나|이다|은|는|이|가|을|를|의|에|로|도|만|와|과|야)$/
+const KO_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이랑|에서|으로|까지|부터|한테|에게|처럼|보다|하고|이나|이다|은|는|이|가|을|를|의|에|로|도|만|와|과|랑|야)$/
 const ANAPHORA_RE = /(?:^|[\s])(?:그\s*서버|그\s*프로젝트|그\s*환경|그\s*주제|그거|그것|거기|그쪽|그분|해당)(?:$|[\s은는이가을를의에로도만와과])/
 
 export function normalizeRecallKey(raw) {
@@ -152,8 +172,9 @@ function extractRecallTokens(text) {
   }
   const baseWords = []
   for (const part of rawParts) {
-    const stripped = /[가-힣]/.test(part) ? part.replace(KO_PARTICLE_RE, '') : part
-    const primary = stripped.length >= 2 ? stripped : part
+    const core = part.replace(/\.+$/, '') || part
+    const stripped = /[가-힣]/.test(core) ? core.replace(KO_PARTICLE_RE, '') : core
+    const primary = stripped.length >= 2 ? stripped : core
     const primaryKey = normalizeRecallKey(primary)
     if (primaryKey) baseWords.push(primaryKey)
     push(primary)

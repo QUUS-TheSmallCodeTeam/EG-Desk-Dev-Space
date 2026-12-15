@@ -20,14 +20,16 @@ export function branchView(occurrences, nodes, labelOf) {
   const rootRefs = new Set(list.filter(item => item.parentRef == null).map(item => item.refId))
   const belowOf = refId => {
     const out = []
-    for (const queue = [refId]; queue.length;) for (const child of children.get(queue.shift()) ?? []) if (!out.includes(child)) { out.push(child); queue.push(child.refId) }
+    const seen = new Set([refId])
+    for (const queue = [refId]; queue.length;) for (const child of children.get(queue.shift()) ?? []) if (!seen.has(child.refId)) { seen.add(child.refId); out.push(child); queue.push(child.refId) }
     return out
   }
   const aliasesOf = occurrence => {
     const node = nodes.get(occurrence?.conceptId)
     const own = labelOf(occurrence)
+    const ownNfc = own.normalize('NFC')
     const names = [...(Array.isArray(node?.aliases) ? node.aliases : []), node?.label]
-    return [...new Set(names.filter(name => typeof name === 'string' && name.trim() && name.trim() !== own).map(name => compactText(name.trim(), 40)))].slice(0, MAX_ALIASES)
+    return [...new Set(names.filter(name => typeof name === 'string' && name.trim() && name.trim().normalize('NFC') !== ownNfc).map(name => compactText(name.trim(), 40)))].slice(0, MAX_ALIASES)
   }
   const branches = list.filter(item => item.parentRef != null && (rootRefs.has(item.parentRef) || children.has(item.refId))).map(item => ({ occurrence: item, below: belowOf(item.refId) }))
   return { branches, belowOf, aliasesOf }

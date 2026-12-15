@@ -58,7 +58,7 @@ export const COLLOQUIAL_CONTRACTION_PATTERNS = Object.freeze([
   {
     key: 'geo_contraction_no_space',
     label: '관형형+거 붙여쓰기 (e.g. 안걸린거야, 붙여넣는거만)',
-    re: /[가-힣]+(?:는|은|ㄴ|던|을|ㄹ)거(?:야|만|지|든|면|도|는|가|를|라|네|죠|요|였|같|처럼|까지|부터)?(?=$|[\s,.?!)\]}"'])/,
+    re: /[가-힣](?:는|은|ㄴ|던|을|ㄹ)거(?:야|만|지|든|면|도|는|가|를|라|네|죠|요|였|같|처럼|까지|부터)?(?=$|[\s,.?!)\]}"'])/,
   },
   {
     key: 'why_symptom_interrogative',
@@ -73,7 +73,7 @@ export const COLLOQUIAL_CONTRACTION_PATTERNS = Object.freeze([
   {
     key: 'spaced_particle_or_aux_contraction',
     label: '해줘/됐어/인거/하는거 축약 어미',
-    re: /[가-힣]{2,}(?:해줘|해봐|됐어|됐나|됐지|인거|인건|하는거|되는거|있는거|없는거|같은데|하는데|되는데|보이는데|걸리는데)/,
+    re: /[가-힣]{2}(?:해줘|해봐|됐어|됐나|됐지|인거|인건|하는거|되는거|있는거|없는거|같은데|하는데|되는데|보이는데|걸리는데)/,
   },
 ]);
 
@@ -90,26 +90,51 @@ export function findRepoRoot(startDir = SCRIPT_DIR) {
 }
 
 function safeRealpath(targetPath) {
-  const resolved = path.resolve(targetPath);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    const parent = path.dirname(resolved);
-    if (parent && parent !== resolved) {
+  let current = path.resolve(targetPath);
+  const tail = [];
+  let hops = 0;
+  while (true) {
+    let stat = null;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      stat = null;
+    }
+    if (stat) {
+      if (stat.isSymbolicLink()) {
+        if (++hops > 40) {
+          const err = new Error('Too many symbolic links while resolving input path.');
+          err.code = 'IN_REPO_INPUT_FORBIDDEN';
+          throw err;
+        }
+        current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+        continue;
+      }
+      return path.join(fs.realpathSync(current), ...tail);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
       try {
-        return path.join(fs.realpathSync(parent), path.basename(resolved));
+        return path.join(fs.realpathSync(current), ...tail);
       } catch {
-        return resolved;
+        return path.join(current, ...tail);
       }
     }
-    return resolved;
+    tail.unshift(path.basename(current));
+    current = parent;
   }
 }
 
 export function isInsideRepoPath(inputPath, repoRoot = findRepoRoot()) {
   if (!inputPath || typeof inputPath !== 'string') return true;
-  const realInput = safeRealpath(inputPath);
-  const realRoot = safeRealpath(repoRoot);
+  let realInput;
+  let realRoot;
+  try {
+    realInput = safeRealpath(inputPath).normalize('NFC');
+    realRoot = safeRealpath(repoRoot).normalize('NFC');
+  } catch {
+    return true;
+  }
   if (realInput === realRoot) return true;
   const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
   return realInput.startsWith(prefix);
@@ -241,16 +266,45 @@ export function finalizeCorrectionsStats(acc) {
   };
 }
 
-function collectJsonlFiles(inputDir) {
+function collectJsonlFiles(inputDir, repoRoot) {
   const examplesSubdir = path.join(inputDir, 'examples');
-  const targetDir = fs.existsSync(examplesSubdir) && fs.statSync(examplesSubdir).isDirectory()
-    ? examplesSubdir
-    : inputDir;
-  const entries = fs.readdirSync(targetDir, { withFileTypes: true });
-  return entries
+  let targetDir = inputDir;
+  if (fs.existsSync(examplesSubdir)) {
+    let exStat = null;
+    try {
+      exStat = fs.statSync(examplesSubdir);
+    } catch {
+      exStat = null;
+    }
+    if (exStat && exStat.isDirectory()) {
+      if (isInsideRepoPath(examplesSubdir, repoRoot)) {
+        const err = new Error('Refusing in-repo examples directory; corpus analysis requires an external directory.');
+        err.code = 'IN_REPO_INPUT_FORBIDDEN';
+        throw err;
+      }
+      targetDir = examplesSubdir;
+    }
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(targetDir, { withFileTypes: true });
+  } catch (cause) {
+    const err = new Error(`Unable to read external corpus directory (${cause?.code || 'IO_ERROR'}).`);
+    err.code = 'INPUT_UNREADABLE';
+    throw err;
+  }
+  const files = entries
     .filter((ent) => ent.isFile() && ent.name.endsWith('.jsonl'))
     .map((ent) => path.join(targetDir, ent.name))
     .sort();
+  for (const filePath of files) {
+    if (isInsideRepoPath(filePath, repoRoot)) {
+      const err = new Error('Refusing in-repo corpus file; corpus analysis requires an external directory.');
+      err.code = 'IN_REPO_INPUT_FORBIDDEN';
+      throw err;
+    }
+  }
+  return files;
 }
 
 function extractUserTextFromRecord(record) {
@@ -278,23 +332,31 @@ export async function analyzeCorrectionsCorpusDirectory(inputDir, options = {}) 
     throw err;
   }
 
-  const files = collectJsonlFiles(resolved);
+  const files = collectJsonlFiles(resolved, repoRoot);
   const acc = createCorrectionsStatsAccumulator();
   for (const filePath of files) {
     acc.filesAnalyzed += 1;
-    const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let parsed = null;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        continue;
+    let stream;
+    try {
+      stream = fs.createReadStream(filePath, { encoding: 'utf8' });
+      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      for await (const line of rl) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        const userText = extractUserTextFromRecord(parsed);
+        if (userText) ingestCorrectionTurnText(acc, userText);
       }
-      const userText = extractUserTextFromRecord(parsed);
-      if (userText) ingestCorrectionTurnText(acc, userText);
+    } catch (cause) {
+      stream?.destroy();
+      const err = new Error(`Unable to read corpus file (${cause?.code || 'IO_ERROR'}).`);
+      err.code = 'INPUT_UNREADABLE';
+      throw err;
     }
   }
   return finalizeCorrectionsStats(acc);
@@ -325,8 +387,10 @@ export async function runCli(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
     return 0;
   } catch (err) {
-    process.stderr.write(`${err.message}\n`);
-    return err.code === 'IN_REPO_INPUT_FORBIDDEN' ? 2 : 1;
+    const safeCodes = new Set(['IN_REPO_INPUT_FORBIDDEN', 'INPUT_NOT_FOUND', 'INPUT_UNREADABLE']);
+    const msg = safeCodes.has(err?.code) ? err.message : `Corpus analysis failed (${err?.code || 'ERROR'}).`;
+    process.stderr.write(`${msg}\n`);
+    return err?.code === 'IN_REPO_INPUT_FORBIDDEN' ? 2 : 1;
   }
 }
 

@@ -25,7 +25,7 @@ export function stableJson(value) {
 const list = value => (Array.isArray(value) ? value : value == null || value === '' ? [] : [value]).filter(item => item != null && item !== '').map(String);
 const sorted = values => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const bodyText = text => String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => line.replace(/\s+$/, '')).join('\n').trim();
-const keyedLists = object => { const out = {}; for (const key of Object.keys(object || {}).sort()) { const values = list(object[key]); if (values.length) out[key] = sorted(values); } return out; };
+const keyedLists = object => { const out = Object.create(null); for (const key of Object.keys(object || {}).sort()) { const values = list(object[key]); if (values.length) Object.defineProperty(out, key, { value: sorted(values), enumerable: true, writable: true, configurable: true }); } return out; };
 const occurrenceCanon = item => stableJson({ refId: item.refId, conceptId: item.conceptId, parentRef: item.parentRef ?? null, relation: item.relation ?? 'contains', layer: item.layer, label: item.label ?? '', order: item.order ?? null });
 const refEdgeCanon = item => stableJson({ sourceRef: item.sourceRef, relation: item.relation, targetRef: item.targetRef, note: item.note ?? null });
 
@@ -103,7 +103,7 @@ export function planSeedImport(dbGraph, seedGraph, { log = dbGraph?.membrainLog 
   const goneNodes = new Set(removed.filter(item => item.collection === 'nodes').map(item => item.key));
   const goneEdges = new Set(removed.filter(item => item.collection === 'edges').map(item => item.key));
   for (const edge of dbGraph.edges) {
-    if (!goneEdges.has(edge.id) && (goneNodes.has(edge.source) || goneNodes.has(edge.target))) dangers.push(`edges.${edge.id}: 지워질 노드를 가리키는 관계가 남음`);
+    if (!goneEdges.has(edge.id) && (goneNodes.has(edge.source) || goneNodes.has(edge.target) || (edge.declaredBy != null && goneNodes.has(edge.declaredBy)))) dangers.push(`edges.${edge.id}: 지워질 노드를 가리키는 관계가 남음`);
   }
   // removed edges first inside a collection group is not needed: the store orders by collection rank
   return { changes, added, removed, unsupported, dangers: [...new Set(dangers)], warnings, skipped, report, counts: { changed: changes.length, added: added.length, removed: removed.length } };

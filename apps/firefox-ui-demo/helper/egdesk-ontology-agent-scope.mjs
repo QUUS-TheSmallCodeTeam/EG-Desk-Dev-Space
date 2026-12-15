@@ -141,11 +141,11 @@ function collectBlockedIds(graph) {
  */
 export function graphForAgent(graph, agentProfileId = null) {
   const { nodes, snapshots, occurrences, edges, referenceEdges, blocked, hasDirectProhibited, hasBlocked } = collectBlockedIds(graph)
-  const hasScoped = nodes.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped) || referenceEdges.some(isScoped)
+  const hasScoped = nodes.some(isScoped) || edges.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped) || referenceEdges.some(isScoped)
   if (!blocked.size && !hasDirectProhibited && !hasScoped) return graph
 
-  const kept = nodes.filter(node => isRecord(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId) && nodeVisibleTo(node, agentProfileId))
-  const ids = new Set(kept.map(node => node.id))
+  const keptRawNodes = nodes.filter(node => isRecord(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId) && nodeVisibleTo(node, agentProfileId))
+  const ids = new Set(keptRawNodes.map(node => node.id))
   const hiddenScopedIds = new Set(nodes.filter(node => isRecord(node) && typeof node.id === 'string' && !ids.has(node.id) && isScoped(node)).map(node => node.id))
   const hiddenScopedSnapshotIds = new Set()
   const hiddenScopedOccIds = new Set()
@@ -161,10 +161,14 @@ export function graphForAgent(graph, agentProfileId = null) {
       if (typeof snap.rootRef === 'string' && snap.rootRef) hiddenScopedOccIds.add(snap.rootRef)
     }
   }
-  const maxOccPasses = occurrences.length + 1
+  const allOccsForHidden = [
+    ...occurrences,
+    ...snapshots.flatMap(snap => (isRecord(snap) && Array.isArray(snap.occurrences) ? snap.occurrences : [])),
+  ]
+  const maxOccPasses = allOccsForHidden.length + 1
   for (let pass = 0; pass < maxOccPasses; pass++) {
     const before = hiddenScopedOccIds.size
-    for (const occ of occurrences) {
+    for (const occ of allOccsForHidden) {
       if (!isRecord(occ)) continue
       const hidden = !nodeVisibleTo(occ, agentProfileId) ||
         hiddenScopedIds.has(occ.conceptId) || hiddenScopedIds.has(occ.subjectId) || hiddenScopedIds.has(occ.snapshotDocId) ||
@@ -177,16 +181,36 @@ export function graphForAgent(graph, agentProfileId = null) {
     if (hiddenScopedOccIds.size === before) break
   }
 
-  const keptEdges = edges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target, edge.declaredBy) && !hiddenScopedIds.has(edge.declaredBy) && ids.has(edge.source) && ids.has(edge.target))
-  const keptSnapshots = snapshots.filter(snap => isRecord(snap) && !isProhibitedRecord(snap) && !hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId) && !hiddenScopedIds.has(snap.id) && !hiddenScopedIds.has(snap.subjectId) && !hiddenScopedIds.has(snap.rootConceptId) && !hiddenScopedIds.has(snap.conceptId) && !hiddenScopedSnapshotIds.has(snap.snapshotId) && nodeVisibleTo(snap, agentProfileId))
-  const keptOccurrences = occurrences.filter(occ => isRecord(occ) && !isProhibitedRecord(occ) && !hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId) && !hiddenScopedOccIds.has(occ.refId) && !hiddenScopedOccIds.has(occ.id) && !hiddenScopedIds.has(occ.conceptId) && !hiddenScopedIds.has(occ.subjectId) && !hiddenScopedIds.has(occ.snapshotDocId) && !hiddenScopedSnapshotIds.has(occ.snapshotId) && nodeVisibleTo(occ, agentProfileId))
+  const keepOcc = occ => isRecord(occ) && !isProhibitedRecord(occ) &&
+    !hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId) &&
+    !hiddenScopedOccIds.has(occ.refId) && !hiddenScopedOccIds.has(occ.id) &&
+    !hiddenScopedIds.has(occ.conceptId) && !hiddenScopedIds.has(occ.subjectId) && !hiddenScopedIds.has(occ.snapshotDocId) &&
+    !hiddenScopedSnapshotIds.has(occ.snapshotId) && nodeVisibleTo(occ, agentProfileId)
+  const keepRefEdge = edge => isRecord(edge) && !isProhibitedRecord(edge) &&
+    !hasBlocked(edge.id, edge.sourceRef, edge.targetRef, edge.declaredBy, edge.source, edge.target, edge.fromRef, edge.toRef) &&
+    !hiddenScopedIds.has(edge.declaredBy) && !hiddenScopedIds.has(edge.source) && !hiddenScopedIds.has(edge.target) &&
+    !hiddenScopedOccIds.has(edge.sourceRef) && !hiddenScopedOccIds.has(edge.targetRef) &&
+    !hiddenScopedOccIds.has(edge.fromRef) && !hiddenScopedOccIds.has(edge.toRef) &&
+    nodeVisibleTo(edge, agentProfileId)
+  const sanitizeNestedContainer = item => {
+    const nextOccs = Array.isArray(item.occurrences) ? item.occurrences.filter(keepOcc) : null
+    const nextRefs = Array.isArray(item.referenceEdges) ? item.referenceEdges.filter(keepRefEdge) : null
+    const occChanged = nextOccs !== null && nextOccs.length !== item.occurrences.length
+    const refChanged = nextRefs !== null && nextRefs.length !== item.referenceEdges.length
+    if (!occChanged && !refChanged) return item
+    return {
+      ...item,
+      ...(occChanged ? { occurrences: nextOccs } : {}),
+      ...(refChanged ? { referenceEdges: nextRefs } : {}),
+    }
+  }
+
+  const kept = keptRawNodes.map(sanitizeNestedContainer)
+  const keptEdges = edges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target, edge.declaredBy) && !hiddenScopedIds.has(edge.declaredBy) && ids.has(edge.source) && ids.has(edge.target) && nodeVisibleTo(edge, agentProfileId))
+  const keptSnapshots = snapshots.filter(snap => isRecord(snap) && !isProhibitedRecord(snap) && !hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId) && !hiddenScopedIds.has(snap.id) && !hiddenScopedIds.has(snap.subjectId) && !hiddenScopedIds.has(snap.rootConceptId) && !hiddenScopedIds.has(snap.conceptId) && !hiddenScopedSnapshotIds.has(snap.snapshotId) && nodeVisibleTo(snap, agentProfileId)).map(sanitizeNestedContainer)
+  const keptOccurrences = occurrences.filter(keepOcc)
   const keptRefEdges = Array.isArray(graph?.referenceEdges)
-    ? referenceEdges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) &&
-      !hasBlocked(edge.id, edge.sourceRef, edge.targetRef, edge.declaredBy, edge.source, edge.target, edge.fromRef, edge.toRef) &&
-      !hiddenScopedIds.has(edge.declaredBy) && !hiddenScopedIds.has(edge.source) && !hiddenScopedIds.has(edge.target) &&
-      !hiddenScopedOccIds.has(edge.sourceRef) && !hiddenScopedOccIds.has(edge.targetRef) &&
-      !hiddenScopedOccIds.has(edge.fromRef) && !hiddenScopedOccIds.has(edge.toRef) &&
-      nodeVisibleTo(edge, agentProfileId))
+    ? referenceEdges.filter(keepRefEdge)
     : undefined
 
   return {

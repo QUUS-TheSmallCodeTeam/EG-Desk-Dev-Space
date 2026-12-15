@@ -48,8 +48,42 @@ function forbidFactWrite(graph, owner, about, values, taken) {
     if (old && (!old.scope || old.scope.agentProfileId === owner) && values.some(v => typeof v === 'string' && [old.value, old.displayFact].filter(x => typeof x === 'string').some(x => x.trim() === v.trim() || normForbidValue(x) === normForbidValue(v)))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
   }
 }
+const STORE_PROHIBITED_STATES = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'prohibit', 'tombstoned', 'tombstone', 'prohibition', 'never']);
+const normProhibitStoreKey = v => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '');
+function isHardProhibitedStoreNode(node) {
+  return Boolean(node && typeof node === 'object' && (
+    node.prohibited === true || node.forbidden === true || node.forbid === true || node.doNotRemember === true
+    || STORE_PROHIBITED_STATES.has(normProhibitStoreKey(node.status))
+    || STORE_PROHIBITED_STATES.has(normProhibitStoreKey(node.type))
+    || STORE_PROHIBITED_STATES.has(normProhibitStoreKey(node.kind))
+  ));
+}
+function isProhibitedStoreNode(node) {
+  return Boolean(isHardProhibitedStoreNode(node) || (node && typeof node === 'object' && STORE_PROHIBITED_STATES.has(normProhibitStoreKey(node.memoryPolicy))));
+}
+function collectStoreBlockedIds(graph) {
+  const blocked = new Set();
+  for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+    if (!Array.isArray(list)) continue;
+    for (const rule of list) {
+      const id = typeof rule === 'string' ? rule : (rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id);
+      if (typeof id === 'string' && id) blocked.add(id);
+    }
+  }
+  return blocked;
+}
+function clipSafe(text, max, ellipsis = true) {
+  if (typeof text !== 'string' || text.length <= max) return text;
+  let end = ellipsis ? Math.max(1, max - 1) : max;
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+  }
+  return ellipsis ? `${text.slice(0, end)}…` : text.slice(0, end);
+}
 function conceptSlug(label, taken) {
-  const base = label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'concept';
+  const base = clipSafe(label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, ''), 40, false).replace(/-+$/g, '') || 'concept';
   let id = base;
   for (let index = 2; taken.has(id); index++) id = `${base}-${index}`;
   return id;
@@ -729,7 +763,7 @@ export class OntologyStore {
       if (existing) textId(structure.toConceptId, 'structure.toConceptId');
       else {
         const { label, body: conceptBody, summary } = structure.newConcept ?? {};
-        if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+        if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.normalize('NFC').length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
         if (typeof conceptBody !== 'string' || !conceptBody.trim() || conceptBody.length > MAX_BODY_CHARS || conceptBody.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept needs a short text');
         if (summary !== undefined && (typeof summary !== 'string' || summary.length > 400)) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept summary must be short text');
       }
@@ -764,7 +798,7 @@ export class OntologyStore {
           const { label, body: conceptBody, summary } = structure.newConcept;
           const id = conceptSlug(label, new Set(graph.nodes.map(node => node.id)));
           const firstLine = conceptBody.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
-          to = { id, label, type: from.type, layer: from.layer, summary: summary ?? (firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine),
+          to = { id, label, type: from.type, layer: from.layer, summary: summary ?? clipSafe(firstLine, 160),
             aliases: [], abbreviations: {}, path: `ontology/concepts/${id}.md`, ontologyPath: `concepts/${id}.md`, relations: {}, relationEdges: [], viewCells: [],
             subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: conceptBody };
           added.push({ collection: 'nodes', key: id, record: to });
@@ -833,7 +867,7 @@ export class OntologyStore {
       const doc = graph.nodes.find(node => node.id === target.id);
       const id = conceptSlug(`agent-${label}`, new Set(graph.nodes.map(node => node.id)));
       const firstLine = body.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
-      const record = { id, label, type: 'agent_note', layer: doc?.layer ?? 'virtual', summary: summary ?? (firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine),
+      const record = { id, label, type: 'agent_note', layer: doc?.layer ?? 'virtual', summary: summary ?? clipSafe(firstLine, 160),
         aliases: [], abbreviations: {}, path: `ontology/agent-notes/${id}.md`, ontologyPath: `agent-notes/${id}.md`, relations: {}, relationEdges: [], viewCells: [],
         subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
         body, scope: { agentProfileId, agentLabel }, about: snapshotId };
@@ -859,7 +893,7 @@ export class OntologyStore {
     this.#open();
     if (newConcept !== undefined) {
       if (aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
-      if (!plain(newConcept) || typeof newConcept.label !== 'string' || !newConcept.label.trim() || newConcept.label !== newConcept.label.trim() || newConcept.label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(newConcept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+      if (!plain(newConcept) || typeof newConcept.label !== 'string' || !newConcept.label.trim() || newConcept.label !== newConcept.label.trim() || newConcept.label.normalize('NFC').length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(newConcept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
       if (typeof newConcept.body !== 'string' || !newConcept.body.trim() || newConcept.body.length > MAX_BODY_CHARS || newConcept.body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a short text');
     } else textId(aboutConceptId, 'aboutConceptId');
     if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 120 || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
@@ -881,19 +915,20 @@ export class OntologyStore {
       if (newConcept !== undefined) {
         const thingId = conceptSlug(newConcept.label, taken); taken.add(thingId);
         const thingLine = newConcept.body.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? newConcept.label;
-        createdThing = { id: thingId, label: newConcept.label, type: 'concept_handle', layer: 'runtime', summary: thingLine.length > 160 ? thingLine.slice(0, 159) + '…' : thingLine, aliases: [], abbreviations: {},
+        createdThing = { id: thingId, label: newConcept.label, type: 'concept_handle', layer: 'runtime', summary: clipSafe(thingLine, 160), aliases: [], abbreviations: {},
           path: 'ontology/concepts/' + thingId + '.md', ontologyPath: 'concepts/' + thingId + '.md', relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null,
           continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: newConcept.body.trim(), ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
         target = createdThing; aboutConceptId = thingId;
       } else {
         target = graph.nodes.find(node => node.id === aboutConceptId);
         if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+        if (isProhibitedStoreNode(target) || collectStoreBlockedIds(graph).has(target.id)) fail('ONTOLOGY_CHANGE_REFUSED', 'Prohibited concept cannot receive facts', 409);
         if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
       }
       forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [text, cleanDisplayFact], taken);
       const id = allocateFactId(taken);
       const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
-      const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+      const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: clipSafe(firstLine, 160),
         aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
         subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
         body: '# ' + label + '\n\n' + text.trim(), about: aboutConceptId, value: text.trim(),
@@ -936,7 +971,7 @@ export class OntologyStore {
       if (item.newConcept !== undefined) {
         const concept = item.newConcept;
         if (item.aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
-        if (!plain(concept) || typeof concept.label !== 'string' || !concept.label.trim() || concept.label !== concept.label.trim() || concept.label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(concept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+        if (!plain(concept) || typeof concept.label !== 'string' || !concept.label.trim() || concept.label !== concept.label.trim() || concept.label.normalize('NFC').length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(concept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
         if (typeof concept.body !== 'string' || !concept.body.trim() || concept.body.length > MAX_BODY_CHARS || concept.body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a short text');
       } else textId(item.aboutConceptId, 'aboutConceptId');
       if (typeof item.label !== 'string' || !item.label.trim() || item.label !== item.label.trim() || item.label.length > 120 || /[\r\n\0]/.test(item.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
@@ -959,7 +994,7 @@ export class OntologyStore {
           const concept = item.newConcept;
           const thingId = conceptSlug(concept.label, taken); taken.add(thingId);
           const thingLine = concept.body.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? concept.label;
-          target = { id: thingId, label: concept.label, type: 'concept_handle', layer: 'runtime', summary: thingLine.length > 160 ? thingLine.slice(0, 159) + '…' : thingLine, aliases: [], abbreviations: {},
+          target = { id: thingId, label: concept.label, type: 'concept_handle', layer: 'runtime', summary: clipSafe(thingLine, 160), aliases: [], abbreviations: {},
             path: 'ontology/concepts/' + thingId + '.md', ontologyPath: 'concepts/' + thingId + '.md', relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null,
             continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: concept.body.trim(), ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
           aboutConceptId = thingId;
@@ -968,6 +1003,7 @@ export class OntologyStore {
           aboutConceptId = item.aboutConceptId;
           target = graph.nodes.find(node => node.id === aboutConceptId);
           if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+          if (isProhibitedStoreNode(target) || collectStoreBlockedIds(graph).has(target.id)) fail('ONTOLOGY_CHANGE_REFUSED', 'Prohibited concept cannot receive facts', 409);
           if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
           if (seen.has(aboutConceptId)) fail('INVALID_ONTOLOGY_CHANGE', 'Two facts name the same thing; give one fact per thing');
         }
@@ -976,7 +1012,7 @@ export class OntologyStore {
         const id = allocateFactId(taken); taken.add(id);
         const text = item.text.trim();
         const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? item.label;
-        const record = { id, label: item.label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+        const record = { id, label: item.label, type: 'fact', layer: target.layer ?? 'virtual', summary: clipSafe(firstLine, 160),
           aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
           subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
           body: '# ' + item.label + '\n\n' + text, about: aboutConceptId, value: text,
@@ -1022,7 +1058,7 @@ export class OntologyStore {
     if (!plain(subject) || (subject.existingId === undefined) === (subject.newConcept === undefined)) fail('INVALID_ONTOLOGY_CHANGE', 'subject needs exactly one of existingId or newConcept');
     const checkNew = (item, what) => {
       const { label, body: text } = item ?? {};
-      if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', what + ' needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+      if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.normalize('NFC').length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', what + ' needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
       if (typeof text !== 'string' || !text.trim() || text.length > MAX_BODY_CHARS || text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', what + ' needs a short text');
     };
     if (subject.newConcept !== undefined) checkNew(subject.newConcept, 'A new subject'); else textId(subject.existingId, 'subject.existingId');
@@ -1056,7 +1092,7 @@ export class OntologyStore {
       const takenSnapshots = new Set(graph.snapshots.map(item => item.snapshotId));
       const takenRefs = new Set(graph.occurrences.map(item => item.refId));
       const uniqueIn = (taken, base) => { let id = base; for (let index = 2; taken.has(id); index++) id = base + '-' + index; taken.add(id); return id; };
-      const clip = text => { const first = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? text.trim(); return first.length > 160 ? first.slice(0, 159) + '…' : first; };
+      const clip = text => { const first = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? text.trim(); return clipSafe(first, 160); };
       const conceptRecord = (id, label, type, layer, text) => ({ id, label, type, layer, summary: clip(text), aliases: [], abbreviations: {}, path: 'ontology/concepts/' + id + '.md', ontologyPath: 'concepts/' + id + '.md',
         relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: text });
       const added = [], patches = [];
@@ -1237,9 +1273,10 @@ export class OntologyStore {
       if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       if (scope ? fact.scope?.agentProfileId !== scope.agentProfileId : fact.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       const nowIso = new Date().toISOString();
+      const aboutId = (typeof fact.about === 'string' && fact.about) || (typeof fact.subjectId === 'string' && fact.subjectId) || null;
       const salt = randomBytes(16).toString('hex');
       graph.prohibitions = [...(Array.isArray(graph.prohibitions) ? graph.prohibitions : []), { factId: fact.id, salt,
-        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').flatMap(v => factDigestsForValue(salt, fact.scope?.agentProfileId, fact.about, v)))] }];
+        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').flatMap(v => factDigestsForValue(salt, fact.scope?.agentProfileId, aboutId, v)))] }];
       const removedNodes = new Set([fact.id]);
       const removedEdgeIds = new Set();
       const removed = [];
@@ -1259,7 +1296,6 @@ export class OntologyStore {
       }
       const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
       const creatorRow = log.find(row => !row?.revertedAt && ['fact_note', 'person_record'].includes(row?.kind) && Array.isArray(row.added) && row.added.some(item => item?.collection === 'nodes' && item.key === fact.id)) ?? null;
-      const aboutId = typeof fact.about === 'string' && fact.about ? fact.about : null;
       let removedConceptId = null;
       if (aboutId && creatorRow && creatorRow.added.some(item => item?.collection === 'nodes' && item.key === aboutId)) {
         const aboutUsedElsewhere = graph.nodes.some(node => node.id !== fact.id && node.id !== aboutId && (node.about === aboutId || node.subjectId === aboutId))
@@ -1469,7 +1505,7 @@ export class OntologyStore {
   recordPersonFact({ subjectId = null, subjectTitle = '', factText = '', category = '', timeSlice = 'present', note = '', provenance = {}, expectedGraphHash } = {}) {
     this.#open();
     const cleanSubjectId = typeof subjectId === 'string' && subjectId.trim() ? subjectId.trim() : null;
-    const cleanSubjectTitle = typeof subjectTitle === 'string' ? subjectTitle.trim() : '';
+    const cleanSubjectTitle = typeof subjectTitle === 'string' ? subjectTitle.normalize('NFC').trim() : '';
     if (!cleanSubjectId && !cleanSubjectTitle) fail('INVALID_ONTOLOGY_CHANGE', 'subjectId or subjectTitle is required');
     if (cleanSubjectTitle && (cleanSubjectTitle.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(cleanSubjectTitle))) {
       fail('INVALID_ONTOLOGY_CHANGE', `subjectTitle must be one line of 1..${MAX_CONCEPT_LABEL} characters`);
@@ -1490,7 +1526,14 @@ export class OntologyStore {
     return this.#withVerifiedGraphTx(graph => {
       const taken = new Set(graph.nodes.map(node => node.id));
       const normKey = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
-      const isReusableSubject = node => node && node.type !== 'fact' && node.type !== 'agent_note' && node.snapshotId == null && node.scope == null;
+      const blockedSubjectIds = collectStoreBlockedIds(graph);
+      if (cleanSubjectId) {
+        const directNode = graph.nodes.find(node => node && node.id === cleanSubjectId);
+        if (blockedSubjectIds.has(cleanSubjectId) || isHardProhibitedStoreNode(directNode)) {
+          fail('ONTOLOGY_CHANGE_REFUSED', 'Prohibited subject cannot receive facts', 409);
+        }
+      }
+      const isReusableSubject = node => node && !blockedSubjectIds.has(node.id) && !isHardProhibitedStoreNode(node) && node.type !== 'fact' && node.type !== 'agent_note' && node.snapshotId == null && node.scope == null;
       let target = null;
       if (cleanSubjectId) {
         target = graph.nodes.find(node => node.id === cleanSubjectId && isReusableSubject(node)) || null;
@@ -1528,7 +1571,7 @@ export class OntologyStore {
           label: titleForNew,
           type: 'world_subject',
           layer: 'virtual',
-          summary: titleForNew.length > 160 ? titleForNew.slice(0, 159) + '…' : titleForNew,
+          summary: clipSafe(titleForNew, 160),
           aliases: [],
           abbreviations: {},
           path: 'ontology/concepts/' + newSubjectId + '.md',
@@ -1583,7 +1626,7 @@ export class OntologyStore {
         label: factLabel,
         type: 'fact',
         layer: target.layer ?? 'virtual',
-        summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+        summary: clipSafe(firstLine, 160),
         aliases: [],
         abbreviations: {},
         path: 'ontology/facts/' + factId + '.md',
@@ -1667,7 +1710,8 @@ export class OntologyStore {
     return this.#withVerifiedGraphTx(graph => {
       const oldFact = graph.nodes.find(node => node && node.id === factId);
       if (!oldFact || oldFact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
-      if (oldFact.prohibited || oldFact.forbidden || oldFact.scope != null) {
+      const blockedEditIds = collectStoreBlockedIds(graph);
+      if (isProhibitedStoreNode(oldFact) || blockedEditIds.has(oldFact.id) || oldFact.scope != null) {
         fail('ONTOLOGY_CHANGE_REFUSED', 'Fact cannot be edited', 409);
       }
       if (typeof oldFact.supersededBy === 'string' && oldFact.supersededBy) {
@@ -1728,7 +1772,7 @@ export class OntologyStore {
         label: factLabel,
         type: 'fact',
         layer: oldFact.layer ?? targetSubject?.layer ?? 'virtual',
-        summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+        summary: clipSafe(firstLine, 160),
         aliases: [],
         abbreviations: {},
         path: 'ontology/facts/' + newFactId + '.md',
@@ -1978,31 +2022,11 @@ export class OntologyStore {
     textId(sourceId, 'sourceId');
     if (targetId === sourceId) fail('INVALID_ONTOLOGY_CHANGE', 'targetId and sourceId must be different');
     return this.#withVerifiedGraphTx(graph => {
-      const prohibitedStates = new Set(['prohibited', 'forbidden', 'do_not_remember']);
-      // Reparenting could expose a hidden subject's children. Match the display
-      // model's memoryPolicy markers without relaxing existing merge refusals.
-      const prohibitedPolicies = new Set([...prohibitedStates, 'forbid', 'prohibit', 'never']);
-      const normProhibitKey = v => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '');
-      const isProhibitedNode = node => Boolean(node && typeof node === 'object' && (
-        node.prohibited === true
-        || node.forbidden === true
-        || node.doNotRemember === true
-        || prohibitedStates.has(normProhibitKey(node.status))
-        || prohibitedPolicies.has(normProhibitKey(node.memoryPolicy))
-        || prohibitedStates.has(normProhibitKey(node.type))
-        || prohibitedStates.has(normProhibitKey(node.kind))
-      ));
-      const blockedSubjectIds = new Set();
-      for (const rule of Array.isArray(graph.prohibitions) ? graph.prohibitions : []) {
-        const rawId = typeof rule === 'string'
-          ? rule
-          : (rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id);
-        if (typeof rawId === 'string' && rawId) blockedSubjectIds.add(rawId);
-      }
+      const blockedSubjectIds = collectStoreBlockedIds(graph);
       const isMergeableSubject = node => Boolean(node
         && typeof node === 'object'
         && !blockedSubjectIds.has(node.id)
-        && !isProhibitedNode(node)
+        && !isProhibitedStoreNode(node)
         && node.type !== 'fact'
         && node.type !== 'agent_note'
         && node.type !== 'place'
@@ -2421,7 +2445,7 @@ export class OntologyStore {
     if (!Array.isArray(topics)) fail('INVALID_ONTOLOGY_CHANGE', 'topics must be a list');
     if (!fromDesk) textId(turnId, 'turnId');
     const when = Number.isFinite(at) ? at : Date.now();
-    const label = boardTitle.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200);
+    const label = clipSafe(boardTitle.trim().replace(/[\r\n\0]+/g, ' '), 200, false);
     return this.#withVerifiedGraphTx((graph, { rollback }) => {
       const placeId = `board:${boardId}`;
       const changes = [], added = [];
@@ -2500,7 +2524,7 @@ export class OntologyStore {
           }
           removed.push({ collection: 'nodes', key: node.id, record: node });
         } else {
-          const label = title.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200) || node.label;
+          const label = clipSafe(title.trim().replace(/[\r\n\0]+/g, ' '), 200, false) || node.label;
           if (label !== node.label) changes.push({ collection: 'nodes', key: node.id, before: { label: node.label }, after: { label } });
         }
       }
@@ -2612,7 +2636,7 @@ export class OntologyStore {
           removedNodeIds.add(node.id);
           removed.push({ collection: 'nodes', key: node.id, record: node });
         } else {
-          const label = title.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200) || node.label;
+          const label = clipSafe(title.trim().replace(/[\r\n\0]+/g, ' '), 200, false) || node.label;
           if (label !== node.label) {
             changes.push({ collection: 'nodes', key: node.id, before: { label: node.label }, after: { label } });
             changedNodes.push({ node, label });
@@ -2701,7 +2725,7 @@ export class OntologyStore {
         if (!Array.isArray(topics)) fail('INVALID_ONTOLOGY_CHANGE', 'topics must be a list');
         if (!fromDesk) textId(turnId, 'turnId');
         const when = Number.isFinite(at) ? at : Date.now();
-        const label = boardTitle.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200);
+        const label = clipSafe(boardTitle.trim().replace(/[\r\n\0]+/g, ' '), 200, false);
         const placeId = `board:${boardId}`;
         const changes = [], added = [], edgeNew = [];
         const place = nodes.get(placeId);

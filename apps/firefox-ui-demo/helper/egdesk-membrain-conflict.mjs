@@ -1,4 +1,5 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions } from './egdesk-decision-questions.mjs'
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
 
 // MemBrain's value conflict (round o, lane ONTOCONFLICT; flag EGDESK_MEMBRAIN_CONFLICT, default off; only with EGDESK_MEMBRAIN_AUTO).
 // A newer observation wins, but the old value stays with its date and source ("was X until <date>"); when it cannot be decided, both stay and the conflict is
@@ -70,7 +71,7 @@ const conflictTokens = text => {
   const out = new Set()
   for (const tok of raw) {
     out.add(tok)
-    const stripped = tok.replace(/(?:에서|으로|까지|부터|처럼|보다|하고|입니다|이다|했다|한다|은|는|이|가|을|를|의|에|로|도|만|와|과)$/, '')
+    const stripped = tok.replace(/(?:에서는|으로는|에서도|으로도|이랑|에서|으로|까지|부터|한테|에게|처럼|보다|하고|입니다|이다|했다|한다|은|는|이|가|을|를|의|에|로|도|만|와|과|랑)$/, '')
     if (stripped.length >= 2) out.add(stripped)
   }
   return out
@@ -106,12 +107,21 @@ export function priorFacts(graph, aboutId, scope = null, options = {}) {
   }
   const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true
     || (typeof node?.decisionOwner === 'string' && ['person', 'human', 'user'].includes(node.decisionOwner.trim().toLowerCase()))
+  const blockedIds = new Set()
+  for (const list of [graph.prohibitions, graph.tombstones, graph.doNotRemember, graph.forbidRules]) {
+    if (!Array.isArray(list)) continue
+    for (const r of list) {
+      const id = typeof r === 'string' ? r.trim() : (r && typeof r === 'object' ? (r.factId ?? r.nodeId ?? r.targetId ?? r.id) : null)
+      if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
+    }
+  }
   const out = []
   const seenIds = new Set()
   for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
     if (!node || typeof node !== 'object' || node.type !== 'fact' || typeof node.id !== 'string' || !node.id.trim() || node.id === aboutId || seenIds.has(node.id)) continue
     const superseded = typeof node.supersededBy === 'string' && Boolean(node.supersededBy.trim()) && node.supersededBy !== node.id
-    if (node.about !== aboutId || superseded || node.prohibited === true || node.forbidden === true || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
+    const status = typeof node.status === 'string' ? node.status.trim().toLowerCase() : ''
+    if (node.about !== aboutId || superseded || status === 'retracted' || status === 'superseded' || isProhibitedRecord(node) || blockedIds.has(node.id) || blockedIds.has(node.about) || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
     seenIds.add(node.id)
     const row = rowByNodeId.get(node.id)
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true

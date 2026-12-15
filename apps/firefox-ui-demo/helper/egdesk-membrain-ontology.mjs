@@ -101,12 +101,12 @@ export function checkNarrative(raw) {
 /** The engine's new concept name, checked before anything is written: one short plain line. → { name } | { reason } */
 export function checkConceptName(raw, { notName } = {}) {
   if (typeof raw !== 'string') return { reason: 'engine_no_text' }
-  let name = raw.trim()
+  let name = raw.normalize('NFC').trim()
   const quoted = name.match(/^(["'“‘「])(.*)(["'”’」])$/s)
   if (quoted) name = quoted[2].trim()
   if (!name) return { reason: 'engine_empty' }
   if (/[\r\n\0]/.test(name) || name.includes('```') || name.length > MAX_CONCEPT_NAME || /^[{\[]/.test(name)) return { reason: 'engine_name_rejected' }
-  if (notName && name === notName) return { reason: 'engine_name_rejected' }
+  if (notName && name === String(notName).normalize('NFC').trim()) return { reason: 'engine_name_rejected' }
   return { name }
 }
 
@@ -153,7 +153,14 @@ export function planDescription(graph, snapshotId) {
   }
   if (!labels.length) return ''
   const text = `Planned snapshot holds: ${labels.join(', ')}`
-  return text.length > 280 ? `${text.slice(0, 279)}…` : text
+  if (text.length <= 280) return text
+  let end = 279
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1)
+    const next = text.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return `${text.slice(0, end)}…`
 }
 
 /**
@@ -574,7 +581,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       const made = log.find(row => sameSay(row) && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
       const broadSubject = newThingOn() || conflictOn()
-      const found = await planCreate({ graph, message: judged, client: askClient, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierWith(turn, text, whole), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}), ...(broadSubject ? { broadSubject: true } : {}) })
+      const found = await planCreate({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierWith(turn, text, whole), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}), ...(broadSubject ? { broadSubject: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before
