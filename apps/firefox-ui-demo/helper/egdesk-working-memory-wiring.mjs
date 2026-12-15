@@ -25,18 +25,25 @@ import { WM_KINDS, WM_LIMITS, enumerateBlockOptions, gateToolOutput, gateToolRes
 
 export const WM_JUDGE_MIN_TOKENS = 2750
 
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MAX_JSON_PATH_DEPTH = 16
+const MAX_SPILLS_PER_RUN_MAP = 64
+
 /** The declared consumer of a tool result, or null. Own properties only; an unknown kind is ignored. */
-export function toolResultConsumer({ provider, tool, namespace = null, contexts = null }) {
+export function toolResultConsumer({ provider, tool, namespace = null, contexts = null } = {}) {
   if (!provider || provider === contexts || namespace || typeof tool !== 'string') return null
   const table = provider.workingMemory
   const entry = table && typeof table === 'object' && Object.hasOwn(table, tool) ? table[tool] : null
-  if (!entry || !Object.hasOwn(WM_KINDS, entry.kind)) return null
-  const path = Array.isArray(entry.jsonTextArray) && entry.jsonTextArray.length && entry.jsonTextArray.every(key => typeof key === 'string') ? [...entry.jsonTextArray] : null
+  if (!entry || typeof entry !== 'object' || typeof entry.kind !== 'string' || !Object.hasOwn(WM_KINDS, entry.kind)) return null
+  const path = Array.isArray(entry.jsonTextArray) && entry.jsonTextArray.length && entry.jsonTextArray.length <= MAX_JSON_PATH_DEPTH
+    && entry.jsonTextArray.every(key => typeof key === 'string' && key.length > 0 && !PROTO_KEYS.has(key))
+    ? [...entry.jsonTextArray] : null
   return { kind: entry.kind, jsonTextArray: path }
 }
 
 export function claudeOverLimit(response, engineId, limitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS) {
-  return engineId === 'claude' && claudeToolResultBound(callToolResultFromResponse(response)) > limitTokens
+  const limit = Number.isFinite(limitTokens) && limitTokens > 0 ? limitTokens : CLAUDE_MCP_OUTPUT_LIMIT_TOKENS
+  return engineId === 'claude' && claudeToolResultBound(callToolResultFromResponse(response)) > limit
 }
 
 /**
@@ -89,21 +96,36 @@ export function createSpillRereadCounter({ calibrationLog = null } = {}) {
   const byRun = new Map(), MAX_RUNS = 64
   const keyOf = run => (run && typeof run === 'object' ? (typeof run.requestId === 'string' && run.requestId ? `r:${run.requestId}` : run) : null)
   return {
-    note({ run, spillId, plan, judge = null, mode = 'on' }) {
-      const k = keyOf(run); if (!k || typeof spillId !== 'string') return
-      const spilled = (plan || []).filter(row => row.action === 'spill_scratch' && Number.isInteger(row.start) && Number.isInteger(row.end)).map(row => ({ start: row.start, end: row.end }))
+    note({ run, spillId, plan, judge = null, mode = 'on' } = {}) {
+      const k = keyOf(run); if (!k || typeof spillId !== 'string' || !spillId) return
+      const rows = Array.isArray(plan) ? plan : []
+      const spilled = rows.filter(row => row && typeof row === 'object' && row.action === 'spill_scratch' && Number.isInteger(row.start) && Number.isInteger(row.end)).map(row => ({ start: row.start, end: row.end }))
       if (!spilled.length) return
-      if (!byRun.has(k)) { byRun.set(k, new Map()); while (byRun.size > MAX_RUNS) byRun.delete(byRun.keys().next().value) }
+      let perRun = byRun.get(k)
+      if (!perRun) {
+        perRun = new Map()
+        byRun.set(k, perRun)
+        while (byRun.size > MAX_RUNS) byRun.delete(byRun.keys().next().value)
+      }
       const entry = { spilled, judged: null, mode, reads: 0 }
-      byRun.get(k).set(spillId, entry)
-      if (judge?.then) judge.then(result => { entry.judged = result?.shadow?.plan ?? null }, () => {})
+      if (perRun.has(spillId)) perRun.delete(spillId)
+      perRun.set(spillId, entry)
+      while (perRun.size > MAX_SPILLS_PER_RUN_MAP) perRun.delete(perRun.keys().next().value)
+      if (judge && typeof judge.then === 'function') {
+        judge.then(result => {
+          const judgedPlan = result?.shadow?.plan
+          entry.judged = Array.isArray(judgedPlan) ? judgedPlan : null
+        }, () => {})
+      }
     },
-    read({ run, sourceId, range = null }) {
+    read({ run, sourceId, range = null } = {}) {
+      if (typeof sourceId !== 'string' || !sourceId) return null
       const entry = byRun.get(keyOf(run))?.get(sourceId)
       if (!entry) return null
       const lo = Number.isInteger(range?.startLine) ? range.startLine : 1, hi = Number.isInteger(range?.endLine) ? range.endLine : Number.MAX_SAFE_INTEGER
-      const hit = entry.spilled.filter(b => b.start <= hi && b.end >= lo)
-      const verdict = b => { const j = (entry.judged || []).find(row => row.start === b.start && row.end === b.end && row.by === 'decision'); return !j ? 'unjudged' : j.action === 'inject_full' ? 'needed' : 'notNeeded' }
+      const hit = lo <= hi ? entry.spilled.filter(b => b.start <= hi && b.end >= lo) : []
+      const judged = Array.isArray(entry.judged) ? entry.judged : []
+      const verdict = b => { const j = judged.find(row => row && typeof row === 'object' && row.start === b.start && row.end === b.end && row.by === 'decision'); return !j ? 'unjudged' : j.action === 'inject_full' ? 'needed' : 'notNeeded' }
       entry.reads++
       const counts = { rereadBlocks: hit.length, rereadJudgedNotNeeded: hit.filter(b => verdict(b) === 'notNeeded').length, rereadJudgedNeeded: hit.filter(b => verdict(b) === 'needed').length,
         rereadUnjudged: hit.filter(b => verdict(b) === 'unjudged').length, spilledBlocks: entry.spilled.length, rereadWholeSpill: !range }
@@ -116,10 +138,13 @@ export function createSpillRereadCounter({ calibrationLog = null } = {}) {
 /** Counts read back from the fixed lines of a gated text: how many lines were left out, in how many collapsed and spilled runs. Numbers only. */
 export function omissionCounts(text) {
   let linesOmitted = 0, collapsedRuns = 0, spilledRuns = 0
-  for (const line of String(text ?? '').split('\n')) {
+  if (typeof text !== 'string') return { linesOmitted, collapsedRuns, spilledRuns }
+  for (const line of text.split('\n')) {
     const match = /^\[System: (\d+) lines of [a-z -]+ (omitted|spilled) \(lines \d+-\d+\)\./.exec(line)
     if (!match) continue
-    linesOmitted += Number(match[1])
+    const count = Number(match[1])
+    if (!Number.isSafeInteger(count)) continue
+    linesOmitted = Math.min(Number.MAX_SAFE_INTEGER, linesOmitted + count)
     if (match[2] === 'spilled') spilledRuns++; else collapsedRuns++
   }
   return { linesOmitted, collapsedRuns, spilledRuns }
@@ -129,10 +154,11 @@ export function omissionCounts(text) {
  * workingMemoryActivity({ answerId, tally }) → one activity row for the run's record: counts only, no tool name, no text.
  * tally: { results, linesOmitted, spilledResults }. Korean copy is a PROPOSAL pending the owner's approval.
  */
-export function workingMemoryActivity({ answerId, tally }) {
+export function workingMemoryActivity({ answerId = '', tally = null } = {}) {
   const n = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0)
   const results = n(tally?.results), lines = n(tally?.linesOmitted), spilled = n(tally?.spilledResults)
-  return { id: `working-memory:${String(answerId).slice(0, 80)}`, kind: 'decisionContext', status: 'completed',
+  const id = typeof answerId === 'string' ? answerId.slice(0, 80) : ''
+  return { id: `working-memory:${id}`, kind: 'decisionContext', status: 'completed',
     title: `도구 결과 정리 · ${results}건 · ${lines.toLocaleString('en-US')}줄 생략${spilled ? ` · 다시 읽기 가능 ${spilled}건` : ''}`,
     detail: { workingMemory: { results, linesOmitted: lines, spilledResults: spilled } }, sourceRefs: [] }
 }

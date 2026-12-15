@@ -9,58 +9,140 @@
 // What it cannot know it says so (dynamic), so a caller can treat it as unknown rather than as harmless.
 export const SHELL_PARSE_LIMITS = Object.freeze({ chars: 8000, depth: 4, commands: 64 })
 
+const ANSI_C_ESCAPES = Object.freeze({ a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' })
+
+function readAnsiC(text, start) {
+  let value = '', j = start
+  while (j < text.length && text[j] !== "'") {
+    if (text[j] === '\\' && j + 1 < text.length) {
+      const next = text[j + 1]
+      if (Object.hasOwn(ANSI_C_ESCAPES, next)) { value += ANSI_C_ESCAPES[next]; j += 2; continue }
+      if (next === 'x') {
+        const hex = /^[0-9A-Fa-f]{1,2}/.exec(text.slice(j + 2))
+        if (hex) { value += String.fromCharCode(Number.parseInt(hex[0], 16)); j += 2 + hex[0].length; continue }
+      }
+      if (next === 'u' || next === 'U') {
+        const max = next === 'u' ? 4 : 8
+        const hex = new RegExp(`^[0-9A-Fa-f]{1,${max}}`).exec(text.slice(j + 2))
+        if (hex) {
+          const cp = Number.parseInt(hex[0], 16)
+          if (cp >= 0 && cp <= 0x10ffff) value += String.fromCodePoint(cp)
+          j += 2 + hex[0].length; continue
+        }
+      }
+      if (next >= '0' && next <= '7') {
+        const oct = /^[0-7]{1,3}/.exec(text.slice(j + 1))
+        value += String.fromCharCode(Number.parseInt(oct[0], 8) & 0xff)
+        j += 1 + oct[0].length; continue
+      }
+      value += '\\' + next; j += 2; continue
+    }
+    value += text[j]; j++
+  }
+  return { value, end: j < text.length ? j + 1 : text.length }
+}
+
+function readBacktick(text, start, inDoubleQuote) {
+  let inner = '', j = start
+  while (j < text.length) {
+    const c = text[j]
+    if (c === '`') return { inner, end: j + 1 }
+    if (c === '\\' && j + 1 < text.length) {
+      const next = text[j + 1]
+      if (next === '\n') { j += 2; continue }
+      if (next === '$' || next === '`' || next === '\\' || (inDoubleQuote && next === '"')) { inner += next; j += 2; continue }
+      inner += '\\' + next; j += 2; continue
+    }
+    inner += c; j++
+  }
+  return { inner, end: text.length }
+}
+
 function readBalanced(text, start) {
   let depth = 1, quote = null
   for (let j = start; j < text.length; j++) {
     const c = text[j]
-    if (quote) { if (c === '\\' && quote === '"') { j++; continue } if (c === quote) quote = null; continue }
+    if (quote) {
+      if (c === '\\' && (quote === '"' || quote === "$'")) { j++; continue }
+      if (c === (quote === "$'" ? "'" : quote)) quote = null
+      continue
+    }
+    if (c === '$' && text[j + 1] === "'") { quote = "$'"; j++; continue }
     if (c === "'" || c === '"') { quote = c; continue }
     if (c === '\\') { j++; continue }
+    if (c === '#' && (j === start || /[\s;&|()<>]/.test(text[j - 1]))) {
+      const nl = text.indexOf('\n', j)
+      if (nl < 0) return { inner: text.slice(start), end: text.length }
+      j = nl; continue
+    }
+    if (c === '`') { const r = readBacktick(text, j + 1, false); j = r.end - 1; continue }
     if (c === '(') depth++
     else if (c === ')' && --depth === 0) return { inner: text.slice(start, j), end: j + 1 }
   }
   return { inner: text.slice(start), end: text.length }
 }
 
-/** Tokens: { t: 'w', v, dyn, subs: [inner text], proc? } | { t: 'op', v } | { t: 'doc', v } (here-document text). */
+function heredocSubs(body) {
+  const subs = []
+  for (let j = 0; j < body.length;) {
+    const c = body[j]
+    if (c === '\\' && j + 1 < body.length) { j += 2; continue }
+    if (c === '$' && body[j + 1] === '(') { const r = readBalanced(body, j + 2); subs.push(r.inner); j = r.end; continue }
+    if (c === '`') { const r = readBacktick(body, j + 1, false); subs.push(r.inner); j = r.end; continue }
+    j++
+  }
+  return subs
+}
+
+function safeShellText(input) {
+  const raw = typeof input === 'string' ? input : (typeof input === 'number' || typeof input === 'boolean') ? String(input) : ''
+  return raw.slice(0, SHELL_PARSE_LIMITS.chars).replace(/\0/g, '')
+}
+
+/** Tokens: { t: 'w', v, dyn, subs: [inner text], proc? } | { t: 'op', v } | { t: 'doc', v, subs? } (here-document text). */
 export function lexShell(input) {
-  const text = String(input ?? '').slice(0, SHELL_PARSE_LIMITS.chars)
+  const text = safeShellText(input)
   const tokens = []
   let word = null, i = 0, parens = 0
   const docs = [] // pending here-document delimiters
-  const start = () => { if (!word) word = { t: 'w', v: '', dyn: false, subs: [] } }
-  const end = () => { if (word) { tokens.push(word); word = null } }
+  const start = () => { if (!word) word = { t: 'w', v: '', dyn: false, subs: [], quoted: false } }
+  const end = () => { if (word) { delete word.quoted; tokens.push(word); word = null } }
   const substitute = (inner, mark) => { start(); word.subs.push(inner); word.dyn = true; word.v += mark }
   while (i < text.length) {
     const c = text[i], two = text.slice(i, i + 2), three = text.slice(i, i + 3)
-    if (c === '\\') { if (text[i + 1] === '\n') { i += 2; continue } start(); word.v += text[i + 1] ?? ''; i += 2; continue }
-    if (c === "'") { start(); const j = text.indexOf("'", i + 1), stop = j < 0 ? text.length : j; word.v += text.slice(i + 1, stop); i = stop + 1; continue }
+    if (c === '\\') { if (text[i + 1] === '\n') { i += 2; continue } start(); word.quoted = true; word.v += text[i + 1] ?? ''; i += 2; continue }
+    if (c === "'") { start(); word.quoted = true; const j = text.indexOf("'", i + 1), stop = j < 0 ? text.length : j; word.v += text.slice(i + 1, stop); i = stop + 1; continue }
+    if (c === '$' && text[i + 1] === "'") { start(); word.quoted = true; const r = readAnsiC(text, i + 2); word.v += r.value; i = r.end; continue }
     if (c === '"') {
-      start(); i++
+      start(); word.quoted = true; i++
       while (i < text.length && text[i] !== '"') {
-        if (text[i] === '\\' && i + 1 < text.length) { word.v += text[i + 1]; i += 2; continue }
+        if (text[i] === '\\' && i + 1 < text.length) {
+          if (text[i + 1] === '\n') { i += 2; continue }
+          word.v += text[i + 1]; i += 2; continue
+        }
         if (text[i] === '$' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
-        if (text[i] === '`') { const j = text.indexOf('`', i + 1), stop = j < 0 ? text.length : j; substitute(text.slice(i + 1, stop), '`…`'); i = stop + 1; continue }
+        if (text[i] === '`') { const r = readBacktick(text, i + 1, true); substitute(r.inner, '`…`'); i = r.end; continue }
         if (text[i] === '$' && /[A-Za-z_{@*#?!$0-9]/.test(text[i + 1] ?? '')) word.dyn = true
         word.v += text[i]; i++
       }
       i++; continue
     }
     if (c === '$' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
-    if (c === '`') { const j = text.indexOf('`', i + 1), stop = j < 0 ? text.length : j; substitute(text.slice(i + 1, stop), '`…`'); i = stop + 1; continue }
+    if (c === '`') { const r = readBacktick(text, i + 1, false); substitute(r.inner, '`…`'); i = r.end; continue }
     if ((c === '<' || c === '>') && text[i + 1] === '(') { end(); const r = readBalanced(text, i + 2); tokens.push({ t: 'w', v: `${c}(…)`, dyn: true, subs: [r.inner], proc: true }); i = r.end; continue }
     if (c === '$') { start(); if (/[A-Za-z_{@*#?!$0-9]/.test(text[i + 1] ?? '')) word.dyn = true; word.v += c; i++; continue }
     if (c === '\n') {
       end(); tokens.push({ t: 'op', v: '\n' }); i++
       while (docs.length) { // here-document bodies follow the line that opened them
-        const { delimiter, strip } = docs.shift(), lines = []
+        const { delimiter, strip, quoted } = docs.shift(), lines = []
         while (i < text.length) {
           const j = text.indexOf('\n', i), stop = j < 0 ? text.length : j, line = text.slice(i, stop)
           i = stop + 1
           if ((strip ? line.replace(/^\t+/, '') : line) === delimiter) break
           lines.push(line)
         }
-        tokens.push({ t: 'doc', v: lines.join('\n') })
+        const body = lines.join('\n')
+        tokens.push({ t: 'doc', v: body, ...(quoted ? {} : { subs: heredocSubs(body) }) })
       }
       continue
     }
@@ -70,18 +152,34 @@ export function lexShell(input) {
     if (two === '<<') {
       end(); const strip = text[i + 2] === '-'; i += strip ? 3 : 2
       while (text[i] === ' ' || text[i] === '\t') i++
-      let delimiter = ''
-      while (i < text.length && !/[\s;&|<>()]/.test(text[i])) { if (text[i] !== "'" && text[i] !== '"' && text[i] !== '\\') delimiter += text[i]; i++ }
-      tokens.push({ t: 'op', v: '<<' }); docs.push({ delimiter, strip }); continue
+      let delimiter = '', quoted = false
+      while (i < text.length && !/[\s;&|<>()]/.test(text[i])) {
+        if (text[i] === "'") { quoted = true; const j = text.indexOf("'", i + 1), stop = j < 0 ? text.length : j; delimiter += text.slice(i + 1, stop); i = stop + 1; continue }
+        if (text[i] === '"') {
+          quoted = true; i++
+          while (i < text.length && text[i] !== '"') {
+            if (text[i] === '\\' && i + 1 < text.length) { delimiter += text[i + 1]; i += 2; continue }
+            delimiter += text[i]; i++
+          }
+          i++; continue
+        }
+        if (text[i] === '\\' && i + 1 < text.length) { quoted = true; delimiter += text[i + 1]; i += 2; continue }
+        delimiter += text[i]; i++
+      }
+      tokens.push({ t: 'op', v: '<<' }); docs.push({ delimiter, strip, quoted }); continue
     }
     if (c === '<' || c === '>' || (c === '&' && text[i + 1] === '>')) {
-      if (word && /^\d+$/.test(word.v) && !word.dyn) word = null // a file descriptor number
+      let fd = null
+      if (word && !word.quoted && /^\d+$/.test(word.v) && !word.dyn) { fd = word.v; word = null } // an unquoted file descriptor number
       end()
       let op = c; i++
       if (c === '&') { op = '&>'; i++ }
-      if (text[i] === '>' || text[i] === '&' || (c === '<' && text[i] === '>')) { op += text[i]; i++ }
-      if (op.endsWith('&') && /[0-9-]/.test(text[i] ?? '')) { i++; tokens.push({ t: 'op', v: 'dup' }); continue } // 2>&1, >&-: no file
-      tokens.push({ t: 'op', v: 'redir' }); continue
+      if (text[i] === '>' || text[i] === '&' || (c === '<' && text[i] === '>') || (c === '>' && text[i] === '|')) { op += text[i]; i++ }
+      if (op.endsWith('&')) {
+        const dupMatch = /^[ \t]*(\d+-?|-)(?=$|[\s;&|<>()])/.exec(text.slice(i))
+        if (dupMatch) { i += dupMatch[0].length; tokens.push({ t: 'op', v: 'dup', fd, op, target: dupMatch[1] }); continue } // 2>&1, 1>&2, 2>&10, >&-: no file
+      }
+      tokens.push({ t: 'op', v: 'redir', fd, op }); continue
     }
     if (two === '&&' || two === '||' || two === '|&' || two === ';;') { end(); tokens.push({ t: 'op', v: two === '|&' ? '|' : two === ';;' ? ';' : two }); i += 2; continue }
     if (c === ';' || c === '&' || c === '|') { end(); tokens.push({ t: 'op', v: c }); i++; continue }
@@ -95,16 +193,18 @@ export function lexShell(input) {
 
 /**
  * parseShell(text) → the simple commands in order:
- *   { words: [{ v, dyn, subs }], redirects: [{ target, dyn }], stdin: [text], heredoc: boolean, pipedFrom: index | null, group: depth, scope: 'open'|'close'|undefined }
+ *   { words: [{ v, dyn, subs }], redirects: [{ target, dyn, subs, op, fd? }], dups?: [{ fd, op, target }], stdin: [text], heredoc: boolean, pipedFrom: index | null, group: depth, scope: 'open'|'close'|undefined }
  * Subshell boundaries are kept as { scope: 'open' } / { scope: 'close' } entries so a caller can restore the working directory.
  */
 export function parseShell(text) {
   const tokens = lexShell(text)
   const out = []
-  let cur = null, pipeFrom = null, pendingRedirect = false, pendingString = false, pendingDoc = 0
+  let cur = null, pipeFrom = null, pendingRedirect = null, pendingString = false, pendingDoc = 0
   const fresh = () => ({ words: [], redirects: [], stdin: [], heredoc: false, pipedFrom: null })
   const finish = (piped = false) => {
-    if (cur && (cur.words.length || cur.stdin.length || cur.redirects.length)) {
+    pendingRedirect = null
+    pendingString = false
+    if (cur && (cur.words.length || cur.stdin.length || cur.redirects.length || cur.dups?.length)) {
       cur.pipedFrom = pipeFrom
       out.push(cur)
       pipeFrom = piped ? out.length - 1 : null
@@ -114,13 +214,18 @@ export function parseShell(text) {
   for (const token of tokens) {
     if (out.length >= SHELL_PARSE_LIMITS.commands) break
     if (token.t === 'doc') { // the body of the oldest open here-document, for the command that opened it
-      const owner = [...out].reverse().find(entry => entry.heredocOpen > 0)
-      if (owner) { owner.stdin.push(token.v); owner.heredocOpen--; if (!owner.heredocOpen) delete owner.heredocOpen }
+      const owner = out.find(entry => entry.heredocOpen > 0)
+      if (owner) {
+        owner.stdin.push(token.v)
+        if (token.subs?.length) owner.words.push({ v: '', dyn: true, subs: token.subs, hidden: true })
+        owner.heredocOpen--
+        if (!owner.heredocOpen) delete owner.heredocOpen
+      }
       continue
     }
     if (token.t === 'op') {
-      if (token.v === 'redir') { pendingRedirect = true; continue }
-      if (token.v === 'dup') continue
+      if (token.v === 'redir') { pendingRedirect = { fd: token.fd ?? null, op: token.op }; continue }
+      if (token.v === 'dup') { cur ??= fresh(); (cur.dups ??= []).push({ fd: token.fd ?? null, op: token.op, target: token.target }); continue }
       if (token.v === '<<<') { pendingString = true; continue }
       if (token.v === '<<') { cur ??= fresh(); cur.heredoc = true; pendingDoc++; continue }
       const docs = pendingDoc; pendingDoc = 0
@@ -131,7 +236,10 @@ export function parseShell(text) {
       finish(); continue
     }
     cur ??= fresh()
-    if (pendingRedirect) { cur.redirects.push({ target: token.v, dyn: token.dyn, subs: token.subs }); pendingRedirect = false; continue }
+    if (pendingRedirect) {
+      cur.redirects.push({ target: token.v, dyn: token.dyn, subs: token.subs, op: pendingRedirect.op, ...(pendingRedirect.fd !== null ? { fd: pendingRedirect.fd } : {}) })
+      pendingRedirect = null; continue
+    }
     if (pendingString) { cur.stdin.push(token.v); cur.hereString = true; pendingString = false; if (token.subs.length) cur.words.push({ v: '', dyn: true, subs: token.subs, hidden: true }); continue }
     // reserved words that only shape control flow: the command after them is what runs
     if (!cur.words.length && ['{', '}', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'fi', 'done', 'esac'].includes(token.v) && !token.dyn) continue

@@ -2,13 +2,17 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveTerminalShell, terminalDimensions, supportsWindowsConpty } from './terminal-platform.mjs'
 
+const MAX_PENDING_BYTES = 16 * 1024 * 1024
+
 // Microsoft recommends removing the inherited PSModulePath when an intermediate
 // process starts Windows PowerShell from PowerShell 7. Windows PowerShell then
 // constructs its own normal user/machine module paths. No registry or policy is changed.
 export function windowsNativeShellEnvironment(env, choice) {
-  const rebuildLegacyModules = choice.id === 'cmd'
-    || path.win32.basename(choice.executable).toLowerCase() === 'powershell.exe'
-  return Object.fromEntries(Object.entries(env).filter(([key]) =>
+  const source = env && typeof env === 'object' && !Array.isArray(env) ? env : {}
+  const executable = typeof choice?.executable === 'string' ? choice.executable : ''
+  const rebuildLegacyModules = choice?.id === 'cmd'
+    || path.win32.basename(executable).toLowerCase() === 'powershell.exe'
+  return Object.fromEntries(Object.entries(source).filter(([key]) =>
     !(rebuildLegacyModules && key.toLowerCase() === 'psmodulepath')))
 }
 
@@ -21,11 +25,22 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
   let nativeSpawnAttempted = false, nativeStopRequested = false
   let pendingBytes = 0, paused = false, outputChain = Promise.resolve(), orphanTimer = null
   const subscriptions = []
+  const detachParent = () => {
+    parent.removeListener?.('message', onMessage)
+    parent.removeListener?.('disconnect', onDisconnect)
+    parent.removeListener?.('error', onDisconnect)
+    parent.removeListener?.('SIGTERM', onDisconnect)
+    parent.removeListener?.('SIGINT', onDisconnect)
+  }
   const exit = code => {
     if (ending) return
     ending = true
-    if (orphanTimer) clearTimer(orphanTimer)
-    for (const disposable of subscriptions) disposable?.dispose?.()
+    if (orphanTimer) { clearTimer(orphanTimer); orphanTimer = null }
+    detachParent()
+    for (const disposable of subscriptions) {
+      try { disposable?.dispose?.() } catch {}
+    }
+    subscriptions.length = 0
     parent.exit(code)
   }
   const send = packet => new Promise((resolve, reject) => {
@@ -51,7 +66,7 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
     }
   }
   const nativeOutput = text => {
-    if (ending || typeof text !== 'string') return
+    if (ending || disconnected || nativeExited || typeof text !== 'string' || !text.length) return
     // Preserve surrogate pairs at frame boundaries; ConPTY itself uses UTF-8.
     for (let start = 0; start < text.length;) {
       let end = Math.min(start + 16384, text.length)
@@ -59,14 +74,21 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
       const data = text.slice(start, end)
       start = end
       const bytes = Buffer.byteLength(data, 'utf8')
+      if (pendingBytes + bytes > MAX_PENDING_BYTES) {
+        void send({ type: 'runtime-error' }).catch(() => {})
+        disconnected = true
+        stopOwnedNative()
+        return
+      }
       pendingBytes += bytes
       if (pendingBytes > 256 * 1024 && !paused && typeof native?.pause === 'function') {
-        paused = true; native.pause()
+        try { native.pause(); paused = true } catch {}
       }
       outputChain = outputChain.then(() => send({ type: 'output', data })).finally(() => {
-        pendingBytes -= bytes
-        if (paused && pendingBytes < 128 * 1024 && !nativeExited && !ending) {
-          paused = false; native?.resume?.()
+        pendingBytes = Math.max(0, pendingBytes - bytes)
+        if (paused && pendingBytes < 128 * 1024 && !nativeExited && !ending && !disconnected) {
+          paused = false
+          try { native?.resume?.() } catch {}
         }
       })
     }
@@ -85,15 +107,15 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
     } catch { exit(1) }
   }
   const onMessage = async message => {
-    if (!message || message.v !== 1 || ending || disconnected) return
+    if (!message || typeof message !== 'object' || message.v !== 1 || ending || disconnected) return
     if (message.type === 'init') {
       if (initialized) return
       initialized = true
       try {
         if (platform !== 'win32' || !supportsWindowsConpty(release)
-          || typeof message.cwd !== 'string' || !path.win32.isAbsolute(message.cwd)
+          || typeof message.cwd !== 'string' || message.cwd.includes('\0') || !path.win32.isAbsolute(message.cwd)
           || !message.env || typeof message.env !== 'object' || Array.isArray(message.env)
-          || Object.values(message.env).some(value => typeof value !== 'string')
+          || Object.entries(message.env).some(([key, value]) => key.includes('\0') || typeof value !== 'string' || value.includes('\0'))
           || !['powershell', 'cmd'].includes(message.shellId)) throw new Error('Invalid Windows terminal initialization')
         const size = terminalDimensions(message.cols, message.rows)
         const choice = resolveShell({ shellId: message.shellId },
@@ -123,7 +145,7 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
       return
     }
     if (!initialized || !native || !['write', 'resize', 'kill'].includes(message.type)
-      || typeof message.requestId !== 'string' || message.requestId.length > 160) return
+      || typeof message.requestId !== 'string' || !message.requestId || message.requestId.length > 160) return
     try {
       if (nativeExited || nativeStopRequested) {
         if (message.type !== 'kill') throw new Error('Native terminal is stopping or has exited')
@@ -142,9 +164,11 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
   const onDisconnect = () => { if (ending) return; disconnected = true; stopOwnedNative() }
   parent.on('message', onMessage)
   parent.on('disconnect', onDisconnect)
+  parent.on('error', onDisconnect)
+  parent.on('SIGTERM', onDisconnect)
+  parent.on('SIGINT', onDisconnect)
   return { dispose() {
-    parent.removeListener('message', onMessage)
-    parent.removeListener('disconnect', onDisconnect)
+    detachParent()
     onDisconnect()
   } }
 }

@@ -21,56 +21,71 @@ import { publicText } from './codex-chat-values.mjs'
  * text) and credential-looking text is redacted, so it cannot break the block.
  */
 
-const escapeXml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const escapeAttr = value => escapeXml(value).replace(/"/g, '&quot;')
+const toText = value => (typeof value === 'string' ? value : (typeof value === 'number' || typeof value === 'boolean') ? String(value) : '')
+const stripControls = value => toText(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+const escapeXml = value => stripControls(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const escapeAttr = value => escapeXml(value).replace(/[\r\n]/g, ' ').replace(/"/g, '&quot;')
 // Long free text keeps its length: CDATA, with any "]]>" split across sections.
-const cdata = value => `<![CDATA[${String(value).replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
-const clean = (value, limit) => publicText(String(value ?? ''), limit).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+const cdata = value => `<![CDATA[${stripControls(value).replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
+const clean = (value, limit) => publicText(toText(value), limit).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+const cleanInline = (value, limit) => clean(value, limit).replace(/[\r\n]+/g, ' ')
 
-const BY = {
+const BY = Object.freeze({
   'browser.oauthCompleted': 'login finished in the Browser',
   'file.changed': 'a matching file changed',
   'terminal.exit': 'the Terminal exited',
   'user.action': 'continued by hand',
-}
+})
 
 function when(gate) {
-  return gate.satisfiedAt ? ` at ${gate.satisfiedAt}` : ''
+  const ts = typeof gate?.satisfiedAt === 'string' && gate.satisfiedAt ? cleanInline(gate.satisfiedAt, 64) : ''
+  return ts ? ` at ${ts}` : ''
 }
 
 /** One public sentence for a visible gate (task graph gates[] entry). */
 export function describeGate(gate, { taskTitles = new Map() } = {}) {
+  if (!gate || typeof gate !== 'object') return 'Condition met.'
   const byHand = gate.satisfiedBy === 'user.action'
-  const expired = gate.expiredAt ? ` (its wait ran out at ${gate.expiredAt})` : ''
+  const expiredAt = typeof gate.expiredAt === 'string' && gate.expiredAt ? cleanInline(gate.expiredAt, 64) : ''
+  const expired = expiredAt ? ` (its wait ran out at ${expiredAt})` : ''
   switch (gate.kind) {
     case 'task': {
-      const title = taskTitles.get(gate.taskId)
-      return `Step ${title ? `"${clean(title, 200)}" ` : ''}(${gate.taskId}) completed.`
+      const taskId = cleanInline(gate.taskId, 128)
+      const title = typeof taskTitles?.get === 'function' ? taskTitles.get(gate.taskId) : null
+      return `Step ${title ? `"${clean(title, 200)}" ` : ''}(${taskId}) completed.`
     }
     case 'approval':
       return gate.status === 'satisfied' ? 'Approved.' : 'Approval is still pending.'
-    case 'oauth':
+    case 'oauth': {
+      const target = `${cleanInline(gate.origin, 256)}${cleanInline(gate.pathPrefix, 512)}`
       return byHand
-        ? `Continued by hand instead of waiting for the login at ${gate.origin}${gate.pathPrefix}${expired}${when(gate)}.`
-        : `Login finished at ${gate.origin}${gate.pathPrefix}${when(gate)}.`
-    case 'file':
+        ? `Continued by hand instead of waiting for the login at ${target}${expired}${when(gate)}.`
+        : `Login finished at ${target}${when(gate)}.`
+    }
+    case 'file': {
+      const root = cleanInline(gate.root, 128)
       return byHand
-        ? `Continued by hand instead of waiting for "${clean(gate.relativeGlob, 512)}" in connected folder ${gate.root}${expired}${when(gate)}.`
-        : `A file matching "${clean(gate.relativeGlob, 512)}" changed in connected folder ${gate.root}${when(gate)}.`
-    case 'terminalExit':
+        ? `Continued by hand instead of waiting for "${clean(gate.relativeGlob, 512)}" in connected folder ${root}${expired}${when(gate)}.`
+        : `A file matching "${clean(gate.relativeGlob, 512)}" changed in connected folder ${root}${when(gate)}.`
+    }
+    case 'terminalExit': {
+      const sessionId = cleanInline(gate.sessionId, 128)
       return byHand
-        ? `Continued by hand instead of waiting for Terminal ${gate.sessionId} to exit${expired}${when(gate)}.`
-        : `Terminal ${gate.sessionId} exited${gate.exitCode === undefined ? '' : ` with code ${gate.exitCode}`}${when(gate)}.`
+        ? `Continued by hand instead of waiting for Terminal ${sessionId} to exit${expired}${when(gate)}.`
+        : `Terminal ${sessionId} exited${Number.isSafeInteger(gate.exitCode) ? ` with code ${gate.exitCode}` : ''}${when(gate)}.`
+    }
     case 'userAction':
       if (gate.answer) return `${gate.label ? `"${clean(gate.label, 200)}" was answered` : 'Answered'} by 대표님${expired}${when(gate)} (see answers).`
       return `${gate.label ? `"${clean(gate.label, 200)}" was confirmed` : 'Confirmed'}${byHand ? ' by hand' : ''}${expired}${when(gate)}.`
-    default:
-      return `${BY[gate.satisfiedBy] || 'Condition met'}${when(gate)}.`
+    default: {
+      const by = typeof gate.satisfiedBy === 'string' && Object.hasOwn(BY, gate.satisfiedBy) ? BY[gate.satisfiedBy] : 'Condition met'
+      return `${by}${when(gate)}.`
+    }
   }
 }
 
 function summaryOf({ planTitle, gates, taskTitles }) {
-  const met = gates.filter(gate => gate.status === 'satisfied')
+  const met = (Array.isArray(gates) ? gates : []).filter(gate => gate && typeof gate === 'object' && gate.status === 'satisfied')
   if (!met.length) return `대표님 approved the plan "${clean(planTitle, 200)}"; this is its first step.`
   return met.map(gate => describeGate(gate, { taskTitles })).join(' ')
 }
@@ -79,8 +94,17 @@ function summaryOf({ planTitle, gates, taskTitles }) {
 function answerList(answers) {
   if (!Array.isArray(answers)) return []
   const seen = new Set()
-  return answers.filter(answer => answer && typeof answer.gateId === 'string' && !seen.has(answer.gateId) && seen.add(answer.gateId) &&
-    ((answer.kind === 'choice' && typeof answer.choice === 'string') || (answer.kind === 'text' && typeof answer.text === 'string'))).slice(0, 8)
+  const out = []
+  for (const answer of answers) {
+    if (out.length >= 8) break
+    if (!answer || typeof answer !== 'object' || typeof answer.gateId !== 'string' || !answer.gateId || seen.has(answer.gateId)) continue
+    const valid = (answer.kind === 'choice' && typeof answer.choice === 'string' && answer.choice.length > 0)
+      || (answer.kind === 'text' && typeof answer.text === 'string')
+    if (!valid) continue
+    seen.add(answer.gateId)
+    out.push(answer)
+  }
+  return out
 }
 const answerValue = answer => answer.kind === 'choice' ? clean(answer.label || answer.choice, 200) : clean(answer.text, 500)
 const questionOf = answer => typeof answer.question === 'string' && answer.question ? clean(answer.question, 200) : 'Question'
@@ -90,38 +114,40 @@ function answerLines(answers) {
   return [
     '  <answers>',
     ...answers.map(answer => answer.kind === 'choice'
-      ? `    <answer gate="${escapeAttr(answer.gateId)}" kind="choice" option="${escapeAttr(answer.choice)}" question="${escapeAttr(questionOf(answer))}">${escapeXml(answerValue(answer))}</answer>`
-      : `    <answer gate="${escapeAttr(answer.gateId)}" kind="text" question="${escapeAttr(questionOf(answer))}">${cdata(answerValue(answer))}</answer>`),
+      ? `    <answer gate="${escapeAttr(cleanInline(answer.gateId, 128))}" kind="choice" option="${escapeAttr(cleanInline(answer.choice, 128))}" question="${escapeAttr(questionOf(answer))}">${escapeXml(answerValue(answer))}</answer>`
+      : `    <answer gate="${escapeAttr(cleanInline(answer.gateId, 128))}" kind="text" question="${escapeAttr(questionOf(answer))}">${cdata(answerValue(answer))}</answer>`),
     '  </answers>',
   ]
 }
 
 // Plain lines naming each answer, for a message that is not the XML block.
 function answerSentences(answers) {
-  return answers.map(answer => `- "${questionOf(answer)}": ${answer.kind === 'choice' ? `"${answerValue(answer)}" (option ${answer.choice})` : answerValue(answer)}`)
+  return answers.map(answer => `- "${questionOf(answer)}": ${answer.kind === 'choice' ? `"${answerValue(answer)}" (option ${cleanInline(answer.choice, 128)})` : answerValue(answer)}`)
 }
 
 /**
  * composeAwaitResume({ graphId, planId, planTitle, task: { taskId, title }, instructions, gates, taskTitles, answers? })
  * gates: the step's visible gates (task graph gates[]); taskTitles: Map taskId -> title.
  */
-export function composeAwaitResume({ graphId, planId, planTitle, task, instructions, gates = [], taskTitles = new Map(), answers = [] }) {
-  const met = gates.filter(gate => gate.status === 'satisfied')
+export function composeAwaitResume({ graphId = '', planId = '', planTitle = '', task = {}, instructions = '', gates = [], taskTitles = new Map(), answers = [] } = {}) {
+  const safeTask = task && typeof task === 'object' ? task : {}
+  const taskId = cleanInline(safeTask.taskId, 128)
+  const met = (Array.isArray(gates) ? gates : []).filter(gate => gate && typeof gate === 'object' && gate.status === 'satisfied')
   const given = answerList(answers)
   const lines = [
     '<egdesk-await-resume>',
-    `  <await_id>${escapeXml(`${graphId}/${task.taskId}`)}</await_id>`,
+    `  <await_id>${escapeXml(`${cleanInline(graphId, 128)}/${taskId}`)}</await_id>`,
     '  <status>satisfied</status>',
-    `  <target>${escapeXml(`agent-task:${task.taskId}`)}</target>`,
-    `  <summary>${escapeXml(summaryOf({ planTitle, gates, taskTitles }))}</summary>`,
+    `  <target>${escapeXml(`agent-task:${taskId}`)}</target>`,
+    `  <summary>${escapeXml(summaryOf({ planTitle, gates: met, taskTitles }))}</summary>`,
     '  <evidence>',
-    ...(met.length ? met.map(gate => `    <condition kind="${escapeAttr(gate.kind)}" gate="${escapeAttr(gate.gateId)}"${gate.satisfiedBy ? ` by="${escapeAttr(gate.satisfiedBy)}"` : ''}>${escapeXml(describeGate(gate, { taskTitles }))}</condition>`)
+    ...(met.length ? met.map(gate => `    <condition kind="${escapeAttr(cleanInline(gate.kind, 64))}" gate="${escapeAttr(cleanInline(gate.gateId, 128))}"${typeof gate.satisfiedBy === 'string' && gate.satisfiedBy ? ` by="${escapeAttr(cleanInline(gate.satisfiedBy, 64))}"` : ''}>${escapeXml(describeGate(gate, { taskTitles }))}</condition>`)
       : ['    <condition kind="approval">대표님 approved this plan.</condition>']),
     '  </evidence>',
     ...answerLines(given),
-    `  <plan id="${escapeAttr(planId)}">${escapeXml(clean(planTitle, 200))}</plan>`,
-    `  <next_task id="${escapeAttr(task.taskId)}">`,
-    `    <title>${escapeXml(clean(task.title, 200))}</title>`,
+    `  <plan id="${escapeAttr(cleanInline(planId, 128))}">${escapeXml(clean(planTitle, 200))}</plan>`,
+    `  <next_task id="${escapeAttr(taskId)}">`,
+    `    <title>${escapeXml(clean(safeTask.title, 200))}</title>`,
     `    <instructions>${cdata(clean(instructions, 4000))}</instructions>`,
     '  </next_task>',
     '</egdesk-await-resume>',
@@ -133,10 +159,11 @@ export function composeAwaitResume({ graphId, planId, planTitle, task, instructi
 }
 
 /** composePlanStep({ planTitle, task, instructions, gates, taskTitles, answers? }) for a step in a new conversation. */
-export function composePlanStep({ planTitle, task, instructions, gates = [], taskTitles = new Map(), answers = [] }) {
+export function composePlanStep({ planTitle = '', task = {}, instructions = '', gates = [], taskTitles = new Map(), answers = [] } = {}) {
+  const safeTask = task && typeof task === 'object' ? task : {}
   const given = answerList(answers)
   return [
-    `[EG-Desk approved plan "${clean(planTitle, 200)}" — step "${clean(task.title, 200)}" (${task.taskId})]`,
+    `[EG-Desk approved plan "${clean(planTitle, 200)}" — step "${clean(safeTask.title, 200)}" (${cleanInline(safeTask.taskId, 128)})]`,
     `Conditions met: ${summaryOf({ planTitle, gates, taskTitles })}`,
     ...(given.length ? ['대표님\'s answers (follow them in this step):', ...answerSentences(given)] : []),
     '',
@@ -148,5 +175,5 @@ export function composePlanStep({ planTitle, task, instructions, gates = [], tas
 export function appendAnswers(message, answers = []) {
   const given = answerList(answers)
   if (!given.length) return message
-  return [message, '', '[EG-Desk: 대표님 answered before this task started — follow these answers]', ...answerSentences(given)].join('\n')
+  return [toText(message), '', '[EG-Desk: 대표님 answered before this task started — follow these answers]', ...answerSentences(given)].join('\n')
 }

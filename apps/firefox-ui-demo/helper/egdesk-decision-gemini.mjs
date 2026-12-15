@@ -14,12 +14,19 @@ export const GEMINI_DECISION_MODEL = 'gemini-decision-1'
 
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim().length > 0
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MAX_RETRY_AFTER_SEC = 30 * 86_400
 
 function partToBlocks(part) {
   if (typeof part === 'string') return [{ type: 'text', text: part }]
   if (!record(part)) return []
   if (part.type === 'input_text' || part.type === 'text') return typeof part.text === 'string' ? [{ type: 'text', text: part.text }] : []
-  if (part.type === 'input_json') return [{ type: 'text', text: JSON.stringify(part.data) }]
+  if (part.type === 'input_json') {
+    try {
+      const text = JSON.stringify(part.data)
+      return typeof text === 'string' ? [{ type: 'text', text }] : []
+    } catch { return [] }
+  }
   if (part.type === 'input_image') {
     const url = typeof part.image_url === 'string' ? part.image_url : ''
     const m = /^data:([a-z]+\/[a-z0-9.+-]+);base64,(.+)$/is.exec(url)
@@ -33,6 +40,7 @@ function partToBlocks(part) {
 /** The shared input: OpenAI-style messages become ordered text/image blocks (no roles in Decisions; non-user roles are labelled). */
 export function geminiInput(input) {
   if (typeof input === 'string') return input
+  if (!Array.isArray(input)) return ''
   const blocks = []
   const push = list => { for (const b of list) blocks.push(b) }
   for (const item of input) {
@@ -51,6 +59,7 @@ export function geminiInput(input) {
 
 function instructionText(instructions) {
   if (typeof instructions === 'string') return instructions
+  if (!Array.isArray(instructions)) return ''
   return instructions.map(p => (typeof p?.text === 'string' ? p.text : '')).join('')
 }
 
@@ -59,17 +68,20 @@ function instructionText(instructions) {
  * body: the Gemini request fields without `model`. plan: how to read answers back (id per question name; value per choice id).
  * Choice option values are strings or booleans; ids are the string form (a clashing id gets a suffix) and are mapped back.
  */
-export function geminiRequest({ input, questions }) {
-  const out = {}, plan = new Map(), usedKeys = new Set()
-  questions.forEach((q, index) => {
-    let key = /^[A-Za-z0-9_-]{1,64}$/.test(q.name) ? q.name : `q${index + 1}`
+export function geminiRequest({ input, questions } = {}) {
+  const out = Object.create(null), plan = new Map(), usedKeys = new Set()
+  const list = Array.isArray(questions) ? questions : []
+  list.forEach((q, index) => {
+    if (!record(q) || typeof q.name !== 'string') return
+    let key = /^[A-Za-z0-9_-]{1,64}$/.test(q.name) && !PROTO_KEYS.has(q.name) ? q.name : `q${index + 1}`
     while (usedKeys.has(key)) key = `${key}_${index + 1}`
     usedKeys.add(key)
     const instructions = instructionText(q.instructions)
     if (q.type === 'predicate') { out[key] = { type: 'noul', instructions }; plan.set(q.name, { key, type: 'predicate' }); return }
     if (q.type === 'choice') {
-      const criteria = {}, valueOf = new Map()
-      for (const choice of q.choices) {
+      const criteria = Object.create(null), valueOf = new Map()
+      for (const choice of Array.isArray(q.choices) ? q.choices : []) {
+        if (!record(choice) || !(typeof choice.value === 'string' || typeof choice.value === 'boolean')) continue
         let id = String(choice.value)
         while (Object.hasOwn(criteria, id)) id += '_'
         criteria[id] = isText(choice.description) ? choice.description : ''
@@ -77,8 +89,9 @@ export function geminiRequest({ input, questions }) {
       }
       out[key] = { type: 'choice', instructions, criteria }; plan.set(q.name, { key, type: 'choice', valueOf }); return
     }
-    const criteria = q.levels.map(level => (isText(level.description) ? `${level.label}: ${level.description}` : level.label))
-    out[key] = { type: 'score', instructions, criteria }; plan.set(q.name, { key, type: 'score', labels: q.levels.map(l => l.label) })
+    const levels = Array.isArray(q.levels) ? q.levels.filter(record) : []
+    const criteria = levels.map(level => (isText(level.description) ? `${level.label}: ${level.description}` : level.label))
+    out[key] = { type: 'score', instructions, criteria }; plan.set(q.name, { key, type: 'score', labels: levels.map(l => l.label) })
   })
   return { body: { input: geminiInput(input), questions: out }, plan }
 }
@@ -94,9 +107,12 @@ function rows(map, convert) {
  * A blocked prompt (prompt_feedback.block_reason) has no answers: the caller turns it into a closed failure.
  */
 export function geminiToCommon(parsed, questions, plan) {
-  const raw = record(parsed?.answers) ? parsed.answers : {}
-  const answers = questions.flatMap(q => {
-    const spec = plan.get(q.name), a = raw[spec.key]
+  const raw = record(parsed?.answers) ? parsed.answers : Object.create(null)
+  const list = Array.isArray(questions) ? questions : []
+  const answers = list.flatMap(q => {
+    const spec = plan?.get?.(q?.name)
+    if (!spec || !Object.hasOwn(raw, spec.key)) return []
+    const a = raw[spec.key]
     if (!record(a)) return [] // absent: the client reads it as missing (unknown)
     if (spec.type === 'predicate') return a.type === 'noul' ? { name: q.name, type: 'predicate', probability: a.noul } : { name: q.name, type: a.type }
     if (spec.type === 'choice') {
@@ -106,7 +122,10 @@ export function geminiToCommon(parsed, questions, plan) {
     }
     if (a.type !== 'score') return { name: q.name, type: a.type }
     return { name: q.name, type: 'score', score: a.score, confidence: a.confidence,
-      probabilities: rows(a.probabilities, id => ({ value: Number(id), label: spec.labels[Number(id)] })) }
+      probabilities: rows(a.probabilities, id => {
+        const idx = /^\d+$/.test(id) ? Number(id) : Number.NaN
+        return { value: idx, label: Number.isSafeInteger(idx) && idx < spec.labels.length ? spec.labels[idx] : undefined }
+      }) }
   })
   const u = record(parsed?.usage) ? parsed.usage : {}
   return { model: GEMINI_DECISION_MODEL, answers,
@@ -128,15 +147,18 @@ export function geminiBlockReason(parsed) {
  */
 export function classifyGeminiFailure(status, body) {
   const err = record(body?.error) ? body.error : {}
-  const apiCode = typeof err.status === 'string' ? err.status.toLowerCase() : null
+  const apiCode = typeof err.status === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(err.status) ? err.status.toLowerCase() : null
   let detailText = ''
   try { detailText = JSON.stringify(err.details ?? '') } catch {}
-  if (status === 401 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(detailText + String(err.message ?? '')))) return { code: 'invalid_key', retryable: false, apiCode }
+  const errMessage = typeof err.message === 'string' ? err.message : ''
+  if (status === 401 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(detailText + errMessage))) return { code: 'invalid_key', retryable: false, apiCode }
   if (status === 429) {
     if (/PerDay|spend/i.test(detailText)) {
       // google.rpc.RetryInfo (details[].retryDelay, e.g. "3600s"): when the day's limit clears, if the response said so.
-      const delay = Array.isArray(err.details) ? err.details.map(d => /^(\d+(?:\.\d+)?)s$/.exec(String(d?.retryDelay ?? ''))).find(Boolean) : null
-      return { code: 'spend_limit_reached', retryable: false, apiCode, ...(delay && Number(delay[1]) > 0 ? { retryAfterMs: Math.round(Number(delay[1]) * 1000) } : {}) }
+      const delay = Array.isArray(err.details) ? err.details.map(d => (typeof d?.retryDelay === 'string' ? /^(\d+(?:\.\d+)?)s$/.exec(d.retryDelay) : null)).find(Boolean) : null
+      const delaySec = delay ? Number(delay[1]) : 0
+      const retryAfterMs = Number.isFinite(delaySec) && delaySec > 0 && delaySec <= MAX_RETRY_AFTER_SEC ? Math.round(delaySec * 1000) : 0
+      return { code: 'spend_limit_reached', retryable: false, apiCode, ...(retryAfterMs > 0 ? { retryAfterMs } : {}) }
     }
     return { code: 'rate_limited', retryable: true, apiCode }
   }
