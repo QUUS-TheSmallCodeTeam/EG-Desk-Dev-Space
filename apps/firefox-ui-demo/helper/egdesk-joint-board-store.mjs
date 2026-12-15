@@ -337,6 +337,7 @@ export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
         ),
       );
     transaction(() => {
+      requireThat(!one('SELECT 1 FROM appruns WHERE actor=? AND request=?', p, req), 409, 'request-conflict');
       const was = one('SELECT signature FROM ops WHERE actor=? AND request=?', p, req);
       if (was) {
         requireThat(was.signature === sig, 409, 'request-conflict');
@@ -542,5 +543,5 @@ export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
     }
     return { epoch: s.epoch, visible };
   }
-  return {presenceAccess,issueAccount,authentic,view,mutate(p,a){if(a?.request)requireThat(!one('SELECT 1 FROM appruns WHERE actor=? AND request=?',p,a.request),409,'request-conflict');const v=mutate(p,a);cancelStale();return v;},stepApp,close(){stopped=true;for(const rec of pending.values())rec.controller.abort();db.close();}};
+  return {presenceAccess,issueAccount,authentic,view,mutate(p,a){const v=mutate(p,a);cancelStale();return v;},stepApp,close(){stopped=true;for(const rec of pending.values())rec.controller.abort();db.close();}};
 }

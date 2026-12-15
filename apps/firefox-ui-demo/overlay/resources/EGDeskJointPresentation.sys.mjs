@@ -118,7 +118,7 @@ function snapshot(raw) {
   const { x, y, zoom, minZoom, maxZoom } = raw.camera || {};
   if (![x, y, zoom, minZoom, maxZoom].every(numeric) || zoom <= 0 || minZoom <= 0 || maxZoom < minZoom) return null;
   const seen = new Set();
-  const cards = raw.cards.filter(c => c.visible === true && c.canRead === true && validRect(c.rect) &&
+  const cards = raw.cards.filter(c => c && typeof c === 'object' && c.visible === true && c.canRead === true && validRect(c.rect) &&
       typeof c.id === 'string' && c.id && typeof c.revision === 'string' && c.revision)
     .flatMap(c => {
       if (seen.has(c.id)) return [];
@@ -132,7 +132,7 @@ function snapshot(raw) {
   const decision = raw.decision?.available === true && modeOK(raw.decision.mode) && typeof raw.decision.revision === 'string' && raw.decision.revision
     ? { mode: raw.decision.mode, revision: raw.decision.revision } : null;
   const folds = (Array.isArray(raw.folds) ? raw.folds : []).filter(f => f && typeof f.id === 'string' && f.id && !seen.has(f.id)).slice(0, 64).map(f => ({ id: f.id, collapsed: f.collapsed === true }));
-  return { revision: raw.revision, viewport: rect(raw.viewport), camera: { x, y, zoom, minZoom, maxZoom }, cards, folds,overall:raw.overall===true,topZ:raw.topZ||0,links:(raw.links||[]).filter(e=>seen.has(e.child)&&seen.has(e.parent)).map(({child,parent,kind})=>({child,parent,kind})),
+  return { revision: raw.revision, viewport: rect(raw.viewport), camera: { x, y, zoom, minZoom, maxZoom }, cards, folds,overall:raw.overall===true,topZ:numeric(raw.topZ)?raw.topZ:0,links:(Array.isArray(raw.links)?raw.links:[]).filter(e=>e&&typeof e==='object'&&seen.has(e.child)&&seen.has(e.parent)).map(({child,parent,kind})=>({child,parent,kind})),
     obstacles: raw.obstacles.filter(validRect).map(rect), decision };
 }
 export function decisionReviewPacket(p) {
@@ -220,7 +220,7 @@ export function createPresentationController(h) {
   function offerRedesign(plan) {
     if (!active || !sync() || active.job || plan?.option !== 'redesign' || !Array.isArray(plan.targets) || !plan.targets.length) return false;
     const a = active, byId = new Map(a.snapshot.cards.map(c => [c.id, c]));
-    if (!plan.targets.every(t => byId.get(t.id) && canMove(byId.get(t.id)) && validRect(t.rect))) return false;
+    if (!plan.targets.every(t => t && typeof t === 'object' && byId.get(t.id) && canMove(byId.get(t.id)) && validRect(t.rect)) || new Set(plan.targets.map(t => t.id)).size !== plan.targets.length) return false;
     a.plans = { ...choices(a), redesign: { option: 'redesign', camera: null, framing: null, targets: plan.targets.map(t => ({ id: t.id, rect: rect(t.rect) })) } };
     a.redesign = { expires: now() + RESULT_TTL_MS };
     if (a.snapshot.decision) a.modelChoice = { previous: a.modelChoice?.previous ?? a.choice, expires: a.redesign.expires };
@@ -233,7 +233,7 @@ export function createPresentationController(h) {
     if (!active || !sync() || active.job || plan?.option !== 'retrieval' || !Array.isArray(plan.collapse) || !plan.collapse.length) return false;
     // Only fold targets (result cards with recorded provenance): never an arrangement card, a Board card or a memo.
     const a = active, byId = new Map((a.snapshot.folds || []).map(c => [c.id, c]));
-    if (!plan.collapse.every(x => byId.get(x.id) && byId.get(x.id).collapsed !== true && x.value === true) || new Set(plan.collapse.map(x => x.id)).size !== plan.collapse.length) return false;
+    if (!plan.collapse.every(x => x && typeof x === 'object' && byId.get(x.id) && byId.get(x.id).collapsed !== true && x.value === true) || new Set(plan.collapse.map(x => x.id)).size !== plan.collapse.length) return false;
     a.plans = { ...choices(a), retrieval: { option: 'retrieval', camera: null, framing: null, targets: [], collapse: plan.collapse.map(x => ({ id: x.id, value: true })) } };
     a.retrieval = { expires: now() + RESULT_TTL_MS };
     if (a.snapshot.decision) a.modelChoice = { previous: a.modelChoice?.previous ?? a.choice, expires: a.retrieval.expires };
@@ -380,6 +380,10 @@ export function createPresentationController(h) {
     if (!sync() || active.job) return false;
     const a = active;
     if (a.modelChoice && checkAtHost) return applyRecommendation(a);
+    if (a.modelChoice && now() >= a.modelChoice.expires) {
+      a.choice = a.modelChoice.previous; a.modelChoice = null;
+      a.message = '검토 시간이 끝났습니다. 수동으로 구성을 고를 수 있습니다.'; emit(); return false;
+    }
     return applyPlan(a);
   }
   async function applyRecommendation(a) {

@@ -171,7 +171,7 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
       } catch (error) {
         if (epoch === token) requested = false;
         clear();
-        await nativeList.removeView(view);
+        try { await nativeList.removeView(view); } catch { /* view may not have been registered */ }
         list = null;
         activeView = null;
         throw error;

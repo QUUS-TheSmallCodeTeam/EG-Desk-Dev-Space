@@ -225,7 +225,9 @@ function readValue(raw, nested) {
   if (text.startsWith('{') || text.startsWith('[')) {
     if (content.length) return { kind: 'unread' }
     if (text.startsWith('[')) { const items = flowList(text); return items ? { kind: 'list', value: items } : { kind: 'unread' } }
-    try { return { kind: 'map', value: JSON.parse(text.replace(/\s+#[^"}]*$/, '')) } } catch { return { kind: 'unread' } }
+    const closeBrace = text.lastIndexOf('}')
+    const jsonText = closeBrace >= 0 && /^\s+#[^"}]*$/.test(text.slice(closeBrace + 1)) ? text.slice(0, closeBrace + 1) : text
+    try { return { kind: 'map', value: JSON.parse(jsonText) } } catch { return { kind: 'unread' } }
   }
   if (/^[&*!%@`]/.test(text)) return { kind: 'unread' } // anchors, aliases, tags and reserved indicators
   // A value continued on indented lines is folded with spaces, as YAML does.

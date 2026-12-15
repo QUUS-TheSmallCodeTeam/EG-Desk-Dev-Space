@@ -135,7 +135,7 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
       return typeof record?.raw === 'string' ? { ...record, key } : null;
     } catch { return null; }
   };
-  const list = () => listKeys(prefix).map(get).filter(Boolean).sort((a, b) => b.savedAt - a.savedAt);
+  const list = () => listKeys(prefix).map(get).filter(Boolean).sort((a, b) => (Number.isFinite(b.savedAt) ? b.savedAt : 0) - (Number.isFinite(a.savedAt) ? a.savedAt : 0));
   const preserve = (raw, reason) => {
     if (typeof raw !== 'string') throw new Error('복구 원본을 읽지 못했습니다.');
     const existing = list().find(record => record.raw === raw);
@@ -287,6 +287,7 @@ export function deskImportBody({ rawDesk = null, agendaStore = null } = {}) {
 export function deskStoreTime(ts) {
   if (!Number.isFinite(ts)) return '시각을 알 수 없음';
   const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return '시각을 알 수 없음';
   const pad = value => String(value).padStart(2, '0');
   return `${date.getMonth() + 1}월 ${date.getDate()}일 ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
@@ -329,7 +330,7 @@ export function deskRetentionText(retention) {
  * since the earlier point below it.
  */
 export function deskGenerationRows(page, { formatTime = deskStoreTime } = {}) {
-  const generations = Array.isArray(page?.generations) ? page.generations : [];
+  const generations = (Array.isArray(page?.generations) ? page.generations : []).filter(isPlainObject);
   const byId = new Map(generations.map(item => [item.generation, item]));
   return generations.map((item, index) => {
     const source = byId.get(item.restoredFrom);
@@ -358,7 +359,7 @@ export function deskStatePreview(state) {
 
 /** Rows for a Board's '버전 기록': version, when, who wrote it, and what a revert came from. */
 export function boardRevisionRows(page, { formatTime = deskStoreTime } = {}) {
-  return (Array.isArray(page?.revisions) ? page.revisions : []).map(item => ({
+  return (Array.isArray(page?.revisions) ? page.revisions : []).filter(isPlainObject).map(item => ({
     revision: item.revision,
     current: item.revision === page?.headRevision,
     label: `버전 ${item.revision}`,
@@ -634,6 +635,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   async function generation(id) {
     if (!ready()) return { unavailable: true };
+    if (!Number.isSafeInteger(id) || id < 1) return { missing: true };
     const response = await call('GET', `/v1/desk/generations/${id}`);
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };
@@ -751,6 +753,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   async function boardRevision(boardId, revision) {
     if (!ready()) return { unavailable: true };
+    if (!Number.isSafeInteger(revision) || revision < 1) return { missing: true };
     const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}/revisions/${revision}`);
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };

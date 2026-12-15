@@ -50,11 +50,12 @@ export function createUI(h) {
     uuid: () => w.crypto.randomUUID(),
     apply,
     unavailable: (c) => {
-      warn = errors[c] || '접근 상태를 확인하세요.';
+      warn = (typeof c === 'string' && Object.hasOwn(errors, c) ? errors[c] : '') || '접근 상태를 확인하세요.';
       if (page) draw();
     },
   });
-  const kindName = (k) => ({ task: '업무 전표', note: '공용 메모', excerpt: '텍스트 발췌' })[k] || '자료';
+  const kindLabels = Object.freeze({ task: '업무 전표', note: '공용 메모', excerpt: '텍스트 발췌' });
+  const kindName = (k) => (typeof k === 'string' && Object.hasOwn(kindLabels, k) ? kindLabels[k] : '자료');
   const key = (b) => localBoardId(view.instance, b.id),
     boards = () => view?.boards || [],
     getB = (k) => boards().find((b) => key(b) === k || b.id === k);
@@ -198,7 +199,7 @@ export function createUI(h) {
     let pruned = false;
     for (const [k, record] of Object.entries(layouts)) {
       const ok = allowedLayouts.get(k);
-      if (!ok) {
+      if (!ok || !record || typeof record !== 'object' || Array.isArray(record)) {
         delete layouts[k];
         pruned = true;
       } else if (ok !== true)
@@ -252,7 +253,8 @@ export function createUI(h) {
   }
   function showError(e) {
     if (closed) return;
-    warn = errors[e?.message] || '작업을 완료하지 못했습니다. 연결과 권한을 다시 확인하세요.';
+    const code = typeof e?.message === 'string' ? e.message : '';
+    warn = (Object.hasOwn(errors, code) ? errors[code] : '') || '작업을 완료하지 못했습니다. 연결과 권한을 다시 확인하세요.';
     if (page) draw();
     else h.notice(warn);
   }

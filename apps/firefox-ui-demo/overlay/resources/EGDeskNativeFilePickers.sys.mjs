@@ -34,13 +34,21 @@ function signalOption(signal) {
     || typeof signal.removeEventListener !== 'function')) fail('TEXT_FILE_INPUT')
   return signal
 }
+const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype)
+const typedArrayBrand = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayProto, 'byteLength').get
+function isRealUint8Array(value) {
+  try { return typedArrayBrand.call(value) === 'Uint8Array' } catch { return false }
+}
 function selection(value) {
   // Copy only primitive values immediately. The picker/nsIFile can be mutable;
   // no later callback may substitute another target or its displayed filename.
   const path = value?.path, filename = value?.filename
+  const segments = typeof path === 'string' ? path.split(/[/\\]/) : []
   if (typeof path !== 'string' || !path || /[\u0000-\u001f\u007f]/.test(path) || !wellFormed(path)
       || !(/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\)/.test(path)) || !basename(filename)
-      || path.split(/[/\\]/).at(-1) !== filename) fail('TEXT_FILE_SELECTION_INVALID')
+      || segments.some(seg => seg === '.' || seg === '..')
+      || segments.at(-1) !== filename) fail('TEXT_FILE_SELECTION_INVALID')
   return Object.freeze({ path, filename })
 }
 
@@ -144,10 +152,12 @@ export function createEGDeskTextFilePickers({ pickOpenFile, pickSaveFile, stat, 
       if (info.size > maxBytes) fail('TEXT_FILE_TOO_LARGE')
       const raw = await interruptible(() => readBytes(chosen.path, Object.freeze({ maxBytes: maxBytes + 1, signal })), signal)
       if (raw === ABORTED || signal?.aborted) return CANCELLED
-      if (!ArrayBuffer.isView(raw) || Object.prototype.toString.call(raw) !== '[object Uint8Array]') fail('TEXT_FILE_READ_FAILED')
-      if (raw.byteLength > maxBytes) fail('TEXT_FILE_TOO_LARGE')
+      if (!isRealUint8Array(raw)) fail('TEXT_FILE_READ_FAILED')
+      const rawLength = typedArrayByteLength.call(raw)
+      if (rawLength > maxBytes) fail('TEXT_FILE_TOO_LARGE')
       // Snapshot the returned view; do not decode unrelated bytes in its buffer.
-      const bytes = new Uint8Array(raw)
+      const bytes = new Uint8Array(rawLength)
+      Uint8Array.prototype.set.call(bytes, raw)
       let text
       try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
       catch { fail('TEXT_FILE_UTF8') }

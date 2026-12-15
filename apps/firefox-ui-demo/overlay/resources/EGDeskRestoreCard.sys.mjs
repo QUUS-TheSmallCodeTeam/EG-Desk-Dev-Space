@@ -78,7 +78,9 @@ export function readableAddress(uri, { max = RESTORE_CARD_TITLE_MAX } = {}) {
   }
   const web = scheme === 'http' || scheme === 'https';
   const head = web ? host : `${scheme}://${host}`;
-  const trimmed = pathPart === '/' ? '' : pathPart.replace(/\/+$/, '');
+  let trimEnd = pathPart.length;
+  while (trimEnd > 0 && pathPart.charCodeAt(trimEnd - 1) === 47) trimEnd--;
+  const trimmed = pathPart === '/' ? '' : pathPart.slice(0, trimEnd);
   // The scheme stays in the full form when it is not https, so "not secure" is never dropped from what can be read.
   return { short: cut(`${head}${trimmed}`, max), full: `${scheme === 'https' ? '' : `${scheme}://`}${host}${pathPart}${rest}` };
 }
