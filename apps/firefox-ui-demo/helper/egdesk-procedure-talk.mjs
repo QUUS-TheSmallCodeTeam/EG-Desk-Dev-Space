@@ -68,18 +68,22 @@ export const PROCEDURE_TALK_JUDGMENTS = 20
 const stepValue = n => `step_${n}`
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const revisionOf = p => (Number.isInteger(p?.revision) && p.revision >= 1 ? p.revision : 1)
-const PENDING_TEXT = Object.freeze({ remove: 'remove', confirm_off: 'stop asking before' })
-const CHANGE_TEXT = Object.freeze({ removed: 'a step was removed', confirm_on: 'asking before a step was switched on', confirm_off: 'asking before a step was switched off' })
+const PENDING_TEXT = Object.freeze(Object.assign(Object.create(null), { remove: 'remove', confirm_off: 'stop asking before' }))
+const CHANGE_TEXT = Object.freeze(Object.assign(Object.create(null), { removed: 'a step was removed', confirm_on: 'asking before a step was switched on', confirm_off: 'asking before a step was switched off' }))
 
 /** The input: closed facts of the procedure and the person's message. Never a label, a name or a value. */
 export function procedureTalkInput({ message, procedure, lastStepIndex = null, undoable = null, pending = null } = {}) {
-  const lines = procedure.steps.map((step, i) => `${i + 1}. ${step.op}${step.confirm ? ` [the person is asked before this step: ${step.confirm}]` : ''}${step.person === true ? ' [done by the person]' : ''}`)
+  const steps = Array.isArray(procedure?.steps) ? procedure.steps : []
+  const lines = steps.map((step, i) => `${i + 1}. ${step.op}${step.confirm ? ` [the person is asked before this step: ${step.confirm}]` : ''}${step.person === true ? ' [done by the person]' : ''}`)
+  const undoLabel = typeof undoable === 'string' && Object.hasOwn(CHANGE_TEXT, undoable) ? CHANGE_TEXT[undoable] : 'a change'
+  const pendingLabel = record(pending) && typeof pending.kind === 'string' && Object.hasOwn(PENDING_TEXT, pending.kind) && Number.isInteger(pending.index) && pending.index >= 0
+    ? `A question is waiting for the person's yes or no: ${PENDING_TEXT[pending.kind]} step ${pending.index + 1}?` : null
   const facts = [
-    Number.isInteger(lastStepIndex) && lastStepIndex >= 0 && lastStepIndex < procedure.steps.length ? `The last run in this conversation reached step ${lastStepIndex + 1}.` : null,
-    undoable ? `A change made in this conversation can still be taken back: ${CHANGE_TEXT[undoable] ?? 'a change'}.` : null,
-    pending ? `A question is waiting for the person's yes or no: ${PENDING_TEXT[pending.kind]} step ${pending.index + 1}?` : null,
+    Number.isInteger(lastStepIndex) && lastStepIndex >= 0 && lastStepIndex < steps.length ? `The last run in this conversation reached step ${lastStepIndex + 1}.` : null,
+    undoable ? `A change made in this conversation can still be taken back: ${undoLabel}.` : null,
+    pendingLabel,
   ].filter(Boolean)
-  return `Procedure (${procedure.steps.length} steps):\n${lines.join('\n')}${facts.length ? `\n${facts.join('\n')}` : ''}\n\nMessage:\n${String(message).trim()}`
+  return `Procedure (${steps.length} steps):\n${lines.join('\n')}${facts.length ? `\n${facts.join('\n')}` : ''}\n\nMessage:\n${String(message).trim()}`
 }
 
 /**
@@ -91,7 +95,7 @@ export function procedureTalkInput({ message, procedure, lastStepIndex = null, u
 export async function askProcedureEdit({ message, procedure, lastStepIndex = null, undoable = null, pending = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
   if (!client) return { status: 'fallback', reason: 'not_configured' }
   const text = typeof message === 'string' ? message.trim() : ''
-  if (!text || text.length > 4000 || !record(procedure) || !Array.isArray(procedure.steps) || !procedure.steps.length) return { status: 'none', reason: 'invalid_input' }
+  if (!text || text.length > 4000 || !record(procedure) || !Array.isArray(procedure.steps) || !procedure.steps.length || procedure.steps.length > 254 || !procedure.steps.every(s => record(s) && typeof s.id === 'string' && s.id && typeof s.op === 'string')) return { status: 'none', reason: 'invalid_input' }
   const thresholds = decisionThresholds(overrides)
   const kinds = [EDIT_REMOVE, EDIT_ASK, EDIT_STOP_ASKING, ...(undoable ? [EDIT_UNDO] : []), ...(pending ? [EDIT_YES, EDIT_NO] : []), EDIT_NONE]
   const questions = [
@@ -120,7 +124,8 @@ export async function askProcedureEdit({ message, procedure, lastStepIndex = nul
  * Facts only: a step that carries `confirm` is never removed and never loses its confirmation without the person being asked once.
  */
 export function planProcedureEdit(procedure, { kind, stepId } = {}) {
-  const step = procedure?.steps?.find(item => item.id === stepId)
+  if (!Array.isArray(procedure?.steps)) return { action: 'none' }
+  const step = procedure.steps.find(item => record(item) && item.id === stepId)
   if (!step) return { action: 'none' }
   if (kind === EDIT_REMOVE) {
     if (procedure.steps.length < 2) return { action: 'none' }
@@ -150,6 +155,7 @@ const receiptText = (change, name, revision, n) => change === 'removed' ? TALK_C
 export function createProcedureTalk({ enabled = () => false, procedures, client, store = null, thresholds, log, now = Date.now, newId = () => randomBytes(8).toString('hex') } = {}) {
   const byThread = new Map() // clientThreadId -> { procedureId, lastStepIndex, undo: { procedureId, before, updatedAt, change, turns } | null, pending: { id, procedureId, kind, stepId, index, confirm, turns } | null }
   const seen = new Map()
+  const inFlight = new Map()
   const keepSeen = (key, out) => { seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value); return out }
   const judged = [] // the last PROCEDURE_TALK_JUDGMENTS judgments (see judgments())
   const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null), word = v => (typeof v === 'string' ? v : null)
@@ -164,15 +170,20 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
     const noted = state.pending?.procedureId ?? state.procedureId
     if (noted) { const p = await service.get(noted); if (record(p)) return p }
     let newest = null
-    for (const row of await service.list()) {
+    const list = await service.list()
+    if (!Array.isArray(list)) return null
+    for (const row of list) {
+      if (!record(row) || typeof row.id !== 'string') continue
       const p = await service.get(row.id)
       if (record(p) && p.source?.clientThreadId === clientThreadId && (!newest || p.updatedAt > newest.updatedAt)) newest = p
     }
     return newest
   }
   async function write(state, procedure, edited, change, index, turn) {
+    const service = svc()
+    if (!service) return { status: 'none' }
     const revision = revisionOf(procedure) + 1
-    const saved = await svc().update(procedure.id, { ...edited, revision })
+    const saved = await service.update(procedure.id, { ...edited, revision })
     if (saved?.ok !== true || !record(saved.procedure)) return { status: 'none' }
     state.procedureId = procedure.id
     state.undo = change === 'undone' ? null : { procedureId: procedure.id, before: procedure, updatedAt: saved.procedure.updatedAt, change, turns: PROCEDURE_TALK_TURNS + 1 }
@@ -185,10 +196,12 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
     return edited.error ? { status: 'none' } : write(state, procedure, edited.procedure, plan.change, index, turn)
   }
   // The person said yes to the waiting question: the step must still be the same one (same id, same place, still confirmed).
-  async function applyPending(state, turn) {
-    const pending = state.pending; state.pending = null
-    const procedure = pending ? await svc()?.get(pending.procedureId) : null
-    const index = record(procedure) ? procedure.steps.findIndex(step => step.id === pending.stepId) : -1
+  async function applyPending(state, turn, expectedPendingId = null) {
+    const pending = state.pending
+    if (!pending || (expectedPendingId !== null && pending.id !== expectedPendingId)) return { status: 'none' }
+    state.pending = null
+    const procedure = await svc()?.get(pending.procedureId)
+    const index = record(procedure) && Array.isArray(procedure.steps) ? procedure.steps.findIndex(step => record(step) && step.id === pending.stepId) : -1
     if (index < 0 || !procedure.steps[index].confirm || (pending.kind === 'remove' && procedure.steps.length < 2)) return { status: 'none' }
     return apply(state, procedure, pending.kind === 'remove' ? { change: 'removed', args: { removeSteps: [pending.stepId] } } : { change: 'confirm_off', args: { setConfirm: { [pending.stepId]: null } } }, index, turn)
   }
@@ -205,48 +218,57 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       const state = slot(clientThreadId)
       if (state.procedureId !== procedureId) state.lastStepIndex = null
       state.procedureId = procedureId
-      if (Number.isInteger(lastStepIndex)) state.lastStepIndex = lastStepIndex
+      if (Number.isInteger(lastStepIndex) && lastStepIndex >= 0) state.lastStepIndex = lastStepIndex
     },
     async intent(body) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const turn = body?.turn, clientThreadId = body?.clientThreadId
       if (!validTurn(turn) || typeof clientThreadId !== 'string' || !clientThreadId || typeof body?.message !== 'string') return { status: 'none', reason: 'invalid_input' }
       const key = `${turn.conversationId}/${turn.runId}`
+      if (inFlight.has(key)) return inFlight.get(key)
       if (seen.has(key)) { const old = seen.get(key); return old.status === 'ask' && ![...byThread.values()].some(item => item.pending?.id === old.pendingId) ? { status: 'none' } : old }
       // A turn that already left a receipt (before a reload or a bridge restart) is never judged twice.
       const kept = (() => { try { return target()?.listProcedureTalk?.(turn.conversationId)?.find(row => row.runId === turn.runId) ?? null } catch { return null } })()
       if (kept) return { status: 'changed', receiptText: kept.text }
-      const settle = out => keepSeen(key, out)
-      const state = slot(clientThreadId)
-      // One finished turn passes: the take-back and the waiting question live for 3 turns after the turn that made them.
-      if (state.undo && (state.undo.turns -= 1) <= 0) state.undo = null
-      if (state.pending && (state.pending.turns -= 1) <= 0) state.pending = null
-      const procedure = await procedureOf(clientThreadId, state)
-      if (!procedure) return settle({ status: 'none' }) // no procedure belongs to this conversation: nothing is asked of any model
-      const current = state.undo && state.undo.procedureId === procedure.id && procedure.updatedAt === state.undo.updatedAt ? state.undo : (state.undo = null)
-      const pending = state.pending && state.pending.procedureId === procedure.id ? state.pending : (state.pending = null)
-      const asked = await askProcedureEdit({ message: body.message, procedure, lastStepIndex: state.lastStepIndex, undoable: current?.change ?? null, pending, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
-      let entry = null
-      if (asked.receipt) {
-        const r = asked.receipt
-        entry = { at: now(), value: word(r.value), confidence: num(r.confidence), state: word(r.state), step: word(r.step), stepConfidence: num(r.stepConfidence), stepState: word(r.stepState), status: asked.status, result: null }
-        judged.push(entry); if (judged.length > PROCEDURE_TALK_JUDGMENTS) judged.shift()
-        if (typeof log === 'function') { try { log(r) } catch { /* log only */ } }
-      }
-      const done = out => { if (entry) entry.result = out?.status ?? null; return settle(out) }
-      if (asked.status === 'undo') {
-        return done(await write(state, procedure, current.before, 'undone', 0, turn))
-      }
-      if (asked.status === 'yes') return done(await applyPending(state, turn))
-      if (asked.status === 'no') { state.pending = null; return done({ status: 'none' }) }
-      if (asked.status !== 'edit') return done({ status: 'none' })
-      const plan = planProcedureEdit(procedure, asked)
-      if (plan.action === 'apply') { state.pending = null; return done(await apply(state, procedure, plan, asked.index, turn)) }
-      if (plan.action !== 'ask') return done({ status: 'none' })
-      state.procedureId = procedure.id
-      state.pending = { id: newId(), procedureId: procedure.id, kind: plan.pendingKind, stepId: asked.stepId, index: asked.index, confirm: plan.confirm, turns: PROCEDURE_TALK_TURNS + 1, clientThreadId }
-      return done({ status: 'ask', pendingId: state.pending.id, yes: TALK_COPY.askYes, no: TALK_COPY.askNo,
-        text: plan.pendingKind === 'remove' ? TALK_COPY.askRemove(procedure.name, asked.index + 1, plan.confirm) : TALK_COPY.askConfirmOff(procedure.name, asked.index + 1, plan.confirm) })
+      const run = (async () => {
+        const settle = out => keepSeen(key, out)
+        const state = slot(clientThreadId)
+        // One finished turn passes: the take-back and the waiting question live for 3 turns after the turn that made them.
+        if (state.undo && (state.undo.turns -= 1) <= 0) state.undo = null
+        if (state.pending && (state.pending.turns -= 1) <= 0) state.pending = null
+        const procedure = await procedureOf(clientThreadId, state)
+        if (!procedure) return settle({ status: 'none' }) // no procedure belongs to this conversation: nothing is asked of any model
+        const current = state.undo && state.undo.procedureId === procedure.id && procedure.updatedAt === state.undo.updatedAt ? state.undo : (state.undo = null)
+        const pending = state.pending && state.pending.procedureId === procedure.id ? state.pending : (state.pending = null)
+        const asked = await askProcedureEdit({ message: body.message, procedure, lastStepIndex: state.lastStepIndex, undoable: current?.change ?? null, pending, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+        let entry = null
+        if (asked.receipt) {
+          const r = asked.receipt
+          entry = { at: now(), value: word(r.value), confidence: num(r.confidence), state: word(r.state), step: word(r.step), stepConfidence: num(r.stepConfidence), stepState: word(r.stepState), status: asked.status, result: null }
+          judged.push(entry); if (judged.length > PROCEDURE_TALK_JUDGMENTS) judged.shift()
+          if (typeof log === 'function') { try { log(r) } catch { /* log only */ } }
+        }
+        const done = out => { if (entry) entry.result = out?.status ?? null; return settle(out) }
+        if (!enabled()) return done({ status: 'none', reason: 'off' })
+        if (asked.status === 'undo') {
+          if (!current || state.undo !== current) return done({ status: 'none' })
+          const live = await svc()?.get(procedure.id)
+          if (!record(live) || live.updatedAt !== current.updatedAt) { state.undo = null; return done({ status: 'none' }) }
+          return done(await write(state, live, current.before, 'undone', 0, turn))
+        }
+        if (asked.status === 'yes') return done(pending ? await applyPending(state, turn, pending.id) : { status: 'none' })
+        if (asked.status === 'no') { if (pending && state.pending?.id === pending.id) state.pending = null; return done({ status: 'none' }) }
+        if (asked.status !== 'edit') return done({ status: 'none' })
+        const plan = planProcedureEdit(procedure, asked)
+        if (plan.action === 'apply') { state.pending = null; return done(await apply(state, procedure, plan, asked.index, turn)) }
+        if (plan.action !== 'ask') return done({ status: 'none' })
+        state.procedureId = procedure.id
+        state.pending = { id: newId(), procedureId: procedure.id, kind: plan.pendingKind, stepId: asked.stepId, index: asked.index, confirm: plan.confirm, turns: PROCEDURE_TALK_TURNS + 1, clientThreadId }
+        return done({ status: 'ask', pendingId: state.pending.id, yes: TALK_COPY.askYes, no: TALK_COPY.askNo,
+          text: plan.pendingKind === 'remove' ? TALK_COPY.askRemove(procedure.name, asked.index + 1, plan.confirm) : TALK_COPY.askConfirmOff(procedure.name, asked.index + 1, plan.confirm) })
+      })()
+      inFlight.set(key, run)
+      try { return await run } finally { inFlight.delete(key) }
     },
     async answer(body) {
       if (!enabled()) return { status: 'none', reason: 'off' }
@@ -254,7 +276,7 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       const state = [...byThread.values()].find(item => item.pending?.id === body.pendingId)
       if (!state) return { status: 'none' }
       if (body.answer === 'no') { state.pending = null; return { status: 'none' } }
-      const out = await applyPending(state, body.turn)
+      const out = await applyPending(state, body.turn, body.pendingId)
       // the button's receipt replaces what the turn's repeat (a redraw) would answer
       keepSeen(`${body.turn.conversationId}/${body.turn.runId}`, out.status === 'changed' ? out : { status: 'none' })
       return out

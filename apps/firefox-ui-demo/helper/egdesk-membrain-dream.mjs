@@ -30,7 +30,8 @@ export function createDream({
   waitMs = DREAM_COMPACTION_WAIT_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
-}) {
+} = {}) {
+  const safeWaitMs = Number.isFinite(waitMs) && waitMs >= 0 && waitMs <= 2_147_483_647 ? waitMs : DREAM_COMPACTION_WAIT_MS
   const factSplitOn = () => {
     try {
       return (typeof factSplit === 'function' ? factSplit() : factSplit) === true
@@ -62,7 +63,7 @@ export function createDream({
   async function process(cid, batch, earlier, previous) {
     const freshIds = batch.map((t) => t.id),
       profile = batch[0].profile ?? null,
-      turns = [...earlier.filter((t) => t.profile === batch[0].profile), ...batch].map(
+      turns = [...earlier.filter((t) => (t.profile ?? null) === profile), ...batch].map(
         ({ id, text, answer, answerId, at }) => ({ id, text, answer, answerId, at }),
       )
     let verdict = null
@@ -133,7 +134,15 @@ export function createDream({
           continue
         }
       }
-      const pending = pendingQuestions?.(cid, profile)
+      let pending = null
+      if (typeof pendingQuestions === 'function') {
+        try {
+          const rawPending = pendingQuestions(cid, profile)
+          if (Array.isArray(rawPending)) pending = rawPending.filter((q) => q && typeof q === 'object')
+        } catch {
+          pending = null
+        }
+      }
       const prompt =
         rules +
         (pendingQuestions ? '\nFor kind "question", question.reason MUST be one short, directly askable question in the person\'s language ending with "?" asking the person for a missing detail they can supply; never write a declarative status description (such as "not confirmed" or "asking whether ...") or ask the person to verify the assistant\'s own internal state (use kind "hold" instead).' : '') +
@@ -151,6 +160,7 @@ export function createDream({
         const raw = await engine(batch.at(-1).run, prompt)
         if (typeof raw !== 'string' || raw.length > 90000) throw 0
         const result = JSON.parse(raw)
+        if (!result || typeof result !== 'object' || Array.isArray(result)) throw 0
         operations = result.operations
         if (!Array.isArray(operations) || operations.length > 32) throw 0
         reportedScopes = dreamReportedScopes(result.reportedScopes === undefined ? [] : result.reportedScopes, turns, operations)
@@ -170,16 +180,17 @@ export function createDream({
       for (const op of operations) {
         try {
           let proposal = op, resolves
-          if (pendingQuestions && op && Object.hasOwn(op, 'resolvesQuestion')) {
+          if (pendingQuestions && op && typeof op === 'object' && !Array.isArray(op) && Object.hasOwn(op, 'resolvesQuestion')) {
             const { resolvesQuestion, ...rest } = op; proposal = rest
-            if (pending?.some(q => q.id === resolvesQuestion)) resolves = resolvesQuestion
+            if (typeof resolvesQuestion === 'string' && resolvesQuestion && pending?.some(q => q.id === resolvesQuestion)) resolves = resolvesQuestion
           }
           const receipt = db.applyDream({ op: proposal, turns, freshIds, conversationId: cid, profile, allowed, reportedScopes, ...(split ? { factSplit: true } : {}) })
           if (onCommitted && receipt?.changeId) {
             try { onCommitted(cid, profile, db.readGraph(), receipt.changeId, batch.at(-1).run, resolves) } catch { /* indexing cannot undo a committed change */ }
           }
         } catch (error) {
-          audit('rejected', cid, freshIds, /^[a-z_]+$/.test(error?.message) ? error.message : 'invalid_change', profile)
+          const reason = typeof error?.message === 'string' && /^[a-z_]+$/.test(error.message) ? error.message : 'invalid_change'
+          audit('rejected', cid, freshIds, reason, profile)
         }
       }
       if (!operations.length) audit('empty', cid, freshIds, 'no_change', profile)
@@ -187,7 +198,7 @@ export function createDream({
     }
   }
   function enqueue(cid, turn) {
-    if (!cid || !turn.id || !turn.text?.trim()) return
+    if (typeof cid !== 'string' || !cid || !turn || typeof turn !== 'object' || typeof turn.id !== 'string' || !turn.id || typeof turn.text !== 'string' || !turn.text.trim()) return
     let room = rooms.get(cid)
     if (!room) {
       for (const [key, old] of rooms) {
@@ -208,7 +219,7 @@ export function createDream({
       .then(() => process(cid, [turn], earlier, previous))
       .catch(async () => {
         await previous
-        audit('failed', cid, [turn.id], 'job_failed', turn.profile)
+        audit('failed', cid, [turn.id], 'job_failed', turn.profile ?? null)
       })
       .finally(() => {
         room.jobs--
@@ -226,7 +237,7 @@ export function createDream({
           timer = setTimer(() => {
             audit('timeout', cid, [], 'compaction_wait')
             resolve()
-          }, waitMs)
+          }, safeWaitMs)
         }),
       ])
     } finally {
@@ -239,6 +250,7 @@ export function createDream({
     pending,
     beforeCompact: barrier,
     compacted(cid) {
+      if (typeof cid !== 'string' || !cid) return
       compacted.add(cid) // May arrive before the very first completed turn enqueues its job.
       if (compacted.size > 512) compacted.delete(compacted.values().next().value)
     },

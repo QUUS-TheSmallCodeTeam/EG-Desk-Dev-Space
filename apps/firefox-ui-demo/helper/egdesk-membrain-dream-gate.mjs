@@ -18,24 +18,29 @@ const MAX_QUEUE_MS = 8000
 const MAX_INPUT_CHARS = 24_000
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+const MAX_COOLDOWN_MS = 600_000
+
 function createDecisionPacer({ client, now = Date.now, wait = sleep, gapMs = DREAM_GATE_MIN_GAP_MS } = {}) {
+  const minGap = Number.isFinite(gapMs) && gapMs >= 0 ? gapMs : DREAM_GATE_MIN_GAP_MS
   let lastStart = -Infinity,
     cooldown = 0,
     waiting = 0,
     starts = Promise.resolve()
   return async function decide(request) {
-    if (!client) throw new Error('unavailable')
+    if (typeof client?.decide !== 'function') throw new Error('unavailable')
     const arrived = now()
-    if (arrived < cooldown || waiting >= 3) throw new Error('paced_out')
+    if (!Number.isFinite(arrived) || arrived < cooldown || waiting >= 3) throw new Error('paced_out')
     waiting++
     // Serialize starts, NOT responses. If the event loop wakes several timers late, don't send a burst.
     const admission = starts.then(async () => {
-      const current = now(),
-        slot = Math.max(current, lastStart + gapMs)
+      const current = now()
+      if (!Number.isFinite(current)) throw new Error('paced_out')
+      const slot = Math.max(current, lastStart + minGap)
       if (current < cooldown || slot - arrived > MAX_QUEUE_MS) throw new Error('paced_out')
       if (slot > current) await wait(slot - current)
-      if (now() < cooldown || now() - arrived > MAX_QUEUE_MS) throw new Error('paced_out')
-      lastStart = now()
+      const after = now()
+      if (!Number.isFinite(after) || after < cooldown || after - arrived > MAX_QUEUE_MS) throw new Error('paced_out')
+      lastStart = after
     })
     starts = admission.catch(() => {})
     try {
@@ -46,8 +51,11 @@ function createDecisionPacer({ client, now = Date.now, wait = sleep, gapMs = DRE
     try {
       return await client.decide(request)
     } catch (error) {
-      if (error?.status === 429 || error?.code === 'rate_limited')
-        cooldown = Math.max(cooldown, now() + Math.max(60_000, error.retryAfterMs || 0))
+      if (error?.status === 429 || error?.code === 'rate_limited') {
+        const t = now()
+        const retryMs = Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0 ? Math.min(error.retryAfterMs, MAX_COOLDOWN_MS) : 0
+        if (Number.isFinite(t)) cooldown = Math.max(cooldown, t + Math.max(60_000, retryMs))
+      }
       throw error
     }
   }
@@ -57,21 +65,31 @@ function createDecisionPacer({ client, now = Date.now, wait = sleep, gapMs = DRE
  * Pace starts rather than serializing jobs. On saturation/cooldown the writer starts instead. */
 export function createDreamGate({ client, now = Date.now, wait = sleep, gapMs = DREAM_GATE_MIN_GAP_MS } = {}) {
   const decide = createDecisionPacer({ client, now, wait, gapMs })
-  return async ({ turns, ontology }) => {
+  return async ({ turns, ontology } = {}) => {
     const steps = []
     const done = (write, reason) => ({ write, reason, steps })
-    const prior = turns.slice(0, -1).map((t) => t.text),
-      message = turns.at(-1)?.text
-    if (!message) return done(true, 'no_input')
+    const list = Array.isArray(turns) ? turns : []
+    const prior = list
+      .slice(0, -1)
+      .map((t) => t?.text)
+      .filter((v) => typeof v === 'string')
+    const message = typeof list.at(-1)?.text === 'string' ? list.at(-1).text : ''
+    if (!message.trim()) return done(true, 'no_input')
     async function ask(step, entries = false) {
       // No run handles, prompt from the assistant, nested log, or raw document body crosses the Decision boundary.
-      const input = JSON.stringify({
-        currentPersonMessage: message,
-        earlierPersonMessages: prior,
-        ...(entries ? { entries: ontology } : {}),
-      })
+      let input
+      try {
+        input = JSON.stringify({
+          currentPersonMessage: message,
+          earlierPersonMessages: prior,
+          ...(entries ? { entries: ontology } : {}),
+        })
+      } catch {
+        steps.push({ step, answer: 'unavailable', reason: 'restricted_input' })
+        return null
+      }
       // Neither clipped input nor two different masked values may serve as proof of an exact match.
-      if (input.length > MAX_INPUT_CHARS || maskSecrets(input) !== input) {
+      if (typeof input !== 'string' || input.length > MAX_INPUT_CHARS || maskSecrets(input) !== input) {
         steps.push({ step, answer: 'unavailable', reason: 'restricted_input' })
         return null
       }
@@ -88,7 +106,7 @@ export function createDreamGate({ client, now = Date.now, wait = sleep, gapMs = 
           ],
           timeoutMs: 6000,
         })
-        const a = out?.answers?.[name],
+        const a = out?.answers && typeof out.answers === 'object' && Object.hasOwn(out.answers, name) ? out.answers[name] : null,
           p =
             a?.type === 'predicate' && Number.isFinite(a.probability) && a.probability >= 0 && a.probability <= 1
               ? a.probability
@@ -157,15 +175,24 @@ export function createDreamCandidateSelector({
       ? threshold
       : DREAM_CANDIDATE_THRESHOLD
   const cap = Number.isInteger(maxCandidates) && maxCandidates > 0 ? Math.min(maxCandidates, 400) : DREAM_CANDIDATE_MAX
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : 6000
 
   return async ({ turns, candidates, sourceHash = null } = {}) => {
     if (!isAllowed()) {
       return { status: 'unavailable', reason: 'disallowed', selectedIds: [], steps: [], sourceHash }
     }
-    if (egress && (egress.allows?.('run_text') !== true || egress.allows?.('memory_page') !== true)) {
-      return { status: 'unavailable', reason: 'egress_disallowed', selectedIds: [], steps: [], sourceHash }
+    if (egress) {
+      let egressOk = false
+      try {
+        egressOk = egress.allows?.('run_text') === true && egress.allows?.('memory_page') === true
+      } catch {
+        egressOk = false
+      }
+      if (!egressOk) {
+        return { status: 'unavailable', reason: 'egress_disallowed', selectedIds: [], steps: [], sourceHash }
+      }
     }
-    if (!client) {
+    if (typeof client?.decide !== 'function') {
       return { status: 'unavailable', reason: 'not_configured', selectedIds: [], steps: [], sourceHash }
     }
     const list = Array.isArray(turns) ? turns : []
@@ -200,12 +227,17 @@ export function createDreamCandidateSelector({
       ...(typeof c.boundary === 'string' && c.boundary ? { boundary: c.boundary.slice(0, 60) } : {}),
       ...(typeof c.locator === 'string' && c.locator ? { locator: c.locator.slice(0, 60) } : {}),
     }))
-    const input = JSON.stringify({
-      currentPersonMessage: message,
-      earlierPersonMessages: prior,
-      candidates: catalog,
-    })
-    if (input.length > MAX_INPUT_CHARS || maskSecrets(input) !== input) {
+    let input
+    try {
+      input = JSON.stringify({
+        currentPersonMessage: message,
+        earlierPersonMessages: prior,
+        candidates: catalog,
+      })
+    } catch {
+      return { status: 'unavailable', reason: 'restricted_input', selectedIds: [], steps: [], sourceHash }
+    }
+    if (typeof input !== 'string' || input.length > MAX_INPUT_CHARS || maskSecrets(input) !== input) {
       return { status: 'unavailable', reason: 'restricted_input', selectedIds: [], steps: [], sourceHash }
     }
     const questionList = catalog.map((c) => ({
@@ -218,7 +250,7 @@ export function createDreamCandidateSelector({
     }))
     let out
     try {
-      out = await decide({ input, questions: questionList, timeoutMs })
+      out = await decide({ input, questions: questionList, timeoutMs: safeTimeoutMs })
     } catch (e) {
       const code = [
         'decision_mode_off',
@@ -236,17 +268,21 @@ export function createDreamCandidateSelector({
       return { status: 'unavailable', reason: code, selectedIds: [], steps: [], sourceHash }
     }
     const selectedIds = []
+    const seenIds = new Set()
     const steps = []
     for (let i = 0; i < items.length; i++) {
       const name = `dream_cand_${i + 1}`
-      const a = out?.answers?.[name]
+      const a = out?.answers && typeof out.answers === 'object' && Object.hasOwn(out.answers, name) ? out.answers[name] : null
       const p =
         a?.type === 'predicate' && Number.isFinite(a.probability) && a.probability >= 0 && a.probability <= 1
           ? a.probability
           : null
       const answer = p === null || (p > 0.15 && p < minP) ? 'uncertain' : p >= minP ? 'yes' : 'no'
       steps.push({ index: i + 1, answer, probability: p })
-      if (answer === 'yes') selectedIds.push(items[i].id)
+      if (answer === 'yes' && !seenIds.has(items[i].id)) {
+        seenIds.add(items[i].id)
+        selectedIds.push(items[i].id)
+      }
     }
     return {
       status: selectedIds.length ? 'selected' : steps.some((s) => s.answer === 'uncertain') ? 'uncertain' : 'none',

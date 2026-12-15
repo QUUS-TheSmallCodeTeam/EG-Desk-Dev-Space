@@ -43,20 +43,30 @@ const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 
  *   isAgentOwned(sessionId): true only for a session an Agent run started and owns
  *   sendKey(sessionId, key): writes one key to the session (used only for the flag-'on' pager effect)
  */
+const boundInt = (value, fallback, min = 1, max = 1_000_000) => Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback
+
 export function createTerminalStateWatch({ runWatch, flag = () => 'off', decision = null, egressFor = () => null, isAgentOwned = () => false,
   sendKey = null, now = Date.now, limits = {} } = {}) {
   if (!runWatch || typeof runWatch.take !== 'function') throw new TypeError('createTerminalStateWatch requires the run watch it wraps')
-  const max = { ...TERMINAL_STATE_WATCH_LIMITS, ...limits }
+  const rawLimits = limits && typeof limits === 'object' ? limits : {}
+  const max = {
+    tailChars: boundInt(rawLimits.tailChars, TERMINAL_STATE_WATCH_LIMITS.tailChars, 1),
+    maxSessions: boundInt(rawLimits.maxSessions, TERMINAL_STATE_WATCH_LIMITS.maxSessions, 1),
+    judgmentsPerCommand: boundInt(rawLimits.judgmentsPerCommand, TERMINAL_STATE_WATCH_LIMITS.judgmentsPerCommand, 0),
+    trail: boundInt(rawLimits.trail, TERMINAL_STATE_WATCH_LIMITS.trail, 1),
+    deadlineMs: boundInt(rawLimits.deadlineMs, TERMINAL_STATE_WATCH_LIMITS.deadlineMs, 1),
+  }
   const sessions = new Map()
   const trail = []
   const jobs = new Set()
+  let closed = false
 
   const flagNow = () => { try { const value = flag(); return value === 'advisory' || value === 'on' ? value : 'off' } catch { return 'off' } }
   const validId = id => typeof id === 'string' && !!id && id.length <= 160 && !id.includes('\0')
   const session = id => {
     let entry = sessions.get(id)
     if (!entry) {
-      entry = { tail: '', startedAt: now(), lastOutputAt: null, lastInputAt: null, exit: null, judged: null, judgedKey: null, judgments: 0, busy: false, rev: 0 }
+      entry = { tail: '', startedAt: now(), lastOutputAt: null, lastInputAt: null, exit: null, judged: null, judgedKey: null, judgments: 0, busy: false, rev: 0, pendingExit: false, forgotten: false }
       sessions.set(id, entry)
       while (sessions.size > max.maxSessions) sessions.delete(sessions.keys().next().value)
     }
@@ -75,14 +85,15 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
 
   async function check(id, reason) {
     const flagValue = flagNow()
-    if (flagValue === 'off' || !validId(id)) return null
+    if (closed || flagValue === 'off' || !validId(id)) return null
     const entry = sessions.get(id)
-    if (!entry || entry.busy) return null
+    if (!entry || entry.busy || entry.forgotten) return null
     const alive = entry.exit === null
+    const exitCode = entry.exit?.exitCode ?? null
     const at = now()
     const quietMs = Math.max(0, at - (entry.lastOutputAt ?? entry.startedAt))
     const tail = entry.tail
-    const key = `${alive}|${entry.exit?.exitCode ?? ''}|${hashOf(tail)}`
+    const key = `${alive}|${exitCode ?? ''}|${hashOf(tail)}`
     if (entry.judgedKey === key) return entry.judged
     if (alive && entry.judgments >= max.judgmentsPerCommand) return entry.judged
     entry.busy = true
@@ -90,8 +101,9 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     try {
       const mode = judgeMode(flagValue), egress = gateOf(id), agentOwned = owned(id)
       let captured = null
-      const judged = await judgeTerminalState({ tail, alive, exitCode: entry.exit?.exitCode ?? null, quietMs, mode, client: decision?.client ?? null, egress,
+      const judged = await judgeTerminalState({ tail, alive, exitCode, quietMs, mode, client: decision?.client ?? null, egress,
         timeoutMs: max.deadlineMs, calibration: { record: raw => { captured = raw } } })
+      if (closed) return null
       // In advisory the judge acts on the fallback and reports the model's pick as `shadow`; the record says what that pick would do.
       const state = judged.shadow ?? judged.state
       const would = wouldOf(stateResponse(state, { agentOwned }))
@@ -100,16 +112,20 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
       if (settled && would === 'repair') {
         const all = enumerateLogBlocks(tail)
         const picked = await pickRelevantBlocks({ blocks: all, mode, client: decision?.client ?? null, egress, timeoutMs: max.deadlineMs })
+        if (closed) return null
         blocks = { enumerated: all.length, picked: picked.blocks.length, source: picked.source, requests: picked.requests }
       }
       let acted = false
       // The one flag-'on' effect. Re-check everything at the moment of acting: still alive, same tail, no input since, still agent-owned.
       if (flagValue === 'on' && mode === 'on' && judged.source === 'decision' && judged.state === 'stuck_in_pager' && agentOwned && typeof sendKey === 'function') {
         const current = sessions.get(id)
-        if (current === entry && entry.exit === null && entry.rev === rev && owned(id) && flagNow() === 'on') {
+        if (!closed && !entry.forgotten && current === entry && entry.exit === null && entry.rev === rev && owned(id) && flagNow() === 'on') {
           try { await sendKey(id, 'q'); acted = true } catch { acted = false }
         }
       }
+      if (closed) return null
+      // If a live check finished after the process exited or was forgotten, do not record stale live output over the exit.
+      if (alive && (entry.exit !== null || entry.forgotten)) return null
       const result = Object.freeze({ sessionId: id, at, check: reason, state, source: judged.source, would, acted, agentOwned,
         requests: judged.requests + (blocks?.requests ?? 0), ...(judged.fallback ? { fallback: judged.fallback } : {}), ...(blocks ? { blocks: Object.freeze({ enumerated: blocks.enumerated, picked: blocks.picked }) } : {}) })
       entry.judged = result
@@ -126,14 +142,24 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
         } catch { /* recording never changes behaviour */ }
       }
       return result
-    } catch { return null } finally { entry.busy = false; if (entry.exit !== null && sessions.get(id) === entry) sessions.delete(id) }
+    } catch { return null } finally {
+      entry.busy = false
+      if (closed || entry.forgotten) {
+        if (sessions.get(id) === entry) sessions.delete(id)
+      } else if (entry.pendingExit && sessions.get(id) === entry) {
+        entry.pendingExit = false
+        launch(id, 'exit')
+      } else if (entry.exit !== null && sessions.get(id) === entry) {
+        sessions.delete(id)
+      }
+    }
   }
   // A Terminal card is a long-lived shell: a finished command does not end the process. The run watch already parses a finished
   // test/build run; that parsed outcome is the runtime's own fact, so no state question is asked for it.
   async function checkRun(id, run) {
     const flagValue = flagNow()
     const entry = sessions.get(id)
-    if (flagValue === 'off' || !entry || (run?.outcome !== 'failed' && run?.outcome !== 'passed')) return null
+    if (closed || flagValue === 'off' || !entry || entry.forgotten || (run?.outcome !== 'failed' && run?.outcome !== 'passed')) return null
     const state = run.outcome === 'failed' ? 'completed_error' : 'completed_ok'
     const agentOwned = owned(id), would = wouldOf(stateResponse(state, { agentOwned })), at = now()
     entry.judgedKey = `${entry.exit === null}|${entry.exit?.exitCode ?? ''}|${hashOf(entry.tail)}` // this tail is answered; do not ask about it again
@@ -145,6 +171,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
         blocks = { enumerated: all.length, picked: picked.blocks.length, requests: picked.requests }
       }
     } catch { blocks = null }
+    if (closed) return null
     const result = Object.freeze({ sessionId: id, at, check: 'read', state, source: 'runtime', would, acted: false, agentOwned, requests: blocks?.requests ?? 0,
       ...(blocks ? { blocks: Object.freeze({ enumerated: blocks.enumerated, picked: blocks.picked }) } : {}) })
     if (sessions.get(id) === entry) entry.judged = result
@@ -169,7 +196,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     observeInput(id, data) {
       const out = runWatch.observeInput?.(id, data)
       try {
-        if (flagNow() !== 'off' && validId(id) && typeof data === 'string' && data && !data.startsWith('\u001b')) {
+        if (!closed && flagNow() !== 'off' && validId(id) && typeof data === 'string' && data && !data.startsWith('\u001b')) {
           const entry = session(id)
           entry.lastInputAt = now(); entry.rev++
           // Enter starts a new command: its output is a new window. The typed text itself is never kept.
@@ -181,8 +208,10 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     observeOutput(id, chunk) {
       const out = runWatch.observeOutput?.(id, chunk)
       try {
-        if (flagNow() !== 'off' && validId(id)) {
-          const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : typeof chunk === 'string' ? chunk : ''
+        if (!closed && flagNow() !== 'off' && validId(id)) {
+          const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8')
+            : ArrayBuffer.isView(chunk) ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
+            : typeof chunk === 'string' ? chunk : ''
           if (text) {
             const entry = session(id)
             entry.tail = (entry.tail + text).slice(-max.tailChars)
@@ -195,7 +224,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     take(id) {
       const out = runWatch.take(id)
       try {
-        if (flagNow() !== 'off' && sessions.has(id)) {
+        if (!closed && flagNow() !== 'off' && sessions.has(id)) {
           if (out && (out.outcome === 'failed' || out.outcome === 'passed')) track(checkRun(id, out).catch(() => null))
           else launch(id, 'read')
         }
@@ -204,35 +233,43 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     },
     forget(id) {
       const out = runWatch.forget?.(id)
-      try { const entry = sessions.get(id); if (entry && !entry.busy) sessions.delete(id) } catch { /* ignore */ }
+      try {
+        const entry = sessions.get(id)
+        if (entry) {
+          entry.forgotten = true
+          if (!entry.busy) sessions.delete(id)
+        }
+      } catch { /* ignore */ }
       return out
     },
     snapshot: () => runWatch.snapshot(),
-    close() { sessions.clear(); trail.length = 0; return runWatch.close?.() },
+    close() { closed = true; sessions.clear(); trail.length = 0; return runWatch.close?.() },
 
     // ---- additions ----
     /** The registry's confirmed exit ({ sessionId, exitCode }). One last check, then the session is dropped. */
     noteExit(receipt) {
       try {
         const id = receipt?.sessionId
-        if (flagNow() === 'off' || !validId(id) || !sessions.has(id)) return
+        if (closed || flagNow() === 'off' || !validId(id) || !sessions.has(id)) return
         const entry = sessions.get(id)
+        if (entry.forgotten) return
         entry.exit = { exitCode: Number.isInteger(receipt.exitCode) ? receipt.exitCode : null }
         entry.rev++
-        launch(id, 'exit')
+        if (entry.busy) entry.pendingExit = true
+        else launch(id, 'exit')
       } catch { /* ignore */ }
     },
     /** An external heartbeat may ask for a check instead of waiting for the next read. Resolves with the content-free result or null. */
-    beat(id) { return flagNow() === 'off' ? Promise.resolve(null) : launch(id, 'beat') },
+    beat(id) { return closed || flagNow() === 'off' ? Promise.resolve(null) : launch(id, 'beat') },
     /**
      * Read-only, content-free facts about live terminal sessions for other system parts (e.g. a live-session heartbeat):
      * no output text, no typed text, no command. Empty while the flag is off (nothing is tracked then).
      */
     terminalFacts() {
-      if (flagNow() === 'off') return Object.freeze([])
+      if (closed || flagNow() === 'off') return Object.freeze([])
       const at = now()
       // One row shape for every terminal-like source (terminalFactRow in egdesk-terminal-judge.mjs), plus which session it is.
-      return Object.freeze([...sessions].map(([sessionId, entry]) => Object.freeze({ sessionId,
+      return Object.freeze([...sessions].filter(([, entry]) => !entry.forgotten).map(([sessionId, entry]) => Object.freeze({ sessionId,
         ...terminalFactRow({ kind: 'card', running: entry.exit === null, state: entry.judged?.state ?? null, source: entry.judged?.source ?? null, would: entry.judged?.would ?? null,
           runningMs: at - entry.startedAt, quietMs: at - (entry.lastOutputAt ?? entry.startedAt), exitCode: entry.exit?.exitCode ?? null }),
         agentOwned: owned(sessionId), runBound: gateOf(sessionId) !== null })))

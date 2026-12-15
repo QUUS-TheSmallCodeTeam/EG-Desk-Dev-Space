@@ -53,9 +53,19 @@ const FIELDS = Object.freeze({
   turnMemory: value => TURN_MEMORY_MODES.includes(value),
   decisionGeminiTier: value => DECISION_GEMINI_TIERS.includes(value),
 })
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const hasUnsafeKey = (value, depth = 0) => {
+  if (depth > 32) return true
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some(item => hasUnsafeKey(item, depth + 1))
+  for (const key of Object.keys(value)) {
+    if (UNSAFE_KEYS.has(key) || hasUnsafeKey(value[key], depth + 1)) return true
+  }
+  return false
+}
 /** Fields kept in a normalized (frozen) form; others are stored as given. */
 const NORMALIZE = Object.freeze({ contextSuggest: normalizedSuggest })
-const normalized = (name, value) => (NORMALIZE[name] ? NORMALIZE[name](value) : value)
+const normalized = (name, value) => (Object.hasOwn(NORMALIZE, name) ? NORMALIZE[name](value) : value)
 const sameSetting = (a, b) => a === b || (a !== undefined && b !== undefined && JSON.stringify(a) === JSON.stringify(b))
 
 class SettingsContentError extends Error {}
@@ -65,6 +75,7 @@ function parseSettings(text) {
   let data
   try { data = JSON.parse(text) } catch { throw new SettingsContentError('not JSON') }
   if (!isPlainObject(data)) throw new SettingsContentError('not an object')
+  if (hasUnsafeKey(data)) throw new SettingsContentError('unsafe key')
   if (data.version !== BRIDGE_SETTINGS_VERSION) {
     if (Number.isSafeInteger(data.version) && data.version > BRIDGE_SETTINGS_VERSION) return { unsupported: true }
     throw new SettingsContentError('unknown version')
@@ -99,7 +110,11 @@ function readPrivateFile(file) {
       if (count === 0) break
       read += count
     }
-    return { text: buffer.subarray(0, read).toString('utf8') }
+    try {
+      return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, read)) }
+    } catch {
+      throw new SettingsContentError('invalid UTF-8')
+    }
   } finally { closeSync(fd) }
 }
 
@@ -149,7 +164,9 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
       }
     } catch (error) {
       if (error instanceof SettingsContentError) {
-        const aside = `${BRIDGE_SETTINGS_FILE}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
+        const rawStamp = now()
+        const stamp = Number.isSafeInteger(rawStamp) && rawStamp >= 0 ? rawStamp : Date.now()
+        const aside = `${BRIDGE_SETTINGS_FILE}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`
         try {
           renameSync(file, path.join(dir, aside))
           status = 'recovered'; writable = true
@@ -167,11 +184,12 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
 
   function write(next) {
     const body = `${JSON.stringify({ version: BRIDGE_SETTINGS_VERSION, ...next.values, ...next.extra }, null, 2)}\n`
+    const bytes = Buffer.from(body, 'utf8')
+    if (bytes.length > MAX_BRIDGE_SETTINGS_BYTES) throw Object.assign(new Error('too large'), { code: 'SETTINGS_TOO_LARGE' })
     const tmp = path.join(dir, `${BRIDGE_SETTINGS_FILE}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
     let fd = null
     try {
       fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600)
-      const bytes = Buffer.from(body, 'utf8')
       let written = 0
       while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written)
       fsyncSync(fd)
@@ -190,11 +208,11 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
     get status() { return status },
     get writable() { return writable },
     get(name) {
-      if (!Object.hasOwn(FIELDS, name)) throw new TypeError(`Unknown bridge setting: ${name}`)
+      if (typeof name !== 'string' || !Object.hasOwn(FIELDS, name)) throw new TypeError(`Unknown bridge setting: ${String(name)}`)
       return Object.hasOwn(values, name) ? values[name] : null
     },
     set(name, value) {
-      if (!Object.hasOwn(FIELDS, name) || !FIELDS[name](value)) throw new TypeError(`Invalid bridge setting: ${name}`)
+      if (typeof name !== 'string' || !Object.hasOwn(FIELDS, name) || !FIELDS[name](value)) throw new TypeError(`Invalid bridge setting: ${String(name)}`)
       if (!writable) return false
       const clean = normalized(name, value)
       if (sameSetting(values[name], clean)) return true

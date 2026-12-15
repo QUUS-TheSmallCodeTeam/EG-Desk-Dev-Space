@@ -58,6 +58,7 @@ export function createHostControl({
   defer = fn => queueMicrotask(fn),
   activityLimit = 500,
 } = {}) {
+  const safePulseMs = Number.isFinite(pulseMs) && pulseMs > 0 && pulseMs <= 2_147_483_647 ? pulseMs : 500
   let agent = null, agentCode = null, agentTried = false, repeat = null, closed = false
   let stateQueued = false
   const send = event => { try { emit(event) } catch {} }
@@ -104,7 +105,7 @@ export function createHostControl({
 
   function pulse() {
     let alive = false
-    try { alive = agent?.guardAlive() === true } catch {}
+    try { alive = !closed && agent?.guardAlive() === true } catch {}
     gate.heartbeat({ alive })
     let status = null
     try { status = lease.status() } catch {}
@@ -116,17 +117,19 @@ export function createHostControl({
     agentTried = true
     if (typeof makeAgent !== 'function') { agentCode = 'HOST_AGENT_UNAVAILABLE'; return agentView() }
     try {
-      agent = makeAgent(event => {
+      const created = makeAgent(event => {
+        if (closed || agent !== created) return
         if (event?.type === 'host.event') row(activity.noteHostEvent(event))
         else if (event?.type === 'host.state') { pulse(); queueState() }
       })
-      agent.attachLease(lease)
-      Promise.resolve(agent.start()).catch(() => {}).finally(queueState)
+      created.attachLease(lease)
+      agent = created
+      Promise.resolve(created.start()).catch(() => {}).finally(queueState)
     } catch (error) {
       agent = null
       agentCode = typeof error?.code === 'string' ? error.code : 'HOST_AGENT_UNAVAILABLE'
     }
-    if (agent && !repeat) repeat = setRepeat(pulse, pulseMs)
+    if (agent && !repeat) repeat = setRepeat(pulse, safePulseMs)
     queueState()
     return agentView()
   }
@@ -187,6 +190,9 @@ export function createHostControl({
       const ack = await lease.stopApp(target)
       return { ok: true, action, ack: { scope: ack.scope, app: ack.app, notDispatched: ack.notDispatched, inFlight: ack.inFlight, epoch: ack.epoch }, control: state({ rows: false }) }
     }
+    if (closed) {
+      return { ok: false, action, code: null, gateCode: HOST_GATE_CODES.CLOSED, control: state({ rows: false }) }
+    }
     // Bring the watchdog and lease up to date before comparing either epoch.
     // This pulse can close an expired gate but cannot reopen one.
     pulse()
@@ -241,11 +247,13 @@ export function createHostControlHttpHandler(hostControl, { port = 39218 } = {})
     try {
       if (url.pathname === '/host/activity') {
         if (req.method !== 'GET') { sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', error: 'Use GET' }); return true }
-        const sinceAt = Number(url.searchParams.get('sinceAt'))
-        const limit = Number(url.searchParams.get('limit'))
+        const sinceAtRaw = url.searchParams.get('sinceAt')
+        const sinceAt = sinceAtRaw !== null && sinceAtRaw.trim() !== '' ? Number(sinceAtRaw) : NaN
+        const limitRaw = url.searchParams.get('limit')
+        const limit = limitRaw !== null && limitRaw.trim() !== '' ? Number(limitRaw) : NaN
         hostControl.ensureAgent()
         sendJson(res, 200, hostControl.state({
-          sinceAt: url.searchParams.has('sinceAt') && Number.isFinite(sinceAt) ? sinceAt : null,
+          sinceAt: Number.isFinite(sinceAt) ? sinceAt : null,
           limit: Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 100,
         }))
         return true
@@ -254,7 +262,8 @@ export function createHostControlHttpHandler(hostControl, { port = 39218 } = {})
       const body = await readJsonBody(req, { maxBytes: 1024 })
       sendJson(res, 200, await hostControl.control(body))
     } catch (error) {
-      sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'HOST_CONTROL_ERROR', error: (extractErrorText(error) || 'Host control failed').slice(0, 500) })
+      const status = Number.isSafeInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
+      sendJson(res, status, { code: typeof error?.code === 'string' ? error.code : 'HOST_CONTROL_ERROR', error: (extractErrorText(error) || 'Host control failed').slice(0, 500) })
     }
     return true
   }
