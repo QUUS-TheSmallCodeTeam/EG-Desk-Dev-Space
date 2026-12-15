@@ -35,27 +35,35 @@ export function systemSeedRemovals(graph) {
   return { removed, snapshotDocs }
 }
 
+const normDocPath = value => String(value ?? '').normalize('NFC').replace(/\\/g, '/')
+
 export function filterSystemSeedGraph(graph) {
-  const { removed } = systemSeedRemovals(graph)
+  const { removed } = systemSeedRemovals(graph || {})
   const keep = id => !removed.has(id)
-  const nodes = graph.nodes.filter(n => keep(n.id)).map(n => {
+  const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : []
+  const rawEdges = Array.isArray(graph?.edges) ? graph.edges : []
+  const nodes = rawNodes.filter(n => keep(n.id)).map(n => {
     const next = { ...n }
     if (n.relations && typeof n.relations === 'object') {
       next.relations = Object.fromEntries(Object.entries(n.relations).map(([k, v]) => [k, Array.isArray(v) ? v.filter(keep) : v]).filter(([, v]) => !Array.isArray(v) || v.length))
     }
-    if (Array.isArray(n.relationEdges)) next.relationEdges = n.relationEdges.filter(e => keep(e.source) && keep(e.target))
+    if (Array.isArray(n.relationEdges)) next.relationEdges = n.relationEdges.filter(e => keep(e.source) && keep(e.target) && (e.declaredBy == null || keep(e.declaredBy)))
     if (Array.isArray(n.viewCells)) next.viewCells = n.viewCells.filter(c => keep(c.node) && keep(c.view))
     return next
   })
-  const edges = graph.edges.filter(e => keep(e.source) && keep(e.target))
+  const edges = rawEdges.filter(e => keep(e.source) && keep(e.target) && (e.declaredBy == null || keep(e.declaredBy)))
   return { ...graph, nodeCount: nodes.length, edgeCount: edges.length, nodes, edges, snapshots: [], occurrences: [], referenceEdges: [] }
 }
 
 export function filterSystemSeedDocuments(documents, graph) {
   if (!Array.isArray(documents)) return documents
-  const { removed } = systemSeedRemovals(graph)
-  const paths = graph.nodes.filter(n => removed.has(n.id) && n.path).map(n => n.path.replace(/\\/g, '/'))
-  return documents.filter(d => !paths.some(p => String(d.path).replace(/\\/g, '/') === p || p.endsWith(`/${String(d.path).replace(/\\/g, '/')}`)))
+  const { removed } = systemSeedRemovals(graph || {})
+  const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : []
+  const paths = rawNodes.filter(n => removed.has(n.id) && n.path).map(n => normDocPath(n.path))
+  return documents.filter(d => {
+    const docPath = normDocPath(d?.path)
+    return !paths.some(p => docPath === p || p.endsWith(`/${docPath}`))
+  })
 }
 
 export function scopeSeed({ graph, rawGraphJson, sourceDocuments }, scope = 'full') {

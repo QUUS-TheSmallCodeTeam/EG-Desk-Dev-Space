@@ -48,15 +48,12 @@ export function scopeAgentOf(node) {
 /** May a turn of this Agent (null = no Agent) read the node? */
 export const nodeVisibleTo = (node, agentProfileId) => !isScoped(node) || (typeof agentProfileId === 'string' && agentProfileId !== '' && scopeAgentOf(node) === agentProfileId)
 
-/**
- * graphForAgent(graph, agentProfileId) → the graph this turn may read. A graph without Agent-only or prohibited records is returned as it is (same object);
- * otherwise prohibited/tombstoned items, nodes of other Agents, and any snapshots, occurrences, or edges that touch them are left out.
- */
-export function graphForAgent(graph, agentProfileId = null) {
+function collectBlockedIds(graph) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
   const snapshots = Array.isArray(graph?.snapshots) ? graph.snapshots : []
   const occurrences = Array.isArray(graph?.occurrences) ? graph.occurrences : []
   const edges = Array.isArray(graph?.edges) ? graph.edges : []
+  const referenceEdges = Array.isArray(graph?.referenceEdges) ? graph.referenceEdges : []
   const blocked = new Set()
   const addId = value => { if (typeof value === 'string' && value.trim()) blocked.add(value.trim()) }
   const hasBlocked = (...values) => values.some(v => typeof v === 'string' && v.trim() && blocked.has(v.trim()))
@@ -103,12 +100,15 @@ export function graphForAgent(graph, agentProfileId = null) {
     hasDirectProhibited = true
     addId(edge.id)
   }
+  for (const edge of referenceEdges) {
+    if (!isProhibitedRecord(edge)) continue
+    hasDirectProhibited = true
+    addId(edge.id)
+  }
 
-  const hasScoped = nodes.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped)
-  if (!blocked.size && !hasDirectProhibited && !hasScoped) return graph
-
-  // Cascade prohibitions across linked nodes, snapshots, and nested occurrences.
-  for (let pass = 0; pass < 4 && blocked.size > 0; pass++) {
+  // Cascade prohibitions across linked nodes, snapshots, and nested occurrences until fixpoint.
+  const maxPasses = nodes.length + snapshots.length + occurrences.length + 1
+  for (let pass = 0; pass < maxPasses && blocked.size > 0; pass++) {
     const before = blocked.size
     for (const node of nodes) {
       if (!isRecord(node)) continue
@@ -132,14 +132,61 @@ export function graphForAgent(graph, agentProfileId = null) {
     if (blocked.size === before) break
   }
 
+  return { nodes, snapshots, occurrences, edges, referenceEdges, blocked, hasDirectProhibited, hasBlocked }
+}
+
+/**
+ * graphForAgent(graph, agentProfileId) → the graph this turn may read. A graph without Agent-only or prohibited records is returned as it is (same object);
+ * otherwise prohibited/tombstoned items, nodes of other Agents, and any snapshots, occurrences, or edges that touch them are left out.
+ */
+export function graphForAgent(graph, agentProfileId = null) {
+  const { nodes, snapshots, occurrences, edges, referenceEdges, blocked, hasDirectProhibited, hasBlocked } = collectBlockedIds(graph)
+  const hasScoped = nodes.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped) || referenceEdges.some(isScoped)
+  if (!blocked.size && !hasDirectProhibited && !hasScoped) return graph
+
   const kept = nodes.filter(node => isRecord(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId) && nodeVisibleTo(node, agentProfileId))
   const ids = new Set(kept.map(node => node.id))
   const hiddenScopedIds = new Set(nodes.filter(node => isRecord(node) && typeof node.id === 'string' && !ids.has(node.id) && isScoped(node)).map(node => node.id))
-  const keptEdges = edges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target) && ids.has(edge.source) && ids.has(edge.target))
-  const keptSnapshots = snapshots.filter(snap => isRecord(snap) && !isProhibitedRecord(snap) && !hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId) && !hiddenScopedIds.has(snap.subjectId) && nodeVisibleTo(snap, agentProfileId))
-  const keptOccurrences = occurrences.filter(occ => isRecord(occ) && !isProhibitedRecord(occ) && !hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId) && !hiddenScopedIds.has(occ.conceptId) && !hiddenScopedIds.has(occ.subjectId) && nodeVisibleTo(occ, agentProfileId))
+  const hiddenScopedSnapshotIds = new Set()
+  const hiddenScopedOccIds = new Set()
+  for (const node of nodes) {
+    if (!isRecord(node) || !hiddenScopedIds.has(node.id)) continue
+    if (typeof node.snapshotId === 'string' && node.snapshotId) hiddenScopedSnapshotIds.add(node.snapshotId)
+  }
+  for (const snap of snapshots) {
+    if (!isRecord(snap)) continue
+    if (!nodeVisibleTo(snap, agentProfileId) || hiddenScopedIds.has(snap.id) || hiddenScopedIds.has(snap.subjectId) || hiddenScopedIds.has(snap.rootConceptId) || hiddenScopedIds.has(snap.conceptId) || hiddenScopedSnapshotIds.has(snap.snapshotId)) {
+      if (typeof snap.snapshotId === 'string' && snap.snapshotId) hiddenScopedSnapshotIds.add(snap.snapshotId)
+      if (typeof snap.id === 'string' && snap.id) hiddenScopedIds.add(snap.id)
+      if (typeof snap.rootRef === 'string' && snap.rootRef) hiddenScopedOccIds.add(snap.rootRef)
+    }
+  }
+  const maxOccPasses = occurrences.length + 1
+  for (let pass = 0; pass < maxOccPasses; pass++) {
+    const before = hiddenScopedOccIds.size
+    for (const occ of occurrences) {
+      if (!isRecord(occ)) continue
+      const hidden = !nodeVisibleTo(occ, agentProfileId) ||
+        hiddenScopedIds.has(occ.conceptId) || hiddenScopedIds.has(occ.subjectId) || hiddenScopedIds.has(occ.snapshotDocId) ||
+        hiddenScopedSnapshotIds.has(occ.snapshotId) || hiddenScopedSnapshotIds.has(occ.snapshotDocId) ||
+        hiddenScopedOccIds.has(occ.refId) || hiddenScopedOccIds.has(occ.id) || hiddenScopedOccIds.has(occ.parentRef)
+      if (!hidden) continue
+      if (typeof occ.refId === 'string' && occ.refId) hiddenScopedOccIds.add(occ.refId)
+      if (typeof occ.id === 'string' && occ.id) hiddenScopedOccIds.add(occ.id)
+    }
+    if (hiddenScopedOccIds.size === before) break
+  }
+
+  const keptEdges = edges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target, edge.declaredBy) && !hiddenScopedIds.has(edge.declaredBy) && ids.has(edge.source) && ids.has(edge.target))
+  const keptSnapshots = snapshots.filter(snap => isRecord(snap) && !isProhibitedRecord(snap) && !hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId) && !hiddenScopedIds.has(snap.id) && !hiddenScopedIds.has(snap.subjectId) && !hiddenScopedIds.has(snap.rootConceptId) && !hiddenScopedIds.has(snap.conceptId) && !hiddenScopedSnapshotIds.has(snap.snapshotId) && nodeVisibleTo(snap, agentProfileId))
+  const keptOccurrences = occurrences.filter(occ => isRecord(occ) && !isProhibitedRecord(occ) && !hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId) && !hiddenScopedOccIds.has(occ.refId) && !hiddenScopedOccIds.has(occ.id) && !hiddenScopedIds.has(occ.conceptId) && !hiddenScopedIds.has(occ.subjectId) && !hiddenScopedIds.has(occ.snapshotDocId) && !hiddenScopedSnapshotIds.has(occ.snapshotId) && nodeVisibleTo(occ, agentProfileId))
   const keptRefEdges = Array.isArray(graph?.referenceEdges)
-    ? graph.referenceEdges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target, edge.fromRef, edge.toRef) && !hiddenScopedIds.has(edge.source) && !hiddenScopedIds.has(edge.target))
+    ? referenceEdges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) &&
+      !hasBlocked(edge.id, edge.sourceRef, edge.targetRef, edge.declaredBy, edge.source, edge.target, edge.fromRef, edge.toRef) &&
+      !hiddenScopedIds.has(edge.declaredBy) && !hiddenScopedIds.has(edge.source) && !hiddenScopedIds.has(edge.target) &&
+      !hiddenScopedOccIds.has(edge.sourceRef) && !hiddenScopedOccIds.has(edge.targetRef) &&
+      !hiddenScopedOccIds.has(edge.fromRef) && !hiddenScopedOccIds.has(edge.toRef) &&
+      nodeVisibleTo(edge, agentProfileId))
     : undefined
 
   return {
@@ -154,7 +201,8 @@ export function graphForAgent(graph, agentProfileId = null) {
 
 /** The Agent-only records of a graph for the ontology window: [{ id, label, agentProfileId, agentLabel, about, body }] in store order. */
 export function agentRecordsOf(graph) {
-  return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => isScoped(node) && !isProhibitedRecord(node)).map(node => ({
+  const { nodes, hasBlocked } = collectBlockedIds(graph)
+  return nodes.filter(node => isScoped(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId)).map(node => ({
     id: String(node.id ?? ''), label: String(node.label ?? node.id ?? ''), agentProfileId: scopeAgentOf(node),
     agentLabel: isRecord(node.scope) && typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : null,
     about: typeof node.about === 'string' ? node.about : null, body: typeof node.body === 'string' ? node.body : '',

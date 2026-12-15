@@ -127,7 +127,7 @@ export function ontologyAmbiguityView(graph) {
       candidates: list.slice(0, AMBIGUITY_HINT_LIMITS.maxCandidates).map(s => ({
         snapshotId: s.snapshotId,
         snapshotLabel: oneLine(s.label || s.snapshotId, 80),
-        timeSlice: ONTOLOGY_SLICES[s.timeSlice] || 'unknown',
+        timeSlice: typeof s.timeSlice === 'string' && Object.prototype.hasOwnProperty.call(ONTOLOGY_SLICES, s.timeSlice) ? ONTOLOGY_SLICES[s.timeSlice] : 'unknown',
         status: typeof s.status === 'string' && s.status.trim() ? oneLine(s.status, 40) : null,
         distinctive: distinctiveBySnapshot.get(s.snapshotId) ?? [],
       })),
@@ -160,7 +160,7 @@ export function ontologyAmbiguityView(graph) {
           refId: o.refId,
           snapshotId: o.snapshotId,
           snapshotLabel: oneLine(s?.label || o.snapshotId, 80),
-          timeSlice: ONTOLOGY_SLICES[s?.timeSlice] || 'unknown',
+          timeSlice: typeof s?.timeSlice === 'string' && Object.prototype.hasOwnProperty.call(ONTOLOGY_SLICES, s.timeSlice) ? ONTOLOGY_SLICES[s.timeSlice] : 'unknown',
           status: typeof s?.status === 'string' && s.status.trim() ? oneLine(s.status, 40) : null,
           path: pathText,
           ...(distinctive.length ? { distinctive } : {}),

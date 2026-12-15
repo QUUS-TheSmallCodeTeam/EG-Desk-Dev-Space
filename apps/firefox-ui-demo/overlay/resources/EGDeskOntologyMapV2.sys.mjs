@@ -300,12 +300,35 @@ export function splitTextBySearchQuery(text, query) {
   const normChars = [];
   const compactChars = [];
   const keyChars = [];
+  const isHangulL = (cp) => cp >= 0x1100 && cp <= 0x1112;
+  const isHangulV = (cp) => cp >= 0x1161 && cp <= 0x1175;
+  const isHangulT = (cp) => cp >= 0x11a8 && cp <= 0x11c2;
+  const isHangulLV = (cp) => cp >= 0xac00 && cp <= 0xd7a3 && (cp - 0xac00) % 28 === 0;
+  const COMBINING_MARK_RE = /\p{M}/u;
   for (let i = 0; i < raw.length;) {
-    const cp = raw.codePointAt(i);
-    const ch = cp > 0xffff ? raw.slice(i, i + 2) : raw[i];
     const start = i;
-    const end = i + ch.length;
-    const normCh = ch.normalize('NFKC').toLowerCase();
+    const cp = raw.codePointAt(i);
+    let end = i + (cp > 0xffff ? 2 : 1);
+    if (isHangulL(cp) && end < raw.length) {
+      const cpV = raw.codePointAt(end);
+      if (isHangulV(cpV)) {
+        end += cpV > 0xffff ? 2 : 1;
+        if (end < raw.length) {
+          const cpT = raw.codePointAt(end);
+          if (isHangulT(cpT)) end += cpT > 0xffff ? 2 : 1;
+        }
+      }
+    } else if (isHangulLV(cp) && end < raw.length) {
+      const cpT = raw.codePointAt(end);
+      if (isHangulT(cpT)) end += cpT > 0xffff ? 2 : 1;
+    }
+    while (end < raw.length) {
+      const nextCp = raw.codePointAt(end);
+      const nextLen = nextCp > 0xffff ? 2 : 1;
+      if (!COMBINING_MARK_RE.test(raw.slice(end, end + nextLen))) break;
+      end += nextLen;
+    }
+    const normCh = raw.slice(start, end).normalize('NFKC').toLowerCase();
     for (let j = 0; j < normCh.length; j += 1) {
       const c = normCh[j];
       const slot = { ch: c, start, end };
@@ -394,7 +417,8 @@ const isReversibleRawLog = (raw) => Boolean(
   && !(Array.isArray(raw.removed) && raw.removed.some((row) => !row?.record)),
 );
 const GENERIC_ROOM_NAMES = new Set(['Codex', 'Claude']);
-const sliceLabel = (v) => ONTOLOGY_MAP_V2_TEXT.timeSlices[v] || ONTOLOGY_MAP_V2_TEXT.timeSlices.unknown;
+const own = (obj, key) => (obj && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
+const sliceLabel = (v) => own(ONTOLOGY_MAP_V2_TEXT.timeSlices, v) || ONTOLOGY_MAP_V2_TEXT.timeSlices.unknown;
 const layerOf = (layer, type) => {
   if (layer === 'physical' || type === 'hardware_resource' || type === 'DocumentCarrier') return 'physical';
   return 'virtual';
@@ -537,7 +561,7 @@ function summarizeLogEntry(entry, index) {
     index,
     changeId: str(entry?.changeId) || `log-${index}`,
     kind,
-    kindLabel: ONTOLOGY_MAP_V2_TEXT.logKinds[kind] || ONTOLOGY_MAP_V2_TEXT.unknownLogKind,
+    kindLabel: own(ONTOLOGY_MAP_V2_TEXT.logKinds, kind) || ONTOLOGY_MAP_V2_TEXT.unknownLogKind,
     at: str(entry?.at) || null,
     revertedAt: str(entry?.revertedAt) || null,
     reverted: Boolean(entry?.revertedAt),
@@ -645,35 +669,46 @@ function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logs
   }
   const ordered = [];
   const seen = new Set();
-  const visit = (occ, depth) => {
-    if (!occ || seen.has(occ.refId)) return;
-    seen.add(occ.refId);
-    const concept = nodesById.get(occ.conceptId) || null;
-    const parent = occ.parentRef ? byRef.get(occ.parentRef) : null;
-    const label = str(occ.label) || str(concept?.label) || str(occ.conceptId) || str(occ.refId) || ONTOLOGY_MAP_V2_TEXT.evidenceFields.unnamed;
-    const parentLabel = parent ? (str(parent.label) || str(nodesById.get(parent.conceptId)?.label) || str(parent.conceptId)) : null;
-    const layer = layerOf(occ.layer, concept?.type);
-    const logs = [...(logsByRef.get(occ.refId) || []), ...(logsByNode.get(occ.conceptId) || [])];
-    const partFacts = (factsByOccurrence.get(occ.refId) || []).slice();
-    ordered.push({
-      itemKey: `part:${occ.refId}`,
-      id: occ.refId,
-      refId: occ.refId,
-      conceptId: occ.conceptId,
-      snapshotId: snapshot.snapshotId,
-      subjectId: snapshot.subjectId,
-      timeSlice: snapshot.timeSlice,
-      isRoot: occ.refId === snapshot.rootRef || !occ.parentRef,
-      label,
-      parentRef: occ.parentRef || null,
-      parentLabel,
-      relation: str(occ.relation) || 'contains',
-      layer,
-      depth,
-      facts: partFacts,
-      evidence: mergeEvidence(logs, { path: str(concept?.ontologyPath || concept?.path) || null }),
-    });
-    for (const child of childrenByParent.get(occ.refId) || []) visit(child, depth + 1);
+  const visit = (startOcc, startDepth) => {
+    if (!startOcc || seen.has(startOcc.refId)) return;
+    const stack = [{ occ: startOcc, depth: startDepth }];
+    while (stack.length) {
+      const { occ, depth } = stack.pop();
+      if (!occ || seen.has(occ.refId)) continue;
+      seen.add(occ.refId);
+      const concept = nodesById.get(occ.conceptId) || null;
+      const parent = occ.parentRef ? byRef.get(occ.parentRef) : null;
+      const label = str(occ.label) || str(concept?.label) || str(occ.conceptId) || str(occ.refId) || ONTOLOGY_MAP_V2_TEXT.evidenceFields.unnamed;
+      const parentLabel = parent ? (str(parent.label) || str(nodesById.get(parent.conceptId)?.label) || str(parent.conceptId)) : null;
+      const layer = layerOf(occ.layer, concept?.type);
+      const logs = [...(logsByRef.get(occ.refId) || []), ...(logsByNode.get(occ.conceptId) || [])];
+      const partFacts = (factsByOccurrence.get(occ.refId) || []).slice();
+      ordered.push({
+        itemKey: `part:${occ.refId}`,
+        id: occ.refId,
+        refId: occ.refId,
+        conceptId: occ.conceptId,
+        snapshotId: snapshot.snapshotId,
+        subjectId: snapshot.subjectId,
+        timeSlice: snapshot.timeSlice,
+        isRoot: occ.refId === snapshot.rootRef || !occ.parentRef,
+        label,
+        parentRef: occ.parentRef || null,
+        parentLabel,
+        relation: str(occ.relation) || 'contains',
+        layer,
+        depth,
+        facts: partFacts,
+        evidence: mergeEvidence(logs, { path: str(concept?.ontologyPath || concept?.path) || null }),
+      });
+      const children = childrenByParent.get(occ.refId);
+      if (children && children.length) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child && !seen.has(child.refId)) stack.push({ occ: child, depth: depth + 1 });
+        }
+      }
+    }
   };
   const root = byRef.get(snapshot.rootRef) || own.find((o) => !o.parentRef) || null;
   if (root) visit(root, 0);
@@ -1077,7 +1112,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       timeSlice: slice,
       timeSliceLabel: sliceLabel(slice),
       status: str(snap.status) || 'observed',
-      statusLabel: ONTOLOGY_MAP_V2_TEXT.snapshotStatuses[snap.status] || str(snap.status) || '',
+      statusLabel: own(ONTOLOGY_MAP_V2_TEXT.snapshotStatuses, snap.status) || str(snap.status) || '',
       continuesFrom: str(snap.continuesFrom) || null,
       plannedTime: formatTimeRecord(snap.plannedTime) || null,
       pastTime: formatTimeRecord(snap.pastTime) || null,
@@ -1141,7 +1176,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       itemKey: `thought:${node.id}`,
       id: node.id,
       kind: node.type,
-      kindLabel: ONTOLOGY_MAP_V2_TEXT.kinds[node.type] || node.type,
+      kindLabel: own(ONTOLOGY_MAP_V2_TEXT.kinds, node.type) || node.type,
       subjectId: ownerId,
       topic: str(node.topic) || str(node.label) || node.id,
       statement: str(node.value) || str(node.body) || str(node.summary) || str(node.label) || '',
@@ -1149,7 +1184,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       timeSliceLabel: sliceLabel(slice),
       layer: 'virtual',
       facet,
-      facetLabel: facet ? (ONTOLOGY_MAP_V2_TEXT.facets[facet] || facet) : null,
+      facetLabel: facet ? (own(ONTOLOGY_MAP_V2_TEXT.facets, facet) || facet) : null,
       supersededBy: str(node.supersededBy) || null,
       scope: node.scope || null,
       scopeTag: scopeTag(node.scope),
@@ -1501,7 +1536,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
 
   const rawLint = Array.isArray(safeGraph?.lint) ? safeGraph.lint : (Array.isArray(safeGraph?.lint?.findings) ? safeGraph.lint.findings : []);
   const lintFindings = rawLint
-    .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind])
+    .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && own(ONTOLOGY_MAP_V2_TEXT.lintKinds, item.kind))
     .map((item) => {
       const subjectNode = nodesById.get(item.subject) || null;
       const subjectLabel = str(subjectNode?.label) || str(item.subject) || ONTOLOGY_MAP_V2_TEXT.evidenceFields.unnamed;
@@ -1514,7 +1549,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       return {
         id: item.id,
         kind: item.kind,
-        kindLabel: ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind],
+        kindLabel: own(ONTOLOGY_MAP_V2_TEXT.lintKinds, item.kind),
         subject: str(item.subject),
         subjectLabel,
         text: [subjectLabel, ...refLabels].filter(Boolean).join(' · '),
@@ -2341,7 +2376,7 @@ export function buildOntologyHumanModel(graph, {
     .map((l) => {
       const hit = recentHitByChangeId.get(l.changeId) || { subjectId: null, itemKey: null };
       const subjMatch = hit.subjectId ? worldSubjectById.get(hit.subjectId) || null : null;
-      const friendlyKind = recentKindMap[l.kind] || l.kindLabel;
+      const friendlyKind = own(recentKindMap, l.kind) || l.kindLabel;
       const rawSnippet = l.kind === 'forbid' ? '' : stripInternalIds(sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', ''));
       const subjName = l.kind === 'forbid' ? '' : stripInternalIds(subjMatch ? sanitizeHumanLabel(subjMatch.label, '') : '');
       const cleanSnippet = subjName && rawSnippet && rawSnippet.toLowerCase().startsWith(subjName.toLowerCase())
@@ -2509,7 +2544,10 @@ export function collectProhibitedRecords(graph) {
   for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
     if (isProhibitedMemoryNode(edge)) markProhibited(edge.id);
   }
-  for (const list of [graph?.prohibitions, graph?.doNotRemember, graph?.forbidRules]) {
+  for (const edge of Array.isArray(graph?.referenceEdges) ? graph.referenceEdges : []) {
+    if (isProhibitedMemoryNode(edge)) markProhibited(edge.id);
+  }
+  for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
       if (typeof item === 'string') markProhibited(item);
@@ -2583,7 +2621,7 @@ function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
     }
     for (const o of rawOccurrences) {
       if (!o || typeof o !== 'object') continue;
-      if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef)) {
+      if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef, o.snapshotDocId)) {
         addBlocked(o.refId, o.id);
       }
     }
@@ -2617,7 +2655,7 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
   const occurrences = [];
   for (const o of rawOccurrences) {
     if (!o || typeof o !== 'object') continue;
-    if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef)) {
+    if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef, o.snapshotDocId)) {
       continue;
     }
     occurrences.push(o);
@@ -2630,7 +2668,12 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
   const edges = (Array.isArray(graph.edges) ? graph.edges : [])
     .filter((e) => e && typeof e === 'object'
       && !isProhibitedMemoryNode(e)
-      && !hasBlocked(e.id, e.source, e.target, e.sourceRef, e.targetRef, e.subjectId));
+      && !hasBlocked(e.id, e.source, e.target, e.sourceRef, e.targetRef, e.declaredBy, e.subjectId));
+  const filteredRefEdges = Array.isArray(graph.referenceEdges)
+    ? graph.referenceEdges.filter((e) => e && typeof e === 'object'
+      && !isProhibitedMemoryNode(e)
+      && !hasBlocked(e.id, e.sourceRef, e.targetRef, e.declaredBy, e.source, e.target, e.fromRef, e.toRef, e.subjectId))
+    : undefined;
   const logItemTouchesBlocked = (item) => {
     if (!item || typeof item !== 'object') return false;
     if (isProhibitedMemoryNode(item) || isProhibitedMemoryNode(item.record) || isProhibitedMemoryNode(item.before) || isProhibitedMemoryNode(item.after)) return true;
@@ -2699,7 +2742,9 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
     occurrences,
     membrainLog,
     ...(filteredFacts ? { facts: filteredFacts } : {}),
+    ...(filteredRefEdges ? { referenceEdges: filteredRefEdges } : {}),
     ...(filteredLint ? { lint: filteredLint } : {}),
+    ...(Array.isArray(graph.tombstones) ? { tombstones: [] } : {}),
     prohibitions: [],
     doNotRemember: [],
     forbidRules: [],
@@ -3448,6 +3493,20 @@ export function buildOntologyWorldLoopModel(graph, {
         : f
     ));
     const { olderVersionsById, supersededDepthById } = buildFactChainMeta(effectiveFactsForChain);
+    const decoratedProvByFactId = new Map();
+    const getDecoratedFactProv = (fid) => {
+      if (decoratedProvByFactId.has(fid)) return decoratedProvByFactId.get(fid);
+      const targetFact = factsById.get(fid);
+      if (!targetFact) return null;
+      const prov = decorateProvenance(buildHumanProvenance(targetFact.evidence, { resolveRoomName, nowMs }), {
+        rawNode: rawNodesById.get(fid) || null,
+        evidence: targetFact.evidence,
+        rawLogs: rawLogsByNode.get(fid) || [],
+        explicitTime: targetFact.time || '',
+      });
+      decoratedProvByFactId.set(fid, prov);
+      return prov;
+    };
 
     for (const sliceObj of base.focusedTopic.slices) {
       for (const entry of sliceObj.entries) {
@@ -3484,14 +3543,7 @@ export function buildOntologyWorldLoopModel(graph, {
             .filter((pid) => pid && !prohibited.ids.has(pid) && factsById.has(pid))
             .map((pid) => {
               const peer = factsById.get(pid);
-              const peerRaw = rawNodesById.get(pid) || null;
-              const peerLogs = rawLogsByNode.get(pid) || [];
-              const peerProv = decorateProvenance(buildHumanProvenance(peer.evidence, { resolveRoomName, nowMs }), {
-                rawNode: peerRaw,
-                evidence: peer.evidence,
-                rawLogs: peerLogs,
-                explicitTime: peer.time || '',
-              });
+              const peerProv = getDecoratedFactProv(pid);
               return {
                 id: peer.id,
                 itemKey: peer.itemKey,
@@ -3527,14 +3579,7 @@ export function buildOntologyWorldLoopModel(graph, {
             .map(({ id: oldId, depth }) => {
               const oldFact = factsById.get(oldId);
               if (!oldFact) return null;
-              const oldRaw = rawNodesById.get(oldId) || null;
-              const oldLogs = rawLogsByNode.get(oldId) || [];
-              const oldProv = decorateProvenance(buildHumanProvenance(oldFact.evidence, { resolveRoomName, nowMs }), {
-                rawNode: oldRaw,
-                evidence: oldFact.evidence,
-                rawLogs: oldLogs,
-                explicitTime: oldFact.time || '',
-              });
+              const oldProv = getDecoratedFactProv(oldId);
               return {
                 id: oldFact.id,
                 itemKey: oldFact.itemKey,
@@ -4380,7 +4425,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
   for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
     for (const entry of Array.isArray(sl.entries) ? sl.entries : []) {
       if (!entry) continue;
-      allEntries.push({ ...entry, _slice: sl.slice, _sliceLabel: sl.label || slicesCopy[sl.slice] || '' });
+      allEntries.push({ ...entry, _slice: sl.slice, _sliceLabel: sl.label || own(slicesCopy, sl.slice) || '' });
     }
   }
   const isCancelledEntry = (e) => Boolean(
@@ -4417,7 +4462,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     if (rawLintList.length) {
       const nodeMap = new Map((Array.isArray(safeForLint.nodes) ? safeForLint.nodes : []).map((n) => [n?.id, n]));
       lintItems = rawLintList
-        .filter((item) => item && typeof item === 'object' && ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind])
+        .filter((item) => item && typeof item === 'object' && own(ONTOLOGY_MAP_V2_TEXT.lintKinds, item.kind))
         .filter((item) => item.subject === focused.id || (Array.isArray(item.refs) && item.refs.includes(focused.id)))
         .map((item) => {
           const sLabel = sanitizeHumanLabel(nodeMap.get(item.subject)?.label || topicLabel);
@@ -4428,7 +4473,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
           return {
             id: str(item.id),
             kind: item.kind,
-            kindLabel: ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind],
+            kindLabel: own(ONTOLOGY_MAP_V2_TEXT.lintKinds, item.kind),
             text: [sLabel, ...refLabels].filter(Boolean).join(' · '),
           };
         });
@@ -5155,7 +5200,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     }
     return {
       id: subj.id,
-      label: label || ONTOLOGY_HUMAN_MAP_TEXT.untitledTopic,
+      label: label || ONTOLOGY_HUMAN_MAP_TEXT.unnamedTopic,
       activeFacts: activeFacts.length,
       activeFactItems: activeFacts,
       confirmedCount,
@@ -6591,7 +6636,8 @@ function extractSubjectTerms(subjectModel) {
       if (!snap || snap.status === 'superseded' || snap.status === 'cancelled' || isProhibitedMemoryNode(snap)) continue;
       ingestText(snap.title || snap.label, 2.0, false);
       ingestText(snap.summary || snap.body, 1.8, false);
-      for (const part of Array.isArray(snap.parts) ? snap.parts : []) {
+      const snapParts = Array.isArray(snap.parts) ? snap.parts : (Array.isArray(snap.parts?.all) ? snap.parts.all : []);
+      for (const part of snapParts) {
         if (!part || isProhibitedMemoryNode(part)) continue;
         ingestText(part.label || part.title, 2.2, false);
       }
@@ -6723,7 +6769,9 @@ function clipVisualGraphLabel(value, max = 18) {
 
 function readNodeOffset(nodeOffsets, id) {
   if (!nodeOffsets || !id) return null;
-  const hit = typeof nodeOffsets.get === 'function' ? nodeOffsets.get(id) : nodeOffsets[id];
+  const hit = typeof nodeOffsets.get === 'function'
+    ? nodeOffsets.get(id)
+    : (typeof id === 'string' && Object.prototype.hasOwnProperty.call(nodeOffsets, id) ? nodeOffsets[id] : null);
   if (!hit || typeof hit !== 'object') return null;
   const dx = Number(hit.dx);
   const dy = Number(hit.dy);
@@ -6883,6 +6931,17 @@ export function buildOntologyVisualGraphModel(graph, {
   };
 
   // Determine layer & snippets & searchable text for each topic
+  const rawNodesByTopicId = new Map();
+  const addTopicRawNode = (tid, n) => {
+    if (!tid || !topicIds.has(tid)) return;
+    let list = rawNodesByTopicId.get(tid);
+    if (!list) { list = []; rawNodesByTopicId.set(tid, list); }
+    list.push(n);
+  };
+  for (const n of rawNodes) {
+    if (n.subjectId) addTopicRawNode(n.subjectId, n);
+    if (n.about && n.about !== n.subjectId) addTopicRawNode(n.about, n);
+  }
   const topicLayerMap = new Map();
   const searchCorpusBySubject = new Map();
   for (const t of topics) {
@@ -6898,14 +6957,12 @@ export function buildOntologyVisualGraphModel(graph, {
       }
       if (str(raw.summary) && !looksLikeInternalKey(raw.summary)) corpus.push(str(raw.summary));
     }
-    for (const n of rawNodes) {
-      if (n.subjectId === t.id || n.about === t.id) {
-        if (layerOf(n.layer, n.type) === 'physical') phys += 1;
-        else virt += 1;
-        if (n.type === 'fact' && !n.supersededBy && !n.prohibited) {
-          const txt = str(n.displayFact || n.value || n.label);
-          if (txt && !looksLikeInternalKey(txt)) corpus.push(txt);
-        }
+    for (const n of rawNodesByTopicId.get(t.id) || []) {
+      if (layerOf(n.layer, n.type) === 'physical') phys += 1;
+      else virt += 1;
+      if (n.type === 'fact' && !n.supersededBy && !n.prohibited) {
+        const txt = str(n.displayFact || n.value || n.label);
+        if (txt && !looksLikeInternalKey(txt)) corpus.push(txt);
       }
     }
     topicLayerMap.set(t.id, phys > 0 && virt > 0 ? 'mixed' : (phys > 0 ? 'physical' : 'virtual'));
@@ -6938,9 +6995,8 @@ export function buildOntologyVisualGraphModel(graph, {
   for (const t of topics) {
     if (snippetsBySubject.has(t.id)) continue;
     const snips = [];
-    for (const n of rawNodes) {
+    for (const n of rawNodesByTopicId.get(t.id) || []) {
       if (n.type !== 'fact' || n.supersededBy || n.prohibited) continue;
-      if (n.subjectId !== t.id && n.about !== t.id) continue;
       const cand = str(n.displayFact || n.value || n.label);
       if (!cand || looksLikeInternalKey(cand)) continue;
       if (!snips.includes(cand)) {

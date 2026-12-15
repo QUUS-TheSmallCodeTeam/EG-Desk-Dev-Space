@@ -12,7 +12,35 @@ export function createOntologyZone(deps) {
     unknownAgent: '이름 없는 Agent',
   });
   function agentRecordRows(graph) {
-    return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && typeof node === 'object' && node.scope != null).map((node) => {
+    const PROH_STATUS = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'tombstoned']);
+    const PROH_POLICY = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'never']);
+    const PROH_TYPE = new Set(['prohibited', 'prohibition', 'do_not_remember', 'forbid', 'tombstone']);
+    const PROH_LOG = new Set(['forbid', 'memory_forbid', 'prohibit', 'do_not_remember']);
+    const low = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    const isProh = (item) => Boolean(item && typeof item === 'object' && (
+      item.prohibited === true || item.forbidden === true || item.forbid === true || item.doNotRemember === true
+      || PROH_STATUS.has(low(item.status)) || PROH_STATUS.has(low(item.snapshotStatus))
+      || PROH_POLICY.has(low(item.memoryPolicy)) || PROH_TYPE.has(low(item.type)) || PROH_TYPE.has(low(item.kind))
+    ));
+    const blocked = new Set();
+    const addId = (v) => { if (typeof v === 'string' && v.trim()) blocked.add(v.trim()); };
+    for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+      if (!Array.isArray(list)) continue;
+      for (const r of list) {
+        if (typeof r === 'string') addId(r);
+        else if (r && typeof r === 'object') [r.factId, r.nodeId, r.targetId, r.snapshotId, r.refId, r.conceptId, r.subjectId, r.id].forEach(addId);
+      }
+    }
+    for (const r of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+      if (!r || typeof r !== 'object') continue;
+      if (!(PROH_LOG.has(low(r.kind)) || r.prohibited === true || r.forbidden === true || r.forbid === true || r.provenance?.prohibited === true || r.provenance?.forbidden === true)) continue;
+      [r.targetId, r.factId, r.nodeId, r.snapshotId].forEach(addId);
+      for (const item of [...(Array.isArray(r.added) ? r.added : []), ...(Array.isArray(r.changes) ? r.changes : [])]) {
+        if (item && typeof item === 'object') [item.key, item.record?.id, item.record?.snapshotId, item.record?.refId].forEach(addId);
+      }
+    }
+    const isBlocked = (node) => [node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId].some((v) => typeof v === 'string' && blocked.has(v.trim()));
+    return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && typeof node === 'object' && node.scope != null && !isProh(node) && !isBlocked(node)).map((node) => {
       const scope = node.scope && typeof node.scope === 'object' ? node.scope : {};
       const agentLabel = typeof scope.agentLabel === 'string' && scope.agentLabel ? scope.agentLabel : AGENT_RECORD_TEXT.unknownAgent;
       const tag = AGENT_RECORD_TEXT.tag(agentLabel);
@@ -504,8 +532,9 @@ export function createOntologyZone(deps) {
     const observedCount = S?.countLabel || ONTOLOGY_WINDOW_LOG_TEXT.observedCount;
     const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
+      const ownKind = (k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(kinds, k) ? kinds[k] : T.unknownKind);
       if (entry.redacted === true || entry.kind === 'forbid' || linked(entry) || (blocked.size && [...(entry.added ?? []), ...(entry.removed ?? []), ...(entry.changes ?? [])].some(item => [item, item.record, item.before, item.after].some(linked)))) {
-        return { changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: kinds[entry.kind] ?? T.unknownKind,
+        return { changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: ownKind(entry.kind),
           target: '', detail: '', source: T.noSource, snippet: '', when: windowLogAgo(Date.parse(entry.at), now), reverted: Boolean(entry.revertedAt), canRevert: false, subjectId: '' };
       }
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
@@ -530,7 +559,7 @@ export function createOntologyZone(deps) {
       else source = (typeof provenance.roomName === 'string' && provenance.roomName) || (typeof provenance.messageSnippet === 'string' && provenance.messageSnippet) || T.noSource;
       const at = Date.parse(entry.at);
       return {
-        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: kinds[entry.kind] ?? T.unknownKind,
+        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: ownKind(entry.kind),
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && (isPlaceObs(entry) ? newestPlace === entry : newestUser === entry),
         subjectId: String(entry.subjectId ?? ''),
@@ -582,7 +611,7 @@ export function createOntologyZone(deps) {
     return [...byPlace.values()]
       .sort((a, b) => b.lastAt - a.lastAt).map((item) => ({ ...item, ago: windowLogAgo(item.lastAt, now), text: ONTOLOGY_WINDOW_LOG_TEXT.discussedRow(item.name, item.count, windowLogAgo(item.lastAt, now)) }));
   }
-  function windowLogRefusal(reason) { return ONTOLOGY_WINDOW_LOG_TEXT.refused[reason] ?? ONTOLOGY_WINDOW_LOG_TEXT.failed; }
+  function windowLogRefusal(reason) { return typeof reason === 'string' && Object.prototype.hasOwnProperty.call(ONTOLOGY_WINDOW_LOG_TEXT.refused, reason) ? ONTOLOGY_WINDOW_LOG_TEXT.refused[reason] : ONTOLOGY_WINDOW_LOG_TEXT.failed; }
   // window-log:end
   // EGD-DESIGN-V9-ONTOSINCE-JS-BEGIN
   // Lane ONTONEW (philosophy P10, P15, P17; flag EGDESK_ONTOLOGY_SINCE, capability ontologySince, default off). The window keeps, in memory only, the moment the person last SAW its graph (the
@@ -821,7 +850,7 @@ export function createOntologyZone(deps) {
           graphCamera: { x: 0, y: 0, zoom: 1 },
           graphSelectedNodeId: null,
           graphCardOpen: false,
-          graphNodeOffsets: {},
+          graphNodeOffsets: Object.create(null),
           graphLastCenteredQuery: '',
           graphResourceGen: 0,
           graphResourceLoadedFor: null,
@@ -842,7 +871,7 @@ export function createOntologyZone(deps) {
       localState._mapV2.graphCamera = { x: 0, y: 0, zoom: 1 };
     }
     if (!localState._mapV2.graphNodeOffsets || typeof localState._mapV2.graphNodeOffsets !== 'object') {
-      localState._mapV2.graphNodeOffsets = {};
+      localState._mapV2.graphNodeOffsets = Object.create(null);
     }
     return localState._mapV2;
   }
@@ -1228,20 +1257,21 @@ export function createOntologyZone(deps) {
   }
   // EGD-DESIGN-V9-ONTOWORLDLOOP-JS-END
   function visualGraphCurvePath(a, b, bend = 0) {
-    const x1 = Number(a?.x) || 0;
-    const y1 = Number(a?.y) || 0;
-    const x2 = Number(b?.x) || 0;
-    const y2 = Number(b?.y) || 0;
+    const x1 = Number.isFinite(Number(a?.x)) ? Number(a.x) : 0;
+    const y1 = Number.isFinite(Number(a?.y)) ? Number(a.y) : 0;
+    const x2 = Number.isFinite(Number(b?.x)) ? Number(b.x) : 0;
+    const y2 = Number.isFinite(Number(b?.y)) ? Number(b.y) : 0;
+    const safeBend = Number.isFinite(Number(bend)) ? Number(bend) : 0;
     const mx = (x1 + x2) / 2;
     const my = (y1 + y2) / 2;
-    if (!bend) return `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    if (!safeBend) return `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
     const dx = x2 - x1;
     const dy = y2 - y1;
     const len = Math.hypot(dx, dy) || 1;
     const nx = -dy / len;
     const ny = dx / len;
-    const cx = mx + nx * bend;
-    const cy = my + ny * bend;
+    const cx = mx + nx * safeBend;
+    const cy = my + ny * safeBend;
     return `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
   }
   function clampVisualGraphZoom(zoom, metrics) {
@@ -1253,11 +1283,13 @@ export function createOntologyZone(deps) {
   function visualGraphCameraTransform(cam, width, height, originX = 0, originY = 0, metrics = null) {
     const x = Number.isFinite(cam?.x) ? cam.x : 0;
     const y = Number.isFinite(cam?.y) ? cam.y : 0;
+    const w = Number.isFinite(Number(width)) ? Number(width) : 0;
+    const h = Number.isFinite(Number(height)) ? Number(height) : 0;
     const zoom = clampVisualGraphZoom(cam?.zoom, metrics);
     const ox = Number.isFinite(originX) ? originX : 0;
     const oy = Number.isFinite(originY) ? originY : 0;
-    const cx = ox + width / 2;
-    const cy = oy + height / 2;
+    const cx = ox + w / 2;
+    const cy = oy + h / 2;
     return `translate(${x.toFixed(1)} ${y.toFixed(1)}) translate(${cx.toFixed(1)} ${cy.toFixed(1)}) scale(${zoom.toFixed(3)}) translate(${(-cx).toFixed(1)} ${(-cy).toFixed(1)})`;
   }
   function visualGraphEdgeStyle(edge, isHl, searchActive) {
@@ -1782,10 +1814,15 @@ export function createOntologyZone(deps) {
         const nx = dragState.origNodeX + gdx;
         const ny = dragState.origNodeY + gdy;
         livePos.set(dragState.nodeId, { x: nx, y: ny });
-        v2.graphNodeOffsets[dragState.nodeId] = {
-          dx: dragState.origOffDx + gdx,
-          dy: dragState.origOffDy + gdy,
-        };
+        Object.defineProperty(v2.graphNodeOffsets, dragState.nodeId, {
+          value: {
+            dx: dragState.origOffDx + gdx,
+            dy: dragState.origOffDy + gdy,
+          },
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
         const gEl = nodeElMap.get(dragState.nodeId);
         if (gEl) gEl.setAttribute('transform', `translate(${nx.toFixed(1)} ${ny.toFixed(1)})`);
         updateNodeEdgesDom(dragState.nodeId);
@@ -2182,7 +2219,7 @@ export function createOntologyZone(deps) {
       const startNodeDrag = (ev) => {
         ev?.stopPropagation?.();
         const pos = livePos.get(node.id) || { x: node.x, y: node.y };
-        const off = v2.graphNodeOffsets[node.id] || { dx: 0, dy: 0 };
+        const off = Object.prototype.hasOwnProperty.call(v2.graphNodeOffsets, node.id) ? v2.graphNodeOffsets[node.id] : { dx: 0, dy: 0 };
         beginDrag({
           kind: 'node',
           nodeId: node.id,
@@ -6215,11 +6252,14 @@ export function createOntologyZone(deps) {
       v: focusSpec.v + focusSpec.h / 2,
     };
     const originPoint = geometry.point(origin.u, origin.v);
+    const camX = Number.isFinite(Number(camera?.x)) ? Number(camera.x) : 0;
+    const camY = Number.isFinite(Number(camera?.y)) ? Number(camera.y) : 0;
+    const rawZoom = Number(camera?.zoom);
     const cameraCenter = ontologyUnprojectDeckPoint(geometry, {
-      x: originPoint.x + (Number(camera.x) || 0),
-      y: originPoint.y + (Number(camera.y) || 0),
+      x: originPoint.x + camX,
+      y: originPoint.y + camY,
     }, origin);
-    const zoom = Math.max(0.01, Number(camera.zoom) || 1);
+    const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.01, rawZoom) : 1;
     const mapCoordinates = (u, v) => ({
       u: cameraCenter.u + (u - origin.u) * zoom,
       v: cameraCenter.v + (v - origin.v) * zoom,
@@ -7778,7 +7818,7 @@ export function createOntologyZone(deps) {
     if (!Array.isArray(graph?.lint)) return [];
     const labels = new Map((graph.nodes || []).map((node) => [node.id, node.label || node.id]));
     const name = (id) => labels.get(id) ?? String(id);
-    return graph.lint.filter((item) => item && typeof item.id === 'string' && ONTOLOGY_LINT_TEXT.kinds[item.kind]).map((item) => ({
+    return graph.lint.filter((item) => item && typeof item.id === 'string' && typeof item.kind === 'string' && Object.prototype.hasOwnProperty.call(ONTOLOGY_LINT_TEXT.kinds, item.kind)).map((item) => ({
       id: item.id, kind: item.kind, kindLabel: ONTOLOGY_LINT_TEXT.kinds[item.kind],
       text: [name(item.subject), ...(Array.isArray(item.refs) ? item.refs.filter((ref) => ref !== item.subject).map(name) : [])].join(' · '),
       subject: item.subject, subjectName: name(item.subject), subjectIsConcept: labels.has(item.subject),
@@ -8048,7 +8088,8 @@ export function createOntologyZone(deps) {
       oninput: (ev) => {
         if (isEdit) return;
         subjectVal = String(ev?.target?.value ?? '');
-        const match = topics.find((tp) => tp.label.trim().toLowerCase() === subjectVal.trim().toLowerCase());
+        const normSubj = (v) => String(v ?? '').normalize('NFKC').trim().toLowerCase();
+        const match = topics.find((tp) => normSubj(tp.label) === normSubj(subjectVal));
         selectedSubjectId = match ? match.id : null;
         syncChips();
         if (subjectVal.trim()) setError('');

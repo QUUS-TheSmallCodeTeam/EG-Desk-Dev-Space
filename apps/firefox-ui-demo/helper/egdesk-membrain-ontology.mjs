@@ -80,7 +80,7 @@ const semanticGraphHash = graph => {
 /** The engine's text, checked before anything is written: non-empty plain text of bounded size. → { text } | { reason } */
 /** 을/를 by the last Hangul syllable's final consonant; other endings (digits, Latin) keep the existing '을(를)'. */
 export function objectParticle(word) {
-  const last = [...String(word ?? '').trim()].at(-1)
+  const last = [...String(word ?? '').normalize('NFC').trim()].at(-1)
   const code = last ? last.charCodeAt(0) : 0
   if (code < 0xac00 || code > 0xd7a3) return '을(를)'
   return (code - 0xac00) % 28 === 0 ? '를' : '을'
