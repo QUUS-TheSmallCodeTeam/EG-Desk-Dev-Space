@@ -1098,12 +1098,19 @@ export class OntologyStore {
       }
       if (mode === 'present' && previous) {
         // the present carries the old composition over; only what the person added is new
-        for (const old of graph.occurrences.filter(item => item.snapshotId === previous.snapshotId && !dropped.has(item.refId))) {
-          const suffix = old.parentRef == null ? '' : old.refId.startsWith(oldRoot.refId) ? old.refId.slice(oldRoot.refId.length) : '.' + conceptSlug(old.conceptId, new Set());
+        // Two-pass mapping so child occurrences that sort before their parent still resolve parentRef cleanly.
+        const keptOld = graph.occurrences.filter(item => item.snapshotId === previous.snapshotId && !dropped.has(item.refId));
+        for (const old of keptOld) {
           if (old.parentRef == null) { map.set(old.refId, rootRef); continue; }
+          const suffix = old.refId.startsWith(oldRoot.refId) ? old.refId.slice(oldRoot.refId.length) : '.' + conceptSlug(old.conceptId, new Set());
           const ref = uniqueIn(takenRefs, rootRef + suffix);
           map.set(old.refId, ref);
-          occurrenceOf(ref, old.conceptId, map.get(old.parentRef), old.relation, old.layer, old.label);
+        }
+        const conceptLabelById = new Map(graph.nodes.map(n => [n.id, n.label]));
+        for (const old of keptOld) {
+          if (old.parentRef == null) continue;
+          const occLabel = typeof old.label === 'string' ? old.label : (typeof conceptLabelById.get(old.conceptId) === 'string' ? conceptLabelById.get(old.conceptId) : old.conceptId);
+          occurrenceOf(map.get(old.refId), old.conceptId, map.get(old.parentRef) ?? null, old.relation, old.layer, occLabel);
         }
       }
       const byKey = new Map();
@@ -1814,7 +1821,9 @@ export class OntologyStore {
     const activeKinds = new Set((Array.isArray(kinds) ? kinds : []).filter(k => allowed.has(k)));
     if (!activeKinds.size) fail('INVALID_ONTOLOGY_CHANGE', 'At least one repairable lint kind is required');
     return this.#withVerifiedGraphTx(graph => {
-      const removed = [];
+      const removedEdgesAsc = [];
+      const removedRefEdgesAsc = [];
+      const affectedSnapshotDocIds = new Set();
       const changes = [];
       const repairedKinds = new Set();
       const seenEdge = new Set();
@@ -1824,7 +1833,7 @@ export class OntologyStore {
         const sig = JSON.stringify([edge.source, edge.relation, edge.target]);
         const isDup = activeKinds.has('duplicate_relation') && seenEdge.has(sig);
         if (isSelf || isDup) {
-          removed.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
+          removedEdgesAsc.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
           repairedKinds.add(isSelf ? 'self_relation' : 'duplicate_relation');
         } else {
           seenEdge.add(sig);
@@ -1833,10 +1842,27 @@ export class OntologyStore {
       if (activeKinds.has('self_relation')) {
         graph.referenceEdges.forEach((edge, index) => {
           if (edge && typeof edge.sourceRef === 'string' && edge.sourceRef === edge.targetRef) {
-            removed.push({ collection: 'referenceEdges', key: edge.id, record: structuredClone(edge), index });
+            removedRefEdgesAsc.push({ collection: 'referenceEdges', key: edge.id, record: structuredClone(edge), index });
+            if (typeof edge.declaredBy === 'string' && edge.declaredBy) affectedSnapshotDocIds.add(edge.declaredBy);
             repairedKinds.add('self_relation');
           }
         });
+      }
+      // Store removed rows in descending index order per collection so revertChange() re-inserts them in ascending index order byte-for-byte.
+      const removed = [...removedRefEdgesAsc.reverse(), ...removedEdgesAsc.reverse()];
+      if (affectedSnapshotDocIds.size) {
+        for (const snap of graph.snapshots) {
+          if (!snap || !affectedSnapshotDocIds.has(snap.id) || !Array.isArray(snap.referenceEdges)) continue;
+          const nextSnapRefEdges = snap.referenceEdges.filter(edge => !(edge && typeof edge.sourceRef === 'string' && edge.sourceRef === edge.targetRef));
+          if (nextSnapRefEdges.length !== snap.referenceEdges.length) {
+            changes.push({
+              collection: 'snapshots',
+              key: snap.snapshotId,
+              before: { referenceEdges: structuredClone(snap.referenceEdges) },
+              after: { referenceEdges: nextSnapRefEdges },
+            });
+          }
+        }
       }
       for (const node of graph.nodes) {
         if (!node || typeof node !== 'object') continue;
@@ -1845,7 +1871,10 @@ export class OntologyStore {
         if (nextRelations) {
           for (const [rel, targets] of Object.entries(node.relations)) {
             if (rel === '__proto__' || rel === 'constructor' || rel === 'prototype') continue;
-            if (!Array.isArray(targets)) { nextRelations[rel] = targets; continue; }
+            if (!Array.isArray(targets)) {
+              Object.defineProperty(nextRelations, rel, { value: targets, enumerable: true, writable: true, configurable: true });
+              continue;
+            }
             const seen = new Set();
             const kept = [];
             for (const target of targets) {
@@ -1854,7 +1883,7 @@ export class OntologyStore {
               seen.add(target);
               kept.push(target);
             }
-            nextRelations[rel] = kept;
+            Object.defineProperty(nextRelations, rel, { value: kept, enumerable: true, writable: true, configurable: true });
           }
         }
         let changedMap = false;
@@ -1876,11 +1905,18 @@ export class OntologyStore {
             nextRelationEdges.push(edge);
           }
         }
-        if (changedRel || changedMap) {
+        let changedRefEdges = false;
+        let nextNodeRefEdges = null;
+        if (affectedSnapshotDocIds.has(node.id) && Array.isArray(node.referenceEdges)) {
+          nextNodeRefEdges = node.referenceEdges.filter(edge => !(edge && typeof edge.sourceRef === 'string' && edge.sourceRef === edge.targetRef));
+          if (nextNodeRefEdges.length !== node.referenceEdges.length) changedRefEdges = true;
+        }
+        if (changedRel || changedMap || changedRefEdges) {
           const before = {};
           const after = {};
           if (changedRel) { before.relations = structuredClone(node.relations); after.relations = nextRelations; }
           if (changedMap) { before.relationEdges = structuredClone(node.relationEdges); after.relationEdges = nextRelationEdges; }
+          if (changedRefEdges) { before.referenceEdges = structuredClone(node.referenceEdges); after.referenceEdges = nextNodeRefEdges; }
           changes.push({ collection: 'nodes', key: node.id, before, after });
         }
       }
@@ -2054,7 +2090,7 @@ export class OntologyStore {
               seen.add(t);
               list.push(t);
             }
-            if (list.length) next[rel] = list;
+            if (list.length) Object.defineProperty(next, rel, { value: list, enumerable: true, writable: true, configurable: true });
           }
         };
         addEntries(baseRel);
@@ -2442,12 +2478,17 @@ export class OntologyStore {
     try {
       const graph = this.readGraph();
       if (!graph || !this.#archiveRow()) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
-      const changes = [], removed = [];
+      const changes = [], removed = [], removedEdgeIds = new Set();
       for (const node of graph.nodes) {
         if (node.type !== 'place' || typeof node.placeBoardId !== 'string') continue;
         const title = boards.get(node.placeBoardId);
         if (typeof title !== 'string') {
-          for (const edge of graph.edges) if (edge.target === node.id || edge.source === node.id) removed.push({ collection: 'edges', key: edge.id, record: edge });
+          for (const edge of graph.edges) {
+            if ((edge.target === node.id || edge.source === node.id) && !removedEdgeIds.has(edge.id)) {
+              removedEdgeIds.add(edge.id);
+              removed.push({ collection: 'edges', key: edge.id, record: edge });
+            }
+          }
           removed.push({ collection: 'nodes', key: node.id, record: node });
         } else {
           const label = title.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200) || node.label;

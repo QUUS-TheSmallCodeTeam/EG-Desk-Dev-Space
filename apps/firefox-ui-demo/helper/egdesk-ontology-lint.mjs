@@ -93,18 +93,21 @@ export function lintOntologyGraph(graph) {
     if (occurrence?.parentRef != null && !refIds.has(occurrence.parentRef)) missing(String(occurrence.refId ?? ''), 'occurrences.parentRef', String(occurrence.parentRef), `occurrence:${occurrence.refId}`)
   }
   const byRef = new Map(occurrences.filter(item => text(item?.refId)).map(item => [item.refId, item]))
+  const done = new Set()
   const cycleSeen = new Set()
   for (const occurrence of byRef.values()) {
+    if (done.has(occurrence.refId)) continue
     const path = new Set()
     let current = occurrence
-    while (current && !path.has(current.refId)) { path.add(current.refId); current = byRef.get(current.parentRef) }
-    if (current && !cycleSeen.has(current.refId)) {
+    while (current && !done.has(current.refId) && !path.has(current.refId)) { path.add(current.refId); current = byRef.get(current.parentRef) }
+    if (current && path.has(current.refId) && !cycleSeen.has(current.refId)) {
       const loop = []; let step = current
       do { loop.push(step.refId); step = byRef.get(step.parentRef) } while (step && step !== current)
       for (const ref of loop) cycleSeen.add(ref)
       const first = [...loop].sort()[0]
       add('parent_cycle', first, loop.sort(), 'occurrences.parentRef', first)
     }
+    for (const ref of path) done.add(ref)
   }
   for (const edge of referenceEdges) {
     for (const field of ['sourceRef', 'targetRef']) if (edge?.[field] != null && !refIds.has(edge[field])) missing(String(edge?.id ?? ''), `referenceEdges.${field}`, String(edge[field]), `referenceEdge:${edge?.id}`)

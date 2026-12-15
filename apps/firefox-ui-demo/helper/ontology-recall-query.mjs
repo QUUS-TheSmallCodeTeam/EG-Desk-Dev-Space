@@ -134,13 +134,14 @@ function hasSafeKoreanParticleStem(stem) {
 
 export function stripSafeKoreanParticle(token) {
   if (typeof token !== 'string' || !token) return ''
-  const dotMatch = token.match(/^(.+?)(\.+)$/)
-  const core = dotMatch ? dotMatch[1] : token
+  const clean = token.normalize('NFKC')
+  const dotMatch = clean.match(/^(.+?)(\.+)$/)
+  const core = dotMatch ? dotMatch[1] : clean
   const trailingDots = dotMatch ? dotMatch[2] : ''
   const match = core.match(KO_RECALL_PARTICLE_RE)
-  if (!match) return token
+  if (!match) return clean
   const stem = core.slice(0, core.length - match[0].length)
-  if (!hasSafeKoreanParticleStem(stem)) return token
+  if (!hasSafeKoreanParticleStem(stem)) return clean
   return `${stem}${trailingDots}`
 }
 
