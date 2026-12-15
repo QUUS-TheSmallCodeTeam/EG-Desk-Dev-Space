@@ -66,6 +66,12 @@ export function displayRunKey(record, requireConversation = false) {
   if (requireConversation && !conversation) return null;
   return JSON.stringify([conversation, record.runId]);
 }
+const ownGet = (map, key) => (map && (typeof key === 'string' || typeof key === 'number') && Object.hasOwn(map, key) ? map[key] : undefined);
+const ownSet = (map, key, value) => {
+  if (key === '__proto__') Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true });
+  else map[key] = value;
+  return value;
+};
 export function createChatProtocolState() {
   return { requests: {}, runs: {}, streams: {}, histories: {}, streamGeneration: 0, connection: 'offline', unobservedPreviousRun: false };
 }
@@ -76,7 +82,7 @@ export function resetChatProtocol(state) {
   Object.assign(state, createChatProtocolState(), { unobservedPreviousRun: !!unobserved });
 }
 export function canAdmitChatEvent(state, threads, event) {
-  const request = event?.requestId && state.requests[event.requestId];
+  const request = event?.requestId && ownGet(state.requests, event.requestId);
   if (request && event.clientThreadId && request.clientThreadId !== event.clientThreadId) return false;
   const post = firstAgentPosts.get(request);
   if (post && !threads.some(thread => thread.id === request.localThreadId && clientThreadBinding(thread) === request.clientThreadId
@@ -931,16 +937,16 @@ export function settleReconciledRequests(state, clientThreadId, snapshot) {
   return count;
 }
 function ensureStream(state, id) {
-  return state.streams[id] ||= { seen: {}, checkpoints: {}, seq: -1, generation: ++state.streamGeneration };
+  return ownGet(state.streams, id) ?? ownSet(state.streams, id, { seen: {}, checkpoints: {}, seq: -1, generation: ++state.streamGeneration });
 }
 export function registerChatRequest(state, request, authStatus, engineId = 'codex', accountKey) {
   // L1 c24: accountKey (when given) is the room's own account key (roomAccountScope); without it, the default sign-in's, as before
   const nonCodex = engineId === 'claude' || engineId === 'antigravity';
   const authorName = engineId === 'antigravity' && (!request.authorName || request.authorName === 'Codex')
     ? ANTIGRAVITY_UI_TEXT.label : request.authorName;
-  state.requests[request.requestId] = { ...request, ...(authorName !== undefined ? { authorName } : {}), ...(nonCodex ? { engineId } : {}),
-    accountKey: nonCodex ? null : accountKey !== undefined ? accountKey : codexAccountKey(authStatus), status: 'submitting' };
-  if (!nonCodex && request.conversationId) submittedConversations.set(state.requests[request.requestId], request.conversationId);
+  const entry = ownSet(state.requests, request.requestId, { ...request, ...(authorName !== undefined ? { authorName } : {}), ...(nonCodex ? { engineId } : {}),
+    accountKey: nonCodex ? null : accountKey !== undefined ? accountKey : codexAccountKey(authStatus), status: 'submitting' });
+  if (!nonCodex && request.conversationId) submittedConversations.set(entry, request.conversationId);
 }
 const REQUEST_PROJECT_TARGET_IDS = ['boardId', 'projectId', 'rootId'];
 const REQUEST_PROJECT_TARGET_PRESENTATION = ['title', 'displayPath'];
@@ -1294,21 +1300,22 @@ function runEngineMatches(value, engineId) {
   return [value?.engineId, value?.engine?.id].every(id => id === undefined || id === engineId);
 }
 function ensureRun(state, identity) {
-  const request = state.requests[identity.requestId];
+  const request = ownGet(state.requests, identity.requestId);
   const conversationId = identity.conversationId || request?.conversationId;
   const runId = identity.runId || request?.runId;
   if (!conversationId || !runId) return null;
   const key = runKey(conversationId, runId);
   const engineId = identity.engineId ?? identity.engine?.id;
   const engineProfileId = identity.engine?.engineProfileId ?? identity.engineProfileId;
+  const existingRun = ownGet(state.runs, key);
   if (engineId !== undefined && (!isEngineId(engineId) || !runEngineMatches(identity, engineId)
-    || !runEngineMatches(state.runs[key], engineId))) return null;
+    || !runEngineMatches(existingRun, engineId))) return null;
   if (engineProfileId !== undefined && (typeof engineProfileId !== 'string' || !engineProfileId.trim()
-      || state.runs[key]?.engineProfileId && state.runs[key].engineProfileId !== engineProfileId)) return null;
-  const run = state.runs[key] ||= {
+      || existingRun?.engineProfileId && existingRun.engineProfileId !== engineProfileId)) return null;
+  const run = existingRun ?? ownSet(state.runs, key, {
     conversationId, runId, answerId: key, status: 'running', stopRequested: false,
     messages: [], activities: [], artifacts: [], pendingApprovals: [], pendingUserInputs: [], subAgents: [], error: null, summary: '',
-  };
+  });
   if (engineId !== undefined) run.engineId = engineId;
   if (engineProfileId !== undefined) run.engineProfileId = engineProfileId;
   for (const field of ['requestId', 'clientThreadId', 'localThreadId', 'localMessageId', 'answerId', 'authorName', 'authorAvatar']) {
@@ -1402,13 +1409,13 @@ export function acceptChatRequest(state, response, requestId) {
   if (!response?.accepted) return null;
   // Returning null here would forward the foreign CID into the send error
   // path. Keep the original pair intact for a matching event or refresh.
-  const cid = submittedConversations.get(state.requests[requestId]);
+  const cid = submittedConversations.get(ownGet(state.requests, requestId));
   if (cid && response.conversationId && response.conversationId !== cid && continuationSlots.get(state.requests)?.has(cid)) {
     throw Object.assign(new Error('요청한 대화와 다른 연결 응답입니다. 기존 기록은 유지됩니다.'), { dispatchStatus: 'unknown' });
   }
   if (!matchesPersistentReceipt(state, requestId, response)) return null;
   const run = ensureRun(state, { ...response, requestId: response.requestId || requestId });
-  const pending = persistentPost(state.requests?.[requestId]);
+  const pending = persistentPost(ownGet(state.requests, requestId));
   if (pending && response.accepted === true && run) pending.receiptRun ??= run;
   recordRunToolCeiling(run, response.toolCeiling);
   recordRunSettings(run, { profileBinding: response.profileBinding });
@@ -1450,7 +1457,7 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
   if (event?.type !== 'chat.event' || event.v !== 2 || !engineIds.includes(engineId)) return null;
   if (!event.streamId || !Number.isSafeInteger(event.seq)) return null;
   if (!matchesPersistentReceipt(state, event.requestId, event)) return null;
-  const previous = state.runs[runKey(event.conversationId, event.runId)];
+  const previous = ownGet(state.runs, runKey(event.conversationId, event.runId));
   if (!runEngineMatches(event, engineId) || !runEngineMatches(previous, engineId)) return null;
   const details = event.details || {};
   const rateLimit = event.event === 'run.rateLimit' ? publicRunRateLimit(details.rateLimit, event, previous) : null;
@@ -1458,16 +1465,16 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
     || previous?.streamId === event.streamId && previous.seq >= event.seq)) return null;
   if (event.event === 'run.engineWait' && previous?.streamId === event.streamId && previous.seq >= event.seq) return null;
   const stream = ensureStream(state, event.streamId);
-  if (event.seq <= (stream.checkpoints[event.conversationId] ?? -1) || stream.seen[event.seq]) return null;
-  stream.seen[event.seq] = true;
+  if (event.seq <= (ownGet(stream.checkpoints, event.conversationId) ?? -1) || ownGet(stream.seen, event.seq)) return null;
+  ownSet(stream.seen, event.seq, true);
   stream.seq = Math.max(stream.seq, event.seq);
   const run = ensureRun(state, { ...event, engineId });
   if (!run) return null;
-  if (run.streamId && state.streams[run.streamId]?.generation > stream.generation) return null;
+  if (run.streamId && ownGet(state.streams, run.streamId)?.generation > stream.generation) return null;
   run.seq = run.streamId === event.streamId ? Math.max(run.seq ?? -1, event.seq) : event.seq;
   run.streamId = event.streamId;
   if (event.event === 'run.started') {
-    const pending = persistentPost(state.requests?.[event.requestId]);
+    const pending = persistentPost(ownGet(state.requests, event.requestId));
     if (pending) pending.receiptRun ??= run;
     recordRunToolCeiling(run, details.toolCeiling);
     recordRunComputerControl(run, details.computerControl);
@@ -1629,14 +1636,14 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
   for (const incoming of snapshot.runs || []) {
     // A first snapshot must identify exactly one native turn per direct
     // request. Validate the complete batch before ensureRun writes any IDs.
-    const request = state.requests[incoming.requestId];
+    const request = ownGet(state.requests, incoming.requestId);
     if (request && !request.runId && ordinaryAgentPosts.get(request)?.directSlot) {
       firstTurns ??= new Map();
       if (incoming.answerId !== runKey(snapshot.conversationId, incoming.runId)
           || firstTurns.has(request) && firstTurns.get(request) !== incoming.runId) return [];
       firstTurns.set(request, incoming.runId);
     }
-    const previous = state.runs[runKey(snapshot.conversationId, incoming.runId)];
+    const previous = ownGet(state.runs, runKey(snapshot.conversationId, incoming.runId));
     if (!matchesContinuation(state, incoming.requestId, incoming, snapshot, clientThreadId)) return [];
     if (!ordinaryAgentReceipt(state, incoming.requestId, incoming, previous, snapshot, clientThreadId)) return [];
     const engineId = incoming.engineId ?? incoming.engine?.id ?? snapshot.engineId;
@@ -1647,22 +1654,22 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
   const stream = snapshot.streamId ? ensureStream(state, snapshot.streamId) : null;
   if (!stream || stream.generation === state.streamGeneration) state.connection = snapshot.connection || 'offline';
   const stale = stream && stream.seq > snapshot.seq;
-  const previousHistory = state.histories[snapshot.conversationId];
-  const historyCurrent = !previousHistory || !stream || (stream.generation > (state.streams[previousHistory.streamId]?.generation || 0))
+  const previousHistory = ownGet(state.histories, snapshot.conversationId);
+  const historyCurrent = !previousHistory || !stream || (stream.generation > (ownGet(state.streams, previousHistory.streamId)?.generation || 0))
     || (previousHistory.streamId === snapshot.streamId && snapshot.seq >= previousHistory.seq);
-  if (historyCurrent) state.histories[snapshot.conversationId] = {
+  if (historyCurrent) ownSet(state.histories, snapshot.conversationId, {
     streamId: snapshot.streamId, seq: snapshot.seq,
     truncated: snapshot.truncated === true, historyComplete: snapshot.historyComplete === true,
-  };
+  });
   const changed = [];
   for (const incoming of snapshot.runs || []) {
-    const previous = state.runs[runKey(snapshot.conversationId, incoming.runId)];
+    const previous = ownGet(state.runs, runKey(snapshot.conversationId, incoming.runId));
     const rateLimit = publicRunRateLimit(incoming.rateLimit, incoming, snapshot, previous);
     const run = ensureRun(state, { ...incoming, ...(snapshot.engineId !== undefined ? { engineId: snapshot.engineId } : {}),
       conversationId: snapshot.conversationId, clientThreadId });
     if (!run) continue;
     const preserve = (stale && run.streamId === snapshot.streamId && run.seq > snapshot.seq)
-      || (stream && run.streamId && state.streams[run.streamId]?.generation > stream.generation);
+      || (stream && run.streamId && ownGet(state.streams, run.streamId)?.generation > stream.generation);
     for (const key of ['messages', 'activities', 'artifacts']) {
       const values = key === 'artifacts' ? (incoming[key] || []).filter(usableArtifact)
         : key === 'messages' ? (incoming[key] || []).map(message => ({
@@ -1677,7 +1684,7 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
     recordRunComputerControl(run, incoming.computerControl);
     recordRunSettings(run, { configuration: incoming.parentTurnConfiguration, profileBinding: incoming.profileBinding });
     if (!preserve) {
-      const post = ordinaryAgentPosts.get(state.requests[incoming.requestId]);
+      const post = ordinaryAgentPosts.get(ownGet(state.requests, incoming.requestId));
       if (post && historyCurrent) post.confirmed = { run, slot: incoming.engine.engineProfileId };
       const keepLive = options?.preserveLiveReadReceipts !== undefined ? options.preserveLiveReadReceipts === true : state?.preserveLiveReadReceipts === true;
       const liveCaptures = keepLive ? (run.contextCaptures || []).filter(isLiveReadCapture) : [];
@@ -1723,7 +1730,7 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
     changed.push(run);
   }
   if (stream && Number.isSafeInteger(snapshot.seq)) {
-    stream.checkpoints[snapshot.conversationId] = Math.max(stream.checkpoints[snapshot.conversationId] ?? -1, snapshot.seq);
+    ownSet(stream.checkpoints, snapshot.conversationId, Math.max(ownGet(stream.checkpoints, snapshot.conversationId) ?? -1, snapshot.seq));
     stream.seq = Math.max(stream.seq, snapshot.seq);
   }
   return changed;
@@ -2946,7 +2953,7 @@ function ordinaryAgentOwners(context) {
 // Validate the raw envelope, before ensureRun can fill missing IDs or retain
 // a prior slot/pin. A different request cannot rewrite an already known run.
 function ordinaryAgentReceipt(state, requestId, data, previous, snapshot = null, client = null) {
-  const request = state.requests[requestId];
+  const request = ownGet(state.requests, requestId);
   const post = ordinaryAgentPosts.get(request);
   const waiting = pendingDirectSlots.get(state.requests);
   const localClient = client || request?.clientThreadId;
@@ -2954,7 +2961,7 @@ function ordinaryAgentReceipt(state, requestId, data, previous, snapshot = null,
     if (other === request || localClient && other.clientThreadId !== localClient) continue;
     if (other.conversationId && other.conversationId === (snapshot?.conversationId || data.conversationId)) return false;
   }
-  const prior = ordinaryAgentPosts.get(state.requests[previous?.requestId]);
+  const prior = ordinaryAgentPosts.get(ownGet(state.requests, previous?.requestId));
   if (prior && prior !== post) return false;
   if (!post) return true;
   const pin = data.event === 'run.started' ? data.details?.profileBinding : data.profileBinding;
@@ -2992,7 +2999,7 @@ function rememberContinuation(context, cid, client, slot) {
   continuationSlots.get(requests).set(cid, { client, slot });
 }
 function matchesContinuation(state, requestId, data, snapshot = null, client = null) {
-  const request = state.requests[requestId];
+  const request = ownGet(state.requests, requestId);
   const cid = submittedConversations.get(request) || snapshot?.conversationId || data.conversationId;
   const route = continuationSlots.get(state.requests)?.get(cid);
   if (!route) return true;
@@ -3006,10 +3013,10 @@ const persistentPost = request => pendingPersistentPosts.get(request) || firstAg
 // Do not let ensureRun's legacy fallback supply missing identity evidence for
 // a pending one-shot send. Other requests keep their existing admission rules.
 function matchesPersistentReceipt(state, requestId, data) {
-  const request = state.requests?.[requestId];
+  const request = ownGet(state.requests, requestId);
   const pending = persistentPost(request);
-  const existing = state.runs[runKey(data.conversationId, data.runId)];
-  const prior = firstAgentPosts.get(state.requests?.[existing?.requestId]);
+  const existing = ownGet(state.runs, runKey(data.conversationId, data.runId));
+  const prior = firstAgentPosts.get(ownGet(state.requests, existing?.requestId));
   if (prior && prior !== pending) return false;
   if (!pending?.agent && !matchesContinuation(state, requestId, data)) return false;
   if (!pending) return ordinaryAgentReceipt(state, requestId, data, existing);
@@ -3031,16 +3038,16 @@ function matchesPersistentReceipt(state, requestId, data) {
       // The HTTP-first case has already spent the POST and restored the
       // old effort. Only a fresh, contradictory receipt for that same run
       // may revoke it. A foreign event or stream replay has no such power.
-      const stream = state.streams[data.streamId];
+      const stream = ownGet(state.streams, data.streamId);
       const contradiction = !matches || pin?.profileId != null && pin.profileId !== pending.agent.id
         || pin?.revision != null && pin.revision !== pending.agent.revision
         || !!pin?.hash && pin.hash !== pending.agent.hash;
       if (contradiction && data.event === 'run.started' && pending.firstRun && pending.firstRun === existing
           && data.requestId === pending.requestId && data.clientThreadId === request.clientThreadId
           && data.conversationId === request.conversationId && data.runId === request.runId
-          && data.answerId === request.answerId && !stream?.seen[data.seq]
-          && data.seq > (stream?.checkpoints[data.conversationId] ?? -1)
-          && (!existing.streamId || !stream || state.streams[existing.streamId]?.generation <= stream.generation)) {
+          && data.answerId === request.answerId && !ownGet(stream?.seen, data.seq)
+          && data.seq > (ownGet(stream?.checkpoints, data.conversationId) ?? -1)
+          && (!existing.streamId || !stream || ownGet(state.streams, existing.streamId)?.generation <= stream.generation)) {
         persistentPicks.delete(pending.agent.marker);
       }
       pending.agent.conflict = true;

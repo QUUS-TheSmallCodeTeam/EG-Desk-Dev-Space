@@ -13,26 +13,80 @@ function textToken(tokens, value) {
   else tokens.push({ type: 'text', value });
 }
 
-function readLink(text, start) {
-  let depth = 1;
-  let close = start + 1;
-  for (; close < text.length; close++) {
-    if (text[close] === '\\') { close++; continue; }
-    if (text[close] === '[') depth++;
-    if (text[close] === ']' && --depth === 0) break;
+const AUTO_LINK_Y = /<(https?:\/\/[^<>\s]+)>/iy;
+const HTML_TAG_Y = /<\/?[A-Za-z][^>]*>/y;
+const BARE_URL_Y = /https?:\/\/[^\s<>]+/iy;
+
+function indexBrackets(text) {
+  const closeMap = new Map();
+  const stack = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') stack.push(i);
+    else if (ch === ']' && stack.length) closeMap.set(stack.pop(), i);
   }
-  if (text[close] !== ']' || text[close + 1] !== '(') return null;
-  let end = close + 2;
-  depth = 1;
-  let angle = false;
-  for (; end < text.length; end++) {
-    if (text[end] === '\\') { end++; continue; }
-    if (text[end] === '<') angle = true;
-    if (text[end] === '>') angle = false;
-    if (!angle && text[end] === '(') depth++;
-    if (!angle && text[end] === ')' && --depth === 0) break;
+  return closeMap;
+}
+
+function indexParens(text) {
+  const closeMap = new Map();
+  const stack = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '(') stack.push(i);
+    else if (ch === ')' && stack.length) closeMap.set(stack.pop(), i);
   }
-  if (text[end] !== ')') return null;
+  return closeMap;
+}
+
+function indexBackticks(text) {
+  const runs = [];
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '`') {
+      let count = 1;
+      while (text[i + count] === '`') count++;
+      runs.push({ start: i, count });
+      i += count;
+    } else i++;
+  }
+  const nextAt = new Map();
+  const closeByStart = new Map();
+  for (let idx = runs.length - 1; idx >= 0; idx--) {
+    const { start, count } = runs[idx];
+    const match = nextAt.get(count);
+    if (match !== undefined) closeByStart.set(start, match);
+    nextAt.set(count, start);
+  }
+  return closeByStart;
+}
+
+function readLink(text, start, bracketClose, parenClose, lastLt, lastGt) {
+  const close = bracketClose ? bracketClose.get(start) : undefined;
+  if (close === undefined || text[close] !== ']' || text[close + 1] !== '(') return null;
+  const openParen = close + 1;
+  let end = -1;
+  const nextLt = openParen + 1 <= lastLt ? text.indexOf('<', openParen + 1) : -1;
+  const fastEnd = parenClose ? parenClose.get(openParen) : undefined;
+  if (nextLt < 0 || (fastEnd !== undefined && fastEnd < nextLt)) {
+    end = fastEnd !== undefined ? fastEnd : -1;
+  } else {
+    let depth = 1;
+    let angle = false;
+    for (let pos = openParen + 1; pos < text.length; pos++) {
+      if (text[pos] === '\\') { pos++; continue; }
+      if (text[pos] === '<') {
+        angle = true;
+        if (pos >= lastGt) break;
+        continue;
+      }
+      if (text[pos] === '>') { angle = false; continue; }
+      if (!angle && text[pos] === '(') depth++;
+      if (!angle && text[pos] === ')' && --depth === 0) { end = pos; break; }
+    }
+  }
+  if (end < 0 || text[end] !== ')') return null;
   let destination = text.slice(close + 2, end).trim();
   if (destination.startsWith('<') && destination.endsWith('>')) destination = destination.slice(1, -1);
   return { token: { type: 'link', label: text.slice(start + 1, close), destination: unescape(destination) }, end: end + 1 };
@@ -49,6 +103,13 @@ function trimBareUrl(raw) {
 
 function protectedInline(text, allowLinks) {
   const tokens = [];
+  const hasBackticks = text.includes('`');
+  const backtickClose = hasBackticks ? indexBackticks(text) : null;
+  const canLink = allowLinks && text.includes('[') && text.includes('](') && text.includes(')');
+  const bracketClose = canLink ? indexBrackets(text) : null;
+  const parenClose = canLink ? indexParens(text) : null;
+  const lastLt = text.lastIndexOf('<');
+  const lastGt = lastLt >= 0 ? text.lastIndexOf('>') : -1;
   for (let i = 0; i < text.length;) {
     if (text[i] === '\\' && /[\\`*_[\]()<>]/.test(text[i + 1] || '')) {
       tokens.push({ type: 'literal', value: text[i + 1] }); i += 2; continue;
@@ -56,30 +117,37 @@ function protectedInline(text, allowLinks) {
     if (text[i] === '`') {
       let count = 1;
       while (text[i + count] === '`') count++;
-      const delimiter = '`'.repeat(count);
-      let end = text.indexOf(delimiter, i + count);
-      while (end >= 0 && (text[end - 1] === '`' || text[end + count] === '`')) end = text.indexOf(delimiter, end + count);
-      if (end >= 0) {
+      const end = backtickClose ? backtickClose.get(i) : undefined;
+      if (end !== undefined) {
         let value = text.slice(i + count, end).replace(/\r?\n/g, ' ');
         if (/^ .* $/.test(value) && /\S/.test(value)) value = value.slice(1, -1);
         tokens.push({ type: 'code', value }); i = end + count; continue;
       }
-      textToken(tokens, delimiter); i += count; continue;
+      textToken(tokens, '`'.repeat(count)); i += count; continue;
     }
-    if (allowLinks && text[i] === '[') {
-      const link = readLink(text, i);
+    if (canLink && text[i] === '[') {
+      const link = readLink(text, i, bracketClose, parenClose, lastLt, lastGt);
       if (link) { tokens.push(link.token); i = link.end; continue; }
     }
-    const autoLink = allowLinks && text[i] === '<' && text.slice(i).match(/^<(https?:\/\/[^<>\s]+)>/i);
-    if (autoLink) {
-      tokens.push({ type: 'link', label: autoLink[1], destination: autoLink[1] }); i += autoLink[0].length; continue;
+    if (text[i] === '<' && i < lastGt) {
+      if (allowLinks) {
+        AUTO_LINK_Y.lastIndex = i;
+        const autoLink = AUTO_LINK_Y.exec(text);
+        if (autoLink) {
+          tokens.push({ type: 'link', label: autoLink[1], destination: autoLink[1] }); i += autoLink[0].length; continue;
+        }
+      }
+      HTML_TAG_Y.lastIndex = i;
+      const html = HTML_TAG_Y.exec(text);
+      if (html) { tokens.push({ type: 'literal', value: html[0] }); i += html[0].length; continue; }
     }
-    const html = text[i] === '<' && text.slice(i).match(/^<\/?[A-Za-z][^>]*>/);
-    if (html) { tokens.push({ type: 'literal', value: html[0] }); i += html[0].length; continue; }
-    const bare = allowLinks && /h/i.test(text[i]) && text.slice(i).match(/^https?:\/\/[^\s<>]+/i);
-    if (bare) {
-      const url = trimBareUrl(bare[0]);
-      tokens.push({ type: 'link', label: url, destination: url }); i += url.length; continue;
+    if (allowLinks && (text[i] === 'h' || text[i] === 'H')) {
+      BARE_URL_Y.lastIndex = i;
+      const bare = BARE_URL_Y.exec(text);
+      if (bare) {
+        const url = trimBareUrl(bare[0]);
+        tokens.push({ type: 'link', label: url, destination: url }); i += url.length; continue;
+      }
     }
     textToken(tokens, text[i++]);
   }
@@ -192,7 +260,10 @@ export function appendCodeBlock(container, body, infoString = '', context = {}) 
         ok = context.copyCode(cleanBody) !== false;
       } else {
         const writeText = doc?.defaultView?.navigator?.clipboard?.writeText;
-        if (typeof writeText === 'function') { void writeText.call(doc.defaultView.navigator.clipboard, cleanBody); ok = true; }
+        if (typeof writeText === 'function') {
+          Promise.resolve(writeText.call(doc.defaultView.navigator.clipboard, cleanBody)).catch(() => {});
+          ok = true;
+        }
       }
     } catch { ok = false; }
     setLabel(ok ? '복사했습니다' : '복사 실패');
@@ -259,12 +330,18 @@ export function appendMarkdown(container, text, context = {}) {
       parent.appendChild(node);
     }
   };
-  const fence = /```([^\n`~]*)\n?([\s\S]*?)```/g;
   let last = 0;
-  for (const match of text.matchAll(fence)) {
-    render(container, inlineMarkdown(text.slice(last, match.index)));
-    appendCodeBlock(container, match[2], match[1], context);
-    last = match.index + match[0].length;
+  while (last < text.length) {
+    const open = text.indexOf('```', last);
+    if (open < 0) break;
+    let infoEnd = open + 3;
+    while (infoEnd < text.length && text[infoEnd] !== '\n' && text[infoEnd] !== '`' && text[infoEnd] !== '~') infoEnd++;
+    const bodyStart = text[infoEnd] === '\n' ? infoEnd + 1 : infoEnd;
+    const close = text.indexOf('```', bodyStart);
+    if (close < 0) break;
+    render(container, inlineMarkdown(text.slice(last, open)));
+    appendCodeBlock(container, text.slice(bodyStart, close), text.slice(open + 3, infoEnd), context);
+    last = close + 3;
   }
   render(container, inlineMarkdown(text.slice(last)));
 }

@@ -132,12 +132,17 @@
   if (typeof WebLinksAddon !== 'undefined') {
     // c35: with the bridge's open-url flag (the shell catalog says openUrl) a click on an address in the terminal opens it in an EG-Desk Browser Card (the card's own terminal-open-url
     // handling, http(s) only); without it xterm's default (which does nothing visible here) stays.
+    const isSafeHttpUri = uri => typeof uri === 'string' && /^https?:\/\/[^\s\u0000-\u001f\u007f]+$/i.test(uri.trim());
     const openLink = (event, uri) => {
-      if (shellCatalog?.openUrl !== true) return undefined;
-      try { event?.preventDefault?.(); notifyTerminalHost({ type: 'terminal-open-url', sessionId: ptyId, urls: [String(uri)] }); } catch {}
+      if (shellCatalog?.openUrl !== true || !isSafeHttpUri(uri)) return undefined;
+      try { event?.preventDefault?.(); notifyTerminalHost({ type: 'terminal-open-url', sessionId: ptyId, urls: [uri.trim()] }); } catch {}
       return undefined;
     };
-    term.loadAddon(new WebLinksAddon.WebLinksAddon((event, uri) => { if (shellCatalog?.openUrl === true) openLink(event, uri); else window.open?.(uri, '_blank', 'noopener'); }));
+    term.loadAddon(new WebLinksAddon.WebLinksAddon((event, uri) => {
+      if (!isSafeHttpUri(uri)) return;
+      if (shellCatalog?.openUrl === true) openLink(event, uri);
+      else window.open?.(uri.trim(), '_blank', 'noopener');
+    }));
   }
 
   term.open(containerEl);
@@ -386,7 +391,9 @@
     try {
       const result = await postTerminal('/terminal/attach', { sessionId: ref.sessionId, bridgeInstance: ref.bridgeInstance },
         { timeoutMs: 3000, passErrors: true });
-      if (result.httpStatus !== 200 || result.ok !== true || result.status !== 'RUNNING' || result.usePty !== true ||
+      const isWindows = shellCatalog?.platform === 'win32' || result.windowsBuildNumber != null;
+      const validTransport = result.usePty === true || (!isWindows && result.transport === 'pipe');
+      if (result.httpStatus !== 200 || result.ok !== true || result.status !== 'RUNNING' || !validTransport ||
           result.sessionId !== ref.sessionId || result.bridgeInstance !== ref.bridgeInstance) {
         pendingAttach = null;
         return { ok: false, code: result.code || 'TERMINAL_REENTRY_UNAVAILABLE' };
@@ -854,8 +861,10 @@
   // ---- Resize handling ----
   let resizeTimeout = null;
   const doResize = () => {
-    fitAddon.fit();
-    if (ptyId && connected) {
+    try { fitAddon.fit(); } catch { return; }
+    if (ptyId && connected
+        && Number.isSafeInteger(term.cols) && term.cols >= 2 && term.cols <= 1000
+        && Number.isSafeInteger(term.rows) && term.rows >= 1 && term.rows <= 1000) {
       void resizeTerminal(term.cols, term.rows).catch(reportAsyncError);
     }
   };
