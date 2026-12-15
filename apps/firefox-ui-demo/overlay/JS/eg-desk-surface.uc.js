@@ -168,10 +168,21 @@
   let screenRecordingMaskProducer = null; // 임시 이름 (Lane P6a)
   let screenRecordingHud = null; // 임시 이름 (Lane P6a)
   let screenRecordingRailTarget = null; // 임시 이름 (Lane P6a)
-  const recordingRectOf = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
-  const recordingInWindow = (r) => r.width > 0 && r.height > 0 && r.left < window.innerWidth && r.top < window.innerHeight && r.left + r.width > 0 && r.top + r.height > 0;
+  const recordingRectOf = (el) => {
+    const r = el?.getBoundingClientRect?.();
+    if (!r || !Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width < 0 || r.height < 0) {
+      throw new Error('invalid-recording-mask-bounds');
+    }
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  };
+  const recordingInWindow = (r) => Boolean(r) && Number.isFinite(r.left) && Number.isFinite(r.top) && Number.isFinite(r.width) && Number.isFinite(r.height)
+    && Number.isFinite(window.innerWidth) && window.innerWidth > 0 && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+    && r.width > 0 && r.height > 0 && r.left < window.innerWidth && r.top < window.innerHeight && r.left + r.width > 0 && r.top + r.height > 0;
   function recordingMaskFrames() {
     ensureBrowserAgentActor();
+    if (!(Number.isFinite(window.innerWidth) && window.innerWidth > 0 && Number.isFinite(window.innerHeight) && window.innerHeight > 0)) {
+      throw new Error('invalid-recording-window-bounds');
+    }
     const out = [];
     for (const card of document.querySelectorAll('.egd-browser-card')) {
       const browser = card._xulBrowser;
@@ -180,39 +191,87 @@
       if (!recordingInWindow(rect)) continue;
       let cover = null;
       if (card.dataset?.codexRole === 'auth') cover = 'signin';
-      else if (browser.browsingContext?.originAttributes?.privateBrowsingId > 0) cover = 'private';
+      else if (browser.browsingContext?.originAttributes?.privateBrowsingId > 0 || browser.browsingContext?.usePrivateBrowsing === true) cover = 'private';
       else if (browser.fullZoom !== undefined && browser.fullZoom !== 1) cover = 'zoom';
-      out.push({ id: card.id, rect, cover, query: () => browser.browsingContext.currentWindowGlobal.getActor(BROWSER_AGENT_ACTOR_NAME).sendQuery('screenshotMask', {}) });
+      out.push({
+        id: card.id,
+        rect,
+        cover,
+        query: () => {
+          const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.(BROWSER_AGENT_ACTOR_NAME);
+          if (!actor || typeof actor.sendQuery !== 'function') return Promise.reject(new Error('mask-actor-unavailable'));
+          return actor.sendQuery('screenshotMask', {});
+        },
+      });
     }
     return out;
   }
-  const recordingChromeCovers = () => Array.from(document.querySelectorAll('input[type="password"], [data-sensitive], [data-private]'), recordingRectOf).filter(recordingInWindow);
+  const recordingChromeCovers = () => {
+    if (!(Number.isFinite(window.innerWidth) && window.innerWidth > 0 && Number.isFinite(window.innerHeight) && window.innerHeight > 0)) {
+      throw new Error('invalid-recording-window-bounds');
+    }
+    return Array.from(document.querySelectorAll('input[type="password"], [data-sensitive], [data-private]'), recordingRectOf).filter(recordingInWindow);
+  };
   const recordingReportPost = (body) => fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   function recordingMaskProducer() {
     if (screenRecordingMaskProducer) return screenRecordingMaskProducer;
     const MaskMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingMask.sys.mjs');
-    screenRecordingMaskProducer = MaskMod.createRecordingMaskProducer({
+    const producer = MaskMod.createRecordingMaskProducer({
       window,
       frames: recordingMaskFrames,
       chromeCovers: recordingChromeCovers,
       report: recordingReportPost,
     });
-    window.addEventListener('unload', () => { try { screenRecordingMaskProducer?.stop(); } catch {} }, { once: true });
-    return screenRecordingMaskProducer;
+    screenRecordingMaskProducer = producer;
+    window.addEventListener('unload', () => {
+      try { producer?.stop?.(); } catch {}
+      if (screenRecordingMaskProducer === producer) screenRecordingMaskProducer = null;
+    }, { once: true });
+    return producer;
   }
   function recordingHud() {
     if (screenRecordingHud) return screenRecordingHud;
     const HudMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingHud.sys.mjs');
-    screenRecordingHud = HudMod.createRecordingHudController({
+    const safeRecordingPath = (rawPath) => {
+      if (typeof rawPath !== 'string' || !rawPath.startsWith('/') || rawPath.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(rawPath)) {
+        throw new Error('Invalid recording bridge request path');
+      }
+      const pathOnly = rawPath.split(/[?#]/, 1)[0];
+      for (const seg of pathOnly.split('/')) {
+        if (!seg) continue;
+        let decoded;
+        try { decoded = decodeURIComponent(seg); } catch { throw new Error('Invalid recording bridge request path'); }
+        if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+          throw new Error('Invalid recording bridge request path');
+        }
+      }
+      return rawPath;
+    };
+    const verifyRecordingUrl = (url) => {
+      let parsed;
+      try { parsed = new URL(url); } catch { throw new Error('Invalid recording bridge request URL'); }
+      if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || parsed.username || parsed.password) {
+        throw new Error('Invalid recording bridge request URL');
+      }
+      return url;
+    };
+    const hud = HudMod.createRecordingHudController({
       window,
       document,
-      requestUrl: (path) => bridgeUrl(`http://127.0.0.1:39218${path}`),
+      requestUrl: (path) => { path = safeRecordingPath(path); return verifyRecordingUrl(bridgeUrl(`http://127.0.0.1:39218${path}`)); },
       fetch: window.fetch.bind(window),
       notify: (message) => { try { boardNotice(message); } catch {} },
     });
-    if (screenRecordingRailTarget) screenRecordingHud.mount(screenRecordingRailTarget);
-    window.addEventListener('unload', () => { try { screenRecordingHud?.destroy(); } catch {} }, { once: true });
-    return screenRecordingHud;
+    screenRecordingHud = hud;
+    if (screenRecordingRailTarget) hud.mount(screenRecordingRailTarget);
+    window.addEventListener('unload', () => {
+      try { screenRecordingDirFill?.reset?.(); } catch {}
+      screenRecordingDirFill = null;
+      screenRecordingRailTarget = null;
+      try { hud?.destroy?.(); } catch {}
+      if (screenRecordingHud === hud) screenRecordingHud = null;
+    }, { once: true });
+    return hud;
   }
   function mountScreenRecordingHudTrigger(target) {
     screenRecordingRailTarget = target;
@@ -260,7 +319,7 @@
   function screenRecording() {
     if (screenRecorder) return screenRecorder;
     const Recorder = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenRecorder.sys.mjs');
-    screenRecorder = Recorder.createScreenRecorder({
+    const recorder = Recorder.createScreenRecorder({
       window, document, IOUtils, MediaRecorder: window.MediaRecorder, crypto: window.crypto,
       capture: (rect, scale) => window.browsingContext.currentWindowGlobal.drawSnapshot(new window.DOMRect(rect.x, rect.y, rect.width, rect.height), scale, 'white'),
       frames: recordingMaskFrames,
@@ -272,10 +331,16 @@
           window: { innerWidth: window.innerWidth, innerHeight: window.innerHeight, devicePixelRatio: window.devicePixelRatio } };
       },
     });
+    screenRecorder = recorder;
+    const quitObserver = { observe: () => { if (recorder?.active?.()) recorder.stop('app-closing'); } };
     // The app closing or this window going away ends the recording (no hand-over contract exists for v1).
-    window.addEventListener('unload', () => { if (screenRecorder?.active()) screenRecorder.stop('window-closing'); }, { once: true });
-    try { globalThis.Services?.obs?.addObserver({ observe: () => { if (screenRecorder?.active()) screenRecorder.stop('app-closing'); } }, 'quit-application-granted'); } catch {}
-    return screenRecorder;
+    window.addEventListener('unload', () => {
+      try { globalThis.Services?.obs?.removeObserver?.(quitObserver, 'quit-application-granted'); } catch {}
+      try { if (recorder?.active?.()) recorder.stop('window-closing'); } catch {}
+      if (screenRecorder === recorder) screenRecorder = null;
+    }, { once: true });
+    try { globalThis.Services?.obs?.addObserver(quitObserver, 'quit-application-granted'); } catch {}
+    return recorder;
   }
   async function handleRecordingCommand(event) {
     if (!document.getElementById('egd-canvas-layer')) return; // only the Desk window records
@@ -5005,17 +5070,26 @@
     if (!ChatState.briefingCommentsSupported(route.engineId, state.codex)) throw new Error('이 엔진에서는 브리핑 의견 저장을 지원하지 않습니다.');
     // L1 c19: the room's own account (another engine profile's, or the default sign-in the window has cached)
     const account = ChatState.codexRoomAccountCurrent(thread, state.codex.authStatus, state.codex.codexAccountKey, state.codex);
+    const safeSegment = value => typeof value === 'string' && value.length > 0 && value !== '.' && value !== '..' && !/[\\/\u0000-\u001f\u007f]/.test(value);
+    const steps = Array.isArray(session?.briefing?.steps) ? session.briefing.steps : null;
+    const step = steps && Number.isInteger(session.index) && session.index >= 0 ? steps[session.index] : null;
     if (!thread || !account || !ChatState.canResumeNativeThread(thread, state.codex.authStatus, state.codex)
+        || !session?.briefing || !safeSegment(session.briefing.id) || !step || !safeSegment(step.id)
         || !route.conversationId || route.conversationId !== session.briefing.conversationId
         || ['conversationId', 'runId', 'answerId'].some(key => !session.identity?.[key] || session.identity[key] !== session.briefing[key])
         || state.codex.activeThreadId !== session.threadId) throw new Error('의견을 저장할 원래 대화와 계정 연결을 확인하지 못했습니다.');
     const binding = JSON.stringify(route), briefing = JSON.stringify(session.briefing), index = session.index;
+    const scopeKey = JSON.stringify([account, route, session.briefing.id, step.id]);
     // A briefing's long-lived scope latches actual room changes. The activity
     // generation also changes when this same room's activity panel is opened.
     const generation = state.codex.activityRoomGeneration || 0, presentation = session.presentationId;
     const token = epochScope.begin(route.engineId, route.engineProfileId);
     let disposed = false;
-    const dispose = () => { if (disposed) return; disposed = true; token.controller.abort(); epochScope.finish(token); };
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      try { token.controller.abort(); } finally { epochScope.finish(token); }
+    };
     const current = () => {
       if (disposed) return false;
       const latest = getCodexThreadById(state.codex, session.threadId), shown = state.codex.briefingSession;
@@ -5036,23 +5110,37 @@
     // this is the briefing's list/add route.
     const request = async (method, body, commentId = null, action = null) => {
       if (!current()) throw new Error('브리핑 연결이 바뀌었습니다.');
+      if (commentId !== null && commentId !== undefined && !safeSegment(commentId)) {
+        throw new Error('Invalid briefing comment id');
+      }
+      const serializedBody = method === 'POST' ? JSON.stringify(body) : undefined;
       const controller = new window.AbortController();
-      let timer, stop;
-      const cancelled = new Promise((resolve, reject) => { stop = () => { controller.abort(); reject(new Error('브리핑 요청이 취소되었습니다.')); }; });
-      token.signal.addEventListener('abort', stop, { once: true });
-      const timeout = new Promise((resolve, reject) => { timer = window.setTimeout(() => {
-        controller.abort(); reject(new Error('응답을 확인하지 못했습니다.'));
-      }, 10000); });
+      let timer = null, stop = null;
       try {
+        const cancelled = new Promise((resolve, reject) => {
+          stop = () => { controller.abort(); reject(new Error('브리핑 요청이 취소되었습니다.')); };
+        });
+        cancelled.catch(() => {});
+        if (token.signal.aborted) { stop(); await cancelled; }
+        token.signal.addEventListener('abort', stop, { once: true });
+        const timeout = new Promise((resolve, reject) => {
+          timer = window.setTimeout(() => {
+            controller.abort(); reject(new Error('응답을 확인하지 못했습니다.'));
+          }, 10000);
+        });
+        timeout.catch(() => {});
         const path = commentId ? `/context/briefing-comments/${encodeURIComponent(commentId)}${['edit', 'delete'].includes(action) ? `/${action}` : ''}`
           : `/context/briefings/${encodeURIComponent(session.briefing.id)}/comments`;
         const response = await Promise.race([fetchJson(`${path}?${query}`,
-          { method, signal: controller.signal, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) }), cancelled, timeout]);
+          { method, signal: controller.signal, ...(method === 'POST' ? { body: serializedBody } : {}) }), cancelled, timeout]);
         if (!current()) throw new Error('브리핑 연결이 바뀌었습니다.');
         return response;
-      } finally { window.clearTimeout(timer); token.signal.removeEventListener('abort', stop); }
+      } finally {
+        if (timer !== null) window.clearTimeout(timer);
+        if (stop) token.signal.removeEventListener('abort', stop);
+      }
     };
-    return { current, dispose, request, key: JSON.stringify([account, route, session.briefing.id, session.briefing.steps[index].id]) };
+    return { current, dispose, request, key: scopeKey };
   }
 
   // CHAT-05: per-comment changes beyond resolve. Edit opens an editor under
@@ -5071,29 +5159,37 @@
     const closeEditor = () => { editor.hidden = true; body.hidden = false; edit.setAttribute('aria-expanded', 'false'); };
     const disarm = () => { delete remove.dataset.confirm; };
     let card = BriefingState.briefingCommentRow(item);
+    let editPending = false;
     for (const event of ['focus', 'keydown', 'compositionstart', 'compositionupdate', 'beforeinput', 'input', 'select']) input.addEventListener(event, noteInteraction);
-    exclude.addEventListener('click', () => { if (!busy(exclude)) { noteInteraction(); getController()?.exclude?.(id); } });
+    exclude.addEventListener('click', () => { if (!busy(exclude)) { noteInteraction(); Promise.resolve(getController()?.exclude?.(id)).catch(() => {}); } });
     edit.addEventListener('click', () => {
       if (busy(edit)) return;
       noteInteraction(); disarm();
       if (!editor.hidden) { closeEditor(); return; }
-      input.value = item.text; editor.hidden = false; body.hidden = true; edit.setAttribute('aria-expanded', 'true');
+      input.value = typeof item?.text === 'string' ? item.text : ''; editor.hidden = false; body.hidden = true; edit.setAttribute('aria-expanded', 'true');
       input.focus?.({ preventScroll: true });
     });
     cancelEdit.addEventListener('click', () => { noteInteraction(); closeEditor(); edit.focus?.({ preventScroll: true }); });
     saveEdit.addEventListener('click', async () => {
-      if (busy(saveEdit)) return;
+      if (busy(saveEdit) || editPending) return;
+      editPending = true;
       noteInteraction();
-      if (await getController()?.editComment?.(id, input.value)) { closeEditor(); edit.focus?.({ preventScroll: true }); }
+      try {
+        if (await getController()?.editComment?.(id, input.value) && editor.isConnected !== false) {
+          closeEditor();
+          edit.focus?.({ preventScroll: true });
+        }
+      } catch {} finally { editPending = false; }
     });
     remove.addEventListener('click', () => {
       if (busy(remove)) return;
       noteInteraction();
       if (remove.dataset.confirm !== 'true') { remove.dataset.confirm = 'true'; paint(item, card, false); return; }
-      disarm(); void getController()?.deleteComment?.(id);
+      disarm(); Promise.resolve(getController()?.deleteComment?.(id)).catch(() => {});
     });
     remove.addEventListener('blur', () => { if (remove.dataset.confirm === 'true') { disarm(); paint(item, card, false); } });
     function paint(next, nextCard, preparing) {
+      if (!next || typeof next !== 'object' || !nextCard || typeof nextCard !== 'object') return;
       item = next; card = nextCard;
       const changing = next.changeBusy || (next.stateBusy ? 'resolve' : null);
       const label = (node, value) => { if (node.textContent !== value) node.textContent = value; };
@@ -5134,14 +5230,17 @@
     panel.append(comment, save, status, el('strong', {}, '이 단계의 저장된 의견'), listStatus, list, refresh);
     const rows = new Map();
     let controller;
-    const noteInteraction = () => { if (session.interaction) session.interaction.revision++; };
+    let disposed = false;
+    const noteInteraction = () => { if (!disposed && session?.interaction) session.interaction.revision++; };
     for (const event of ['focus', 'keydown', 'compositionstart', 'compositionupdate', 'beforeinput', 'select']) comment.addEventListener(event, noteInteraction);
     comment.addEventListener('input', () => {
+      if (disposed) return;
       noteInteraction(); controller?.edit(comment.value);
       if (controller) discard.disabled = !controller.view().canDiscard;
     });
     const paint = view => {
-      if (!panel.isConnected) return;
+      if (disposed || !panel.isConnected || !view || typeof view !== 'object') return;
+      const comments = Array.isArray(view.comments) ? view.comments : [];
       const scroller = panel._briefingScrollContainer?.() || panel;
       const top = scroller.scrollTop, left = scroller.scrollLeft;
       const bounds = scroller.getBoundingClientRect?.();
@@ -5150,28 +5249,32 @@
       });
       const anchorTop = anchor?.getBoundingClientRect().top;
       const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
-      status.dataset.state = view.phase; status.dataset.clientRequestId = view.clientRequestId; text(statusMessage, view.message);
-      original.hidden = view.originalText === null; text(originalBody, view.originalText || '');
-      retry.disabled = !view.canRetry || !!session.preparing; retry.dataset.clientRequestId = view.clientRequestId;
-      save.disabled = view.pending || !!session.preparing; text(save, view.unconfirmed ? '저장 여부 확인' : '의견 저장 후 대화 초안에 포함');
+      status.dataset.state = view.phase || ''; status.dataset.clientRequestId = view.clientRequestId || ''; text(statusMessage, view.message || '');
+      original.hidden = view.originalText === null || view.originalText === undefined; text(originalBody, view.originalText || '');
+      retry.disabled = !view.canRetry || !!session?.preparing; retry.dataset.clientRequestId = view.clientRequestId || '';
+      save.disabled = !!view.pending || !!session?.preparing; text(save, view.unconfirmed ? '저장 여부 확인' : '의견 저장 후 대화 초안에 포함');
       discard.disabled = !view.canDiscard;
       // A comment deleted here or elsewhere leaves the list.
-      for (const [id, row] of rows) if (!view.comments.some(item => item.id === id)) { row.root.remove(); rows.delete(id); }
+      for (const [id, row] of rows) if (!comments.some(item => item && item.id === id)) { row.root.remove(); rows.delete(id); }
       // Native disabled blurs a keyboard-focused button. Keep this same node
       // focusable while busy; the activation guard below owns repeat clicks.
       const loading = view.listState === 'loading';
       refresh.disabled = false;
       refresh.setAttribute('aria-disabled', String(loading));
       refresh.setAttribute('aria-busy', String(loading));
-      list.dataset.state = view.listState;
+      list.dataset.state = view.listState || '';
       text(listStatus, view.listState === 'failed' ? '저장된 의견을 불러오지 못했습니다. 다시 확인해 주세요.'
         : view.listState === 'loading' ? '저장된 의견을 확인하고 있습니다.'
-        : view.listState === 'ready' && !view.comments.length ? '이 단계에 저장된 의견이 없습니다.' : '');
-      const step = session.briefing.steps[session.index];
-      const resolved = view.comments.length ? briefingResolvedTargets(session, step) : [];
-      for (const item of view.comments) {
-        const targets = BriefingState.briefingStepTargets(step).filter(target => item.sourceIds.includes(target.sourceId));
-        let unverified = item.sourceIds.some(sourceId => !targets.some(target => target.sourceId === sourceId));
+        : view.listState === 'ready' && !comments.length ? '이 단계에 저장된 의견이 없습니다.' : '');
+      const step = Array.isArray(session?.briefing?.steps) ? session.briefing.steps[session.index] : null;
+      const stepTargets = step ? BriefingState.briefingStepTargets(step) : [];
+      const resolved = step && comments.length ? briefingResolvedTargets(session, step) : [];
+      for (const item of comments) {
+        if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id) continue;
+        const sourceIds = Array.isArray(item.sourceIds) ? item.sourceIds : [];
+        const itemText = typeof item.text === 'string' ? item.text : '';
+        const targets = stepTargets.filter(target => sourceIds.includes(target.sourceId));
+        let unverified = sourceIds.some(sourceId => !targets.some(target => target.sourceId === sourceId));
         const labels = [];
         for (const entry of targets) {
           const ready = resolved.find(candidate => candidate.target === entry && candidate.status === 'available' && candidate.view?.id);
@@ -5188,23 +5291,23 @@
         if (!row) {
           // One card per saved comment: number and what it is about on the
           // head line, the text, then its draft/state line and actions.
-          const body = el('p', { class: 'egd-briefing-comment-body', style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, data: { testid: 'briefing-comment-body' } }, item.text);
+          const body = el('p', { class: 'egd-briefing-comment-body', style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, data: { testid: 'briefing-comment-body' } }, itemText);
           const target = el('p', { class: 'egd-briefing-comment-target', data: { testid: 'briefing-comment-target' }, style: { overflowWrap: 'anywhere' } });
           const stateText = el('span', { class: 'egd-briefing-comment-state', data: { testid: 'briefing-comment-state' } });
           const draftStatus = el('p', { class: 'egd-briefing-comment-status', data: { testid: 'briefing-comment-draft-status' } });
           const button = el('button', { type: 'button', data: { testid: 'briefing-comment-include', commentId: item.id },
-            onclick: () => controller?.include(item.id) }, '대화 초안에 포함');
+            onclick: () => { if (!disposed) Promise.resolve(controller?.include?.(item.id)).catch(() => {}); } }, '대화 초안에 포함');
           // Resolve / reopen is the one change the helper keeps for a saved
           // comment. Without that controller action the row offers nothing.
           const resolve = typeof controller?.setResolved === 'function' ? el('button', { type: 'button',
             data: { testid: 'briefing-comment-resolve', commentId: item.id },
             onclick: () => {
-              if (resolve.getAttribute('aria-disabled') === 'true') return;
-              noteInteraction(); void controller.setResolved(item.id, resolve.dataset.resolved !== 'true');
+              if (disposed || resolve.getAttribute('aria-disabled') === 'true') return;
+              noteInteraction(); Promise.resolve(controller.setResolved(item.id, resolve.dataset.resolved !== 'true')).catch(() => {});
             } }) : null;
           // CHAT-05: take it back out of the Chat draft, rewrite it in place,
           // or delete it (a second press confirms). Each waits for the helper.
-          const changeActions = mountBriefingCommentChanges(item, () => controller, noteInteraction, body);
+          const changeActions = mountBriefingCommentChanges(item, () => (disposed ? null : controller), noteInteraction, body);
           const root = el('section', { class: 'egd-briefing-comment', data: { testid: 'briefing-comment-row', commentId: item.id, commentSeq: String(item.seq), stepId: item.stepId, clientRequestId: item.clientRequestId || '' } },
             el('div', { class: 'egd-briefing-comment-head' }, el('strong', { class: 'egd-briefing-comment-number' }, `의견 #${item.seq}`), target, stateText),
             body, changeActions.editor, draftStatus, el('div', { class: 'egd-briefing-comment-actions' }, button, resolve, ...changeActions.buttons));
@@ -5214,12 +5317,12 @@
           if (next) list.insertBefore(root, next.root); else list.appendChild(root);
         }
         text(row.target, targetText);
-        if (row.body.textContent !== item.text) row.body.textContent = item.text;
-        row.changes.paint(item, BriefingState.briefingCommentRow(item, { targetText }), !!session.preparing);
+        if (row.body.textContent !== itemText) row.body.textContent = itemText;
+        const card = BriefingState.briefingCommentRow(item, { targetText });
+        row.changes.paint(item, card, !!session?.preparing);
         text(row.draftStatus, item.stateError || (item.included ? '대화 초안에 포함됨 · 아직 전송하지 않음' : item.draftError
           || (unverified ? '근거를 다시 확인한 뒤 초안에 포함할 수 있습니다.' : '저장됨 · 초안에 포함하지 않음')));
-        row.button.disabled = item.included || !!session.preparing;
-        const card = BriefingState.briefingCommentRow(item, { targetText });
+        row.button.disabled = item.included || !!session?.preparing;
         if (row.root.dataset.state !== card.state) row.root.dataset.state = card.state;
         if (row.stateText) { text(row.stateText, card.stateLabel); row.stateText.hidden = !card.stateLabel; }
         if (row.resolve) {
@@ -5234,29 +5337,40 @@
           row.resolve.setAttribute('aria-busy', String(busy));
         }
       }
-      scroller.scrollTop = top + (anchor ? anchor.getBoundingClientRect().top - anchorTop : 0); scroller.scrollLeft = left;
+      const nextAnchorTop = anchor?.getBoundingClientRect?.()?.top;
+      const anchorDelta = anchor && Number.isFinite(nextAnchorTop) && Number.isFinite(anchorTop) ? nextAnchorTop - anchorTop : 0;
+      if (Number.isFinite(top)) scroller.scrollTop = top + anchorDelta;
+      if (Number.isFinite(left)) scroller.scrollLeft = left;
     };
     try {
       controller = state.codexBridge.createBriefingComments(session, paint);
       comment.value = controller.view().text;
-      save.addEventListener('click', () => { void controller.submit(comment.value); });
-      retry.addEventListener('click', () => { void controller.retry(); });
+      save.addEventListener('click', () => { if (!disposed) Promise.resolve(controller.submit(comment.value)).catch(() => {}); });
+      retry.addEventListener('click', () => { if (!disposed) Promise.resolve(controller.retry()).catch(() => {}); });
       discard.addEventListener('click', () => {
-        if (discard.disabled) return;
+        if (disposed || discard.disabled) return;
         noteInteraction();
         if (controller.discardDraft?.()) comment.value = '';
       });
       refresh.addEventListener('click', () => {
-        if (refresh.disabled || refresh.getAttribute('aria-disabled') === 'true') return;
-        void controller.refresh();
+        if (disposed || refresh.disabled || refresh.getAttribute('aria-disabled') === 'true') return;
+        Promise.resolve(controller.refresh()).catch(() => {});
       });
-      paint(controller.view()); void controller.refresh();
+      paint(controller.view()); Promise.resolve(controller.refresh()).catch(() => {});
     } catch (error) {
-      save.disabled = true; discard.disabled = true; refresh.disabled = true; retry.disabled = true; status.dataset.state = 'unavailable'; statusMessage.textContent = error.message;
+      save.disabled = true; discard.disabled = true; refresh.disabled = true; retry.disabled = true; status.dataset.state = 'unavailable'; statusMessage.textContent = error?.message || String(error || '');
       refresh.setAttribute('aria-disabled', 'true'); refresh.setAttribute('aria-busy', 'false');
       list.dataset.state = 'unavailable';
     }
-    return { dispose: () => { controller?.captureClosingText?.(comment.value); controller?.dispose(); }, notify: () => controller?.notify() };
+    return {
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        try { controller?.captureClosingText?.(comment.value); } catch {}
+        try { controller?.dispose?.(); } catch {}
+      },
+      notify: () => { if (!disposed) controller?.notify?.(); },
+    };
   }
 
   // CU-01: the host-activity Desk window (EGDeskHostActivityView): who drives
@@ -5273,34 +5387,58 @@
     shell.slots.identity.appendChild(el('strong', {}, 'EG-Desk 밖 조작'));
     const dom = HostActivityView.createEGDeskHostActivityView({ document });
     shell.slots.content.appendChild(dom.element);
-    let current = null, notice = null, busy = false, loads = 0;
+    let current = null, notice = null, busy = false, loads = 0, disposed = false;
     const paint = () => {
-      if (!shell.root.isConnected) return;
+      if (disposed || !shell.root.isConnected) return;
       dom.update(HostActivityView.hostActivityView(current, { connected: !!state.codex.connected, formatTime: formatMessageTime }), { onAction: (id) => { void act(id); }, notice, busy });
     };
     const load = async () => {
+      if (disposed) return;
       const mine = ++loads;
       try {
         const next = HostActivityView.normalizeHostActivity(await state.codexBridge?.hostActivity());
-        if (mine === loads && next) current = next;
-      } catch { notice = { tone: 'error', text: '관찰 상태를 불러오지 못했습니다. 연결을 확인해 주세요.' }; }
+        if (disposed || mine !== loads) return;
+        if (next) current = next;
+      } catch {
+        if (disposed || mine !== loads) return;
+        notice = { tone: 'error', text: '관찰 상태를 불러오지 못했습니다. 연결을 확인해 주세요.' };
+      }
       paint();
     };
     const act = async (action) => {
+      if (disposed) return;
       const request = HostActivityView.hostControlRequest(action, current);
       if (!request || busy || !state.codexBridge?.hostControl) return;
       busy = true; notice = null; paint();
-      try { notice = { tone: 'status', text: HostActivityView.hostControlResultText(action, await state.codexBridge.hostControl(request.body)) }; }
-      catch (error) { notice = { tone: 'error', text: HostActivityView.hostControlErrorText(error) }; }
-      busy = false;
+      try {
+        const res = await state.codexBridge.hostControl(request.body);
+        if (!disposed) notice = { tone: 'status', text: HostActivityView.hostControlResultText(action, res) };
+      } catch (error) {
+        if (!disposed) {
+          try { notice = { tone: 'error', text: HostActivityView.hostControlErrorText(error) }; }
+          catch { notice = { tone: 'error', text: '관찰 상태를 불러오지 못했습니다. 연결을 확인해 주세요.' }; }
+        }
+      } finally {
+        busy = false;
+      }
+      if (disposed) return;
       await load();
     };
     const feed = (event) => {
-      const next = HostActivityView.reduceHostActivityEvent(current, event);
-      if (next !== current) { current = next; paint(); }
+      if (disposed) return;
+      try {
+        const next = HostActivityView.reduceHostActivityEvent(current, event);
+        if (next !== current) { current = next; paint(); }
+      } catch {}
     };
     state.hostActivityFeed = feed;
-    shell.registerCleanup(() => { if (state.hostActivityFeed === feed) state.hostActivityFeed = null; dom.dispose(); });
+    shell.registerCleanup(() => {
+      if (disposed) return;
+      disposed = true;
+      loads += 1;
+      if (state.hostActivityFeed === feed) state.hostActivityFeed = null;
+      try { dom.dispose(); } catch {}
+    });
     paint();
     void load();
     return shell.root;
@@ -10011,23 +10149,40 @@
 
   function restoreBoardConnectors(projection) {
     if (projection?.jointAccess || !Array.isArray(projection?.source?.canvasConnectors) || !state?.canvasConnectors?.add) return;
-    const viewMap = new Map((projection.members || []).map(member => [member.sourceId, member.viewId]));
+    const isUnsafeKey = value => value === '__proto__' || value === 'constructor' || value === 'prototype';
+    const members = Array.isArray(projection.members) ? projection.members : [];
+    const viewMap = new Map();
+    for (const member of members) {
+      if (!member || typeof member.sourceId !== 'string' || !member.sourceId || isUnsafeKey(member.sourceId)) continue;
+      if (typeof member.viewId !== 'string' || !member.viewId || isUnsafeKey(member.viewId)) continue;
+      viewMap.set(member.sourceId, member.viewId);
+    }
     const existing = Array.isArray(state.canvasConnectors.list?.()) ? state.canvasConnectors.list() : [];
+    const seen = new Set();
+    for (const c of existing) {
+      if (c?.from?.id && c?.to?.id) seen.add(`${c.from.id}\u0000${c.to.id}\u0000${typeof c.label === 'string' ? c.label : ''}`);
+    }
+    let restored = 0;
     for (const raw of projection.source.canvasConnectors) {
-      if (!raw || raw.from?.kind !== 'card' || raw.to?.kind !== 'card') continue;
+      if (restored >= 256) break;
+      if (!raw || typeof raw !== 'object' || raw.from?.kind !== 'card' || raw.to?.kind !== 'card') continue;
+      if (typeof raw.from.id !== 'string' || typeof raw.to.id !== 'string') continue;
       const fromId = viewMap.get(raw.from.id);
       const toId = viewMap.get(raw.to.id);
       if (!fromId || !toId || fromId === toId) continue;
-      const label = raw.label || '';
-      if (existing.some(c => c?.from?.id === fromId && c?.to?.id === toId && (c.label || '') === label)) continue;
+      const label = typeof raw.label === 'string' ? raw.label.slice(0, 200) : '';
+      const key = `${fromId}\u0000${toId}\u0000${label}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       state.canvasConnectors.add({
-        from: { kind: 'card', id: fromId, side: raw.from.side || null },
-        to: { kind: 'card', id: toId, side: raw.to.side || null },
+        from: { kind: 'card', id: fromId, side: typeof raw.from.side === 'string' ? raw.from.side : null },
+        to: { kind: 'card', id: toId, side: typeof raw.to.side === 'string' ? raw.to.side : null },
         label,
-        state: raw.state || 'idle',
-        direction: raw.direction || 'forward',
-        kind: raw.kind || 'causal',
+        state: typeof raw.state === 'string' && raw.state ? raw.state : 'idle',
+        direction: typeof raw.direction === 'string' && raw.direction ? raw.direction : 'forward',
+        kind: typeof raw.kind === 'string' && raw.kind ? raw.kind : 'causal',
       });
+      restored += 1;
     }
     state.canvasConnectors.syncAll?.();
   }
@@ -10035,23 +10190,39 @@
   function boardEntityFramesForMembers(ids, projection = null) {
     const list = state?.entityFrames?.listFrames?.();
     if (!Array.isArray(list) || !list.length) return [];
-    const allowed = new Set(ids);
-    const viewMap = new Map((projection?.members || []).map(member => [member.viewId, member.sourceId]));
-    const ox = projection?.offset?.x || 0;
-    const oy = projection?.offset?.y || 0;
+    const idIter = Array.isArray(ids) || (ids && typeof ids[Symbol.iterator] === 'function' && typeof ids !== 'string') ? ids : [];
+    const allowed = new Set(idIter);
+    const members = Array.isArray(projection?.members) ? projection.members : [];
+    const viewMap = new Map();
+    for (const member of members) {
+      if (member && typeof member.viewId === 'string' && typeof member.sourceId === 'string') {
+        viewMap.set(member.viewId, member.sourceId);
+      }
+    }
+    const ox = Number.isFinite(projection?.offset?.x) ? projection.offset.x : 0;
+    const oy = Number.isFinite(projection?.offset?.y) ? projection.offset.y : 0;
     const out = [];
     for (const frame of list) {
-      const cardIds = Array.isArray(frame?.cardIds) ? frame.cardIds : [];
+      if (!frame || typeof frame !== 'object') continue;
+      const cardIds = Array.isArray(frame.cardIds) ? frame.cardIds.filter(cid => typeof cid === 'string' && cid) : [];
       if (!cardIds.length || !cardIds.every(cid => allowed.has(cid))) continue;
       const mappedIds = [...new Set(cardIds.map(cid => viewMap.get(cid) || cid))];
-      const copy = cloneJson(frame);
+      let copy;
+      try { copy = cloneJson(frame); } catch { continue; }
+      if (!copy || typeof copy !== 'object') continue;
       copy.cardIds = mappedIds;
-      if (copy.bounds) {
+      if (copy.bounds && typeof copy.bounds === 'object'
+          && Number.isFinite(copy.bounds.x) && Number.isFinite(copy.bounds.y)
+          && Number.isFinite(copy.bounds.width) && Number.isFinite(copy.bounds.height)
+          && copy.bounds.width >= 0 && copy.bounds.height >= 0) {
         copy.bounds = {
-          ...copy.bounds,
-          x: Math.round((copy.bounds.x || 0) - ox),
-          y: Math.round((copy.bounds.y || 0) - oy),
+          x: Math.round(copy.bounds.x - ox),
+          y: Math.round(copy.bounds.y - oy),
+          width: Math.round(copy.bounds.width),
+          height: Math.round(copy.bounds.height),
         };
+      } else {
+        delete copy.bounds;
       }
       out.push(copy);
     }
@@ -10062,26 +10233,59 @@
     if (projection?.jointAccess || !Array.isArray(projection?.source?.entityFrames)) return;
     const restoreFn = state?.entityFrames?.restoreFrame;
     if (typeof restoreFn !== 'function') return;
-    const viewMap = new Map((projection.members || []).map(member => [member.sourceId, member.viewId]));
-    const ox = projection?.offset?.x || 0;
-    const oy = projection?.offset?.y || 0;
+    const isUnsafeKey = value => value === '__proto__' || value === 'constructor' || value === 'prototype';
+    const members = Array.isArray(projection.members) ? projection.members : [];
+    const viewMap = new Map();
+    for (const member of members) {
+      if (!member || typeof member.sourceId !== 'string' || !member.sourceId || isUnsafeKey(member.sourceId)) continue;
+      if (typeof member.viewId !== 'string' || !member.viewId || isUnsafeKey(member.viewId)) continue;
+      viewMap.set(member.sourceId, member.viewId);
+    }
+    const ox = Number.isFinite(projection?.offset?.x) ? projection.offset.x : 0;
+    const oy = Number.isFinite(projection?.offset?.y) ? projection.offset.y : 0;
+    const existingFrameIds = new Set(
+      (Array.isArray(state.entityFrames.listFrames?.()) ? state.entityFrames.listFrames() : [])
+        .map(item => item?.frameId)
+        .filter(id => typeof id === 'string' && id),
+    );
+    const projId = typeof projection.id === 'string' && projection.id && !isUnsafeKey(projection.id) ? projection.id : 'board';
+    let restored = 0;
     for (const raw of projection.source.entityFrames) {
-      if (!raw || !Array.isArray(raw.cardIds)) continue;
-      const liveIds = raw.cardIds.map(sid => viewMap.get(sid)).filter(Boolean);
+      if (restored >= 64) break;
+      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.cardIds)) continue;
+      const liveIds = [...new Set(raw.cardIds.map(sid => (typeof sid === 'string' ? viewMap.get(sid) : null)).filter(Boolean))];
       if (!liveIds.length) continue;
-      const canonicalSubject = String(raw.subjectId || 'board-frame').replace(/(?:-egd-board-\d+)+$/g, '');
-      const baseFrameId = String(raw.frameId || `eframe:${canonicalSubject}`).replace(/(?:-egd-board-\d+)+$/g, '');
+      const rawSubject = typeof raw.subjectId === 'string' && raw.subjectId.trim() && !isUnsafeKey(raw.subjectId.trim()) ? raw.subjectId.trim() : 'board-frame';
+      const canonicalSubject = rawSubject.replace(/(?:-egd-board-\d+)+$/g, '') || 'board-frame';
+      const rawFrameId = typeof raw.frameId === 'string' && raw.frameId.trim() && !isUnsafeKey(raw.frameId.trim()) ? raw.frameId.trim() : `eframe:${canonicalSubject}`;
+      const baseFrameId = rawFrameId.replace(/(?:-egd-board-\d+)+$/g, '') || `eframe:${canonicalSubject}`;
+      const nextFrameId = `${baseFrameId}-${projId}`;
+      if (existingFrameIds.has(nextFrameId)) continue;
+      existingFrameIds.add(nextFrameId);
+      const rb = raw.bounds;
+      const safeBounds = rb && typeof rb === 'object'
+        && Number.isFinite(rb.x) && Number.isFinite(rb.y)
+        && Number.isFinite(rb.width) && Number.isFinite(rb.height)
+        && rb.width > 0 && rb.height > 0
+        ? {
+            x: Math.max(-20000, Math.min(20000, Math.round(rb.x + ox))),
+            y: Math.max(-20000, Math.min(20000, Math.round(rb.y + oy))),
+            width: Math.max(80, Math.min(10000, Math.round(rb.width))),
+            height: Math.max(60, Math.min(10000, Math.round(rb.height))),
+          }
+        : undefined;
       const created = restoreFn({
-        frameId: `${baseFrameId}-${projection.id}`,
+        frameId: nextFrameId,
         subjectId: canonicalSubject,
-        label: raw.label || '작업 묶음',
+        label: typeof raw.label === 'string' && raw.label.trim() ? raw.label : '작업 묶음',
         cardIds: liveIds,
-        bounds: raw.bounds ? { ...raw.bounds, x: (raw.bounds.x || 0) + ox, y: (raw.bounds.y || 0) + oy } : undefined,
-        factCount: raw.factCount || 0,
-        factSummary: raw.factSummary || '',
-        colorTone: raw.colorTone || null,
+        bounds: safeBounds,
+        factCount: Number.isFinite(raw.factCount) && raw.factCount >= 0 ? Math.trunc(raw.factCount) : 0,
+        factSummary: typeof raw.factSummary === 'string' ? raw.factSummary : '',
+        colorTone: typeof raw.colorTone === 'string' && raw.colorTone ? raw.colorTone : null,
         allowDuplicateSubject: true,
       });
+      restored += 1;
       const fid = created?.frame?.frameId || created?.frameId || null;
       if (fid && raw.collapsed === true) {
         try { state.entityFrames.toggleCollapse?.(fid, true); } catch {}
@@ -10096,13 +10300,29 @@
   // local store scrubber before either the preference write or version write.
   function safeLocalBoardSnapshot(raw) {
     if (!raw?.agenda?.id || /^joint-/.test(raw.agenda.id)) return null;
-    const copy = RecoveryState.storeSafeCopy(raw);
-    const local = record => record && record.type !== 'joint-item' && !record.jointAccess;
-    const excluded = new Set([...(copy.cards || []), ...(copy.shapes || [])].filter(record => !local(record)).map(record => record?.id));
-    copy.cards = (copy.cards || []).filter(local);
-    copy.shapes = (copy.shapes || []).filter(local);
-    const ids = new Set(copy.cards.map(record => record.id));
-    copy.agenda.memberCardIds = (copy.agenda.memberCardIds || []).filter(id => !excluded.has(id));
+    if (typeof raw.agenda.id !== 'string' || ['__proto__', 'constructor', 'prototype'].includes(raw.agenda.id)) return null;
+    let copy;
+    try { copy = RecoveryState.storeSafeCopy(raw); } catch { return null; }
+    if (!copy || typeof copy !== 'object' || Array.isArray(copy) || !copy.agenda || typeof copy.agenda !== 'object' || Array.isArray(copy.agenda)) return null;
+    const stripProto = (value, depth = 0) => {
+      if (depth > 24 || value === null || typeof value !== 'object') return value;
+      if (Array.isArray(value)) return value.map(item => stripProto(item, depth + 1));
+      const clean = {};
+      for (const key of Object.keys(value)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+        clean[key] = stripProto(value[key], depth + 1);
+      }
+      return clean;
+    };
+    copy = stripProto(copy, 0);
+    const local = record => record && typeof record === 'object' && !Array.isArray(record) && record.type !== 'joint-item' && !record.jointAccess;
+    const rawCards = Array.isArray(copy.cards) ? copy.cards : [];
+    const rawShapes = Array.isArray(copy.shapes) ? copy.shapes : [];
+    const excluded = new Set([...rawCards, ...rawShapes].filter(record => !local(record)).map(record => record?.id));
+    copy.cards = rawCards.filter(local);
+    copy.shapes = rawShapes.filter(local);
+    const ids = new Set(copy.cards.map(record => record.id).filter(id => typeof id === 'string' && id));
+    copy.agenda.memberCardIds = (Array.isArray(copy.agenda.memberCardIds) ? copy.agenda.memberCardIds : []).filter(id => typeof id === 'string' && !excluded.has(id));
     for (const record of copy.cards) {
       if (record.type === 'chat' || record.type === 'terminal') {
         record.runtimeState = record.type === 'chat' ? boardStoredChatRuntime(record.runtimeState, state.codex?.boardChatRestoreUi === true) : {};
@@ -10110,9 +10330,16 @@
       } else if (record.type === 'browser') {
         // A Board reopens a page, not an OAuth callback or live login.
         const page = uri => {
+          if (typeof uri !== 'string' || !uri || /[\u0000-\u001f\u007f]/.test(uri)) return null;
           try {
             const url = new URL(uri);
-            if (!['https:', 'http:', 'file:', 'about:'].includes(url.protocol)) return null;
+            if (url.protocol === 'about:') return url.pathname.toLowerCase() === 'blank' ? 'about:blank' : null;
+            if (!['https:', 'http:', 'file:'].includes(url.protocol)) return null;
+            if (url.protocol === 'http:' || url.protocol === 'https:') {
+              const authPart = uri.slice(url.protocol.length + 2).split(/[/?#]/, 1)[0];
+              if (authPart.includes('\\') || !url.hostname) return null;
+              if (!url.hostname.startsWith('[') && url.hostname.split('.').some(seg => !seg)) return null;
+            }
             url.username = ''; url.password = ''; url.search = ''; url.hash = '';
             return url.href;
           } catch { return null; }
@@ -10127,7 +10354,15 @@
       ? copy.canvasConnectors.filter(c => c?.from?.kind === 'card' && c?.to?.kind === 'card' && ids.has(c.from.id) && ids.has(c.to.id) && c.from.id !== c.to.id)
       : null;
     const entityFrames = Array.isArray(copy.entityFrames)
-      ? copy.entityFrames.filter(f => Array.isArray(f?.cardIds) && f.cardIds.length > 0 && f.cardIds.every(cid => ids.has(cid)))
+      ? copy.entityFrames
+          .filter(f => Array.isArray(f?.cardIds) && f.cardIds.length > 0 && f.cardIds.every(cid => ids.has(cid)))
+          .map(f => {
+            if (f.bounds && !(typeof f.bounds === 'object' && Number.isFinite(f.bounds.x) && Number.isFinite(f.bounds.y) && Number.isFinite(f.bounds.width) && Number.isFinite(f.bounds.height) && f.bounds.width > 0 && f.bounds.height > 0)) {
+              const { bounds: _drop, ...rest } = f;
+              return rest;
+            }
+            return f;
+          })
       : null;
     return { version: copy.version, savedAt: copy.savedAt, agenda: copy.agenda,
       cards: copy.cards, shapes: copy.shapes, ...(groups ? { groups } : {}),
@@ -10137,42 +10372,61 @@
 
   function serializeAgendaSnapshot(options = {}) {
     const projection = !Array.isArray(options.memberIds) && state.boards.projections[options.projectionId || state.boards.activeProjectionId];
-    if (projection?.jointAccess) return null;
-    if (projection) {
-      const records = {};
-      for (const member of projection.members) {
+    const projKey = options.projectionId || state.boards.activeProjectionId;
+    const validProjection = projection && typeof projection === 'object' && typeof projKey === 'string'
+      && state.boards?.projections && Object.hasOwn(state.boards.projections, projKey)
+      ? projection : null;
+    if (validProjection?.jointAccess) return null;
+    if (validProjection) {
+      const records = Object.create(null);
+      const members = Array.isArray(validProjection.members) ? validProjection.members : [];
+      const ox = Number.isFinite(validProjection.offset?.x) ? validProjection.offset.x : 0;
+      const oy = Number.isFinite(validProjection.offset?.y) ? validProjection.offset.y : 0;
+      for (const member of members) {
+        if (!member || typeof member.viewId !== 'string' || !member.viewId) continue;
         const view = document.getElementById(member.viewId);
-        if (!view || view._savedBoardMember) continue;
+        if (!view || view.isConnected === false || view._savedBoardMember) continue;
         const record = member.kind === 'shape' ? serializeShapeState(view) : serializeCardState(view);
         if (record) {
-          record.geometry.x -= projection.offset?.x || 0;
-          record.geometry.y -= projection.offset?.y || 0;
+          if (record.geometry && typeof record.geometry === 'object') {
+            if (Number.isFinite(record.geometry.x)) record.geometry.x -= ox;
+            if (Number.isFinite(record.geometry.y)) record.geometry.y -= oy;
+          }
           records[member.viewId] = record;
         }
       }
-      const snapshot = SurfaceState.snapshotBoardProjection(projection, records);
-      snapshot.groups = boardGroupsForMembers(projection.members.map(member => member.viewId), projection);
+      const memberViewIds = members.map(member => member?.viewId).filter(id => typeof id === 'string' && id);
+      const snapshot = SurfaceState.snapshotBoardProjection(validProjection, records);
+      snapshot.groups = boardGroupsForMembers(memberViewIds, validProjection);
       if (typeof boardConnectorsForMembers === 'function') {
-        const boardConns = boardConnectorsForMembers(projection.members.map(member => member.viewId), projection);
+        const boardConns = boardConnectorsForMembers(memberViewIds, validProjection);
         if (boardConns.length) snapshot.canvasConnectors = boardConns;
       }
       if (typeof boardEntityFramesForMembers === 'function') {
-        const boardFrames = boardEntityFramesForMembers(projection.members.map(member => member.viewId), projection);
+        const boardFrames = boardEntityFramesForMembers(memberViewIds, validProjection);
         if (boardFrames.length) snapshot.entityFrames = boardFrames;
       }
       return snapshot;
     }
     // A new Board requires an explicit member set, including an explicit empty set.
-    if (!Array.isArray(options.memberIds) || !options.agendaId) return null;
+    if (!Array.isArray(options.memberIds) || typeof options.agendaId !== 'string' || !options.agendaId || ['__proto__', 'constructor', 'prototype'].includes(options.agendaId)) return null;
+    if (!options.memberIds.every(id => typeof id === 'string' && id)) return null;
     const memberIds = [...new Set(options.memberIds)];
     if (typeof options.title !== 'string' || !options.title.trim() || options.title.trim().length > 80) return null;
     const views = memberIds.map(id => document.getElementById(id));
-    if (!views.every(canSaveLocalBoardView)) return null;
+    if (!views.every(v => v && v.isConnected !== false && canSaveLocalBoardView(v))) return null;
+    const safeRegion = options.region && typeof options.region === 'object'
+      && Number.isFinite(options.region.x) && Number.isFinite(options.region.y)
+      && Number.isFinite(options.region.width) && Number.isFinite(options.region.height)
+      && options.region.width > 0 && options.region.height > 0
+      ? { x: options.region.x, y: options.region.y, width: options.region.width, height: options.region.height }
+      : null;
     return {
       version: 1, savedAt: Date.now(),
       // Round i (L64): a Board drawn on the canvas keeps its region and its parent in the body; nothing else changes.
       agenda: { id: options.agendaId, title: options.title.trim(), memberCardIds: memberIds, contextBindings: [],
-        ...(options.parentBoardId ? { parentBoardId: options.parentBoardId } : {}), ...(options.region ? { region: options.region } : {}) },
+        ...(typeof options.parentBoardId === 'string' && options.parentBoardId && !['__proto__', 'constructor', 'prototype'].includes(options.parentBoardId) ? { parentBoardId: options.parentBoardId } : {}),
+        ...(safeRegion ? { region: safeRegion } : {}) },
       cards: views.map(serializeCardState).filter(Boolean),
       shapes: [],
       groups: boardGroupsForMembers(memberIds),
@@ -14308,7 +14562,8 @@
 
   function closeAgendaSwitcher({ restoreFocus = false } = {}) {
     const panel = document.getElementById('egd-agenda-switcher');
-    if (panel?._outsideHandler) window.removeEventListener('mousedown', panel._outsideHandler, true);
+    if (panel?._outsideTimer) { clearTimeout(panel._outsideTimer); panel._outsideTimer = 0; }
+    if (panel?._outsideHandler) { window.removeEventListener('mousedown', panel._outsideHandler, true); panel._outsideHandler = null; }
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel && !panel.dataset.egdSwitcherCalm && !panel.dataset.egdPlaceSwitcher) closeAgendaSwitcher.cache = panel; // DRAWER-REUSE
     panel?.remove();
     state.agenda.switcherOpen = false;
@@ -15142,13 +15397,16 @@
     if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
     if (typeof placeOntologySyncSwitcherTrigger === 'function') placeOntologySyncSwitcherTrigger(true); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     if (typeof boardSwitcherCalmSyncTrigger === 'function') boardSwitcherCalmSyncTrigger(true); // EGDESK_BOARD_SWITCHER_CALM (default off)
+    if (panel._outsideTimer) { clearTimeout(panel._outsideTimer); panel._outsideTimer = 0; }
+    if (panel._outsideHandler) { window.removeEventListener('mousedown', panel._outsideHandler, true); panel._outsideHandler = null; }
     const outsideHandler = (event) => {
-      if (event.target?.closest?.('#egd-agenda-switcher, .egd-rail-switcher, #egd-board-confirm')) return;
+      const targetEl = event?.target?.nodeType === 1 ? event.target : event?.target?.parentElement;
+      if (targetEl?.closest?.('#egd-agenda-switcher, .egd-rail-switcher, #egd-board-confirm')) return;
       closeAgendaSwitcher();
     };
     panel._outsideHandler = outsideHandler;
-    if (typeof drawerReuseOn === 'function' && drawerReuseOn()) { const handler = panel._outsideHandler; setTimeout(() => { if (panel.isConnected && panel._outsideHandler === handler) window.addEventListener('mousedown', handler, true); }, 0); } else // DRAWER-REUSE
-    setTimeout(() => { if (panel.isConnected && panel._outsideHandler === outsideHandler) window.addEventListener('mousedown', outsideHandler, true); }, 0);
+    if (typeof drawerReuseOn === 'function' && drawerReuseOn()) { const handler = panel._outsideHandler; panel._outsideTimer = setTimeout(() => { panel._outsideTimer = 0; if (panel.isConnected && panel._outsideHandler === handler) window.addEventListener('mousedown', handler, true); }, 0); } else // DRAWER-REUSE
+    panel._outsideTimer = setTimeout(() => { panel._outsideTimer = 0; if (panel.isConnected && panel._outsideHandler === outsideHandler) window.addEventListener('mousedown', outsideHandler, true); }, 0);
   }
 
   function markAgendaDirty(reason = 'canvas-change', entity = null) {
@@ -15192,16 +15450,17 @@
 
   function setActiveEntity(entity) {
     const previous = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
-    const nextId = entity?.isConnected ? entity.id || null : null;
+    const validEntity = Boolean(entity && entity.isConnected && entity.classList?.add);
+    const nextId = validEntity ? entity.id || null : null;
     if ((state.activeEntityId || null) !== nextId) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
-    if (previous !== entity) state.resetWheelSession?.();
-    if (previous && previous !== entity && previous.contains(document.activeElement)) {
+    if (previous !== (validEntity ? entity : null)) state.resetWheelSession?.();
+    if (previous && previous !== (validEntity ? entity : null) && typeof previous.contains === 'function' && document.activeElement && previous.contains(document.activeElement)) {
       document.activeElement?.blur?.();
     }
     for (const node of document.querySelectorAll('.egd-entity-active, .egd-entity-selected')) {
       node.classList.remove('egd-entity-active', 'egd-entity-selected');
     }
-    if (!entity || !entity.isConnected) {
+    if (!validEntity) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
       try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
@@ -15213,7 +15472,8 @@
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+    try { syncBrowserCardWheelLock(entity); } catch {}
+    try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15223,15 +15483,25 @@
     for (const node of document.querySelectorAll('.egd-entity-active, .egd-entity-selected')) {
       node.classList.remove('egd-entity-active', 'egd-entity-selected');
     }
-    const valid = entities.filter((entity) => entity && entity.isConnected);
+    const previous = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+    const rawList = Array.isArray(entities)
+      ? entities
+      : (entities && typeof entities[Symbol.iterator] === 'function' && typeof entities !== 'string' ? Array.from(entities) : []);
+    const valid = [...new Set(rawList.filter((entity) => entity && entity.isConnected && entity.classList?.add))];
     for (const entity of valid) entity.classList.add('egd-entity-selected');
     const active = activeEntity && valid.includes(activeEntity) ? activeEntity : valid[0] || null;
+    if (previous !== active) {
+      state.resetWheelSession?.();
+      if (previous && typeof previous.contains === 'function' && document.activeElement && previous.contains(document.activeElement)) {
+        document.activeElement?.blur?.();
+      }
+    }
     // This path is the explicit Canvas marquee selection.
     state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
     if (!active) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15240,7 +15510,8 @@
     active.classList.add('egd-entity-active');
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(active); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    try { syncBrowserCardWheelLock(active); } catch {}
+    try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -41839,13 +42110,14 @@
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
     if (revealPresentationHiddenHud(hud, appId)) return;
+    const opts = options && typeof options === 'object' ? options : {};
     const body = document.getElementById('egd-hud-body');
     const cached = typeof drawerReuseOn === 'function' && drawerReuseOn() && body?._drawerBridge && body._drawerBridge === state.codexBridge && (!appId || appId === 'chat'); // DRAWER-REUSE
     if (!cached) // DRAWER-REUSE
     body?._codexCleanup?.();
-    if (appId === 'chat' && state.codex.chatDockMode === 'canvas' && state.codex.chatCardEntityId) {
-      const chatCard = document.getElementById(state.codex.chatCardEntityId);
-      if (chatCard) {
+    if (appId === 'chat' && state.codex?.chatDockMode === 'canvas') {
+      const chatCard = state.codex.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null;
+      if (chatCard && chatCard.isConnected !== false) {
         chatCard.style.zIndex = String(++cardZ);
         setActiveEntity(chatCard);
         return;
@@ -41854,39 +42126,46 @@
       state.codex.chatCardEntityId = null;
     }
     if (!appId || (state.hudOpen && state.hudApp === appId)) {
-      if (cached) body._drawerPause(true); // DRAWER-REUSE
+      if (cached) body?._drawerPause?.(true); // DRAWER-REUSE
       if (typeof drawerFocusLock === 'function' && (drawerReuseOn() || hud._drawerFocus) && body) drawerFocusLock(hud, body, true); // DRAWER-REUSE
       hud.classList.add('egd-hud-hidden');
       state.hudOpen = false;
       state.hudApp = null;
       hud.dataset.app = '';
-      syncMaximizeHudAfterToggle(options);
+      syncMaximizeHudAfterToggle(opts);
       return;
     }
+    if (!body) return;
     state.hudOpen = true;
     state.hudApp = appId;
     if (hud._drawerFocus && body) drawerFocusLock(hud, body, false); // DRAWER-REUSE
     hud.dataset.app = appId;
     hud.classList.remove('egd-hud-hidden');
-    if (!cached || hud.querySelector('.egd-hud-title').textContent !== (appId === 'chat' ? '대화' : appLabel)) // DRAWER-REUSE
-    hud.querySelector('.egd-hud-title').textContent = appId === 'chat' ? '대화' : appLabel;
+    const titleEl = hud.querySelector?.('.egd-hud-title');
+    const nextTitle = appId === 'chat' ? '대화' : appLabel;
+    if (titleEl && (!cached || titleEl.textContent !== nextTitle)) // DRAWER-REUSE
+    titleEl.textContent = nextTitle;
     syncHudViewportFit();
-    syncMaximizeHudAfterToggle(options);
+    syncMaximizeHudAfterToggle(opts);
     if (!cached) // DRAWER-REUSE
     body.textContent = '';
     if (appId === 'chat' && state.codexBridge) {
+      if (state.codex) {
+        state.codex.chatDockMode = 'hud';
+        state.codex.chatCardEntityId = null;
+      }
   // DRAWER-REUSE-BEGIN
       if (cached) {
-        if (options.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
-          if (state.codex.hudView !== 'conversation') body._drawerInvalidate();
+        if (opts.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
+          if (state.codex.hudView !== 'conversation') body._drawerInvalidate?.();
           state.codex.hudView = 'conversation';
         } else if (state.codex.hudView !== 'list' || ['threadMenu', 'memberMenu', 'engineMenu', 'messageMenu', 'agentPeek'].some(key => state.codex[key])) {
           state.codexBridge.openHudHome?.();
         }
-        body._drawerResume(); return;
+        body._drawerResume?.(); return;
       }
   // DRAWER-REUSE-END
-      if (options.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
+      if (opts.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
         state.codex.hudView = 'conversation';
       } else {
         state.codexBridge.openHudHome?.();
@@ -41907,7 +42186,12 @@
 
   function detachCodexChatFromHud(clientX = Math.round(window.innerWidth * 0.64), clientY = Math.round(window.innerHeight * 0.53)) {
     if (!state.codexBridge) return null;
-    const card = spawnCodexChatCard(clientX, clientY);
+    const fallbackW = Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const fallbackH = Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 720;
+    const safeX = Number.isFinite(clientX) ? clientX : Math.round(fallbackW * 0.64);
+    const safeY = Number.isFinite(clientY) ? clientY : Math.round(fallbackH * 0.53);
+    const card = spawnCodexChatCard(safeX, safeY);
+    if (!card || card.isConnected === false || !card.id) return null;
     state.codex.chatDockMode = 'canvas';
     state.codex.chatCardEntityId = card.id;
     toggleHUD(null);
@@ -41917,27 +42201,36 @@
 
   function dockCodexChatToHud() {
     const card = document.getElementById(state.codex.chatCardEntityId);
-    if (card) {
+    if (state.codex?.chatCardEntityId && card && card.isConnected !== false) {
       closeCanvasCard(card);
     }
     state.codex.chatDockMode = 'hud';
     state.codex.chatCardEntityId = null;
-    toggleHUD('chat', '대화', { preserveConversation: true });
+    if (!(state.hudOpen && state.hudApp === 'chat')) {
+      toggleHUD('chat', '대화', { preserveConversation: true });
+    }
   }
 
   const CHAT_ZOOM_GAP = 8;
 
   function visibleChatZoomRect() {
     const indicator = document.getElementById('egd-zoom-indicator');
-    if (!indicator) return null;
-    const style = window.getComputedStyle(indicator);
-    const rect = indicator.getBoundingClientRect();
+    if (!indicator || indicator.isConnected === false) return null;
+    const style = window.getComputedStyle?.(indicator);
+    const rect = indicator.getBoundingClientRect?.();
+    if (!style || !rect) return null;
+    const opacity = Number(style.opacity);
     return style.display !== 'none' && style.visibility === 'visible' &&
-      Number(style.opacity) > 0 && rect.width > 0 && rect.height > 0 ? rect : null;
+      Number.isFinite(opacity) && opacity > 0 &&
+      Number.isFinite(rect.left) && Number.isFinite(rect.top) &&
+      Number.isFinite(rect.right) && Number.isFinite(rect.bottom) &&
+      Number.isFinite(rect.width) && Number.isFinite(rect.height) &&
+      rect.width > 0 && rect.height > 0 ? rect : null;
   }
 
   function fitCodexChatCardToReadableViewport(card, safe, bodyFontPx) {
     if (!card || !safe || !Number.isFinite(safe.height) || safe.height <= 0) return false;
+    if (card.isConnected === false || !card.classList || !card.style) return false;
     if (card.classList.contains('egd-card-fullscreen') || card.classList.contains('egd-side-dock-card')) {
       if (!card.style.maxHeight) return false;
       card.style.maxHeight = '';
@@ -41951,30 +42244,40 @@
     // Semantic focus raises Chat to this readable font size. A Card sized at
     // the old, smaller camera zoom can otherwise put its composer below Dock.
     const fontPx = Number.isFinite(bodyFontPx) && bodyFontPx > 0 ? bodyFontPx : 14;
-    const readableZoom = Math.min(ZOOM_MAX, Math.max(0.76, 10.6 / fontPx));
-    const style = window.getComputedStyle(card);
-    const minHeight = parsePxNumber(style.minHeight, 420);
-    const frameHeight = style.boxSizing === 'border-box' ? 0 :
+    const maxZoom = Number.isFinite(ZOOM_MAX) && ZOOM_MAX > 0 ? ZOOM_MAX : 2.5;
+    const readableZoom = Math.min(maxZoom, Math.max(0.76, 10.6 / fontPx));
+    if (!Number.isFinite(readableZoom) || readableZoom <= 0) return false;
+    const style = window.getComputedStyle?.(card) || {};
+    const rawMinHeight = parsePxNumber(style.minHeight, 420);
+    const minHeight = Number.isFinite(rawMinHeight) && rawMinHeight > 0 ? rawMinHeight : 420;
+    const rawFrameHeight = style.boxSizing === 'border-box' ? 0 :
       parsePxNumber(style.borderTopWidth) + parsePxNumber(style.borderBottomWidth) +
       parsePxNumber(style.paddingTop) + parsePxNumber(style.paddingBottom);
+    const frameHeight = Number.isFinite(rawFrameHeight) && rawFrameHeight >= 0 ? rawFrameHeight : 0;
     // Projection centers the inline content height, leaving half the spare
     // space below. Reserve twice the frame so its outer bottom also fits.
     const dockLimit = Math.floor(safe.height / readableZoom - frameHeight * 2);
-    const savedHeight = parsePxNumber(card.style.height, minHeight);
-    let presentationHeight = dockLimit >= minHeight ? Math.min(savedHeight, dockLimit) : savedHeight;
+    const rawSavedHeight = parsePxNumber(card.style.height, minHeight);
+    const savedHeight = Number.isFinite(rawSavedHeight) && rawSavedHeight > 0 ? rawSavedHeight : minHeight;
+    let presentationHeight = Number.isFinite(dockLimit) && dockLimit >= minHeight ? Math.min(savedHeight, dockLimit) : savedHeight;
 
     const zoomRect = visibleChatZoomRect();
-    const cardRect = card.getBoundingClientRect();
-    const cameraZoom = state.zoom;
-    if (zoomRect && Number.isFinite(cameraZoom) && cameraZoom > 0 &&
+    const cardRect = card.getBoundingClientRect?.();
+    const cameraZoom = state?.zoom;
+    const rectsFinite = Boolean(zoomRect && cardRect)
+      && [cardRect.left, cardRect.right, cardRect.top, zoomRect.left, zoomRect.right, zoomRect.top, zoomRect.bottom].every(Number.isFinite);
+    if (rectsFinite && Number.isFinite(cameraZoom) && cameraZoom > 0 &&
         cardRect.left < zoomRect.right && cardRect.right > zoomRect.left &&
         cardRect.top < zoomRect.bottom &&
         cardRect.top + (presentationHeight + frameHeight) * cameraZoom > zoomRect.top) {
       // Only the visible Chat box contracts. The inline world height remains
       // the saved/user size, and the message log already owns vertical scroll.
       const zoomLimit = Math.floor((zoomRect.top - CHAT_ZOOM_GAP - cardRect.top) / cameraZoom - frameHeight);
-      presentationHeight = Math.min(presentationHeight, Math.max(minHeight, zoomLimit));
+      if (Number.isFinite(zoomLimit)) {
+        presentationHeight = Math.min(presentationHeight, Math.max(minHeight, zoomLimit));
+      }
     }
+    if (!Number.isFinite(presentationHeight) || presentationHeight <= 0) return false;
     const nextMaxHeight = presentationHeight < savedHeight ? `${presentationHeight}px` : '';
     if (card.style.maxHeight === nextMaxHeight) return false;
     card.style.maxHeight = nextMaxHeight;
@@ -51079,28 +51382,35 @@
 
   function resolveBrowserCard(cardOrId = null) {
     let card = null;
-    if (typeof cardOrId === 'string') {
-      card = document.getElementById(cardOrId);
-    } else if (cardOrId?.nodeType === 1) {
-      card = cardOrId.classList?.contains('egd-browser-card')
-        ? cardOrId
-        : cardOrId.closest?.('.egd-browser-card');
+    const isLiveBrowserCard = node => Boolean(node && node.isConnected !== false && node.classList?.contains?.('egd-browser-card'));
+    const explicit = cardOrId !== null && cardOrId !== undefined && cardOrId !== '';
+    if (explicit) {
+      if (typeof cardOrId === 'string') {
+        card = document.getElementById(cardOrId);
+      } else if (cardOrId?.nodeType === 1) {
+        card = cardOrId.classList?.contains('egd-browser-card')
+          ? cardOrId
+          : cardOrId.closest?.('.egd-browser-card');
+      } else {
+        return null;
+      }
+      return isLiveBrowserCard(card) ? card : null;
     }
     if (!card && state.activeEntityId) {
       const active = document.getElementById(state.activeEntityId);
-      if (active?.classList?.contains('egd-browser-card')) card = active;
+      if (isLiveBrowserCard(active)) card = active;
     }
     if (!card) card = document.querySelector('.egd-browser-card');
-    return card?.classList?.contains('egd-browser-card') ? card : null;
+    return isLiveBrowserCard(card) ? card : null;
   }
 
   function browserCardState(cardOrId = null) {
     const card = resolveBrowserCard(cardOrId);
-    if (!card) return null;
+    if (!card || card.isConnected === false) return null;
     if (typeof card._browserControls?.getState === 'function') {
-      return card._browserControls.getState();
+      try { return card._browserControls.getState(); } catch { return null; }
     }
-    const uri = normalizeBrowserNavigationUri((card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value || card._sourceRef?.uri || 'https://duckduckgo.com');
+    const uri = normalizeBrowserNavigationUri((card.querySelector?.('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value || card._sourceRef?.uri || 'https://duckduckgo.com');
     return {
       cardId: card.id,
       uri,
@@ -51109,14 +51419,49 @@
       loading: false,
       canGoBack: false,
       canGoForward: false,
-      sourceKey: card.dataset.sourceKey || '',
+      sourceKey: card.dataset?.sourceKey || '',
     };
   }
 
   function browserCardControl(cardOrId, command, ...args) {
     const card = resolveBrowserCard(cardOrId);
-    const controls = card?._browserControls;
-    if (!controls || typeof controls[command] !== 'function') return null;
+    if (!card || card.isConnected === false) return null;
+    if (typeof command !== 'string' || !command || command === '__proto__' || command === 'constructor' || command === 'prototype') return null;
+    const controls = card._browserControls;
+    if (!controls || typeof controls !== 'object' || !Object.hasOwn(controls, command) || typeof controls[command] !== 'function') return null;
+    const isSafeHttpUrl = (raw, { allowCredentials = true } = {}) => {
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        if (!parsed.hostname || parsed.origin === 'null') return false;
+        const authPart = raw.slice(parsed.protocol.length + 2).split(/[/?#]/, 1)[0];
+        if (authPart.includes('\\')) return false;
+        if (!allowCredentials && (parsed.username || parsed.password || authPart.includes('@'))) return false;
+        if (!parsed.hostname.startsWith('[') && parsed.hostname.split('.').some(seg => !seg)) return false;
+        return true;
+      } catch { return false; }
+    };
+    if (command === 'navigate' && args.length > 0 && args[0] !== undefined && args[0] !== null && args[0] !== '') {
+      const raw = args[0];
+      if (typeof raw !== 'string' || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+      const trimmed = raw.trim();
+      if (trimmed) {
+        const startUri = typeof EGDESK_START_URI === 'string' ? EGDESK_START_URI : '';
+        if (trimmed !== startUri && trimmed.toLowerCase() !== 'about:blank') {
+          if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+            if (!isSafeHttpUrl(trimmed)) return null;
+          } else {
+            const compact = trimmed.replace(/\s+/g, '');
+            if (/^(?:javascript|data|vbscript|file|about|chrome|resource|view-source|blob|jar|moz-extension):/i.test(compact)) return null;
+          }
+        }
+      }
+    } else if (command === 'agentAct' && args[0] && typeof args[0] === 'object' && args[0].type === 'navigate') {
+      const navUrl = args[0].url;
+      if (typeof navUrl !== 'string' || !navUrl || navUrl.length > 2048 || /[\u0000-\u0020\u007f]/.test(navUrl) || !isSafeHttpUrl(navUrl, { allowCredentials: false })) {
+        return null;
+      }
+    }
     return controls[command](...args);
   }
 
@@ -51128,12 +51473,15 @@
   // terminal's Ctrl+L, another window) leaves the key exactly as it was.
   function installBrowserShortcuts() {
     const isMac = servicesRef().appinfo.OS === 'Darwin';
-    window.addEventListener('keydown', ev => {
+    if (typeof window.__egdeskBrowserShortcutsCleanup === 'function') {
+      try { window.__egdeskBrowserShortcutsCleanup(); } catch {}
+    }
+    const onKeyDown = ev => {
       const card = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
       const activeIsBrowser = !!card?.isConnected && !card.hidden && card.classList.contains('egd-browser-card');
       const focused = document.activeElement;
       const focusInActiveBrowser = activeIsBrowser
-        && (!focused || focused === document.body || focused === document.documentElement || card.contains(focused));
+        && (!focused || focused === document.body || focused === document.documentElement || card.contains?.(focused));
       const intent = BrowserChrome.browserShortcutIntent(ev, { isMac, activeIsBrowser, focusInActiveBrowser,
         canOpenWindow: !state.cardFullscreen });
       if (!intent) return;
@@ -51148,7 +51496,21 @@
       // Same placement as the Dock's Browser button; the start page asks for an address.
       const opened = spawnBrowserCard(EGDESK_START_URI, { openMode: 'new' });
       if (opened) browserCardControl(opened, 'focusAddress');
-    }, true);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    let disposed = false;
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      try { window.removeEventListener?.('keydown', onKeyDown, true); } catch {}
+      try { window.removeEventListener?.('unload', cleanup); } catch {}
+      if (window.__egdeskBrowserShortcutsCleanup === cleanup) window.__egdeskBrowserShortcutsCleanup = null;
+    };
+    window.__egdeskBrowserShortcutsCleanup = cleanup;
+    if (typeof window.removeEventListener === 'function') {
+      window.addEventListener('unload', cleanup, { once: true });
+    }
+    return cleanup;
   }
 
   // This is the privileged-UI end of the Browser model-tool transport. It
@@ -51161,13 +51523,19 @@
   const browserToolBindingRooms = new WeakMap();
   function browserToolRoomKeyFor(clientThreadId) {
     if (typeof clientThreadId !== 'string' || !clientThreadId) return undefined;
-    const thread = state.codex?.threads?.find(item => ChatState.clientThreadBinding(item) === clientThreadId);
-    if (!thread) return undefined;
-    const agyKey = typeof ChatState.antigravityLiveRoomAccountKey === 'function' ? ChatState.antigravityLiveRoomAccountKey(thread, state.codex) : null; // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+    const isUnsafeKey = value => value === '__proto__' || value === 'constructor' || value === 'prototype';
+    const trimmed = clientThreadId.trim();
+    if (!trimmed || trimmed !== clientThreadId || isUnsafeKey(trimmed) || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+    const threads = Array.isArray(state?.codex?.threads) ? state.codex.threads : [];
+    const matches = threads.filter(item => item && typeof item === 'object' && ChatState.clientThreadBinding(item) === trimmed);
+    if (matches.length !== 1) return undefined;
+    const thread = matches[0];
+    const cleanKey = value => (typeof value === 'string' && value.trim() === value && value.length > 0 && !isUnsafeKey(value) && !/[\u0000-\u001f\u007f]/.test(value) ? value : null);
+    const agyKey = typeof ChatState.antigravityLiveRoomAccountKey === 'function' ? cleanKey(ChatState.antigravityLiveRoomAccountKey(thread, state.codex)) : null; // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
     if (agyKey) return agyKey; // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
-    return ChatState.roomAccountScope(thread, state.codex).accountKey || null;
+    return cleanKey(ChatState.roomAccountScope(thread, state.codex)?.accountKey);
   }
-  const browserToolRoomKeyOf = binding => (binding && browserToolBindingRooms.has(binding) ? browserToolRoomKeyFor(browserToolBindingRooms.get(binding)) : undefined);
+  const browserToolRoomKeyOf = binding => (binding && (typeof binding === 'object' || typeof binding === 'function') && browserToolBindingRooms.has(binding) ? (browserToolRoomKeyFor(browserToolBindingRooms.get(binding)) ?? null) : undefined);
   const browserToolPendingBindings = new Map();
   const browserToolUserSelections = new Map();
   const browserToolCancelledRuns = new Map();
@@ -51401,7 +51769,11 @@
     if (typeof value !== 'string' || !value || value.length > 2048 || /[\u0000-\u0020\u007f]/.test(value)) return false;
     try {
       const parsed = new URL(value);
-      return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password;
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || !parsed.hostname || parsed.origin === 'null') return false;
+      const authPart = value.slice(parsed.protocol.length + 2).split(/[/?#]/, 1)[0];
+      if (authPart.includes('@') || authPart.includes('\\')) return false;
+      if (!parsed.hostname.startsWith('[') && parsed.hostname.split('.').some(seg => !seg)) return false;
+      return true;
     } catch { return false; }
   }
   // Same-clock stamp shared with the helper and the page actor (REA 웹10):
