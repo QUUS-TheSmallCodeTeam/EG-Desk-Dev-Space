@@ -417,6 +417,29 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   layout(searchInput, 'flex: 1 1 8rem; width: 0; min-width: 4rem; box-sizing: border-box;')
   searchInput.type = 'search'
   searchInput.maxLength = 256
+  let searchComposing = false
+  let searchCompositionEndedAt = 0
+  searchInput.addEventListener('compositionstart', () => { searchComposing = true })
+  searchInput.addEventListener('compositionend', () => { searchComposing = false; searchCompositionEndedAt = Date.now() })
+  searchInput.addEventListener('keydown', ev => {
+    const isEnter = ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter'
+    const isIme = searchComposing || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process'
+    if (isIme) {
+      if (isEnter) {
+        ev.preventDefault?.()
+        ev.stopPropagation?.()
+      }
+      return
+    }
+    if (isEnter && searchCompositionEndedAt > 0 && Date.now() - searchCompositionEndedAt < 60) {
+      searchCompositionEndedAt = 0
+      ev.preventDefault?.()
+      ev.stopPropagation?.()
+    }
+  })
+  searchInput.addEventListener('keyup', ev => {
+    if (ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.keyCode === 13) searchCompositionEndedAt = 0
+  })
   searchLabel.append(searchLabelText, searchInput)
   const searchButton = button('검색', 'egdesk-file-search-button', () => {})
   layout(searchButton, 'flex: 0 0 auto; white-space: nowrap;')
@@ -1831,7 +1854,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     announce(found.truncated ? '검색 상한에 도달했습니다. 검색어를 좁혀 주세요.' : '파일 내용 검색이 완료되었습니다.')
   }
 
-  searchForm.addEventListener('submit', event => { event.preventDefault(); act(async () => {
+  searchForm.addEventListener('submit', event => { event.preventDefault(); if (searchComposing || (searchCompositionEndedAt > 0 && Date.now() - searchCompositionEndedAt < 60)) return; act(async () => {
     if (!activeRoot) { announce('먼저 폴더를 연결하세요.'); return }
     const query = searchInput.value.trim()
     if (!query) { searchToken++; searchResults.replaceChildren(); announce('검색을 지웠습니다.'); return }

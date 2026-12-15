@@ -473,7 +473,23 @@ export function createEGDeskFileService(options = {}) {
       matches.push({ fileId: fileHandle, relativePath: toPosix(nativeRelative), lineNumber, ...contentSnippet(line, ranges) })
     }
     let grep = null
-    try { grep = await gitReview?.grep?.(root.path, { query, caseSensitive, limit: resultLimit + 1 }) }
+    try {
+      grep = await gitReview?.grep?.(root.path, { query, caseSensitive, limit: resultLimit + 1 })
+      if (grep && grep.matches.length === 0) {
+        const nfcQuery = query.normalize('NFC')
+        if (nfcQuery !== query) {
+          const nfcGrep = await gitReview?.grep?.(root.path, { query: nfcQuery, caseSensitive, limit: resultLimit + 1 })
+          if (nfcGrep && nfcGrep.matches.length > 0) grep = nfcGrep
+        }
+      }
+      if (grep && grep.matches.length === 0) {
+        const nfdQuery = query.normalize('NFD')
+        if (nfdQuery !== query) {
+          const nfdGrep = await gitReview?.grep?.(root.path, { query: nfdQuery, caseSensitive, limit: resultLimit + 1 })
+          if (nfdGrep && nfdGrep.matches.length > 0) grep = nfdGrep
+        }
+      }
+    }
     catch (error) { if (!['GIT_UNAVAILABLE', 'GIT_TIMEOUT', 'GIT_FAILED'].includes(error?.code)) throw error }
     if (grep) {
       for (const match of grep.matches) {

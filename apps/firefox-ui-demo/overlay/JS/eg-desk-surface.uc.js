@@ -15082,6 +15082,7 @@
             if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.target?._egdImeComposing) return;
             if (ev.key === 'Escape') {
+              if (!state.agenda.switcherQuery && !ev.target?.value) return;
               state.agenda.switcherQuery = '';
               renderAgain(true);
               ev.preventDefault();
@@ -59085,6 +59086,9 @@
       markAgendaDirty('resize-card', card);
       scheduleGroupFrames();
       if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      try { state.cardChromeLayer?.syncNow?.(); } catch {}
+      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      try { state.cardScrollRail?.syncGeometry?.(); } catch {}
       try { state.entityFrames?.syncAll?.(); } catch {}
       try { state.canvasConnectors?.syncAll?.(); } catch {}
       if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
@@ -59625,6 +59629,8 @@
             }
           }
           if (typeof keepRiddenLabelsAutoSized === 'function') keepRiddenLabelsAutoSized(result.rects); // 임시 이름 (Lane MARQUEESHAPE, default off)
+          try { state.cardChromeLayer?.syncNow?.(); } catch {}
+          try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
           state.entityFrames?.syncAll?.();
           state.canvasConnectors?.syncAll?.();
         }
@@ -59642,6 +59648,8 @@
       state.applyAtomicUndoGroup(result.extra, verb);
       scheduleGroupFrames();
       if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      try { state.cardChromeLayer?.syncNow?.(); } catch {}
+      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       state.entityFrames?.syncAll?.();
       state.canvasConnectors?.syncAll?.();
       return true;
@@ -59657,6 +59665,19 @@
       if (!(ev.shiftKey ? redoLayout() : undoLayout())) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
+    }, true);
+    // Sync Layer-2 chrome bar, overlays, frames, and connectors immediately after a window-header keyboard move
+    // (runs synchronously on the same capture keydown after the move handler without modifying the v9-glide pinned slice).
+    window.addEventListener('keydown', ev => {
+      if (!ev.defaultPrevented || (ev.altKey && ev.shiftKey)) return;
+      const header = ev.target;
+      if (!header?.matches?.(MOVE_KEY_TARGET_SELECTOR)) return;
+      const action = SurfaceKeys.windowHeaderKeyAction(ev);
+      if (!action || action.type !== 'move') return;
+      try { state.cardChromeLayer?.syncNow?.(); } catch {}
+      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
     }, true);
 
     // --- 임시 이름 (Lane MARQUEESHAPE, EGDESK_MARQUEE_SHAPE_FOLLOW / egdesk.marqueeShapeFollow, default off; 결정 '추가 28' 대안) ---
