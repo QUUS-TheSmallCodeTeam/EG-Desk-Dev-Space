@@ -741,3 +741,112 @@ test('6. PERF compatibility with flag ON: <= 1 forced layout, 0 clean metadata s
   assert.equal(host.listenerCount('focusin'), 0);
   assert.equal(host.listenerCount('scroll'), 0);
 });
+
+test('7. R7-L1 & R7-L3: mount OFF keeps 0 focusin/scroll listeners; runtime setFocusTabPolicyEnabled(true) attaches both and reveals off-screen cards; turning OFF detaches both and restores culling', () => {
+  const env = createDom();
+  const camera = { pan: { x: -584, y: -50 }, zoom: 2 };
+  const state = { pan: camera.pan, zoom: 2, activeEntityId: 'card-chat', cardFullscreen: null };
+  const revealed = [];
+
+  const chat = makeCard(env.doc, { id: 'card-chat', left: 100, top: 100, width: 472, height: 540, title: '대화', camera });
+  const mid = makeCard(env.doc, { id: 'card-mid', left: 320, top: 100, width: 320, height: 300, title: '중간', camera });
+  const files = makeCard(env.doc, { id: 'card-files', left: 1260, top: 100, width: 420, height: 340, title: '파일', camera });
+  env.layer.append(chat.card, mid.card, files.card);
+
+  // Mount with default OFF (simulates real boot before bridge capabilities arrive).
+  const ctrl = CardChromeLayer.createCardChromeLayerController({
+    window: env.win, document: env.doc, viewport: env.viewport, layer: env.layer, state,
+    getCamera: () => camera,
+    revealCard: (card) => revealed.push(card.id),
+  });
+  const a11y = CardChromeA11y.attachCardChromeA11y({ window: env.win, document: env.doc, host: ctrl.host, layer: env.layer });
+  env.win.flushRaf();
+  a11y.runPass();
+
+  const host = ctrl.host;
+  assert.equal(ctrl.isFocusTabPolicyEnabled(), false, 'mounted OFF by default');
+  assert.equal(host.listenerCount('focusin'), 0, 'R7-L1: 0 focusin listeners while OFF');
+  assert.equal(host.listenerCount('scroll'), 0, 'R7-L1: 0 scroll listeners while OFF');
+  assert.equal(ctrl.getItemForCard('card-files').hidden, true, 'off-screen card culled while OFF');
+
+  // Negative control while OFF: scroll event does not reset host scroll and focusin does not reveal.
+  host.scrollLeft = 36;
+  host.scrollTop = 14;
+  host.dispatchEvent({ type: 'scroll' });
+  assert.equal(host.scrollLeft, 36, 'OFF negative control: scroll listener absent');
+  assert.equal(host.scrollTop, 14, 'OFF negative control: scrollTop untouched');
+  ctrl.getItemForCard('card-chat').querySelector('.egd-card-chrome-grip').focus();
+  assert.deepEqual(revealed, [], 'OFF negative control: focusin does not call revealCard');
+
+  // Runtime enable (bridge capability arrives after mount).
+  assert.equal(ctrl.setFocusTabPolicyEnabled(true), true);
+  assert.equal(ctrl.isFocusTabPolicyEnabled(), true);
+  assert.equal(host.listenerCount('focusin'), 1, 'R7-L3: focusin listener attached on runtime enable');
+  assert.equal(host.listenerCount('scroll'), 1, 'R7-L1/R7-L3: scroll listener attached on runtime enable');
+  // Idempotent enable does not duplicate listeners.
+  assert.equal(ctrl.setFocusTabPolicyEnabled(true), true);
+  assert.equal(host.listenerCount('focusin'), 1);
+  assert.equal(host.listenerCount('scroll'), 1);
+
+  env.win.flushRaf();
+  a11y.runPass();
+
+  const chatItem = ctrl.getItemForCard('card-chat');
+  const midItem = ctrl.getItemForCard('card-mid');
+  const filesItem = ctrl.getItemForCard('card-files');
+  assert.equal(filesItem.hidden, false, 'R7-L3: off-screen desk card enters Tab order after runtime enable');
+  assert.equal(filesItem.getAttribute(CardChromeLayer.CARD_CHROME_OFFSCREEN_ATTR), '1');
+  assert.equal(filesItem.style.top, `${CardChromeLayer.CARD_CHROME_OFFSCREEN_PARK_TOP_PX}px`);
+  assert.equal(filesItem.querySelector('.egd-card-chrome-grip').tabIndex, 0);
+  assert.equal(chromeRovingStops(filesItem, files), 1);
+
+  // Attached scroll listener resets host scroll to 0.
+  host.scrollLeft = 48;
+  host.scrollTop = 20;
+  host.dispatchEvent({ type: 'scroll' });
+  assert.equal(host.scrollLeft, 0, 'R7-L1: attached scroll listener resets host.scrollLeft');
+  assert.equal(host.scrollTop, 0, 'R7-L1: attached scroll listener resets host.scrollTop');
+
+  // Focus on on-screen card does not call revealCard; focus on off-screen card reveals it and resets scroll.
+  chatItem.querySelector('.egd-card-chrome-grip').focus();
+  assert.deepEqual(revealed, [], 'on-screen focusin does not reveal');
+  host.scrollLeft = 22;
+  filesItem.querySelector('.egd-card-chrome-grip').focus();
+  assert.equal(host.scrollLeft, 0);
+  assert.deepEqual(revealed, ['card-files'], 'R7-L3: focusin reveals off-screen card after runtime enable');
+
+  // Focus view exclusion also works after runtime enable.
+  state.cardFullscreen = { cardId: 'card-chat', mode: 'focus', split: null };
+  ctrl.syncNow();
+  assert.equal(midItem.getAttribute(CardChromeLayer.CARD_CHROME_FOCUS_EXCLUDED_ATTR), '1');
+  assert.equal(midItem.querySelector('.egd-card-chrome-grip').tabIndex, -1);
+  state.cardFullscreen = null;
+  ctrl.syncNow();
+  assert.equal(chromeRovingStops(midItem, mid), 1, 'exit restores single roving stop without manual runPass');
+
+  // Runtime disable detaches both listeners and rolls back off-screen culling & attributes.
+  assert.equal(ctrl.setFocusTabPolicyEnabled(false), false);
+  assert.equal(ctrl.isFocusTabPolicyEnabled(), false);
+  assert.equal(host.listenerCount('focusin'), 0, 'R7-L3: focusin listener detached on runtime disable');
+  assert.equal(host.listenerCount('scroll'), 0, 'R7-L1/R7-L3: scroll listener detached on runtime disable');
+  env.win.flushRaf();
+  assert.equal(filesItem.hidden, true, 'off-screen card culled again after runtime disable');
+  assert.equal(filesItem.getAttribute(CardChromeLayer.CARD_CHROME_OFFSCREEN_ATTR), null);
+  assert.equal(filesItem.getAttribute(CardChromeLayer.CARD_CHROME_FOCUS_EXCLUDED_ATTR), null);
+
+  // Negative control after turning OFF: scroll listener stays detached.
+  host.scrollLeft = 18;
+  host.scrollTop = 9;
+  host.dispatchEvent({ type: 'scroll' });
+  assert.equal(host.scrollLeft, 18, 'scroll listener stays detached after disable');
+  assert.equal(host.scrollTop, 9);
+
+  // Re-enable then destroy detaches both cleanly.
+  ctrl.setFocusTabPolicyEnabled(true);
+  assert.equal(host.listenerCount('focusin'), 1);
+  assert.equal(host.listenerCount('scroll'), 1);
+  a11y.destroy();
+  ctrl.destroy();
+  assert.equal(host.listenerCount('focusin'), 0);
+  assert.equal(host.listenerCount('scroll'), 0);
+});

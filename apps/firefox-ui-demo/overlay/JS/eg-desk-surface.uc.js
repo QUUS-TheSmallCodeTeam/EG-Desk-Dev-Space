@@ -63357,7 +63357,13 @@
       },
       hasHigherOverlay: () => {
         if (state.cardFullscreen?.cardId || state.canvasConnectors?.isConnectMode?.()) return true;
-        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function' && escapeLayers.top()) return true;
+        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function') {
+          const topLayer = escapeLayers.top();
+          // 임시 이름 (ESCSELM1 후속): egdesk.escClearSelection 이 켜졌을 때만 최하위 selection 층을 상위 오버레이에서 제외한다(꺼짐 동작 동일).
+          if (topLayer && !(typeof escClearSelectionOn === 'function' && escClearSelectionOn() && topLayer.kind === 'selection')) {
+            return true;
+          }
+        }
         const candidates = document.querySelectorAll(
           '#egd-agenda-switcher, #egd-rail-search-results, #egd-desk-minimap, #egd-portable-dialog, #egd-unified-debug-drawer, .egd-board-menu, .egd-browser-menu, .egd-store-panel, .egd-review-dialog, .egd-placement-dialog, .egd-board-agent-ask-dialog'
         );

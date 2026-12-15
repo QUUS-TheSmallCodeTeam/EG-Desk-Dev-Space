@@ -2610,3 +2610,294 @@ test('FOCUSFRAME: safeViewportRect skips hidden chrome gBCR in focus mode; ambie
   envVal = 'off';
   assert.equal(clockFlagFn(), false, 'non-on values stay off');
 });
+
+test('FOCUSFRAME2 (R8-M2): flag OFF still promotes focused card to detail immediately on start (proxy/zoomOutControls hidden, chat maxHeight cleared, projection a11y restored), leaves other cards untouched, and handles settle/cancel paths', () => {
+  const sliceBetween = (src, startMarker, endMarker) => {
+    const start = src.indexOf(startMarker);
+    const end = src.indexOf(endMarker, start);
+    assert.ok(start >= 0 && end > start, `expected markers ${startMarker} .. ${endMarker}`);
+    return src.slice(start, end);
+  };
+
+  const focusClockSlice = sliceBetween(
+    surfaceJs,
+    "  const FOCUS_CLOCK_ON_FIRST_FRAME_PREF = 'egdesk.focusClockOnFirstFrame';",
+    '\n  function syncSideDockTriggers()',
+  );
+  const restoreOwnedSlice = sliceBetween(
+    surfaceJs,
+    '    const restoreOwnedAttribute = (node, name, previous, applied) => {',
+    '\n    const hideOriginalAccessibility =',
+  );
+  const restoreA11ySlice = sliceBetween(
+    surfaceJs,
+    '    const restoreProjectionAccessibility = (entry, allowFocusRestore = false, preserveFocus = false) => {',
+    '\n    const syncProjectionAccessibility =',
+  );
+  const promoteSlice = sliceBetween(
+    surfaceJs,
+    '    const promoteFocusedCardSemanticDetail = () => {',
+    '\n    syncEntries();',
+  );
+
+  const makeEl = (tag, { id = '', attrs = {} } = {}) => {
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      isConnected: true,
+      hidden: false,
+      dataset: {},
+      style: {},
+      children: [],
+      focused: false,
+      getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+      setAttribute: (k, v) => { attrMap.set(k, String(v)); },
+      removeAttribute: (k) => { attrMap.delete(k); },
+      hasAttribute: (k) => attrMap.has(k),
+      contains(target) {
+        if (target === el) return true;
+        return el.children.some((c) => c === target || c.contains?.(target));
+      },
+      querySelector: () => el.children.find((c) => c.tagName === 'BUTTON') || null,
+      focus() {
+        el.focused = true;
+        documentObj.activeElement = el;
+      },
+    };
+    return el;
+  };
+
+  let now = 2000;
+  let nextId = 1;
+  const rafs = new Map();
+  const rootClasses = new Set();
+  const viewport = makeEl('div', { id: 'egd-canvas-viewport' });
+
+  const makeCardEntry = ({ id, kind, maxHeight, proxyFocused = false }) => {
+    const card = makeEl('section', { id });
+    card.dataset.egdSemanticLevel = 'marker';
+    card.style.maxHeight = maxHeight;
+    const bodyChild = makeEl('div', { attrs: { inert: '', 'aria-hidden': 'true' } });
+    const innerBtn = makeEl('button', { attrs: { tabindex: '-1' } });
+    const savedZeroBtn = makeEl('button', { attrs: { tabindex: '-1' } });
+    const proxy = makeEl('button');
+    proxy.dataset.lod = 'marker';
+    proxy.hidden = false;
+    const zoomOutControls = makeEl('div');
+    zoomOutControls.hidden = false;
+    card.children.push(bodyChild, innerBtn, savedZeroBtn, proxy, zoomOutControls);
+
+    let observerDisconnected = false;
+    const entry = {
+      card,
+      kind,
+      level: 'marker',
+      proxy,
+      zoomOutControls,
+      compact: true,
+      accessibilityObserver: { disconnect() { observerDisconnected = true; } },
+      tabStops: new Map([[innerBtn, null], [savedZeroBtn, '0']]),
+      inertChildren: new Map([[bodyChild, null]]),
+      ariaChildren: new Map([[bodyChild, null]]),
+      wasProxyFocused: proxyFocused,
+      focusBeforeCompact: proxyFocused ? innerBtn : null,
+      isObserverDisconnected: () => observerDisconnected,
+      bodyChild,
+      innerBtn,
+      savedZeroBtn,
+    };
+    return { card, entry };
+  };
+
+  const chat = makeCardEntry({ id: 'card-chat-1', kind: 'chat', maxHeight: '420px', proxyFocused: true });
+  const other = makeCardEntry({ id: 'card-other-1', kind: 'chat', maxHeight: '360px', proxyFocused: false });
+  const file = makeCardEntry({ id: 'card-file-1', kind: 'file', maxHeight: '500px', proxyFocused: false });
+
+  const cardsById = new Map([
+    [viewport.id, viewport],
+    [chat.card.id, chat.card],
+    [other.card.id, other.card],
+    [file.card.id, file.card],
+  ]);
+  const entries = new Map([
+    [chat.card, chat.entry],
+    [other.card, other.entry],
+    [file.card, file.entry],
+  ]);
+
+  const documentObj = {
+    activeElement: chat.entry.proxy,
+    documentElement: {
+      classList: {
+        add: (c) => rootClasses.add(c),
+        remove: (c) => rootClasses.delete(c),
+        contains: (c) => rootClasses.has(c),
+      },
+    },
+    getElementById: (id) => cardsById.get(id) || null,
+  };
+  const windowObj = {
+    performance: { now: () => now },
+    requestAnimationFrame: (fn) => { const id = nextId++; rafs.set(id, fn); return id; },
+    cancelAnimationFrame: (id) => { rafs.delete(id); },
+  };
+  const tick = (ts) => {
+    now = ts;
+    const batch = [...rafs.entries()];
+    rafs.clear();
+    for (const [, fn] of batch) fn(ts);
+  };
+
+  const perfCompositeCalls = [];
+  const appliedCameras = [];
+  const zoomOutScaleCalls = [];
+  let renderSemanticCalls = 0;
+  let refreshEdgeDotsCalls = 0;
+
+  const state = {
+    zoom: 0.4,
+    cardFullscreen: null,
+    _focusStageTransitionInFlight: false,
+    setCanvasViewportTarget(cam) {
+      appliedCameras.push(cam);
+      if (Number.isFinite(cam?.zoom)) state.zoom = cam.zoom;
+    },
+    renderSemanticProjections() { renderSemanticCalls += 1; },
+    refreshCanvasEdgeDots() { refreshEdgeDotsCalls += 1; },
+  };
+
+  const compiled = compileFunction(
+    `
+      let focusStageAnimator = null;
+      ${focusClockSlice}
+      ${restoreOwnedSlice}
+      ${restoreA11ySlice}
+      ${promoteSlice}
+      state.promoteFocusedCardSemanticDetail = promoteFocusedCardSemanticDetail;
+      return { focusClockOnFirstFrameOn, ensureFocusStageAnimator, promoteFocusedCardSemanticDetail };
+    `,
+    [
+      'window', 'document', 'viewport', 'state', 'entries', 'FocusStage',
+      'focusReducedMotionNow', 'readSurfacePref', 'servicesRef',
+      'perfZoomCompositeFrame', 'syncZoomOutControlScaleCss',
+    ],
+  )(
+    windowObj,
+    documentObj,
+    viewport,
+    state,
+    entries,
+    FocusStage,
+    () => false,
+    () => null,
+    () => ({ prefs: { getStringPref: () => '' }, env: { get: () => '' } }),
+    (vp, done) => perfCompositeCalls.push({ vp, done }),
+    (zoom, vp) => zoomOutScaleCalls.push({ zoom, vp }),
+  );
+
+  // Flag is OFF by default.
+  assert.equal(compiled.focusClockOnFirstFrameOn(), false, 'egdesk.focusClockOnFirstFrame defaults OFF');
+  const animator = compiled.ensureFocusStageAnimator();
+
+  const from = { pan: { x: 0, y: 0 }, zoom: 0.4 };
+  const to = { pan: { x: 180, y: -60 }, zoom: 1.4 };
+
+  // 1. Enter focus view on chat card with flag OFF: start phase promotes target immediately before any rAF frame.
+  state.cardFullscreen = { cardId: chat.card.id, mode: 'focus' };
+  animator.animate(from, to);
+
+  assert.equal(state._focusStageTransitionInFlight, true, 'start marks transition in-flight');
+  assert.equal(chat.entry.level, 'detail', 'target entry promoted to detail on start with flag OFF');
+  assert.equal(chat.card.dataset.egdSemanticLevel, 'detail', 'target data-egd-semantic-level=detail immediately on start');
+  assert.equal(chat.entry.proxy.dataset.lod, 'detail', 'target proxy lod=detail');
+  assert.equal(chat.entry.proxy.hidden, true, 'target proxy hidden immediately on start');
+  assert.equal(chat.entry.zoomOutControls.hidden, true, 'target zoomOutControls hidden immediately on start');
+  assert.equal(chat.card.style.maxHeight, '', 'target chat card maxHeight cleared immediately on start');
+
+  // Target projection accessibility restored on start.
+  assert.equal(chat.entry.compact, false, 'target compact cleared');
+  assert.equal(chat.entry.isObserverDisconnected(), true, 'target accessibilityObserver disconnected');
+  assert.equal(chat.entry.innerBtn.getAttribute('tabindex'), null, 'target inner button tabindex restored (removed)');
+  assert.equal(chat.entry.savedZeroBtn.getAttribute('tabindex'), '0', 'target previous tabindex=0 restored');
+  assert.equal(chat.entry.bodyChild.getAttribute('inert'), null, 'target inert removed');
+  assert.equal(chat.entry.bodyChild.getAttribute('aria-hidden'), null, 'target aria-hidden removed');
+  assert.equal(chat.entry.tabStops.size, 0);
+  assert.equal(chat.entry.inertChildren.size, 0);
+  assert.equal(chat.entry.ariaChildren.size, 0);
+  assert.equal(documentObj.activeElement, chat.entry.innerBtn, 'focus restored from proxy to focusBeforeCompact');
+  assert.equal(chat.entry.wasProxyFocused, false);
+  assert.equal(chat.entry.focusBeforeCompact, null);
+
+  // Other card stays completely untouched (negative control).
+  const assertOtherCardUntouched = (phaseLabel) => {
+    assert.equal(other.entry.level, 'marker', `${phaseLabel}: sibling level stays marker`);
+    assert.equal(other.card.dataset.egdSemanticLevel, 'marker', `${phaseLabel}: sibling data-egd-semantic-level untouched`);
+    assert.equal(other.entry.proxy.dataset.lod, 'marker', `${phaseLabel}: sibling proxy lod untouched`);
+    assert.equal(other.entry.proxy.hidden, false, `${phaseLabel}: sibling proxy stays visible`);
+    assert.equal(other.entry.zoomOutControls.hidden, false, `${phaseLabel}: sibling zoomOutControls stays visible`);
+    assert.equal(other.card.style.maxHeight, '360px', `${phaseLabel}: sibling maxHeight untouched`);
+    assert.equal(other.entry.compact, true, `${phaseLabel}: sibling stays compact`);
+    assert.equal(other.entry.isObserverDisconnected(), false, `${phaseLabel}: sibling observer stays connected`);
+    assert.equal(other.entry.bodyChild.getAttribute('inert'), '', `${phaseLabel}: sibling inert untouched`);
+    assert.equal(other.entry.bodyChild.getAttribute('aria-hidden'), 'true', `${phaseLabel}: sibling aria-hidden untouched`);
+    assert.equal(other.entry.innerBtn.getAttribute('tabindex'), '-1', `${phaseLabel}: sibling suppressed tabindex untouched`);
+  };
+  assertOtherCardUntouched('start');
+
+  // 2. Intermediate frame and settle path.
+  tick(2090); // +90ms (< 220ms) -> frame
+  assert.equal(state._focusStageTransitionInFlight, true, 'mid-transition stays in-flight');
+  assert.deepEqual(perfCompositeCalls, [{ vp: viewport, done: false }], 'frame notifies perfZoomCompositeFrame(viewport, false)');
+  assert.equal(renderSemanticCalls, 0, 'frame does not trigger cancel recovery');
+  assertOtherCardUntouched('frame');
+
+  tick(2240); // +240ms (>= 220ms) -> settle
+  assert.equal(state._focusStageTransitionInFlight, false, 'settle clears in-flight flag');
+  assert.deepEqual(perfCompositeCalls.at(-1), { vp: viewport, done: true }, 'settle finishes perfZoomCompositeFrame(viewport, true)');
+  assert.equal(appliedCameras.at(-1).zoom, to.zoom, 'settle applies target camera');
+  assert.equal(chat.card.dataset.egdSemanticLevel, 'detail', 'target remains detail after settle');
+  assert.equal(zoomOutScaleCalls.length, 0, 'settle does not invoke cancel-only recovery hooks');
+  assert.equal(refreshEdgeDotsCalls, 0);
+  assertOtherCardUntouched('settle');
+
+  // 3. Cancel path + negative control for non-chat card maxHeight preservation.
+  state.cardFullscreen = { cardId: file.card.id, mode: 'focus' };
+  animator.animate(from, to);
+  assert.equal(state._focusStageTransitionInFlight, true);
+  assert.equal(file.card.dataset.egdSemanticLevel, 'detail', 'non-chat target promoted to detail on start');
+  assert.equal(file.entry.proxy.hidden, true);
+  assert.equal(file.entry.zoomOutControls.hidden, true);
+  assert.equal(file.entry.compact, false, 'non-chat projection a11y restored');
+  assert.equal(file.card.style.maxHeight, '500px', 'negative control: non-chat card maxHeight is NOT cleared');
+  assertOtherCardUntouched('second start');
+
+  tick(2300); // +60ms -> frame
+  const compCountBeforeCancel = perfCompositeCalls.length;
+  animator.cancel();
+  assert.equal(state._focusStageTransitionInFlight, false, 'cancel clears in-flight flag');
+  assert.equal(perfCompositeCalls.length, compCountBeforeCancel + 1, 'cancel calls perfZoomCompositeFrame once');
+  assert.deepEqual(perfCompositeCalls.at(-1), { vp: viewport, done: true }, 'cancel finalizes perfZoomCompositeFrame(viewport, true)');
+  assert.equal(renderSemanticCalls, 1, 'cancel runs renderSemanticProjections once');
+  assert.equal(zoomOutScaleCalls.length, 1, 'cancel runs syncZoomOutControlScaleCss once');
+  assert.equal(zoomOutScaleCalls[0].vp, viewport);
+  assert.equal(refreshEdgeDotsCalls, 1, 'cancel runs refreshCanvasEdgeDots once');
+  assertOtherCardUntouched('cancel');
+
+  // Negative control: second cancel while idle is a complete no-op (wasMoving=false).
+  animator.cancel();
+  assert.equal(perfCompositeCalls.length, compCountBeforeCancel + 1);
+  assert.equal(renderSemanticCalls, 1);
+  assert.equal(zoomOutScaleCalls.length, 1);
+  assert.equal(refreshEdgeDotsCalls, 1);
+
+  // Negative control: promoteFocusedCardSemanticDetail with no cardFullscreen or disconnected target leaves sibling untouched.
+  state.cardFullscreen = null;
+  compiled.promoteFocusedCardSemanticDetail();
+  assertOtherCardUntouched('no-fullscreen');
+
+  other.card.isConnected = false;
+  state.cardFullscreen = { cardId: other.card.id, mode: 'focus' };
+  compiled.promoteFocusedCardSemanticDetail();
+  assertOtherCardUntouched('disconnected-target');
+});
