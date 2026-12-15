@@ -734,5 +734,16 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (capped) await writeSidecar(rec, { endedAt: new Date(now()).toISOString(), stopReason: rec.stopReason, state: 'failed', error: rec.error || 'bridge-closing-timeout' }).catch(() => {})
     emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
   }
-  return { start, stop, report, snapshot, handle, closing, setMask, dirOf }
+  /** Round 20261215 EXITFIX (임시 이름: drain; called by the bridge only with EGDESK_GRACEFUL_EXIT=on): after closing() returned at its cap,
+   *  a finish() (verify + sidecar rewrite) or a default-source stop may still be running (R8B L1 (b): a window report that came just
+   *  before the cap). Waits for them at most capMs; resolves true when nothing was left running, false when the cap ended the wait. */
+  async function drain({ capMs = 2000 } = {}) {
+    const pending = [...new Set([current, last])].filter(Boolean).map(rec => rec.finishing || (rec.state === 'stopping' ? rec.stopping : null)).filter(Boolean)
+    if (!pending.length) return true
+    let capTimer = null
+    const capped = await Promise.race([Promise.allSettled(pending).then(() => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
+    clearTimer(capTimer)
+    return !capped
+  }
+  return { start, stop, report, snapshot, handle, closing, setMask, dirOf, drain }
 }

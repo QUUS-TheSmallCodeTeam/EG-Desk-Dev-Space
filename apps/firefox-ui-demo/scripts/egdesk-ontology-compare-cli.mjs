@@ -18,7 +18,7 @@ async function main(argv) {
     else if (argv[i] === '--json') json = true;
     else positional.push(argv[i]);
   }
-  if (positional.length !== 2) { console.error('usage: egdesk-ontology-compare-cli.mjs <A> <B> [--subject-map a=b] [--structure-only] [--json]'); process.exit(2); }
+  if (positional.length !== 2) { console.error('usage: egdesk-ontology-compare-cli.mjs <A> <B> [--subject-map a=b] [--structure-only] [--json]'); process.exitCode = 2; return; }
   const [a, b] = await Promise.all(positional.map(loadGraph));
   const result = compareGraphs(a, b, { semantics: !structureOnly, subjectMap });
   if (json) console.log(JSON.stringify(result, null, 2));
@@ -31,8 +31,8 @@ async function main(argv) {
     if (result.semantics.bodyChanged.length) console.log(`  본문이 달라진 스냅숏 ${result.semantics.bodyChanged.length}개(요지는 판정하지 않음, 사람이 확인): ${result.semantics.bodyChanged.map(x => x.A).join(', ')}`);
     console.log(`제외: ${result.semantics.outOfScope}`);
   }
-  process.exit(result.structure.verdict === 'pass' && result.semantics.verdict === 'pass' ? 0 : result.semantics.verdict === 'fail' || result.structure.verdict === 'fail' ? 1 : 3);
+  process.exitCode = (result.structure.verdict === 'pass' && result.semantics.verdict === 'pass' ? 0 : result.semantics.verdict === 'fail' || result.structure.verdict === 'fail' ? 1 : 3);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).catch(error => { console.error(`${error.code ?? 'ERROR'}: ${error.message}`); process.exit(2); });
+  main(process.argv.slice(2)).catch(error => { console.error(`${error.code ?? 'ERROR'}: ${error.message}`); process.exitCode = 2; });
 }

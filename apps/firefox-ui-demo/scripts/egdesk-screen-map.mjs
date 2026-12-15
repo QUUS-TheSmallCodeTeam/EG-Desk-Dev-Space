@@ -1232,7 +1232,7 @@ function main(argv) {
     else if (argv[i] === '--no-event-links') eventLinks = false
     else if (argv[i] === '--no-file-links') fileLinks = false
     else if (argv[i] === '--no-action-elements') actionElements = false
-    else { console.error(`unknown argument: ${argv[i]}`); process.exit(2) }
+    else { console.error(`unknown argument: ${argv[i]}`); process.exitCode = 2; return }
   }
   const map = buildScreenMap({ root, eventLinks, fileLinks, actionElements })
   const json = JSON.stringify(map, null, 2) + '\n'

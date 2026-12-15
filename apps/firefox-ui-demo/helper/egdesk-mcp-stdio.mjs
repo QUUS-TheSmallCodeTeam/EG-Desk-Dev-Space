@@ -12,6 +12,7 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { attachStdioMcpBridge, MAX_LINE_BYTES } from './antigravity-card-mcp-stdio.mjs'
+import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
 import { createEgdeskMcpServer } from './egdesk-mcp-core.mjs'
 
 export function startEgdeskStdioMcp({ // 임시 이름
@@ -54,6 +55,7 @@ if (isMain) {
   const { bridge } = startEgdeskStdioMcp()
   const shutdown = () => {
     bridge.close()
+    if (gracefulExitOn()) return endStdioProcessGracefully({ code: 0, label: 'egdesk-mcp-stdio' }) // EGDESK_GRACEFUL_EXIT=on only: stdin stops holding the loop, natural exit
     process.exit(0)
   }
   process.on('SIGINT', shutdown)
