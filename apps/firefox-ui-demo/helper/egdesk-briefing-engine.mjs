@@ -17,11 +17,13 @@ export const BRIEFING_CHROME_WAIT_MS = 290_000
 export const BRIEFING_FILL_EFFORT = 'low' // closed word; the private fill / component turns reason little: the materials and the guide say what to write
 export const BRIEFING_ENGINE_LIMITS = Object.freeze({ turnMs: 90_000, totalMs: 240_000, maxTurns: 6, replyMax: 16_000, componentMax: 8_000, reportMax: 20_000 })
 const MAX_STEPS = 20, MAX_TARGETS = 12, MAX_NEW = 6
+const safeObj = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
+const ownVal = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined)
 const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : undefined
 
 /** The one JSON object of a reply (code fences and surrounding prose tolerated), or null. */
 export function parseEngineJson(reply, max = BRIEFING_ENGINE_LIMITS.replyMax) {
-  if (typeof reply !== 'string' || !reply.trim() || reply.length > max) return null
+  if (typeof reply !== 'string' || typeof max !== 'number' || !Number.isFinite(max) || max <= 0 || !reply.trim() || reply.length > max) return null
   const start = reply.indexOf('{'), end = reply.lastIndexOf('}')
   if (start < 0 || end <= start) return null
   try { const value = JSON.parse(reply.slice(start, end + 1)); return value && typeof value === 'object' && !Array.isArray(value) ? value : null } catch { return null }
@@ -30,13 +32,17 @@ export function parseEngineJson(reply, max = BRIEFING_ENGINE_LIMITS.replyMax) {
 export function shapeDesign(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.steps)) return null
   const steps = value.steps.slice(0, MAX_STEPS).map(step => {
-    const s = step && typeof step === 'object' ? step : {}
-    return { text: text(s.text, 2000) ?? '', targets: (Array.isArray(s.targets) ? s.targets : []).slice(0, MAX_TARGETS).filter(a => typeof a === 'string' && a.length <= 64),
-      ...(typeof s.emphasis === 'string' ? { emphasis: s.emphasis.slice(0, 32) } : {}), ...(typeof s.fallback === 'string' ? { fallback: s.fallback.slice(0, 1000) } : {}) }
+    const s = safeObj(step)
+    const rawTargets = ownVal(s, 'targets')
+    const emphasis = ownVal(s, 'emphasis')
+    const fallback = ownVal(s, 'fallback')
+    return { text: text(ownVal(s, 'text'), 2000) ?? '', targets: (Array.isArray(rawTargets) ? rawTargets : []).slice(0, MAX_TARGETS).filter(a => typeof a === 'string' && a.length <= 64),
+      ...(typeof emphasis === 'string' ? { emphasis: emphasis.slice(0, 32) } : {}), ...(typeof fallback === 'string' ? { fallback: fallback.slice(0, 1000) } : {}) }
   })
-  const news = Array.isArray(value.newComponents) ? value.newComponents.slice(0, MAX_NEW).filter(n => n && typeof n === 'object')
-    .map(n => ({ part: text(n.part, 16) ?? '', title: text(n.title, 200) ?? '', summary: text(n.summary, 600) ?? '' })) : null
-  return { title: text(value.title, 400) ?? '', steps, ...(news?.length ? { newComponents: news } : {}) }
+  const rawNews = ownVal(value, 'newComponents')
+  const news = Array.isArray(rawNews) ? rawNews.slice(0, MAX_NEW).filter(n => n && typeof n === 'object' && !Array.isArray(n))
+    .map(n => ({ part: text(ownVal(n, 'part'), 16) ?? '', title: text(ownVal(n, 'title'), 200) ?? '', summary: text(ownVal(n, 'summary'), 600) ?? '' })) : null
+  return { title: text(ownVal(value, 'title'), 400) ?? '', steps, ...(news?.length ? { newComponents: news } : {}) }
 }
 
 const FRAME = 'You are preparing an Answer Briefing: ordered steps that walk the person through your final answer on their board, each step pointing at components that are ALREADY on the board. ' +
@@ -52,20 +58,25 @@ const answerBlock = report => (report ? `Your final answer was:\n<answer>\n${rep
 const dataBlock = (label, data) => `${label}:\n${JSON.stringify(data)}`
 
 export function designPrompt(request, report = '') {
-  const { reply: _reply, kind: _kind, ...data } = request
+  const { reply: _reply, kind: _kind, ...data } = safeObj(request)
   return `${FRAME}\n\n${answerBlock(report)}${dataBlock('Board components you may point at, and the limits', data)}\n\nRules:\n${RULES}\n\nJSON shape: ${SHAPE}`
 }
 export function redesignPrompt(request, report = '') {
-  const { kind, note, invalid, previous, findings, where, ...rest } = request
-  const why = invalid ? `Your previous design could not be used (reason code: ${invalid}).`
-    : kind === 'briefing_redesign_inconclusive' ? (note || 'A reviewer could not decide whether the flow is sound. Make each explanation and its targets more specific.')
+  const { kind, note, invalid, previous, findings, where, ...rest } = safeObj(request)
+  const invalidText = typeof invalid === 'string' ? invalid : ''
+  const noteText = typeof note === 'string' ? note : ''
+  const why = invalidText ? `Your previous design could not be used (reason code: ${invalidText}).`
+    : kind === 'briefing_redesign_inconclusive' ? (noteText || 'A reviewer could not decide whether the flow is sound. Make each explanation and its targets more specific.')
     : `A reviewer found problems in your previous design. Each finding names a closed issue kind, the step (scope) and the aliases it concerns:\n${JSON.stringify({ findings: findings ?? [], where: where ?? null })}`
   return `${FRAME}\n\n${answerBlock(report)}${why}\n\n${dataBlock('Your previous design', previous ?? null)}\n\n${dataBlock('Constraints that still apply', rest)}\n\nFix only what the reviewer named and keep the rest. Rules:\n${RULES}\n\nJSON shape: ${SHAPE}`
 }
 export function componentPrompt(request, report = '') {
+  const req = safeObj(request)
+  const title = typeof req.title === 'string' ? req.title : ''
+  const summary = typeof req.summary === 'string' ? req.summary : ''
   return 'You are writing ONE new board component for your final answer. This is private preparation. Do not use tools. Do not address the person. ' +
     `Reply with only the component content as markdown (no code fence around it, at most ${BRIEFING_ENGINE_LIMITS.componentMax} characters), in the language of your answer.\n\n` +
-    `${answerBlock(report)}Component title: ${String(request.title ?? '')}\nIt must cover: ${String(request.summary ?? '')}\nUse only what your answer already says; add no new claims.`
+    `${answerBlock(report)}Component title: ${title}\nIt must cover: ${summary}\nUse only what your answer already says; add no new claims.`
 }
 // Skeleton-first order (cycle 13, egdesk-briefing-skeleton.mjs): the design guide is already decided. This prompt carries ONLY that guide and the materials: no answer text,
 // no board, no instruction to design. The model returns slot data; code validates it against the slot schemas and builds the components.
@@ -88,14 +99,15 @@ const FILL_RULES_BASE = [
 // c35: the item rule depends on what the request's guide lists. Compact (the default for a request built by fillRequest): "text" is ONE SHORT PHRASE (the step explanation, at
 // most 80 characters, saying what the item shows without repeating what its slots show), no fallback sentence. A guide that still lists a fallback (an older request) is
 // asked for it as before. A line field marked "copy" may be null: the code copies the cited material's own date / sentences, exactly, so the model does not retype them.
-const wantsFallback = request => (request?.guide?.items ?? []).some(i => (i.step ?? []).some(s => s.name === 'fallback'))
-const hasCopy = request => (request?.guide?.items ?? []).some(i => (i.slots ?? []).some(s => (s.of ?? []).some(f => f.copy === true)))
+const guideItems = request => (Array.isArray(request?.guide?.items) ? request.guide.items.filter(i => i && typeof i === 'object') : [])
+const wantsFallback = request => guideItems(request).some(i => Array.isArray(i.step) && i.step.some(s => s && typeof s === 'object' && s.name === 'fallback'))
+const hasCopy = request => guideItems(request).some(i => Array.isArray(i.slots) && i.slots.some(s => s && typeof s === 'object' && Array.isArray(s.of) && s.of.some(f => f && typeof f === 'object' && f.copy === true)))
 const itemRule = request => (wantsFallback(request)
   ? 'Each item has "text" (the step explanation, saying only what the item shows) and "fallback" (one sentence for when it cannot be shown), plus the slots its component lists.'
   : 'Each item has "text" (the step explanation: one short phrase of at most 80 characters that says what the item shows, without repeating what its slots show), plus the slots its component lists.')
 const COPY_RULE = 'A list field marked "copy": true may be null: the label as null is the cited material\'s date; the text as null is the cited material\'s whole text, copied by the code exactly, and only when that whole text is no longer than the field\'s "max". If the material\'s text is longer than "max", do not use null: write a line of at most "max" characters that keeps the material\'s ids and figures (commit ids, counts, measurements) exactly as written, and shorten everything else (explanations, conditions) first.'
 const SEQUENCE_RULE = 'A list of a "shows": "sequence" item has one row for EVERY material of that item (see its "materials"), in date order, each row naming its material in "from". Never leave a material out or report the list as unfillable because its text is long: shorten the row\'s text to fit its "max", keeping ids and figures first.'
-const hasSequence = request => (request?.guide?.items ?? []).some(i => i.shows === 'sequence')
+const hasSequence = request => guideItems(request).some(i => i.shows === 'sequence')
 const fillRules = request => FILL_RULES_BASE.replace('@@ITEM_RULE@@', itemRule(request)) + (hasCopy(request) ? `\n${COPY_RULE}` : '') + (hasSequence(request) ? `\n${SEQUENCE_RULE}` : '')
 export function fillPrompt(request) {
   // A rewrite after the check: closed words only for what was not supported by its material ("P2 line 2", "P1 explanation"); never the reviewer's text.
@@ -104,10 +116,11 @@ export function fillPrompt(request) {
   const cover = Array.isArray(request?.cover) ? request.cover.filter(a => typeof a === 'string' && /^M\d{1,2}$/.test(a)).slice(0, 12) : []
   // Cycle 40: lines that ran over their limit, by line (closed words "P1 line 3"), for the one rewrite
   const long = Array.isArray(request?.long) ? request.long.filter(w => typeof w === 'string' && /^P[1-6] line \d{1,2}$/.test(w)).slice(0, 24) : []
-  const scope = (Array.isArray(request?.only) && request.only.length ? `Fill only these items again: ${request.only.join(', ')}.\n` : '') +
+  const only = Array.isArray(request?.only) ? request.only.filter(w => typeof w === 'string' && w.length > 0 && w.length <= 64).slice(0, 24) : []
+  const scope = (only.length ? `Fill only these items again: ${only.join(', ')}.\n` : '') +
     (long.length ? `These lines were longer than their "max" characters and were refused: ${long.join('; ')}. Write every line of those items at most "max" characters, shortening the lines named here: keep ids and figures, cut explanations first.\n` : '') +
     (cover.length ? `A check found that the board does not yet show everything these materials state: ${cover.join(', ')}. Write the listed items so that they carry the ids, numbers and dates those materials state, as the material writes them (a sequence card keeps one row for every material it shows).\n` : '') +
-    (rejected.length ? `A check found these parts of your previous data not supported by the material they cite: ${rejected.join('; ')}. Write them again from what the material says, keeping its actors, qualifiers, amounts and dates exactly, or report the slot as unfillable.\n` : '') + (request?.only?.length || rejected.length || cover.length || long.length ? '\n' : '')
+    (rejected.length ? `A check found these parts of your previous data not supported by the material they cite: ${rejected.join('; ')}. Write them again from what the material says, keeping its actors, qualifiers, amounts and dates exactly, or report the slot as unfillable.\n` : '') + (only.length || rejected.length || cover.length || long.length ? '\n' : '')
   return `${FILL_FRAME}\n\n${scope}${dataBlock('Design guide (decided; do not change it)', request?.guide ?? null)}\n\n${dataBlock('Materials', request?.materials ?? [])}\n\nRules:\n${fillRules(request)}\n\nJSON shape: ${wantsFallback(request) || !request?.guide ? FILL_SHAPE_FULL : FILL_SHAPE_COMPACT}`
 }
 const unfence = value => { const m = /^\s*```[a-zA-Z]*\n([\s\S]*?)\n```\s*$/.exec(value); return (m ? m[1] : value).trim() }
@@ -118,20 +131,26 @@ const unfence = value => { const m = /^\s*```[a-zA-Z]*\n([\s\S]*?)\n```\s*$/.exe
  *   outputSchema === true: a fill / design request is sent with its schema; the reply is checked against it here (a reply that does not fit is null, as a reply that does not parse).
  * engine.stats() → { turns, elapsedMs, refused } (content-free; plus schemaInvalid when outputSchema is on).
  */
-export function createBriefingEngine({ runText, report = '', now = Date.now, limits = {}, outputSchema = false, effort = null } = {}) {
+export function createBriefingEngine(options = {}) {
+  const { runText, report = '', now = Date.now, limits = {}, outputSchema = false, effort = null } = safeObj(options)
   if (typeof runText !== 'function') throw new TypeError('runText is required')
-  const L = { ...BRIEFING_ENGINE_LIMITS, ...Object.fromEntries(Object.entries(limits).filter(([k, v]) => Object.hasOwn(BRIEFING_ENGINE_LIMITS, k) && Number.isFinite(v) && v > 0)) }
+  const rawLimits = safeObj(limits)
+  const L = { ...BRIEFING_ENGINE_LIMITS, ...Object.fromEntries(Object.entries(rawLimits).filter(([k, v]) => Object.hasOwn(BRIEFING_ENGINE_LIMITS, k) && typeof v === 'number' && Number.isFinite(v) && v > 0)) }
   const answer = typeof report === 'string' ? report.slice(0, L.reportMax) : ''
-  const started = now()
+  const readNow = () => { try { const t = now(); return Number.isFinite(t) ? t : NaN } catch { return NaN } }
+  const started = readNow()
   let turns = 0, refused = 0, schemaInvalid = 0, last = null
   const ask = async (prompt, schema = null, kindEffort = null) => {
-    const left = L.totalMs - (now() - started)
-    if (turns >= L.maxTurns || left <= 0) { refused++; last = 'refused'; return null }
+    const at = readNow()
+    const elapsed = Number.isFinite(started) && Number.isFinite(at) ? Math.max(0, at - started) : Infinity
+    const left = L.totalMs - elapsed
+    if (turns >= L.maxTurns || !Number.isFinite(left) || left <= 0) { refused++; last = 'refused'; return null }
     turns++
     // Cycle 34: a null reply that came back only when its allotted time was up is a TIMEOUT (c33's check-7: two fill turns of 30.4 s each, no reply); asking the same
     // thing again will not help, and the flow reads it through engine.lastFailure().
-    const allotted = Math.max(1, Math.min(L.turnMs, left)), at = now()
-    try { const reply = await runText(prompt, { timeoutMs: allotted, ...(schema ? { outputSchema: schema } : {}), ...(kindEffort ? { effort: kindEffort } : {}) }); if (typeof reply === 'string' && reply.length <= L.replyMax) return reply; last = reply === null || reply === undefined ? (now() - at >= allotted - 250 ? 'timeout' : 'no-reply') : 'unusable'; return null } catch { last = now() - at >= allotted - 250 ? 'timeout' : 'no-reply'; return null }
+    const allotted = Math.max(1, Math.min(L.turnMs, left))
+    const timedOut = () => { const end = readNow(); return Number.isFinite(end) && end - at >= allotted - 250 }
+    try { const reply = await runText(prompt, { timeoutMs: allotted, ...(schema ? { outputSchema: schema } : {}), ...(kindEffort ? { effort: kindEffort } : {}) }); if (typeof reply === 'string' && reply.length <= L.replyMax) return reply; last = reply === null || reply === undefined ? (timedOut() ? 'timeout' : 'no-reply') : 'unusable'; return null } catch { last = timedOut() ? 'timeout' : 'no-reply'; return null }
   }
   // The schema of a request (null when off or for a kind that is not constrained). A request that cannot be described is asked without one, as with the flag off.
   const schemaOf = request => { if (outputSchema !== true) return null; try { return outputSchemaFor(request) } catch { return null } }
@@ -165,7 +184,10 @@ export function createBriefingEngine({ runText, report = '', now = Date.now, lim
   // The reason the last request produced nothing usable: 'timeout' | 'no-reply' | 'refused' (turn or time bound) | 'unusable' (a reply, but not the asked shape); null after a usable one.
   const engine = async request => { last = null; const out = await run(request); if (out === null || out === undefined) last ??= 'unusable'; else last = null; return out }
   engine.lastFailure = () => last
-  engine.stats = () => ({ turns, refused, elapsedMs: Math.max(0, now() - started), ...(outputSchema === true ? { schemaInvalid } : {}) })
+  engine.stats = () => {
+    const cur = readNow()
+    return { turns, refused, elapsedMs: Number.isFinite(started) && Number.isFinite(cur) ? Math.max(0, cur - started) : 0, ...(outputSchema === true ? { schemaInvalid } : {}) }
+  }
   return engine
 }
 
@@ -173,7 +195,8 @@ export function createBriefingEngine({ runText, report = '', now = Date.now, lim
  * The bridge's dependencies for the `on` path, in one place so a test mounts exactly what the bridge mounts.
  * enabled === false (the default) leaves the engine out: the route then answers 'no-engine' and does nothing.
  */
-export function briefingDeps({ chat, contexts, enabled = false, limits, order = 'skeleton', fillCheck = 'all', coverage = 'facts', outputSchema = 'off', layers = 'off', prefill = 'off' } = {}) {
+export function briefingDeps(options = {}) {
+  const { chat, contexts, enabled = false, limits, order = 'skeleton', fillCheck = 'all', coverage = 'facts', outputSchema = 'off', layers = 'off', prefill = 'off' } = safeObj(options)
   return {
     // Cycle 45: 'on' = the fill turn starts while the answer is written (egdesk-briefing-prefill.mjs). Default off.
     prefill: prefill === 'on' ? 'on' : 'off',
@@ -189,10 +212,10 @@ export function briefingDeps({ chat, contexts, enabled = false, limits, order = 
     // 'design-first': the earlier order (the subjective model designs, the Decision model checks), kept for comparison.
     order: order === 'design-first' ? 'design-first' : 'skeleton',
     // The turn's memory materials as data (lane L7: chat.memoryMaterialsFor(run), rows the answering model was given this turn). Absent method or anything unusable = none.
-    materialsFor: run => { try { const rows = chat.memoryMaterialsFor?.(run); return Array.isArray(rows) ? rows : [] } catch { return [] } },
+    materialsFor: run => { try { const rows = chat?.memoryMaterialsFor?.(run); return Array.isArray(rows) ? rows : [] } catch { return [] } },
     // c32: preamble:false. The private turn may run on a FRESH ephemeral thread (an ephemeral answer thread cannot be forked on Codex 0.171); that thread must see exactly this
     // prompt (guide + materials, or the design prompt that carries the answer itself), never a context line added by the runtime.
-    engineFor: (run, { report = '' } = {}) => (enabled === true && chat.canInternalTurn(run)
+    engineFor: (run, { report = '' } = {}) => (enabled === true && typeof chat?.canInternalTurn === 'function' && chat.canInternalTurn(run)
       ? createBriefingEngine({ runText: (prompt, options) => chat.internalText(run, prompt, { ...options, preamble: false }), report, limits, outputSchema: outputSchema === 'on', effort: BRIEFING_FILL_EFFORT }) : null),
     runFor: ids => chat.runFor(ids),
     propose: (run, args) => contexts.proposeBriefing(run, args),

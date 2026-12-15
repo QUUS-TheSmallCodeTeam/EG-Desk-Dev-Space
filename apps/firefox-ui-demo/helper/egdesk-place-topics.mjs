@@ -7,6 +7,7 @@ import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
 
 const text = value => (typeof value === 'string' ? value.trim() : '')
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const clampLimit = (limit, fallback) => (typeof limit === 'number' && Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : fallback)
 
 export const PLACE_TOPICS_FLAG = 'EGDESK_PLACE_TOPICS'
 export const PLACE_TOPIC_PREFIX = 'ontology:'
@@ -84,7 +85,8 @@ export function isPlaceTopicSelfTopic(topic, graph = null) {
 }
 
 /** Drops system self-description topics when `selfSkip` is true; returns the input order unchanged while false. */
-export function filterPlaceTopics(topics, { selfSkip = false, graph = null } = {}) {
+export function filterPlaceTopics(topics, options = {}) {
+  const { selfSkip = false, graph = null } = record(options) ? options : {}
   const list = Array.isArray(topics) ? topics : []
   if (selfSkip !== true) return list
   const nodesById = buildNodeMap(graph)
@@ -120,7 +122,7 @@ export function normalizeTopics(raw) {
     if (!record(item)) continue
     const id = text(item.id)
     const prefix = topicPrefixOf(id)
-    if (!prefix || id.length > 200) continue
+    if (!prefix || id.length > 200 || id.length === prefix.length || /[\0\n]/.test(id)) continue
     const turns = (Array.isArray(item.turns) ? item.turns : []).filter(turn => record(turn) && text(turn.turnId)).map(turn => ({
       turnId: text(turn.turnId).slice(0, 200), at: Number.isFinite(turn.at) ? turn.at : 0 })).slice(-PLACE_TOPIC_TURNS_KEPT)
     out.push({ id, title: text(item.title).slice(0, 200) || id.slice(prefix.length),
@@ -132,39 +134,49 @@ export function normalizeTopics(raw) {
 }
 
 /** Adds one turn's picks. A repeated turn id counts once. → the new list (most recent first), at most `limit` long. */
-export function mergeTopics(existing, picks, { turnId, at, limit = PLACE_TOPIC_LIMIT } = {}) {
+export function mergeTopics(existing, picks, options = {}) {
+  const { turnId, at, limit = PLACE_TOPIC_LIMIT } = record(options) ? options : {}
+  const max = clampLimit(limit, PLACE_TOPIC_LIMIT)
   const turn = text(turnId)
   const when = Number.isFinite(at) ? at : 0
   const list = normalizeTopics({ topics: existing })
-  if (!turn) return list.sort(byRecent).slice(0, limit)
-  for (const pick of Array.isArray(picks) ? picks : []) {
-    const found = list.find(item => item.id === pick.id)
+  if (!turn) return list.sort(byRecent).slice(0, max)
+  for (const rawPick of Array.isArray(picks) ? picks : []) {
+    if (!record(rawPick)) continue
+    const id = text(rawPick.id)
+    const prefix = topicPrefixOf(id)
+    if (!prefix || id.length > 200 || id.length === prefix.length || /[\0\n]/.test(id)) continue
+    const title = text(rawPick.title).slice(0, 200) || id.slice(prefix.length)
+    const timeSlice = PLACE_TOPIC_SLICES.includes(rawPick.timeSlice) ? rawPick.timeSlice : 'unknown'
+    const found = list.find(item => item.id === id)
     if (found) {
       if (found.turns.some(item => item.turnId === turn)) continue
-      found.count += 1; found.lastAt = when; found.title = pick.title || found.title; found.timeSlice = pick.timeSlice
+      found.count += 1; found.lastAt = when; found.title = title || found.title; found.timeSlice = timeSlice
       found.turns = [...found.turns, { turnId: turn, at: when }].slice(-PLACE_TOPIC_TURNS_KEPT)
-    } else list.push({ id: pick.id, title: pick.title, timeSlice: pick.timeSlice, count: 1, firstAt: when, lastAt: when, turns: [{ turnId: turn, at: when }] })
+    } else list.push({ id, title, timeSlice, count: 1, firstAt: when, lastAt: when, turns: [{ turnId: turn, at: when }] })
   }
-  return list.sort(byRecent).slice(0, limit)
+  return list.sort(byRecent).slice(0, max)
 }
 const byRecent = (a, b) => b.lastAt - a.lastAt || b.count - a.count || a.id.localeCompare(b.id)
 
 /** The topics to show: most recently talked about first. */
-export function shownTopics(topics, limit = PLACE_TOPIC_SHOWN) { return normalizeTopics({ topics }).sort(byRecent).slice(0, limit) }
+export function shownTopics(topics, limit = PLACE_TOPIC_SHOWN) { return normalizeTopics({ topics }).sort(byRecent).slice(0, clampLimit(limit, PLACE_TOPIC_SHOWN)) }
 // Round j (Main, iso): the route gives more than the screen shows, so that same-name cards are folded before 4 are kept
 // (it returned the 4 newest, and folding '회사 서버' into '회사 서버 · 계획' left 3 cards).
 export const PLACE_TOPIC_ROUTE_LIMIT = 12
-const timedTopic = topic => isSnapshotTopic(topic) || (typeof topic?.timeSlice === 'string' && topic.timeSlice !== 'unknown' && Boolean(PLACE_TOPIC_TEXT.slices[topic.timeSlice]))
+const sliceLabel = slice => (typeof slice === 'string' && Object.hasOwn(PLACE_TOPIC_TEXT.slices, slice) ? PLACE_TOPIC_TEXT.slices[slice] : null)
+const timedTopic = topic => isSnapshotTopic(topic) || (topic?.timeSlice !== 'unknown' && Boolean(sliceLabel(topic?.timeSlice)))
 /** The screen's folding (topicChips) for the summary line: a name shown with its time leaves out the same name without one; the same name and time once. */
 export function foldTopics(topics) {
-  const list = Array.isArray(topics) ? topics : []
+  const list = Array.isArray(topics) ? topics.filter(record) : []
   const timedNames = new Set(list.filter(timedTopic).map(topicName))
   const seen = new Set()
   const out = []
   for (const topic of list) {
     const name = topicName(topic)
     if (!timedTopic(topic) && timedNames.has(name)) continue
-    const key = `${name}\u0000${topic.timeSlice}`
+    const sliceKey = sliceLabel(topic.timeSlice) ? topic.timeSlice : 'unknown'
+    const key = `${name}\u0000${sliceKey}`
     if (seen.has(key)) continue
     seen.add(key)
     out.push(topic)
@@ -176,19 +188,19 @@ export const isSnapshotTopic = topic => text(topic?.id).startsWith(PLACE_TOPIC_S
 // A snapshot title already ends in its time (`회사 서버 · 현재`); the topic name is what stands before that tail. The same rule as the screen side.
 const SNAPSHOT_TAIL = /\s*[·・]\s*(?:과거|현재|미래|계획|가정|시점 불명|past|present|future|planned|hypothetical)\s*$/i
 export function topicName(topic) {
-  const title = text(topic?.title)
+  const title = text(topic?.title).normalize('NFC')
   // Round j (Main, iso): an `ontology:` item with a known time (a snapshot's own document node) drops its tail too, as on the screen.
-  const timed = typeof topic?.timeSlice === 'string' && topic.timeSlice !== 'unknown' && Boolean(PLACE_TOPIC_TEXT.slices[topic.timeSlice])
+  const timed = topic?.timeSlice !== 'unknown' && Boolean(sliceLabel(topic?.timeSlice))
   return isSnapshotTopic(topic) || timed ? (title.replace(SNAPSHOT_TAIL, '').trim() || title) : title
 }
 /** `회사 서버 · 현재` : the name and its time slice (the card text). A snapshot's own time tail is not said twice. */
-export function topicLabel(topic) { return `${topicName(topic)} · ${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown}` }
+export function topicLabel(topic) { return `${topicName(topic)} · ${sliceLabel(topic?.timeSlice) || PLACE_TOPIC_TEXT.slices.unknown}` }
 
 /** The line added to a place candidate's summary: `이 장소의 주제: A (현재), B (계획)`. '' without topics. */
 export function topicSummaryLine(topics, limit = PLACE_TOPIC_SHOWN) {
-  const shown = foldTopics(shownTopics(topics, PLACE_TOPIC_ROUTE_LIMIT)).slice(0, limit)
+  const shown = foldTopics(shownTopics(topics, PLACE_TOPIC_ROUTE_LIMIT)).slice(0, clampLimit(limit, PLACE_TOPIC_SHOWN))
   if (!shown.length) return ''
-  return `${PLACE_TOPIC_TEXT.summaryLabel}: ${shown.map(topic => `${topicName(topic)} (${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown})`).join(', ')}`
+  return `${PLACE_TOPIC_TEXT.summaryLabel}: ${shown.map(topic => `${topicName(topic)} (${sliceLabel(topic?.timeSlice) || PLACE_TOPIC_TEXT.slices.unknown})`).join(', ')}`
 }
 
 /** The concept id the ontology window knows (`ontology:server` → `server`). '' for a snapshot topic. */

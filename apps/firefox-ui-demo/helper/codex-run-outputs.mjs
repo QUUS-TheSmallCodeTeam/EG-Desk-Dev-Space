@@ -1,4 +1,4 @@
-import { publicText } from './codex-chat-values.mjs'
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 
 // CODE-05·06 (1-R): the changed lines and command output of live runs, kept
 // in memory only and handed out when the screen asks (GET /chat/run-changes,
@@ -31,25 +31,30 @@ export const RUN_OUTPUT_LIMITS = Object.freeze({
 const KINDS = new Set(['add', 'delete', 'update'])
 const STATUS = new Set(['inProgress', 'completed', 'failed', 'declined'])
 const byteLength = text => Buffer.byteLength(text, 'utf8')
-const redact = text => typeof text === 'string' ? publicText(text, text.length) : null
+const redact = text => typeof text === 'string' ? publicText(text, Infinity) : null
 const idOf = value => typeof value === 'string' && value && value.length <= 300 ? value : null
+const keyOf = value => typeof value === 'string' && value && value.length <= 600 ? value : null
 
 // The longest prefix of at most max UTF-8 bytes, never splitting a character.
 export function prefixBytes(text, max) {
-  if (max <= 0) return ''
-  if (byteLength(text) <= max) return text
+  if (typeof text !== 'string' || typeof max !== 'number' || !Number.isFinite(max) || max <= 0) return ''
+  const limit = Math.floor(max)
+  if (limit <= 0) return ''
+  if (byteLength(text) <= limit) return text
   const buffer = Buffer.from(text, 'utf8')
-  let end = max
+  let end = limit
   while (end > 0 && (buffer[end] & 0xC0) === 0x80) end--
   return buffer.subarray(0, end).toString('utf8')
 }
 
 // The longest suffix of at most max UTF-8 bytes, never splitting a character.
 export function suffixBytes(text, max) {
-  if (max <= 0) return ''
+  if (typeof text !== 'string' || typeof max !== 'number' || !Number.isFinite(max) || max <= 0) return ''
+  const limit = Math.floor(max)
+  if (limit <= 0) return ''
   const buffer = Buffer.from(text, 'utf8')
-  if (buffer.length <= max) return text
-  let start = buffer.length - max
+  if (buffer.length <= limit) return text
+  let start = buffer.length - limit
   while (start < buffer.length && (buffer[start] & 0xC0) === 0x80) start++
   return buffer.subarray(start).toString('utf8')
 }
@@ -66,8 +71,14 @@ export function suffixBytes(text, max) {
  * - All runs together keep at most totalBytes; the oldest other run goes first.
  */
 export class RunOutputStore {
-  constructor({ limits = RUN_OUTPUT_LIMITS } = {}) {
-    this.limits = { ...RUN_OUTPUT_LIMITS, ...limits }
+  constructor(options = {}) {
+    const raw = options && typeof options === 'object' && options.limits && typeof options.limits === 'object' ? options.limits : {}
+    const sanitized = {}
+    for (const [k, def] of Object.entries(RUN_OUTPUT_LIMITS)) {
+      const value = Object.hasOwn(raw, k) ? raw[k] : def
+      sanitized[k] = typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : def
+    }
+    this.limits = sanitized
     this.entries = new Map()
     this.totalBytes = 0
   }
@@ -97,12 +108,12 @@ export class RunOutputStore {
 
   // changes: native FileUpdateChange rows ({path, kind: {type, move_path}, diff}).
   setFileChanges(key, itemId, changes, status = null) {
-    if (!idOf(itemId) || !Array.isArray(changes)) return
+    if (!keyOf(key) || !idOf(itemId) || !Array.isArray(changes) || this.limits.itemsPerRun <= 0) return
     this.change(key, entry => {
       const previous = entry.items.get(itemId)
       if (previous) { entry.fileBytes -= previous.bytes; entry.items.delete(itemId) }
       const { fileDiffBytes, runDiffBytes, filesPerItem, itemsPerRun } = this.limits
-      while (entry.items.size >= itemsPerRun) {
+      while (entry.items.size > 0 && entry.items.size >= itemsPerRun) {
         const [oldest, old] = entry.items.entries().next().value
         entry.fileBytes -= old.bytes
         entry.items.delete(oldest)
@@ -112,14 +123,14 @@ export class RunOutputStore {
       for (const change of changes.slice(0, filesPerItem)) {
         if (!change || typeof change !== 'object' || typeof change.path !== 'string' || !change.path) continue
         const kind = KINDS.has(change.kind?.type) ? change.kind.type : 'update'
-        const movePath = kind === 'update' && typeof change.kind?.move_path === 'string' ? change.kind.move_path.slice(0, 4096) : null
+        const movePath = kind === 'update' && typeof change.kind?.move_path === 'string' ? safeSlice(change.kind.move_path, 4096) : null
         const diff = typeof change.diff === 'string' ? change.diff : null
         const size = diff === null ? 0 : byteLength(diff)
         let omitted = diff === null ? 'unavailable' : null
         if (!omitted && size > fileDiffBytes) omitted = 'fileLimit'
         else if (!omitted && entry.fileBytes + bytes + size > runDiffBytes) omitted = 'runLimit'
         if (!omitted) bytes += size
-        files.push({ path: change.path.slice(0, 4096), kind, movePath, diff: omitted ? null : diff, bytes: size, omitted })
+        files.push({ path: safeSlice(change.path, 4096), kind, movePath, diff: omitted ? null : diff, bytes: size, omitted })
       }
       entry.items.set(itemId, {
         itemId, status: STATUS.has(status) ? status : previous?.status || 'inProgress',
@@ -135,7 +146,7 @@ export class RunOutputStore {
   }
 
   setTurnDiff(key, diff) {
-    if (typeof diff !== 'string') return
+    if (!keyOf(key) || typeof diff !== 'string') return
     this.change(key, entry => {
       const bytes = byteLength(diff)
       entry.turn = bytes > this.limits.turnDiffBytes ? { diff: null, bytes, omitted: 'turnLimit' } : { diff, bytes, omitted: null }
@@ -145,7 +156,7 @@ export class RunOutputStore {
   command(entry, itemId) {
     let output = entry.commands.get(itemId)
     if (!output) {
-      while (entry.commands.size >= this.limits.commandsPerRun) {
+      while (entry.commands.size > 0 && entry.commands.size >= this.limits.commandsPerRun) {
         const [oldest, old] = entry.commands.entries().next().value
         entry.commandBytes -= old.headBytes + old.tailBytes
         entry.commands.delete(oldest)
@@ -176,14 +187,14 @@ export class RunOutputStore {
   }
 
   appendCommandOutput(key, itemId, delta) {
-    if (!idOf(itemId) || typeof delta !== 'string' || !delta) return
+    if (!keyOf(key) || !idOf(itemId) || typeof delta !== 'string' || !delta || this.limits.commandsPerRun <= 0) return
     this.change(key, entry => this.append(entry, this.command(entry, itemId), delta))
   }
 
   // aggregatedOutput replaces what streamed only when it is longer (deltas
   // were missed or never sent); either way the command is then complete.
   completeCommand(key, itemId, aggregatedOutput) {
-    if (!idOf(itemId)) return
+    if (!keyOf(key) || !idOf(itemId) || this.limits.commandsPerRun <= 0) return
     const existing = this.entry(key, false)?.commands.get(itemId)
     if (!existing && typeof aggregatedOutput !== 'string') return
     this.change(key, entry => {
@@ -210,7 +221,8 @@ export class RunOutputStore {
    * Public copy for GET /chat/run-changes. With itemId only that item's files
    * (turn null). Diff text is redacted; omitted says why a diff is missing.
    */
-  changes(key, { itemId = null } = {}) {
+  changes(key, options = {}) {
+    const itemId = options && typeof options === 'object' ? (options.itemId ?? null) : null
     const entry = this.entry(key, false)
     const items = entry ? [...entry.items.values()].filter(item => !itemId || item.itemId === itemId) : []
     return {

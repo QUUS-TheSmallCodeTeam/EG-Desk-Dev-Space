@@ -41,7 +41,7 @@ export function publicEpochMs(value) {
 
 function publicPercent(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null
-  return Math.min(100, Math.max(0, value))
+  return Math.min(100, Math.max(0, value)) + 0
 }
 
 function publicWindowMinutes(value) {
@@ -83,7 +83,8 @@ function snapshotOf(value) {
 function mainSnapshotOf(nativeResult) {
   const single = snapshotOf(nativeResult)
   if (single && isMainBucket(single)) return single
-  const keyed = plainObject(plainObject(nativeResult?.rateLimitsByLimitId)?.[MAIN_LIMIT_ID])
+  const byId = plainObject(nativeResult?.rateLimitsByLimitId)
+  const keyed = byId && Object.hasOwn(byId, MAIN_LIMIT_ID) ? plainObject(byId[MAIN_LIMIT_ID]) : null
   return keyed && isMainBucket(keyed) ? keyed : null
 }
 
@@ -103,7 +104,7 @@ function withDefaultWindow(window, position, planType) {
 }
 
 function observedNow(now) {
-  return Number.isFinite(now) && now > 0 ? Math.round(now) : Date.now()
+  return typeof now === 'number' && Number.isFinite(now) && now > 0 && now <= MAX_EPOCH_MS ? Math.round(now) : Date.now()
 }
 
 // Full read result → public limits, or null when nothing was reported.
@@ -118,6 +119,14 @@ export function normalizeRateLimits(nativeResult, now = Date.now()) {
     usageAllowed: typeof nativeResult.ordinaryUsageAllowed === 'boolean' ? nativeResult.ordinaryUsageAllowed : null,
     observedAt: observedNow(now),
   }
+}
+
+function priorWindow(value) {
+  const w = plainObject(value)
+  if (!w) return null
+  const usedPercent = publicPercent(w.usedPercent)
+  if (usedPercent === null) return null
+  return { usedPercent, windowMinutes: publicWindowMinutes(w.windowMinutes), resetsAt: publicEpochMs(w.resetsAt) }
 }
 
 function mergeWindow(prev, next, now) {
@@ -137,10 +146,10 @@ export function applyRateLimitsUpdate(prev, notification, now = Date.now()) {
   const snapshot = snapshotOf(notification?.params ?? notification)
   if (!snapshot || !isMainBucket(snapshot)) return prev || null
   const at = observedNow(now)
-  const base = prev && typeof prev === 'object' ? prev : { primary: null, secondary: null, reachedType: null, usageAllowed: null }
+  const base = plainObject(prev) || { primary: null, secondary: null, reachedType: null, usageAllowed: null }
   return {
-    primary: withDefaultWindow(mergeWindow(base.primary || null, publicWindow(snapshot.primary), at), 'primary', snapshot.planType),
-    secondary: withDefaultWindow(mergeWindow(base.secondary || null, publicWindow(snapshot.secondary), at), 'secondary', snapshot.planType),
+    primary: withDefaultWindow(mergeWindow(priorWindow(base.primary), publicWindow(snapshot.primary), at), 'primary', snapshot.planType),
+    secondary: withDefaultWindow(mergeWindow(priorWindow(base.secondary), publicWindow(snapshot.secondary), at), 'secondary', snapshot.planType),
     reachedType: publicReachedType(snapshot.rateLimitReachedType) ?? publicReachedType(base.reachedType),
     usageAllowed: typeof base.usageAllowed === 'boolean' ? base.usageAllowed : null,
     observedAt: at,
@@ -172,9 +181,10 @@ const unknownDisplay = { level: 'unknown', percentLabel: null, windowLabel: null
 // (a full weekly window blocks even when the 5-hour one is low). Credits or
 // workspace limits do not recover at the window reset, so no reset is shown.
 export function usageDisplay(limits, now = Date.now()) {
-  if (!limits || typeof limits !== 'object') return { ...unknownDisplay }
+  if (!plainObject(limits)) return { ...unknownDisplay }
+  const at = observedNow(now)
   const windows = [limits.primary, limits.secondary]
-    .map(window => window && typeof window === 'object' ? { ...window, usedPercent: publicPercent(window.usedPercent) } : null)
+    .map(window => plainObject(window) ? { ...window, usedPercent: publicPercent(window.usedPercent) } : null)
     .filter(window => window && window.usedPercent !== null)
   const shown = windows.reduce((max, window) => (!max || window.usedPercent > max.usedPercent ? window : max), null)
   const reached = publicReachedType(limits.reachedType)
@@ -182,15 +192,15 @@ export function usageDisplay(limits, now = Date.now()) {
     : !shown ? 'unknown'
       : shown.usedPercent >= USAGE_WARN_PERCENT ? 'warn' : 'ok'
   const resetsAt = shown && (!reached || reached === 'rate_limit_reached') ? publicEpochMs(shown.resetsAt) : null
-  const resetPassed = resetsAt !== null && resetsAt <= now
+  const resetPassed = resetsAt !== null && resetsAt <= at
   const observedAt = Number.isFinite(limits.observedAt) ? limits.observedAt : 0
   return {
     level,
     percentLabel: level === 'limit' ? '한도 도달' : shown ? `${Math.floor(shown.usedPercent)}% 사용` : null,
     windowLabel: shown ? windowLabel(publicWindowMinutes(shown.windowMinutes)) : null,
-    resetLabel: resetsAt !== null && !resetPassed ? resetLabel(resetsAt, now) : null,
+    resetLabel: resetsAt !== null && !resetPassed ? resetLabel(resetsAt, at) : null,
     resetsAt: resetPassed ? null : resetsAt,
     // Old observation, or the shown percentage belongs to an elapsed window.
-    stale: now - observedAt > USAGE_STALE_AFTER_MS || resetPassed,
+    stale: at - observedAt > USAGE_STALE_AFTER_MS || resetPassed,
   }
 }

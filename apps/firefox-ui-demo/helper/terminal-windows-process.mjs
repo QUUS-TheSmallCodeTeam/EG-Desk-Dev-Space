@@ -11,18 +11,27 @@ const validNativeExit = message => Number.isInteger(message.exitCode)
   && (message.signal == null || typeof message.signal === 'string' || Number.isInteger(message.signal))
 
 export function workerEnvironment(env) {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return {}
   return Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'NODE_OPTIONS'))
 }
 
 // This adapter never loads a native PTY into the long-lived bridge process.
 // A worker close is not a shell exit receipt. Both observations are required.
-export function createWindowsPtyProcess({ shellId, cwd, cols, rows, env,
-  powerShellInitialization = null, spawnWorker = fork,
-  startupTimeoutMs = 10000, requestTimeoutMs = 5000, workerCloseTimeoutMs = 5000,
-  setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  if (!['powershell', 'cmd'].includes(shellId) || typeof cwd !== 'string' || !path.win32.isAbsolute(cwd)
+export function createWindowsPtyProcess(options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return Promise.reject(problem('INVALID_TERMINAL_WORKER_CONFIG', 'Invalid trusted Windows terminal worker configuration', false))
+  }
+  const { shellId, cwd, cols, rows, env,
+    powerShellInitialization = null, spawnWorker = fork,
+    startupTimeoutMs = 10000, requestTimeoutMs = 5000, workerCloseTimeoutMs = 5000,
+    setTimer = setTimeout, clearTimer = clearTimeout } = options
+  if (!['powershell', 'cmd'].includes(shellId) || typeof cwd !== 'string' || cwd.includes('\0') || !path.win32.isAbsolute(cwd)
     || !Number.isSafeInteger(cols) || cols < 2 || cols > 1000 || !Number.isSafeInteger(rows) || rows < 1 || rows > 1000
-    || !env || typeof env !== 'object' || Array.isArray(env) || Object.values(env).some(value => typeof value !== 'string')
+    || !env || typeof env !== 'object' || Array.isArray(env)
+    || Object.entries(env).some(([key, value]) => !key || key.includes('=') || key.includes('\0') || typeof value !== 'string' || value.includes('\0'))
+    || !Number.isFinite(startupTimeoutMs) || startupTimeoutMs <= 0
+    || !Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0
+    || !Number.isFinite(workerCloseTimeoutMs) || workerCloseTimeoutMs <= 0
     || (powerShellInitialization !== null && (typeof powerShellInitialization !== 'string'
       || powerShellInitialization.length > 16384 || powerShellInitialization.includes('\0')))) {
     return Promise.reject(problem('INVALID_TERMINAL_WORKER_CONFIG', 'Invalid trusted Windows terminal worker configuration', false))
@@ -50,7 +59,7 @@ export function createWindowsPtyProcess({ shellId, cwd, cols, rows, env,
     lastError = error
     if (!ready) { startupFailed = true; rejectReady(error) }
     rejectPending(error)
-    for (const listener of [...errorListeners]) listener(error)
+    for (const listener of [...errorListeners]) { try { listener(error) } catch {} }
   }
   const stopOwnedWorker = () => {
     // Only this ChildProcess instance was created here. Never signal a shell PID.
@@ -92,17 +101,19 @@ export function createWindowsPtyProcess({ shellId, cwd, cols, rows, env,
           if (!entry) return
           clearTimer(entry.timer); pending.delete(requestId)
           entry.reject(problem('TERMINAL_DRIVER_CLOSED', 'Native terminal operation could not reach its driver'))
+          if (type === 'kill') stopOwnedWorker()
         })
       } catch {
         clearTimer(timer); pending.delete(requestId)
         reject(problem('TERMINAL_DRIVER_CLOSED', 'Native terminal operation could not reach its driver'))
+        if (type === 'kill') stopOwnedWorker()
       }
     })
   }
   const subscribe = (listeners, listener, replay) => {
     listeners.add(listener)
     if (replay !== undefined && replay !== null) queueMicrotask(() => {
-      if (listeners.has(listener)) listener(replay)
+      if (listeners.has(listener)) { try { listener(replay) } catch {} }
     })
     return { dispose: () => listeners.delete(listener) }
   }
@@ -115,7 +126,7 @@ export function createWindowsPtyProcess({ shellId, cwd, cols, rows, env,
       if (buffer.length) {
         const retained = buffer.toString('utf8')
         buffer = Buffer.alloc(0)
-        listener(retained)
+        try { listener(retained) } catch {}
       }
       return { dispose: () => dataListeners.delete(listener) }
     },
@@ -150,11 +161,15 @@ export function createWindowsPtyProcess({ shellId, cwd, cols, rows, env,
         reportError(problem('TERMINAL_DRIVER_PROTOCOL', 'Windows terminal driver exceeded its output frame limit'))
         stopOwnedWorker(); return
       }
-      if (dataListeners.size) for (const listener of [...dataListeners]) listener(message.data)
+      if (dataListeners.size) for (const listener of [...dataListeners]) { try { listener(message.data) } catch {} }
       else {
         const next = Buffer.concat([buffer, Buffer.from(message.data, 'utf8')])
-        truncated ||= next.length > 256 * 1024
-        buffer = Buffer.from(next.subarray(Math.max(0, next.length - 256 * 1024)))
+        if (next.length > 256 * 1024) {
+          truncated = true
+          let start = next.length - 256 * 1024
+          while (start < next.length && (next[start] & 0xC0) === 0x80) start++
+          buffer = Buffer.from(next.subarray(start))
+        } else buffer = next
       }
     } else if (message.type === 'ack') {
       const entry = pending.get(message.requestId)
@@ -196,7 +211,7 @@ export function createWindowsPtyProcess({ shellId, cwd, cols, rows, env,
         nativeExitConfirmed: true, workerCloseConfirmed: true,
         workerExitCode: Number.isInteger(workerExitCode) ? workerExitCode : null,
         workerExitSignal: workerExitSignal ?? null }
-      for (const listener of [...exitListeners]) listener(exitReceipt)
+      for (const listener of [...exitListeners]) { try { listener(exitReceipt) } catch {} }
     } else {
       reportError(!ready ? startupFailure('Terminal driver closed during startup without native creation evidence')
         : problem('TERMINAL_DRIVER_EXIT_UNCONFIRMED', nativeExit
