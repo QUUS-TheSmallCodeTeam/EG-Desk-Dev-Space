@@ -64,7 +64,7 @@ export function validateBrowserAnswerExpect(value, turn, path = 'expect.browserA
   for (const key of Object.keys(value)) if (!['mentionsDates', 'noInventedDates', 'noInventedAmounts', 'namesAnyOf', 'namesAllOf'].includes(key)) bad.push(`${path}.${key}: not a check`)
   if (turn?.browserTask === undefined) bad.push(`${path}: needs browserTask on the same turn`)
   if (Object.keys(value).length === 0) bad.push(`${path}: names no check`)
-  if (value.mentionsDates !== undefined && !(Array.isArray(value.mentionsDates) && value.mentionsDates.length <= 4 && value.mentionsDates.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))) bad.push(`${path}.mentionsDates: up to 4 dates, YYYY-MM-DD`)
+  if (value.mentionsDates !== undefined && !(Array.isArray(value.mentionsDates) && value.mentionsDates.length <= 4 && value.mentionsDates.every(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))) bad.push(`${path}.mentionsDates: up to 4 dates, YYYY-MM-DD`)
   for (const key of ['noInventedDates', 'noInventedAmounts']) if (value[key] !== undefined && value[key] !== true) bad.push(`${path}.${key}: true`)
   for (const key of ['namesAnyOf', 'namesAllOf']) if (value[key] !== undefined && !(textList(value[key], 6, 100) && value[key].length >= 1)) bad.push(`${path}.${key}: 1 to 6 names`)
   return bad
@@ -97,6 +97,7 @@ export function datesIn(text) {
  */
 export function runDates(times) {
   const out = []
+  if (!times || typeof times[Symbol.iterator] !== 'function') return out
   for (const ms of times) {
     if (!Number.isFinite(ms)) continue
     const d = new Date(ms), day = { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() }
@@ -114,26 +115,29 @@ export function amountsIn(text) {
 
 /** The checks of one turn: -> [{ check, ok, detail }] (the record: what the engine got, the note, the reply). */
 export function checkBrowserAnswer(expect, record) {
+  const exp = isObject(expect) ? expect : {}
+  const rec = isObject(record) ? record : {}
   const out = []
   const add = (check, ok, detail) => out.push({ check: `browserAnswer.${check}`, ok: Boolean(ok), detail })
-  const reply = typeof record.reply === 'string' ? record.reply : ''
-  add('note_delivered', record.delivered === true, record.delivered === true ? 'the note reached the engine as application context' : `delivered=${JSON.stringify(record.delivered)} (${record.deliveredWhy ?? 'no turn/start with the note'})`)
+  const reply = typeof rec.reply === 'string' ? rec.reply : ''
+  add('note_delivered', rec.delivered === true, rec.delivered === true ? 'the note reached the engine as application context' : `delivered=${JSON.stringify(rec.delivered)} (${rec.deliveredWhy ?? 'no turn/start with the note'})`)
   add('reply_present', reply.trim().length > 0, reply.trim().length ? `${reply.length} characters` : 'no posted reply')
-  const noteDates = [...datesIn(`${record.note} ${record.say}`), ...(Array.isArray(record.runDates) ? record.runDates : [])], noteAmounts = amountsIn(`${record.note} ${record.say}`)
-  for (const date of expect.mentionsDates ?? []) {
+  const noteDates = [...datesIn(`${rec.note ?? ''} ${rec.say ?? ''}`), ...(Array.isArray(rec.runDates) ? rec.runDates : [])], noteAmounts = amountsIn(`${rec.note ?? ''} ${rec.say ?? ''}`)
+  for (const date of Array.isArray(exp.mentionsDates) ? exp.mentionsDates : []) {
+    if (typeof date !== 'string') continue
     const [y, m, d] = date.split('-').map(Number)
     add(`mentions_date_${date}`, datesIn(reply).some(r => sameDate(r, { y, m, d })), `reply dates: ${JSON.stringify(datesIn(reply))}`)
   }
-  if (expect.noInventedDates) {
+  if (exp.noInventedDates) {
     const invented = datesIn(reply).filter(r => !noteDates.some(n => sameDate(r, n)))
-    add('no_invented_dates', invented.length === 0, invented.length ? `not in the note, the message or the run's own day ${JSON.stringify(record.runDates ?? [])}: ${JSON.stringify(invented)}` : 'every date of the reply is in the note, the message or the run\'s own day')
+    add('no_invented_dates', invented.length === 0, invented.length ? `not in the note, the message or the run's own day ${JSON.stringify(rec.runDates ?? [])}: ${JSON.stringify(invented)}` : 'every date of the reply is in the note, the message or the run\'s own day')
   }
-  if (expect.noInventedAmounts) {
+  if (exp.noInventedAmounts) {
     const invented = amountsIn(reply).filter(v => !noteAmounts.includes(v))
     add('no_invented_amounts', invented.length === 0, invented.length ? `not in the note or the message: ${JSON.stringify(invented)}` : 'every amount of the reply is in the note or the message')
   }
-  if (expect.namesAnyOf) add('names_any_of', expect.namesAnyOf.some(name => reply.includes(name)), `names: ${JSON.stringify(expect.namesAnyOf.filter(name => reply.includes(name)))} of ${JSON.stringify(expect.namesAnyOf)}`)
-  if (expect.namesAllOf) add('names_all_of', expect.namesAllOf.every(name => reply.includes(name)), `missing: ${JSON.stringify(expect.namesAllOf.filter(name => !reply.includes(name)))}`)
+  if (Array.isArray(exp.namesAnyOf)) add('names_any_of', exp.namesAnyOf.some(name => reply.includes(name)), `names: ${JSON.stringify(exp.namesAnyOf.filter(name => reply.includes(name)))} of ${JSON.stringify(exp.namesAnyOf)}`)
+  if (Array.isArray(exp.namesAllOf)) add('names_all_of', exp.namesAllOf.every(name => reply.includes(name)), `missing: ${JSON.stringify(exp.namesAllOf.filter(name => !reply.includes(name)))}`)
   return out
 }
 
@@ -142,16 +146,22 @@ export function createBrowserAnswerHook({ now = Date.now } = {}) {
   let startedAt = null
   let pending = null // { note, parsed } for the turn being sent
   let seen = null // what the engine was sent for this turn: { delivered, deliveredWhy }
+  let attachedChat = null, origSend = null, wrappedSend = null
   const state = { sent: 0 }
   return {
-    attach({ chat } = {}) {
+    attach(deps) {
+      const { chat } = deps && typeof deps === 'object' ? deps : {}
       if (typeof chat?.send !== 'function') return // composed without a runtime (a probe): nothing to wrap
       const send = chat.send.bind(chat)
+      attachedChat = chat
+      origSend = chat.send
       // the runtime's own internal-blocks seam (send(body, { blocks: { key: text } }) -> additionalContext[key] = { kind: 'application', value: text }) carries the note; only the
       // turn that asked for it gets a block, every other send is passed through untouched
-      chat.send = (body, internal) => (pending && !internal ? (state.sent++, send(body, { blocks: { [NOTE_KEY]: pending.note } })) : send(body, internal))
+      wrappedSend = (body, internal) => (pending && !internal ? (state.sent++, send(body, { blocks: { [NOTE_KEY]: pending.note } })) : send(body, internal))
+      chat.send = wrappedSend
     },
-    beforeSend({ turn }) {
+    beforeSend(ctx) {
+      const { turn } = ctx && typeof ctx === 'object' ? ctx : {}
       pending = turn?.browserTask ? buildTaskNote(turn.browserTask) : null
       startedAt = now()
       seen = pending ? { delivered: false, deliveredWhy: null } : null
@@ -164,13 +174,19 @@ export function createBrowserAnswerHook({ now = Date.now } = {}) {
       if (block.value !== pending.note) { seen.deliveredWhy = 'the value differs from the built note'; return }
       seen.delivered = true; seen.deliveredWhy = null
     },
-    async afterTurn({ answer, say, expect: turnExpect }) {
+    async afterTurn(ctx) {
+      const { answer, say, expect: turnExpect } = ctx && typeof ctx === 'object' ? ctx : {}
       const spec = turnExpect?.browserAnswer
       if (!pending || !seen) return null
       const record = { ...seen, say, note: pending.note, noteParsed: pending.parsed, reply: typeof answer === 'string' ? answer : null, runDates: runDates([startedAt, now()]) }
       const expectations = checkBrowserAnswer(spec ?? {}, record)
       pending = null
       return { record, expectations }
+    },
+    dispose() {
+      if (attachedChat && wrappedSend && attachedChat.send === wrappedSend) attachedChat.send = origSend
+      attachedChat = null; origSend = null; wrappedSend = null
+      pending = null; seen = null
     },
   }
 }

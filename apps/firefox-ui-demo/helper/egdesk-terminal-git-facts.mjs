@@ -15,14 +15,21 @@ const ENV = Object.freeze({ GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', L
  */
 export function createGitTargetInspector({ execFile = nodeExecFile, lstat = nodeLstat, env = process.env, limits = {} } = {}) {
   const max = { ...GIT_FACTS_LIMITS, ...limits }
+  const safeEnv = env && typeof env === 'object' ? env : {}
   const git = (cwd, args) => new Promise((resolve, reject) => {
-    execFile('git', ['-C', cwd, ...args], { timeout: max.timeoutMs, maxBuffer: max.maxBuffer, windowsHide: true, env: { PATH: env.PATH ?? '', HOME: env.HOME ?? '', ...ENV } },
+    execFile('git', ['-C', cwd, ...args], { timeout: max.timeoutMs, maxBuffer: max.maxBuffer, windowsHide: true, env: { PATH: safeEnv.PATH ?? '', HOME: safeEnv.HOME ?? '', ...ENV } },
       (error, stdout) => (error ? reject(error) : resolve(String(stdout ?? ''))))
   })
   return async function inspect({ cwd, paths } = {}) {
     const targets = {}
-    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return { targets, git: null }
-    const list = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && (p === cwd || p.startsWith(cwd + path.sep))).slice(0, max.paths)
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.includes('\0')) return { targets, git: null }
+    const normCwd = path.resolve(cwd)
+    const cwdPrefix = normCwd === path.sep ? path.sep : normCwd + path.sep
+    const list = (Array.isArray(paths) ? paths : []).filter(p => {
+      if (typeof p !== 'string' || !p || p.includes('\0')) return false
+      const resolved = path.resolve(p)
+      return resolved === normCwd || resolved.startsWith(cwdPrefix)
+    }).slice(0, max.paths)
     let repo = true
     try { await git(cwd, ['rev-parse', '--is-inside-work-tree']) } catch { repo = false }
     for (const target of list) {

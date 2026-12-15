@@ -189,7 +189,7 @@ export function resolveCodexExecutable(env = process.env, { platform = process.p
   const candidates = path.isAbsolute(selected) ? [selected] : /[\\/]/.test(selected) ? []
     : searchPath.split(platform === 'win32' ? ';' : path.delimiter).filter(Boolean).map(dir => path.join(dir, name))
   for (const candidate of candidates) {
-    try { accessSync(candidate, constants.X_OK); return realpathSync(candidate) } catch {}
+    try { accessSync(candidate, constants.X_OK); if (statSync(candidate).isFile()) return realpathSync(candidate) } catch {}
   }
   throw new Error('Configured Codex executable is unavailable; set EGDESK_CODEX_BIN to an existing absolute executable path')
 }
@@ -361,6 +361,7 @@ function runCommandAsync(executable, args, { env, cwd, encoding = 'utf8', timeou
           signal.addEventListener('abort', onAbort, { once: true })
         }
       }
+      child.stdin?.on?.('error', () => {})
       try { child.stdin?.end() } catch {}
     }
   })

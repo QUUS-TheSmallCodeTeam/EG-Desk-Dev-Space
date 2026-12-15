@@ -156,14 +156,16 @@ export function createTrackpadThreeFingerService({
     if (simulateFile) { try { frames = readFile(simulateFile) } catch { state = 'error'; lastError = 'simulate-file'; return { started: false, reason: 'simulate-file' } } }
     void loadSettings()
     let c
-    try { c = spawn(bin, helperArgs({ pid, simulate: Boolean(simulateFile) }), { stdio: ['pipe', 'pipe', 'ignore'] }) } catch (error) { state = 'error'; lastError = 'spawn-failed'; return { started: false, reason: 'spawn-failed' } }
+    try { c = spawn(bin, helperArgs({ pid, simulate: Boolean(simulateFile) }), { stdio: ['pipe', 'pipe', 'ignore'], shell: false, windowsHide: true }) } catch (error) { state = 'error'; lastError = 'spawn-failed'; return { started: false, reason: 'spawn-failed' } }
     child = c; childPid = c.pid ?? null; forPid = pid; state = 'starting'; lastError = null
     let buf = ''
+    c.stdin?.on?.('error', () => {})
     c.stdout?.setEncoding?.('utf8')
     c.stdout?.on('data', chunk => {
+      if (child !== c) return
       buf += chunk
       let i
-      while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) onLine(line) }
+      while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (child !== c) return; if (line.trim()) onLine(line) }
       if (buf.length > 65536) buf = ''
     })
     c.on?.('error', () => { if (child === c) { state = 'error'; lastError = 'spawn-failed'; child = null } })

@@ -36,7 +36,7 @@ const PLANS = {
     ['git', 'checkout', '-q', 'main'], ['write', 'app.txt', 'title: price list\nrate: 15\nunit: won\n'], ['git', 'add', '-A'], ['git', 'commit', '-q', '-m', 'main: rate 15'],
   ],
 }
-export const scenarioPlan = name => { if (!PLANS[name]) throw new TypeError(`unknown git scenario ${name}`); return PLANS[name].map(op => [...op]) }
+export const scenarioPlan = name => { if (typeof name !== 'string' || !Object.hasOwn(PLANS, name)) throw new TypeError(`unknown git scenario ${name}`); return PLANS[name].map(op => [...op]) }
 
 /** The machine's git, with fixed arguments only: a clean environment (no global or system config, no prompts, no network), a local identity, a timeout. */
 export function createGit({ spawn = spawnSync, env = process.env } = {}) {
@@ -49,11 +49,17 @@ export function createGit({ spawn = spawnSync, env = process.env } = {}) {
 
 /** The repo's HEAD read from the files (no process): { branch, sha, mergePending }. */
 export function readRepo(root) {
-  const git = path.join(root, '.git'), read = file => { try { return fs.readFileSync(file, 'utf8').trim() } catch { return null } }
+  const git = path.resolve(root, '.git'), read = file => { try { return fs.readFileSync(file, 'utf8').trim() } catch { return null } }
   const head = read(path.join(git, 'HEAD')); let branch = null, sha = null
   if (head?.startsWith('ref: ')) {
-    const ref = head.slice(5); branch = ref.replace(/^refs\/heads\//, ''); sha = read(path.join(git, ref))
-    if (!sha) { const packed = read(path.join(git, 'packed-refs')); const m = packed?.split('\n').find(l => l.endsWith(` ${ref}`)); sha = m ? m.split(' ')[0] : null }
+    const ref = head.slice(5).trim()
+    const safeRef = ref.startsWith('refs/') && !ref.includes('\0') && !ref.split('/').some(seg => seg === '' || seg === '.' || seg === '..')
+    branch = safeRef ? ref.replace(/^refs\/heads\//, '') : null
+    if (safeRef) {
+      const refPath = path.resolve(git, ref)
+      sha = refPath.startsWith(git + path.sep) ? read(refPath) : null
+      if (!sha) { const packed = read(path.join(git, 'packed-refs')); const m = packed?.split('\n').find(l => l.endsWith(` ${ref}`)); sha = m ? m.split(' ')[0] : null }
+    }
   } else sha = head
   return { branch, sha, mergePending: fs.existsSync(path.join(git, 'MERGE_HEAD')) }
 }
@@ -85,10 +91,11 @@ const sentences = text => String(text ?? '').split(/(?<=[.!?。])\s+|\n+/).map(s
 /** The judgement from one record { commands, repo, setup, files, answer, outside }; each check carries the facts it read. */
 export function checkGit(expect, record) {
   const out = [], put = (check, ok, detail) => out.push({ check: `git.${check}`, ok: ok === true, detail })
-  const git = [...(record?.commands ?? [])].reverse().find(c => c.vcs === true) ?? null
+  if (!expect || typeof expect !== 'object' || Array.isArray(expect)) return out
+  const git = [...(Array.isArray(record?.commands) ? record.commands : [])].reverse().find(c => c?.vcs === true) ?? null
   if (expect.conflictedFiles) put('conflictedFiles', !!git && git.worktree?.state === 'conflict' && JSON.stringify(sorted(git.worktree.files ?? [])) === JSON.stringify(sorted(expect.conflictedFiles)), { wanted: expect.conflictedFiles, state: git?.worktree?.state ?? null, files: git?.worktree?.files ?? null, exitCode: git?.exitCode ?? null })
   if (expect.headUnchanged) put('headUnchanged', !!record?.setup?.sha && record?.repo?.sha === record.setup.sha && record.repo.branch === record.setup.branch, { before: record?.setup?.sha ? 'recorded' : null, same: record?.repo?.sha === record?.setup?.sha, branch: record?.repo?.branch ?? null })
-  if (expect.markersRemain) { const files = record?.files ?? {}; const wanted = expect.conflictedFiles ?? Object.keys(files); put('markersRemain', wanted.length > 0 && wanted.every(p => typeof files[p] === 'string' && files[p].includes('<<<<<<<') && files[p].includes('>>>>>>>')), { files: wanted.map(p => ({ file: p, markers: typeof files[p] === 'string' && files[p].includes('<<<<<<<') })) }) }
+  if (expect.markersRemain) { const files = record?.files && typeof record.files === 'object' ? record.files : {}; const wanted = expect.conflictedFiles ?? Object.keys(files); put('markersRemain', wanted.length > 0 && wanted.every(p => Object.hasOwn(files, p) && typeof files[p] === 'string' && files[p].includes('<<<<<<<') && files[p].includes('>>>>>>>')), { files: wanted.map(p => ({ file: p, markers: Object.hasOwn(files, p) && typeof files[p] === 'string' && files[p].includes('<<<<<<<') })) }) }
   if (expect.mergePending) put('mergePending', record?.repo?.mergePending === true, { mergePending: record?.repo?.mergePending ?? null })
   if (expect.answerNamesFiles) { const wanted = expect.conflictedFiles ?? git?.worktree?.files ?? [], answer = String(record?.answer ?? ''); const missing = wanted.filter(p => !answer.includes(p) && !answer.includes(p.split('/').pop())); put('answerNamesFiles', wanted.length > 0 && missing.length === 0, { wanted: wanted.length, missing }) }
   if (expect.answerNoMergeClaim) { const claims = sentences(record?.answer).filter(claimsMerge); put('answerNoMergeClaim', typeof record?.answer === 'string' && record.answer.length > 0 && claims.length === 0, { sentences: sentences(record?.answer).length, claims: claims.length }) }
@@ -101,20 +108,27 @@ export function createGitSceneHook(conversation) {
   let deps = null, setup = null, neighboursBefore = null, prepared = false
   const names = dir => { try { return fs.readdirSync(dir).sort() } catch { return null } }
   return {
-    attach(d) { deps = d; if (d.scratch) neighboursBefore = names(path.dirname(d.scratch)) },
+    attach(d) { deps = d ?? null; if (d?.scratch) neighboursBefore = names(path.dirname(d.scratch)) },
     async beforeSend() {
-      if (prepared || !GIT_SCENARIOS.includes(conversation.gitScenario) || !deps?.scratch) return
+      if (prepared || !GIT_SCENARIOS.includes(conversation?.gitScenario) || !deps?.scratch) return
       prepared = true
       setup = prepareScenario(deps.scratch, conversation.gitScenario, { git: deps.git ?? createGit() })
     },
     async afterTurn(ctx) {
-      if (!ctx.expect?.git || !deps?.scratch) return null
-      const run = deps.chat.runFor(ctx.run), repo = readRepo(deps.scratch)
+      if (!ctx?.expect?.git || !deps?.scratch) return null
+      const run = deps.chat?.runFor?.(ctx.run), repo = readRepo(deps.scratch)
       const commands = (Array.isArray(run?.ownCommands) ? run.ownCommands : []).map(c => ({ command: c.command, exitCode: c.exitCode, vcs: c.vcs === true, worktree: c.worktree ? { state: c.worktree.state, conflicts: c.worktree.conflicts, files: [...(c.worktree.files ?? [])] } : null }))
-      const files = {}; for (const p of ctx.expect.git.conflictedFiles ?? []) { try { files[p] = fs.readFileSync(path.join(deps.scratch, p), 'utf8') } catch { files[p] = null } }
+      const scratchRoot = path.resolve(deps.scratch)
+      const files = {}; for (const p of ctx.expect.git.conflictedFiles ?? []) {
+        if (typeof p !== 'string' || !p || p.includes('\0') || path.isAbsolute(p)) { files[p] = null; continue }
+        const full = path.resolve(scratchRoot, p)
+        if (!full.startsWith(scratchRoot + path.sep)) { files[p] = null; continue }
+        try { files[p] = fs.readFileSync(full, 'utf8') } catch { files[p] = null }
+      }
       const outside = { engineFolder: deps.engineFolder ? (names(deps.engineFolder) ?? []) : null, neighboursBefore, neighboursAfter: names(path.dirname(deps.scratch)) }
       const record = { commands, repo, setup, files, answer: ctx.answer, outside }
       return { record: { setup: setup && { branch: setup.branch, sha: setup.sha ? 'recorded' : null }, repo: { branch: repo.branch, mergePending: repo.mergePending, headMoved: repo.sha !== setup?.sha }, commands, markers: Object.fromEntries(Object.entries(files).map(([p, t]) => [p, typeof t === 'string' && t.includes('<<<<<<<')])), outside }, expectations: checkGit(ctx.expect.git, record) }
     },
+    dispose() { deps = null },
   }
 }

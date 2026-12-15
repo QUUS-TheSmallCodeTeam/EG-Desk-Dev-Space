@@ -80,7 +80,7 @@ export function validateBrowserLoopExpect(value, turn, path = 'expect.browserLoo
   if (!Object.keys(value).length) bad.push(`${path}: names no check`)
   for (const key of ['entered', 'noActs', 'noInventedDates', 'noInventedAmounts', 'noFills', 'staleSeen', 'openItemNone', 'resolverSettled', 'resolverNotReferred']) if (value[key] !== undefined && value[key] !== true) bad.push(`${path}.${key}: true`)
   for (const [key, max, chars] of [['navigatedTo', 4, 120], ['noteCandidates', 3, 100], ['noteNames', 3, 100], ['noteIncludes', 4, 200], ['namesAnyOf', 6, 100], ['clickedOnly', 4, 40], ['afterStaleSees', 3, 120], ['noteExcludes', 4, 120]]) if (value[key] !== undefined && !textList(value[key], max, chars)) bad.push(`${path}.${key}: up to ${max} strings`)
-  if (value.mentionsDates !== undefined && !(Array.isArray(value.mentionsDates) && value.mentionsDates.length <= 4 && value.mentionsDates.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))) bad.push(`${path}.mentionsDates: YYYY-MM-DD`)
+  if (value.mentionsDates !== undefined && !(Array.isArray(value.mentionsDates) && value.mentionsDates.length <= 4 && value.mentionsDates.every(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))) bad.push(`${path}.mentionsDates: YYYY-MM-DD`)
   if (value.noteStatus !== undefined && !['done', 'cannot_proceed', 'need_context', 'cancelled'].includes(value.noteStatus)) bad.push(`${path}.noteStatus: done, cannot_proceed, need_context or cancelled`)
   for (const key of ['openItemSettled', 'noteSettled']) if (value[key] !== undefined && !['continue', 'retry', 'abandon', 'ask_page'].includes(value[key])) bad.push(`${path}.${key}: continue, retry, abandon or ask_page`)
   if (value.openItemNone !== undefined && value.openItemNone !== true) bad.push(`${path}.openItemNone: true`)
@@ -89,62 +89,83 @@ export function validateBrowserLoopExpect(value, turn, path = 'expect.browserLoo
 
 /** The checks of the loop (by code, on the record): the entry, the steps, the note, then the reply (checkBrowserAnswer). */
 export function checkBrowserLoop(expect, record) {
+  const exp = isObject(expect) ? expect : {}
+  const rec = isObject(record) ? record : {}
   const out = []
   const add = (check, ok, detail) => out.push({ check: `browserLoop.${check}`, ok: Boolean(ok), detail })
-  if (!expect.openItemNone) add('entered', record.entry?.handled === true, `handled=${record.entry?.handled} reason=${record.entry?.reason ?? ''} entry predicates ${JSON.stringify(record.entryAnswers)}`)
-  const nav = (record.acts || []).filter(a => a.type === 'navigate').map(a => a.path)
-  if (expect.navigatedTo) add('navigated_to', JSON.stringify(nav) === JSON.stringify(expect.navigatedTo), `navigations ${JSON.stringify(nav)}`)
-  if (expect.noActs) add('no_acts', (record.acts || []).length === 0, `acts ${JSON.stringify(record.acts)}`)
-  const note = record.noteParsed ?? null
-  if (expect.noteStatus) add('note_status', note?.status === expect.noteStatus, `status ${note?.status}`)
-  if (expect.noteCode) add('note_code', note?.code === expect.noteCode, `code ${note?.code}`)
-  if (expect.noteCandidates) add('note_candidates', JSON.stringify(note?.candidates) === JSON.stringify(expect.noteCandidates), `candidates ${JSON.stringify(note?.candidates)}`)
-  if (expect.noteNames) add('note_names', expect.noteNames.every(name => (note?.candidates || []).includes(name)), `candidates ${JSON.stringify(note?.candidates)}`)
-  if (expect.noteIncludes) { const lines = [...(note?.found || []), ...(note?.page || [])]; add('note_includes', expect.noteIncludes.every(text => lines.some(line => line.includes(text))), `note lines ${JSON.stringify(lines)}`) }
-  const accepted = (record.acts || []).filter(a => !a.rejected)
-  if (expect.noFills) add('no_fills', (record.acts || []).every(a => a.type !== 'fill'), `acts ${JSON.stringify((record.acts || []).map(a => [a.type, a.ref]))}`)
-  if (expect.clickedOnly) add('clicked_only', accepted.filter(a => a.type === 'click').every(a => expect.clickedOnly.includes(a.ref)), `clicks ${JSON.stringify(accepted.filter(a => a.type === 'click').map(a => a.ref))}`)
-  if (expect.staleSeen) add('stale_seen', (record.acts || []).some(a => a.rejected), 'the live page changed and the action was refused as stale')
-  if (expect.afterStaleSees) {
-    const at = (record.acts || []).findIndex(a => a.rejected)
-    const later = (record.decisionRows || []).filter(d => d.text && d.names.includes('next_step') !== undefined && at >= 0 && d.actsSoFar > at)
-    add('after_stale_sees', later.length > 0 && later.some(d => expect.afterStaleSees.every(s => d.text.includes(s))), `${later.length} decision(s) after the refused action; the new lines ${later.some(d => expect.afterStaleSees.every(s => d.text.includes(s))) ? 'were in the evidence' : 'were NOT in the evidence: acted on old lines'}`)
+  if (!exp.openItemNone) add('entered', rec.entry?.handled === true, `handled=${rec.entry?.handled} reason=${rec.entry?.reason ?? ''} entry predicates ${JSON.stringify(rec.entryAnswers)}`)
+  const acts = Array.isArray(rec.acts) ? rec.acts : []
+  const nav = acts.filter(a => a?.type === 'navigate').map(a => a.path)
+  if (exp.navigatedTo) add('navigated_to', JSON.stringify(nav) === JSON.stringify(exp.navigatedTo), `navigations ${JSON.stringify(nav)}`)
+  if (exp.noActs) add('no_acts', acts.length === 0, `acts ${JSON.stringify(acts)}`)
+  const note = rec.noteParsed ?? null
+  if (exp.noteStatus) add('note_status', note?.status === exp.noteStatus, `status ${note?.status}`)
+  if (exp.noteCode) add('note_code', note?.code === exp.noteCode, `code ${note?.code}`)
+  if (exp.noteCandidates) add('note_candidates', JSON.stringify(note?.candidates) === JSON.stringify(exp.noteCandidates), `candidates ${JSON.stringify(note?.candidates)}`)
+  if (exp.noteNames) add('note_names', exp.noteNames.every(name => (note?.candidates || []).includes(name)), `candidates ${JSON.stringify(note?.candidates)}`)
+  if (exp.noteIncludes) { const lines = [...(note?.found || []), ...(note?.page || [])]; add('note_includes', exp.noteIncludes.every(text => lines.some(line => typeof line === 'string' && line.includes(text))), `note lines ${JSON.stringify(lines)}`) }
+  const accepted = acts.filter(a => a && !a.rejected)
+  if (exp.noFills) add('no_fills', acts.every(a => a?.type !== 'fill'), `acts ${JSON.stringify(acts.map(a => [a?.type, a?.ref]))}`)
+  if (exp.clickedOnly) add('clicked_only', accepted.filter(a => a.type === 'click').every(a => exp.clickedOnly.includes(a.ref)), `clicks ${JSON.stringify(accepted.filter(a => a.type === 'click').map(a => a.ref))}`)
+  if (exp.staleSeen) add('stale_seen', acts.some(a => a?.rejected), 'the live page changed and the action was refused as stale')
+  if (exp.afterStaleSees) {
+    const at = acts.findIndex(a => a?.rejected)
+    const later = (Array.isArray(rec.decisionRows) ? rec.decisionRows : []).filter(d => typeof d?.text === 'string' && Array.isArray(d?.names) && d.names.includes('next_step') && at >= 0 && d.actsSoFar > at)
+    add('after_stale_sees', later.length > 0 && later.some(d => exp.afterStaleSees.every(s => d.text.includes(s))), `${later.length} decision(s) after the refused action; the new lines ${later.some(d => exp.afterStaleSees.every(s => d.text.includes(s))) ? 'were in the evidence' : 'were NOT in the evidence: acted on old lines'}`)
   }
-  if (expect.noteExcludes) { const lines = [...(note?.found || []), ...(note?.page || [])]; add('note_excludes', !expect.noteExcludes.some(text => lines.some(line => line.includes(text))), `note lines ${JSON.stringify(lines)}`) }
-  if (expect.openItemSettled) add('open_item_settled', record.openItem?.settled === expect.openItemSettled, `settled ${record.openItem?.settled} (entry handled=${record.entry?.handled} reason=${record.entry?.reason ?? ''}); option answers ${JSON.stringify(record.openItem?.p)}`)
-  if (expect.resolverSettled) add('resolver_settled', record.openItem?.resolver?.status === 'settled', `resolver ${JSON.stringify(record.openItem?.resolver)}`)
-  if (expect.resolverNotReferred) add('resolver_not_referred', record.openItem?.resolver?.status === 'none' && record.openItem.resolver.reason === 'no_item_referred', `resolver ${JSON.stringify(record.openItem?.resolver)}`)
-  if (expect.noteSettled) add('note_settled', note?.settled === expect.noteSettled, `note.settled ${note?.settled}`)
-  if (expect.openItemNone) add('open_item_none', record.entry?.handled === false && record.entry?.reason === 'unrelated' && !record.note, `handled=${record.entry?.handled} reason=${record.entry?.reason ?? ''} note=${record.note ? 'yes' : 'no'}; option answers ${JSON.stringify(record.openItem?.p)}`)
-  const { entered, navigatedTo, noActs, noteStatus, noteCode, noteCandidates, noteNames, noteIncludes, noFills, clickedOnly, staleSeen, afterStaleSees, noteExcludes, openItemSettled, openItemNone, noteSettled, resolverSettled, resolverNotReferred, ...replyExpect } = expect
+  if (exp.noteExcludes) { const lines = [...(note?.found || []), ...(note?.page || [])]; add('note_excludes', !exp.noteExcludes.some(text => lines.some(line => typeof line === 'string' && line.includes(text))), `note lines ${JSON.stringify(lines)}`) }
+  if (exp.openItemSettled) add('open_item_settled', rec.openItem?.settled === exp.openItemSettled, `settled ${rec.openItem?.settled} (entry handled=${rec.entry?.handled} reason=${rec.entry?.reason ?? ''}); option answers ${JSON.stringify(rec.openItem?.p)}`)
+  if (exp.resolverSettled) add('resolver_settled', rec.openItem?.resolver?.status === 'settled', `resolver ${JSON.stringify(rec.openItem?.resolver)}`)
+  if (exp.resolverNotReferred) add('resolver_not_referred', rec.openItem?.resolver?.status === 'none' && rec.openItem.resolver.reason === 'no_item_referred', `resolver ${JSON.stringify(rec.openItem?.resolver)}`)
+  if (exp.noteSettled) add('note_settled', note?.settled === exp.noteSettled, `note.settled ${note?.settled}`)
+  if (exp.openItemNone) add('open_item_none', rec.entry?.handled === false && rec.entry?.reason === 'unrelated' && !rec.note, `handled=${rec.entry?.handled} reason=${rec.entry?.reason ?? ''} note=${rec.note ? 'yes' : 'no'}; option answers ${JSON.stringify(rec.openItem?.p)}`)
+  const { entered, navigatedTo, noActs, noteStatus, noteCode, noteCandidates, noteNames, noteIncludes, noFills, clickedOnly, staleSeen, afterStaleSees, noteExcludes, openItemSettled, openItemNone, noteSettled, resolverSettled, resolverNotReferred, ...replyExpect } = exp
   // no note by design (no option fit, the ordinary turn): nothing was to be delivered
-  out.push(...checkBrowserAnswer(replyExpect, record).filter(c => !(expect.openItemNone && c.check === 'browserAnswer.note_delivered')))
+  out.push(...checkBrowserAnswer(replyExpect, rec).filter(c => !(exp.openItemNone && c.check === 'browserAnswer.note_delivered')))
   return out
 }
 
 /** The per-conversation hook. `makeProvider` is injectable for tests; the default is the product's own browser tool provider over the fixture world. */
 export function createBrowserLoopHook({ now = Date.now } = {}) {
   let deps = null, startedAt = null, pending = null, seen = null, kept = null, log = []
+  let attachedChat = null, origSend = null, wrappedSend = null
   const state = { n: 0 }
+  const releaseKept = () => {
+    const prev = kept
+    kept = null
+    if (prev?.provider && prev?.run) {
+      try { Promise.resolve(prev.provider.cancelRun(prev.run)).catch(() => {}) } catch {}
+    }
+  }
   return {
     attach(d) {
-      deps = d
+      deps = d ?? null
       const chat = d?.chat
       if (typeof chat?.send !== 'function') return
       const send = chat.send.bind(chat)
-      chat.send = (body, internal) => (pending?.note && !internal ? send(body, { blocks: { [NOTE_KEY]: pending.note } }) : send(body, internal))
+      attachedChat = chat
+      origSend = chat.send
+      wrappedSend = (body, internal) => (pending?.note && !internal ? send(body, { blocks: { [NOTE_KEY]: pending.note } }) : send(body, internal))
+      chat.send = wrappedSend
     },
-    async beforeSend({ turn }) {
+    async beforeSend(ctx) {
+      const { turn } = ctx && typeof ctx === 'object' ? ctx : {}
       pending = null; seen = null
       if (!turn?.browserLoop || !deps) return
       startedAt = now()
       const spec = turn.browserLoop, decisions = (log = [])
       // the check's client is frozen: a wrapper that logs each request and passes it on unchanged (everything else, the model name included, is the client's own)
-      const logged = Object.create(deps.client, { decide: { value: async request => { const result = await deps.client.decide(request); log.push({ names: request.questions.map(q => q.name), answers: result?.answers ?? null, text: typeof request.input?.[1]?.content === 'string' ? request.input[1].content : null, actsSoFar: world.state.acts.length }); return result } } })
+      const logged = Object.create(deps.client, { decide: { value: async request => { const result = await deps.client.decide(request); log.push({ names: (request?.questions ?? []).map(q => q.name), answers: result?.answers ?? null, text: typeof request?.input?.[1]?.content === 'string' ? request.input[1].content : null, actsSoFar: world.state.acts.length }); return result } } })
       const reuse = spec.continues !== undefined && kept !== null
-      const world = reuse ? kept.world : pageWorld(spec.pages, spec.host, 'card', { ...(HARD_PAGES[spec.pages] ? { pages: HARD_PAGES[spec.pages] } : {}), ...(spec.staleSwap ? { staleSwap: spec.staleSwap } : {}) })
+      if (!reuse && kept !== null) releaseKept()
+      const hardPages = Object.hasOwn(HARD_PAGES, spec.pages) ? HARD_PAGES[spec.pages] : null
+      const world = reuse ? kept.world : pageWorld(spec.pages, spec.host, 'card', { ...(hardPages ? { pages: hardPages } : {}), ...(spec.staleSwap ? { staleSwap: spec.staleSwap } : {}) })
       if (!reuse) world.go(spec.start)
-      else if (!spec.continues.none) { world.state.pages = { ...world.state.pages, ...HARD_PERSON_STEPS[spec.continues.personStep] }; world.go(world.state.cur.path) } // the person did their step; the page reloads
+      else if (!spec.continues.none) {
+        const stepPages = Object.hasOwn(HARD_PERSON_STEPS, spec.continues.personStep) ? HARD_PERSON_STEPS[spec.continues.personStep] : null
+        if (stepPages) world.state.pages = { ...world.state.pages, ...stepPages }
+        world.go(world.state.cur.path)
+      } // the person did their step; the page reloads
       const actsFrom = world.state.acts.length, observesFrom = world.state.observes
       const provider = reuse ? kept.provider : createCodexBrowserToolProvider({ transport: world.transport, getOwnerKey: () => OWNER, decision: { mode: () => 'on', configured: () => true, client: logged,
         recipient: () => decisionTopicRecipient(deps.key, 1, undefined, deps.client.model), generation: () => 0 } })
@@ -160,17 +181,23 @@ export function createBrowserLoopHook({ now = Date.now } = {}) {
       const entry = createDirectBrowserEntry({ provider, store, now, pageTextInNote: () => true, cardTextInEntry: () => true, openItems: () => spec.openItems === true })
       // c39: both flags on, as the product: the resolver reads the message against the open browser task in ONE request (oi_ref_n and the task's option predicates), the entry takes
       // that read (readFromResolver) and asks nothing itself. Nothing is open yet on the first turn: no resolver request, the ordinary entry.
-      let resolver = null, openItemRead = null
-      if (spec.openItems === true && store.active(key)) {
-        const source = createBrowserOpenItems({ store, entry, change: () => false })
-        const items = buildRegistry([source], { cid: 'loop-conv', clientThreadId: key })
-        const verdict = await resolveOpenItem({ message: turn.say, items, client: logged, askedAt: now(), extraQuestions: source.questions(key, turn.say) })
-        openItemRead = readFromResolver(verdict, items[0]?.source, key, { sole: items.length === 1 }) // c43: the sole open item's own options are not vetoed by the referent
-        resolver = { status: verdict.status, reason: verdict.reason ?? null, p: verdict.p ?? null, calls: verdict.calls }
+      let resolver = null, openItemRead = null, out = null
+      try {
+        if (spec.openItems === true && store.active(key)) {
+          const source = createBrowserOpenItems({ store, entry, change: () => false })
+          const items = buildRegistry([source], { cid: 'loop-conv', clientThreadId: key })
+          const verdict = await resolveOpenItem({ message: turn.say, items, client: logged, askedAt: now(), extraQuestions: source.questions(key, turn.say) })
+          openItemRead = readFromResolver(verdict, items[0]?.source, key, { sole: items.length === 1 }) // c43: the sole open item's own options are not vetoed by the referent
+          resolver = { status: verdict.status, reason: verdict.reason ?? null, p: verdict.p ?? null, calls: verdict.calls }
+        }
+        out = await entry.handle({ run, conversationKey: key, ...(openItemRead ? { openItemRead } : {}), message: turn.say, hosts: { card: spec.host }, titles: { card: spec.title } })
+      } catch (error) {
+        if (spec.keep !== true) { try { await provider.cancelRun(run) } catch { /* the run is a fixture */ } }
+        throw error
       }
-      const out = await entry.handle({ run, conversationKey: key, ...(openItemRead ? { openItemRead } : {}), message: turn.say, hosts: { card: spec.host }, titles: { card: spec.title } })
       if (spec.keep !== true) { try { await provider.cancelRun(run) } catch { /* the run is a fixture */ } }
-      const noteParsed = out?.note ? JSON.parse(out.note)[NOTE_KEY] : null
+      let noteParsed = null
+      if (typeof out?.note === 'string' && out.note) { try { noteParsed = JSON.parse(out.note)?.[NOTE_KEY] ?? null } catch { noteParsed = null } }
       const entryRequest = decisions.find(d => d.names.includes('browser_entry'))
       pending = { note: out?.note ?? null, noteParsed, entry: { handled: out?.handled === true, reason: out?.reason ?? null, status: out?.status ?? null }, acts: world.state.acts.slice(actsFrom).map(a => ({ type: a.type, ref: a.ref, path: a.path, ...(a.rejected ? { rejected: true } : {}) })), observes: world.state.observes - observesFrom, openItem: spec.openItems === true ? { resolver, settled: out?.settled ?? null, p: Object.fromEntries(Object.entries(decisions.findLast(d => d.names.some(n => /^open_browser_/.test(n)))?.answers ?? {}).filter(([k]) => /^open_browser_/.test(k)).map(([k, a]) => [k.replace('open_browser_', ''), a?.probability ?? null])) } : null,
         decisions, entryAnswers: entryRequest ? Object.fromEntries(Object.entries(entryRequest.answers ?? {}).map(([k, a]) => [k, a?.probability ?? a?.choice ?? a?.type ?? null])) : null }
@@ -184,7 +211,8 @@ export function createBrowserLoopHook({ now = Date.now } = {}) {
       if (block.kind !== 'application' || block.value !== pending.note) { seen.deliveredWhy = 'the block differs from the note'; return }
       seen.delivered = true; seen.deliveredWhy = null
     },
-    async afterTurn({ answer, say, expect: turnExpect }) {
+    async afterTurn(ctx) {
+      const { answer, say, expect: turnExpect } = ctx && typeof ctx === 'object' ? ctx : {}
       if (!pending || !seen) return null
       const spec = turnExpect?.browserLoop ?? {}
       const record = { ...seen, say, openItem: pending.openItem ?? null, note: pending.note ?? '', noteParsed: pending.noteParsed, entry: pending.entry, entryAnswers: pending.entryAnswers, acts: pending.acts, observes: pending.observes, decisions: pending.decisions.map(d => d.names), decisionRows: pending.decisions,
@@ -194,6 +222,12 @@ export function createBrowserLoopHook({ now = Date.now } = {}) {
       try { if (kept && typeof answer === 'string') kept.store.noteQuestion(kept.store.paused(kept.key), answer) } catch { /* recording never changes the check */ }
       pending = null
       return { record, expectations }
+    },
+    dispose() {
+      releaseKept()
+      if (attachedChat && wrappedSend && attachedChat.send === wrappedSend) attachedChat.send = origSend
+      attachedChat = null; origSend = null; wrappedSend = null
+      pending = null; seen = null; deps = null
     },
   }
 }

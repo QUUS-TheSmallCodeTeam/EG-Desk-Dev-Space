@@ -106,9 +106,12 @@ export function createSocketDirectory({ base = os.tmpdir(), fsImpl = fs, getuid 
   return { dir, socketPath, cleanup }
 }
 
-const minimalEnv = source => Object.fromEntries(['HOME', 'TMPDIR', 'LANG', 'USER']
-  .filter(name => typeof source[name] === 'string').map(name => [name, source[name]])
-  .concat([['PATH', '/usr/bin:/bin:/usr/sbin:/sbin']]))
+const minimalEnv = source => {
+  const src = source && typeof source === 'object' ? source : {}
+  return Object.fromEntries(['HOME', 'TMPDIR', 'LANG', 'USER']
+    .filter(name => typeof src[name] === 'string').map(name => [name, src[name]])
+    .concat([['PATH', '/usr/bin:/bin:/usr/sbin:/sbin']]))
+}
 
 // Splits a byte stream into '\n' lines; false when a line outgrows `limit`.
 function lineSplitter(limit, onLine) {
@@ -117,6 +120,7 @@ function lineSplitter(limit, onLine) {
     pending = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk)
     let index
     while ((index = pending.indexOf(0x0a)) >= 0) {
+      if (index > limit) return false
       const line = pending.subarray(0, index).toString('utf8').replace(/\r$/, '')
       pending = pending.subarray(index + 1)
       if (line && onLine(line) === false) return false
@@ -416,7 +420,11 @@ export function createHostAgent({
     if (restartTimer) { clearTimer(restartTimer); restartTimer = null }
     const gen = current
     if (gen && !gen.ended) {
-      const exited = gen.child && !gen.exited ? new Promise(resolve => gen.child.once('exit', resolve)) : null
+      const exited = gen.child && !gen.exited ? new Promise(resolve => {
+        const done = () => { gen.child.off?.('exit', done); gen.child.off?.('error', done); resolve() }
+        gen.child.once('exit', done)
+        gen.child.once('error', done)
+      }) : null
       if (exited && gen.authenticated && writeLine(gen, { id: `r${++requestSeq}`, type: 'shutdown' })) {
         let timer
         await Promise.race([exited, new Promise(resolve => { timer = setTimer(resolve, stopTimeoutMs) })])

@@ -32,26 +32,70 @@ export const GATE_TOPICS = Object.freeze(['terminal.exit', 'file.changed', 'brow
   'browser.popupClosed', 'browser.navigated', 'browser.loaded'])
 
 const globCache = new Map()
+function compileGlobTokens(glob) {
+  const tokens = []
+  for (let index = 0; index < glob.length; index += 1) {
+    const char = glob[index]
+    if (char === '*' && glob[index + 1] === '*') {
+      const slash = glob[index + 2] === '/'
+      const type = slash ? 'globstarSlash' : 'globstar'
+      const prev = tokens.at(-1)
+      if (!prev || prev.type !== type) tokens.push({ type })
+      index += slash ? 2 : 1
+    } else if (char === '*') {
+      if (tokens.at(-1)?.type !== 'star') tokens.push({ type: 'star' })
+    } else if (char === '?') {
+      tokens.push({ type: 'qmark' })
+    } else {
+      tokens.push({ type: 'lit', ch: char })
+    }
+  }
+  return tokens
+}
+
 export function globMatch(glob, relativePath) {
   if (typeof glob !== 'string' || typeof relativePath !== 'string') return false
-  let pattern = globCache.get(glob)
-  if (!pattern) {
-    let source = ''
-    for (let index = 0; index < glob.length; index += 1) {
-      const char = glob[index]
-      if (char === '*' && glob[index + 1] === '*') {
-        const slash = glob[index + 2] === '/'
-        source += slash ? '(?:.*/)?' : '.*'
-        index += slash ? 2 : 1
-      } else if (char === '*') source += '[^/]*'
-      else if (char === '?') source += '[^/]'
-      else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    }
-    pattern = new RegExp(`^${source}$`)
+  let tokens = globCache.get(glob)
+  if (!tokens) {
+    tokens = compileGlobTokens(glob)
     if (globCache.size > 256) globCache.clear()
-    globCache.set(glob, pattern)
+    globCache.set(glob, tokens)
   }
-  return pattern.test(relativePath)
+  const n = relativePath.length
+  let prev = new Uint8Array(n + 1)
+  let next = new Uint8Array(n + 1)
+  prev[0] = 1
+  for (const tok of tokens) {
+    next.fill(0)
+    if (tok.type === 'lit') {
+      for (let j = 0; j < n; j += 1) if (prev[j] && relativePath[j] === tok.ch) next[j + 1] = 1
+    } else if (tok.type === 'qmark') {
+      for (let j = 0; j < n; j += 1) if (prev[j] && relativePath[j] !== '/') next[j + 1] = 1
+    } else if (tok.type === 'star') {
+      for (let j = 0; j <= n; j += 1) {
+        if (prev[j]) next[j] = 1
+        if (j < n && next[j] && relativePath[j] !== '/') next[j + 1] = 1
+      }
+    } else if (tok.type === 'globstar') {
+      for (let j = 0; j <= n; j += 1) {
+        if (prev[j]) next[j] = 1
+        if (j < n && next[j] && relativePath[j] !== '\n') next[j + 1] = 1
+      }
+    } else if (tok.type === 'globstarSlash') {
+      let active = false
+      for (let j = 0; j <= n; j += 1) {
+        if (prev[j]) { next[j] = 1; active = true }
+        if (j < n) {
+          if (relativePath[j] === '\n') active = false
+          else if (active && relativePath[j] === '/') next[j + 1] = 1
+        }
+      }
+    }
+    const swap = prev
+    prev = next
+    next = swap
+  }
+  return prev[n] === 1
 }
 
 export function pathWithin(path, prefix) {
@@ -92,8 +136,10 @@ export function gateMatchesEvent(gate, event, target = {}) {
 }
 
 function siteOf(origin) {
+  if (typeof origin !== 'string' || !origin) return null
   try {
     const url = new URL(origin)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
     return defaultSiteForHost(url.hostname) || url.origin
   } catch { return null }
 }
@@ -126,9 +172,10 @@ export function createAwaitGateRouter({ graph, bus, owner }) {
   const popupCloses = new Map()
   async function route(event) {
     const satisfied = []
+    if (!event || typeof event !== 'object') return satisfied
     if (event.topic === 'browser.popupClosed') {
       // Recorded only; the close alone never satisfies a gate (D-B11).
-      if (event.payload?.closedBy === 'page') {
+      if (event.payload?.closedBy === 'page' && typeof event.payload.openerCardId === 'string') {
         popupCloses.delete(event.payload.openerCardId)
         popupCloses.set(event.payload.openerCardId, event)
         while (popupCloses.size > MAX_PENDING_POPUP_CLOSES) popupCloses.delete(popupCloses.keys().next().value)
@@ -156,5 +203,5 @@ export function createAwaitGateRouter({ graph, bus, owner }) {
     tail = work.catch(() => {})
     return work
   })
-  return { route, drain: () => tail, close: unsubscribe }
+  return { route, drain: () => tail, close: () => { popupCloses.clear(); return unsubscribe() } }
 }
