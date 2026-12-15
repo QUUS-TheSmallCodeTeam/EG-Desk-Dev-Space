@@ -65,6 +65,14 @@ const QUESTION_TOOL = 'AskUserQuestion'
 // Outgoing control requests the SDK sends (query.py); anything else is refused.
 const OUTGOING_SUBTYPES = new Set(['initialize', 'interrupt', 'set_model', 'set_permission_mode', 'mcp_status', 'get_context_usage', 'stop_task'])
 const SESSION_MODES = new Set(['acceptEdits', 'default', 'plan'])
+const OUTGOING_PERMISSION_MODES = new Set(['default', 'manual', 'acceptEdits', 'plan', 'dontAsk', 'auto'])
+
+const resolveOfferSessionGrant = value => {
+  if (typeof value === 'function') {
+    try { return value() === true } catch { return false }
+  }
+  return value === true
+}
 
 const METHOD = Object.freeze({
   commandExecution: 'item/commandExecution/requestApproval',
@@ -87,7 +95,11 @@ const TEXT = Object.freeze({
   unsupportedControl: 'Unsupported control request subtype',
 })
 
-const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
+const plainObject = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null ? value : null
+}
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const toolName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value) ? value : null
 const subtypeToken = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : null
@@ -152,7 +164,14 @@ export function controlErrorResponse(requestId, message) {
 export function buildControlRequest(requestId, subtype, fields = {}) {
   if (!idText(requestId)) throw new TypeError('buildControlRequest requires a request id')
   if (!OUTGOING_SUBTYPES.has(subtype)) throw new TypeError(`Unsupported outgoing control request: ${subtype}`)
-  return { type: 'control_request', request_id: requestId, request: { ...(plainObject(fields) || {}), subtype } }
+  const safeFields = plainObject(fields) || {}
+  if (subtype === 'set_permission_mode') {
+    const mode = Object.hasOwn(safeFields, 'mode') ? safeFields.mode : undefined
+    if (typeof mode !== 'string' || !OUTGOING_PERMISSION_MODES.has(mode)) {
+      throw new TypeError(`Unsupported permission mode: ${typeof mode === 'string' ? mode.slice(0, 64) : String(mode)}`)
+    }
+  }
+  return { type: 'control_request', request_id: requestId, request: { ...safeFields, subtype } }
 }
 
 // Suggestions the CLI attached (permission_suggestions). Kept only when every
@@ -270,7 +289,7 @@ export function routePermissionRequest(request, { threadId, turnId = null, rpcId
   // The CLI's own short title of the request (e.g. "Claude wants to edit a.js").
   const reason = [r.title, r.description, r.decision_reason].find(value => shortText(value, L.maxReason)) || null
   const approval = pending(kind, { suggestions: normalizeSuggestions(r.permission_suggestions, L) })
-  const canGrantSession = offerSessionGrant && sessionUpdates(approval).length > 0
+  const canGrantSession = resolveOfferSessionGrant(offerSessionGrant) && sessionUpdates(approval).length > 0
   const params = {
     ...base,
     ...(reason ? { reason } : {}),
@@ -404,7 +423,7 @@ export function createClaudePermissionBroker({ threadId, egdeskServer = 'egdesk'
       if (!entry) return null
       pending.delete(rpcId)
       byRequest.delete(entry.requestId)
-      const permission = !offerSessionGrant && entry.kind !== 'userInput' && error === undefined && plainObject(result)?.decision === 'acceptForSession'
+      const permission = !resolveOfferSessionGrant(offerSessionGrant) && entry.kind !== 'userInput' && error === undefined && plainObject(result)?.decision === 'acceptForSession'
         ? { behavior: 'deny', message: TEXT.sessionUnavailable }
         : serverResponseToPermissionResult(entry, result, error)
       return { write: controlSuccessResponse(entry.requestId, permission) }

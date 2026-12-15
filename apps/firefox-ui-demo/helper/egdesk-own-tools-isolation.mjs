@@ -125,7 +125,7 @@ export async function readOwnToolsIsolation(request, options = {}) {
       const norm = path.posix.resolve(s)
       return safeFolders.some(folder => {
         const rel = path.posix.relative(folder, norm)
-        return rel === '' || (!rel.startsWith('..') && !path.posix.isAbsolute(rel))
+        return rel === '' || (rel !== '..' && !rel.startsWith('../') && !path.posix.isAbsolute(rel))
       })
     }
     out.instructionSources = { total: sources.length, outside: sources.filter(s => !inside(s)).length }

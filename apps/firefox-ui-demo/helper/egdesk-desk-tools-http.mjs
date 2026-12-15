@@ -184,6 +184,71 @@ function sanitizeOfflineContextDeep(ctx, depth = 0) {
   return out
 }
 
+function isPrivateOrLoopbackIpv4(a, b, c) {
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 0 && c === 0) return true
+  if (a === 192 && b === 168) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  return false
+}
+
+function isUnsafeBrowserCardHost(hostname) {
+  if (typeof hostname !== 'string') return true
+  const lower = hostname.trim().toLowerCase()
+  if (!lower || lower.includes('..')) return true
+  const host = lower.replace(/\.+$/, '')
+  if (!host) return true
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+  if (!bare) return true
+  if (bare.includes(':')) {
+    const noZone = bare.split('%')[0]
+    if (!noZone) return true
+    if (noZone === '::' || noZone === '::1') return true
+    const mapped = /^(?:0*:){0,5}(?:ffff|0000):(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(noZone)
+    if (mapped) return isPrivateOrLoopbackIpv4(Number(mapped[1]), Number(mapped[2]), Number(mapped[3]))
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(noZone)
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16)
+      return isPrivateOrLoopbackIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff)
+    }
+    const firstHex = parseInt(noZone.split(':')[0] || '0', 16)
+    if (!Number.isFinite(firstHex)) return true
+    if ((firstHex & 0xfe00) === 0xfc00 || (firstHex & 0xffc0) === 0xfe80 || (firstHex & 0xffc0) === 0xfec0 || (firstHex & 0xff00) === 0xff00) return true
+    if (/^(?:0+:){6,7}0*[01]$/.test(noZone)) return true
+    return false
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
+  if (v4) {
+    const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])]
+    if (octets.some(n => n > 255)) return true
+    return isPrivateOrLoopbackIpv4(octets[0], octets[1], octets[2])
+  }
+  return (
+    bare === 'localhost'
+    || bare.endsWith('.localhost')
+    || bare === 'localdomain'
+    || bare.endsWith('.localdomain')
+    || bare.endsWith('.local')
+    || bare.endsWith('.internal')
+    || !bare.includes('.')
+  )
+}
+
+function isSafeBrowserCardUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u0020\u007f]/.test(trimmed)) return false
+  let parsed
+  try { parsed = new URL(trimmed) } catch { return false }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (parsed.username || parsed.password) return false
+  if (isUnsafeBrowserCardHost(parsed.hostname)) return false
+  return true
+}
+
 export function validateDeskArrangePayload(body) {
   if (!isPlainObject(body)) {
     return { ok: false, error: 'arrange 요청 본문 객체가 필요합니다.' }
@@ -205,7 +270,10 @@ export function validateDeskArrangePayload(body) {
   if (Array.isArray(body.frames)) {
     for (const raw of body.frames.slice(0, 16)) {
       if (!isPlainObject(raw)) continue
-      const action = ALLOWED_FRAME_ACTIONS.has(raw.action) ? raw.action : 'create'
+      if (raw.action !== undefined && !ALLOWED_FRAME_ACTIONS.has(raw.action)) {
+        return { ok: false, error: `허용되지 않은 frame action입니다: "${String(raw.action).slice(0, 40)}"` }
+      }
+      const action = raw.action === undefined ? 'create' : raw.action
       const item = { action }
       const subjectId = cleanSafeId(raw.subjectId || '', 96)
       const frameId = cleanSafeId(raw.frameId || '', 96)
@@ -245,7 +313,7 @@ export function validateDeskArrangePayload(body) {
         openCards.push(entry)
       } else if (raw.kind === 'browser') {
         const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : ''
-        if (!rawUrl || rawUrl.length > 2048 || !/^https?:\/\//i.test(rawUrl)) continue
+        if (!isSafeBrowserCardUrl(rawUrl)) continue
         const entry = { kind: 'browser', url: rawUrl }
         const g = normalizeGeometry(raw.geometry)
         if (g) entry.geometry = g
@@ -272,6 +340,9 @@ export function validateDeskArrangePayload(body) {
 export function validateDeskConnectPayload(body) {
   if (!isPlainObject(body)) {
     return { ok: false, error: 'connect 요청 본문 객체가 필요합니다.' }
+  }
+  if (body.action !== undefined && body.action !== 'add' && body.action !== 'update' && body.action !== 'remove') {
+    return { ok: false, error: 'action은 add, update, remove 중 하나여야 합니다.' }
   }
   const action = body.action === 'remove' || body.action === 'update' ? body.action : 'add'
   const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
@@ -684,11 +755,11 @@ export function createDeskToolsHttpHandler({
         ok: false,
         code: reply.code || undefined,
         reason: reply.reason || undefined,
-        error: reply.error || 'Desk command failed',
+        error: reply.error ? redactLocalPathsAndSecrets(reply.error) : 'Desk command failed',
       })
       return true
     }
-    const safeResult = isPlainObject(reply.result) ? reply.result : {}
+    const safeResult = isPlainObject(reply.result) ? redactLiveInspectDeep(reply.result) : {}
     send(res, 200, { ...safeResult, ok: true })
     return true
   }

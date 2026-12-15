@@ -98,8 +98,23 @@ export async function resolveTarget(root, relative, { write = false } = {}) {
   }
   let stat = null
   try { stat = await fs.lstat(target) } catch { stat = null }
-  if (stat?.isSymbolicLink() && write) return { error: 'FILE_SYMLINK' } // never write through a link, even one that stays inside
-  return { root: realRoot, target, relative: path.relative(realRoot, target), stat }
+  if (stat?.isSymbolicLink()) {
+    if (write) return { error: 'FILE_SYMLINK' } // never write through a link, even one that stays inside
+    if (probe !== target) {
+      // Dangling symlink: resolve link target to distinguish outside escape from missing in-folder target
+      try {
+        const linkDest = await fs.readlink(target)
+        const resolvedDest = path.resolve(path.dirname(target), linkDest)
+        if (!inside(realRoot, resolvedDest)) return { error: 'FILE_SYMLINK_ESCAPE' }
+        if (hasProtectedSegment(realRoot, resolvedDest, { write: false })) return { error: 'FILE_PROTECTED' }
+        return { error: 'FILE_NOT_FOUND' }
+      } catch {
+        return { error: 'FILE_SYMLINK_ESCAPE' }
+      }
+    }
+  }
+  const effectiveTarget = write ? resolvedTarget : target
+  return { root: realRoot, target: effectiveTarget, relative: path.relative(realRoot, effectiveTarget), stat }
 }
 
 async function atomicWriteFile(target, content, mode) {
@@ -184,8 +199,13 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
   const calls = new Map()
   const undo = new Map() // conversationId → [{ editId, runKey, root, relative, kind, before, afterSha, bytes }] newest last
   let editSeq = 0
+  const convKey = run => {
+    const raw = run?.conversationId || run?.answerId
+    return typeof raw === 'string' && raw ? raw : null
+  }
   const remember = (run, record) => {
-    const key = run?.conversationId ?? run?.answerId ?? ''
+    const key = convKey(run)
+    if (!key) return
     const list = undo.get(key) ?? []
     list.push(record)
     let bytes = list.reduce((sum, r) => sum + r.bytes, 0)
@@ -233,8 +253,10 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       if (r.error) return refused(r.error)
       if (!r.stat) return refused('FILE_NOT_FOUND')
       // a link that stays inside the folder (checked by resolveTarget) is read as its target
-      const st = await fs.stat(r.target)
+      let st
+      try { st = await fs.stat(r.target) } catch (err) { return refused(err?.code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'FILE_UNREADABLE') }
       if (!st.isFile()) return refused('FILE_NOT_A_FILE')
+      if (st.nlink > 1) return refused('FILE_HARDLINK')
       if (st.size > L.fileBytes) return respond(true, { status: 'too_large', size: st.size, limit: L.fileBytes })
       const buffer = await fs.readFile(r.target)
       if (isBinary(buffer)) return respond(true, { status: 'binary', path: r.relative, size: buffer.length, sha256: sha256(buffer), headBase64: buffer.subarray(0, L.binaryHead).toString('base64') })
@@ -276,7 +298,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
           if (!entry.isFile()) continue
           if (++files > L.searchFiles) { stoppedBy = 'files'; return }
           let buffer
-          try { const st = await fs.stat(full); if (st.size > L.searchFileBytes) continue; buffer = await fs.readFile(full) } catch { continue }
+          try { const st = await fs.stat(full); if (st.nlink > 1 || st.size > L.searchFileBytes) continue; buffer = await fs.readFile(full) } catch { continue }
           if (isBinary(buffer)) continue
           const lines = buffer.toString('utf8').split('\n')
           for (let n = 0; n < lines.length; n++) {
@@ -293,6 +315,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       const r = await resolveTarget(root, args.path, { write: true })
       if (r.error) return refused(r.error)
       if (r.stat && !r.stat.isFile()) return refused('FILE_NOT_A_FILE')
+      if (r.stat && r.stat.nlink > 1) return refused('FILE_HARDLINK')
       let before = null
       if (r.stat) {
         if (r.stat.size > L.editBytes) return refused('FILE_TOO_LARGE_TO_EDIT')
@@ -345,6 +368,14 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
         }
         if (decision?.decision !== 'allow' && decision?.decision !== 'none') return respond(false, { error: { code: 'FILE_GATE_UNAVAILABLE' } })
       }
+      // Re-verify live authority after async inspect/ledger awaits so mid-flight demotion or workspace rebind cannot still write/delete.
+      if (!on()) return respond(false, { error: { code: 'FILE_TOOLS_OFF' } })
+      if (run?.executionPolicy) return respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } })
+      const liveRoot = rootOf(run)
+      if (!liveRoot) return respond(true, noFolderBody('FILE_NO_FOLDER'))
+      let liveRealRoot = null
+      try { liveRealRoot = await fs.realpath(liveRoot) } catch { return refused('FILE_UNREADABLE') }
+      if (liveRealRoot !== r.root) return refused('FILE_OUTSIDE_FOLDER')
       if (after === null) await fs.unlink(r.target)
       else await atomicWriteFile(r.target, after, r.stat ? r.stat.mode & 0o7777 : 0o644)
       try { onFileChange(run, { path: r.relative, kind, diff: preview.diff }) } catch { /* the screen's change view is advisory */ }
@@ -354,17 +385,28 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       return respond(true, { status: 'edited', editId, kind, path: r.relative, ...(after === null ? {} : { sha256: sha256(after) }), ...preview })
     },
     /** The undo records of a run's conversation (newest last), without file contents. */
-    undoRecords(run) { return (undo.get(run?.conversationId ?? run?.answerId ?? '') ?? []).map(r => ({ editId: r.editId, runKey: r.runKey, path: r.relative, kind: r.kind })) },
+    undoRecords(run) { const key = convKey(run); return (key ? undo.get(key) ?? [] : []).map(r => ({ editId: r.editId, runKey: r.runKey, path: r.relative, kind: r.kind })) },
     async undo(run, editId = null) {
       if (!on()) return respond(false, { error: { code: 'FILE_TOOLS_OFF' } })
-      const list = undo.get(run?.conversationId ?? run?.answerId ?? '') ?? []
+      if (run?.executionPolicy) return respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } })
+      const currentRoot = rootOf(run)
+      if (!currentRoot) return respond(true, noFolderBody('FILE_NO_FOLDER'))
+      let currentRealRoot = null
+      try { currentRealRoot = await fs.realpath(currentRoot) } catch { return refused('FILE_UNREADABLE') }
+      const key = convKey(run)
+      const list = key ? undo.get(key) ?? [] : []
       const index = editId === null ? list.length - 1 : list.findIndex(r => r.editId === editId)
       if (index < 0) return respond(true, { status: 'nothing_to_undo' })
       const record = list[index]
+      if (record.root !== currentRealRoot) return refused('FILE_OUTSIDE_FOLDER')
       const r = await resolveTarget(record.root, record.relative, { write: true })
       if (r.error) return refused(r.error)
       let current = null
-      if (r.stat) { if (!r.stat.isFile()) return refused('FILE_NOT_A_FILE'); current = sha256(await fs.readFile(r.target)) }
+      if (r.stat) {
+        if (!r.stat.isFile()) return refused('FILE_NOT_A_FILE')
+        if (r.stat.nlink > 1) return refused('FILE_HARDLINK')
+        current = sha256(await fs.readFile(r.target))
+      }
       if (current !== record.afterSha) return respond(true, { status: 'undo_conflict', editId: record.editId, path: record.relative })
       if (record.before === null) { if (r.stat) await fs.unlink(r.target) }
       else await atomicWriteFile(r.target, record.before, r.stat ? r.stat.mode & 0o7777 : 0o644)

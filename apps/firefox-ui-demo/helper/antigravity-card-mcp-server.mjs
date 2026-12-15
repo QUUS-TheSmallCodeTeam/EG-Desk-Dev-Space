@@ -1334,8 +1334,8 @@ function readRequestBody(req, maxBytes) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
       total += buf.length
       if (total > maxBytes) {
+        chunks.length = 0
         fail(Object.assign(new Error('Request body too large'), { statusCode: 413 }))
-        req.destroy()
         return
       }
       chunks.push(buf)
@@ -1638,6 +1638,13 @@ export function createAntigravityCardMcpServer({
             send(405, { error: 'Method not allowed' })
             return
           }
+          const declaredLen = Number(req.headers['content-length'])
+          if (Number.isFinite(declaredLen) && declaredLen > L.maxBodyBytes) {
+            res.setHeader('Connection', 'close')
+            send(413, rpcErr(null, INVALID_REQUEST, 'Payload too large'))
+            req.resume()
+            return
+          }
           const raw = await readRequestBody(req, L.maxBodyBytes)
           let parsed
           try { parsed = JSON.parse(raw) } catch {
@@ -1656,7 +1663,9 @@ export function createAntigravityCardMcpServer({
             return
           }
           if (error?.statusCode === 413) {
+            res.setHeader('Connection', 'close')
             send(413, rpcErr(null, INVALID_REQUEST, 'Payload too large'))
+            req.resume()
             return
           }
           send(500, rpcErr(null, INTERNAL_ERROR, 'Internal MCP server error'))
@@ -1793,8 +1802,12 @@ export function createAntigravityCardMcpServer({
   async function close() {
     if (closePromise) return closePromise
     closed = true
+    const activeNonces = [...sessions.keys()]
     sessions.clear()
     sessionTurns.clear()
+    for (const nonce of activeNonces) {
+      try { onSessionClosed?.(nonce) } catch {}
+    }
     const rejectStart = rejectPendingStart
     rejectPendingStart = null
     const srv = httpServer || pendingServer

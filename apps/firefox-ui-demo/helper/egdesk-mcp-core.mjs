@@ -633,9 +633,15 @@ export function validateArgsAgainstSchema(value, schema, pathLabel = 'args') { /
           }
         }
       }
+      for (const key of Object.keys(val)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          errors.push(`${p}.${key} is not an allowed property`)
+        }
+      }
       const props = plainObject(sch.properties) ? sch.properties : null
       if (sch.additionalProperties === false) {
         for (const key of Object.keys(val)) {
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
           if (!props || !Object.hasOwn(props, key)) {
             errors.push(`${p}.${key} is not an allowed property`)
           }
@@ -1837,6 +1843,8 @@ export function createEgdeskMcpServer({ // 임시 이름
         baseUrl: origin,
         env,
         fetchImpl,
+        timeoutMs,
+        maxResponseBytes: effectiveMaxResponseBytes,
       })
 
   // Card tools delegation: reuse createAntigravityCardMcpServer + createEgdeskReadOnlyCardReader,
@@ -2065,11 +2073,11 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
   }
 
-  async function handleGuidanceCall({ signal = null, sessionId = null } = {}) {
+  async function handleGuidanceCall({ signal = null, sessionId = null, callContext = null } = {}) {
     let context
     if (typeof getGuidanceContext === 'function') {
       try {
-        context = await getGuidanceContext({ signal, origin, sessionId })
+        context = await getGuidanceContext({ signal, origin, sessionId, callContext })
       } catch {
         context = {
           bridgeOrigin: origin,
@@ -2223,7 +2231,7 @@ export function createEgdeskMcpServer({ // 임시 이름
 
     // 1) No action -> guidance hook (returns context, rules, action catalog + schemas, session token)
     if (!hasAction) {
-      return handleGuidanceCall({ signal, sessionId })
+      return handleGuidanceCall({ signal, sessionId, callContext })
     }
 
     // 2) Order enforcement: reject any action before this session's initial guidance call completes
@@ -2317,7 +2325,7 @@ export function createEgdeskMcpServer({ // 임시 이름
       return enrichErrorWithSchema(res, actionEntry)
     }
     if (actionEntry.group === 'desk') {
-      const res = await deskServer.callTool(actionName, actionArgs)
+      const res = await deskServer.callTool(actionName, actionArgs, { signal })
       if (legacyRedactor) return legacyRedactor.redactResult(actionName, enrichErrorWithSchema(res, actionEntry), { signal })
       return enrichErrorWithSchema(res, actionEntry)
     }

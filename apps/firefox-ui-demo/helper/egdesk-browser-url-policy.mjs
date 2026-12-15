@@ -165,20 +165,27 @@ function invalid(field, index) {
   return Object.freeze(failure)
 }
 
+function plainPolicyRecord(value) {
+  if (!record(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 // { ok: true, policy } with a frozen, deduplicated policy, or { ok: false, code, field, index? }.
 // Unknown keys are refused, so a misspelt block list never silently means "no block list".
 export function normalizeNavigationPolicy(input) {
   if (input === undefined || input === null) return Object.freeze({ ok: true, policy: DEFAULT_NAVIGATION_POLICY })
-  if (!record(input)) return invalid('policy')
+  if (!plainPolicyRecord(input)) return invalid('policy')
   for (const key of Object.keys(input)) {
     if (!['scope', 'allow', 'block', 'allowDowngrade'].includes(key)) return invalid('unknown')
   }
-  const scope = input.scope ?? 'same-site'
+  const scope = Object.hasOwn(input, 'scope') && input.scope !== undefined ? input.scope : 'same-site'
   if (!NAVIGATION_SCOPES.includes(scope)) return invalid('scope')
-  if (input.allowDowngrade !== undefined && typeof input.allowDowngrade !== 'boolean') return invalid('allowDowngrade')
+  const allowDowngradeVal = Object.hasOwn(input, 'allowDowngrade') ? input.allowDowngrade : undefined
+  if (allowDowngradeVal !== undefined && typeof allowDowngradeVal !== 'boolean') return invalid('allowDowngrade')
   const lists = {}
   for (const kind of ['allow', 'block']) {
-    const raw = input[kind] ?? []
+    const raw = Object.hasOwn(input, kind) && input[kind] !== undefined ? input[kind] : []
     if (!Array.isArray(raw) || raw.length > NAVIGATION_POLICY_LIMITS.rules) return invalid(kind)
     const rules = []
     for (let index = 0; index < raw.length; index++) {
@@ -189,7 +196,7 @@ export function normalizeNavigationPolicy(input) {
     lists[kind] = Object.freeze(rules)
   }
   return Object.freeze({ ok: true, policy: Object.freeze({
-    scope, allow: lists.allow, block: lists.block, allowDowngrade: input.allowDowngrade === true,
+    scope, allow: lists.allow, block: lists.block, allowDowngrade: allowDowngradeVal === true,
   }) })
 }
 

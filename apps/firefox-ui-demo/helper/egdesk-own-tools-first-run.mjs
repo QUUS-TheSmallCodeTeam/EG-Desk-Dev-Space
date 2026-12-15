@@ -36,17 +36,20 @@ export function firstRunChecks({ env = process.env, home = os.homedir(), platfor
   const isFile = target => Boolean(statOf(target)?.isFile?.())
   const empty = target => { try { return fsImpl.readdirSync(target).length === 0 } catch { return null } }
   const executable = target => { try { fsImpl.accessSync(target, fs.constants.X_OK); return true } catch { return false } }
+  const normalizeFsPath = p => (platform === 'darwin' ? p.normalize('NFC') : p)
+  const isStrictSubpath = rel => Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
   const underDirLexical = (root, target) => {
     if (typeof root !== 'string' || typeof target !== 'string' || !path.isAbsolute(target) || target.includes('\0')) return false
-    const rel = path.relative(path.resolve(root), path.resolve(target))
-    return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel)
+    const rel = path.relative(normalizeFsPath(path.resolve(root)), normalizeFsPath(path.resolve(target)))
+    return isStrictSubpath(rel)
   }
   const underDirReal = (root, target) => {
     if (!underDirLexical(root, target)) return false
-    if (typeof fsImpl.realpathSync !== 'function') return true
+    const realpathFn = typeof fsImpl.realpathSync?.native === 'function' ? fsImpl.realpathSync.native : fsImpl.realpathSync
+    if (typeof realpathFn !== 'function') return true
     try {
-      const rel = path.relative(fsImpl.realpathSync(root), fsImpl.realpathSync(target))
-      return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel)
+      const rel = path.relative(normalizeFsPath(realpathFn(root)), normalizeFsPath(realpathFn(target)))
+      return isStrictSubpath(rel)
     } catch { return false }
   }
   const bin = typeof safeEnv.EGDESK_CODEX_BIN === 'string' && safeEnv.EGDESK_CODEX_BIN ? safeEnv.EGDESK_CODEX_BIN : null

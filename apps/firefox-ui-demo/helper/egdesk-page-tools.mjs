@@ -51,6 +51,18 @@ const short = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().sl
 const sha = text => createHash('sha256').update(String(text)).digest('hex').slice(0, 16)
 const hostOf = url => { try { return new URL(url).host.toLowerCase() } catch { return null } }
 const pathOf = url => { try { return new URL(url).pathname } catch { return null } }
+const parseSafePageWebUrl = (raw, maxChars = PAGE_LIMITS.urlChars) => {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > maxChars || /[\u0000-\u0020\u007f]/.test(trimmed)) return null
+  let parsed
+  try { parsed = new URL(trimmed) } catch { return null }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  const host = parsed.hostname
+  if (!host || (!host.startsWith('[') && host.replace(/\.$/, '').split('.').some(label => !label))) return null
+  return parsed
+}
 const CREDENTIAL_ROLES = new Set(['password', 'passwordbox'])
 const CREDENTIAL_LABEL = /(비밀번호|패스워드|password|passcode|카드\s*번호|card\s*number|cvv|cvc|주민\s*등록|주민번호|보안\s*코드|인증\s*번호|otp|pin\b)/i
 
@@ -84,6 +96,14 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
     return out
   }
   const cardsOf = run => (Array.isArray(run?.browserBinding?.cards) ? run.browserBinding.cards : [])
+  const checkStillInteractive = (run, cardId) => {
+    if (!on()) { last.delete(`${run?.runId ?? run?.answerId}/${cardId}`); return refused('PAGE_TOOLS_OFF') }
+    if (!cardsOf(run).some(card => card.cardId === cardId && card.permission === 'interact')) {
+      last.delete(`${run?.runId ?? run?.answerId}/${cardId}`)
+      return respond(true, { status: 'refused', code: 'PAGE_NO_INTERACT_GRANT' })
+    }
+    return null
+  }
   const pickCard = (run, args, { interact = false } = {}) => {
     const cards = cardsOf(run).filter(card => !interact || card.permission === 'interact')
     if (!cards.length) return { error: cardsOf(run).length ? 'PAGE_NO_INTERACT_GRANT' : 'PAGE_NO_CARD', hint: grantHint(cardsOf(run).length ? 'PAGE_NO_INTERACT_GRANT' : 'PAGE_NO_CARD') }
@@ -212,6 +232,8 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
       const scope = post && scopeOf ? scopeOf(run, event, cardId) : null
       if (post && scope?.client) {
         const allowed = await authorizePostSubmit(authority, label, scope, undefined)
+        const demotedPost = checkStillInteractive(run, cardId)
+        if (demotedPost) return demotedPost
         if (allowed === null) return respond(true, { status: 'not_done', code: 'PAGE_REF_UNKNOWN', cardId, label, written: false, next: 'read_again' })
         if (allowed) {
           const to = post.item.postUrl
@@ -274,6 +296,8 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
       if (obs.uncertain) return respond(true, { status: 'not_done', code: 'BROWSER_OUTCOME_UNKNOWN', cardId, label, written: false })
       const site = hostOf(element.href)
       const asked = await call(run, event, 'egdesk_browser_request_site', { cardId, site }, 'site')
+      const demotedSite = checkStillInteractive(run, cardId)
+      if (demotedSite) return demotedSite
       if (!asked.ok || asked.data?.status !== 'site-allowed') return respond(true, { status: 'not_done', code: 'BROWSER_NAVIGATE_OUT_OF_SCOPE', site: typeof asked.data?.status === 'string' ? asked.data.status : 'site-refused', ...(typeof asked.data?.pendingBy === 'string' ? { pendingBy: asked.data.pendingBy } : {}), ...(Number.isSafeInteger(asked.data?.waitedMs) ? { waitedMs: asked.data.waitedMs } : {}), cardId, label, written: false })
       // What changed since the engine read the page is the POLICY only; the link is found again on a new observation by what it is (the same address and the same words), not by its ref (refs may be renumbered when
       // the page re-renders). Another address or other words: refused as before. A new call id each time (a call id repeated with the same arguments returns the earlier observation).
@@ -293,9 +317,12 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
     }
     const expectText = short(args.expectText, 200)
     const link = String(element.tag).toLowerCase() === 'a' && typeof element.href === 'string' && element.href
+    if (link && !parseSafePageWebUrl(element.href, L.urlChars)) return respond(true, { status: 'refused', code: 'PAGE_URL_INVALID' })
     if (!link && !expectText) return respond(true, { status: 'needs_expect_text', cardId, label, written: false })
     const reason = verdict.why === 'unproven' || verdict.why === undefined ? 'page_press_unproven' : `page_${verdict.why}`
     const decision = await ask(run, { command: `press "${label}" on ${hostOf(snapshot.url)}`, reason, identity: `page:press:${hostOf(snapshot.url)}:${sha(`${args.ref}|${label}`)}` }) // u8 (D24): the person approves pressing THIS control on THIS site; the words the engine expects to see afterwards (expectText) are not part of what was approved, so the engine's retry may word them differently
+    const demotedAsk = checkStillInteractive(run, cardId)
+    if (demotedAsk) return demotedAsk
     if (decision.unavailable) return respond(false, { error: { code: 'PAGE_APPROVAL_UNAVAILABLE' } })
     if (decision.gate) return respond(true, { ...decision.gate, kind: 'press', cardId, label, written: false })
     const tool = link ? 'egdesk_browser_navigate' : 'egdesk_browser_click'
@@ -324,9 +351,8 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
 
   async function open(run, event, args) {
     const url = typeof args.url === 'string' ? args.url.trim() : ''
-    let parsed = null
-    try { parsed = new URL(url) } catch { /* invalid */ }
-    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || url.length > L.urlChars) return respond(true, { status: 'refused', code: 'PAGE_URL_INVALID' })
+    const parsed = parseSafePageWebUrl(url, L.urlChars)
+    if (!parsed) return respond(true, { status: 'refused', code: 'PAGE_URL_INVALID' })
     if (opaque(url)) return respond(true, { status: 'refused', code: 'BROWSER_CARD_OPAQUE' })
     const picked = pickCard(run, args, { interact: true })
     if (picked.error) return respond(true, { status: 'refused', code: picked.error, ...(picked.cardIds ? { cardIds: picked.cardIds } : {}), ...(picked.hint ? { grant: picked.hint } : {}) })
