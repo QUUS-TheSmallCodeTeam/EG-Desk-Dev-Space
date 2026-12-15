@@ -150,10 +150,12 @@ export function rovingTabIndexes(options = {}) {
   return Array.from({ length: Math.max(0, options.count || 0) }, (_, i) => (i === stop ? 0 : -1));
 }
 
+const ROVING_STEP = Object.freeze({ ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 });
+
 // Next index for an arrow key inside a one-row group (wraps at both ends).
 // Left/Up go back, Right/Down go on, Home/End jump. null for other keys.
 export function rovingNextIndex(key, { count = 0, current = -1, isSkipped = () => false, loop = true } = {}) {
-  const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[key];
+  const step = typeof key === 'string' && Object.hasOwn(ROVING_STEP, key) ? ROVING_STEP[key] : 0;
   if (!count) return null;
   if (key === 'Home' || key === 'End') {
     const forward = key === 'Home';
@@ -229,7 +231,7 @@ const ARROWS = Object.freeze({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: 
 // ⌘/Ctrl combinations belong to undo/redo and app shortcuts, never here.
 export function windowHeaderKeyAction({ key, shiftKey = false, altKey = false, metaKey = false, ctrlKey = false, isComposing = false, keyCode = 0 } = {}) {
   if (isComposing || keyCode === 229 || metaKey || ctrlKey) return null;
-  const arrow = ARROWS[key];
+  const arrow = typeof key === 'string' && Object.hasOwn(ARROWS, key) ? ARROWS[key] : null;
   if (arrow) return { type: 'move', dx: arrow[0], dy: arrow[1], shift: !!shiftKey, free: !!altKey };
   if ((key === ' ' || key === 'Spacebar') && shiftKey && !altKey) return { type: 'select-toggle' };
   return null;
@@ -251,9 +253,11 @@ function stepAxis(value, dir, { cells, grid, snap }) {
 // snap: the Canvas [맞춤] toggle (off = plain steps, no grid alignment).
 export function windowKeyMove(rect, action, { grid = WINDOW_KEY_GRID_PX, snap = true } = {}) {
   if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y) || action?.type !== 'move') return null;
+  if (!Number.isFinite(action.dx) || !Number.isFinite(action.dy)) return null;
   if (action.free) {
     return { x: rect.x + action.dx * WINDOW_KEY_FREE_PX, y: rect.y + action.dy * WINDOW_KEY_FREE_PX };
   }
+  if (!Number.isFinite(grid) || grid <= 0) return null;
   const options = { cells: action.shift ? WINDOW_KEY_LARGE_CELLS : 1, grid, snap: snap !== false };
   return { x: stepAxis(rect.x, action.dx, options), y: stepAxis(rect.y, action.dy, options) };
 }

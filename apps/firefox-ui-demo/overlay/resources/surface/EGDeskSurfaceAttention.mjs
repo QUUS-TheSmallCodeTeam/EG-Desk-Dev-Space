@@ -25,14 +25,15 @@ export function emptyAttention() {
 // event: a chat.event v2 ({ event, runId, details }); context: { chatVisible }.
 // Returns the reason string or null.
 export function attentionReason(event, context = {}) {
+  const ctx = context && typeof context === 'object' ? context : {};
   const name = event?.event;
   if (name === 'approval.required') return 'approval';
   if (name === 'userInput.required') return 'input';
   if (name === 'run.completed') {
     const status = event.details?.status || 'completed';
     if (status === 'blocked') return 'blocked';
-    if (context.chatVisible) return null;
-    if (status === 'completed') return context.onsitePresence === true ? null : 'finished'; // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+    if (ctx.chatVisible) return null;
+    if (status === 'completed') return ctx.onsitePresence === true ? null : 'finished'; // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     if (status === 'failed') return 'failed';
   }
   return null;
@@ -47,7 +48,8 @@ export function noteChatEvent(model, event, context = {}) {
   const current = model?.items || [];
   const runId = runKey(event);
   if (!runId) return model || emptyAttention();
-  const reason = attentionReason(event, context);
+  const ctx = context && typeof context === 'object' ? context : {};
+  const reason = attentionReason(event, ctx);
   if (!reason) {
     // The person answered here; that run no longer waits.
     const isResolved = ['approval.resolved', 'userInput.resolved'].includes(event.event);
@@ -59,7 +61,7 @@ export function noteChatEvent(model, event, context = {}) {
     }
     return model || emptyAttention();
   }
-  const agentName = typeof context.agentName === 'string' && context.agentName.trim() ? context.agentName.trim() : 'Agent';
+  const agentName = typeof ctx.agentName === 'string' && ctx.agentName.trim() ? ctx.agentName.trim() : 'Agent';
   const item = Object.freeze({ runId, reason, agentName });
   const rest = current.filter(entry => entry.runId !== runId);
   return Object.freeze({ items: Object.freeze([...rest, item]) });
@@ -75,7 +77,7 @@ export function attentionNotice(model) {
   if (!items.length) return null;
   const latest = items[items.length - 1];
   const count = items.length;
-  const line = LINES[latest.reason] || LINES.finished;
+  const line = typeof latest?.reason === 'string' && Object.hasOwn(LINES, latest.reason) ? LINES[latest.reason] : LINES.finished;
   const more = count > 1 ? ` 외 ${count - 1}건` : '';
   return Object.freeze({
     runId: latest.runId, reason: latest.reason, agentName: latest.agentName, line, count,
@@ -101,7 +103,8 @@ export function attentionAgentName({ run = null, members = null, roomProfile = n
 // 52px when the bar is not there to measure.
 export function attentionNoticeTop(topBarRect, gap = 8) {
   const bottom = Number(topBarRect?.bottom);
-  return Number.isFinite(bottom) && bottom > 0 ? Math.round(bottom + gap) : 52;
+  const effectiveGap = Number.isFinite(gap) ? gap : 8;
+  return Number.isFinite(bottom) && bottom > 0 ? Math.round(bottom + effectiveGap) : 52;
 }
 
 // EGDESK_AGENT_ONSITE_PRESENCE-BEGIN

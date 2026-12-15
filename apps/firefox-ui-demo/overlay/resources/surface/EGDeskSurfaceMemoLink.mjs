@@ -64,7 +64,8 @@ export function memoRelinkCandidates(memo, cards = [], { memoRect = null, limit 
         current: memo?.anchor?.kind === 'card' && memo.anchor.cardId === card.id };
     })
     .sort((a, b) => a.distance - b.distance || a.label.localeCompare(b.label, 'ko') || a.index - b.index);
-  return rows.slice(0, Math.max(0, limit)).map(({ id, label, current }) => ({ id, label: current ? `${label} (지금 연결됨)` : label, current }));
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 30;
+  return rows.slice(0, max).map(({ id, label, current }) => ({ id, label: current ? `${label} (지금 연결됨)` : label, current }));
 }
 
 // Rows for questions whose answer failed: the Agent's name and [다시 묻기]

@@ -22,7 +22,7 @@ const CHECKSUMS = Object.freeze({
 export function nodeDistribution({ platform = process.platform, arch = process.arch } = {}) {
   const name = nodeDistributionName({ platform, arch });
   const filename = name + (platform === 'win32' ? '.zip' : '.tar.gz');
-  const sha256 = CHECKSUMS[filename];
+  const sha256 = Object.hasOwn(CHECKSUMS, filename) ? CHECKSUMS[filename] : null;
   if (!sha256) throw new Error(`No verified Node checksum for ${filename}`);
   return { name, filename, sha256, url: `https://nodejs.org/dist/v${PINNED_NODE_VERSION}/${filename}` };
 }
@@ -83,8 +83,9 @@ export async function installPinnedNode({ appRoot = EGDESK_APP_ROOT, platform = 
   }
   let stage;
   try {
-    if (fs.existsSync(destination)) {
-      const existing = fs.lstatSync(destination);
+    let existing = null;
+    try { existing = fs.lstatSync(destination); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (existing) {
       if (!existing.isDirectory() || existing.isSymbolicLink()) throw new Error(`Unsafe existing runtime directory: ${destination}`);
       return { status: 'already-present', executable, runtime: verifyPinnedNode(executable), archiveSha256: null };
     }
@@ -109,8 +110,11 @@ export async function installPinnedNode({ appRoot = EGDESK_APP_ROOT, platform = 
     catch (error) { throw new Error(`Runtime copy failed; inspect the incomplete directory ${destination}: ${error.message}`); }
     return { status: 'installed', executable, runtime, archiveSha256: actualSha256 };
   } finally {
-    if (stage) fs.rmSync(stage, { recursive: true, force: true });
-    fs.rmdirSync(lock);
+    try {
+      if (stage) fs.rmSync(stage, { recursive: true, force: true });
+    } finally {
+      try { fs.rmdirSync(lock); } catch {}
+    }
   }
 }
 
