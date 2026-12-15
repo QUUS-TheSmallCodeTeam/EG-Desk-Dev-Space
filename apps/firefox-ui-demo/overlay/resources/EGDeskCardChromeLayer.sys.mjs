@@ -1981,7 +1981,7 @@ export function createCardChromeLayerController({
       };
     }
     const prevCancel = card._egdCancelDrag;
-    if (!card._egdLayerChromeOrigCancel) {
+    if (!('_egdLayerChromeOrigCancel' in card)) {
       card._egdLayerChromeOrigCancel = typeof prevCancel === 'function' ? prevCancel : null;
       card._egdCancelDrag = () => {
         if (activeDrag && activeDrag.card === card) {
@@ -1989,7 +1989,11 @@ export function createCardChromeLayerController({
           // Lane ESCIME: 취소된 드래그는 놓기 때 endActivePointerOp 가 표식을 지우지 못하므로 여기서 지운다(읽는 곳 없는 내부 표식).
           delete card._egdLayerChromeDragActive;
         }
-        if (activeResize && activeResize.card === card) activeResize = null;
+        if (activeResize && activeResize.card === card) {
+          activeResize = null;
+          delete card._egdLayerChromeResizeActive; // 임시 이름 (Lane MEMODRAG)
+        }
+        try { card._egdOnChromeDragCancel?.(); } catch {} // 임시 이름 (Lane MEMODRAG)
         try { card._egdLayerChromeOrigCancel?.(); } catch {}
       };
     }

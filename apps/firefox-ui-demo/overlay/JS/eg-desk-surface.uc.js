@@ -46380,6 +46380,7 @@
     const cancelWindowDrag = () => {
       drag = null;
       resize = null;
+      try { root._egdOnChromeDragCancel?.(); } catch {} // 임시 이름 (Lane MEMODRAG)
     };
     root._egdCancelDrag = cancelWindowDrag;
     const beginWindowDrag = (ev) => {
@@ -47752,6 +47753,10 @@
 
     // Dropping the memo elsewhere re-pins it to what is under its corner.
     let dragFrom = null;
+    const cancelMemoDrag = () => { // 임시 이름 (Lane MEMODRAG)
+      dragFrom = null;
+      delete root._memoDragging;
+    };
     // While the header is held the memo is the user's to place: a change
     // elsewhere on the Canvas must not put it back on its anchor mid-drag.
     const onHeaderDown = (ev) => {
@@ -47767,9 +47772,11 @@
     };
     root._egdOnChromeDragStart = () => { dragFrom = { left: root.offsetLeft, top: root.offsetTop }; root._memoDragging = true; };
     root._egdOnChromeDragEnd = onDrop;
+    root._egdOnChromeDragCancel = cancelMemoDrag; // 임시 이름 (Lane MEMODRAG)
     shell.slots.header.addEventListener('mousedown', onHeaderDown);
     window.addEventListener('mouseup', onDrop);
     shell.registerCleanup(() => {
+      cancelMemoDrag();
       shell.slots.header.removeEventListener('mousedown', onHeaderDown);
       window.removeEventListener('mouseup', onDrop);
       root._flushMemoDraft?.();
