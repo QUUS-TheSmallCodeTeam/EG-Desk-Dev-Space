@@ -144,18 +144,26 @@ export function computeRectFramingCamera(rect, viewport, {
   const r = normalizeRect(rect);
   if (!r) return null;
   const vp = normalizePreziViewport(viewport);
+  const safeMinZoom = isFiniteNum(minZoom) && minZoom > 0 ? minZoom : PREZI_DEFAULT_MIN_ZOOM;
+  const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom >= safeMinZoom ? maxZoom : Math.max(safeMinZoom, 1.25);
   const pad = Math.max(0, isFiniteNum(paddingPx) ? paddingPx : 48);
   const availW = Math.max(80, vp.width - pad * 2);
   const availH = Math.max(80, vp.height - pad * 2);
   const fitZoom = Math.min(availW / r.width, availH / r.height);
+  if (!isFiniteNum(fitZoom) || fitZoom <= 0) return null;
   const targetZoom = isFiniteNum(preferredZoom) && preferredZoom > 0
-    ? clamp(Math.min(preferredZoom, fitZoom), minZoom, maxZoom)
-    : clamp(fitZoom, minZoom, maxZoom);
+    ? clamp(Math.min(preferredZoom, fitZoom), safeMinZoom, safeMaxZoom)
+    : clamp(fitZoom, safeMinZoom, safeMaxZoom);
   const center = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  if (!isFiniteNum(center.x) || !isFiniteNum(center.y)) return null;
   const cam = worldCenterToCamera(center, targetZoom, vp);
+  const panX = round2(cam.pan.x);
+  const panY = round2(cam.pan.y);
+  const zoom = round3(cam.zoom);
+  if (!isFiniteNum(panX) || !isFiniteNum(panY) || !isFiniteNum(zoom) || zoom <= 0) return null;
   return {
-    pan: { x: round2(cam.pan.x), y: round2(cam.pan.y) },
-    zoom: round3(cam.zoom),
+    pan: { x: panX, y: panY },
+    zoom,
   };
 }
 
@@ -427,17 +435,22 @@ export function createPreziArcPlayer({
       if (!running || activeArc !== arc) return;
       const hasRafTs = isFiniteNum(timestamp);
       const ts = hasRafTs ? timestamp : clock();
-      if (startTime === null) {
-        if (hasRafTs) {
-          startTime = (isFiniteNum(initClock) && ts >= initClock && (ts - initClock) <= maxSameClockDrift)
-            ? initClock
-            : ts;
-        } else {
-          startTime = isFiniteNum(initClock) ? initClock : ts;
+      let t = 1;
+      if (isFiniteNum(ts)) {
+        if (startTime === null) {
+          if (hasRafTs) {
+            startTime = (isFiniteNum(initClock) && ts >= initClock && (ts - initClock) <= maxSameClockDrift)
+              ? initClock
+              : ts;
+          } else {
+            startTime = isFiniteNum(initClock) ? initClock : ts;
+          }
         }
+        const elapsed = isFiniteNum(startTime) ? Math.max(0, ts - startTime) : arc.durationMs;
+        t = isFiniteNum(elapsed) && isFiniteNum(arc.durationMs) && arc.durationMs > 0
+          ? clamp(elapsed / arc.durationMs, 0, 1)
+          : 1;
       }
-      const elapsed = Math.max(0, ts - startTime);
-      const t = clamp(elapsed / arc.durationMs, 0, 1);
       const sample = samplePreziArc(arc, t);
       if (sample && typeof setCamera === 'function') {
         setCamera({ pan: sample.pan, zoom: sample.zoom }, { immediate: t >= 1, phase: sample.phase, t });
@@ -579,11 +592,14 @@ export function planHierarchyTransition({
   paddingPx = 56,
 } = {}) {
   const targetNode = Array.isArray(toPath) && toPath.length ? toPath[toPath.length - 1] : null;
+  const targetBand = targetNode && Object.hasOwn(PREZI_LEVEL_ZOOM_BANDS, targetNode.level)
+    ? PREZI_LEVEL_ZOOM_BANDS[targetNode.level]
+    : null;
   const resolvedToCamera = normalizePreziCamera(toCamera)
     || (targetNode?.rect ? computeRectFramingCamera(targetNode.rect, viewport, {
       paddingPx,
-      maxZoom: PREZI_LEVEL_ZOOM_BANDS[targetNode.level]?.max || 1.25,
-      preferredZoom: PREZI_LEVEL_ZOOM_BANDS[targetNode.level]?.ideal || 1.0,
+      maxZoom: targetBand?.max || 1.25,
+      preferredZoom: targetBand?.ideal || 1.0,
     }) : null);
   if (!resolvedToCamera) return null;
 
@@ -592,7 +608,8 @@ export function planHierarchyTransition({
   const crossesSiblings = Boolean(fromTail && targetNode && fromTail.id !== targetNode.id);
   let apexZoomOverride = null;
   if (crossesSiblings && lca && lca.id !== targetNode.id && lca.id !== fromTail.id) {
-    apexZoomOverride = PREZI_LEVEL_ZOOM_BANDS[lca.level]?.ideal || null;
+    const lcaBand = Object.hasOwn(PREZI_LEVEL_ZOOM_BANDS, lca.level) ? PREZI_LEVEL_ZOOM_BANDS[lca.level] : null;
+    apexZoomOverride = lcaBand?.ideal || null;
   }
 
   const arc = planPreziCameraArc({

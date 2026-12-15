@@ -121,6 +121,7 @@ const defaultIsAlive = pid => {
  */
 export function createDeviceLock({ lockPath, now = Date.now, pid = process.pid, isAlive = defaultIsAlive, staleMs = 30_000, nonce = randomBytes(12).toString('hex') } = {}) {
   if (typeof lockPath !== 'string' || !lockPath || lockPath.includes('\0')) throw new TypeError('createDeviceLock needs a lockPath')
+  if (!Number.isFinite(staleMs) || staleMs <= 0) throw new TypeError('createDeviceLock needs a positive finite staleMs')
   let lastBeat = 0
   function writeTemp() {
     const temporary = `${lockPath}.${pid}-${randomBytes(6).toString('hex')}.tmp`
@@ -265,7 +266,7 @@ export function createHostLease({
   const holdMs = holdSeconds * 1000
   const device = lock || (lockPath ? createDeviceLock({ lockPath }) : null)
   let state = 'ready', epoch = 0
-  let holdUntil = 0, lastHuman = 0, held = false, yielded = false
+  let holdUntil = 0, lastHuman = null, held = false, yielded = false
   let moveDistance = 0, lastMoveAt = -Infinity
   let deviceHeld = false
   let leaseSeq = 0, commandSeq = 0
@@ -276,18 +277,19 @@ export function createHostLease({
   const marks = new Map() // dispatch mark → { uses, until }
   const lanes = new Map() // lane ('' for no target) → { queue, running }
   const openTokens = new Set()
+  const issuedTokens = new WeakSet()
 
   const emit = event => { try { onEvent(event) } catch {} }
   const alive = () => { try { return guardAlive() === true } catch { return false } }
   const active = () => { let count = 0; for (const token of openTokens) if (token.epoch === epoch) count += 1; return count }
-  const recentHuman = t => lastHuman > 0 && t - lastHuman < idleMs
+  const recentHuman = t => lastHuman !== null && Number.isFinite(t) && t - lastHuman < idleMs
 
   function snapshot(t = now()) {
     const calls = active()
     return {
       state,
       epoch,
-      waitMs: state === 'user' && !yielded && lastHuman > 0 ? Math.max(0, Math.ceil(lastHuman + idleMs - t)) : 0,
+      waitMs: state === 'user' && !yielded && lastHuman !== null && Number.isFinite(t) ? Math.max(0, Math.ceil(lastHuman + idleMs - t)) : 0,
       yielded,
       held,
       reasons: HOST_UNAVAILABLE_REASONS.filter(reason => reasons.has(reason)),
@@ -308,7 +310,10 @@ export function createHostLease({
   function setState(next, cause) {
     if (next === state) return false
     if (cause) tombstones.set(epoch, { code: cause, until: now() + tombstoneMs })
-    if (state === 'ai') releaseDevice()
+    if (state === 'ai') {
+      releaseDevice()
+      openTokens.clear()
+    }
     state = next
     epoch += 1
     moveDistance = 0
@@ -344,6 +349,10 @@ export function createHostLease({
     const control = requiresHostControl(name, { policy, args })
     const lane = hostLaneKey(target)
     const t = now()
+    const hasDeadline = deadlineMs !== null && deadlineMs !== undefined
+    const deadlineAt = hasDeadline
+      ? (Number.isFinite(t) && Number.isFinite(deadlineMs) && deadlineMs > 0 ? t + deadlineMs : -Infinity)
+      : null
     const token = {
       leaseId: `lease-${++leaseSeq}`,
       commandId: typeof commandId === 'string' ? commandId : null,
@@ -351,16 +360,21 @@ export function createHostLease({
       lane,
       epoch: null,
       laneEpoch: null,
-      deadlineAt: Number.isFinite(deadlineMs) && deadlineMs > 0 ? t + deadlineMs : null,
+      deadlineAt: Number.isFinite(deadlineAt) ? deadlineAt : null,
       steps: 0,
       ended: false,
     }
-    if (!control) return token
+    if (!control) {
+      issuedTokens.add(token)
+      return token
+    }
     let changed = tick()
     const block = code => {
       if (changed) emitState()
       throw new HostLeaseBlocked(code, snapshot())
     }
+    if (!Number.isFinite(t)) block(CODES.CONTROL_UNAVAILABLE)
+    if (hasDeadline && (!Number.isFinite(deadlineAt) || t >= deadlineAt)) block(CODES.EXPIRED)
     if (state === 'unavailable') block(reasons.has('stopped') ? CODES.STOPPED : CODES.CONTROL_UNAVAILABLE)
     if (held) block(CODES.INPUT_HELD)
     if (state === 'user') block(yielded ? CODES.USER_INTERVENTION : CODES.USER_CONTROL)
@@ -375,6 +389,7 @@ export function createHostLease({
     token.epoch = epoch
     token.laneEpoch = lane ? laneEpochs.get(lane) || 0 : 0
     openTokens.add(token)
+    issuedTokens.add(token)
     if (changed) emitState()
     return token
   }
@@ -386,17 +401,20 @@ export function createHostLease({
 
   function checkpoint(token, { events = 1 } = {}) {
     if (!token || typeof token !== 'object') throw new TypeError('checkpoint needs a token from begin()')
+    if (!issuedTokens.has(token)) throw new HostLeaseBlocked(CODES.LEASE_REVOKED, snapshot())
     if (!token.control) return null
     const t = now()
     let changed = false
     if (!alive()) {
       reasons.add('guard')
       changed = setState('unavailable', CODES.CONTROL_UNAVAILABLE)
+      flushQueues(CODES.CONTROL_UNAVAILABLE)
     }
     const fail = code => {
       if (changed) emitState()
       throw new HostLeaseBlocked(code, snapshot(t))
     }
+    if (!Number.isFinite(t)) fail(CODES.CONTROL_UNAVAILABLE)
     if (token.ended) fail(CODES.LEASE_REVOKED)
     if (token.epoch !== epoch || state !== 'ai') fail(causeOf(token.epoch, t))
     if (token.lane && (stoppedLanes.has(token.lane) || (laneEpochs.get(token.lane) || 0) !== token.laneEpoch)) fail(CODES.STOPPED)
@@ -433,6 +451,7 @@ export function createHostLease({
         count += 1
         item.settle(notDispatched(item, code))
       }
+      if (!entry.running && !entry.queue.length) lanes.delete(key)
     }
     return count
   }
@@ -496,7 +515,7 @@ export function createHostLease({
     }
     if (held) return { ok: false, code: CODES.INPUT_HELD, status: snapshot() }
     yielded = false
-    lastHuman = 0
+    lastHuman = null
     moveDistance = 0
     stoppedLanes.clear()
     reasons.delete('stopped')
@@ -556,7 +575,9 @@ export function createHostLease({
   function setInputMonitor(ok) {
     if (ok === true) reasons.delete('monitor')
     else reasons.add('monitor')
-    if (tick()) emitState()
+    const changed = tick()
+    if (ok !== true) flushQueues(CODES.CONTROL_UNAVAILABLE)
+    if (changed) emitState()
     return snapshot()
   }
 
@@ -571,7 +592,10 @@ export function createHostLease({
   async function execute(item) {
     let token
     try {
-      token = begin(item.name, { target: item.target, args: item.args, deadlineMs: item.deadlineMs, commandId: item.commandId })
+      const remainingDeadlineMs = item.deadlineAt === null
+        ? null
+        : (Number.isFinite(item.deadlineAt) ? item.deadlineAt - now() : -1)
+      token = begin(item.name, { target: item.target, args: item.args, deadlineMs: remainingDeadlineMs, commandId: item.commandId })
     } catch (error) {
       return notDispatched(item, error instanceof HostLeaseBlocked ? error.code : CODES.CONTROL_UNAVAILABLE)
     }
@@ -637,11 +661,17 @@ export function createHostLease({
   function run(name, { target = null, args = null, deadlineMs = null, commandId = null } = {}, task) {
     if (typeof task !== 'function') throw new TypeError('run needs a task function')
     const seq = ++commandSeq
+    const hasDeadline = deadlineMs !== null && deadlineMs !== undefined
+    const enqueuedAt = now()
+    const deadlineAt = hasDeadline
+      ? (Number.isFinite(enqueuedAt) && Number.isFinite(deadlineMs) && deadlineMs > 0 ? enqueuedAt + deadlineMs : -Infinity)
+      : null
     const item = {
       name,
       target,
       args,
       deadlineMs,
+      deadlineAt,
       commandId: typeof commandId === 'string' && /^[\w.:-]{1,128}$/.test(commandId) ? commandId : `cmd-${seq}`,
       seq,
       lane: hostLaneKey(target),

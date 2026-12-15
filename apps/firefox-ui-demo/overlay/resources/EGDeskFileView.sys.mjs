@@ -560,6 +560,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   let projectRevision = 0
   let checkReceipt = null
   let changeReview = null
+  let changeReviewToken = 0
   let activeFileId = null
   let draft = null
   let readReceipt = null
@@ -947,6 +948,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       if (!present(generation) || !scopeCurrent(scope)) return false
     }
     treeGeneration++
+    changeReviewToken++
     hideDiskCheckConfirmation()
     markCheckStale()
     scriptPanel.hidden = true
@@ -1688,8 +1690,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       return false
     }
     const scripts = Array.isArray(project.scripts) ? project.scripts.filter(script => script && typeof script.name === 'string' && typeof script.command === 'string').map(script => ({ ...script })) : []
-    await openRoot({ rootId: project.rootId, directoryId: project.directoryId, name: project.title || project.name, displayPath: project.displayPath, saveAsAvailable: project.saveAsAvailable }, { preserveDraft, project: { projectId: project.projectId, rootId: project.rootId, title: project.title || project.name, scripts } })
-    return true
+    return await openRoot({ rootId: project.rootId, directoryId: project.directoryId, name: project.title || project.name, displayPath: project.displayPath, saveAsAvailable: project.saveAsAvailable }, { preserveDraft, project: { projectId: project.projectId, rootId: project.rootId, title: project.title || project.name, scripts } })
   }
 
   function setProjectScripts(scripts) {
@@ -1725,16 +1726,30 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   // D-X2 after-apply review of an Agent's changes in the connected folder.
   async function showChangeReview(changes) {
-    if (!activeRoot) { announce('먼저 폴더를 연결하세요.'); return null }
+    if (disposed || !activeRoot) { announce('먼저 폴더를 연결하세요.'); return null }
+    const generation = treeGeneration
+    const rootId = activeRoot.rootId
+    const reviewToken = ++changeReviewToken
+    const current = () => !disposed && generation === treeGeneration && activeRoot?.rootId === rootId && reviewToken === changeReviewToken
     const module = await part('changeReview')
+    if (!current()) return null
     if (!module?.createChangeReview) throw new Error('변경 검토 화면을 불러오지 못했습니다.')
     changeReview?.dispose()
-    changeReview = module.createChangeReview({ document, service, rootId: activeRoot.rootId, changes: Array.isArray(changes) ? changes : [], makeOperationId: operationId, onOpenFile: location => act(() => openAt(location)) })
-    changeReviewPanel.replaceChildren(changeReview.element)
+    const nextReview = module.createChangeReview({ document, service, rootId, changes: Array.isArray(changes) ? changes : [], makeOperationId: operationId, onOpenFile: location => act(() => openAt(location)) })
+    changeReview = nextReview
+    changeReviewPanel.replaceChildren(nextReview.element)
     changeReviewPanel.hidden = false
-    await changeReview.load()
+    await nextReview.load()
+    if (!current() || changeReview !== nextReview) {
+      if (changeReview === nextReview) {
+        changeReview.dispose?.()
+        changeReview = null
+        changeReviewPanel.hidden = true
+      }
+      return null
+    }
     announce('변경 검토')
-    return changeReview
+    return nextReview
   }
 
   async function captureRef() {

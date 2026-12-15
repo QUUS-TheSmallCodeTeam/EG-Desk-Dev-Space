@@ -128,7 +128,7 @@ function resolveReducedMotion(doc, override) {
 export function normalizeAgentFollowStep(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const rawType = String(raw.type || raw.op || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
-  const type = STEP_TYPE_ALIASES[rawType] || null;
+  const type = Object.hasOwn(STEP_TYPE_ALIASES, rawType) ? STEP_TYPE_ALIASES[rawType] : null;
   if (!type) return null;
 
   const cardId = typeof raw.cardId === 'string' && raw.cardId.trim() ? raw.cardId.trim() : null;
@@ -171,13 +171,17 @@ export function computeCardFollowCameraTarget({
 } = {}) {
   const rect = normalizeRect(cardRect);
   if (!rect) return null;
-  const targetPreferred = isFiniteNum(preferredZoom)
+  const safeMinZoom = isFiniteNum(minZoom) && minZoom > 0 ? minZoom : 0.55;
+  const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom >= safeMinZoom ? maxZoom : Math.max(safeMinZoom, 1.15);
+  const targetPreferred = isFiniteNum(preferredZoom) && preferredZoom > 0
     ? preferredZoom
-    : (isFiniteNum(currentCamera?.zoom) ? Math.min(maxZoom, Math.max(minZoom, currentCamera.zoom)) : 0.95);
+    : (isFiniteNum(currentCamera?.zoom) && currentCamera.zoom > 0
+      ? Math.min(safeMaxZoom, Math.max(safeMinZoom, currentCamera.zoom))
+      : Math.min(safeMaxZoom, Math.max(safeMinZoom, 0.95)));
   return computeRectFramingCamera(rect, viewport, {
     paddingPx,
-    minZoom,
-    maxZoom,
+    minZoom: safeMinZoom,
+    maxZoom: safeMaxZoom,
     preferredZoom: targetPreferred,
   });
 }
@@ -311,6 +315,13 @@ export function createAgentCameraFollowController({
   const ensurePill = () => {
     if (pillEl && pillEl.isConnected !== false) return pillEl;
     if (!doc || typeof doc.createElement !== 'function') return null;
+
+    if (pillStopBtn && pillStopHandler && typeof pillStopBtn.removeEventListener === 'function') {
+      pillStopBtn.removeEventListener('click', pillStopHandler);
+    }
+    pillStopHandler = null;
+    pillLabelEl = null;
+    pillStopBtn = null;
 
     const existing = typeof doc.getElementById === 'function'
       ? doc.getElementById(AGENT_FOLLOW_PILL_ID)
@@ -585,10 +596,19 @@ export function createAgentCameraFollowController({
         remember(taskSeq, task, progress);
         if (!card?.isConnected || rawStep.ok === false || ['wait', 'done', 'blocked', 'handoff'].includes(taskOp)
           || (taskOp === 'scroll' && !step.scrollDeltaY && background.get(key)?.step.cardId === step.cardId)) {
+          if (following && activeCardId === step.cardId && (!card || card.isConnected === false)) {
+            arcPlayer.cancel();
+            clearHighlight();
+          }
           return { handled: false, ignored: true, reason: 'no-cue' };
         }
       }
-      if (!step.cardId || (typeof resolveCardElement === 'function' && !card) || card?.isConnected === false) {
+      const deletedActiveCard = Boolean(step.cardId && step.cardId === activeCardId && highlightedCardEl && highlightedCardEl.isConnected === false && !card);
+      if (!step.cardId || (typeof resolveCardElement === 'function' && !card) || card?.isConnected === false || deletedActiveCard) {
+        if (following && activeCardId === step.cardId && (!card || card.isConnected === false)) {
+          arcPlayer.cancel();
+          clearHighlight();
+        }
         return { handled: false, ignored: true, reason: 'invalid-step' };
       }
       if (manual) step.manual = true;
