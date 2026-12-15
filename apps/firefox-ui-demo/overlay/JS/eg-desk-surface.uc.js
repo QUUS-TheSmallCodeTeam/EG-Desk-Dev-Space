@@ -11771,6 +11771,7 @@
     const byId = (id) => allProjections().find((p) => p.boardId === id);
     function dispose(node) {
       if (!node) return;
+      if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === node.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
       if (isCardFullscreen(node)) exitCardFullscreen(node, { restoreRect: false });
       node._cleanup?.();
       unregisterSourceRefCard(node);
@@ -12476,6 +12477,7 @@
           refreshBoardRegion(projection);
           return false;
         }
+        if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === view.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
         if (isCardFullscreen(view)) exitCardFullscreen(view, { restoreRect: false });
         try { if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(view)) sideDockInstance.removeTab(view, { restoreCard: false }); } catch {}
         view._cleanup?.();
@@ -45758,6 +45760,17 @@
       try { state.canvasConnectors?.syncAll?.(); } catch {}
       return;
     }
+    if (fullscreen.split?.cardId) {
+      const splitCard = document.getElementById(fullscreen.split.cardId);
+      if (!splitCard || !splitCard.isConnected) {
+        if (typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
+        else {
+          fullscreen.split = null;
+          document.documentElement?.classList?.remove?.('egd-card-focus-split');
+        }
+        return;
+      }
+    }
     // Focus is a camera pose on the unchanged world Card, never a rectangle
     // pinned to the viewport by inverse zoom. Ordinary camera frames must not
     // undo the user's zoom (including zoom-in while Focus remains active).
@@ -52161,6 +52174,7 @@
       if (target.userContextId !== 0) identity = browserIdentityForContext(target.userContextId, target.label, { register: true });
       if (target.userContextId !== 0 && !identity) throw new Error('unusable');
     } catch { boardNotice('선택한 분리 환경을 확인할 수 없어 바꾸지 않았습니다.'); return null; }
+    if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === card.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: true });
     if (isCardFullscreen(card)) exitCardFullscreen(card, { preserveCamera: true });
     const frame = persistentEntityGeometry(card);
     const projection = Object.values(state.boards?.projections || {}).find(item =>
