@@ -153,6 +153,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_WIDGET_TITLE_EDIT_BUTTON', // Lane N4FIX2 (임시 이름): widget card chrome bar pencil button opening the existing widget title editor via capability widgetTitleEditButton (screen only, default off)
            'EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID', // Lane N3OPT-D (임시 이름): at zoom <= 40%, 6px gap-safe top grip strip on resting cards + 24px compact bar on active/selected/hover via capability lowZoomGripHybrid (screen only, default off)
            'EGDESK_QUICKBAR_HIDE_AT_1X', // Lane QBAR (임시 이름): hides Layer 2 quick-action bar at zoom >= 1x via capability quickbarHideAtZoomOne (screen only, default off)
+           'EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR', // Lane QBARN2 (임시 이름): hides Layer 2 quick-action bar when the active card shows a full/compact chrome bar (P7 reaudit N-2) via capability quickbarHideWhenChromeBar (screen only, default off)
            'EGDESK_CHROME_FOCUS_TAB', // Lane FOCUSTAB (임시 이름): excludes non-focused card chrome Tab stops in focus/2-split views and keeps off-screen desk chrome bars in Tab order with camera reveal via capability chromeFocusTab (screen only, default off)
            'EGDESK_CAMERA_FOCUS_ZOOM', // Lane P2F (임시 이름): Focus View and Maximize frame the card by camera zoom and pan; off returns to the 1x crisp focus stage of before P2 (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
