@@ -16834,15 +16834,16 @@
 
   // Presses on the map are read from its model (minimapTargetsAt), so markers
   // only show where things are and name them on hover.
-  function buildMinimapEntityMarker(item, model) {
+  function buildMinimapEntityMarker(item, model, resolvedTitle = null) {
     const entity = item.entity;
-    const isCard = entity.classList.contains('egd-canvas-card');
+    const isCard = Boolean(entity.classList?.contains?.('egd-canvas-card'));
+    const title = resolvedTitle !== null ? resolvedTitle : minimapEntityTitle(entity);
     return el('span', {
       class: 'egd-minimap-entity'
         + (isCard ? ' egd-minimap-entity-card' : ' egd-minimap-entity-shape')
         + (entity.id === state.activeEntityId ? ' egd-minimap-entity-active' : '')
         + (state.cardFullscreen?.cardId === entity.id ? ' egd-minimap-entity-maximized' : ''),
-      title: minimapEntityTitle(entity) + (state.cardFullscreen?.cardId === entity.id ? ' · 크게 보는 중' : ''),
+      title: title + (state.cardFullscreen?.cardId === entity.id ? ' · 크게 보는 중' : ''),
       data: { entityId: entity.id },
       style: worldRectToMinimapStyle(item.rect, model),
     });
@@ -17012,55 +17013,145 @@
     const map = panel?.querySelector('.egd-minimap-map');
     if (!map) return null;
     const model = minimapWorldModel(map);
+    const entityTitles = model.entities.map(({ entity }) => minimapEntityTitle(entity));
     const worldSignature = JSON.stringify([model.bounds, model.mapWidth, model.mapHeight,
       state.boards.activeProjectionId, state.activeEntityId, state.cardFullscreen?.cardId || null,
-      model.regions, model.entities.map(({ entity, rect }) => [entity.id, rect, entity.style.zIndex,
-        entity.dataset.projectionId, minimapEntityTitle(entity)])]);
+      model.regions, model.entities.map(({ entity, rect }, idx) => [entity.id, rect, entity.style.zIndex,
+        entity.dataset.projectionId, entityTitles[idx]])]);
     const signature = JSON.stringify([worldSignature, model.viewport, state.zoomTarget || state.zoom || 1]);
     map._egdeskMinimapModel = model;
     if (map._egdeskMinimapSignature === signature) return model;
     map._egdeskMinimapSignature = signature;
+    const nextViewportTitle = `현재 화면 · ${Math.round((state.zoomTarget || state.zoom || 1) * 100)}%`;
     // 임시 이름 (Lane EDGEDOTS): 세계 경계·카드·보드 서명이 같고 뷰포트 위치/배율만 바뀌면
     // 마커 전체를 비우고 다시 만들지 않고 뷰포트 상자만 갱신(DOM 노드·속성 동일).
     if (map._egdeskMinimapWorldSignature === worldSignature) {
-      const viewportMarker = map.querySelector?.('.egd-minimap-viewport');
+      const viewportMarker = map._egdeskMinimapViewportNode?.parentNode === map
+        ? map._egdeskMinimapViewportNode
+        : map.querySelector?.('.egd-minimap-viewport');
       if (viewportMarker) {
         const nextStyle = worldRectToMinimapStyle(model.viewport, model, { minSize: 8 });
         if (viewportMarker.style.left !== nextStyle.left) viewportMarker.style.left = nextStyle.left;
         if (viewportMarker.style.top !== nextStyle.top) viewportMarker.style.top = nextStyle.top;
         if (viewportMarker.style.width !== nextStyle.width) viewportMarker.style.width = nextStyle.width;
         if (viewportMarker.style.height !== nextStyle.height) viewportMarker.style.height = nextStyle.height;
-        const nextTitle = `현재 화면 · ${Math.round((state.zoomTarget || state.zoom || 1) * 100)}%`;
-        if (viewportMarker.title !== nextTitle) viewportMarker.title = nextTitle;
+        if (viewportMarker.title !== nextViewportTitle) viewportMarker.title = nextViewportTitle;
         return model;
       }
     }
     map._egdeskMinimapWorldSignature = worldSignature;
-    const active = document.activeElement;
-    const focusedBoardId = map.contains?.(active) && active?.dataset?.testid === 'minimap-board-go'
-      ? active.dataset.projectionId : null;
-    map.textContent = '';
     const boards = SurfaceState.minimapBoardRegions({
       regions: model.regions, model, activeId: state.boards.activeProjectionId,
     });
-    const entityMarkers = model.entities.map((item) => buildMinimapEntityMarker(item, model));
-    const viewportMarker = el('div', {
-      class: 'egd-minimap-viewport',
-      style: worldRectToMinimapStyle(model.viewport, model, { minSize: 8 }),
-      title: `현재 화면 · ${Math.round((state.zoomTarget || state.zoom || 1) * 100)}%`,
-    });
-    for (const board of boards) map.appendChild(buildMinimapBoardRegion(board));
-    for (const marker of entityMarkers) map.appendChild(marker);
-    map.appendChild(viewportMarker);
+    const nextViewportStyle = worldRectToMinimapStyle(model.viewport, model, { minSize: 8 });
+    const prevBoardNodes = map._egdeskMinimapBoardNodes;
+    const prevEntityNodes = map._egdeskMinimapEntityNodes;
+    const prevViewportNode = map._egdeskMinimapViewportNode;
+    const canReuseNodes = Boolean(
+      Array.isArray(prevBoardNodes) && Array.isArray(prevEntityNodes) && prevViewportNode
+      && prevViewportNode.parentNode === map && prevViewportNode.style
+      && prevBoardNodes.length === boards.length
+      && prevEntityNodes.length === model.entities.length
+      && boards.every((board, i) => prevBoardNodes[i]?.id === board.id && prevBoardNodes[i].node?.parentNode === map && prevBoardNodes[i].node?.style)
+      && model.entities.every((item, i) => prevEntityNodes[i]?.id === item.entity.id && prevEntityNodes[i].node?.parentNode === map && prevEntityNodes[i].node?.style),
+    );
+    if (canReuseNodes) {
+      // Reuse existing board/entity/viewport DOM nodes in place when bounds shift during pan/zoom
+      // (avoids destroying & re-appending 60 live nodes on every bounds-expanding frame).
+      for (let i = 0; i < boards.length; i += 1) {
+        const board = boards[i];
+        const rec = prevBoardNodes[i];
+        const bNode = rec.node;
+        const activeStr = String(board.active);
+        if (bNode.dataset.active !== activeStr) bNode.dataset.active = activeStr;
+        const bLeft = board.left + 'px';
+        const bTop = board.top + 'px';
+        const bWidth = board.width + 'px';
+        const bHeight = board.height + 'px';
+        if (bNode.style.left !== bLeft) bNode.style.left = bLeft;
+        if (bNode.style.top !== bTop) bNode.style.top = bTop;
+        if (bNode.style.width !== bWidth) bNode.style.width = bWidth;
+        if (bNode.style.height !== bHeight) bNode.style.height = bHeight;
+        const labelBtn = rec.labelBtn;
+        if (labelBtn) {
+          const label = `${board.title} 보드로 이동`;
+          const compactStr = String(!board.showLabel);
+          const nextText = board.showLabel ? board.title : '';
+          if (labelBtn.title !== label) {
+            labelBtn.title = label;
+            labelBtn.setAttribute('aria-label', label);
+          }
+          if (labelBtn.dataset.compact !== compactStr) labelBtn.dataset.compact = compactStr;
+          if (labelBtn.textContent !== nextText) labelBtn.textContent = nextText;
+        }
+      }
+      const activeEntityId = state.activeEntityId;
+      const fullscreenCardId = state.cardFullscreen?.cardId || null;
+      for (let i = 0; i < model.entities.length; i += 1) {
+        const item = model.entities[i];
+        const entity = item.entity;
+        const mNode = prevEntityNodes[i].node;
+        const isCard = Boolean(entity.classList?.contains?.('egd-canvas-card'));
+        const nextClass = 'egd-minimap-entity'
+          + (isCard ? ' egd-minimap-entity-card' : ' egd-minimap-entity-shape')
+          + (entity.id === activeEntityId ? ' egd-minimap-entity-active' : '')
+          + (fullscreenCardId === entity.id ? ' egd-minimap-entity-maximized' : '');
+        if (mNode.className !== nextClass) mNode.className = nextClass;
+        const nextTitle = entityTitles[i] + (fullscreenCardId === entity.id ? ' · 크게 보는 중' : '');
+        if (mNode.title !== nextTitle) mNode.title = nextTitle;
+        const mStyle = worldRectToMinimapStyle(item.rect, model);
+        if (mNode.style.left !== mStyle.left) mNode.style.left = mStyle.left;
+        if (mNode.style.top !== mStyle.top) mNode.style.top = mStyle.top;
+        if (mNode.style.width !== mStyle.width) mNode.style.width = mStyle.width;
+        if (mNode.style.height !== mStyle.height) mNode.style.height = mStyle.height;
+      }
+      if (prevViewportNode.style.left !== nextViewportStyle.left) prevViewportNode.style.left = nextViewportStyle.left;
+      if (prevViewportNode.style.top !== nextViewportStyle.top) prevViewportNode.style.top = nextViewportStyle.top;
+      if (prevViewportNode.style.width !== nextViewportStyle.width) prevViewportNode.style.width = nextViewportStyle.width;
+      if (prevViewportNode.style.height !== nextViewportStyle.height) prevViewportNode.style.height = nextViewportStyle.height;
+      if (prevViewportNode.title !== nextViewportTitle) prevViewportNode.title = nextViewportTitle;
+    } else {
+      const active = document.activeElement;
+      const focusedBoardId = map.contains?.(active) && active?.dataset?.testid === 'minimap-board-go'
+        ? active.dataset.projectionId : null;
+      map.textContent = '';
+      const boardNodes = boards.map((board) => {
+        const node = buildMinimapBoardRegion(board);
+        return { id: board.id, node, labelBtn: node.children?.[0] || null };
+      });
+      const entityNodes = model.entities.map((item, idx) => ({
+        id: item.entity.id,
+        node: buildMinimapEntityMarker(item, model, entityTitles[idx]),
+      }));
+      const viewportMarker = el('div', {
+        class: 'egd-minimap-viewport',
+        style: nextViewportStyle,
+        title: nextViewportTitle,
+      });
+      const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+      const target = frag || map;
+      for (const rec of boardNodes) target.appendChild(rec.node);
+      for (const rec of entityNodes) target.appendChild(rec.node);
+      target.appendChild(viewportMarker);
+      if (frag) map.appendChild(frag);
+      map._egdeskMinimapBoardNodes = boardNodes;
+      map._egdeskMinimapEntityNodes = entityNodes;
+      map._egdeskMinimapViewportNode = viewportMarker;
+      if (focusedBoardId) {
+        const replacement = Array.from(map.querySelectorAll('.egd-minimap-board-label'))
+          .find((node) => node.dataset.projectionId === focusedBoardId);
+        (replacement || panel.querySelector('.egd-minimap-search'))?.focus({ preventScroll: true });
+      }
+    }
     // Boards first, then Views from the top of the stack down: the order the
     // '이 위치의 N개' list reads in.
     const views = model.entities
-      .map((item) => ({ item, z: parsePxNumber(item.entity.style.zIndex, 0) }))
+      .map((item, idx) => ({ item, idx, z: parsePxNumber(item.entity.style.zIndex, 0) }))
       .sort((a, b) => b.z - a.z)
-      .map(({ item }) => {
+      .map(({ item, idx }) => {
         const projectionId = item.entity.dataset.projectionId || null;
         return {
-          kind: 'view', id: item.entity.id, title: minimapEntityTitle(item.entity), projectionId,
+          kind: 'view', id: item.entity.id, title: entityTitles[idx], projectionId,
           // Kind and Board name feed the '이 위치의 N개' rows; a Board is named only while open.
           viewKind: item.entity.dataset.deskWindowKind || (item.entity.classList?.contains?.('egd-canvas-shape') ? 'shape' : null),
           boardTitle: projectionId ? boards.find((board) => board.id === projectionId)?.title ?? null : null,
@@ -17071,11 +17162,6 @@
       ...boards.map((board) => ({ kind: 'board', id: board.id, title: board.title, box: board })),
       ...views,
     ];
-    if (focusedBoardId) {
-      const replacement = Array.from(map.querySelectorAll('.egd-minimap-board-label'))
-        .find((node) => node.dataset.projectionId === focusedBoardId);
-      (replacement || panel.querySelector('.egd-minimap-search'))?.focus({ preventScroll: true });
-    }
     return model;
   }
 
@@ -57208,6 +57294,13 @@
       if (typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.controller?.syncZoomLod) {
         try { entityFramesRuntime.controller.syncZoomLod(state.zoom); } catch {}
       }
+      const boardLabel = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(state.zoom)) || SurfaceState.boardRegionLabelScale(state.zoom); // Lane P1F-c (임시 이름: EGDeskScreenLabels): one screen size at every zoom while the card chrome layer is on
+      const boardLabelMode = boardLabel.far ? 'far' : 'near';
+      if (layer.dataset.egdBoardLabel !== boardLabelMode) layer.dataset.egdBoardLabel = boardLabelMode;
+      // Read geometry (semantic projections + minimap) before writing inherited viewport/layer CSS
+      // custom properties so safeViewportRect() does not force a synchronous full-tree restyle.
+      state.renderSemanticProjections?.();
+      refreshDeskMinimap();
       if (!(typeof perfZoomCompositeCameraVars === 'function' && perfZoomCompositeCameraVars(viewport, state))) { // EGDESK_PERF_ZOOM_COMPOSITE (default on): a glide frame may skip or step these 4 writes; the 4 lines stay at the base indent on purpose
       viewport.style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
       viewport.style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
@@ -57215,15 +57308,10 @@
       viewport.style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
       } // EGDESK_PERF_ZOOM_COMPOSITE
       // Far out, Board names leave the shrinking title row and keep their screen size.
-      const boardLabel = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(state.zoom)) || SurfaceState.boardRegionLabelScale(state.zoom); // Lane P1F-c (임시 이름: EGDeskScreenLabels): one screen size at every zoom while the card chrome layer is on
       if (!(typeof perfZoomCompositeLabel === 'function' && perfZoomCompositeLabel(layer, boardLabel.scale))) { // EGDESK_PERF_ZOOM_COMPOSITE
       layer.style.setProperty('--egd-board-label-scale', String(boardLabel.scale));
       } // EGDESK_PERF_ZOOM_COMPOSITE
-      const boardLabelMode = boardLabel.far ? 'far' : 'near';
-      if (layer.dataset.egdBoardLabel !== boardLabelMode) layer.dataset.egdBoardLabel = boardLabelMode;
       if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport);
-      state.renderSemanticProjections?.();
-      refreshDeskMinimap();
       scheduleViewportBoardSync();
       if (typeof deskRevealSyncVisuals === 'function') deskRevealSyncVisuals(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       // 임시 이름 (Lane SAMEFRAME): 카메라가 바뀐 같은 프레임(apply 끝)에 크롬 층·오버레이·스크롤 레일을 즉시 동기화(새 rAF 지연 없음, 강제 레이아웃 0).

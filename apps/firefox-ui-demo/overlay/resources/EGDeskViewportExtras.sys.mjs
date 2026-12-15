@@ -276,39 +276,86 @@ export function edgeDotsAvoidCards(dots = [], { cards = [], viewport = null, gut
   const boxes = (Array.isArray(cards) ? cards : []).filter(c => c && [c.left, c.top, c.right, c.bottom].every(Number.isFinite) && c.right > c.left && c.bottom > c.top);
   if (!boxes.length) return list;
   const half = dot => ({ w: dot.type === 'more' || dot.count > 1 ? 22 : 12, h: 12 });
-  const area = (dot, x, y) => {
-    const { w, h } = half(dot);
+  const area = (w, h, x, y) => {
     let sum = 0;
-    for (const c of boxes) {
-      const ox = Math.min(x + w, c.right) - Math.max(x - w, c.left), oy = Math.min(y + h, c.bottom) - Math.max(y - h, c.top);
-      if (ox > 0 && oy > 0) sum += ox * oy;
+    for (let i = 0; i < boxes.length; i += 1) {
+      const c = boxes[i];
+      const ox = Math.min(x + w, c.right) - Math.max(x - w, c.left);
+      if (ox <= 0) continue;
+      const oy = Math.min(y + h, c.bottom) - Math.max(y - h, c.top);
+      if (oy > 0) sum += ox * oy;
     }
     return sum;
   };
   const vertical = dot => dot.side === 'left' || dot.side === 'right';
+  const maxDelta = Math.max(viewport.width, viewport.height);
+  const safeStep = Number.isFinite(step) && step > 0 ? step : 6;
   const placed = [];
   const out = new Map();
   const order = [...list].sort((a, b) => (vertical(a) ? a.y : a.x) - (vertical(b) ? b.y : b.x));
-  for (const dot of order) {
-    const along = vertical(dot) ? 'y' : 'x', across = vertical(dot) ? 'x' : 'y';
-    const low = gutter + (along === 'x' ? half(dot).w : half(dot).h), high = (along === 'x' ? viewport.width : viewport.height) - low;
-    const apart = value => placed.every(other => other.side !== dot.side || Math.abs(other[along] - value) >= gap);
-    const acrossHome = dot[across];
-    const acrossGutter = across === 'x' ? (dot.side === 'left' ? gutter + half(dot).w : viewport.width - gutter - half(dot).w) : (dot.side === 'top' ? gutter + half(dot).h : viewport.height - gutter - half(dot).h);
-    const candidates = [];
-    for (const perp of [...new Set([acrossHome, acrossGutter])]) {
-      for (let delta = 0; delta <= Math.max(viewport.width, viewport.height); delta += step) {
-        for (const sign of delta === 0 ? [1] : [1, -1]) {
-          const value = dot[along] + sign * delta;
+  for (let oi = 0; oi < order.length; oi += 1) {
+    const dot = order[oi];
+    const { w, h } = half(dot);
+    // Dots that already touch no card stay untouched (avoids O(viewport/step * cards) scan).
+    if (area(w, h, dot.x, dot.y) === 0) {
+      placed.push(dot);
+      out.set(dot, dot);
+      continue;
+    }
+    const isVert = vertical(dot);
+    const low = gutter + (isVert ? h : w);
+    const high = (isVert ? viewport.height : viewport.width) - low;
+    const homeAlong = isVert ? dot.y : dot.x;
+    const acrossHome = isVert ? dot.x : dot.y;
+    const acrossGutter = isVert
+      ? (dot.side === 'left' ? gutter + w : viewport.width - gutter - w)
+      : (dot.side === 'top' ? gutter + h : viewport.height - gutter - h);
+    const hasDistinctGutter = acrossGutter !== acrossHome;
+    const apart = value => {
+      for (let pi = 0; pi < placed.length; pi += 1) {
+        const other = placed[pi];
+        if (other.side === dot.side && Math.abs((isVert ? other.y : other.x) - value) < gap) return false;
+      }
+      return true;
+    };
+
+    let bestZeroX = 0, bestZeroY = 0, bestZeroScore = Infinity, bestZeroRank = 2;
+    let bestAnyX = 0, bestAnyY = 0, bestAnyCov = Infinity, bestAnyScore = Infinity, bestAnyRank = 2;
+    let hasZero = false, hasAny = false;
+
+    for (let delta = 0; delta <= maxDelta; delta += safeStep) {
+      if (hasZero && delta > bestZeroScore) break;
+      const signCount = delta === 0 ? 1 : 2;
+      for (let rank = 0; rank < (hasDistinctGutter ? 2 : 1); rank += 1) {
+        const score = delta + rank;
+        if (hasZero && score > bestZeroScore) continue;
+        const perp = rank === 0 ? acrossHome : acrossGutter;
+        for (let si = 0; si < signCount; si += 1) {
+          const value = homeAlong + (si === 0 ? delta : -delta);
           if (value < low || value > high) continue;
-          candidates.push({ [along]: value, [across]: perp, delta: delta + (perp === acrossHome ? 0 : 1) });
+          if (!apart(value)) continue;
+          const cx = isVert ? perp : value;
+          const cy = isVert ? value : perp;
+          const cov = area(w, h, cx, cy);
+          if (cov === 0) {
+            if (!hasZero || score < bestZeroScore || (score === bestZeroScore && rank < bestZeroRank)) {
+              hasZero = true;
+              bestZeroX = cx; bestZeroY = cy; bestZeroScore = score; bestZeroRank = rank;
+            }
+          } else if (!hasZero) {
+            if (!hasAny || cov < bestAnyCov || (cov === bestAnyCov && (score < bestAnyScore || (score === bestAnyScore && rank < bestAnyRank)))) {
+              hasAny = true;
+              bestAnyX = cx; bestAnyY = cy; bestAnyCov = cov; bestAnyScore = score; bestAnyRank = rank;
+            }
+          }
         }
       }
     }
-    const scored = candidates.filter(c => apart(c[along])).map(c => ({ ...c, covered: area(dot, c.x, c.y) }));
-    let best = scored.filter(c => c.covered === 0).sort((a, b) => a.delta - b.delta)[0];
-    if (!best) best = scored.sort((a, b) => a.covered - b.covered || a.delta - b.delta)[0];
-    const moved = best && (best.x !== dot.x || best.y !== dot.y) && area(dot, dot.x, dot.y) > 0 ? { ...dot, x: best.x, y: best.y } : dot;
+
+    const hasBest = hasZero || hasAny;
+    const bestX = hasZero ? bestZeroX : bestAnyX;
+    const bestY = hasZero ? bestZeroY : bestAnyY;
+    const moved = hasBest && (bestX !== dot.x || bestY !== dot.y) ? { ...dot, x: bestX, y: bestY } : dot;
     placed.push(moved);
     out.set(dot, moved);
   }
