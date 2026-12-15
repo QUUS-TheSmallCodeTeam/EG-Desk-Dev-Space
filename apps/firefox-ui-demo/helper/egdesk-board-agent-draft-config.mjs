@@ -78,7 +78,8 @@ function readConfig(dataDir) {
 export function createBoardAgentDraftConfigReader({ dataDir, getDecisionApiKey = () => null } = {}) {
   return () => {
     try {
-      if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || path.normalize(dataDir) !== dataDir ||
+      if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || (dataDir.length > 1 && /[\\/]$/.test(dataDir)) ||
+          !path.isAbsolute(dataDir) || path.normalize(dataDir) !== dataDir ||
           (isWindows && !/^[A-Za-z]:\\/.test(dataDir))) return null
       const config = readConfig(dataDir)
       return config && config.apiKey !== getDecisionApiKey() ? config : null

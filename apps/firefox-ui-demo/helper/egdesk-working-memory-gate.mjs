@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { choiceQuestion, decisionThresholds, predicateQuestion, readChoice, readPredicate } from './egdesk-decision-questions.mjs'
 import { stripAnsi } from './egdesk-run-result-parse.mjs'
@@ -430,19 +430,24 @@ export async function gateToolResponse(response, { jsonTextArray = null, ...opti
  * read() takes the same { startLine, endLine } range the pointer carries (1-based, inclusive, at most 500 lines) so an existing read tool can serve it.
  */
 export function createSpillStore({ dir, maxFiles = 32, maxBytes = 16 * 1024 * 1024, maxFileBytes = 4 * 1024 * 1024 } = {}) {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw new TypeError('An absolute private directory is required')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dir)
+  if (typeof dir !== 'string' || !dir || dir.includes('\0') || !path.isAbsolute(dir)) throw new TypeError('An absolute private directory is required')
+  const cleanDir = path.resolve(dir)
+  let existing = null
+  try { existing = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) throw new Error('The spill directory must be a real directory')
+  if (!existing) mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(cleanDir)
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('The spill directory must be a real directory')
-  if (stat.mode & 0o077) chmodSync(dir, 0o700)
-  if (lstatSync(dir).mode & 0o077) throw new Error('The spill directory must be private (0700)')
-  const file = id => path.join(dir, `${id}.spill`)
-  const meta = id => path.join(dir, `${id}.json`)
+  const canonicalDir = realpathSync.native(cleanDir)
+  if (stat.mode & 0o077) chmodSync(canonicalDir, 0o700)
+  if (lstatSync(canonicalDir).mode & 0o077) throw new Error('The spill directory must be private (0700)')
+  const file = id => path.join(canonicalDir, `${id}.spill`)
+  const meta = id => path.join(canonicalDir, `${id}.json`)
   const spillSize = id => { try { const st = lstatSync(file(id)); return st.isFile() ? st.size : 0 } catch { return 0 } }
-  const list = () => readdirSync(dir).filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5))).map(name => {
+  const list = () => readdirSync(canonicalDir).filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5))).map(name => {
     const id = name.slice(0, -5)
     try {
-      const parsed = JSON.parse(readFileSync(path.join(dir, name), 'utf8'))
+      const parsed = JSON.parse(readFileSync(path.join(canonicalDir, name), 'utf8'))
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.id !== id) {
         return { id, lines: 0, bytes: spillSize(id), createdAt: 0, seq: 0, corrupt: true }
       }
@@ -463,7 +468,7 @@ export function createSpillStore({ dir, maxFiles = 32, maxBytes = 16 * 1024 * 10
   const remove = id => { if (!UUID.test(String(id))) return false; let done = false; for (const f of [file(id), meta(id)]) { try { unlinkSync(f); done = true } catch { /* already gone */ } } return done }
   let seq = 0
   return Object.freeze({
-    dir,
+    dir: canonicalDir,
     put(text) {
       const body = String(text ?? '')
       const bytes = Buffer.byteLength(body, 'utf8')

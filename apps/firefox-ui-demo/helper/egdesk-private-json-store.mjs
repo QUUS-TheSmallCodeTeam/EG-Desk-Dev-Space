@@ -17,10 +17,14 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
   const say = message => { try { log(message) } catch {} }
   let status = 'unavailable', dir = null, file = null, writable = false, data = normalize(empty())
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const targetDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(targetDir)
+    dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, name)
   } catch (error) { say(`${name} unavailable (${errorCode(error)})`); dir = null; file = null }
@@ -45,6 +49,8 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
     } finally { if (fd !== undefined) { try { closeSync(fd) } catch {} } }
   }
   function write(next) {
+    const dirStat = lstatSync(dir)
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ ...next, version })}\n`
     if (Buffer.byteLength(body) > maxBytes) throw Object.assign(new Error('too large'), { code: 'TOO_LARGE' })
     const tmp = path.join(dir, `${name}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)

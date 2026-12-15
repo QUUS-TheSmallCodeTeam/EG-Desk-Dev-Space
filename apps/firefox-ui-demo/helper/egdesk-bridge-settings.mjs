@@ -138,10 +138,14 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
   let status = 'unavailable', writable = false, dir = null, file = null
   let values = Object.create(null), extra = Object.create(null)
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const targetDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(targetDir)
+    dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, BRIDGE_SETTINGS_FILE)
   } catch (error) {
@@ -183,6 +187,8 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
   }
 
   function write(next) {
+    const dirStat = lstatSync(dir)
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ version: BRIDGE_SETTINGS_VERSION, ...next.values, ...next.extra }, null, 2)}\n`
     const bytes = Buffer.from(body, 'utf8')
     if (bytes.length > MAX_BRIDGE_SETTINGS_BYTES) throw Object.assign(new Error('too large'), { code: 'SETTINGS_TOO_LARGE' })

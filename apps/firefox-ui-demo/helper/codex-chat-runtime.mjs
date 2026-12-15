@@ -9676,10 +9676,11 @@ export class CodexChatRuntime {
     if (typeof engine?.validateResumeCwd === 'function') {
       try { return engine.validateResumeCwd(recordedCwd, { threadId }) === true } catch { return false }
     }
+    const cleanRecordedCwd = path.resolve(recordedCwd)
     try {
-      const stat = lstatSync(recordedCwd)
+      const stat = lstatSync(cleanRecordedCwd)
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false
-      const realRecorded = realpathSync(recordedCwd)
+      const realRecorded = realpathSync(cleanRecordedCwd)
       const safeReal = target => { try { return realpathSync(target) } catch { return null } }
       const realCwd = safeReal(process.cwd())
       const realHome = safeReal(homedir())

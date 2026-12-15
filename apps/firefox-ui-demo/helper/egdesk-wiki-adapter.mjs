@@ -849,18 +849,24 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   if (importLegacyWrites === true || promoteUpper === true) {
     throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode DM pages and legacy write assets are never auto-imported or promoted')
   }
-  if (typeof dbPath !== 'string' || !path.isAbsolute(dbPath) || dbPath.includes('\0')) {
+  if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0') || /[\\/]$/.test(dbPath)) {
     throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'An explicit absolute SQLite dbPath is required')
   }
-  const baseName = path.basename(dbPath)
-  const parentDir = path.dirname(dbPath)
-  if (!baseName || baseName === '.' || baseName === '..' || baseName === WRITES_FILE || parentDir === path.parse(dbPath).root) {
+  const cleanDbPath = path.resolve(dbPath)
+  const baseName = path.basename(cleanDbPath)
+  const parentDir = path.dirname(cleanDbPath)
+  if (!baseName || baseName === '.' || baseName === '..' || baseName === WRITES_FILE || parentDir === path.parse(cleanDbPath).root) {
     throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'A dedicated private SQLite file path is required')
   }
 
   assertPatchedSqliteRuntime()
 
-  mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+  let existingParent = null
+  try { existingParent = lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user', error) }
+  if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) {
+    throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user')
+  }
+  if (!existingParent) mkdirSync(parentDir, { recursive: true, mode: 0o700 })
   const dirStat = lstatSync(parentDir)
   const canonicalDir = dirStat.isDirectory() && !dirStat.isSymbolicLink() ? realpathSync.native(parentDir) : null
   if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, dirStat, 0o077)) {

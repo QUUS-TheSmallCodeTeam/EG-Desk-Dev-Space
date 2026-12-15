@@ -115,19 +115,20 @@ export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.
 
   if (dataDir !== null && dataDir !== undefined) {
     if (!isAbs(dataDir)) return null
+    const cleanDataDir = path.resolve(dataDir)
     try {
       let existingData = null
-      try { existingData = fsImpl.lstatSync(dataDir) } catch {}
+      try { existingData = fsImpl.lstatSync(cleanDataDir) } catch {}
       if (existingData && (!existingData.isDirectory() || existingData.isSymbolicLink())) return null
-      fsImpl.mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-      const dataStat = fsImpl.lstatSync(dataDir)
+      if (!existingData) fsImpl.mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+      const dataStat = fsImpl.lstatSync(cleanDataDir)
       if (!dataStat.isDirectory() || dataStat.isSymbolicLink()) return null
-      const realDataDir = fsImpl.realpathSync(dataDir)
+      const realDataDir = fsImpl.realpathSync(cleanDataDir)
       if (path.parse(realDataDir).root === realDataDir) return null
       if (realHome && realDataDir === realHome) return null
       if (realCwd && realDataDir === realCwd) return null
 
-      const parent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
+      const parent = path.join(cleanDataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
       let existingParent = null
       try { existingParent = fsImpl.lstatSync(parent) } catch {}
       if (existingParent) {
@@ -171,8 +172,9 @@ export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.
 
   const tmpEnv = typeof env?.TMPDIR === 'string' ? env.TMPDIR.trim() : ''
   if (tmpEnv && !isAbs(tmpEnv)) return null
-  const tmpBase = tmpEnv || os.tmpdir()
-  if (!isAbs(tmpBase)) return null
+  const rawTmpBase = tmpEnv || os.tmpdir()
+  if (!isAbs(rawTmpBase)) return null
+  const tmpBase = path.resolve(rawTmpBase)
   try {
     if (tmpEnv) {
       let existingTmp = null
@@ -340,30 +342,32 @@ export function createAntigravityEngineAdapter(options = {}) {
 
   function validateResumeCwd(recordedCwd, { threadId = null } = {}) {
     if (!isAbsolute(recordedCwd)) return false
+    const cleanRecordedCwd = path.resolve(recordedCwd)
     try {
-      const stat = fs.lstatSync(recordedCwd)
+      const stat = fs.lstatSync(cleanRecordedCwd)
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false
-      const realRecorded = fs.realpathSync(recordedCwd)
+      const realRecorded = fs.realpathSync(cleanRecordedCwd)
       const realCwd = safeReal(process.cwd())
       const realHome = safeReal(os.homedir())
       if (realCwd && realRecorded === realCwd) return false
       if (realHome && realRecorded === realHome) return false
-      if (isManagedNeutralPath(recordedCwd)) {
+      if (isManagedNeutralPath(cleanRecordedCwd)) {
         const used = activeNeutralCwds(threadId)
-        if (used.has(recordedCwd) || used.has(realRecorded)) return false
+        if (used.has(recordedCwd) || used.has(cleanRecordedCwd) || used.has(realRecorded)) return false
         if (dataDir != null) {
-          const parent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
-          if (path.dirname(recordedCwd) === parent) {
-            const dataStat = fs.lstatSync(dataDir)
+          const cleanDataDir = path.resolve(dataDir)
+          const parent = path.join(cleanDataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
+          if (path.dirname(cleanRecordedCwd) === parent) {
+            const dataStat = fs.lstatSync(cleanDataDir)
             const parentStat = fs.lstatSync(parent)
             if (!dataStat.isDirectory() || dataStat.isSymbolicLink() || !parentStat.isDirectory() || parentStat.isSymbolicLink()) return false
-            const realData = fs.realpathSync(dataDir)
+            const realData = fs.realpathSync(cleanDataDir)
             const realParent = fs.realpathSync(parent)
             if (realParent !== path.join(realData, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])) return false
             if (path.dirname(realRecorded) !== realParent) return false
           }
         }
-        return fs.readdirSync(recordedCwd).length === 0
+        return fs.readdirSync(cleanRecordedCwd).length === 0
       }
       return true
     } catch {

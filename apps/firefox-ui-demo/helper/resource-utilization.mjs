@@ -1352,7 +1352,30 @@ const LOCAL_QUOTA_STORE_VERSION = 1
 const MAX_LOCAL_QUOTA_WINDOWS = 32
 const QUOTA_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const QUOTA_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/
-const SECRET_VALUE_RE = /sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|Bearer\s+[A-Za-z0-9._-]{16,}/i
+const SECRET_VALUE_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/@:]{1,128}:[^\s/@]{1,256}@|\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAIza[0-9A-Za-z_-]{20,}|\bya29\.[A-Za-z0-9._-]{16,}|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}|\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{5,}|\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}|\b(?:api[_-]?key|access[_-]?token|token|secret|password|passwd)[ \t]{0,4}[:=][ \t]{0,4}\S+|(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증[ \t]?키|api[ \t]?키)[ \t]{0,4}[:=][ \t]{0,4}\S+/i
+const QUOTA_BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
+function containsSecretValue(value) {
+  if (typeof value !== 'string' || !value) return false
+  const text = /[^\x00-\x7f]/.test(value) ? value.normalize('NFC') : value
+  if (SECRET_VALUE_RE.test(text)) return true
+  QUOTA_BASIC_AUTH_RE.lastIndex = 0
+  for (let m; (m = QUOTA_BASIC_AUTH_RE.exec(text)) !== null; ) {
+    const tok = m[1]
+    if (/^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) || (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))) {
+      return true
+    }
+  }
+  return false
+}
+function safeQuotaSlice(text, max) {
+  if (text.length <= max) return text
+  let end = max
+  if (end > 0 && end < text.length) {
+    const hi = text.charCodeAt(end - 1), lo = text.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--
+  }
+  return text.slice(0, end)
+}
 const FORBIDDEN_QUOTA_KEY_RE = /secret|token|apikey|api_key|password|passwd|auth|email|cookie|credential/i
 const ALLOWED_LOCAL_QUOTA_KEYS = new Set([
   'id',
@@ -1577,7 +1600,7 @@ function parseEpochTimestampInput(value, fieldName) {
     if (CONTROL_CHAR_RE.test(trimmed)) {
       return { ok: false, error: `${fieldName} must not contain control characters` }
     }
-    if (SECRET_VALUE_RE.test(trimmed) || containsEmailAddress(trimmed)) {
+    if (containsSecretValue(trimmed) || containsEmailAddress(trimmed)) {
       return { ok: false, error: `${fieldName} must not contain secrets or email addresses` }
     }
     const parsed = Date.parse(trimmed)
@@ -1615,7 +1638,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     return { ok: false, error: 'provider is required (e.g. claude, antigravity, codex)' }
   }
   const provider = raw.provider.trim().toLowerCase()
-  if (SECRET_VALUE_RE.test(provider) || containsEmailAddress(provider) || !QUOTA_SLUG_RE.test(provider)) {
+  if (containsSecretValue(provider) || containsEmailAddress(provider) || !QUOTA_SLUG_RE.test(provider)) {
     return { ok: false, error: 'provider must be a safe lowercase identifier (1-32 chars: a-z, 0-9, ., _, -)' }
   }
 
@@ -1625,7 +1648,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
       return { ok: false, error: 'window must be a string (e.g. weekly, daily, 5h)' }
     }
     windowName = canonicalQuotaWindowName(raw.window)
-    if (SECRET_VALUE_RE.test(windowName) || containsEmailAddress(windowName) || !QUOTA_SLUG_RE.test(windowName)) {
+    if (containsSecretValue(windowName) || containsEmailAddress(windowName) || !QUOTA_SLUG_RE.test(windowName)) {
       return { ok: false, error: 'window must be a safe identifier (1-32 chars: a-z, 0-9, ., _, -)' }
     }
   }
@@ -1638,7 +1661,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     }
     id = rawId.trim().toLowerCase()
   }
-  if (SECRET_VALUE_RE.test(id) || containsEmailAddress(id) || !QUOTA_ID_RE.test(id)) {
+  if (containsSecretValue(id) || containsEmailAddress(id) || !QUOTA_ID_RE.test(id)) {
     return { ok: false, error: 'id must match ^[a-z0-9][a-z0-9._-]{0,63}$' }
   }
 
@@ -1647,10 +1670,10 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     if (typeof raw.label !== 'string') {
       return { ok: false, error: 'label must be a string' }
     }
-    if (SECRET_VALUE_RE.test(raw.label) || containsEmailAddress(raw.label)) {
+    if (containsSecretValue(raw.label) || containsEmailAddress(raw.label)) {
       return { ok: false, error: 'label must not contain secrets or email addresses' }
     }
-    const cleaned = raw.label.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\u2014/g, ', ').replace(/\s+/g, ' ').trim().slice(0, 64)
+    const cleaned = safeQuotaSlice(raw.label.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\u2014/g, ', ').replace(/\s+/g, ' ').trim(), 64)
     if (cleaned) label = cleaned
   }
 
@@ -1750,10 +1773,28 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
   }
 }
 
+function ensureSafeQuotaDir(dir, { create = false } = {}) {
+  const cleanDir = path.resolve(dir)
+  let existing = null
+  try { existing = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) {
+    throw Object.assign(new Error('Local quota store directory must not be a symbolic link'), { code: 'INVALID_DATA_DIR' })
+  }
+  if (!existing) {
+    if (!create) return null
+    mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+    const created = lstatSync(cleanDir)
+    if (created.isSymbolicLink() || !created.isDirectory()) {
+      throw Object.assign(new Error('Local quota store directory must not be a symbolic link'), { code: 'INVALID_DATA_DIR' })
+    }
+  }
+  return cleanDir
+}
+
 function writePrivateJsonAtomic(filePath, payload) {
-  const dir = path.dirname(filePath)
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+  const dir = ensureSafeQuotaDir(path.dirname(filePath), { create: true })
+  const safeTarget = path.join(dir, path.basename(filePath))
+  const tmpPath = path.join(dir, `.${path.basename(safeTarget)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
   const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW || 0)
   let fd = null
   try {
@@ -1767,8 +1808,8 @@ function writePrivateJsonAtomic(filePath, payload) {
     closeSync(fd)
     fd = null
     try { chmodSync(tmpPath, 0o600) } catch {}
-    renameSync(tmpPath, filePath)
-    try { chmodSync(filePath, 0o600) } catch {}
+    renameSync(tmpPath, safeTarget)
+    try { chmodSync(safeTarget, 0o600) } catch {}
   } catch (error) {
     if (fd !== null) {
       try { closeSync(fd) } catch {}
@@ -1785,10 +1826,12 @@ function writePrivateJsonAtomic(filePath, payload) {
  * rejects secrets, keys, and email addresses.
  */
 export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } = {}) {
-  if (typeof dataDir !== 'string' || !dataDir.trim()) {
+  if (typeof dataDir !== 'string' || !dataDir.trim() || dataDir.includes('\0')) {
     throw new TypeError('dataDir is required for createLocalQuotaWindowStore')
   }
-  const filePath = path.join(dataDir, LOCAL_QUOTA_STORE_FILE)
+  const cleanDataDir = path.resolve(dataDir)
+  ensureSafeQuotaDir(cleanDataDir, { create: false })
+  const filePath = path.join(cleanDataDir, LOCAL_QUOTA_STORE_FILE)
 
   function currentNowMs() {
     const raw = resolveOptionValue(now)
@@ -1798,6 +1841,7 @@ export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } 
   function loadFromDisk() {
     let rawText
     try {
+      if (!ensureSafeQuotaDir(cleanDataDir, { create: false })) return []
       const stat = lstatSync(filePath)
       if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 256 * 1024) return []
       rawText = readFileSync(filePath, 'utf8')

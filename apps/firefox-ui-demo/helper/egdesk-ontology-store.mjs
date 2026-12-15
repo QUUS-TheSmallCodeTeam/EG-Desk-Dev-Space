@@ -271,13 +271,19 @@ CREATE INDEX ontology_refs_in ON ontology_reference_edges(target_ref,relation,so
 
 function safePath(dbPath) {
   if (dbPath === ':memory:') return { filename: dbPath, created: true };
-  if (typeof dbPath !== 'string' || !path.isAbsolute(dbPath) || dbPath.includes('\0')) fail('INVALID_STORE_SCOPE', 'An absolute dbPath is required');
-  const parent = path.dirname(dbPath);
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0') || /[\\/]$/.test(dbPath)) fail('INVALID_STORE_SCOPE', 'An absolute dbPath is required');
+  const cleanDbPath = path.resolve(dbPath);
+  const baseName = path.basename(cleanDbPath);
+  const parent = path.dirname(cleanDbPath);
+  if (!baseName || baseName === '.' || baseName === '..') fail('INVALID_STORE_SCOPE', 'An absolute dbPath is required');
+  let existingParent = null;
+  try { existingParent = lstatSync(parent); } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink'); }
+  if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink');
+  if (!existingParent) mkdirSync(parent, { recursive: true, mode: 0o700 });
   const info = lstatSync(parent);
   const canonical = realpathSync.native(parent);
   if (!info.isDirectory() || info.isSymbolicLink() || !isOwnedAndPrivate(canonical, info, 0o077)) fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink');
-  const filename = path.join(canonical, path.basename(dbPath));
+  const filename = path.join(canonical, baseName);
   const check = target => {
     try {
       const stat = lstatSync(target);

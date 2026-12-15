@@ -142,7 +142,13 @@ function safeSlice(text, limit) {
 }
 
 function writeJsonFileAtomic(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
+  const parentDir = path.dirname(path.resolve(filePath))
+  let existingParent = null
+  try { existingParent = fs.lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existingParent && (existingParent.isSymbolicLink() || !existingParent.isDirectory())) {
+    throw new Error('Agent Wiki directory must not be a symbolic link')
+  }
+  if (!existingParent) fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 })
   const tmpPath = filePath + '.' + randomUUID() + '.tmp'
   const fd = fs.openSync(tmpPath, 'wx', 0o600)
   let written
@@ -3525,12 +3531,33 @@ export function createAgentWikiRuntime({
   now = Date.now,
   maxOpenStores = MAX_OPEN_WIKI_STORES,
 } = {}) {
-  if (!dataDir || typeof dataDir !== 'string') {
+  if (!dataDir || typeof dataDir !== 'string' || dataDir.includes('\0')) {
     throw new Error('createAgentWikiRuntime requires dataDir')
   }
+  const cleanDataDir = path.resolve(dataDir)
+  let existingData = null
+  try { existingData = fs.lstatSync(cleanDataDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existingData && (existingData.isSymbolicLink() || !existingData.isDirectory())) {
+    throw Object.assign(new Error('Agent Wiki dataDir must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
+  }
+  if (!existingData) fs.mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+  const dataStat = fs.lstatSync(cleanDataDir)
+  if (dataStat.isSymbolicLink() || !dataStat.isDirectory()) {
+    throw Object.assign(new Error('Agent Wiki dataDir must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
+  }
+  const canonicalDataDir = fs.realpathSync.native(cleanDataDir)
   const storePoolLimit = Number.isInteger(maxOpenStores) && maxOpenStores >= 1 ? maxOpenStores : MAX_OPEN_WIKI_STORES
-  const rootDir = path.join(dataDir, 'agent-wiki')
-  fs.mkdirSync(rootDir, { recursive: true, mode: 0o700 })
+  const rootDir = path.join(canonicalDataDir, 'agent-wiki')
+  let existingRoot = null
+  try { existingRoot = fs.lstatSync(rootDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existingRoot && (existingRoot.isSymbolicLink() || !existingRoot.isDirectory())) {
+    throw Object.assign(new Error('Agent Wiki directory must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
+  }
+  if (!existingRoot) fs.mkdirSync(rootDir, { recursive: false, mode: 0o700 })
+  const rootStat = fs.lstatSync(rootDir)
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw Object.assign(new Error('Agent Wiki directory must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
+  }
 
   const aclPath = path.join(rootDir, 'acl-policy.json')
   const tombstonesPath = path.join(rootDir, 'org-forget-tombstones.json')

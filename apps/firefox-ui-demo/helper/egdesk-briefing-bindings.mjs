@@ -96,10 +96,14 @@ export function openBriefingBindings(options = {}) {
   const safeNow = () => { try { const t = typeof now === 'function' ? now() : Date.now(); return Number.isFinite(t) && t > 0 ? t : Date.now() } catch { return Date.now() } }
   let status = 'unavailable', dir = null, file = null, writable = false, rows = []
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const targetDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(targetDir)
+    dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, BINDINGS_FILE)
   } catch (error) { say(`briefing bindings unavailable (${errorCode(error)})`); dir = null; file = null }
@@ -122,6 +126,8 @@ export function openBriefingBindings(options = {}) {
     }
   }
   function write(map) {
+    const dirStat = lstatSync(dir)
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     let bindings = [...Map.prototype.entries.call(map)]
     let body = `${JSON.stringify({ version: BINDINGS_VERSION, bindings })}\n`
     while (bindings.length > 1 && Buffer.byteLength(body) > BINDINGS_LIMITS.maxBytes) { bindings = bindings.slice(1); body = `${JSON.stringify({ version: BINDINGS_VERSION, bindings })}\n` }

@@ -510,11 +510,15 @@ function initialize(db, filename) {
 
 /** Synchronous local-only event store. The caller admits public records before writing. */
 export function openChatStore({ dataDir, ownerScope } = {}) {
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || dataDir.includes('\0') || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local desktop/profile ownerScope are required')
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dataDir)
+  if (typeof dataDir !== 'string' || !dataDir || !path.isAbsolute(dataDir) || dataDir.includes('\0') || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local desktop/profile ownerScope are required')
+  const targetDir = path.resolve(dataDir)
+  let existing = null
+  try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink') }
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
+  if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(targetDir)
   // Resolve parent aliases (for example macOS /var) but reject a linked store itself.
-  const canonical = realpathSync.native(dataDir)
+  const canonical = realpathSync.native(targetDir)
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonical, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
   const filename = path.join(canonical, `chat-${digest(ownerScope)}.sqlite`)
   const privateDatabase = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)

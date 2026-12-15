@@ -574,14 +574,18 @@ function initialize(db, filename) {
  * autosave window off) exist for tests.
  */
 export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMinutes = -new Date().getTimezoneOffset(), retention, autosaveMergeMs = DESK_AUTOSAVE_MERGE_MS } = {}) {
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local owner scope are required')
+  if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir) || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local owner scope are required')
   if (typeof now !== 'function' || !Number.isSafeInteger(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 24 * 60) fail('INVALID_STORE_OPTIONS', 'Invalid clock options')
   if (!Number.isSafeInteger(autosaveMergeMs) || autosaveMergeMs < 0 || autosaveMergeMs > DAY_MS) fail('INVALID_STORE_OPTIONS', 'autosaveMergeMs must be 0–86400000')
   const rule = retentionRule(retention)
   const owner = digest(ownerScope)
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(dataDir)
-  const canonicalDir = realpathSync.native(dataDir)
+  const targetDir = path.resolve(dataDir)
+  let existing = null
+  try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink') }
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')
+  if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(targetDir)
+  const canonicalDir = realpathSync.native(targetDir)
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonicalDir, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')
   const filename = path.join(canonicalDir, `desk-${owner}.sqlite`)
   const privateDatabase = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)

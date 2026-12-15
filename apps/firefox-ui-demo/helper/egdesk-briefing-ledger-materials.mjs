@@ -6,29 +6,51 @@
 // The rows have lane L7's memory-row shape (title, excerpt, time.at, status, links [{ type, toAlias }]), so the briefing skeleton takes them as they are.
 
 /** Keys, tokens, emails, credentials and home paths, masked. Commit ids and lane/agent ids are kept (they are identifiers, not secrets). */
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키']
+const KO_SECRET_RE = new RegExp(
+  `((?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')}))([ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[masked)[^\\s,;)]+`,
+  'g',
+)
+const BASIC_AUTH_RE = /\b(Basic[ \t]{1,8})([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
+const isPlausibleBasicToken = tok =>
+  /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) ||
+  (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
+
 const SECRET_RULES = Object.freeze([
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g, '[masked:key]'],
-  [/\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi, '$1[masked:cred]@'],
-  [/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}/g, '[masked:key]'],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[masked:key]'],
-  [/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[masked:key]'],
+  [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g, '[masked:key]'],
+  [/(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,24}:\/\/)[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@/gi, '$1[masked:cred]@'],
+  [/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g, '[masked:key]'],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g, '[masked:key]'],
+  [/\bAIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/g, '[masked:key]'],
   [/\begd-synthetic-not-a-key-\d+\b/g, '[masked:key]'],
-  [/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g, '[masked:token]'],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[masked:token]'],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[masked:token]'],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [masked:token]'],
-  [/\b(api[_-]?key|access[_-]?token|token|secret|password|passwd)(\s*[:=]\s*)(?!\[masked)[^\s,;)]+/gi, '$1$2[masked]'],
+  [/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/g, '[masked:token]'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g, '[masked:token]'],
+  [/\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/g, '[masked:token]'],
+  [/(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g, '[masked:token]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}={0,2}(?![A-Za-z0-9_=-])/g, '[masked:token]'],
+  [/\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [masked:token]'],
+  [/\b(api[_-]?key|access[_-]?token|token|secret|password|passwd)([ \t]{0,4}[:=][ \t]{0,4})(?!\[masked)[^\s,;)]+/gi, '$1$2[masked]'],
+  [KO_SECRET_RE, '$1$2[masked]'],
   [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g, '[masked:email]'],
   [/\/Users\/[^/\s]+\//g, '~/'],
 ])
 export function maskSecrets(text) {
   let out = String(text ?? '')
   for (const [re, to] of SECRET_RULES) out = out.replace(re, to)
+  out = out.replace(BASIC_AUTH_RE, (match, prefix, tok) => (isPlausibleBasicToken(tok) ? `${prefix}[masked:token]` : match))
   return out
 }
 const LIMITS = Object.freeze({ title: 80, excerpt: 400 })
 const flat = t => String(t ?? '').replace(/\s*\|\s*/g, ' ').replace(/`+/g, '').replace(/\*\*|__/g, '').replace(/^#+\s*/gm, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim()
-const cut = (t, max) => (t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`)
+const cut = (t, max) => {
+  if (t.length <= max) return t
+  let end = max - 1
+  if (end > 0 && end < t.length) {
+    const hi = t.charCodeAt(end - 1), lo = t.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--
+  }
+  return `${t.slice(0, end).trimEnd()}…`
+}
 // "L4 c19", "L4c19", "L4 c19(…)", "lane L4 cycle 19"
 const LANE_CYCLE = /\bL([1-9])\s?c(\d{1,3})\b/g
 export const laneCyclesIn = text => [...new Set([...String(text).matchAll(LANE_CYCLE)].map(m => `l${m[1]}-c${Number(m[2])}`))]

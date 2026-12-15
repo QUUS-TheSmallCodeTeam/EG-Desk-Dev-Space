@@ -37,9 +37,10 @@ function assertNotSymlinkIfPresent(target, label) {
 export function createEGDeskFileMount(options = {}) {
   const { dataDir, port = 39218, nativeExecutable, nodeRuntime = {}, platform = process.platform, createHttpAdapter = createEGDeskFileHttpAdapter, createNativeAdapter = createEGDeskNativeCreateOnlyAdapter, onRootRegistered = null } = options && typeof options === 'object' ? options : {}
   const runtime = requireEGDeskNodeRuntime(nodeRuntime)
-  const cleanDataDir = typeof dataDir === 'string' ? dataDir.replace(platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') : ''
   const pathImpl = platform === 'win32' ? path.win32 : path.posix
-  if (typeof dataDir !== 'string' || dataDir.includes('\0') || !cleanDataDir || (!path.isAbsolute(cleanDataDir) && !pathImpl.isAbsolute(cleanDataDir))) {
+  const hasAbs = typeof dataDir === 'string' && !dataDir.includes('\0') && (path.isAbsolute(dataDir) || pathImpl.isAbsolute(dataDir))
+  const cleanDataDir = hasAbs ? pathImpl.resolve(dataDir) : ''
+  if (!hasAbs || !cleanDataDir || cleanDataDir === pathImpl.parse(cleanDataDir).root || (!path.isAbsolute(cleanDataDir) && !pathImpl.isAbsolute(cleanDataDir))) {
     throw new TypeError('File dataDir must be an absolute app-owned path')
   }
   const draftDirectory = path.join(cleanDataDir, 'file-drafts')

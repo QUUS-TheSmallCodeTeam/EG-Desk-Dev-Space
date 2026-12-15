@@ -20,14 +20,22 @@ const encode = text => fold(text).replace(/[^a-z0-9]/g, '-')
 
 function readExcludeFile(target) {
   if (typeof target !== 'string' || !target || target.includes('\0') || /[\\/]$/.test(target)) throw new Error('the owner exclusion file is unreadable')
+  const cleanTarget = path.resolve(target)
+  const parentDir = path.dirname(cleanTarget)
+  let parentStat
+  try { parentStat = lstatSync(parentDir) } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw new Error('the owner exclusion file is unreadable')
+  }
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new Error('the owner exclusion file is unreadable')
   let listed
-  try { listed = lstatSync(target) } catch (error) {
+  try { listed = lstatSync(cleanTarget) } catch (error) {
     if (error?.code === 'ENOENT') return null
     throw new Error('the owner exclusion file is unreadable')
   }
   if (!listed.isFile() || listed.isSymbolicLink()) throw new Error('the owner exclusion file is unreadable')
   let fd
-  try { fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) }
+  try { fd = openSync(cleanTarget, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) }
   catch { throw new Error('the owner exclusion file is unreadable') }
   try {
     const opened = fstatSync(fd)

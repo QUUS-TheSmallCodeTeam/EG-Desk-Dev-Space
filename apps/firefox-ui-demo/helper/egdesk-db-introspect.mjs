@@ -32,10 +32,15 @@ function statRegularFile(file) {
 
 /** storeFilesIn(dataDir, extra=[]) → [{ name, kind, file }] for the existing store files of the known folders (+ extra entries). */
 export function storeFilesIn(dataDir, extra = []) {
-  if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0')) return []
+  if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) return []
+  const cleanDataDir = path.resolve(dataDir)
+  try {
+    const rootStat = lstatSync(cleanDataDir)
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return []
+  } catch { return [] }
   const out = []
   for (const { dir, files } of LOCATIONS) {
-    const folder = path.join(dataDir, dir)
+    const folder = path.join(cleanDataDir, dir)
     let entries = []
     try {
       const st = lstatSync(folder)

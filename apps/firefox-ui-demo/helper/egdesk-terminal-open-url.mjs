@@ -70,13 +70,22 @@ function writeOwnerExecutable(file, content) {
  *   forget(sessionId)
  */
 export function createTerminalOpenUrl({ dir, port, now = Date.now, newToken = () => randomBytes(24).toString('hex'), write = true, basePath = process.env.PATH ?? '' } = {}) {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir) || dir.includes('\0')) throw new TypeError('createTerminalOpenUrl needs an absolute directory')
-  const opener = path.join(dir, 'egdesk-open-url'), shims = path.join(dir, 'bin')
+  if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir) || dir.includes('\0')) throw new TypeError('createTerminalOpenUrl needs an absolute directory')
+  const cleanDir = path.resolve(dir)
+  const opener = path.join(cleanDir, 'egdesk-open-url'), shims = path.join(cleanDir, 'bin')
   const sessions = new Map() // id -> { token, urls: [{ url, at }] }
   const fail = (code, httpStatus, message) => Object.assign(new Error(message), { code, httpStatus })
   const install = () => {
     if (write) {
-      mkdirSync(shims, { recursive: true, mode: 0o700 })
+      let existingDir = null
+      try { existingDir = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) throw new Error('terminal opener directory must not be a symlink')
+      let existingShims = null
+      try { existingShims = lstatSync(shims) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (existingShims && (!existingShims.isDirectory() || existingShims.isSymbolicLink())) throw new Error('terminal opener bin directory must not be a symlink')
+      if (!existingShims) mkdirSync(shims, { recursive: true, mode: 0o700 })
+      const dirStat = lstatSync(cleanDir)
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw new Error('terminal opener directory must not be a symlink')
       const shimsStat = lstatSync(shims)
       if (!shimsStat.isDirectory() || shimsStat.isSymbolicLink()) throw new Error('terminal opener bin directory must not be a symlink')
       writeOwnerExecutable(opener, OPENER_SCRIPT)

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { standingLine } from './egdesk-nunchi.mjs'
 
@@ -26,8 +26,24 @@ const clean = entry => ({ id: entry.id, guidance: entry.guidance, value: entry.v
 
 /** createUserGuidanceStore({ dataDir, now?, log? }) -> { propose, list, get, setStatus, appliedLines, size } (file: <dataDir>/egdesk-user-guidance.json, 0600, atomic writes) */
 export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {} } = {}) {
-  if (typeof dataDir !== 'string' || !dataDir) throw new TypeError('a data directory is required')
-  const file = path.join(dataDir, GUIDANCE_FILE)
+  if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0')) throw new TypeError('a data directory is required')
+  const cleanDataDir = path.resolve(dataDir)
+  const ensureSafeDir = create => {
+    let existing = null
+    try { existing = lstatSync(cleanDataDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) {
+      throw Object.assign(new Error('user guidance directory must not be a symbolic link'), { code: 'NOT_PRIVATE' })
+    }
+    if (!existing) {
+      if (!create) return null
+      mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+      const created = lstatSync(cleanDataDir)
+      if (created.isSymbolicLink() || !created.isDirectory()) {
+        throw Object.assign(new Error('user guidance directory must not be a symbolic link'), { code: 'NOT_PRIVATE' })
+      }
+    }
+    return realpathSync.native(cleanDataDir)
+  }
   let entries = null
   let unsupportedVersion = false
   const isPlainObj = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
@@ -36,31 +52,36 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
   const validEntry = e => isPlainObj(e) && isId(e.id) && GUIDANCE_KINDS.includes(e.guidance) && GUIDANCE_STATUSES.includes(e.status)
     && Array.isArray(e.sources) && e.sources.every(validSource)
     && Array.isArray(e.history) && e.history.every(validHistory)
-  const quarantine = () => {
+  const quarantine = targetFile => {
+    if (!targetFile) return
     try {
-      const st = lstatSync(file)
+      const st = lstatSync(targetFile)
       if (!st.isFile() && !st.isSymbolicLink()) return
       const stamp = Number.isSafeInteger(now()) && now() >= 0 ? now() : Date.now()
-      renameSync(file, `${file}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`)
+      renameSync(targetFile, `${targetFile}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`)
     } catch {}
   }
   const load = () => {
     if (entries) return entries
     entries = []
+    let targetFile = null
     let text
     try {
-      const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+      const safeDir = ensureSafeDir(false)
+      if (!safeDir) return entries
+      targetFile = path.join(safeDir, GUIDANCE_FILE)
+      const fd = openSync(targetFile, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
       try { text = readFileSync(fd, 'utf8') } finally { closeSync(fd) }
     } catch (error) {
       if (error?.code === 'ENOENT') return entries
-      if (error?.code === 'ELOOP') quarantine()
+      if (error?.code === 'ELOOP') quarantine(targetFile)
       log('user guidance store unreadable: starting empty')
       return entries
     }
     try {
       const raw = JSON.parse(text.replace(/^\uFEFF/, ''))
       if (!isPlainObj(raw) || Object.hasOwn(raw, '__proto__')) {
-        quarantine()
+        quarantine(targetFile)
         log('user guidance store unreadable: starting empty')
         return entries
       }
@@ -70,13 +91,13 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
         return entries
       }
       if (raw.version !== 1 || !Array.isArray(raw.entries)) {
-        quarantine()
+        quarantine(targetFile)
         log('user guidance store unreadable: starting empty')
         return entries
       }
       entries = raw.entries.filter(validEntry).slice(-GUIDANCE_LIMITS.entries)
     } catch {
-      quarantine()
+      quarantine(targetFile)
       entries = []
       log('user guidance store unreadable: starting empty')
     }
@@ -84,8 +105,9 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
   }
   const save = (nextEntries = entries) => {
     if (unsupportedVersion) throw Object.assign(new Error('user guidance store version unsupported'), { code: 'UNSUPPORTED_VERSION' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const tmp = `${file}.${randomUUID()}.tmp`
+    const safeDir = ensureSafeDir(true)
+    const targetFile = path.join(safeDir, GUIDANCE_FILE)
+    const tmp = `${targetFile}.${randomUUID()}.tmp`
     let fd = null
     try {
       const bytes = Buffer.from(JSON.stringify({ version: 1, entries: nextEntries }, null, 1), 'utf8')
@@ -95,7 +117,7 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
       fsyncSync(fd)
       closeSync(fd)
       fd = null
-      renameSync(tmp, file); chmodSync(file, 0o600)
+      renameSync(tmp, targetFile); chmodSync(targetFile, 0o600)
     } catch (error) {
       if (fd !== null) { try { closeSync(fd) } catch {} }
       try { unlinkSync(tmp) } catch {}

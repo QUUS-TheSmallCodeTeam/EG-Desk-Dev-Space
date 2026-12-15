@@ -7,13 +7,22 @@ export const MAX_TEXT = 20000
 
 // Shell-like argument tokens, including quoted/escaped values. This is a
 // redaction aid, not a shell parser or a guarantee of detecting every secret.
-const argumentValue = String.raw`(?:(?:"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]|[^\s;&|"']+)+)`
+const argumentValue = String.raw`(?:(?:"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]|[^\s;&|"'\\]+)+)`
 const credentialArgument = new RegExp(String.raw`(^|[\s(])((?:--(?:password|passwd|pwd|password-file|token|access[-_]token|refresh[-_]token|session[-_]token|bearer[-_]token|private[-_]token|api[-_]?key|secret|client[-_]secret|secret[-_]access[-_]key|access[-_]key(?:[-_]id)?|authorization|auth|user|proxy-user|cookie)|-[uUp])(?:\s*=\s*|\s+))${argumentValue}`, 'gi')
 const attachedCredentialArgument = new RegExp(String.raw`(^|[\s(])(-[uUp])(${argumentValue})`, 'g')
 const masked = (match, prefix = '', label = '[REDACTED]') => prefix + label + (match.slice(prefix.length).match(/\r\n|\r|\n/g) || []).join('')
 const secretKeyName = /(?:password|passwd|secret|api[_-]?key|token|cookie|authorization)/i
 const secretFieldPrefix = /(?<![\w-])(["']?[\w-]+["']?\s*[:=]\s*)/g
 const secretFieldValue = /(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)/y
+const koSecretLabels = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키']
+const koSecretField = new RegExp(
+  `((?:${[...new Set(koSecretLabels.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[REDACTED\\])(?:"[^"\\n]{1,512}"|'[^'\\n]{1,512}'|[^\\s,;})\\]]{1,512})`,
+  'g',
+)
+const basicAuthToken = /\b(Basic[ \t]{1,4})([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
+const isPlausibleBasicToken = tok =>
+  /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) ||
+  (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
 
 function redactSecretFields(text) {
   let out = '', last = 0
@@ -49,14 +58,17 @@ export function publicText(value, limit = MAX_TEXT) {
   const redacted = redactSecretFields(value
     .replace(credentialArgument, (match, lead, flag) => masked(match, lead + flag))
     .replace(attachedCredentialArgument, (match, lead, flag) => masked(match, lead + flag))
-    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[REDACTED]@')
+    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,24}:\/\/)[^\s/@:]{1,128}:[^\s/@]{1,256}@/gi, '$1[REDACTED]@')
     .replace(/(\b(?:proxy-)?authorization\s*[:=]\s*)Digest\s+[^"'\r\n]*/gi, (match, prefix) => masked(match, prefix))
     .replace(/(\b(?:proxy-)?authorization\s*[:=]\s*)(?:(?:basic|bearer|token|negotiate)\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi, (match, prefix) => masked(match, prefix))
     .replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^"'\r\n]*/gi, '$1[REDACTED]')
-    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, match => masked(match, '', '[REDACTED PRIVATE KEY]'))
-    .replace(/\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)\b/g, '[REDACTED]')
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED]')
-    .replace(/\b(Bearer\s+)\S+/gi, '$1[REDACTED]'))
+    .replace(/-----BEGIN [^-]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [^-]{0,40}PRIVATE KEY-----|$)/g, match => masked(match, '', '[REDACTED PRIVATE KEY]'))
+    .replace(/\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16})(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(/(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+={0,2}(?![A-Za-z0-9_=-])/g, '[REDACTED]')
+    .replace(/\b(Bearer[ \t]+)\S+/gi, '$1[REDACTED]')
+    .replace(basicAuthToken, (match, prefix, tok) => (isPlausibleBasicToken(tok) ? prefix + '[REDACTED]' : match))
+    .replace(koSecretField, '$1[REDACTED]'))
     .replace(/([?&](?:token|key|code|secret|access_token|api_key)=)[^&#\s]+/gi, '$1[REDACTED]')
   return safeSlice(redacted, limit)
 }

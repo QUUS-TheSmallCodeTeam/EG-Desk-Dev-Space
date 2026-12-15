@@ -28,22 +28,48 @@ export const TERMINAL_JUDGE_LIMITS = Object.freeze({ tailLines: 30, tailChars: 2
 const PASSWORD_PROMPT = /(?:password|passphrase|passcode|pin|token|secret|비밀번호|패스워드|암호|인증번호|보안코드)[^\n]{0,160}[:?]$/i
 const PEM_FULL = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g
 const PEM_TAIL = /(?:^|\n)(?:[A-Za-z0-9+/=]{16,80}\n){1,80}-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----/g
+const BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
+const isPlausibleBasicToken = tok =>
+  /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) ||
+  (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
 const STRUCTURED_SECRETS = [
   /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{1,24}:\/\/[^\s/@:]{1,128}:[^\s/@]{1,256}@/gi,
   /\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{10,}/g,
   /\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza)[A-Za-z0-9_\-]{10,}/g,
-  /\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{5,}/g,
+  /\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/g,
+  /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{5,}={0,2}/g,
   /\bBearer[ \t]{1,8}[A-Za-z0-9._\-~+/=]{8,}/gi,
-  /(^|[\s([{"',;])(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|비밀번호|패스워드|암호)[ \t]{0,8}[=:][ \t]{0,8}(?:"[^"\n]{1,512}"|'[^'\n]{1,512}'|[^\s"'`,;]{1,512})/gi,
+  /(^|[\s([{"',;])(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|비밀번호|패스워드|비번|암호|인증번호|토큰|인증[ \t]?키|api[ \t]?키)[ \t]{0,8}[=:][ \t]{0,8}(?:"[^"\n]{1,512}"|'[^'\n]{1,512}'|[^\s"'`,;]{1,512})/gi,
 ]
 const GENERIC_LONG_TOKEN = /\b[A-Za-z0-9+/_\-]{40,}={0,2}/g
+
+function safeSliceStart(text, max) {
+  if (text.length <= max) return text
+  let end = max
+  if (end > 0 && end < text.length) {
+    const hi = text.charCodeAt(end - 1), lo = text.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--
+  }
+  return text.slice(0, end)
+}
+
+function safeSliceEnd(text, max) {
+  if (text.length <= max) return text
+  let start = text.length - max
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1), lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start++
+  }
+  return text.slice(start)
+}
 
 function normalizeNfcFast(text) {
   return /[^\x00-\x7f]/.test(text) ? text.normalize('NFC') : text
 }
 
 function redactLines(lines, { lineCap = Infinity, includeGenericLong = false } = {}) {
-  const work = lines.map(line => (Number.isFinite(lineCap) && line.length > lineCap ? line.slice(0, lineCap) : line))
+  const work = lines.map(line => (Number.isFinite(lineCap) && line.length > lineCap ? safeSliceStart(line, lineCap) : line))
   // Cross-line soft-wrap stitching: detect structured secrets split across 80/200-column wraps
   // BEFORE per-line masking can consume one half and expose the remainder.
   let i = 0
@@ -87,6 +113,27 @@ function redactLines(lines, { lineCap = Infinity, includeGenericLong = false } =
           }
         }
       }
+      BASIC_AUTH_RE.lastIndex = 0
+      for (let m; (m = BASIC_AUTH_RE.exec(stitched)) !== null; ) {
+        if (!isPlausibleBasicToken(m[1])) continue
+        const mStart = m.index
+        const mEnd = m.index + m[0].length
+        const firstSpan = spans.findIndex(sp => mStart < sp.end)
+        const lastSpan = spans.findIndex(sp => mEnd <= sp.end)
+        const lastIdx = lastSpan < 0 ? spans.length - 1 : lastSpan
+        if (firstSpan >= 0 && lastIdx > firstSpan) {
+          for (let s = firstSpan; s <= lastIdx; s++) {
+            const sp = spans[s]
+            const ls = Math.max(0, mStart - sp.start)
+            const le = Math.min(sp.end - sp.start, mEnd - sp.start)
+            if (le > ls) {
+              let list = masks.get(sp.k)
+              if (!list) { list = []; masks.set(sp.k, list) }
+              list.push([ls, le])
+            }
+          }
+        }
+      }
       for (const [k, intervals] of masks) {
         intervals.sort((a, b) => a[0] - b[0])
         const merged = []
@@ -108,6 +155,8 @@ function redactLines(lines, { lineCap = Infinity, includeGenericLong = false } =
       pattern.lastIndex = 0
       out = out.replace(pattern, (_match, lead) => (typeof lead === 'string' ? lead + '[redacted]' : '[redacted]'))
     }
+    BASIC_AUTH_RE.lastIndex = 0
+    out = out.replace(BASIC_AUTH_RE, (match, tok) => (isPlausibleBasicToken(tok) ? '[redacted]' : match))
     if (includeGenericLong) {
       GENERIC_LONG_TOKEN.lastIndex = 0
       out = out.replace(GENERIC_LONG_TOKEN, '[redacted]')
@@ -128,7 +177,7 @@ export function redactStructuredSecrets(text) {
 
 function capLines(lines, lineChars) {
   const cap = Number.isFinite(lineChars) && lineChars > 0 ? Math.floor(lineChars) : TERMINAL_JUDGE_LIMITS.lineChars
-  return lines.map(out => (out.length > cap ? out.slice(0, cap) + '…' : out))
+  return lines.map(out => (out.length > cap ? safeSliceStart(out, cap) + '…' : out))
 }
 
 /** The states that are possible for this process now. Decided from process facts only. */
@@ -145,7 +194,7 @@ export function redactTail(text, limits = TERMINAL_JUDGE_LIMITS) {
   const tailLines = Number.isFinite(limits?.tailLines) && limits.tailLines > 0 ? Math.floor(limits.tailLines) : TERMINAL_JUDGE_LIMITS.tailLines
   const tailChars = Number.isFinite(limits?.tailChars) && limits.tailChars > 0 ? Math.floor(limits.tailChars) : TERMINAL_JUDGE_LIMITS.tailChars
   const raw = String(text ?? '')
-  const bounded = raw.length > 131_072 ? raw.slice(-131_072) : raw
+  const bounded = raw.length > 131_072 ? safeSliceEnd(raw, 131_072) : raw
   const clean = normalizeNfcFast(stripAnsi(bounded).replace(/\r(?!\n)/g, '\n'))
     .replace(PEM_FULL, '[redacted]')
     .replace(PEM_TAIL, '\n[redacted]')
@@ -154,7 +203,7 @@ export function redactTail(text, limits = TERMINAL_JUDGE_LIMITS) {
   const recent = lines.slice(-tailLines)
   const masked = capLines(redactLines(recent, { lineCap: cap + 4096, includeGenericLong: true }), cap)
   const out = masked.join('\n')
-  return out.length > tailChars ? out.slice(-tailChars) : out
+  return out.length > tailChars ? safeSliceEnd(out, tailChars) : out
 }
 
 /** What the system does for each state. `key`/`input` are instructions for the runtime, never text from the model. */
@@ -253,7 +302,7 @@ function blockHead(text, limits) {
   const masked = capLines(redactLines(lines.slice(0, BLOCK_LINES), { lineCap: cap + 4096, includeGenericLong: true }), cap)
   const out = masked.join('\n')
   const cut = out.length > blockChars
-  return (cut ? out.slice(0, blockChars) : out) + (cut || lines.length > BLOCK_LINES ? '\n…' : '')
+  return (cut ? safeSliceStart(out, blockChars) : out) + (cut || lines.length > BLOCK_LINES ? '\n…' : '')
 }
 export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
   const cleaned = normalizeNfcFast(stripAnsi(String(output ?? '')).replace(/\r\n?/g, '\n'))

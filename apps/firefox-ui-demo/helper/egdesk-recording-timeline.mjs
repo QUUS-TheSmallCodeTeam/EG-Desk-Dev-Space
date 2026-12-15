@@ -56,10 +56,11 @@ export const DEFAULT_REORDER_WINDOW_MS = 400
 const MAX_REORDER_BUFFER = 2000
 
 function normalizedSafeDir(dir) {
-  if (!isSafeAbsoluteDir(dir)) return null
+  if (!isSafeAbsoluteDir(dir) || dir.includes('\0')) return null
   if (dir.split(/[\\/]/).includes('..')) return null
   if (dir === '/' || /^[A-Za-z]:[\\/]$/.test(dir)) return dir
-  return dir.replace(/[\\/]+$/, '') || '/'
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dir) ? path.win32 : path.posix
+  return pathImpl.resolve(dir)
 }
 
 const FILE_OPEN_ROUTES = new Map([
@@ -440,7 +441,10 @@ export function createRecordingTimelineService(options = {}) {
     }
 
     try {
-      fs.mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+      let existingDir = null
+      try { existingDir = fs.lstatSync(cleanDir) } catch (err) { if (err?.code !== 'ENOENT') throw err }
+      if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) return { ok: false, reason: 'dir-unwritable' }
+      if (!existingDir) fs.mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
       const dirSt = fs.lstatSync(cleanDir)
       if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return { ok: false, reason: 'dir-unwritable' }
     } catch {
