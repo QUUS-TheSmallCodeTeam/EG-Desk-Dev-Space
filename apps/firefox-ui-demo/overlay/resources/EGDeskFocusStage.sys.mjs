@@ -963,9 +963,13 @@ export function buildFocusLookOffCss() {
     // 임시 이름 (Lane LOOKOFFSPLIT, 같은 플래그): 룩 꺼짐 2분할 오른쪽 칸 카드. 룩 꺼짐에는 "크게 보기 중 다른 카드 숨김" 동결 규칙(CSS 1960행 근처, visibility: hidden)만 있고
     // 룩 켬(CSS 28767행 근처)이 되살리는 규칙이 없어 오른쪽 칸 카드가 안 보인다. 룩 켬이 되살리는 것(보임·불투명·포인터·테두리 없음·모서리 0·그림자 없음)과 머리줄 모서리만 같은 값으로 되살린다.
     // 동결 규칙이 아이디(#egd-canvas-layer)를 포함하므로, 이기려면 룩 켬과 같은 두 번째 선택자(#egd-canvas-layer 포함)가 필요하다. 테두리 0 은 칸 맞춤에도 필요하다(이 카드는 content-box 라 테두리 1px 이면 가로·세로 2px 가 칸 밖으로 넘친다).
-    // 일부러 뺀 것: 룩 켬 CSS 29239행의 min-width/min-height 0(이 카드의 기본 min-width 320px 는 칸이 320px 아래로 줄 때 칸 밖으로 넘친다)과 활성 칸 표시(29534행). 보고서의 선택지.
+    // 일부러 뺀 것: 활성 칸 표시(룩 켬 CSS 29534행, 룩 꺼짐은 기존 윤곽선이 활성 칸을 이미 표시한다). 칸 최소 크기는 아래 별도 규칙.
     `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary, ${P}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer .egd-canvas-card.egd-card-focus-split-secondary { visibility: visible; opacity: 1; pointer-events: auto; border: 0; border-radius: 0; box-shadow: none; }`,
     `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary :is(.egd-card-header, .egd-chat-card-header, .egd-desk-window-head) { border-radius: 0; }`,
+    // 임시 이름 (Lane LOOKOFFSPLIT, 같은 플래그, 후속): 오른쪽 칸 카드의 최소 크기. 룩 켬 CSS 29239행(min-width/min-height 0)과 같은 값을 오른쪽 칸에만 준다.
+    // 이 카드는 기본 min-width 320px(CSS 1737행)라, 구분선을 맨 오른쪽(75%)으로 끌어 칸이 320px 아래로 줄면 카드가 칸 밖으로 넘친다(1280 폭 2px, 1024 폭 66px, 800 폭 80px).
+    // 왼쪽 칸 카드는 크게 보기 카드 기본 규칙(CSS 1935행)에 이미 0 이 있어 넣지 않는다. 선택자는 룩 켬 29239행의 오른쪽 칸 가지와 같고 접두만 다르다.
+    `${P}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer .egd-canvas-card.egd-card-focus-split-secondary { min-width: 0; min-height: 0; }`,
     // 임시 이름 (Lane LOOKOFFSPLIT, 같은 플래그): 분할 구분선 자리. 룩 꺼짐에는 구분선 규칙이 없어 흐름 속(화면 아래)에 놓여 보이지도 끌 수도 없다.
     // 룩 켬(CSS 28779행 근처)의 자리 규칙(고정 위치·겹침 순서·끌기 커서)만 같은 값으로 준다. 바탕·1px 선·손잡이 점·가리킴 색은 모양이라 넣지 않았다(보고서의 선택지).
     `${P} #egd-focus-split-divider { position: fixed; top: 0; bottom: 0; width: 8px; z-index: 100075; cursor: col-resize; }`,
