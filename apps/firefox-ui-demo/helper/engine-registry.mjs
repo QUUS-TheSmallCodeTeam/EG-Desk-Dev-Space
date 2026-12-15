@@ -54,6 +54,11 @@ function publicAntigravityRuntimeTelemetry(source) {
   return out
 }
 
+function safeCloneUsage(usage) {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
+  try { return JSON.parse(JSON.stringify(usage)) } catch { return null }
+}
+
 function publicProfile(profile) {
   const auth = profile?.auth
   return {
@@ -67,7 +72,7 @@ function publicProfile(profile) {
     },
     ...(profile?.owned === true && Object.hasOwn(profile, 'version') ? { version: publicVersion(profile.version) } : {}),
     ...(Object.hasOwn(profile || {}, 'models') ? { models: publicModelRows(profile.models) } : {}),
-    usage: profile?.usage && typeof profile.usage === 'object' && !Array.isArray(profile.usage) ? JSON.parse(JSON.stringify(profile.usage)) : null,
+    usage: safeCloneUsage(profile?.usage),
   }
 }
 
@@ -76,9 +81,10 @@ function publicProfile(profile) {
  * adapter cannot leak a token, credential location or executable path.
  */
 export function publicEngineRow(descriptor, { isDefault = false } = {}) {
+  const id = descriptor?.id ?? null
   const runtime = descriptor?.runtime
   return {
-    id: descriptor.id, label: token(descriptor?.label, 80) || descriptor.id,
+    id, label: token(descriptor?.label, 80) || id,
     status: ENGINE_STATUSES.includes(descriptor?.status) ? descriptor.status : 'offline',
     ...(token(descriptor?.statusReason, 60) ? { statusReason: token(descriptor.statusReason, 60) } : {}),
     version: publicVersion(descriptor?.version),
@@ -95,7 +101,7 @@ export function publicEngineRow(descriptor, { isDefault = false } = {}) {
       residentProcesses: count(runtime?.residentProcesses),
       residentLimit: count(runtime?.residentLimit),
       idleTimeoutMs: Number.isSafeInteger(runtime?.idleTimeoutMs) && runtime.idleTimeoutMs > 0 ? runtime.idleTimeoutMs : null,
-      ...(descriptor.id === 'antigravity' ? publicAntigravityRuntimeTelemetry(runtime) : {}),
+      ...(id === 'antigravity' ? publicAntigravityRuntimeTelemetry(runtime) : {}),
     },
     // Choosable models [{ id, displayName, isDefault, supportedEfforts, defaultEffort }],
     // or null when the engine has not listed them (unknown, never invented).
@@ -113,12 +119,20 @@ export function createEngineStatusEmitter({ engines, emit, v = 1, now = Date.now
   let last = null
   return {
     check() {
-      let rows
-      try { rows = engines() } catch { return false }
-      const text = JSON.stringify(rows)
+      let rows, text
+      try {
+        rows = engines()
+        text = JSON.stringify(rows)
+      } catch { return false }
       if (text === last) return false
+      const previous = last
       last = text
-      emit({ type: 'engine.status', v, engines: rows, ts: now() })
+      try {
+        emit({ type: 'engine.status', v, engines: rows, ts: now() })
+      } catch (error) {
+        last = previous
+        throw error
+      }
       return true
     },
   }
@@ -127,7 +141,13 @@ export function createEngineStatusEmitter({ engines, emit, v = 1, now = Date.now
 export const CLAUDE_ENGINE_PROFILE_ID = 'claude-default'
 const CLAUDE_AUTH_STATUSES = new Set(['signedIn', 'signedOut', 'unknown'])
 const STATUS_REASON = /^[A-Za-z][A-Za-z0-9_]{0,59}$/
-const coreVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+/.test(value) ? value.split(/[-+]/)[0] : null
+const coreVersion = value => {
+  if (typeof value !== 'string') return null
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]{1,40})?$/.exec(value)
+  if (!match) return null
+  const parts = [Number(match[1]), Number(match[2]), Number(match[3])]
+  return parts.every(part => Number.isSafeInteger(part) && part >= 0) ? `${parts[0]}.${parts[1]}.${parts[2]}` : null
+}
 
 /**
  * The Claude engines[] row from the static CLI check (claude-engine-auth.mjs
@@ -148,13 +168,15 @@ const coreVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+/.test(
  *   for the user's confirmation (D-S4), so the screen can ask before sending.
  * The CLI keeps its own login (Keychain); EG-Desk never reads it (SUB-08).
  */
-export function describeClaudeEngine({ version = null, versionStatus = null, installed = null, auth = null } = {}, connection = null) {
+export function describeClaudeEngine(snapshot = {}, connection = null) {
+  const { version = null, versionStatus = null, installed = null, auth = null } = snapshot && typeof snapshot === 'object' ? snapshot : {}
   const status = CLAUDE_AUTH_STATUSES.has(auth?.status) ? auth.status : 'unknown'
   const signedIn = status === 'signedIn'
   const live = connection && typeof connection === 'object' ? connection : null
   // SUB-11: the static check ran with the active profile's login folder, so
   // its auth belongs to the active row; the other profiles are not checked.
-  const choices = Array.isArray(live?.profiles) && live.profiles.some(profile => profile?.active === true) ? live.profiles : [{ id: CLAUDE_ENGINE_PROFILE_ID, owned: false, active: true }]
+  const validLiveProfiles = Array.isArray(live?.profiles) ? live.profiles.filter(profile => profile && typeof profile === 'object' && !Array.isArray(profile)) : []
+  const choices = validLiveProfiles.some(profile => profile.active === true) ? validLiveProfiles : [{ id: CLAUDE_ENGINE_PROFILE_ID, owned: false, active: true }]
   const profiles = installed === true ? choices.map(choice => choice.active === true ? {
     id: choice.id, label: choice.owned && typeof choice.label === 'string' ? choice.label : signedIn && typeof auth.label === 'string' ? auth.label : 'Claude',
     credentialStore: choice.owned ? 'egdesk-owned' : 'claude-cli', active: true, owned: choice.owned === true, status: 'available',
@@ -208,7 +230,8 @@ export const ANTIGRAVITY_ENGINE_PROFILE_ID = 'antigravity-default'
  * `agy models`) and live ACP adapter state (behind EGDESK_ENGINE_ANTIGRAVITY).
  * Never exposes tokens, credential paths, or executable paths.
  */
-export function describeAntigravityEngine({ version = null, versionStatus = null, installed = null, auth = null } = {}, connection = null) {
+export function describeAntigravityEngine(snapshot = {}, connection = null) {
+  const { version = null, versionStatus = null, installed = null, auth = null } = snapshot && typeof snapshot === 'object' ? snapshot : {}
   const status = CLAUDE_AUTH_STATUSES.has(auth?.status) ? auth.status : 'unknown'
   const signedIn = status === 'signedIn'
   const live = connection && typeof connection === 'object' ? connection : null
@@ -268,7 +291,8 @@ export function describeAntigravityEngine({ version = null, versionStatus = null
  * engine than the binding is refused, never silently switched.
  */
 export class EngineRegistry {
-  constructor({ defaultEngineId = 'codex', env = undefined } = {}) {
+  constructor(options = {}) {
+    const { defaultEngineId = 'codex', env = undefined } = options && typeof options === 'object' ? options : {}
     this.defaultEngineId = defaultEngineId
     this.env = env
     this.runnable = new Map()
@@ -307,7 +331,8 @@ export class EngineRegistry {
       : 'The requested AI engine is not available')
   }
 
-  resolve({ requested = null, bound = null } = {}) {
+  resolve(options = {}) {
+    const { requested = null, bound = null } = options && typeof options === 'object' ? options : {}
     if (requested != null) {
       this.require(requested)
       if (bound && bound !== requested) throw engineError('ENGINE_MISMATCH', 'This conversation runs on another AI engine; continue in a new conversation')

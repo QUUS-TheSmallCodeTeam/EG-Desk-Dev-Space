@@ -47,6 +47,10 @@ const LINE_TYPES = new Set(['line', 'arrow'])
 const ITEM_KEYS = new Set(['id', 'type', 'rect', 'from', 'to', 'at', 'label', 'note', 'purpose', 'confidence', 'ref', 'fromItemId', 'toItemId'])
 const TOP_KEYS = new Set(['cardId', 'targetKind', 'summary', 'units', 'observation', 'grounding', 'items'])
 const OBSERVATION_KEYS = new Set(['documentId', 'revision', 'viewport', 'scroll'])
+const VIEWPORT_KEYS = new Set(['width', 'height'])
+const POINT_KEYS = new Set(['x', 'y'])
+const RECT_KEYS = new Set(['x', 'y', 'w', 'h'])
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
 const point = { type: 'object', additionalProperties: false, required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } } }
 
@@ -106,7 +110,12 @@ export const ANNOTATION_TOOL_SPECS = Object.freeze([{
 
 class Invalid extends Error { constructor(reason) { super(reason); this.code = 'ANNOTATION_INVALID' } }
 const invalid = reason => { throw new Invalid(reason) }
-const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+function plain(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  if (Object.prototype.toString.call(value) !== '[object Object]') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === null || Object.getPrototypeOf(proto) === null
+}
 const finite = value => typeof value === 'number' && Number.isFinite(value)
 const token = value => typeof value === 'string' && TOKEN.test(value) ? value : null
 const round = (value, digits) => Math.round(value * digits) / digits
@@ -131,7 +140,7 @@ function observationOf(raw) {
   onlyKeys(raw, OBSERVATION_KEYS, 'observation')
   const source = {}
   if (raw.documentId !== undefined) {
-    if (typeof raw.documentId !== 'string' || !raw.documentId || raw.documentId.length > 128) invalid('observation.documentId must be 1-128 characters')
+    if (typeof raw.documentId !== 'string' || !raw.documentId || raw.documentId.length > 128 || CONTROL_CHARS.test(raw.documentId)) invalid('observation.documentId must be 1-128 characters')
     source.documentId = raw.documentId
   }
   if (raw.revision !== undefined) {
@@ -139,13 +148,21 @@ function observationOf(raw) {
     source.revision = raw.revision
   }
   if (raw.viewport !== undefined) {
-    const { width, height } = plain(raw.viewport) ? raw.viewport : {}
+    if (!plain(raw.viewport)) invalid('observation.viewport needs a positive width and height')
+    onlyKeys(raw.viewport, VIEWPORT_KEYS, 'observation.viewport')
+    const { width, height } = raw.viewport
     if (!finite(width) || !finite(height) || width <= 0 || height <= 0 || width > ANNOTATION_TOOL_LIMITS.viewport || height > ANNOTATION_TOOL_LIMITS.viewport) invalid('observation.viewport needs a positive width and height')
     source.viewport = { width: Math.round(width), height: Math.round(height) }
     if (!source.viewport.width || !source.viewport.height) invalid('observation.viewport needs a positive width and height')
   }
   if (raw.scroll !== undefined) {
-    if (!plain(raw.scroll) || !finite(raw.scroll.x) || !finite(raw.scroll.y)) invalid('observation.scroll needs x and y')
+    if (!plain(raw.scroll)) invalid('observation.scroll needs x and y')
+    onlyKeys(raw.scroll, POINT_KEYS, 'observation.scroll')
+    if (!finite(raw.scroll.x) || !finite(raw.scroll.y) ||
+        Math.abs(raw.scroll.x) > ANNOTATION_TOOL_LIMITS.canvasCoordinate ||
+        Math.abs(raw.scroll.y) > ANNOTATION_TOOL_LIMITS.canvasCoordinate) {
+      invalid('observation.scroll needs bounded x and y')
+    }
     source.scroll = { x: Math.max(0, Math.round(raw.scroll.x)), y: Math.max(0, Math.round(raw.scroll.y)) }
   }
   return source
@@ -164,10 +181,12 @@ function geometryOf(raw, type, where, convert) {
   }
   const pointOf = (p, field) => {
     if (!plain(p)) invalid(`${where}.${field} needs x and y`)
+    onlyKeys(p, POINT_KEYS, `${where}.${field}`)
     return { x: value(p.x, 'x', `${field}.x`), y: value(p.y, 'y', `${field}.y`) }
   }
   if (RECT_TYPES.has(type)) {
     if (!plain(raw.rect)) invalid(`${where}: ${type} needs rect {x, y, w, h}`)
+    onlyKeys(raw.rect, RECT_KEYS, `${where}.rect`)
     const rect = { x: value(raw.rect.x, 'x', 'rect.x'), y: value(raw.rect.y, 'y', 'rect.y'), w: value(raw.rect.w, 'x', 'rect.w'), h: value(raw.rect.h, 'y', 'rect.h') }
     if (rect.w <= 0 || rect.h <= 0) invalid(`${where}.rect needs a positive w and h`)
     for (const field of ['from', 'to', 'at']) if (raw[field] !== undefined) invalid(`${where}: ${type} takes rect, not ${field}`)
@@ -189,8 +208,11 @@ function geometryOf(raw, type, where, convert) {
  */
 export function normalizeAnnotationArguments(args, { run = null, now = Date.now(), newId = () => `ann-${randomUUID()}` } = {}) {
   if (!plain(args)) invalid('arguments must be an object')
-  if (JSON.stringify(args).length > ANNOTATION_TOOL_LIMITS.argumentBytes) invalid(`arguments are larger than ${ANNOTATION_TOOL_LIMITS.argumentBytes} bytes`)
   onlyKeys(args, TOP_KEYS, 'arguments')
+  let serialized
+  try { serialized = JSON.stringify(args) } catch { invalid('arguments must be JSON-serializable') }
+  if (typeof serialized !== 'string') invalid('arguments must be JSON-serializable')
+  if (Buffer.byteLength(serialized, 'utf8') > ANNOTATION_TOOL_LIMITS.argumentBytes) invalid(`arguments are larger than ${ANNOTATION_TOOL_LIMITS.argumentBytes} bytes`)
   let cardId = null
   if (args.cardId !== undefined) {
     cardId = token(args.cardId)
@@ -279,10 +301,12 @@ export function createAnnotationToolProvider({ schemaReady = () => true, now = D
     specs(route) { return schemaReady(route) ? ANNOTATION_TOOL_SPECS : [] },
     dispatch(run, event) {
       // The same native call delivered twice publishes once.
-      const key = `${run?.answerId ?? ''}/${event?.callId ?? ''}`
-      if (event?.callId && calls.has(key)) return calls.get(key)
+      const callId = typeof event?.callId === 'string' && event.callId ? event.callId : null
+      const answerId = typeof run?.answerId === 'string' ? run.answerId : ''
+      const key = callId ? JSON.stringify([answerId, callId]) : null
+      if (key && calls.has(key)) return calls.get(key)
       const work = Promise.resolve().then(() => this.publish(run, event))
-      if (event?.callId) {
+      if (key) {
         calls.set(key, work)
         while (calls.size > 256) calls.delete(calls.keys().next().value)
       }

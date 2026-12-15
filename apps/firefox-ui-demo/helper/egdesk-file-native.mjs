@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { types } from 'node:util';
 
 const REQUEST_MAGIC = Buffer.from('EGDCRQ01');
 const RESPONSE_MAGIC = Buffer.from('EGDCRS01');
@@ -76,7 +77,9 @@ function validateArgs(args) {
   }
   const root = utf8Field(args.rootPath, 'rootPath', 4096);
   if (!path.posix.isAbsolute(args.rootPath) ||
-      (root.length > 1 && args.rootPath.endsWith('/'))) {
+      (root.length > 1 && args.rootPath.endsWith('/')) ||
+      (args.rootPath !== '/' && args.rootPath.slice(1).split('/').some((part) =>
+        part === '' || part === '.' || part === '..'))) {
     throw new TypeError('rootPath must be an absolute path without a trailing slash');
   }
 
@@ -100,7 +103,7 @@ function validateArgs(args) {
     throw new TypeError('rootIdentity and directoryIdentity are required');
   }
 
-  if (!(args.bytes instanceof Uint8Array)) {
+  if (!(args.bytes instanceof Uint8Array) && !types.isUint8Array(args.bytes)) {
     throw new TypeError('bytes must be a Buffer or Uint8Array');
   }
   if (args.bytes.byteLength > MAX_CONTENT_BYTES) {
@@ -207,14 +210,17 @@ function execute(executable, timeoutMs, request) {
     let outputBytes = 0;
     let stderrBytes = 0;
     const outputChunks = [];
+    const cleanupChild = () => {
+      try { child.kill('SIGKILL'); } catch {}
+      try { child.stdin?.destroy(); } catch {}
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       finish(reject, failure('EGDESK_NATIVE_TIMEOUT',
         'Native create timed out; a partial new file may remain and was not removed.'));
-      child.kill('SIGKILL');
-      child.stdin.destroy();
-      child.stdout.destroy();
-      child.stderr.destroy();
+      cleanupChild();
     }, timeoutMs);
 
     function finish(settle, value) {
@@ -225,22 +231,23 @@ function execute(executable, timeoutMs, request) {
     }
 
     child.once('spawn', () => { spawned = true; });
-    child.once('error', () => {
+    child.on('error', () => {
+      if (settled) return;
       finish(reject, failure('EGDESK_NATIVE_UNAVAILABLE',
         'Native create executable is unavailable; no path-based fallback was used.',
         { created: spawned ? null : false }));
+      if (spawned) cleanupChild();
     });
     child.stdin.on('error', () => { inputError = true; });
+    child.stdout.on('error', () => {});
+    child.stderr.on('error', () => {});
     child.stdout.on('data', (chunk) => {
       if (settled) return;
       outputBytes += chunk.length;
       if (outputBytes > maxOutputBytes) {
         finish(reject, failure('EGDESK_NATIVE_OUTPUT_LIMIT',
           'Native create exceeded its output bound; a partial new file may remain.'));
-        child.kill('SIGKILL');
-        child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
+        cleanupChild();
         return;
       }
       outputChunks.push(chunk);
@@ -252,10 +259,7 @@ function execute(executable, timeoutMs, request) {
       if (stderrBytes > MAX_STDERR_BYTES) {
         finish(reject, failure('EGDESK_NATIVE_OUTPUT_LIMIT',
           'Native create exceeded its error-output bound; a partial new file may remain.'));
-        child.kill('SIGKILL');
-        child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
+        cleanupChild();
       }
     });
     child.once('close', (exitCode, signal) => {
@@ -268,15 +272,23 @@ function execute(executable, timeoutMs, request) {
         finish(reject, error);
       }
     });
-    child.stdin.end(input);
+    try {
+      child.stdin.end(input);
+    } catch {
+      inputError = true;
+      finish(reject, failure('EGDESK_NATIVE_PROTOCOL',
+        'Native create input stream failed; a partial new file may remain.'));
+      cleanupChild();
+    }
   });
 }
 
-export function createEGDeskNativeCreateOnlyAdapter({
-  executable = DEFAULT_EXECUTABLE,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-} = {}) {
-  if (typeof executable !== 'string' || !path.posix.isAbsolute(executable)) {
+export function createEGDeskNativeCreateOnlyAdapter(options = {}) {
+  const {
+    executable = DEFAULT_EXECUTABLE,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = options && typeof options === 'object' ? options : {};
+  if (typeof executable !== 'string' || !executable || executable.includes('\0') || !path.posix.isAbsolute(executable)) {
     throw new TypeError('executable must be an absolute path');
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {

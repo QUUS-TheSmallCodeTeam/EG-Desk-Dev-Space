@@ -40,7 +40,8 @@ function neutralizeSummaryDelimiters(text) {
     .normalize('NFKC')
     .replace(INVISIBLE_FORMAT_RE, '')
     .replace(LINE_BREAK_RE, '\n')
-  for (let pass = 0; pass < 4; pass++) {
+  const maxPasses = Math.max(4, out.length)
+  for (let pass = 0; pass < maxPasses; pass++) {
     const next = out.replace(SUMMARY_DELIMITER_RE, match => `(${match.slice(1, -1)})`)
     if (next === out) break
     out = next
@@ -80,7 +81,7 @@ function usableMessage(message, excludeLocalMessageId, maxMessageChars = ANTIGRA
   return {
     role: message.role,
     text,
-    ts: Number.isSafeInteger(message.ts) ? message.ts : null,
+    ts: Number.isSafeInteger(message.ts) && message.ts >= 0 && message.ts <= 8.64e15 ? message.ts : null,
   }
 }
 
@@ -173,7 +174,8 @@ function findLatestTailRows(store, clientThreadId, startAfterSeq, L) {
  * `egdesk-chat-store.mjs` without exposing private fields or including the
  * currently in-flight user message (`excludeLocalMessageId`).
  */
-export function readPriorMessagesFromStore(store, clientThreadId, { excludeLocalMessageId = null, limits = {} } = {}) {
+export function readPriorMessagesFromStore(store, clientThreadId, options = {}) {
+  const { excludeLocalMessageId = null, limits = {} } = options && typeof options === 'object' ? options : {}
   const L = resolveLimits(limits)
   if (!store || typeof store.listMessages !== 'function' || typeof clientThreadId !== 'string' || !clientThreadId) {
     return { messages: [], totalCount: 0, truncated: false }
@@ -242,12 +244,13 @@ export function readPriorMessagesFromStore(store, clientThreadId, { excludeLocal
  * first `session/prompt` of a replacement ACP session. Returns `null` when
  * there are no usable prior messages.
  */
-export function buildAntigravityResumeSummary(input, { limits = {} } = {}) {
+export function buildAntigravityResumeSummary(input, options = {}) {
+  const { limits = {} } = options && typeof options === 'object' ? options : {}
   const L = resolveLimits(limits)
   const rawList = Array.isArray(input) ? input : Array.isArray(input?.messages) ? input.messages : []
   const cleaned = []
   for (const entry of rawList) {
-    if (!entry || (entry.role !== 'user' && entry.role !== 'assistant') || typeof entry.text !== 'string') continue
+    if (!entry || (entry.role !== 'user' && entry.role !== 'assistant') || (entry.role === 'assistant' && entry.phase === 'commentary') || typeof entry.text !== 'string') continue
     const rawText = publicText(entry.text.trim(), L.maxMessageChars)
     if (!rawText) continue
     const text = neutralizeSummaryDelimiters(rawText).trim().slice(0, L.maxMessageChars)

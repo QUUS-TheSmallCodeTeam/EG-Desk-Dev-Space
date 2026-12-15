@@ -141,10 +141,12 @@ const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', '
   'week', 'time', 'datetime-local'])
 const SEARCH_WORDS = /\bsearch\b|검색|찾기|搜索/i
 
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+
 function text(value, max = MAX_LABEL) {
   if (typeof value !== 'string') return ''
   const raw = value.length > MAX_RAW ? `${value.slice(0, MAX_RAW / 2)} ${value.slice(-MAX_RAW / 2)}` : value
-  const flat = raw.normalize('NFKC').replace(/\s+/g, ' ').trim()
+  const flat = raw.normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '').replace(/\s+/g, ' ').trim()
   if (flat.length <= max) return flat
   return `${flat.slice(0, Math.ceil(max / 2))} ${flat.slice(-Math.floor(max / 2))}`
 }
@@ -158,12 +160,16 @@ function term(pattern, label) {
 
 function onConsentPage(url) {
   if (typeof url !== 'string' || !url) return false
-  try { return CONSENT_PATH.test(new URL(url).pathname) } catch { return false }
+  try {
+    const pathname = new URL(url).pathname
+    if (CONSENT_PATH.test(pathname)) return true
+    try { return CONSENT_PATH.test(decodeURIComponent(pathname)) } catch { return false }
+  } catch { return false }
 }
 
 function hasAmount(input, label) {
   if (input.amount === true) return true
-  if (typeof input.amount === 'string' && MONEY.test(input.amount.slice(0, 200))) return true
+  if (typeof input.amount === 'string' && MONEY.test(text(input.amount, 200))) return true
   return MONEY.test(label)
 }
 
@@ -217,8 +223,9 @@ function isSearchField(input, role, label) {
 // disabled, or no submit button and at most one blocking field. The Child's own answer
 // (implicitSubmission: true|false) wins; missing facts lean toward a submission.
 export function enterSubmits(input = {}) {
-  if (typeof input.implicitSubmission === 'boolean') return input.implicitSubmission
-  const form = input.form
+  const facts = record(input) ? input : {}
+  if (typeof facts.implicitSubmission === 'boolean') return facts.implicitSubmission
+  const form = facts.form
   if (!record(form)) return form === null ? false : true
   if (record(form.defaultButton)) return form.defaultButton.disabled !== true
   if (form.hasSubmitButton === false && Number.isInteger(form.blockingFields)) return form.blockingFields <= 1
@@ -330,5 +337,5 @@ export function actionGate(classification, policy = CURRENT_ACTION_GATE_POLICY) 
   if (category === 'none') return 'allow'
   if (!['pay', 'grant', 'delete', 'submit'].includes(category)) return 'user-step'
   if (!validGatePolicy(policy)) return RECOMMENDED_ACTION_GATE_POLICY[category]
-  return policy[category] ?? RECOMMENDED_ACTION_GATE_POLICY[category]
+  return Object.hasOwn(policy, category) ? policy[category] : RECOMMENDED_ACTION_GATE_POLICY[category]
 }
