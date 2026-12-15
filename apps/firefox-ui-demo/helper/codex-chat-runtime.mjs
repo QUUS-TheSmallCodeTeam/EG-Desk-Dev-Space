@@ -941,6 +941,26 @@ export class CodexChatRuntime {
       // must never fall through to the Codex responder after its broker closes.
       return this.deliverAdapterResponse(id, result, error, slot)
     }
+    this.deliverAdapterResponse = (id, result, error, slot) => {
+      let adapter = this.engines.adapters().find(candidate => candidate.owns?.(id))
+      if (!adapter) {
+        const threadId = claudeRpcThreadId(id)
+        if (threadId) {
+          if (this.threadEngine(threadId) !== 'claude') return false
+          adapter = this.engineOf(threadId)
+          if (!adapter) return false
+        } else {
+          const agyThreadId = antigravityRpcThreadId(id)
+          if (agyThreadId) {
+            if (this.threadEngine(agyThreadId) !== 'antigravity') return false
+            adapter = this.engineOf(agyThreadId)
+            if (!adapter) return false
+          }
+        }
+      }
+      const reply = adapter ? (...args) => adapter.respond(...args) : this.nativeRespond
+      return slot ? reply(id, result, error, slot) : error === undefined ? reply(id, result) : reply(id, result, error)
+    }
     this.store = store
     this.requireStore = requireStore
     this.getOwnerKey = getOwnerKey
@@ -1116,27 +1136,6 @@ export class CodexChatRuntime {
     this.childReadsPending = new Set()
     // threadId → when its row was last announced for new activity lines.
     this.childLineEmits = new Map()
-  }
-
-  deliverAdapterResponse(id, result, error, slot) {
-    let adapter = this.engines.adapters().find(candidate => candidate.owns?.(id))
-    if (!adapter) {
-      const threadId = claudeRpcThreadId(id)
-      if (threadId) {
-        if (this.threadEngine(threadId) !== 'claude') return false
-        adapter = this.engineOf(threadId)
-        if (!adapter) return false
-      } else {
-        const agyThreadId = antigravityRpcThreadId(id)
-        if (agyThreadId) {
-          if (this.threadEngine(agyThreadId) !== 'antigravity') return false
-          adapter = this.engineOf(agyThreadId)
-          if (!adapter) return false
-        }
-      }
-    }
-    const reply = adapter ? (...args) => adapter.respond(...args) : this.nativeRespond
-    return slot ? reply(id, result, error, slot) : error === undefined ? reply(id, result) : reply(id, result, error)
   }
 
   assertReady(engineId = 'codex', engineProfileId = null) {
