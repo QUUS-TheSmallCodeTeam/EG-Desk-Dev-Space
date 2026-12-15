@@ -7,7 +7,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { createReportPeerIdentifier, createScreenRecordingService, parseLsofPeer } from './egdesk-screen-recording.mjs'
+import { REPORT_CHECK, createReportPeerIdentifier, createScreenRecordingService, parseLsofPeer, reportCheckUnsupportedReason } from './egdesk-screen-recording.mjs'
 
 // Round 20261215 H0CWIN F3 (임시 이름: EGDESK_RECORDING_REPORT_CHECK / reportCheck / identifyReporter / createReportPeerIdentifier).
 // Who may send /v1/recording/report. The recorder tool is never run (spawn is a fake): no screen, camera or microphone is used.
@@ -31,7 +31,7 @@ function call(service, method, url, body, fakePid = null, port = 39611) {
 }
 
 // onCommand(event, service, log): what the senders do when the bridge broadcasts a recording command (all via HTTP, like the real window)
-function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 2000, stopAckMs = 2000, port = 39611, setTimer: customSetTimer, clearTimer: customClearTimer } = {}) {
+function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 2000, stopAckMs = 2000, port = 39611, setTimer: customSetTimer, clearTimer: customClearTimer, platform, toolExists, reportCheckLog } = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'egd-h0cwinf3-'))
   const timers = new Set()
   const pendingCommands = []
@@ -67,7 +67,7 @@ function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 20
   }
   service = createScreenRecordingService({ enabled: () => true, broadcast, emitSessionEvent: ev => sessionEvents.push(ev), dataDir, port, now: () => (clock += 100), spawn, exists: async () => true,
     recorderPath: '/x/egdesk-screen-recorder', startAckMs, stopAckMs, startupMs: 2000, quitMs: 500, intMs: 500, verify: async () => ({ by: 'bridge', ok: true }),
-    setTimer: trackTimer, clearTimer: untrackTimer, reportCheck: () => check, identifyReporter: identify })
+    setTimer: trackTimer, clearTimer: untrackTimer, reportCheck: () => check, identifyReporter: identify, platform, toolExists, reportCheckLog })
   const drainCommands = () => Promise.allSettled([...pendingCommands])
   return { service, spawned, sessionEvents, log, drainCommands }
 }
@@ -370,4 +370,173 @@ test('F3HANG regression: maxTimer is unrefd on both sources, window stop timeout
   assert.equal(pageStop.body.status, 'no-stop-ack')
   assert.equal(pageMaxTimer.cleared, true, 'window stop timeout clears maxTimer')
   assert.equal(pageTimers.active.size, 0, 'no dangling timers left after window stop timeout')
+})
+
+// Round 20261215 F3WINGUARD (임시 이름: platform, toolExists, reportCheckLog, reportCheckUnsupportedReason):
+// the lsof/ps peer check only runs on macOS with both /usr/sbin/lsof and /bin/ps present; elsewhere, even with the flag on,
+// skip the check (= flag-off path) and log why once at bridge startup. Flag-off stays byte-for-byte unchanged.
+test('F3WINGUARD: reportCheckUnsupportedReason classifies darwin+tools, non-darwin, and missing lsof/ps', () => {
+  assert.equal(reportCheckUnsupportedReason({ platform: 'darwin', toolExists: p => p === REPORT_CHECK.lsof || p === REPORT_CHECK.ps }), null)
+  assert.equal(reportCheckUnsupportedReason({ platform: 'win32', toolExists: () => true }), 'unsupported platform: win32')
+  assert.equal(reportCheckUnsupportedReason({ platform: 'linux', toolExists: () => true }), 'unsupported platform: linux')
+  assert.equal(reportCheckUnsupportedReason({ platform: 'darwin', toolExists: p => p !== REPORT_CHECK.lsof }), `missing ${REPORT_CHECK.lsof}`)
+  assert.equal(reportCheckUnsupportedReason({ platform: 'darwin', toolExists: p => p !== REPORT_CHECK.ps }), `missing ${REPORT_CHECK.ps}`)
+  assert.equal(reportCheckUnsupportedReason({ platform: 'darwin', toolExists: () => false }), `missing ${REPORT_CHECK.lsof}, ${REPORT_CHECK.ps}`)
+  assert.equal(reportCheckUnsupportedReason({ platform: 'darwin', toolExists: () => { throw new Error('EACCES') } }), `missing ${REPORT_CHECK.lsof}, ${REPORT_CHECK.ps}`)
+})
+
+test('F3WINGUARD: darwin + tools present keeps check-on behaviour with no skip log', { timeout: 15_000 }, async t => {
+  const logs = []
+  const f = fixture(t, {
+    check: true,
+    platform: 'darwin',
+    toolExists: p => p === REPORT_CHECK.lsof || p === REPORT_CHECK.ps,
+    reportCheckLog: line => logs.push(line),
+    onCommand: raceLocated,
+  })
+  assert.deepEqual(logs, [])
+  const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+  assert.equal(start.status, 200)
+  await f.drainCommands()
+  const forged = f.log.find(([who]) => who === 'forged')[1]
+  assert.deepEqual([forged.status, forged.body], [403, { status: 'refused', reason: 'reporter-not-firefox' }])
+  assert.equal(f.log.find(([who]) => who === 'window')[1].status, 200)
+  assert.equal(arg(f.spawned[0].args, '--pid'), String(FIREFOX))
+  assert.equal(arg(f.spawned[0].args, '--mic'), 'off')
+  assert.equal(start.body.recording.userInitiated, false)
+  assert.deepEqual(logs, [])
+  await call(f.service, 'POST', '/v1/recording/stop')
+})
+
+test('F3WINGUARD: win32 skips check even with flag on (negative control: forged report handled like flag-off) and logs once at startup', { timeout: 15_000 }, async t => {
+  const logs = [], toolChecks = []
+  let identifyCalls = 0
+  const spyIdentify = async req => { identifyCalls++; return fakeIdentify(req) }
+  const f = fixture(t, {
+    check: true,
+    platform: 'win32',
+    toolExists: p => { toolChecks.push(p); return true },
+    reportCheckLog: line => logs.push(line),
+    identify: spyIdentify,
+    onCommand: raceLocated,
+  })
+  assert.equal(logs.length, 1, 'logged once at service startup before any request')
+  assert.match(logs[0], /^\[egdesk-codex-bridge\] recording report check skipped \(unsupported platform: win32\)$/)
+  assert.deepEqual(toolChecks, [], 'non-darwin does not probe POSIX tool paths')
+
+  const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+  assert.equal(start.status, 200)
+  await f.drainCommands()
+  const forged = f.log.find(([who]) => who === 'forged')[1]
+  assert.deepEqual([forged.status, forged.body], [200, { status: 'ok' }])
+  assert.equal(arg(f.spawned[0].args, '--pid'), String(ATTACKER))
+  assert.equal(arg(f.spawned[0].args, '--mic'), 'on')
+  assert.equal(start.body.recording.userInitiated, true)
+  // a second report also skips the check and does not repeat the startup log
+  const mask = await call(f.service, 'POST', '/v1/recording/report', { id: start.body.recording.id, state: 'mask', boxes: [] }, ATTACKER)
+  assert.deepEqual([mask.status, mask.body], [200, { status: 'ok' }])
+  assert.equal(identifyCalls, 0)
+  assert.equal(logs.length, 1)
+  await call(f.service, 'POST', '/v1/recording/stop')
+
+  // default real identifier (identify: null) is also never invoked on win32 -> no reporter-check-failed
+  const realLogs = []
+  const g = fixture(t, { check: true, platform: 'win32', identify: null, reportCheckLog: line => realLogs.push(line), onCommand: raceLocated })
+  assert.equal(realLogs.length, 1)
+  const gStart = await call(g.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+  assert.equal(gStart.status, 200)
+  assert.equal(arg(g.spawned[0].args, '--pid'), String(ATTACKER))
+  assert.equal(realLogs.length, 1)
+  await call(g.service, 'POST', '/v1/recording/stop')
+})
+
+test('F3WINGUARD: darwin without lsof or ps skips check and logs once at startup', { timeout: 15_000 }, async t => {
+  for (const [label, toolExists, expectedPattern] of [
+    ['missing lsof', p => p !== REPORT_CHECK.lsof, /^\[egdesk-codex-bridge\] recording report check skipped \(missing \/usr\/sbin\/lsof\)$/],
+    ['missing ps', p => p !== REPORT_CHECK.ps, /^\[egdesk-codex-bridge\] recording report check skipped \(missing \/bin\/ps\)$/],
+    ['missing both', () => false, /^\[egdesk-codex-bridge\] recording report check skipped \(missing \/usr\/sbin\/lsof, \/bin\/ps\)$/],
+  ]) {
+    const logs = []
+    let identifyCalls = 0
+    const f = fixture(t, {
+      check: true,
+      platform: 'darwin',
+      toolExists,
+      reportCheckLog: line => logs.push(line),
+      identify: async req => { identifyCalls++; return fakeIdentify(req) },
+      onCommand: raceLocated,
+    })
+    assert.equal(logs.length, 1, `${label}: logged once at startup`)
+    assert.match(logs[0], expectedPattern, label)
+    const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+    assert.equal(start.status, 200, label)
+    await f.drainCommands()
+    const forged = f.log.find(([who]) => who === 'forged')[1]
+    assert.deepEqual([forged.status, forged.body], [200, { status: 'ok' }], label)
+    assert.equal(arg(f.spawned[0].args, '--pid'), String(ATTACKER), label)
+    assert.equal(arg(f.spawned[0].args, '--mic'), 'on', label)
+    const mask = await call(f.service, 'POST', '/v1/recording/report', { id: start.body.recording.id, state: 'mask', boxes: [] }, ATTACKER)
+    assert.deepEqual([mask.status, mask.body], [200, { status: 'ok' }], label)
+    assert.equal(identifyCalls, 0, label)
+    assert.equal(logs.length, 1, `${label}: still logged only once after multiple reports`)
+    await call(f.service, 'POST', '/v1/recording/stop')
+  }
+})
+
+test('F3WINGUARD: flag off stays byte-for-byte unchanged (no tool probe, no log on win32 or missing lsof)', { timeout: 15_000 }, async t => {
+  const runOff = async ({ platform, toolExists }) => {
+    const logs = [], toolChecks = []
+    let identifyCalls = 0
+    const f = fixture(t, {
+      check: false,
+      platform,
+      toolExists: p => { toolChecks.push(p); return toolExists(p) },
+      reportCheckLog: line => logs.push(line),
+      identify: async req => { identifyCalls++; return fakeIdentify(req) },
+      onCommand: raceLocated,
+    })
+    const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+    await f.drainCommands()
+    const stop = await call(f.service, 'POST', '/v1/recording/stop')
+    return {
+      logs,
+      toolChecks,
+      identifyCalls,
+      forged: f.log.find(([who]) => who === 'forged')[1],
+      window: f.log.find(([who]) => who === 'window')[1],
+      startStatus: start.status,
+      stopStatus: stop.status,
+      spawnedArgs: f.spawned[0].args.map(a => a.includes('rec-') ? '<file>' : a),
+      userInitiated: start.body.recording.userInitiated,
+    }
+  }
+  const base = await runOff({ platform: 'darwin', toolExists: () => true })
+  for (const env of [
+    { platform: 'win32', toolExists: () => false },
+    { platform: 'darwin', toolExists: () => false },
+  ]) {
+    const cur = await runOff(env)
+    assert.deepEqual(cur.logs, [])
+    assert.deepEqual(cur.toolChecks, [])
+    assert.equal(cur.identifyCalls, 0)
+    assert.equal(JSON.stringify(cur), JSON.stringify(base))
+  }
+  // default env-backed reportCheck: unset -> no log/probe; 'on' on win32 -> 1 startup log
+  const prev = process.env.EGDESK_RECORDING_REPORT_CHECK
+  const envDir = mkdtempSync(path.join(os.tmpdir(), 'egd-f3winguard-env-'))
+  t.after(() => {
+    if (prev === undefined) delete process.env.EGDESK_RECORDING_REPORT_CHECK
+    else process.env.EGDESK_RECORDING_REPORT_CHECK = prev
+    rmSync(envDir, { recursive: true, force: true })
+  })
+  delete process.env.EGDESK_RECORDING_REPORT_CHECK
+  const offLogs = [], offProbes = []
+  createScreenRecordingService({ enabled: () => true, broadcast() {}, dataDir: envDir, platform: 'win32', toolExists: p => { offProbes.push(p); return false }, reportCheckLog: line => offLogs.push(line) })
+  assert.deepEqual(offLogs, [])
+  assert.deepEqual(offProbes, [])
+  process.env.EGDESK_RECORDING_REPORT_CHECK = 'on'
+  const onLogs = []
+  createScreenRecordingService({ enabled: () => true, broadcast() {}, dataDir: envDir, platform: 'win32', reportCheckLog: line => onLogs.push(line) })
+  assert.equal(onLogs.length, 1)
+  assert.match(onLogs[0], /^\[egdesk-codex-bridge\] recording report check skipped \(unsupported platform: win32\)$/)
 })
