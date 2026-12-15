@@ -1,0 +1,280 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { execFile } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { createReportPeerIdentifier, createScreenRecordingService, parseLsofPeer } from './egdesk-screen-recording.mjs'
+
+// Round 20261215 H0CWIN F3 (임시 이름: EGDESK_RECORDING_REPORT_CHECK / reportCheck / identifyReporter / createReportPeerIdentifier).
+// Who may send /v1/recording/report. The recorder tool is never run (spawn is a fake): no screen, camera or microphone is used.
+// Each attack is run twice: check off (negative control: the forged report still wins, as observed in H0CWIN W7/W7C) and check on.
+const NONCE = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718'
+const FIREFOX = 4242, ATTACKER = 6666, OTHER_FIREFOX = 5151
+// fake OS view of the sender of each request: socket.fakePid -> process; only FIREFOX and OTHER_FIREFOX are allowed Firefox processes
+const PROCS = { [FIREFOX]: { ok: true }, [OTHER_FIREFOX]: { ok: true }, [ATTACKER]: { ok: false, reason: 'reporter-not-firefox' } }
+const fakeIdentify = async req => {
+  const pid = req.socket.fakePid
+  if (pid === 'broken') throw new Error('lsof missing')
+  const p = PROCS[pid]
+  return p ? { ...p, pid } : { ok: false, reason: 'reporter-not-found' }
+}
+
+function call(service, method, url, body, fakePid = null, port = 39611) {
+  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+  Object.assign(req, { method, url, headers: { host: `127.0.0.1:${port}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, socket: { remoteAddress: '127.0.0.1', remotePort: 50000 + Math.floor(Math.random() * 9000), localPort: port, fakePid } })
+  const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, writeHead(s, h) { this.status = s; Object.assign(this.headers, h) }, end(t) { this.raw = t || ''; this.body = t ? JSON.parse(t) : null; this.writableEnded = true } }
+  return service.handle(req, res, new URL(url, `http://127.0.0.1:${port}`)).then(handled => ({ handled, status: res.status, body: res.body }))
+}
+
+// onCommand(event, service, log): what the senders do when the bridge broadcasts a recording command (all via HTTP, like the real window)
+function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 300, port = 39611 }) {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'egd-h0cwinf3-'))
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  const spawned = [], sessionEvents = [], log = []
+  let clock = 1_765_740_000_000
+  let service
+  const broadcast = event => { if (event.type === 'recording.command') queueMicrotask(() => onCommand?.(event, service, log)) }
+  const spawn = (bin, args) => {
+    const child = new EventEmitter()
+    Object.assign(child, { exitCode: null, signalCode: null, stderr: new EventEmitter(), stdout: new EventEmitter() })
+    const exit = (code, signal) => { if (child.exitCode !== null || child.signalCode !== null) return; child.exitCode = code; child.signalCode = signal; queueMicrotask(() => child.emit('exit', code, signal)) }
+    child.stdin = { written: '', write(x) { this.written += x; if (/^q/.test(x)) queueMicrotask(() => { child.stdout.emit('data', '{"event":"stopped","frames":3}\n'); exit(0, null) }) }, on() {} }
+    child.kill = sig => exit(null, sig)
+    const micOn = args[args.indexOf('--mic') + 1] === 'on'
+    setTimeout(() => child.stdout.emit('data', JSON.stringify({ event: 'started', windows: 1, windowIds: [7], display: { width: 1280, height: 720 }, fps: 5, scale: 1, mic: { enabled: micOn, active: micOn, reason: micOn ? 'active' : 'disabled' } }) + '\n'), 5)
+    spawned.push({ bin, args, child })
+    return child
+  }
+  service = createScreenRecordingService({ enabled: () => true, broadcast, emitSessionEvent: ev => sessionEvents.push(ev), dataDir, port, now: () => (clock += 100), spawn, exists: async () => true,
+    recorderPath: '/x/egdesk-screen-recorder', startAckMs, stopAckMs: 300, startupMs: 80, quitMs: 60, intMs: 60, verify: async () => ({ by: 'bridge', ok: true }),
+    reportCheck: () => check, identifyReporter: identify })
+  return { service, spawned, sessionEvents, log }
+}
+const arg = (args, k) => args[args.indexOf(k) + 1]
+const located = (id, pid, userNonce = null) => ({ id, state: 'located', geometry: {}, pid, initialMask: null, ...(userNonce ? { userNonce } : {}) })
+
+// H0CWIN W7C: a local process that started the recording itself (initiator user + its own one-time value) races the window with a forged 'located'
+const raceLocated = async (event, service, log) => {
+  if (event.command !== 'locate') return
+  log.push(['forged', await call(service, 'POST', '/v1/recording/report', located(event.id, ATTACKER, NONCE), ATTACKER)])
+  log.push(['window', await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX)])  // the window: no pending press
+}
+
+test('H0CWIN F3 negative control (check off = current behaviour): the forged first located report names the recorder --pid and turns the microphone on', async t => {
+  const f = fixture(t, { check: false, onCommand: raceLocated })
+  const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+  assert.equal(start.status, 200)
+  assert.equal(arg(f.spawned[0].args, '--pid'), String(ATTACKER))
+  assert.equal(arg(f.spawned[0].args, '--mic'), 'on')
+  assert.equal(start.body.recording.userInitiated, true)
+  await call(f.service, 'POST', '/v1/recording/stop')
+})
+
+test('H0CWIN F3 check on: the forged located report is refused, the window report wins: --pid is the Firefox pid, microphone off, userInitiated false', async t => {
+  const f = fixture(t, { check: true, onCommand: raceLocated })
+  const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+  assert.equal(start.status, 200)
+  await new Promise(r => setTimeout(r, 20))
+  const forged = f.log.find(([who]) => who === 'forged')[1]
+  assert.deepEqual([forged.status, forged.body], [403, { status: 'refused', reason: 'reporter-not-firefox' }])
+  assert.equal(f.log.find(([who]) => who === 'window')[1].status, 200)
+  assert.equal(f.spawned.length, 1)
+  assert.equal(arg(f.spawned[0].args, '--pid'), String(FIREFOX))
+  assert.equal(arg(f.spawned[0].args, '--mic'), 'off')
+  assert.equal(start.body.recording.userInitiated, false)
+  assert.equal(f.sessionEvents[0].userInitiated, false)
+  await call(f.service, 'POST', '/v1/recording/stop')
+})
+
+test('H0CWIN F3 check on: the real record-button path still passes (window located with its own pending value -> microphone on, userInitiated true)', async t => {
+  const f = fixture(t, { check: true, onCommand: async (event, service, log) => { if (event.command === 'locate') log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX, NONCE), FIREFOX)) } })
+  const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
+  assert.equal(start.status, 200)
+  assert.equal(arg(f.spawned[0].args, '--pid'), String(FIREFOX))
+  assert.equal(arg(f.spawned[0].args, '--mic'), 'on')
+  assert.equal(start.body.recording.userInitiated, true)
+  // default (non-button) start through the window: no value -> microphone off, as before
+  await call(f.service, 'POST', '/v1/recording/stop')
+  const g = fixture(t, { check: true, onCommand: async (event, service) => { if (event.command === 'locate') await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX) } })
+  const plain = await call(g.service, 'POST', '/v1/recording/start', {})
+  assert.equal(plain.status, 200)
+  assert.equal(arg(g.spawned[0].args, '--mic'), 'off')
+  await call(g.service, 'POST', '/v1/recording/stop')
+})
+
+test('H0CWIN F3 check on: an allowed Firefox sender may not name another pid in located (reporter-pid-mismatch)', async t => {
+  const f = fixture(t, { check: true, onCommand: async (event, service, log) => {
+    if (event.command !== 'locate') return
+    log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, ATTACKER), FIREFOX))
+    log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX))
+  } })
+  const start = await call(f.service, 'POST', '/v1/recording/start', {})
+  assert.equal(start.status, 200)
+  assert.deepEqual(f.log[0].body, { status: 'refused', reason: 'reporter-pid-mismatch' })
+  assert.equal(f.log[1].status, 200)
+  assert.equal(arg(f.spawned[0].args, '--pid'), String(FIREFOX))
+  await call(f.service, 'POST', '/v1/recording/stop')
+})
+
+test('H0CWIN F3 check on: one recording is locked to its first accepted sender (mask / stopped / failed from another process are refused)', async t => {
+  const f = fixture(t, { check: true, onCommand: async (event, service) => { if (event.command === 'locate') await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX) } })
+  const start = await call(f.service, 'POST', '/v1/recording/start', {})
+  assert.equal(start.status, 200)
+  const id = start.body.recording.id
+  const writes = () => f.spawned[0].child.stdin.written.split('\n').filter(Boolean).length
+  const before = writes()
+  for (const [body, pid, reason] of [
+    [{ id, state: 'mask', boxes: [] }, OTHER_FIREFOX, 'reporter-locked'],          // a second allowed Firefox (e.g. another profile)
+    [{ id, state: 'mask', boxes: [] }, ATTACKER, 'reporter-not-firefox'],
+    [{ id, state: 'stopped', info: {} }, OTHER_FIREFOX, 'reporter-locked'],
+    [{ id, state: 'failed', reason: 'x' }, ATTACKER, 'reporter-not-firefox'],
+  ]) assert.deepEqual((await call(f.service, 'POST', '/v1/recording/report', body, pid)).body, { status: 'refused', reason }, `${body.state} from ${pid}`)
+  assert.equal(writes(), before, 'no refused mask reached the recorder')
+  assert.equal((await call(f.service, 'GET', '/v1/recording')).body.status, 'recording')
+  assert.equal((await call(f.service, 'POST', '/v1/recording/report', { id, state: 'mask', boxes: [{ x: 1, y: 2, width: 3, height: 4 }] }, FIREFOX)).status, 200)
+  assert.equal(writes(), before + 1)
+  await call(f.service, 'POST', '/v1/recording/stop')
+})
+
+test('H0CWIN F3 window source: a forged started report with the value is refused when the check is on (control: it wins when off)', async t => {
+  for (const check of [false, true]) {
+    const f = fixture(t, { check, onCommand: async (event, service, log) => {
+      if (event.command !== 'start') return
+      log.push(await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'started', userNonce: NONCE }, ATTACKER))
+      log.push(await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'started', info: {} }, FIREFOX))
+    } })
+    const start = await call(f.service, 'POST', '/v1/recording/start', { source: 'window', initiator: 'user', nonce: NONCE })
+    assert.equal(start.status, 200, `check ${check}`)
+    assert.equal(start.body.recording.userInitiated, !check, `check ${check}`)
+    assert.equal(f.log[0].status, check ? 403 : 200)
+    // the window's own stop report is still accepted from the locked sender
+    const stopped = call(f.service, 'POST', '/v1/recording/stop')
+    await new Promise(r => setTimeout(r, 10))
+    assert.equal((await call(f.service, 'POST', '/v1/recording/report', { id: start.body.recording.id, state: 'stopped', info: { state: 'finished' } }, FIREFOX)).status, 200)
+    assert.equal((await stopped).status, 200)
+  }
+})
+
+// Round 20261215 H0CWINFIX (in aa4f71a5): closing() of a window-source recording waits for the window's own 'stopped' report and finishes
+// through it. With the check on, only the sender locked to that recording can be that report; check off is the negative control.
+test('H0CWIN F3 with H0CWINFIX closing(): while the bridge closes, only the locked window finishes a window recording (control: a forged stopped report wins when off)', async t => {
+  for (const check of [false, true]) {
+    const f = fixture(t, { check, onCommand: async (event, service, log) => {
+      if (event.command === 'start') await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'started', info: {} }, FIREFOX)
+      if (event.command !== 'stop') return
+      log.push(await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'stopped', info: { state: 'finished', by: 'attacker' } }, ATTACKER))
+      log.push(await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'stopped', info: { state: 'finished', by: 'other-firefox' } }, OTHER_FIREFOX))
+      log.push(await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'stopped', info: { state: 'finished', by: 'window' } }, FIREFOX))
+    } })
+    const start = await call(f.service, 'POST', '/v1/recording/start', { source: 'window' })
+    assert.equal(start.status, 200, `check ${check}`)
+    await f.service.closing()
+    // H0CWINFIX in both modes: the stopped event is out as saved before closing() settles
+    assert.equal(f.sessionEvents.map(e => e.state).join(','), 'started,stopped', `check ${check}`)
+    assert.notEqual(f.sessionEvents[1].saved, false, `check ${check}`)
+    await new Promise(r => setTimeout(r, 20))  // the fake senders' later reports (after the first accepted one) arrive
+    assert.deepEqual(f.log.map(r => r.status), check ? [403, 403, 200] : [200, 200, 200], `check ${check}`)
+    if (check) assert.deepEqual(f.log.slice(0, 2).map(r => r.body.reason), ['reporter-not-firefox', 'reporter-locked'])
+    const last = f.service.snapshot().last
+    assert.equal(last.state, 'finished', `check ${check}`)
+    assert.equal(last.window.by, check ? 'window' : 'attacker', `check ${check}`)
+  }
+})
+
+test('H0CWIN F3 check on fails closed: when the sender cannot be identified no recording starts (no-window-ack), nothing is spawned', async t => {
+  for (const pid of ['broken', 9999]) {
+    const f = fixture(t, { check: true, onCommand: async (event, service, log) => { if (event.command === 'locate') log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, 4242), pid)) } })
+    const start = await call(f.service, 'POST', '/v1/recording/start', {})
+    assert.equal(start.status, 504)
+    assert.equal(start.body.status, 'no-window-ack')
+    assert.deepEqual(f.log[0].body, { status: 'refused', reason: pid === 'broken' ? 'reporter-check-failed' : 'reporter-not-found' })
+    assert.equal(f.spawned.length, 0)
+  }
+})
+
+test('H0CWIN F3 parseLsofPeer / createReportPeerIdentifier: client end only, own pid left out, ambiguous and missing owners refused, exe and profile checked, cached', async () => {
+  const out = 'p100\nf5\nn127.0.0.1:39218->127.0.0.1:51000\np200\nf7\nn127.0.0.1:51000->127.0.0.1:39218\np300\nf9\nn127.0.0.1:51000->127.0.0.1:40000\n'
+  assert.deepEqual(parseLsofPeer(out, { remotePort: 51000, localPort: 39218, ownPid: 100 }), [200])
+  assert.deepEqual(parseLsofPeer(out + 'p201\nf3\nn127.0.0.1:51000->127.0.0.1:39218\n', { remotePort: 51000, localPort: 39218, ownPid: 100 }), [200, 201])
+  assert.deepEqual(parseLsofPeer('p200\nf7\nn[::1]:51000->[::1]:39218\n', { remotePort: 51000, localPort: 39218, ownPid: 100 }), [200])
+  assert.deepEqual(parseLsofPeer('garbage', { remotePort: 51000, localPort: 39218 }), [])
+  const procs = {
+    200: { txt: 'p200\nftxt\nn/Applications/Firefox.app/Contents/MacOS/firefox\nftxt\nn/usr/lib/dyld\n', args: '/Applications/Firefox.app/Contents/MacOS/firefox -profile /p/egd -no-remote' },
+    201: { txt: 'p201\nftxt\nn/tmp/evil/node\n', args: 'node evil.mjs' },
+    202: { txt: 'p202\nftxt\nn/Applications/Firefox.app/Contents/MacOS/firefox\n', args: '/Applications/Firefox.app/Contents/MacOS/firefox -profile /tmp/other' },
+  }
+  const calls = []
+  const make = (owner, profile = '/p/egd/') => createReportPeerIdentifier({ ownPid: 100, profile: () => profile, run: async (bin, args) => {
+    calls.push([path.basename(bin), ...args])
+    if (bin.endsWith('lsof') && args.includes('txt')) return procs[args[args.indexOf('-p') + 1]].txt
+    if (bin.endsWith('ps')) return procs[args.at(-1)].args + '\n'
+    if (owner === 'fail') throw new Error('timeout')
+    return owner === null ? '' : `p100\nf5\nn127.0.0.1:39218->127.0.0.1:51000\np${owner}\nf7\nn127.0.0.1:51000->127.0.0.1:39218\n`
+  } })
+  const req = { socket: { remotePort: 51000, localPort: 39218 } }
+  const id200 = make(200)
+  assert.deepEqual(await id200(req), { ok: true, pid: 200, exe: '/Applications/Firefox.app/Contents/MacOS/firefox' })
+  assert.deepEqual(await id200(req), { ok: true, pid: 200, exe: '/Applications/Firefox.app/Contents/MacOS/firefox' })
+  assert.equal(calls.filter(c => c.includes('-iTCP:51000')).length, 1, 'one lsof per socket')
+  assert.equal(calls.filter(c => c[0] === 'ps').length, 1, 'one ps per pid')
+  assert.equal((await make(201)(req)).reason, 'reporter-not-firefox')
+  assert.equal((await make(202)(req)).reason, 'reporter-not-firefox', 'a real Firefox binary with another profile is not the EG-Desk Firefox')
+  assert.equal((await make(202, '')(req)).ok, true, 'without EGDESK_FIREFOX_PROFILE only the executable name is checked (weaker)')
+  assert.equal((await make(null)(req)).reason, 'reporter-not-found')
+  assert.equal((await make('fail')(req)).reason, 'reporter-check-failed')
+  assert.equal((await id200({ socket: {} })).reason, 'reporter-unknown')
+})
+
+// ps prints the arguments joined by spaces without quotes; the macOS profile path of EG-Desk (scripts/run-firefox-mcp-target.sh) has a space.
+test('H0CWIN F3 profile check: a profile path with a space (macOS .../Application Support/...) is matched as a whole; other profiles are still refused', async () => {
+  const PROFILE = '/Users/u/Library/Application Support/Firefox/Profiles/egtc3irr.egdesk.default-release'
+  const FF = '/Users/u/Applications/Firefox.app/Contents/MacOS/firefox'
+  const idFor = (psArgs, profile = PROFILE) => createReportPeerIdentifier({ ownPid: 100, profile: () => profile, run: async (bin, args) => {
+    if (bin.endsWith('lsof') && args.includes('txt')) return `p200\nftxt\nn${FF}\n`
+    if (bin.endsWith('ps')) return `${psArgs}\n`
+    return 'p100\nf5\nn127.0.0.1:39218->127.0.0.1:51000\np200\nf7\nn127.0.0.1:51000->127.0.0.1:39218\n'
+  } })({ socket: { remotePort: 51000, localPort: 39218 } })
+  assert.equal((await idFor(`${FF} -profile ${PROFILE} --no-remote --purgecaches`)).ok, true, 'the launcher form (-profile <path> --no-remote --purgecaches)')
+  assert.equal((await idFor(`${FF} -profile ${PROFILE}/`)).ok, true, 'trailing slash, last argument')
+  assert.equal((await idFor(`${FF} -profile ${PROFILE}`, `${PROFILE}/`)).ok, true, 'trailing slash in the bridge setting')
+  assert.equal((await idFor(`${FF} -profile /Users/u/Library/Application Support/Firefox/Profiles/other.default`)).reason, 'reporter-not-firefox', 'another profile in the same folder')
+  assert.equal((await idFor(`${FF} -profile ${PROFILE}-copy --no-remote`)).reason, 'reporter-not-firefox', 'a longer path that starts with the profile path')
+  assert.equal((await idFor(`${FF} --no-remote`)).reason, 'reporter-not-firefox', 'no profile argument')
+})
+
+// Real lsof on this Mac: the sender is a separate node process (not Firefox). No recorder, screen, camera or microphone is used.
+test('H0CWIN F3 real lsof: a separate local process is identified by its TCP connection; refused by the default policy, accepted only by an explicit test policy for its own pid', { skip: !existsSync('/usr/sbin/lsof') && 'no lsof' }, async t => {
+  const send = (port, body) => new Promise(resolve => execFile(process.execPath, ['-e', `
+    const body = JSON.parse(process.argv[1]); if (body.pid === 'self') body.pid = process.pid
+    fetch('http://127.0.0.1:${port}/v1/recording/report', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async r => console.log(JSON.stringify({ status: r.status, body: await r.json(), pid: process.pid })), e => console.log(JSON.stringify({ error: String(e) })))`, JSON.stringify(body)], { timeout: 8000 }, (e, out) => resolve(e ? { error: String(e) } : JSON.parse(String(out).trim()))))
+  for (const [policy, claim, want] of [['default', 'self', 'reporter-not-firefox'], ['own-exe', 'self', 'accepted'], ['own-exe', 1234567, 'reporter-pid-mismatch']]) {
+    const server = http.createServer()
+    await new Promise(r => server.listen(0, '127.0.0.1', r))
+    server.unref()
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const port = server.address().port
+    const results = []
+    const f = fixture(t, { check: true, startAckMs: 2500, port,
+      identify: createReportPeerIdentifier(policy === 'own-exe' ? { exeAllowed: ({ exe }) => exe === process.execPath } : {}),
+      onCommand: async event => { if (event.command === 'locate') results.push(await send(port, located(event.id, claim))) } })
+    server.on('request', (req, res) => f.service.handle(req, res, new URL(req.url, `http://127.0.0.1:${port}`)))
+    // the start itself is an in-process call (the start route is not what is checked here)
+    const start = await call(f.service, 'POST', '/v1/recording/start', {}, null, port)
+    assert.equal(results.length, 1, policy)
+    if (want === 'accepted') {
+      assert.equal(results[0].status, 200, JSON.stringify(results[0]))
+      assert.equal(start.status, 200)
+      assert.equal(arg(f.spawned[0].args, '--pid'), String(results[0].pid), 'lsof found the sending process')
+      await call(f.service, 'POST', '/v1/recording/stop', undefined, null, port)
+    } else {
+      assert.deepEqual(results[0].body, { status: 'refused', reason: want }, JSON.stringify(results[0]))
+      assert.equal(start.status, 504)
+      assert.equal(f.spawned.length, 0)
+    }
+  }
+})
