@@ -2209,6 +2209,7 @@ export function createOntologyZone(deps) {
         // rebuild. A trailing native dblclick is not a third activation.
         ondblclick: (ev) => ev?.stopPropagation?.(),
         onkeydown: (ev) => {
+          if (ev?.isComposing || ev?.keyCode === 229) return;
           if (ev?.key === 'Enter' || ev?.key === ' ') {
             ev?.preventDefault?.();
             activateGraphNode(node, ev);
@@ -2578,6 +2579,7 @@ export function createOntologyZone(deps) {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           cancelGraphPendingClick(v2);
+          const closedNodeId = selectedNode?.id || gvm.selectedNodeId || '';
           v2.graphCardOpen = false;
           if (v2.humanSelectedKey) {
             v2.humanSelectedKey = null;
@@ -2585,6 +2587,11 @@ export function createOntologyZone(deps) {
             v2.forbidConfirmKey = null;
           }
           humanRerender();
+          if (closedNodeId) {
+            const nodeEls = Array.from(stage.querySelectorAll?.('[data-testid="ontology-graph-node"]') || []);
+            const targetNode = nodeEls.find((n) => n?.dataset?.nodeId === closedNodeId || n?.getAttribute?.('data-node-id') === closedNodeId);
+            try { targetNode?.focus?.({ preventScroll: true }); } catch { try { targetNode?.focus?.(); } catch {} }
+          }
         };
         const stopCardEsc = () => {
           try { escWin.removeEventListener('keydown', onGraphCardEsc); } catch { /* ignore */ }
@@ -6112,7 +6119,7 @@ export function createOntologyZone(deps) {
   function recordQuietLink(text, hint, testid, data, action) {
     const go = (ev) => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ } try { action(); } catch { /* best effort */ } };
     return el('span', { class: 'egd-ontology-record-link', role: 'link', tabindex: '0', title: hint, style: { cursor: 'pointer' }, data: { testid, ...data },
-      onclick: go, onkeydown: (ev) => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); } }, text);
+      onclick: go, onkeydown: (ev) => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); } }, text);
   }
   const recordLinkText = () => { try { return (typeof recordLinks?.text === 'function' && recordLinks.text()) || null; } catch { return null; } };
   // Lane FACTASOF (flag EGDESK_MEMBRAIN_AUTO): a fact with a record shows when it was recorded (the chat's own time format) and, from a conversation answer, the same quiet link back.
@@ -6836,6 +6843,7 @@ export function createOntologyZone(deps) {
         'aria-label': `${ONTOLOGY_TIME_PANE_LABELS[phase]} 시점으로 이동`,
         onclick: activateTime,
         onkeydown: (ev) => {
+          if (ev?.isComposing || ev?.keyCode === 229) return;
           if (ev.key === 'Enter' || ev.key === ' ') activateTime(ev);
         },
       }));
@@ -6911,6 +6919,7 @@ export function createOntologyZone(deps) {
             'aria-label': `${layer === 'virtual' ? '가상' : '물리'} 층으로 이동`,
             onclick: activateLayerLabel,
             onkeydown: (ev) => {
+              if (ev?.isComposing || ev?.keyCode === 229) return;
               if (ev.key === 'Enter' || ev.key === ' ') activateLayerLabel(ev);
             },
           });
@@ -6943,6 +6952,7 @@ export function createOntologyZone(deps) {
               'aria-label': `${layer === 'virtual' ? '가상' : '물리'} 층으로 이동`,
               onclick: activateLayerLabel,
               onkeydown: (ev) => {
+                if (ev?.isComposing || ev?.keyCode === 229) return;
                 if (ev.key === 'Enter' || ev.key === ' ') activateLayerLabel(ev);
               },
             }));
@@ -7677,6 +7687,7 @@ export function createOntologyZone(deps) {
         'aria-label': `${ONTOLOGY_TIME_PANE_LABELS[localState.activePane]} ${layer === 'virtual' ? '가상' : '물리'} 층으로 이동`,
         onclick: activateMiniRegion,
         onkeydown: (ev) => {
+          if (ev?.isComposing || ev?.keyCode === 229) return;
           if (ev.key === 'Enter' || ev.key === ' ') activateMiniRegion(ev);
         },
       }));
@@ -7714,6 +7725,7 @@ export function createOntologyZone(deps) {
           rerender();
         },
         onkeydown: (ev) => {
+          if (ev?.isComposing || ev?.keyCode === 229) return;
           if (ev.key !== 'Enter' && ev.key !== ' ') return;
           ev.preventDefault();
           ev.stopPropagation();
@@ -7773,13 +7785,13 @@ export function createOntologyZone(deps) {
     ));
     stage.appendChild(minimap);
     const tools = el('div', { class: 'egd-ontology-stage-mini-tools' },
-      el('button', { class: 'egd-ontology-stage-mini-tool egd-ontology-stage-mini-tool-zoom-in', title: '확대', onclick: (ev) => {
+      el('button', { type: 'button', class: 'egd-ontology-stage-mini-tool egd-ontology-stage-mini-tool-zoom-in', title: '확대', 'aria-label': '확대', onclick: (ev) => {
         ev.stopPropagation(); adjustOntologyCameraZoom(camera, 1); rerender();
       } }, '+'),
-      el('button', { class: 'egd-ontology-stage-mini-tool egd-ontology-stage-mini-tool-reset', title: '맞춤', onclick: (ev) => {
+      el('button', { type: 'button', class: 'egd-ontology-stage-mini-tool egd-ontology-stage-mini-tool-reset', title: '맞춤', 'aria-label': '맞춤', onclick: (ev) => {
         ev.stopPropagation(); resetOntologyCamera(camera, localState); rerender();
       } }, '⌂'),
-      el('button', { class: 'egd-ontology-stage-mini-tool egd-ontology-stage-mini-tool-zoom-out', title: '축소', onclick: (ev) => {
+      el('button', { type: 'button', class: 'egd-ontology-stage-mini-tool egd-ontology-stage-mini-tool-zoom-out', title: '축소', 'aria-label': '축소', onclick: (ev) => {
         ev.stopPropagation(); adjustOntologyCameraZoom(camera, -1); rerender();
       } }, '−'),
     );
@@ -8077,6 +8089,8 @@ export function createOntologyZone(deps) {
       }
     };
 
+    let subjectComposing = false;
+    let subjectImeEndedAt = 0;
     const subjectInput = el('input', {
       type: 'text',
       class: 'egd-ontology-quick-add-input',
@@ -8085,6 +8099,8 @@ export function createOntologyZone(deps) {
       'aria-label': A.quickAddSubjectLabel || '',
       data: { testid: 'ontology-quick-add-subject' },
       ...(isEdit ? { readonly: true, disabled: true } : {}),
+      oncompositionstart: () => { subjectComposing = true; },
+      oncompositionend: () => { subjectComposing = false; subjectImeEndedAt = Date.now(); },
       oninput: (ev) => {
         if (isEdit) return;
         subjectVal = String(ev?.target?.value ?? '');
@@ -8095,8 +8111,9 @@ export function createOntologyZone(deps) {
         if (subjectVal.trim()) setError('');
       },
       onkeydown: (ev) => {
-        if (ev?.isComposing || ev?.keyCode === 229) return;
+        if (subjectComposing || ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229 || ev?.key === 'Process') return;
         if (ev?.key === 'Enter') {
+          if (subjectImeEndedAt > 0 && Date.now() - subjectImeEndedAt < 60) { subjectImeEndedAt = 0; return; }
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           const curFact = String(factInput.value ?? factVal).trim();
@@ -8104,7 +8121,12 @@ export function createOntologyZone(deps) {
           else factInput.focus?.();
         }
       },
+      onkeyup: (ev) => {
+        if (ev?.key === 'Enter' || ev?.code === 'Enter' || ev?.code === 'NumpadEnter' || ev?.keyCode === 13) subjectImeEndedAt = 0;
+      },
     });
+    let factComposing = false;
+    let factImeEndedAt = 0;
     const factInput = el('textarea', {
       class: 'egd-ontology-quick-add-textarea',
       rows: '3',
@@ -8112,17 +8134,23 @@ export function createOntologyZone(deps) {
       placeholder: A.quickAddFactPlaceholder || '',
       'aria-label': A.quickAddFactLabel || '',
       data: { testid: 'ontology-quick-add-fact' },
+      oncompositionstart: () => { factComposing = true; },
+      oncompositionend: () => { factComposing = false; factImeEndedAt = Date.now(); },
       oninput: (ev) => {
         factVal = String(ev?.target?.value ?? '');
         if (factVal.trim()) setError('');
       },
       onkeydown: (ev) => {
-        if (ev?.isComposing || ev?.keyCode === 229) return;
+        if (factComposing || ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229 || ev?.key === 'Process') return;
         if (ev?.key === 'Enter' && (!ev?.shiftKey || ev?.metaKey || ev?.ctrlKey)) {
+          if (factImeEndedAt > 0 && Date.now() - factImeEndedAt < 60) { factImeEndedAt = 0; return; }
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           void handleSubmit();
         }
+      },
+      onkeyup: (ev) => {
+        if (ev?.key === 'Enter' || ev?.code === 'Enter' || ev?.code === 'NumpadEnter' || ev?.keyCode === 13) factImeEndedAt = 0;
       },
     });
     if (factVal) {
@@ -8652,6 +8680,9 @@ export function createOntologyZone(deps) {
     }, { capture: true, passive: false });
     stage.addEventListener('keydown', (ev) => {
       if (card._ontologyGraph?.mapV2 === true) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
+      const targetEl = ev.target?.nodeType === 3 ? ev.target.parentElement : ev.target;
+      if (targetEl?.isContentEditable === true || targetEl?.closest?.('input, textarea, select, [contenteditable]')) return;
       let handled = true;
       const camera = getOntologyCamera(localState);
       if (ev.key === 'ArrowLeft') {

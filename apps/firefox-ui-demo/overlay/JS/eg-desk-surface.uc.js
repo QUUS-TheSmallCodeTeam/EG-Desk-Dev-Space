@@ -4717,6 +4717,7 @@
       el('button', { disabled: session.index === session.briefing.steps.length - 1 ? 'true' : null, data: { testid: 'briefing-next' }, onclick: () => go(session.index + 1) }, '다음'),
       el('button', { 'aria-label': '브리핑 종료하고 이전 보기로 복귀', data: { testid: 'briefing-exit' }, onclick: closeAnswerBriefing }, '종료'), toggle);
     nav.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); event.stopPropagation(); go(session.index + (event.key === 'ArrowRight' ? 1 : -1)); }
     });
     if (media) {
@@ -5529,6 +5530,9 @@
     const openInlineWidgetTitleEditor = (ev) => {
       ev?.stopPropagation?.();
       if (titleEditInput) return;
+      const prevFocus = typeof Element !== 'undefined' && document.activeElement instanceof Element
+        && document.activeElement !== document.body && document.activeElement !== document.documentElement
+        ? document.activeElement : null;
       const currentTitle = String(shell.root._widgetRecord?.title || titleEl.textContent || '').trim();
       const input = el('input', {
         type: 'text',
@@ -5539,11 +5543,14 @@
         data: { noWindowDrag: 'true', testid: 'widget-title-input' },
       });
       let settled = false;
-      const finish = (commit) => {
+      let composing = false;
+      let imeEndedAt = 0;
+      const finish = (commit, { restoreFocus = false } = {}) => {
         if (settled) return;
         settled = true;
         const canCommit = commit && shell.root.isConnected;
         const nextTitle = canCommit ? String(input.value || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) : '';
+        const hostBar = input.closest?.('.egd-card-chrome-bar') || null;
         input.remove();
         titleEditInput = null;
         titleEl.hidden = false;
@@ -5557,14 +5564,35 @@
           markAgendaDirty('widget-rename', shell.root);
           scheduleDeskSessionSave();
         }
+        if (restoreFocus && shell.root.isConnected) {
+          const usable = (node) => (
+            node?.isConnected && !node.hidden && !node.disabled && !node.closest?.('[hidden], [inert]') ? node : null
+          );
+          const target = usable(prevFocus)
+            || (hostBar?.isConnected ? (usable(hostBar.querySelector?.('.egd-card-chrome-btn-edit-title')) || usable(hostBar.querySelector?.('.egd-card-chrome-grip'))) : null)
+            || usable(shell.slots?.header)
+            || shell.root;
+          try { target?.focus?.({ preventScroll: true }); } catch { try { target?.focus?.(); } catch {} }
+        }
       };
       input.addEventListener('mousedown', (e) => e.stopPropagation());
       input.addEventListener('pointerdown', (e) => e.stopPropagation());
+      input.addEventListener('compositionstart', () => { composing = true; });
+      input.addEventListener('compositionend', () => { composing = false; imeEndedAt = Date.now(); });
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process') return;
-        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-        else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        if (composing || e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process') return;
+        if (e.key === 'Enter') {
+          if (imeEndedAt > 0 && Date.now() - imeEndedAt < 60) { imeEndedAt = 0; return; }
+          e.preventDefault();
+          finish(true, { restoreFocus: true });
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finish(false, { restoreFocus: true });
+        }
+      });
+      input.addEventListener('keyup', (e) => {
+        if (e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter' || e.keyCode === 13) imeEndedAt = 0;
       });
       input.addEventListener('blur', () => finish(true));
       titleEditInput = input;
@@ -12687,6 +12715,8 @@
 
   function buildAgendaRenameField(entry) {
     let settled = false;
+    let composing = false;
+    let imeEndedAt = 0;
     const settle = (commit, refocus) => {
       if (settled) return;
       const result = endAgendaRename(entry.id, { commit, value: input.value, refocus });
@@ -12703,13 +12733,22 @@
       data: { testid: 'board-rename-input' },
       onclick: (ev) => ev.stopPropagation(),
       onmousedown: (ev) => ev.stopPropagation(),
+      oncompositionstart: () => { composing = true; },
+      oncompositionend: () => { composing = false; imeEndedAt = Date.now(); },
       oninput: () => { input.removeAttribute('aria-invalid'); input.title = 'Enter로 확정, Esc로 취소'; },
       onkeydown: (ev) => {
         // Every key stays in the field: the row's own Enter/Space would open the Board.
         ev.stopPropagation();
+        if (composing || ev.which === 229 || ev.key === 'Process') return;
         if (ev.isComposing || ev.keyCode === 229) return;
-        if (ev.key === 'Enter') { ev.preventDefault(); settle(true, true); }
-        else if (ev.key === 'Escape') { ev.preventDefault(); settle(false, true); }
+        if (ev.key === 'Enter') {
+          if (imeEndedAt > 0 && Date.now() - imeEndedAt < 60) { imeEndedAt = 0; return; }
+          ev.preventDefault();
+          settle(true, true);
+        } else if (ev.key === 'Escape') { ev.preventDefault(); settle(false, true); }
+      },
+      onkeyup: (ev) => {
+        if (ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.keyCode === 13) imeEndedAt = 0;
       },
       // Leaving the field keeps a valid new name and drops an empty one.
       onblur: () => { if (input.isConnected) settle(!!input.value.trim(), false); },
@@ -13844,7 +13883,12 @@
     }
     document.querySelector('.egd-rail-search')?.classList.remove('egd-rail-search-open');
     const prevFocus = state.railSearch.previousFocus;
-    if (options.restoreFocus && prevFocus?.isConnected && !prevFocus.hidden && typeof prevFocus.focus === 'function') {
+    const canRestorePrev = Boolean(
+      options.restoreFocus && prevFocus?.isConnected && !prevFocus.hidden && !prevFocus.disabled
+      && prevFocus !== document.body && prevFocus !== document.documentElement
+      && !prevFocus.closest?.('[hidden], [inert]') && typeof prevFocus.focus === 'function',
+    );
+    if (canRestorePrev) {
       state.railSearch.previousFocus = null;
       try { prevFocus.focus({ preventScroll: true }); } catch {}
     } else if (options.restoreFocus !== false) {
@@ -15016,13 +15060,22 @@
           class: 'egd-agenda-switch-search-input',
           placeholder: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSearchPlaceholder) || '보드 검색…',
           value: state.agenda.switcherQuery,
+          oncompositionstart: (ev) => { if (ev.target) ev.target._egdImeComposing = true; },
+          oncompositionend: (ev) => {
+            if (ev.target) ev.target._egdImeComposing = false;
+            state.agenda.switcherQuery = ev.target?.value ?? '';
+            if (typeof drawerReuseOn === 'function' && drawerReuseOn() && !panel.dataset.egdSwitcherCalm && !boardRenamingId) { renderAgendaSwitcherPanel(panel, 'query'); return; } // DRAWER-REUSE
+            renderAgain(true);
+          },
           oninput: (ev) => {
             state.agenda.switcherQuery = ev.target.value;
+            if (ev.isComposing || ev.target?._egdImeComposing) return;
             if (typeof drawerReuseOn === 'function' && drawerReuseOn() && !panel.dataset.egdSwitcherCalm && !boardRenamingId) { renderAgendaSwitcherPanel(panel, 'query'); return; } // DRAWER-REUSE
             renderAgain(true);
           },
           onkeydown: (ev) => {
             if (ev.isComposing || ev.keyCode === 229) return;
+            if (ev.target?._egdImeComposing) return;
             if (ev.key === 'Escape') {
               state.agenda.switcherQuery = '';
               renderAgain(true);
@@ -18530,6 +18583,7 @@
         title: current.title,
         'aria-label': current.title,
         'aria-haspopup': 'menu',
+        'aria-expanded': String(!!menu),
         data: { id: current.id, kind: 'center' },
         onclick: () => {
           if (document.getElementById('egd-dock-menu')) closeDockMenu();
@@ -18540,6 +18594,7 @@
       else dock.querySelector('.egd-dock-btn[data-id="create"]')?.before(next);
       chip = next;
     }
+    if (chip) chip.setAttribute('aria-expanded', String(!!menu));
     for (const b of [...dock.querySelectorAll('.egd-dock-btn[data-kind="center"]'), ...(menu?.querySelectorAll('.egd-dock-menu-tool') || [])]) {
       const chosen = b.dataset.id === state.activeTool;
       b.classList.toggle('egd-dock-btn-active', chosen);
@@ -18802,7 +18857,7 @@
 
     let widgetMenuEl = null;
 
-    const closeWidgetMenu = () => {
+    const closeWidgetMenu = ({ restoreFocus = false } = {}) => {
       if (!widgetMenuEl) return false;
       const cleanup = widgetMenuEl._cleanup;
       widgetMenuEl.remove();
@@ -18810,6 +18865,9 @@
       if (typeof cleanup === 'function') cleanup();
       widgetBtn.setAttribute('aria-expanded', 'false');
       widgetBtn.classList.remove('egd-design-tool-active');
+      if (restoreFocus && widgetBtn.isConnected) {
+        try { widgetBtn.focus({ preventScroll: true }); } catch { try { widgetBtn.focus(); } catch {} }
+      }
       return true;
     };
 
@@ -18973,9 +19031,21 @@
           if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
-            closeWidgetMenu();
-            widgetBtn.focus();
+            closeWidgetMenu({ restoreFocus: true });
+            return;
           }
+          const menuItems = Array.from(menu.querySelectorAll('.egd-canvas-widget-menu-item'));
+          if (!menuItems.length) return;
+          const idx = menuItems.indexOf(document.activeElement);
+          let next = -1;
+          if (e.key === 'ArrowDown') next = (idx + 1) % menuItems.length;
+          else if (e.key === 'ArrowUp') next = (idx - 1 + menuItems.length) % menuItems.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = menuItems.length - 1;
+          if (next < 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          try { menuItems[next].focus({ preventScroll: true }); } catch { try { menuItems[next].focus(); } catch {} }
         };
         document.addEventListener('pointerdown', onDocClick, true);
         window.addEventListener('keydown', onKey, true);
@@ -18987,6 +19057,7 @@
         widgetMenuEl = menu;
         widgetBtn.setAttribute('aria-expanded', 'true');
         widgetBtn.classList.add('egd-design-tool-active');
+        try { menu.querySelector('.egd-canvas-widget-menu-item')?.focus?.({ preventScroll: true }); } catch {}
       },
     }, el('span', { class: 'egd-design-bar-label' }, '위젯'));
 
@@ -19002,7 +19073,7 @@
       // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐): 위층이 이미 쓴 Esc 는 디자인 바가 양보하고, 강조 도구 해제는 이 Esc 를 소비한다.
       const escTopOnly = typeof escTopOnlyOn === 'function' && escTopOnlyOn();
       if (escTopOnly && ev.defaultPrevented) return;
-      if (closeWidgetMenu()) {
+      if (closeWidgetMenu({ restoreFocus: true })) {
         ev.preventDefault();
         ev.stopPropagation();
         return;
@@ -19131,6 +19202,7 @@
 
   function moveBoardRailFocus(ev) {
     if (ev.altKey || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+    if (ev.isComposing || ev.keyCode === 229) return;
     const bag = document.getElementById('egd-preset-bag');
     const items = bag ? Array.from(bag.querySelectorAll('button')) : [];
     const next = LeftRail.railFocusIndex({ key: ev.key, index: items.indexOf(ev.target), count: items.length });
@@ -20764,7 +20836,7 @@
         });
       };
       linkSpan.addEventListener('click', open);
-      linkSpan.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') open(ev); });
+      linkSpan.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev?.key === 'Enter' || ev?.key === ' ') open(ev); });
       const line = el('div', {
         class: 'egd-codex-run-status egd-ontology-loop-used-row',
         data: { testid: receipt.testid, answerId: message.answerId, state: 'used', count: String(receipt.items.length) },
@@ -25029,12 +25101,19 @@
           placeholder: model.search.placeholder,
           'aria-label': model.search.ariaLabel,
           value: state.agenda?.switcherQuery || '',
+          oncompositionstart: ev => { if (ev?.target) ev.target._egdImeComposing = true; },
+          oncompositionend: ev => {
+            if (ev?.target) ev.target._egdImeComposing = false;
+            state.agenda.switcherQuery = ev?.target?.value ?? '';
+            rerender('.egd-agenda-switch-search-input');
+          },
           oninput: ev => {
             state.agenda.switcherQuery = ev.target.value;
+            if (ev.isComposing || ev.target?._egdImeComposing) return;
             rerender('.egd-agenda-switch-search-input');
           },
           onkeydown: ev => {
-            if (ev.isComposing || ev.keyCode === 229) return;
+            if (ev.isComposing || ev.keyCode === 229 || ev.target?._egdImeComposing) return;
             const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
               index: -1,
               count: model.rows.length,
@@ -27026,6 +27105,7 @@
         data: { testid: `unified-debug-tab-${tab.id}`, tabId: tab.id },
         onclick: (ev) => { ev?.stopPropagation?.(); selectTab(tab.id, true); },
         onkeydown: (ev) => {
+          if (ev?.isComposing || ev?.keyCode === 229) return;
           const next = mod.nextTabForKey(mod.UNIFIED_DEBUG_DRAWER_TABS, tab.id, ev?.key);
           if (!next) return;
           ev?.preventDefault?.();
@@ -29936,14 +30016,25 @@
           placeholder: oldSearch.getAttribute?.('placeholder') || oldSearch.placeholder || '',
           'aria-label': oldSearch.getAttribute?.('aria-label') || oldSearch.getAttribute?.('placeholder') || oldSearch.placeholder || '',
           value: state.agenda?.switcherQuery ?? oldSearch.value ?? '',
+          oncompositionstart: (ev) => { if (ev?.target) ev.target._egdImeComposing = true; },
+          oncompositionend: (ev) => {
+            if (ev?.target) ev.target._egdImeComposing = false;
+            state.agenda.switcherQuery = ev?.target?.value ?? '';
+            if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+            const inp = panel.querySelector?.('.egd-agenda-switch-search-input');
+            inp?.focus?.();
+            inp?.setSelectionRange?.(inp.value.length, inp.value.length);
+          },
           oninput: (ev) => {
             state.agenda.switcherQuery = ev.target.value;
+            if (ev.isComposing || ev.target?._egdImeComposing) return;
             if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
             const inp = panel.querySelector?.('.egd-agenda-switch-search-input');
             inp?.focus?.();
             inp?.setSelectionRange?.(inp.value.length, inp.value.length);
           },
           onkeydown: (ev) => {
+            if (ev.isComposing || ev.keyCode === 229 || ev.target?._egdImeComposing) return;
             if (ev.key === 'Escape') boardSwitcherCalmHandleEscape(panel, ev);
           },
         });
@@ -31886,7 +31977,7 @@
       words.classList.add('egd-codex-receipt-link');
       words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.style.cursor = 'pointer';
       words.addEventListener('click', go);
-      words.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); });
+      words.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); });
     }
     return el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-memo-talk-receipt', ...data } }, words);
   }
@@ -33292,6 +33383,8 @@
             if (typeof codexBridge.setThreadMenuMode === 'function') codexBridge.setThreadMenuMode(null);
             else codexBridge.closeThreadMenu();
           };
+          let renameComposing = false;
+          let renameImeEndedAt = 0;
           const renameInput = el('input', {
             type: 'text',
             class: 'egd-codex-thread-menu-input',
@@ -33300,13 +33393,20 @@
             'aria-label': '대화방 이름',
             placeholder: '대화방 이름',
             data: { testid: 'chat-thread-rename-input' },
+            oncompositionstart: () => { renameComposing = true; },
+            oncompositionend: () => { renameComposing = false; renameImeEndedAt = Date.now(); },
             oninput: (ev) => {
               if (state.codex.threadMenu) state.codex.threadMenu.draftTitle = ev.currentTarget.value;
             },
             onkeydown: (ev) => {
-              if (ev.isComposing || ev.keyCode === 229) return;
-              if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); submitRename(); }
-              else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancelRename(); }
+              if (renameComposing || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+              if (ev.key === 'Enter') {
+                if (renameImeEndedAt > 0 && Date.now() - renameImeEndedAt < 60) { renameImeEndedAt = 0; return; }
+                ev.preventDefault(); ev.stopPropagation(); submitRename();
+              } else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancelRename(); }
+            },
+            onkeyup: (ev) => {
+              if (ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.keyCode === 13) renameImeEndedAt = 0;
             },
           });
           window.setTimeout(() => { if (renameInput.isConnected) { renameInput.focus(); renameInput.select?.(); } }, 0);
@@ -33488,6 +33588,7 @@
         return el('button', {
           class: `egd-codex-result-chip egd-codex-board-bind-chip${chip.bound ? ' egd-codex-board-bind-chip-bound' : ''}`, type: 'button',
           title: chip.title, 'aria-label': `${chip.label} · ${chip.title}`, 'aria-haspopup': 'menu',
+          'aria-expanded': String(codex.boardBindMenu?.threadId === thread.id),
           data: { testid: 'chat-board-bind-chip', boardId: chip.boardId || '', focusKey: 'board-bind-chip' },
           onclick: (ev) => { ev.stopPropagation(); codexBridge.toggleBoardBindMenu(thread.id, ev.currentTarget); },
         }, el('span', { class: 'egd-codex-result-label' }, chip.label));
@@ -33859,10 +33960,13 @@
         const limitedThreads = Number.isInteger(options.limit) ? safeThreads.slice(0, Math.max(0, options.limit)) : safeThreads;
         const headChildren = [el('span', { class: 'egd-codex-thread-section-title' }, label)];
         if (options.allowCreate && options.type) {
+          const createTitle = typeof ChatHistoryView !== 'undefined' && typeof ChatHistoryView?.threadKindView === 'function'
+            ? ChatHistoryView.threadKindView(options.type).createLabel : codexThreadKindMeta(options.type).createTitle;
           headChildren.push(el('button', {
+            type: 'button',
             class: 'egd-codex-thread-add',
-            title: typeof ChatHistoryView !== 'undefined' && typeof ChatHistoryView?.threadKindView === 'function'
-              ? ChatHistoryView.threadKindView(options.type).createLabel : codexThreadKindMeta(options.type).createTitle,
+            title: createTitle,
+            'aria-label': createTitle,
             onclick: () => codexBridge.createThread(options.type, { openConversation: true }),
           }, '+'));
         }
@@ -41697,6 +41801,7 @@
     });
     for (const control of [closeControl, minimizeControl, maximizeControl]) {
       control.addEventListener('keydown', (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         control.click();
@@ -45629,8 +45734,10 @@
     const isBrowserCard = card.classList.contains('egd-browser-card');
     const focusView = state.cardFocusIntent === card.id || (!!state.surface.initialBrowserFocus && isBrowserCard);
     state.cardFocusIntent = null;
-    const previousActiveElement = typeof Element !== 'undefined' && document.activeElement instanceof Element
+    const rawActive = typeof Element !== 'undefined' && document.activeElement instanceof Element
       ? document.activeElement : null;
+    const previousActiveElement = rawActive && rawActive !== document.body && rawActive !== document.documentElement
+      ? rawActive : null;
     let suspendedTourBriefId = null;
     if (focusView && typeof spatialBriefControllerInstance !== 'undefined' && spatialBriefControllerInstance?.getTourState?.()?.active) {
       const tourPolicy = state._focusTourPolicy === 'stop' ? 'stop' : 'suspend';
@@ -45768,13 +45875,26 @@
       if (smoothExit) state._focusExitDeferSyncLayout = prevDeferSyncLayout;
     }
     if (!options.skipFocusRestore && options.restoreRect !== false) {
+      const isUsableFocusEl = (el) => Boolean(
+        el?.isConnected && !el.hidden && !el.disabled
+        && el !== document.body && el !== document.documentElement
+        && !el.closest?.('[hidden], [inert]') && typeof el.focus === 'function',
+      );
       const prevEl = fullscreen.previousActiveElement;
-      if (prevEl?.isConnected && !prevEl.hidden && typeof prevEl.focus === 'function') {
+      if (isUsableFocusEl(prevEl)) {
         try { prevEl.focus({ preventScroll: true }); } catch {}
       } else if (fullscreenCard?.isConnected) {
         const active = document.activeElement;
-        if (!active || active === document.body || active === document.documentElement) {
-          const fallbackTarget = fullscreenCard.querySelector?.('.egd-card-fullscreen-btn, .egd-browser-more-btn, button') || fullscreenCard;
+        const activeLost = !active || active === document.body || active === document.documentElement
+          || active.isConnected === false || active.id === 'egd-focus-exit-btn'
+          || Boolean(active.closest?.('[hidden], [inert], #egd-focus-exit-btn'));
+        if (activeLost) {
+          const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(fullscreenCard.id || '') : (fullscreenCard.id || '');
+          const chromeGrip = escId ? document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${escId}"] .egd-card-chrome-grip`) : null;
+          const cardButtons = Array.from(fullscreenCard.querySelectorAll?.('.egd-card-fullscreen-btn, .egd-browser-more-btn, button') || []);
+          const fallbackTarget = (isUsableFocusEl(chromeGrip) ? chromeGrip : null)
+            || cardButtons.find(isUsableFocusEl)
+            || fullscreenCard;
           try { fallbackTarget?.focus?.({ preventScroll: true }); } catch {}
         }
       }
@@ -46157,6 +46277,18 @@
     } catch (error) {
       console.warn(TAG, 'card cleanup failed', error);
     }
+    const hadFocusInCard = Boolean(typeof document !== 'undefined' && card.contains?.(document.activeElement));
+    let neighborCard = null;
+    if (hadFocusInCard && typeof document !== 'undefined') {
+      const allCards = Array.from(document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card') || [])
+        .filter(c => c && c.isConnected !== false && !c.hidden && !c.classList?.contains?.('egd-side-dock-card'));
+      const idx = allCards.indexOf(card);
+      if (idx >= 0) {
+        neighborCard = allCards[idx + 1] || allCards[idx - 1] || null;
+      } else {
+        neighborCard = allCards.find(c => c !== card) || null;
+      }
+    }
     if (state.activeEntityId === card.id) setActiveEntity(null);
     if (typeof agentOnsiteOnCardClose === 'function') agentOnsiteOnCardClose(card); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     if (typeof multiAgentConflictOnCardClose === 'function') multiAgentConflictOnCardClose(card); // EGDESK_MULTI_AGENT_CONFLICT (default off)
@@ -46167,6 +46299,23 @@
     if (typeof deskPhysicsOnCardClose === 'function') deskPhysicsOnCardClose(card); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     syncOntologyPresentationState();
     markAgendaDirty('close-card', card);
+    if (hadFocusInCard && typeof document !== 'undefined') {
+      const activeNow = document.activeElement;
+      const lost = !activeNow || activeNow === document.body || activeNow === document.documentElement || activeNow.isConnected === false;
+      if (lost) {
+        let nextTarget = null;
+        if (neighborCard?.isConnected && !neighborCard.hidden) {
+          const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(neighborCard.id || '') : (neighborCard.id || '');
+          const chromeGrip = escId ? document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${escId}"] .egd-card-chrome-grip`) : null;
+          if (chromeGrip?.isConnected && !chromeGrip.hidden && !chromeGrip.closest?.('[hidden], [inert]')) nextTarget = chromeGrip;
+          else nextTarget = neighborCard.querySelector?.('.egd-desk-window-header, .egd-card-header, button') || neighborCard;
+        }
+        if (!nextTarget) nextTarget = document.getElementById?.('egd-canvas-viewport') || null;
+        if (nextTarget && typeof nextTarget.focus === 'function') {
+          try { nextTarget.focus({ preventScroll: true }); } catch { try { nextTarget.focus(); } catch {} }
+        }
+      }
+    }
     return true;
   }
 
@@ -46383,6 +46532,7 @@
     closeControl.setAttribute('aria-label', '카드 닫기');
     for (const control of [closeControl, minimizeControl, maximizeControl]) {
       control.addEventListener('keydown', (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         control.click();
@@ -47237,6 +47387,7 @@
     list.setAttribute('aria-label', mode === 'link' ? '선을 이을 창' : '메모를 연결할 창');
     list.hidden = false;
     list.onkeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       const index = buttons.indexOf(document.activeElement);
       const next = SurfaceKeys.rovingNextIndex(ev.key, { count: buttons.length, current: index });
       if (next == null || index < 0) return;
@@ -48179,6 +48330,7 @@
     card._setWindowCollapsed = setCollapsed;
     for (const control of [closeControl, minimizeControl, maximizeControl]) {
       control.addEventListener('keydown', (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault(); ev.stopPropagation(); control.click();
       });
@@ -58633,11 +58785,14 @@
       syncPanModeCursor();
     });
     // Space+drag canvas pan when focus is not inside a text field, browser/iframe, or interactive control.
-    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, summary, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"], [role="combobox"], browser, iframe, button, a, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="option"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor, .egd-minimized-tile';
+    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, summary, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"], [role="combobox"], browser, iframe, button, a, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [role="treeitem"], [role="slider"], [role="scrollbar"], [role="spinbutton"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor, .egd-minimized-tile';
     let spacePanHeld = false;
     const isSpacePanBlockedTarget = (node) => {
-      if (!node || typeof node.closest !== 'function') return false;
-      return !!node.closest(SPACE_PAN_BLOCKED_SELECTOR);
+      const target = node && node.nodeType === 3 ? node.parentElement : node;
+      if (!target) return false;
+      if (target.isContentEditable === true) return true;
+      if (typeof target.closest !== 'function') return false;
+      return !!target.closest(SPACE_PAN_BLOCKED_SELECTOR);
     };
     window.addEventListener('keydown', (ev) => {
       if ((ev.code !== 'Space' && ev.key !== ' ') || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.isComposing || ev.keyCode === 229) return;
@@ -63813,12 +63968,23 @@
         'aria-label': '커넥터 라벨 편집',
       });
       let settled = false;
-      const cancel = () => {
+      let composing = false;
+      let imeEndedAt = 0;
+      const refocusPillButton = () => {
+        const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(connector.id) : connector.id;
+        const targetBtn = document.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-label-btn`)
+          || pill?.querySelector?.('.egd-desk-connector-label-btn');
+        if (targetBtn?.isConnected && typeof targetBtn.focus === 'function') {
+          try { targetBtn.focus({ preventScroll: true }); } catch { try { targetBtn.focus(); } catch {} }
+        }
+      };
+      const cancel = ({ restoreFocus = false } = {}) => {
         if (settled) return;
         settled = true;
         closeInlineLabelEditor();
+        if (restoreFocus) refocusPillButton();
       };
-      const commit = () => {
+      const commit = ({ restoreFocus = false } = {}) => {
         if (settled) return;
         settled = true;
         const stillExists = Boolean(store.getConnector(connector.id));
@@ -63828,16 +63994,28 @@
         store.updateConnector(connector.id, { label: nextLabel });
         controller.syncAll();
         persistConnectors();
+        if (restoreFocus) refocusPillButton();
       };
       input.addEventListener('mousedown', (ev) => ev.stopPropagation());
       input.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      input.addEventListener('compositionstart', () => { composing = true; });
+      input.addEventListener('compositionend', () => { composing = false; imeEndedAt = Date.now(); });
       input.addEventListener('keydown', (ev) => {
         ev.stopPropagation();
-        if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
-        if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
-        else if (ev.key === 'Escape') { ev.preventDefault(); cancel(); }
+        if (composing || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+        if (ev.key === 'Enter') {
+          if (imeEndedAt > 0 && Date.now() - imeEndedAt < 60) { imeEndedAt = 0; return; }
+          ev.preventDefault();
+          commit({ restoreFocus: true });
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          cancel({ restoreFocus: true });
+        }
       });
-      input.addEventListener('blur', commit);
+      input.addEventListener('keyup', (ev) => {
+        if (ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.keyCode === 13) imeEndedAt = 0;
+      });
+      input.addEventListener('blur', () => commit({ restoreFocus: false }));
       form.appendChild(input);
       (controller.pillLayerEditHost?.() || hostLayer).appendChild(form); // 임시 이름 (Lane P7CHROME-E): the Layer 2 pill host while EGDESK_CHROME_LAYER_PILL is on, else the base place
       input.focus();

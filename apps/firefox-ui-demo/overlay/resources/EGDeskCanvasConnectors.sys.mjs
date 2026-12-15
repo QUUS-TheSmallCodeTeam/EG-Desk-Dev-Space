@@ -1391,12 +1391,19 @@ export function createCanvasConnectorController({
       dotBtn.setAttribute('title', `상태 전환 (${CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state})`);
       dotBtn.addEventListener('click', (ev) => {
         ev.stopPropagation?.();
+        const hadFocus = doc?.activeElement === dotBtn;
         const cycle = ['idle', 'active', 'done', 'blocked'];
         const curIdx = cycle.indexOf(item.state);
         const nextState = cycle[(curIdx + 1) % cycle.length];
         const updated = store.updateConnector(item.id, { state: nextState });
         if (updated?.ok) {
           syncAll();
+          if (hadFocus) {
+            const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(item.id) : item.id;
+            const nextDot = labelsLayerEl?.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-dot`)
+              || doc?.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-dot`);
+            try { nextDot?.focus?.({ preventScroll: true }); } catch { try { nextDot?.focus?.(); } catch {} }
+          }
           emitChange('state-cycle', updated.connector);
         }
       });

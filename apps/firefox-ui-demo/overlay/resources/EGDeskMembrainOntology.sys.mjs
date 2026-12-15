@@ -156,7 +156,7 @@ export function linkReceipt(block, stored, open) {
   if (words.style) words.style.cursor = 'pointer';
   if (words.dataset) Object.assign(words.dataset, { testid: 'chat-membrain-receipt-link', changeId: link.changeId, conceptId: link.conceptId, snapshotId: link.snapshotId, state: link.reverted ? 'reverted' : 'recorded' });
   words.addEventListener('click', go);
-  words.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); });
+  words.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); });
   return words;
 }
 /** recordOpenRequest(link, { conversationId, answerId }) → what the ontology window is asked to open: the target, the record's state and the answer it came from; null without a target. */
@@ -217,7 +217,7 @@ export function placeUnsure(stack, block, { el, after, answerId, entry, keep, di
     const link = el('span', { class: 'egd-codex-receipt-link', role: 'link', tabindex: '0' }, MEMBRAIN_UNSURE_TEXT.keep);
     const act = ev => { ev.stopPropagation(); ev.preventDefault(); keep(); };
     link.addEventListener('click', act);
-    link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') act(ev); });
+    link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev.key === 'Enter' || ev.key === ' ') act(ev); });
     line.appendChild(link);
   } else if (entry.status === 'failed') line.appendChild(el('button', { class: 'egd-codex-chip', onclick: dismiss }, MEMBRAIN_TEXT.dismiss));
   if (!block) {

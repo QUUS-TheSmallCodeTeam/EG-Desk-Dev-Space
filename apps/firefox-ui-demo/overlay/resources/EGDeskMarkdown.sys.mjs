@@ -324,7 +324,7 @@ export function appendMarkdown(container, text, context = {}) {
         };
         node.addEventListener('click', activate);
         // File references have no href: every activation must use the verified object.
-        if (artifact) node.addEventListener('keydown', event => { if (event.key === 'Enter') activate(event); });
+        if (artifact) node.addEventListener('keydown', event => { if (event?.isComposing || event?.keyCode === 229) return; if (event.key === 'Enter') activate(event); });
       } else node.setAttribute('data-verification', 'unverified');
       render(node, inlineMarkdown(token.label, false));
       parent.appendChild(node);
