@@ -10,6 +10,45 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const FORBIDDEN_PORTS = new Set([2828, 39218, 39219, 39228, 39229]);
+export const FORBIDDEN_MARIONETTE_PORTS = FORBIDDEN_PORTS;
+const MAX_MARIONETTE_PACKET_BYTES = 64 * 1024 * 1024;
+const MAX_MARIONETTE_HEADER_BYTES = 32;
+
+const activeEmergencyCleanups = new Set();
+let exitHooksInstalled = false;
+
+function runEmergencyCleanups() {
+  for (const fn of [...activeEmergencyCleanups]) {
+    activeEmergencyCleanups.delete(fn);
+    try { fn(); } catch {}
+  }
+}
+
+function installExitHooks() {
+  if (exitHooksInstalled) return;
+  exitHooksInstalled = true;
+  process.on('exit', runEmergencyCleanups);
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      runEmergencyCleanups();
+      if (process.listenerCount(sig) === 1) {
+        process.removeAllListeners(sig);
+        try { process.kill(process.pid, sig); } catch {}
+      }
+    });
+  }
+}
+
+function raceWithTimeout(promise, ms) {
+  let timer = null;
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
 
 const WEBDRIVER_KEYS = Object.freeze({
   Tab: '\uE004',
@@ -33,9 +72,9 @@ export function findFirefoxBinary() {
     || path.join(os.homedir(), 'Applications', 'Firefox.app', 'Contents', 'MacOS', 'firefox');
   if (!candidate) return null;
   try {
-    return fs.existsSync(candidate) ? candidate : null;
+    return fs.statSync(candidate).isFile() ? candidate : null;
   } catch (error) {
-    if (isGuardError(error)) return null;
+    if (isGuardError(error) || error?.code === 'ENOENT' || error?.code === 'ENOTDIR' || error?.code === 'EACCES') return null;
     throw error;
   }
 }
@@ -96,73 +135,129 @@ function buildIsolatedUserJs() {
   return prefs.map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n') + '\n';
 }
 
-async function waitForMarionettePort(portFile, proc, timeoutMs) {
+export function parseMarionettePort(raw) {
+  if (typeof raw !== 'string') throw new Error('Malformed MarionetteActivePort value');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^[1-9]\d{0,4}$/.test(trimmed)) {
+    throw new Error(`Malformed MarionetteActivePort value: ${JSON.stringify(trimmed.slice(0, 32))}`);
+  }
+  const port = Number(trimmed);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Malformed MarionetteActivePort value: ${port}`);
+  }
+  if (FORBIDDEN_PORTS.has(port)) {
+    throw new Error(`Refusing forbidden Marionette port ${port}`);
+  }
+  return port;
+}
+
+export async function waitForMarionettePort(portFile, proc, timeoutMs, { getSpawnError = () => null } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    const spawnErr = getSpawnError();
+    if (spawnErr) throw spawnErr;
     if (proc.exitCode !== null || proc.signalCode !== null) {
       throw new Error(`Headless Firefox exited before MarionetteActivePort appeared (code=${proc.exitCode}, signal=${proc.signalCode})`);
     }
-    if (fs.existsSync(portFile)) {
-      const raw = fs.readFileSync(portFile, 'utf8').trim();
-      if (/^\d+$/.test(raw)) {
-        const port = Number(raw);
-        if (port > 0 && port < 65536) {
-          if (FORBIDDEN_PORTS.has(port)) {
-            throw new Error(`Refusing forbidden Marionette port ${port}`);
-          }
-          return port;
-        }
+    let st = null;
+    try {
+      st = fs.lstatSync(portFile);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (st) {
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error('Refusing non-regular or symlink MarionetteActivePort');
+      }
+      let raw = null;
+      try {
+        raw = fs.readFileSync(portFile, 'utf8');
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      if (raw !== null) {
+        const port = parseMarionettePort(raw);
+        if (port !== null) return port;
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 25);
+      timer.unref?.();
+    });
   }
   throw new Error('Timed out waiting for headless Firefox MarionetteActivePort');
 }
 
-function connectMarionette(port, timeoutMs) {
+export function connectMarionette(port, timeoutMs) {
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535 || FORBIDDEN_PORTS.has(port)) {
+    return Promise.reject(new Error(`Refusing invalid or forbidden Marionette port ${port}`));
+  }
   return new Promise((resolve, reject) => {
     const sock = net.connect(port, '127.0.0.1');
     let buf = Buffer.alloc(0);
     let seq = 0;
     let settled = false;
+    let closedError = null;
     const waiters = new Map();
 
     const failAll = err => {
-      for (const { reject: rej } of waiters.values()) rej(err);
+      const error = closedError || err;
+      closedError = error;
+      clearTimeout(connectTimer);
+      for (const { reject: rej } of waiters.values()) rej(error);
       waiters.clear();
+      if (!sock.destroyed) {
+        try { sock.destroy(); } catch {}
+      }
       if (!settled) {
         settled = true;
-        reject(err);
+        reject(error);
       }
     };
 
     const connectTimer = setTimeout(() => {
-      sock.destroy();
       failAll(new Error(`Timed out connecting to Marionette on port ${port}`));
     }, timeoutMs);
+    connectTimer.unref?.();
 
     sock.on('error', err => {
-      clearTimeout(connectTimer);
       failAll(err);
     });
     sock.on('close', () => {
-      clearTimeout(connectTimer);
       failAll(new Error('Marionette connection closed'));
     });
     sock.on('data', chunk => {
+      if (closedError) return;
       buf = Buffer.concat([buf, chunk]);
       for (;;) {
         const sep = buf.indexOf(':');
-        if (sep < 0) return;
-        const len = parseInt(buf.subarray(0, sep).toString('ascii'), 10);
-        if (!Number.isFinite(len) || len < 0) {
+        if (sep < 0) {
+          if (buf.length > MAX_MARIONETTE_HEADER_BYTES) {
+            failAll(new Error('Malformed Marionette packet header'));
+          }
+          return;
+        }
+        const lenText = buf.subarray(0, sep).toString('ascii');
+        if (!/^\d{1,9}$/.test(lenText)) {
+          failAll(new Error('Malformed Marionette packet length'));
+          return;
+        }
+        const len = Number(lenText);
+        if (!Number.isSafeInteger(len) || len < 0 || len > MAX_MARIONETTE_PACKET_BYTES) {
           failAll(new Error('Malformed Marionette packet length'));
           return;
         }
         if (buf.length < sep + 1 + len) return;
         const payload = buf.subarray(sep + 1, sep + 1 + len).toString('utf8');
         buf = buf.subarray(sep + 1 + len);
-        const msg = JSON.parse(payload);
+        let msg;
+        try {
+          msg = JSON.parse(payload);
+        } catch {
+          failAll(new Error('Malformed Marionette JSON payload'));
+          return;
+        }
         if (!Array.isArray(msg)) {
           if (!settled) {
             settled = true;
@@ -185,11 +280,33 @@ function connectMarionette(port, timeoutMs) {
     });
 
     function send(command, params = {}) {
+      if (closedError || sock.destroyed || !sock.writable) {
+        return Promise.reject(closedError || new Error('Marionette connection closed'));
+      }
       return new Promise((res, rej) => {
         const mid = ++seq;
+        let wire;
+        try {
+          wire = JSON.stringify([0, mid, command, params]);
+        } catch (err) {
+          rej(err);
+          return;
+        }
         waiters.set(mid, { resolve: res, reject: rej });
-        const wire = JSON.stringify([0, mid, command, params]);
-        sock.write(`${Buffer.byteLength(wire)}:${wire}`);
+        try {
+          sock.write(`${Buffer.byteLength(wire)}:${wire}`, writeErr => {
+            if (writeErr) {
+              const waiter = waiters.get(mid);
+              if (waiter) {
+                waiters.delete(mid);
+                waiter.reject(writeErr);
+              }
+            }
+          });
+        } catch (writeErr) {
+          waiters.delete(mid);
+          rej(writeErr);
+        }
       });
     }
   });
@@ -201,8 +318,14 @@ function createUnavailableError() {
   return err;
 }
 
-export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs = 30000 } = {}) {
-  const binary = findFirefoxBinary();
+export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs = 30000, spawnImpl = spawn, binaryPath = null } = {}) {
+  if (typeof prefix !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(prefix)) {
+    throw new TypeError('Invalid headless Gecko temp prefix');
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError('Invalid headless Gecko timeoutMs');
+  }
+  const binary = spawnImpl !== spawn && typeof binaryPath === 'string' && binaryPath ? binaryPath : findFirefoxBinary();
   if (!binary) throw createUnavailableError();
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -210,45 +333,52 @@ export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs 
   let sock = null;
   let send = null;
   let closedPromise = null;
+  let resolveClosed = null;
+  let spawnError = null;
   let watchdog = null;
-  let isClosed = false;
+  let cleanupPromise = null;
 
-  const cleanup = async () => {
-    if (isClosed) return;
-    isClosed = true;
+  const emergencyCleanup = () => {
+    if (proc && proc.exitCode === null && proc.signalCode === null && !spawnError) {
+      try { proc.kill('SIGKILL'); } catch {}
+    }
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+  };
+  installExitHooks();
+  activeEmergencyCleanups.add(emergencyCleanup);
+
+  const doCleanup = async () => {
     clearTimeout(watchdog);
     if (send && sock && !sock.destroyed) {
-      await Promise.race([
+      await raceWithTimeout(
         send('Marionette:Quit', { flags: ['eForceQuit'] }).catch(() => {}),
-        new Promise(resolve => setTimeout(resolve, 1000)),
-      ]);
+        1000,
+      );
     }
     if (sock && !sock.destroyed) {
       try { sock.destroy(); } catch {}
     }
-    if (proc && proc.exitCode === null && proc.signalCode === null) {
-      await Promise.race([
-        closedPromise,
-        new Promise(resolve => setTimeout(resolve, 500)),
-      ]);
-      if (proc.exitCode === null && proc.signalCode === null) {
+    if (proc && proc.exitCode === null && proc.signalCode === null && !spawnError) {
+      await raceWithTimeout(closedPromise, 500);
+      if (proc.exitCode === null && proc.signalCode === null && !spawnError) {
         try { proc.kill('SIGTERM'); } catch {}
-        await Promise.race([
-          closedPromise,
-          new Promise(resolve => setTimeout(resolve, 1000)),
-        ]);
+        await raceWithTimeout(closedPromise, 1000);
       }
-      if (proc.exitCode === null && proc.signalCode === null) {
+      if (proc.exitCode === null && proc.signalCode === null && !spawnError) {
         try { proc.kill('SIGKILL'); } catch {}
       }
     }
-    if (closedPromise) await closedPromise.catch(() => {});
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
+    if (closedPromise) await raceWithTimeout(closedPromise.catch(() => {}), 2000);
+    activeEmergencyCleanups.delete(emergencyCleanup);
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    } catch {}
   };
+  const cleanup = () => (cleanupPromise ??= doCleanup());
 
   try {
     fs.writeFileSync(path.join(profile, 'user.js'), buildIsolatedUserJs(), 'utf8');
-    proc = spawn(
+    proc = spawnImpl(
       binary,
       ['-headless', '-no-remote', '-new-instance', '-profile', profile, '-marionette'],
       {
@@ -256,15 +386,25 @@ export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs 
         env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
       },
     );
-    closedPromise = new Promise(resolve => proc.once('close', resolve));
+    closedPromise = new Promise(resolve => { resolveClosed = resolve; });
+    proc.once('close', () => resolveClosed());
+    proc.once('error', err => {
+      spawnError = err;
+      resolveClosed();
+    });
     watchdog = setTimeout(() => {
-      if (proc && proc.exitCode === null && proc.signalCode === null) {
+      if (proc && proc.exitCode === null && proc.signalCode === null && !spawnError) {
         try { proc.kill('SIGKILL'); } catch {}
       }
     }, timeoutMs);
     watchdog.unref?.();
 
-    const port = await waitForMarionettePort(path.join(profile, 'MarionetteActivePort'), proc, Math.min(timeoutMs, 15000));
+    const port = await waitForMarionettePort(
+      path.join(profile, 'MarionetteActivePort'),
+      proc,
+      Math.min(timeoutMs, 15000),
+      { getSpawnError: () => spawnError },
+    );
     const conn = await connectMarionette(port, Math.min(timeoutMs, 10000));
     sock = conn.sock;
     send = conn.send;
@@ -357,6 +497,7 @@ export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs 
         const forcedColors = map.get('forced-colors') || 'none';
         const contrast = map.get('prefers-contrast') || 'none';
         await send('Marionette:SetContext', { value: 'chrome' });
+        let scriptErr = null;
         try {
           await send('WebDriver:ExecuteScript', {
             script: `
@@ -369,8 +510,15 @@ export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs 
             args: [colorScheme, reducedMotion, forcedColors, contrast],
             sandbox: 'system',
           });
+        } catch (err) {
+          scriptErr = err;
+          throw err;
         } finally {
-          await send('Marionette:SetContext', { value: 'content' });
+          if (scriptErr) {
+            await send('Marionette:SetContext', { value: 'content' }).catch(() => {});
+          } else {
+            await send('Marionette:SetContext', { value: 'content' });
+          }
         }
       },
       async mouseMove(x, y) {

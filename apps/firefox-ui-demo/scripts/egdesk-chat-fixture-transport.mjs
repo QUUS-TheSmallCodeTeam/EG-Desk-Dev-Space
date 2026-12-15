@@ -219,6 +219,7 @@ const projectFileFixture = projectFileFixtureEnabled(env)
   ? createProjectFileFixture({ profile, token, env, broadcast: frame => {
     observed.projectFileWatchBroadcasts ||= [];
     if (observed.projectFileWatchBroadcasts.length >= 128) throw new Error('Project watcher broadcast trace limit');
+    for (const client of [...clients]) if (!client || client.destroyed || client.writableEnded) clients.delete(client);
     observed.projectFileWatchBroadcasts.push({ eventId: frame?.event?.id || null, clients: clients.size });
     broadcastFixtureEvent(frame);
   } }) : null;
@@ -289,6 +290,18 @@ let userInputRpc = 0;
 const heldResumes = [];
 const fixtureTerminals = new Map();
 const clients = new Set();
+const activeTimers = new Set();
+const pendingSendAcks = new Set();
+let transportDisposed = false;
+function scheduleTimer(fn, ms) {
+  if (transportDisposed) return null;
+  const timer = setTimeout(() => {
+    activeTimers.delete(timer);
+    if (!transportDisposed) fn();
+  }, ms);
+  activeTimers.add(timer);
+  return timer;
+}
 const runs = new Map();
 const runOutputsFixture = runOutputsEnabled ? createChatRunOutputsFixture({ runs, envelope, env }) : null;
 const failedStarts = new Map();
@@ -715,6 +728,7 @@ function assertClaudeContextExpectation(body, authority) {
 }
 
 function json(res, status, value) {
+  if (!res || res.destroyed || res.writableEnded) return;
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, X-EGDESK-QA-Token',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' });
@@ -745,13 +759,52 @@ function acknowledgeStop(run, response) {
   json(response, 202, { accepted: true, stopRequested: true });
 }
 
-async function bodyJson(req) {
-  let raw = '';
-  for await (const chunk of req) {
-    raw += chunk;
-    if (raw.length > 64 * 1024) throw new Error('Fixture request body too large');
+const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function assertNoForbiddenJsonKeys(value, depth = 0) {
+  if (!value || typeof value !== 'object') return;
+  if (depth > 64) throw Object.assign(new Error('Fixture JSON nesting too deep'), { httpStatus: 400, code: 'INVALID_JSON' });
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoForbiddenJsonKeys(item, depth + 1);
+    return;
   }
-  return raw ? JSON.parse(raw) : {};
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_JSON_KEYS.has(key)) {
+      throw Object.assign(new Error(`Forbidden JSON key: ${key}`), { httpStatus: 400, code: 'FORBIDDEN_JSON_KEY' });
+    }
+    assertNoForbiddenJsonKeys(value[key], depth + 1);
+  }
+}
+function requirePlainObject(value, message = 'Fixture request body must be a JSON object') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw Object.assign(new Error(message), { httpStatus: 400, code: 'INVALID_JSON_BODY' });
+  }
+  return value;
+}
+
+async function bodyJson(req) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buf.length;
+    if (bytes > 64 * 1024) {
+      throw Object.assign(new Error('Fixture request body too large'), { httpStatus: 413, code: 'BODY_TOO_LARGE' });
+    }
+    chunks.push(buf);
+  }
+  if (!bytes) return {};
+  let parsed;
+  try { parsed = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')); }
+  catch { throw Object.assign(new Error('Invalid JSON request body'), { httpStatus: 400, code: 'INVALID_JSON' }); }
+  assertNoForbiddenJsonKeys(parsed);
+  return parsed;
+}
+
+function writeSse(wire) {
+  for (const client of [...clients]) {
+    if (!client || client.destroyed || client.writableEnded) { clients.delete(client); continue; }
+    try { client.write(wire); } catch { clients.delete(client); }
+  }
 }
 
 function envelope(run, event, details = {}, itemId) {
@@ -762,10 +815,7 @@ function envelope(run, event, details = {}, itemId) {
     runId: run.runId, answerId: run.answerId,
     ...(itemId ? { itemId } : {}), details };
   observed.events.push(value);
-  const wire = `event: codex\ndata: ${JSON.stringify(value)}\n\n`;
-  for (const client of clients) {
-    try { client.write(wire); } catch { clients.delete(client); }
-  }
+  writeSse(`event: codex\ndata: ${JSON.stringify(value)}\n\n`);
   return value;
 }
 
@@ -784,7 +834,7 @@ function authSnapshot() {
 }
 
 function broadcastFixtureEvent(event) {
-  for (const client of clients) client.write(`event: codex\ndata: ${JSON.stringify(event)}\n\n`);
+  writeSse(`event: codex\ndata: ${JSON.stringify(event)}\n\n`);
 }
 
 function runState(run) {
@@ -925,7 +975,7 @@ function completeScenario(run) {
       const delta = chunks[index++];
       run.messages.get(messageId).text += delta;
       envelope(run, 'message.delta', { messageId, delta, phase: 'answer' }, messageId);
-      setTimeout(next, 14);
+      scheduleTimer(next, 14);
       return;
     }
     run.fixtureStage = 'streaming-visible';
@@ -946,7 +996,7 @@ function completeScenario(run) {
       run.fixtureStage = 'message-completed';
     };
   };
-  setTimeout(next, 15);
+  scheduleTimer(next, 15);
 }
 
 function textOnlyScenario(run) {
@@ -954,7 +1004,7 @@ function textOnlyScenario(run) {
   const text = 'Ordinary text mentions /tmp/not-a-file but references no artifact.';
   run.messages.set(messageId, { id: messageId, role: 'assistant', status: 'streaming', text: '' });
   envelope(run, 'message.started', { messageId, phase: 'answer' }, messageId);
-  setTimeout(() => {
+  scheduleTimer(() => {
     run.messages.get(messageId).text = text;
     envelope(run, 'message.delta', { messageId, delta: text, phase: 'answer' }, messageId);
     run.messages.get(messageId).status = 'completed';
@@ -1101,7 +1151,7 @@ function subAgentScenario(run) {
 }
 
 function unavailableScenario(run) {
-  setTimeout(() => {
+  scheduleTimer(() => {
     connection = 'offline';
     run.status = 'failed';
     run.error = { code: 'RUNTIME_LOST', message: 'QA fixture runtime loss' };
@@ -1173,6 +1223,7 @@ function refuseClaudeContext(res, route) {
 
 const handler = async (req, res) => {
   try {
+    if (typeof req?.url !== 'string' || !req.url) return json(res, 400, { error: 'Invalid fixture request URL' });
     const url = new URL(req.url, origin);
     if (briefingMultiTargetEnabled && req.method === 'POST') {
       if (url.pathname === '/chat/send') briefingMultiTargetAttempts.sendPosts++;
@@ -1187,7 +1238,7 @@ const handler = async (req, res) => {
       attempts[authLoggedIn ? 'signedIn' : 'signedOut']++;
     }
     if (url.origin !== origin || url.username || url.password
-        || (req.headers.host && req.headers.host !== `${HOST}:${PORT}`)
+        || (req.headers?.host && req.headers.host !== `${HOST}:${PORT}`)
         || (req.socket?.remoteAddress && !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress))) {
       return json(res, 400, { error: 'Fixture accepts only its loopback origin' });
     }
@@ -1350,7 +1401,7 @@ const handler = async (req, res) => {
     if (req.method === 'POST' && ['/__qa/hold-stop', '/__qa/release-stop'].includes(url.pathname)) {
       if (req.headers['x-egdesk-qa-token'] !== token) return json(res, 403, { error: 'Fixture token required' });
       assertQaFixtureManifest(profile);
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       const run = runs.get(body.runId);
       if (!run || run.scenario !== 'STOP' || run.conversationId !== body.conversationId || run.requestId !== body.requestId) {
         return json(res, 404, { error: 'Exact STOP fixture run/request required' });
@@ -1376,7 +1427,7 @@ const handler = async (req, res) => {
     }
     if (req.method === 'POST' && ['/__qa/context-config', '/__qa/context-release'].includes(url.pathname)) {
       if (req.headers['x-egdesk-qa-token'] !== token) return json(res, 403, { error: 'Fixture token required' });
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       if (url.pathname === '/__qa/context-config' && (Object.hasOwn(body, 'sourceStatus') || Object.hasOwn(body, 'sourceStatusResponse')
           || Object.hasOwn(body, 'captureGetResponse'))) {
         if (url.search) contextError('INVALID_CONTEXT_ROUTING', 'Source controls accept no query', 400);
@@ -1530,9 +1581,11 @@ const handler = async (req, res) => {
       let authority;
       if (claudeFixture) {
         if (!claudeContextAvailable) return refuseClaudeContext(res, url.pathname);
-        if (Object.keys(body).some(key => !['engineId', 'engineProfileId', 'clientThreadId', 'conversationId', 'expectedContextScope', 'attachments'].includes(key))) contextError('INVALID_CONTEXT_ROUTING', 'Unknown context capture field', 400);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['engineId', 'engineProfileId', 'clientThreadId', 'conversationId', 'expectedContextScope', 'attachments'].includes(key))) contextError('INVALID_CONTEXT_ROUTING', 'Unknown context capture field', 400);
         authority = claudeContextRouting(body);
         assertClaudeContextExpectation(body, authority);
+      } else {
+        requirePlainObject(body);
       }
       if (failNextCapture) { failNextCapture = false; observed.contextCaptureFailures++; return json(res, 503, { code: 'QA_CAPTURE_FAILED', error: 'Explicit fixture capture failure' }); }
       const result = context.captureBatch(body, authority?.owner || accountVariant, { directOnly: claudeFixture });
@@ -1598,7 +1651,7 @@ const handler = async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/__qa/release') {
       if (req.headers['x-egdesk-qa-token'] !== token) return json(res, 403, { error: 'Fixture token required' });
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       const run = runs.get(body.runId);
       if (!run) return json(res, 404, { error: 'Unknown fixture run' });
       if (memoCase) {
@@ -1631,13 +1684,13 @@ const handler = async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/__qa/auth-refresh') {
       if (req.headers['x-egdesk-qa-token'] !== token) return json(res, 403, { error: 'Fixture token required' });
-      authLookupFails = (await bodyJson(req)).fail === true;
+      authLookupFails = requirePlainObject(await bodyJson(req)).fail === true;
       return json(res, 200, { authLookupFails });
     }
     if (req.method === 'POST' && ['/__qa/hold-resume', '/__qa/release-resume', '/__qa/history', '/__qa/delta',
       '/__qa/auth-diagnostics', '/__qa/runtime-ready', '/__qa/account-change', '/__qa/terminal-mode'].includes(url.pathname)) {
       if (req.headers['x-egdesk-qa-token'] !== token) return json(res, 403, { error: 'Fixture token required' });
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       if (url.pathname === '/__qa/hold-resume') holdResume = body.hold === true;
       if (url.pathname === '/__qa/release-resume') {
         holdResume = false;
@@ -1654,7 +1707,7 @@ const handler = async (req, res) => {
       if (url.pathname === '/__qa/history') partialHistory = body.partial === true;
       if (url.pathname === '/__qa/runtime-ready') {
         connection = 'ready';
-        for (const client of clients) client.write('event: ready\ndata: {"ok":true}\n\n');
+        writeSse('event: ready\ndata: {"ok":true}\n\n');
       }
       if (url.pathname === '/__qa/auth-diagnostics') broadcastFixtureEvent({ type: 'auth.lifecycle', v: 1,
         provider: 'codex', phase: 'failed', details: { error: 'QA fixture diagnostic for logout controls' } });
@@ -1693,12 +1746,12 @@ const handler = async (req, res) => {
       if (req.headers['x-egdesk-qa-token'] !== token) return json(res, 403, { error: 'Fixture token required' });
       if (url.pathname === '/__qa/reconnect') {
         observed.reconnects++;
-        for (const client of clients) client.end();
+        for (const client of [...clients]) { try { client.end?.(); } catch {} }
         clients.clear();
       } else {
         observed.replays++;
         for (const event of observed.events) {
-          for (const client of clients) client.write(`event: codex\ndata: ${JSON.stringify(event)}\n\n`);
+          writeSse(`event: codex\ndata: ${JSON.stringify(event)}\n\n`);
         }
       }
       return json(res, 200, { ok: true });
@@ -1765,11 +1818,17 @@ const handler = async (req, res) => {
       if (url.searchParams.get('chatProtocol') !== '2') return json(res, 400, { error: 'v2 fixture only' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache',
         Connection: 'keep-alive', 'Access-Control-Allow-Origin': '*' });
-      res.write('event: ready\ndata: {"ok":true}\n\n');
-      if (claudeFixture) res.write(`event: codex\ndata: ${JSON.stringify({ type: 'engine.status', v: 1,
-        engines: engineRows(), ts: Date.now() })}\n\n`);
+      if (req.destroyed || res.destroyed || res.writableEnded) return;
+      try {
+        res.write('event: ready\ndata: {"ok":true}\n\n');
+        if (claudeFixture) res.write(`event: codex\ndata: ${JSON.stringify({ type: 'engine.status', v: 1,
+          engines: engineRows(), ts: Date.now() })}\n\n`);
+      } catch { return; }
       clients.add(res);
-      req.on('close', () => clients.delete(res));
+      const detach = () => clients.delete(res);
+      if (typeof req.once === 'function') req.once('close', detach); else req.on?.('close', detach);
+      res.once?.('close', detach);
+      res.once?.('error', detach);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/chat/state') {
@@ -1778,7 +1837,7 @@ const handler = async (req, res) => {
       return json(res, 200, conversationState(url.searchParams.get('conversationId') || ''));
     }
     if (req.method === 'POST' && url.pathname === '/chat/resume') {
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       if (memoCase && (body.clientThreadId !== memoExpectedSend.clientThreadId
           || !memoRunId || body.conversationId !== runs.get(memoRunId)?.conversationId)) {
         return json(res, 403, { error: 'Memo resume requires its accepted thread and conversation' });
@@ -1935,7 +1994,10 @@ const handler = async (req, res) => {
       // before this deliberately delayed ACK. Its STOP message must already
       // exist, and the ACK must not restart it or discard a later delta.
       if (scenario === 'STOP') stopScenario(run);
-      setTimeout(() => {
+      const pendingAck = { res };
+      pendingSendAcks.add(pendingAck);
+      scheduleTimer(() => {
+        if (!pendingSendAcks.delete(pendingAck)) return;
         if (memoCase && memoUnavailable()) return json(res, memoUnavailable(), { accepted: false, error: 'Memo fixture expired or closed before acknowledgement' });
         json(res, 202, { accepted: true, conversationId, requestId, runId, answerId: run.answerId });
         observedSend.respondedAt = Date.now();
@@ -1952,7 +2014,7 @@ const handler = async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/chat/interrupt') {
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       const run = runs.get(body.runId);
       if (!run || run.conversationId !== body.conversationId || !activeRun(run)) {
         return json(res, 404, { accepted: false, stopRequested: false });
@@ -1985,7 +2047,7 @@ const handler = async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/chat/approval') {
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       const run = runs.get(body.runId);
       const approval = run?.pendingApprovals.find((item) => item.approvalId === body.approvalId);
       if (!run || run.conversationId !== body.conversationId || !approval ||
@@ -2026,7 +2088,7 @@ const handler = async (req, res) => {
     }
     if (req.method === 'POST' && ['/terminal/spawn', '/terminal/read', '/terminal/kill', '/terminal/resize'].includes(url.pathname)) {
       if (terminalMode !== 'unknown') return json(res, 403, { error: 'Terminal fixture mode is not explicitly enabled' });
-      const body = await bodyJson(req);
+      const body = requirePlainObject(await bodyJson(req));
       if (url.pathname === '/terminal/spawn') {
         const sessionId = `qa-terminal-${randomUUID()}`;
         fixtureTerminals.set(sessionId, { stopRequested: false });
@@ -2044,17 +2106,43 @@ const handler = async (req, res) => {
     return json(res, 404, { error: 'Fixture route not found' });
   } catch (error) {
     if (claudeFixture && /^(?:CONTEXT_|CLAUDE_CONTEXT_|UNSUPPORTED_SOURCE_FORMAT|ENGINE_CAPACITY_UNKNOWN)/.test(error.code || '')) {
-      observed.contextRefusals.push({ route: new URL(req.url, origin).pathname, code: error.code });
+      let route = '';
+      try { route = new URL(req.url, origin).pathname; } catch { route = String(req?.url || ''); }
+      observed.contextRefusals.push({ route, code: error.code });
+    }
+    if (res?.headersSent || res?.writableEnded || res?.destroyed) {
+      try { res.destroy?.(); } catch {}
+      return;
     }
     return json(res, error.httpStatus || 400, { error: error.message, ...(error.code ? { code: error.code } : {}) });
   }
 };
 const dispose = () => {
+  transportDisposed = true;
+  for (const timer of activeTimers) clearTimeout(timer);
+  activeTimers.clear();
+  for (const pending of [...pendingSendAcks]) {
+    pendingSendAcks.delete(pending);
+    if (pending.res && !pending.res.destroyed && !pending.res.writableEnded) {
+      try { json(pending.res, 503, { accepted: false, code: 'QA_FIXTURE_CLOSED', error: 'Fixture closed before acknowledgement' }); } catch {}
+    }
+  }
   dayOne?.dispose();
   if (memoCase) {
     memoClosed = true;
-    for (const client of clients) { try { client.end(); } catch {} }
+    for (const client of [...clients]) { try { client.end?.(); } catch {} }
     clients.clear();
+  }
+  for (const run of runs.values()) if (['armed', 'pending'].includes(run.stopAckHold?.state)) expireStopHold(run, 'disposed');
+  for (const pending of heldResumes.splice(0)) {
+    if (pending.res && !pending.res.destroyed && !pending.res.writableEnded) {
+      try { json(pending.res, 503, { code: 'QA_FIXTURE_CLOSED', error: 'Fixture disposed' }); } catch {}
+    }
+  }
+  for (const pending of heldCaptures.splice(0)) {
+    if (pending.res && !pending.res.destroyed && !pending.res.writableEnded) {
+      try { json(pending.res, 503, { code: 'QA_FIXTURE_CLOSED', error: 'Fixture disposed' }); } catch {}
+    }
   }
   sourceChangeClosing = true;
   for (const recovery of commentRecoveryGets.values()) clearCommentRecovery(recovery, 'server-close');
@@ -2064,15 +2152,14 @@ const dispose = () => {
   if (sourceChangeReady) return sourceChangeReady.then(scene => scene.dispose(), () => {});
   if (originFileReady) {
     originFileClosing = true;
-    if (!originFileClosePromise) originFileClosePromise = originFileReady.then(value => value.dispose());
+    if (!originFileClosePromise) originFileClosePromise = originFileReady.then(value => value.dispose(), () => {});
     return originFileClosePromise;
   }
   if (taskGateReady) {
     taskGateClosing = true;
-    if (!taskGateClosePromise) taskGateClosePromise = taskGateReady.then(value => value.dispose());
+    if (!taskGateClosePromise) taskGateClosePromise = taskGateReady.then(value => value.dispose(), () => {});
     return taskGateClosePromise;
   }
-  for (const run of runs.values()) if (['armed', 'pending'].includes(run.stopAckHold?.state)) expireStopHold(run, 'disposed');
   runOutputsFixture?.dispose();
   portableTransferFixture?.dispose();
   return projectFileFixture?.dispose();

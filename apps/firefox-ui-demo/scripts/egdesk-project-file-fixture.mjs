@@ -99,8 +99,41 @@ export function createProjectFileFixture({ profile: profilePath, token, env = pr
   const evidence = { fileRequests: [], blockedRoutes: [], pickerResults: [], terminalRequests: [],
     watchRoots: [], watchEvents: [], watchWrites: [],
     providerTurns: 0, nativePickerInvocations: 0, nativeProcessSpawns: 0 };
-  const sessions = new Map(), pendingPickers = new Map(), usedNonces = new Set();
-  let pickerResults = [], nextTerminalOutcome = 'complete', writeArmed = true, sequence = 0, disposed = false;
+  const sessions = new Map(), pendingPickers = new Map(), usedNonces = new Set(), activeProbes = new Set();
+  let pickerResults = [], nextTerminalOutcome = 'complete', writeArmed = true, sequence = 0, disposed = false, watchCreateInFlight = false;
+  // On macOS, fs.watch({ recursive: true }) registers its FSEventStream asynchronously
+  // on libuv's single FIFO CFRunLoop thread. Probing a sibling directory strictly
+  // outside workspace guarantees workspace's earlier FSEventStreamStart has completed
+  // and registered with fseventsd before the single create-only write executes.
+  async function awaitDarwinFsEventsReady() {
+    if (process.platform !== 'darwin' || disposed) return;
+    const probeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'watch-barrier-')));
+    let ready = false, aborted = false, wake = null, probeWatcher = null;
+    const cancel = () => { aborted = true; wake?.(); try { probeWatcher?.close?.(); } catch {} };
+    activeProbes.add(cancel);
+    try {
+      probeWatcher = fs.watch(probeDir, { recursive: true, persistent: false, encoding: 'utf8' }, (_, filename) => {
+        if (filename != null && String(filename).includes('ready-')) { ready = true; wake?.(); }
+      });
+      probeWatcher.on?.('error', () => { aborted = true; wake?.(); });
+      let attempt = 0;
+      const deadline = Date.now() + 3000;
+      while (!ready && !aborted && !disposed && Date.now() < deadline) {
+        fs.writeFileSync(path.join(probeDir, `ready-${++attempt}.txt`), 'probe\n', { mode: 0o600 });
+        await new Promise(resolve => {
+          let timer = null;
+          const done = () => { if (timer) { clearTimeout(timer); timer = null; } wake = null; resolve(); };
+          wake = done;
+          timer = setTimeout(done, 25);
+          timer.unref?.();
+        });
+      }
+    } finally {
+      activeProbes.delete(cancel);
+      try { probeWatcher?.close?.(); } catch {}
+      try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {}
+    }
+  }
   const record = (list, value) => {
     if (list.length >= 512) throw error('QA_TRACE_LIMIT', 'Bounded project fixture trace is full', 429);
     const item = { sequence: ++sequence, at: Date.now(), ...value };
@@ -170,20 +203,35 @@ export function createProjectFileFixture({ profile: profilePath, token, env = pr
         if (route.endsWith('/watch-create')) {
           if (!watchEnabled || req.method !== 'POST') throw error('QA_WATCH_DISABLED', 'Owned watcher QA is not enabled', 403);
           fields(await jsonBody(req), []);
-          const directory = fs.lstatSync(workspace);
-          if (!directory.isDirectory() || directory.isSymbolicLink() || fs.realpathSync.native(workspace) !== workspace ||
-              !allowedWatchRoots.has(workspace) || watcher.snapshot().watchedRoots < 1 ||
-              !evidence.watchRoots.some(item => item.watching && item.rootKind === 'workspace')) {
-            throw error('QA_WATCH_ROOT', 'The selected owned workspace must be watched before mutation', 409);
-          }
-          const watchInfo = fs.lstatSync(watchDirectory);
-          if (!watchInfo.isDirectory() || watchInfo.isSymbolicLink() || fs.realpathSync.native(watchDirectory) !== watchDirectory) {
-            throw error('QA_WATCH_ROOT', 'The owned expanded folder must remain canonical', 409);
-          }
+          if (watchCreateInFlight) throw error('QA_WATCH_IN_FLIGHT', 'Watcher create operation is already in progress', 409);
+          const assertWatchTargets = () => {
+            if (disposed) throw error('QA_FIXTURE_CLOSED', 'Owned fixture is closed', 503);
+            const directory = fs.lstatSync(workspace);
+            if (!directory.isDirectory() || directory.isSymbolicLink() || fs.realpathSync.native(workspace) !== workspace ||
+                !allowedWatchRoots.has(workspace) || watcher.snapshot().watchedRoots < 1 ||
+                !evidence.watchRoots.some(item => item.watching && item.rootKind === 'workspace')) {
+              throw error('QA_WATCH_ROOT', 'The selected owned workspace must be watched before mutation', 409);
+            }
+            const watchInfo = fs.lstatSync(watchDirectory);
+            if (!watchInfo.isDirectory() || watchInfo.isSymbolicLink() || fs.realpathSync.native(watchDirectory) !== watchDirectory) {
+              throw error('QA_WATCH_ROOT', 'The owned expanded folder must remain canonical', 409);
+            }
+          };
+          assertWatchTargets();
           const relativePath = 'qa-expanded/qa-watch-created.txt';
           const target = path.join(watchDirectory, 'qa-watch-created.txt');
-          fs.writeFileSync(target, 'owned watcher fixture\n', { flag: 'wx', mode: 0o600 });
-          record(evidence.watchWrites, { relativePath, operation: 'create-only' });
+          if (fs.lstatSync(target, { throwIfNoEntry: false })) {
+            throw error('EEXIST', 'Create-only target already exists', 400);
+          }
+          watchCreateInFlight = true;
+          try {
+            await awaitDarwinFsEventsReady();
+            assertWatchTargets();
+            fs.writeFileSync(target, 'owned watcher fixture\n', { flag: 'wx', mode: 0o600 });
+            record(evidence.watchWrites, { relativePath, operation: 'create-only' });
+          } finally {
+            watchCreateInFlight = false;
+          }
           sendJson(res, 200, { ok: true, relativePath }); return true;
         }
         if (!route.endsWith('/config') || req.method !== 'POST') throw error('QA_METHOD', 'Invalid control method', 405);
@@ -311,7 +359,9 @@ export function createProjectFileFixture({ profile: profilePath, token, env = pr
     }
   }
   return { handle, snapshot, async dispose() {
-    disposed = true; watcher?.close(); unsubscribeWatch?.(); watchBus?.close(); await adapter.close();
+    disposed = true;
+    for (const cancel of [...activeProbes]) cancel();
+    watcher?.close(); unsubscribeWatch?.(); watchBus?.close(); await adapter.close();
   },
     info: { projectFileFixture: true, root, workspace, providerTurns: 0, nativePickerInvocations: 0,
       nativeProcessSpawns: 0, synthetic: { picker: 'OS-directory-result-only', shell: 'terminal-http-io-only' } } };
