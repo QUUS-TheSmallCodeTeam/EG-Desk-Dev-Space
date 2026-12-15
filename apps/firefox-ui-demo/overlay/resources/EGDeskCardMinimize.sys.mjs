@@ -48,8 +48,31 @@ const GENERIC_TITLES = new Set([
 ]);
 
 const SAFE_FAVICON_PROTOCOL_RE = /^(?:https?:|data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);|chrome:|moz-icon:|page-icon:)/i;
-const PEM_PRIVATE_KEY_RE = /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/i;
-const SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)[A-Za-z0-9_]*[ \t]*[=:][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+)/gi;
+const PEM_PRIVATE_KEY_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY-----/i;
+const SECRET_KEY_NAME_RE = /(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)/i;
+const SECRET_KEY_ASSIGN_RE = /\b([A-Za-z0-9_]+)([ \t]*[=:][ \t]*)/g;
+const SECRET_VALUE_STICKY_RE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+/y;
+const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g;
+
+function redactSecretAssignments(raw) {
+  if (!/[=:]/.test(raw)) return raw;
+  SECRET_KEY_ASSIGN_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  for (let m = SECRET_KEY_ASSIGN_RE.exec(raw); m; m = SECRET_KEY_ASSIGN_RE.exec(raw)) {
+    if (m.index < cursor) continue;
+    if (!SECRET_KEY_NAME_RE.test(m[1])) continue;
+    const valStart = m.index + m[0].length;
+    SECRET_VALUE_STICKY_RE.lastIndex = valStart;
+    const vm = SECRET_VALUE_STICKY_RE.exec(raw);
+    if (!vm) continue;
+    out += `${raw.slice(cursor, valStart)}***`;
+    cursor = SECRET_VALUE_STICKY_RE.lastIndex;
+    SECRET_KEY_ASSIGN_RE.lastIndex = cursor;
+  }
+  return cursor === 0 ? raw : out + raw.slice(cursor);
+}
 
 function cleanLine(value, maxChars = MINIMIZED_TILE_MAX_TITLE_CHARS) {
   const clean = String(value ?? '')
@@ -71,7 +94,9 @@ function sanitizeInlineSnippet(value) {
   const raw = String(value ?? '');
   if (!raw) return '';
   if (PEM_PRIVATE_KEY_RE.test(raw)) return MINIMIZED_TILE_COPY.protectedMemo;
-  return raw.replace(SECRET_ASSIGN_RE, '$1***');
+  return redactSecretAssignments(raw)
+    .replace(BEARER_TOKEN_RE, '$1***')
+    .replace(HIGH_ENTROPY_PREFIX_RE, '***');
 }
 
 function isSensitiveCard(card) {
@@ -99,8 +124,13 @@ function extractUrlLabel(rawUrl) {
   try {
     const parsed = new URL(urlStr);
     if (parsed.protocol === 'file:') {
-      const seg = decodeURIComponent(parsed.pathname || '').split('/').filter(Boolean).pop() || '';
+      let decodedPath = parsed.pathname || '';
+      try { decodedPath = decodeURIComponent(decodedPath); } catch {}
+      const seg = decodedPath.split('/').filter(Boolean).pop() || '';
       return seg || '로컬 파일';
+    }
+    if (parsed.protocol === 'data:' || parsed.protocol === 'javascript:' || parsed.protocol === 'blob:') {
+      return '';
     }
     const host = (parsed.hostname || '').replace(/^www\./i, '');
     const firstSegment = (parsed.pathname || '')
@@ -112,7 +142,9 @@ function extractUrlLabel(rawUrl) {
     }
     return host || urlStr;
   } catch {
-    return urlStr.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split(/[?#]/)[0] || '';
+    const stripped = urlStr.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[?#]/)[0] || '';
+    const withoutCreds = stripped.replace(/^[^/]*@/, '');
+    return withoutCreds.replace(/^www\./i, '') || '';
   }
 }
 
@@ -466,6 +498,8 @@ export function syncMinimizedCardTileDom(card, doc, {
 
   if (!collapsed) {
     if (existing) {
+      existing._onExpand = null;
+      existing._onClose = null;
       existing.hidden = true;
       existing.setAttribute?.('aria-hidden', 'true');
     }
@@ -594,11 +628,8 @@ export function syncMinimizedCardTileDom(card, doc, {
       const applyFaviconFallback = () => {
         if (fallbackApplied) return;
         fallbackApplied = true;
-        if (img.parentNode === iconWrap) {
-          try { iconWrap.removeChild(img); } catch {}
-        } else {
-          try { img.remove?.(); } catch {}
-        }
+        if (img.parentNode !== iconWrap) return;
+        try { iconWrap.removeChild(img); } catch {}
         if (!iconWrap.firstChild) appendKindFallback(iconWrap);
       };
       img.onerror = applyFaviconFallback;

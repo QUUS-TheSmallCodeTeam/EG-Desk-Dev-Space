@@ -65,7 +65,7 @@ function scopeOf(value) {
 
 /** Native metadata, NOT sufficient strict admission by itself. No unknown=0. */
 export function claudeReaderCapacityObservation(usage, { model, engineBuild, now = Date.now() } = {}) {
-  if (usage?.model !== model || !positive(usage.maxTokens) || !positive(usage.rawMaxTokens) ||
+  if (!token(model) || usage?.model !== model || !positive(usage.maxTokens) || !positive(usage.rawMaxTokens) ||
       usage.maxTokens > usage.rawMaxTokens || !nonnegative(usage.totalTokens) || usage.totalTokens > usage.maxTokens) {
     throw fail('ENGINE_CAPACITY_UNKNOWN', 'Claude did not report usable selected-model context and current input usage')
   }
@@ -110,7 +110,7 @@ export class ClaudeReaderClient {
     readerPolicy = null, env = process.env, platform = process.platform, createTransport = createClaudeTransport,
     createWorkspace = temporaryWorkspace, now = Date.now, limits = {}, transportOptions = {}, processBudget = null,
   } = {}) {
-    if (typeof getScope !== 'function' || typeof snapshot !== 'function' || typeof executablePath !== 'string' || !path.isAbsolute(executablePath)) {
+    if (typeof getScope !== 'function' || typeof snapshot !== 'function' || typeof executablePath !== 'string' || executablePath.includes('\0') || !path.isAbsolute(executablePath)) {
       throw new TypeError('ClaudeReaderClient requires server scope, status and an absolute resolved executablePath')
     }
     for (const [name, value] of Object.entries(limits)) {
@@ -123,7 +123,7 @@ export class ClaudeReaderClient {
   }
 
   configuration(options = {}) {
-    const selected = this.readerPolicy || options
+    const selected = this.readerPolicy || (options && typeof options === 'object' ? options : {})
     if (!token(selected.model) || !selected.model.startsWith('claude-') || !token(selected.effort)) {
       throw fail('READER_CONFIGURATION_REQUIRED', 'Reader requires an explicit canonical Claude model and effort; aliases are not capacity evidence')
     }
@@ -133,27 +133,29 @@ export class ClaudeReaderClient {
   }
 
   assertCurrent(scope, options = {}) {
-    if (options.signal?.aborted) throw fail('READ_CANCELLED', 'Reader was cancelled; no packet was delivered')
+    const opts = options && typeof options === 'object' ? options : {}
+    if (opts.signal?.aborted) throw fail('READ_CANCELLED', 'Reader was cancelled; no packet was delivered')
     if (!sameScope(scope, scopeOf(this.getScope()))) throw fail('ACCOUNT_CHANGED', 'Claude Reader engine/profile/owner epoch changed')
-    if (options.ownerKey != null && options.ownerKey !== scope.ownerKey) throw fail('ACCOUNT_CHANGED', 'Reader owner changed')
-    if (options.authority != null && !sameScope(scope, options.authority)) throw fail('ACCOUNT_CHANGED', 'Reader authority changed')
+    if (opts.ownerKey != null && opts.ownerKey !== scope.ownerKey) throw fail('ACCOUNT_CHANGED', 'Reader owner changed')
+    if (opts.authority != null && !sameScope(scope, opts.authority)) throw fail('ACCOUNT_CHANGED', 'Reader authority changed')
     for (const key of ['engineId', 'engineProfileId', 'epoch']) {
-      if (options[key] !== undefined && options[key] !== scope[key]) throw fail('ACCOUNT_CHANGED', 'Reader scope changed')
+      if (opts[key] !== undefined && opts[key] !== scope[key]) throw fail('ACCOUNT_CHANGED', 'Reader scope changed')
     }
-    options.assertActive?.()
+    opts.assertActive?.()
   }
 
   evidence(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {}
     const authority = scopeOf(this.getScope())
-    this.assertCurrent(authority, options)
-    const configuration = this.configuration(options)
+    this.assertCurrent(authority, opts)
+    const configuration = this.configuration(opts)
     const snapshot = this.snapshot()
     if (snapshot?.auth?.status !== 'signedIn' || snapshot.auth.method !== 'claudeai') throw fail('ENGINE_LOGIN_REQUIRED', 'Reader requires the selected Claude subscription profile')
     if (!checkClaudeVersion(snapshot.version, CLAUDE_TRANSPORT_CHECKED_VERSION).ok) throw fail('ENGINE_VERSION_UNSUPPORTED', 'Reader isolation requires the checked Claude build or newer')
     if (detectApiKeyEnv(this.env, { platform: this.platform }).length) throw fail('CLAUDE_API_KEY_DETECTED', 'Reader never switches to or silently strips an API-key environment')
     // Same evidence shape as ContextRuntime.getReadCapacity. read() cannot
     // override it with a caller-provided giant context window or fake usage.
-    const environment = this.getReadCapacity({ authority, run: options.run || null, configuration })
+    const environment = this.getReadCapacity({ authority, run: opts.run || null, configuration })
     const capacity = environment?.capacity, budget = environment?.readerBudget, usage = environment?.usage
     if (capacity?.status !== 'verified' || capacity.source !== 'native-observation' || capacity.engineId !== 'claude' ||
         capacity.fallback !== false || capacity.model !== configuration.model || capacity.engineBuild !== snapshot.version || !hash(capacity.metadataHash) ||
@@ -185,19 +187,20 @@ export class ClaudeReaderClient {
   estimateInput(options) { return estimateClaudeReaderInput(options) }
 
   async read(options = {}) {
-    const e = this.evidence(options), scope = e.authority
-    const range = options.range
-    if (!token(options.readerSessionId) || !token(options.parentThreadId) || !token(options.sourceId) || !hash(options.sourceHash) ||
-        typeof options.text !== 'string' || !options.text || options.text.length > this.limits.maxInputChars ||
-        !nonnegative(range?.startOffset) || !positive(range.endOffset) || range.endOffset - range.startOffset !== options.text.length ||
-        typeof options.intent !== 'string' || !options.intent.trim() || options.intent.length > 2500 ||
-        (options.query != null && (typeof options.query !== 'string' || options.query.length > 4096)) ||
-        !positive(options.maxOutputChars) || options.maxOutputChars > this.limits.maxOutputChars) {
+    const opts = options && typeof options === 'object' ? options : {}
+    const e = this.evidence(opts), scope = e.authority
+    const range = opts.range
+    if (!token(opts.readerSessionId) || !token(opts.parentThreadId) || !token(opts.sourceId) || !hash(opts.sourceHash) ||
+        typeof opts.text !== 'string' || !opts.text || opts.text.length > this.limits.maxInputChars ||
+        !nonnegative(range?.startOffset) || !positive(range.endOffset) || range.endOffset - range.startOffset !== opts.text.length ||
+        typeof opts.intent !== 'string' || !opts.intent.trim() || opts.intent.length > 2500 ||
+        (opts.query != null && (typeof opts.query !== 'string' || opts.query.length > 4096)) ||
+        !positive(opts.maxOutputChars) || opts.maxOutputChars > this.limits.maxOutputChars) {
       throw fail('READER_INPUT_INVALID', 'Reader requires a bounded immutable text fragment, exact UTF-16 range and explicit output limit')
     }
     // Snapshot inputs before any await; mutations of the caller's object/range
     // must not change the input, quote coordinates or returned receipt.
-    const input = { ...options, range: { startOffset: range.startOffset, endOffset: range.endOffset } }
+    const input = { ...opts, range: { startOffset: range.startOffset, endOffset: range.endOffset } }
     const payload = serializeInput(input)
     const inputPayload = Object.freeze({ text: payload, hash: sha(payload) })
     const boundedInput = estimateClaudeReaderInput(input, e.readerBudget.inputOverheadTokens)
@@ -223,8 +226,9 @@ export class ClaudeReaderClient {
     const ownerTimer = setInterval(() => { try { this.check(child) } catch (error) { this.reject(child, error) } }, this.limits.ownerPollMs)
     // Startup is raced against cancellation/timeout too; an unresolved slot,
     // init or metadata request cannot postpone cancellation of this read.
-    const startup = this.start(child, boundedInput).catch(error => this.reject(child, error))
-    child.startup = startup
+    let startupSettled
+    child.startup = new Promise(doneStartup => { startupSettled = doneStartup })
+    this.start(child, boundedInput).catch(error => this.reject(child, error)).finally(startupSettled)
     try {
       const result = await done
       this.check(child)
@@ -256,7 +260,11 @@ export class ClaudeReaderClient {
     const workspace = await this.createWorkspace()
     child.workspace = workspace
     this.check(child)
-    if (!workspace || typeof workspace.cwd !== 'string' || !path.isAbsolute(workspace.cwd) || workspace.cwd === child.input.cwd || typeof workspace.dispose !== 'function') {
+    const sameAsParentCwd = typeof child.input.cwd === 'string' && child.input.cwd.length > 0 &&
+      !child.input.cwd.includes('\0') && typeof workspace?.cwd === 'string' && !workspace.cwd.includes('\0') &&
+      path.resolve(workspace.cwd) === path.resolve(child.input.cwd)
+    if (!workspace || typeof workspace.cwd !== 'string' || workspace.cwd.includes('\0') || !path.isAbsolute(workspace.cwd) ||
+        workspace.cwd === child.input.cwd || sameAsParentCwd || typeof workspace.dispose !== 'function') {
       throw fail('READER_ISOLATION_UNAVAILABLE', 'Reader requires a dedicated empty workspace, not the parent working directory')
     }
     const rejectTool = () => {
@@ -320,7 +328,9 @@ export class ClaudeReaderClient {
     if (child.settled) return // late output cannot revive a cancelled read
     this.check(child)
     if (++child.events > this.limits.maxEvents) throw fail('READER_EVENT_LIMIT', 'Reader event limit exceeded')
-    child.wireChars += JSON.stringify(message).length
+    const wire = JSON.stringify(message)
+    if (typeof wire !== 'string') throw fail('READER_INVALID_PACKET', 'Reader emitted an unreadable message')
+    child.wireChars += wire.length
     if (child.wireChars > this.limits.maxWireChars) throw fail('READER_OUTPUT_LIMIT', 'Reader output limit exceeded; nothing was clipped')
     if (message?.session_id !== child.id || message.parent_tool_use_id != null || message.agent_id != null) {
       throw fail('READER_SCOPE_VIOLATION', 'Reader received output from an unexpected native session or agent')
@@ -349,6 +359,7 @@ export class ClaudeReaderClient {
           !token(message.message.id) || message.error) throw fail('READER_INVALID_PACKET', 'Reader assistant message is invalid or duplicated')
       const text = []
       for (const block of message.message.content) {
+        if (!block || typeof block !== 'object') throw fail('READER_INVALID_PACKET', 'Reader assistant content block is invalid')
         if (block.type === 'text' && typeof block.text === 'string') text.push(block.text)
         else if (!['thinking', 'redacted_thinking'].includes(block.type)) throw fail('READER_SCOPE_VIOLATION', 'Reader attempted a tool or non-text output')
       }
@@ -452,11 +463,12 @@ export class ClaudeReaderClient {
   }
 
   disconnect(filter = {}) {
+    const f = filter && typeof filter === 'object' ? filter : {}
     // processLost is informational, not authority to clear another engine's
     // state or assume a timed-out process has died.
     const selected = [...this.children.values()].filter(child =>
-      ['engineId', 'engineProfileId', 'ownerKey', 'epoch'].every(key => filter[key] === undefined || filter[key] === child.scope[key]) &&
-      (filter.readerSessionId === undefined || filter.readerSessionId === child.sessionId))
+      ['engineId', 'engineProfileId', 'ownerKey', 'epoch'].every(key => f[key] === undefined || f[key] === child.scope[key]) &&
+      (f.readerSessionId === undefined || f.readerSessionId === child.sessionId))
     for (const child of selected) this.reject(child, fail('READER_OFFLINE', 'This Claude Reader scope was disconnected'))
     return Promise.all(selected.map(child => this.waitClose(child)))
   }

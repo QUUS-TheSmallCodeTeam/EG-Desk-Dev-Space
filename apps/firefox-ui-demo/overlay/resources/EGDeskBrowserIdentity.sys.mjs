@@ -244,17 +244,30 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
     if (explicitUserRequest !== true) return { status: 'denied', reason: 'explicit-user-request-required' };
     if (closed) return { status: 'unavailable' };
     if (!supported()) return { status: 'unsupported' };
-    const existing = listContainers().containers;
-    const validIcon = typeof service.getContainerIconURL === 'function' ?
-      service.getContainerIconURL(icon) != null : existing.some((item) => item.icon === icon);
-    const validColor = typeof service.getContainerColorCode === 'function' ?
-      service.getContainerColorCode(color) != null : existing.some((item) => item.color === color);
     if (typeof name !== 'string' || !name.trim() || name.length > 64 ||
-        typeof icon !== 'string' || typeof color !== 'string' ||
-        !validIcon || !validColor) {
+        typeof icon !== 'string' || typeof color !== 'string') {
       return { status: 'invalid-container' };
     }
-    const created = service.create(name.trim(), icon, color);
+    const existing = listContainers().containers;
+    let validIcon = false;
+    let validColor = false;
+    try {
+      validIcon = typeof service.getContainerIconURL === 'function' ?
+        service.getContainerIconURL(icon) != null : existing.some((item) => item.icon === icon);
+      validColor = typeof service.getContainerColorCode === 'function' ?
+        service.getContainerColorCode(color) != null : existing.some((item) => item.color === color);
+    } catch {
+      return { status: 'invalid-container' };
+    }
+    if (!validIcon || !validColor) {
+      return { status: 'invalid-container' };
+    }
+    let created;
+    try {
+      created = service.create(name.trim(), icon, color);
+    } catch {
+      return { status: 'unverified' };
+    }
     const listed = listContainers();
     const container = listed.containers.find((item) => item.userContextId === created?.userContextId);
     return container ? { status: 'created', container } : { status: 'unverified' };
@@ -306,27 +319,38 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         return { status: 'unsupported' };
       }
       if (before.userContextId === targetUserContextId) return { status: 'unchanged' };
-      const formState = await lifecycle.inspectForm(original);
+      let formState;
+      try {
+        formState = await lifecycle.inspectForm(original);
+      } catch {
+        formState = 'unknown';
+      }
+      if (cancelled()) return { status: 'cancelled' };
       if (formState === 'entered') {
         await lifecycle.warnEnteredForm?.({ cardId });
         return { status: 'blocked', reason: 'entered-form' };
       }
       if (formState !== 'clean') return { status: 'blocked', reason: 'form-inspection-unavailable' };
-      if (cancelled()) return { status: 'cancelled' };
 
       const securityManager = gecko?.scriptSecurityManager;
       if (typeof securityManager?.createNullPrincipal !== 'function' ||
           typeof gecko?.io?.newURI !== 'function') return { status: 'unsupported' };
       const privateBrowsingId = original.browsingContext?.originAttributes?.privateBrowsingId ?? 0;
-      const triggeringPrincipal = securityManager.createNullPrincipal({
-        userContextId: targetUserContextId, privateBrowsingId,
-      });
-      if (!triggeringPrincipal || triggeringPrincipal.isSystemPrincipal === true ||
-          triggeringPrincipal.isNullPrincipal !== true ||
-          securityManager.getSystemPrincipal?.() === triggeringPrincipal) {
+      let triggeringPrincipal;
+      let uri;
+      try {
+        triggeringPrincipal = securityManager.createNullPrincipal({
+          userContextId: targetUserContextId, privateBrowsingId,
+        });
+        if (!triggeringPrincipal || triggeringPrincipal.isSystemPrincipal === true ||
+            triggeringPrincipal.isNullPrincipal !== true ||
+            securityManager.getSystemPrincipal?.() === triggeringPrincipal) {
+          return { status: 'unsupported' };
+        }
+        uri = gecko.io.newURI(currentUrl);
+      } catch {
         return { status: 'unsupported' };
       }
-      const uri = gecko.io.newURI(currentUrl);
       if (uri?.spec !== currentUrl) return { status: 'unsupported' };
 
       function originalMatches() {
@@ -383,6 +407,7 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         if (loaded !== true) return { status: 'unavailable' };
         if (!originalMatches()) return { status: 'stale-original' };
         const finalFormState = await lifecycle.inspectForm(original);
+        if (cancelled()) return { status: 'cancelled' };
         if (finalFormState === 'entered') {
           await lifecycle.warnEnteredForm?.({ cardId });
           return { status: 'blocked', reason: 'entered-form' };
@@ -390,7 +415,6 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         if (finalFormState !== 'clean') {
           return { status: 'blocked', reason: 'form-inspection-unavailable' };
         }
-        if (cancelled()) return { status: 'cancelled' };
         if (!originalMatches()) return { status: 'stale-original' };
         if (!supported() || !listContainers().containers.some((item) => item.userContextId === targetUserContextId)) {
           return { status: 'unsupported' };

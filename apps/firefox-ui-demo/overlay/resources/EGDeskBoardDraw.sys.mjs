@@ -19,15 +19,16 @@ export const MIN_DRAW_SIZE = 48;       // a drag smaller than this (either side)
 export const PATH_MAX_CHARS = 28;      // longer paths lose their top first
 export const MAX_BOARD_DEPTH = 8;      // the same limit the Desk store checks
 
-const finite = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite);
+const finite = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width >= 0 && rect.height >= 0;
 const area = rect => rect.width * rect.height;
 
 /** The rectangle between two points, or null when it is too small to be a region. */
 export function drawRect(a, b, { minSize = MIN_DRAW_SIZE } = {}) {
   if (!a || !b || ![a.x, a.y, b.x, b.y].every(Number.isFinite)) return null;
+  const min = Number.isFinite(minSize) && minSize >= 0 ? minSize : MIN_DRAW_SIZE;
   const x = Math.round(Math.min(a.x, b.x)), y = Math.round(Math.min(a.y, b.y));
   const width = Math.round(Math.abs(a.x - b.x)), height = Math.round(Math.abs(a.y - b.y));
-  return width >= minSize && height >= minSize ? { x, y, width, height } : null;
+  return width >= min && height >= min ? { x, y, width, height } : null;
 }
 
 /** true when `inner` lies completely inside `outer` (touching the edge counts). */
@@ -106,25 +107,37 @@ export function boardPathTitles(boards, boardId) {
   return titles;
 }
 
+function truncatePathPart(str, limit, dots) {
+  if (str.length <= limit) return str;
+  const budget = Math.max(1, limit - dots.length);
+  let out = '';
+  for (const ch of Array.from(str)) {
+    if (out.length + ch.length > budget) break;
+    out += ch;
+  }
+  return `${out || Array.from(str)[0] || ''}${dots}`;
+}
+
 /** 'A사 › 전산'. Too long: the top is cut first ('… › 전산'); the last title always stays, cut with '…' only if alone it is too long. */
 export function boardPathText(titles, { maxChars = PATH_MAX_CHARS } = {}) {
   const list = (Array.isArray(titles) ? titles : []).filter(title => typeof title === 'string' && title);
   if (!list.length) return '';
+  const limit = Number.isFinite(maxChars) && maxChars >= 1 ? Math.floor(maxChars) : PATH_MAX_CHARS;
   const { pathSeparator: sep, pathEllipsis: dots } = BOARD_DRAW_TEXT;
   const full = list.join(sep);
-  if (full.length <= maxChars || list.length === 1) {
-    return full.length <= maxChars ? full : `${full.slice(0, Math.max(1, maxChars - 1))}${dots}`;
+  if (full.length <= limit || list.length === 1) {
+    return truncatePathPart(full, limit, dots);
   }
   let kept = [list[list.length - 1]];
   for (let i = list.length - 2; i >= 0; i--) {
     const next = [list[i], ...kept];
-    if (`${dots}${sep}${next.join(sep)}`.length > maxChars) break;
+    if (`${dots}${sep}${next.join(sep)}`.length > limit) break;
     kept = next;
   }
   const text = `${dots}${sep}${kept.join(sep)}`;
-  if (text.length <= maxChars) return text;
+  if (text.length <= limit) return text;
   const last = list[list.length - 1];
-  return last.length <= maxChars ? last : `${last.slice(0, Math.max(1, maxChars - 1))}${dots}`;
+  return truncatePathPart(last, limit, dots);
 }
 
 // The Desk store's refusals of a Board body (helper/egdesk-desk-store.mjs). Any other failure keeps today's behaviour

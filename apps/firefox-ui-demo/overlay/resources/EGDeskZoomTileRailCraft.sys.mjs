@@ -43,10 +43,31 @@ export const MEMO_RUN_ENDED_STATUSES = Object.freeze([
   'unavailable',
 ]);
 
-const SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)[A-Za-z0-9_]*[ \t]*[=:][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+)/gi;
+const SECRET_KEY_NAME_RE = /(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)/i;
+const SECRET_KEY_ASSIGN_RE = /\b([A-Za-z0-9_]+)([ \t]*[=:][ \t]*)/g;
+const SECRET_VALUE_STICKY_RE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+/y;
 const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-const PEM_PRIVATE_KEY_RE = /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/i;
+const PEM_PRIVATE_KEY_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY-----/i;
 const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g;
+
+function redactSecretAssignments(raw) {
+  if (!/[=:]/.test(raw)) return raw;
+  SECRET_KEY_ASSIGN_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  for (let m = SECRET_KEY_ASSIGN_RE.exec(raw); m; m = SECRET_KEY_ASSIGN_RE.exec(raw)) {
+    if (m.index < cursor) continue;
+    if (!SECRET_KEY_NAME_RE.test(m[1])) continue;
+    const valStart = m.index + m[0].length;
+    SECRET_VALUE_STICKY_RE.lastIndex = valStart;
+    const vm = SECRET_VALUE_STICKY_RE.exec(raw);
+    if (!vm) continue;
+    out += `${raw.slice(cursor, valStart)}***`;
+    cursor = SECRET_VALUE_STICKY_RE.lastIndex;
+    SECRET_KEY_ASSIGN_RE.lastIndex = cursor;
+  }
+  return cursor === 0 ? raw : out + raw.slice(cursor);
+}
 
 export function zoomTileAndRailCraftEnabled(bridgeState) {
   return bridgeState?.capabilities?.[ZOOM_TILE_AND_RAIL_CRAFT_CAPABILITY] === true;
@@ -68,18 +89,21 @@ export function applyZoomTileAndRailCraftClass(rootEl, enabled) {
 }
 
 export function craftTrimLine(value, maxChars = 76) {
+  const limit = Number.isFinite(maxChars) ? Math.floor(maxChars) : 76;
+  if (limit <= 0) return '';
   const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const chars = Array.from(clean);
-  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}\u2026` : clean;
+  if (chars.length <= limit) return clean;
+  if (limit === 1) return '\u2026';
+  return `${chars.slice(0, limit - 1).join('').trimEnd()}\u2026`;
 }
 
 export function redactSensitiveInlineText(value) {
   const raw = String(value ?? '');
   if (!raw) return '';
   if (PEM_PRIVATE_KEY_RE.test(raw)) return ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoProtected;
-  return raw
-    .replace(SECRET_ASSIGN_RE, '$1***')
+  return redactSecretAssignments(raw)
     .replace(BEARER_TOKEN_RE, '$1***')
     .replace(HIGH_ENTROPY_PREFIX_RE, '***');
 }
@@ -118,7 +142,11 @@ function isHiddenOrPrivateNode(node, { ignoreAriaHidden = false } = {}) {
   }
   if (String(node.type || '').toLowerCase() === 'password') return true;
   const style = node.style;
-  if (style && (style.display === 'none' || style.visibility === 'hidden')) return true;
+  if (style) {
+    const display = String(style.display || '').trim().toLowerCase();
+    const visibility = String(style.visibility || '').trim().toLowerCase();
+    if (display === 'none' || visibility === 'hidden') return true;
+  }
   const tag = String(node.tagName || node.nodeName || node.tag || '').toLowerCase();
   if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return true;
   return false;
@@ -146,6 +174,7 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
     return craftTrimLine(redactSensitiveInlineText(rootNode), maxLength);
   }
   const tokens = [];
+  const visited = new Set();
   let charBudget = Math.max(64, maxLength * 2);
 
   const visit = (node, isRoot = false) => {
@@ -157,6 +186,10 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
         charBudget -= piece.length + 1;
       }
       return;
+    }
+    if (typeof node === 'object') {
+      if (visited.has(node)) return;
+      visited.add(node);
     }
     if (node.nodeType === 3) {
       const piece = String(node.nodeValue ?? node.data ?? node.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -246,16 +279,20 @@ export function sanitizeMemoPreviewLines(text = '', { sensitive = false, maxLine
   if (!cleanLines.length) {
     return { sensitive: false, empty: true, lines: [] };
   }
-  if (cleanLines.length === 1 && maxLines >= 2) {
+  const lineLimit = Number.isFinite(maxLines) ? Math.max(0, Math.floor(maxLines)) : 2;
+  if (lineLimit === 0) {
+    return { sensitive: false, empty: false, lines: [] };
+  }
+  if (cleanLines.length === 1 && lineLimit >= 2) {
     const sentences = cleanLines[0]
       .split(/(?<=[.!?])\s+/)
       .map(s => craftTrimLine(s, maxChars))
       .filter(Boolean);
     if (sentences.length >= 2) {
-      return { sensitive: false, empty: false, lines: sentences.slice(0, maxLines) };
+      return { sensitive: false, empty: false, lines: sentences.slice(0, lineLimit) };
     }
   }
-  return { sensitive: false, empty: false, lines: cleanLines.slice(0, Math.max(1, maxLines)) };
+  return { sensitive: false, empty: false, lines: cleanLines.slice(0, lineLimit) };
 }
 
 function collectRunList(runs) {

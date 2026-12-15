@@ -174,8 +174,13 @@ function normalizeSuggestions(value, L) {
       }
       out.push({ type: 'addRules', rules, behavior: 'allow' })
     } else if (update.type === 'addDirectories') {
-      if (!Array.isArray(update.directories) || !update.directories.length || update.directories.length > L.maxRules || !update.directories.every(dir => plainString(dir, L.maxDirectory))) return null
-      out.push({ type: 'addDirectories', directories: [...update.directories] })
+      if (!Array.isArray(update.directories) || !update.directories.length || update.directories.length > L.maxRules) return null
+      const directories = []
+      for (const dir of update.directories) {
+        if (!plainString(dir, L.maxDirectory)) return null
+        directories.push(dir)
+      }
+      out.push({ type: 'addDirectories', directories })
     } else if (update.type === 'setMode') {
       if (!SESSION_MODES.has(update.mode)) return null
       out.push({ type: 'setMode', mode: update.mode })
@@ -376,16 +381,20 @@ export function createClaudePermissionBroker({ threadId, egdeskServer = 'egdesk'
 
   return {
     request(message, { turnId = null, cwd = null } = {}) {
-      const control = message?.kind ? message : classifyControlMessage(message)
+      const control = typeof message?.type === 'string'
+        ? classifyControlMessage(message)
+        : (plainObject(message) && typeof message.kind === 'string' ? message : classifyControlMessage(message))
       if (control.kind !== 'canUseTool') {
-        return control.requestId && ['hookCallback', 'otherRequest'].includes(control.kind)
+        return idText(control.requestId) && ['hookCallback', 'otherRequest'].includes(control.kind)
           ? { write: controlErrorResponse(control.requestId, `${TEXT.unsupportedControl}: ${control.subtype}`) } : {}
       }
+      if (!idText(control.requestId)) return {}
       if (byRequest.has(control.requestId)) return {}
       if (pending.size >= L.maxPending) return { write: controlSuccessResponse(control.requestId, { behavior: 'deny', message: TEXT.tooMany }) }
       const rpcId = makeId()
       const routed = routePermissionRequest(control.request, { threadId, turnId, rpcId, requestId: control.requestId, cwd, egdeskServer, offerSessionGrant, limits: L })
       if (routed.route === 'allow' || routed.route === 'deny') return { write: controlSuccessResponse(control.requestId, routed.result) }
+      if (pending.has(rpcId)) return { write: controlSuccessResponse(control.requestId, { behavior: 'deny', message: TEXT.approvalUnavailable }) }
       pending.set(rpcId, routed.pending)
       byRequest.set(control.requestId, rpcId)
       return { serverRequest: routed.serverRequest }
@@ -395,7 +404,10 @@ export function createClaudePermissionBroker({ threadId, egdeskServer = 'egdesk'
       if (!entry) return null
       pending.delete(rpcId)
       byRequest.delete(entry.requestId)
-      return { write: controlSuccessResponse(entry.requestId, serverResponseToPermissionResult(entry, result, error)) }
+      const permission = !offerSessionGrant && entry.kind !== 'userInput' && error === undefined && plainObject(result)?.decision === 'acceptForSession'
+        ? { behavior: 'deny', message: TEXT.sessionUnavailable }
+        : serverResponseToPermissionResult(entry, result, error)
+      return { write: controlSuccessResponse(entry.requestId, permission) }
     },
     cancel(requestId) {
       const rpcId = byRequest.get(requestId)

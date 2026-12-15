@@ -149,7 +149,7 @@ export function focusIsLost(doc, lastControl = null) {
  *   4. a card that is gone: the grip of the nearest bar that is left (the one after it first).
  * `key` is a data-chrome-action value or 'grip'. Returns { element, via, returnKey? } or null.
  */
-export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
+export function planFocusHandoff({ doc, host, cardId, key, order = [] } = {}) {
   if (!doc || !host || !cardId) return null;
   const items = Array.from(host.querySelectorAll(ITEM_SELECTOR));
   const itemOf = id => items.find(item => item.dataset?.cardId === id && !isItemHiddenLike(item) && item.getAttribute?.('data-chrome-focus-excluded') !== '1') || null;
@@ -157,8 +157,10 @@ export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
   if (own) {
     const same = key === 'grip'
       ? own.querySelector(GRIP_SELECTOR)
-      : Array.from(own.querySelectorAll(BUTTON_SELECTOR)).find(btn => btn.dataset?.chromeAction === key && shown(btn) && isDrawnControl(btn));
-    if (same && shown(same) && isDrawnControl(same)) return { element: same, via: 'same-control' };
+      : key === 'board-menu'
+        ? own.querySelector('.' + BOARD_MENU_CLASS)
+        : Array.from(own.querySelectorAll(BUTTON_SELECTOR)).find(btn => btn.dataset?.chromeAction === key && shown(btn) && isDrawnControl(btn) && !isDisabledControl(btn));
+    if (same && shown(same) && isDrawnControl(same) && !isDisabledControl(same)) return { element: same, via: 'same-control' };
   }
   const card = doc.getElementById?.(cardId) || null;
   if (card && card.isConnected !== false && card.hidden !== true) {
@@ -172,11 +174,12 @@ export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
     }
     return null;
   }
-  const at = order.indexOf(cardId);
+  const safeOrder = Array.isArray(order) ? order : [];
+  const at = safeOrder.indexOf(cardId);
   if (at < 0) return null;
-  for (const id of [...order.slice(at + 1), ...order.slice(0, at).reverse()]) {
+  for (const id of [...safeOrder.slice(at + 1), ...safeOrder.slice(0, at).reverse()]) {
     const grip = itemOf(id)?.querySelector?.(GRIP_SELECTOR) || null;
-    if (grip) return { element: grip, via: 'neighbor-grip' };
+    if (grip && shown(grip) && isDrawnControl(grip)) return { element: grip, via: 'neighbor-grip' };
   }
   return null;
 }
@@ -459,6 +462,10 @@ export function attachCardChromeA11y({
       if (destroyed) return;
       destroyed = true;
       activeBarFocus = null;
+      focusMemory = null;
+      returnMemory = null;
+      focusViewOpener = null;
+      pressedByCard.clear();
       try { observer?.disconnect(); } catch { /* already gone */ }
       doc.removeEventListener?.('focusin', onFocusIn, true);
       doc.removeEventListener?.('focusout', onFocusOut, true);
