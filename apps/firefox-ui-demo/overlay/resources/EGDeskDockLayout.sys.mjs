@@ -108,25 +108,26 @@ export function dockAnnotationToggle({ hidden = false, count: total = 0 } = {}) 
 export function dockMenuMove({ index = -1, key, cards = 0, tools = 0, activeTool = -1 } = {}) {
   const c = count(cards), t = count(tools);
   const toggle = c + t, last = toggle;
-  const toolStop = c + (activeTool >= 0 && activeTool < t ? Math.floor(activeTool) : 0);
-  const inTools = t > 0 && index >= c && index < c + t;
+  const cur = Number.isInteger(index) ? index : -1;
+  const toolStop = c + (Number.isFinite(activeTool) && activeTool >= 0 && activeTool < t ? Math.floor(activeTool) : 0);
+  const inTools = t > 0 && cur >= c && cur < c + t;
   switch (key) {
     case 'Home': return 0;
     case 'End': return last;
     case 'ArrowDown':
-      if (index < 0 || index > last) return 0;
-      if (index === toggle) return 0;
+      if (cur < 0 || cur > last) return 0;
+      if (cur === toggle) return 0;
       if (inTools) return toggle;
-      if (index === c - 1) return t ? toolStop : toggle;
-      return index + 1;
+      if (cur === c - 1) return t ? toolStop : toggle;
+      return cur + 1;
     case 'ArrowUp':
-      if (index < 0 || index > last) return last;
-      if (index === toggle) return t ? toolStop : (c ? c - 1 : toggle);
+      if (cur < 0 || cur > last) return last;
+      if (cur === toggle) return t ? toolStop : (c ? c - 1 : toggle);
       if (inTools) return c ? c - 1 : toggle;
-      if (index === 0) return last;
-      return index - 1;
-    case 'ArrowRight': return inTools ? c + ((index - c + 1) % t) : -1;
-    case 'ArrowLeft': return inTools ? c + ((index - c - 1 + t) % t) : -1;
+      if (cur === 0) return last;
+      return cur - 1;
+    case 'ArrowRight': return inTools ? c + ((cur - c + 1) % t) : -1;
+    case 'ArrowLeft': return inTools ? c + ((cur - c - 1 + t) % t) : -1;
     default: return -1;
   }
 }

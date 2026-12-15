@@ -56,7 +56,7 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const CODE = /^[A-Za-z][A-Za-z0-9_]{2,63}$/
 const OPTION_VALUE = /^\[([A-Z])\d+\]\s*/
 const strip = value => compactText(String(value ?? '').replace(OPTION_VALUE, ''), BROWSER_TASK_LIMITS.optionLabel)
-const hostOf = url => { try { return new URL(url).host.toLowerCase() } catch { return null } }
+const hostOf = url => { try { const u = new URL(url); return u.protocol === 'http:' || u.protocol === 'https:' ? u.host.toLowerCase() : null } catch { return null } }
 // every result carries the "not for the person" note (the harness rule the page tools follow, u8 D23): its fields are EG-Desk's markings, never words for the person
 const reply = body => ({ success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ ...body, forYouOnly: body.status === 'done' ? BROWSER_TASK_NOTE + ' ' + BROWSER_DONE_RULE : BROWSER_TASK_NOTE }) }] })
 
@@ -104,7 +104,7 @@ function offer(task, values, code, outside = []) {
 // outside: the links to another site on the page the loop ended on (onPage offSite); they are offered where the loop found no way on (the person is asked about the site).
 export function outcomeBody(task, result, { outside = [] } = {}) {
   const r = record(result) ? result : {}
-  const far = Array.isArray(outside) ? outside.filter(link => typeof link?.label === 'string' && link.label && typeof link.href === 'string') : []
+  const far = Array.isArray(outside) ? outside.filter(link => typeof link?.label === 'string' && link.label && typeof link.href === 'string' && hostOf(link.href) !== null) : []
   switch (r.outcome) {
     case 'done': return { status: 'done' }
     case 'needs_free_text': {
@@ -147,7 +147,9 @@ export function outcomeBody(task, result, { outside = [] } = {}) {
 export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(), storeOf = null, now = Date.now, clock = Date.now, messageOf = null, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, maxSteps = MAX_TASK_STEPS, pageText = pageTextOn() } = {}) {
   if (!browser || typeof browser.runDirectTask !== 'function' || typeof browser.reflexScope !== 'function') throw new TypeError('the task tool needs the Browser provider (runDirectTask, reflexScope)')
   const t = decisionThresholds(thresholds)
+  const stepBudget = Number.isInteger(maxSteps) && maxSteps >= 0 ? Math.min(maxSteps, 200) : MAX_TASK_STEPS
   const busy = new Set()
+  const busyConversations = new Set()
   const tasksNow = () => { try { const shared = typeof storeOf === 'function' ? storeOf() : null; return shared && typeof shared.create === 'function' && typeof shared.active === 'function' ? shared : store } catch { return store } }
   const decisionOff = () => typeof browser.directEntryEnabled === 'function' && browser.directEntryEnabled() !== true
   const OFF = Object.freeze({ status: 'cannot', code: 'decision_unavailable', next: 'use_card_tools' })
@@ -269,19 +271,24 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       try { result = await guide(run, event, task, args.guidance.choose, onPage, emit) }
       catch (error) { if (!isBrowserUserHold(error)) throw error; result = { outcome: 'escalated', reason: 'human_step', staleBy: 'user-hold' } }
     }
+    let loopGuard = 0
+    const maxLoops = Math.max(stepBudget, 1) * 3 + 6
     while (!result) {
-      const remaining = maxSteps - task.steps
-      if (remaining <= 0) { result = { outcome: 'max_steps', reason: 'step_limit' }; break }
+      const remaining = stepBudget - task.steps
+      if (remaining <= 0 || ++loopGuard > maxLoops) { result = { outcome: 'max_steps', reason: 'step_limit' }; break }
       const out = await browser.runDirectTask(run, { cardId: task.cardId, goal: task.goal, authority: task.authority, namedButtonRequest: task.authority?.quote, ...(Object.keys(values).length ? { values } : {}), userContext: task.userContext, resumeState,
         maxSteps: Math.min(BROWSER_TASK_LIMITS.segment, remaining), callId: `${task.taskId}.s${++task.segments}`, onStep: observer, onPage, today: localDay(now()), textComboboxes: true, valuesFirst: true, actor: 'decision', pageText: pageText === true })
       values = {}
       task.state = record(out?.state) ? out.state : task.state
       resumeState = task.state
-      task.steps += Array.isArray(out?.steps) ? out.steps.length : 0
+      const added = Array.isArray(out?.steps) ? out.steps.length : 0
+      task.steps += added
       store.touch(task)
-      if (out?.outcome === 'max_steps' && out.reason !== 'step_rejected') continue
+      if (task.status === 'cancelled') { result = { outcome: 'aborted' }; break }
+      if (out?.outcome === 'max_steps' && out.reason !== 'step_rejected' && added > 0) continue
       if (out?.outcome === 'needs_free_text') {
         const found = await textFromSpans(run, event, task, out, page)
+        if (task.status === 'cancelled') { result = { outcome: 'aborted' }; break }
         if (found) { values = found; continue }
       }
       // an undecided step whose top choices hold a text field, with nothing left to type: the step is about the text for that field (the same span choice)
@@ -289,14 +296,17 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       const rankedField = out?.outcome === 'escalated' && out.reason === 'uncertain' && !pendingText ? undecidedField(out) : null
       if (rankedField) {
         const found = await textFromSpans(run, event, task, { field: rankedField }, page)
+        if (task.status === 'cancelled') { result = { outcome: 'aborted' }; break }
         if (found) { values = found; continue }
       }
       result = out ?? { outcome: 'fallback' }
     }
     const body = outcomeBody(task, result, { outside: typeof pagePress === 'function' ? page?.offSite ?? [] : [] })
     if (body.status === 'needs_value' && result.fieldTarget) task.askedField = { ...result.fieldTarget, name: body.ask.field }
-    task.status = body.status === 'done' ? 'done' : body.code === 'decision_unavailable' ? 'cancelled' : 'paused'
-    task.pause = task.status === 'paused' ? { kind: body.status === 'needs_value' || body.status === 'needs_guidance' ? 'need_context' : 'cannot_proceed', code: body.code ?? body.status } : null
+    if (task.status !== 'cancelled') {
+      task.status = body.status === 'done' ? 'done' : body.code === 'decision_unavailable' ? 'cancelled' : 'paused'
+      task.pause = task.status === 'paused' ? { kind: body.status === 'needs_value' || body.status === 'needs_guidance' ? 'need_context' : 'cannot_proceed', code: body.code ?? body.status } : null
+    }
     store.touch(task)
     const elapsedMs = Math.max(0, clock() - started)
     emit({ op: 'end', code: body.code, ok: body.status === 'done', stepMs: elapsedMs }, 'decision', body.status)
@@ -315,31 +325,35 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     if (!conversationKey) return reply({ status: 'cannot', code: 'TASK_NO_CONVERSATION' })
     const cards = Array.isArray(run?.browserBinding?.cards) ? run.browserBinding.cards : []
     const store = tasksNow()
+    if (busyConversations.has(conversationKey)) return reply({ status: 'cannot', code: 'TASK_BUSY' })
+    busyConversations.add(conversationKey)
     let task = null
-    if (typeof args.goal === 'string' && args.goal.trim()) {
-      const picked = pickTaskCard(cards, args.cardId)
-      if (picked.error) return reply({ status: 'cannot', code: picked.error, ...(picked.cardIds ? { cardIds: picked.cardIds } : {}) })
-      if (decisionOff()) return reply(OFF)
-      let authority = null
-      try { authority = conversationAuthority(run, messageOf?.(run)) } catch { /* unavailable source: no tool work */ }
-      const scope = authority && args.goal !== authority.quote ? browser.reflexScope(run, event, picked.cardId) : null
-      if (!await requestedGoal(authority, args.goal, scope, timeoutMs)) return reply({ status: 'needs_guidance', code: 'choice_needed', options: [] })
-      task = store.create({ conversationKey, cardId: picked.cardId, goal: args.goal, authority })
-      Object.assign(task, { toolTask: true, offered: [], spanTried: [], eventSeq: 0, lastPage: null })
-    } else {
-      task = store.active(conversationKey)
-      if (!task) return reply({ status: 'cannot', code: 'TASK_GOAL_REQUIRED' })
-      // a task the direct entry started (the shared store) is continued as it is: its page, its steps and what the person said stay
-      if (task.toolTask !== true) Object.assign(task, { toolTask: true, offered: task.offered ?? [], spanTried: task.spanTried ?? [], eventSeq: task.eventSeq ?? 0, lastPage: task.lastPage ?? null })
-      if (args.cardId && args.cardId !== task.cardId) return reply({ status: 'cannot', code: 'TASK_CARD_MISMATCH' })
-      if (!cards.some(card => card?.cardId === task.cardId && card.permission === 'interact')) return reply({ status: 'cannot', code: 'TASK_CARD_NOT_GRANTED' })
-      if (decisionOff()) return reply(OFF)
-    }
-    if (busy.has(task.taskId)) return reply({ status: 'cannot', code: 'TASK_BUSY' })
-    busy.add(task.taskId)
-    try { return reply(await withBrowserTaskActivity(run, task, onStep, () => work(run, event, task, args, started, store))) }
-    catch { task.status = 'paused'; task.pause = { kind: 'cannot_proceed', code: 'tool_failed' }; return reply({ status: 'cannot', code: 'tool_failed', taskId: task.taskId }) }
-    finally { busy.delete(task.taskId) }
+    try {
+      if (typeof args.goal === 'string' && args.goal.trim()) {
+        const picked = pickTaskCard(cards, args.cardId)
+        if (picked.error) return reply({ status: 'cannot', code: picked.error, ...(picked.cardIds ? { cardIds: picked.cardIds } : {}) })
+        if (decisionOff()) return reply(OFF)
+        let authority = null
+        try { authority = conversationAuthority(run, messageOf?.(run)) } catch { /* unavailable source: no tool work */ }
+        const scope = authority && args.goal !== authority.quote ? browser.reflexScope(run, event, picked.cardId) : null
+        if (!await requestedGoal(authority, args.goal, scope, timeoutMs)) return reply({ status: 'needs_guidance', code: 'choice_needed', options: [] })
+        task = store.create({ conversationKey, cardId: picked.cardId, goal: args.goal, authority })
+        Object.assign(task, { toolTask: true, offered: [], spanTried: [], eventSeq: 0, lastPage: null })
+      } else {
+        task = store.active(conversationKey)
+        if (!task) return reply({ status: 'cannot', code: 'TASK_GOAL_REQUIRED' })
+        // a task the direct entry started (the shared store) is continued as it is: its page, its steps and what the person said stay
+        if (task.toolTask !== true) Object.assign(task, { toolTask: true, offered: task.offered ?? [], spanTried: task.spanTried ?? [], eventSeq: task.eventSeq ?? 0, lastPage: task.lastPage ?? null })
+        if (args.cardId && args.cardId !== task.cardId) return reply({ status: 'cannot', code: 'TASK_CARD_MISMATCH' })
+        if (!cards.some(card => card?.cardId === task.cardId && card.permission === 'interact')) return reply({ status: 'cannot', code: 'TASK_CARD_NOT_GRANTED' })
+        if (decisionOff()) return reply(OFF)
+      }
+      if (busy.has(task.taskId)) return reply({ status: 'cannot', code: 'TASK_BUSY' })
+      busy.add(task.taskId)
+      try { return reply(await withBrowserTaskActivity(run, task, onStep, () => work(run, event, task, args, started, store))) }
+      catch { if (task.status !== 'cancelled') { task.status = 'paused'; task.pause = { kind: 'cannot_proceed', code: 'tool_failed' } } return reply({ status: 'cannot', code: 'tool_failed', taskId: task.taskId }) }
+      finally { busy.delete(task.taskId) }
+    } finally { busyConversations.delete(conversationKey) }
   }
 
   return { name: BROWSER_TASK_TOOL_NAME, spec: BROWSER_TASK_TOOL_SPEC, store, handle, usePagePress(press) { pagePress = typeof press === 'function' ? press : null } }

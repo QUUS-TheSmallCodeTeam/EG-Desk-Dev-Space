@@ -36,6 +36,7 @@ export const labelKey = text => compactText(stripPrefix(text), 60).replace(/[\r\
 
 // A path without query or fragment; a long or token-like segment becomes '*'. Returns '' when it cannot be a path.
 export function safePath(href) {
+  if (typeof href !== 'string') return ''
   let pathname
   try { pathname = new URL(href, 'https://x.invalid').pathname } catch { return '' }
   const parts = pathname.split('/').filter(Boolean).slice(0, 6).map(part => {
@@ -110,7 +111,8 @@ export function priorFromMemory(pages, { scope = null, hosts = [] } = {}) {
     try { allowed = allowsPage(page, scope) } catch { allowed = false }
     if (!allowed) continue
     const rec = parseOutcomeText(page.body)
-    if (rec && hosts.some(host => host && sameSiteNavigation(`https://${host}/`, `https://${rec.host}/`))) parsed.push({ ...rec, pageId: page.id })
+    const hostList = Array.isArray(hosts) ? hosts : []
+    if (rec && hostList.some(host => typeof host === 'string' && host && sameSiteNavigation(`https://${host}/`, `https://${rec.host}/`))) parsed.push({ ...rec, pageId: page.id })
   }
   parsed.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : (a.outcome.status === 'done' ? 0 : 1) - (b.outcome.status === 'done' ? 0 : 1)))
   return parsed[0] ?? null
@@ -133,7 +135,9 @@ export function createOutcomeToOntology({ wiki, writer, scope = null, enabled = 
       // The record holds Browser data: it is kept only where the run's models may see Browser data (shared gate), as before.
       if (egress && (!egress.allows('browser_task_record') || !egress.allows('memory_page'))) return { status: 'unavailable', reason: 'egress' }
       try {
-        const at = Number.isFinite(now()) ? new Date(now()).toISOString() : null
+        const ts = now()
+        const date = Number.isFinite(ts) ? new Date(ts) : null
+        const at = date && !Number.isNaN(date.getTime()) ? date.toISOString() : null
         // the task ran today: the date of the event is known to code (the day of the outcome record)
         const proposal = { op: 'new_page', time: { slice: 'past', ...(at ? { at: at.slice(0, 10) } : {}) }, status: candidate.outcome?.status === 'done' ? 'done' : 'unknown', provenance: { kind: 'agent_note' }, links: [], spokenAt: at }
         const applied = writer.apply(proposal, { message: candidate.text, scope, operationId: `${OUTCOME_OPERATION_PREFIX}${candidate.taskId}${candidate.outcome?.status === 'stuck' ? '-stuck' : ''}` })
@@ -218,7 +222,7 @@ export function recordedChoice(prior, snapshot, options, { goal = '', userContex
   if (others.some(option => names(goal, option))) return null
   const ids = identifiersOf(item.chose)
   const sameRequest = normLabel(compactText(goal, 120).replace(/[\r\n]/g, ' ')) === normLabel(prior.goal)
-  const namesRecorded = normLabel(goal).includes(key) || identifiersOf(goal).some(id => ids.includes(id))
+  const namesRecorded = (key.length > 0 && normLabel(goal).includes(key)) || identifiersOf(goal).some(id => ids.includes(id))
   if (matches.length === 1) {
     const by = normLabel(labelKey(matches[0].value)) === key ? 'label' : 'identifier'
     return sameRequest || namesRecorded ? { kind: 'one', item, option: matches[0], by } : null

@@ -26,7 +26,7 @@
 //   presence.snapshot() -> [{ member: opaqueAlias, self: boolean, active: boolean, viewport: { x, y, width, height } (canvas coordinates),
 //                             focusCard: alias | null, lastInputAgeMs: number }]
 
-import { setSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 export const WORK_PLACEMENT_PREF = 'egdesk.workPlacement';
 /**
  * Default OFF. The same words as the bridge's EGDESK_WORK_PLACEMENT (advisory | on; anything else is off):
@@ -94,7 +94,8 @@ export function createSingleUserPresence({ viewport, focusCard = () => null, las
       try { focus = focusCard(); } catch { focus = null; }
       try { at = lastInputAt(); } catch { at = null; }
       if (!finite(view)) return [];
-      const age = Number.isFinite(at) ? Math.max(0, now() - at) : 0; // unknown input time: treated as "just now" (active, not idle)
+      const cur = now();
+      const age = Number.isFinite(at) && Number.isFinite(cur) ? Math.max(0, cur - at) : 0; // unknown input time: treated as "just now" (active, not idle)
       return [{ member: 'self', self: true, active: age <= activeWithinMs, viewport: rectOf(view), focusCard: typeof focus === 'string' && focus ? focus : null, lastInputAgeMs: age }];
     },
   });
@@ -217,8 +218,9 @@ const waitingIdle = (task, m) => !!(task && m && task.waiting.includes(m.alias) 
 export function placementOptions(scene, { taskId, surface } = {}) {
   const task = scene.tasks.find(t => t.id === taskId) ?? null;
   const { requester, anchor } = anchorOf(scene, task);
-  if (!anchor || !surface || !SURFACE_KINDS.includes(surface.kind) || !(surface.size?.width > 0) || !(surface.size?.height > 0)) return [];
+  if (!anchor || !surface || !SURFACE_KINDS.includes(surface.kind) || !Number.isFinite(surface.size?.width) || !Number.isFinite(surface.size?.height) || !(surface.size.width > 0) || !(surface.size.height > 0)) return [];
   const size = { width: Math.round(surface.size.width), height: Math.round(surface.size.height) };
+  if (size.width <= 0 || size.height <= 0) return [];
   const view = anchor.viewport, gap = PLACEMENT_RULES.gap, unit = side(view);
   // Hard rule 1. With an unknown requester there is no "own" view: every active view is protected, this Desk's own included.
   const allowed = rect => placementAllowed(scene, rect, requester?.alias ?? null);
@@ -390,13 +392,24 @@ export function settle(build, pick) {
  * related: 'R#' } | null, bounded by deadlineMs), then re-checked against a freshly read scene. The caller opens the surface at rect without
  * activating it; there is nothing here that could move a camera or a focus.
  */
-export async function placeSurface({ scene, request, judge = null, deadlineMs = 6000, setTimer = setSystemTimeout } = {}) { // round j: the system scope has no setTimeout
+export async function placeSurface({ scene, request, judge = null, deadlineMs = 6000, setTimer = setSystemTimeout, clearTimer = null } = {}) { // round j: the system scope has no setTimeout
   const read = () => placementRequest(enumerateWorkScene(scene()), request);
   const first = read();
   if (!first) return null;
   let decided = null;
   if (first.dto.related.length && typeof judge === 'function') {
-    try { decided = await Promise.race([Promise.resolve(judge(first.dto)), new Promise(resolve => { const t = setTimer(() => resolve(null), Math.max(1, deadlineMs)); t?.unref?.(); })]); } catch { decided = null; }
+    const waitMs = Number.isFinite(deadlineMs) ? Math.max(1, Math.min(deadlineMs, 60_000)) : 6000;
+    const cancel = typeof clearTimer === 'function' ? clearTimer : (setTimer === setSystemTimeout ? clearSystemTimeout : null);
+    let timer = null;
+    try {
+      const pending = Promise.resolve(judge(first.dto));
+      decided = await Promise.race([
+        pending,
+        new Promise(resolve => { timer = setTimer(() => resolve(null), waitMs); timer?.unref?.(); }),
+      ]);
+    } catch { decided = null; } finally {
+      if (timer != null && cancel) { try { cancel(timer); } catch {} }
+    }
   }
   const beside = decided?.kind === 'beside_related' ? first.plan.related.find(r => r.alias === decided.related) ?? null : null;
   const settled = settle(read, beside ? { kind: 'beside_related', cardId: beside.cardId, rect: beside.rect } : null);

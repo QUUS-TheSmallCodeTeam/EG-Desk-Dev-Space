@@ -50,10 +50,10 @@ export function noteWords(note) {
 }
 
 // the step contract's operations (L8 taskStepEvent: open | submit | press | fill | scroll | end) as the screen's words (L1 EGDeskBrowserStepsView OP_ALIASES)
-const SCREEN_OP = Object.freeze({ open: 'navigate', submit: 'submit', press: 'click', fill: 'fill', select: 'select', scroll: 'scroll' })
+const SCREEN_OP = Object.freeze(Object.assign(Object.create(null), { open: 'navigate', submit: 'submit', press: 'click', fill: 'fill', select: 'select', scroll: 'scroll' }))
 // why the conversation model takes the task over, in the screen's words (L1 HANDOFF_REASONS): the note's or the tool's closed status/code
-const HANDOFF_OF = Object.freeze({ needs_value: 'needs_value', detail_needed: 'needs_value', needs_guidance: 'low_confidence', uncertain: 'low_confidence', page_unclear: 'low_confidence',
-  choice_needed: 'needs_user', confirm_needed: 'needs_user', need_context: 'needs_user', human_step: 'human_step', person_only_controls: 'human_step', sensitive_flow: 'human_step', login_required: 'human_step', two_factor_required: 'human_step', bot_check: 'human_step' })
+const HANDOFF_OF = Object.freeze(Object.assign(Object.create(null), { needs_value: 'needs_value', detail_needed: 'needs_value', needs_guidance: 'low_confidence', uncertain: 'low_confidence', page_unclear: 'low_confidence',
+  choice_needed: 'needs_user', confirm_needed: 'needs_user', need_context: 'needs_user', human_step: 'human_step', person_only_controls: 'human_step', sensitive_flow: 'human_step', login_required: 'human_step', two_factor_required: 'human_step', bot_check: 'human_step' }))
 const WORD = /^[A-Za-z][A-Za-z0-9_]{0,39}$/
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/
 const short = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '')
@@ -69,10 +69,10 @@ export function browserStepFor(event, { clientThreadId } = {}) {
   if (!event || typeof event !== 'object' || typeof clientThreadId !== 'string' || !clientThreadId) return null
   const taskId = typeof event.taskId === 'string' && ID.test(event.taskId) ? event.taskId : null, seq = count(event.seq)
   if (!taskId || seq === null) return null
-  if (event.op === 'activity' && ['start', 'stop'].includes(event.phase) && ID.test(event.cardId ?? ''))
+  if (event.op === 'activity' && ['start', 'stop'].includes(event.phase) && typeof event.cardId === 'string' && ID.test(event.cardId))
     return { clientThreadId, taskId, seq, cardId: event.cardId, op: 'activity', phase: event.phase }
   const status = typeof event.status === 'string' && WORD.test(event.status) ? event.status : null, code = typeof event.code === 'string' && WORD.test(event.code) ? event.code : null
-  let op = Object.hasOwn(SCREEN_OP, event.op) ? SCREEN_OP[event.op] : null, reason = null
+  let op = typeof event.op === 'string' && Object.hasOwn(SCREEN_OP, event.op) ? SCREEN_OP[event.op] : null, reason = null
   if (event.op === 'end') {
     const handoff = (code && Object.hasOwn(HANDOFF_OF, code) ? HANDOFF_OF[code] : null) ?? (status && Object.hasOwn(HANDOFF_OF, status) ? HANDOFF_OF[status] : null)
     op = status === 'done' ? 'done' : handoff ? 'handoff' : 'blocked'

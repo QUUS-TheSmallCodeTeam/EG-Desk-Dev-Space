@@ -64,25 +64,26 @@ export function compositeKeyIntent(key, { orientation = 'horizontal', direction 
  */
 export function nextCompositeIndex({ count, current = -1, intent, isSkipped = () => false, loop = true }) {
   if (!Number.isInteger(count) || count <= 0) return -1;
-  const usable = i => i >= 0 && i < count && !isSkipped(i);
+  const cur = Number.isInteger(current) ? current : -1;
+  const usable = i => Number.isInteger(i) && i >= 0 && i < count && !isSkipped(i);
   const scan = (from, step) => {
     for (let i = from; i >= 0 && i < count; i += step) if (usable(i)) return i;
     return -1;
   };
-  if (intent === 'first' || (intent === 'next' && current < 0)) return scan(0, 1);
-  if (intent === 'last' || (intent === 'previous' && current < 0)) return scan(count - 1, -1);
-  if (intent !== 'next' && intent !== 'previous') return usable(current) ? current : -1;
+  if (intent === 'first' || (intent === 'next' && (cur < 0 || cur >= count))) return scan(0, 1);
+  if (intent === 'last' || (intent === 'previous' && (cur < 0 || cur >= count))) return scan(count - 1, -1);
+  if (intent !== 'next' && intent !== 'previous') return usable(cur) ? cur : -1;
   const step = intent === 'next' ? 1 : -1;
-  let i = current;
+  let i = cur;
   for (let n = 0; n < count; n++) {
     i += step;
     if (i < 0 || i >= count) {
-      if (!loop) return usable(current) ? current : -1;
+      if (!loop) return usable(cur) ? cur : -1;
       i = (i + count) % count;
     }
     if (usable(i)) return i;
   }
-  return usable(current) ? current : -1;
+  return usable(cur) ? cur : -1;
 }
 
 /**
@@ -265,7 +266,8 @@ export function bindComposite(root, options = {}) {
   const existing = bindings.get(root);
   if (existing) { existing.update(options); existing.sync(); return existing; }
   const role = options.role || root.getAttribute('role') || 'toolbar';
-  const config = { ...ROLE_DEFAULTS[role] || ROLE_DEFAULTS.toolbar, loop: true, direction: 'ltr', ...options };
+  const defaults = Object.hasOwn(ROLE_DEFAULTS, role) ? ROLE_DEFAULTS[role] : ROLE_DEFAULTS.toolbar;
+  const config = { ...defaults, loop: true, direction: 'ltr', ...options };
   let lastFocusedKey = null;
 
   const keyOf = (el, index) => (config.itemKey ? config.itemKey(el) : index);
@@ -314,7 +316,10 @@ export function bindComposite(root, options = {}) {
   const select = (el, index, event) => {
     if (isAriaDisabled(el) || isNativeDisabled(el)) return;
     const key = keyOf(el, index);
-    if (config.restoreKey != null) pendingRestore.set(config.restoreKey, key);
+    if (config.restoreKey != null) {
+      pendingRestore.set(config.restoreKey, key);
+      if (pendingRestore.size > 64) pendingRestore.delete(pendingRestore.keys().next().value);
+    }
     (config.onSelect || (target => target.click()))(el, index, event);
     if (el.isConnected !== false) return;
     // The click re-rendered the widget at once: focus the same item in the live root.
@@ -390,7 +395,7 @@ export function bindComposite(root, options = {}) {
     focusItem(target) {
       const items = readItems();
       const index = typeof target === 'number' ? target : items.findIndex((el, i) => keyOf(el, i) === target);
-      if (index >= 0 && index < items.length) focusAt(items, index);
+      if (Number.isInteger(index) && index >= 0 && index < items.length) focusAt(items, index);
     },
     destroy() {
       root.removeEventListener('keydown', onKeyDown);
@@ -451,6 +456,9 @@ export function bindTooltipTriggers(root, {
   const idOf = el => {
     if (!el.getAttribute('data-egd-tooltip-id')) el.setAttribute('data-egd-tooltip-id', `t${++counter}`);
     const id = el.getAttribute('data-egd-tooltip-id');
+    if (triggers.size > 128) {
+      for (const [k, node] of triggers) if (node?.isConnected === false) triggers.delete(k);
+    }
     triggers.set(id, el);
     return id;
   };
@@ -519,6 +527,8 @@ export function bindTooltipTriggers(root, {
       root.removeEventListener('keydown', onPress);
       doc?.removeEventListener('keydown', onDocumentKey, true);
       unsubscribe();
+      triggers.clear();
+      if (!controller) ctl.dispose();
       if (described) { described.removeAttribute('aria-describedby'); described = null; }
     },
   };

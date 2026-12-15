@@ -45,7 +45,7 @@ const MAX_GOAL_CHANGES = 3, MAX_CHANGE_CHARS = 160, MAX_GOAL_BASE_CHARS = 200
 const MAX_FOUND_SEGMENTS = 3, MAX_FOUND_CHARS = 240
 export const MAX_PAGE_LINES = 16, MAX_PAGE_CHARS = 1600 // L57: was 8 / 480 // c30: the lines of the page a finished task ends on (bounded), where nothing was located by an identifier
 // The last page action of a running task, as a closed word (the brief's `last`); a paused task's `last` is its pause code.
-const LAST_KIND_OF_TOOL = Object.freeze({ egdesk_browser_navigate: 'opened_link', egdesk_browser_scroll: 'scrolled', egdesk_browser_fill: 'filled_field' })
+const LAST_KIND_OF_TOOL = Object.freeze(Object.assign(Object.create(null), { egdesk_browser_navigate: 'opened_link', egdesk_browser_scroll: 'scrolled', egdesk_browser_fill: 'filled_field' }))
 const MAX_ENTRY_ASKS = 2 // "which card?" at most twice; then the request goes back to the ordinary turn
 const MAX_MESSAGE = 500
 const MAX_TASKS = 32
@@ -306,7 +306,7 @@ export async function decideResume({ message, pause, question = null, detectChan
   const changeQuestion = detectChange ? [predicateQuestion(RESUME_CHANGE, `Does this message, ${quoted(compactText(message, 200))}, replace what the task was asked to do (a different target or request) instead of answering ${typeof question === 'string' && question.trim() ? `the question ${quoted(compactText(question, 200))}` : 'what was asked'}?`)] : []
   const result = await client.decide({
     input: [{ role: 'developer', content: RESUME_RULES },
-      { role: 'user', content: `Paused because: ${pause.kind} (${pause.code})${asked}\nUser message: ${compactText(message, MAX_MESSAGE)}` }],
+      { role: 'user', content: `Paused because: ${pause?.kind ?? 'unknown'} (${pause?.code ?? 'unknown'})${asked}\nUser message: ${compactText(message, MAX_MESSAGE)}` }],
     questions: [choiceQuestion('task_resume', 'What does the user message mean for the paused browser task?', tableOptions(RESUME_CONTROLS)), ...changeQuestion],
     timeoutMs, signal, authorizeDispatch,
   })
@@ -318,12 +318,14 @@ export async function decideResume({ message, pause, question = null, detectChan
 
 /** One task per conversation, kept in memory only (never persisted, never logged). */
 export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TTL_MS, maxTasks = MAX_TASKS } = {}) {
+  const safeTtlMs = Number.isFinite(ttlMs) && ttlMs >= 0 ? ttlMs : BROWSER_TASK_TTL_MS
+  const safeMaxTasks = Number.isInteger(maxTasks) && maxTasks >= 1 ? maxTasks : MAX_TASKS
   const tasks = new Map() // taskId -> task
-  const live = task => task && (task.status === 'running' || task.status === 'paused') && now() - task.updatedAt <= ttlMs
+  const live = task => task && (task.status === 'running' || task.status === 'paused') && now() - task.updatedAt <= safeTtlMs
   return {
     create({ conversationKey, cardId, goal, authority = null }) {
-      for (const task of tasks.values()) if (task.conversationKey === conversationKey && live(task)) task.status = 'cancelled'
-      while (tasks.size >= maxTasks) tasks.delete(tasks.keys().next().value)
+      for (const task of tasks.values()) if (task.conversationKey === conversationKey && live(task)) { task.status = 'cancelled'; try { task.abort?.abort() } catch {} }
+      while (tasks.size >= safeMaxTasks) tasks.delete(tasks.keys().next().value)
       const task = { taskId: `bt_${randomBytes(6).toString('hex')}`, conversationKey, cardId, authority, goal: compactText(goal, MAX_MESSAGE), status: 'running',
         pause: null, userContext: [], state: null, prior: null, memoryPacket: null, memoryPages: [], memory: null, pendingWrite: null, trail: [], resolved: [], pendingAsk: null, confirm: null, host: '', steps: 0, actions: { fill: 0, navigate: 0, scroll: 0 }, segments: 0, liveStep: 0, lastActionAt: null, asked: false, question: null, entryAsks: 0, createdAt: now(), updatedAt: now() }
       tasks.set(task.taskId, task)
@@ -368,7 +370,7 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
       return true
     },
     // The conversation was deleted (chat forgetConversation): its tasks go, running or paused. -> how many.
-    forget(conversationKey) { let n = 0; for (const [id, task] of [...tasks]) if (task.conversationKey === conversationKey) { tasks.delete(id); n++ } return n },
+    forget(conversationKey) { let n = 0; for (const [id, task] of [...tasks]) if (task.conversationKey === conversationKey) { task.status = 'cancelled'; try { task.abort?.abort() } catch {}; tasks.delete(id); n++ } return n },
     // The host tells the task when its question (or its "cannot proceed") has reached the person as a posted message.
     markAsked(task, asked = true) { if (task) { task.asked = asked === true; task.updatedAt = now() } },
     // The host records the message in which the person was asked (bounded); the resume judgment reads it.
@@ -394,7 +396,7 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
     facts(conversationKey) {
       let pick = null
       for (const task of tasks.values()) {
-        if (task.conversationKey !== conversationKey || now() - task.updatedAt > ttlMs) continue
+        if (task.conversationKey !== conversationKey || now() - task.updatedAt > safeTtlMs) continue
         const active = task.status === 'running' || task.status === 'paused'
         if (!pick || (active && !pick.active) || (active === pick.active && task.updatedAt >= pick.task.updatedAt)) pick = { task, active }
       }
@@ -626,14 +628,14 @@ export function finishedPageFacts(segments, ids = []) {
   return { found, page: found.length ? [] : pageLines(segments) }
 }
 
-const submittedTo = url => { try { const u = new URL(url); return compactText(u.host + u.pathname, 120) } catch { return null } }
-const askName = field => compactText(field.replace(/^\[[A-Z]\d+\]\s*/, ''), 60)
+const submittedTo = url => { try { const u = new URL(url); return u.protocol === 'http:' || u.protocol === 'https:' ? compactText(u.host + u.pathname, 120) : null } catch { return null } }
+const askName = field => compactText(String(field ?? '').replace(/^\[[A-Z]\d+\]\s*/, ''), 60)
 
 /** The one structured line the subjective model receives. Closed vocabulary, counts, and (for a choice) up to three element labels. */
 export function subjectiveNote(task, { status, code, candidates = [], detail, recorded = null, found = [], page = [], searchedFor = null, field = null, staleBy = null, arrivalUnobserved = false, postedTo = null }) {
   const body = { id: task.taskId, status, ...(code ? { code } : {}),
     ...(task.goalChanges > 0 ? { goalChanges: Math.min(task.goalChanges, 9) } : {}), // c23: how many times the person changed the request while it ran
-    ...(candidates.length ? { candidates: candidates.slice(0, 3).map(item => compactText(item.replace(/^\[[A-Z]\d+\]\s*/, ''), 60)) } : {}),
+    ...(candidates.length ? { candidates: candidates.slice(0, 3).map(item => compactText(String(item ?? '').replace(/^\[[A-Z]\d+\]\s*/, ''), 60)) } : {}),
     // c17: a confirmation names what it confirms against (the label the earlier run settled on, from this app's own record)
     ...(typeof recorded === 'string' && recorded.trim() ? { recorded: compactText(recorded.replace(/^\[[A-Z]\d+\]\s*/, ''), 60) } : {}),
     // c20 (owner decision c19 (3)): on a finished task, the page text code located next to the task's identifier, so the subjective model can
@@ -682,7 +684,7 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
   // c18 (owner decision 5): every step's judgments go to the calibration log as closed words and numbers only (no page text, no label,
   // no URL): the next-step choice when it was asked (a step code decided from the record asks none), each page-state predicate and goal_met.
   // would: 'act' the answer moves the loop / stops it for the person, 'none' a decided no, 'hold' undecided (the person is asked).
-  const STEP_KIND_WOULD = { act: 'act', scroll: 'act', wait: 'act', done: 'none', handoff: 'hold', blocked: 'hold', user_context: 'hold', free_text: 'hold', uncertain: 'hold', page_unclear: 'hold' }
+  const STEP_KIND_WOULD = Object.freeze(Object.assign(Object.create(null), { act: 'act', scroll: 'act', wait: 'act', done: 'none', handoff: 'hold', blocked: 'hold', user_context: 'hold', free_text: 'hold', uncertain: 'hold', page_unclear: 'hold' }))
   function recordSteps(result) {
     if (!calibration?.record) return
     const t = decisionThresholds(thresholds)
@@ -736,13 +738,16 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
   async function loop(run, task, hosts) {
     return withBrowserTaskActivity(run, task, onStepEvent, () => loopSegments(run, task, hosts))
   }
+  const ownStr = (map, key) => (map && Object.hasOwn(map, key) && typeof map[key] === 'string' ? map[key] : '')
   async function loopSegments(run, task, hosts) {
-    if (!task.cardHost && typeof hosts?.[task.cardId] === 'string') task.cardHost = hosts[task.cardId].toLowerCase() // the card's host, for the brief
+    if (!task.cardHost) { const h = ownStr(hosts, task.cardId); if (h) task.cardHost = h.toLowerCase() } // the card's host, for the brief
     let values = null // a1 fieldText: the chosen text, given to the next segment once (the loop keeps what is still to type in its state)
+    let loopGuard = 0
+    const maxLoops = MAX_TASK_STEPS * 3 + 6
     // Segments of a few steps; the task's total budget survives pauses.
     for (;;) {
       const remaining = MAX_TASK_STEPS - task.steps
-      if (remaining <= 0) return finishPause(task, { kind: 'cannot_proceed', code: 'step_limit' }, null)
+      if (remaining <= 0 || ++loopGuard > maxLoops) return finishPause(task, { kind: 'cannot_proceed', code: 'step_limit' }, null)
       // c23: a change of the goal ends this segment at the next safe point (signal); the next one starts under the new goal
       task.replan = false
       const controller = new AbortController()
@@ -754,19 +759,23 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
         maxSteps: Math.min(SEGMENT_STEPS, remaining), callId: `${task.taskId}.s${++task.segments}`, onStep: info => { store.progress?.(task, info); stepEvent(run, task, info) }, today: localDay(now()), signal: controller.signal, ...extra })
       if (task.abort === controller) task.abort = null
       task.liveStep = 0
+      const stepsBefore = task.steps
       recordSteps(result)
       tally(task, result)
+      const added = task.steps - stepsBefore
       task.state = record(result.state) ? result.state : task.state
       store.touch(task)
+      if (task.status === 'cancelled') return { handled: false, reason: 'task_cancelled' }
       if (result.staleBy === 'user-hold') return fromResult(task, result) // even a changed goal cannot resume a revoked Card
       // c23: whatever this segment ended with (even a pause or done) was about the OLD goal: the person changed it meanwhile, so plan again
       if (task.replan && result.outcome !== 'fallback' && task.status === 'running') continue
-      if (result.outcome === 'max_steps' && result.reason !== 'step_rejected') continue
+      if (result.outcome === 'max_steps' && result.reason !== 'step_rejected' && added > 0) continue
       if (fieldTextOn() && task.status === 'running') {
         // the step needs text for a field (or was undecided with a text field among its top two choices, nothing left to type): the span choice, then the loop goes on
         const pendingText = Array.isArray(task.state?.pending) && task.state.pending.length > 0
         const rankedField = result.outcome === 'escalated' && result.reason === 'uncertain' && !pendingText ? undecidedField(result) : null
         const chosen = result.outcome === 'needs_free_text' ? await chosenText(run, task, result) : rankedField ? await chosenText(run, task, { field: rankedField }) : null
+        if (task.status === 'cancelled') return { handled: false, reason: 'task_cancelled' }
         if (chosen) { values = chosen; continue }
         // A confirmed person-only step never reaches this branch.
         if (rankedField && task.steps === 1 && canContinue(task.cardId)) return fromResult(task, { outcome: 'needs_free_text', field: rankedField, fieldTarget: result.fieldTarget })
@@ -920,8 +929,8 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
     const out = await continueOn(task, { ...ctx, how: optionId === 'continue' ? 'answer' : optionId })
     return out?.handled === true ? { ...out, settled: optionId } : out
   }
-  const cardsOf = (run, hosts, titles) => (run?.browserBinding?.cards || []).filter(card => card.permission === 'interact').map(card => ({ cardId: card.cardId, host: hosts[card.cardId] || '',
-    title: typeof titles[card.cardId] === 'string' ? compactText(titles[card.cardId], 120) : '' }))
+  const cardsOf = (run, hosts, titles) => (run?.browserBinding?.cards || []).filter(card => card.permission === 'interact').map(card => ({ cardId: card.cardId, host: ownStr(hosts, card.cardId),
+    title: compactText(ownStr(titles, card.cardId), 120) }))
   return {
     // c37: the registry's apply() (lane L1): the option the Decision settled, applied to the conversation's open task. Same gates as handle().
     async settle({ run, conversationKey, optionId, message, hosts = {}, titles = {} }) {
@@ -938,8 +947,7 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
     // (one request instead of two). When it holds a usable browser_entry answer no separate entry request is made.
     async handle({ run, conversationKey, message, hosts = {}, titles = {}, memory = null, entryAnswers = null, openItemRead = null }) {
       if (typeof message !== 'string' || !message.trim()) return { handled: false, reason: 'empty' }
-      const cards = (run?.browserBinding?.cards || []).filter(card => card.permission === 'interact').map(card => ({ cardId: card.cardId, host: hosts[card.cardId] || '',
-        title: typeof titles[card.cardId] === 'string' ? compactText(titles[card.cardId], 120) : '' }))
+      const cards = cardsOf(run, hosts, titles)
       if (!cards.length) return { handled: false, reason: 'no_card' }
       if (typeof provider.directEntryEnabled !== 'function' || !provider.directEntryEnabled()) return { handled: false, reason: 'mode_off' }
       const gateScope = provider.reflexScope(run, { callId: 'direct-entry', namespace: null }, cards[0].cardId)
