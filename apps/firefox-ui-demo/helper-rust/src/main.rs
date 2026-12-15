@@ -1205,7 +1205,7 @@ mod tests {
         cmd.cwd(&dir);
         let mut child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
-        let mut writer = pair.master.take_writer().unwrap();
+        let mut writer = pair.master.take_writer().expect("test pty writer");
         let script = format!(
             "set +H\ntrap \"\" HUP\n(trap \"\" HUP; exec sleep 30) &\nCPID=$!\necho \"$$ $CPID\" > \"{}\"\n",
             pid_file.display()
