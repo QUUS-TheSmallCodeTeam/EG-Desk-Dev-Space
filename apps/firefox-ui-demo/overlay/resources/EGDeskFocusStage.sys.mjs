@@ -970,6 +970,14 @@ export function buildFocusLookOffCss() {
     // 이 카드는 기본 min-width 320px(CSS 1737행)라, 구분선을 맨 오른쪽(75%)으로 끌어 칸이 320px 아래로 줄면 카드가 칸 밖으로 넘친다(1280 폭 2px, 1024 폭 66px, 800 폭 80px).
     // 왼쪽 칸 카드는 크게 보기 카드 기본 규칙(CSS 1935행)에 이미 0 이 있어 넣지 않는다. 선택자는 룩 켬 29239행의 오른쪽 칸 가지와 같고 접두만 다르다.
     `${P}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer .egd-canvas-card.egd-card-focus-split-secondary { min-width: 0; min-height: 0; }`,
+    // 같은 플래그, 후속: 오른쪽 칸 카드의 머리줄 한 줄. 구분선을 맨 오른쪽(75%)으로 끌어 칸이 줄면(1024 폭 254px, 800 폭 240px) 파일 카드 머리줄의 최소 폭(약 308px + 오른쪽 여백 12px)이 칸보다 커서
+    // 고정(pin) 단추가 카드 밖(1024 폭 54px, 800 폭 68px)으로 잘린다(머리줄 바깥이 overflow: hidden). 위 min 0 규칙은 카드 상자만 칸에 맞춘다. 아래 세 줄은 룩 켬이 이미 쓰는 값
+    // (CSS 34466·34469 identity, 34490-34492 pin)을 오른쪽 칸 카드에만 주고, 보드 메뉴·actions 에 줄어들 자리를 준다. 새 모양은 없다.
+    // min-width 는 쓰지 않는다: overflow: hidden 이 flex 의 자동 최소 폭을 0 으로 만들고, 시험 9 가 오른쪽 칸 min 규칙을 정확히 1개로 센다.
+    // 한계: 파일 제목(identity)은 칸이 약 320px 아래이면 지금도 0px 이고(1280 폭 75% 끝 318px 포함) 이 규칙으로도 0px 이다(flex-basis 0). 이 규칙은 pin 을 칸 안에 두는 것이지 제목을 읽히게 하는 것이 아니다.
+    `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary .egd-desk-window-titlebar > .egd-desk-window-identity { flex: 1 1 0%; overflow: hidden; }`,
+    `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary .egd-desk-window-titlebar > :is(.egd-desk-window-board-menu, .egd-desk-window-actions) { flex-shrink: 1; overflow: hidden; }`,
+    `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary .egd-desk-window-titlebar > .egd-desk-window-pin-side { flex: 0 0 auto; }`,
     // 임시 이름 (Lane LOOKOFFSPLIT, 같은 플래그): 분할 구분선 자리. 룩 꺼짐에는 구분선 규칙이 없어 흐름 속(화면 아래)에 놓여 보이지도 끌 수도 없다.
     // 룩 켬(CSS 28779행 근처)의 자리 규칙(고정 위치·겹침 순서·끌기 커서)만 같은 값으로 준다. 바탕·1px 선·손잡이 점·가리킴 색은 모양이라 넣지 않았다(보고서의 선택지).
     `${P} #egd-focus-split-divider { position: fixed; top: 0; bottom: 0; width: 8px; z-index: 100075; cursor: col-resize; }`,
