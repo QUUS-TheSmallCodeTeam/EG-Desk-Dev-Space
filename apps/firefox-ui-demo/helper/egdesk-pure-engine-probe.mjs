@@ -29,13 +29,18 @@ export const PROBE_ARMS = Object.freeze(['baseline', 'current', 'names', 'candid
 export const PROBE_PHASES = Object.freeze(['loader', 'thread', 'readback', 'global'])
 export const PROBE_LIMITS = Object.freeze({ threadSettleMs: 3000, readbackSettleMs: 1500, askTimeoutMs: 90_000, requestTimeoutMs: 60_000 })
 export const ASK_PROMPT = 'Answer only from what you were told in this session, without using any tool. Line 1: the exact names of the skills you were told about, comma separated, or NONE. Line 2: AGENTS.md instructions received: YES or NO. Line 3: the names of any MCP servers or plugins you were told about, comma separated, or NONE.'
+const PROBE_MAX_LINE_BYTES = 16 * 1024 * 1024
+function bumpCount(obj, key) {
+  const prev = Object.hasOwn(obj, key) ? obj[key] : 0
+  Object.defineProperty(obj, key, { value: prev + 1, enumerable: true, writable: true, configurable: true })
+}
 /** The app-server's descendants by `ps` (executable base names and a count; never arguments): where a configured MCP server runs as a child process it shows here. */
 export function sampleChildren(pid, { run = execFileSync } = {}) {
   try {
     const rows = String(run('ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 3000 })).split('\n').map(l => l.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean).map(m => ({ pid: Number(m[1]), ppid: Number(m[2]), name: path.basename(m[3]) }))
     const kids = new Set([pid]), found = []
     for (let round = 0; round < 8; round++) for (const r of rows) if (kids.has(r.ppid) && !kids.has(r.pid)) { kids.add(r.pid); found.push(r) }
-    const byName = {}; for (const r of found) byName[r.name] = (byName[r.name] ?? 0) + 1
+    const byName = {}; for (const r of found) bumpCount(byName, r.name)
     return { total: found.length, byName }
   } catch { return { total: null, byName: {} } }
 }
@@ -61,8 +66,12 @@ async function readInventoryOnce(options, deps, folder) {
   const child = spawn(options.codexBin, appServerArgs(options, deps.buildLaunch ?? buildCodexAppServerLaunch), { cwd: options.out, env: childEnv(options, env), shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   let buffer = ''
   const rpc = new AppServerRpc({ send: payload => child.stdin.write(`${payload}\n`), experimentalApi: true, timeoutMs: PROBE_LIMITS.requestTimeoutMs, onNotification: () => {}, onRequest: () => {} })
-  child.on('close', () => { try { rpc.close(Object.assign(new Error('the Codex app-server exited'), { code: 'engine_exited' })) } catch { /* closed */ } }); child.on('error', () => {}); child.stderr?.on('data', () => {})
-  child.stdout?.on('data', chunk => { buffer += chunk; let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (line.trim()) { try { rpc.receive(line) } catch { /* not json */ } } } })
+  child.on('close', () => { try { rpc.close(Object.assign(new Error('the Codex app-server exited'), { code: 'engine_exited' })) } catch { /* closed */ } }); child.on('error', () => {}); child.stdin?.on?.('error', () => {}); child.stderr?.on('data', () => {})
+  child.stdout?.on('data', chunk => {
+    buffer += chunk
+    if (buffer.length > PROBE_MAX_LINE_BYTES) { buffer = ''; try { rpc.close(Object.assign(new Error('stdout line limit exceeded'), { code: 'line_limit' })) } catch {} return }
+    let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (line.trim()) { try { rpc.receive(line) } catch { /* not json */ } } }
+  })
   try { await rpc.initialize(); return await readPureInventory((method, params) => rpc.request(method, params), folder) } finally { try { rpc.close() } catch { /* closed */ } await killGroup(child) }
 }
 
@@ -93,8 +102,13 @@ async function runArm(arm, options, deps) {
     } })
   child.on('close', () => { try { rpc.close(Object.assign(new Error('the Codex app-server exited'), { code: 'engine_exited' })) } catch { /* closed */ } })
   child.on('error', () => {})
+  child.stdin?.on?.('error', () => {})
   child.stderr?.on('data', () => {})
-  child.stdout?.on('data', chunk => { buffer += chunk; let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (!line.trim()) continue; try { const m = JSON.parse(line); if (m.id === 1 && m.result) init = m.result; rpc.receive(line) } catch { /* not json */ } } })
+  child.stdout?.on('data', chunk => {
+    buffer += chunk
+    if (buffer.length > PROBE_MAX_LINE_BYTES) { buffer = ''; try { rpc.close(Object.assign(new Error('stdout line limit exceeded'), { code: 'line_limit' })) } catch {} return }
+    let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (!line.trim()) continue; try { const m = JSON.parse(line); if (m.id === 1 && m.result) init = m.result; rpc.receive(line) } catch { /* not json */ } }
+  })
   const request = (method, params) => rpc.request(method, params)
   const sample = p => { rec.phases[p].children = (deps.children ?? sampleChildren)(child.pid) }
   try {
@@ -126,7 +140,7 @@ async function runArm(arm, options, deps) {
     phase = 'global'
     rec.global = {}
     try { const servers = await listNativeMcpServers(request, null, { detail: 'toolsAndAuthOnly' }); rec.global.servers = servers.length; rec.global.withTools = servers.filter(x => Object.keys(x.tools).length > 0).length } catch { rec.global.servers = 'unreadable' }
-    try { const sk = await request('skills/list', { cwds: [folder], forceReload: false }); const by = {}; let off = 0; for (const e of sk?.data ?? []) for (const x of e.skills ?? []) { if (x.enabled === false) { off++; continue } const k = typeof x.scope === 'string' ? x.scope : 'unknown'; by[k] = (by[k] ?? 0) + 1 }; rec.skillsListed = by; rec.global.skillsDisabled = off } catch { rec.skillsListed = 'unreadable' }
+    try { const sk = await request('skills/list', { cwds: [folder], forceReload: false }); const by = {}; let off = 0; for (const e of sk?.data ?? []) for (const x of e.skills ?? []) { if (x.enabled === false) { off++; continue } const k = typeof x.scope === 'string' ? x.scope : 'unknown'; bumpCount(by, k) }; rec.skillsListed = by; rec.global.skillsDisabled = off } catch { rec.skillsListed = 'unreadable' }
     await sleep(deps.readbackSettleMs ?? PROBE_LIMITS.readbackSettleMs)
     sample('global')
     if (options.ask && threadId) {

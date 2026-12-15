@@ -35,9 +35,10 @@ export const COMMAND_ENV_FIXED = Object.freeze({
 // can authenticate; no other command can use the person's ssh keys.
 export const COMMAND_ENV_APPROVED_ONLY = Object.freeze(['SSH_AUTH_SOCK'])
 export function commandEnvironment(source = {}, { approved = false } = {}) {
+  const src = source && typeof source === 'object' ? source : {}
   const env = {}
-  for (const name of COMMAND_ENV_INHERITED) if (typeof source[name] === 'string' && source[name]) env[name] = source[name]
-  if (approved === true) for (const name of COMMAND_ENV_APPROVED_ONLY) if (typeof source[name] === 'string' && source[name]) env[name] = source[name]
+  for (const name of COMMAND_ENV_INHERITED) if (typeof src[name] === 'string' && src[name]) env[name] = src[name]
+  if (approved === true) for (const name of COMMAND_ENV_APPROVED_ONLY) if (typeof src[name] === 'string' && src[name]) env[name] = src[name]
   return { ...env, ...COMMAND_ENV_FIXED }
 }
 
@@ -76,14 +77,27 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
       try { child = spawn('/bin/sh', ['-c', command], { cwd, env: { ...childEnv }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }) }
       catch (error) { reject(error); return }
       const out = { head: '', tail: '', total: 0, headClosed: false }, err = { head: '', tail: '', total: 0, headClosed: false }
-      let timedOut = false, aborted = false, softNotice = false, done = false, hardTimer = null, graceTimer = null
-      const softTimer = setTimer(() => { softNotice = true; facts({ running: true, runningMs: Math.round(now() - began), softNotice: true }) }, Math.min(L.softNoticeMs, timeoutMs))
+      let timedOut = false, aborted = false, softNotice = false, done = false, softTimer = null, hardTimer = null, graceTimer = null
+      softTimer = setTimer(() => {
+        if (done || aborted || timedOut) return
+        softNotice = true
+        facts({ running: true, runningMs: Math.round(now() - began), softNotice: true })
+      }, Math.min(L.softNoticeMs, timeoutMs))
       hardTimer = setTimer(() => {
+        if (done || aborted) return
         timedOut = true
+        if (softTimer) { clearTimer(softTimer); softTimer = null }
         kill(child, 'SIGTERM')
-        graceTimer = setTimer(() => kill(child, 'SIGKILL'), L.killGraceMs)
+        graceTimer ??= setTimer(() => { if (!done) kill(child, 'SIGKILL') }, L.killGraceMs)
       }, timeoutMs)
-      const onAbort = () => { aborted = true; kill(child, 'SIGTERM'); graceTimer = graceTimer ?? setTimer(() => kill(child, 'SIGKILL'), L.killGraceMs) }
+      const onAbort = () => {
+        if (done || aborted) return
+        aborted = true
+        if (softTimer) { clearTimer(softTimer); softTimer = null }
+        if (hardTimer) { clearTimer(hardTimer); hardTimer = null }
+        kill(child, 'SIGTERM')
+        graceTimer ??= setTimer(() => { if (!done) kill(child, 'SIGKILL') }, L.killGraceMs)
+      }
       signal?.addEventListener?.('abort', onAbort, { once: true })
       const sink = (state, chunk) => {
         const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')

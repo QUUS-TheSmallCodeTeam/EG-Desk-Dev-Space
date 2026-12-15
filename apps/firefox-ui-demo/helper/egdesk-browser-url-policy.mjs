@@ -77,7 +77,7 @@ function record(value) { return !!value && typeof value === 'object' && !Array.i
 // Same rule as egdesk-browser-tool-runtime.mjs hostSite: the registrable domain from a
 // short suffix list; null for IP, single-label or listed-suffix hosts (exact origin then).
 export function defaultSiteForHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/\.$/, '')
+  const host = String(hostname || '').toLowerCase().replace(/\.+$/, '')
   if (!host || host.includes(':') || host.startsWith('[') || IPV4.test(host) || !host.includes('.')) return null
   const labels = host.split('.')
   const keep = MULTI_LABEL_SUFFIXES.has(labels.slice(-2).join('.')) ? 3 : 2
@@ -258,15 +258,18 @@ export function evaluateNavigationChain(urls, policy, context = {}) {
 // page address -> the allow patterns for its whole site ('example.com' and '*.example.com'),
 // or the exact host for an IP or single-label host. Never returns the path or query.
 export function sitePatternsFromInput(entry, options = {}) {
+  const opts = record(options) ? options : {}
   if (typeof entry !== 'string' || !entry.trim() || entry.length > NAVIGATION_POLICY_LIMITS.url) {
     return Object.freeze({ ok: false, reason: 'invalid-url' })
   }
   const text = entry.trim()
-  const parsed = parseWebUrl(/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^/:]+:\d+(?:[/?#]|$)/.test(text)
+  const schemeMatch = /^([a-z][a-z0-9+.-]*:)/i.exec(text)
+  const dangerousPrefix = schemeMatch ? DANGEROUS_SCHEMES.has(schemeMatch[1].toLowerCase()) : false
+  const parsed = parseWebUrl(schemeMatch && (dangerousPrefix || !/^[^/:]+:\d+(?:[/?#]|$)/.test(text))
     ? text : `https://${text}`)
   if (parsed.error) return Object.freeze({ ok: false, reason: parsed.error })
   const host = canonicalHost(parsed.url.hostname)
-  const siteForHost = typeof options.siteForHost === 'function' ? options.siteForHost : defaultSiteForHost
+  const siteForHost = typeof opts.siteForHost === 'function' ? opts.siteForHost : defaultSiteForHost
   const site = siteWith(siteForHost, parsed.url.hostname)
   const patterns = site ? [site, `*.${site}`] : [host]
   for (const pattern of patterns) {
@@ -290,8 +293,9 @@ export function addAllowedSite(policy, entry, options = {}) {
 export function formResultLanded(actual, expected) {
   let a, e
   try { a = new URL(actual); e = new URL(expected) } catch { return false }
+  if ((a.protocol !== 'http:' && a.protocol !== 'https:') || (e.protocol !== 'http:' && e.protocol !== 'https:')) return false
   const path = url => url.pathname.replace(/\/+$/, '') || '/'
-  if (a.origin !== e.origin || path(a) !== path(e)) return false
+  if (a.origin === 'null' || a.origin !== e.origin || path(a) !== path(e)) return false
   const submitted = [...e.searchParams].filter(([, value]) => value !== '')
   return submitted.length > 0 && submitted.every(([name, value]) => a.searchParams.getAll(name).includes(value))
 }

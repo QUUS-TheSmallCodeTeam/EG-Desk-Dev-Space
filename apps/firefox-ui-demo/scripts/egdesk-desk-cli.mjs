@@ -20,6 +20,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MCP_STDIO_PATH = path.resolve(HERE, '..', 'helper', 'egdesk-desk-mcp-stdio.mjs');
 const CANONICAL_SKILL_PATH = path.resolve(HERE, '..', 'docs', 'skills', 'egdesk-desk-briefing', 'SKILL.md');
 const DEFAULT_TIMEOUT_MS = 6000;
+const MAX_STDIN_BYTES = 4 * 1024 * 1024;
+const shellQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
 
 export function parseDeskCliArgs(argv = []) {
   const args = Array.isArray(argv) ? argv : [];
@@ -28,8 +30,17 @@ export function parseDeskCliArgs(argv = []) {
   const flags = Object.create(null);
   const start = args[0] && !args[0].startsWith('-') ? 1 : 0;
   const boolFlags = new Set(['stdin', 'json', 'help', 'skill', 'install', 'apply', 'dry-run', 'bidirectional']);
+  let afterStop = false;
   for (let i = start; i < args.length; i += 1) {
     const tok = args[i];
+    if (afterStop) {
+      positional.push(tok);
+      continue;
+    }
+    if (tok === '--') {
+      afterStop = true;
+      continue;
+    }
     if (!tok.startsWith('--')) {
       positional.push(tok);
       continue;
@@ -62,12 +73,18 @@ export function parseDeskCliArgs(argv = []) {
   return { command, positional, flags };
 }
 
-async function readStreamText(stream) {
+async function readStreamText(stream, maxBytes = MAX_STDIN_BYTES) {
   const chunks = [];
+  let total = 0;
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error(`stdin payload exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(buf);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks, total).toString('utf8');
 }
 
 async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
@@ -75,6 +92,7 @@ async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, 
     method,
     headers: body !== null ? { 'Content-Type': 'application/json' } : {},
     body: body !== null ? JSON.stringify(body) : undefined,
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
@@ -140,13 +158,21 @@ export function buildDeskSetupInstructions({
   port = null,
   includeSkill = false,
 } = {}) {
-  const portEnvClaude = port ? ` -e EGDESK_BRIDGE_PORT=${port}` : '';
-  const envAgy = port ? { EGDESK_AGENT: 'antigravity', EGDESK_BRIDGE_PORT: String(port) } : { EGDESK_AGENT: 'antigravity' };
+  let validPort = null;
+  if (port !== null && port !== undefined && port !== '') {
+    const n = Number(port);
+    if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+      throw new RangeError('port must be an integer between 1024 and 65535');
+    }
+    validPort = n;
+  }
+  const portEnvClaude = validPort ? ` -e EGDESK_BRIDGE_PORT=${validPort}` : '';
+  const envAgy = validPort ? { EGDESK_AGENT: 'antigravity', EGDESK_BRIDGE_PORT: String(validPort) } : { EGDESK_AGENT: 'antigravity' };
   const sections = [];
   if (agent === 'all' || agent === 'claude-code' || agent === 'claude') {
     sections.push(
       '=== Claude Code MCP Setup (egdesk-desk, 6 native canvas tools) ===',
-      `claude mcp add egdesk-desk -e EGDESK_AGENT=claude-code${portEnvClaude} -- ${JSON.stringify(nodePath)} ${JSON.stringify(mcpScriptPath)}`,
+      `claude mcp add egdesk-desk -e EGDESK_AGENT=claude-code${portEnvClaude} -- ${shellQuote(nodePath)} ${shellQuote(mcpScriptPath)}`,
       '',
     );
   }
@@ -175,7 +201,11 @@ async function readJsonPayload(flags, stdin, readFile) {
       return { ok: false, error: `Cannot read file "${flags.file.trim()}": ${err.message}` };
     }
   } else if (flags.stdin) {
-    raw = await readStreamText(stdin);
+    try {
+      raw = await readStreamText(stdin);
+    } catch (err) {
+      return { ok: false, error: `Cannot read stdin: ${err.message}` };
+    }
   } else {
     return { ok: false, error: 'Provide --file <path> or --stdin with JSON payload.' };
   }

@@ -141,7 +141,8 @@ export async function launchQaFirefox({ profile, executable, mode = 'automation'
   remote = 6000, startUrl = 'about:blank' }) {
   qaBridgeConfig(); // Missing/unsafe fixture ports fail before any port probe or launch.
   if (!path.isAbsolute(executable || '') || !fs.statSync(executable).isFile()) throw new Error('An installed Firefox executable is required');
-  if (startUrl !== 'about:blank' && !/^http:\/\/127\.0\.0\.1:\d+\/egdesk-qa\/[A-Za-z0-9_-]{20,80}$/.test(startUrl)) {
+  const startMatch = typeof startUrl === 'string' ? /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/egdesk-qa\/[A-Za-z0-9_-]{20,80}$/.exec(startUrl) : null;
+  if (startUrl !== 'about:blank' && (!startMatch || Number(startMatch[1]) > 65535)) {
     throw new Error('QA start URL must be about:blank or an explicit owned loopback fixture');
   }
   const ports = qaAutomationPorts(marionette, remote);
@@ -169,7 +170,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const keys = { '--profile': 'profile', '--firefox-bin': 'executable', '--mode': 'mode', '--prepare-only': 'prepareOnly',
       '--marionette-port': 'marionette', '--remote-agent-port': 'remote', '--start-url': 'startUrl' };
     for (let i = 0; i < args.length; i += 2) {
-      if (!keys[args[i]] || !args[i + 1] || options[keys[args[i]]] !== undefined) throw new Error('Unknown, duplicate or incomplete QA launcher argument');
+      if (!Object.hasOwn(keys, args[i]) || !args[i + 1] || options[keys[args[i]]] !== undefined) throw new Error('Unknown, duplicate or incomplete QA launcher argument');
       options[keys[args[i]]] = args[i + 1];
     }
     options.profile ||= process.env.EGDESK_FIREFOX_PROFILE;

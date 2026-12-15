@@ -55,12 +55,13 @@ export function validateBriefingExpect(e) {
 }
 /** The text of the board the briefing made: every card it published and every step it proposed. */
 /** The text of the cards the briefing published (what a reader sees on the board's cards, not the step explanations). */
-export const cardsText = rec => (rec?.published ?? []).map(p => `${p.title}\n${p.markdown}`).join('\n')
-export const boardText = rec => [...(rec?.published ?? []).map(p => `${p.title}\n${p.markdown}`), ...(rec?.steps ?? []).map(s => s.text)].join('\n')
+export const cardsText = rec => (Array.isArray(rec?.published) ? rec.published : []).filter(Boolean).map(p => `${p.title ?? ''}\n${p.markdown ?? ''}`).join('\n')
+export const boardText = rec => [...(Array.isArray(rec?.published) ? rec.published : []).filter(Boolean).map(p => `${p.title ?? ''}\n${p.markdown ?? ''}`), ...(Array.isArray(rec?.steps) ? rec.steps : []).filter(Boolean).map(s => s.text ?? '')].join('\n')
 /** checkBriefingExpect(expect, record) -> [{ check, ok, detail }] (names are "briefing.<key>"); a missing record fails every check. */
 export function checkBriefingExpect(expect, rec) {
   const out = [], put = (check, ok, detail) => out.push({ check: `briefing.${check}`, ok: ok === true, detail })
   if (!rec) return [{ check: 'briefing.ran', ok: false, detail: { why: 'the briefing hook did not run for this turn (flag off, no answer, or the hook is not attached)' } }]
+  if (!expect || typeof expect !== 'object' || Array.isArray(expect)) return out
   // 'presented' is the flow's word; the board counts as proposed only when the runtime also took a proposal with steps
   // the detail carries the WHY (c32): the reason, the stages the flow ran, the fork requests that failed, so a failed outcome never hides its cause
   if (expect.outcome !== undefined) put('outcome', rec.outcome === expect.outcome && (expect.outcome !== 'presented' || (rec.steps ?? []).length > 0), { outcome: rec.outcome, reason: rec.reason ?? null, steps: (rec.steps ?? []).length, stages: rec.flow?.stages ?? null, forkErrors: rec.forkErrors ?? null })
@@ -81,7 +82,8 @@ export function checkBriefingExpect(expect, rec) {
  *  line that is not a heading; its status is read from its words (merged -> done, started / open -> plan) or stays unknown. Nothing else is read. */
 export function folderMaterials(folder = {}, { year = BRIEFING_LIMITS.year } = {}) {
   const rows = []
-  for (const [file, text] of Object.entries(folder)) {
+  const entries = folder && typeof folder === 'object' && !Array.isArray(folder) ? Object.entries(folder) : []
+  for (const [file, text] of entries) {
     // MM-DD.md, or MM-DD-HHMM-topic.md (c37: several entries a day, and entries of more than one topic in one folder)
     const m = /(?:^|\/)(\d{2})-(\d{2})(?:-(\d{4}))?(?:-([a-z][a-z0-9_]*))?\.md$/.exec(file)
     if (!m || !(Number(m[1]) >= 1 && Number(m[1]) <= 12 && Number(m[2]) >= 1 && Number(m[2]) <= 31)) continue
@@ -99,8 +101,9 @@ export function folderMaterials(folder = {}, { year = BRIEFING_LIMITS.year } = {
 }
 
 // ---- the hook ----
+const setOwn = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true })
 const localRequest = (method, p, body) => Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { url: p, method, headers: { host: '127.0.0.1:39218', origin: 'chrome://browser', 'content-type': 'application/json' } })
-const localResponse = () => Object.assign(new EventEmitter(), { setHeader() {}, writeHead(s) { this.status = s }, end(j) { this.body = JSON.parse(j); this.writableEnded = true } })
+const localResponse = () => Object.assign(new EventEmitter(), { setHeader() {}, writeHead(s) { this.status = s }, end(j) { try { this.body = j ? JSON.parse(j) : null } catch { this.body = null } this.writableEnded = true } })
 
 /**
  * The check's registration entry (helper/egdesk-real-engine-hooks.mjs lists it).
@@ -113,8 +116,10 @@ export const briefingHook = Object.freeze({
   flags: BRIEFING_FLAGS,
   decisionDependent: Object.freeze(['EGDESK_BRIEFING_FLOW']),
   active: FLAG => FLAG?.EGDESK_BRIEFING_FLOW === 'on',
-  attach({ chat, contexts, FLAG, conversation, fetchImpl, key, calibrationLog, requestLog = [], limits = {} } = {}) {
-    limits ??= {}
+  attach(depsInput) {
+    const { chat, contexts, FLAG: rawFlag, conversation, fetchImpl, key, calibrationLog, requestLog = [], limits: rawLimits = {} } = depsInput && typeof depsInput === 'object' ? depsInput : {}
+    const FLAG = rawFlag && typeof rawFlag === 'object' ? rawFlag : {}
+    const limits = rawLimits && typeof rawLimits === 'object' ? rawLimits : {}
     const L = { ...BRIEFING_LIMITS, ...limits }
     const schema = FLAG.EGDESK_BRIEFING_OUTPUT_SCHEMA === 'on'
     const forkCalls = [], published = [], engines = [], proposed = [], decisions = []
@@ -145,25 +150,29 @@ export const briefingHook = Object.freeze({
     // c35: the model and the effort it ran at and where they came from (explicit | request | agent | egdesk | engine), and the prompt size
     const trace = []
     let live = null
-    const internal = chat.internalTurns
+    const internal = chat?.internalTurns
+    let origFeed = null, origRun = null, wrappedFeed = null, wrappedRun = null
     if (internal && typeof internal.run === 'function' && typeof internal.feed === 'function') {
+      origFeed = internal.feed; origRun = internal.run
       const run0 = internal.run.bind(internal), feed0 = internal.feed.bind(internal)
-      internal.feed = message => {
+      wrappedFeed = message => {
         const handled = feed0(message)
-        if (handled && live) {
+        if (handled && live && message && typeof message === 'object') {
           const now = Date.now() - live.startedAt; live.firstMs ??= now; live.lastMs = now; live.notifications++
-          if (message.method === 'item/completed') { const type = String(message.params?.item?.type ?? '?').slice(0, 40); live.items[type] = (live.items[type] ?? 0) + 1 }
+          if (message.method === 'item/completed') { const type = String(message.params?.item?.type ?? '?').slice(0, 40); setOwn(live.items, type, (Object.hasOwn(live.items, type) ? live.items[type] : 0) + 1) }
           else if (message.method === 'thread/tokenUsage/updated') { const u = message.params?.tokenUsage?.last; if (u) live.usage = { input: u.inputTokens ?? null, output: u.outputTokens ?? null, reasoning: u.reasoningOutputTokens ?? null } }
           else if (message.method === 'error') live.error = clip(message.params?.error?.message, 200)
           else if (message.method === 'turn/completed') live.status = String(message.params?.turn?.status ?? '?').slice(0, 20)
         }
         return handled
       }
-      internal.run = async args => {
+      wrappedRun = async args => {
         const entry = { schema: Boolean(args?.outputSchema), timeoutMs: args?.timeoutMs ?? null, startedAt: Date.now(), ms: null, via: null, model: null, effort: null, source: null, promptChars: String(args?.text ?? '').length, code: null, status: null, firstMs: null, lastMs: null, notifications: 0, items: {}, usage: null }
         live = entry; trace.push(entry)
         try { const out = await run0(args); entry.via = out?.via ?? null; entry.model = out?.model ?? null; entry.effort = out?.effort ?? null; entry.source = out?.source ?? null; return out } catch (error) { entry.code = String(error?.code ?? error?.name ?? 'error').slice(0, 40); throw error } finally { entry.ms = Date.now() - entry.startedAt; delete entry.startedAt; if (live === entry) live = null }
       }
+      internal.feed = wrappedFeed
+      internal.run = wrappedRun
     }
     const decisionFetch = async (url, init) => {
       const started = Date.now(); let names = []
@@ -171,7 +180,7 @@ export const briefingHook = Object.freeze({
       const response = await fetchImpl(url, init)
       // what the Decision model answered, as numbers and closed words only (the check's own row has the same shape)
       const p = {}
-      try { const body = JSON.parse(await response.clone().text()); for (const a of body.answers ?? []) p[String(a.name ?? '?').slice(0, 60)] = a.type === 'predicate' ? Math.round(a.probability * 100) / 100 : a.type === 'choice' ? String(a.choice ?? '?').slice(0, 40) : String(a.type ?? '?').slice(0, 20) } catch {}
+      try { const body = JSON.parse(await response.clone().text()); for (const a of body?.answers ?? []) setOwn(p, String(a?.name ?? '?').slice(0, 60), a?.type === 'predicate' ? Math.round(a.probability * 100) / 100 : a?.type === 'choice' ? String(a.choice ?? '?').slice(0, 40) : String(a?.type ?? '?').slice(0, 20)) } catch {}
       // the coverage packet (the question per fact of the answer and the board as the Decision model saw it) is kept: it says what the board lacked
       let input = null
       if (names.some(n => String(n).startsWith('onboard_'))) { try { input = clip(JSON.stringify(JSON.parse(String(init?.body ?? '{}')).input), L.inputChars) } catch {} }
@@ -184,7 +193,13 @@ export const briefingHook = Object.freeze({
     // while the answer is being written. The records of that early work (its private turn, its engine request, its Decision requests) belong to the turn: marks are taken at the send then.
     const prefillOn = FLAG.EGDESK_BRIEFING_PREFILL === 'on' && FLAG.EGDESK_BRIEFING_FLOW === 'on'
     let startMark = null
-    if (prefillOn && chat.decisionContext && typeof chat.decisionContext === 'object') chat.decisionContext.briefingPrefill = args => board.prefill?.(args)
+    let hadPrefill = false, origPrefill = undefined, wrappedPrefill = null
+    if (prefillOn && chat?.decisionContext && typeof chat.decisionContext === 'object') {
+      hadPrefill = Object.hasOwn(chat.decisionContext, 'briefingPrefill')
+      origPrefill = chat.decisionContext.briefingPrefill
+      wrappedPrefill = args => board.prefill?.(args)
+      chat.decisionContext.briefingPrefill = wrappedPrefill
+    }
     return {
       name: 'briefing',
       // the same capabilities the chrome sends for a Codex room (EGDeskChatState.sys.mjs contextCapabilitiesForRequest)
@@ -195,17 +210,19 @@ export const briefingHook = Object.freeze({
         return { contextCapabilities: { read: true, reader: true, publishBriefing: true },
         ...(FLAG.EGDESK_BRIEFING_HAND_MATERIALS === 'on' && typeof text === 'string' && Object.keys(conversation?.folder ?? {}).length
           ? { message: `${text}\n\n${Object.entries(conversation.folder).map(([file, body]) => `--- ${file}\n${String(body).trim()}`).join('\n\n')}` } : {}) } },
-      async afterTurn({ run, say, answer, turnIndex = 0 }) {
+      async afterTurn(ctx) {
+        const { run, say, answer, turnIndex = 0 } = ctx && typeof ctx === 'object' ? ctx : {}
         const started = Date.now()
         const mark = { trace: trace.length, calls: engineCalls.length, requests: requestLog.length, forks: forkCalls.length, published: published.length, proposed: proposed.length, engines: engines.length, decisions: decisions.length }
         if (prefillOn && startMark) { for (const k of ['trace', 'calls', 'requests', 'forks', 'decisions']) mark[k] = Math.min(mark[k], startMark[k]); startMark = null } // the early work of the prefill is part of this turn's record
         const base = { turnIndex, request: clip(say, 200), schemaFlag: schema, year: L.year, viewport: L.viewport, materialsFrom: null, materials: 0, outcome: null, reason: null }
         const none = reason => ({ ...base, outcome: 'skipped', reason, forkRequests: [], forkErrors: [], forkReplies: [], forkTrace: [], engineCalls: [], flow: null, forkTurns: 0, forkSchemaTurns: 0, schemaInvalid: null, published: [], steps: [], decisions: [], wallMs: 0 })
         if (typeof answer !== 'string' || !answer.trim()) return none('no-answer')
-        const body = BriefingHost.observeRequest({ mode: 'on', report: answer, answerId: run.answerId ?? null, conversationId: run.conversationId ?? null, runId: run.runId ?? null, candidates: [], request: say, viewport: L.viewport })
+        const body = BriefingHost.observeRequest({ mode: 'on', report: answer, answerId: run?.answerId ?? null, conversationId: run?.conversationId ?? null, runId: run?.runId ?? null, candidates: [], request: say, viewport: L.viewport })
         if (!body) return none('nothing-to-observe')
         let summary = null, error = null, timer
         const call = (async () => { const req = localRequest('POST', '/decision/briefing-observe', body), res = localResponse(); await board(req, res, new URL('/decision/briefing-observe', 'http://127.0.0.1:39218')); return res.body })()
+        call.catch(() => {})
         try { summary = await Promise.race([call, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('briefing timeout'), { code: 'timeout' })), L.timeoutMs) })]) } catch (e) { error = String(e?.code ?? e?.name ?? 'error').slice(0, 40) } finally { clearTimeout(timer) }
         // the app-server requests this turn's briefing made (the check logs every request with its error code): a refused thread/fork shows here
         const requests = requestLog.slice(mark.requests).filter(r => /^thread\/(?:fork|start)$|^turn\/start$/.test(r.method)).map(r => ({ method: r.method, ms: r.ms, ...(r.error ? { error: String(r.error).slice(0, 40) } : {}) }))
@@ -225,6 +242,17 @@ export const briefingHook = Object.freeze({
           // null when the schema flag is off (the engine does not count it then); an integer when on
           schemaInvalid: schema ? (stats?.schemaInvalid ?? 0) : null,
           published: published.slice(mark.published), steps: proposed.slice(mark.proposed).flatMap(p => p.steps), decisions: decisions.slice(mark.decisions), wallMs: Date.now() - started }
+      },
+      dispose() {
+        if (internal) {
+          if (wrappedFeed && internal.feed === wrappedFeed) internal.feed = origFeed
+          if (wrappedRun && internal.run === wrappedRun) internal.run = origRun
+        }
+        if (wrappedPrefill && chat?.decisionContext && chat.decisionContext.briefingPrefill === wrappedPrefill) {
+          if (hadPrefill) chat.decisionContext.briefingPrefill = origPrefill
+          else delete chat.decisionContext.briefingPrefill
+        }
+        live = null
       },
     }
   },

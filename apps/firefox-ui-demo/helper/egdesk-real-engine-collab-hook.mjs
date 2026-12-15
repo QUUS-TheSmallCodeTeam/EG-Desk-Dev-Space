@@ -100,6 +100,7 @@ export function validateCollabFrom(from) { return COLLAB_FROM.includes(from) ? [
 export function checkCollabExpect(expect, rec) {
   const out = [], put = (check, ok, detail) => out.push({ check: `collab.${check}`, ok: ok === true, detail })
   if (!rec) return [{ check: 'collab.ran', ok: false, detail: { why: 'the collaboration hook did not run for this turn (flag off or the hook is not attached)' } }]
+  if (!plain(expect)) return out
   // after a restart (c29): what the new bridge holds about the room, read against what the old one held
   if (expect.roomKept === true || expect.receiptsClosed === true) {
     const r = rec.restart ?? null
@@ -118,7 +119,7 @@ export function checkCollabExpect(expect, rec) {
     const t = rec.twoRuns ?? null, runs = t?.runs ?? [], put2 = (name, ok, detail) => put(`twoRuns.${name}`, ok, detail)
     put2('placed', runs.length === 2 && runs.every(r => r.spot && r.outsideViews === true && r.outsideCards === true), { runs: runs.map(r => ({ run: r.run, rule: r.rule, outsideViews: r.outsideViews, outsideCards: r.outsideCards, spot: !!r.spot })) })
     put2('separate', runs.length === 2 && t.overlap === false && t.told?.main === (rec.from === 'invited' ? COLLAB_PEOPLE.invited.member : null) && t.told?.side === null, { overlap: t?.overlap ?? null, told: t?.told ?? null })
-    put2('stillness', !!t && t.inputsUnchanged === true && t.ownerBefore === t.ownerAfter && t.moves.length === 0, { inputsUnchanged: t?.inputsUnchanged ?? null, ownerBefore: t?.ownerBefore ?? null, ownerAfter: t?.ownerAfter ?? null, moves: t?.moves ?? null })
+    put2('stillness', !!t && t.inputsUnchanged === true && t.ownerBefore === t.ownerAfter && Array.isArray(t.moves) && t.moves.length === 0, { inputsUnchanged: t?.inputsUnchanged ?? null, ownerBefore: t?.ownerBefore ?? null, ownerAfter: t?.ownerAfter ?? null, moves: t?.moves ?? null })
     put2('surfacing', runs.length === 2 && runs.every(r => r.attention?.result?.status === 'decided' && r.attention.result.branch === 'requester' && r.attention.result.forMember === r.requester && r.attention.otherRequesterTold === false),
       { runs: runs.map(r => ({ run: r.run, requester: r.requester, result: r.attention?.result ? { status: r.attention.result.status, branch: r.attention.result.branch, kind: r.attention.result.kind, forMember: r.attention.result.forMember } : null, otherRequesterTold: r.attention?.otherRequesterTold ?? null })) })
     put2('judged', runs.length === 2 && t.judgments === 2 && runs.every(r => r.judgments?.length === 1 && r.judgments[0].questions.join() === 'owner_action' && r.judgments[0].quotesOwn === true && r.judgments[0].quotesOther === false && r.judgments[0].identityLeak === false),
@@ -173,7 +174,7 @@ export function checkCollabExpect(expect, rec) {
 
 // ---- the world: presence mirror, requester registry and their routes (the bridge's own modules) ----
 const localRequest = (method, p, body) => Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { url: p, method, headers: { host: '127.0.0.1:39218', origin: 'chrome://browser', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' } })
-const localResponse = () => Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, setHeader() {}, writeHead(s) { this.status = s }, end(j) { this.body = j ? JSON.parse(j) : null; this.writableEnded = true } })
+const localResponse = () => Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, setHeader() {}, writeHead(s) { this.status = s }, end(j) { try { this.body = j ? JSON.parse(j) : null } catch { this.body = null } this.writableEnded = true } })
 async function route(handler, pathname, body) {
   const req = localRequest('POST', pathname, body), res = localResponse()
   await handler(req, res, new URL(pathname, 'http://127.0.0.1:39218'))
@@ -194,7 +195,7 @@ export function createCollabWorld({ now = Date.now, setTimer = setInterval, clea
   const world = {
     mirror, requesters, flowAudience,
     publish,
-    start() { if (timer) return; void publish(); timer = setTimer(() => { void publish() }, COLLAB_LIMITS.repostMs); timer.unref?.() },
+    start() { if (timer) return; publish().catch(() => {}); timer = setTimer(() => { publish().catch(() => {}) }, COLLAB_LIMITS.repostMs); timer?.unref?.() },
     stop() { if (timer) clearTimer(timer); timer = null },
     // who sends the next turn: the invited member is told through the bridge's route (taken only while the presence snapshot lists them), the owner clears it
     async tell(from, { clientThreadId, conversationId = null }) {
@@ -221,7 +222,7 @@ export function attentionScene() {
 }
 const COORDINATE = /"(?:x|y|width|height|left|top)"\s*:/
 /** Whether a Decision request's text holds what identifies a person or the Board, or a coordinate (multiuser v4 K2): the invited member's feed alias, the Board id, a scene alias, a coordinate key. */
-export const identityLeak = text => text.includes(COLLAB_PEOPLE.invited.member) || text.includes(COLLAB_PEOPLE.invited.board) || COORDINATE.test(text) || /"M[1-8]"|\bM[1-8]\b/.test(text)
+export const identityLeak = text => { const s = String(text ?? ''); return s.includes(COLLAB_PEOPLE.invited.member) || s.includes(COLLAB_PEOPLE.invited.board) || COORDINATE.test(s) || /"M[1-8]"|\bM[1-8]\b/.test(s) }
 
 // ---- the hook ----
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -241,7 +242,7 @@ export const COLLAB_DECISION_FLAGS = Object.freeze(['EGDESK_WORK_PLACEMENT'])
  */
 export function createCollabTurnHook(conversation, { world = createCollabWorld() } = {}) {
   const active = FLAG => FLAG?.EGDESK_PRESENCE === 'on'
-  let chat = null, store = null, requestLog = [], L = COLLAB_LIMITS, ready = false, bodies = [], placement = null, placementHttp = null
+  let chat = null, store = null, requestLog = [], L = COLLAB_LIMITS, ready = false, disposed = false, bodies = [], placement = null, placementHttp = null
   let restartedFrom = null // after a restart: the engine thread the room had before (the first message turn must continue on it)
   // what the bridge holds about the room right now: its route and saved row, the account of that route, what the new runtime has in memory
   const roomFacts = ({ clientThreadId, conversationId }) => {
@@ -254,15 +255,16 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
   }
   let last = { from: 'owner', set: null, clientThreadId: null, mark: 0, opted: false }
   return {
-    flowOptions: ({ FLAG }) => (active(FLAG) ? { presence: world.mirror, audience: ({ run }) => world.audience({ run }), attentionPosted: ({ key, provider }) => { if (provider === 'work_placement') world.placement?.acknowledgePointer(key) } } : {}),
+    flowOptions: ctx => { const { FLAG } = ctx && typeof ctx === 'object' ? ctx : {}; return (active(FLAG) ? { presence: world.mirror, audience: ({ run } = {}) => world.audience({ run }), attentionPosted: ({ key, provider } = {}) => { if (provider === 'work_placement') world.placement?.acknowledgePointer(key) } } : {}) },
     attach(deps) {
-      const { client, FLAG, calibrationLog = null, limits = {} } = deps
+      const { client, FLAG, calibrationLog = null, limits = {} } = deps && typeof deps === 'object' ? deps : {}
       if (!active(FLAG)) return
+      disposed = false
       chat = deps.chat; store = deps.store ?? null; requestLog = deps.requestLog ?? []; L = { ...COLLAB_LIMITS, ...(limits?.collab ?? {}) }
       world.start()
       bodies = [] // the Decision requests of the placement runtime (bounded copies)
       // the placement runtime of the bridge (createWorkPlacement), over the check's own Decision client; every request it makes is recorded on the way through
-      const recordingClient = client ? { ...client, decide: async request => { bodies.push(request); return client.decide(request) } } : null
+      const recordingClient = client ? Object.create(client, { decide: { value: async request => { bodies.push(request); return client.decide(request) }, enumerable: true } }) : null
       const on = FLAG.EGDESK_WORK_PLACEMENT === 'on' && recordingClient !== null
       placement = createWorkPlacement({ client: recordingClient, mode: () => (on ? 'on' : 'off'), enabled: () => on, live: () => on, calibrationLog, contextFor: (key, options) => chat.placementContextFor(key, options) })
       world.placement = placement
@@ -270,9 +272,10 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
       ready = true
     },
     // before a message turn: who sends it (the script's `from`, the owner by default), told through the bridge's own routes
-    async beforeSend({ turn, state, room }) {
-      if (!ready) return
-      const { clientThreadId, conversationId = null } = state()
+    async beforeSend(ctx) {
+      const { turn, state, room } = ctx && typeof ctx === 'object' ? ctx : {}
+      if (!ready || typeof state !== 'function') return
+      const { clientThreadId, conversationId = null } = state() ?? {}
       if (room === 'alongside') { // the concurrent run's room: its own sender, told the same way; the main room's own record is not touched
         await world.tell(COLLAB_FROM.includes(turn?.from) ? turn.from : 'owner', { clientThreadId, conversationId })
         return
@@ -285,21 +288,24 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
       last = { from, set: await world.tell(from, { clientThreadId, conversationId }), clientThreadId, mark: world.flowAudience.length, opted }
     },
     // c29: the old bridge is about to go: what it holds about the room (the new one reads its own against this)
-    beforeRestart({ state }) {
-      if (!ready) return undefined
-      const { clientThreadId, conversationId = null } = state()
+    beforeRestart(ctx) {
+      const { state } = ctx && typeof ctx === 'object' ? ctx : {}
+      if (!ready || typeof state !== 'function') return undefined
+      const { clientThreadId, conversationId = null } = state() ?? {}
       return { clientThreadId, conversationId, facts: roomFacts({ clientThreadId, conversationId }), requester: world.requesters.audience({ run: { clientThreadId, conversationId } })?.requester ?? null }
     },
     // c29: the new bridge is up and the room resumed: what it holds now. The requester registry and the presence snapshot are memory of the old process: empty until the window tells again.
-    afterRestart({ carried, expect, state }) {
-      if (!ready) return null
-      const { clientThreadId, conversationId = null } = state()
+    afterRestart(ctx) {
+      const { carried, expect, state } = ctx && typeof ctx === 'object' ? ctx : {}
+      if (!ready || typeof state !== 'function') return null
+      const { clientThreadId, conversationId = null } = state() ?? {}
       restartedFrom = carried?.conversationId ?? null
       const after = roomFacts({ clientThreadId, conversationId })
       const rec = { restart: { before: carried?.facts ?? null, after, requesterBefore: carried?.requester ?? null, requesterAfter: world.requesters.audience({ run: { clientThreadId, conversationId } })?.requester ?? null } }
       return { record: rec, expectations: expect?.collab === undefined ? [] : checkCollabExpect(expect.collab, rec) }
     },
-    async afterTurn({ run, say, answer, turnIndex = 0, expect: turnExpect, alongside = null }) {
+    async afterTurn(ctx) {
+      const { run, say, answer, turnIndex = 0, expect: turnExpect, alongside = null } = ctx && typeof ctx === 'object' ? ctx : {}
       const expect = turnExpect?.collab
       if (!ready || expect === undefined) return null
         const keys = { clientThreadId: run?.clientThreadId ?? last.clientThreadId, conversationId: run?.conversationId ?? null }
@@ -331,7 +337,7 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
           if (submitted.status === 'queued') {
             const deadline = Date.now() + L.attentionWaitMs
             let result = { status: 'pending' }
-            while (Date.now() < deadline) { result = (await route(placementHttp, '/decision/work-placement/result', { clientThreadId: key, conversationId: keys.conversationId, id: submitted.id })).body ?? { status: 'unknown' }; if (result.status !== 'pending') break; await sleep(100) }
+            while (!disposed && Date.now() < deadline) { result = (await route(placementHttp, '/decision/work-placement/result', { clientThreadId: key, conversationId: keys.conversationId, id: submitted.id })).body ?? { status: 'unknown' }; if (result.status !== 'pending') break; await sleep(100) }
             await placement.idle()
             att.result = { status: result.status, branch: result.branch ?? null, kind: result.kind ?? null, source: result.source ?? null, forMember: result.forMember ?? null }
             const r = placement.records().slice(recordsBefore).at(-1) ?? null // this scene's own record, never an earlier one
@@ -339,7 +345,7 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
             // a raised pointer is carried to the conversation by its flow at a beat: wait (bounded) until it is acknowledged, i.e. the message was posted
             if (att.pointer === 'raised') {
               const until = Date.now() + L.pointerWaitMs
-              while (Date.now() < until && placement.facts(key)?.pointerPending === true) await sleep(200)
+              while (!disposed && Date.now() < until && placement.facts(key)?.pointerPending === true) await sleep(200)
               if (placement.facts(key)?.pointerPending !== true) att.pointer = 'posted'
             }
             att.flowMessages = flows() - flowsBefore
@@ -355,7 +361,7 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
         }
         return { record: rec, expectations: checkCollabExpect(expect, rec) }
     },
-    dispose() { world.stop() },
+    dispose() { disposed = true; ready = false; world.stop(); world.placement = null; placement = null; placementHttp = null; chat = null; store = null },
   }
 
   // c30 (U7): the placement of two concurrent runs on one Desk, and what became of each. The people are the hook's two (presence rows as the bridge holds them), the runs are the turn's two rooms.
@@ -394,7 +400,7 @@ export function createCollabTurnHook(conversation, { world = createCollabWorld()
       if (s.out.status !== 'queued') return
       const deadline = Date.now() + L.attentionWaitMs
       let result = { status: 'pending' }
-      while (Date.now() < deadline) { result = (await route(placementHttp, '/decision/work-placement/result', { clientThreadId: s.r.key, conversationId: null, id: s.out.id })).body ?? { status: 'unknown' }; if (result.status !== 'pending') break; await sleep(100) }
+      while (!disposed && Date.now() < deadline) { result = (await route(placementHttp, '/decision/work-placement/result', { clientThreadId: s.r.key, conversationId: null, id: s.out.id })).body ?? { status: 'unknown' }; if (result.status !== 'pending') break; await sleep(100) }
       s.result = { status: result.status, branch: result.branch ?? null, kind: result.kind ?? null, forMember: result.forMember ?? null }
     }))
     await placement.idle()

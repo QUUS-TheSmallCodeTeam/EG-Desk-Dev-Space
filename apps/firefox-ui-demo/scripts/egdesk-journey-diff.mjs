@@ -35,7 +35,7 @@ export function realDeps({ repo, app = 'apps/firefox-ui-demo', preload = process
     git,
     resolve: sha => git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).trim(),
     materialize(sha, dir) {
-      const archive = spawnSync('git', ['-C', repo, 'archive', sha, app], { env: GIT_ENV, maxBuffer: 1024 * 1024 * 1024 })
+      const archive = spawnSync('git', ['-C', repo, 'archive', sha, '--', app], { env: GIT_ENV, maxBuffer: 1024 * 1024 * 1024 })
       if (archive.status !== 0) throw new Error(`git archive ${sha} failed: ${String(archive.stderr).trim().slice(0, 200)}`)
       mkdirSync(dir, { recursive: true })
       const tar = spawnSync('tar', ['-x', '-C', dir], { input: archive.stdout, maxBuffer: 1024 * 1024 })

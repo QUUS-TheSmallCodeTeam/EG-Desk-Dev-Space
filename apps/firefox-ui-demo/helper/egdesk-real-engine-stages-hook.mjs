@@ -10,23 +10,29 @@ export function validateStagesExpect(expect, where = '$.expect.stages') {
   return expect?.order !== undefined && expect?.includes !== undefined ? [`${where}: order and includes exclude each other`] : []
 }
 
+const stagesInTimeOrder = list => list.every((s, i) => Number.isFinite(s?.at) && (i === 0 || s.at >= list[i - 1].at))
+
 export function judgeStages(expect, stages) {
-  const names = (stages ?? []).map(s => s.stage), out = [], put = (check, ok, detail) => out.push({ check, ok: ok === true, detail })
-  if (expect.order) put('stages.order', JSON.stringify(names) === JSON.stringify(expect.order), { wanted: expect.order, seen: names })
-  if (expect.includes) put('stages.includes', expect.includes.every(s => names.includes(s)), { wanted: expect.includes, seen: names })
-  put('stages.inTimeOrder', (stages ?? []).every((s, i) => i === 0 || s.at >= stages[i - 1].at), { seen: names })
+  const exp = expect && typeof expect === 'object' && !Array.isArray(expect) ? expect : {}
+  const list = Array.isArray(stages) ? stages.filter(s => s && typeof s === 'object') : []
+  const names = list.map(s => s.stage), out = [], put = (check, ok, detail) => out.push({ check, ok: ok === true, detail })
+  if (exp.order) put('stages.order', JSON.stringify(names) === JSON.stringify(exp.order), { wanted: exp.order, seen: names })
+  if (exp.includes) put('stages.includes', exp.includes.every(s => names.includes(s)), { wanted: exp.includes, seen: names })
+  put('stages.inTimeOrder', stagesInTimeOrder(list), { seen: names })
   return out
 }
 
 export function createStagesHook() {
   let chat = null
   return {
-    attach: deps => { chat = deps.chat ?? null },
+    attach: deps => { chat = deps?.chat ?? null },
     async afterTurn(ctx) {
-      const want = ctx.expect?.stages, requestId = ctx.run?.requestId
+      const want = ctx?.expect?.stages, requestId = ctx?.run?.requestId
       if (!chat || typeof chat.turnStagesFor !== 'function' || !requestId) return want ? { record: null, expectations: [{ check: 'stages.evaluated', ok: false, detail: { why: !chat ? 'no runtime attached' : 'no request id' } }] } : null
-      const stages = chat.turnStagesFor(requestId)
-      return { record: { stages: stages.map(s => s.stage), inTimeOrder: stages.every((s, i) => i === 0 || s.at >= stages[i - 1].at) }, expectations: want ? judgeStages(want, stages) : [] }
+      const raw = chat.turnStagesFor(requestId)
+      const stages = Array.isArray(raw) ? raw.filter(s => s && typeof s === 'object') : []
+      return { record: { stages: stages.map(s => s.stage), inTimeOrder: stagesInTimeOrder(stages) }, expectations: want ? judgeStages(want, stages) : [] }
     },
+    dispose() { chat = null },
   }
 }

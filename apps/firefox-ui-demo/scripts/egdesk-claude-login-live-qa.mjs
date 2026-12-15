@@ -38,8 +38,9 @@ export function parseArgs(argv) {
     else if (a === '--timeout-min') out.timeoutMin = Number(argv[++i])
     else throw new Error(`unknown argument ${a}`)
   }
-  if (!/^\d{2,5}$/.test(out.port)) throw new Error('--marionette-port must be a port number')
-  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/.test(out.bridge)) throw new Error('--bridge must be a loopback http address')
+  if (!/^[1-9]\d{0,4}$/.test(out.port) || Number(out.port) > 65535) throw new Error('--marionette-port must be a port number')
+  const bridgeMatch = out.bridge.match(/^http:\/\/(127\.0\.0\.1|localhost):([1-9]\d{0,4})$/)
+  if (!bridgeMatch || Number(bridgeMatch[2]) > 65535) throw new Error('--bridge must be a loopback http address')
   if (!Number.isFinite(out.timeoutMin) || out.timeoutMin <= 0 || out.timeoutMin > 60) throw new Error('--timeout-min must be 1..60')
   if (!out.resume && !out.dryRun && !out.out) throw new Error('--out <dir> is required (screenshots of EG-Desk\'s own elements go there)')
   return out
@@ -105,9 +106,12 @@ export const scripts = {
 
 // ---- MCP client (the same protocol as scripts/verify-firefox-mcp-*.mjs; connectExisting only) ----
 function startMcp({ port }) {
-  const proc = spawn('npx', ['-y', process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest', '--connectExisting', '--marionettePort', String(port), '--enablePrivilegedContext', '--enableScript'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const pkg = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest'
+  if (typeof pkg !== 'string' || !pkg || pkg.startsWith('-') || /[\0\r\n]/.test(pkg)) throw new Error('Invalid EGDESK_FIREFOX_MCP_PACKAGE')
+  const proc = spawn('npx', ['-y', '--', pkg, '--connectExisting', '--marionettePort', String(port), '--enablePrivilegedContext', '--enableScript'], { stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true })
   let nextId = 1, buffer = ''
   const pending = new Map()
+  const rejectAll = err => { for (const p of pending.values()) p.reject(err); pending.clear() }
   proc.stdout.on('data', chunk => {
     buffer += chunk.toString(); let at
     while ((at = buffer.indexOf('\n')) >= 0) {
@@ -118,7 +122,9 @@ function startMcp({ port }) {
       if (p) { pending.delete(message.id); message.error ? p.reject(new Error(JSON.stringify(message.error))) : p.resolve(message.result) }
     }
   })
-  proc.on('exit', () => { for (const p of pending.values()) p.reject(new Error('MCP server exited')); pending.clear() })
+  proc.on('error', err => rejectAll(err))
+  proc.stdin.on('error', err => rejectAll(err))
+  proc.on('exit', () => rejectAll(new Error('MCP server exited')))
   const request = (method, params = {}, timeoutMs = 60000) => new Promise((resolve, reject) => {
     const id = nextId++
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`timeout: ${method}`)) }, timeoutMs)
@@ -128,7 +134,7 @@ function startMcp({ port }) {
   const text = r => (r?.content || []).map(i => i.text || '').join('\n')
   const json = t => { const s = String(t || '').trim(); if (s.startsWith('Error:')) throw new Error(s); const f = s.match(/```json\s*\n([\s\S]*?)\n```/); return JSON.parse(f ? f[1] : s.startsWith('Result:') ? s.slice(7).trim() : s) }
   const tool = (name, args = {}, timeoutMs = 60000) => request('tools/call', { name, arguments: args }, timeoutMs)
-  return { proc, request, tool, text, json, notify: (method, params = {}) => proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n') }
+  return { proc, request, tool, text, json, notify: (method, params = {}) => { if (!proc.stdin.destroyed) proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n') } }
 }
 
 async function connect(opts) {
@@ -140,7 +146,7 @@ async function connect(opts) {
   if (!match) throw new Error(`Firefox chrome context not found. Is EG-Desk running with Marionette on ${opts.port}?\n${contexts}`)
   await mcp.tool('select_privileged_context', { contextId: match[1] })
   const run = async (name, arg, timeoutMs = 120000) => { const body = typeof scripts[name] === 'function' ? scripts[name](arg) : scripts[name]; return mcp.json(mcp.text(await mcp.tool('evaluate_privileged_script', { function: `() => (\n${body}\n)` }, timeoutMs))) }
-  return { run, close: () => { try { mcp.proc.stdin.end() } catch {} setTimeout(() => mcp.proc.kill('SIGTERM'), 500) } }
+  return { run, close: () => { try { mcp.proc.stdin.end() } catch {} setTimeout(() => { try { mcp.proc.kill('SIGTERM') } catch {} }, 500).unref?.() } }
 }
 
 const save = (dir, name, shot) => {

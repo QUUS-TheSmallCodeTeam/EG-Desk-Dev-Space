@@ -12,13 +12,14 @@ export function validateProposalsExpect(expect, { conv = {} } = {}, where = '$.e
 }
 
 export function judgeProposals(expect, items) {
-  const open = Array.isArray(items) ? items : []
+  const exp = expect && typeof expect === 'object' && !Array.isArray(expect) ? expect : {}
+  const open = (Array.isArray(items) ? items : []).filter(i => i && typeof i === 'object')
   const check = (name, pass, observed) => ({ check: name, ok: pass === true, detail: observed })
   const out = []
-  if (expect.none === true) out.push(check('proposals.none', open.length === 0, open.map(i => i.kind)))
-  if (expect.kinds) out.push(check('proposals.kinds', JSON.stringify(open.map(i => i.kind)) === JSON.stringify(expect.kinds), open.map(i => i.kind)))
-  if (expect.stepsAtLeast) out.push(check('proposals.stepsAtLeast', open.some(i => (i.steps ?? []).length >= expect.stepsAtLeast), open.map(i => (i.steps ?? []).length)))
-  if (expect.optionsAtLeast) out.push(check('proposals.optionsAtLeast', open.some(i => (i.options ?? []).length >= expect.optionsAtLeast), open.map(i => (i.options ?? []).length)))
+  if (exp.none === true) out.push(check('proposals.none', open.length === 0, open.map(i => i.kind)))
+  if (exp.kinds) out.push(check('proposals.kinds', JSON.stringify(open.map(i => i.kind)) === JSON.stringify(exp.kinds), open.map(i => i.kind)))
+  if (exp.stepsAtLeast) out.push(check('proposals.stepsAtLeast', open.some(i => (Array.isArray(i.steps) ? i.steps : []).length >= exp.stepsAtLeast), open.map(i => (Array.isArray(i.steps) ? i.steps : []).length)))
+  if (exp.optionsAtLeast) out.push(check('proposals.optionsAtLeast', open.some(i => (Array.isArray(i.options) ? i.options : []).length >= exp.optionsAtLeast), open.map(i => (Array.isArray(i.options) ? i.options : []).length)))
   return out
 }
 
@@ -28,15 +29,17 @@ export function createProposalsHook(conversation = null) {
   let chat = null
   const on = conversation?.flags?.EGDESK_PROPOSAL_REGISTRY === 'on'
   return {
-    attach: deps => { chat = deps.chat ?? null },
+    attach: deps => { chat = deps?.chat ?? null },
     async afterTurn(ctx) {
-      const want = ctx.expect?.proposals, cid = ctx.state?.().conversationId
+      const want = ctx?.expect?.proposals, cid = ctx?.state?.()?.conversationId
       if (!on && !want) return null // a conversation without the registry says nothing
       if (!chat || !cid) return want ? { record: null, expectations: [{ check: 'proposals.evaluated', ok: false, detail: { why: !chat ? 'no runtime attached' : 'no conversation' } }] } : null
       await chat.proposalRegistryIdle?.()
-      const items = (chat.openItemsFor?.(cid) ?? []).filter(i => i.provider === 'proposals')
-      return { record: { items: items.map(i => ({ kind: i.kind, text: String(i.text).slice(0, 200), steps: (i.steps ?? []).map(s => s.text), options: (i.options ?? []).map(o => o.text) })) },
+      const raw = chat.openItemsFor?.(cid)
+      const items = (Array.isArray(raw) ? raw : []).filter(i => i && typeof i === 'object' && i.provider === 'proposals')
+      return { record: { items: items.map(i => ({ kind: i.kind, text: String(i.text ?? '').slice(0, 200), steps: (Array.isArray(i.steps) ? i.steps : []).map(s => s?.text), options: (Array.isArray(i.options) ? i.options : []).map(o => o?.text) })) },
         expectations: want ? judgeProposals(want, items) : [] }
     },
+    dispose() { chat = null },
   }
 }

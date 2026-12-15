@@ -47,7 +47,7 @@ test('install writes the opener and the shims owner-only; the script is the one 
   const { opener, shims } = reg.install(); reg.install()
   assert.equal(readFileSync(opener, 'utf8'), OPENER_SCRIPT)
   for (const file of [opener, path.join(shims, 'open'), path.join(shims, 'xdg-open')]) assert.equal(statSync(file).mode & 0o777, 0o700, file)
-  assert.match(readFileSync(path.join(shims, 'open'), 'utf8'), new RegExp(`exec "${opener.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" "\\$@"`))
+  assert.match(readFileSync(path.join(shims, 'open'), 'utf8'), new RegExp(`exec '${opener.replace(/'/g, "'\\\\''").replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' "\\$@"`))
   assert.ok(!/HOME|\.claude|Keychain|credentials/i.test(OPENER_SCRIPT), 'the opener touches no credential')
 })
 

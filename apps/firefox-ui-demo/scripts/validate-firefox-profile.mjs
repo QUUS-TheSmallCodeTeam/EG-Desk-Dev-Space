@@ -20,7 +20,7 @@ export function validateFirefoxProfile(input) {
     os.userInfo().homedir,
     'Library/Application Support/Firefox/Profiles/egtc3irr.egdesk.default-release',
   );
-  if (!input || !path.isAbsolute(input) || /[\r\n]/.test(input)) {
+  if (typeof input !== 'string' || !input || !path.isAbsolute(input) || /[\0\r\n]/.test(input)) {
     reject('provide an absolute profile path');
   }
 
