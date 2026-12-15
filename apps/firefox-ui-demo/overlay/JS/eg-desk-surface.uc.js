@@ -238,6 +238,25 @@
       recordingHud().onSessionEvent(event);
     } catch (error) { console.warn(TAG, 'screen recording session event failed', error); }
   }
+  // 임시 이름 (round 20261215 RECPATH: screenRecordingDirFill, recordingDirFill, withRecordingDir; bridge flag EGDESK_RECORDING_DIR_BY_ID, default off):
+  // with the flag on the bridge leaves the recording folder (dir) out of the 'recording' session events and the 'start' command. Such an event
+  // gets dir from the bridge by recording id (existing loopback GET /v1/recording, through the record button's own bridge address and fetch;
+  // EGDeskRecordingHud.sys.mjs createRecordingDirFill) before it reaches the record button, camera, step log or recorder, and session events
+  // keep their order. An event with dir (flag off) goes on at once and nothing here is made.
+  let screenRecordingDirFill = null;
+  function recordingDirFill() {
+    if (!screenRecordingDirFill) screenRecordingDirFill = recordingHud().createDirFill();
+    return screenRecordingDirFill;
+  }
+  function withRecordingDir(event, deliver) {
+    if (event?.dir !== undefined) return deliver(event);
+    try {
+      recordingDirFill().queue(event, deliver).catch((error) => console.warn(TAG, 'screen recording session event failed', error));
+    } catch (error) {
+      console.warn(TAG, 'screen recording dir lookup failed', error);
+      deliver({ ...event, dir: '' });
+    }
+  }
   function screenRecording() {
     if (screenRecorder) return screenRecorder;
     const Recorder = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenRecorder.sys.mjs');
@@ -273,7 +292,7 @@
         if (event.on === true) recordingMaskProducer().start({ id: event.id, display: event.display ?? null, fps: event.fps });
         else screenRecordingMaskProducer?.stop();
       } else if (event.command === 'start') {
-        const result = await screenRecording().start(event);
+        const result = await screenRecording().start(event.dir === undefined ? await recordingDirFill().fill(event) : event); // 임시 이름 (RECPATH): dir by recording id when the bridge flag leaves it out
         if (!result.ok && result.reason !== 'exists') await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'failed', reason: result.reason }) });
       } else if (event.command === 'stop' && screenRecorder?.status()?.id === event.id) await screenRecorder.stop(event.reason || 'requested');
     } catch (error) { console.warn(TAG, 'screen recording command failed', error); }
@@ -36995,9 +37014,12 @@
           return;
         // 임시 이름: Lane P6a·P6b·P6c 녹화 세션 브리지 브로드캐스트(type 'recording')를 녹화 버튼 상태, HUD 카메라, 단계 기록기에 함께 전달
         case 'recording':
-          handleRecordingSessionEvent(event);
-          void recordingCameraController?.onBridgeEvent?.(event);
-          try { void ensureRecordingTimeline()?.onRecordingEvent(event, 'bridge'); } catch {}
+          // 임시 이름 (RECPATH): dir 이 빠진 이벤트(브리지 플래그 EGDESK_RECORDING_DIR_BY_ID 켜짐)는 녹화 id 로 브리지에 물어 dir 을 채운 뒤 같은 순서로 전달(dir 이 있으면 바로)
+          withRecordingDir(event, (ev) => {
+            handleRecordingSessionEvent(ev);
+            void recordingCameraController?.onBridgeEvent?.(ev);
+            try { void ensureRecordingTimeline()?.onRecordingEvent(ev, 'bridge'); } catch {}
+          });
           return;
         // CU-01: the computer control policy or its check changed.
         case 'computer.control':
@@ -37359,6 +37381,7 @@
         if (typeof multiAgentConflictHandleDisconnect === 'function') multiAgentConflictHandleDisconnect(); // EGDESK_MULTI_AGENT_CONFLICT (default off)
         try { recordingCameraController?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: a lost bridge may hide the stop event, so the recording camera turns off
         try { screenRecordingHud?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: the record button and its clock go back to stopped (re-read from the bridge after reconnect)
+        try { screenRecordingDirFill?.reset?.(); } catch {} // 임시 이름 (RECPATH): recording events still waiting for their folder are dropped (null unless the bridge flag left dir out)
         try { if (screenRecorder?.active?.()) void Promise.resolve(screenRecorder.stop('bridge-lost')).catch(() => {}); } catch {} // 임시 이름 (H0CWINFIX): 'bridge-lost' — round 20261215 H0CWINFIX: a window-source recording in this window ends with the lost bridge and closes its own file, so the stopped record button matches what records
         scheduleReconnect();
       };

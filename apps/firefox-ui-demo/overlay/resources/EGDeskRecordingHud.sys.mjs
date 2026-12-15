@@ -86,6 +86,59 @@ export function dispatchRecordingStateEvent(win, event) {
   return dispatchNormalizedDetail(win, normalizeRecordingSessionEvent(event));
 }
 
+// 임시 이름 (round 20261215 RECPATH): longest wait for the bridge's answer to one folder lookup
+export const RECORDING_DIR_LOOKUP_MS = 3000;
+
+/**
+ * 임시 이름 (round 20261215 RECPATH: createRecordingDirFill; bridge flag EGDESK_RECORDING_DIR_BY_ID, default off): with the flag on the bridge
+ * broadcasts a recording (the 'recording' session events and the window 'start' command) without its absolute folder `dir`. fill(event)
+ * asks the bridge by recording id over the existing loopback GET /v1/recording: the reply's dir is used only when its current or last
+ * recording has that id, and is kept for the rest of that recording (one request per recording). No answer gives dir '' (receivers then
+ * write nothing for that recording: the window recorder refuses 'bad-dir', the step log 'invalid-session'). An event that carries dir
+ * (flag off) is returned as it is and never looked up. queue(event, deliver) keeps the arrival order of session events: an event waits
+ * for the lookups of the events before it. reset() is for a lost bridge connection: events still waiting are dropped (the record button,
+ * camera and step log have already gone back to stopped and re-read the bridge after reconnecting) and a lookup in flight gives ''.
+ * The wait is bounded by a timer race on the given setTimeout/clearTimeout (the window's, from the record button controller), not by
+ * AbortSignal.timeout(): this module runs in Firefox's system scope, which is not a window, and there AbortSignal.timeout() throws.
+ */
+export function createRecordingDirFill({ requestUrl = sub => sub, fetch: fetchFn = globalThis.fetch, setTimeout: setTimer, clearTimeout: clearTimer, timeoutMs = RECORDING_DIR_LOOKUP_MS } = {}) {
+  const startTimer = typeof setTimer === 'function' ? setTimer : (typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null);
+  const stopTimer = typeof clearTimer === 'function' ? clearTimer : (typeof globalThis.clearTimeout === 'function' ? globalThis.clearTimeout.bind(globalThis) : null);
+  let known = null; // { id, dir }: the folder the bridge gave for the latest recording
+  let chain = Promise.resolve();
+  let generation = 0; // bumped by reset()
+  async function lookup(id) {
+    if (typeof id !== 'string' || !id) return '';
+    if (known?.id === id) return known.dir;
+    if (typeof fetchFn !== 'function') return '';
+    const asked = generation;
+    let timer = null;
+    try {
+      const answer = Promise.resolve(fetchFn(requestUrl('/v1/recording'), { method: 'GET' })).then(res => (res?.ok ? res.json() : null));
+      const body = startTimer ? await Promise.race([answer, new Promise(resolve => { timer = startTimer(() => resolve(null), timeoutMs); })]) : await answer;
+      if (asked !== generation || typeof body?.dir !== 'string' || !body.dir || (body.recording?.id !== id && body.last?.id !== id)) return '';
+      known = { id, dir: body.dir };
+      return body.dir;
+    } catch {
+      return '';
+    } finally {
+      if (timer !== null && stopTimer) { try { stopTimer(timer); } catch {} }
+    }
+  }
+  const fill = async (event) => (event && typeof event === 'object' && event.dir === undefined ? { ...event, dir: await lookup(event.id) } : event);
+  function queue(event, deliver) {
+    const queued = generation;
+    const run = chain.then(() => fill(event)).then((filled) => (queued === generation ? deliver(filled) : undefined));
+    chain = run.catch(() => {});
+    return run;
+  }
+  function reset() {
+    generation += 1;
+    known = null;
+  }
+  return { fill, queue, lookup, reset };
+}
+
 /** Formats elapsed wall-clock milliseconds as MM:SS or H:MM:SS. */
 export function formatElapsedMs(ms) {
   const safe = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : 0;
@@ -515,5 +568,9 @@ export function createRecordingHudController(deps = {}) {
     isUserStartPending: () => phase === 'starting' && userStartPending,
     // 임시 이름 (round 20261215 P6S-a / R2-H3): 이 창의 located/started 보고에 싣는, 지금 진행 중인 버튼 누름의 일회용 값(없으면 null)
     pendingUserNonce: () => (phase === 'starting' && userStartPending ? pendingNonce : null),
+    // 임시 이름 (round 20261215 RECPATH: createDirFill): 녹화 폴더를 녹화 id 로 묻는 채움이. 이 버튼과 같은 브리지 주소·fetch 로 GET /v1/recording 을 씁니다
+    createDirFill: () => createRecordingDirFill({ requestUrl, fetch: fetchFn,
+      setTimeout: deps.setTimeout || (typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : undefined),
+      clearTimeout: deps.clearTimeout || (typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : undefined) }),
   };
 }
