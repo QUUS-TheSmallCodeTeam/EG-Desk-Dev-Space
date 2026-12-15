@@ -1915,6 +1915,7 @@ export function createCardChromeLayerController({
   let selfMovedNodes = new WeakSet();
   // 임시 이름 (Lane PERFCHROME): 크롬 바 끌기 한 번 동안의 실측 사각형 표 { drag, rects: Map<card, { left, top, width, height, sig, camKey, vpKey }> }.
   let dragRectSession = null;
+  let suppressPointerOpSchedule = false;
   let vpRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached viewport rect for zero-read camera frames
   let lastSyncedTransform = null; // 임시 이름 (Lane SAMEFRAME): layer.style.transform synced on last flush
   let lastSyncedCameraKey = null; // 임시 이름 (Lane SAMEFRAME): camera pan/zoom key synced on last flush
@@ -2025,7 +2026,7 @@ export function createCardChromeLayerController({
     }
   };
 
-  const endActivePointerOp = (commit = true, { schedule = true } = {}) => {
+  const endActivePointerOp = (commit = true) => {
     if (activeDrag) {
       const { card, moved } = activeDrag;
       activeDrag = null;
@@ -2038,7 +2039,7 @@ export function createCardChromeLayerController({
           try { markAgendaDirty?.('move-card', card); } catch {}
         }
       }
-      if (schedule) scheduleSync();
+      if (typeof suppressPointerOpSchedule === 'undefined' || !suppressPointerOpSchedule) scheduleSync();
     }
     if (activeResize) {
       const { card, moved } = activeResize;
@@ -2051,7 +2052,7 @@ export function createCardChromeLayerController({
           try { card._deskWindowShell?.notifyResize?.(); } catch {}
         }
       }
-      if (schedule) scheduleSync();
+      if (typeof suppressPointerOpSchedule === 'undefined' || !suppressPointerOpSchedule) scheduleSync();
     }
   };
 
@@ -2112,10 +2113,10 @@ export function createCardChromeLayerController({
       card._egdCancelDrag = () => {
         if (activeDrag && activeDrag.card === card) {
           activeDrag = null;
-          dragRectSession = null;
           // Lane ESCIME: 취소된 드래그는 놓기 때 endActivePointerOp 가 표식을 지우지 못하므로 여기서 지운다(읽는 곳 없는 내부 표식).
           delete card._egdLayerChromeDragActive;
         }
+        if (typeof dragRectSession !== 'undefined' && dragRectSession?.drag?.card === card) dragRectSession = null;
         if (activeResize && activeResize.card === card) {
           activeResize = null;
           delete card._egdLayerChromeResizeActive; // 임시 이름 (Lane MEMODRAG)
@@ -3292,7 +3293,8 @@ export function createCardChromeLayerController({
     // 임시 이름 (Lane PERFCHROME): 크롬 바 끌기 동안(플래그 켜짐) 같은 카메라·뷰포트·서명에서 이미 실측한 카드 사각형을 그대로 다시 쓴다.
     // 끄는 카드, 머리·속성이 바뀐 카드, 서명(인라인 위치·크기·class·시맨틱 단계)이 바뀐(같이 움직인) 카드만 다시 잰다. 끌기가 끝나면 표를 버리고 전체 실측으로 돌아간다.
     if ((activeDrag && activeDrag.card?.isConnected === false) || (activeResize && activeResize.card?.isConnected === false)) {
-      endActivePointerOp(false, { schedule: false });
+      suppressPointerOpSchedule = true;
+      try { endActivePointerOp(false); } finally { suppressPointerOpSchedule = false; }
     }
     let dragSession = null;
     if (partialSyncEnabled && activeDrag?.card) {
