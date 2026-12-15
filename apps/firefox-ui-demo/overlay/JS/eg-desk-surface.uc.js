@@ -44181,6 +44181,7 @@
   let cardChromeOcclusionCacheCapEnabled = false; // 임시 이름 (Lane PERFOCC): EGDESK_CARD_CHROME_OCCLUSION_CACHE (default off)
   let cardChromeLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
   let cardChromeSubbarCapEnabled = false; // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
+  let focusLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFFOCUS): EGDESK_FOCUS_LOOKOFF (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -44295,6 +44296,9 @@
       cardChromeSubbarCapEnabled = typeof cardChromeLayerModule?.isCardChromeSubbarCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeSubbarCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeSubbar === true; // 임시 이름 (Lane P7CHROME-A)
+      focusLookOffCapEnabled = typeof FocusStage !== 'undefined' && typeof FocusStage?.isFocusLookOffCapEnabled === 'function'
+        ? FocusStage.isFocusLookOffCapEnabled(bridgeState)
+        : bridgeState.capabilities.focusLookOff === true; // 임시 이름 (Lane LOOKOFFFOCUS)
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
@@ -44317,6 +44321,7 @@
       try { state.cardChromeLayer?.setOcclusionCacheEnabled?.(cardChromeOcclusionCacheCapEnabled); } catch {} // 임시 이름 (Lane PERFOCC)
       try { state.cardChromeOverlays?.setOcclusionCacheEnabled?.(cardChromeOcclusionCacheCapEnabled); } catch {} // 임시 이름 (Lane PERFOCC)
       try { state.cardChromeLayer?.setCardChromeSubbar?.(cardChromeSubbarCapEnabled); } catch {} // 임시 이름 (Lane P7CHROME-A)
+      try { if (typeof FocusStage !== 'undefined') FocusStage?.syncFocusLookOffStyle?.(document, focusLookOffCapEnabled); } catch {} // 임시 이름 (Lane LOOKOFFFOCUS): 룩 꺼짐 집중 보기 알약·자석 포트 자리
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -44873,7 +44878,12 @@
     // 카드 하단(채팅 입력창 등)을 가리지 않도록 실제 요소 사각형에서 아래 안전 여백을 읽는다.
     // 크게 보기(maximized)·첫 실행 브라우저·플래그 꺼짐(옛 1배 경로)에서는 0을 유지한다.
     let focusPillClearance = 0;
-    if (isEdgeFocus && !state.surface?.initialBrowserFocus && cameraZoomSession) {
+    // 임시 이름 (Lane LOOKOFFFOCUS, EGDESK_FOCUS_LOOKOFF 기본 꺼짐): 룩 꺼짐 집중 보기는 옛 1배 경로(cameraZoomSession 꺼짐)라 위 여백이 0이었다.
+    // 플래그가 켜져 알약이 화면 아래 가운데에 고정되면 같은 방식으로 알약 자리를 읽어 카드 아래를 비운다. 룩 켬·플래그 꺼짐은 그대로다.
+    const focusLookOffPillSafe = !cameraZoomSession
+      && typeof focusLookOffCapEnabled !== 'undefined' && focusLookOffCapEnabled === true
+      && (typeof designVirtualWatch === 'undefined' || designVirtualWatch?.isOn?.() !== true);
+    if (isEdgeFocus && !state.surface?.initialBrowserFocus && (cameraZoomSession || focusLookOffPillSafe)) {
       const capsuleEl = document.getElementById(FocusStage?.FOCUS_CAPSULE_ID || 'egd-focus-capsule');
       const exitEl = document.getElementById('egd-focus-view-exit');
       const capsuleWasHidden = capsuleEl?.hidden === true;
@@ -44966,6 +44976,12 @@
       targetCamera = splitFrames.camera;
     } else if (!cameraOnly) {
       // 임시 이름 (Lane P2F): flag off, the 1x crisp focus stage of before P2.
+      // 임시 이름 (Lane LOOKOFFFOCUS): 룩 꺼짐 + 플래그 켬일 때만 safe 를 알약 자리만큼 아래를 뺀 새 사각형으로 바꿔 맞춘다(그 밖에는 safe 그대로).
+      if (focusLookOffPillSafe && focusPillClearance > 0) {
+        safe = (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.applyChromeBarTopClearance === 'function')
+          ? CameraFocus.applyChromeBarTopClearance(safe, { chromeBarHeight: 0, topGap: 0, bottomClearance: focusPillClearance })
+          : { ...safe, height: Math.max(1, safe.height - focusPillClearance), bottom: safe.top + Math.max(1, safe.height - focusPillClearance) };
+      }
       const frame = FocusStage.computeCrispFocusFrame(worldOrigin, safe);
       card.style.width = `${frame.width}px`;
       card.style.height = `${frame.height}px`;
