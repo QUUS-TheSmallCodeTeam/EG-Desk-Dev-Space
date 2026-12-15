@@ -243,7 +243,20 @@ async function verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile
 // Cost: one lsof per new TCP connection (about 50 ms here; cached per socket) and one lsof + ps per new sender pid (cached).
 // Any failure (lsof missing, timeout, no or several owners, unexpected output) refuses that report; the recording then waits for a
 // report that can be checked and otherwise fails as 'no-window-ack' (fail closed: no recording rather than an unchecked pid or mic).
-export const REPORT_CHECK = Object.freeze({ lsof: '/usr/sbin/lsof', ps: '/bin/ps', timeoutMs: 2000, exeNames: Object.freeze(['firefox', 'firefox-bin']) })
+// Round 20261216 RECCACHE (R10 L6 & H0CW9 #5): bounded negative socket TTL (avoids permanent keep-alive poisoning without lsof DoS),
+// bounded byPid TTL + process start-time (macOS ps -o lstart= or injected readPidStart hook, safe fallback to short bounded TTL) against
+// PID reuse, and fail-closed shutdown grace for already-verified sockets / start-time-verified locked PID on window 'stopped' reports.
+const PEER_START_TIME = Symbol('egdesk.peerStartTime')
+export const REPORT_CHECK = Object.freeze({
+  lsof: '/usr/sbin/lsof',
+  ps: '/bin/ps',
+  timeoutMs: 2000,
+  exeNames: Object.freeze(['firefox', 'firefox-bin']),
+  negativeTtlMs: 2000,
+  pidTtlMs: 60_000,
+  pidTtlFallbackMs: 10_000,
+  maxPidEntries: 32,
+})
 /** 임시 이름 (round 20261215 F3WINGUARD): returns null when this host can run the macOS lsof/ps peer check, else a short skip reason. */
 export function reportCheckUnsupportedReason({ platform = process.platform, toolExists = p => fsSync.existsSync(p) } = {}) {
   if (platform !== 'darwin') return `unsupported platform: ${platform || 'unknown'}`
@@ -253,8 +266,14 @@ export function reportCheckUnsupportedReason({ platform = process.platform, tool
   return missing.length ? `missing ${missing.join(', ')}` : null
 }
 const LOOPBACK_NAME = '(?:127\\.0\\.0\\.1|\\[::1\\]|\\[::ffff:127\\.0\\.0\\.1\\]|localhost)'
-function execFileText(bin, args, timeout) {
-  return new Promise((resolve, reject) => execFile(bin, args, { timeout, maxBuffer: 1 << 20 }, (error, stdout) => error ? reject(error) : resolve(String(stdout))))
+function execFileText(bin, args, timeout, opts = null) {
+  return new Promise((resolve, reject) => execFile(bin, args, { timeout, maxBuffer: 1 << 20, ...(opts || {}) }, (error, stdout) => error ? reject(error) : resolve(String(stdout))))
+}
+const defaultReadPidStart = timeoutMs => async pid => {
+  const out = await execFileText(REPORT_CHECK.ps, ['-o', 'lstart=', '-p', String(pid)], timeoutMs, { env: { ...process.env, LC_ALL: 'C' } })
+  const start = String(out || '').trim()
+  if (!start) throw new Error('pid-start-empty')
+  return start
 }
 /** Process ids owning the client end (remotePort -> localPort) of a loopback TCP connection, from 'lsof -Fpn' output. The bridge's own pid is left out. */
 export function parseLsofPeer(text, { remotePort, localPort, ownPid = process.pid } = {}) {
@@ -268,28 +287,83 @@ export function parseLsofPeer(text, { remotePort, localPort, ownPid = process.pi
   return [...pids]
 }
 /** 임시 이름: one request -> { ok, pid?, exe?, reason? }. run(bin, args, timeoutMs) resolves to stdout text (injectable for tests). */
-export function createReportPeerIdentifier({ run = execFileText, ownPid = process.pid, profile = () => process.env.EGDESK_FIREFOX_PROFILE || '', exeAllowed = null, timeoutMs = REPORT_CHECK.timeoutMs } = {}) {
+export function createReportPeerIdentifier({
+  run = execFileText,
+  ownPid = process.pid,
+  profile = () => process.env.EGDESK_FIREFOX_PROFILE || '',
+  exeAllowed = null,
+  timeoutMs = REPORT_CHECK.timeoutMs,
+  now = Date.now,
+  negativeTtlMs = REPORT_CHECK.negativeTtlMs,
+  pidTtlMs = undefined,
+  maxPidEntries = REPORT_CHECK.maxPidEntries,
+  readPidStart = undefined,
+} = {}) {
+  const clock = typeof now === 'function' ? now : Date.now
+  const pidStartFn = typeof readPidStart === 'function'
+    ? readPidStart
+    : (readPidStart === undefined && run === execFileText ? defaultReadPidStart(timeoutMs) : null)
+  const effectiveNegativeTtlMs = Number.isFinite(negativeTtlMs) && negativeTtlMs >= 0 ? negativeTtlMs : REPORT_CHECK.negativeTtlMs
+  const effectivePidTtlMs = Number.isFinite(pidTtlMs) && pidTtlMs >= 0
+    ? pidTtlMs
+    : (pidStartFn ? REPORT_CHECK.pidTtlMs : REPORT_CHECK.pidTtlFallbackMs)
+  const effectiveMaxPidEntries = Number.isInteger(maxPidEntries) && maxPidEntries > 0 ? maxPidEntries : REPORT_CHECK.maxPidEntries
   const bySocket = new WeakMap()
   const byPid = new Map()
-  // Round 20261215 R9FIX (M2): only a finished lsof + ps answer is kept per pid (as before). A failed one (lsof/ps error, timeout) is
-  // dropped once it settles, so the next report from that pid is checked again instead of being refused until the bridge restarts.
-  // Reports that arrive while one check is running still share it. Cost of not keeping failures: at most one more lsof + ps per
-  // report after a failure, each capped by timeoutMs (2 s), and window reports are a handful per recording.
-  const describe = pid => {
-    if (!byPid.has(pid)) {
-      const pending = (async () => {
+  const withStartTime = (obj, startTime) => {
+    if (typeof startTime === 'string' && startTime) Object.defineProperty(obj, PEER_START_TIME, { value: startTime, enumerable: false })
+    return obj
+  }
+  const readStart = async pid => {
+    const start = String(await pidStartFn(pid) || '').trim()
+    if (!start) throw new Error('pid-start-empty')
+    return start
+  }
+  const hasFreshPidEntry = (pid, startTime) => {
+    const entry = byPid.get(pid)
+    if (!entry) return false
+    if (pidStartFn && entry.startTime !== startTime) return false
+    if (entry.settled && clock() >= entry.expiresAt) return false
+    return true
+  }
+  const pruneExpiredPids = ts => {
+    for (const [k, e] of byPid) {
+      if (e.settled && ts >= e.expiresAt) byPid.delete(k)
+    }
+  }
+  // Round 20261215 R9FIX (M2) + Round 20261216 RECCACHE (R10 L6): only a finished lsof + ps answer is kept per pid, bound to its
+  // process start time (when available) and a bounded TTL, capped at effectiveMaxPidEntries. A failed lookup is dropped once it settles
+  // so the next report is checked again; concurrent reports for the same (pid, startTime) share the in-flight check.
+  const describe = (pid, startTime) => {
+    const ts = clock()
+    let entry = byPid.get(pid)
+    if (entry) {
+      const startMismatch = Boolean(pidStartFn) && entry.startTime !== startTime
+      const expired = entry.settled && ts >= entry.expiresAt
+      if (startMismatch || expired) {
+        byPid.delete(pid)
+        entry = null
+      }
+    }
+    if (!entry) {
+      pruneExpiredPids(ts)
+      while (byPid.size >= effectiveMaxPidEntries) byPid.delete(byPid.keys().next().value)
+      const pendingEntry = { startTime, settled: false, expiresAt: 0, promise: null }
+      pendingEntry.promise = (async () => {
         const txt = await run(REPORT_CHECK.lsof, ['-nP', '-a', '-p', String(pid), '-d', 'txt', '-Fn'], timeoutMs)
         const exe = String(txt).split('\n').find(l => l.startsWith('n'))?.slice(1) || ''
         const args = String(await run(REPORT_CHECK.ps, ['-ww', '-o', 'args=', '-p', String(pid)], timeoutMs)).trim()
+        pendingEntry.settled = true
+        pendingEntry.expiresAt = clock() + effectivePidTtlMs
         return { exe, args }
       })().catch(() => {
-        if (byPid.get(pid) === pending) byPid.delete(pid)  // R9FIX (M2): a failure is not kept
+        if (byPid.get(pid) === pendingEntry) byPid.delete(pid)  // R9FIX (M2): a failure is not kept
         return null
       })
-      byPid.set(pid, pending)
-      if (byPid.size > 32) byPid.delete(byPid.keys().next().value)
+      byPid.set(pid, pendingEntry)
+      entry = pendingEntry
     }
-    return byPid.get(pid)
+    return entry.promise
   }
   const allowed = ({ exe, args }) => {
     if (typeof exeAllowed === 'function') return exeAllowed({ exe, args }) === true
@@ -307,23 +381,83 @@ export function createReportPeerIdentifier({ run = execFileText, ownPid = proces
     const socket = req?.socket
     const remotePort = socket?.remotePort, localPort = socket?.localPort
     if (!Number.isInteger(remotePort) || !Number.isInteger(localPort)) return { ok: false, reason: 'reporter-unknown' }
-    let peer = bySocket.get(socket)
-    if (!peer) {
-      const pending = Promise.resolve().then(() => run(REPORT_CHECK.lsof, ['-nP', `-iTCP:${remotePort}`, '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs)).then(text => {
-        const pids = parseLsofPeer(text, { remotePort, localPort, ownPid })
-        return pids.length === 1 ? { pid: pids[0] } : { reason: pids.length ? 'reporter-ambiguous' : 'reporter-not-found' }
-      }, () => {
-        if (bySocket.get(socket) === pending) bySocket.delete(socket)  // R9FIX (M2): a failed lsof is not kept for this connection
-        return { reason: 'reporter-check-failed' }
-      })
-      peer = pending
-      bySocket.set(socket, peer)
+    const resolveSocket = () => {
+      const entry = { remotePort, localPort, settled: false, positive: false, expiresAt: 0, promise: null }
+      entry.promise = Promise.resolve()
+        .then(() => run(REPORT_CHECK.lsof, ['-nP', `-iTCP:${remotePort}`, '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs))
+        .then(async text => {
+          const pids = parseLsofPeer(text, { remotePort, localPort, ownPid })
+          if (pids.length !== 1) {
+            const reason = pids.length ? 'reporter-ambiguous' : 'reporter-not-found'
+            if (effectiveNegativeTtlMs > 0) {
+              entry.settled = true
+              entry.positive = false
+              entry.expiresAt = clock() + effectiveNegativeTtlMs
+            } else if (bySocket.get(socket) === entry) {
+              bySocket.delete(socket)
+            }
+            return { reason }
+          }
+          const pid = pids[0]
+          let startTime = null
+          if (pidStartFn) {
+            try { startTime = await readStart(pid) } catch {
+              if (bySocket.get(socket) === entry) bySocket.delete(socket)
+              return { pid, reason: 'reporter-check-failed' }
+            }
+          }
+          entry.settled = true
+          entry.positive = true
+          entry.expiresAt = Infinity
+          return { pid, startTime }
+        }, () => {
+          if (bySocket.get(socket) === entry) bySocket.delete(socket)  // R9FIX (M2): a failed lsof is not kept for this connection
+          return { reason: 'reporter-check-failed' }
+        })
+      bySocket.set(socket, entry)
+      return entry
     }
-    const found = await peer
-    if (!found.pid) return { ok: false, reason: found.reason }
-    const info = await describe(found.pid)
-    if (!info) return { ok: false, pid: found.pid, reason: 'reporter-check-failed' }
-    return allowed(info) ? { ok: true, pid: found.pid, exe: info.exe } : { ok: false, pid: found.pid, exe: info.exe, reason: 'reporter-not-firefox' }
+    let attempt = 0
+    let startMismatchSeen = false
+    while (true) {
+      let sockEntry = bySocket.get(socket)
+      if (sockEntry) {
+        const portsChanged = sockEntry.remotePort !== remotePort || sockEntry.localPort !== localPort
+        const expiredNegative = sockEntry.settled && !sockEntry.positive && clock() >= sockEntry.expiresAt
+        if (portsChanged || expiredNegative) {
+          bySocket.delete(socket)
+          sockEntry = null
+        }
+      }
+      const freshSocketLookup = !sockEntry
+      if (!sockEntry) sockEntry = resolveSocket()
+      const found = await sockEntry.promise
+      if (found.reason || !found.pid) {
+        const reason = startMismatchSeen ? 'reporter-unverified' : found.reason
+        return found.pid ? { ok: false, pid: found.pid, reason } : { ok: false, reason }
+      }
+      let pidStart = found.startTime ?? null
+      if (!freshSocketLookup && pidStartFn && !hasFreshPidEntry(found.pid, pidStart)) {
+        let currentStart = null
+        try { currentStart = await readStart(found.pid) } catch {
+          return { ok: false, pid: found.pid, reason: startMismatchSeen ? 'reporter-unverified' : 'reporter-check-failed' }
+        }
+        if (currentStart !== pidStart) {
+          if (bySocket.get(socket) === sockEntry) bySocket.delete(socket)
+          const existing = byPid.get(found.pid)
+          if (existing && existing.startTime === pidStart) byPid.delete(found.pid)
+          if (attempt === 0) { attempt++; startMismatchSeen = true; continue }
+          return { ok: false, pid: found.pid, reason: 'reporter-unverified' }
+        }
+        pidStart = currentStart
+      }
+      const info = await describe(found.pid, pidStart)
+      if (!info) return withStartTime({ ok: false, pid: found.pid, reason: startMismatchSeen ? 'reporter-unverified' : 'reporter-check-failed' }, pidStart)
+      const verdict = allowed(info)
+        ? { ok: true, pid: found.pid, exe: info.exe }
+        : { ok: false, pid: found.pid, exe: info.exe, reason: 'reporter-not-firefox' }
+      return withStartTime(verdict, pidStart)
+    }
   }
 }
 
@@ -399,16 +533,54 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     try { reportRefusalLog(`[egdesk-codex-bridge] recording report refused (${token})`) } catch {}
   }
   let identify = identifyReporter
-  const identifyOf = () => (identify ||= createReportPeerIdentifier())
+  const identifyOf = () => (identify ||= createReportPeerIdentifier({ now }))
+  // Round 20261216 RECCACHE (H0CW9 #5): fail-closed shutdown grace for 'stopped' reports during closing().
+  // Accepts ONLY when (a) bridge closing() is actively waiting for this recording's 'stopped' report, (b) identifyOf() failed solely
+  // due to OS lookup unavailability (not identity rejection), AND (c) either this exact live TCP socket object already passed full
+  // positive verification for this recording & locked PID, OR lsof -iTCP + ps -o lstart= proved the exact same locked PID & start time.
+  // Unverified/forged sockets and any positive identity mismatch remain strictly 403 fail-closed.
+  const SHUTDOWN_FALLBACK_REASONS = new Set(['reporter-check-failed', 'reporter-not-found'])
+  function canAcceptClosingStopped(req, body, who, rec, reqRemotePort, reqLocalPort) {
+    if (!rec || rec.closing !== true) return false
+    if (!body || typeof body !== 'object' || body.id !== rec.id || body.state !== 'stopped') return false
+    if (!Number.isInteger(rec.reporterPid)) return false
+    const reason = who?.reason || 'reporter-unverified'
+    if (!SHUTDOWN_FALLBACK_REASONS.has(reason)) return false
+    if (Number.isInteger(who?.pid) && who.pid !== rec.reporterPid) return false
+    const socket = req?.socket
+    if (socket && typeof socket === 'object' && Number.isInteger(reqRemotePort) && Number.isInteger(reqLocalPort)) {
+      const verified = rec.verifiedSockets?.get(socket)
+      if (verified && verified.pid === rec.reporterPid && verified.remotePort === reqRemotePort && verified.localPort === reqLocalPort) return true
+    }
+    if (reason === 'reporter-check-failed' && Number.isInteger(who?.pid) && who.pid === rec.reporterPid) {
+      const startTime = who?.[PEER_START_TIME]
+      if (typeof startTime === 'string' && startTime && typeof rec.reporterStartTime === 'string' && rec.reporterStartTime === startTime) return true
+    }
+    return false
+  }
   /** H0CWIN F3 (임시 이름): checks one /report request before report() sees it. Returns null when accepted, else the refusal reason. */
   async function checkReport(req, body) {
+    const socket = req?.socket
+    const reqRemotePort = socket?.remotePort, reqLocalPort = socket?.localPort
     const who = await Promise.resolve().then(() => identifyOf()(req)).catch(() => ({ ok: false, reason: 'reporter-check-failed' }))
-    if (!who || who.ok !== true || !Number.isInteger(who.pid)) return who?.reason || 'reporter-unverified'
-    if (body?.state === 'located' && body.pid !== who.pid) return 'reporter-pid-mismatch'
     const rec = current  // read after the await: the lock check and set below run without a gap
+    if (!who || who.ok !== true || !Number.isInteger(who.pid)) {
+      if (canAcceptClosingStopped(req, body, who, rec, reqRemotePort, reqLocalPort)) return null
+      return who?.reason || 'reporter-unverified'
+    }
+    if (body?.state === 'located' && body.pid !== who.pid) return 'reporter-pid-mismatch'
     if (rec && body?.id === rec.id) {
-      if (rec.reporterPid == null) rec.reporterPid = who.pid
-      else if (rec.reporterPid !== who.pid) return 'reporter-locked'
+      if (rec.reporterPid == null) {
+        rec.reporterPid = who.pid
+        if (typeof who[PEER_START_TIME] === 'string' && who[PEER_START_TIME]) rec.reporterStartTime = who[PEER_START_TIME]
+      } else if (rec.reporterPid !== who.pid) {
+        return 'reporter-locked'
+      } else if (!rec.reporterStartTime && typeof who[PEER_START_TIME] === 'string' && who[PEER_START_TIME]) {
+        rec.reporterStartTime = who[PEER_START_TIME]
+      }
+      if (socket && typeof socket === 'object' && Number.isInteger(reqRemotePort) && Number.isInteger(reqLocalPort)) {
+        ;(rec.verifiedSockets ||= new WeakMap()).set(socket, { pid: who.pid, remotePort: reqRemotePort, localPort: reqLocalPort })
+      }
     }
     return null
   }
@@ -732,22 +904,28 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       // finish(), which sends the 'stopped' session event before the bridge closes the event stream; with no report in time the event goes
       // out as not saved, as on the default path. A start the window has not confirmed yet (no 'started' event went out) only gets the stop.
       if (rec.state === 'starting') { command(rec, 'stop', { reason: 'bridge-closing' }); return }
-      const ownStop = rec.state === 'recording' // 임시 이름 (H0CWINFIX): false while an HTTP stop already waits for the report and calls finish()
-      const done = ownStop ? (async () => {
-        rec.state = 'stopping'
-        const wait = waitFor(rec, 'stopped', capMs)
-        command(rec, 'stop', { reason: 'bridge-closing' })
-        const ack = await wait
-        if (!ack) { clearTimer(rec.maxTimer); rec.state = 'failed'; rec.error ||= 'bridge-closing-timeout'; last = rec; return }
-        await finish(rec, ack.info)
-      })() : waitFor(rec, 'finished', capMs) // 임시 이름 (H0CWINFIX): the 'finished' waiter is called by finish() after its 'stopped' session event
-      let capTimer = null
-      const capped = await Promise.race([Promise.resolve(done).then(() => false, () => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
-      clearTimer(capTimer)
-      if (capped) {
-        clearTimer(rec.maxTimer)
-        if (ownStop && rec.waiters.stopped) { rec.waiters.stopped(null); await Promise.resolve() }
-        else if (!ownStop) rec.waiters.finished?.(null)
+      rec.closingDepth = (rec.closingDepth || 0) + 1
+      rec.closing = true
+      try {
+        const ownStop = rec.state === 'recording' // 임시 이름 (H0CWINFIX): false while an HTTP stop already waits for the report and calls finish()
+        const done = ownStop ? (async () => {
+          rec.state = 'stopping'
+          const wait = waitFor(rec, 'stopped', capMs)
+          command(rec, 'stop', { reason: 'bridge-closing' })
+          const ack = await wait
+          if (!ack) { clearTimer(rec.maxTimer); rec.state = 'failed'; rec.error ||= 'bridge-closing-timeout'; last = rec; return }
+          await finish(rec, ack.info)
+        })() : waitFor(rec, 'finished', capMs) // 임시 이름 (H0CWINFIX): the 'finished' waiter is called by finish() after its 'stopped' session event
+        let capTimer = null
+        const capped = await Promise.race([Promise.resolve(done).then(() => false, () => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
+        clearTimer(capTimer)
+        if (capped) {
+          clearTimer(rec.maxTimer)
+          if (ownStop && rec.waiters.stopped) { rec.waiters.stopped(null); await Promise.resolve() }
+          else if (!ownStop) rec.waiters.finished?.(null)
+        }
+      } finally {
+        if (--rec.closingDepth <= 0) { rec.closingDepth = 0; rec.closing = false }
       }
       if (rec.sessionStoppedEmitted) return
       emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
