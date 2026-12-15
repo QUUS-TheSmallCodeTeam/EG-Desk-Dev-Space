@@ -8,7 +8,7 @@
 // Usage (from apps/firefox-ui-demo; use a COPY of the database, not a live one):
 //   node scripts/egdesk-ontology-seed-export.mjs --db /path/to/copy/ontology.sqlite --out /tmp/seed-out
 //   node scripts/egdesk-ontology-seed-export.mjs --graph some-graph.json --out /tmp/seed-out
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,33 @@ const REPO_ROOT = path.resolve(HERE, '../../..');
 // Statuses the operational store writes that the repo seed vocabulary does not list.
 export const STORE_STATUSES = ['superseded', 'cancelled'];
 const KEY = /^[A-Za-z0-9_.-]+$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeJsonParse(text) {
+  return JSON.parse(text, (key, value) => (FORBIDDEN_KEYS.has(key) ? undefined : value));
+}
+
+function realOfNearest(target) {
+  let current = path.resolve(target);
+  const tail = [];
+  let hops = 0;
+  for (;;) {
+    let stat = null;
+    try { stat = lstatSync(current); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (stat) {
+      if (stat.isSymbolicLink()) {
+        if (++hops > 40) throw Object.assign(new Error(`Too many symbolic links: ${target}`), { code: 'ELOOP' });
+        current = path.resolve(path.dirname(current), readlinkSync(current));
+        continue;
+      }
+      return path.join(realpathSync(current), ...tail);
+    }
+    const up = path.dirname(current);
+    if (up === current) return path.join(realpathSync(current), ...tail);
+    tail.unshift(path.basename(current));
+    current = up;
+  }
+}
 
 // A scalar the seed parser reads back unchanged (it strips one pair of quotes, converts numbers and true/false, trims).
 export function seedScalar(value, warnings, where) {
@@ -39,7 +66,7 @@ function objectBlock(key, object, warnings, where) {
   for (const [name, raw] of Object.entries(object || {})) {
     const items = (Array.isArray(raw) ? raw : raw == null || raw === '' ? [] : [raw]).filter(item => item != null && item !== '');
     if (!items.length) continue;
-    if (!KEY.test(name)) { warnings.push(`${where}: ${key} 키 '${name}'는 씨앗 형식으로 쓸 수 없음`); continue; }
+    if (!KEY.test(name) || FORBIDDEN_KEYS.has(name)) { warnings.push(`${where}: ${key} 키 '${name}'는 씨앗 형식으로 쓸 수 없음`); continue; }
     lines.push(`  ${name}:`, ...items.map(item => `    - ${seedScalar(item, warnings, where)}`));
   }
   return lines.length ? [`${key}:`, ...lines] : [];
@@ -81,8 +108,13 @@ export function nodeToMarkdown(node, warnings = []) {
 }
 
 function safeRelativePath(value) {
-  if (typeof value !== 'string' || !value.endsWith('.md') || path.isAbsolute(value) || value.split(/[\\/]/).includes('..')) return null;
-  return value.split(path.sep).join('/');
+  if (typeof value !== 'string' || !value || value.includes('\0') || value.includes('\\')
+      || !value.endsWith('.md') || path.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return null;
+  const parts = value.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || /[\r\n]/.test(part))) return null;
+  const leaf = parts.at(-1);
+  if (!leaf || leaf === '.md') return null;
+  return parts.join('/');
 }
 
 // Pure: graph -> { files: [{ ontologyRelativePath, markdown }], graphJson, graph (re-read), warnings, check }.
@@ -113,26 +145,45 @@ export function exportGraphToSeed(graph) {
 // Write to outDir only. Refuses the repo ontology/ tree and a non-empty directory.
 export async function writeSeedExport(exported, outDir, { repoRoot = REPO_ROOT } = {}) {
   const out = path.resolve(outDir);
-  const repoOntology = path.join(repoRoot, 'ontology');
+  const canonicalOut = realOfNearest(out);
+  const canonicalRepoOntology = realOfNearest(path.join(path.resolve(repoRoot), 'ontology'));
   const inside = (child, parent) => child === parent || child.startsWith(parent + path.sep);
-  if (inside(out, repoOntology) || inside(repoOntology, out)) throw Object.assign(new Error('Refusing to write into or over the repository ontology/ folder'), { code: 'EXPORT_REFUSED_REPO_ONTOLOGY' });
-  if (existsSync(out) && (!statSync(out).isDirectory() || readdirSync(out).length)) throw Object.assign(new Error('Output directory must not exist or must be empty'), { code: 'EXPORT_OUT_NOT_EMPTY' });
-  await mkdir(out, { recursive: true });
-  for (const file of exported.files) {
-    const target = path.join(out, 'ontology', file.ontologyRelativePath);
-    if (!inside(target, path.join(out, 'ontology'))) throw Object.assign(new Error('Path escaped output'), { code: 'EXPORT_REFUSED_PATH' });
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, file.markdown, 'utf8');
+  if (inside(canonicalOut, canonicalRepoOntology) || inside(canonicalRepoOntology, canonicalOut)) {
+    throw Object.assign(new Error('Refusing to write into or over the repository ontology/ folder'), { code: 'EXPORT_REFUSED_REPO_ONTOLOGY' });
   }
-  await writeFile(path.join(out, 'graph.json'), exported.graphJson, 'utf8');
+  let outStat = null;
+  try { outStat = lstatSync(out); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (outStat) {
+    if (outStat.isSymbolicLink()) throw Object.assign(new Error('Refusing symlinked output directory'), { code: 'EXPORT_REFUSED_SYMLINK' });
+    if (!outStat.isDirectory() || readdirSync(out).length) throw Object.assign(new Error('Output directory must not exist or must be empty'), { code: 'EXPORT_OUT_NOT_EMPTY' });
+  }
+  const ontologyRoot = path.join(out, 'ontology');
+  const plannedFiles = [];
+  for (const file of exported.files) {
+    const safeRel = safeRelativePath(file.ontologyRelativePath);
+    if (!safeRel) throw Object.assign(new Error('Path escaped output'), { code: 'EXPORT_REFUSED_PATH' });
+    const target = path.join(ontologyRoot, safeRel);
+    if (!target.startsWith(ontologyRoot + path.sep)) throw Object.assign(new Error('Path escaped output'), { code: 'EXPORT_REFUSED_PATH' });
+    plannedFiles.push({ target, markdown: file.markdown });
+  }
+  await mkdir(out, { recursive: true });
+  for (const { target, markdown } of plannedFiles) {
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, markdown, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  }
+  await writeFile(path.join(out, 'graph.json'), exported.graphJson, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   const report = { files: exported.files.length, nodes: exported.graph.nodeCount, edges: exported.graph.edgeCount, warnings: exported.warnings,
     selfCheck: { summary: exported.check.summary, structure: exported.check.structure.verdict, semantics: exported.check.semantics.verdict } };
-  await writeFile(path.join(out, 'export-report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  await writeFile(path.join(out, 'export-report.json'), `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   return { out, report };
 }
 
 async function markdownEntries(dir) {
-  const root = existsSync(path.join(dir, 'ontology')) && statSync(path.join(dir, 'ontology')).isDirectory() ? path.join(dir, 'ontology') : dir;
+  const nested = path.join(dir, 'ontology');
+  let nestedStat = null;
+  try { nestedStat = lstatSync(nested); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (nestedStat?.isSymbolicLink()) throw Object.assign(new Error('Refusing symlinked ontology directory'), { code: 'LOAD_REFUSED_SYMLINK' });
+  const root = nestedStat?.isDirectory() ? nested : dir;
   const walk = async current => (await Promise.all((await readdir(current, { withFileTypes: true })).map(async entry => {
     const full = path.join(current, entry.name);
     return entry.isDirectory() ? walk(full) : entry.isFile() && entry.name.endsWith('.md') ? [full] : [];
@@ -144,8 +195,12 @@ async function markdownEntries(dir) {
 // Load a graph from: .sqlite (store, read as-is), .json (graph.json), or a folder of seed markdown (<dir>/ontology or <dir>).
 export async function loadGraph(source) {
   const target = path.resolve(source);
-  if (!existsSync(target)) throw Object.assign(new Error(`Not found: ${target}`), { code: 'LOAD_NOT_FOUND' });
-  if (statSync(target).isDirectory()) return buildGraphFromMarkdown(await markdownEntries(target), { extraSnapshotStatuses: STORE_STATUSES });
+  let targetStat = null;
+  try { targetStat = lstatSync(target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!targetStat) throw Object.assign(new Error(`Not found: ${target}`), { code: 'LOAD_NOT_FOUND' });
+  if (targetStat.isSymbolicLink()) throw Object.assign(new Error(`Refusing symlinked source: ${target}`), { code: 'LOAD_REFUSED_SYMLINK' });
+  if (targetStat.isDirectory()) return buildGraphFromMarkdown(await markdownEntries(target), { extraSnapshotStatuses: STORE_STATUSES });
+  if (!targetStat.isFile()) throw Object.assign(new Error(`Unsupported non-regular source: ${target}`), { code: 'LOAD_UNSUPPORTED_SOURCE' });
   if (target.endsWith('.sqlite')) {
     const { openOntologyStore } = await import('../helper/egdesk-ontology-store.mjs');
     const store = openOntologyStore({ dbPath: target });
@@ -155,15 +210,28 @@ export async function loadGraph(source) {
       return graph;
     } finally { store.close(); }
   }
-  return JSON.parse(await readFile(target, 'utf8'));
+  const parsed = safeJsonParse(await readFile(target, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.nodes)) {
+    throw Object.assign(new Error('Invalid graph JSON'), { code: 'LOAD_INVALID_GRAPH' });
+  }
+  return parsed;
 }
 
 async function main(argv) {
-  const arg = name => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : undefined; };
-  const source = arg('--db') ?? arg('--graph');
-  const out = arg('--out');
-  if (!source || !out) { console.error('usage: egdesk-ontology-seed-export.mjs (--db <ontology.sqlite> | --graph <graph.json>) --out <new-or-empty-dir>'); process.exitCode = 2; return; }
-  if (arg('--db') && !existsSync(path.resolve(arg('--db')))) { console.error('database not found (the CLI never creates one)'); process.exitCode = 2; return; }
+  const usage = 'usage: egdesk-ontology-seed-export.mjs (--db <ontology.sqlite> | --graph <graph.json>) --out <new-or-empty-dir>';
+  let dbArg, graphArg, out;
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag !== '--db' && flag !== '--graph' && flag !== '--out') { console.error(usage); process.exitCode = 2; return; }
+    const val = argv[++i];
+    if (val === undefined || val === '' || val.startsWith('--')) { console.error(usage); process.exitCode = 2; return; }
+    if (flag === '--db') dbArg = val;
+    else if (flag === '--graph') graphArg = val;
+    else out = val;
+  }
+  const source = dbArg ?? graphArg;
+  if (!source || (dbArg && graphArg) || !out) { console.error(usage); process.exitCode = 2; return; }
+  if (dbArg && !existsSync(path.resolve(dbArg))) { console.error('database not found (the CLI never creates one)'); process.exitCode = 2; return; }
   const graph = await loadGraph(source);
   const exported = exportGraphToSeed(graph);
   const { report } = await writeSeedExport(exported, out);

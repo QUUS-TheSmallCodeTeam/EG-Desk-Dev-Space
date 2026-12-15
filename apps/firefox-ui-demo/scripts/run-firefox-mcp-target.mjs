@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Portable launcher for newly isolated QA profiles, not personal profiles.
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
@@ -43,11 +44,28 @@ function refuseLockedProfile(profile) {
 }
 
 export function qaAutomationPorts(marionette = 2828, remote = 6000) {
-  const valid = value => /^[1-9][0-9]{0,4}$/.test(String(value)) && Number(value) <= 65535;
-  if (![2828, 2829, 28831, 28832, 28833].includes(Number(marionette)) || !valid(remote) || Number(remote) === Number(marionette)) {
+  const valid = value => (typeof value === 'number' || typeof value === 'string')
+    && /^[1-9][0-9]{0,4}$/.test(String(value)) && Number(value) <= 65535;
+  if (!valid(marionette) || ![2828, 2829, 28831, 28832, 28833].includes(Number(marionette))
+      || !valid(remote) || Number(remote) === Number(marionette)) {
     throw new Error('QA requires Marionette 2828/2829/28831/28832/28833 and a distinct valid remote-agent port');
   }
   return { marionette: Number(marionette), remote: Number(remote) };
+}
+
+function writePrivateAtomic(target, content) {
+  const temporary = `${target}.egdesk-${process.pid}-${randomBytes(12).toString('hex')}.tmp`;
+  let created = false;
+  try {
+    fs.writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
+    created = true;
+    fs.renameSync(temporary, target);
+    created = false;
+  } finally {
+    if (created) {
+      try { fs.unlinkSync(temporary); } catch {}
+    }
+  }
 }
 
 export function qaFirefoxPreferences({ mode = 'automation', marionette = 2828, remote = 6000 } = {}) {
@@ -99,21 +117,16 @@ export function prepareQaFirefox(profilePath, options = {}) {
     const match = line.match(/^\s*user_pref\(\s*["']([^"']+)["']\s*,[^;]*\);\s*(?:\/\/.*)?$/);
     return !match || !managed.has(match[1]);
   }).join('\n').replace(/\n*$/, '');
-  const temporary = `${target}.egdesk-${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(temporary, `${retained ? retained + '\n\n' : ''}${marker}\n${[...managed]
-      .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n')}\n`,
-    { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temporary, target);
-  } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+  writePrivateAtomic(target, `${retained ? retained + '\n\n' : ''}${marker}\n${[...managed]
+    .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n')}\n`);
   const overlay = fileURLToPath(new URL('../overlay/', import.meta.url));
   const chrome = path.join(profile, 'chrome');
   const chromeInfo = safeDestination(chrome, profile);
   if (!chromeInfo?.isDirectory() || !isOwnedAndPrivate(chrome, chromeInfo)) throw new Error('Unsafe QA chrome directory');
   for (const name of ['JS', 'CSS', 'resources']) {
     const source = path.join(overlay, name), destination = path.join(chrome, name);
-    if (fs.existsSync(destination) && (fs.lstatSync(destination).isSymbolicLink()
-        || fs.realpathSync.native(destination) !== destination)) throw new Error('Linked overlay destination refused');
+    const destInfo = safeDestination(destination, profile);
+    if (destInfo && !destInfo.isDirectory()) throw new Error('Linked overlay destination refused');
     fs.cpSync(source, destination, { recursive: true, filter(source, destination) {
       if (fs.lstatSync(source).isSymbolicLink()) throw new Error('Linked overlay source refused');
       safeDestination(destination, profile);
@@ -123,8 +136,11 @@ export function prepareQaFirefox(profilePath, options = {}) {
   const cssTarget = path.join(chrome, 'userChrome.css');
   const cssInfo = safeDestination(cssTarget, profile);
   if (cssInfo && (!cssInfo.isFile() || !isOwnedAndPrivate(cssTarget, cssInfo))) throw new Error('Unsafe userChrome.css refused');
-  const css = fs.readdirSync(path.join(chrome, 'CSS')).filter(name => name.endsWith('.uc.css')).sort();
-  fs.writeFileSync(cssTarget, css.map(name => `@import url(${JSON.stringify(`CSS/${name}`)});`).join('\n') + '\n', { mode: 0o600 });
+  const css = fs.readdirSync(path.join(chrome, 'CSS'), { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.uc.css'))
+    .map(entry => entry.name)
+    .sort();
+  writePrivateAtomic(cssTarget, css.map(name => `@import url(${JSON.stringify(`CSS/${name}`)});`).join('\n') + '\n');
   if (bridge.fixture) materializeQaFixtureIsolation(profile, { env });
   return profile;
 }
@@ -140,7 +156,14 @@ async function requireFreePort(port) {
 export async function launchQaFirefox({ profile, executable, mode = 'automation', marionette = 2828,
   remote = 6000, startUrl = 'about:blank' }) {
   qaBridgeConfig(); // Missing/unsafe fixture ports fail before any port probe or launch.
-  if (!path.isAbsolute(executable || '') || !fs.statSync(executable).isFile()) throw new Error('An installed Firefox executable is required');
+  let execValid = false;
+  if (path.isAbsolute(executable || '')) {
+    try {
+      execValid = fs.statSync(executable).isFile();
+      if (execValid && process.platform !== 'win32') fs.accessSync(executable, fs.constants.X_OK);
+    } catch { execValid = false; }
+  }
+  if (!execValid) throw new Error('An installed Firefox executable is required');
   const startMatch = typeof startUrl === 'string' ? /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/egdesk-qa\/[A-Za-z0-9_-]{20,80}$/.exec(startUrl) : null;
   if (startUrl !== 'about:blank' && (!startMatch || Number(startMatch[1]) > 65535)) {
     throw new Error('QA start URL must be about:blank or an explicit owned loopback fixture');
@@ -185,7 +208,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const launch = await launchQaFirefox(options);
       process.stdout.write(`${JSON.stringify({ kind: 'isolated-qa-firefox', pid: launch.child.pid,
         profile: launch.profile, mode: launch.mode, marionettePort: launch.marionette, remoteAgentPort: launch.remote })}\n`);
-      launch.child.once('exit', code => { process.exitCode = code ?? 1; });
+      const forwardStop = () => {
+        if (launch.child.exitCode === null && launch.child.signalCode === null) {
+          try { launch.child.kill('SIGTERM'); } catch {}
+        }
+      };
+      const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+      for (const sig of signals) process.on(sig, forwardStop);
+      launch.child.once('exit', code => {
+        for (const sig of signals) process.off(sig, forwardStop);
+        process.exitCode = code ?? 1;
+      });
     }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

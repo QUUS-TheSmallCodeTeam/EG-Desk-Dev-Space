@@ -29,6 +29,7 @@
 //         --mode replay also ends summary.md with a '쌓인 온톨로지' section and writes final-graph.json (people's records only), both made before the temp DB is deleted. --no-final-summary leaves them out.
 //         --labels <jsonl> [--label-column A|B]   expected labels ({ id, label, subject } or columns A/B) → right/wrong counts
 // Keys are never printed or written. Exit: 0 done, 2 usage, 3 no usable decision client (nothing sent).
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -41,10 +42,53 @@ import { readProviderKey } from './egdesk-decision-compare.mjs'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SEED_GRAPH = path.join(HERE, '../overlay/resources/ontology/graph.json')
 const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', '--flags', '--flags-file', '--mode', '--apply', '--writer', '--key-file', '--data-dir', '--provider', '--bars', '--timeout-ms', '--pause-ms', '--limit', '--max-calls', '--only', '--out', '--labels', '--label-column', '--rpm', '--rerun', '--stub-names'])
+const MAX_INPUT_BYTES = 50 * 1024 * 1024
+const NUMERIC_BOUNDS = Object.freeze({
+  timeoutMs: [1, 600_000],
+  pauseMs: [0, 300_000],
+  limit: [1, 100_000],
+  maxCalls: [1, 100_000],
+  rpm: [1, 6000],
+})
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 class Usage extends Error {}
 
+function safeJsonParse(text) {
+  return JSON.parse(text, (key, value) => (FORBIDDEN_KEYS.has(key) ? undefined : value))
+}
+
+function assertSafeRegularFile(filePath, label) {
+  const resolved = path.resolve(filePath)
+  const stat = fs.lstatSync(resolved)
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${label} must be a regular non-symlink file: ${filePath}`)
+  if (stat.size > MAX_INPUT_BYTES) throw new Error(`${label} exceeds ${MAX_INPUT_BYTES} byte limit: ${filePath}`)
+  return resolved
+}
+
+function readSafeText(filePath, label) {
+  return fs.readFileSync(assertSafeRegularFile(filePath, label), 'utf8')
+}
+
+function writePrivateAtomic(filePath, content) {
+  let existing = null
+  try { existing = fs.lstatSync(filePath) } catch (error) { if (error.code !== 'ENOENT') throw error }
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new Error(`refusing symlinked or non-regular output file: ${filePath}`)
+  }
+  const tmp = path.join(path.dirname(filePath), `.egdesk-batch-${process.pid}-${randomBytes(12).toString('hex')}.tmp`)
+  let created = false
+  try {
+    fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 })
+    created = true
+    fs.renameSync(tmp, filePath)
+    created = false
+  } finally {
+    if (created) { try { fs.unlinkSync(tmp) } catch {} }
+  }
+}
+
 export function parseArgs(argv) {
-  const opts = { dry: false, finalSummary: true, keyFiles: {}, mode: 'single', apply: 'none', writer: 'stub', bars: 'app', labelColumn: 'A' }
+  const opts = { dry: false, finalSummary: true, keyFiles: Object.create(null), mode: 'single', apply: 'none', writer: 'stub', bars: 'app', labelColumn: 'A' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry') { opts.dry = true; continue }
@@ -53,7 +97,12 @@ export function parseArgs(argv) {
     if (!VALUE_OPTIONS.has(a)) throw new Usage(`unknown option ${a}`)
     const v = argv[++i]
     if (v === undefined || v.startsWith('--')) throw new Usage(`${a} needs a value`)
-    if (a === '--key-file') { const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v); if (!m) throw new Usage('--key-file needs <provider>=<path>'); opts.keyFiles[m[1]] = m[2] }
+    if (a === '--key-file') {
+      const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v)
+      if (!m) throw new Usage('--key-file needs <provider>=<path>')
+      if (!Object.hasOwn(DECISION_PROVIDERS, m[1])) throw new Usage(`--key-file provider must be openai or gemini: ${m[1]}`)
+      opts.keyFiles[m[1]] = m[2]
+    }
     else opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v
   }
   if (!opts.turns) throw new Usage('--turns is required')
@@ -69,10 +118,13 @@ export function parseArgs(argv) {
   if (opts.seed && !['system', 'full'].includes(opts.seed)) throw new Usage('--seed must be system or full')
   if ([opts.seed, opts.graph, opts.ontologyDb].filter(Boolean).length !== 1) throw new Usage('give exactly one of --seed, --graph, --ontology-db')
   if (opts.rerun && opts.mode !== 'single') throw new Usage('--rerun needs --mode single (a replay depends on the order of the turns)')
-  for (const name of ['timeoutMs', 'pauseMs', 'limit', 'maxCalls', 'rpm']) {
+  for (const [name, [min, max]] of Object.entries(NUMERIC_BOUNDS)) {
     if (opts[name] === undefined) continue
+    const flagName = `--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`
+    if (!/^\d+$/.test(String(opts[name]))) throw new Usage(`${flagName} must be a positive integer`)
     const n = Number(opts[name])
-    if (!Number.isSafeInteger(n) || n < (name === 'pauseMs' ? 0 : 1)) throw new Usage(`--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)} must be a positive integer`)
+    if (!Number.isSafeInteger(n) || n < min) throw new Usage(`${flagName} must be a positive integer`)
+    if (n > max) throw new Usage(`${flagName} must be <= ${max}`)
     opts[name] = n
   }
   opts.timeoutMs ??= 10000
@@ -163,15 +215,30 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     return 2
   }
   let outDir
-  try { outDir = assertOutsideRepos(opts.out, [HERE, cwd]) } catch (error) { printError(error.message); return 2 }
+  try {
+    outDir = assertOutsideRepos(opts.out, [HERE, cwd])
+    let outStat = null
+    try { outStat = fs.lstatSync(outDir) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (outStat && (outStat.isSymbolicLink() || !outStat.isDirectory())) {
+      throw new Error(`--out must be a real directory, not a symlink or file: ${opts.out}`)
+    }
+  } catch (error) { printError(error.message); return 2 }
   let flags = {}, turns, labels = null, applyLabels = null, previousRows = null
   try {
-    if (opts.rerun) previousRows = fs.readFileSync(path.resolve(opts.rerun), 'utf8').split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line))
-    if (opts.flagsFile) flags = { ...flags, ...parseFlagFile(fs.readFileSync(path.resolve(opts.flagsFile), 'utf8')) }
+    if (opts.rerun) {
+      previousRows = readSafeText(opts.rerun, '--rerun').split(/\r?\n/).filter(line => line.trim()).map((line, idx) => {
+        const row = safeJsonParse(line)
+        if (!row || typeof row !== 'object' || Array.isArray(row) || (typeof row.id !== 'string' && typeof row.id !== 'number')) {
+          throw new Error(`--rerun line ${idx + 1} must be a JSON object with string/number id`)
+        }
+        return row
+      })
+    }
+    if (opts.flagsFile) flags = { ...flags, ...parseFlagFile(readSafeText(opts.flagsFile, '--flags-file')) }
     if (opts.flags) flags = { ...flags, ...parseFlagWords(opts.flags) }
-    turns = readTurns(fs.readFileSync(path.resolve(opts.turns), 'utf8'))
-    if (opts.labels) labels = readLabels(fs.readFileSync(path.resolve(opts.labels), 'utf8'), { column: opts.labelColumn })
-    if (opts.apply.startsWith('labels:')) applyLabels = readLabels(fs.readFileSync(path.resolve(opts.apply.slice(7)), 'utf8'), { column: opts.labelColumn })
+    turns = readTurns(readSafeText(opts.turns, '--turns'))
+    if (opts.labels) labels = readLabels(readSafeText(opts.labels, '--labels'), { column: opts.labelColumn })
+    if (opts.apply.startsWith('labels:')) applyLabels = readLabels(readSafeText(opts.apply.slice(7), '--apply labels'), { column: opts.labelColumn })
   } catch (error) { printError(String(error.message ?? error)); return 2 }
   if (opts.only) { const ids = new Set(opts.only.split(',').map(s => s.trim())); turns = turns.filter(t => ids.has(t.id)) }
   if (opts.limit) turns = turns.slice(0, opts.limit)
@@ -188,14 +255,23 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   }
   let writeText = stubTextWriter({ names: opts.stubNames ?? 'numbered' }), writerName = 'stub(오프라인 대용 글)'
   if (opts.writer !== 'stub') {
-    const mod = await import(pathToFileURL(path.resolve(opts.writer)).href)
-    if (typeof mod.createWriter !== 'function') { printError('--writer module must export createWriter()'); return 2 }
-    writeText = await mod.createWriter(); writerName = `module ${path.basename(opts.writer)}`
+    try {
+      const writerPath = assertSafeRegularFile(opts.writer, '--writer')
+      const mod = await import(pathToFileURL(writerPath).href)
+      if (typeof mod.createWriter !== 'function') { printError('--writer module must export createWriter()'); return 2 }
+      writeText = await mod.createWriter()
+      if (typeof writeText !== 'function') { printError('--writer createWriter() must return a function'); return 2 }
+      writerName = `module ${path.basename(writerPath)}`
+    } catch (error) { printError(`--writer failed: ${error.message ?? error}`); return 2 }
   }
   let seedGraph = null
   try { seedGraph = JSON.parse(fs.readFileSync(SEED_GRAPH, 'utf8')) } catch { /* only --seed needs it */ }
   let working
-  try { working = openWorkingStore({ ...(opts.seed ? { seed: opts.seed, seedGraph } : opts.graph ? { graph: JSON.parse(fs.readFileSync(path.resolve(opts.graph), 'utf8')) } : { dbFile: opts.ontologyDb }) }) } catch (error) { printError(String(error.message ?? error)); return 2 }
+  try {
+    if (opts.ontologyDb) assertSafeRegularFile(opts.ontologyDb, '--ontology-db')
+    const graphInput = opts.graph ? safeJsonParse(readSafeText(opts.graph, '--graph')) : null
+    working = openWorkingStore({ ...(opts.seed ? { seed: opts.seed, seedGraph } : opts.graph ? { graph: graphInput } : { dbFile: opts.ontologyDb }) })
+  } catch (error) { printError(String(error.message ?? error)); return 2 }
   try {
     let done = 0
     const recorder = recordingClient(built.client ?? { decide: async () => { throw new Error('no client') } }, { pauseMs: opts.pauseMs, limit: maxCalls, dry: opts.dry, rpm: opts.rpm })
@@ -208,14 +284,16 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     if (previousRows) { rows = mergeRerun(allTurns, previousRows, ran.rows); judgeRows(rows, labels); summary = summarize(rows) }
     const meta = { userWords, rerun: previousRows ? { again: ran.rows.length, kept: rows.length - ran.rows.length } : null, start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, stubNames: opts.stubNames === 'message' && opts.writer === 'stub' ? 'message' : null, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
       flags: Object.entries({ EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }).filter(([, v]) => v === 'on').map(([k]) => k.replace(/^EGDESK_/, '')), notModeled: Object.keys(flags).filter(k => MEMBRAIN_FLAGS_NOT_MODELED.includes(k) && flags[k] === 'on') }
-    fs.mkdirSync(outDir, { recursive: true })
     const jsonl = rows.map(row => { const { calls, ...rest } = row; return JSON.stringify({ ...rest, calls: (calls ?? []).map(({ request, ...call }) => call) }) }).join('\n')
     let summaryText = renderSummary({ rows, summary, meta }), finalGraph = null
     if (startGraph) { const endGraph = working.store.readGraph(); summaryText = `${summaryText}\n${renderOntologySection(ontologySummary(startGraph, endGraph), { stub: writerName.startsWith('stub'), stubNames: meta.stubNames === 'message' })}\n`; finalGraph = humanGraph(startGraph, endGraph) }
-    fs.writeFileSync(path.join(outDir, 'results.jsonl'), assertNoSecrets(`${jsonl}\n`, built.secrets))
-    fs.writeFileSync(path.join(outDir, 'summary.md'), assertNoSecrets(summaryText, built.secrets))
-    if (finalGraph) fs.writeFileSync(path.join(outDir, 'final-graph.json'), assertNoSecrets(`${JSON.stringify(finalGraph, null, 2)}\n`, built.secrets))
-    if (opts.dry) fs.writeFileSync(path.join(outDir, 'requests.jsonl'), assertNoSecrets(rows.flatMap(row => (row.calls ?? []).map(call => JSON.stringify({ id: row.id, ...call }))).join('\n') + '\n', built.secrets))
+    try {
+      fs.mkdirSync(outDir, { recursive: true })
+      writePrivateAtomic(path.join(outDir, 'results.jsonl'), assertNoSecrets(`${jsonl}\n`, built.secrets))
+      writePrivateAtomic(path.join(outDir, 'summary.md'), assertNoSecrets(summaryText, built.secrets))
+      if (finalGraph) writePrivateAtomic(path.join(outDir, 'final-graph.json'), assertNoSecrets(`${JSON.stringify(finalGraph, null, 2)}\n`, built.secrets))
+      if (opts.dry) writePrivateAtomic(path.join(outDir, 'requests.jsonl'), assertNoSecrets(rows.flatMap(row => (row.calls ?? []).map(call => JSON.stringify({ id: row.id, ...call }))).join('\n') + '\n', built.secrets))
+    } catch (error) { printError(String(error.message ?? error)); return 2 }
     print(`done: ${rows.length} turns → ${path.join(outDir, 'summary.md')}`)
     print(`종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}${summary.judged ? ` / 기대 라벨 ${summary.judged}개 중 맞음 ${summary.right}, 틀림 ${summary.wrong}` : ''}`)
     return 0
