@@ -304,11 +304,12 @@ export function createTerminalZone(deps) {
       markHeldRest(); // EGD-DESIGN-V9-TERM
       try {
         const result = await api.attachLocal(ref);
-        if (result.ok) { heldSessions.delete(ref.sessionId); heldPanel.hidden = true; return; }
+        if (result?.ok) { heldSessions.delete(ref.sessionId); heldPanel.hidden = true; return; }
         if (['ORIGINAL_EXITED', 'ORIGINAL_UNAVAILABLE', 'TERMINAL_IDENTITY_CHANGED', 'TERMINAL_BRIDGE_RESTARTED',
-          'TERMINAL_DETACH_EXPIRED', 'TERMINAL_NOT_HELD'].includes(result.code)) heldSessions.delete(ref.sessionId);
+          'TERMINAL_DETACH_EXPIRED', 'TERMINAL_NOT_HELD'].includes(result?.code)) heldSessions.delete(ref.sessionId);
         renderHeld();
-        heldStatus.textContent = reentryMessages[result.code] || '원래 터미널에 다시 연결하지 못했습니다.';
+        heldStatus.textContent = (typeof result?.code === 'string' && Object.hasOwn(reentryMessages, result.code)
+          ? reentryMessages[result.code] : null) || '원래 터미널에 다시 연결하지 못했습니다.';
       } catch { heldStatus.textContent = reentryMessages.TERMINAL_REENTRY_UNCONFIRMED; }
       finally { attaching = false; markHeldRest(); } // EGD-DESIGN-V9-TERM-FINALLY
     }

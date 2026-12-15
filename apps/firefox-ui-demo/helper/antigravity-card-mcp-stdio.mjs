@@ -10,14 +10,29 @@ import { extractErrorText } from './egdesk-error-text.mjs'
 import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
 
 const HEADER_NAME = 'X-EGDesk-Mcp-Nonce'
+const CR_BYTE = Buffer.from([0x0d])
 export const MAX_LINE_BYTES = 256 * 1024
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+
+const isBrokenPipeError = error => {
+  const code = error?.code
+  return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'ERR_STREAM_WRITE_AFTER_END'
+}
 
 export function isLoopbackMcpUrl(raw) {
   if (typeof raw !== 'string' || !raw) return false
   try {
     const parsed = new URL(raw)
-    return parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' && parsed.pathname === '/mcp' && Boolean(parsed.port)
+    return (
+      parsed.protocol === 'http:' &&
+      parsed.hostname === '127.0.0.1' &&
+      parsed.pathname === '/mcp' &&
+      Boolean(parsed.port) &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash
+    )
   } catch {
     return false
   }
@@ -41,6 +56,7 @@ export function createHttpMcpForwarder({
     const combinedSignal = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
     const response = await fetchImpl(url, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         [HEADER_NAME]: nonce,
@@ -48,7 +64,10 @@ export function createHttpMcpForwarder({
       body: JSON.stringify(message),
       signal: combinedSignal,
     })
-    if (response.status === 202) return null
+    if (response.status === 202) {
+      await response.body?.cancel?.().catch(() => {})
+      return null
+    }
     const text = await response.text()
     if (!response.ok) {
       try {
@@ -57,7 +76,8 @@ export function createHttpMcpForwarder({
       } catch {}
       throw new Error(`EG-Desk card MCP server returned HTTP ${response.status}`)
     }
-    return text ? JSON.parse(text) : null
+    const trimmed = text.trim()
+    return trimmed ? JSON.parse(trimmed) : null
   }
 }
 
@@ -83,13 +103,16 @@ export function attachStdioMcpBridge({
   let chain = Promise.resolve()
   let chunks = []
   let lineBytes = 0
+  let pendingCr = false
   let discardingOversize = false
+  let wroteToOutput = false
   let closed = false
 
   const writeLine = obj => {
     if (closed || obj === null || obj === undefined) return
     if (!output.writableEnded && !output.destroyed) {
       try {
+        wroteToOutput = true
         output.write(`${JSON.stringify(obj)}\n`)
       } catch {
         // Broken pipe handled via output error listener.
@@ -99,16 +122,17 @@ export function attachStdioMcpBridge({
 
   const enqueueOversizeError = () => {
     chain = chain.then(() => {
+      if (closed || abortController.signal.aborted) return
       writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
     })
   }
 
-  const enqueueLine = rawLine => {
+  const enqueueLine = (rawLine, rawByteLength = Buffer.byteLength(rawLine, 'utf8')) => {
     const line = rawLine.trim()
     if (!line) return
     chain = chain.then(async () => {
       if (closed || abortController.signal.aborted) return
-      if (Buffer.byteLength(line, 'utf8') > byteCap) {
+      if (rawByteLength > byteCap) {
         writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
         return
       }
@@ -141,7 +165,7 @@ export function attachStdioMcpBridge({
     const trimmedCr = combined.length > 0 && combined[combined.length - 1] === 0x0d
       ? combined.subarray(0, combined.length - 1)
       : combined
-    enqueueLine(trimmedCr.toString('utf8'))
+    enqueueLine(trimmedCr.toString('utf8'), trimmedCr.length)
   }
 
   const appendSegment = (segment, terminated) => {
@@ -149,12 +173,36 @@ export function attachStdioMcpBridge({
       if (terminated) discardingOversize = false
       return
     }
-    const effective = terminated && segment.length > 0 && segment[segment.length - 1] === 0x0d
-      ? segment.subarray(0, segment.length - 1)
-      : segment
+    if (pendingCr) {
+      pendingCr = false
+      if (segment.length > 0) {
+        if (lineBytes + 1 > byteCap) {
+          chunks = []
+          lineBytes = 0
+          discardingOversize = !terminated
+          enqueueOversizeError()
+          return
+        }
+        chunks.push(CR_BYTE)
+        lineBytes += 1
+      } else if (!terminated) {
+        pendingCr = true
+        return
+      }
+    }
+    let effective = segment
+    if (terminated) {
+      if (effective.length > 0 && effective[effective.length - 1] === 0x0d) {
+        effective = effective.subarray(0, effective.length - 1)
+      }
+    } else if (effective.length > 0 && effective[effective.length - 1] === 0x0d) {
+      effective = effective.subarray(0, effective.length - 1)
+      pendingCr = true
+    }
     if (lineBytes + effective.length > byteCap) {
       chunks = []
       lineBytes = 0
+      pendingCr = false
       discardingOversize = !terminated
       enqueueOversizeError()
       return
@@ -183,6 +231,7 @@ export function attachStdioMcpBridge({
 
   const onEnd = () => {
     if (closed) return
+    pendingCr = false
     if (!discardingOversize && lineBytes > 0) flushBufferedLine()
     chunks = []
     lineBytes = 0
@@ -192,14 +241,21 @@ export function attachStdioMcpBridge({
     }
   }
 
+  const releaseInputHandle = () => {
+    try { input.pause?.() } catch {}
+    try { input.unref?.() } catch {}
+  }
+
   const onInputError = () => {
     if (!abortController.signal.aborted) abortController.abort(new Error('stdin error'))
     close()
+    releaseInputHandle()
   }
 
   const handleOutputError = error => {
     if (!abortController.signal.aborted) abortController.abort(error || new Error('stdout error'))
     close()
+    releaseInputHandle()
     if (typeof onOutputError === 'function') {
       try { onOutputError(error) } catch {}
     }
@@ -210,12 +266,22 @@ export function attachStdioMcpBridge({
     closed = true
     chunks = []
     lineBytes = 0
+    pendingCr = false
     discardingOversize = false
     if (!abortController.signal.aborted) abortController.abort(new Error('bridge closed'))
     input.off?.('data', onData)
     input.off?.('end', onEnd)
     input.off?.('error', onInputError)
     output.off?.('error', handleOutputError)
+    if (wroteToOutput && typeof output.on === 'function' && (!output.listenerCount || output.listenerCount('error') === 0)) {
+      const absorbLatePipeError = error => {
+        if (isBrokenPipeError(error)) return
+        output.off?.('error', absorbLatePipeError)
+        if (!output.listenerCount || output.listenerCount('error') === 0) throw error
+      }
+      output.on('error', absorbLatePipeError)
+      output.once?.('close', () => output.off?.('error', absorbLatePipeError))
+    }
   }
 
   input.on('data', onData)

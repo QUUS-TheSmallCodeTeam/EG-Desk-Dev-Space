@@ -478,12 +478,12 @@ export function preflight(options, scripts, { env = process.env, exists = isExec
     const seeded = scripts.flatMap(({ script }) => script.conversations.filter(memoryNeedsDecisions).map(c => `${script.set}/${c.id}`)) // memory hook
     if (seeded.length) problems.push(`seeded memory pages are picked and read by the Decision model, so they need --decisions: ${seeded.join(', ')}`)
     const flagged = scripts.flatMap(({ script }) => script.conversations.filter(c => c.draftCheck || Object.keys(c.flags ?? {}).some(k => DECISION_DEPENDENT_FLAGS.includes(k))).map(c => `${script.set}/${c.id} (${[...(c.draftCheck ? ['draftCheck'] : []), ...Object.keys(c.flags ?? {}).filter(k => DECISION_DEPENDENT_FLAGS.includes(k))].join(', ')})`))
-    const agentRooms = claude ? [] : scripts.flatMap(({ script }) => script.conversations.filter(c => c.agentProfile).map(c => `${script.set}/${c.id}`))
-    if (agentRooms.length && !options.persisted) problems.push(`an agentProfile conversation is a direct room, which is not one-time: it needs --persisted-with-cleanup: ${agentRooms.join(', ')}`)
-    const engineGone = claude ? [] : scripts.flatMap(({ script }) => script.conversations.filter(c => c.turns.some(t => t.expect?.deleted?.engineGone)).map(c => `${script.set}/${c.id}`)) // c28
-    if (engineGone.length && !options.persisted) problems.push(`deleted.engineGone proves that the engine's saved thread is gone (thread/resume fails): the thread must be saved, so it needs --persisted-with-cleanup: ${engineGone.join(', ')}`)
     if (flagged.length) problems.push(`these flags act only through the Decision model, so they need --decisions: ${flagged.join('; ')}`)
   }
+  const agentRooms = claude ? [] : scripts.flatMap(({ script }) => script.conversations.filter(c => c.agentProfile).map(c => `${script.set}/${c.id}`))
+  if (agentRooms.length && !options.persisted) problems.push(`an agentProfile conversation is a direct room, which is not one-time: it needs --persisted-with-cleanup: ${agentRooms.join(', ')}`)
+  const engineGone = claude ? [] : scripts.flatMap(({ script }) => script.conversations.filter(c => c.turns.some(t => t.expect?.deleted?.engineGone)).map(c => `${script.set}/${c.id}`)) // c28
+  if (engineGone.length && !options.persisted) problems.push(`deleted.engineGone proves that the engine's saved thread is gone (thread/resume fails): the thread must be saved, so it needs --persisted-with-cleanup: ${engineGone.join(', ')}`)
   const restarting = claude ? [] : scripts.flatMap(({ script }) => script.conversations.filter(c => c.turns.some(t => t.action === 'restart')).map(c => `${script.set}/${c.id}`)) // c29
   if (restarting.length && !options.persisted) problems.push(`a restart turn needs a saved engine thread to come back to, so it needs --persisted-with-cleanup: ${restarting.join(', ')}`)
   return problems
@@ -538,14 +538,27 @@ const readScratchFile = (scratch, relative) => {
 
 /** killGroup(child) → resolves when the child's process group is gone: SIGTERM, then SIGKILL after the grace. */
 export function createGroupKiller({ kill = process.kill.bind(process), grace = KILL_GRACE_MS } = {}) {
+  const effectiveGrace = Number.isFinite(grace) && grace >= 0 ? grace : KILL_GRACE_MS
+  const waitClosedOrGrace = closed => new Promise(resolve => {
+    let settled = false
+    const timer = setTimeout(() => { if (!settled) { settled = true; resolve('late') } }, effectiveGrace)
+    timer?.unref?.()
+    closed.then(() => { if (!settled) { settled = true; clearTimeout(timer); resolve('closed') } })
+  })
   return async child => {
     if (!child || child.exitCode != null || child.signalCode != null) return { signal: null }
     const closed = new Promise(resolve => child.once('close', resolve))
-    const send = signal => { try { kill(-child.pid, signal) } catch { try { child.kill(signal) } catch {} } }
+    const send = signal => {
+      if (Number.isInteger(child.pid) && child.pid > 0) {
+        try { kill(-child.pid, signal); return } catch {}
+      }
+      try { child.kill(signal) } catch {}
+    }
     send('SIGTERM')
-    const first = await Promise.race([closed.then(() => 'closed'), sleep(grace).then(() => 'late')])
+    const first = await waitClosedOrGrace(closed)
     if (first === 'closed') return { signal: 'SIGTERM' }
-    send('SIGKILL'); await Promise.race([closed, sleep(grace)])
+    send('SIGKILL')
+    await waitClosedOrGrace(closed)
     return { signal: 'SIGKILL' }
   }
 }
@@ -611,6 +624,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
   let closed = false, stderrTail = ''
   child.on('close', () => { closed = true; try { rpc.close(Object.assign(new Error('the Codex app-server exited'), { code: 'engine_exited' })) } catch {} })
   child.on('error', error => { rec.aborted ??= `spawn_failed:${error?.code ?? 'error'}` })
+  child.stdin?.on?.('error', () => {})
   child.stderr?.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-1500) })
   let chat = null, store = null, wiring = null, threadClient = null
   const refreshUsage = () => { try { const row = claudeRef.adapter?.usage?.(); if (row) usageHolder.row = row } catch { /* the guard then knows less */ } }
@@ -633,7 +647,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
       // last report of the turn go to the turn record (usedPercent per window, window minutes, reset time, the reached word), so a batch's use is read from the records, never guessed
       if (message.method === 'account/rateLimits/updated') { try { limitsNow = applyRateLimitsUpdate(limitsNow, message); turnNow.rateLimits = closedRateLimits(limitsNow); turnNow.rateLimitReports = (turnNow.rateLimitReports ?? 0) + 1 } catch { /* a reading never affects the turn */ } }
       // c31 (the two 180 s turns of check-24un/22mw: items {userMessage:1}, no completion): every engine message by method, content-free, so a silent turn names itself
-      { const m = String(message.method ?? '?').slice(0, 60); if (Object.keys(turnNow.engineMessages).length < 40 || m in turnNow.engineMessages) turnNow.engineMessages[m] = (turnNow.engineMessages[m] ?? 0) + 1 }
+      { const m = String(message.method ?? '?').slice(0, 60); if (Object.keys(turnNow.engineMessages).length < 40 || Object.hasOwn(turnNow.engineMessages, m)) turnNow.engineMessages[m] = (Object.hasOwn(turnNow.engineMessages, m) ? turnNow.engineMessages[m] : 0) + 1 }
       if (message.method === 'item/started' || message.method === 'item/completed') {
         const type = p.item?.type
         try { // c31: when each engine item began and ended (a model round ends with its item)
@@ -645,7 +659,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
           }
         } catch { /* recording only */ }
         if (message.method === 'item/completed') {
-          turnNow.items[type] = (turnNow.items[type] ?? 0) + 1
+          if (typeof type === 'string') turnNow.items[type] = (Object.hasOwn(turnNow.items, type) ? turnNow.items[type] : 0) + 1
           if (type === 'commandExecution') turnNow.native.commandExecution++
           if (type === 'fileChange') turnNow.native.fileChange++
           if (type === 'contextCompaction') turnNow.compacted = true
@@ -657,7 +671,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
       else if (message.method === 'turn/completed') { completions.push({ threadId: p.threadId, turnId: p.turn?.id, status: p.turn?.status, error: p.turn?.error?.message ? clip(p.turn.error.message, 300) : null, at: performance.now() }) }
   }
   const onEngineRequest = message => {
-      { const m = `request:${String(message.method ?? '?').slice(0, 60)}`; if (Object.keys(turnNow.engineMessages).length < 40 || m in turnNow.engineMessages) turnNow.engineMessages[m] = (turnNow.engineMessages[m] ?? 0) + 1; turnNow.pendingRequests.set(message.id, String(message.method ?? '?').slice(0, 60)) }
+      { const m = `request:${String(message.method ?? '?').slice(0, 60)}`; if (Object.keys(turnNow.engineMessages).length < 40 || Object.hasOwn(turnNow.engineMessages, m)) turnNow.engineMessages[m] = (Object.hasOwn(turnNow.engineMessages, m) ? turnNow.engineMessages[m] : 0) + 1; turnNow.pendingRequests.set(message.id, String(message.method ?? '?').slice(0, 60)) }
       if (message.method === 'item/tool/call') { turnNow.toolCalls.set(message.id, { tool: message.params?.tool, arguments: clip(message.params?.arguments, 1500), result: null }); try { if (turnNow.t0 !== null && turnNow.timing.tools.length < 100) turnNow.timing.tools.push({ id: message.id, tool: String(message.params?.tool ?? '').slice(0, 60), startMs: offsetNow(), endMs: null }) } catch { /* recording only */ } }
       else if (/requestApproval$|^applyPatchApproval$|^execCommandApproval$/.test(message.method)) turnNow.native.approvals++
   }
@@ -1101,7 +1115,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
     }
     if (claudeMode) { refreshUsage(); try { rec.claude = { sessions: claudeSessions.slice(), billing: claudeRef.adapter?.usage?.()?.billing ?? null, usage: deps.claudeGuard?.log?.().slice(-20) ?? [], sessionFiles: 'left by the CLI (listed above); the check deletes nothing' } } catch { /* advisory */ } }
     try { rec.stallWatchdog = stallRecord({ armed: stallConfigFromEnv(FLAG)?.firstEventMs ?? null, source: conversation.flags?.[ENGINE_STALL_FLAG] !== undefined ? 'script' : 'option', log: chat?.engineStallLog ?? [] }) } catch { /* the record is advisory */ } // c36
-    turnHooks.dispose() // registered hooks: timers and the like
+    try { turnHooks.dispose() } catch {} // registered hooks: timers and the like
     await stop()
     try { store?.close() } catch {}
     try { profileStore?.close() } catch {}
@@ -1138,6 +1152,7 @@ export async function cleanupLeftovers(options, deps = {}) {
   const rpc = new AppServerRpc({ send: payload => child.stdin.write(`${payload}\n`), experimentalApi: true, timeoutMs: 60_000, onNotification: () => {}, onRequest: () => {} })
   child.on('close', () => { try { rpc.close(Object.assign(new Error('the Codex app-server exited'), { code: 'engine_exited' })) } catch {} })
   child.on('error', () => {})
+  child.stdin?.on?.('error', () => {})
   child.stdout?.on('data', chunk => { buffer += typeof chunk === 'string' ? chunk : cleanupDecoder.write(chunk); let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (!line.trim()) continue; try { const m = JSON.parse(line); if (m.id === 1 && m.result?.codexHome) initializeResult = m.result } catch {} rpc.receive(line) } })
   try {
     await rpc.initialize()

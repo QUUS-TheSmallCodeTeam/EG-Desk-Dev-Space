@@ -157,6 +157,10 @@ export function createAnnotationZone(deps) {
   }
 
   function annotationRemoveViews(entry) {
+    if (entry.emphasisTimer != null && typeof clearTimeout === 'function') {
+      clearTimeout(entry.emphasisTimer);
+      entry.emphasisTimer = null;
+    }
     entry.layer?.remove();
     entry.bar?.remove();
     entry.layer = null;
@@ -316,9 +320,10 @@ export function createAnnotationZone(deps) {
     bar.appendChild(actions);
     if (proposed && entry.expanded) {
       const list = el('ul', { class: 'egd-annotation-items', data: { testid: 'annotation-items' } });
+      const typeNames = { box: '상자', ellipse: '타원', highlight: '강조', line: '선', arrow: '화살표', label: '글자' };
       for (const item of entry.set.items) {
         if (item.status === 'dismissed') continue;
-        const name = item.label || { box: '상자', ellipse: '타원', highlight: '강조', line: '선', arrow: '화살표', label: '글자' }[item.type] || '표식';
+        const name = item.label || (typeof item.type === 'string' && Object.hasOwn(typeNames, item.type) ? typeNames[item.type] : null) || '표식';
         const row = el('li', { class: 'egd-annotation-item', data: { annotationItemId: item.id, status: item.status } },
           el('span', { class: 'egd-annotation-item-name' }, name));
         if (item.status === 'proposed') {
@@ -573,13 +578,23 @@ export function createAnnotationZone(deps) {
       revealOpenCanvasCard(target.card, { opener: options.opener || null, kind: 'annotation' });
     }
     emphasizeAnnotationSet(setId, true);
-    if (typeof setTimeout === 'function') setTimeout(() => emphasizeAnnotationSet(setId, false), 1600);
+    if (typeof setTimeout === 'function') {
+      if (entry.emphasisTimer != null && typeof clearTimeout === 'function') clearTimeout(entry.emphasisTimer);
+      entry.emphasisTimer = setTimeout(() => {
+        entry.emphasisTimer = null;
+        emphasizeAnnotationSet(setId, false);
+      }, 1600);
+    }
     return true;
   }
 
   function emphasizeAnnotationSet(setId, on) {
     const entry = annotationEntries.get(setId);
     if (!entry) return false;
+    if (!on && entry.emphasisTimer != null && typeof clearTimeout === 'function') {
+      clearTimeout(entry.emphasisTimer);
+      entry.emphasisTimer = null;
+    }
     entry.emphasis = !!on;
     if (entry.layer) {
       if (on) entry.layer.dataset.emphasis = 'true';
