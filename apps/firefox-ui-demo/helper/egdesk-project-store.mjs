@@ -193,7 +193,8 @@ export async function openEGDeskProjectStore(options = {}) {
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const candidate = `${databasePath}${suffix}`
     const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
-    if (existing && (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1)) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
+    const badLinks = existing && (suffix === '' ? existing.nlink !== 1 : existing.nlink > 1)
+    if (existing && (!existing.isFile() || existing.isSymbolicLink() || badLinks)) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
   }
   const created = await fs.open(databasePath, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   await created.close()
