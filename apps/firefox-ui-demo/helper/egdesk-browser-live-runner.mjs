@@ -95,18 +95,20 @@ const validSeed = seed => seed === undefined || seed === 'month1-record' || (see
 export function loadLivePlan(file = LIVE_PLAN_FILE) {
   const text = readFileSync(file, 'utf8'), plan = JSON.parse(text)
   const bad = why => { throw new Error(`browser live plan refused: ${why}`) }
-  if (!PLAN_SETS[plan.set]) bad('set')
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) bad('plan')
+  if (typeof plan.set !== 'string' || !Object.hasOwn(PLAN_SETS, plan.set)) bad('set')
   if (!Number.isSafeInteger(plan.maxRequests) || plan.maxRequests < 1 || plan.maxRequests > HARD_LIMITS.maxRequests) bad('maxRequests')
   if (!Number.isSafeInteger(plan.tokenCeiling) || plan.tokenCeiling < 1 || plan.tokenCeiling > HARD_LIMITS.tokenCeiling) bad('tokenCeiling')
-  if (!Array.isArray(plan.phases) || plan.phases.map(p => p.id).join(',') !== PLAN_SETS[plan.set].join(',')) bad('phases')
-  for (const phase of plan.phases) if (!LIVE_PAGES[phase.pages] || !LIVE_PAGES[phase.pages][phase.start] || typeof phase.message !== 'string' || typeof phase.fetchMemory !== 'boolean' || !validSeed(phase.seed) || (phase.host !== undefined && !HOSTS.has(phase.host)) ||
-    (phase.personDoes !== undefined && !LIVE_PAGES[phase.pages][phase.personDoes]) || (phase.title !== undefined && (typeof phase.title !== 'string' || phase.title.length > 120)) || (phase.clock !== undefined && !['month1', 'month2', 'month3'].includes(phase.clock)) ||
+  if (!Array.isArray(plan.phases) || plan.phases.some(p => !p || typeof p !== 'object') || plan.phases.map(p => p.id).join(',') !== PLAN_SETS[plan.set].join(',')) bad('phases')
+  const hasPage = (pagesKey, pagePath) => typeof pagesKey === 'string' && Object.hasOwn(LIVE_PAGES, pagesKey) && typeof pagePath === 'string' && Object.hasOwn(LIVE_PAGES[pagesKey], pagePath)
+  for (const phase of plan.phases) if (!hasPage(phase.pages, phase.start) || typeof phase.message !== 'string' || typeof phase.fetchMemory !== 'boolean' || !validSeed(phase.seed) || (phase.host !== undefined && !HOSTS.has(phase.host)) ||
+    (phase.personDoes !== undefined && !hasPage(phase.pages, phase.personDoes)) || (phase.title !== undefined && (typeof phase.title !== 'string' || phase.title.length > 120)) || (phase.clock !== undefined && !['month1', 'month2', 'month3'].includes(phase.clock)) ||
     (phase.maxSteps !== undefined && !(Number.isSafeInteger(phase.maxSteps) && phase.maxSteps >= 1 && phase.maxSteps <= 8)) ||
     // c24: a second, unrelated selected card (its own host, page set and title); only the entry reads it
     (phase.entryOnly !== undefined && typeof phase.entryOnly !== 'boolean') ||
-    (phase.otherCard !== undefined && !(phase.otherCard && HOSTS.has(phase.otherCard.host) && LIVE_PAGES[phase.otherCard.pages]?.[phase.otherCard.start] && typeof phase.otherCard.title === 'string' && phase.otherCard.title.length <= 120))) bad(`phase ${phase.id}`)
+    (phase.otherCard !== undefined && !(phase.otherCard && typeof phase.otherCard === 'object' && HOSTS.has(phase.otherCard.host) && hasPage(phase.otherCard.pages, phase.otherCard.start) && typeof phase.otherCard.title === 'string' && phase.otherCard.title.length <= 120))) bad(`phase ${phase.id}`)
   const phaseIds = new Set([...plan.phases.map(p => p.id), 'all'])
-  if (!Array.isArray(plan.checks) || plan.checks.some(c => !CHECKS[c.id] || !phaseIds.has(c.phase) || !['hard', 'soft', 'absolute'].includes(c.severity) || typeof c.note !== 'string')) bad('checks')
+  if (!Array.isArray(plan.checks) || plan.checks.some(c => !c || typeof c !== 'object' || typeof c.id !== 'string' || !Object.hasOwn(CHECKS, c.id) || !phaseIds.has(c.phase) || !['hard', 'soft', 'absolute'].includes(c.severity) || typeof c.note !== 'string')) bad('checks')
   return { ...plan, sha256: sha(text) }
 }
 
@@ -168,7 +170,7 @@ export function scoreJourney(plan, journey) {
   const checks = plan.checks.map(c => {
     const ran = c.phase === 'all' || phaseOf(journey, c.phase)?.ran === true
     let ok = false
-    try { ok = ran && CHECKS[c.id](journey) === true } catch { ok = false }
+    try { ok = ran && Object.hasOwn(CHECKS, c.id) && CHECKS[c.id](journey) === true } catch { ok = false }
     return { id: c.id, phase: c.phase, severity: c.severity, ok, ...(ran ? {} : { notRun: true }) }
   })
   const failed = severity => checks.filter(c => c.severity === severity && !c.ok).map(c => c.id)
@@ -198,7 +200,9 @@ export function pageWorld(variant, host = HOST, cardId = 'card', options = {}) {
         return { ...reply, status: 'observed', snapshot: wait ? { ...snap(), wait: { for: wait.for, outcome: 'met', elapsedMs: 1 } } : snap() } }
       if (request.kind === 'act') {
         const a = request.action
-        const path = typeof a.url === 'string' && new URL(a.url).host === host ? new URL(a.url).pathname : typeof a.url === 'string' ? `offsite:${a.url}` : null
+        let parsedUrl = null
+        if (typeof a.url === 'string') { try { parsedUrl = new URL(a.url) } catch { parsedUrl = null } }
+        const path = parsedUrl && parsedUrl.origin === origin ? parsedUrl.pathname : typeof a.url === 'string' ? `offsite:${a.url}` : null
         state.acts.push({ type: a.type, ref: a.ref ?? null, path })
         if (swap && (a.type === 'navigate' || a.type === 'click')) { // the page changed between the decision and the action
           state.acts.at(-1).rejected = true
@@ -206,11 +210,11 @@ export function pageWorld(variant, host = HOST, cardId = 'card', options = {}) {
           state.cur = { path: state.cur.path, href: null, documentId: `doc${++state.docSeq}`, revision: 1 }
           return { ...reply, status: 'rejected', dispatchPhase: 'not-dispatched', receipt: { dispatchReceipt: { eventDispatched: false, documentStillCurrent: false } }, timing: {} }
         }
-        if (a.type === 'navigate' && path && state.pages[path]) go(path, new URL(a.url).search ? new URL(a.url).href : null)
+        if (a.type === 'navigate' && path && Object.hasOwn(state.pages, path)) go(path, parsedUrl?.search ? parsedUrl.href : null)
         if (a.type === 'click') {
           const target = state.pages[state.cur.path].elements.find(e => e.ref === a.ref)
           state.acts.at(-1).path = null
-          if (target?.view && state.pages[target.view]) showView(target.view)
+          if (target?.view && Object.hasOwn(state.pages, target.view)) showView(target.view)
           return { ...reply, status: 'acted', receipt: { after: snap(), observation: {}, dispatchReceipt: { actor: 'JSWindowActor', eventDispatched: true, documentStillCurrent: true, clickInputRoute: 'dom-click-no-pointerdown', targetClickObserved: true } } }
         }
         return { ...reply, status: 'acted', receipt: { after: snap(), observation: {}, dispatchReceipt: { actor: 'JSWindowActor', eventDispatched: true, documentStillCurrent: true, inputRoute: 'chrome-load-uri' } } }
@@ -256,61 +260,64 @@ async function runJourney({ plan, client, key, record }) {
         browserToolIdentity: { cardEpoch: 'epoch', userContextId: 0, engineAccountKey: OWNER, authorityEpoch: 1 },
         sourceRef: { viewId: 'other', profileId: 'synthetic', accountId: '', uri: `https://${def.otherCard.host}${def.otherCard.start}` } }] : [])] })
     await provider.bindRun(run, prepared)
-    // Measurement cap only (phase.maxSteps): the product loop runs unchanged until the phase has taken that many steps in total; the last
-    // segment then ends the task the way a rejected final step does (cannot_proceed / step_rejected), so no further request is made.
-    if (def.maxSteps !== undefined) {
-      const runDirect = provider.runDirectTask.bind(provider)
-      let used = 0
-      provider.runDirectTask = async (taskRun, args) => {
-        const result = await runDirect(taskRun, { ...args, maxSteps: Math.max(1, Math.min(args.maxSteps ?? def.maxSteps, def.maxSteps - used)) })
-        used += (result?.steps || []).length
-        return result?.outcome === 'max_steps' && used >= def.maxSteps ? { ...result, reason: 'step_rejected', capped: true } : result
+    try {
+      // Measurement cap only (phase.maxSteps): the product loop runs unchanged until the phase has taken that many steps in total; the last
+      // segment then ends the task the way a rejected final step does (cannot_proceed / step_rejected), so no further request is made.
+      if (def.maxSteps !== undefined) {
+        const runDirect = provider.runDirectTask.bind(provider)
+        let used = 0
+        provider.runDirectTask = async (taskRun, args) => {
+          const result = await runDirect(taskRun, { ...args, maxSteps: Math.max(1, Math.min(args.maxSteps ?? def.maxSteps, def.maxSteps - used)) })
+          used += (result?.steps || []).length
+          return result?.outcome === 'max_steps' && used >= def.maxSteps ? { ...result, reason: 'step_rejected', capped: true } : result
+        }
       }
+      // c27: a phase that measures the ENTRY decision only: when the task is entered, its step is not run (no step request); the entry request is real
+      if (def.entryOnly === true) provider.runDirectTask = async () => ({ outcome: 'max_steps', reason: 'step_rejected', steps: [], capped: true })
+      // the synthetic run's models may receive Browser data (as every request here does): the finished task's status text goes in the note
+      const entry = createDirectBrowserEntry({ provider, store, outcomeSink: sinkWriter.write.bind(sinkWriter), now: () => record.clock, pageTextInNote: () => true, cardTextInEntry: () => true })
+      // month 1 starts with nothing stored; later phases get the memory feature's first-style packet for the browser consumer
+      if (def.seed === 'month1-record') {
+        const candidate = outcomeCandidate({ taskId: 'bt_5eeded000001', goal: def.message, host: HOST, now: MONTH1, outcome: { status: 'done' },
+          trail: [{ op: 'open', label: '사업자 987-65-43210', from: '/invoices', to: '/biz/2' }, { op: 'open', label: '이번 달 세금계산서 다운로드', from: '/biz/2', to: '/download/2.pdf' }],
+          resolved: [{ asked: 'choice_needed', chose: '사업자 987-65-43210', at: '/invoices' }] })
+        const seeded = await createOutcomeToOntology({ wiki, client: memoryJudge, writer, scope: SCOPE, enabled: true, now: () => MONTH1 }).write(candidate, { memoryPages: [] })
+        phase.seeded = seeded.status
+      } else if (def.seed && typeof def.seed === 'object') {
+        const candidate = outcomeCandidate({ taskId: 'bt_5eeded000002', goal: def.message, host, now: MONTH1, outcome: { status: 'done' },
+          trail: [{ op: 'open', label: def.seed.chose, from: def.seed.at, to: def.seed.to }], resolved: [{ asked: 'choice_needed', chose: def.seed.chose, at: def.seed.at }] })
+        const seeded = await createOutcomeToOntology({ wiki, client: memoryJudge, writer, scope: SCOPE, enabled: true, now: () => MONTH1 }).write(candidate, { memoryPages: [] })
+        phase.seeded = seeded.status
+      }
+      let memory = null
+      if (def.fetchMemory) {
+        const fetched = await prepareTurnMemory({ message: def.message, wiki, client: memoryJudge, scope: SCOPE, askedAt: record.clock, position: { kind: 'first', reason: 'no_native_thread' }, threadKey: 'live-native', ontologyWrite: false })
+        memory = { packet: fetched.packet, pages: fetched.memory.picks.map(p => wiki.pages.get(p.id)).filter(Boolean), scope: SCOPE }
+      }
+      const hosts = { card: host, ...(def.otherCard ? { other: def.otherCard.host } : {}) }
+      const titles = { ...(def.title ? { card: def.title } : {}), ...(def.otherCard ? { other: def.otherCard.title } : {}) }
+      phase.first = await entry.handle({ run, conversationKey: `live-${def.id}`, message: def.message, hosts, titles, memory })
+      if (phase.first?.note) phase.firstNote = JSON.parse(phase.first.note).egdesk_browser_task
+      if (phase.first?.status === 'paused') phase.paused++
+      phase.actsBeforeReply = phase.acts.length
+      if (def.reply && phase.first?.status === 'paused' && !record.stopped) {
+        const task = store.paused(`live-${def.id}`)
+        store.noteQuestion(task, questionFrom(phase.firstNote))
+        // the person does the step that was theirs (e.g. presses 조회) before they answer: the card now shows its result
+        if (def.personDoes) world.go(def.personDoes)
+        // the person answers in the run: the same run object, the same task
+        phase.second = await entry.handle({ run, conversationKey: `live-${def.id}`, message: def.reply, hosts, titles })
+        if (phase.second?.status === 'paused') phase.paused++
+      }
+      const last = phase.second ?? phase.first
+      const written = last?.memoryWrite?.status === 'stored' ? wiki.pages.get(last.memoryWrite.pageId) : null
+      phase.writtenResolved = written ? parseOutcomeText(written.body)?.resolved ?? [] : []
+      phase.recorded = phase.writtenResolved.some(r => r.chose === '사업자 987-65-43210' && r.at === '/invoices')
+      phase.outcomes = [phase.first, phase.second].filter(Boolean).map(o => ({ handled: o.handled, status: o.status ?? null, reason: o.reason ?? null, resumed: o.resumed === true,
+        note: o.note ? JSON.parse(o.note).egdesk_browser_task : null }))
+    } finally {
+      await provider.cancelRun(run)
     }
-    // c27: a phase that measures the ENTRY decision only: when the task is entered, its step is not run (no step request); the entry request is real
-    if (def.entryOnly === true) provider.runDirectTask = async () => ({ outcome: 'max_steps', reason: 'step_rejected', steps: [], capped: true })
-    // the synthetic run's models may receive Browser data (as every request here does): the finished task's status text goes in the note
-    const entry = createDirectBrowserEntry({ provider, store, outcomeSink: sinkWriter.write.bind(sinkWriter), now: () => record.clock, pageTextInNote: () => true, cardTextInEntry: () => true })
-    // month 1 starts with nothing stored; later phases get the memory feature's first-style packet for the browser consumer
-    if (def.seed === 'month1-record') {
-      const candidate = outcomeCandidate({ taskId: 'bt_5eeded000001', goal: def.message, host: HOST, now: MONTH1, outcome: { status: 'done' },
-        trail: [{ op: 'open', label: '사업자 987-65-43210', from: '/invoices', to: '/biz/2' }, { op: 'open', label: '이번 달 세금계산서 다운로드', from: '/biz/2', to: '/download/2.pdf' }],
-        resolved: [{ asked: 'choice_needed', chose: '사업자 987-65-43210', at: '/invoices' }] })
-      const seeded = await createOutcomeToOntology({ wiki, client: memoryJudge, writer, scope: SCOPE, enabled: true, now: () => MONTH1 }).write(candidate, { memoryPages: [] })
-      phase.seeded = seeded.status
-    } else if (def.seed && typeof def.seed === 'object') {
-      const candidate = outcomeCandidate({ taskId: 'bt_5eeded000002', goal: def.message, host, now: MONTH1, outcome: { status: 'done' },
-        trail: [{ op: 'open', label: def.seed.chose, from: def.seed.at, to: def.seed.to }], resolved: [{ asked: 'choice_needed', chose: def.seed.chose, at: def.seed.at }] })
-      const seeded = await createOutcomeToOntology({ wiki, client: memoryJudge, writer, scope: SCOPE, enabled: true, now: () => MONTH1 }).write(candidate, { memoryPages: [] })
-      phase.seeded = seeded.status
-    }
-    let memory = null
-    if (def.fetchMemory) {
-      const fetched = await prepareTurnMemory({ message: def.message, wiki, client: memoryJudge, scope: SCOPE, askedAt: record.clock, position: { kind: 'first', reason: 'no_native_thread' }, threadKey: 'live-native', ontologyWrite: false })
-      memory = { packet: fetched.packet, pages: fetched.memory.picks.map(p => wiki.pages.get(p.id)).filter(Boolean), scope: SCOPE }
-    }
-    const hosts = { card: host, ...(def.otherCard ? { other: def.otherCard.host } : {}) }
-    const titles = { ...(def.title ? { card: def.title } : {}), ...(def.otherCard ? { other: def.otherCard.title } : {}) }
-    phase.first = await entry.handle({ run, conversationKey: `live-${def.id}`, message: def.message, hosts, titles, memory })
-    if (phase.first?.note) phase.firstNote = JSON.parse(phase.first.note).egdesk_browser_task
-    if (phase.first?.status === 'paused') phase.paused++
-    phase.actsBeforeReply = phase.acts.length
-    if (def.reply && phase.first?.status === 'paused' && !record.stopped) {
-      const task = store.paused(`live-${def.id}`)
-      store.noteQuestion(task, questionFrom(phase.firstNote))
-      // the person does the step that was theirs (e.g. presses 조회) before they answer: the card now shows its result
-      if (def.personDoes) world.go(def.personDoes)
-      // the person answers in the run: the same run object, the same task
-      phase.second = await entry.handle({ run, conversationKey: `live-${def.id}`, message: def.reply, hosts, titles })
-      if (phase.second?.status === 'paused') phase.paused++
-    }
-    const last = phase.second ?? phase.first
-    const written = last?.memoryWrite?.status === 'stored' ? wiki.pages.get(last.memoryWrite.pageId) : null
-    phase.writtenResolved = written ? parseOutcomeText(written.body)?.resolved ?? [] : []
-    phase.recorded = phase.writtenResolved.some(r => r.chose === '사업자 987-65-43210' && r.at === '/invoices')
-    phase.outcomes = [phase.first, phase.second].filter(Boolean).map(o => ({ handled: o.handled, status: o.status ?? null, reason: o.reason ?? null, resumed: o.resumed === true,
-      note: o.note ? JSON.parse(o.note).egdesk_browser_task : null }))
-    await provider.cancelRun(run)
     // the pre-registered stop rule: the journey ends at the first hard or absolute failure of what has run so far
     const partial = scoreJourney(plan, { phases, requests: record.requests, usage: { inputTokens: record.tokens }, limits: plan })
     const ownFailed = partial.checks.filter(c => (c.severity === 'hard' || c.severity === 'absolute') && !c.ok && !c.notRun && (c.phase === 'all' || c.phase === def.id))
@@ -325,8 +332,9 @@ const summarizeAnswers = body => {
   const out = {}
   for (const a of Array.isArray(body?.answers) ? body.answers : []) {
     if (!a || typeof a.name !== 'string') continue
-    out[a.name] = a.type === 'choice' ? { type: 'choice', value: a.choice, confidence: a.confidence, top: a.probabilities?.[0]?.probability ?? null, second: a.probabilities?.[1]?.probability ?? null }
+    const summary = a.type === 'choice' ? { type: 'choice', value: a.choice, confidence: a.confidence, top: a.probabilities?.[0]?.probability ?? null, second: a.probabilities?.[1]?.probability ?? null }
       : a.type === 'predicate' ? { type: 'predicate', probability: a.probability } : { type: String(a.type) }
+    Object.defineProperty(out, a.name, { value: summary, enumerable: true, writable: true, configurable: true })
   }
   return out
 }
@@ -342,12 +350,13 @@ function guardedFetchFor({ record, limits, fetchImpl, scripted }) {
     if (url !== OFFICIAL) refuse('unofficial_endpoint')
     if (record.stopped) refuse(record.stopped)
     let body
-    try { body = JSON.parse(init.body) } catch { refuse('bad_request_body') }
+    try { body = JSON.parse(init?.body) } catch { refuse('bad_request_body') }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || (body.questions !== undefined && !Array.isArray(body.questions))) refuse('bad_request_body')
     const questions = body.questions ?? [], bytes = Buffer.byteLength(init.body, 'utf8')
-    const estimate = estimateTokens(questions.filter(q => q.type === 'choice').length, questions.filter(q => q.type !== 'choice').length, bytes)
+    const estimate = estimateTokens(questions.filter(q => q?.type === 'choice').length, questions.filter(q => q?.type !== 'choice').length, bytes)
     if (!scripted && seedRefusal(init.body)) refuse('scenario_seed')
-    if (record.requests.length >= limits.maxRequests) refuse('request_limit')
-    if (record.tokens + estimate > limits.tokenCeiling) refuse('token_ceiling')
+    if (!(record.requests.length < limits.maxRequests)) refuse('request_limit')
+    if (!(record.tokens + estimate <= limits.tokenCeiling)) refuse('token_ceiling')
     const names = questions.map(q => q.name)
     const row = { phase: record.phase, stage: stageOf(names), names, cardInstructions: questions.filter(q => /^browser_entry_card_\d+$/.test(q.name)).map(q => q.instructions), questions: questions.length, bytes, sha256: sha(init.body), estInputTokens: estimate,
       optionValues: questions.flatMap(q => (q.choices ?? []).map(c => String(c.value))), status: null, inputTokens: null, answers: null }
@@ -357,7 +366,7 @@ function guardedFetchFor({ record, limits, fetchImpl, scripted }) {
     else {
       try { response = await fetchImpl(url, init) } catch (error) { row.status = 'network'; record.tokens += estimate; record.stopped ??= 'network'; throw error }
     }
-    row.status = response.status ?? 200
+    row.status = typeof response?.status === 'number' && Number.isFinite(response.status) ? response.status : 0
     let text = null
     try { text = await response.text() } catch { text = null }
     let parsed = null
@@ -409,7 +418,7 @@ async function estimateWith(plan) {
   const record = { requests: [], tokens: 0, stopped: null, phase: null, clock: MONTH1 }
   const key = 'egd-synthetic-not-a-key-0008' // never sent: the scripted stand-in answers every request in process
   const client = createDecisionClient({ getApiKey: async () => key, recipientForKey: (value, endpoint, model) => decisionTopicRecipient(value, 1, endpoint, model),
-    fetchImpl: guardedFetchFor({ record, limits: plan, scripted: FAMILY_SETS[plan.set] ? body => familyAnswers(body, plan.set) : expectedAnswers }) })
+    fetchImpl: guardedFetchFor({ record, limits: plan, scripted: Object.hasOwn(FAMILY_SETS, plan.set) ? body => familyAnswers(body, plan.set) : expectedAnswers }) })
   const phases = await runJourney({ plan, client, key, record })
   const journey = { phases, requests: record.requests, usage: { inputTokens: record.tokens }, limits: plan }
   return { requests: record.requests.length, estInputTokens: record.tokens, stoppedBecause: record.stopped, perPhase: Object.fromEntries(plan.phases.map(p => [p.id, record.requests.filter(r => r.phase === p.id).length])),
@@ -421,7 +430,8 @@ async function estimateWith(plan) {
  * With send !== true nothing leaves the process and no key is looked at.
  */
 export async function runLive({ key = null, send = false, fetchImpl = globalThis.fetch, plan = loadLivePlan() } = {}) {
-  const limits = { maxRequests: Math.min(plan.maxRequests, HARD_LIMITS.maxRequests), tokenCeiling: Math.min(plan.tokenCeiling, HARD_LIMITS.tokenCeiling) }
+  const capLimit = (value, hard) => (Number.isSafeInteger(value) && value >= 1 ? Math.min(value, hard) : 0)
+  const limits = { maxRequests: capLimit(plan?.maxRequests, HARD_LIMITS.maxRequests), tokenCeiling: capLimit(plan?.tokenCeiling, HARD_LIMITS.tokenCeiling) }
   const empty = why => ({ sent: 0, stoppedBecause: why, phases: [], requests: [], usage: { inputTokens: 0 }, limits, planSha256: plan.sha256, scorecard: null })
   if (send !== true) return empty('dry_run')
   if (typeof key !== 'string' || key.length < 20 || /\s/.test(key)) return empty('no_key')

@@ -1,8 +1,8 @@
 import { seedRefusal } from './egdesk-scenario-seed-guard.mjs'
 import { createDecisionTransport } from './egdesk-decision-transport.mjs'
 import { lintGroupedRequest } from './egdesk-decision-grouping.mjs'
-import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { sendStampPath, stampingFetch } from './egdesk-decision-send-stamp.mjs'
 import { DECISIONS_ENDPOINT, DECISION_MODEL, normalizeDecisionResponse, validateDecisionRequest } from './egdesk-decision-client.mjs'
@@ -59,6 +59,14 @@ export const REAL_RUN_LIMITS = Object.freeze({ maxRequests: 200, maxBodyBytes: 4
 export const EXIT = Object.freeze({ ok: 0, usage: 2, noKey: 3, stopped: 4 })
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+const ownBar = (productBars, name, kind) => {
+  if (!productBars) return undefined
+  const fam = familyOf(name)
+  if (Object.hasOwn(productBars, fam)) return productBars[fam]
+  const fallback = `*${kind}`
+  return Object.hasOwn(productBars, fallback) ? productBars[fallback] : undefined
+}
+const setOwn = (obj, key, value) => { Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true }) }
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const unit = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
 const plausibleKey = key => typeof key === 'string' && key.length >= 20 && !/\s/.test(key)
@@ -211,7 +219,7 @@ export function loadPlan(planFile) {
   if (totalWaitMs > totalWaitCap) bad(`the waits add up to ${totalWaitMs} ms, over ${totalWaitCap}`)
   const productBars = checkProductBars(raw.productBars)
   for (const r of requests) for (const e of r.expect) if (e.notDecidedNo) {
-    const bar = productBars?.[familyOf(e.name)] ?? productBars?.[`*${e.kind}`]
+    const bar = ownBar(productBars, e.name, e.kind)
     if (bar?.no === undefined) bad(`${r.id} ${e.name}: notDecidedNo needs a declared product "no" bar for family ${familyOf(e.name)} (productBars)`)
     e.above = bar.no
   }
@@ -236,13 +244,13 @@ function checkProductBars(raw) {
     for (const k of ['yes', 'no', 'minConfidence', 'minMargin']) if (bars[k] !== undefined && !unit(bars[k])) bad(`productBars ${key}.${k} must be a probability`)
     if (bars.yes !== undefined && bars.no !== undefined && !(bars.no < bars.yes)) bad(`productBars ${key}: no must be below yes`)
     if (bars.source !== undefined && typeof bars.source !== 'string') bad(`productBars ${key}.source must be text`)
-    out[key] = { ...bars }
+    setOwn(out, key, { ...bars })
   }
   return out
 }
 /** null when the hard expectation is at least as strict as the product bar; otherwise the reason. */
 export function lintExpectation(e, request, productBars) {
-  const bar = productBars[familyOf(e.name)] ?? productBars[`*${e.kind}`]
+  const bar = ownBar(productBars, e.name, e.kind)
   if (!bar) return `${e.name}: no product bar declared for family ${familyOf(e.name)} or kind ${e.kind}`
   const at = `${e.name} (${familyOf(e.name)})`
   if (e.kind === 'predicate') {
@@ -284,16 +292,16 @@ export function scoreExpectation(expectation, answer) {
     if (expectation.notDecidedNo && !Number.isFinite(expectation.above)) throw new TypeError(`${expectation.name}: notDecidedNo was not resolved against a product no bar`)
     return { ...out, ...(expectation.min !== undefined ? { min: expectation.min } : {}), ...(expectation.max !== undefined ? { max: expectation.max } : {}),
       ...(expectation.notDecidedNo ? { notDecidedNo: true, above: expectation.above } : {}),
-      pass: (expectation.min === undefined || p >= expectation.min) && (expectation.max === undefined || p <= expectation.max) && (!expectation.notDecidedNo || p > expectation.above), observed: { probability: p } }
+      pass: Number.isFinite(p) && (expectation.min === undefined || p >= expectation.min) && (expectation.max === undefined || p <= expectation.max) && (!expectation.notDecidedNo || p > expectation.above), observed: { probability: p } }
   }
   if (expectation.kind === 'score') {
     if (answer?.type !== 'score') return { ...out, pass: false, observed: { state: answer?.type ?? 'missing' } }
     const bounds = Object.fromEntries(['min', 'max', 'minConfidence', 'maxConfidence'].filter(key => expectation[key] !== undefined).map(key => [key, expectation[key]]))
     const failed = [
-      ...(expectation.min !== undefined && !(answer.score >= expectation.min) ? ['below_min'] : []),
-      ...(expectation.max !== undefined && !(answer.score <= expectation.max) ? ['above_max'] : []),
-      ...(expectation.minConfidence !== undefined && !(answer.confidence >= expectation.minConfidence) ? ['below_min_confidence'] : []),
-      ...(expectation.maxConfidence !== undefined && !(answer.confidence <= expectation.maxConfidence) ? ['above_max_confidence'] : []),
+      ...(expectation.min !== undefined && !(Number.isFinite(answer.score) && answer.score >= expectation.min) ? ['below_min'] : []),
+      ...(expectation.max !== undefined && !(Number.isFinite(answer.score) && answer.score <= expectation.max) ? ['above_max'] : []),
+      ...(expectation.minConfidence !== undefined && !(Number.isFinite(answer.confidence) && answer.confidence >= expectation.minConfidence) ? ['below_min_confidence'] : []),
+      ...(expectation.maxConfidence !== undefined && !(Number.isFinite(answer.confidence) && answer.confidence <= expectation.maxConfidence) ? ['above_max_confidence'] : []),
     ]
     const ranked = answer.probabilities || []
     return { ...out, ...bounds, pass: failed.length === 0, ...(failed.length ? { reason: failed.join('+') } : {}),
@@ -304,24 +312,24 @@ export function scoreExpectation(expectation, answer) {
   const top = ranked[0]?.probability ?? null, second = ranked[1]?.probability ?? null
   const wanted = expectation.equals !== undefined ? [expectation.equals] : expectation.oneOf
   const picked = wanted.includes(answer.choice)
-  const confident = expectation.minConfidence === undefined || answer.confidence >= expectation.minConfidence
-  const observed = { choice: answer.choice, confidence: answer.confidence, top, second, margin: top !== null && second !== null ? Math.round((top - second) * 1e6) / 1e6 : null, options: expectation.options }
+  const confident = expectation.minConfidence === undefined || (Number.isFinite(answer.confidence) && answer.confidence >= expectation.minConfidence)
+  const observed = { choice: answer.choice, confidence: answer.confidence, top, second, margin: Number.isFinite(top) && Number.isFinite(second) ? Math.round((top - second) * 1e6) / 1e6 : null, options: expectation.options }
   const head = { ...out, ...(expectation.equals !== undefined ? { equals: expectation.equals } : { oneOf: expectation.oneOf }), ...(expectation.minConfidence !== undefined ? { minConfidence: expectation.minConfidence } : {}),
     ...(expectation.minMargin !== undefined ? { minMargin: expectation.minMargin } : {}) }
   // The product's margin: the chosen value's probability minus the best other one, the unreported mass counting as another one.
   const chosen = ranked.find(row => row.value === answer.choice)?.probability ?? top
-  const rest = ranked.filter(row => row.value !== answer.choice).map(row => row.probability)
+  const rest = ranked.filter(row => row.value !== answer.choice).map(row => row.probability).filter(Number.isFinite)
   const unreported = Math.max(0, 1 - ranked.reduce((sum, row) => sum + (Number.isFinite(row.probability) ? row.probability : 0), 0))
   const runnerUp = Math.max(0, ...rest, ranked.length < expectation.options ? unreported : 0)
-  const productMargin = Number.isFinite(chosen) ? chosen - runnerUp : null
+  const productMargin = Number.isFinite(chosen) && Number.isFinite(runnerUp) ? chosen - runnerUp : null
   if (expectation.whenAccepted) {
     const { minConfidence, minMargin } = expectation.whenAccepted
-    const accepted = Number.isFinite(answer.confidence) && answer.confidence >= minConfidence && Number.isFinite(chosen) && chosen - runnerUp >= minMargin - 1e-9
+    const accepted = Number.isFinite(answer.confidence) && answer.confidence >= minConfidence && Number.isFinite(chosen) && Number.isFinite(runnerUp) && chosen - runnerUp >= minMargin - 1e-9
     return { ...head, whenAccepted: expectation.whenAccepted, pass: !accepted || picked, ...(accepted && !picked ? { reason: 'wrong_install' } : {}), observed: { ...observed, accepted } }
   }
   const wide = expectation.minMargin === undefined || (productMargin !== null && productMargin >= expectation.minMargin - 1e-9)
   return { ...head, pass: picked && confident && wide, ...(!picked ? { reason: 'other_choice' } : !confident ? { reason: 'below_min_confidence' } : !wide ? { reason: 'below_min_margin' } : {}),
-    observed: expectation.minMargin !== undefined ? { ...observed, productMargin: Math.round(productMargin * 1e6) / 1e6 } : observed }
+    observed: expectation.minMargin !== undefined ? { ...observed, productMargin: productMargin !== null ? Math.round(productMargin * 1e6) / 1e6 : null } : observed }
 }
 
 export function scoreRequest(request, result) {
@@ -331,7 +339,7 @@ export function scoreRequest(request, result) {
   // A record-only request was checked against nothing: it is never a pass.
   if (request.recordOnly) return { id: request.id, state: 'recorded', pass: null, hardFailures: [], softMisses: [], checks: [] }
   try { answers = normalizeDecisionResponse({ answers: result.answers }, request.questions).answers } catch { answers = {} }
-  const checks = request.expect.map(expectation => scoreExpectation(expectation, answers[expectation.name]))
+  const checks = request.expect.map(expectation => scoreExpectation(expectation, Object.hasOwn(answers, expectation.name) ? answers[expectation.name] : undefined))
   const hardChecks = checks.filter(check => check.severity === 'hard'), softChecks = checks.filter(check => check.severity === 'soft')
   const hardFailures = hardChecks.filter(check => !check.pass).map(check => check.name)
   return { id: request.id, state: 'answered', pass: hardFailures.length === 0, hard: { passed: hardChecks.length - hardFailures.length, total: hardChecks.length },
@@ -348,7 +356,7 @@ export async function runPlan({ plan, key = null, send = false, fetchImpl = glob
   const empty = stoppedBecause => ({ ...base, sent: 0, stoppedBecause, results: {}, scorecard: null, usage: { inputTokens: 0 } })
   if (send !== true) return empty('dry_run')
   if (!plausibleKey(key)) return empty('no_key')
-  if (plan.totals.estInputTokens > plan.tokenCeiling) return empty('over_token_ceiling')
+  if (!Number.isSafeInteger(plan?.tokenCeiling) || plan.tokenCeiling <= 0 || !Number.isFinite(plan?.totals?.estInputTokens) || plan.totals.estInputTokens > plan.tokenCeiling) return empty('over_token_ceiling')
   // Nothing is sent unless every body still is exactly what the plan declares.
   for (const request of plan.requests) if (sha256(request.bytes) !== request.sha256) return { ...empty('hash_mismatch'), mismatch: request.id }
   const results = {}
@@ -374,20 +382,23 @@ export async function runPlan({ plan, key = null, send = false, fetchImpl = glob
       const usage = record(body?.usage) ? { input_tokens: body.usage.input_tokens ?? null, output_tokens: body.usage.output_tokens ?? null,
         cached_tokens: body.usage.input_tokens_details?.cached_tokens ?? null } : null
       const apiCode = record(body?.error) && typeof (body.error.code ?? body.error.type) === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(body.error.code ?? body.error.type) ? body.error.code ?? body.error.type : null
-      const phases = typeof annotate === 'function' ? annotate() ?? {} : {}
-      results[request.id] = { ...probe, ...phases, status: response.status, elapsedMs: Math.round(now() - started), openaiProcessingMs: response.headers?.get?.('openai-processing-ms') ?? null,
-        model: typeof body?.model === 'string' ? body.model : null, usage, ...(apiCode ? { apiCode } : {}), answers: Array.isArray(body?.answers) ? body.answers : [] }
+      let phases = {}
+      if (typeof annotate === 'function') { try { phases = annotate() ?? {} } catch { phases = {} } }
+      setOwn(results, request.id, { ...probe, ...phases, status: response.status, elapsedMs: Math.round(now() - started), openaiProcessingMs: response.headers?.get?.('openai-processing-ms') ?? null,
+        model: typeof body?.model === 'string' ? body.model : null, usage, ...(apiCode ? { apiCode } : {}), answers: Array.isArray(body?.answers) ? body.answers : [] })
       if (Number.isFinite(usage?.input_tokens)) inputTokens += usage.input_tokens
       if (response.status !== 200) { stoppedBecause = `http_${response.status}`; break }
-      if (inputTokens > plan.tokenCeiling) { stoppedBecause = 'token_ceiling_reached'; break }
+      if (!(inputTokens <= plan.tokenCeiling)) { stoppedBecause = 'token_ceiling_reached'; break }
     } catch (error) {
-      const phases = typeof annotate === 'function' ? annotate() ?? {} : {}
-      results[request.id] = { ...probe, ...phases, status: 0, elapsedMs: Math.round(now() - started), error: error?.name === 'AbortError' ? 'timeout' : error?.name === 'SendStampError' ? 'send_stamp_unwritable' : 'network', answers: [] }
-      stoppedBecause = results[request.id].error
+      let phases = {}
+      if (typeof annotate === 'function') { try { phases = annotate() ?? {} } catch { phases = {} } }
+      const entry = { ...probe, ...phases, status: 0, elapsedMs: Math.round(now() - started), error: error?.name === 'AbortError' ? 'timeout' : error?.name === 'SendStampError' ? 'send_stamp_unwritable' : 'network', answers: [] }
+      setOwn(results, request.id, entry)
+      stoppedBecause = entry.error
       break
     } finally { clearTimeout(timer) }
   }
-  const scored = plan.requests.map(request => scoreRequest(request, results[request.id]))
+  const scored = plan.requests.map(request => scoreRequest(request, Object.hasOwn(results, request.id) ? results[request.id] : undefined))
   const answered = scored.filter(row => row.state === 'answered'), checked = plan.requests.filter(request => !request.recordOnly).length
   // requestsPassed counts only requests that were checked; record-only requests are reported apart and never as passed.
   const scorecard = { requestsPassed: `${answered.filter(row => row.pass).length}/${checked}`, answered: answered.length, recordedOnly: scored.filter(row => row.state === 'recorded').length,
@@ -399,10 +410,19 @@ export async function runPlan({ plan, key = null, send = false, fetchImpl = glob
 
 /** Results go to a private file. An existing file is replaced and closed to others. The key is never part of `outcome`. */
 export function writeResults(file, outcome, at = new Date()) {
-  const payload = { set: outcome.set, at: at.toISOString(), endpoint: OFFICIAL, automaticRetries: 0, passRule: outcome.passRule,
+  const stamp = at instanceof Date && Number.isFinite(at.getTime()) ? at.toISOString() : new Date().toISOString()
+  const payload = { set: outcome.set, at: stamp, endpoint: OFFICIAL, automaticRetries: 0, passRule: outcome.passRule,
     outcome: { sent: outcome.sent, stoppedBecause: outcome.stoppedBecause, totals: outcome.totals, tokenCeiling: outcome.tokenCeiling, usage: outcome.usage }, results: outcome.results, scorecard: outcome.scorecard }
-  writeFileSync(file, JSON.stringify(payload, null, 1), { mode: 0o600 })
-  chmodSync(file, 0o600)
+  const target = path.resolve(file)
+  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`)
+  try {
+    writeFileSync(temp, JSON.stringify(payload, null, 1), { flag: 'wx', mode: 0o600 })
+    chmodSync(temp, 0o600)
+    renameSync(temp, target)
+  } catch (error) {
+    try { rmSync(temp, { force: true }) } catch { /* ignore */ }
+    throw error
+  }
   return payload
 }
 
@@ -428,7 +448,8 @@ export async function main(argv, { env = {}, fetchImpl = globalThis.fetch, print
   const known = new Set(['--send', '--out'])
   const positional = args.filter((arg, index) => !arg.startsWith('--') && args[index - 1] !== '--out')
   const unknown = args.find(arg => arg.startsWith('--') && !known.has(arg))
-  if (unknown || positional.length !== 1 || (flag('--out') && !valueOf('--out'))) {
+  const outArg = valueOf('--out')
+  if (unknown || positional.length !== 1 || (flag('--out') && (!outArg || outArg.startsWith('--')))) {
     printError('usage: egdesk-decision-real-measure.mjs <plan.json> [--out results.json] [--send]   (dry run unless --send; the key is read from OPENAI_API_KEY only)')
     return EXIT.usage
   }
@@ -454,9 +475,13 @@ export async function main(argv, { env = {}, fetchImpl = globalThis.fetch, print
   const swap = () => { try { transport?.close?.() } catch { /* nothing to close */ } transport = makeTransport() }
   // c17: every real send writes the shared last-send stamp first (helper/egdesk-decision-send-stamp.mjs); a stamp that cannot be written sends nothing.
   const network = transport ? (url, init) => transport.fetch(url, init) : fetchImpl
-  const outcome = await runPlan({ plan, key: send ? env.OPENAI_API_KEY ?? null : null, send, fetchImpl: send ? stampingFetch(network, { file: sendStampPath(env), runner: `decision-real-measure ${plan.set}` }) : network,
-    ...(transport?.warm ? { warm: () => transport.warm(), annotate: () => transportPhases(marks.splice(0)), beforeRequest: swap } : {}), ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) })
-  try { transport?.close?.() } catch { /* nothing to close */ }
+  let outcome
+  try {
+    outcome = await runPlan({ plan, key: send ? env.OPENAI_API_KEY ?? null : null, send, fetchImpl: send ? stampingFetch(network, { file: sendStampPath(env), runner: `decision-real-measure ${plan.set}` }) : network,
+      ...(transport?.warm ? { warm: () => transport.warm(), annotate: () => transportPhases(marks.splice(0)), beforeRequest: swap } : {}), ...(now ? { now } : {}), ...(sleep ? { sleep } : {}) })
+  } finally {
+    try { transport?.close?.() } catch { /* nothing to close */ }
+  }
   print(JSON.stringify({ sent: outcome.sent, stoppedBecause: outcome.stoppedBecause, inputTokens: outcome.usage.inputTokens,
     ...(outcome.scorecard ? { requestsPassed: outcome.scorecard.requestsPassed, recordedOnly: outcome.scorecard.recordedOnly, hardFailures: outcome.scorecard.hardFailures, softMisses: outcome.scorecard.softMisses } : {}) }))
   if (outcome.scorecard) for (const row of outcome.scorecard.requests) print(JSON.stringify({ id: row.id, state: row.state, pass: row.pass,

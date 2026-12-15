@@ -49,11 +49,15 @@ function componentFacts(c, currentAnswerId) {
  */
 export function enumerateBriefingFacts({ report = '', candidates = [], currentAnswerId = null } = {}) {
   const text = String(report ?? ''), lines = text.split('\n')
-  const usable = (Array.isArray(candidates) ? candidates : []).filter(c => c && typeof c.id === 'string' && KINDS.has(c.kind) && c.maySend === true && typeof c.label === 'string' && c.label.trim().length >= 3 && c.ref && typeof c.ref === 'object').slice(0, BRIEFING_LIMITS.maxCandidates)
-  const lower = text.toLowerCase()
-  const targets = usable.map((c, i) => ({ alias: 'T' + (i + 1), id: c.id, ref: c.ref, kind: c.kind, label: clean(c.label, BRIEFING_LIMITS.labelMax), ...(c.gist ? { gist: clean(c.gist, BRIEFING_LIMITS.gistMax) } : {}),
-    onBoard: c.onBoard === true, targetable: targetableRef(c.ref), referenced: lower.includes(c.label.trim().toLowerCase()), ...(finiteRect(c.rect) ? { rect: { x: c.rect.x, y: c.rect.y, width: c.rect.width, height: c.rect.height } } : {}),
-    ...componentFacts(c, currentAnswerId) }))
+  const usable = (Array.isArray(candidates) ? candidates : []).filter(c => c && typeof c.id === 'string' && KINDS.has(c.kind) && c.maySend === true && typeof c.label === 'string' && clean(c.label, BRIEFING_LIMITS.labelMax).length >= 3 && c.ref && typeof c.ref === 'object').slice(0, BRIEFING_LIMITS.maxCandidates)
+  const lower = text.normalize('NFC').toLowerCase()
+  const targets = usable.map((c, i) => {
+    const label = clean(c.label, BRIEFING_LIMITS.labelMax)
+    const gist = c.gist ? clean(c.gist, BRIEFING_LIMITS.gistMax) : ''
+    return { alias: 'T' + (i + 1), id: c.id, ref: c.ref, kind: c.kind, label, ...(gist ? { gist } : {}),
+      onBoard: c.onBoard === true, targetable: targetableRef(c.ref), referenced: lower.includes(c.label.normalize('NFC').trim().toLowerCase()), ...(finiteRect(c.rect) ? { rect: { x: c.rect.x, y: c.rect.y, width: c.rect.width, height: c.rect.height } } : {}),
+      ...componentFacts(c, currentAnswerId) }
+  })
   const n = v => Math.min(99999, v)
   const facts = { chars: n(text.length), lines: n(lines.filter(l => l.trim()).length), listItems: n(lines.filter(l => /^\s*(?:[-*+]|\d+[.)])\s+\S/.test(l)).length),
     headings: n(lines.filter(l => /^\s{0,3}#{1,6}\s+\S/.test(l)).length), tableRows: n(lines.filter(l => /^\s*\|.+\|\s*$/.test(l)).length),
@@ -118,9 +122,10 @@ export function resolveDesign(design, enumeration, { constraint = null } = {}) {
   const byAlias = new Map(enumeration.targets.map(t => [t.alias, t])), steps = [], newTokens = new Map()
   for (const [i, s] of list.entries()) {
     const text = typeof s?.text === 'string' ? s.text.trim() : ''
-    if (!text) return fail('empty-text')
+    if (!text || !clean(text, BRIEFING_LIMITS.textMax)) return fail('empty-text')
     if (text.length > BRIEFING_LIMITS.textMax) return fail('text-too-long')
-    if (typeof s.fallback !== 'string' || !s.fallback.trim()) return fail('no-fallback')
+    const fallback = typeof s.fallback === 'string' ? clean(s.fallback, 400) : ''
+    if (!fallback) return fail('no-fallback')
     if (s.emphasis !== undefined && !BRIEFING_EMPHASIS.includes(s.emphasis)) return fail('bad-emphasis')
     if (!Array.isArray(s.targets) || !s.targets.length) return fail('no-targets')
     if (s.targets.length > BRIEFING_MAX_TARGETS) return fail('too-many-targets')
@@ -137,7 +142,7 @@ export function resolveDesign(design, enumeration, { constraint = null } = {}) {
       if (constraint && !constraint.reuse.has(a)) return fail('not-reusable-target')
       resolvedTargets.push(a)
     }
-    steps.push({ alias: 'S' + (i + 1), id: 's' + (i + 1), text, fallback: clean(s.fallback, 400), ...(s.emphasis ? { emphasis: s.emphasis } : {}), targets: resolvedTargets })
+    steps.push({ alias: 'S' + (i + 1), id: 's' + (i + 1), text, fallback, ...(s.emphasis ? { emphasis: s.emphasis } : {}), targets: resolvedTargets })
   }
   const newComponents = [], newTargets = []
   if (constraint) {
@@ -205,11 +210,11 @@ export function briefingCheckDto(steps, enumeration, checks, { title } = {}) {
     targets: enumeration.targets.filter(t => used.has(t.alias)).map(t => ({ alias: t.alias, kind: t.kind, label: t.label, ...(t.gist ? { gist: t.gist } : {}) })),
     items: checks.items.map(i => ({ name: i.name, ...(i.scope ? { scope: i.scope } : {}), aliases: [...i.aliases], measure: { count: i.measure.count } })) }
 }
-const STEP_ALIAS = /^S[1-8]$/, TARGET_ALIAS = /^(?:T(?:[1-9]|1[0-2])|N[1-3])$/
+const STEP_ALIAS = /^S[1-8]$/, TARGET_ALIAS = /^(?:T(?:[1-9]|1[0-2])|N[1-6])$/
 export function normalizeBriefingCheckDto(raw) {
   try {
     if (!exactKeys(raw, ['purpose', 'steps', 'targets', 'items']) || !plain(raw.purpose, BRIEFING_LIMITS.titleMax)) return null
-    if (!Array.isArray(raw.steps) || !raw.steps.length || raw.steps.length > BRIEFING_LIMITS.maxSteps || !Array.isArray(raw.targets) || !raw.targets.length || raw.targets.length > BRIEFING_LIMITS.maxCandidates ||
+    if (!Array.isArray(raw.steps) || !raw.steps.length || raw.steps.length > BRIEFING_LIMITS.maxSteps || !Array.isArray(raw.targets) || !raw.targets.length || raw.targets.length > BRIEFING_LIMITS.maxCandidates + MAX_REPORT_PARTS ||
         !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 64) return null
     const declared = new Set()
     const targets = raw.targets.map(t => {
@@ -299,10 +304,10 @@ export function enumerateReportParts(report, targets = []) {
     if (headed) { if (heading(l)) { start(l.replace(/^\s{0,3}#{1,6}\s+/, '')); continue } if (!cur) { if (!l.trim()) continue; start(l) } cur.lines.push(l) }
     else { if (!l.trim()) { cur = null; continue } if (!cur) start(l); cur.lines.push(l) }
   }
-  const comps = targets.filter(t => t.onBoard)
-  return blocks.map(b => ({ label: clean(b.label.replace(/^[-*+\d.)\s]+/, ''), BRIEFING_LIMITS.labelMax), body: `${b.label}\n${b.lines.join('\n')}`.toLowerCase(), chars: Math.min(99999, `${b.label}\n${b.lines.join('\n')}`.length) }))
+  const comps = targets.filter(t => t.onBoard && typeof t.label === 'string' && t.label.normalize('NFC').trim())
+  return blocks.map(b => ({ label: clean(b.label.replace(/^[-*+\d.)\s]+/, ''), BRIEFING_LIMITS.labelMax), body: `${b.label}\n${b.lines.join('\n')}`.normalize('NFC').toLowerCase(), chars: Math.min(99999, `${b.label}\n${b.lines.join('\n')}`.length) }))
     .filter(b => b.chars >= 20 && b.label).slice(0, MAX_REPORT_PARTS)
-    .map((b, i) => ({ alias: 'P' + (i + 1), label: b.label, chars: b.chars, coveredBy: comps.filter(t => b.body.includes(t.label.toLowerCase())).map(t => t.alias) }))
+    .map((b, i) => ({ alias: 'P' + (i + 1), label: b.label, chars: b.chars, coveredBy: comps.filter(t => b.body.includes(t.label.normalize('NFC').toLowerCase())).map(t => t.alias) }))
 }
 const retrievableOf = c => c.origin === 'agent-earlier' && (c.stale || c.superseded) && c.visibility !== 'collapsed'
 
@@ -344,6 +349,7 @@ export function prepareBriefingReuse({ mode = 'off', binding = '', dto } = {}) {
       [...(x.targetable ? [{ value: 'reuse', description: 'use it as a briefing target' }] : []), { value: 'irrelevant', description: 'not needed for this report' }, ...(x.retrievable ? [{ value: 'retrieve', description: 'outdated output of an earlier answer: fold it away on the user screen' }] : [])])),
     ...c.parts.map(x => predicateQuestion(`new_${x.alias}`, `Is a NEW board component required to show part ${x.alias} of the report? Answer yes only if none of the existing components ${x.coveredBy.length ? `(covering it: ${x.coveredBy.join(', ')})` : '(none covers it by name)'} can show it. ${roleText}`)),
   ]
+  if (!questions.length) return manual
   const packet = { input: [{ role: 'user', content: [{ type: 'input_text', text: 'Existing board components and the parts of a final report. Reuse existing components before anything new is made.' }, { type: 'input_json', data: c }] }], questions }
   return { status: 'prepared', kind: 'briefing-reuse', mode, binding, dto: c, options: c.components.map(x => x.alias), packet }
 }
@@ -357,7 +363,7 @@ export function readBriefingReuse(prepared, answers, currentBinding) {
     if (!x.targetable && !x.retrievable) { components.push({ alias: x.alias, decision: 'irrelevant', p: null }); continue }
     const r = readChoice(answers, `component_${x.alias}`, { minConfidence: REUSE_BARS.component, minMargin: REUSE_BARS.margin })
     if (r.state === 'unknown' || !['reuse', 'irrelevant', 'retrieve'].includes(r.value)) return base
-    const allowed = r.value !== 'retrieve' || x.retrievable
+    const allowed = (r.value !== 'retrieve' || x.retrievable) && (r.value !== 'reuse' || x.targetable)
     components.push({ alias: x.alias, decision: r.state === 'accepted' && allowed ? r.value : 'undecided', p: r.confidence })
   }
   for (const x of prepared.dto.parts) {
@@ -411,9 +417,20 @@ export function continuedBriefingOutput(bindings, component, conversationId, use
 }
 /** completeBriefingArgs(result, created) -> the publish arguments including the steps that waited for a new component; created: { N1: { artifactId | sourceId } } (the host created it). */
 export function completeBriefingArgs(outcome, created = {}) {
-  const result = outcome.plan ?? outcome // a flow outcome ('presented') or its plan
-  const steps = result.stepSpecs.map(s => ({ id: s.id, text: s.text, fallback: s.fallback, ...(s.emphasis ? { emphasis: s.emphasis } : {}), targets: [...s.refs, ...s.news.map(a => created[a]).filter(Boolean)] }))
-  if (steps.some(s => !s.targets.length)) return null
+  const result = outcome?.plan ?? outcome // a flow outcome ('presented') or its plan
+  if (!result || !Array.isArray(result.stepSpecs) || !created || typeof created !== 'object') return null
+  const steps = []
+  for (const s of result.stepSpecs) {
+    const resolvedNew = []
+    for (const a of Array.isArray(s.news) ? s.news : []) {
+      const target = Object.hasOwn(created, a) ? created[a] : null
+      if (!target) return null
+      resolvedNew.push(target)
+    }
+    const targets = [...(Array.isArray(s.refs) ? s.refs : []), ...resolvedNew]
+    if (!targets.length) return null
+    steps.push({ id: s.id, text: s.text, fallback: s.fallback, ...(s.emphasis ? { emphasis: s.emphasis } : {}), targets })
+  }
   const args = { title: result.title, steps }
   return validBriefing({ id: 'proposal', title: args.title, steps }) ? args : null
 }
@@ -440,7 +457,10 @@ export async function runBriefingFlow({ report, candidates, currentAnswerId = nu
     if (egress && !egress.allows('canvas_text')) return { unavailable: 'declined' }
     const prepared = await route.prepare(dto)
     if (prepared?.status !== 'prepared') return { unavailable: prepared?.reason ?? 'unavailable' }
-    if (!(await allow(kind, prepared.preview))) { await route.cancel(prepared.ticket); return { unavailable: 'declined' } }
+    let permitted = false
+    try { permitted = Boolean(await allow(kind, prepared.preview)) }
+    catch (error) { try { await route.cancel(prepared.ticket) } catch { /* ignore cancel failure */ } throw error }
+    if (!permitted) { await route.cancel(prepared.ticket); return { unavailable: 'declined' } }
     stats.judgeRequests++
     return { reply: await route.run(prepared.ticket) }
   }

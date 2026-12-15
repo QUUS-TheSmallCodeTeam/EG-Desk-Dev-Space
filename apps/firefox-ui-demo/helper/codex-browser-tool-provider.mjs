@@ -98,7 +98,7 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
   const provider = {
     providerId: 'egdesk-browser',
     draftPages(run) {
-      if (resetting || cancelledBrowserRuns.has(run) || !transport.runs.has(run.runId)) return []
+      if (!run || resetting || cancelledBrowserRuns.has(run) || !transport.runs.has(run.runId)) return []
       return (run.browserBinding?.cards ?? []).map(card => pageExcerpts.get(card)).filter(Boolean)
     },
     // Working-memory gate (flag, default off): in these results only the visible page text array is free text.
@@ -116,8 +116,10 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
       if (![READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA].includes(policy)) throw chatError('BROWSER_POLICY_REQUIRED', 'Browser tools require an explicit bounded native execution policy', 409)
       const transportId = body.browserTransportId
       if (!transport.hasClient(transportId)) throw chatError('BROWSER_UI_UNAVAILABLE', 'The selected Browser UI stream is unavailable', 409)
-      if (selectedSources.some(source => typeof source?.id !== 'string' || !source.id ||
+      if (typeof body.clientThreadId !== 'string' || !body.clientThreadId ||
+          selectedSources.some(source => typeof source?.id !== 'string' || !source.id ||
           typeof source.browserToolSelection?.token !== 'string' || !source.browserToolSelection.token ||
+          typeof source.browserToolSelection.threadId !== 'string' || !source.browserToolSelection.threadId ||
           source.browserToolSelection.threadId !== body.clientThreadId)) {
         throw chatError('INVALID_BROWSER_SELECTION', 'Browser selection must retain its one-time source token and exact Chat binding', 400)
       }
@@ -175,9 +177,15 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
     async bindRun(run, prepared) {
       if (!prepared) return
       if (resetting) throw chatError('BROWSER_RESET_PENDING', 'Browser authority is still being revoked', 409)
+      if (cancelledBrowserRuns.has(run)) throw chatError('BROWSER_RUN_ENDED', 'Browser run was cancelled before bind', 409)
       transport.bindRun(run.runId, run.clientThreadId, prepared.transportId, prepared.selection?.engineProfileId)
+      const hadRunBeforeAwait = transport.runs.has(run.runId)
       try {
         const receipt = await service.bind(run, prepared.selection)
+        if (resetting || cancelledBrowserRuns.has(run) || (hadRunBeforeAwait && !transport.runs.has(run.runId))) {
+          void service.cancelRun(run).catch(() => {})
+          throw chatError(resetting ? 'BROWSER_RESET_PENDING' : 'BROWSER_RUN_ENDED', 'Browser authority was revoked during bind', 409)
+        }
         run.browserBinding = { cards: receipt.cards.map(card => {
           const selected = prepared.selection?.cards?.get?.(card.cardId)
           return { cardId: card.cardId, permission: card.permission,
@@ -195,6 +203,7 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
     async adoptRun(run, prepared, preRun) {
       if (!prepared || !preRun) return
       if (resetting) throw chatError('BROWSER_RESET_PENDING', 'Browser authority is still being revoked', 409)
+      if (cancelledBrowserRuns.has(run)) throw chatError('BROWSER_RUN_ENDED', 'Browser run was cancelled before bind', 409)
       transport.bindRun(run.runId, run.clientThreadId, prepared.transportId, prepared.selection?.engineProfileId)
       try {
         service.adopt(preRun, run)
@@ -228,11 +237,12 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
           if (event.tool !== 'egdesk_browser_observe' && !fixtureAttestations.get(run.answerId)?.has(event.arguments?.cardId)) {
             throw chatError('BROWSER_FIXTURE_ATTESTATION_FAILED', 'Observe and attest the selected fixture Card before interaction', 403)
           }
-          if (event.tool === 'egdesk_browser_click' && (event.arguments?.expectedTarget?.tag?.toLowerCase() !== 'button' ||
+          const targetTag = typeof event.arguments?.expectedTarget?.tag === 'string' ? event.arguments.expectedTarget.tag.toLowerCase() : ''
+          if (event.tool === 'egdesk_browser_click' && (targetTag !== 'button' ||
               event.arguments?.expectedTarget?.href || event.arguments?.postcondition?.kind !== 'visible-text')) {
             throw chatError('BROWSER_FIXTURE_SCOPE', 'Fixture QA click is limited to a local button with visible-text postcondition', 403)
           }
-          if (event.tool === 'egdesk_browser_fill' && (!['input', 'textarea'].includes(event.arguments?.expectedTarget?.tag?.toLowerCase()) ||
+          if (event.tool === 'egdesk_browser_fill' && (!['input', 'textarea'].includes(targetTag) ||
               event.arguments?.postcondition?.kind !== 'target-value')) {
             throw chatError('BROWSER_FIXTURE_SCOPE', 'Fixture QA fill is limited to a local text field with value postcondition', 403)
           }
@@ -326,16 +336,24 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
         try { return reflexEnabled(decision) ? decision.recipient?.() ?? null : null }
         catch { return null }
       }
+      const currentGeneration = () => {
+        try { return decision?.generation?.() }
+        catch { return null }
+      }
+      const currentOwner = profileId => {
+        try { return ownerKeyFor(profileId) }
+        catch { return null }
+      }
       const recipient = currentRecipient()
-      const generation = decision.generation?.()
+      const generation = currentGeneration()
       const binding = transport.runs.get(run.runId)
       const card = run.browserBinding?.cards?.find(item => item.cardId === cardId)
       const isDecisionCurrent = () => Boolean(recipient && binding && !resetting &&
         !cancelledBrowserRuns.has(run) && run.status === 'inProgress' && run.executionPolicy?.mode === BROWSER_BOUNDED &&
-        binding.ownerKey === ownerKeyFor(binding.engineProfileId) && binding.clientThreadId === run.clientThreadId &&
+        binding.ownerKey === currentOwner(binding.engineProfileId) && binding.clientThreadId === run.clientThreadId &&
         transport.runs.get(run.runId) === binding && transport.hasClient(binding.transportId) &&
         card?.permission === 'interact' && run.browserBinding?.cards?.includes(card) && currentRecipient() === recipient &&
-        Number.isSafeInteger(generation) && decision.generation?.() === generation)
+        Number.isSafeInteger(generation) && currentGeneration() === generation)
       const authorizeDispatch = selectedRecipient => selectedRecipient === recipient && isDecisionCurrent()
       let step = 0
       const callTool = async (name, toolArgs) => {
@@ -359,7 +377,7 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
       }
       // Page text reaches the decision model only where it may reach this run's models: the Agent tool ceiling and the selected Card grant.
       const gate = createEgressGate(modelDataPermissions({ toolCeiling: run.toolCeiling ?? null, browserGranted: Boolean(card) && card.permission !== 'none' }))
-      return { callTool, authorizeDispatch, isDecisionCurrent, client: decision.client ? gate.guardClient(decision.client, ['page_text']) : null }
+      return { callTool, authorizeDispatch, isDecisionCurrent, client: decision?.client ? gate.guardClient(decision.client, ['page_text']) : null }
     },
     // Each reflex step goes through this provider's own dispatch for the same
     // run with a fresh callId, so grants, the action gate and receipts apply.
@@ -419,23 +437,31 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
       pageExcerpts = new WeakMap()
       fixtureAttestations.clear()
       resetting++
-      const operation = typeof filter === 'function' ? service.reset({ filter }) : service.reset()
+      let operation = null
+      try { operation = typeof filter === 'function' ? service.reset({ filter }) : service.reset() }
+      catch { operation = null }
       void Promise.resolve(operation).catch(() => {}).finally(() => {
-        for (const [runId, entry] of [...transport.runs]) {
-          if (typeof filter !== 'function' || filter(entry, runId)) transport.unbindRun(runId)
-        }
-        resetting--
+        try {
+          for (const [runId, entry] of [...transport.runs]) {
+            if (typeof filter !== 'function' || filter(entry, runId)) transport.unbindRun(runId)
+          }
+        } catch { /* keep resetting counter balanced */ }
+        finally { resetting = Math.max(0, resetting - 1) }
       })
     },
     reset({ filter = null } = {}) {
       pageExcerpts = new WeakMap()
       fixtureAttestations.clear()
       resetting++
-      const operation = typeof filter === 'function' ? service.reset({ filter }) : service.reset()
+      let operation = null
+      try { operation = typeof filter === 'function' ? service.reset({ filter }) : service.reset() }
+      catch { operation = null }
       void Promise.resolve(operation).catch(() => {}).finally(() => {
-        if (typeof filter === 'function') transport.reset({ filter })
-        else transport.reset()
-        resetting--
+        try {
+          if (typeof filter === 'function') transport.reset({ filter })
+          else transport.reset()
+        } catch { /* keep resetting counter balanced */ }
+        finally { resetting = Math.max(0, resetting - 1) }
       })
     },
   }

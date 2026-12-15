@@ -128,9 +128,9 @@ export function readLabels(text, { column = 'A' } = {}) {
   for (const line of String(text).split(/\r?\n/).filter(item => item.trim())) {
     let row
     try { row = JSON.parse(line) } catch { throw new Error('labels line is not JSON') }
-    if (row?.id === undefined) continue
-    const cell = row.label !== undefined || row.subject !== undefined ? row : (row[column] ?? null)
-    if (!cell || typeof cell !== 'object') continue
+    if (!row || typeof row !== 'object' || Array.isArray(row) || row.id === undefined) continue
+    const cell = Object.hasOwn(row, 'label') || Object.hasOwn(row, 'subject') ? row : (Object.hasOwn(row, column) ? row[column] : null)
+    if (!cell || typeof cell !== 'object' || Array.isArray(cell)) continue
     map.set(String(row.id), { label: cell.label ?? null, subject: cell.subject ?? null, ...(typeof cell.apply === 'boolean' ? { apply: cell.apply } : {}) })
   }
   return map
@@ -149,13 +149,13 @@ const LABEL_WORDS = Object.freeze({
   'create_present': 'create:present', 'create_plan': 'create:plan', 'create_past': 'create:past', 'plan_complete': 'complete', 'plan_cancel': 'cancel',
 })
 export const normalizeLabel = raw => {
-  const key = String(raw ?? 'none').trim().toLowerCase()
-  return LABEL_WORDS[key] ?? key
+  const key = String(raw ?? 'none').normalize('NFC').trim().toLowerCase()
+  return Object.hasOwn(LABEL_WORDS, key) ? LABEL_WORDS[key] : key
 }
 /** What the app did as one label word: none | change | complete | cancel | fact | create:<mode>. */
 export const appLabel = outcome => (outcome?.status === 'proposal' ? (outcome.kind === 'create' ? `create:${outcome.receipt?.statement?.value ?? 'present'}` : outcome.kind) : 'none')
 
-const sameName = (a, b) => { const x = String(a ?? '').trim().toLowerCase(), y = String(b ?? '').trim().toLowerCase(); return Boolean(x) && Boolean(y) && (x === y || x.includes(y) || y.includes(x)) }
+const sameName = (a, b) => { const x = String(a ?? '').normalize('NFC').trim().toLowerCase(), y = String(b ?? '').normalize('NFC').trim().toLowerCase(); return Boolean(x) && Boolean(y) && (x === y || x.includes(y) || y.includes(x)) }
 /** → { label: 'right'|'wrong', subject: 'right'|'wrong'|null, verdict: 'right'|'wrong' } ; subject is checked only when the expectation names one and the app proposed something. */
 export function judgeAgainstLabel(row, expected) {
   const label = normalizeLabel(expected.label) === (row.label ?? 'none') ? 'right' : 'wrong'
@@ -166,8 +166,28 @@ export function judgeAgainstLabel(row, expected) {
 
 // ---- start graph -------------------------------------------------------------------------------------------------------------------------------
 const sha = value => createHash('sha256').update(String(value)).digest('hex')
-const isInside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)) }
-const realOfNearest = target => { let current = path.resolve(target); const tail = []; while (!fs.existsSync(current)) { tail.unshift(path.basename(current)); const up = path.dirname(current); if (up === current) break; current = up } return path.join(fs.realpathSync(current), ...tail) }
+const isInside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) }
+const realOfNearest = target => {
+  let current = path.resolve(target)
+  const tail = []
+  let hops = 0
+  while (true) {
+    let stat = null
+    try { stat = fs.lstatSync(current) } catch { stat = null }
+    if (stat) {
+      if (stat.isSymbolicLink()) {
+        if (++hops > 40) throw Object.assign(new Error(`too many symbolic links: ${target}`), { code: 'ELOOP' })
+        current = path.resolve(path.dirname(current), fs.readlinkSync(current))
+        continue
+      }
+      return path.join(fs.realpathSync(current), ...tail)
+    }
+    const up = path.dirname(current)
+    if (up === current) return path.join(fs.realpathSync(current), ...tail)
+    tail.unshift(path.basename(current))
+    current = up
+  }
+}
 /** The nearest folder up from `start` holding .git, or null. */
 export function repoRootOf(start) { let current = realOfNearest(start); while (true) { if (fs.existsSync(path.join(current, '.git'))) return current; const up = path.dirname(current); if (up === current) return null; current = up } }
 /** Refuses an output folder inside any of the given repositories' work trees. → the resolved folder */
@@ -185,23 +205,22 @@ export function openWorkingStore({ graph = null, dbFile = null, seed = null, see
   if ([graph, dbFile, seed].filter(item => item !== null && item !== undefined).length !== 1) throw new Error('give exactly one of --graph, --ontology-db, --seed')
   const dir = fs.mkdtempSync(path.join(realOfNearest(tmpRoot), 'egdesk-membrain-batch-'))
   const dbPath = path.join(dir, 'ontology.sqlite')
-  let label
-  if (dbFile) {
-    const from = path.resolve(dbFile)
-    if (!fs.existsSync(from)) { fs.rmSync(dir, { recursive: true, force: true }); throw new Error(`--ontology-db not found: ${dbFile}`) }
-    for (const suffix of ['', '-wal', '-shm']) if (fs.existsSync(from + suffix)) fs.copyFileSync(from + suffix, dbPath + suffix)
-    label = 'ontology-db copy'
-  }
-  let store
+  let label, store, startGraph
   try {
+    if (dbFile) {
+      const from = path.resolve(dbFile)
+      if (!fs.existsSync(from)) throw new Error(`--ontology-db not found: ${dbFile}`)
+      for (const suffix of ['', '-wal', '-shm']) if (fs.existsSync(from + suffix)) fs.copyFileSync(from + suffix, dbPath + suffix)
+      label = 'ontology-db copy'
+    }
     store = openOntologyStore({ dbPath })
     if (!dbFile) {
       let source = graph
       if (seed) { if (!['system', 'full'].includes(seed)) throw new Error('--seed must be system or full'); if (!seedGraph) throw new Error('the shipped seed graph is missing'); source = seed === 'system' ? filterSystemSeedGraph(seedGraph) : seedGraph; label = `seed ${seed}` } else label = 'graph file'
       store.importGraph(source)
     }
+    startGraph = store.readGraph()
   } catch (error) { try { store?.close() } catch { /* ignore */ } fs.rmSync(dir, { recursive: true, force: true }); throw error }
-  const startGraph = store.readGraph()
   return { dir, dbPath, store, startHash: sha(JSON.stringify(startGraph)), label, cleanup: () => { try { store.close() } catch { /* ignore */ } fs.rmSync(dir, { recursive: true, force: true }) } }
 }
 
@@ -298,7 +317,7 @@ export function isRateLimited(error) {
  * (at most `rpm` real sends in any 60 seconds, retries included) and for pauseMs. `now` and `sleep` are injectable (a fake clock in tests). call.retries = how many times it was sent again.
  */
 export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = false, rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), keepRequests = false } = {}) {
-  let calls = [], total = 0, last = 0
+  let calls = [], total = 0, last = null
   const sentAt = []
   return {
     model: inner?.model ?? null,
@@ -313,12 +332,12 @@ export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = fa
         call.error = 'dry'
         throw new DecisionError('not_configured', 'dry run: nothing was sent')
       }
-      if (total >= limit) { call.error = 'call_limit'; throw new DecisionError('not_configured', 'call limit reached') }
+      if (!(total < limit)) { call.error = 'call_limit'; throw new DecisionError('not_configured', 'call limit reached') }
       total++
       const started = now()
       for (let attempt = 0; ; attempt++) {
         // wait for the pause and for the per-minute allowance, then count this send
-        if (pauseMs > 0) { const wait = last + pauseMs - now(); if (wait > 0) await sleep(wait) }
+        if (pauseMs > 0 && last !== null) { const wait = last + pauseMs - now(); if (wait > 0) await sleep(wait) }
         while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift()
         if (sentAt.length >= rpm) { const wait = sentAt[0] + 60_000 - now(); if (wait > 0) await sleep(wait); while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift() }
         sentAt.push(now()); last = now()
@@ -511,9 +530,14 @@ export function judgeRows(rows, labels) {
   return rows
 }
 
+const bumpCount = (obj, key) => {
+  const k = String(key)
+  const next = (Object.hasOwn(obj, k) ? obj[k] : 0) + 1
+  Object.defineProperty(obj, k, { value: next, enumerable: true, writable: true, configurable: true })
+}
 export function summarize(rows) {
   const byLabel = {}, byStatus = {}
-  for (const row of rows) { byStatus[row.status] = (byStatus[row.status] ?? 0) + 1; if (row.status !== 'not_judged' && row.status !== 'wrapper_only') byLabel[row.label ?? 'none'] = (byLabel[row.label ?? 'none'] ?? 0) + 1 }
+  for (const row of rows) { bumpCount(byStatus, row.status); if (row.status !== 'not_judged' && row.status !== 'wrapper_only') bumpCount(byLabel, row.label ?? 'none') }
   const notJudged = rows.filter(row => row.status === 'not_judged').length
   const wrapperOnly = rows.filter(row => row.status === 'wrapper_only').length
   const retries = rows.reduce((sum, row) => sum + (row.retries ?? 0), 0)
