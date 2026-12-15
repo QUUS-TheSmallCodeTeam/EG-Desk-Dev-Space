@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertQaFixtureManifest, qaProfileSourceFingerprints } from './egdesk-chat-qa-profile.mjs';
-import { assertQaProfileBridge } from './egdesk-qa-fixture-isolation.mjs';
+import { assertQaProfileBridge, qaBridgeConfig } from './egdesk-qa-fixture-isolation.mjs';
 import { inspectLoaderDirectory } from './verify-clean-profile-boot.mjs';
 import { FirefoxMcpChatHarness, resolveQaMarionettePort } from './firefox-mcp-chat-harness.mjs';
 import { attributeSelector, chrome, selectQaThread } from './egdesk-qa-ui-flow.mjs';
@@ -28,7 +28,8 @@ export function parseBriefingMultiCli(argv, now = Date.now()) {
       && argv[i + 1] && !argv[i + 1].startsWith('--'), 'Unique profile, deadline and scenario values required');
     values.set(argv[i], argv[i + 1]);
   }
-  assert.ok(values.size === 3 && path.isAbsolute(values.get('--profile') || ''), 'Explicit absolute QA profile, deadline and scenario required');
+  const profile = values.get('--profile') || '';
+  assert.ok(values.size === 3 && path.isAbsolute(profile) && path.resolve(profile) === profile, 'Explicit canonical absolute QA profile, deadline and scenario required');
   assert.ok(scenarios.includes(values.get('--scenario')), 'Unknown Briefing multi-target scenario');
   return { profile: values.get('--profile'), deadlineMs: parseDeadline(values.get('--deadline-utc'), now), scenario: values.get('--scenario') };
 }
@@ -75,7 +76,8 @@ export function assertBriefingCards(value, room, count = 3) {
 
 export function assertHeldCaptureReceipt(receipt, holdId, scope, now = Date.now()) {
   assert.ok(uuid(holdId) && receipt?.holdId === holdId && receipt.kind === 'capture-get' && uuid(receipt.requestId));
-  assert.ok(receipt.receivedAt && receipt.receivedAt <= now && receipt.deadlineAt > now && hash(receipt.snapshotHash));
+  assert.ok(Number.isFinite(now) && Number.isFinite(receipt.receivedAt) && receipt.receivedAt > 0
+    && receipt.receivedAt <= now && Number.isFinite(receipt.deadlineAt) && receipt.deadlineAt > now && hash(receipt.snapshotHash));
   assert.equal(receipt.account, 'a'); assert.equal(receipt.epoch, 0);
   assert.deepEqual(receipt.R, Object.fromEntries(fields.map(key => [key, scope[key]])));
   assert.equal(receipt.terminalCause, null); assert.equal(receipt.writeAttempted, false);
@@ -128,7 +130,8 @@ export async function observeBriefingMulti(harness) {
       presentationId: session?.presentationId || null,
       stepId: panel?.dataset.stepId || null, preparing: !!session?.preparing, inspector: !!document.getElementById('egd-codex-input-panel'),
       camera: { target: { pan: { ...state.panTarget }, zoom: state.zoomTarget },
-        settled: state.zoom === state.zoomTarget && state.pan.x === state.panTarget.x && state.pan.y === state.panTarget.y },
+        settled: Number.isFinite(state.zoom) && Number.isFinite(state.pan?.x) && Number.isFinite(state.pan?.y)
+          && state.zoom === state.zoomTarget && state.pan.x === state.panTarget.x && state.pan.y === state.panTarget.y },
       cameraRevision: state.canvasUserCameraRevision || 0, activeEntityId: state.activeEntityId,
       selectionRevision: state.canvasSelectionRevision || 0, interactionRevision: session?.interaction?.revision || 0,
       focus: { tag: active?.localName || null, id: active?.id || null, testId: active?.dataset?.testid || null,
@@ -324,10 +327,22 @@ export async function verifyBriefingMultiTarget({ harness, deadlineMs, initial, 
   check('no runtime capture, provider send, delivery, or comment save', true);
 }
 
+export function assertBriefingMultiIsolation(env = process.env) {
+  assertContextQaEnvironment(env);
+  const marionettePort = resolveQaMarionettePort(env.EGDESK_MARIONETTE_PORT);
+  assert.notEqual(marionettePort, 2828, 'Refusing live Firefox Marionette port 2828');
+  if (env.EGDESK_QA_REMOTE_AGENT_PORT != null && env.EGDESK_QA_REMOTE_AGENT_PORT !== '') {
+    assert.notEqual(String(env.EGDESK_QA_REMOTE_AGENT_PORT), '6000', 'Refusing live Remote Agent port 6000');
+  }
+  const bridge = qaBridgeConfig(env);
+  assert.ok(![2828, 6000, 39218, 39219, marionettePort].includes(bridge.port), 'Fixture cannot share live or automation ports');
+  return { marionettePort, bridge };
+}
+
 export async function runBriefingMultiTarget(options, { env = process.env,
   createHarness = value => new FirefoxMcpChatHarness(value), scenario = verifyBriefingMultiTarget } = {}) {
   const deadlineMs = Math.min(options.deadlineMs, Date.now() + 180000), profile = options.profile;
-  assertContextQaEnvironment(env); assertBeforeDeadline(deadlineMs);
+  const { marionettePort } = assertBriefingMultiIsolation(env); assertBeforeDeadline(deadlineMs);
   assert.equal(env.EGDESK_QA_BRIEFING_COMMENTS_SEED, '1'); assert.equal(env.EGDESK_QA_BRIEFING_MULTI_TARGET, '1');
   assert.notEqual(env.EGDESK_QA_CONTEXT_SOURCE_CHANGE_SEED, '1');
   assert.ok(scenarios.includes(options.scenario)); assertQaFixtureManifest(profile);
@@ -338,7 +353,7 @@ export async function runBriefingMultiTarget(options, { env = process.env,
     profileSources: qaProfileSourceFingerprints(profile) };
   let harness;
   try {
-    harness = guardContextHarness(createHarness({ profile, marionettePort: resolveQaMarionettePort(env.EGDESK_MARIONETTE_PORT) }), deadlineMs);
+    harness = guardContextHarness(createHarness({ profile, marionettePort }), deadlineMs);
     await readContextBeforeDeadline(() => harness.connect(), deadlineMs, { timeoutMs: 10000 });
     const guard = await observeGuard(harness);
     assert.ok(guard.headless && guard.mounted && guard.documentURI === 'chrome://browser/content/browser.xhtml');

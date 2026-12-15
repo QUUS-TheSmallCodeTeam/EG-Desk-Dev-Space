@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
   statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { loadTeamApps } from '../helper/egdesk-joint-miniapp-runner.mjs';
@@ -15,7 +15,66 @@ import { loadTeamApps } from '../helper/egdesk-joint-miniapp-runner.mjs';
 const base = dirname(fileURLToPath(import.meta.url));
 const pkg = join(base, '../miniapps/joint-first-party');
 const bin = join(pkg, 'bin/egdesk-team-apps.mjs');
+const header = 'x-egdesk-signature';
+const mac = (secret, ...parts) => createHmac('sha256', Buffer.from(secret, 'hex')).update(parts.join('\n')).digest('hex');
+
+export function parseRunnerReadyLines(buffer) {
+  let text = String(buffer || '');
+  let pid = null;
+  let nl;
+  while ((nl = text.indexOf('\n')) >= 0) {
+    const line = text.slice(0, nl).trim();
+    text = text.slice(nl + 1);
+    if (!line || !line.startsWith('{') || pid !== null) continue;
+    try {
+      const ready = JSON.parse(line);
+      if (ready?.ready === true && Number.isSafeInteger(ready.pid) && ready.pid > 1) pid = ready.pid;
+    } catch {
+      // Ignore non-JSON stdout lines (e.g., npm/npx notices) instead of crashing the listener.
+    }
+  }
+  return { pid, remainder: text };
+}
+
+export async function teardownTeamAppsHarness({
+  runnerPid = null, proc = null, finished = null, mock = null, scratch = null,
+  kill = process.kill.bind(process), waitMs = 3000, killWaitMs = 1000,
+} = {}) {
+  const safeKill = (pid, sig) => {
+    try { kill(pid, sig); } catch (err) { if (err?.code !== 'ESRCH') { /* preserve remaining cleanup */ } }
+  };
+  if (Number.isSafeInteger(runnerPid) && runnerPid > 1) safeKill(runnerPid, 'SIGTERM');
+  if (proc?.pid) {
+    safeKill(-proc.pid, 'SIGTERM');
+    if (finished) await Promise.race([finished.catch(() => {}), wait(waitMs)]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      safeKill(-proc.pid, 'SIGKILL');
+      if (Number.isSafeInteger(runnerPid) && runnerPid > 1) safeKill(runnerPid, 'SIGKILL');
+      if (finished) await Promise.race([finished.catch(() => {}), wait(killWaitMs)]);
+    }
+  }
+  if (mock) {
+    try { mock.closeAllConnections?.(); } catch {}
+    try { mock.close(); } catch {}
+  }
+  if (scratch) {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch {}
+  }
+}
+
+function raw(origin, path, body, headers = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const req = request(`${origin}${path}`, { agent: false, method: 'POST', signal: AbortSignal.timeout(3000),
+      headers: { Host: new URL(origin).host, Origin: origin, 'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body), ...headers } }, res => { res.resume(); resolvePromise(res.statusCode); });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+export async function runVerifyJointTeamAppsOffline() {
 const scratch = mkdtempSync(join(tmpdir(), 'egdesk-first-party-smoke-'));
+chmodSync(scratch, 0o700);
 const descriptor = join(scratch, 'data', 'runner.json');
 const config = join(scratch, 'empty.npmrc');
 const env = {
@@ -25,19 +84,7 @@ const env = {
   npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false',
 };
 const opts = { cwd: scratch, env, encoding: 'utf8', timeout: 8000 };
-const header = 'x-egdesk-signature';
-const mac = (secret, ...parts) => createHmac('sha256', Buffer.from(secret, 'hex')).update(parts.join('\n')).digest('hex');
 let proc, finished, mock, runnerPid;
-
-function raw(origin, path, body, headers = {}) {
-  return new Promise((resolve, reject) => {
-    const req = request(`${origin}${path}`, { agent: false, method: 'POST', signal: AbortSignal.timeout(3000),
-      headers: { Host: new URL(origin).host, Origin: origin, 'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body), ...headers } }, res => { res.resume(); resolve(res.statusCode); });
-    req.on('error', reject);
-    req.end(body);
-  });
-}
 
 try {
   writeFileSync(config, '', { mode: 0o600 });
@@ -52,8 +99,15 @@ try {
   assert.equal(artifact.name,pin.name); assert.equal(artifact.version,pin.version); assert.equal(createHash('sha256').update(readFileSync(tarball)).digest('hex'),pin.sha256,'pack mismatch; refuse to launch');
   proc = spawn('npx', ['--offline', '--yes', '--ignore-scripts', '--package', tarball, '--', 'egdesk-team-apps', descriptor],
     { ...opts, detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
-  let out='';proc.stdout.on('data', b=>{out+=b;if(out.includes('\n')&&!runnerPid){const ready=JSON.parse(out.trim());if(ready.ready===true&&Number.isSafeInteger(ready.pid)&&ready.pid>1)runnerPid=ready.pid;}});
+  let out = '';
+  proc.stdout.on('data', b => {
+    if (runnerPid) return;
+    const parsed = parseRunnerReadyLines(out + String(b));
+    out = parsed.remainder;
+    if (parsed.pid !== null) runnerPid = parsed.pid;
+  });
   finished = once(proc, 'exit');
+  finished.catch(() => {});
   await Promise.race([finished.then(result => { throw Error(`npx exited early: ${result}`); }), (async () => {
     for (let i = 0; i < 200; i++) {
       if (existsSync(descriptor)&&runnerPid) return;
@@ -163,11 +217,11 @@ try {
   }
   console.log('PASS: offline pack+npx, transitions, authentication, private descriptor, shutdown, and checked adapter');
 } finally {
-  if(runnerPid)try{process.kill(runnerPid,'SIGTERM');}catch{}
-  if (proc?.pid) {
-    try { process.kill(-proc.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') throw err; }
-    await finished.catch(() => {});
-  }
-  if (mock) { mock.close(); mock.closeAllConnections(); }
-  rmSync(scratch, { recursive: true, force: true });
+  await teardownTeamAppsHarness({ runnerPid, proc, finished, mock, scratch });
+}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { await runVerifyJointTeamAppsOffline(); }
+  catch (err) { console.error(err?.stack || err?.message || String(err)); process.exitCode = 1; }
 }

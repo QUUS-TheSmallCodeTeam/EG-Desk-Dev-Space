@@ -1,19 +1,44 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { boundedFieldValue } from '../helper/egdesk-browser-tool-runtime.mjs';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
-const MARIONETTE_PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const SCREENSHOT_PATH = process.argv[2] || '/tmp/egdesk-browser-agent-observation.png';
-
-const jsSourcePath = fileURLToPath(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url));
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
+const MAX_MCP_BUFFER_BYTES = 32 * 1024 * 1024;
 const cssSourcePath = fileURLToPath(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url));
 const jsSourceUrl = 'chrome://userscripts/content/eg-desk-surface.uc.js';
-const cssText = readFileSync(cssSourcePath, 'utf8');
+
+export function resolveBrowserAgentObservationConfig(argv = process.argv.slice(2), env = process.env) {
+  const mcpPackage = env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
+  const portText = String(env.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(portText)) {
+    throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${portText}`);
+  }
+  const marionettePort = Number(portText);
+  if (marionettePort < 1024 || marionettePort > 65535 || RESERVED_LIVE_PORTS.has(marionettePort)) {
+    throw new Error(`Refusing reserved or invalid Marionette port ${marionettePort}; use an isolated QA port (e.g. 2829)`);
+  }
+  let screenshotPath = null;
+  if (argv[0] !== undefined && argv[0] !== '') {
+    if (typeof argv[0] !== 'string' || /[\u0000-\u001f\u007f]/.test(argv[0])) {
+      throw new Error('Invalid screenshot path');
+    }
+    try {
+      if (fs.lstatSync(argv[0]).isSymbolicLink()) {
+        throw new Error(`Refusing symlink screenshot path: ${argv[0]}`);
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    screenshotPath = argv[0];
+  }
+  return { mcpPackage, marionettePort: String(marionettePort), screenshotPath };
+}
 
 // BRW-08 headless fixture cases (2026-11-17): a same-origin iframe, an open
 // shadow root, a contenteditable editor and a field holding a long value sit
@@ -103,27 +128,38 @@ let stdoutBuffer = '';
 let stderrBuffer = '';
 const pending = new Map();
 
-function startMcp() {
+function rejectAllPending(error) {
+  for (const { reject } of pending.values()) reject(error);
+  pending.clear();
+}
+
+function startMcp(config) {
 proc = spawn('npx', [
-  '-y',
-  MCP_PACKAGE,
+  '--no-install',
+  config.mcpPackage,
   '--connectExisting',
   '--marionettePort',
-  MARIONETTE_PORT,
+  config.marionettePort,
   '--enablePrivilegedContext',
   '--enableScript',
 ], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 proc.stdout.on('data', (chunk) => {
   stdoutBuffer += chunk.toString();
+  if (stdoutBuffer.length > MAX_MCP_BUFFER_BYTES) {
+    stdoutBuffer = '';
+    rejectAllPending(new Error('MCP stdout exceeded maximum buffer size'));
+    return;
+  }
   let index;
   while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
     const line = stdoutBuffer.slice(0, index).trim();
     stdoutBuffer = stdoutBuffer.slice(index + 1);
     if (!line.startsWith('{')) continue;
 
-    const message = JSON.parse(line);
-    if (message.id && pending.has(message.id)) {
+    let message;
+    try { message = JSON.parse(line); } catch { continue; }
+    if (message?.id && pending.has(message.id)) {
       const { resolve, reject } = pending.get(message.id);
       pending.delete(message.id);
       if (message.error) reject(new Error(JSON.stringify(message.error)));
@@ -133,14 +169,13 @@ proc.stdout.on('data', (chunk) => {
 });
 
 proc.stderr.on('data', (chunk) => {
-  stderrBuffer += chunk.toString();
+  stderrBuffer = (stderrBuffer + chunk.toString()).slice(-16000);
 });
 
+proc.on('error', (error) => rejectAllPending(error));
+proc.stdin.on('error', (error) => rejectAllPending(error));
 proc.on('exit', (code, signal) => {
-  for (const { reject } of pending.values()) {
-    reject(new Error(`MCP server exited code=${code} signal=${signal}`));
-  }
-  pending.clear();
+  rejectAllPending(new Error(`MCP server exited code=${code} signal=${signal}`));
 });
 }
 
@@ -252,7 +287,7 @@ export function brw08Failures(brw08) {
   const frame = brw08?.frameButton;
   if (!frame || !/^f\d+\/el_\d+$/.test(String(frame.ref || ''))) failures.push('iframe element ref with frame path');
   if (!brw08?.frameInput || !/^f\d+\//.test(String(brw08.frameInput.ref || ''))) failures.push('iframe field ref');
-  if (!brw08?.shadowButton?.ref) failures.push('open shadow root element');
+  if (typeof brw08?.shadowButton?.ref !== 'string' || !brw08.shadowButton.ref.trim()) failures.push('open shadow root element');
   const editor = brw08?.editor;
   if (!editor?.ref || !/^\[editor text hidden: \d+ chars, #[0-9a-f]{14}\]$/.test(String(editor.value || ''))) failures.push('contenteditable editor value hidden by length and fingerprint');
   const long = brw08?.longNote;
@@ -264,8 +299,44 @@ export function brw08Failures(brw08) {
   return failures;
 }
 
-async function main() {
-  startMcp();
+export function evaluateObservationCheck(check) {
+  const failures = [];
+  if (check?.timeout) failures.push('initial snapshot timeout');
+  if (!check?.revealRef || !check?.inputRef) failures.push('initial element refs');
+  if (!check?.clickOk) failures.push('click action');
+  if (!check?.clickObservation?.titleChanged) failures.push('title diff');
+  if (!check?.clickObservation?.newVisibleText?.includes('Details ready for the agent')) failures.push('new visible text diff');
+  if (!check?.clickObservation?.newInteractiveElements?.some((item) => item.label === 'Continue')) failures.push('new interactive element diff');
+  if (!check?.clickObservation?.focusedElement || check.clickObservation.focusedElement.ref !== check.inputRef) failures.push('focused element observation');
+  if (!check?.continueRef) failures.push('continue element ref');
+  if (!check?.fillOk) failures.push('fill action');
+  if (check?.fillFocusedElement?.value !== '한글 입력') failures.push('hangul fill value');
+  if (check?.clickHistoryLength !== 1 || check?.fillHistoryLength !== 2) failures.push('act return history length');
+  if (!check?.clickActionEntry?.id || !check?.clickActionEntry?.titleChanged) failures.push('click action entry');
+  if (!check?.fillActionEntry?.id || check?.fillActionEntry?.focusedValue !== '한글 입력') failures.push('fill action entry');
+  if (check?.clickNotification?.type !== 'browser-dom-change' || !check?.clickNotification.changed) failures.push('click notification type');
+  if (!String(check?.clickNotification?.summary || '').includes('Details ready for the agent')) failures.push('click notification summary');
+  if (check?.fillNotification?.type !== 'browser-dom-change' || !check?.fillNotification.changed) failures.push('fill notification type');
+  if (!String(check?.fillNotification?.summary || '').includes('한글 입력')) failures.push('fill notification summary');
+  if (!check?.fillNotification?.changes?.focusedElementChanged) failures.push('fill notification focus diff');
+  if (!Array.isArray(check?.historySummary) || check.historySummary.length !== 2) failures.push('history length');
+  if (check?.historySummary?.[0]?.id !== check?.clickActionEntry?.id || check?.historySummary?.[1]?.id !== check?.fillActionEntry?.id) failures.push('history order');
+  if (!check?.historySummary?.[0]?.notificationSummary?.includes('Details ready for the agent')) failures.push('history notification summary');
+  if (!Array.isArray(check?.limitedHistorySummary) || check.limitedHistorySummary.length !== 1 || check.limitedHistorySummary[0]?.id !== check?.fillActionEntry?.id) failures.push('limited history');
+  if (!Array.isArray(check?.notificationSummary) || check.notificationSummary.length !== 2) failures.push('notification history length');
+  if (!check?.notificationSummary?.[0]?.summary?.includes('Details ready for the agent')) failures.push('notification history click summary');
+  if (!Array.isArray(check?.limitedNotificationSummary) || check.limitedNotificationSummary.length !== 1 || !check.limitedNotificationSummary[0]?.summary?.includes('한글 입력')) failures.push('limited notification summary');
+  if (!Array.isArray(check?.eventSummary) || check.eventSummary.length !== 2) failures.push('action event count');
+  if (check?.eventSummary?.[0]?.id !== check?.clickActionEntry?.id || check?.eventSummary?.[1]?.id !== check?.fillActionEntry?.id) failures.push('action event order');
+  if (!check?.eventSummary?.[1]?.notificationSummary?.includes('한글 입력')) failures.push('event notification summary');
+  if (check?.clearResult?.removed !== 2 || check?.historyAfterClearLength !== 0) failures.push('clear history');
+  if (check?.cleanupCardCount !== 0) failures.push('cleanup');
+  failures.push(...brw08Failures(check?.brw08).map((name) => `BRW-08 ${name}`));
+  return failures;
+}
+
+async function main(config) {
+  startMcp(config);
   pageUrl = await startFixtureServer();
 
   await request('initialize', {
@@ -281,6 +352,14 @@ async function main() {
   if (!contextMatch) throw new Error(`Firefox chrome context not found.\n${contextText}`);
   privilegedContext = contextMatch[1];
   await callTool('select_privileged_context', { contextId: contextMatch[1] });
+
+  parseToolJson(resultText(await callTool('evaluate_privileged_script', {
+    expression: `(() => {
+      const dir = Services.dirsvc.get('ProfD', Ci.nsIFile);
+      if (!dir.leafName.startsWith('egdesk-chat-test-')) throw new Error('Use a disposable egdesk-chat-test-* profile; this test remounts the UI.');
+      return { profile: dir.path };
+    })()`,
+  })));
 
   const remount = parseToolJson(resultText(await callTool('evaluate_privileged_script', {
     expression: remountExpression('egd-browser-agent-observation-style'),
@@ -433,64 +512,48 @@ async function main() {
     })()`,
   }, 30000)));
 
-  const failures = [];
-  if (check.timeout) failures.push('initial snapshot timeout');
-  if (!check.revealRef || !check.inputRef) failures.push('initial element refs');
-  if (!check.clickOk) failures.push('click action');
-  if (!check.clickObservation?.titleChanged) failures.push('title diff');
-  if (!check.clickObservation?.newVisibleText?.includes('Details ready for the agent')) failures.push('new visible text diff');
-  if (!check.clickObservation?.newInteractiveElements?.some((item) => item.label === 'Continue')) failures.push('new interactive element diff');
-  if (!check.clickObservation?.focusedElement || check.clickObservation.focusedElement.ref !== check.inputRef) failures.push('focused element observation');
-  if (!check.continueRef) failures.push('continue element ref');
-  if (!check.fillOk) failures.push('fill action');
-  if (check.fillFocusedElement?.value !== '한글 입력') failures.push('hangul fill value');
-  if (check.clickHistoryLength !== 1 || check.fillHistoryLength !== 2) failures.push('act return history length');
-  if (!check.clickActionEntry?.id || !check.clickActionEntry?.titleChanged) failures.push('click action entry');
-  if (!check.fillActionEntry?.id || check.fillActionEntry?.focusedValue !== '한글 입력') failures.push('fill action entry');
-  if (check.clickNotification?.type !== 'browser-dom-change' || !check.clickNotification.changed) failures.push('click notification type');
-  if (!String(check.clickNotification?.summary || '').includes('Details ready for the agent')) failures.push('click notification summary');
-  if (check.fillNotification?.type !== 'browser-dom-change' || !check.fillNotification.changed) failures.push('fill notification type');
-  if (!String(check.fillNotification?.summary || '').includes('한글 입력')) failures.push('fill notification summary');
-  if (!check.fillNotification?.changes?.focusedElementChanged) failures.push('fill notification focus diff');
-  if (!Array.isArray(check.historySummary) || check.historySummary.length !== 2) failures.push('history length');
-  if (check.historySummary?.[0]?.id !== check.clickActionEntry?.id || check.historySummary?.[1]?.id !== check.fillActionEntry?.id) failures.push('history order');
-  if (!check.historySummary?.[0]?.notificationSummary?.includes('Details ready for the agent')) failures.push('history notification summary');
-  if (!Array.isArray(check.limitedHistorySummary) || check.limitedHistorySummary.length !== 1 || check.limitedHistorySummary[0]?.id !== check.fillActionEntry?.id) failures.push('limited history');
-  if (!Array.isArray(check.notificationSummary) || check.notificationSummary.length !== 2) failures.push('notification history length');
-  if (!check.notificationSummary?.[0]?.summary?.includes('Details ready for the agent')) failures.push('notification history click summary');
-  if (!check.limitedNotificationSummary?.[0]?.summary?.includes('한글 입력')) failures.push('limited notification summary');
-  if (!Array.isArray(check.eventSummary) || check.eventSummary.length !== 2) failures.push('action event count');
-  if (check.eventSummary?.[0]?.id !== check.clickActionEntry?.id || check.eventSummary?.[1]?.id !== check.fillActionEntry?.id) failures.push('action event order');
-  if (!check.eventSummary?.[1]?.notificationSummary?.includes('한글 입력')) failures.push('event notification summary');
-  if (check.clearResult?.removed !== 2 || check.historyAfterClearLength !== 0) failures.push('clear history');
-  if (check.cleanupCardCount !== 0) failures.push('cleanup');
-  failures.push(...brw08Failures(check.brw08).map((name) => `BRW-08 ${name}`));
+  const failures = evaluateObservationCheck(check);
   if (failures.length) {
     throw new Error(`Browser agent observation verification failed (${failures.join(', ')}): ${JSON.stringify(check, null, 2)}`);
   }
 
-  const screenshot = resultText(await callTool('screenshot_page', { saveTo: SCREENSHOT_PATH }, 30000));
+  let screenshotPath = config.screenshotPath;
+  if (!screenshotPath) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-browser-agent-obs-'));
+    fs.chmodSync(dir, 0o700);
+    screenshotPath = path.join(dir, 'egdesk-browser-agent-observation.png');
+  }
+  const screenshot = resultText(await callTool('screenshot_page', { saveTo: screenshotPath }, 30000));
 
   console.log(JSON.stringify({
     ok: true,
     contextId: contextMatch[1],
-    screenshot: SCREENSHOT_PATH,
+    screenshot: screenshotPath,
     remount,
     check,
     screenshotResult: screenshot,
   }, null, 2));
 }
 
-const isMain = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
-if (isMain) main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  if (stderrBuffer.trim()) {
-    console.error('\n[MCP stderr]');
-    console.error(stderrBuffer.trim());
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  try {
+    const config = resolveBrowserAgentObservationConfig(process.argv.slice(2), process.env);
+    await main(config);
+  } catch (error) {
+    console.error(error?.stack || error?.message || String(error));
+    if (stderrBuffer.trim()) {
+      console.error('\n[MCP stderr]');
+      console.error(stderrBuffer.trim());
+    }
+    process.exitCode = 1;
+  } finally {
+    try { fixtureServer?.closeAllConnections?.(); } catch {}
+    try { fixtureServer?.close(); } catch {}
+    try { proc?.stdin?.end(); } catch {}
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const timer = setTimeout(() => { try { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM'); } catch {} }, 500);
+      timer.unref?.();
+    }
   }
-  process.exitCode = 1;
-}).finally(() => {
-  fixtureServer?.close();
-  proc?.stdin.end();
-  setTimeout(() => proc?.kill('SIGTERM'), 500);
-});
+}

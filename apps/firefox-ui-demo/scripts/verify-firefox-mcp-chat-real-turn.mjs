@@ -4,24 +4,61 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { assertQaFixtureManifest } from './egdesk-chat-qa-profile.mjs';
 import { assertRealTurnArtifact } from './egdesk-chat-qa-contract.sys.mjs';
+import { qaBridgeUrl } from './egdesk-qa-fixture-isolation.mjs';
+import { QA_MARIONETTE_PORT, resolveQaMarionettePort } from './firefox-mcp-chat-harness.mjs';
 import { attributeSelector, chatIdentity, chrome, loopbackJson, newQaThread, observeChatEvents,
   runUiFlow, sendFromComposer, visible, waitUntil } from './egdesk-qa-ui-flow.mjs';
 
-if (process.env.EGDESK_QA_REAL_TURN !== '1' || process.env.EGDESK_QA_FIXTURE_TRANSPORT === '1') {
-  throw new Error('Real Chat UI test requires EGDESK_QA_REAL_TURN=1 with fixture transport disabled');
+export function assertRealTurnEnvironment(env = process.env) {
+  if (env.EGDESK_QA_REAL_TURN !== '1' || env.EGDESK_QA_FIXTURE_TRANSPORT === '1') {
+    throw new Error('Real Chat UI test requires EGDESK_QA_REAL_TURN=1 with fixture transport disabled');
+  }
+  const marionettePort = resolveQaMarionettePort(env.EGDESK_MARIONETTE_PORT || QA_MARIONETTE_PORT);
+  if (marionettePort === 2828) {
+    throw new Error('Refusing live Firefox Marionette port 2828; use an isolated QA port (e.g. 2829)');
+  }
+  return { marionettePort, bridgeProbeUrl: qaBridgeUrl('/__qa/state', env) };
 }
+
+export function isCanonicalEmptyDir(dirPath) {
+  if (typeof dirPath !== 'string' || !path.isAbsolute(dirPath)) return false;
+  try {
+    const info = fs.lstatSync(dirPath);
+    if (!info.isDirectory() || info.isSymbolicLink() || fs.realpathSync.native(dirPath) !== dirPath) return false;
+    return fs.readdirSync(dirPath).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function matchesLocalFileUri(uri, targetPath) {
+  try {
+    const parsed = new URL(uri);
+    return parsed.protocol === 'file:' && decodeURIComponent(parsed.pathname) === targetPath;
+  } catch {
+    return false;
+  }
+}
+
+export async function runChatRealTurnFlow(env = process.env) {
+  const { bridgeProbeUrl } = assertRealTurnEnvironment(env);
 
 await runUiFlow('rendered-ui-real-codex-artifact', async ({ harness, check, capture, result }) => {
   const manifest = assertQaFixtureManifest(harness.profile);
-  check('bootstrap provides an empty dedicated real-turn cwd', !!manifest.realTurnCwd && fs.readdirSync(manifest.realTurnCwd).length === 0);
-  const health = await loopbackJson('/health');
+  check('bootstrap provides an empty dedicated real-turn cwd', isCanonicalEmptyDir(manifest.realTurnCwd));
+  const health = await loopbackJson('/health', { env });
   check('real helper is ready and is not the fixture transport', health.ok === true && health.appServerReady === true && health.fixture !== true);
-  const auth = (await loopbackJson('/v1/state')).auth;
+  const auth = (await loopbackJson('/v1/state', { env })).auth;
   check('existing bridge authentication is ready', auth?.isLoggedIn === true && auth.loginInProgress !== true);
-  const fixtureProbe = await fetch('http://127.0.0.1:39218/__qa/state', { redirect: 'error', signal: AbortSignal.timeout(5000) });
-  check('real bridge exposes no fixture control endpoint', fixtureProbe.status === 404);
+  const fixtureProbe = await fetch(bridgeProbeUrl, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+  try {
+    check('real bridge exposes no fixture control endpoint', fixtureProbe.status === 404);
+  } finally {
+    try { await fixtureProbe.body?.cancel?.(); } catch {}
+  }
 
   const nonce = randomBytes(6).toString('hex');
   const thread = await newQaThread(harness, `QA real file ${nonce}`);
@@ -86,11 +123,11 @@ await runUiFlow('rendered-ui-real-codex-artifact', async ({ harness, check, capt
     check('native completed run created exactly the requested file in the dedicated cwd',
       fs.existsSync(target) && JSON.stringify(fs.readdirSync(manifest.realTurnCwd)) === JSON.stringify([filename]) &&
       fs.readFileSync(target, 'utf8') === `${token}\n`);
-    const artifact = state.run.artifacts.find(item => item.target?.path === target);
+    const artifact = (state.run.artifacts || []).find(item => item?.target?.path === target);
     check('completed run exposes a structured file reference', !!artifact);
     assertRealTurnArtifact(harness.profile, artifact);
     check('artifact identity binds to this answer without claiming creation provenance', artifact.runId === identity.runId && artifact.conversationId === identity.conversationId && artifact.answerId === identity.answerId && artifact.relation === 'referenced');
-    const answer = state.run.messages.filter(item => item.role === 'assistant').map(item => item.text ?? item.content ?? '').join('\n');
+    const answer = (state.run.messages || []).filter(item => item.role === 'assistant').map(item => item.text ?? item.content ?? '').join('\n');
     check('native answer contains an explicit absolute Markdown file link', answer.includes(`](${target})`) || answer.includes(`](<${target}>)`));
     await visible(harness, `[data-testid="chat-artifact"]${attributeSelector('data-artifact-id', artifact.id)}`);
     const after = await chrome(harness, () => ({ cards: [...document.querySelectorAll('.egd-canvas-card')].map(node => node.id).sort(),
@@ -111,11 +148,11 @@ await runUiFlow('rendered-ui-real-codex-artifact', async ({ harness, check, capt
     await harness.click(`[data-testid="chat-artifact"]${attributeSelector('data-artifact-id', artifact.id)}`);
     await waitUntil(() => chrome(harness, (file) => [...document.querySelectorAll('.egd-browser-card')].some(card => {
       const uri = card._browserState?.uri || card._sourceRef?.uri || '';
-      try { return decodeURIComponent(new URL(uri).pathname) === file; } catch { return false; }
+      try { const parsed = new URL(uri); return parsed.protocol === 'file:' && decodeURIComponent(parsed.pathname) === file; } catch { return false; }
     }), target), Boolean);
     await waitUntil(() => chrome(harness, async ({ file, token }) => {
       const card = [...document.querySelectorAll('.egd-browser-card')].find(card => {
-        try { return decodeURIComponent(new URL(card._browserState?.uri || card._sourceRef?.uri || '').pathname) === file; } catch { return false; }
+        try { const parsed = new URL(card._browserState?.uri || card._sourceRef?.uri || ''); return parsed.protocol === 'file:' && decodeURIComponent(parsed.pathname) === file; } catch { return false; }
       });
       if (!card) return false;
       try { return JSON.stringify(await window.__egdesk.browserAgent.snapshot(card.id)).includes(token); }
@@ -129,3 +166,9 @@ await runUiFlow('rendered-ui-real-codex-artifact', async ({ harness, check, capt
     await observation.close();
   }
 });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { await runChatRealTurnFlow(process.env); }
+  catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
+}

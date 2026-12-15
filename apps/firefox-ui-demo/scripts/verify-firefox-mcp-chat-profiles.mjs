@@ -1,62 +1,135 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
-const MARIONETTE_PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const SCREENSHOT_PATH = process.argv[2] || true;
-
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
+const MAX_MCP_BUFFER_BYTES = 32 * 1024 * 1024;
 const jsSourcePath = fileURLToPath(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url));
 const cssSourcePath = fileURLToPath(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url));
 const jsSourceUrl = pathToFileURL(jsSourcePath).href;
-const cssText = readFileSync(cssSourcePath, 'utf8');
 
-const proc = spawn('npx', [
-  '--no-install',
-  MCP_PACKAGE,
-  '--connectExisting',
-  '--marionettePort',
-  MARIONETTE_PORT,
-  '--enablePrivilegedContext',
-  '--enableScript',
-  ...(typeof SCREENSHOT_PATH === 'string' ? ['--unrestricted-save-paths'] : []),
-], { stdio: ['pipe', 'pipe', 'pipe'] });
+export function resolveChatProfilesConfig(argv = process.argv.slice(2), env = process.env) {
+  const mcpPackage = env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
+  const portText = String(env.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(portText)) {
+    throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${portText}`);
+  }
+  const marionettePort = Number(portText);
+  if (marionettePort < 1024 || marionettePort > 65535 || RESERVED_LIVE_PORTS.has(marionettePort)) {
+    throw new Error(`Refusing reserved or invalid Marionette port ${marionettePort}; use an isolated QA port (e.g. 2829)`);
+  }
+  const screenshotArg = argv[0];
+  let screenshotPath = true;
+  if (screenshotArg !== undefined && screenshotArg !== '') {
+    if (typeof screenshotArg !== 'string' || /[\u0000-\u001f\u007f]/.test(screenshotArg)) {
+      throw new Error('Invalid screenshot path');
+    }
+    try {
+      if (fs.lstatSync(screenshotArg).isSymbolicLink()) {
+        throw new Error(`Refusing symlink screenshot path: ${screenshotArg}`);
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    screenshotPath = screenshotArg;
+  }
+  return { mcpPackage, marionettePort: String(marionettePort), screenshotPath };
+}
 
+export function evaluateChatProfileChecks({ profileCheck, payloadCheck, visualCheck }) {
+  const failures = [];
+  const expectedProfiles = [
+    'conversational-coding',
+    'tool-operator',
+    'coding-project-manager',
+    'codebase-explorer',
+    'implementation-worker',
+    'review-verifier',
+  ];
+  const profileIds = Array.isArray(profileCheck?.profileIds) ? profileCheck.profileIds : [];
+  for (const id of expectedProfiles) {
+    if (!profileIds.includes(id)) failures.push(`missing profile ${id}`);
+  }
+  if (profileCheck?.dmProfile !== 'conversational-coding') failures.push('default dm profile');
+  if (profileCheck?.agendaProfile !== 'coding-project-manager') failures.push('default agenda profile');
+  if (profileCheck?.createdProfile !== 'implementation-worker') failures.push('created profile option');
+  if (profileCheck?.updatedProfile !== 'review-verifier') failures.push('profile update');
+  if (profileCheck?.updatedToolMode !== 'verification') failures.push('profile tool mode');
+  if (!String(profileCheck?.updatedPrompt || '').includes('review and verification agent')) failures.push('profile system prompt');
+  if (payloadCheck?.sentProfile !== 'review-verifier') failures.push('send payload profile');
+  if (payloadCheck?.sentToolMode !== 'verification') failures.push('send payload tool mode');
+  if (!String(payloadCheck?.sentPrompt || '').includes('review and verification agent')) failures.push('send payload system prompt');
+  if (!payloadCheck?.conversationId) failures.push('send payload conversation id');
+  if (!visualCheck?.hudOpen || visualCheck.hudApp !== 'chat' || visualCheck.hudView !== 'conversation' || visualCheck.hudHidden) failures.push('chat hud open');
+  if (!visualCheck?.hudRect || !Number.isFinite(visualCheck.hudRect.width) || !Number.isFinite(visualCheck.hudRect.height) || visualCheck.hudRect.width <= 0 || visualCheck.hudRect.height <= 0) failures.push('chat hud rectangle');
+  if (!visualCheck?.hudInsideViewport) failures.push('chat hud viewport fit');
+  if (!Number.isFinite(visualCheck?.hudRightGap) || visualCheck.hudRightGap < 0 || visualCheck.hudRightGap > 24) failures.push('chat hud right dock');
+  if (!visualCheck?.userBubbleInsideHud) failures.push('user bubble overflow');
+  if (visualCheck?.hasVisibleReviewChip || visualCheck?.hasVisibleVerificationToolChip) failures.push('runtime chips leaked into conversation header');
+  if (visualCheck?.selectedProfileInMenu !== '검증') failures.push('active profile remains accessible in room menu');
+  return failures;
+}
+
+let proc = null;
 let nextId = 1;
 let privilegedContext = null;
 let stdoutBuffer = '';
 let stderrBuffer = '';
 const pending = new Map();
 
-proc.stdout.on('data', (chunk) => {
-  stdoutBuffer += chunk.toString();
-  let index;
-  while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
-    const line = stdoutBuffer.slice(0, index).trim();
-    stdoutBuffer = stdoutBuffer.slice(index + 1);
-    if (!line.startsWith('{')) continue;
-    const message = JSON.parse(line);
-    if (message.id && pending.has(message.id)) {
-      const { resolve, reject } = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) reject(new Error(JSON.stringify(message.error)));
-      else resolve(message.result);
-    }
-  }
-});
-
-proc.stderr.on('data', (chunk) => {
-  stderrBuffer += chunk.toString();
-});
-
-proc.on('exit', (code, signal) => {
-  for (const { reject } of pending.values()) {
-    reject(new Error(`MCP server exited code=${code} signal=${signal}`));
-  }
+function rejectAllPending(error) {
+  for (const { reject } of pending.values()) reject(error);
   pending.clear();
-});
+}
+
+function startMcp(config) {
+  proc = spawn('npx', [
+    '--no-install',
+    config.mcpPackage,
+    '--connectExisting',
+    '--marionettePort',
+    config.marionettePort,
+    '--enablePrivilegedContext',
+    '--enableScript',
+    ...(typeof config.screenshotPath === 'string' ? ['--unrestricted-save-paths'] : []),
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+  proc.stdout.on('data', (chunk) => {
+    stdoutBuffer += chunk.toString();
+    if (stdoutBuffer.length > MAX_MCP_BUFFER_BYTES) {
+      stdoutBuffer = '';
+      rejectAllPending(new Error('MCP stdout exceeded maximum buffer size'));
+      return;
+    }
+    let index;
+    while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
+      const line = stdoutBuffer.slice(0, index).trim();
+      stdoutBuffer = stdoutBuffer.slice(index + 1);
+      if (!line.startsWith('{')) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (message?.id && pending.has(message.id)) {
+        const { resolve, reject } = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
+      }
+    }
+  });
+
+  proc.stderr.on('data', (chunk) => {
+    stderrBuffer = (stderrBuffer + chunk.toString()).slice(-16000);
+  });
+
+  proc.on('error', (error) => rejectAllPending(error));
+  proc.stdin.on('error', (error) => rejectAllPending(error));
+  proc.on('exit', (code, signal) => {
+    rejectAllPending(new Error(`MCP server exited code=${code} signal=${signal}`));
+  });
+}
 
 function request(method, params = {}, timeoutMs = 45000) {
   const id = nextId++;
@@ -156,7 +229,8 @@ function remountExpression(styleId) {
   })()`;
 }
 
-async function main() {
+async function main(config) {
+  startMcp(config);
   await request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
@@ -173,9 +247,9 @@ async function main() {
 
   parseToolJson(resultText(await callTool('evaluate_privileged_script', {
     expression: `(() => {
-      const profile = Services.dirsvc.get('ProfD', Ci.nsIFile).path;
-      if (!profile.includes('egdesk-chat-test-')) throw new Error('Use a disposable egdesk-chat-test-* profile; this test remounts the UI.');
-      return { profile };
+      const dir = Services.dirsvc.get('ProfD', Ci.nsIFile);
+      if (!dir.leafName.startsWith('egdesk-chat-test-')) throw new Error('Use a disposable egdesk-chat-test-* profile; this test remounts the UI.');
+      return { profile: dir.path };
     })()`,
   })));
 
@@ -310,37 +384,9 @@ async function main() {
     })()`,
   }, 30000)));
 
-  const screenshot = resultText(await callTool('screenshot_page', { saveTo: SCREENSHOT_PATH }, 30000));
+  const screenshot = resultText(await callTool('screenshot_page', { saveTo: config.screenshotPath }, 30000));
 
-  const failures = [];
-  const expectedProfiles = [
-    'conversational-coding',
-    'tool-operator',
-    'coding-project-manager',
-    'codebase-explorer',
-    'implementation-worker',
-    'review-verifier',
-  ];
-  for (const id of expectedProfiles) {
-    if (!profileCheck.profileIds.includes(id)) failures.push(`missing profile ${id}`);
-  }
-  if (profileCheck.dmProfile !== 'conversational-coding') failures.push('default dm profile');
-  if (profileCheck.agendaProfile !== 'coding-project-manager') failures.push('default agenda profile');
-  if (profileCheck.createdProfile !== 'implementation-worker') failures.push('created profile option');
-  if (profileCheck.updatedProfile !== 'review-verifier') failures.push('profile update');
-  if (profileCheck.updatedToolMode !== 'verification') failures.push('profile tool mode');
-  if (!profileCheck.updatedPrompt.includes('review and verification agent')) failures.push('profile system prompt');
-  if (payloadCheck.sentProfile !== 'review-verifier') failures.push('send payload profile');
-  if (payloadCheck.sentToolMode !== 'verification') failures.push('send payload tool mode');
-  if (!payloadCheck.sentPrompt.includes('review and verification agent')) failures.push('send payload system prompt');
-  if (!payloadCheck.conversationId) failures.push('send payload conversation id');
-  if (!visualCheck.hudOpen || visualCheck.hudApp !== 'chat' || visualCheck.hudView !== 'conversation' || visualCheck.hudHidden) failures.push('chat hud open');
-  if (!visualCheck.hudRect || visualCheck.hudRect.width <= 0 || visualCheck.hudRect.height <= 0) failures.push('chat hud rectangle');
-  if (!visualCheck.hudInsideViewport) failures.push('chat hud viewport fit');
-  if (visualCheck.hudRightGap == null || visualCheck.hudRightGap < 0 || visualCheck.hudRightGap > 24) failures.push('chat hud right dock');
-  if (!visualCheck.userBubbleInsideHud) failures.push('user bubble overflow');
-  if (visualCheck.hasVisibleReviewChip || visualCheck.hasVisibleVerificationToolChip) failures.push('runtime chips leaked into conversation header');
-  if (visualCheck.selectedProfileInMenu !== '검증') failures.push('active profile remains accessible in room menu');
+  const failures = evaluateChatProfileChecks({ profileCheck, payloadCheck, visualCheck });
 
   if (failures.length) {
     throw new Error(`Chat profile verification failed (${failures.join(', ')}): ${JSON.stringify({
@@ -353,7 +399,7 @@ async function main() {
   console.log(JSON.stringify({
     ok: true,
     contextId: contextMatch[1],
-    screenshot: SCREENSHOT_PATH,
+    screenshot: config.screenshotPath,
     remount,
     profileCheck,
     payloadCheck,
@@ -362,14 +408,22 @@ async function main() {
   }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  if (stderrBuffer.trim()) {
-    console.error('\n[MCP stderr]');
-    console.error(stderrBuffer.trim());
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const config = resolveChatProfilesConfig(process.argv.slice(2), process.env);
+    await main(config);
+  } catch (error) {
+    console.error(error?.stack || error?.message || String(error));
+    if (stderrBuffer.trim()) {
+      console.error('\n[MCP stderr]');
+      console.error(stderrBuffer.trim());
+    }
+    process.exitCode = 1;
+  } finally {
+    try { proc?.stdin?.end(); } catch {}
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const timer = setTimeout(() => { try { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM'); } catch {} }, 500);
+      timer.unref?.();
+    }
   }
-  process.exitCode = 1;
-}).finally(() => {
-  proc.stdin.end();
-  setTimeout(() => proc.kill('SIGTERM'), 500);
-});
+}
