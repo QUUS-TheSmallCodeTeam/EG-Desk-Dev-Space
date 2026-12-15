@@ -218,6 +218,14 @@ async function verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile
 // Any failure (lsof missing, timeout, no or several owners, unexpected output) refuses that report; the recording then waits for a
 // report that can be checked and otherwise fails as 'no-window-ack' (fail closed: no recording rather than an unchecked pid or mic).
 export const REPORT_CHECK = Object.freeze({ lsof: '/usr/sbin/lsof', ps: '/bin/ps', timeoutMs: 2000, exeNames: Object.freeze(['firefox', 'firefox-bin']) })
+/** 임시 이름 (round 20261215 F3WINGUARD): returns null when this host can run the macOS lsof/ps peer check, else a short skip reason. */
+export function reportCheckUnsupportedReason({ platform = process.platform, toolExists = p => fsSync.existsSync(p) } = {}) {
+  if (platform !== 'darwin') return `unsupported platform: ${platform || 'unknown'}`
+  const missing = [REPORT_CHECK.lsof, REPORT_CHECK.ps].filter(bin => {
+    try { return toolExists(bin) !== true } catch { return true }
+  })
+  return missing.length ? `missing ${missing.join(', ')}` : null
+}
 const LOOPBACK_NAME = '(?:127\\.0\\.0\\.1|\\[::1\\]|\\[::ffff:127\\.0\\.0\\.1\\]|localhost)'
 function execFileText(bin, args, timeout) {
   return new Promise((resolve, reject) => execFile(bin, args, { timeout, maxBuffer: 1 << 20 }, (error, stdout) => error ? reject(error) : resolve(String(stdout))))
@@ -293,7 +301,9 @@ function execFileJson(bin, args, timeout) {
  * -> { start(options), stop(), report(body), snapshot(), handle(req, res, url) }
  */
 export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */, isPidAlive: pidAlive = isPidAlive /* 임시 이름 (H0CWIN F4) */,
-  reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null, dirById = () => process.env.EGDESK_RECORDING_DIR_BY_ID === 'on' /* 임시 이름 (round 20261215 RECPATH): flag and option names */ } = {}) {
+  reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null,
+  platform = process.platform /* 임시 이름 (round 20261215 F3WINGUARD) */, toolExists = p => fsSync.existsSync(p) /* 임시 이름 (round 20261215 F3WINGUARD) */, reportCheckLog = line => console.error(line) /* 임시 이름 (round 20261215 F3WINGUARD) */,
+  dirById = () => process.env.EGDESK_RECORDING_DIR_BY_ID === 'on' /* 임시 이름 (round 20261215 RECPATH): flag and option names */ } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
@@ -308,7 +318,20 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   const withoutDir = (rec, payload) => { if (rec?.dirById !== true) return payload; const { dir: _dir, ...rest } = payload; return rest }
   // H0CWIN F4 (임시 이름): leftovers of a killed bridge are closed once, here, before this service records anything (flag off: nothing is read).
   if (isOn()) { try { failLeftoverSidecars({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
-  const checkOn = () => { try { return reportCheck() === true } catch { return true } }  // H0CWIN F3: a throwing flag reader counts as on (fail closed)
+  const checkFlagOn = () => { try { return reportCheck() === true } catch { return true } }  // H0CWIN F3: a throwing flag reader counts as on (fail closed)
+  // Round 20261215 F3WINGUARD (임시 이름: platform, toolExists, reportCheckLog, reportCheckUnsupportedReason):
+  // the lsof/ps peer check only runs on macOS with both /usr/sbin/lsof and /bin/ps present; elsewhere, skip the check (= flag-off path) and log why once.
+  let reportCheckSkipReason = undefined
+  const getReportCheckSkipReason = () => {
+    if (reportCheckSkipReason !== undefined) return reportCheckSkipReason
+    reportCheckSkipReason = reportCheckUnsupportedReason({ platform, toolExists })
+    if (reportCheckSkipReason) {
+      try { reportCheckLog(`[egdesk-codex-bridge] recording report check skipped (${reportCheckSkipReason})`) } catch {}
+    }
+    return reportCheckSkipReason
+  }
+  if (checkFlagOn()) getReportCheckSkipReason()
+  const checkOn = () => checkFlagOn() && !getReportCheckSkipReason()
   let identify = identifyReporter
   const identifyOf = () => (identify ||= createReportPeerIdentifier())
   /** H0CWIN F3 (임시 이름): checks one /report request before report() sees it. Returns null when accepted, else the refusal reason. */
