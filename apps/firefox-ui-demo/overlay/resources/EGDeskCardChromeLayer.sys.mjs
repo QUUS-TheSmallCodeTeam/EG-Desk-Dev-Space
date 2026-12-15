@@ -76,6 +76,10 @@ export const CARD_CHROME_OCCLUDED_DIM_ATTR = 'data-chrome-occluded-dim';
 export const CARD_CHROME_ACTIVE_BAR_HEAD_FLAG = 'EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD';
 export const CARD_CHROME_ACTIVE_BAR_HEAD_CAPABILITY = 'cardChromeActiveBarHead';
 export const CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR = 'data-egd-active-bar-head';
+// 임시 이름 (Lane PERFXLATE, 기본 꺼짐): 크롬 항목·오버레이·스크롤 레일 위치를 left/top 대신 transform(translate3d)로 이동하고 스크롤 레일 syncNow 캐시를 재사용한다.
+export const CARD_CHROME_TRANSLATE_FLAG = 'EGDESK_CARD_CHROME_TRANSLATE';
+export const CARD_CHROME_TRANSLATE_CAPABILITY = 'cardChromeTranslate';
+export const CARD_CHROME_TRANSLATE_ROOT_ATTR = 'data-egd-card-chrome-translate';
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 결정 25번 대안 (나) · 추가 29 대안.
@@ -594,6 +598,18 @@ export function isCardChromeTopClampCapEnabled(bridgeState) {
 // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
 export function isCardChromeActiveBarHeadCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_ACTIVE_BAR_HEAD_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFXLATE): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromeTranslateCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_TRANSLATE_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
+export function formatCardChromeTranslate3d(x, y) {
+  const nx = Number.isFinite(x) ? x : 0;
+  const ny = Number.isFinite(y) ? y : 0;
+  return `translate3d(${nx}px, ${ny}px, 0)`;
 }
 
 // 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(40% 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 40% 초과 32px 바).
@@ -1287,6 +1303,8 @@ export function createCardChromeLayerController({
   initialTopClamp = false,
   // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 활성 카드 크롬 바에 기존 활성 머리 그라데이션 재사용(기본 꺼짐)
   initialActiveBarHead = false,
+  // 임시 이름 (Lane PERFXLATE): 크롬 항목 위치를 left/top 대신 transform: translate3d 로 이동(기본 꺼짐)
+  initialTranslatePosition = false,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -1328,6 +1346,7 @@ export function createCardChromeLayerController({
   let occludedBarDim = initialOccludedBarDim === true; // 임시 이름 (Lane BACKBARDIM): 기본 꺼짐
   let topClampEnabled = initialTopClamp === true; // 임시 이름 (Lane TOPCLAMP): 기본 꺼짐
   let activeBarHead = initialActiveBarHead === true; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐
+  let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): 기본 꺼짐
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -1445,6 +1464,11 @@ export function createCardChromeLayerController({
       } else {
         try { root.removeAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR); } catch {}
       }
+      if (translatePositionEnabled) {
+        try { root.setAttribute?.(CARD_CHROME_TRANSLATE_ROOT_ATTR, '1'); } catch {}
+      } else {
+        try { root.removeAttribute?.(CARD_CHROME_TRANSLATE_ROOT_ATTR); } catch {}
+      }
     } else if (everEnabled) {
       try {
         if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
@@ -1457,6 +1481,7 @@ export function createCardChromeLayerController({
       try { root.removeAttribute?.(CARD_CHROME_OCCLUDED_BAR_DIM_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_TOP_CLAMP_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR); } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_TRANSLATE_ROOT_ATTR); } catch {}
     }
   };
 
@@ -2795,6 +2820,21 @@ export function createCardChromeLayerController({
     }
 
     // Phase 2: WRITE chrome DOM in one pass (dirty-checked).
+    // 임시 이름 (Lane PERFXLATE): 플래그 켜짐에서는 left/top 을 0px 로 고정하고 transform: translate3d(x, y, 0) 으로만 이동한다.
+    const applyItemPosition = (entry, leftNum, topNum) => {
+      if (translatePositionEnabled) {
+        const tf = formatCardChromeTranslate3d(leftNum, topNum);
+        if (entry.cache.left !== '0px') { entry.cache.left = '0px'; entry.item.style.left = '0px'; }
+        if (entry.cache.top !== '0px') { entry.cache.top = '0px'; entry.item.style.top = '0px'; }
+        if (entry.cache.transform !== tf) { entry.cache.transform = tf; entry.item.style.transform = tf; }
+      } else {
+        const leftPx = `${leftNum}px`;
+        const topPx = `${topNum}px`;
+        if (entry.cache.transform) { entry.cache.transform = ''; entry.item.style.transform = ''; }
+        if (entry.cache.left !== leftPx) { entry.cache.left = leftPx; entry.item.style.left = leftPx; }
+        if (entry.cache.top !== topPx) { entry.cache.top = topPx; entry.item.style.top = topPx; }
+      }
+    };
     const focusedIds = focusTabPolicyEnabled ? resolveFocusedChromeCardIds(state) : null; // 임시 이름 (Lane FOCUSTAB)
     const activeIds = new Set();
     for (const m of measured) {
@@ -2831,13 +2871,10 @@ export function createCardChromeLayerController({
         if (!layout.visible) {
           if (entry.dim) removeDimEntry(entry);
           // 임시 이름 (Lane FOCUSTAB): 데스크에서 화면 밖 카드 바는 숨기지 않고 화면 위쪽(음수 y, overflow:hidden 클립 영역)에 한 번만 주차해 Tab 순서를 유지한다.
-          const parkLeft = '0px';
-          const parkTop = `${CARD_CHROME_OFFSCREEN_PARK_TOP_PX}px`;
           const parkWidth = '260px';
           const parkHeight = '32px';
           const zStr = String(zIndex);
-          if (entry.cache.left !== parkLeft) { entry.cache.left = parkLeft; entry.item.style.left = parkLeft; }
-          if (entry.cache.top !== parkTop) { entry.cache.top = parkTop; entry.item.style.top = parkTop; }
+          applyItemPosition(entry, 0, CARD_CHROME_OFFSCREEN_PARK_TOP_PX);
           if (entry.cache.width !== parkWidth) { entry.cache.width = parkWidth; entry.item.style.width = parkWidth; }
           if (entry.cache.height !== parkHeight) { entry.cache.height = parkHeight; entry.item.style.height = parkHeight; }
           if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
@@ -2892,14 +2929,16 @@ export function createCardChromeLayerController({
       }
 
       const roundedItemTop = Math.round(screenRect.top * 10) / 10;
-      const leftPx = `${Math.round(screenRect.left * 10) / 10}px`;
-      const topPx = `${roundedItemTop}px`;
+      const leftNum = Math.round(screenRect.left * 10) / 10;
+      const topNum = roundedItemTop;
+      // Round 20261215 merge (CHROMECHAIN): syncDimEntry (Lane BACKBARDIM) still takes the px strings; the item itself moves through applyItemPosition (Lane PERFXLATE).
+      const leftPx = `${leftNum}px`;
+      const topPx = `${topNum}px`;
       const widthPx = `${Math.round(screenRect.width * 10) / 10}px`;
       const heightPx = `${Math.round(screenRect.height * 10) / 10}px`;
       const zStr = String(zIndex);
 
-      if (entry.cache.left !== leftPx) { entry.cache.left = leftPx; entry.item.style.left = leftPx; }
-      if (entry.cache.top !== topPx) { entry.cache.top = topPx; entry.item.style.top = topPx; }
+      applyItemPosition(entry, leftNum, topNum);
       if (entry.cache.width !== widthPx) { entry.cache.width = widthPx; entry.item.style.width = widthPx; }
       if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
       if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
@@ -3435,6 +3474,16 @@ export function createCardChromeLayerController({
     return activeBarHead;
   };
 
+  // 임시 이름 (Lane PERFXLATE): translate3d 위치 갱신 동적 전환(기본 꺼짐; 꺼지면 즉시 left/top 으로 복귀).
+  const setTranslatePositionEnabled = (next) => {
+    const target = next === true;
+    if (target === translatePositionEnabled) return translatePositionEnabled;
+    translatePositionEnabled = target;
+    applyRootAttr(enabled);
+    if (enabled && !destroyed) scheduleSync();
+    return translatePositionEnabled;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
   let lookObserver = null;
   if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
@@ -3536,6 +3585,8 @@ export function createCardChromeLayerController({
     setTopClampEnabled, // 임시 이름 (Lane TOPCLAMP)
     isActiveBarHead: () => activeBarHead, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
     setActiveBarHead, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
+    isTranslatePositionEnabled: () => translatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
+    setTranslatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF

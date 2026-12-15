@@ -26,6 +26,13 @@ export const RAIL_TOP_INSET = 0;
 export const RAIL_BOTTOM_INSET = 0;
 export const RAIL_STEP_RATIO = 0.72;
 
+// 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
+export function formatRailTranslate3d(x, y) {
+  const nx = Number.isFinite(x) ? x : 0;
+  const ny = Number.isFinite(y) ? y : 0;
+  return `translate3d(${nx}px, ${ny}px, 0)`;
+}
+
 const PREFERRED_SCROLL_SELECTORS = Object.freeze([
   '.egd-codex-messages',
   '.egd-codex-thread-rail',
@@ -152,6 +159,8 @@ export function createDeskCardScrollRailController({
   // 임시 이름 (Lane P1F-d, R2-M2): look on/off. Every rail rule sits under :root.egd-design-virtual, so with the look off the rail
   // would be an unstyled block in the canvas; it then never shows. null = no look gate (module-only tests).
   isLookOn = null,
+  // 임시 이름 (Lane PERFXLATE, 기본 꺼짐): Layer 2 화면 고정 스크롤 레일을 translate3d 로 이동하고 syncNow 에서 직전 계산 위치를 재사용한다.
+  initialTranslatePosition = false,
 } = {}) {
   if (!document || !layer) return null;
 
@@ -222,6 +231,53 @@ export function createDeskCardScrollRailController({
   let browserWheelInFlight = false;
   let pendingBrowserWheelDelta = 0;
   const posCache = {}; // 임시 이름: Lane PERF dirty-check cache for rail style writes
+  let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): 기본 꺼짐
+  let lastPrecomputedGeom = null; // 임시 이름 (Lane PERFXLATE): syncGeometry/computeChromeGeometry 직전 화면 좌표 재사용 캐시
+
+  const readRailCameraKey = () => {
+    const px = Number(state?.pan?.x);
+    const py = Number(state?.pan?.y);
+    const z = Number(state?.zoom);
+    return `${Number.isFinite(px) ? px : 0}|${Number.isFinite(py) ? py : 0}|${Number.isFinite(z) ? z : 1}`;
+  };
+
+  const readCardGeomSig = (card) => {
+    if (!card) return '';
+    const s = card.style || {};
+    const sem = String(card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
+    return `${s.left || ''}|${s.top || ''}|${s.width || ''}|${s.height || ''}|${s.maxWidth || ''}|${s.maxHeight || ''}|${s.minWidth || ''}|${s.minHeight || ''}|${s.zIndex || ''}|${s.transform || ''}|${s.display || ''}|${card.hidden ? '1' : '0'}|${card.className || ''}|${sem}`;
+  };
+
+  const hasExplicitCardBox = (card) => {
+    const w = String(card?.style?.width || '').trim();
+    const h = String(card?.style?.height || '').trim();
+    return Boolean(w && w !== 'auto' && h && h !== 'auto');
+  };
+
+  const savePrecomputedGeom = (card, geom) => {
+    if (!translatePositionEnabled || !geom || !card || !card.id) return;
+    lastPrecomputedGeom = {
+      card,
+      cardId: card.id,
+      geom,
+      cameraKey: readRailCameraKey(),
+      layerTransform: String(layer.style?.transform || ''),
+      winW: window?.innerWidth || 0,
+      winH: window?.innerHeight || 0,
+      cardSig: readCardGeomSig(card),
+    };
+  };
+
+  const reusePrecomputedGeom = (card) => {
+    if (!translatePositionEnabled || !lastPrecomputedGeom || !card || !card.id) return null;
+    const c = lastPrecomputedGeom;
+    if (c.card !== card || c.cardId !== card.id) return null;
+    if (c.cameraKey !== readRailCameraKey()) return null;
+    if (c.layerTransform !== String(layer.style?.transform || '')) return null;
+    if (c.winW !== (window?.innerWidth || 0) || c.winH !== (window?.innerHeight || 0)) return null;
+    if (c.cardSig !== readCardGeomSig(card)) return null;
+    return c.geom;
+  };
 
   const isBrowserCard = (card) => Boolean(card?.classList?.contains?.('egd-browser-card'));
 
@@ -281,6 +337,9 @@ export function createDeskCardScrollRailController({
     if (typeof MO !== 'function') return;
     try {
       boundCardObserver = new MO(() => {
+        if (translatePositionEnabled && !hasExplicitCardBox(card)) {
+          lastPrecomputedGeom = null;
+        }
         if (!cardEligibleForRail(card)) {
           hide();
           return;
@@ -352,9 +411,16 @@ export function createDeskCardScrollRailController({
     }
   }
 
-  function writeRailBox(leftPx, topPx, heightPx, zStr, counterScaleStr) {
-    if (posCache.left !== leftPx) { posCache.left = leftPx; rail.style.left = leftPx; }
-    if (posCache.top !== topPx) { posCache.top = topPx; rail.style.top = topPx; }
+  function writeRailBox(leftPx, topPx, heightPx, zStr, counterScaleStr, translateStr = '') {
+    if (translateStr) {
+      if (posCache.left !== '0px') { posCache.left = '0px'; rail.style.left = '0px'; }
+      if (posCache.top !== '0px') { posCache.top = '0px'; rail.style.top = '0px'; }
+      if (posCache.transform !== translateStr) { posCache.transform = translateStr; rail.style.transform = translateStr; }
+    } else {
+      if (posCache.transform) { posCache.transform = ''; rail.style.transform = ''; }
+      if (posCache.left !== leftPx) { posCache.left = leftPx; rail.style.left = leftPx; }
+      if (posCache.top !== topPx) { posCache.top = topPx; rail.style.top = topPx; }
+    }
     if (posCache.height !== heightPx) { posCache.height = heightPx; rail.style.height = heightPx; }
     if (posCache.zIndex !== zStr) { posCache.zIndex = zStr; rail.style.zIndex = zStr; }
     if (posCache.counterScale !== counterScaleStr) {
@@ -370,25 +436,43 @@ export function createDeskCardScrollRailController({
       let screenGeom = null;
       if (precomputedScreenGeom && precomputedScreenGeom.cardId === card?.id) {
         screenGeom = precomputedScreenGeom;
+        savePrecomputedGeom(card, screenGeom);
       } else if (hasPrecomputedSlot) {
+        if (translatePositionEnabled) lastPrecomputedGeom = null;
         // 임시 이름 (Lane R4LOWFIX, R4-L7): Phase 2 쓰기 패스(onSyncGeometry)에서 미리 계산한 레일 기하가 없거나
         // 다른 카드의 값이면 쓰기 직후 레이아웃 읽기(강제 리플로우)를 하지 않고 다음 읽기 프레임으로 미룬다.
         scheduleSync();
         return false;
       } else {
-        screenGeom = computeChromeGeometry(card);
+        // 임시 이름 (Lane PERFXLATE): syncNow·관찰자 경로는 직전 Phase 1(syncGeometry) 계산 좌표를 우선 재사용해 반복 getBoundingClientRect 를 피한다.
+        screenGeom = reusePrecomputedGeom(card);
+        if (!screenGeom) {
+          screenGeom = computeChromeGeometry(card);
+          if (screenGeom) savePrecomputedGeom(card, screenGeom);
+        }
       }
       if (!screenGeom) {
         hide();
         return false;
       }
-      writeRailBox(
-        `${screenGeom.left}px`,
-        `${screenGeom.top}px`,
-        `${screenGeom.height}px`,
-        String(screenGeom.zIndex),
-        '1',
-      );
+      if (translatePositionEnabled) {
+        writeRailBox(
+          '0px',
+          '0px',
+          `${screenGeom.height}px`,
+          String(screenGeom.zIndex),
+          '1',
+          formatRailTranslate3d(screenGeom.left, screenGeom.top),
+        );
+      } else {
+        writeRailBox(
+          `${screenGeom.left}px`,
+          `${screenGeom.top}px`,
+          `${screenGeom.height}px`,
+          String(screenGeom.zIndex),
+          '1',
+        );
+      }
       return true;
     }
     const geom = computeRailWorldGeometry(card);
@@ -717,13 +801,35 @@ export function createDeskCardScrollRailController({
     element: rail,
     sync: scheduleSync,
     syncImmediate: syncNow,
+    isTranslatePositionEnabled: () => translatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
+    setTranslatePositionEnabled: (next) => { // 임시 이름 (Lane PERFXLATE)
+      const target = next === true;
+      if (target === translatePositionEnabled) return translatePositionEnabled;
+      translatePositionEnabled = target;
+      lastPrecomputedGeom = null;
+      if (!disposed && boundCard && rail.dataset.visible === '1') {
+        applyPosition(boundCard);
+      }
+      return translatePositionEnabled;
+    },
     syncGeometry: (precomputedScreenGeom) => {
       ensureRailHost();
+      if (translatePositionEnabled) {
+        if (precomputedScreenGeom && precomputedScreenGeom.cardId) {
+          const targetCard = (boundCard && boundCard.id === precomputedScreenGeom.cardId)
+            ? boundCard
+            : (document.getElementById?.(precomputedScreenGeom.cardId) || null);
+          if (targetCard) savePrecomputedGeom(targetCard, precomputedScreenGeom);
+        } else {
+          lastPrecomputedGeom = null;
+        }
+      }
       if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard, precomputedScreenGeom);
     },
     hide,
     dispose: () => {
       disposed = true;
+      lastPrecomputedGeom = null; // 임시 이름 (Lane PERFXLATE)
       if (rafId && typeof window?.cancelAnimationFrame === 'function') {
         try { window.cancelAnimationFrame(rafId); } catch {}
         rafId = 0;
