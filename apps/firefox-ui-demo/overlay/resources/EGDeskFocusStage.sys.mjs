@@ -906,3 +906,94 @@ export function createFocusSplitControls({
     dispose,
   };
 }
+
+// 임시 이름 (Lane LOOKOFFFOCUS, 기본 꺼짐): 룩 꺼짐에서 집중 보기 알약(#egd-focus-capsule)과 그 안의 '집중 보기 종료' 단추,
+// 분할·카드 전환 메뉴, 카드 자석 포트(.egd-desk-port)에 룩 켬과 같은 자리 규칙을 기존 --egd-* 토큰만으로 준다.
+// 이 요소들의 위치 규칙은 모두 :root.egd-design-virtual 아래에만 있어, 룩 꺼짐에서는 캡슐이 흐름 속(뷰포트 아래)에 놓이고
+// 인라인 transform 때문에 고정 위치 종료 단추까지 캡슐 기준으로 화면 밖에 놓이며, 포트 4개는 카드 아래에 띠로 쌓인다.
+// CSS 파일 동결 구간(1~17856행)과 V9 블록 규약(블록 안 선택자는 :root.egd-design-virtual 로 시작)을 건드리지 않도록
+// LOOKOFFCHROME 과 같은 방식으로 플래그가 켜졌을 때만 <style> 을 붙이고, 선택자는 룩 꺼짐 + 플래그 루트 속성으로 한정한다.
+export const FOCUS_LOOKOFF_FLAG = 'EGDESK_FOCUS_LOOKOFF';
+export const FOCUS_LOOKOFF_CAPABILITY = 'focusLookOff';
+export const FOCUS_LOOKOFF_ROOT_ATTR = 'data-egd-focus-lookoff';
+export const FOCUS_LOOKOFF_STYLE_ID = 'egd-focus-lookoff-style';
+const FOCUS_LOOKOFF_LOOK_CLASS = 'egd-design-virtual';
+const FOCUS_LOOKOFF_XHTML_NS = 'http://www.w3.org/1999/xhtml';
+
+// 임시 이름 (Lane LOOKOFFFOCUS): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isFocusLookOffCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[FOCUS_LOOKOFF_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane LOOKOFFFOCUS): 룩 꺼짐 + 플래그 켬에서만 맞는 토큰 전용 스타일.
+// 룩 켬 전용(--egdv-*) 토큰·색 리터럴·outline:none 을 쓰지 않고 기본 :root 의 --egd-* 토큰만 쓴다.
+export function buildFocusLookOffCss() {
+  const P = `:root:not(.${FOCUS_LOOKOFF_LOOK_CLASS})[${FOCUS_LOOKOFF_ROOT_ATTR}="1"]`;
+  const CAPSULE_BTNS = ':is(#egd-focus-split-swap, #egd-focus-split-toggle, #egd-focus-switcher-btn, #egd-focus-side-dock-toggle, #egd-focus-view-exit)';
+  const MENUS = ':is(#egd-focus-split-menu, #egd-focus-switcher-menu)';
+  const MENU_ITEMS = ':is(.egd-focus-switcher-item, .egd-focus-menu-item)';
+  return [
+    // 집중 보기 알약: 화면 아래 가운데 고정(가로 자리는 기존 인라인 left/transform 이 정한다).
+    `${P} #egd-focus-capsule { position: fixed; top: auto; right: auto; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 100125; display: inline-flex; align-items: center; gap: 2px; max-width: calc(100vw - 36px); box-sizing: border-box; padding: 4px; border: 1px solid var(--egd-outline); border-radius: 999px; background: var(--egd-surface-elevated); color: var(--egd-on-surface); box-shadow: var(--egd-shadow); opacity: .88; }`,
+    `${P} #egd-focus-capsule:is(:hover, :focus-within) { opacity: 1; }`,
+    `${P}:not(.egd-card-focus-active) #egd-focus-capsule, ${P}.egd-initial-browser-focus #egd-focus-capsule, ${P} #egd-focus-capsule[hidden] { display: none; }`,
+    // 알약 안 단추: 각자의 고정 위치를 풀고 알약 안에 나란히 둔다(종료 단추의 기본 fixed/left 50%/translateX 포함).
+    `${P} #egd-focus-capsule > ${CAPSULE_BTNS} { position: static; top: auto; right: auto; bottom: auto; left: auto; transform: none; min-height: 28px; padding: 0 11px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--egd-on-surface); box-shadow: none; font: 600 12px/1 var(--egd-font); opacity: 1; cursor: pointer; white-space: nowrap; }`,
+    `${P} #egd-focus-capsule > ${CAPSULE_BTNS}:hover { background: var(--egd-hover); }`,
+    `${P} #egd-focus-capsule > ${CAPSULE_BTNS}:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    `${P} #egd-focus-capsule > :is(#egd-focus-split-toggle, #egd-focus-side-dock-toggle)[aria-pressed="true"] { background: var(--egd-primary-container); color: var(--egd-on-surface); }`,
+    `${P} #egd-focus-capsule > #egd-focus-view-exit { margin-inline-start: 2px; border-color: var(--egd-outline); }`,
+    // 분할·카드 전환 메뉴: 알약 위에 고정(자리·최대 크기는 기존 인라인 값).
+    `${P} ${MENUS} { position: fixed; top: auto; bottom: 58px; z-index: 100130; min-width: 220px; max-width: min(320px, calc(100vw - 36px)); max-height: min(320px, 55vh); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; padding: 6px; border: 1px solid var(--egd-outline); border-radius: var(--egd-radius-md); background: var(--egd-surface-elevated); color: var(--egd-on-surface); box-shadow: var(--egd-shadow); }`,
+    `${P} ${MENUS}[hidden] { display: none; }`,
+    `${P} ${MENUS} ${MENU_ITEMS} { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border: none; border-radius: var(--egd-radius-sm); background: transparent; color: var(--egd-on-surface); font: 500 12px/1.2 var(--egd-font); text-align: start; cursor: pointer; }`,
+    `${P} ${MENUS} ${MENU_ITEMS}:hover { background: var(--egd-hover); }`,
+    `${P} ${MENUS} ${MENU_ITEMS}[data-active="true"] { background: var(--egd-primary-container); }`,
+    `${P} ${MENUS} ${MENU_ITEMS}:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    // 카드 자석 포트: 흐름에서 빼 카드 가장자리에 두고 평소에는 잘라 숨긴다(룩 켬과 같은 자리·같은 노출 조건).
+    `${P} .egd-desk-port { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0; padding: 0; box-sizing: border-box; border-radius: 999px; border: 2px solid var(--egd-primary); background: var(--egd-surface-elevated); box-shadow: var(--egd-shadow); cursor: crosshair; z-index: 12; clip-path: circle(0% at 50% 50%); }`,
+    `${P} .egd-desk-port-left { left: -7px; }`,
+    `${P} .egd-desk-port-right { right: -7px; }`,
+    `${P} .egd-desk-port-top { top: -7px; left: 50%; margin: 0 0 0 -7px; }`,
+    `${P} .egd-desk-port-bottom { top: auto; bottom: -7px; left: 50%; margin: 0 0 0 -7px; }`,
+    `${P} :is(.egd-canvas-card, .egd-entity-frame):is(:hover, :focus-within) > .egd-desk-port, ${P} #egd-canvas-layer:is([data-desk-connecting="true"], [data-desk-connect-mode="true"]) .egd-desk-port, ${P} .egd-desk-port:focus-visible { clip-path: none; }`,
+    `${P} .egd-desk-port:hover, ${P} .egd-desk-port:focus-visible { background: var(--egd-primary); }`,
+    `${P} .egd-desk-port:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    `${P}:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) .egd-desk-port, ${P} .egd-side-dock-card > .egd-desk-port, ${P} #egd-side-dock .egd-desk-port { display: none; }`,
+  ].join('\n');
+}
+
+// 임시 이름 (Lane LOOKOFFFOCUS): 플래그 켬이면 루트 속성과 토큰 전용 <style> 을 한 번만 붙이고, 끔이면 흔적 없이 거둔다.
+// 선택자가 룩 꺼짐(:root:not(.egd-design-virtual))으로 한정되어 룩 켬에서는 붙어 있어도 아무 규칙도 맞지 않는다.
+export function syncFocusLookOffStyle(doc, enabled) {
+  const root = doc?.documentElement || null;
+  if (!doc || !root) return false;
+  const want = enabled === true;
+  let styleNode = null;
+  try { styleNode = doc.getElementById?.(FOCUS_LOOKOFF_STYLE_ID) || null; } catch { styleNode = null; }
+  if (want) {
+    try { root.setAttribute?.(FOCUS_LOOKOFF_ROOT_ATTR, '1'); } catch {}
+    if (!styleNode) {
+      try {
+        styleNode = typeof doc.createElementNS === 'function'
+          ? doc.createElementNS(FOCUS_LOOKOFF_XHTML_NS, 'style')
+          : doc.createElement('style');
+      } catch {
+        try { styleNode = doc.createElement('style'); } catch { styleNode = null; }
+      }
+      if (styleNode) {
+        styleNode.id = FOCUS_LOOKOFF_STYLE_ID;
+        styleNode.setAttribute?.('data-testid', 'focus-lookoff-style');
+        styleNode.textContent = buildFocusLookOffCss();
+        const mountTarget = doc.head || root;
+        try { mountTarget?.appendChild?.(styleNode); } catch {}
+      }
+    }
+    return true;
+  }
+  try { root.removeAttribute?.(FOCUS_LOOKOFF_ROOT_ATTR); } catch {}
+  if (styleNode) {
+    try { styleNode.remove?.(); } catch {}
+  }
+  return false;
+}

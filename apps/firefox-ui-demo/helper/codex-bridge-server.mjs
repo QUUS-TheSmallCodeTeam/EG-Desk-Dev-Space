@@ -2167,6 +2167,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_CHROME_OCCLUDED_BAR_DIM === 'on' ? { chromeOccludedBarDim: true } : {}),
         // Lane P7CHROME-A (임시 이름: EGDESK_CARD_CHROME_SUBBAR, default off): screen-fixed Layer 2 subbar for Browser toolbar and Memo targetbar (at zoom <= 40%, visible only on active/selected/hovered cards).
         ...(process.env.EGDESK_CARD_CHROME_SUBBAR === 'on' ? { cardChromeSubbar: true } : {}),
+        // Lane LOOKOFFFOCUS (임시 이름: EGDESK_FOCUS_LOOKOFF, default off): with the virtual look off, places the Focus View capsule and its exit pill at the bottom center inside the viewport and takes the 4 magnetic desk ports out of the card flow (edge-anchored, hidden at rest) using existing --egd-* tokens only.
+        ...(process.env.EGDESK_FOCUS_LOOKOFF === 'on' ? { focusLookOff: true } : {}),
         // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
         // Lane QBARN2 (임시 이름: EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR, default off): P7 reaudit N-2 option: hides Layer 2 quick-action bar when the active card shows a full/compact chrome bar (including 0.4x), showing quickbar only for outline/marker/narrow/tight/chromeless cards.
