@@ -40,7 +40,10 @@ test('1. V9-RAILRESIZE CSS block keeps left hover cushion at 0 while preserving 
   const eIdx = surfaceCss.indexOf(endMark);
   const vEndIdx = surfaceCss.indexOf(virtualEnd);
   assert.ok(bIdx > 0 && eIdx > bIdx && vEndIdx > eIdx, 'EGD-DESIGN-V9-RAILRESIZE block placed before EGD-DESIGN-VIRTUAL-END');
-  assert.equal(surfaceCss.slice(eIdx + endMark.length, vEndIdx), '\n\n', 'blank line separates RAILRESIZE-END and EGD-DESIGN-VIRTUAL-END');
+  // Round 20261215 Main (재개분): later lanes add their own marked V9 blocks after this one (the rule the other V9 block tests use).
+  const railTail = surfaceCss.slice(eIdx + endMark.length, vEndIdx);
+  assert.ok(railTail.startsWith('\n\n'), 'blank line follows RAILRESIZE-END');
+  assert.equal(railTail.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'only later V9 blocks sit between RAILRESIZE-END and EGD-DESIGN-VIRTUAL-END');
   assert.match(polishTestSrc, /EXTRA_STRIP_BLOCK_NAMES\s*=\s*\[[^\]]*'RAILRESIZE'/, 'RAILRESIZE registered in EXTRA_STRIP_BLOCK_NAMES');
 
   const blockCss = surfaceCss.slice(bIdx, eIdx + endMark.length);
