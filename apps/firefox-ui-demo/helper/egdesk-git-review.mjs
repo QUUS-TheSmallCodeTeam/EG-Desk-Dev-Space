@@ -42,7 +42,9 @@ const HARDENED_ARGS = Object.freeze([
 // how pathspecs and diffs are interpreted.
 const STRIPPED_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS',
-  'GIT_ICASE_PATHSPECS', 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_PAGER', 'PAGER']
+  'GIT_ICASE_PATHSPECS', 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_PAGER', 'PAGER',
+  'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_EXEC_PATH', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS']
+const STRIPPED_ENV_PATTERN = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/
 const PORCELAIN_V2_FIELDS_BEFORE_PATH = Object.freeze({ 1: 8, 2: 9, u: 10, '?': 1, '!': 1 })
 const decoder = new TextDecoder('utf-8')
 const decode = bytes => decoder.decode(bytes || new Uint8Array())
@@ -57,14 +59,15 @@ export class GitReviewError extends Error {
 const fail = (code, message) => { throw new GitReviewError(code, message) }
 
 export function egdeskGitEnv(base = process.env) {
-  const env = { ...base }
+  const env = base && typeof base === 'object' ? { ...base } : {}
   for (const key of STRIPPED_ENV) delete env[key]
+  for (const key of Object.keys(env)) if (STRIPPED_ENV_PATTERN.test(key)) delete env[key]
   // Status refreshes run beside the user's own git; never take index.lock.
   return { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }
 }
 
 function checkedRelative(value) {
-  if (typeof value !== 'string' || !value || value.length > 4096 || value.includes('\0') || value.includes('\\') || value.startsWith('/')) fail('INVALID_PATH', 'A root-relative path is required')
+  if (typeof value !== 'string' || !value || value.length > 4096 || /[\0\r\n]/.test(value) || value.includes('\\') || value.startsWith('/')) fail('INVALID_PATH', 'A root-relative path is required')
   if (value.split('/').some(part => part === '' || part === '.' || part === '..')) fail('INVALID_PATH', 'A root-relative path is required')
   return value
 }
@@ -196,7 +199,7 @@ export function newFilePatch(relativePath, text) {
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /** Fixed-string match ranges in UTF-16 indexes (the content search contract). */
 export function contentMatchRanges(line, query, caseSensitive = false) {
-  if (!query) return []
+  if (typeof query !== 'string' || !query) return []
   const pattern = new RegExp(escapeRegExp(query), caseSensitive ? 'gu' : 'giu')
   const ranges = []
   for (const match of String(line).matchAll(pattern)) {
@@ -261,6 +264,9 @@ async function findOnPath(env, platform) {
  */
 export function createEGDeskGitReview({ execFile = nodeExecFile, gitExecutable = null, env = process.env, platform = process.platform, limits = {} } = {}) {
   const bounds = { ...EGDESK_GIT_REVIEW_LIMITS, ...limits }
+  const maxConcurrent = Number.isSafeInteger(bounds.maxConcurrent) && bounds.maxConcurrent >= 1
+    ? bounds.maxConcurrent
+    : EGDESK_GIT_REVIEW_LIMITS.maxConcurrent
   const spawnEnv = egdeskGitEnv(env)
   let executable = null
   let active = 0
@@ -274,7 +280,9 @@ export function createEGDeskGitReview({ execFile = nodeExecFile, gitExecutable =
       const found = await findOnPath(env, platform)
       if (!found || platform !== 'darwin' || found !== '/usr/bin/git') return found
       const developer = await new Promise(resolve => {
-        execFile('/usr/bin/xcode-select', ['-p'], { timeout: 2000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : String(stdout).trim()))
+        try {
+          execFile('/usr/bin/xcode-select', ['-p'], { timeout: 2000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : String(stdout).trim()))
+        } catch { resolve(null) }
       })
       if (!developer || !path.isAbsolute(developer)) return null
       try { await fs.access(path.join(developer, 'usr', 'bin', 'git'), constants.X_OK); return found }
@@ -284,30 +292,37 @@ export function createEGDeskGitReview({ execFile = nodeExecFile, gitExecutable =
   }
 
   async function limited(work) {
-    if (active >= bounds.maxConcurrent) await new Promise(resolve => waiting.push(resolve))
-    active++
+    if (active >= maxConcurrent) await new Promise(resolve => waiting.push(resolve))
+    else active++
     try { return await work() }
-    finally { active--; waiting.shift()?.() }
+    finally {
+      if (waiting.length) waiting.shift()()
+      else active--
+    }
   }
 
   async function run(cwd, args, { timeoutMs = bounds.timeoutMs, maxBytes = bounds.metadataMaxBytes } = {}) {
     const file = await resolveExecutable()
     if (!file) fail('GIT_UNAVAILABLE', 'git is not available')
     return limited(() => new Promise((resolve, reject) => {
-      execFile(file, [...HARDENED_ARGS, ...args], { cwd, env: spawnEnv, timeout: timeoutMs, maxBuffer: maxBytes, encoding: 'buffer', windowsHide: true, killSignal: 'SIGKILL' }, (error, stdout) => {
-        const output = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '')
-        if (!error) return resolve({ code: 0, stdout: output, truncated: false, timedOut: false })
-        if (error.code === 'ENOENT' || error.code === 'EACCES') return reject(new GitReviewError('GIT_UNAVAILABLE', 'git is not available'))
-        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: null, stdout: output, truncated: true, timedOut: false })
-        if (error.killed || error.signal) return resolve({ code: null, stdout: output, truncated: false, timedOut: true })
-        if (Number.isInteger(error.code)) return resolve({ code: error.code, stdout: output, truncated: false, timedOut: false })
+      try {
+        execFile(file, [...HARDENED_ARGS, ...args], { cwd, env: spawnEnv, timeout: timeoutMs, maxBuffer: maxBytes, encoding: 'buffer', windowsHide: true, killSignal: 'SIGKILL' }, (error, stdout) => {
+          const output = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '')
+          if (!error) return resolve({ code: 0, stdout: output, truncated: false, timedOut: false })
+          if (error.code === 'ENOENT' || error.code === 'EACCES') return reject(new GitReviewError('GIT_UNAVAILABLE', 'git is not available'))
+          if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: null, stdout: output, truncated: true, timedOut: false })
+          if (error.killed || error.signal) return resolve({ code: null, stdout: output, truncated: false, timedOut: true })
+          if (Number.isInteger(error.code)) return resolve({ code: error.code, stdout: output, truncated: false, timedOut: false })
+          reject(new GitReviewError('GIT_FAILED', 'git could not be started'))
+        })
+      } catch {
         reject(new GitReviewError('GIT_FAILED', 'git could not be started'))
-      })
+      }
     }))
   }
 
   async function repository(rootPath) {
-    if (typeof rootPath !== 'string' || !path.isAbsolute(rootPath)) fail('INVALID_PATH', 'An absolute verified root is required')
+    if (typeof rootPath !== 'string' || rootPath.includes('\0') || !path.isAbsolute(rootPath)) fail('INVALID_PATH', 'An absolute verified root is required')
     const result = await run(rootPath, ['rev-parse', '--show-prefix'], { maxBytes: 64 * 1024 })
     if (result.timedOut) fail('GIT_TIMEOUT', 'git did not answer in time')
     if (result.code !== 0) return { isRepo: false, prefix: '' }
@@ -372,6 +387,7 @@ export function createEGDeskGitReview({ execFile = nodeExecFile, gitExecutable =
 
   async function grep(rootPath, { query, caseSensitive = false, limit = 50 } = {}) {
     if (typeof query !== 'string' || !query || query.length > 256 || /[\0\r\n]/.test(query)) fail('INVALID_QUERY', 'A single-line query is required')
+    if (!Number.isSafeInteger(limit) || limit < 1) fail('INVALID_OPTION', 'A positive match limit is required')
     const repo = await repository(rootPath)
     if (!repo.isRepo) return null
     const result = await run(rootPath, ['grep', '-n', '-z', '-I', '-F', '--no-color', '--untracked', `--max-count=${bounds.grepMatchesPerFile}`,

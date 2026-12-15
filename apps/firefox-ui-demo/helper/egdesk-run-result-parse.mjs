@@ -43,9 +43,9 @@ export function outputLines(text) {
 // ---- runner detection and the end of a run's summary ----
 
 const SUMMARY_DETECT = Object.freeze({
-  'node-test': text => /^\s*(?:ℹ|#) tests \d+\s*$/m.test(text) && /^\s*(?:ℹ|#) pass \d+\s*$/m.test(text),
-  jest: text => /^Tests:\s+.*\b\d+ total\s*$/m.test(text),
-  vitest: text => /^\s*Tests\s+.*\(\d+\)\s*$/m.test(text),
+  'node-test': text => /^[ \t]*(?:ℹ|#) tests \d+[ \t]*$/m.test(text) && /^[ \t]*(?:ℹ|#) pass \d+[ \t]*$/m.test(text),
+  jest: text => /^Tests:[ \t][^\r\n]*\b\d+ total[ \t]*$/m.test(text),
+  vitest: text => /^[ \t]*Tests[ \t][^\r\n]*\(\d+\)[ \t]*$/m.test(text),
   'cargo-test': text => /^test result: (?:ok|FAILED)\. \d+ passed;/m.test(text),
 })
 
@@ -53,9 +53,9 @@ const SUMMARY_DETECT = Object.freeze({
 // details after this line, so a stream reader keeps reading until the next
 // read; see egdesk-terminal-run-watch.mjs.
 const SUMMARY_END = Object.freeze({
-  'node-test': /^\s*(?:ℹ|#) duration_ms [\d.]+\s*$/,
-  jest: /^(?:Ran all test suites\b|Time:\s+[\d.]+\s*m?s\b)/,
-  vitest: /^\s*Duration\s+[\d.]+\s*m?s\b/,
+  'node-test': /^[ \t]*(?:ℹ|#) duration_ms \d+(?:\.\d+)?[ \t]*$/,
+  jest: /^(?:Ran all test suites\b|Time:[ \t]+\d+(?:\.\d+)?[ \t]*m?s\b)/,
+  vitest: /^[ \t]*Duration[ \t]+\d+(?:\.\d+)?[ \t]*m?s\b/,
   'cargo-test': /^test result: (?:ok|FAILED)\. \d+ passed; \d+ failed; \d+ ignored;/,
 })
 
@@ -71,22 +71,39 @@ export function detectRunner(text) {
 export function runSummaryEnd(text) {
   const clean = stripAnsi(text)
   if (!clean) return null
-  const lines = []
   const breaks = /\r\n|\r|\n/g
   let start = 0
   let match
-  while ((match = breaks.exec(clean)) !== null) {
-    lines.push({ start, stop: match.index, end: match.index + match[0].length })
-    start = match.index + match[0].length
+  let seenNodeTests = false
+  let seenNodePass = false
+  let seenJest = false
+  let seenVitest = false
+  let seenCargo = false
+  const detected = {
+    'node-test': () => seenNodeTests && seenNodePass,
+    jest: () => seenJest,
+    vitest: () => seenVitest,
+    'cargo-test': () => seenCargo,
   }
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = clean.slice(lines[i].start, Math.min(lines[i].stop, lines[i].start + RUN_RESULT_PARSE_LIMITS.maxLineChars))
+  let last = null
+  while ((match = breaks.exec(clean)) !== null) {
+    const stop = match.index
+    const end = stop + match[0].length
+    const line = clean.slice(start, Math.min(stop, start + RUN_RESULT_PARSE_LIMITS.maxLineChars))
+    start = end
+    if (!seenNodeTests && /^[ \t]*(?:ℹ|#) tests \d+[ \t]*$/.test(line)) seenNodeTests = true
+    if (!seenNodePass && /^[ \t]*(?:ℹ|#) pass \d+[ \t]*$/.test(line)) seenNodePass = true
+    if (!seenJest && /^Tests:[ \t][^\r\n]*\b\d+ total[ \t]*$/.test(line)) seenJest = true
+    if (!seenVitest && /^[ \t]*Tests[ \t][^\r\n]*\(\d+\)[ \t]*$/.test(line)) seenVitest = true
+    if (!seenCargo && /^test result: (?:ok|FAILED)\. \d+ passed;/.test(line)) seenCargo = true
     for (const runner of RUN_RESULT_RUNNERS) {
-      if (!SUMMARY_END[runner].test(line)) continue
-      if (SUMMARY_DETECT[runner](clean.slice(0, lines[i].end))) return { runner, end: lines[i].end }
+      if (SUMMARY_END[runner].test(line) && detected[runner]()) {
+        last = { runner, end }
+        break
+      }
     }
   }
-  return null
+  return last
 }
 
 // ---- counts and duration ----
@@ -97,22 +114,31 @@ function lastMatch(text, pattern) {
   return found
 }
 
+function safeCount(raw) {
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
 function countsFromPairs(text, words) {
   const counts = { passed: 0, failed: 0, skipped: 0, todo: 0, total: null }
   let seen = false
   for (const match of text.matchAll(/(\d+) ([a-z]+)/g)) {
+    if (!Object.hasOwn(words, match[2])) continue
     const field = words[match[2]]
-    if (!field) continue
+    const value = safeCount(match[1])
+    if (value === null) return null
     seen = true
-    if (field === 'total') counts.total = Number(match[1])
-    else counts[field] += Number(match[1])
+    if (field === 'total') counts.total = value
+    else counts[field] += value
   }
   return seen ? counts : null
 }
 
 function finishCounts(counts) {
   if (!counts) return null
-  const total = counts.total ?? counts.passed + counts.failed + counts.skipped + counts.todo
+  const sum = counts.passed + counts.failed + counts.skipped + counts.todo
+  const total = counts.total ?? sum
+  if (![counts.passed, counts.failed, counts.skipped, counts.todo, total].every(n => Number.isSafeInteger(n) && n >= 0)) return null
   return { passed: counts.passed, failed: counts.failed, skipped: counts.skipped, todo: counts.todo, total }
 }
 
@@ -121,32 +147,47 @@ export function parseCounts(text, runner) {
   const out = stripAnsi(text)
   switch (runner) {
     case 'node-test': {
+      let overflow = false
       const read = name => {
-        const match = lastMatch(out, new RegExp(`^\\s*(?:ℹ|#) ${name} (\\d+)\\s*$`, 'gm'))
-        return match ? Number(match[1]) : null
+        const match = lastMatch(out, new RegExp(`^[ \\t]*(?:ℹ|#) ${name} (\\d+)[ \\t]*$`, 'gm'))
+        if (!match) return null
+        const value = safeCount(match[1])
+        if (value === null) overflow = true
+        return value
       }
       const tests = read('tests')
-      if (tests === null) return null
-      return finishCounts({ passed: read('pass') ?? 0, failed: (read('fail') ?? 0) + (read('cancelled') ?? 0), skipped: read('skipped') ?? 0, todo: read('todo') ?? 0, total: tests })
+      if (tests === null || overflow) return null
+      const passed = read('pass') ?? 0
+      const failed = (read('fail') ?? 0) + (read('cancelled') ?? 0)
+      const skipped = read('skipped') ?? 0
+      const todo = read('todo') ?? 0
+      if (overflow) return null
+      return finishCounts({ passed, failed, skipped, todo, total: tests })
     }
     case 'jest': {
-      const line = lastMatch(out, /^Tests:\s+(.+)$/gm)
+      const line = lastMatch(out, /^Tests:[ \t]+([^\r\n]+)$/gm)
       return line ? finishCounts(countsFromPairs(line[1], { passed: 'passed', failed: 'failed', skipped: 'skipped', todo: 'todo', total: 'total' })) : null
     }
     case 'vitest': {
-      const line = lastMatch(out, /^\s*Tests\s+(.+)$/gm)
+      const line = lastMatch(out, /^[ \t]*Tests[ \t]+([^\r\n]+)$/gm)
       if (!line) return null
       const counts = countsFromPairs(line[1], { passed: 'passed', failed: 'failed', skipped: 'skipped', todo: 'todo' })
-      const total = line[1].match(/\((\d+)\)\s*$/)
-      if (counts && total) counts.total = Number(total[1])
+      const total = line[1].match(/\((\d+)\)[ \t]*$/)
+      if (counts && total) {
+        const totalValue = safeCount(total[1])
+        if (totalValue === null) return null
+        counts.total = totalValue
+      }
       return finishCounts(counts)
     }
     case 'cargo-test': {
       const counts = { passed: 0, failed: 0, skipped: 0, todo: 0, total: null }
       let seen = false
       for (const match of out.matchAll(/^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;/gm)) {
+        const p = safeCount(match[1]), f = safeCount(match[2]), s = safeCount(match[3])
+        if (p === null || f === null || s === null) return null
         seen = true
-        counts.passed += Number(match[1]); counts.failed += Number(match[2]); counts.skipped += Number(match[3])
+        counts.passed += p; counts.failed += f; counts.skipped += s
       }
       return seen ? finishCounts(counts) : null
     }
@@ -158,19 +199,32 @@ export function parseCounts(text, runner) {
 // Milliseconds the runner reported, or null.
 export function parseDuration(text, runner) {
   const out = stripAnsi(text)
-  const seconds = match => (match ? Math.round(Number(match[1]) * (match[2] === 'ms' ? 1 : 1000)) : null)
+  const finiteMs = (raw, mult = 1) => {
+    const value = Number(raw) * mult
+    if (!Number.isFinite(value) || value < 0) return null
+    const rounded = Math.round(value)
+    return Number.isSafeInteger(rounded) ? rounded : null
+  }
+  const seconds = match => (match ? finiteMs(match[1], match[2] === 'ms' ? 1 : 1000) : null)
   switch (runner) {
     case 'node-test': {
-      const match = lastMatch(out, /^\s*(?:ℹ|#) duration_ms ([\d.]+)\s*$/gm)
-      return match ? Math.round(Number(match[1])) : null
+      const match = lastMatch(out, /^[ \t]*(?:ℹ|#) duration_ms (\d+(?:\.\d+)?)[ \t]*$/gm)
+      return match ? finiteMs(match[1]) : null
     }
-    case 'jest': return seconds(lastMatch(out, /^Time:\s+([\d.]+)\s*(m?s)\b/gm))
-    case 'vitest': return seconds(lastMatch(out, /^\s*Duration\s+([\d.]+)\s*(m?s)\b/gm))
+    case 'jest': return seconds(lastMatch(out, /^Time:[ \t]+(\d+(?:\.\d+)?)[ \t]*(m?s)\b/gm))
+    case 'vitest': return seconds(lastMatch(out, /^[ \t]*Duration[ \t]+(\d+(?:\.\d+)?)[ \t]*(m?s)\b/gm))
     case 'cargo-test': {
       let total = 0
       let seen = false
-      for (const match of out.matchAll(/finished in ([\d.]+)s/g)) { seen = true; total += Number(match[1]) * 1000 }
-      return seen ? Math.round(total) : null
+      for (const match of out.matchAll(/finished in (\d+(?:\.\d+)?)s/g)) {
+        const value = Number(match[1]) * 1000
+        if (!Number.isFinite(value) || value < 0) continue
+        seen = true
+        total += value
+      }
+      if (!seen || !Number.isFinite(total)) return null
+      const rounded = Math.round(total)
+      return Number.isSafeInteger(rounded) ? rounded : null
     }
     default:
       return null
@@ -182,11 +236,12 @@ export function parseDuration(text, runner) {
 const NON_PROJECT_PATH = /^(?:node:|internal[\\/]|<anonymous>|\[eval|evalmachine)|(?:^|[\\/])node_modules[\\/]|(?:^|[\\/])\.pnpm[\\/]|(?:^|[\\/])site-packages[\\/]|(?:^|[\\/])\.cargo[\\/]registry[\\/]|^\/rustc\//
 // path:line[:col] · path(line[,col]) — a path has an extension; the optional
 // prefix admits a Windows drive, ./ ../ / and ~/.
-const LOCATION = /((?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|~[\\/]|file:\/\/\/?)?[^\s:()'"`<>|]+\.[A-Za-z0-9]{1,10})(?::(\d+)(?::(\d+))?\b|\((\d+)(?:,\s?(\d+))?\))/g
+const LOCATION = /(?<![^\s:()'"`<>|])((?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|~[\\/]|file:\/\/\/?)?[^\s:()'"`<>|]+\.[A-Za-z0-9]{1,10})(?::(\d+)(?::(\d+))?\b|\((\d+)(?:,\s?(\d+))?\))/g
 const STACK_LINE = /^\s*(?:at\s|❯\s|→\s|File\s"|thread '.*' panicked at|test at\s)/
 
 const isAbsolute = value => value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
 const normalizeSlashes = value => value.replace(/\\/g, '/')
+const PATH_CONTROL = /[\u0000-\u001f\u007f]/
 
 // Lexical join with '.'/'..' folding; never touches the filesystem.
 function joinPath(base, relative) {
@@ -202,22 +257,40 @@ function joinPath(base, relative) {
   return windows ? `${prefix}\\${stack.join('\\')}` : `/${stack.join('/')}`
 }
 
+function normalizeAbsolute(value) {
+  if (value.startsWith('\\\\')) {
+    const parts = normalizeSlashes(value.slice(2)).split('/')
+    const host = parts.shift() || ''
+    const share = parts.shift() || ''
+    const stack = []
+    for (const part of parts) {
+      if (!part || part === '.') continue
+      if (part === '..') stack.pop()
+      else stack.push(part)
+    }
+    return stack.length ? `\\\\${host}\\${share}\\${stack.join('\\')}` : `\\\\${host}\\${share}`
+  }
+  return joinPath(value, '')
+}
+
 // A printed path → {path, relativePath, line, column, label, inProject} | null.
 // inProject is true/false against cwd when given, else null (unknown) for a
 // relative path and true for an absolute one. '~/…' is never a project file.
 export function resolveLocation(rawPath, line, column, { cwd = null } = {}) {
-  if (typeof rawPath !== 'string' || !Number.isInteger(line) || line < 1) return null
+  if (typeof rawPath !== 'string' || !Number.isSafeInteger(line) || line < 1) return null
   let path = rawPath.trim().replace(/[),:;.]+$/, '')
   if (/^file:\/\//i.test(path)) {
     path = path.replace(/^file:\/\/(?:localhost)?/i, '')
     try { path = decodeURIComponent(path) } catch {}
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
   }
-  if (!path || path.length > 1024 || /^\d+$/.test(path) || NON_PROJECT_PATH.test(path)) return null
+  if (!path || path.length > 1024 || PATH_CONTROL.test(path) || /^\d+$/.test(path) || NON_PROJECT_PATH.test(path)) return null
   const absolute = isAbsolute(path)
   const home = path.startsWith('~')
-  const root = typeof cwd === 'string' && isAbsolute(cwd) ? cwd.replace(/[\\/]+$/, '') : null
-  const fullPath = absolute ? path : root && !home ? joinPath(root, path) : null
+  const rawRoot = typeof cwd === 'string' && !PATH_CONTROL.test(cwd) && isAbsolute(cwd) ? normalizeAbsolute(cwd).replace(/[\\/]+$/, '') : null
+  const root = rawRoot || null
+  const fullPath = absolute ? normalizeAbsolute(path) : root && !home ? joinPath(root, path) : null
+  if (fullPath && NON_PROJECT_PATH.test(fullPath)) return null
   let relativePath = null
   let inProject = home ? false : absolute ? true : null
   if (root) {
@@ -230,8 +303,8 @@ export function resolveLocation(rawPath, line, column, { cwd = null } = {}) {
       inProject = true
     } else inProject = false
   } else if (!absolute && !home) relativePath = normalizeSlashes(path).replace(/^\.\//, '')
-  const col = Number.isInteger(column) && column > 0 ? column : null
-  const shown = relativePath || path
+  const col = Number.isSafeInteger(column) && column > 0 ? column : null
+  const shown = relativePath || fullPath || path
   return { path: fullPath || path, relativePath, line, column: col, label: col ? `${shown}:${line}:${col}` : `${shown}:${line}`, inProject }
 }
 
@@ -317,9 +390,11 @@ function markerStart(lines, runner) {
 }
 
 function findMarks(lines, runner, start) {
-  for (const pattern of FAILURE_MARKERS[runner] || []) {
+  const patterns = typeof runner === 'string' && Object.hasOwn(FAILURE_MARKERS, runner) ? FAILURE_MARKERS[runner] : []
+  for (const pattern of patterns) {
     const marks = []
     for (let i = start; i < lines.length; i++) {
+      if (typeof lines[i] !== 'string') continue
       const match = lines[i].match(pattern)
       if (!match) continue
       const name = match[1].trim()

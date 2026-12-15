@@ -119,9 +119,22 @@ export function suggestProjectScripts(packageJsonText) {
 
 function checkedRecord(record) {
   const keys = ['id', 'title', 'workspaceRoot', 'identity', 'scripts', 'createdAt', 'updatedAt']
-  if (!record || typeof record !== 'object' || Object.keys(record).some(key => !keys.includes(key)) || typeof record.id !== 'string' || typeof record.workspaceRoot !== 'string' || !path.isAbsolute(record.workspaceRoot)) fail('INVALID_PROJECT_RECORD', 'Stored project is invalid', 500)
+  if (!record || typeof record !== 'object' || Array.isArray(record) ||
+      Object.keys(record).some(key => !keys.includes(key)) ||
+      typeof record.id !== 'string' || !record.id || record.id.includes('\0') ||
+      typeof record.workspaceRoot !== 'string' || !record.workspaceRoot || record.workspaceRoot.includes('\0') || !path.isAbsolute(record.workspaceRoot) ||
+      (Object.hasOwn(record, 'scripts') && !Array.isArray(record.scripts))) {
+    fail('INVALID_PROJECT_RECORD', 'Stored project is invalid', 500)
+  }
   identityOf(record.identity)
   return record
+}
+
+function parseStoredRecord(payload) {
+  let parsed
+  try { parsed = JSON.parse(payload) }
+  catch { fail('INVALID_PROJECT_RECORD', 'Stored project is invalid', 500) }
+  return checkedRecord(parsed)
 }
 
 function initializeProjects(db) {
@@ -146,7 +159,7 @@ function initializeProjects(db) {
     if (!tables.size) db.exec("CREATE TABLE projects (id TEXT PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE bindings (scope TEXT NOT NULL CHECK (scope IN ('board','room')), key TEXT NOT NULL, projectId TEXT NOT NULL, boardId TEXT, PRIMARY KEY (scope, key));")
     db.exec('CREATE TABLE room_project_inheritance (roomId TEXT PRIMARY KEY, boardId TEXT NOT NULL); PRAGMA user_version=1;')
     db.exec('COMMIT')
-  } catch (cause) { db.exec('ROLLBACK'); throw cause }
+  } catch (cause) { try { db.exec('ROLLBACK') } catch {} throw cause }
 }
 
 /**
@@ -154,14 +167,21 @@ function initializeProjects(db) {
  * a 0700 directory). Tables: projects(id, payload) and bindings(scope 'board'
  * | 'room', key, projectId, boardId).
  */
-export async function openEGDeskProjectStore({ directory, ownerScope, now = Date.now, makeId = randomUUID } = {}) {
-  if (typeof directory !== 'string' || !path.isAbsolute(directory) || typeof ownerScope !== 'string' || !ownerScope || ownerScope.length > 512) fail('INVALID_STORE_SCOPE', 'Absolute project directory and owner scope are required', 500)
+export async function openEGDeskProjectStore(options = {}) {
+  const { directory, ownerScope, now = Date.now, makeId = randomUUID } = options && typeof options === 'object' ? options : {}
+  if (typeof directory !== 'string' || directory.includes('\0') || !path.isAbsolute(directory) ||
+      typeof ownerScope !== 'string' || !ownerScope || ownerScope.length > 512 || ownerScope.includes('\0')) {
+    fail('INVALID_STORE_SCOPE', 'Absolute project directory and owner scope are required', 500)
+  }
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   const directoryStat = await fs.lstat(directory)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
   const databasePath = path.join(directory, `projects-${createHash('sha256').update(ownerScope).digest('hex')}.sqlite`)
-  const existing = await fs.lstat(databasePath).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
-  if (existing && (!existing.isFile() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const candidate = `${databasePath}${suffix}`
+    const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
+    if (existing && (!existing.isFile() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
+  }
   const created = await fs.open(databasePath, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   await created.close()
   await fs.chmod(databasePath, 0o600)
@@ -179,13 +199,13 @@ export async function openEGDeskProjectStore({ directory, ownerScope, now = Date
   const selectInheritance = db.prepare('SELECT boardId FROM room_project_inheritance WHERE roomId = ?')
   let closed = false
   const ensureOpen = () => { if (closed) fail('STORE_CLOSED', 'Project store is closed', 503) }
-  const read = id => { const row = selectProject.get(id); return row ? checkedRecord(JSON.parse(row.payload)) : null }
+  const read = id => { const row = selectProject.get(id); return row ? parseStoredRecord(row.payload) : null }
   const write = record => { upsertProject.run(record.id, JSON.stringify(checkedRecord(record))); return structuredClone(record) }
   const dropIfUnused = id => { if (id && countBindings.get(id).count === 0) deleteProject.run(id) }
   const transaction = work => {
     db.exec('BEGIN IMMEDIATE')
     try { const result = work(); db.exec('COMMIT'); return result }
-    catch (error) { db.exec('ROLLBACK'); throw error }
+    catch (error) { try { db.exec('ROLLBACK') } catch {} throw error }
   }
 
   function bind(scope, key, boardId, { workspaceRoot, identity, title }) {
@@ -204,7 +224,7 @@ export async function openEGDeskProjectStore({ directory, ownerScope, now = Date
         // project and its commands, take the new identity.
         record = { ...previousRecord, identity: folder, title: name, updatedAt: now() }
       } else {
-        const shared = allProjects.all().map(row => checkedRecord(JSON.parse(row.payload)))
+        const shared = allProjects.all().map(row => parseStoredRecord(row.payload))
           .find(item => item.workspaceRoot === workspaceRoot && item.identity.dev === folder.dev && item.identity.ino === folder.ino)
         record = shared ? { ...shared, updatedAt: now() } : { id: makeId(), title: name, workspaceRoot, identity: folder, scripts: [], createdAt: now(), updatedAt: now() }
       }
@@ -244,16 +264,18 @@ export async function openEGDeskProjectStore({ directory, ownerScope, now = Date
     return row ? { boardId: row.boardId } : null
   }
 
+  const obj = value => (value && typeof value === 'object' ? value : {})
   return {
-    attachToBoard: ({ boardId, ...folder }) => bind('board', boardId, null, folder),
-    attachToRoom: ({ roomId, boardId = null, ...folder }) => bind('room', roomId, boardId, folder),
-    detachBoard: ({ boardId }) => unbind('board', boardId),
-    inheritRoom: ({ roomId }) => unbind('room', roomId),
+    attachToBoard: input => { const { boardId, ...folder } = obj(input); return bind('board', boardId, null, folder) },
+    attachToRoom: input => { const { roomId, boardId = null, ...folder } = obj(input); return bind('room', roomId, boardId, folder) },
+    detachBoard: input => unbind('board', obj(input).boardId),
+    inheritRoom: input => unbind('room', obj(input).roomId),
     inheritanceForRoom,
     // Only the HTTP adapter supplies expectedProject, after verifying the
     // selected root handle and filesystem identity. The final association
     // comparison and both writes are one synchronous transaction.
-    saveRoomInheritance({ roomId, boardId, expectedProject }) {
+    saveRoomInheritance(input) {
+      const { roomId, boardId, expectedProject } = obj(input)
       ensureOpen(); opaqueId(roomId, 'roomId'); opaqueId(boardId, 'boardId')
       checkedRecord(expectedProject)
       return transaction(() => {
@@ -272,7 +294,8 @@ export async function openEGDeskProjectStore({ directory, ownerScope, now = Date
     forRoom: roomId => forScope('room', roomId),
     // A room's own project wins; otherwise the Board's (t3code
     // threadWorkspaceRoot order: worktree, then project root).
-    effective({ boardId = null, roomId = null } = {}) {
+    effective(input = {}) {
+      const { boardId = null, roomId = null } = obj(input)
       const room = roomId == null ? null : forScope('room', roomId)
       if (room) return { project: room, source: 'room' }
       const inherited = roomId == null ? null : inheritanceForRoom(roomId)
@@ -281,7 +304,8 @@ export async function openEGDeskProjectStore({ directory, ownerScope, now = Date
       if (inherited && !board) fail('PROJECT_INHERITANCE_UNAVAILABLE', 'The saved Board has no project; choose a default project before sending', 409)
       return board ? { project: board, source: 'board', ...(inherited ? { boardId: selectedBoard } : {}) } : { project: null, source: null }
     },
-    setScripts({ projectId, scripts }) {
+    setScripts(input) {
+      const { projectId, scripts } = obj(input)
       ensureOpen(); opaqueId(projectId, 'projectId')
       const normalized = normalizeProjectScripts(scripts)
       return transaction(() => {
@@ -290,7 +314,7 @@ export async function openEGDeskProjectStore({ directory, ownerScope, now = Date
         return write({ ...record, scripts: normalized, updatedAt: now() })
       })
     },
-    list() { ensureOpen(); return allProjects.all().map(row => checkedRecord(JSON.parse(row.payload))) },
+    list() { ensureOpen(); return allProjects.all().map(row => parseStoredRecord(row.payload)) },
     close() { if (!closed) { closed = true; db.close() } },
   }
 }

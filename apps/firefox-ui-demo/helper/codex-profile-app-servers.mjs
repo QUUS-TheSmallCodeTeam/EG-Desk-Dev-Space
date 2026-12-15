@@ -10,7 +10,8 @@ import { buildCodexAppServerLaunch, preflightOwnedAppServer, resolveCodexExecuta
 // explicitly owned home and uses the same file-only backend as its CLI login.
 const OS_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|USERPROFILE|LANG|LC_[A-Z_]+)$/i
 export function isolatedCodexEnv(env, home) {
-  return { ...Object.fromEntries(Object.entries(env).filter(([name]) => OS_ENV.test(name))), CODEX_HOME: home }
+  const source = env && typeof env === 'object' ? env : {}
+  return { ...Object.fromEntries(Object.entries(source).filter(([name, value]) => OS_ENV.test(name) && typeof value === 'string')), CODEX_HOME: home }
 }
 
 const offline = () => chatError('ENGINE_UNAVAILABLE', 'The selected Codex profile is not connected', 503)
@@ -46,7 +47,7 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
     client.answered.clear()
     try { client.child.stdin.destroy() } catch {}
     if (kill) stopChild(client.child)
-    onConnection(client.id, { ready: false, processLost: true })
+    try { onConnection(client.id, { ready: false, processLost: true }) } catch {}
     changed()
   }
 
@@ -62,7 +63,12 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
     if (child.exitCode != null || child.signalCode != null) return
     const record = { child, done: null, force: null }
     record.done = new Promise(resolve => {
-      const finish = () => { clearTimeout(record.force); stopping.delete(record); resolve() }
+      const finish = () => {
+        clearTimeout(record.force)
+        child.off?.('close', finish)
+        stopping.delete(record)
+        resolve()
+      }
       record.force = setTimeout(() => {
         try { child.kill('SIGKILL') } catch {}
         finish()
@@ -80,6 +86,10 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
     let home
     try { home = resolveHome(id) }
     catch (error) { if (existing) close(existing); throw error }
+    if (!home || typeof home !== 'object' || typeof home.home !== 'string' || !home.home) {
+      if (existing) close(existing)
+      throw chatError('ENGINE_PROFILE_HOME_UNAVAILABLE', 'The selected Codex profile folder is unavailable', 409)
+    }
     if (existing && (existing.home !== home.home || existing.identity !== home.identity)) {
       close(existing)
       throw chatError('ENGINE_PROFILE_HOME_UNAVAILABLE', 'The selected Codex profile folder changed', 409)
@@ -102,87 +112,99 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
     const child = spawnChild(bin, [...plan.args, '-c', 'cli_auth_credentials_store=file'], {
       cwd, env: isolatedCodexEnv(env, plan.envOverrides.CODEX_HOME), shell: false, stdio: ['pipe', 'pipe', 'pipe'],
     })
-    const client = { id, home, identity, child, boardPeerContract, steerContract, capabilities, auth: null, models: null, check: null, authRejected: false,
-      pending: new Map(), nativeRequests: new Map(), answered: new Set() }
-    const rpc = client.rpc = new AppServerRpc({
-      experimentalApi: true,
-      send: payload => child.stdin.write(`${payload}\n`),
-      onNotification: message => {
+    let client = null
+    try {
+      client = { id, home, identity, child, boardPeerContract, steerContract, capabilities, auth: null, models: null, check: null, authRejected: false,
+        pending: new Map(), nativeRequests: new Map(), answered: new Set() }
+      const rpc = client.rpc = new AppServerRpc({
+        experimentalApi: true,
+        send: payload => {
+          if (!child.stdin || child.stdin.destroyed) { close(client); throw offline() }
+          try { child.stdin.write(`${payload}\n`) }
+          catch { close(client); throw offline() }
+        },
+        onNotification: message => {
+          if (!current(client)) return
+          if (message.method === 'account/updated') {
+            // A changed CLI login must never inherit a previous identity's
+            // in-flight threads. Reconnect on explicit refresh or new send.
+            if (client.auth?.isLoggedIn) close(client)
+            return
+          }
+          const error = message.method === 'error' && message.params?.willRetry !== true ? message.params?.error
+            : message.method === 'turn/completed' ? message.params?.turn?.error : null
+          if (isAuthRejection(error)) { rejectAuth(client); return }
+          if (!client.auth?.isLoggedIn) return
+          if (message.method === 'serverRequest/resolved') {
+            const nativeId = message.params?.requestId, opaque = client.nativeRequests.get(nativeId)
+            if (!opaque) return
+            client.nativeRequests.delete(nativeId)
+            client.pending.delete(opaque)
+            client.answered.delete(nativeId)
+            onNotification(id, { ...message, params: { ...message.params, requestId: opaque } })
+          } else onNotification(id, message)
+        },
+        onRequest: message => {
+          if (!current(client) || client.nativeRequests.has(message.id)) return
+          if (!client.auth?.isLoggedIn || client.pending.size >= MAX_SERVER_REQUESTS) {
+            if (rpc.ready) { try { rpc.respond(message.id, undefined, { code: -32000, message: 'No ready EG-Desk profile session' }) } catch {} }
+            return
+          }
+          // Server IDs are per-connection. An old callback cannot reply to a
+          // new process or to the same native ID on a different profile.
+          const opaque = `codex-profile:${++sequence}`
+          client.pending.set(opaque, message.id)
+          client.nativeRequests.set(message.id, opaque)
+          onServerRequest(id, { ...message, id: opaque })
+        },
+      })
+      clients.set(id, client)
+      child.on('error', () => close(client))
+      child.on('close', () => close(client, { kill: false }))
+      child.stdin.on('error', () => close(client))
+      child.stdout.on('error', () => close(client))
+      child.stderr.on('error', () => close(client))
+      // Keep stderr drained without publishing native logs or auth data.
+      child.stderr.resume()
+      child.stdout.setEncoding('utf8')
+      let buffer = ''
+      child.stdout.on('data', chunk => {
         if (!current(client)) return
-        if (message.method === 'account/updated') {
-          // A changed CLI login must never inherit a previous identity's
-          // in-flight threads. Reconnect on explicit refresh or new send.
-          if (client.auth?.isLoggedIn) close(client)
-          return
+        buffer += chunk
+        let newline
+        while ((newline = buffer.indexOf('\n')) !== -1) {
+          if (newline > RPC_LINE_LIMIT) { buffer = ''; close(client); return }
+          const line = buffer.slice(0, newline)
+          buffer = buffer.slice(newline + 1)
+          // Inspect only possible error frames: AppServerRpc preserves the
+          // caller's error but does not expose its structured wire data. Match
+          // outstanding client requests; unsolicited errors are not evidence.
+          let authRejected = false
+          if (line.includes('"error"')) {
+            let message
+            try { message = JSON.parse(line) } catch {}
+            authRejected = typeof message?.method !== 'string' && rpc.pending.has(message?.id) && isAuthRejection(message?.error)
+          }
+          rpc.receive(line)
+          if (authRejected && current(client)) rejectAuth(client)
+          if (!current(client)) return
         }
-        const error = message.method === 'error' && message.params?.willRetry !== true ? message.params?.error
-          : message.method === 'turn/completed' ? message.params?.turn?.error : null
-        if (isAuthRejection(error)) { rejectAuth(client); return }
-        if (!client.auth?.isLoggedIn) return
-        if (message.method === 'serverRequest/resolved') {
-          const nativeId = message.params?.requestId, opaque = client.nativeRequests.get(nativeId)
-          if (!opaque) return
-          client.nativeRequests.delete(nativeId)
-          client.pending.delete(opaque)
-          client.answered.delete(nativeId)
-          onNotification(id, { ...message, params: { ...message.params, requestId: opaque } })
-        } else onNotification(id, message)
-      },
-      onRequest: message => {
-        if (!current(client) || client.nativeRequests.has(message.id)) return
-        if (!client.auth?.isLoggedIn || client.pending.size >= MAX_SERVER_REQUESTS) {
-          if (rpc.ready) rpc.respond(message.id, undefined, { code: -32000, message: 'No ready EG-Desk profile session' })
-          return
-        }
-        // Server IDs are per-connection. An old callback cannot reply to a
-        // new process or to the same native ID on a different profile.
-        const opaque = `codex-profile:${++sequence}`
-        client.pending.set(opaque, message.id)
-        client.nativeRequests.set(message.id, opaque)
-        onServerRequest(id, { ...message, id: opaque })
-      },
-    })
-    clients.set(id, client)
-    child.on('error', () => close(client))
-    child.on('close', () => close(client, { kill: false }))
-    child.stdin.on('error', () => close(client))
-    child.stdout.on('error', () => close(client))
-    child.stderr.on('error', () => close(client))
-    // Keep stderr drained without publishing native logs or auth data.
-    child.stderr.resume()
-    child.stdout.setEncoding('utf8')
-    let buffer = ''
-    child.stdout.on('data', chunk => {
-      if (!current(client)) return
-      buffer += chunk
-      let newline
-      while ((newline = buffer.indexOf('\n')) !== -1) {
-        if (newline > RPC_LINE_LIMIT) { close(client); return }
-        const line = buffer.slice(0, newline)
-        buffer = buffer.slice(newline + 1)
-        // Inspect only possible error frames: AppServerRpc preserves the
-        // caller's error but does not expose its structured wire data. Match
-        // outstanding client requests; unsolicited errors are not evidence.
-        let authRejected = false
-        if (line.includes('"error"')) {
-          let message
-          try { message = JSON.parse(line) } catch {}
-          authRejected = typeof message?.method !== 'string' && rpc.pending.has(message?.id) && isAuthRejection(message?.error)
-        }
-        rpc.receive(line)
-        if (authRejected && current(client)) rejectAuth(client)
-        if (!current(client)) return
-      }
-      if (buffer.length > RPC_LINE_LIMIT) close(client)
-    })
-    client.init = (async () => {
-      await rpc.initialize()
-      // The build this profile's app-server reports (InitializeResponse.userAgent), for the command gate's version pin. Recording only.
-      if (current(client)) { try { onVersion(id, { userAgent: rpc.serverInfo?.userAgent ?? null }) } catch { /* recording only */ } }
-      const proof = await preflightOwnedAppServer({ launch: plan, cwd, request: (m, p) => rpc.request(m, p), isCurrent: () => current(client) })
-      if (!proof.ready || !current(client)) throw offline()
-    })()
-    return client
+        if (buffer.length > RPC_LINE_LIMIT) { buffer = ''; close(client) }
+      })
+      client.init = (async () => {
+        await rpc.initialize()
+        // The build this profile's app-server reports (InitializeResponse.userAgent), for the command gate's version pin. Recording only.
+        if (current(client)) { try { onVersion(id, { userAgent: rpc.serverInfo?.userAgent ?? null }) } catch { /* recording only */ } }
+        const proof = await preflightOwnedAppServer({ launch: plan, cwd, request: (m, p) => rpc.request(m, p), isCurrent: () => current(client) })
+        if (!proof.ready || !current(client)) throw offline()
+      })()
+      return client
+    } catch (error) {
+      if (client && clients.get(id) === client) clients.delete(id)
+      try { child.stdin?.destroy() } catch {}
+      stopChild(child)
+      throw error
+    }
   }
 
   async function refresh(id, { restartSignedOut = false } = {}) {
@@ -270,7 +292,7 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
         return { auth: client.auth, models: client.models }
       } catch { return null }
     },
-    reconcile() { for (const id of clients.keys()) { try { resolve(id) } catch {} } },
+    reconcile() { for (const id of [...clients.keys()]) { try { resolve(id) } catch {} } },
     residentCount: () => clients.size,
     /** The Agent profile accounts with a resident server (L1 c25: which accounts hold captures to export). */
     residentIds: () => [...clients.keys()],
@@ -281,7 +303,7 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
     async dispose() {
       if (!disposed) {
         disposed = true
-        for (const client of clients.values()) close(client)
+        for (const client of [...clients.values()]) close(client)
       }
       await Promise.all([...stopping].map(record => record.done))
     },

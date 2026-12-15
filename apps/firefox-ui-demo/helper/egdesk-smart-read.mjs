@@ -3,18 +3,30 @@ import { hashContent } from './egdesk-context-store.mjs'
 import { chatError } from './codex-chat-values.mjs'
 
 export function estimateTokens(text, shape = {}) {
+  const source = typeof text === 'string' ? text : ''
+  const format = shape && typeof shape === 'object' ? shape.format : undefined
   let ascii = 0, nonAscii = 0
-  for (const char of text) { if (char.codePointAt(0) <= 127) ascii++; else nonAscii++ }
-  const lines = text.split('\n').length
-  return Math.ceil(ascii / 3.5 + nonAscii * 1.5 + (shape.format === 'table' ? lines * 3 : shape.format === 'code' ? lines : 0))
+  for (const char of source) { if (char.codePointAt(0) <= 127) ascii++; else nonAscii++ }
+  const lines = source.split('\n').length
+  return Math.ceil(ascii / 3.5 + nonAscii * 1.5 + (format === 'table' ? lines * 3 : format === 'code' ? lines : 0))
 }
 
 export function readAdmission(text, shape, usage = {}, attachments = 1) {
-  const measured = Number.isFinite(usage.modelContextWindow) && Number.isFinite(usage.usedTokens)
-  const answerReserve = 4096, toolOverhead = 1024 + Math.max(0, attachments - 1) * 128
-  const availableTokens = measured
-    ? Math.max(0, Math.min(8192, usage.modelContextWindow - usage.usedTokens - (usage.deliveryDebt || 0) - (usage.reservedTokens || 0) - answerReserve - toolOverhead))
-    : Math.max(0, 2048 - (usage.deliveryDebt || 0) - (usage.reservedTokens || 0))
+  const u = usage && typeof usage === 'object' ? usage : {}
+  const measured = Number.isFinite(u.modelContextWindow) && u.modelContextWindow >= 0 && Number.isFinite(u.usedTokens) && u.usedTokens >= 0
+  const validDebt = u.deliveryDebt == null || (Number.isFinite(u.deliveryDebt) && u.deliveryDebt >= 0)
+  const validReserved = u.reservedTokens == null || (Number.isFinite(u.reservedTokens) && u.reservedTokens >= 0)
+  const validAttachments = Number.isSafeInteger(attachments) && attachments >= 0
+  const answerReserve = 4096
+  const toolOverhead = validAttachments ? 1024 + Math.max(0, attachments - 1) * 128 : 1024
+  const validInputs = validDebt && validReserved && validAttachments
+  const debt = validDebt ? (u.deliveryDebt || 0) : 0
+  const reserved = validReserved ? (u.reservedTokens || 0) : 0
+  const availableTokens = !validInputs
+    ? 0
+    : measured
+      ? Math.max(0, Math.min(8192, u.modelContextWindow - u.usedTokens - debt - reserved - answerReserve - toolOverhead))
+      : Math.max(0, 2048 - debt - reserved)
   const estimatedTokens = estimateTokens(text, shape) + 800
   return { mode: estimatedTokens <= availableTokens ? 'direct' : 'reader', estimatedTokens, availableTokens, answerReserve, toolOverhead, measurement: measured ? 'native-token-usage' : 'conservative-unmeasured-bound', reason: estimatedTokens <= availableTokens ? 'Full named read result fits after reply/tool reserves and source-shape costs.' : 'Read result exceeds the remaining admission allowance after shape and reply/tool reserves.' }
 }
@@ -22,16 +34,18 @@ export function readAdmission(text, shape, usage = {}, attachments = 1) {
 // B3 capacity is server-owned evidence, never a client context-window hint.
 // Legacy small/direct B2 reads retain their conservative admission separately.
 export function strictReadAdmission(text, shape, capacity, usage = {}, attachments = 1, { authority, model } = {}) {
-  if (capacity?.status !== 'verified' || capacity.engineId !== 'claude' || capacity.fallback !== false ||
+  const u = usage && typeof usage === 'object' ? usage : null
+  if (typeof text !== 'string' || !u || !Number.isSafeInteger(attachments) || attachments < 0 ||
+      capacity?.status !== 'verified' || capacity.engineId !== 'claude' || capacity.fallback !== false ||
       capacity.source !== 'native-observation' || !capacity.model || !capacity.engineBuild || !capacity.metadataHash ||
       !/^[a-f0-9]{64}$/.test(capacity.metadataHash) ||
       !Number.isSafeInteger(capacity.usableContextWindow) || capacity.usableContextWindow <= 0 ||
       !Number.isSafeInteger(capacity.toolOutputLimitTokens) || capacity.toolOutputLimitTokens <= 0 ||
       !Number.isSafeInteger(capacity.inputOverheadTokens) || capacity.inputOverheadTokens < 0 ||
       capacity.estimator?.kind !== 'utf8-upper-bound' || capacity.estimator.verified !== true || !capacity.estimator.version ||
-      !Number.isSafeInteger(usage.usedTokens) || usage.usedTokens < 0 ||
-      (usage.deliveryDebt != null && (!Number.isSafeInteger(usage.deliveryDebt) || usage.deliveryDebt < 0)) ||
-      (usage.reservedTokens != null && (!Number.isSafeInteger(usage.reservedTokens) || usage.reservedTokens < 0)) ||
+      !Number.isSafeInteger(u.usedTokens) || u.usedTokens < 0 ||
+      (u.deliveryDebt != null && (!Number.isSafeInteger(u.deliveryDebt) || u.deliveryDebt < 0)) ||
+      (u.reservedTokens != null && (!Number.isSafeInteger(u.reservedTokens) || u.reservedTokens < 0)) ||
       (authority && (capacity.scope?.engineId !== authority.engineId || capacity.scope?.engineProfileId !== authority.engineProfileId ||
         capacity.scope?.ownerKey !== authority.ownerKey || capacity.scope?.epoch !== authority.epoch)) ||
       (model && capacity.model !== model)) {
@@ -42,7 +56,7 @@ export function strictReadAdmission(text, shape, capacity, usage = {}, attachmen
   const safetyReserve = Math.max(1024, Math.ceil(window * 0.15))
   const toolOverhead = capacity.inputOverheadTokens + Math.max(0, attachments - 1) * 128
   const availableTokens = Math.max(0, Math.min(4096, Math.floor(0.8 * capacity.toolOutputLimitTokens),
-    window - usage.usedTokens - (usage.deliveryDebt || 0) - (usage.reservedTokens || 0) - toolOverhead - answerReserve - safetyReserve))
+    window - u.usedTokens - (u.deliveryDebt || 0) - (u.reservedTokens || 0) - toolOverhead - answerReserve - safetyReserve))
   const estimatedTokens = Buffer.byteLength(text, 'utf8') + toolOverhead
   return { mode: estimatedTokens <= availableTokens ? 'direct' : 'reader', estimatedTokens, availableTokens,
     answerReserve, safetyReserve, toolOverhead, measurement: 'verified-utf8-upper-bound', estimatorVersion: capacity.estimator.version,
@@ -51,13 +65,17 @@ export function strictReadAdmission(text, shape, capacity, usage = {}, attachmen
 }
 
 export function partitionText(text, ranges, maxChars = 12000, { maxInputTokens = Infinity, estimate = estimateTokens, shape = {} } = {}) {
-  if (!Number.isFinite(maxChars) || maxChars < 2 || !(maxInputTokens > 0)) throw chatError('ENGINE_CONTEXT_CONFIGURATION_ERROR', 'Reader cannot fit a valid source unit', 409)
+  if (!Number.isSafeInteger(maxChars) || maxChars < 2 || !(maxInputTokens > 0)) throw chatError('ENGINE_CONTEXT_CONFIGURATION_ERROR', 'Reader cannot fit a valid source unit', 409)
   const parts = []
   for (const range of ranges) {
     let start = range.startOffset
     while (start < range.endOffset) {
       let end = Math.min(range.endOffset, start + maxChars)
-      const cost = end => estimate(text.slice(start, end), shape, { startOffset: start, endOffset: end })
+      const cost = at => {
+        const value = estimate(text.slice(start, at), shape, { startOffset: start, endOffset: at })
+        if (!Number.isFinite(value) || value < 0) throw chatError('ENGINE_CONTEXT_CONFIGURATION_ERROR', 'Reader input estimator returned an invalid token cost', 409)
+        return value
+      }
       if (cost(end) > maxInputTokens) {
         let lo = start, hi = end
         while (lo < hi) {
@@ -89,8 +107,8 @@ function selectedRanges(text, query, range) {
     return { scope: 'line-range', ranges: [{ startOffset: offsets[range.startLine - 1], endOffset: lineEnd(range.endLine) }] }
   }
   if (query) {
-    const lower = query.toLocaleLowerCase(), ranges = []
-    for (let i = 0; i < lines.length; i++) if (lines[i].toLocaleLowerCase().includes(lower)) {
+    const lower = query.normalize('NFC').toLocaleLowerCase(), ranges = []
+    for (let i = 0; i < lines.length; i++) if (lines[i].normalize('NFC').toLocaleLowerCase().includes(lower)) {
       const startOffset = offsets[Math.max(0, i - 1)], endOffset = lineEnd(Math.min(lines.length, i + 2))
       if (ranges.length && ranges.at(-1).endOffset >= startOffset) ranges.at(-1).endOffset = endOffset
       else ranges.push({ startOffset, endOffset })
@@ -108,6 +126,7 @@ function verifyReaderReceipt(result, assigned) {
     throw chatError('READER_RECEIPT_INVALID', 'Reader did not retain the exact assigned native input payload; no successful coverage was recorded', 409)
   }
   if (!Array.isArray(result.selectedSpans) || result.selectedSpans.length > 8 || result.selectedSpans.some(span =>
+    !span || typeof span !== 'object' ||
     typeof span.quote !== 'string' || !span.quote || !Number.isInteger(span.startOffset) || !Number.isInteger(span.endOffset) ||
     span.startOffset < assigned.range.startOffset || span.endOffset > assigned.range.endOffset ||
     assigned.text.slice(span.startOffset - assigned.range.startOffset, span.endOffset - assigned.range.startOffset) !== span.quote)) {
@@ -154,30 +173,40 @@ export class SmartReadEngine {
 
   async restoreSession({ ownerKey, readerSessionId, engineId, authority, scopeKey, run, sourceId, manifest, text }) {
     if (this.sessions.has(readerSessionId) || typeof this.store.listRecords !== 'function') return null
-    const cursors = await this.store.listRecords(ownerKey, 'readers', record => record.stage === CURSOR_STAGE && record.readerSessionId === readerSessionId)
-    const cursor = cursors.sort((a, b) => b.seq - a.seq)[0]
+    const cursors = await this.store.listRecords(ownerKey, 'readers', record => record?.stage === CURSOR_STAGE && record.readerSessionId === readerSessionId)
+    const cursor = [...cursors].filter(record => Number.isSafeInteger(record?.seq)).sort((a, b) => b.seq - a.seq)[0]
     // Same process: an absent session was never restarted away; do not revive it.
     if (!cursor || cursor.instanceId === this.instanceId) return null
     if (cursor.engineId !== engineId || cursor.engineProfileId !== (authority?.engineProfileId || null) || cursor.conversationId !== run.conversationId ||
         (cursor.clientThreadId || null) !== (run.clientThreadId || null) || cursor.sourceId !== sourceId || cursor.sourceHash !== manifest.hash) return null
-    if (!Array.isArray(cursor.parts) || !Number.isInteger(cursor.next) || cursor.next < 0 || cursor.next > cursor.parts.length ||
+    const validRange = entry => Boolean(entry && typeof entry === 'object' &&
+      Number.isSafeInteger(entry.startOffset) && Number.isSafeInteger(entry.endOffset) &&
+      entry.startOffset >= 0 && entry.endOffset > entry.startOffset && entry.endOffset <= text.length)
+    if (!Array.isArray(cursor.parts) || !cursor.parts.every(validRange) ||
+        !Number.isInteger(cursor.next) || cursor.next < 0 || cursor.next > cursor.parts.length ||
         !Array.isArray(cursor.completed) || cursor.completed.length !== cursor.next) {
       throw chatError('READER_CURSOR_INVALID', 'The saved Reader progress is inconsistent; start a new read of this source', 409)
     }
     for (const [index, part] of cursor.completed.entries()) {
       const planned = cursor.parts[index]
+      if (!validRange(part) || typeof part.recordId !== 'string' || !part.recordId) {
+        throw chatError('READER_CURSOR_INVALID', 'A completed Reader fragment no longer matches the pinned source; start a new read', 409)
+      }
       let receipt = null
       try { receipt = await this.store.getRecord(ownerKey, 'readers', part.recordId) } catch {}
+      const payloadText = typeof receipt?.inputPayload?.text === 'string' ? receipt.inputPayload.text : null
+      const payloadHash = typeof receipt?.inputPayload?.hash === 'string' ? receipt.inputPayload.hash : null
       let input = null
-      try { input = JSON.parse(receipt?.inputPayload?.text) } catch {}
+      if (payloadText !== null) { try { input = JSON.parse(payloadText) } catch {} }
       if (!receipt || receipt.stage !== 'source-fragment' || receipt.readerSessionId !== readerSessionId || receipt.sourceHash !== manifest.hash ||
-          planned?.startOffset !== part.startOffset || planned?.endOffset !== part.endOffset ||
+          planned.startOffset !== part.startOffset || planned.endOffset !== part.endOffset ||
           receipt.range?.startOffset !== part.startOffset || receipt.range?.endOffset !== part.endOffset ||
-          hashContent(receipt.inputPayload.text) !== receipt.inputPayload.hash ||
+          payloadText === null || payloadHash === null || hashContent(payloadText) !== payloadHash ||
           input?.sourceText !== text.slice(part.startOffset, part.endOffset)) {
         throw chatError('READER_CURSOR_INVALID', 'A completed Reader fragment no longer matches the pinned source; start a new read', 409)
       }
     }
+    if (this.sessions.has(readerSessionId)) return this.sessions.get(readerSessionId)
     const session = { id: readerSessionId, ownerKey, authority, engineId, scopeKey, conversationId: run.conversationId, sourceId, hash: manifest.hash,
       revision: cursor.revision || 0, packetId: cursor.packetId || null, signature: cursor.signature, parts: cursor.parts, next: cursor.next,
       completed: cursor.completed, native: Array.isArray(cursor.native) ? cursor.native : [], levels: Array.isArray(cursor.levels) ? cursor.levels : [],
@@ -219,7 +248,7 @@ export class SmartReadEngine {
       // does not reclassify that source as an unbounded raw result.
       admission.mode = 'reader'
     }
-    if (admission.availableTokens < 768) throw chatError('CONTEXT_CAPACITY_REQUIRED', 'Insufficient remaining context for even a bounded packet; compact or continue in a fresh turn', 409)
+    if (!Number.isFinite(admission.availableTokens) || admission.availableTokens < 768) throw chatError('CONTEXT_CAPACITY_REQUIRED', 'Insufficient remaining context for even a bounded packet; compact or continue in a fresh turn', 409)
     if (readerSessionId || forceReader) admission.mode = 'reader'
     let plannedParts = null
     const inputBudget = engineId === 'claude' ? readerBudget?.maxInputTokens : readerBudget?.maxInputTokens || Infinity
@@ -314,8 +343,8 @@ export class SmartReadEngine {
           await addNode(merged, level + 1)
         }
       }
-      emit('reader.started', { phase: 'preparing', readerSessionId: session.id, sourceId, sourceHash: manifest.hash, nextPartition: session.next, totalPartitions: session.parts.length })
       try {
+        emit('reader.started', { phase: 'preparing', readerSessionId: session.id, sourceId, sourceHash: manifest.hash, nextPartition: session.next, totalPartitions: session.parts.length })
         const end = Math.min(session.parts.length, session.next + this.maxPartitionsPerCall)
         while (session.next < end) {
           assertActive()

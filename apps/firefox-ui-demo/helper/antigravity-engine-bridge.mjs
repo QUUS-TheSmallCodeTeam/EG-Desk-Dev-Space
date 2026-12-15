@@ -74,6 +74,7 @@ export function createAntigravityBridgeWiring({
     ? createLegacyToolRedactor()
     : null
   let attachedChat = null
+  let detachChatSubscription = null
   const liveBrowserObserver = mcpLiveEnabled
     ? createAntigravityLiveBrowserObserver({
         browserTransport,
@@ -138,7 +139,8 @@ export function createAntigravityBridgeWiring({
               }
             }
 
-            const liveScope = liveBrowserObserver?.scopeFor?.(ctx) || null
+            let liveScope = null
+            try { liveScope = liveBrowserObserver?.scopeFor?.(ctx) || null } catch { liveScope = null }
             const claimed = new Set()
             collectClaimed(ctx, claimed)
             collectClaimed(liveScope, claimed)
@@ -175,14 +177,32 @@ export function createAntigravityBridgeWiring({
               return { boardId: primaryBoardId, authoritative: true }
             }
 
-            // 3. Ambient deskStore chat card fallback.
+            // 3. Ambient deskStore chat card fallback; fail closed on conflicting claimed boards.
             const inferredBoardId = resolveConversationBoardId({
               state,
               chatStore,
               clientThreadId: ctx?.clientThreadId ?? null,
               threadId: ctx?.threadId ?? null,
             })
-            return inferredBoardId ? { boardId: inferredBoardId, authoritative: true } : null
+            if (inferredBoardId) {
+              const inferredExpanded = expandBoardIdentifiers(state, inferredBoardId)
+              for (const candidate of claimed) {
+                if (!inferredExpanded.has(candidate)) {
+                  return { scopeConflict: true, authoritative: true }
+                }
+              }
+              return { boardId: inferredBoardId, authoritative: true }
+            }
+            if (claimed.size > 1) {
+              const [firstClaimed] = claimed
+              const firstExpanded = expandBoardIdentifiers(state, firstClaimed)
+              for (const candidate of claimed) {
+                if (!firstExpanded.has(candidate)) {
+                  return { scopeConflict: true, authoritative: true }
+                }
+              }
+            }
+            return null
           },
           ...(liveBrowserObserver ? {
             listLiveCards: ctx => liveBrowserObserver.listLiveCards(ctx),
@@ -262,17 +282,28 @@ export function createAntigravityBridgeWiring({
     mcpServer: cardMcpServer,
     liveBrowserObserver,
     attachChat(chat) {
-      attachedChat = chat || null
-      if (liveBrowserObserver && typeof chat?.setAntigravityLiveBrowser === 'function') {
-        chat.setAntigravityLiveBrowser(liveBrowserObserver)
+      if (typeof detachChatSubscription === 'function') {
+        try { detachChatSubscription() } catch {}
+        detachChatSubscription = null
       }
-      adapter.subscribe({
-        notification: (_engineId, message) => { void chat.handleNotification(message) },
-        serverRequest: (_engineId, message) => { void chat.handleServerRequest(message) },
+      attachedChat = chat || null
+      if (!attachedChat) return
+      if (liveBrowserObserver && typeof attachedChat.setAntigravityLiveBrowser === 'function') {
+        attachedChat.setAntigravityLiveBrowser(liveBrowserObserver)
+      }
+      const target = attachedChat
+      const unsubscribe = adapter.subscribe({
+        notification: (_engineId, message) => {
+          try { void Promise.resolve(target.handleNotification(message)).catch(() => {}) } catch {}
+        },
+        serverRequest: (_engineId, message) => {
+          try { void Promise.resolve(target.handleServerRequest(message)).catch(() => {}) } catch {}
+        },
         connection: (_engineId, state) => {
-          chat.setConnection(ANTIGRAVITY_ENGINE_ID, state.ready, state.processLost ? { processLost: true } : undefined)
+          target.setConnection(ANTIGRAVITY_ENGINE_ID, state.ready, state.processLost ? { processLost: true } : undefined)
         },
       })
+      if (typeof unsubscribe === 'function') detachChatSubscription = unsubscribe
     },
     refresh(opts) {
       return status.refresh(opts)
@@ -290,11 +321,18 @@ export function createAntigravityBridgeWiring({
       return false
     },
     async dispose() {
+      if (typeof detachChatSubscription === 'function') {
+        try { detachChatSubscription() } catch {}
+        detachChatSubscription = null
+      }
       attachedChat = null
-      await adapter.dispose()
-      if (liveBrowserObserver) await liveBrowserObserver.dispose().catch(() => {})
-      try { singleToolWrapper?.disposeAll?.() } catch {}
-      if (cardMcpServer) await cardMcpServer.close().catch(() => {})
+      try {
+        await adapter.dispose()
+      } finally {
+        if (liveBrowserObserver) await liveBrowserObserver.dispose().catch(() => {})
+        try { singleToolWrapper?.disposeAll?.() } catch {}
+        if (cardMcpServer) await cardMcpServer.close().catch(() => {})
+      }
     },
   }
 }

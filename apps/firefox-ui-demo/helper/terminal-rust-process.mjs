@@ -75,9 +75,12 @@ export function createRustWindowsPtyProcess({
     if (closed && exitReceipt) return
     faulted = true
     lastError = error
-    if (!ready) rejectStart(error)
+    if (!ready) {
+      clearTimer(startupTimer)
+      rejectStart(error)
+    }
     cancelPending(error)
-    for (const listener of [...errorListeners]) listener(error)
+    for (const listener of [...errorListeners]) { try { listener(error) } catch {} }
   }
   const armCloseDeadline = () => {
     if (closed || driverCloseTimer) return
@@ -92,6 +95,7 @@ export function createRustWindowsPtyProcess({
   }
   const protocolFailure = () => {
     if (closed || faulted) return
+    bufferedLine = Buffer.alloc(0)
     report(ready
       ? issue('TERMINAL_RUST_PROTOCOL', 'Rust terminal protocol is invalid', true)
       : startupIssue('Rust terminal startup protocol is invalid'))
@@ -287,19 +291,19 @@ export function createRustWindowsPtyProcess({
       : startupIssue('Rust driver output ended during startup'))
     armCloseDeadline()
   })
-  child.stdout.once('error', () => { if (!closed) { protocolFailure() } })
+  child.stdout.on('error', () => { if (!closed) { protocolFailure() } })
   child.stderr?.on('data', () => { /* Drain diagnostics; never retain unbounded or private stderr. */ })
-  child.stderr?.once('error', () => {
-    if (!closed) { report(issue('TERMINAL_RUST_DRIVER_ERROR', 'Rust driver diagnostic stream failed', ready ? true : null)); armCloseDeadline() }
+  child.stderr?.on('error', () => {
+    if (!closed && !faulted) { report(issue('TERMINAL_RUST_DRIVER_ERROR', 'Rust driver diagnostic stream failed', ready ? true : null)); armCloseDeadline() }
   })
-  child.stdin.once('error', () => {
-    if (closed) return
+  child.stdin.on('error', () => {
+    if (closed || faulted) return
     report(ready ? issue('TERMINAL_RUST_DRIVER_CLOSED', 'Rust terminal input stream failed', true)
       : startupIssue('Rust terminal initialization transport failed', Number.isInteger(child.pid) ? null : false))
     stopOwnedDriver()
   })
-  child.once('error', () => {
-    if (closed) return
+  child.on('error', () => {
+    if (closed || faulted) return
     clearTimer(startupTimer)
     report(ready ? issue('TERMINAL_RUST_DRIVER_ERROR', 'The owned Rust terminal driver failed', true)
       : startupIssue('The owned Rust terminal driver could not start', Number.isInteger(child.pid) ? null : false))
@@ -308,12 +312,13 @@ export function createRustWindowsPtyProcess({
   child.once('close', (driverExitCode, driverExitSignal) => {
     if (closed) return
     closed = true; clearTimer(startupTimer)
+    bufferedLine = Buffer.alloc(0)
     if (driverCloseTimer) clearTimer(driverCloseTimer)
     cancelPending(issue('TERMINAL_RUST_DRIVER_CLOSED', 'Rust terminal driver closed', ready ? true : null))
     if (nativeExit && ready && !faulted && !forcedStop && driverExitCode === 0 && driverExitSignal == null) {
       exitReceipt = { ...nativeExit, exitSource: 'conpty-rust.native-wait',
         nativeWaitConfirmed: true, driverCloseConfirmed: true, driverExitCode: 0, driverExitSignal: null }
-      for (const listener of [...exitListeners]) listener(exitReceipt)
+      for (const listener of [...exitListeners]) { try { listener(exitReceipt) } catch {} }
     } else if (!ready && noNativeClaim && !faulted && !forcedStop
       && (driverExitCode === 0 || driverExitCode === 1) && driverExitSignal == null) {
       rejectStart(startupIssue('Rust confirmed that no native terminal was created', false))
