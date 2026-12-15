@@ -41,7 +41,7 @@ export function callKindOf(request) {
 
 /** The closed outcome of a failed call (the client's DecisionError codes and the runtime's own refusals). */
 export function callOutcomeOf(error) {
-  const code = String(error?.code ?? '')
+  const code = typeof error?.code === 'string' ? error.code : ''
   if (/^decision_(mode_off|not_configured)$/.test(code) || /egress|refus/i.test(code)) return 'refused'
   if (/timeout/i.test(code)) return 'timeout'
   if (/budget/i.test(code)) return 'budget'
@@ -53,8 +53,19 @@ export function callOutcomeOf(error) {
 
 const count = value => (Number.isFinite(value) && value >= 0 ? Math.round(value) : null)
 
-export function createDecisionCallLog({ now = Date.now, limits = {} } = {}) {
-  const L = { ...DECISION_CALL_LIMITS, ...limits }
+const positiveLimit = (value, fallback, ceiling = 1024) => (Number.isSafeInteger(value) && value > 0 ? Math.min(value, ceiling) : fallback)
+
+export function createDecisionCallLog(options = {}) {
+  const { now = Date.now, limits = {} } = options && typeof options === 'object' ? options : {}
+  const lim = limits && typeof limits === 'object' ? limits : {}
+  const L = {
+    turns: positiveLimit(lim.turns, DECISION_CALL_LIMITS.turns),
+    callsPerTurn: positiveLimit(lim.callsPerTurn, DECISION_CALL_LIMITS.callsPerTurn),
+  }
+  const safeNow = () => {
+    try { const t = typeof now === 'function' ? now() : Date.now(); return Number.isFinite(t) ? t : Date.now() }
+    catch { return Date.now() }
+  }
   const als = new AsyncLocalStorage()
   const turns = new Map() // key -> { t0, calls: [...] }
   const listeners = new Set()
@@ -69,13 +80,15 @@ export function createDecisionCallLog({ now = Date.now, limits = {} } = {}) {
   const relative = (turn, call) => ({ kind: call.kind, startMs: Math.round(call.startAt - turn.t0), endMs: Math.round(call.endAt - turn.t0), inputTokens: call.inputTokens, cachedTokens: call.cachedTokens, outcome: call.outcome, ...(call.provider ? { provider: call.provider } : {}) })
   return {
     /** Run fn with calls attributed to this turn's key (the request id). */
-    now,
+    now: safeNow,
     scope(key, fn) { return typeof key === 'string' && key ? als.run({ key }, fn) : fn() },
     currentKey() { return als.getStore()?.key ?? null },
     /** The start of a turn: the zero of every call's relative times (the first begin of a key wins). */
-    beginTurn(key, at = now()) { if (typeof key !== 'string' || !key) return; const turn = turnOf(key); if (turn.t0 === null) turn.t0 = at },
-    record({ key, kind, startAt, endAt, usage = null, outcome = 'ok', provider = null }) {
-      if (typeof key !== 'string' || !key) return null
+    beginTurn(key, at = safeNow()) { if (typeof key !== 'string' || !key || !Number.isFinite(at)) return; const turn = turnOf(key); if (turn.t0 === null) turn.t0 = at },
+    record(entry) {
+      if (!entry || typeof entry !== 'object') return null
+      const { key, kind, startAt, endAt, usage = null, outcome = 'ok', provider = null } = entry
+      if (typeof key !== 'string' || !key || !Number.isFinite(startAt) || !Number.isFinite(endAt)) return null
       const turn = turnOf(key)
       if (turn.t0 === null) turn.t0 = startAt
       const row = { kind: DECISION_CALL_KINDS.includes(kind) ? kind : 'other', startAt, endAt, inputTokens: count(usage?.inputTokens), cachedTokens: count(usage?.cachedTokens), outcome: DECISION_CALL_OUTCOMES.includes(outcome) ? outcome : 'error', ...(DECISION_CALL_PROVIDERS.includes(provider) ? { provider } : {}) }
@@ -87,15 +100,16 @@ export function createDecisionCallLog({ now = Date.now, limits = {} } = {}) {
     callsFor(key) { const turn = turns.get(key); return turn ? [...turn.calls].sort((a, b) => a.startAt - b.startAt).map(call => relative(turn, call)) : [] },
     /** The most recent turns (newest last): [{ requestId, startedAt, calls }]. */
     recent(limit = 10) {
-      const n = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, L.turns) : 10
+      const n = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, L.turns) : Math.min(10, L.turns)
       return [...turns.values()].slice(-n).map(turn => ({ requestId: turn.key, startedAt: turn.t0, calls: this.callsFor(turn.key) }))
     },
     /** A stage of the turn that ended without a model call (a check settled by code, a private rewrite turn): the same closed row with no token numbers. */
-    recordStage(key, kind, { startAt, endAt, outcome = 'ok' } = {}) {
+    recordStage(key, kind, stage = {}) {
+      const { startAt, endAt, outcome = 'ok' } = stage && typeof stage === 'object' ? stage : {}
       if (!Number.isFinite(startAt) || !Number.isFinite(endAt)) return null
       return this.record({ key, kind, startAt, endAt, usage: null, outcome })
     },
-    onCall(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    onCall(fn) { if (typeof fn !== 'function') return () => {}; listeners.add(fn); return () => listeners.delete(fn) },
   }
 }
 

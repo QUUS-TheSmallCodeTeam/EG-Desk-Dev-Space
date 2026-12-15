@@ -27,7 +27,7 @@ const defaultLog = message => { try { process.stderr.write(`[egdesk-decision] ${
 
 function readPrivateFile(file) {
   let fd
-  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) }
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) }
   catch (error) {
     if (error.code === 'ENOENT') return { missing: true }
     if (error.code === 'ELOOP') throw new BudgetContentError('a symbolic link')
@@ -48,18 +48,26 @@ function readPrivateFile(file) {
   } finally { closeSync(fd) }
 }
 
+function normalizeBudgetState(data) {
+  if (!record(data)) return null
+  if (!Object.hasOwn(data, 'month') || typeof data.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(data.month)) return null
+  if (!Object.hasOwn(data, 'inputTokens') || !Number.isSafeInteger(data.inputTokens) || data.inputTokens < 0) return null
+  if (!Object.hasOwn(data, 'cap') || !(data.cap === null || (Number.isSafeInteger(data.cap) && data.cap > 0))) return null
+  const estimated = Object.hasOwn(data, 'estimatedInputTokens') && data.estimatedInputTokens !== undefined ? data.estimatedInputTokens : 0
+  const unmetered = Object.hasOwn(data, 'unmeteredRequests') && data.unmeteredRequests !== undefined ? data.unmeteredRequests : 0
+  if (!Number.isSafeInteger(estimated) || estimated < 0 || !Number.isSafeInteger(unmetered) || unmetered < 0) return null
+  return { month: data.month, inputTokens: data.inputTokens, cap: data.cap, ...(unmetered > 0 ? { estimatedInputTokens: estimated, unmeteredRequests: unmetered } : {}) }
+}
+
 function parseBudget(text) {
   let data
   try { data = JSON.parse(text) } catch { throw new BudgetContentError('not JSON') }
   if (!record(data)) throw new BudgetContentError('not an object')
   if (Number.isSafeInteger(data.version) && data.version > DECISION_BUDGET_VERSION) return { unsupported: true }
-  if (data.version !== DECISION_BUDGET_VERSION || typeof data.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(data.month) ||
-    !Number.isSafeInteger(data.inputTokens) || data.inputTokens < 0 ||
-    !(data.cap === null || (Number.isSafeInteger(data.cap) && data.cap > 0))) throw new BudgetContentError('not a decision budget')
-  const optional = value => (value === undefined ? 0 : value)
-  const estimated = optional(data.estimatedInputTokens), unmetered = optional(data.unmeteredRequests)
-  if (!Number.isSafeInteger(estimated) || estimated < 0 || !Number.isSafeInteger(unmetered) || unmetered < 0) throw new BudgetContentError('not a decision budget')
-  return { state: { month: data.month, inputTokens: data.inputTokens, cap: data.cap, ...(unmetered > 0 ? { estimatedInputTokens: estimated, unmeteredRequests: unmetered } : {}) } }
+  if (data.version !== DECISION_BUDGET_VERSION) throw new BudgetContentError('not a decision budget')
+  const state = normalizeBudgetState(data)
+  if (!state) throw new BudgetContentError('not a decision budget')
+  return { state }
 }
 
 /**
@@ -68,8 +76,10 @@ function parseBudget(text) {
  * store.state → { month, inputTokens, cap } read at open, or null
  * store.save({ month, inputTokens, cap }) → true when written; never throws.
  */
-export function openDecisionBudgetStore({ dataDir, log = defaultLog, now = Date.now } = {}) {
+export function openDecisionBudgetStore(options = {}) {
+  const { dataDir, log = defaultLog, now = Date.now } = record(options) ? options : {}
   const say = message => { try { log(message) } catch {} }
+  const safeNow = () => { try { const t = typeof now === 'function' ? now() : Date.now(); return Number.isFinite(t) ? Math.trunc(t) : Date.now() } catch { return Date.now() } }
   let status = 'unavailable', writable = false, dir = null, file = null, state = null
   try {
     if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
@@ -93,7 +103,7 @@ export function openDecisionBudgetStore({ dataDir, log = defaultLog, now = Date.
       }
     } catch (error) {
       if (error instanceof BudgetContentError) {
-        const aside = `${DECISION_BUDGET_FILE}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
+        const aside = `${DECISION_BUDGET_FILE}.corrupt-${safeNow()}-${randomBytes(4).toString('hex')}`
         try {
           renameSync(file, path.join(dir, aside)); status = 'recovered'; writable = true
           say(`${DECISION_BUDGET_FILE} was not a valid budget (${error.message}); kept it as ${aside}`)
@@ -106,13 +116,13 @@ export function openDecisionBudgetStore({ dataDir, log = defaultLog, now = Date.
   }
 
   function write(next) {
-    const body = `${JSON.stringify({ version: DECISION_BUDGET_VERSION, month: next.month, inputTokens: next.inputTokens, cap: next.cap,
-      ...(next.unmeteredRequests > 0 ? { estimatedInputTokens: next.estimatedInputTokens ?? 0, unmeteredRequests: next.unmeteredRequests } : {}) }, null, 2)}\n`
+    const body = `${JSON.stringify({ version: DECISION_BUDGET_VERSION, ...next }, null, 2)}\n`
+    const bytes = Buffer.from(body, 'utf8')
+    if (bytes.length > MAX_DECISION_BUDGET_BYTES) throw new BudgetContentError('too large')
     const tmp = path.join(dir, `${DECISION_BUDGET_FILE}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
     let fd = null
     try {
       fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600)
-      const bytes = Buffer.from(body, 'utf8')
       let written = 0
       while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written)
       fsyncSync(fd)
@@ -130,8 +140,9 @@ export function openDecisionBudgetStore({ dataDir, log = defaultLog, now = Date.
     get status() { return status },
     get state() { return state },
     save(next) {
-      if (!writable || !file || !record(next)) return false
-      try { write(next); status = 'saved'; return true }
+      const clean = normalizeBudgetState(next)
+      if (!writable || !file || !clean) return false
+      try { write(clean); status = 'saved'; return true }
       catch (error) { say(`${DECISION_BUDGET_FILE} could not be saved (${errorCode(error)})`); return false }
     },
   })

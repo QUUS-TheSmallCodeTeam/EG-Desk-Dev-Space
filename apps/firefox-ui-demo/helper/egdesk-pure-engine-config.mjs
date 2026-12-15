@@ -30,15 +30,18 @@ export function inventoryFromConfigRead(result) {
   const mcp = new Set(), plugins = new Set(), hooks = new Set(), skillOverrides = new Set()
   for (const layer of layers) {
     const config = layer?.config
-    if (layer?.disabledReason != null || !isObject(config)) continue // a layer the engine does not apply (disabledReason) contributes nothing
+    const disabled = typeof layer?.disabledReason === 'string' && layer.disabledReason.trim().length > 0
+    if (disabled || !isObject(config)) continue // a layer the engine does not apply (disabledReason) contributes nothing
     if (isObject(config.mcp_servers)) for (const name of Object.keys(config.mcp_servers)) mcp.add(name)
     if (isObject(config.plugins)) for (const id of Object.keys(config.plugins)) if (id !== '_default') plugins.add(id)
     if (isObject(config.hooks)) for (const event of Object.keys(config.hooks)) if (event !== 'state') hooks.add(event)
     if (Array.isArray(config.skills?.config)) for (const entry of config.skills.config) { if (typeof entry?.name === 'string') skillOverrides.add(entry.name) }
   }
   const take = set => [...set].filter(name => typeof name === 'string' && NAME_OK.test(name)).sort().slice(0, PURE_LIMITS.names)
-  return { mcpServers: take(mcp), plugins: take(plugins), hookEvents: [...hooks].sort().slice(0, 30), skillOverrides: take(skillOverrides), layers: layers.length,
-    skipped: { mcpServers: mcp.size - take(mcp).length, plugins: plugins.size - take(plugins).length } }
+  const mcpServers = take(mcp), pluginIds = take(plugins)
+  const hookEvents = [...hooks].filter(name => typeof name === 'string' && NAME_OK.test(name)).sort().slice(0, 30)
+  return { mcpServers, plugins: pluginIds, hookEvents, skillOverrides: take(skillOverrides), layers: layers.length,
+    skipped: { mcpServers: mcp.size - mcpServers.length, plugins: plugins.size - pluginIds.length } }
 }
 
 /** The skills a thread must not see: non-system, non-plugin skills of the skills/list answer (names and scopes only). */
@@ -47,7 +50,8 @@ export function skillsFromList(result) {
   for (const entry of Array.isArray(result?.data) ? result.data : []) for (const skill of Array.isArray(entry?.skills) ? entry.skills : []) {
     if (typeof skill?.name !== 'string' || !NAME_OK.test(skill.name)) continue
     if (skill.scope === 'system' || (typeof skill.pluginId === 'string' && skill.pluginId)) continue
-    names.set(skill.name, skill.scope ?? null)
+    const scope = typeof skill.scope === 'string' && NAME_OK.test(skill.scope) ? skill.scope : null
+    names.set(skill.name, scope)
   }
   return [...names].map(([name, scope]) => ({ name, scope })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, PURE_LIMITS.names)
 }
@@ -56,26 +60,42 @@ export function skillsFromList(result) {
  * The overrides for a thread. inventory: { mcpServers, plugins, skills } (names only; a part that is null/absent was not read and gets no per-name entries: the table-level
  * switches still apply). Returns { config, report } where report holds counts and closed words only.
  */
-export function pureEngineOverrides(inventory = {}, { tier = 'names' } = {}) {
+export function pureEngineOverrides(inventory = {}, options = {}) {
+  const { tier = 'names' } = isObject(options) ? options : {}
   if (!PURE_ENGINE_TIERS.includes(tier)) throw new TypeError(`unknown tier ${tier}`)
   const inv = isObject(inventory) ? inventory : {}
   const features = { ...Object.fromEntries([...OWN_TOOLS_ISOLATION_FEATURES, ...PURE_EXTRA_FEATURES_OFF].map(name => [name, false])), code_mode: { enabled: false } }
   if (tier === 'candidates') for (const name of PURE_CANDIDATE_FEATURES_ON) features[name] = true
+  const names = (list, exclude = null) => {
+    const uniq = new Set()
+    for (const name of Array.isArray(list) ? list : []) {
+      if (typeof name === 'string' && name !== exclude && NAME_OK.test(name)) {
+        uniq.add(name)
+        if (uniq.size >= PURE_LIMITS.names) break
+      }
+    }
+    return [...uniq]
+  }
+  const mcpServers = names(inv.mcpServers), plugins = names(inv.plugins, '_default')
+  const skillNames = new Set()
+  for (const s of Array.isArray(inv.skills) ? inv.skills : []) {
+    if (typeof s?.name === 'string' && NAME_OK.test(s.name)) {
+      skillNames.add(s.name)
+      if (skillNames.size >= PURE_LIMITS.names) break
+    }
+  }
+  const skills = [...skillNames]
   const config = {
     features,
-    plugins: { _default: { enabled: false } },
+    plugins: Object.fromEntries([['_default', { enabled: false }], ...plugins.map(id => [id, { enabled: false }])]),
     skills: { include_instructions: false, bundled: { enabled: false } },
     include_apps_instructions: false,
     include_permissions_instructions: false,
     memories: { use_memories: false, generate_memories: false },
     project_doc_max_bytes: 0,
   }
-  const names = list => (Array.isArray(list) ? list : []).filter(name => typeof name === 'string' && NAME_OK.test(name)).slice(0, PURE_LIMITS.names)
-  const mcpServers = names(inv.mcpServers), plugins = names(inv.plugins)
   if (mcpServers.length) config.mcp_servers = Object.fromEntries(mcpServers.map(name => [name, { enabled: false }]))
-  for (const id of plugins) config.plugins[id] = { enabled: false }
-  const skills = (Array.isArray(inv.skills) ? inv.skills : []).filter(s => typeof s?.name === 'string' && NAME_OK.test(s.name)).slice(0, PURE_LIMITS.names)
-  if (skills.length) config.skills.config = skills.map(s => ({ name: s.name, enabled: false }))
+  if (skills.length) config.skills.config = skills.map(name => ({ name, enabled: false }))
   return { config, report: { tier, mcpServers: mcpServers.length, plugins: plugins.length, skills: skills.length, inventoryRead: { mcpServers: Array.isArray(inv.mcpServers), skills: Array.isArray(inv.skills) } } }
 }
 
@@ -83,14 +103,25 @@ export function pureEngineOverrides(inventory = {}, { tier = 'names' } = {}) {
  * readPureInventory(request, cwd) → names only; never starts a server (config/read and skills/list read files). Never throws: a part that cannot be read is null.
  */
 export async function readPureInventory(request, cwd = null) {
+  const safeCwd = typeof cwd === 'string' && cwd && !cwd.includes('\0') ? cwd : null
   const out = { mcpServers: null, plugins: null, hookEvents: null, skills: null, layers: 0 }
-  try { const inv = inventoryFromConfigRead(await request('config/read', { includeLayers: true, ...(cwd ? { cwd } : {}) })); Object.assign(out, { mcpServers: inv.mcpServers, plugins: inv.plugins, hookEvents: inv.hookEvents, layers: inv.layers }) } catch { /* unread */ }
-  try { out.skills = skillsFromList(await request('skills/list', { cwds: cwd ? [cwd] : [], forceReload: false })) } catch { /* unread */ }
+  try {
+    const res = await request('config/read', { includeLayers: true, ...(safeCwd ? { cwd: safeCwd } : {}) })
+    if (Array.isArray(res?.layers)) {
+      const inv = inventoryFromConfigRead(res)
+      Object.assign(out, { mcpServers: inv.mcpServers, plugins: inv.plugins, hookEvents: inv.hookEvents, layers: inv.layers })
+    }
+  } catch { /* unread */ }
+  try {
+    const res = await request('skills/list', { cwds: safeCwd ? [safeCwd] : [], forceReload: false })
+    if (Array.isArray(res?.data)) out.skills = skillsFromList(res)
+  } catch { /* unread */ }
   return out
 }
 
 /** loadPureEngineOverrides(request, cwd, { tier }) → { overrides: { config }, mcp, report }: never throws (the table-level switches alone when the names cannot be read, P2). */
-export async function loadPureEngineOverrides(request, cwd = null, { tier = 'names' } = {}) {
+export async function loadPureEngineOverrides(request, cwd = null, options = {}) {
+  const { tier = 'names' } = isObject(options) ? options : {}
   const inventory = await readPureInventory(request, cwd)
   const { config, report } = pureEngineOverrides(inventory, { tier })
   const mcp = inventory.mcpServers === null ? 'unchecked' : config.mcp_servers ? 'disabled_by_name' : 'none_found'
@@ -100,18 +131,32 @@ export async function loadPureEngineOverrides(request, cwd = null, { tier = 'nam
 // ---- c31 (probe): the same overrides as PROCESS-level `-c path=value` arguments, so that the engine's global listings (skills/list, mcpServerStatus/list without a thread) answer under them ----
 const BARE = /^[A-Za-z0-9_-]+$/
 const key = k => (BARE.test(k) ? k : JSON.stringify(k))
-const inline = value => {
-  if (Array.isArray(value)) return `[${value.map(inline).join(', ')}]`
-  if (value !== null && typeof value === 'object') return `{ ${Object.entries(value).map(([k, v]) => `${key(k)} = ${inline(v)}`).join(', ')} }`
+const inline = (value, seen = new Set(), depth = 0) => {
+  if (depth > 16) throw new RangeError('config override nesting exceeds depth limit')
+  if (Array.isArray(value)) {
+    if (seen.has(value)) throw new TypeError('circular config override value')
+    seen.add(value)
+    try { return `[${value.map(v => inline(v, seen, depth + 1)).join(', ')}]` } finally { seen.delete(value) }
+  }
+  if (value !== null && typeof value === 'object') {
+    if (seen.has(value)) throw new TypeError('circular config override value')
+    seen.add(value)
+    try { return `{ ${Object.entries(value).map(([k, v]) => `${key(k)} = ${inline(v, seen, depth + 1)}`).join(', ')} }` } finally { seen.delete(value) }
+  }
   return typeof value === 'string' ? JSON.stringify(value) : String(value)
 }
 /** `path=value` strings (TOML values, quoted keys where needed) for every leaf of a config object; arrays are one inline value. Only our own keys and the person's NAMES are in it. */
-export function configOverrideArgs(config, prefix = []) {
+export function configOverrideArgs(config, prefix = [], seen = new Set()) {
+  if (!config || typeof config !== 'object' || prefix.length > 16) return []
+  if (seen.has(config)) throw new TypeError('circular config override object')
+  seen.add(config)
   const out = []
-  for (const [k, v] of Object.entries(config ?? {})) {
-    const path = [...prefix, k]
-    if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) out.push(...configOverrideArgs(v, path))
-    else out.push(`${path.map(key).join('.')}=${inline(v)}`)
-  }
+  try {
+    for (const [k, v] of Object.entries(config)) {
+      const path = [...prefix, k]
+      if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) out.push(...configOverrideArgs(v, path, seen))
+      else out.push(`${path.map(key).join('.')}=${inline(v, seen, path.length)}`)
+    }
+  } finally { seen.delete(config) }
   return out
 }

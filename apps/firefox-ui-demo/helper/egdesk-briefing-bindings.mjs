@@ -26,19 +26,24 @@ export function cleanBinding(value, now = Date.now()) {
   if (!record(value)) return null
   const allowed = ['keys', 'trait', 'component', 'outputKey', 'conversationId', 'version', 'hash', 'at']
   if (Object.keys(value).some(k => !allowed.includes(k))) return null
+  if (!['keys', 'trait', 'component', 'outputKey', 'conversationId'].every(k => Object.hasOwn(value, k))) return null
   const { keys, trait, component, outputKey, conversationId } = value
   if (!Array.isArray(keys) || !keys.length || keys.length > BINDINGS_LIMITS.maxKeys || !keys.every(k => typeof k === 'string' && MATERIAL_KEY.test(k))) return null
   if (!MATERIAL_TRAITS.includes(trait) || !BRIEFING_CATALOG.ids.includes(component) || typeof outputKey !== 'string' || !OUTPUT_KEY.test(outputKey)) return null
   if (typeof conversationId !== 'string' || !CONVERSATION.test(conversationId)) return null
-  const version = Number.isSafeInteger(value.version) && value.version >= 1 ? value.version : null
-  const hash = typeof value.hash === 'string' && HASH.test(value.hash) ? value.hash : null
-  const at = Number.isFinite(value.at) && value.at > 0 ? value.at : now
-  return { keys: [...new Set(keys)], trait, component, outputKey, conversationId, version, hash, at }
+  const rawVersion = Object.hasOwn(value, 'version') ? value.version : null
+  const rawHash = Object.hasOwn(value, 'hash') ? value.hash : null
+  const rawAt = Object.hasOwn(value, 'at') ? value.at : null
+  const fallbackNow = Number.isFinite(now) && now > 0 ? now : Date.now()
+  const version = Number.isSafeInteger(rawVersion) && rawVersion >= 1 ? rawVersion : null
+  const hash = typeof rawHash === 'string' && HASH.test(rawHash) ? rawHash : null
+  const at = Number.isFinite(rawAt) && rawAt > 0 ? rawAt : fallbackNow
+  return Object.freeze({ keys: Object.freeze([...new Set(keys)]), trait, component, outputKey, conversationId, version, hash, at })
 }
 
 function readPrivateFile(file) {
   let fd
-  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) } catch (error) { if (error.code === 'ENOENT') return { missing: true }; throw error }
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) } catch (error) { if (error.code === 'ENOENT') return { missing: true }; throw error }
   try {
     const info = fstatSync(fd)
     if (!info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info, 0o077) || info.size > BINDINGS_LIMITS.maxBytes * 2) throw new Error('not a private regular file')
@@ -51,7 +56,7 @@ function readPrivateFile(file) {
 
 class PersistedBindings extends Map {
   #save = () => {}
-  constructor(rows, save) { super(); for (const [id, v] of rows) super.set(id, v); this.#save = save }
+  constructor(rows, save) { super(); for (const [id, v] of rows) { super.delete(id); super.set(id, v) } this.#save = save }
   set(outputId, value) {
     const clean = typeof outputId === 'string' && OUTPUT_ID.test(outputId) ? cleanBinding(value, this.now()) : null
     if (!clean) return this // a binding the file could not hold is not kept at all (the flow then publishes a new output, as without a chain)
@@ -59,17 +64,21 @@ class PersistedBindings extends Map {
     this.bound(); this.#save(); return this
   }
   delete(outputId) { const had = super.delete(outputId); if (had) this.#save(); return had }
+  clear() { if (!super.size) return; super.clear(); this.#save() }
   now() { return Date.now() }
   /** Pruned with the conversation: every binding of it goes. -> how many. */
   forgetConversation(conversationId) {
+    if (typeof conversationId !== 'string' || !conversationId) return 0
     let n = 0
     for (const [id, v] of [...super.entries()]) if (v.conversationId === conversationId) { super.delete(id); n++ }
     if (n) this.#save(); return n
   }
   // Age, per-conversation and total bounds; the oldest go first.
   bound() {
-    const cutoff = this.now() - BINDINGS_LIMITS.retentionDays * 86400000
-    for (const [id, v] of [...super.entries()]) if (v.at < cutoff) super.delete(id)
+    const current = this.now()
+    const nowMs = Number.isFinite(current) && current > 0 ? current : Date.now()
+    const cutoff = nowMs - BINDINGS_LIMITS.retentionDays * 86400000
+    for (const [id, v] of [...super.entries()]) if (!Number.isFinite(v.at) || v.at < cutoff) super.delete(id)
     const per = new Map()
     for (const [id, v] of [...super.entries()].reverse()) { const c = (per.get(v.conversationId) ?? 0) + 1; per.set(v.conversationId, c); if (c > BINDINGS_LIMITS.perConversation) super.delete(id) }
     while (super.size > BINDINGS_LIMITS.maxEntries) super.delete(super.keys().next().value)
@@ -81,8 +90,10 @@ class PersistedBindings extends Map {
  * 'saved' | 'missing' | 'recovered' | 'unsupported' | 'unavailable' (then it is an in-memory Map only, as before cycle 23).
  */
 const defaultLog = message => { try { process.stderr.write(`[egdesk-briefing] ${message}\n`) } catch {} }
-export function openBriefingBindings({ dataDir, log = defaultLog, now = Date.now } = {}) {
+export function openBriefingBindings(options = {}) {
+  const { dataDir, log = defaultLog, now = Date.now } = record(options) ? options : {}
   const say = message => { try { log(message) } catch {} }
+  const safeNow = () => { try { const t = typeof now === 'function' ? now() : Date.now(); return Number.isFinite(t) && t > 0 ? t : Date.now() } catch { return Date.now() } }
   let status = 'unavailable', dir = null, file = null, writable = false, rows = []
   try {
     if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
@@ -100,12 +111,12 @@ export function openBriefingBindings({ dataDir, log = defaultLog, now = Date.now
         if (record(data) && Number.isSafeInteger(data.version) && data.version > BINDINGS_VERSION) { status = 'unsupported'; say(`${BINDINGS_FILE} is from a newer EG-Desk; it is left as is`) }
         else {
           if (!record(data) || data.version !== BINDINGS_VERSION || !Array.isArray(data.bindings)) throw new Error('not a bindings file')
-          rows = data.bindings.flatMap(row => (Array.isArray(row) && row.length === 2 && typeof row[0] === 'string' && OUTPUT_ID.test(row[0]) ? [[row[0], cleanBinding(row[1], now())]] : [])).filter(([, v]) => v)
+          rows = data.bindings.flatMap(row => (Array.isArray(row) && row.length === 2 && typeof row[0] === 'string' && OUTPUT_ID.test(row[0]) ? [[row[0], cleanBinding(row[1], safeNow())]] : [])).filter(([, v]) => v)
           status = 'saved'; writable = true
         }
       }
     } catch (error) {
-      const aside = `${BINDINGS_FILE}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
+      const aside = `${BINDINGS_FILE}.corrupt-${Math.trunc(safeNow())}-${randomBytes(4).toString('hex')}`
       try { renameSync(file, path.join(dir, aside)); status = 'recovered'; writable = true; say(`${BINDINGS_FILE} was not a valid bindings file; kept it as ${aside}`) }
       catch (moveError) { status = 'unavailable'; say(`${BINDINGS_FILE} could not be read (${errorCode(error)}/${errorCode(moveError)})`) }
     }
@@ -124,6 +135,7 @@ export function openBriefingBindings({ dataDir, log = defaultLog, now = Date.now
       fsyncSync(fd); closeSync(fd); fd = null
       renameSync(tmp, file)
     } catch (error) { if (fd !== null) { try { closeSync(fd) } catch {} } try { unlinkSync(tmp) } catch {} throw error }
+    try { const dirFd = openSync(dir, 'r'); try { fsyncSync(dirFd) } finally { closeSync(dirFd) } } catch {}
   }
   let map = null
   const save = () => {
@@ -131,7 +143,7 @@ export function openBriefingBindings({ dataDir, log = defaultLog, now = Date.now
     try { write(map); status = 'saved' } catch (error) { say(`${BINDINGS_FILE} could not be saved (${errorCode(error)})`) }
   }
   map = new PersistedBindings(rows, save)
-  map.now = now
+  map.now = safeNow
   map.bound() // the bounds hold from the start (nothing is written until the next change)
   Object.defineProperty(map, 'status', { get: () => status })
   return map
