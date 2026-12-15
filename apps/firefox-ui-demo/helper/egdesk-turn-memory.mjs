@@ -145,7 +145,7 @@ const WRITE_RULES = [
 // (Real run 2026-11-25, s9: target 0.99, status done 0.94, time label past_unspecified 0.73 under its 0.85 bar -> slice 'unknown' -> the
 // writer refused the proposal as invalid and no reading was kept.)
 const SLICE_OF_STATUS = Object.freeze({ done: 'past', plan: 'planned' })
-export const readingSlice = (rec, status) => (rec.slice !== 'unknown' ? rec.slice : SLICE_OF_STATUS[status] ?? 'unknown')
+export const readingSlice = (rec, status) => (rec.slice !== 'unknown' ? rec.slice : (typeof status === 'string' && Object.hasOwn(SLICE_OF_STATUS, status) ? SLICE_OF_STATUS[status] : 'unknown'))
 const SLICE_OF = Object.freeze({ past_anchored: 'past', past_unspecified: 'past', at_utterance: 'present', ongoing_no_end: 'present', future_anchored: 'planned', future_unspecified: 'planned' })
 /**
  * Labels (isolated axes, installed only above their bars) -> the page attributes of a recorded utterance.
@@ -153,7 +153,7 @@ const SLICE_OF = Object.freeze({ past_anchored: 'past', past_unspecified: 'past'
  */
 export function recordFromLabels(label) {
   const form = label?.form ?? 'unknown', time = label?.time ?? 'unknown', source = label?.source ?? 'unknown'
-  const slice = form === 'plan' ? 'planned' : form === 'conditional' ? 'hypothetical' : form === 'assertion' ? (SLICE_OF[time] ?? 'unknown') : 'unknown'
+  const slice = form === 'plan' ? 'planned' : form === 'conditional' ? 'hypothetical' : form === 'assertion' ? (typeof time === 'string' && Object.hasOwn(SLICE_OF, time) ? SLICE_OF[time] : 'unknown') : 'unknown'
   const status = form === 'plan' ? 'plan' : form === 'assertion' && slice === 'past' ? 'done' : 'unknown'
   const kind = source === 'attributed_report' ? 'reported_by_other' : 'utterance'
   const basis = PROVENANCE_BASES.includes(source) ? source : null

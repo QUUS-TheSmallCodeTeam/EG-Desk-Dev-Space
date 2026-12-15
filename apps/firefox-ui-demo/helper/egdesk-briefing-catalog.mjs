@@ -78,7 +78,7 @@ function build(entries, renderers) {
     /** Components that suit a trait, in catalog order. */
     suiting: trait => entries.filter(e => e.suits.includes(trait)),
     /** The markdown of a component from validated slot data, or null for a component that creates nothing. */
-    render: (id, slots) => (typeof renderers[id] === 'function' ? renderers[id](slots) : null),
+    render: (id, slots) => (typeof id === 'string' && Object.hasOwn(renderers, id) && typeof renderers[id] === 'function' ? renderers[id](slots) : null),
     renderers: Object.freeze({ ...renderers }),
   })
 }

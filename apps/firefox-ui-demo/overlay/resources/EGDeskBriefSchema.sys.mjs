@@ -136,16 +136,58 @@ function cleanMultiLine(value, max) {
     .slice(0, max);
 }
 
+function stripHtmlBlockTag(text, tagName) {
+  const lower = text.toLowerCase();
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = lower.indexOf(openToken, cursor);
+    if (start < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    const afterOpen = lower[start + openToken.length];
+    if (afterOpen && /[a-z0-9_-]/.test(afterOpen)) {
+      out += text.slice(cursor, start + openToken.length);
+      cursor = start + openToken.length;
+      continue;
+    }
+    out += text.slice(cursor, start);
+    out += ' ';
+    let searchFrom = start + openToken.length;
+    let closeEnd = -1;
+    while (searchFrom < lower.length) {
+      const closeStart = lower.indexOf(closeToken, searchFrom);
+      if (closeStart < 0) break;
+      const afterClose = lower[closeStart + closeToken.length];
+      if (afterClose && !/[\s>]/.test(afterClose)) {
+        searchFrom = closeStart + closeToken.length;
+        continue;
+      }
+      closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+      break;
+    }
+    if (closeEnd < 0) break;
+    cursor = closeEnd + 1;
+  }
+  return out;
+}
+
 /**
  * Sanitize user-authored note text by stripping raw HTML/script/style tags and control chars.
  */
 export function sanitizeBriefUserNoteText(value, max = VISUAL_BRIEF_LIMITS.maxUserNoteChars) {
   if (typeof value !== 'string') return '';
   const limit = Number.isSafeInteger(max) && max > 0 ? max : VISUAL_BRIEF_LIMITS.maxUserNoteChars;
-  const withoutBlocks = value
-    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<\/?[a-zA-Z!?][^>]*>/g, '');
+  let withoutBlocks = value;
+  for (let pass = 0; pass < 8; pass++) {
+    const stripped = stripHtmlBlockTag(stripHtmlBlockTag(withoutBlocks, 'script'), 'style')
+      .replace(/<\/?[a-zA-Z!?][^>]*>/g, '');
+    if (stripped === withoutBlocks) break;
+    withoutBlocks = stripped;
+  }
   return withoutBlocks
     .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
@@ -1251,6 +1293,7 @@ export function generateBriefId(now = Date.now()) {
  * Returns `{ ok: true, brief, warnings }` or `{ ok: false, errors }`.
  */
 export function validateVisualBrief(input, { now = Date.now(), assignId = true } = {}) {
+  const safeNow = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
   const errors = [];
   const warnings = [];
   if (!PLAIN_OBJ(input)) {
@@ -1288,7 +1331,7 @@ export function validateVisualBrief(input, { now = Date.now(), assignId = true }
     return { ok: false, errors };
   }
 
-  const id = cleanToken(input.id) || (assignId ? generateBriefId(now) : 'brief_preview');
+  const id = cleanToken(input.id) || (assignId ? generateBriefId(safeNow) : 'brief_preview');
   const subtitle = cleanSingleLine(input.subtitle, VISUAL_BRIEF_LIMITS.maxSubtitleChars);
   const summary = cleanMultiLine(input.summary, VISUAL_BRIEF_LIMITS.maxSummaryChars);
   const tags = cleanStringList(input.tags, VISUAL_BRIEF_LIMITS.maxTags, VISUAL_BRIEF_LIMITS.maxTagChars);
@@ -1307,8 +1350,8 @@ export function validateVisualBrief(input, { now = Date.now(), assignId = true }
     };
   }
 
-  const createdAt = Number.isSafeInteger(input.createdAt) && input.createdAt > 0 ? input.createdAt : now;
-  const updatedAt = Number.isSafeInteger(input.updatedAt) && input.updatedAt >= createdAt ? input.updatedAt : now;
+  const createdAt = Number.isSafeInteger(input.createdAt) && input.createdAt > 0 ? input.createdAt : safeNow;
+  const updatedAt = Number.isSafeInteger(input.updatedAt) && input.updatedAt >= createdAt ? input.updatedAt : safeNow;
   const userNotes = normalizeBriefUserNotes(input.userNotes, { now: updatedAt });
 
   const brief = {
@@ -2356,7 +2399,26 @@ function tryParseTimelineItems(rawEntries, heading, nextId) {
   };
 }
 
-const SEQ_LINE_RE = /^([^-:]+?)\s*(-->>|->>|-->|->)\s*([^:]+?)\s*:\s*(.+)$/;
+function parseSequenceLine(trimmed, { requireDoubleArrow = false } = {}) {
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx <= 0) return null;
+  const msg = trimmed.slice(colonIdx + 1).trim();
+  if (!msg) return null;
+  const lhs = trimmed.slice(0, colonIdx);
+  const dashIdx = lhs.indexOf('-');
+  if (dashIdx <= 0) return null;
+  const rest = lhs.slice(dashIdx);
+  let arrow = '';
+  if (rest.startsWith('-->>')) arrow = '-->>';
+  else if (rest.startsWith('->>')) arrow = '->>';
+  else if (!requireDoubleArrow && rest.startsWith('-->')) arrow = '-->';
+  else if (!requireDoubleArrow && rest.startsWith('->')) arrow = '->';
+  if (!arrow) return null;
+  const from = lhs.slice(0, dashIdx).trim();
+  const to = lhs.slice(dashIdx + arrow.length).trim();
+  if (!from || !to) return null;
+  return { from, arrow, to, msg };
+}
 
 function parseSequenceLines(rawLines, heading, nextId) {
   const actors = [];
@@ -2376,18 +2438,18 @@ function parseSequenceLines(rawLines, heading, nextId) {
   for (const line of rawLines) {
     const trimmed = String(line || '').trim();
     if (!trimmed || /^participant\s+/i.test(trimmed)) continue;
-    const m = SEQ_LINE_RE.exec(trimmed);
+    const m = parseSequenceLine(trimmed);
     if (!m) continue;
-    const from = ensureActor(m[1]);
-    const to = ensureActor(m[3]);
-    const msgLabel = cleanSingleLine(m[4], 80);
+    const from = ensureActor(m.from);
+    const to = ensureActor(m.to);
+    const msgLabel = cleanSingleLine(m.msg, 80);
     if (!from || !to || !msgLabel) continue;
     messages.push({
       from,
       to,
       label: msgLabel,
-      style: m[2].startsWith('--') ? 'dashed' : 'solid',
-      tone: m[2].startsWith('--') ? 'success' : 'neutral',
+      style: m.arrow.startsWith('--') ? 'dashed' : 'solid',
+      tone: m.arrow.startsWith('--') ? 'success' : 'neutral',
     });
     if (messages.length >= VISUAL_BRIEF_LIMITS.maxSeqMessages) break;
   }
@@ -2401,6 +2463,15 @@ function parseSequenceLines(rawLines, heading, nextId) {
   };
 }
 
+function splitQuadrantAxis(rest) {
+  const sepMatch = /(?:->|→|\|)/.exec(rest);
+  if (!sepMatch) return null;
+  const low = rest.slice(0, sepMatch.index).trim();
+  const high = rest.slice(sepMatch.index + sepMatch[0].length).trim();
+  if (!low || !high) return null;
+  return { low, high };
+}
+
 function parseQuadrantLines(rawLines, heading, nextId) {
   let xAxis = { low: 'Low', high: 'High' };
   let yAxis = { low: 'Low', high: 'High' };
@@ -2409,15 +2480,18 @@ function parseQuadrantLines(rawLines, heading, nextId) {
   for (const rawLine of rawLines) {
     const trimmed = String(rawLine || '').trim();
     if (!trimmed) continue;
-    const xMatch = /^x(?:Axis)?\s*:\s*(.+?)\s*(?:->|→|\|)\s*(.+)$/i.exec(trimmed);
-    if (xMatch) {
-      xAxis = { low: cleanSingleLine(xMatch[1], 32) || 'Low', high: cleanSingleLine(xMatch[2], 32) || 'High' };
-      continue;
-    }
-    const yMatch = /^y(?:Axis)?\s*:\s*(.+?)\s*(?:->|→|\|)\s*(.+)$/i.exec(trimmed);
-    if (yMatch) {
-      yAxis = { low: cleanSingleLine(yMatch[1], 32) || 'Low', high: cleanSingleLine(yMatch[2], 32) || 'High' };
-      continue;
+    const axisPrefix = /^([xy])(?:Axis)?\s*:\s*/i.exec(trimmed);
+    if (axisPrefix) {
+      const split = splitQuadrantAxis(trimmed.slice(axisPrefix[0].length));
+      if (split) {
+        const parsedAxis = {
+          low: cleanSingleLine(split.low, 32) || 'Low',
+          high: cleanSingleLine(split.high, 32) || 'High',
+        };
+        if (axisPrefix[1].toLowerCase() === 'x') xAxis = parsedAxis;
+        else yAxis = parsedAxis;
+        continue;
+      }
     }
     const qMatch = /^quadrants?\s*:\s*(.+)$/i.exec(trimmed);
     if (qMatch) {
@@ -2425,12 +2499,13 @@ function parseQuadrantLines(rawLines, heading, nextId) {
       if (parts.length >= 2) quadrants = [parts[0] || '', parts[1] || '', parts[2] || '', parts[3] || ''];
       continue;
     }
-    const ptMatch = /^(?:[-*+]\s+)?(.+?)\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)(?:\s*(?:\||:|-)\s*(.+))?$/.exec(trimmed);
-    if (ptMatch) {
-      const label = cleanSingleLine(stripInlineMd(ptMatch[1]), 40);
-      const x = Number(ptMatch[2]);
-      const y = Number(ptMatch[3]);
-      const detail = ptMatch[4] ? cleanSingleLine(stripInlineMd(ptMatch[4]), 140) : '';
+    const coordMatch = /\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)(?:\s*(?:\||:|-)\s*(.+))?$/.exec(trimmed);
+    const rawLabel = coordMatch ? trimmed.slice(0, coordMatch.index).replace(/^[-*+]\s+/, '').trim() : '';
+    if (coordMatch && rawLabel) {
+      const label = cleanSingleLine(stripInlineMd(rawLabel), 40);
+      const x = Number(coordMatch[1]);
+      const y = Number(coordMatch[2]);
+      const detail = coordMatch[3] ? cleanSingleLine(stripInlineMd(coordMatch[3]), 140) : '';
       if (label && Number.isFinite(x) && Number.isFinite(y)) {
         const tone = y >= 65 && x <= 50 ? 'success' : y >= 65 ? 'primary' : y <= 35 && x >= 60 ? 'danger' : 'neutral';
         points.push({
@@ -2678,15 +2753,15 @@ export function markdownToVisualBrief(markdown, {
     // Sequence lines shortcut: `A ->> B: message` / `B -->> A: reply`
     if (prose && !bullets.length) {
       const proseLines = prose.split('\n').map(l => l.trim()).filter(Boolean);
-      if (proseLines.length >= 1 && proseLines.every(l => /^[^-:]+?\s*(?:-->>|->>)\s*[^:]+?\s*:\s*.+$/.test(l))) {
+      if (proseLines.length >= 1 && proseLines.every(l => Boolean(parseSequenceLine(l, { requireDoubleArrow: true })))) {
         const seqBlock = parseSequenceLines(proseLines, currentHeading, nextId);
         if (seqBlock) { blocks.push(seqBlock); return; }
       }
     }
 
     // Arrow chain shortcut: `A -> B -> C`
-    if (prose && !bullets.length && /^[^\n]+(?:->|=>)[^\n]+$/.test(prose) && !prose.includes('\n')) {
-      const parts = prose.split(/\s*(?:->|=>)\s*/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
+    if (prose && !bullets.length && !prose.includes('\n') && (prose.includes('->') || prose.includes('=>'))) {
+      const parts = prose.split(/(?:->|=>)/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
       if (parts.length >= 2) {
         blocks.push({
           id: nextId('flow'),
@@ -2732,14 +2807,21 @@ export function markdownToVisualBrief(markdown, {
       flushBuffers();
       const fenceChar = fence[1][0];
       const fenceLen = fence[1].length;
-      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      const isClosingFence = line => {
+        const t = line.trim();
+        if (t.length < fenceLen) return false;
+        for (let k = 0; k < t.length; k++) {
+          if (t[k] !== fenceChar) return false;
+        }
+        return true;
+      };
       const lang = fence[2].toLowerCase();
       const rawMeta = cleanSingleLine(fence[3], 120);
       const metaMatch = /^(?:filename|file|title)=["']?([^"'\s]+)["']?/i.exec(rawMeta);
       const fenceMeta = metaMatch ? cleanSingleLine(metaMatch[1], 120) : rawMeta;
       const codeLines = [];
       i++;
-      while (i < lines.length && !closeRe.test(lines[i].trim())) {
+      while (i < lines.length && !isClosingFence(lines[i])) {
         codeLines.push(lines[i]);
         i++;
       }
@@ -2764,7 +2846,7 @@ export function markdownToVisualBrief(markdown, {
         const nodeSet = new Set();
         const edges = [];
         for (const fl of codeLines) {
-          const arrowParts = fl.split(/\s*(?:->|=>)\s*/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
+          const arrowParts = fl.split(/(?:->|=>)/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
           if (arrowParts.length < 2) continue;
           for (let k = 0; k < arrowParts.length; k++) {
             const label = arrowParts[k];
@@ -2837,7 +2919,8 @@ export function markdownToVisualBrief(markdown, {
       let calloutTitle = currentHeading || '';
       const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(quoteLines[0] || '');
       if (alertMatch) {
-        tone = ALERT_TONE_MAP[alertMatch[1].toUpperCase()] || 'info';
+        const alertKey = alertMatch[1].toUpperCase();
+        tone = Object.hasOwn(ALERT_TONE_MAP, alertKey) ? ALERT_TONE_MAP[alertKey] : 'info';
         const inlineRest = cleanSingleLine(alertMatch[2], 600);
         quoteLines.shift();
         const remainingNonEmpty = quoteLines.some(l => l.trim().length > 0);
@@ -2957,12 +3040,15 @@ export function markdownToVisualBrief(markdown, {
   // Auto-generate guided tour steps when >= 3 content blocks are present
   let steps;
   if (autoSteps !== false && blocks.length >= 3) {
-    steps = blocks.slice(0, VISUAL_BRIEF_LIMITS.maxSteps).map((b, idx) => ({
-      id: `auto-step-${idx + 1}`,
-      title: cleanSingleLine(b.title || b.headline || BLOCK_STEP_LABELS[b.type] || `Step ${idx + 1}`, 80),
-      caption: cleanSingleLine(b.lead || b.subtitle || b.verdict || b.body || `${BLOCK_STEP_LABELS[b.type] || b.type} 블록을 확인합니다.`, 200),
-      blockIds: [b.id],
-    }));
+    steps = blocks.slice(0, VISUAL_BRIEF_LIMITS.maxSteps).map((b, idx) => {
+      const stepLabel = typeof b.type === 'string' && Object.hasOwn(BLOCK_STEP_LABELS, b.type) ? BLOCK_STEP_LABELS[b.type] : '';
+      return {
+        id: `auto-step-${idx + 1}`,
+        title: cleanSingleLine(b.title || b.headline || stepLabel || `Step ${idx + 1}`, 80),
+        caption: cleanSingleLine(b.lead || b.subtitle || b.verdict || b.body || `${stepLabel || b.type} 블록을 확인합니다.`, 200),
+        blockIds: [b.id],
+      };
+    });
   }
 
   return validateVisualBrief({
@@ -2986,11 +3072,12 @@ const ALLOWED_CONTEXT_KINDS = Object.freeze(['browser', 'file', 'terminal', 'mem
 function sanitizeContextTitle(raw, maxLen = 120) {
   if (typeof raw !== 'string') return '';
   const redacted = redactSensitiveText(
-    raw.slice(0, 4096).replace(/[\u0000-\u001f\u007f]/g, ' '),
+    raw.slice(0, 4096),
     {
       placeholder: '[redacted]',
-      includePrivateKeys: false,
-      includeKeyValues: false,
+      includePrivateKeys: true,
+      includeKeyValues: true,
+      strictBareKeyValues: true,
       includePii: false,
       preserveBearerPrefix: false,
     },

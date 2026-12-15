@@ -524,7 +524,7 @@ export function buildOnsiteAnnotations(step, {
         right: { fx: rect.x + rect.width + 52, fy: rect.y + rect.height / 2, tx: rect.x + rect.width + 10, ty: rect.y + rect.height / 2 },
         center: { fx: rect.x + rect.width / 2, fy: rect.y - 44, tx: rect.x + rect.width / 2, ty: rect.y - 8 },
       };
-      const pt = offsets[dir] || offsets.top;
+      const pt = typeof dir === 'string' && Object.hasOwn(offsets, dir) ? offsets[dir] : offsets.top;
       items.push(Object.freeze({
         id: `ann-arrow-${step.id}`,
         kind: 'arrow',

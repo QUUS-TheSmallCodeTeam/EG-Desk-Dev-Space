@@ -94,7 +94,7 @@ function canonicalJson(value, errorCode = 'MEMORY_FRAGMENT_INVALID_INPUT', label
         }
         return item.map(child => normalize(child, depth + 1))
       }
-      const sorted = {}
+      const sorted = Object.create(null)
       const keys = Object.keys(item).sort()
       for (const key of keys) {
         const desc = Object.getOwnPropertyDescriptor(item, key)

@@ -65,17 +65,18 @@ function nonNegInt(value, fallback = 0) {
 
 function sanitizePublicText(raw, maxLen = 280) {
   if (typeof raw !== 'string') return ''
-  const withoutEmails = raw
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\u2014/g, ', ')
-    .replace(SENSITIVE_EMAIL_RE, '')
-  return redactSensitiveText(withoutEmails, {
+  const redacted = redactSensitiveText(raw.slice(0, 4096), {
     placeholder: '[redacted]',
-    includePrivateKeys: false,
-    includeKeyValues: false,
+    includePrivateKeys: true,
+    includeKeyValues: true,
+    strictBareKeyValues: true,
     includePii: false,
     preserveBearerPrefix: false,
   })
+  return redacted
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\u2014/g, ', ')
+    .replace(SENSITIVE_EMAIL_RE, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen)
@@ -537,6 +538,7 @@ async function bridgeJsonFetch({
   const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
 
   let response
+  let text = ''
   try {
     response = await fetchImpl(url, {
       method,
@@ -544,6 +546,7 @@ async function bridgeJsonFetch({
       body: body !== null ? JSON.stringify(body) : undefined,
       signal: combined,
     })
+    text = await response.text()
   } catch (error) {
     const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
     return {
@@ -557,7 +560,6 @@ async function bridgeJsonFetch({
   }
 
   let data = null
-  const text = await response.text()
   if (text) {
     try { data = JSON.parse(text) } catch { data = null }
   }

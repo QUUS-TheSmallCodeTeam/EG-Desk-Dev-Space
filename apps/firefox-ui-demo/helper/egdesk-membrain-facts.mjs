@@ -419,8 +419,9 @@ export function readMultiThings(raw, { checkName, maxFact = 300, max = MAX_MULTI
     if (!item || typeof item.name !== 'string' || typeof item.fact !== 'string') continue
     const name = checkName(item.name)?.name
     const fact = item.fact.replace(/\s+/g, ' ').trim()
+    if (!name || !fact || fact.length > maxFact || fact.includes('```')) continue
     const dedupeKey = normalizeSubjectKey(name) || name.toLowerCase()
-    if (!name || !fact || fact.length > maxFact || fact.includes('```') || seen.has(dedupeKey)) continue
+    if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey); things.push({ name, fact })
   }
   return things.length ? { things } : { reason: 'engine_no_things' }

@@ -7,14 +7,18 @@
 
 /** Keys, tokens, emails, credentials and home paths, masked. Commit ids and lane/agent ids are kept (they are identifiers, not secrets). */
 const SECRET_RULES = Object.freeze([
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g, '[masked:key]'],
+  [/\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi, '$1[masked:cred]@'],
   [/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}/g, '[masked:key]'],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[masked:key]'],
+  [/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[masked:key]'],
   [/\begd-synthetic-not-a-key-\d+\b/g, '[masked:key]'],
   [/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g, '[masked:token]'],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[masked:token]'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[masked:token]'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [masked:token]'],
   [/\b(api[_-]?key|access[_-]?token|token|secret|password|passwd)(\s*[:=]\s*)(?!\[masked)[^\s,;)]+/gi, '$1$2[masked]'],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[masked:email]'],
+  [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g, '[masked:email]'],
   [/\/Users\/[^/\s]+\//g, '~/'],
 ])
 export function maskSecrets(text) {

@@ -21,7 +21,8 @@ function validateDisplayFact(v) {
 }
 const norm = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 // Fresh person text, not a guessed snapshot, prior fact, assistant answer or stale turn, must identify the owner.
-const localNames = { macbook: ['맥북'], 'server-rack': ['랙 서버', 'rack server', 'server rack'] }
+const localNames = Object.assign(Object.create(null), { macbook: ['맥북'], 'server-rack': ['랙 서버', 'rack server', 'server rack'] })
+const localNamesOf = id => (typeof id === 'string' && Object.hasOwn(localNames, id) ? localNames[id] : [])
 function ownerNames(graph, snapshots, snapshot, part) {
   const others = snapshots.filter(
     (s) => s.snapshotId !== snapshot.snapshotId && s.occurrences.some((o) => o.conceptId === part.conceptId),
@@ -32,7 +33,7 @@ function ownerNames(graph, snapshots, snapshot, part) {
   while (cur) {
     if (!others.some((s) => s.occurrences.some((o) => o.conceptId === cur.conceptId))) {
       const n = graph.nodes.find((n) => n.id === cur.conceptId)
-      names.push(cur.label, n?.label, ...(n?.aliases ?? []), ...(localNames[cur.conceptId] ?? []))
+      names.push(cur.label, n?.label, ...(n?.aliases ?? []), ...localNamesOf(cur.conceptId))
     }
     cur = snapshot.occurrences.find((o) => o.refId === cur.parentRef)
   }
@@ -700,7 +701,7 @@ export function compileDream({
       root = s?.occurrences.find((o) => o.refId === s.rootRef)
     const named = (o) =>
       o &&
-      [o.label, o.conceptId, ...(localNames[o.conceptId] ?? [])].some(
+      [o.label, o.conceptId, ...localNamesOf(o.conceptId)].some(
         (name) => name && evidence.some((e) => freshIds.includes(e.turnId) && norm(e.quote).includes(norm(name))),
       )
     requireFit(

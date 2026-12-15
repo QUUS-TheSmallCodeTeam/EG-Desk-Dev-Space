@@ -26,7 +26,11 @@ const STUCK_CODES = new Set(['blocked', 'access_denied', 'error_page', 'modal_bl
 const ASKED = new Set(['choice_needed', 'detail_needed'])
 const MAX_TRAIL = 12, MAX_RESOLVED = 4
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const dayOf = ms => new Date(ms).toISOString().slice(0, 10)
+const dayOf = ms => {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null
+  const d = new Date(ms)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10)
+}
 const stripPrefix = text => String(text ?? '').replace(/^\[[A-Z]\d+\]\s*/, '')
 export const labelKey = text => compactText(stripPrefix(text), 60).replace(/[\r\n|@]/g, ' ')
 
@@ -56,6 +60,7 @@ export function outcomeCandidate({ taskId, goal, host, outcome, trail = [], reso
   const done = outcome?.status === 'done'
   if (!done && !(outcome?.status === 'stuck' && STUCK_CODES.has(outcome.code))) return null
   const day = dayOf(now)
+  if (!day) return null
   const goalText = compactText(goal, 120).replace(/[\r\n]/g, ' ')
   const lines = ['브라우저 작업 기록', `요청: ${goalText}`, `사이트: ${host} / 날짜: ${day}`]
   for (const item of (Array.isArray(resolved) ? resolved : []).slice(0, MAX_RESOLVED)) {
