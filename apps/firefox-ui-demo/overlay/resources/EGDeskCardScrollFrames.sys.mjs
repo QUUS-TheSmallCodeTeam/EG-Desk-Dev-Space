@@ -90,7 +90,8 @@ export function isBrowserWheelLocked(raw, browserId) {
  * the whole tree).
  */
 export function browserBrowsingContexts(browser) {
-  const top = browser?.browsingContext;
+  let top = null;
+  try { top = browser?.browsingContext || null; } catch { return []; }
   if (!top) return [];
   try {
     if (typeof top.getAllBrowsingContextsInSubtree === 'function') {
@@ -104,7 +105,9 @@ export function browserBrowsingContexts(browser) {
     if (!context || seen.has(context) || depth > 64) return;
     seen.add(context);
     out.push(context);
-    for (const child of Array.from(context.children || [])) walk(child, depth + 1);
+    let children = [];
+    try { children = Array.from(context.children || []); } catch {}
+    for (const child of children) walk(child, depth + 1);
   };
   walk(top, 0);
   return out;
@@ -142,12 +145,13 @@ export function createCardWheelLockRegistry({
     ids.sort((a, b) => a - b);
     const next = JSON.stringify(ids);
     if (next === published) return;
-    published = next;
+    if (!sharedData || typeof sharedData.set !== 'function') return;
     try {
-      sharedData?.set?.(WHEEL_LOCK_SHARED_KEY, ids);
+      sharedData.set(WHEEL_LOCK_SHARED_KEY, ids);
       // Content processes read this when a frame is created, so do not let it
       // wait for the next idle flush.
-      sharedData?.flush?.();
+      sharedData.flush?.();
+      published = next;
     } catch {}
   }
 
@@ -155,11 +159,12 @@ export function createCardWheelLockRegistry({
     const result = { frames: 0, sent: 0, skipped: 0 };
     for (const context of browserBrowsingContexts(browser)) {
       result.frames += 1;
-      const windowGlobal = context?.currentWindowGlobal;
-      if (!windowGlobal) { result.skipped += 1; continue; }
+      let windowGlobal = null;
+      try { windowGlobal = context?.currentWindowGlobal || null; } catch {}
+      if (!windowGlobal || windowGlobal.isClosed === true) { result.skipped += 1; continue; }
       try {
         // Throws for frames in processes the actor is not allowed in
-        // (extension / privileged pages): those are simply left alone.
+        // (extension / privileged pages) or destroyed mid-navigation: leave alone.
         windowGlobal.getActor(actorName).sendAsyncMessage(SET_WHEEL_LOCK_MESSAGE, { locked });
         result.sent += 1;
       } catch {
@@ -176,8 +181,8 @@ export function createCardWheelLockRegistry({
      * a `<browser>` it owns.
      */
     setLock(browser, locked) {
-      const top = browser?.browsingContext;
-      const browserId = usableBrowserId(top?.browserId);
+      let browserId = null;
+      try { browserId = usableBrowserId(browser?.browsingContext?.browserId); } catch {}
       if (browserId === null) return { ok: false, reason: 'no-browser-id', locked: false, frames: 0, sent: 0, skipped: 0 };
       const next = locked === true;
       prune();
@@ -188,14 +193,27 @@ export function createCardWheelLockRegistry({
       // card keeps its entry (locked:false) so the next lock reuses it.
       return { ok: true, locked: next, browserId, ...sendToFrames(browser, next) };
     },
-    /** Drop a closed card (also done lazily by `setLock`). */
+    /** Drop a closed card (also prunes stale entries even if its browsingContext is already gone). */
     forget(browser) {
-      const browserId = usableBrowserId(browser?.browsingContext?.browserId);
-      if (browserId !== null) entries.delete(browserId);
-      publish();
+      let browserId = null;
+      try { browserId = usableBrowserId(browser?.browsingContext?.browserId); } catch {}
+      let removed = false;
+      if (browserId !== null && entries.delete(browserId)) removed = true;
+      if (browser) {
+        for (const [id, entry] of entries) {
+          let target = null;
+          try { target = entry.ref.deref(); } catch {}
+          if (target === browser && entries.delete(id)) removed = true;
+        }
+      }
+      const beforePrune = entries.size;
+      prune();
+      if (entries.size !== beforePrune) removed = true;
+      if (removed || published !== null) publish();
     },
     isLocked(browser) {
-      const browserId = usableBrowserId(browser?.browsingContext?.browserId);
+      let browserId = null;
+      try { browserId = usableBrowserId(browser?.browsingContext?.browserId); } catch {}
       return browserId !== null && entries.get(browserId)?.locked === true;
     },
     lockedBrowserIds() {
@@ -215,4 +233,9 @@ function registry() {
 
 export function setBrowserWheelLock(browser, locked) {
   return registry().setLock(browser, locked);
+}
+
+// 임시 이름 (승인 대기): drop a closed or torn-down Browser Card from the published lock set.
+export function forgetBrowserWheelLock(browser) {
+  return registry().forget(browser);
 }

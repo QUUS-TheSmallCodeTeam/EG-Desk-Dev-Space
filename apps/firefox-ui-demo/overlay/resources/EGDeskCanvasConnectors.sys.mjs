@@ -145,10 +145,13 @@ export function sanitizeConnectorLabel(raw) {
 }
 
 export function normalizeConnectorEndpoint(raw, fallbackKind = 'card') {
+  const safeFallback = fallbackKind === 'frame' ? 'frame' : 'card';
   if (typeof raw === 'string' && raw.trim()) {
-    const id = raw.trim();
-    const kind = id.startsWith('ef-') || id.startsWith('frame:') ? 'frame' : fallbackKind;
-    return { kind, id: id.replace(/^(card|frame):/, ''), side: null };
+    const trimmed = raw.trim();
+    const kind = trimmed.startsWith('ef-') || trimmed.startsWith('frame:') ? 'frame' : safeFallback;
+    const id = trimmed.replace(/^(card|frame):/, '').trim();
+    if (!id) return null;
+    return { kind, id, side: null };
   }
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
@@ -352,6 +355,7 @@ export function layoutConnectorLabelPills(entries = []) {
   const out = new Map();
   for (const entry of entries) {
     if (!entry?.id || !entry?.label || !entry?.midpoint) continue;
+    if (!Number.isFinite(entry.midpoint.x) || !Number.isFinite(entry.midpoint.y)) continue;
     const estWidth = Math.max(44, Math.min(180, entry.label.length * 9 + 20));
     const estHeight = 36;
     let x = round1(entry.midpoint.x);
@@ -382,7 +386,11 @@ export function resolveConnectorPillPlacement(geom, rawPillPos, {
   lowZoomMin = 0.25,
   screenBelow = false, // 임시 이름 (Lane P7CHROME-D): true only while EGDESK_CARD_CHROME_PILL keeps the below drop at 24 screen px
 } = {}) {
-  const base = rawPillPos || geom?.midpoint || { x: 0, y: 0 };
+  const base = {
+    x: finiteOr(rawPillPos?.x, finiteOr(geom?.midpoint?.x, 0)),
+    y: finiteOr(rawPillPos?.y, finiteOr(geom?.midpoint?.y, 0)),
+  };
+  tightLiftPx = Number.isFinite(tightLiftPx) && tightLiftPx >= 0 ? tightLiftPx : 24;
   const spanDx = Math.abs((geom?.to?.x ?? 0) - (geom?.from?.x ?? 0));
   const spanDy = Math.abs((geom?.to?.y ?? 0) - (geom?.from?.y ?? 0));
   const spanDist = Math.hypot(spanDx, spanDy);
@@ -598,10 +606,26 @@ export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
   function hydrate(data) {
     connectors.clear();
     const list = Array.isArray(data?.connectors) ? data.connectors : (Array.isArray(data) ? data : []);
+    const seenEndpoints = new Map();
     for (const raw of list) {
-      if (connectors.size >= CANVAS_CONNECTOR_MAX_COUNT) break;
-      const item = normalizeCanvasConnector(raw);
-      if (item) connectors.set(item.id, item);
+      const item = normalizeCanvasConnector(raw, { now: now() });
+      if (!item) continue;
+      const epKey = `${endpointKey(item.from)}->${endpointKey(item.to)}`;
+      const existingByEp = seenEndpoints.get(epKey);
+      const isReplacement = connectors.has(item.id) || (existingByEp !== undefined && connectors.has(existingByEp));
+      if (!isReplacement && connectors.size >= CANVAS_CONNECTOR_MAX_COUNT) break;
+      if (existingByEp !== undefined && existingByEp !== item.id) {
+        connectors.delete(existingByEp);
+      }
+      const existingById = connectors.get(item.id);
+      if (existingById) {
+        const prevEpKey = `${endpointKey(existingById.from)}->${endpointKey(existingById.to)}`;
+        if (prevEpKey !== epKey && seenEndpoints.get(prevEpKey) === item.id) {
+          seenEndpoints.delete(prevEpKey);
+        }
+      }
+      seenEndpoints.set(epKey, item.id);
+      connectors.set(item.id, item);
     }
     return connectors.size;
   }
@@ -615,6 +639,7 @@ export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
     };
     let remapped = 0;
     const toDelete = [];
+    const seenEndpoints = new Set();
     for (const [cid, item] of connectors) {
       let changed = false;
       let nextFrom = item.from;
@@ -633,12 +658,17 @@ export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
           changed = true;
         }
       }
-      if (!changed) continue;
-      if (endpointKey(nextFrom) === endpointKey(nextTo)) {
+      const fk = endpointKey(nextFrom);
+      const tk = endpointKey(nextTo);
+      const epKey = `${fk}->${tk}`;
+      if (fk === tk || seenEndpoints.has(epKey)) {
         toDelete.push(cid);
-      } else {
-        connectors.set(cid, { ...item, from: nextFrom, to: nextTo, updatedAt: Date.now() });
+        if (changed) remapped += 1;
+        continue;
       }
+      seenEndpoints.add(epKey);
+      if (!changed) continue;
+      connectors.set(cid, { ...item, from: nextFrom, to: nextTo, updatedAt: now() });
       remapped += 1;
     }
     for (const cid of toDelete) connectors.delete(cid);
@@ -677,15 +707,19 @@ function createSvgEl(doc, tag, attrs = {}) {
 }
 
 function arrowheadPoints(tipX, tipY, angleDeg, size = 9) {
-  const rad = (angleDeg * Math.PI) / 180;
-  const backX = tipX - Math.cos(rad) * size;
-  const backY = tipY - Math.sin(rad) * size;
-  const wing = size * 0.48;
+  const tx = finiteOr(tipX, 0);
+  const ty = finiteOr(tipY, 0);
+  const deg = finiteOr(angleDeg, 0);
+  const safeSize = Math.max(1, finiteOr(size, 9));
+  const rad = (deg * Math.PI) / 180;
+  const backX = tx - Math.cos(rad) * safeSize;
+  const backY = ty - Math.sin(rad) * safeSize;
+  const wing = safeSize * 0.48;
   const lx = backX - Math.sin(rad) * wing;
   const ly = backY + Math.cos(rad) * wing;
   const rx = backX + Math.sin(rad) * wing;
   const ry = backY - Math.cos(rad) * wing;
-  return `${round1(tipX)},${round1(tipY)} ${round1(lx)},${round1(ly)} ${round1(rx)},${round1(ry)}`;
+  return `${round1(tx)},${round1(ty)} ${round1(lx)},${round1(ly)} ${round1(rx)},${round1(ry)}`;
 }
 
 /**
@@ -811,6 +845,10 @@ export function createCanvasConnectorController({
     if (!connectMode || !id) return false;
     const clicked = normalizeConnectorEndpoint({ kind, id });
     if (!clicked) return false;
+    if (!normalizeConnectorRect(getTargetRect(clicked.kind, clicked.id))) return false;
+    if (connectSource && !normalizeConnectorRect(getTargetRect(connectSource.kind, connectSource.id))) {
+      setConnectSource(null);
+    }
     if (!connectSource) {
       setConnectSource(clicked);
       onNotify?.('연결할 대상 카드나 프레임을 클릭하세요 (Esc 취소)');
@@ -830,7 +868,23 @@ export function createCanvasConnectorController({
     return res.ok;
   }
 
+  function clearTargetInteraction(kind, id) {
+    const key = endpointKey({ kind, id });
+    if (!key) return false;
+    let cleared = false;
+    if (connectSource && endpointKey(connectSource) === key) {
+      setConnectSource(null);
+      cleared = true;
+    }
+    if (dragState && endpointKey(dragState.from) === key) {
+      cancelPortDrag();
+      cleared = true;
+    }
+    return cleared;
+  }
+
   function hitTestTargetAtWorld(worldPt, excludeEndpoint) {
+    if (!worldPt || !Number.isFinite(worldPt.x) || !Number.isFinite(worldPt.y)) return null;
     const excludeKey = endpointKey(excludeEndpoint);
     const targets = listTargets() || [];
     // Prefer cards over enclosing entity frames when cursor is directly inside a card.
@@ -908,7 +962,8 @@ export function createCanvasConnectorController({
     };
 
     const updateHover = (clientX, clientY) => {
-      const worldPt = clientToWorld(clientX, clientY);
+      const rawPt = clientToWorld(clientX, clientY);
+      const worldPt = rawPt && Number.isFinite(rawPt.x) && Number.isFinite(rawPt.y) ? rawPt : anchor;
       const nextTarget = hitTestTargetAtWorld(worldPt, from);
       if (hoveredTarget?.element && hoveredTarget.element !== nextTarget?.element) {
         hoveredTarget.element.classList?.remove?.('egd-desk-connect-target');
@@ -955,7 +1010,8 @@ export function createCanvasConnectorController({
       updateHover(ev.clientX, ev.clientY);
       const target = hoveredTarget;
       cancelPortDrag();
-      if (target) {
+      if (target && normalizeConnectorRect(getTargetRect(from.kind, from.id))
+          && normalizeConnectorRect(getTargetRect(target.kind, target.id))) {
         const res = store.addConnector({
           from,
           to: { kind: target.kind, id: target.id },
@@ -1210,6 +1266,8 @@ export function createCanvasConnectorController({
           from: { ...entry.geom.from, x: round1(p1.x), y: round1(p1.y) },
           to: { ...entry.geom.to, x: round1(p2.x), y: round1(p2.y) },
           midpoint: { x: round1(midX), y: round1(midY) },
+          angleDeg: round1(Math.atan2(p2.y - c2y, p2.x - c2x) * (180 / Math.PI)),
+          startAngleDeg: round1(Math.atan2(p1.y - c1y, p1.x - c1x) * (180 / Math.PI)),
         };
         minX = Math.min(minX, p1.x - 120, p2.x - 120, c1x - 120, c2x - 120, midX - 120);
         minY = Math.min(minY, p1.y - 120, p2.y - 120, c1y - 120, c2y - 120, midY - 120);
@@ -1405,6 +1463,7 @@ export function createCanvasConnectorController({
     isConnectMode: () => connectMode,
     getConnectSource: () => connectSource,
     handleTargetClickInConnectMode,
+    clearTargetInteraction,
     isDragging: () => Boolean(dragState),
     syncPillLayer, // 임시 이름 (Lane P7CHROME-E)
     pillLayerEditHost, // 임시 이름 (Lane P7CHROME-E)

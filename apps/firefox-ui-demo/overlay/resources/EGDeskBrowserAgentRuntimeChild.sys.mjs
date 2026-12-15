@@ -115,6 +115,19 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     this.fences = new Set();
   }
 
+  didDestroy() {
+    try { this.observer?.disconnect?.(); } catch {}
+    this.observer = null;
+    this.observedDocument = null;
+    this.lastGuardedFill = null;
+    this.performTiming = null;
+    this.liveRefs.clear();
+    this.nodeByRef.clear();
+    this.frameByKey.clear();
+    this.frameByDocument = new WeakMap();
+    this.watchedRoots = new WeakSet();
+  }
+
   async receiveMessage(message) {
     // System presentation signal: no request options, observation, or action authority.
     if (message.name === "presentationMetrics") return this.presentationMetrics();
@@ -335,14 +348,15 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   roundedBounds(rect) {
-    return { x: Math.round(rect.left), y: Math.round(rect.top),
-      width: Math.round(rect.width), height: Math.round(rect.height) };
+    const num = value => Number.isFinite(value) ? Math.round(value) : 0;
+    return { x: num(rect?.left), y: num(rect?.top),
+      width: Math.max(0, num(rect?.width)), height: Math.max(0, num(rect?.height)) };
   }
 
   isVisible(node) {
     if (!node || !node.getBoundingClientRect) return false;
     const rect = node.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) return false;
     for (let current = node; current; current = this.composedParent(current)) {
       if (current.hidden || current.inert || current.getAttribute?.("aria-hidden") === "true") return false;
       const style = this.styleFor(current);
@@ -847,7 +861,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     const root = node.getRootNode?.();
     const doc = typeof root?.getElementById === "function" ? root : node.ownerDocument;
     const labelledBy = node.getAttribute?.("aria-labelledby");
-    if (labelledBy) {
+    if (labelledBy && typeof doc?.getElementById === "function") {
       const labelled = labelledBy.split(/\s+/).map((id) => doc.getElementById(id)?.textContent || "").join(" ");
       if (labelled.trim()) return this.compact(labelled, 120);
     }
@@ -857,8 +871,11 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       for (const field of label.querySelectorAll('input,select,textarea,button,script,style')) field.remove();
       if (label.textContent?.trim()) return this.compact(label.textContent, 120);
     }
-    if (!associated && node.id) {
-      const label = doc.querySelector(`label[for="${CSS.escape(node.id)}"]`);
+    if (!associated && node.id && typeof doc?.querySelector === "function") {
+      const escaped = typeof globalThis.CSS?.escape === "function"
+        ? globalThis.CSS.escape(String(node.id))
+        : String(node.id).replace(/["\\]/g, "\\$&");
+      const label = doc.querySelector(`label[for="${escaped}"]`);
       if (label?.textContent?.trim()) return this.compact(label.textContent, 120);
     }
     const editor = node.isContentEditable === true;
@@ -994,17 +1011,20 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   textSegments(doc, limit = 80, scan = this.scanRoots(doc)) {
+    const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), 500)) : 80;
     const filter = this.contentWindow.NodeFilter;
     const seen = new Set();
     const segments = [];
+    let visited = 0;
     for (const root of scan.roots) {
-      if (segments.length >= limit) break;
+      if (segments.length >= safeLimit || visited > MAX_TEXT_MATCH_NODES) break;
       const isDocument = root === doc || root.nodeType === 9;
       const walkRoot = isDocument ? root.body || root.documentElement : root;
       const owner = isDocument ? root : root.ownerDocument;
       if (!walkRoot || typeof owner?.createTreeWalker !== "function") continue;
       const walker = owner.createTreeWalker(walkRoot, filter.SHOW_TEXT, {
         acceptNode: (node) => {
+          if (++visited > MAX_TEXT_MATCH_NODES) return filter.FILTER_REJECT;
           const text = this.compact(node.nodeValue, 180);
           if (!text || text.length < 2) return filter.FILTER_REJECT;
           const parent = node.parentElement || node.parentNode?.host;
@@ -1014,7 +1034,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         },
       });
       let node = walker.nextNode();
-      while (node && segments.length < limit) {
+      while (node && segments.length < safeLimit && visited <= MAX_TEXT_MATCH_NODES) {
         const text = this.compact(node.nodeValue, 180);
         if (text && !seen.has(text)) {
           seen.add(text);
@@ -1122,10 +1142,14 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         let submitUrl = null;
         if (method === "get" && !sensitive && !sensitiveRegion) {
           const doc = node.ownerDocument;
-          const url = new URL(node.getAttribute?.("formaction") || form.getAttribute?.("action") || doc?.URL || "", doc?.baseURI || doc?.URL);
-          url.search = new URLSearchParams(params).toString();
-          url.hash = "";
-          submitUrl = url.href;
+          try {
+            const url = new URL(node.getAttribute?.("formaction") || form.getAttribute?.("action") || doc?.URL || "", doc?.baseURI || doc?.URL);
+            if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+              url.search = new URLSearchParams(params).toString();
+              url.hash = "";
+              submitUrl = url.href;
+            }
+          } catch { /* No verified destination; retain the other form facts. */ }
         }
         // Provisional: for a complete native POST form expose its destination, never field values.
         // Hidden and unknown controls are not evidence for an unattended write.
@@ -1155,9 +1179,11 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   interactiveElements(doc, limit = 80, scan = this.scanRoots(doc)) {
+    const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), 500)) : 80;
     const items = [];
+    let checked = 0;
     for (const node of scan.candidates) {
-      if (items.length >= limit) break;
+      if (items.length >= safeLimit || ++checked > MAX_SCAN_ELEMENTS) break;
       if (this.isVisible(node)) items.push(this.elementItem(node));
     }
     return items;
@@ -1230,10 +1256,13 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     for (const record of [...this.frameByKey.values()]) {
       if (!this.frameRecordLive(record)) { this.frameByKey.delete(record.key); this.revision++; }
     }
+    const rawWidth = Number(this.contentWindow?.innerWidth);
+    const rawHeight = Number(this.contentWindow?.innerHeight);
+    const rawDpr = Number(this.contentWindow?.devicePixelRatio);
     const viewport = {
-      width: Math.round(this.contentWindow.innerWidth || 0),
-      height: Math.round(this.contentWindow.innerHeight || 0),
-      devicePixelRatio: Math.round((this.contentWindow.devicePixelRatio || 1) * 1000) / 1000,
+      width: Number.isFinite(rawWidth) && rawWidth > 0 ? Math.round(rawWidth) : 0,
+      height: Number.isFinite(rawHeight) && rawHeight > 0 ? Math.round(rawHeight) : 0,
+      devicePixelRatio: Number.isFinite(rawDpr) && rawDpr > 0 ? Math.round(rawDpr * 1000) / 1000 : 1,
     };
     if (this.lastViewport && (viewport.width !== this.lastViewport.width || viewport.height !== this.lastViewport.height ||
         viewport.devicePixelRatio !== this.lastViewport.devicePixelRatio)) this.revision++;
@@ -1698,8 +1727,14 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // own viewport (firefox-devtools-mcp src/firefox/dom.ts
   // scrollAndGetInViewCenterPoint, MIT), or null when none of it is inside.
   inViewCenter(rect, view) {
-    const width = Number(view?.innerWidth), height = Number(view?.innerHeight);
-    if (!(width > 0) || !(height > 0)) return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    if (!rect || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) ||
+        !(rect.width > 0) || !(rect.height > 0)) return null;
+    const rawW = view?.innerWidth, rawH = view?.innerHeight;
+    if (rawW === undefined && rawH === undefined) {
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    const width = Number(rawW), height = Number(rawH);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0)) return null;
     const left = Math.min(Math.max(rect.left, 0), width), right = Math.min(Math.max(rect.left + rect.width, 0), width);
     const top = Math.min(Math.max(rect.top, 0), height), bottom = Math.min(Math.max(rect.top + rect.height, 0), height);
     if (right <= left || bottom <= top) return null;
@@ -1725,19 +1760,23 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // the target is topmost in its own tree, each shadow host in its tree, and
   // each frame element in its parent document at the translated point.
   hitTest(target, startPoint = null) {
-    const point = startPoint || this.inViewCenter(target.getBoundingClientRect(), this.windowFor(target));
-    if (!point) return { topmost: false, blocker: null, reason: "outside-viewport" };
+    const point = startPoint || this.inViewCenter(target?.getBoundingClientRect?.(), this.windowFor(target));
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      return { topmost: false, blocker: null, reason: "outside-viewport" };
+    }
     let { x, y } = point, node = target;
     for (let depth = 0; depth < 32; depth++) {
       const root = node.getRootNode?.() || null;
       const ownDocument = this.frameByDocument.get(node.ownerDocument)?.document || this.document;
       const scope = typeof root?.elementFromPoint === "function" ? root : ownDocument;
-      const hit = scope.elementFromPoint?.(x, y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return { topmost: false, blocker: null };
+      const hit = scope?.elementFromPoint?.(x, y);
       if (!hit || !this.hitReachesTarget(hit, node)) return { topmost: false, blocker: hit || null };
       if (root?.host) { node = root.host; continue; }
       const frame = this.frameByDocument.get(scope);
       if (!frame) return { topmost: true, blocker: null };
       const offset = this.frameContentOffset(frame.frameElement);
+      if (!Number.isFinite(offset.x) || !Number.isFinite(offset.y)) return { topmost: false, blocker: null };
       x += offset.x;
       y += offset.y;
       node = frame.frameElement;

@@ -198,6 +198,10 @@ export class EGDeskBrowserAgentRuntimeParent extends JSWindowActorParent {
     // Scale 1: one capture pixel per CSS pixel, so the child's boxes map
     // directly; the decision re-measures the mapping from the bitmap size.
     try { image = await windowGlobal.drawSnapshot(null, 1, "white"); } catch { return { send: false, reason: "capture-failed" }; }
+    if (!image || !Number.isFinite(image.width) || !Number.isFinite(image.height) || image.width <= 0 || image.height <= 0) {
+      try { image?.close?.(); } catch {}
+      return { send: false, reason: "capture-failed" };
+    }
     try {
       if (windowGlobal.isClosed === true || windowGlobal.isCurrentGlobal === false) return { send: false, reason: "document-changed" };
       let after;
@@ -227,7 +231,7 @@ export class EGDeskBrowserAgentRuntimeParent extends JSWindowActorParent {
           ...(Object.hasOwn(decision, "innerWindowId") ? { innerWindowId: decision.innerWindowId } : {}) };
       }
       return { send: false, reason: "image-too-large" };
-    } finally { try { image.close?.(); } catch {} }
+    } finally { try { image?.close?.(); } catch {} }
   }
 
   receiveMessage(message) {

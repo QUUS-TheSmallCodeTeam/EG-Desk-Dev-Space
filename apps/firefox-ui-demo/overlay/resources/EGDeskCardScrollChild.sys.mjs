@@ -64,16 +64,21 @@ function findPrimaryScroller(win) {
   return root ? { kind: 'root', node: root } : null;
 }
 
+function finitePx(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+
 function readMetrics(win) {
   const target = findPrimaryScroller(win);
   if (!target?.node) {
     return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
   }
   const node = target.node;
-  const clientHeight = Math.max(0, Math.round(node.clientHeight || 0));
-  const scrollHeight = Math.max(clientHeight, Math.round(node.scrollHeight || 0));
+  const clientHeight = Math.max(0, Math.round(finitePx(node.clientHeight)));
+  const scrollHeight = Math.max(clientHeight, Math.round(finitePx(node.scrollHeight)));
   const maxScroll = Math.max(0, scrollHeight - clientHeight);
-  const scrollTop = Math.max(0, Math.min(maxScroll, Math.round(node.scrollTop || 0)));
+  const scrollTop = Math.max(0, Math.min(maxScroll, Math.round(finitePx(node.scrollTop))));
   return {
     scrollTop,
     scrollHeight,
@@ -95,6 +100,10 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
   // sheet belongs to one document, so a replaced document needs it again).
   #sheetDocument = null;
 
+  #safeContentWindow() {
+    try { return this.contentWindow || null; } catch { return null; }
+  }
+
   #applyScrollbarSheet(win, hide) {
     const wu = win?.windowUtils;
     if (wu && typeof wu.loadSheetUsingURIString === 'function') {
@@ -106,36 +115,44 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
         // Loading a sheet that is already there (or removing one that is not)
         // throws: this document already is in the wanted state.
       }
-      return;
+      return true;
     }
     // Fallback only when the windowUtils sheet API is unavailable.
     try {
       const doc = win?.document;
       const id = '__egdesk-hide-desk-scrollbar';
       const existing = doc?.getElementById?.(id);
-      if (hide && !existing && doc?.head) {
+      if (hide) {
+        if (existing) return true;
+        if (!doc?.head) return false;
         const st = doc.createElement('style');
         st.id = id;
         st.textContent = '*{scrollbar-width:none!important;}';
         doc.head.appendChild(st);
-      } else if (!hide && existing) {
-        existing.remove();
+        return true;
       }
-    } catch {}
+      if (existing) existing.remove();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // `force` re-asserts even when this actor believes nothing changed (lock
   // messages and document events); the scroll-rail metrics poll does not.
   #syncHideNativeScrollbar(hide, force = false) {
     const next = hide === true;
-    const win = this.contentWindow;
-    if (!win) return;
+    const win = this.#safeContentWindow();
+    if (!win) {
+      if (!next) this.#sheetDocument = null;
+      return;
+    }
     let doc = null;
     try { doc = win.document; } catch {}
     if (!force && next && this.#sheetDocument === doc) return;
     if (!force && !next && this.#sheetDocument === null) return;
-    this.#applyScrollbarSheet(win, next);
-    this.#sheetDocument = next ? doc : null;
+    const applied = this.#applyScrollbarSheet(win, next);
+    this.#sheetDocument = next ? (applied ? doc : null) : null;
   }
 
   #syncWheelLock(locked) {
@@ -147,8 +164,14 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
       return;
     }
     this.#syncHideNativeScrollbar(next, true);
-    const win = this.contentWindow;
-    if (!win) return;
+    const win = this.#safeContentWindow();
+    if (!win) {
+      if (!next) {
+        this.#listenerAttached = false;
+        this.#sheetDocument = null;
+      }
+      return;
+    }
     if (next) {
       if (!this.#wheelListener) {
         this.#wheelListener = (ev) => {
@@ -219,7 +242,7 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
   }
 
   didDestroy() {
-    this.#syncWheelLock(false);
+    try { this.#syncWheelLock(false); } catch {}
     this.#wheelListener = null;
     this.#listenerAttached = false;
     this.#sheetDocument = null;
@@ -231,7 +254,7 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
       this.#syncWheelLock(message.data?.locked === true);
       return { ok: true, locked: this.#wheelLocked };
     }
-    const win = this.contentWindow;
+    const win = this.#safeContentWindow();
     if (!win) {
       return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
     }
@@ -245,18 +268,18 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
       const target = findPrimaryScroller(win);
       if (target?.node) {
         const node = target.node;
-        const maxScroll = Math.max(0, (node.scrollHeight || 0) - (node.clientHeight || 0));
+        const maxScroll = Math.max(0, finitePx(node.scrollHeight) - finitePx(node.clientHeight));
         const mode = message.data?.mode === 'by' ? 'by' : 'to';
         const rawValue = Number(message.data?.value);
         if (Number.isFinite(rawValue)) {
           const nextTop = mode === 'by'
-            ? (node.scrollTop || 0) + rawValue
+            ? finitePx(node.scrollTop) + rawValue
             : rawValue;
           const clamped = Math.max(0, Math.min(maxScroll, Math.round(nextTop)));
           if (target.kind === 'root') {
-            try { win.scrollTo({ top: clamped, behavior: 'instant' }); } catch { node.scrollTop = clamped; }
+            try { win.scrollTo({ top: clamped, behavior: 'instant' }); } catch { try { node.scrollTop = clamped; } catch {} }
           } else {
-            node.scrollTop = clamped;
+            try { node.scrollTop = clamped; } catch {}
           }
         }
       }

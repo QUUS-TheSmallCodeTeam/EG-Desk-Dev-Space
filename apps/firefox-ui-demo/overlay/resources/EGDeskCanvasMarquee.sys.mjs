@@ -48,23 +48,24 @@ export function isLeftDragMarqueeModifier(ev) {
 // 임시 이름
 export function resolveEmptyCanvasMouseDownAction(ev, ctx = {}) {
   if (!ev || typeof ev !== 'object') return 'ignore';
+  const safeCtx = ctx && typeof ctx === 'object' ? ctx : {};
   if (ev.button === 1) return 'pan';
   if (ev.button !== 0) return 'ignore';
-  if (ctx.boardDrawHandled) return 'board-draw';
-  if (ctx.placeOntologyHandled) return 'place-ontology-board-draw';
+  if (safeCtx.boardDrawHandled) return 'board-draw';
+  if (safeCtx.placeOntologyHandled) return 'place-ontology-board-draw';
   if (ev.metaKey) return 'pan';
-  const tool = ctx.activeTool || 'select';
+  const tool = safeCtx.activeTool || 'select';
   // 임시 이름 (Lane LEFTDRAG, 기본 꺼짐): 켬(ctx.leftDragPan === true)이고 선택 도구일 때만 맨 끌기와 Shift 끌기의 역할을 맞바꾼다.
   // Shift 단독 = 선택 사각형, Space(panModifier, Shift 없이) = 지금처럼 바로 이동, 그 밖의 왼쪽 누름 = 끌면 이동.
   // 손·글상자·연필·도형 도구, 가운데 버튼, ⌘, 보드 그리기는 위아래의 지금 규칙 그대로다.
-  if (ctx.leftDragPan === true && tool === 'select' && !ctx.isShapeTool) {
+  if (safeCtx.leftDragPan === true && tool === 'select' && !safeCtx.isShapeTool) {
     if (isLeftDragMarqueeModifier(ev)) return 'marquee';
-    return ctx.panModifier ? 'pan' : LEFT_DRAG_PAN_PENDING_ACTION;
+    return safeCtx.panModifier ? 'pan' : LEFT_DRAG_PAN_PENDING_ACTION;
   }
-  if (ctx.panModifier || tool === 'hand') return 'pan';
+  if (safeCtx.panModifier || tool === 'hand') return 'pan';
   if (tool === 'label') return 'label';
   if (tool === 'pencil') return 'pencil';
-  if (ctx.isShapeTool) return 'shape';
+  if (safeCtx.isShapeTool) return 'shape';
   return 'marquee';
 }
 
@@ -85,6 +86,7 @@ export function computeMarqueeRect(startX, startY, endX, endY, { minDragPx = 4 }
   const sy = Number.isFinite(startY) ? startY : 0;
   const ex = Number.isFinite(endX) ? endX : sx;
   const ey = Number.isFinite(endY) ? endY : sy;
+  const threshold = Number.isFinite(minDragPx) && minDragPx >= 0 ? minDragPx : 4;
   const left = Math.min(sx, ex);
   const top = Math.min(sy, ey);
   const right = Math.max(sx, ex);
@@ -98,7 +100,7 @@ export function computeMarqueeRect(startX, startY, endX, endY, { minDragPx = 4 }
     bottom,
     width,
     height,
-    hasArea: width > minDragPx && height > minDragPx,
+    hasArea: width > threshold && height > threshold,
   };
 }
 
@@ -109,7 +111,7 @@ export function collectMarqueeHits(marqueeRect, candidates, options = {}) {
     layer = null,
     isCardFullscreen = null,
     isHiddenAnnotation = null,
-  } = options;
+  } = options && typeof options === 'object' ? options : {};
   const hits = [];
   for (const entity of candidates) {
     if (!entity || entity.isConnected === false || entity.hidden === true) continue;
@@ -125,7 +127,8 @@ export function collectMarqueeHits(marqueeRect, candidates, options = {}) {
     if (typeof isCardFullscreen === 'function' && isCardFullscreen(entity)) continue;
     if (typeof isHiddenAnnotation === 'function' && isHiddenAnnotation(entity)) continue;
     if (typeof entity.getBoundingClientRect !== 'function') continue;
-    const rect = entity.getBoundingClientRect();
+    let rect = null;
+    try { rect = entity.getBoundingClientRect(); } catch { continue; }
     if (!rect) continue;
     const w = Number.isFinite(rect.width) ? rect.width : (rect.right - rect.left);
     const h = Number.isFinite(rect.height) ? rect.height : (rect.bottom - rect.top);
@@ -141,7 +144,7 @@ export function collectMarqueeHits(marqueeRect, candidates, options = {}) {
 // 임시 이름
 export function isMarqueeCancelKey(ev) {
   if (!ev || typeof ev !== 'object') return false;
-  if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229) return false;
+  if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return false;
   return ev.key === 'Escape' || ev.code === 'Escape';
 }
 
