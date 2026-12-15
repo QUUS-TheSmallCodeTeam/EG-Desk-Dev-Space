@@ -1317,9 +1317,14 @@ export function createCanvasConnectorController({
 
   function attachMagneticPorts(targetEl, kind, id) {
     if (!doc || !targetEl || !id) return false;
+    if (targetEl._egdPortsLastNode && targetEl._egdPortsLastNode.parentNode === targetEl) return false;
     const existing = targetEl.querySelectorAll?.('.egd-desk-port');
-    if (existing && existing.length >= 4) return false;
+    if (existing && existing.length >= 4) {
+      targetEl._egdPortsLastNode = existing[existing.length - 1];
+      return false;
+    }
     const sideLabels = { left: '왼쪽', right: '오른쪽', top: '위쪽', bottom: '아래쪽' };
+    let lastPort = null;
     for (const side of ['left', 'right', 'top', 'bottom']) {
       if (targetEl.querySelector?.(`[data-port-side="${side}"]`)) continue;
       const btn = doc.createElement('button');
@@ -1344,7 +1349,9 @@ export function createCanvasConnectorController({
       btn.addEventListener('pointerdown', startDrag);
       btn.addEventListener('mousedown', startDrag);
       targetEl.appendChild(btn);
+      lastPort = btn;
     }
+    if (lastPort) targetEl._egdPortsLastNode = lastPort;
     return true;
   }
 
@@ -1450,18 +1457,70 @@ export function createCanvasConnectorController({
     if (disposed) return 0;
     const host = ensureLayer();
     if (!host || !svgEl || !labelsLayerEl) return 0;
-    syncPillLayer(); // 임시 이름 (Lane P7CHROME-E): no-op unless EGDESK_CHROME_LAYER_PILL is on
 
-    // Clear previous edges while preserving rubberPathEl and rubberSnapDotEl.
-    const existingSvgChildren = Array.from(svgEl.children || []);
-    for (const child of existingSvgChildren) {
-      if (child !== rubberPathEl && child !== rubberSnapDotEl) child.remove?.();
+    // =========================================================================
+    // PHASE 1: READ PHASE — batch ALL geometry & DOM reads before ANY writes!
+    // =========================================================================
+    const connectors = store.listConnectors();
+    if (connectors.length === 0) {
+      if (renderedSvgById.size > 0 || (svgEl.children?.length || 0) > 2) {
+        for (const entry of renderedSvgById.values()) entry.group.remove?.();
+        renderedSvgById.clear();
+        for (const child of Array.from(svgEl.children || [])) {
+          if (child !== rubberPathEl && child !== rubberSnapDotEl) child.remove?.();
+        }
+      }
+      if (renderedPillById.size > 0 || (labelsLayerEl.children?.length || 0) > 0) {
+        for (const entry of renderedPillById.values()) entry.pillWrap.remove?.();
+        renderedPillById.clear();
+        if (typeof labelsLayerEl.replaceChildren === 'function') labelsLayerEl.replaceChildren();
+        else while (labelsLayerEl.firstChild) labelsLayerEl.removeChild(labelsLayerEl.firstChild);
+      }
+      return 0;
     }
-    if (typeof labelsLayerEl.replaceChildren === 'function') {
-      labelsLayerEl.replaceChildren();
-    } else {
-      while (labelsLayerEl.firstChild) labelsLayerEl.removeChild(labelsLayerEl.firstChild);
+
+    const cardRects = [];
+    const seenCardRectKeys = new Set();
+    const pushCardRect = (r) => {
+      const nr = normalizeConnectorRect(r);
+      if (!nr) return;
+      const key = `${nr.x},${nr.y},${nr.width},${nr.height}`;
+      if (seenCardRectKeys.has(key)) return;
+      seenCardRectKeys.add(key);
+      cardRects.push(nr);
+    };
+
+    const liveTargets = [];
+    const targetRectCache = new Map();
+    const cardRectById = new Map();
+    const excludedTargetKeys = new Set();
+    if (typeof listTargets === 'function') {
+      try {
+        for (const t of listTargets() || []) {
+          if (!t) continue;
+          liveTargets.push(t);
+          if (t.kind && t.id && t.rect) {
+            targetRectCache.set(`${t.kind}:${t.id}`, t.rect);
+          }
+          if (t.kind === 'card' && t.rect) {
+            const nr = normalizeConnectorRect(t.rect);
+            if (nr) {
+              pushCardRect(nr);
+              if (t.id) cardRectById.set(t.id, nr);
+            }
+          }
+          if (isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
+        }
+      } catch {}
     }
+
+    const resolveTargetRectCached = (kind, id) => {
+      const key = `${kind}:${id}`;
+      if (targetRectCache.has(key)) return targetRectCache.get(key);
+      const rect = getTargetRect(kind, id);
+      targetRectCache.set(key, rect);
+      return rect;
+    };
 
     const activeItems = [];
     let minX = 0;
@@ -1469,9 +1528,9 @@ export function createCanvasConnectorController({
     let maxX = 1600;
     let maxY = 1200;
 
-    for (const item of store.listConnectors()) {
-      const rawFrom = getTargetRect(item.from.kind, item.from.id);
-      const rawTo = getTargetRect(item.to.kind, item.to.id);
+    for (const item of connectors) {
+      const rawFrom = resolveTargetRectCached(item.from.kind, item.from.id);
+      const rawTo = resolveTargetRectCached(item.to.kind, item.to.id);
       if (rawFrom?._collapsedProxyFrameId && rawFrom._collapsedProxyFrameId === rawTo?._collapsedProxyFrameId) {
         continue;
       }
@@ -1486,9 +1545,22 @@ export function createCanvasConnectorController({
       minY = Math.min(minY, fromRect.y - 120, toRect.y - 120, geom.midpoint.y - 120);
       maxX = Math.max(maxX, fromRect.x + fromRect.width + 120, toRect.x + toRect.width + 120, geom.midpoint.x + 120);
       maxY = Math.max(maxY, fromRect.y + fromRect.height + 120, toRect.y + toRect.height + 120, geom.midpoint.y + 120);
+      pushCardRect(fromRect);
+      pushCardRect(toRect);
       activeItems.push({ item, geom, fromRect, toRect });
     }
 
+    const pillScreenOn = connectorPillScreenFlagOn(doc?.documentElement); // 임시 이름 (Lane P7CHROME-D): false unless EGDESK_CARD_CHROME_PILL is on
+
+    const editingConnectorId = findEditingConnectorId();
+    const currentZoom = readCurrentZoom();
+    const screenLabelsOn = isScreenLabelsModeOn();
+    const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
+    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById);
+
+    // =========================================================================
+    // PHASE 2: COMPUTE PHASE — pure math (ZERO DOM reads or writes)
+    // =========================================================================
     // Fan out co-anchored parallel connectors (e.g., when a Macro-Folded Entity Frame collapses multiple source cards to one proxy rect)
     // so curves and label pills stay vertically separated in exact source order without touching.
     const coAnchorGroups = new Map();
@@ -1537,107 +1609,14 @@ export function createCanvasConnectorController({
       });
     }
 
-    const width = Math.max(1600, Math.ceil(maxX - minX));
-    const height = Math.max(1200, Math.ceil(maxY - minY));
-    svgEl.setAttribute('viewBox', `${Math.floor(minX)} ${Math.floor(minY)} ${width} ${height}`);
-    svgEl.style.left = `${Math.floor(minX)}px`;
-    svgEl.style.top = `${Math.floor(minY)}px`;
-    svgEl.style.width = `${width}px`;
-    svgEl.style.height = `${height}px`;
-
     const labelLayout = layoutConnectorLabelPills(
       activeItems.map(({ item, geom }) => ({ id: item.id, label: item.label, midpoint: geom.midpoint }))
     );
 
-    const cardRects = [];
-    const seenCardRectKeys = new Set();
-    const pushCardRect = (r) => {
-      const nr = normalizeConnectorRect(r);
-      if (!nr) return;
-      const key = `${nr.x},${nr.y},${nr.width},${nr.height}`;
-      if (seenCardRectKeys.has(key)) return;
-      seenCardRectKeys.add(key);
-      cardRects.push(nr);
-    };
-    const liveTargets = [];
-    if (typeof listTargets === 'function') {
-      try {
-        for (const t of listTargets() || []) {
-          if (!t) continue;
-          liveTargets.push(t);
-          if (t.kind === 'card' && t.rect) pushCardRect(t.rect);
-        }
-      } catch {}
-    }
+    const activeIdSet = new Set();
     for (const entry of activeItems) {
-      pushCardRect(entry.fromRect);
-      pushCardRect(entry.toRect);
-    }
-
-    const stateStrokeColor = (st) => (
-      st === 'active' ? 'var(--egdv-conn-active, var(--egd-primary))'
-        : st === 'done' ? 'var(--egdv-conn-done, var(--egd-success))'
-          : st === 'blocked' ? 'var(--egdv-conn-blocked, var(--egd-danger))'
-            : st === 'cancelled' ? 'var(--egdv-conn-cancelled, var(--egd-on-surface-variant))'
-              : 'var(--egdv-conn-idle, var(--egd-primary))'
-    );
-
-    const pillScreenOn = connectorPillScreenFlagOn(doc?.documentElement); // 임시 이름 (Lane P7CHROME-D): false unless EGDESK_CARD_CHROME_PILL is on
-
-    const editingConnectorId = findEditingConnectorId();
-    const currentZoom = readCurrentZoom();
-    const screenLabelsOn = isScreenLabelsModeOn();
-    const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
-    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom);
-    const excludedTargetKeys = new Set();
-    for (let i = 0; i < liveTargets.length; i += 1) {
-      const t = liveTargets[i];
-      if (isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
-    }
-
-    for (const { item, geom, fromRect, toRect } of activeItems) {
-      const strokeColor = stateStrokeColor(item.state);
-      const group = createSvgEl(doc, 'g', {
-        class: 'egd-desk-connector-group',
-        'data-connector-id': item.id,
-        'data-connector-state': item.state,
-        'data-connector-kind': item.kind,
-      });
-      const pathEl = createSvgEl(doc, 'path', {
-        class: 'egd-desk-connector-path',
-        d: geom.d,
-        fill: 'none',
-        'data-connector-state': item.state,
-      });
-      if (pathEl.style) {
-        pathEl.style.fill = 'none';
-        pathEl.style.stroke = strokeColor;
-        pathEl.style.strokeWidth = item.state === 'active' ? '2.75px' : (item.state === 'done' ? '2.65px' : (item.state === 'cancelled' ? '1.85px' : '2.25px'));
-        pathEl.style.strokeLinecap = 'round';
-        if (item.state === 'active') pathEl.style.strokeDasharray = '8 6';
-        else if (item.state === 'blocked' || item.state === 'cancelled') pathEl.style.strokeDasharray = '4 4';
-      }
-      group.appendChild(pathEl);
-
-      const endHead = createSvgEl(doc, 'polygon', {
-        class: 'egd-desk-connector-arrow',
-        points: arrowheadPoints(geom.to.x, geom.to.y, geom.angleDeg),
-        'data-connector-state': item.state,
-      });
-      if (endHead.style) endHead.style.fill = strokeColor;
-      group.appendChild(endHead);
-
-      if (item.direction === 'bidirectional') {
-        const startHead = createSvgEl(doc, 'polygon', {
-          class: 'egd-desk-connector-arrow',
-          points: arrowheadPoints(geom.from.x, geom.from.y, geom.startAngleDeg),
-          'data-connector-state': item.state,
-        });
-        if (startHead.style) startHead.style.fill = strokeColor;
-        group.appendChild(startHead);
-      }
-      svgEl.insertBefore(group, rubberPathEl);
-
+      const { item, geom, fromRect, toRect } = entry;
+      activeIdSet.add(item.id);
       const rawPillPos = labelLayout.get(item.id) || geom.midpoint;
       const pillPlacement = resolveConnectorPillPlacement(geom, rawPillPos, {
         label: item.label,
@@ -1656,83 +1635,6 @@ export function createCanvasConnectorController({
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
       });
-      const pillWrap = doc.createElement('div');
-      pillWrap.className = 'egd-desk-connector-pill';
-      pillWrap.setAttribute('data-connector-id', item.id);
-      pillWrap.setAttribute('data-connector-state', item.state);
-      if (resolvedPlacement.tight) pillWrap.setAttribute('data-connector-tight', 'true');
-      if (pillScreenOn && pillPlacement.placement === 'below') pillWrap.setAttribute(CONNECTOR_PILL_PLACEMENT_ATTR, 'below'); // 임시 이름 (Lane P7CHROME-D)
-      if (resolvedPlacement !== pillPlacement && resolvedPlacement.placement !== 'below') {
-        for (const attrName of pillWrap.getAttributeNames?.() || []) {
-          if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
-        }
-      }
-      pillWrap.setAttribute('data-testid', 'desk-connector-pill');
-      pillWrap.setAttribute('data-no-window-drag', 'true');
-      pillWrap.style.left = `${round1(resolvedPlacement.x)}px`;
-      pillWrap.style.top = `${round1(resolvedPlacement.y)}px`;
-      if (resolvedPlacement.maxWidthPx > 0) {
-        pillWrap.style.maxWidth = `${resolvedPlacement.maxWidthPx}px`;
-      }
-
-      const dotBtn = doc.createElement('button');
-      dotBtn.type = 'button';
-      dotBtn.className = 'egd-desk-connector-dot';
-      dotBtn.setAttribute('data-testid', 'desk-connector-state-btn');
-      dotBtn.setAttribute('aria-label', `연결 상태 변경 (현재: ${CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state})`);
-      dotBtn.setAttribute('title', `상태 전환 (${CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state})`);
-      dotBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation?.();
-        const hadFocus = doc?.activeElement === dotBtn;
-        const cycle = ['idle', 'active', 'done', 'blocked'];
-        const curIdx = cycle.indexOf(item.state);
-        const nextState = cycle[(curIdx + 1) % cycle.length];
-        const updated = store.updateConnector(item.id, { state: nextState });
-        if (updated?.ok) {
-          syncAll();
-          if (hadFocus) {
-            const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(item.id) : item.id;
-            const nextDot = labelsLayerEl?.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-dot`)
-              || doc?.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-dot`);
-            try { nextDot?.focus?.({ preventScroll: true }); } catch { try { nextDot?.focus?.(); } catch {} }
-          }
-          emitChange('state-cycle', updated.connector);
-        }
-      });
-      pillWrap.appendChild(dotBtn);
-
-      const textBtn = doc.createElement('button');
-      textBtn.type = 'button';
-      textBtn.className = 'egd-desk-connector-label-btn';
-      textBtn.textContent = item.label || CANVAS_CONNECTOR_STATE_LABELS[item.state] || '연결';
-      textBtn.setAttribute('title', item.label ? `${item.label} (클릭하여 편집)` : '라벨 입력');
-      textBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation?.();
-        if (typeof onLabelEdit === 'function') {
-          onLabelEdit(item);
-          if (connectorPillScreenFlagOn(doc?.documentElement)) markInlineEditPlacement(item.id, pillWrap); // 임시 이름 (Lane P7CHROME-D)
-          if (pillHostEl) copyPillMarksToEdit(item.id, pillWrap); // 임시 이름 (Lane P7CHROME-E)
-        }
-      });
-      pillWrap.appendChild(textBtn);
-
-      const removeBtn = doc.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'egd-conn-remove-btn';
-      removeBtn.textContent = '×';
-      removeBtn.setAttribute('aria-label', '연결 끊기');
-      removeBtn.setAttribute('title', '연결 끊기');
-      removeBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation?.();
-        if (store.removeConnector(item.id)) {
-          syncAll();
-          emitChange('remove', item);
-        }
-      });
-      pillWrap.appendChild(removeBtn);
-
-      labelsLayerEl.appendChild(pillWrap);
-      pillWrap._egdPillPlacement = resolvedPlacement;
       const pillBox = computeConnectorPillWorldBox(resolvedPlacement, {
         label: item.label,
         zoom: currentZoom,
@@ -1746,10 +1648,347 @@ export function createCanvasConnectorController({
         extraObstacleRects: layer2Obstacles,
         zoom: currentZoom,
       });
-      applyPillOcclusionState(pillWrap, occluded);
+      entry.pillPlacement = pillPlacement;
+      entry.resolvedPlacement = resolvedPlacement;
+      entry.occluded = occluded;
+    }
+
+    // =========================================================================
+    // PHASE 3: WRITE PHASE — update existing DOM nodes in place (ZERO reflows!)
+    // =========================================================================
+    syncPillLayer(); // 임시 이름 (Lane P7CHROME-E): no-op unless EGDESK_CHROME_LAYER_PILL is on
+
+    const boxMinX = Math.floor(minX);
+    const boxMinY = Math.floor(minY);
+    const width = Math.max(1600, Math.ceil(maxX - minX));
+    const height = Math.max(1200, Math.ceil(maxY - minY));
+    const nextSvgBoxKey = `${boxMinX} ${boxMinY} ${width} ${height}`;
+    if (nextSvgBoxKey !== lastSvgBoxKey) {
+      lastSvgBoxKey = nextSvgBoxKey;
+      svgEl.setAttribute('viewBox', nextSvgBoxKey);
+      svgEl.style.left = `${boxMinX}px`;
+      svgEl.style.top = `${boxMinY}px`;
+      svgEl.style.width = `${width}px`;
+      svgEl.style.height = `${height}px`;
+    }
+
+    // Remove only stale connector nodes (never destroy surviving connectors!)
+    for (const [id, entry] of renderedSvgById) {
+      if (!activeIdSet.has(id)) {
+        entry.group.remove?.();
+        renderedSvgById.delete(id);
+      }
+    }
+    for (const [id, entry] of renderedPillById) {
+      if (!activeIdSet.has(id)) {
+        entry.pillWrap.remove?.();
+        renderedPillById.delete(id);
+      }
+    }
+    // Remove any untracked stray children left by external manipulation
+    for (const child of Array.from(svgEl.children || [])) {
+      if (child === rubberPathEl || child === rubberSnapDotEl) continue;
+      const cid = child.getAttribute?.('data-connector-id');
+      if (!cid || renderedSvgById.get(cid)?.group !== child) child.remove?.();
+    }
+    for (const child of Array.from(labelsLayerEl.children || [])) {
+      const cid = child.getAttribute?.('data-connector-id');
+      if (!cid || renderedPillById.get(cid)?.pillWrap !== child) child.remove?.();
+    }
+
+    for (const entry of activeItems) {
+      syncSvgConnectorGroup(entry.item, entry.geom);
+      const pillEntry = syncPillElement(entry.item, entry.resolvedPlacement, entry.occluded);
+      const pillWrap = pillEntry.pillWrap;
+      if (pillScreenOn && entry.pillPlacement.placement === 'below') pillWrap.setAttribute(CONNECTOR_PILL_PLACEMENT_ATTR, 'below'); // 임시 이름 (Lane P7CHROME-D)
+      if (entry.resolvedPlacement !== entry.pillPlacement && entry.resolvedPlacement.placement !== 'below') {
+        for (const attrName of pillWrap.getAttributeNames?.() || []) {
+          if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+        }
+      }
     }
 
     return activeItems.length;
+  }
+
+  const renderedSvgById = new Map();
+  const renderedPillById = new Map();
+  let lastSvgBoxKey = '';
+
+  const stateStrokeColor = (st) => (
+    st === 'active' ? 'var(--egdv-conn-active, var(--egd-primary))'
+      : st === 'done' ? 'var(--egdv-conn-done, var(--egd-success))'
+        : st === 'blocked' ? 'var(--egdv-conn-blocked, var(--egd-danger))'
+          : st === 'cancelled' ? 'var(--egdv-conn-cancelled, var(--egd-on-surface-variant))'
+            : 'var(--egdv-conn-idle, var(--egd-primary))'
+  );
+
+  function applyPathStateStyle(pathEl, stateName, strokeColor) {
+    if (!pathEl?.style) return;
+    pathEl.style.fill = 'none';
+    pathEl.style.stroke = strokeColor;
+    pathEl.style.strokeWidth = stateName === 'active'
+      ? '2.75px'
+      : (stateName === 'done' ? '2.65px' : (stateName === 'cancelled' ? '1.85px' : '2.25px'));
+    pathEl.style.strokeLinecap = 'round';
+    if (stateName === 'active') pathEl.style.strokeDasharray = '8 6';
+    else if (stateName === 'blocked' || stateName === 'cancelled') pathEl.style.strokeDasharray = '4 4';
+    else if (pathEl.style.strokeDasharray) pathEl.style.strokeDasharray = '';
+  }
+
+  function syncSvgConnectorGroup(item, geom) {
+    const strokeColor = stateStrokeColor(item.state);
+    const endPoints = arrowheadPoints(geom.to.x, geom.to.y, geom.angleDeg);
+    const isBidir = item.direction === 'bidirectional';
+    const startPoints = isBidir ? arrowheadPoints(geom.from.x, geom.from.y, geom.startAngleDeg) : '';
+    let entry = renderedSvgById.get(item.id);
+    if (entry && entry.group.parentNode === svgEl) {
+      if (entry.state !== item.state) {
+        entry.group.setAttribute('data-connector-state', item.state);
+        entry.pathEl.setAttribute('data-connector-state', item.state);
+        applyPathStateStyle(entry.pathEl, item.state, strokeColor);
+        entry.endHead.setAttribute('data-connector-state', item.state);
+        if (entry.endHead.style) entry.endHead.style.fill = strokeColor;
+        if (entry.startHead) {
+          entry.startHead.setAttribute('data-connector-state', item.state);
+          if (entry.startHead.style) entry.startHead.style.fill = strokeColor;
+        }
+        entry.state = item.state;
+      }
+      if (entry.kind !== item.kind) {
+        entry.group.setAttribute('data-connector-kind', item.kind);
+        entry.kind = item.kind;
+      }
+      if (entry.d !== geom.d) {
+        entry.pathEl.setAttribute('d', geom.d);
+        entry.d = geom.d;
+      }
+      if (entry.endPoints !== endPoints) {
+        entry.endHead.setAttribute('points', endPoints);
+        entry.endPoints = endPoints;
+      }
+      if (isBidir) {
+        if (!entry.startHead) {
+          const startHead = createSvgEl(doc, 'polygon', {
+            class: 'egd-desk-connector-arrow',
+            points: startPoints,
+            'data-connector-state': item.state,
+          });
+          if (startHead.style) startHead.style.fill = strokeColor;
+          entry.group.appendChild(startHead);
+          entry.startHead = startHead;
+          entry.startPoints = startPoints;
+        } else if (entry.startPoints !== startPoints) {
+          entry.startHead.setAttribute('points', startPoints);
+          entry.startPoints = startPoints;
+        }
+      } else if (entry.startHead) {
+        entry.startHead.remove?.();
+        entry.startHead = null;
+        entry.startPoints = '';
+      }
+      return entry;
+    }
+
+    if (entry) entry.group.remove?.();
+    const group = createSvgEl(doc, 'g', {
+      class: 'egd-desk-connector-group',
+      'data-connector-id': item.id,
+      'data-connector-state': item.state,
+      'data-connector-kind': item.kind,
+    });
+    const pathEl = createSvgEl(doc, 'path', {
+      class: 'egd-desk-connector-path',
+      d: geom.d,
+      fill: 'none',
+      'data-connector-state': item.state,
+    });
+    applyPathStateStyle(pathEl, item.state, strokeColor);
+    group.appendChild(pathEl);
+
+    const endHead = createSvgEl(doc, 'polygon', {
+      class: 'egd-desk-connector-arrow',
+      points: endPoints,
+      'data-connector-state': item.state,
+    });
+    if (endHead.style) endHead.style.fill = strokeColor;
+    group.appendChild(endHead);
+
+    let startHead = null;
+    if (isBidir) {
+      startHead = createSvgEl(doc, 'polygon', {
+        class: 'egd-desk-connector-arrow',
+        points: startPoints,
+        'data-connector-state': item.state,
+      });
+      if (startHead.style) startHead.style.fill = strokeColor;
+      group.appendChild(startHead);
+    }
+    svgEl.insertBefore(group, rubberPathEl);
+    entry = {
+      group,
+      pathEl,
+      endHead,
+      startHead,
+      state: item.state,
+      kind: item.kind,
+      d: geom.d,
+      endPoints,
+      startPoints,
+    };
+    renderedSvgById.set(item.id, entry);
+    return entry;
+  }
+
+  function syncPillElement(item, resolvedPlacement, occluded) {
+    const leftVal = `${round1(resolvedPlacement.x)}px`;
+    const topVal = `${round1(resolvedPlacement.y)}px`;
+    const maxWVal = resolvedPlacement.maxWidthPx > 0 ? `${resolvedPlacement.maxWidthPx}px` : '';
+    const wantTight = Boolean(resolvedPlacement.tight);
+    const labelText = item.label || CANVAS_CONNECTOR_STATE_LABELS[item.state] || '연결';
+    const labelTitle = item.label ? `${item.label} (클릭하여 편집)` : '라벨 입력';
+    const stateLabel = CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state;
+
+    let entry = renderedPillById.get(item.id);
+    if (entry && entry.pillWrap.parentNode === labelsLayerEl) {
+      entry.currentItem = item;
+      const { pillWrap, dotBtn, textBtn } = entry;
+      if (entry.state !== item.state) {
+        pillWrap.setAttribute('data-connector-state', item.state);
+        dotBtn.setAttribute('aria-label', `연결 상태 변경 (현재: ${stateLabel})`);
+        dotBtn.setAttribute('title', `상태 전환 (${stateLabel})`);
+        entry.state = item.state;
+      }
+      if (entry.tight !== wantTight) {
+        if (wantTight) pillWrap.setAttribute('data-connector-tight', 'true');
+        else pillWrap.removeAttribute?.('data-connector-tight');
+        entry.tight = wantTight;
+      }
+      for (const attrName of pillWrap.getAttributeNames?.() || []) {
+        if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+      }
+      if (entry.left !== leftVal) {
+        pillWrap.style.left = leftVal;
+        entry.left = leftVal;
+      }
+      if (entry.top !== topVal) {
+        pillWrap.style.top = topVal;
+        entry.top = topVal;
+      }
+      if (entry.maxWidth !== maxWVal) {
+        pillWrap.style.maxWidth = maxWVal;
+        entry.maxWidth = maxWVal;
+      }
+      if (entry.labelText !== labelText) {
+        textBtn.textContent = labelText;
+        entry.labelText = labelText;
+      }
+      if (entry.labelTitle !== labelTitle) {
+        textBtn.setAttribute('title', labelTitle);
+        entry.labelTitle = labelTitle;
+      }
+      pillWrap._egdPillPlacement = resolvedPlacement;
+      applyPillOcclusionState(pillWrap, occluded);
+      return entry;
+    }
+
+    if (entry) entry.pillWrap.remove?.();
+    const connectorId = item.id;
+    const pillWrap = doc.createElement('div');
+    pillWrap.className = 'egd-desk-connector-pill';
+    pillWrap.setAttribute('data-connector-id', connectorId);
+    pillWrap.setAttribute('data-connector-state', item.state);
+    if (wantTight) pillWrap.setAttribute('data-connector-tight', 'true');
+    pillWrap.setAttribute('data-testid', 'desk-connector-pill');
+    pillWrap.setAttribute('data-no-window-drag', 'true');
+    pillWrap.style.left = leftVal;
+    pillWrap.style.top = topVal;
+    if (maxWVal) pillWrap.style.maxWidth = maxWVal;
+
+    const dotBtn = doc.createElement('button');
+    dotBtn.type = 'button';
+    dotBtn.className = 'egd-desk-connector-dot';
+    dotBtn.setAttribute('data-testid', 'desk-connector-state-btn');
+    dotBtn.setAttribute('aria-label', `연결 상태 변경 (현재: ${stateLabel})`);
+    dotBtn.setAttribute('title', `상태 전환 (${stateLabel})`);
+
+    const textBtn = doc.createElement('button');
+    textBtn.type = 'button';
+    textBtn.className = 'egd-desk-connector-label-btn';
+    textBtn.textContent = labelText;
+    textBtn.setAttribute('title', labelTitle);
+
+    const removeBtn = doc.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'egd-conn-remove-btn';
+    removeBtn.textContent = '×';
+    removeBtn.setAttribute('aria-label', '연결 끊기');
+    removeBtn.setAttribute('title', '연결 끊기');
+
+    entry = {
+      pillWrap,
+      dotBtn,
+      textBtn,
+      removeBtn,
+      currentItem: item,
+      state: item.state,
+      tight: wantTight,
+      left: leftVal,
+      top: topVal,
+      maxWidth: maxWVal,
+      labelText,
+      labelTitle,
+    };
+
+    dotBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation?.();
+      const liveItem = store.getConnector(connectorId) || entry.currentItem;
+      if (!liveItem) return;
+      const hadFocus = doc?.activeElement === dotBtn;
+      const cycle = ['idle', 'active', 'done', 'blocked'];
+      const curIdx = cycle.indexOf(liveItem.state);
+      const nextState = cycle[(curIdx + 1) % cycle.length];
+      const updated = store.updateConnector(connectorId, { state: nextState });
+      if (updated?.ok) {
+        syncAll();
+        if (hadFocus && doc?.activeElement !== dotBtn) {
+          const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(connectorId) : connectorId;
+          const nextDot = labelsLayerEl?.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-dot`)
+            || doc?.querySelector?.(`.egd-desk-connector-pill[data-connector-id="${escId}"] .egd-desk-connector-dot`);
+          try { nextDot?.focus?.({ preventScroll: true }); } catch { try { nextDot?.focus?.(); } catch {} }
+        }
+        emitChange('state-cycle', updated.connector);
+      }
+    });
+    pillWrap.appendChild(dotBtn);
+
+    textBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation?.();
+      const liveItem = store.getConnector(connectorId) || entry.currentItem;
+      if (!liveItem) return;
+      if (typeof onLabelEdit === 'function') {
+        onLabelEdit(liveItem);
+        if (connectorPillScreenFlagOn(doc?.documentElement)) markInlineEditPlacement(connectorId, pillWrap); // 임시 이름 (Lane P7CHROME-D)
+        if (pillHostEl) copyPillMarksToEdit(connectorId, pillWrap); // 임시 이름 (Lane P7CHROME-E)
+      }
+    });
+    pillWrap.appendChild(textBtn);
+
+    removeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation?.();
+      const liveItem = store.getConnector(connectorId) || entry.currentItem;
+      if (store.removeConnector(connectorId)) {
+        syncAll();
+        emitChange('remove', liveItem);
+      }
+    });
+    pillWrap.appendChild(removeBtn);
+
+    labelsLayerEl.appendChild(pillWrap);
+    pillWrap._egdPillPlacement = resolvedPlacement;
+    applyPillOcclusionState(pillWrap, occluded);
+    renderedPillById.set(connectorId, entry);
+    return entry;
   }
 
   function readCurrentZoom() {
@@ -1797,22 +2036,32 @@ export function createCanvasConnectorController({
     }
   }
 
-  function collectLayer2ChromeObstacleRects(zoom = 1) {
-    if (!doc || !canvasLayer || typeof doc.getElementById !== 'function' || typeof canvasLayer.getBoundingClientRect !== 'function') {
+  function collectLayer2ChromeObstacleRects(zoom = 1, cardRectById = null) {
+    if (!doc || !canvasLayer || typeof doc.getElementById !== 'function') {
       return [];
     }
     const l2 = doc.getElementById('egd-card-chrome-layer');
-    if (!l2 || l2.hidden || typeof l2.querySelectorAll !== 'function') return [];
-    let layerRect;
-    try { layerRect = canvasLayer.getBoundingClientRect(); } catch { return []; }
-    if (!layerRect || !Number.isFinite(layerRect.left) || !Number.isFinite(layerRect.top)) return [];
+    if (!l2 || l2.hidden) return [];
     const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
     const out = [];
-    const readComputed = typeof win?.getComputedStyle === 'function' ? (el) => { try { return win.getComputedStyle(el); } catch { return null; } } : null;
-    const pushNode = (el) => {
+    let layerRect = undefined;
+    const readLayerRect = () => {
+      if (layerRect !== undefined) return layerRect;
+      if (typeof canvasLayer.getBoundingClientRect !== 'function') { layerRect = null; return null; }
+      try { layerRect = canvasLayer.getBoundingClientRect(); } catch { layerRect = null; }
+      if (!layerRect || !Number.isFinite(layerRect.left) || !Number.isFinite(layerRect.top)) layerRect = null;
+      return layerRect;
+    };
+    const readComputed = typeof win?.getComputedStyle === 'function'
+      ? (el) => { try { return win.getComputedStyle(el); } catch { return null; } }
+      : null;
+    const pushMeasuredNode = (el) => {
       if (!el || el.hidden || typeof el.getBoundingClientRect !== 'function') return;
+      if (el.style?.display === 'none' || el.style?.visibility === 'hidden' || el.style?.opacity === '0') return;
       const parentItem = el.closest?.('.egd-card-chrome-item');
-      if (parentItem && parentItem.hidden) return;
+      if (parentItem && (parentItem.hidden || parentItem.style?.display === 'none' || parentItem.style?.visibility === 'hidden')) return;
+      const lr = readLayerRect();
+      if (!lr) return;
       if (readComputed) {
         const cs = readComputed(el);
         if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) === 0)) return;
@@ -1821,15 +2070,87 @@ export function createCanvasConnectorController({
       try { r = el.getBoundingClientRect(); } catch { return; }
       if (!r || !(r.width > 1 && r.height > 1) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return;
       out.push({
-        x: (r.left - layerRect.left) / safeZoom,
-        y: (r.top - layerRect.top) / safeZoom,
+        x: (r.left - lr.left) / safeZoom,
+        y: (r.top - lr.top) / safeZoom,
         width: r.width / safeZoom,
         height: r.height / safeZoom,
       });
     };
+
     try {
-      for (const el of Array.from(l2.querySelectorAll('.egd-card-chrome-bar, .egd-card-chrome-subbar, .egd-card-chrome-minimized-tile, #egd-card-scroll-rail[data-visible="1"]') || [])) {
-        pushNode(el);
+      const children = Array.from(l2.children || []);
+      let usedFastScan = false;
+      if (children.length > 0) {
+        usedFastScan = true;
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          if (!child || child.hidden) continue;
+          if (child.id === 'egd-card-scroll-rail') {
+            if (child.getAttribute?.('data-visible') === '1') pushMeasuredNode(child);
+            continue;
+          }
+          if (!child.classList?.contains?.('egd-card-chrome-item')) {
+            if (typeof child.querySelectorAll === 'function') {
+              for (const nested of Array.from(child.querySelectorAll('#egd-card-scroll-rail[data-visible="1"]') || [])) {
+                pushMeasuredNode(nested);
+              }
+            }
+            continue;
+          }
+          // Skip dim-clone duplicates and hidden chrome items without touching layout/style
+          if (child.classList.contains('egd-card-chrome-item-dim')) continue;
+          if (child.style?.display === 'none' || child.style?.visibility === 'hidden') continue;
+          const cardId = child.getAttribute?.('data-card-id') || child.dataset?.cardId || '';
+          const cardRect = cardId && cardRectById ? cardRectById.get(cardId) : null;
+          const topClamped = child.getAttribute?.('data-chrome-top-clamped') === '1';
+          const subbarVisible = child.getAttribute?.('data-chrome-subbar') === 'visible';
+          const minMode = child.getAttribute?.('data-chrome-minimized');
+          const lowZoom = child.getAttribute?.('data-chrome-low-zoom') || '';
+          const isNarrow = child.getAttribute?.('data-narrow') === '1';
+
+          for (let j = 0; j < (child.children?.length || 0); j += 1) {
+            const sub = child.children[j];
+            if (!sub || sub.hidden) continue;
+            const cl = sub.classList;
+            if (!cl) continue;
+            if (cl.contains('egd-card-chrome-bar')) {
+              if (cardRect && !topClamped && !subbarVisible
+                  && sub.style?.display !== 'none' && sub.style?.visibility !== 'hidden') {
+                // Arithmetic Layer-2 bar world rect: zero getBoundingClientRect() and zero getComputedStyle()!
+                let barH = 32 / safeZoom;
+                let barW = cardRect.width;
+                let barX = cardRect.x;
+                let barY = cardRect.y - barH;
+                if (lowZoom === 'rail') {
+                  barH = 6 / safeZoom;
+                  const screenW = Math.max(28, Math.min(48, cardRect.width * safeZoom * 0.56));
+                  barW = screenW / safeZoom;
+                  barX = cardRect.x + (cardRect.width - barW) / 2;
+                  barY = cardRect.y - barH;
+                } else if (lowZoom === 'compact') {
+                  barH = 24 / safeZoom;
+                  barW = Math.max(cardRect.width, 104 / safeZoom);
+                  barY = cardRect.y - barH;
+                } else if (isNarrow) {
+                  barW = Math.max(cardRect.width, 32 / safeZoom);
+                  barY = cardRect.y - (34 / safeZoom);
+                }
+                out.push({ x: barX, y: barY, width: barW, height: barH });
+              } else {
+                pushMeasuredNode(sub);
+              }
+            } else if (cl.contains('egd-card-chrome-subbar')) {
+              if (subbarVisible || !cardRect) pushMeasuredNode(sub);
+            } else if (cl.contains('egd-card-chrome-minimized-tile')) {
+              if (minMode !== 'hidden') pushMeasuredNode(sub);
+            }
+          }
+        }
+      }
+      if (!usedFastScan && typeof l2.querySelectorAll === 'function') {
+        for (const el of Array.from(l2.querySelectorAll('.egd-card-chrome-bar, .egd-card-chrome-subbar, .egd-card-chrome-minimized-tile, #egd-card-scroll-rail[data-visible="1"]') || [])) {
+          pushMeasuredNode(el);
+        }
       }
     } catch {}
     return out;
@@ -1842,10 +2163,16 @@ export function createCanvasConnectorController({
     );
     if (pills.length === 0) return 0;
     const liveTargets = [];
+    const cardRectById = new Map();
     if (typeof listTargets === 'function') {
       try {
         for (const t of listTargets() || []) {
-          if (t) liveTargets.push(t);
+          if (!t) continue;
+          liveTargets.push(t);
+          if (t.kind === 'card' && t.id && t.rect) {
+            const nr = normalizeConnectorRect(t.rect);
+            if (nr) cardRectById.set(t.id, nr);
+          }
         }
       } catch {}
     }
@@ -1853,7 +2180,7 @@ export function createCanvasConnectorController({
     const currentZoom = readCurrentZoom();
     const screenLabelsOn = isScreenLabelsModeOn();
     const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
-    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom);
+    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById);
     let occludedCount = 0;
     for (let i = 0; i < pills.length; i += 1) {
       const pillWrap = pills[i];
@@ -1892,6 +2219,9 @@ export function createCanvasConnectorController({
     cancelPortDrag();
     setConnectMode(false);
     unmountPillLayer(); // 임시 이름 (Lane P7CHROME-E)
+    renderedSvgById.clear();
+    renderedPillById.clear();
+    lastSvgBoxKey = '';
     layerEl?.remove?.();
     layerEl = null;
     svgEl = null;
