@@ -7,6 +7,7 @@ import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as BriefingState from '../overlay/resources/EGDeskBriefingState.sys.mjs';
 import * as InputContext from '../overlay/resources/EGDeskInputContext.sys.mjs';
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
+import * as ErrorText from '../overlay/resources/EGDeskErrorText.sys.mjs'; // Round 20261215 Main: ERRTEXT2 removed the weak typeof fallback, so sliced production code needs the module like uc.js:33
 import { OBSERVE } from './verify-semantic-zoom.mjs';
 
 const overlay = readSurfaceSource();
@@ -204,7 +205,7 @@ function briefingSemanticHarness({ width = 720, height = 600, zoom = .0467171717
     if (failResolution === true || failResolution === args[1]?.id) throw new Error('synthetic resolution failure');
     return resolve(...args);
   };
-  const deps = { document, window, state, el, SurfaceState, BriefingState, InputContext, ChatState, ...guards,
+  const deps = { document, window, state, el, SurfaceState, BriefingState, InputContext, ChatState, ErrorText, ...guards,
     getCodexThreadById, briefingRangeIssue, briefingResolvedTargets,
     ZOOM_MIN: .01, ZOOM_MAX: 4, CHAT_ZOOM_GAP: 10, MutationObserver, Node: { ELEMENT_NODE: 1 },
     parsePxNumber: (value, fallback = 0) => Number.parseFloat(value) || fallback,
