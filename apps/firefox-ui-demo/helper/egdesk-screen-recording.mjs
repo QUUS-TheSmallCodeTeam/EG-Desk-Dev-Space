@@ -293,12 +293,19 @@ function execFileJson(bin, args, timeout) {
  * -> { start(options), stop(), report(body), snapshot(), handle(req, res, url) }
  */
 export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */, isPidAlive: pidAlive = isPidAlive /* 임시 이름 (H0CWIN F4) */,
-  reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null } = {}) {
+  reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null, dirById = () => process.env.EGDESK_RECORDING_DIR_BY_ID === 'on' /* 임시 이름 (round 20261215 RECPATH): flag and option names */ } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
   let last = null
   const isOn = () => { try { return enabled() === true } catch { return false } }
+  // Round 20261215 RECPATH (임시 이름: EGDESK_RECORDING_DIR_BY_ID, dirById, rec.dirById, withoutDir, dirOf; default off): with the flag on, a
+  // recording's broadcasts (the window 'start' command and the 'recording' session events) leave out the absolute folder `dir` (it holds the
+  // user's home path); a receiver that needs it asks by recording id: the window over the existing loopback GET /v1/recording (its reply's
+  // dir, used only when its current or last recording has that id), modules in this process through dirOf(id). Read once per recording at
+  // start, so one recording never mixes both shapes. Flag off: every broadcast is the same as before, byte for byte.
+  const isDirById = () => { try { return dirById() === true } catch { return false } }
+  const withoutDir = (rec, payload) => { if (rec?.dirById !== true) return payload; const { dir: _dir, ...rest } = payload; return rest }
   // H0CWIN F4 (임시 이름): leftovers of a killed bridge are closed once, here, before this service records anything (flag off: nothing is read).
   if (isOn()) { try { failLeftoverSidecars({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
   const checkOn = () => { try { return reportCheck() === true } catch { return true } }  // H0CWIN F3: a throwing flag reader counts as on (fail closed)
@@ -346,7 +353,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       return
     }
     if (!Number.isFinite(rec.startedMs)) rec.startedMs = now()
-    try { emitSessionEvent({ ...buildRecordingSessionEvent(state, rec, dir), ...(state === 'stopped' && extra ? extra : {}) }) } catch {}
+    try { emitSessionEvent({ ...withoutDir(rec, buildRecordingSessionEvent(state, rec, dir)), ...(state === 'stopped' && extra ? extra : {}) }) } catch {}
   }
 
   async function start(body = {}) {
@@ -356,11 +363,12 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const source = body.source ?? DEFAULT_SOURCE
     const rec = { id, label, source, fileName: source === 'window' ? `${id}.webm` : `${id}.mp4`, state: 'starting', requestedAt: new Date(now()).toISOString(), info: null, waiters: {}, verification: null, error: null,
       initiator: body.initiator === 'user' ? 'user' : (body.initiator ?? 'http'), startNonce: body.initiator === 'user' && typeof body.nonce === 'string' ? body.nonce : null, userInitiated: false }
+    if (isDirById()) rec.dirById = true // 임시 이름 (RECPATH)
     current = rec
     if (source === DEFAULT_SOURCE) return startWindows(rec, body)
     const options = {}
     for (const key of ['fps', 'scale', 'timesliceMs', 'maxMs']) if (body[key] !== undefined) options[key] = body[key]
-    command(rec, 'start', { label, dir, owner: { kind: 'bridge-http', label }, bridgePid: pid, ...options })
+    command(rec, 'start', withoutDir(rec, { label, dir, owner: { kind: 'bridge-http', label }, bridgePid: pid, ...options }))
     const ack = await waitFor(rec, 'started', startAckMs)
     if (!ack) { rec.state = 'failed'; rec.error = 'no-window-ack'; last = rec; command(rec, 'stop', { reason: 'start-timeout' }); return { code: 504, body: { status: 'no-window-ack', recording: publicOf(rec) } } }
     if (ack.state === 'failed') { rec.state = 'failed'; rec.error = ack.reason; last = rec; return { code: 422, body: { status: 'refused', reason: ack.reason, recording: publicOf(rec) } } }
@@ -578,6 +586,9 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   }
 
   const snapshot = () => ({ status: current && ['starting', 'recording', 'stopping'].includes(current.state) ? current.state : 'idle', recording: publicOf(current && ['starting', 'recording', 'stopping'].includes(current.state) ? current : null), last: publicOf(last), dir })
+  /** 임시 이름 (RECPATH): the folder of recording `id` for a module in this process, only for the current or last recording and only when that
+   *  recording was started with the flag on (its broadcasts had no dir); otherwise null. */
+  const dirOf = id => (typeof id === 'string' && id && [current, last].some(rec => rec?.id === id && rec.dirById === true) ? dir : null)
 
   async function handle(req, res, url) {
     if (url.pathname !== SCREEN_RECORDING_HTTP.base && !url.pathname.startsWith(`${SCREEN_RECORDING_HTTP.base}/`)) return false
@@ -660,5 +671,5 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (capped) await writeSidecar(rec, { endedAt: new Date(now()).toISOString(), stopReason: rec.stopReason, state: 'failed', error: rec.error || 'bridge-closing-timeout' }).catch(() => {})
     emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
   }
-  return { start, stop, report, snapshot, handle, closing, setMask }
+  return { start, stop, report, snapshot, handle, closing, setMask, dirOf }
 }

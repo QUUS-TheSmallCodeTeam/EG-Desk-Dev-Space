@@ -227,6 +227,7 @@ export function createRecordingTimelineService({
   clearTimeout: clearTimer = clearTimeout,
   recordingsDir = null, // 임시 이름 (H0CWIN F4)
   isPidAlive: pidAlive = isPidAlive, // 임시 이름 (H0CWIN F4)
+  recordingDirOf = null, // 임시 이름 (round 20261215 RECPATH): id -> folder of that recording, asked when a 'started' event has no dir
 } = {}) {
   const windowMs = Number.isFinite(reorderWindowMs) && reorderWindowMs >= 0 ? Math.round(reorderWindowMs) : DEFAULT_REORDER_WINDOW_MS
   let session = null // { id, dir, filePath, startedAtMs, stream, closed, closePromise, agentStepSeq, activitySteps, lineCount, buffer, entrySeq, reorderTimer, lastFlushedWallMs }
@@ -448,6 +449,11 @@ export function createRecordingTimelineService({
     if (!ev) return Promise.resolve({ ok: false, reason: 'invalid' })
     // Contract (Lane P6S-b): only 'started' starts; every other value stops.
     if (isRecordingActiveState(ev.state)) {
+      // 임시 이름 (RECPATH): with the bridge flag EGDESK_RECORDING_DIR_BY_ID on the event has no dir; the recording service is asked by id.
+      // An event that carries dir (flag off) is never looked up, and no answer leaves dir empty, so nothing opens (invalid-session).
+      if (raw.dir === undefined && typeof recordingDirOf === 'function') {
+        try { const found = recordingDirOf(ev.id); if (typeof found === 'string') ev.dir = found } catch {}
+      }
       return Promise.resolve(openSession(ev))
     }
     return closeSession(ev.id || null, ev.state)
