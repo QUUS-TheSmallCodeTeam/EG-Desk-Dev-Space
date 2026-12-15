@@ -62,13 +62,24 @@ export function buildRecordingSessionEvent(state, rec, dir) {
 
 /** Recorder tool arguments. The microphone is passed explicitly: '--mic on' only for a user-started recording, otherwise '--mic off'
  *  (so an EGDESK_RECORDING_MIC environment value can never turn it on for an agent- or HTTP-started recording). Temporary name. */
-export function recorderArgs({ pid, file, fps, maxMs, scale, userInitiated, holdUntilMaskMs = 0 }) {
+export function recorderArgs({ pid, file, fps, maxMs, scale, userInitiated, holdUntilMaskMs = 0, holdUntilFirstMask = isMaskHoldUntilFirstEnabled() /* 임시 이름 (round 20261215 FIRSTMASK) */ }) {
+  // Round 20261215 FIRSTMASK (임시 이름): when opt-in EGDESK_RECORDING_MASK_HOLD_UNTIL_FIRST=on (default off),
+  // hold whole-frame masking for min(ceil(maxMs), MASK_HOLD_MAX_MS) instead of MASK_HOLD_MS so it fits main.swift's CLI cap.
+  const effectiveHoldMs = holdUntilMaskMs > 0
+    ? (holdUntilFirstMask === true && Number.isFinite(maxMs) && maxMs > 0 ? Math.min(Math.ceil(maxMs), MASK_HOLD_MAX_MS) : holdUntilMaskMs)
+    : 0
   return ['--pid', String(pid), '--out', file, '--fps', String(fps), '--max-sec', String(Math.ceil(maxMs / 1000)), '--scale', String(scale), '--mic', userInitiated === true ? 'on' : 'off',
     // Round 20261215 P6S-a / R2-M1 (임시 이름: --hold-until-mask): with an initial mask to send, the tool covers whole frames until the first mask line (or this many ms)
-    ...(Number.isInteger(holdUntilMaskMs) && holdUntilMaskMs > 0 ? ['--hold-until-mask', String(holdUntilMaskMs)] : [])]
+    ...(Number.isInteger(effectiveHoldMs) && effectiveHoldMs > 0 ? ['--hold-until-mask', String(effectiveHoldMs)] : [])]
 }
 /** 임시 이름 (round 20261215 P6S-a / R2-M1): longest time the tool covers whole frames while it waits for the first mask line. */
 export const MASK_HOLD_MS = 3000
+/** 임시 이름 (round 20261215 FIRSTMASK): upper bound matching helper-native/screen-recorder/main.swift:60 (holdUntilMaskMs > 60000 exits 2 usage). */
+export const MASK_HOLD_MAX_MS = 60000
+/** 임시 이름 (round 20261215 FIRSTMASK): opt-in env flag (default off, exact 'on' enables) to hold the initial full-frame mask up to min(maxMs, MASK_HOLD_MAX_MS) instead of MASK_HOLD_MS. */
+export const MASK_HOLD_UNTIL_FIRST_FLAG = 'EGDESK_RECORDING_MASK_HOLD_UNTIL_FIRST'
+/** 임시 이름 (round 20261215 FIRSTMASK): true only when EGDESK_RECORDING_MASK_HOLD_UNTIL_FIRST === 'on' (default off). */
+export const isMaskHoldUntilFirstEnabled = (env = process.env) => env?.[MASK_HOLD_UNTIL_FIRST_FLAG] === 'on'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -330,7 +341,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const file = path.join(dir, rec.fileName)
     try { await fs.mkdir(dir, { recursive: true }); await writeSidecar(rec) } catch { return fail(500, 'failed', 'sidecar-unwritable') }  // owner, runtime, node first
     const initialMask = where.initialMask && typeof where.initialMask === 'object' ? where.initialMask : null
-    const args = recorderArgs({ pid: firefoxPid, file, fps: rec.fps, maxMs: rec.maxMs, scale, userInitiated: rec.userInitiated, holdUntilMaskMs: initialMask ? MASK_HOLD_MS : 0 })
+    const args = recorderArgs({ pid: firefoxPid, file, fps: rec.fps, maxMs: rec.maxMs, scale, userInitiated: rec.userInitiated, holdUntilMaskMs: initialMask ? MASK_HOLD_MS : 0, holdUntilFirstMask: isMaskHoldUntilFirstEnabled() })
     let proc
     try { proc = spawn(recorderPath, args, { stdio: ['pipe', 'pipe', 'pipe'] }) } catch { return fail(422, 'refused', 'capture-spawn-failed') }
     rec.proc = proc; rec.stderr = ''; rec.stdoutBuf = ''
