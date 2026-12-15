@@ -17,6 +17,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { RECORDING_ID, isPidAlive, readLeftoverSidecar } from './egdesk-screen-recording.mjs' // H0CWIN F4 (임시 이름)
 import {
   RECORDING_STATE_BRIDGE_TYPE,
@@ -635,8 +636,8 @@ export function createRecordingTimelineService({
         : typeof details.ok === 'boolean'
           ? details.ok
           : !['failed', 'error', 'cancelled', 'refused'].includes(status)
-      const errRaw = act?.error?.message || act?.error || details.error?.message || details.error
-      const errorText = errRaw ? sanitizeText(String(errRaw), { maxChars: 200 }).text : null
+      const errRaw = extractErrorText(act?.error) || extractErrorText(details.error)
+      const errorText = errRaw ? sanitizeText(errRaw, { maxChars: 200 }).text : null
       const resultMs = parseFiniteInt(act?.ms ?? details.ms)
       return writeLine(s, {
         wallMs,

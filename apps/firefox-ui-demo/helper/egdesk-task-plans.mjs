@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { composeAwaitResume, composePlanStep } from './egdesk-await-resume.mjs'
 import { assertGateWindow, normalizeTaskGate, normalizeTaskGraph } from './egdesk-task-graph.mjs'
 import { publicGraph } from './egdesk-task-http.mjs'
@@ -464,7 +465,7 @@ export function createTaskPlanHttpHandler({ plans, ensureAuth, checkOpen, port =
         : ['E_TASK_SCOPE', 'E_TASK_STATE', 'E_TASK_IDEMPOTENCY'].includes(error?.code) ? 409 : 500
       const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : fallback
       sendJson(res, status, { code: typeof error?.code === 'string' ? error.code : 'PLAN_ERROR',
-        error: status >= 500 ? 'Plan request could not be completed' : error.message })
+        error: status >= 500 ? 'Plan request could not be completed' : (extractErrorText(error) || 'Plan request could not be completed') })
     }
     return true
   }

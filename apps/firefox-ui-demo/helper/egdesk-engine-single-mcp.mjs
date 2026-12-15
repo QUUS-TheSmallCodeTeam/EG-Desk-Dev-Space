@@ -21,6 +21,7 @@ import {
   mcpToolsFromSpecs,
 } from './egdesk-claude-mcp.mjs'
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS } from './egdesk-claude-limits.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 const JSONRPC = '2.0'
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -122,7 +123,7 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
                   ok: false,
                   error: {
                     code: 'INVALID_ARGS',
-                    message: reply.error.message || 'Tool call rejected',
+                    message: extractErrorText(reply.error) || 'Tool call rejected',
                   },
                 }, null, 2),
               },
@@ -528,7 +529,7 @@ export function createCodexSingleToolController({ // 임시 이름
     })().catch(error => {
       const errText = JSON.stringify({
         ok: false,
-        error: { code: 'SINGLE_TOOL_DISPATCH_ERROR', message: error?.message || 'Single-tool dispatch failed' },
+        error: { code: 'SINGLE_TOOL_DISPATCH_ERROR', message: extractErrorText(error) || 'Single-tool dispatch failed' },
       })
       const payload = { success: false, contentItems: [{ type: 'inputText', text: errText }] }
       if (profileId === undefined) respond(message.id, payload)

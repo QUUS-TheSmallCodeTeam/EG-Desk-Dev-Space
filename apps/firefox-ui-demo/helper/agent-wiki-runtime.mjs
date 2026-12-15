@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { openAgentWikiStore } from './egdesk-wiki-adapter.mjs'
 import { guardBridgeRequest } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const OWNERSHIP_SET = new Set(['personal', 'org'])
@@ -4680,7 +4681,7 @@ export function createAgentWikiHttpHandler({
       send(res, status, {
         ok: false,
         code: error?.code || 'AGENT_WIKI_ERROR',
-        error: String(error?.message || 'Agent Wiki error'),
+        error: extractErrorText(error) || 'Agent Wiki error',
       })
       return true
     }

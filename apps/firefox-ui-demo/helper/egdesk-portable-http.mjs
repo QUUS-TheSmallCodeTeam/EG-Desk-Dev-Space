@@ -1,5 +1,6 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { REVIEW_MAX_BUNDLE_BYTES, createPortableReviewService } from './egdesk-portable-review.mjs'
 import { PORTABLE_LIMITS, createPortableService, portableExportLocation } from './egdesk-portable-service.mjs'
 
@@ -109,7 +110,7 @@ export async function handlePortableHttp(req, url, { service, reviewService, sig
     }
     send(known ? error.httpStatus : 500, {
       code: known ? error.code : 'PORTABLE_ERROR',
-      error: known ? publicText(error.message, 2000) : 'Portable request could not be completed',
+      error: known ? (publicText(extractErrorText(error), 2000) || 'Portable request could not be completed') : 'Portable request could not be completed',
       ...extra,
     })
   }

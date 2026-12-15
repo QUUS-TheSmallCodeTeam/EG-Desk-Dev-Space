@@ -64,6 +64,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 /** init.capabilities first appears in CLI 2.1.205 (SDK types.py:1509-1512). */
 export const CLAUDE_TRANSPORT_MIN_VERSION = '2.1.205'
@@ -189,7 +190,7 @@ const plainObject = value => value && typeof value === 'object' && !Array.isArra
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const subtypeToken = value => typeof value === 'string' && SUBTYPE.test(value) ? value : null
 const errorText = (value, limit = CLAUDE_TRANSPORT_LIMITS.maxControlErrorChars) =>
-  publicText(typeof value === 'string' && value ? value : 'error', limit) || 'error'
+  publicText(extractErrorText(value), limit) || 'error'
 
 function transportError(code, message, fields = {}) {
   return Object.assign(new Error(message), { code, ...fields })
@@ -701,7 +702,7 @@ export function createClaudeTransport(options = {}) {
       .catch(error => {
         stats.handlerErrors++
         if (incoming.has(requestId)) {
-          try { respondControl(requestId, { error: error?.message || 'EG-Desk could not answer this request' }) } catch {}
+          try { respondControl(requestId, { error: extractErrorText(error) || 'EG-Desk could not answer this request' }) } catch {}
         }
       })
   }

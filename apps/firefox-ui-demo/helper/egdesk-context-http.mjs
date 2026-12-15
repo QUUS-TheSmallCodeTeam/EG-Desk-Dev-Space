@@ -1,5 +1,6 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { hashContent } from './egdesk-context-store.mjs'
 import { validateResolverRequest } from './egdesk-context-resolver.mjs'
 
@@ -165,7 +166,7 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         context.assertAuthority(authority)
         sendJson(res, 200, match[1] === 'packets' ? { ...record, deliveryStatus: receipts.length ? 'sent-to-app-server' : 'prepared', resolver, staleSources } : record)
       }
-    } catch (error) { sendJson(res, error.httpStatus || 500, { error: publicText(error.message, 2000), code: error.code || 'CONTEXT_ERROR' }) }
+    } catch (error) { sendJson(res, error?.httpStatus || 500, { error: publicText(extractErrorText(error), 2000) || 'CONTEXT_ERROR', code: error?.code || 'CONTEXT_ERROR' }) }
     return true
   }
 }

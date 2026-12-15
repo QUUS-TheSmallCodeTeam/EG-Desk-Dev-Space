@@ -3,6 +3,7 @@ import { openEGDeskManagedDraftStore } from './egdesk-managed-drafts.mjs'
 import { openEGDeskProjectStore, projectReconnectState, suggestProjectScripts, PROJECT_LIMITS } from './egdesk-project-store.mjs'
 import { sameProjectFolder } from './egdesk-project-identity.mjs'
 import { guardBridgeRequest, sendJson } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
@@ -91,7 +92,7 @@ function responseError(cause) {
   const gitFailures = { GIT_UNAVAILABLE: 503, GIT_TIMEOUT: 504, GIT_FAILED: 500 }
   const known = cause instanceof FileSurfaceError || cause?.httpStatus || conflicts.has(code) || missing.has(code) || large.has(code)
   const status = cause?.httpStatus || (conflicts.has(code) ? 409 : missing.has(code) ? 404 : large.has(code) ? 413 : unavailable.has(code) ? 503 : saveFailures.has(code) ? 500 : code === 'UNSUPPORTED_EDIT' ? 415 : Object.hasOwn(gitFailures, code) && cause instanceof FileSurfaceError ? gitFailures[code] : cause instanceof FileSurfaceError ? 400 : 500)
-  return { status, body: { ok: false, code: known ? code : 'FILE_SERVICE_ERROR', error: known ? cause.message : 'The file operation could not be completed', ...(cause instanceof FileSurfaceError ? { details: cause.details } : {}) } }
+  return { status, body: { ok: false, code: known ? code : 'FILE_SERVICE_ERROR', error: known ? (extractErrorText(cause) || 'The file operation could not be completed') : 'The file operation could not be completed', ...(cause instanceof FileSurfaceError ? { details: cause.details } : {}) } }
 }
 
 /** Route-specific bounded JSON reader; invoke this before the bridge's 64 KiB reader. */

@@ -1,6 +1,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { publicEpochMs } from './codex-account-usage.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 export const MAX_TEXT = 20000
 
@@ -92,7 +93,7 @@ export function publicErrorKind(error, code) {
 // code/origin/message are unchanged; kind is added, and retryAt (quota reset,
 // epoch ms) only when the caller or a bridge error supplies one.
 export function publicError(error, code = 'CHAT_ERROR', origin = 'bridge', { retryAt } = {}) {
-  const result = { code: String(code), origin, message: publicText(error?.message || error || 'Codex request failed', 2000), kind: publicErrorKind(error, code) }
+  const result = { code: String(code), origin, message: publicText(extractErrorText(error), 2000) || 'Codex request failed', kind: publicErrorKind(error, code) }
   // Only bridge-made Error objects may carry retryAt; native payloads cannot.
   const resetAt = publicEpochMs(retryAt ?? (error instanceof Error ? error.retryAt : undefined))
   if (resetAt !== null) result.retryAt = resetAt

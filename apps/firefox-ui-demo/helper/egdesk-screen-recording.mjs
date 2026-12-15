@@ -5,6 +5,7 @@ import fsSync from 'node:fs' // 임시 이름 (H0CWIN F4): sync reads/writes for
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 // Screen recording v1, bridge side (round d, lane L37; flag EGDESK_SCREEN_RECORDING and all names here are temporary names).
 // The window records (overlay/resources/EGDeskScreenRecorder.sys.mjs); this module is the control line and the independent check:
@@ -56,7 +57,7 @@ export function buildRecordingSessionEvent(state, rec, dir) {
     ...(state === 'started' ? { userInitiated: rec.userInitiated === true } : {}),
     // Round 20261215 P6S-a (임시 이름: saved / reason): a stop of a recording that failed (recorder exited, killed, file check failed)
     // says so, so the window never announces a saved file that does not exist. A saved stop keeps the old shape.
-    ...(state === 'stopped' && rec.state === 'failed' ? { saved: false, reason: String(rec.error || 'failed').split(':')[0].slice(0, 60) } : {}),
+    ...(state === 'stopped' && rec.state === 'failed' ? { saved: false, reason: (extractErrorText(rec.error) || 'failed').split(':')[0].slice(0, 60) } : {}),
   }
 }
 
@@ -156,7 +157,7 @@ export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING
       Object.assign(result, { codec: stream.codec_name ?? null, width: stream.width ?? null, height: stream.height ?? null,
         decodedFrames: Number.isFinite(frames) ? frames : null, durationSec: Number.isFinite(duration) ? duration : null,
         playback: Number.isFinite(frames) && frames > 0 ? 'decodes' : 'no-frames' })
-    } catch (error) { Object.assign(result, { playback: 'decode-failed', playbackNote: String(error?.message || error).slice(0, 160) }) }
+    } catch (error) { Object.assign(result, { playback: 'decode-failed', playbackNote: (extractErrorText(error) || 'decode-failed').slice(0, 160) }) }
   }
   result.ok = result.sizeMatches && result.segmentHashesMatch && result.playback !== 'no-frames' && result.playback !== 'decode-failed'
   return result
@@ -182,7 +183,7 @@ async function verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile
           const n = Number(out?.streams?.[0]?.nb_read_frames), d = Number(out?.format?.duration)
           part.decodedFrames = Number.isFinite(n) ? n : null; part.durationSec = Number.isFinite(d) ? d : null
           part.playback = Number.isFinite(n) && n > 0 ? 'decodes' : 'no-frames'
-        } catch (error) { part.playback = 'decode-failed'; part.playbackNote = String(error?.message || error).slice(0, 120) }
+        } catch (error) { part.playback = 'decode-failed'; part.playbackNote = (extractErrorText(error) || 'decode-failed').slice(0, 120) }
       }
     }
     if (seg.ok === true && bytes && part.hashMatches !== false && (!probe || part.playback === 'decodes')) goodParts++
@@ -305,7 +306,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
         if (Array.isArray(e.recentFrames)) seg.recentFrames = e.recentFrames.slice(-10).map(x => String(x).slice(0, 120)) }
     }
     else if (e.event === 'progress' || e.event === 'stopped') { if (e.event === 'stopped') { rec.segmentFailures = e.segmentFailures ?? 0; rec.droppedFrames = { busy: e.droppedBusy ?? 0, order: e.droppedOrder ?? 0 } } if (Number.isFinite(e.frames)) rec.frames = { count: e.frames, masked: e.maskedFrames ?? 0 } }
-    else if (e.event === 'error') { rec.recorderError = String(e.reason || 'recorder-error').slice(0, 60); rec.recorderDetail = String(e.detail || '').slice(0, 300); rec.waiters.recorder?.({ error: rec.recorderError }) }
+    else if (e.event === 'error') { rec.recorderError = (extractErrorText(e.reason) || 'recorder-error').slice(0, 60); rec.recorderDetail = extractErrorText(e.detail).slice(0, 300); rec.waiters.recorder?.({ error: rec.recorderError }) }
   }
 
   async function startWindows(rec, body) {
@@ -408,8 +409,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     rec.info = info
     clearTimer(rec.maxTimer)
     rec.state = info?.state === 'finished' || info?.error == null ? 'finished' : 'failed'
-    if (info?.error) { rec.state = 'failed'; rec.error = info.error }
-    rec.verification = await verify({ dir, id: rec.id }).catch(error => ({ by: 'bridge', ok: false, error: String(error?.message || error).slice(0, 160) }))
+    if (info?.error) { rec.state = 'failed'; rec.error = extractErrorText(info.error) || 'failed' }
+    rec.verification = await verify({ dir, id: rec.id }).catch(error => ({ by: 'bridge', ok: false, error: (extractErrorText(error) || 'verify-failed').slice(0, 160) }))
     // Keep the check next to the sidecar so the file explains itself later.
     try {
       const sidecarPath = path.join(dir, `${rec.id}.json`)
@@ -443,7 +444,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (body.state === 'started') { rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.userInitiated = confirmUserStart(rec, body.userNonce); rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true }
     if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask, userNonce: typeof body.userNonce === 'string' ? body.userNonce : null }); return true }
     if (body.state === 'mask') return setMask(body.boxes, { fallback: body.fallback === true, reason: body.reason })
-    if (body.state === 'failed') { const reason = String(body.reason || 'failed').slice(0, 60); rec.waiters.started?.({ state: 'failed', reason }); rec.waiters.located?.({ failed: reason }); return true }
+    if (body.state === 'failed') { const reason = (extractErrorText(body.reason) || 'failed').slice(0, 60); rec.waiters.started?.({ state: 'failed', reason }); rec.waiters.located?.({ failed: reason }); return true }
     if (body.state === 'stopped') {
       if (rec.waiters.stopped) rec.waiters.stopped({ info: body.info })
       else if (rec.state === 'recording') { rec.state = 'stopping'; await finish(rec, body.info) }

@@ -1,5 +1,6 @@
 import { guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { terminalDimensions } from './terminal-platform.mjs'
 import { terminalResponseStatus } from './terminal-sessions.mjs'
 
@@ -104,7 +105,7 @@ export function createTerminalHttpHandler({ registry, factory, port = 39218, url
     } catch (error) {
       sendJson(res, error?.httpStatus || 500, { ok: false,
         code: error?.code || 'TERMINAL_OPERATION_FAILED',
-        error: publicText(error?.message || 'Terminal operation failed', 2000),
+        error: publicText(extractErrorText(error), 2000) || 'Terminal operation failed',
         ...(error?.transport ? { transport: error.transport, usePty: error.usePty, degraded: error.degraded } : {}),
         ...(error && typeof error === 'object' && Object.hasOwn(error, 'nativeCreated') ? { nativeCreated: error.nativeCreated } : {}),
       })

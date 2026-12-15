@@ -1,5 +1,6 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 
 // SUB-11 Settings routes for Engine Profiles (loopback only):
 //   GET    /settings/engine-profiles                      → { profiles, persisted }
@@ -66,7 +67,8 @@ export function createEngineProfilesHttpHandler({ profiles, busy = () => false, 
       }
       sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', error: 'Unsupported engine profile request' })
     } catch (error) {
-      sendJson(res, error.httpStatus || 500, { code: typeof error.code === 'string' ? error.code : 'SETTINGS_ERROR', error: publicText(error.message, 300) })
+      const code = typeof error?.code === 'string' ? error.code : 'SETTINGS_ERROR'
+      sendJson(res, error?.httpStatus || 500, { code, error: publicText(extractErrorText(error), 300) || code })
     }
     return true
   }

@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { windowLogRevert } from './egdesk-ontology-window-log.mjs'
 import { lintOntologyGraph, lintOntologyStore } from './egdesk-ontology-lint.mjs' // round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT)
 import { projectResourceNodesIntoOntologyGraph } from './resource-utilization.mjs'
@@ -450,7 +451,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
-      send(status, { code: error?.code || 'ONTOLOGY_CONFLICT_RESOLVE_FAILED', error: error?.message || 'Could not resolve conflict' })
+      send(status, { code: error?.code || 'ONTOLOGY_CONFLICT_RESOLVE_FAILED', error: extractErrorText(error) || 'Could not resolve conflict' })
     }
   } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/fact/forbid' && !url.search) {
     // Direct P4/P15 user forbid action from Ontology UI: removes and permanently blocks a fact without keeping its text.
@@ -471,7 +472,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       send(200, { status: 'forbidden', ...result }, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
-      send(status, { code: error?.code || 'ONTOLOGY_FORBID_FAILED', error: error?.message || 'Could not forbid memory' })
+      send(status, { code: error?.code || 'ONTOLOGY_FORBID_FAILED', error: extractErrorText(error) || 'Could not forbid memory' })
     }
   } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/fact/record' && !url.search) {
     // Phase 8: direct person-verified memory capture from Ontology UI (transactional, lossless-reversible via revertChange).
@@ -501,7 +502,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
-      send(status, { code: error?.code || 'ONTOLOGY_RECORD_FAILED', error: error?.message || 'Could not record memory' })
+      send(status, { code: error?.code || 'ONTOLOGY_RECORD_FAILED', error: extractErrorText(error) || 'Could not record memory' })
     }
   } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/fact/edit' && !url.search) {
     // Phase 10: direct person-verified fact edit from Ontology UI (transactional, preserves history, lossless-reversible via revertChange).
@@ -529,7 +530,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
-      send(status, { code: error?.code || 'ONTOLOGY_EDIT_FAILED', error: error?.message || 'Could not edit memory' })
+      send(status, { code: error?.code || 'ONTOLOGY_EDIT_FAILED', error: extractErrorText(error) || 'Could not edit memory' })
     }
   } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/subject/merge' && !url.search) {
     // Lossless reversible merge of near-duplicate subjects (sourceId into targetId).
@@ -549,7 +550,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
-      send(status, { code: error?.code || 'ONTOLOGY_MERGE_FAILED', error: error?.message || 'Could not merge subjects' })
+      send(status, { code: error?.code || 'ONTOLOGY_MERGE_FAILED', error: extractErrorText(error) || 'Could not merge subjects' })
     }
   } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
     // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
@@ -578,7 +579,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
-      send(status, { code: error?.code || 'ONTOLOGY_LINT_REPAIR_FAILED', error: error?.message || 'Could not repair lint findings' })
+      send(status, { code: error?.code || 'ONTOLOGY_LINT_REPAIR_FAILED', error: extractErrorText(error) || 'Could not repair lint findings' })
     }
   } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || (url.search && !(url.pathname === '/ontology/graph' && url.search === '?includeResources=1'))) {
     send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })

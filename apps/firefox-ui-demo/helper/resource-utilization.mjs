@@ -5,6 +5,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import {
   chmodSync,
   closeSync,
@@ -3148,7 +3149,7 @@ export function createResourceUtilizationHttpHandler({
     send(res, status, {
       ok: false,
       code,
-      error: status < 500 ? String(error?.message || clientFallback) : serverFallback,
+      error: status < 500 ? (extractErrorText(error) || clientFallback) : serverFallback,
       ...(includeDetails && Array.isArray(error?.details) ? { details: error.details } : {}),
     })
     return true

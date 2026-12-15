@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { sendJson } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { appendAnswers } from './egdesk-await-resume.mjs'
 import { createAwaitGateRouter } from './egdesk-await-router.mjs'
 import { createWorkflowEventBus, createWorkflowEventHttpHandler } from './egdesk-event-bus.mjs'
@@ -194,7 +195,7 @@ export async function openWorkflowRuntime({
     handleSources = createTaskSourceHttpHandler({ sources, ensureAuth: auth, checkOpen, sourceScope, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
     handlePlans = createTaskPlanHttpHandler({ plans, ensureAuth: auth, checkOpen, port })
   } catch (error) {
-    tasksError = publicText(error?.message || 'Local task storage failed to open', 1000)
+    tasksError = publicText(extractErrorText(error), 1000) || 'Local task storage failed to open'
     unsubscribeGraph()
     unsubscribeGraph = () => {}
     router?.close()

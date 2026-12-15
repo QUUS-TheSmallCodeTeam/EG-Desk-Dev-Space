@@ -6,6 +6,7 @@
 // CodexChatRuntime keeps every sanitizer, approval flow, and durable projection
 // unchanged. Never logs or forwards raw thinking text, file bodies, or secrets.
 import { MAX_TEXT, publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 
 export const ANTIGRAVITY_TRANSLATE_LIMITS = Object.freeze({
@@ -46,7 +47,7 @@ const PERMISSION_PATTERN = /\b(?:permission denied|forbidden|access denied)\b|\b
  */
 export function classifyAntigravityError(error) {
   const code = error?.code
-  const raw = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : ''
+  const raw = extractErrorText(error)
   const stderr = typeof error?.stderrTail === 'string' ? error.stderrTail : ''
   const combined = `${raw}\n${stderr}`
 

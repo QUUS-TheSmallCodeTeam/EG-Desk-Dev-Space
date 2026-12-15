@@ -16,6 +16,7 @@
  */
 
 import crypto from 'node:crypto'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 const MAX_BODY_BYTES = 128 * 1024
@@ -552,7 +553,7 @@ export function createDeskToolsHttpHandler({
       } catch (err) {
         pending.delete(requestId)
         clearTimeout(timer)
-        resolve({ ok: false, status: 500, code: 'DESK_RPC_BROADCAST_FAILED', error: err?.message || 'broadcast failed' })
+        resolve({ ok: false, status: 500, code: 'DESK_RPC_BROADCAST_FAILED', error: extractErrorText(err) || 'broadcast failed' })
       }
     })
   }
@@ -606,12 +607,12 @@ export function createDeskToolsHttpHandler({
           ok: body?.ok !== false,
           status: body?.ok === false ? clampErrorStatus(body?.status) : 200,
           result: isPlainObject(body?.result) ? body.result : null,
-          error: typeof body?.error === 'string' ? body.error : null,
+          error: extractErrorText(body?.error) || null,
           reason: typeof body?.reason === 'string' ? body.reason : null,
         }, transportId)
         send(res, 200, { ok: true, accepted })
       } catch (err) {
-        send(res, err?.httpStatus || 400, { ok: false, error: err?.message || 'Invalid JSON body' })
+        send(res, err?.httpStatus || 400, { ok: false, error: extractErrorText(err) || 'Invalid JSON body' })
       }
       return true
     }
@@ -647,7 +648,7 @@ export function createDeskToolsHttpHandler({
     try {
       body = await readBody(req, { maxBytes: MAX_BODY_BYTES })
     } catch (err) {
-      send(res, err?.httpStatus || 400, { ok: false, error: err?.message || 'Invalid JSON body' })
+      send(res, err?.httpStatus || 400, { ok: false, error: extractErrorText(err) || 'Invalid JSON body' })
       return true
     }
 

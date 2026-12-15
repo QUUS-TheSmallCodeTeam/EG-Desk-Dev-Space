@@ -22,6 +22,7 @@ import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
 import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
 import { fixtureBrowserQaFromEnv } from './codex-browser-fixture-qa.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { createScreenSnapshotHttp, createScreenSnapshotStore } from './egdesk-screen-snapshot.mjs'
 import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, extractVisualBriefCanvasContext, guardBridgeRequest, guardBridgeRoute, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { bridgeBuildState, expectedOverlayBuild, startBridgeBuild, startDeferredBridgeBuild, waitForBridgeBuild } from './egdesk-bridge-build.mjs'
@@ -299,7 +300,7 @@ let chatStoreError = null
 try {
   chatStore = openChatStore({ dataDir: path.join(dataDir, 'chat'), ownerScope: 'local-desktop-v1' })
 } catch (error) {
-  chatStoreError = publicText(error?.message || 'Local chat storage failed to open', 1000)
+  chatStoreError = publicText(extractErrorText(error), 1000) || 'Local chat storage failed to open'
   console.error('[egdesk-codex-bridge] local chat storage unavailable:', chatStoreError)
 }
 // Agent profiles are local data like chat history: a failure leaves Chat and
@@ -310,7 +311,7 @@ try {
   profileStore = openProfileStore({ dataDir: path.join(dataDir, 'chat'), ownerHash: 'local-desktop-v1' })
   profileStore.seedTemplates()
 } catch (error) {
-  profileStoreError = publicText(error?.message || 'Local profile storage failed to open', 1000)
+  profileStoreError = publicText(extractErrorText(error), 1000) || 'Local profile storage failed to open'
   console.error('[egdesk-codex-bridge] local profile storage unavailable:', profileStoreError)
 }
 // RT-07/CTX-01/CTX-02 Desk recovery journal and saved Board revisions. A
@@ -321,7 +322,7 @@ let deskStoreError = null
 try {
   deskStore = openDeskStore({ dataDir: path.join(dataDir, 'desk'), ownerScope: 'local-desktop-v1' })
 } catch (error) {
-  deskStoreError = publicText(error?.message || 'Local Desk storage failed to open', 1000)
+  deskStoreError = publicText(extractErrorText(error), 1000) || 'Local Desk storage failed to open'
   console.error('[egdesk-codex-bridge] local Desk storage unavailable:', deskStoreError)
 }
 // CU-01: settings the user chose that outlive a restart (computer control).
@@ -862,7 +863,7 @@ antigravityBridge?.attachChat(chat)
 if (chatStore) {
   try { chat.recoverInterruptedRuns() }
   catch (error) {
-    chatStoreError = publicText(error?.message || 'Local chat recovery failed', 1000)
+    chatStoreError = publicText(extractErrorText(error), 1000) || 'Local chat recovery failed'
     console.error('[egdesk-codex-bridge] local chat recovery unavailable:', chatStoreError)
   }
 }
@@ -1365,7 +1366,7 @@ function handleAppServerNotification(message) {
         loginPollTimer = null
       }
       const success = message.params?.success === true
-      const error = typeof message.params?.error === 'string' ? publicText(message.params.error, 2000) : null
+      const error = publicText(extractErrorText(message.params?.error), 2000) || null
       const nextSnapshot = {
         ...authState,
         loginInProgress: false,
@@ -1542,7 +1543,7 @@ function spawnAppServer() {
 async function connectToAppServer() {
   if (appServerSocket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(appServerSocket.readyState)) return
   try { spawnAppServer() } catch (error) {
-    updateAuthState({ statusText: publicText(error.message, 1000) })
+    updateAuthState({ statusText: publicText(extractErrorText(error), 1000) || 'Codex request failed' })
     scheduleAppServerReconnect()
     return
   }
@@ -2227,7 +2228,7 @@ async function dispatchBridgeRoute(req, res, url) {
         authUrl: result.authUrl,
       })
     } catch (error) {
-      const message = publicText(error instanceof Error ? error.message : String(error), 2000)
+      const message = publicText(extractErrorText(error), 2000) || 'Codex request failed'
       // A malformed request (body, mode) is the caller's error, not a failed login.
       if (Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus < 500) {
         sendJson(res, error.httpStatus, { started: false, code: error.code || 'INVALID_REQUEST', message })
@@ -2249,7 +2250,7 @@ async function dispatchBridgeRoute(req, res, url) {
       await claudeEngineStatus.refresh({ force: true })
       sendJson(res, 200, { engine: publicEngines().find(row => row.id === 'claude') ?? null })
     } catch (error) {
-      sendJson(res, 500, { code: 'CLAUDE_REFRESH_FAILED', error: publicText(error instanceof Error ? error.message : 'Claude refresh failed', 300) })
+      sendJson(res, 500, { code: 'CLAUDE_REFRESH_FAILED', error: publicText(extractErrorText(error), 300) || 'Claude refresh failed' })
     }
     return
   }
@@ -2260,7 +2261,7 @@ async function dispatchBridgeRoute(req, res, url) {
     try {
       sendJson(res, 200, claudeLoginTerminalCommand(url.searchParams.get('method') ?? undefined))
     } catch (error) {
-      sendJson(res, error.httpStatus || 400, { code: error.code || 'CLAUDE_LOGIN_METHOD_INVALID', error: publicText(error.message, 300) })
+      sendJson(res, error?.httpStatus || 400, { code: error?.code || 'CLAUDE_LOGIN_METHOD_INVALID', error: publicText(extractErrorText(error), 300) || 'CLAUDE_LOGIN_METHOD_INVALID' })
     }
     return
   }
@@ -2277,7 +2278,7 @@ async function dispatchBridgeRoute(req, res, url) {
       }
       sendJson(res, 200, { ...claudeEngine.apiKeyEnv(), engine: publicEngines().find(row => row.id === 'claude') ?? null })
     } catch (error) {
-      sendJson(res, error.httpStatus || 400, { code: error.code || 'INVALID_REQUEST', error: publicText(error.message, 300) })
+      sendJson(res, error?.httpStatus || 400, { code: error?.code || 'INVALID_REQUEST', error: publicText(extractErrorText(error), 300) || 'INVALID_REQUEST' })
     }
     return
   }
@@ -2295,7 +2296,7 @@ async function dispatchBridgeRoute(req, res, url) {
       updateAuthState({ statusText: 'Login cancelled' })
       sendJson(res, 200, result)
     } catch (error) {
-      sendJson(res, 500, { error: publicText(error instanceof Error ? error.message : String(error), 2000) })
+      sendJson(res, 500, { error: publicText(extractErrorText(error), 2000) || 'Codex request failed' })
     }
     return
   }
@@ -2308,7 +2309,7 @@ async function dispatchBridgeRoute(req, res, url) {
       await refreshAccountState()
       sendJson(res, 200, authSnapshot())
     } catch (error) {
-      sendJson(res, 500, { error: publicText(error instanceof Error ? error.message : String(error), 2000) })
+      sendJson(res, 500, { error: publicText(extractErrorText(error), 2000) || 'Codex request failed' })
     }
     return
   }

@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
 import { chatError, publicText } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { SmartReadEngine, estimateTokens, readAdmission, strictReadAdmission } from './egdesk-smart-read.mjs'
 import { hashContent } from './egdesk-context-store.mjs'
 import { relativeRootPath } from './egdesk-event-bus.mjs'
@@ -1336,9 +1337,11 @@ export class ContextRuntime {
         }
       } catch (error) {
         if (!current()) return
-        this.runtime.emit(run, 'context.read.failed', { code: error.code || 'CONTEXT_FAILED', message: publicText(error.message, 1500), callId: event.callId, deliveryStatus: responseSent ? 'sent-record-failed' : 'not-sent' }, event.callId)
+        const errorCode = error?.code || 'CONTEXT_FAILED'
+        const errorMessage = publicText(extractErrorText(error), 1500) || (typeof errorCode === 'string' && errorCode.trim() ? errorCode : 'CONTEXT_FAILED')
+        this.runtime.emit(run, 'context.read.failed', { code: errorCode, message: errorMessage, callId: event.callId, deliveryStatus: responseSent ? 'sent-record-failed' : 'not-sent' }, event.callId)
         // A failed/cancelled read never returns a made-up successful packet.
-        if (!responseSent) try { this.runtime.respond(event.rpcId, { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify({ error: { code: error.code || 'CONTEXT_FAILED', message: publicText(error.message, 1500) } }) }] }) } catch {}
+        if (!responseSent) try { this.runtime.respond(event.rpcId, { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify({ error: { code: errorCode, message: errorMessage } }) }] }) } catch {}
       } finally {
         releaseReservation()
         this.bindings.get(this.bindingKey(run))?.controllers.delete(controller)

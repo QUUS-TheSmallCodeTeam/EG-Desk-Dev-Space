@@ -12,6 +12,8 @@
  *   6. desk_resource_posture
  */
 
+import { extractErrorText } from './egdesk-error-text.mjs'
+
 export const DESK_MCP_PROTOCOL_VERSION = '2024-11-05'
 export const DESK_MCP_SERVER_INFO = Object.freeze({
   name: 'egdesk-desk',
@@ -240,7 +242,7 @@ export function createDeskMcpServer({
       }
       return toolContent({ ok: false, error: `Unknown tool: ${name}` }, { isError: true })
     } catch (err) {
-      return toolContent({ ok: false, error: err?.message || 'Bridge connection failed' }, { isError: true })
+      return toolContent({ ok: false, error: extractErrorText(err) || 'Bridge connection failed' }, { isError: true })
     }
   }
 

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { lstatSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { retryFact, toolProgress, waitMonitor } from './egdesk-engine-wait-status.mjs'
 import { chatError, explicitFileLinks, MAX_TEXT, publicError, publicNetworkContext, publicText, validateChatCwd, verifyLocalFile } from './codex-chat-values.mjs'
+import { extractErrorText } from './egdesk-error-text.mjs'
 import { READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA, requestedExecutionPolicy, loadQaThreadOverrides, verifyQaNativeThread, verifyQaMcpIsolation, QA_TURN_OVERRIDES } from './codex-chat-execution-policy.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import { specManifestEntries, verifiedManifestOwners } from './codex-native-tool-manifest.mjs'
@@ -4616,7 +4617,7 @@ export class CodexChatRuntime {
           return {
             ...row, status: 'failed',
             code: typeof accepted?.code === 'string' ? accepted.code : typeof accepted?.error?.code === 'string' ? accepted.error.code : 'BOARD_SEND_FAILED',
-            error: boardUncertain(accepted) ? BOARD_UNCERTAIN_MESSAGE : publicText(accepted?.error?.message || 'The message was not accepted; check its saved status before retrying', 500),
+            error: boardUncertain(accepted) ? BOARD_UNCERTAIN_MESSAGE : publicText(extractErrorText(accepted?.error), 500) || 'The message was not accepted; check its saved status before retrying',
             conversationId: null, runId: null, ...boardFailureStatus(accepted),
             ...(accepted?.duplicate ? { duplicate: true } : {}),
           }
@@ -4624,7 +4625,7 @@ export class CodexChatRuntime {
         if (releaseSlot) slots--
         return { ...row, status: 'started', conversationId: accepted.conversationId || null, runId: accepted.runId || null, ...(accepted.duplicate ? { duplicate: true } : {}) }
       } catch (error) {
-        return { ...row, status: 'failed', code: typeof error.code === 'string' ? publicText(error.code, 80) : 'BOARD_SEND_FAILED', error: boardUncertain(error) ? BOARD_UNCERTAIN_MESSAGE : publicText(error.message, 500), ...boardFailureStatus(error) }
+        return { ...row, status: 'failed', code: typeof error?.code === 'string' ? publicText(error.code, 80) : 'BOARD_SEND_FAILED', error: boardUncertain(error) ? BOARD_UNCERTAIN_MESSAGE : publicText(extractErrorText(error), 500) || 'The message was not accepted; check its saved status before retrying', ...boardFailureStatus(error) }
       } finally { releaseSlot?.() }
     }
     // L111 (EGDESK_CLAUDE_BOARD_PEERS, default off): members answer in the order they were mentioned. A later member starts when the
@@ -11355,7 +11356,7 @@ export class CodexChatRuntime {
       type: 'assistant-error',
       conversationId: run.conversationId,
       messageId: run.answerId,
-      error: run.error?.message || (this.runEngine(run) === 'antigravity' ? ANTIGRAVITY_USER_MESSAGES.interrupted : 'Codex response was interrupted.'),
+      error: extractErrorText(run.error) || (this.runEngine(run) === 'antigravity' ? ANTIGRAVITY_USER_MESSAGES.interrupted : 'Codex response was interrupted.'),
     })
   }
 
