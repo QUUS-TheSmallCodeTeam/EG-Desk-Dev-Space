@@ -353,16 +353,30 @@ export function createDeskCardScrollRailController({
     };
   };
 
+  // 임시 이름 (Lane M6 / PERFRAIL): 명시적 CSS px 값만 인라인 박스 추정에 쓰고 %, vh, auto 등은 실제 DOM 측정으로 맡긴다.
+  const EXPLICIT_PX_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)px$/i;
+  const parseExplicitPx = (value) => {
+    if (typeof value !== 'string') return NaN;
+    const trimmed = value.trim();
+    return EXPLICIT_PX_RE.test(trimmed) ? parseFloat(trimmed) : NaN;
+  };
+
   const readExplicitCardWorldBox = (card) => {
     if (!card) return null;
-    const left = parseFloat(card.style?.left);
-    const top = parseFloat(card.style?.top);
-    const width = parseFloat(card.style?.width);
-    const rawHeight = parseFloat(card.style?.height);
-    const maxH = parseFloat(card.style?.maxHeight);
-    const height = Number.isFinite(rawHeight) && Number.isFinite(maxH) && maxH > 0
-      ? Math.min(rawHeight, maxH)
-      : rawHeight;
+    const left = parseExplicitPx(card.style?.left);
+    const top = parseExplicitPx(card.style?.top);
+    const rawWidth = parseExplicitPx(card.style?.width);
+    const rawHeight = parseExplicitPx(card.style?.height);
+    const maxW = parseExplicitPx(card.style?.maxWidth);
+    const minW = parseExplicitPx(card.style?.minWidth);
+    const maxH = parseExplicitPx(card.style?.maxHeight);
+    const minH = parseExplicitPx(card.style?.minHeight);
+    let width = rawWidth;
+    if (Number.isFinite(width) && Number.isFinite(maxW) && maxW > 0) width = Math.min(width, maxW);
+    if (Number.isFinite(width) && Number.isFinite(minW) && minW > 0) width = Math.max(width, minW);
+    let height = rawHeight;
+    if (Number.isFinite(height) && Number.isFinite(maxH) && maxH > 0) height = Math.min(height, maxH);
+    if (Number.isFinite(height) && Number.isFinite(minH) && minH > 0) height = Math.max(height, minH);
     if (!Number.isFinite(left) || !Number.isFinite(top) || !(width > 4) || !(height > 4)) return null;
     const zIndex = Math.max(40050, (parseInt(card.style?.zIndex, 10) || 40000) + 2);
     return { left, top, width, height, zIndex };
@@ -459,18 +473,40 @@ export function createDeskCardScrollRailController({
   const saveScreenAnchor = (card, screenGeom, allowDomSizeFallback = false) => {
     if (!cameraDeferEnabled || !card || !card.id) return;
     const boxSig = readCardBoxSig(card);
-    let box = readExplicitCardWorldBox(card);
-    if (!box && allowDomSizeFallback) {
-      const left = parseFloat(card.style?.left);
-      const top = parseFloat(card.style?.top);
-      const width = card.offsetWidth || parseFloat(card.style?.width) || 0;
-      const height = card.offsetHeight || parseFloat(card.style?.height) || 0;
+    // 임시 이름 (Lane M6 / PERFRAIL): 쓰기 단계(allowDomSizeFallback=false)에서는 이미 DOM 실측으로 저장한 같은 카드 앵커를 인라인 추정으로 덮지 않는다.
+    if (
+      !allowDomSizeFallback
+      && cachedScreenAnchor
+      && cachedScreenAnchor.card === card
+      && cachedScreenAnchor.cardId === card.id
+      && cachedScreenAnchor.boxSig === boxSig
+    ) {
+      return;
+    }
+    let box = null;
+    if (allowDomSizeFallback) {
+      const explicitBox = readExplicitCardWorldBox(card);
+      const left = Number.isFinite(explicitBox?.left) ? explicitBox.left : parseFloat(card.style?.left);
+      const top = Number.isFinite(explicitBox?.top) ? explicitBox.top : parseFloat(card.style?.top);
+      // CSS min-height·max-height·border(content-box)·auto 크기를 그대로 반영하도록 실제 레이아웃 경계(offsetWidth/Height)를 우선한다.
+      const width = Number(card.offsetWidth) || explicitBox?.width || parseFloat(card.style?.width) || 0;
+      const height = Number(card.offsetHeight) || explicitBox?.height || parseFloat(card.style?.height) || 0;
       if (Number.isFinite(left) && Number.isFinite(top) && width > 4 && height > 4) {
         const zIndex = Math.max(40050, (parseInt(card.style?.zIndex, 10) || 40000) + 2);
         box = { left, top, width, height, zIndex };
       }
+    } else {
+      box = readExplicitCardWorldBox(card);
     }
     if (!box) return;
+    const winH = window?.innerHeight || 0;
+    let vpH = winH;
+    if (allowDomSizeFallback) {
+      const vpClientH = Number(layer?.parentElement?.clientHeight) || 0;
+      if (vpClientH > 0) vpH = vpClientH;
+    } else if (cachedScreenAnchor?.vpH > 0 && cachedScreenAnchor.winH === winH) {
+      vpH = cachedScreenAnchor.vpH;
+    }
     let originOffsetX = 0;
     let originOffsetY = 0;
     if (screenGeom && Number.isFinite(Number(screenGeom.left))) {
@@ -478,7 +514,6 @@ export function createDeskCardScrollRailController({
       const predictedLeft = Math.ceil(cam.pan.x + (box.left + box.width) * cam.zoom + RAIL_OFFSET_X - 1e-6);
       const dx = Number(screenGeom.left) - predictedLeft;
       if (Number.isFinite(dx) && Math.abs(dx) >= 1.5) originOffsetX = dx;
-      const vpH = window?.innerHeight || 0;
       const rawTop = cam.pan.y + box.top * cam.zoom;
       const rawH = box.height * cam.zoom;
       const safeBottom = vpH > 0 ? Math.max(RAIL_SCREEN_TOPBAR_SAFE_Y_PX + RAIL_SCREEN_MIN_HEIGHT_PX, vpH - RAIL_SCREEN_BOTTOM_SAFE_MARGIN_PX) : Infinity;
@@ -498,6 +533,8 @@ export function createDeskCardScrollRailController({
       zIndex: screenGeom?.zIndex ?? box.zIndex,
       originOffsetX,
       originOffsetY,
+      vpH,
+      winH,
       boxSig,
     };
   };
@@ -506,10 +543,14 @@ export function createDeskCardScrollRailController({
     if (!cameraDeferEnabled || !cachedScreenAnchor || !card || !card.id) return null;
     if (cachedScreenAnchor.card !== card || cachedScreenAnchor.cardId !== card.id) return null;
     if (cachedScreenAnchor.boxSig !== readCardBoxSig(card)) return null;
+    const winH = window?.innerHeight || 0;
+    const vpH = cachedScreenAnchor.vpH > 0 && cachedScreenAnchor.winH === winH
+      ? cachedScreenAnchor.vpH
+      : winH;
     return projectRailScreenGeometryFromWorld(
       cachedScreenAnchor,
       readRailCamera(),
-      { width: window?.innerWidth || 0, height: window?.innerHeight || 0 },
+      { width: window?.innerWidth || 0, height: vpH },
     );
   };
 
@@ -812,10 +853,11 @@ export function createDeskCardScrollRailController({
     }
   }
 
-  function applyPosition(card, precomputedScreenGeom = undefined, { fromApply = false } = {}) {
+  function applyPosition(card, precomputedScreenGeom = undefined, { fromApply = false, allowDomMeasure = false } = {}) {
     const chromeHost = ensureRailHost();
     const movingNow = cameraDeferEnabled ? isCameraCurrentlyMoving() : false;
-    const deferReadNow = cameraDeferEnabled && ((movingNow || cameraSettlePending) && !immediateRemeasureNeeded || fromApply);
+    const deferReadNow = cameraDeferEnabled
+      && (fromApply || (!allowDomMeasure && (movingNow || cameraSettlePending) && !immediateRemeasureNeeded));
     if (chromeHost && typeof computeChromeGeometry === 'function') {
       const hasPrecomputedSlot = precomputedScreenGeom !== undefined;
       let screenGeom = null;
@@ -850,6 +892,10 @@ export function createDeskCardScrollRailController({
         if (!screenGeom) {
           // 임시 이름 (Lane PERFXLATE): syncNow·관찰자 경로는 직전 Phase 1(syncGeometry) 계산 좌표를 우선 재사용해 반복 getBoundingClientRect 를 피한다.
           screenGeom = reusePrecomputedGeom(card);
+          // 임시 이름 (Lane M6 / PERFRAIL): 정착 syncNow 가 cachedScreenAnchor 를 비운 직후 재사용에 적중해도 실제 DOM 기준 앵커를 다시 채운다.
+          if (screenGeom && cameraDeferEnabled && !deferReadNow) {
+            saveScreenAnchor(card, screenGeom, true);
+          }
         }
         if (!screenGeom) {
           screenGeom = computeChromeGeometry(card);
@@ -965,14 +1011,14 @@ export function createDeskCardScrollRailController({
     btnDown.disabled = computed.ratio >= 0.999;
   }
 
-  function applyMetricsToDom(metrics, { skipTrackDomRead = false } = {}) {
+  function applyMetricsToDom(metrics, { skipTrackDomRead = false, allowDomMeasure = false } = {}) {
     lastMetrics = metrics || { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
     if (!boundCard || !lastMetrics.scrollable) {
       rail.dataset.visible = '0';
       syncRailHidden();
       return;
     }
-    if (!applyPosition(boundCard)) return;
+    if (!applyPosition(boundCard, undefined, { allowDomMeasure })) return;
     rail.dataset.cardId = boundCard.id || '';
     rail.dataset.visible = '1';
     syncRailHidden();
@@ -1064,6 +1110,7 @@ export function createDeskCardScrollRailController({
       }
       return;
     }
+    const allowDomMeasure = cameraDeferEnabled && (!movingNow || immediateRemeasureNeeded || cardChanged);
     immediateRemeasureNeeded = false;
     if (cameraDeferEnabled && !movingNow) {
       clearCameraSettleTimer();
@@ -1084,7 +1131,7 @@ export function createDeskCardScrollRailController({
       if (seq !== syncSeq || boundCard !== card || !cardEligibleForRail(card)) return;
       cachedMetricsCard = card;
       cachedMetricsValid = true;
-      applyMetricsToDom(metrics, { skipTrackDomRead: cameraDeferEnabled && movingNow });
+      applyMetricsToDom(metrics, { skipTrackDomRead: cameraDeferEnabled && movingNow, allowDomMeasure });
       return;
     }
     stopBrowserPoll();
@@ -1114,7 +1161,7 @@ export function createDeskCardScrollRailController({
       clientHeight: ch,
       maxScroll,
       scrollable: maxScroll > SCROLL_OVERFLOW_EPSILON,
-    }, { skipTrackDomRead: cameraDeferEnabled && movingNow });
+    }, { skipTrackDomRead: cameraDeferEnabled && movingNow, allowDomMeasure });
   }
 
   function scheduleSync() {

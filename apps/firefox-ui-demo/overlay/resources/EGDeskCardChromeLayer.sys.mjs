@@ -1158,6 +1158,89 @@ export function parseLayerCameraTransform(transformStr) {
   return { panX: rawPanX === 0 ? 0 : rawPanX, panY: rawPanY === 0 ? 0 : rawPanY, zoom };
 }
 
+// 임시 이름 (Lane M6 / PERFCHROME): 끌기 중 사각형 재사용을 안전하게 제한하기 위한 명시적 px 크기 판별 및 기하 CSS 전환·애니메이션 판별.
+const EXPLICIT_CARD_PX_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)px$/i;
+const GEOMETRIC_TRANSITION_PROPS = new Set([
+  'all',
+  'left', 'top', 'right', 'bottom', 'inset', 'inset-inline', 'inset-block',
+  'inset-inline-start', 'inset-inline-end', 'inset-block-start', 'inset-block-end',
+  'width', 'height', 'inline-size', 'block-size',
+  'min-width', 'min-height', 'max-width', 'max-height',
+  'min-inline-size', 'min-block-size', 'max-inline-size', 'max-block-size',
+  'transform', 'translate', 'scale', 'rotate',
+  'margin', 'margin-left', 'margin-top', 'margin-right', 'margin-bottom',
+  'padding', 'padding-left', 'padding-top', 'padding-right', 'padding-bottom',
+  'border-width', 'border-left-width', 'border-top-width', 'border-right-width', 'border-bottom-width',
+  'flex-basis', 'font-size',
+]);
+const NON_GEOMETRIC_ANIMATION_NAMES = new Set([
+  'egd-card-hum',
+  'egdv-card-hum',
+  'egd-onsite-done-glow',
+  'egd-calm-unlock-glow',
+  'egd-landmark-settle',
+  'egdv-fxstrong-ring',
+  'egdv-memfx-gain',
+  'egdv-memfx-fade',
+  'egdv-stateshape-change',
+  'egdv-stateshape-working',
+  'egdv-talkfx-pulse',
+  'egdv-talkfx-in',
+]);
+const GEOMETRIC_KEYFRAME_KEYS = new Set([
+  'left', 'top', 'right', 'bottom', 'inset', 'insetInline', 'insetBlock',
+  'insetInlineStart', 'insetInlineEnd', 'insetBlockStart', 'insetBlockEnd',
+  'width', 'height', 'inlineSize', 'blockSize',
+  'minWidth', 'minHeight', 'maxWidth', 'maxHeight',
+  'minInlineSize', 'minBlockSize', 'maxInlineSize', 'maxBlockSize',
+  'transform', 'translate', 'scale', 'rotate',
+  'margin', 'marginLeft', 'marginTop', 'marginRight', 'marginBottom',
+  'padding', 'paddingLeft', 'paddingTop', 'paddingRight', 'paddingBottom',
+  'borderWidth', 'borderLeftWidth', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
+  'flexBasis', 'fontSize',
+]);
+
+function hasExplicitCardPxSize(card) {
+  const w = typeof card?.style?.width === 'string' ? card.style.width.trim() : '';
+  const h = typeof card?.style?.height === 'string' ? card.style.height.trim() : '';
+  return EXPLICIT_CARD_PX_RE.test(w) && EXPLICIT_CARD_PX_RE.test(h);
+}
+
+function keyframesTouchGeometry(anim) {
+  if (typeof anim?.effect?.getKeyframes !== 'function') return true;
+  let kfs;
+  try { kfs = anim.effect.getKeyframes(); } catch { return true; }
+  if (!Array.isArray(kfs) || kfs.length === 0) return true;
+  for (const kf of kfs) {
+    if (!kf || typeof kf !== 'object') continue;
+    for (const prop of Object.keys(kf)) {
+      if (GEOMETRIC_KEYFRAME_KEYS.has(prop) || GEOMETRIC_TRANSITION_PROPS.has(prop)) return true;
+    }
+  }
+  return false;
+}
+
+function hasRunningGeometricWebAnimation(card) {
+  if (!card || typeof card.getAnimations !== 'function') return false;
+  let anims;
+  try { anims = card.getAnimations(); } catch { return false; }
+  if (!Array.isArray(anims) || anims.length === 0) return false;
+  for (const anim of anims) {
+    if (!anim || anim.playState !== 'running') continue;
+    if (typeof anim.transitionProperty === 'string') {
+      if (GEOMETRIC_TRANSITION_PROPS.has(anim.transitionProperty.toLowerCase())) return true;
+      continue;
+    }
+    if (typeof anim.animationName === 'string') {
+      if (NON_GEOMETRIC_ANIMATION_NAMES.has(anim.animationName)) continue;
+      if (keyframesTouchGeometry(anim)) return true;
+      continue;
+    }
+    if (keyframesTouchGeometry(anim)) return true;
+  }
+  return false;
+}
+
 function cardGeometrySignature(card) {
   const s = card?.style || {};
   const sem = readCardSemanticLevel(card);
@@ -1837,6 +1920,10 @@ export function createCardChromeLayerController({
   // cardId -> entry. 임시 이름 (Lane N4FIX + P7CHROME-A + WIDGETC + P7CHROME-B): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소, 이름 상자, 2차 바, 최소화 타일을 되돌리는 표.
   const entries = new CardChromeEntryMap((entry) => {
     removeDimEntry(entry);
+    if (partialSyncEnabled) {
+      if (entry?.subbarRelocation?.node) selfMovedNodes.delete(entry.subbarRelocation.node);
+      if (entry?.minimizedRelocation?.node) selfMovedNodes.delete(entry.minimizedRelocation.node);
+    }
     restoreSubbarRelocation(entry, entry?.card);
     restoreMinimizedTileRelocation(entry, entry?.card);
     if (entry?.card) {
@@ -1946,6 +2033,72 @@ export function createCardChromeLayerController({
   let activeResize = null;
   // 임시 이름: 크롬 레이어 단추가 원본 카드 동작을 호출하는 순간에만 내부 전달을 허용한다.
   let internalActionDispatch = false;
+  // 임시 이름 (Lane M6 / PERFCHROME): layer 위임 리스너로 카드 자체의 기하 CSS transition·animation 진행 상태를 추적해 낡은 사각형 재사용을 막는다.
+  let cardActiveTransitions = new WeakMap();
+  let cardActiveAnimations = new WeakMap();
+  let partialSyncMotionListenersActive = false;
+  const isCardMotionTracked = (card) => Boolean(
+    card && ((cardActiveTransitions.get(card)?.size || 0) > 0 || (cardActiveAnimations.get(card)?.size || 0) > 0),
+  );
+  const handleCardMotionEvent = (ev, kind, active) => {
+    if (!partialSyncEnabled || !enabled || destroyed) return;
+    const card = ev?.target;
+    if (!card || (card.parentNode !== layer && card.parentElement !== layer)) return;
+    const key = kind === 'transition'
+      ? String(ev.propertyName || '').toLowerCase()
+      : String(ev.animationName || '');
+    if (kind === 'transition') {
+      if (!GEOMETRIC_TRANSITION_PROPS.has(key)) return;
+    } else if (NON_GEOMETRIC_ANIMATION_NAMES.has(key)) {
+      return;
+    }
+    const store = kind === 'transition' ? cardActiveTransitions : cardActiveAnimations;
+    let keys = store.get(card);
+    if (active) {
+      if (!keys) { keys = new Set(); store.set(card, keys); }
+      keys.add(key);
+      if (dragRectSession) dragRectSession.rects.delete(card);
+      worldRectCache.delete(card);
+      return;
+    }
+    if (keys) {
+      keys.delete(key);
+      if (keys.size === 0) store.delete(card);
+    }
+    if (dragRectSession) dragRectSession.rects.delete(card);
+    worldRectCache.delete(card);
+    if (card.id) {
+      lightDirtyIds.add(card.id);
+      markCardOccDirty(card);
+      scheduleCameraSync();
+    }
+  };
+  const onLayerTransitionRun = (ev) => { handleCardMotionEvent(ev, 'transition', true); };
+  const onLayerTransitionDone = (ev) => { handleCardMotionEvent(ev, 'transition', false); };
+  const onLayerAnimationStart = (ev) => { handleCardMotionEvent(ev, 'animation', true); };
+  const onLayerAnimationDone = (ev) => { handleCardMotionEvent(ev, 'animation', false); };
+  const syncPartialSyncMotionListeners = () => {
+    const want = Boolean(enabled && partialSyncEnabled && !destroyed);
+    if (want === partialSyncMotionListenersActive) return;
+    partialSyncMotionListenersActive = want;
+    if (want) {
+      layer.addEventListener?.('transitionrun', onLayerTransitionRun);
+      layer.addEventListener?.('transitionend', onLayerTransitionDone);
+      layer.addEventListener?.('transitioncancel', onLayerTransitionDone);
+      layer.addEventListener?.('animationstart', onLayerAnimationStart);
+      layer.addEventListener?.('animationend', onLayerAnimationDone);
+      layer.addEventListener?.('animationcancel', onLayerAnimationDone);
+    } else {
+      layer.removeEventListener?.('transitionrun', onLayerTransitionRun);
+      layer.removeEventListener?.('transitionend', onLayerTransitionDone);
+      layer.removeEventListener?.('transitioncancel', onLayerTransitionDone);
+      layer.removeEventListener?.('animationstart', onLayerAnimationStart);
+      layer.removeEventListener?.('animationend', onLayerAnimationDone);
+      layer.removeEventListener?.('animationcancel', onLayerAnimationDone);
+      cardActiveTransitions = new WeakMap();
+      cardActiveAnimations = new WeakMap();
+    }
+  };
 
   const readCamera = () => {
     if (typeof getCamera === 'function') {
@@ -2573,6 +2726,7 @@ export function createCardChromeLayerController({
     try {
       if (!cardChromeSubbarOn || !subbarState?.active || !legacyTitleRowHidden(card)) {
         if (entry.subbarRelocation || entry.subbarSlot) {
+          if (partialSyncEnabled && entry.subbarRelocation?.node) selfMovedNodes.delete(entry.subbarRelocation.node);
           const restored = restoreSubbarRelocation(entry, card);
           clearSubbarEntryAttrs(entry);
           if (restored) {
@@ -2590,6 +2744,7 @@ export function createCardChromeLayerController({
         const freshChatNode = entry.kind === 'chat' ? findCardSubbarElement(card, 'chat') : null;
         const replacedByFresh = Boolean(freshChatNode && freshChatNode !== rec.node);
         if (detachedFromSlot || parentDetached || replacedByFresh) {
+          if (partialSyncEnabled && rec.node) selfMovedNodes.delete(rec.node);
           if (rec.node && rec.node.parentNode === entry.subbarSlot) {
             try { rec.node.remove?.(); } catch {}
           }
@@ -2632,6 +2787,13 @@ export function createCardChromeLayerController({
           next: toolbarNode.nextSibling || null,
           prev: toolbarNode.previousSibling || null,
         };
+        // 임시 이름 (Lane M6 / PERFCHROME+P7CHROME): 2차 바가 관찰 중인 머리줄·채팅 본문에서 빠지며 생기는 자기 이동 기록을 1회 무시하도록 표시한다.
+        if (partialSyncEnabled) {
+          const obs = cardObservers.get(card.id);
+          if (obs && obs.withHeader === true && (entry.kind !== 'chat' || obs.subbarOn === true)) {
+            selfMovedNodes.add(toolbarNode);
+          }
+        }
         entry.subbarSlot.appendChild(toolbarNode);
         card._egdChromeSubbarNode = toolbarNode;
         try { card?._deskWindowShell?.notifyResize?.(); } catch {}
@@ -2682,12 +2844,14 @@ export function createCardChromeLayerController({
     try {
       if (!cardChromeSubbarOn || !minimizedTileState?.active || !legacyTitleRowHidden(card)) {
         if (entry.minimizedRelocation || entry.minimizedSlot || entry.cache.minimizedMode !== undefined) {
+          if (partialSyncEnabled && entry.minimizedRelocation?.node) selfMovedNodes.delete(entry.minimizedRelocation.node);
           restoreMinimizedTileRelocation(entry, card);
           clearMinimizedTileEntryAttrs(entry, card);
         }
         return;
       }
       if (entry.minimizedRelocation && entry.minimizedSlot && entry.minimizedRelocation.node?.parentNode !== entry.minimizedSlot) {
+        if (partialSyncEnabled && entry.minimizedRelocation?.node) selfMovedNodes.delete(entry.minimizedRelocation.node);
         if (card?._egdChromeMinimizedTileNode === entry.minimizedRelocation.node) {
           try { delete card._egdChromeMinimizedTileNode; } catch {}
         }
@@ -2726,6 +2890,10 @@ export function createCardChromeLayerController({
           next: tileNode.nextSibling || null,
           prev: tileNode.previousSibling || null,
         };
+        // 임시 이름 (Lane M6 / PERFCHROME+P7CHROME): 최소화 타일이 관찰 중인 카드 직계에서 빠지며 생기는 자기 이동 기록을 1회 무시하도록 표시한다.
+        if (partialSyncEnabled && cardObservers.get(card.id)?.subbarOn === true) {
+          selfMovedNodes.add(tileNode);
+        }
         entry.minimizedSlot.appendChild(tileNode);
         card._egdChromeMinimizedTileNode = tileNode;
       }
@@ -3309,12 +3477,19 @@ export function createCardChromeLayerController({
     const tryDragReuseRect = (card) => {
       if (!dragSession || forceFull || !card || card === dragMovingCard) return null;
       if (card.id && (dirtyMetadataIds.has(card.id) || lightDirtyIds.has(card.id))) return null;
+      // 임시 이름 (Lane M6 / PERFCHROME): 기하 CSS 전환·애니메이션 중이거나 내용에 따라 크기가 변하는(auto) 카드는 낡은 사각형을 재사용하지 않는다.
+      if (!hasExplicitCardPxSize(card) || isCardMotionTracked(card)) return null;
       const rec = dragSession.rects.get(card);
       if (!rec || rec.camKey !== dragCamKey || rec.vpKey !== dragVpKey || rec.sig !== cardGeometrySignature(card)) return null;
       return { left: rec.left, top: rec.top, width: rec.width, height: rec.height, right: rec.left + rec.width, bottom: rec.top + rec.height };
     };
     const noteDragRect = (card, screenRect) => {
       if (!dragSession || !card || !screenRect) return;
+      // 임시 이름 (Lane M6 / PERFCHROME): 이미 getBoundingClientRect 직후(레이아웃 최신)이므로 진행 중인 기하 애니메이션·auto 크기 카드는 캐시하지 않는다.
+      if (!hasExplicitCardPxSize(card) || isCardMotionTracked(card) || hasRunningGeometricWebAnimation(card)) {
+        dragSession.rects.delete(card);
+        return;
+      }
       dragSession.rects.set(card, {
         left: screenRect.left,
         top: screenRect.top,
@@ -3358,6 +3533,7 @@ export function createCardChromeLayerController({
       if (!useFastCamera) return null;
       if (occlusionCacheEnabled && card?.id && dirtyMetadataIds.has(card.id)) return null;
       if (lightDirtyIds.size > 0 && card?.id && lightDirtyIds.has(card.id)) return null; // 임시 이름 (Lane PERFCHROME): class·시맨틱 단계가 바뀐 카드는 실측
+      if (partialSyncEnabled && isCardMotionTracked(card)) return null; // 임시 이름 (Lane M6 / PERFCHROME): 기하 전환·애니메이션 중에는 낡은 월드 사각형 투영을 건너뛴다
       const cached = worldRectCache.get(card);
       if (!cached) return null;
       if (cached.zoom0 < 0.25 && camera.zoom > cached.zoom0 * 2) return null;
@@ -4665,6 +4841,7 @@ export function createCardChromeLayerController({
       disconnectLayerObserver();
       disconnectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
       disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
+      syncPartialSyncMotionListeners(); // 임시 이름 (Lane M6 / PERFCHROME)
       if (rafId && typeof win?.cancelAnimationFrame === 'function') {
         win.cancelAnimationFrame(rafId);
         rafId = 0;
@@ -4679,6 +4856,7 @@ export function createCardChromeLayerController({
       connectLayerObserver();
       connectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
       if (interactiveTrackingNeeded()) connectHybridListeners(); // 임시 이름 (Lane N3OPT-D + P7CHROME-A)
+      syncPartialSyncMotionListeners(); // 임시 이름 (Lane M6 / PERFCHROME)
       scheduleSync();
     }
     try { onActiveChange?.(enabled); } catch {}
@@ -4823,6 +5001,10 @@ export function createCardChromeLayerController({
     if (!cardChromeSubbarOn) {
       for (const entry of entries.values()) {
         const liveCard = doc.getElementById?.(entry.cardId) || entry.card;
+        if (partialSyncEnabled) {
+          if (entry?.subbarRelocation?.node) selfMovedNodes.delete(entry.subbarRelocation.node);
+          if (entry?.minimizedRelocation?.node) selfMovedNodes.delete(entry.minimizedRelocation.node);
+        }
         const restored = restoreSubbarRelocation(entry, liveCard);
         clearSubbarEntryAttrs(entry);
         restoreMinimizedTileRelocation(entry, liveCard);
@@ -4851,6 +5033,7 @@ export function createCardChromeLayerController({
     lightDirtyIds.clear();
     dragRectSession = null;
     selfMovedNodes = new WeakSet();
+    syncPartialSyncMotionListeners(); // 임시 이름 (Lane M6 / PERFCHROME)
     applyRootAttr(enabled);
     if (enabled && !destroyed) scheduleSync();
     return partialSyncEnabled;
@@ -4880,6 +5063,7 @@ export function createCardChromeLayerController({
     }
     disconnectLayerObserver();
     disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
+    syncPartialSyncMotionListeners(); // 임시 이름 (Lane M6 / PERFCHROME)
     try { lookObserver?.disconnect(); } catch {}
     clearAllEntries();
     syncHostFocusTabListeners(); // 임시 이름 (Lane FOCUSTAB, R7-L1)
