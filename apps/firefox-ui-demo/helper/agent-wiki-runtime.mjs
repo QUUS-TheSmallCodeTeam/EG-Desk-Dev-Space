@@ -61,16 +61,25 @@ function cleanItemType(raw, fallback = 'page') {
  * Passwords, private keys, and API keys live exclusively in OS/hardware Vault
  * and must NEVER enter Agent Wiki memory (0 bytes stored).
  */
-export function containsTechnicalSecret(value) {
+export function containsTechnicalSecret(value, _seen = null, _depth = 0) {
+  if (_depth > 32) return false
   if (typeof value === 'string') {
-    return TECHNICAL_SECRET_PATTERNS.some(re => re.test(value))
+    const normalized = NON_ASCII_RE.test(value) ? fastNfc(value) : value
+    return TECHNICAL_SECRET_PATTERNS.some(re => re.test(normalized))
   }
-  if (Array.isArray(value)) return value.some(containsTechnicalSecret)
-  if (isPlainObject(value)) {
-    for (const [k, v] of Object.entries(value)) {
-      if (containsTechnicalSecret(k)) return true
-      if (containsTechnicalSecret(v)) return true
-      if (typeof v === 'string' && v.trim() && containsTechnicalSecret(`${k}=${v}`)) return true
+  if (value !== null && typeof value === 'object') {
+    const seen = _seen ?? new WeakSet()
+    if (seen.has(value)) return false
+    seen.add(value)
+    if (Array.isArray(value)) {
+      return value.some(item => containsTechnicalSecret(item, seen, _depth + 1))
+    }
+    if (isPlainObject(value)) {
+      for (const [k, v] of Object.entries(value)) {
+        if (containsTechnicalSecret(k, seen, _depth + 1)) return true
+        if (containsTechnicalSecret(v, seen, _depth + 1)) return true
+        if (typeof v === 'string' && v.trim() && containsTechnicalSecret(`${k}=${v}`, seen, _depth + 1)) return true
+      }
     }
   }
   return false
@@ -3516,9 +3525,14 @@ export function createAgentWikiRuntime({
   const epochPath = path.join(rootDir, 'state-epoch.json')
   const stores = new Map()
   const savedEpoch = readJsonFileSafe(epochPath, null)
+  const safeNowMs = () => {
+    const ms = typeof now === 'function' ? now() : Date.now()
+    return typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? ms : Date.now()
+  }
+  const safeNowIso = () => new Date(safeNowMs()).toISOString()
   let stateEpoch = Number.isSafeInteger(savedEpoch?.stateEpoch) && savedEpoch.stateEpoch >= 1 ? savedEpoch.stateEpoch : 1
   let lastEpochReason = typeof savedEpoch?.lastReason === 'string' ? savedEpoch.lastReason : 'init'
-  let lastEpochAt = typeof savedEpoch?.updatedAt === 'string' ? savedEpoch.updatedAt : new Date(now()).toISOString()
+  let lastEpochAt = typeof savedEpoch?.updatedAt === 'string' ? savedEpoch.updatedAt : safeNowIso()
   let entryEpochs = readEntryEpochs(savedEpoch)
   const unsubscribers = []
   let closed = false
@@ -3567,7 +3581,7 @@ export function createAgentWikiRuntime({
       : nextMonotonicStateEpoch()
     stateEpoch = candidate
     lastEpochReason = String(reason || 'mutation').slice(0, 80)
-    lastEpochAt = new Date(now()).toISOString()
+    lastEpochAt = safeNowIso()
     if (recordEntryId) {
       const k = agentId ? entryEpochKey(agentId, recordEntryId) : String(recordEntryId)
       entryEpochs.delete(k)
@@ -3726,7 +3740,7 @@ export function createAgentWikiRuntime({
       agentId,
       ownership: 'personal',
       autoShare: false,
-      now,
+      now: safeNowMs,
     })
     stores.set(agentId, store)
     return store
@@ -3779,7 +3793,7 @@ export function createAgentWikiRuntime({
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
     const policy = loadAclPolicy()
-    const ts = new Date(now()).toISOString()
+    const ts = safeNowIso()
     policy.epoch += 1
     const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
     policy.revokedSources = policy.revokedSources.filter(
@@ -3818,7 +3832,7 @@ export function createAgentWikiRuntime({
     policy.revokedSources = policy.revokedSources.filter(
       r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
     )
-    const ts = new Date(now()).toISOString()
+    const ts = safeNowIso()
     policy.epoch += 1
     policy.auditLog.push({
       action: 'grant',
@@ -3868,7 +3882,7 @@ export function createAgentWikiRuntime({
       includeArchived: Boolean(includeArchived),
       limit: null,
     })
-    const needle = String(query || '').trim().toLowerCase()
+    const needle = fastNfc(String(query || '').trim()).toLowerCase()
     const kindFilter = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : ''
     const items = []
     let quarantinedCount = 0
@@ -3884,14 +3898,14 @@ export function createAgentWikiRuntime({
         continue
       }
       if (needle) {
-        const hay = [
+        const hay = fastNfc([
           item.title,
           item.summary,
           item.kind,
           item.id,
           srcRef,
           ...(Array.isArray(item.tags) ? item.tags : []),
-        ].filter(Boolean).join(' ').toLowerCase()
+        ].filter(Boolean).join(' ')).toLowerCase()
         if (!hay.includes(needle)) continue
       }
       totalActiveCount += 1
@@ -4085,13 +4099,13 @@ export function createAgentWikiRuntime({
     }
     const replacementId = (typeof newPageId === 'string' && newPageId.trim() && newPageId.trim() !== pageId)
       ? newPageId.trim()
-      : `${pageId.split(':r')[0]}:r${Date.now().toString(36).slice(-4)}${randomUUID().slice(0, 4)}`
+      : `${pageId.split(':r')[0].slice(0, 108)}:r${Date.now().toString(36).slice(-4)}${randomUUID().slice(0, 4)}`
     return withMetadataRollback(store, publish => store.transaction(() => {
       const candidateEpoch = stateEpoch + 1
       const res = store.correctPage(pageId, {
         id: replacementId,
         title: title !== undefined ? String(title) : prev.title,
-        summary: summary !== undefined ? String(summary) : prev.summary,
+        summary: summary === undefined ? prev.summary : (summary === null ? null : String(summary)),
         body: body !== undefined ? String(body) : prev.body,
         ...(sourceRef !== undefined ? { sourceRef } : {}),
         reason: String(reason || '사용자 정정').trim(),
@@ -4119,7 +4133,7 @@ export function createAgentWikiRuntime({
     const resolvedType = cleanItemType(itemType, 'page')
     // Validate legacy hints, but a forget request cannot choose the audit policy.
     cleanOwnership(ownership)
-    const requestedAt = new Date(now()).toISOString()
+    const requestedAt = safeNowIso()
     const store = getStore(resolvedAgent)
     const effectiveOwnership = getOwnership(store)
     let tombstone = null
@@ -4135,7 +4149,7 @@ export function createAgentWikiRuntime({
           agentId: resolvedAgent,
           itemType: resolvedType,
           requestedAt,
-          deletedAt: deleted.forgottenAt || new Date(now()).toISOString(),
+          deletedAt: deleted.forgottenAt || safeNowIso(),
         }
         tombstones.push(tombstone)
         if (tombstones.length > 2000) tombstones.splice(0, tombstones.length - 2000)
@@ -4190,7 +4204,7 @@ export function createAgentWikiRuntime({
       summary: String(busEvent.summary || title).slice(0, 240),
       body: JSON.stringify({ topic, source: busEvent.source || null, at: busEvent.at || null, payload }),
       sourceRef,
-      occurredAt: busEvent.at || new Date(now()).toISOString(),
+      occurredAt: busEvent.at || safeNowIso(),
       payload,
       provenance: { kind: 'workflow_event', by: 'workflow_bus', observedEpoch: candidateEpoch },
     })
@@ -4386,7 +4400,7 @@ export function createAgentWikiRuntime({
       quarantinedCount: idx.quarantinedCount,
       orgTombstoneCount: tombstones.length,
       health,
-      lintedAt: new Date(now()).toISOString(),
+      lintedAt: safeNowIso(),
     }
   }
 
@@ -4451,7 +4465,7 @@ export function createAgentWikiRuntime({
     }
     const byNormTitle = new Map()
     for (const item of idxOut.items || []) {
-      const key = String(item?.title || '').trim().toLowerCase().replace(/\s+/g, ' ')
+      const key = fastNfc(String(item?.title || '').trim()).toLowerCase().replace(/\s+/g, ' ')
       if (!key) continue
       const bucket = byNormTitle.get(key) || []
       bucket.push(item.id)
@@ -4497,7 +4511,7 @@ export function createAgentWikiRuntime({
       aclEpoch: policy.epoch,
       lastReason: lastEpochReason,
       updatedAt: lastEpochAt,
-      observedAt: new Date(now()).toISOString(),
+      observedAt: safeNowIso(),
       activeRecordCount: idx.totalActiveCount,
       quarantinedCount: idx.quarantinedCount,
     }
@@ -4615,7 +4629,10 @@ export function createAgentWikiHttpHandler({
       }
 
       if (req.method === 'POST' && route === '/v1/agent-wiki/lint') {
-        const body = await readBody(req, { maxBytes: 8192 }).catch(() => ({}))
+        const body = await readBody(req, { maxBytes: 8192 }).catch(err => {
+          if (err?.httpStatus === 413 || err?.code === 'BODY_TOO_LARGE') throw err
+          return {}
+        })
         const out = runtime.runSandboxLint({
           agentId: body?.agentId || url.searchParams.get('agentId') || undefined,
         })

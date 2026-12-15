@@ -28,7 +28,16 @@ import { OntologyStore } from './egdesk-ontology-store.mjs'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
+const MAX_EPOCH_MS = 8.64e15
 const DEFAULT_REPLAY_NOW_MS = Date.UTC(2026, 11, 10, 2, 0, 0)
+
+function isValidEpochMs(value) {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_EPOCH_MS
+}
+
+function toSafeIsoString(ms) {
+  return isValidEpochMs(ms) ? new Date(Math.round(ms)).toISOString() : null
+}
 
 export const ONTOLOGY_RESOURCE_SCHEMA = 'egdesk.ontology-resource-projection/1'
 export const AUTONOMY_POLICIES = Object.freeze(['off', 'suggest', 'auto-draft'])
@@ -221,7 +230,7 @@ function evaluateQuotas(quotas, nowMs) {
     if (usedRatio === null) continue
     const remainingRatio = clamp01(1 - usedRatio)
     const isPaidCredit = q.isPaidCredit === true
-    const hasReset = Number.isFinite(q.resetsAtMs)
+    const hasReset = isValidEpochMs(q.resetsAtMs)
     const perishable = q.perishable === true && !isPaidCredit
     const remainingMs = hasReset ? q.resetsAtMs - nowMs : null
 
@@ -272,7 +281,7 @@ function evaluateQuotas(quotas, nowMs) {
       elapsedRatio: elapsedRatio === null ? null : round4(elapsedRatio),
       perishable,
       isPaidCredit,
-      resetsAt: hasReset ? new Date(q.resetsAtMs).toISOString() : null,
+      resetsAt: hasReset ? toSafeIsoString(q.resetsAtMs) : null,
       expiryPressure: round4(qExpiry),
       depletionRisk: round4(qDepletion),
     })
@@ -414,7 +423,7 @@ function buildKoreanExplanation({
  * Zero side effects; never mutates input objects.
  */
 export function evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs } = {}) {
-  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const effectiveNowMs = isValidEpochMs(nowMs) ? nowMs : Date.now()
   const normTelemetry = normalizeTelemetry(telemetry)
   const normPolicy = normalizePolicy(policy)
   const normBacklog = normalizeBacklog(backlog)
@@ -501,7 +510,7 @@ export function evaluateResourceUtilization({ telemetry, quotas, backlog, policy
  * into Ontology-compatible node and fact records.
  */
 export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
-  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const effectiveNowMs = isValidEpochMs(nowMs) ? nowMs : Date.now()
   const observedAt = new Date(effectiveNowMs).toISOString()
   const normTelemetry = normalizeTelemetry(telemetry)
   const phys = computePhysicalSignals(normTelemetry, 4)
@@ -572,8 +581,8 @@ export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
     const remainingRatio = round4(1 - usedRatio)
     const isPaidCredit = q.isPaidCredit === true
     const perishable = q.perishable === true && !isPaidCredit
-    const windowStartAt = Number.isFinite(q.windowStartMs) ? new Date(q.windowStartMs).toISOString() : null
-    const resetsAt = Number.isFinite(q.resetsAtMs) ? new Date(q.resetsAtMs).toISOString() : null
+    const windowStartAt = toSafeIsoString(q.windowStartMs)
+    const resetsAt = toSafeIsoString(q.resetsAtMs)
 
     const timeline = []
     if (windowStartAt) {
@@ -648,15 +657,83 @@ export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
 }
 
 const PROJECTION_JARGON_RE = /\b(?:physicalLoad|expiryPressure|depletionRisk|backlogValue|headroom|initiative|concurrency|CPU|RAM|worker|workers|quota|API|DREAM)\b/gi
-const PROJECTION_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+
+function isEmailLocalChar(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    || c === 46 || c === 95 || c === 37 || c === 43 || c === 45
+}
+
+function isEmailDomainChar(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 46 || c === 45
+}
+
+function isAsciiAlpha(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+// Strictly O(N), stateless email scanner (zero /g lastIndex state, zero quadratic backtracking).
+function findEmailSpans(text, stopAtFirst = false) {
+  if (typeof text !== 'string' || !text.includes('@')) return []
+  const spans = []
+  const n = text.length
+  let floor = 0
+  let pos = 0
+  while (pos < n) {
+    const at = text.indexOf('@', pos)
+    if (at < 0) break
+    let start = at
+    while (start > floor && isEmailLocalChar(text.charCodeAt(start - 1))) start--
+    let domEnd = at + 1
+    while (domEnd < n && isEmailDomainChar(text.charCodeAt(domEnd))) domEnd++
+    if (start < at && domEnd > at + 1) {
+      let matchEnd = -1
+      for (let d = domEnd - 3; d >= at + 2; d--) {
+        if (text.charCodeAt(d) === 46 && isAsciiAlpha(text.charCodeAt(d + 1)) && isAsciiAlpha(text.charCodeAt(d + 2))) {
+          let e = d + 3
+          while (e < domEnd && isAsciiAlpha(text.charCodeAt(e))) e++
+          matchEnd = e
+          break
+        }
+      }
+      if (matchEnd > 0) {
+        spans.push([start, matchEnd])
+        if (stopAtFirst) return spans
+        floor = matchEnd
+        pos = matchEnd
+        continue
+      }
+    }
+    floor = at + 1
+    pos = at + 1
+  }
+  return spans
+}
+
+function containsEmailAddress(text) {
+  return findEmailSpans(text, true).length > 0
+}
+
+function stripEmailAddresses(text) {
+  if (typeof text !== 'string') return ''
+  const spans = findEmailSpans(text, false)
+  if (!spans.length) return text
+  let out = ''
+  let prev = 0
+  for (const [s, e] of spans) {
+    out += text.slice(prev, s)
+    prev = e
+  }
+  return out + text.slice(prev)
+}
 
 function normalizeIsoTimestamp(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
+  if (isValidEpochMs(value)) {
     return new Date(Math.round(value)).toISOString()
   }
-  if (typeof value === 'string' && value.trim()) {
+  if (typeof value === 'string' && value.trim() && !CONTROL_CHAR_RE.test(value)) {
     const parsed = Date.parse(value)
-    if (Number.isFinite(parsed)) return new Date(parsed).toISOString()
+    if (isValidEpochMs(parsed)) return new Date(parsed).toISOString()
   }
   return null
 }
@@ -669,10 +746,11 @@ function formatResourceTimestampHuman(iso) {
 
 function sanitizeResourceProjectionLabel(raw, fallback) {
   if (typeof raw !== 'string') return fallback
-  const cleaned = raw
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\u2014/g, ', ')
-    .replace(PROJECTION_EMAIL_RE, '')
+  const cleaned = stripEmailAddresses(
+    raw
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\u2014/g, ', ')
+  )
     .replace(PROJECTION_JARGON_RE, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -1116,6 +1194,7 @@ export function projectResourceNodesIntoOntologyGraph(rawGraph, resourceNodes) {
  * (never copying or retaining user text) into a replayable resource scenario profile.
  */
 export function classifyEmpiricalCaseSignals(caseRecord, { nowMs = DEFAULT_REPLAY_NOW_MS } = {}) {
+  const effectiveNowMs = isValidEpochMs(nowMs) ? nowMs : DEFAULT_REPLAY_NOW_MS
   const src = caseRecord && typeof caseRecord === 'object' ? caseRecord : {}
   const categories = Array.isArray(src.categories)
     ? src.categories.filter(c => typeof c === 'string')
@@ -1184,8 +1263,8 @@ export function classifyEmpiricalCaseSignals(caseRecord, { nowMs = DEFAULT_REPLA
       engineId: 'subscription-weekly',
       label: 'Weekly Subscription Allowance',
       usedRatio: isExplicitReset ? 0.2 : 0.22,
-      windowStartMs: nowMs - 6 * DAY_MS,
-      resetsAtMs: nowMs + (isExplicitReset ? 16 * HOUR_MS : 20 * HOUR_MS),
+      windowStartMs: effectiveNowMs - 6 * DAY_MS,
+      resetsAtMs: effectiveNowMs + (isExplicitReset ? 16 * HOUR_MS : 20 * HOUR_MS),
       perishable: true,
       isPaidCredit: false,
     })
@@ -1258,7 +1337,7 @@ export function classifyEmpiricalCaseSignals(caseRecord, { nowMs = DEFAULT_REPLA
       quotas,
       backlog,
       policy,
-      nowMs,
+      nowMs: effectiveNowMs,
     },
   }
 }
@@ -1391,7 +1470,9 @@ export function sampleDarwinActiveMemoryRatio({
   })()
 
   const cacheKey = execFileSyncImpl === execFileSync ? defaultDarwinVmStatCacheKey : execFileSyncImpl
-  if (!resetCache && effectiveCacheMs > 0) {
+  if (resetCache) {
+    darwinVmStatCacheByExec.delete(cacheKey)
+  } else if (effectiveCacheMs > 0) {
     const cachedEntry = darwinVmStatCacheByExec.get(cacheKey)
     if (
       cachedEntry &&
@@ -1493,7 +1574,10 @@ function parseEpochTimestampInput(value, fieldName) {
   if (typeof value === 'string') {
     const trimmed = value.trim()
     if (!trimmed) return { ok: true, value: null }
-    if (SECRET_VALUE_RE.test(trimmed) || PROJECTION_EMAIL_RE.test(trimmed)) {
+    if (CONTROL_CHAR_RE.test(trimmed)) {
+      return { ok: false, error: `${fieldName} must not contain control characters` }
+    }
+    if (SECRET_VALUE_RE.test(trimmed) || containsEmailAddress(trimmed)) {
       return { ok: false, error: `${fieldName} must not contain secrets or email addresses` }
     }
     const parsed = Date.parse(trimmed)
@@ -1531,7 +1615,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     return { ok: false, error: 'provider is required (e.g. claude, antigravity, codex)' }
   }
   const provider = raw.provider.trim().toLowerCase()
-  if (SECRET_VALUE_RE.test(provider) || PROJECTION_EMAIL_RE.test(provider) || !QUOTA_SLUG_RE.test(provider)) {
+  if (SECRET_VALUE_RE.test(provider) || containsEmailAddress(provider) || !QUOTA_SLUG_RE.test(provider)) {
     return { ok: false, error: 'provider must be a safe lowercase identifier (1-32 chars: a-z, 0-9, ., _, -)' }
   }
 
@@ -1541,7 +1625,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
       return { ok: false, error: 'window must be a string (e.g. weekly, daily, 5h)' }
     }
     windowName = canonicalQuotaWindowName(raw.window)
-    if (SECRET_VALUE_RE.test(windowName) || PROJECTION_EMAIL_RE.test(windowName) || !QUOTA_SLUG_RE.test(windowName)) {
+    if (SECRET_VALUE_RE.test(windowName) || containsEmailAddress(windowName) || !QUOTA_SLUG_RE.test(windowName)) {
       return { ok: false, error: 'window must be a safe identifier (1-32 chars: a-z, 0-9, ., _, -)' }
     }
   }
@@ -1554,7 +1638,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     }
     id = rawId.trim().toLowerCase()
   }
-  if (SECRET_VALUE_RE.test(id) || PROJECTION_EMAIL_RE.test(id) || !QUOTA_ID_RE.test(id)) {
+  if (SECRET_VALUE_RE.test(id) || containsEmailAddress(id) || !QUOTA_ID_RE.test(id)) {
     return { ok: false, error: 'id must match ^[a-z0-9][a-z0-9._-]{0,63}$' }
   }
 
@@ -1563,7 +1647,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     if (typeof raw.label !== 'string') {
       return { ok: false, error: 'label must be a string' }
     }
-    if (SECRET_VALUE_RE.test(raw.label) || PROJECTION_EMAIL_RE.test(raw.label)) {
+    if (SECRET_VALUE_RE.test(raw.label) || containsEmailAddress(raw.label)) {
       return { ok: false, error: 'label must not contain secrets or email addresses' }
     }
     const cleaned = raw.label.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\u2014/g, ', ').replace(/\s+/g, ' ').trim().slice(0, 64)
@@ -1624,7 +1708,8 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     return { ok: false, error: 'windowStartAt must be earlier than resetAt' }
   }
   if (windowStartMs === null && resetsAtMs !== null && windowMinutes !== null) {
-    windowStartMs = resetsAtMs - windowMinutes * MINUTE_MS
+    const derivedStart = resetsAtMs - windowMinutes * MINUTE_MS
+    if (derivedStart >= 1e11) windowStartMs = derivedStart
   }
 
   if (raw.isPaidCredit !== undefined && typeof raw.isPaidCredit !== 'boolean') {
@@ -1660,7 +1745,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
       perishable,
       isPaidCredit,
       source: 'local-user',
-      updatedAt: new Date(nowMs).toISOString(),
+      updatedAt: toSafeIsoString(nowMs) ?? new Date().toISOString(),
     },
   }
 }
@@ -1707,14 +1792,14 @@ export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } 
 
   function currentNowMs() {
     const raw = resolveOptionValue(now)
-    return Number.isFinite(raw) ? raw : Date.now()
+    return isValidEpochMs(raw) ? raw : Date.now()
   }
 
   function loadFromDisk() {
     let rawText
     try {
       const stat = lstatSync(filePath)
-      if (stat.isSymbolicLink() || !stat.isFile()) return []
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 256 * 1024) return []
       rawText = readFileSync(filePath, 'utf8')
     } catch {
       return []
@@ -1733,16 +1818,24 @@ export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } 
     for (const item of items) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
       const stripped = {}
+      const hasCanonicalUsedRatio =
+        Object.hasOwn(item, 'usedRatio') &&
+        typeof item.usedRatio === 'number' &&
+        Number.isFinite(item.usedRatio) &&
+        item.usedRatio >= 0 &&
+        item.usedRatio <= 1
       for (const key of ALLOWED_LOCAL_QUOTA_KEYS) {
-        if (Object.hasOwn(item, key)) stripped[key] = item[key]
+        if (!Object.hasOwn(item, key)) continue
+        // Preserve full 4-decimal usedRatio precision instead of re-deriving from 1-decimal remainingPct.
+        if (hasCanonicalUsedRatio && (key === 'remainingPct' || key === 'remainingRatio' || key === 'usedPct')) continue
+        stripped[key] = item[key]
       }
       const checked = validateLocalQuotaWindowRecord(stripped, { nowMs })
       if (!checked.ok) continue
+      const parsedUpdatedAt = normalizeIsoTimestamp(item.updatedAt)
       const rec = {
         ...checked.record,
-        ...(typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt))
-          ? { updatedAt: new Date(Date.parse(item.updatedAt)).toISOString() }
-          : {}),
+        ...(parsedUpdatedAt ? { updatedAt: parsedUpdatedAt } : {}),
       }
       const keySig = `${rec.provider}:${rec.window}`
       if (seenIds.has(rec.id) || seenKeys.has(keySig)) continue
@@ -1829,9 +1922,17 @@ export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } 
 
     for (const rec of incoming) {
       const keySig = `${rec.provider}:${rec.window}`
-      const matchIdx = next.findIndex(item => item.id === rec.id || `${item.provider}:${item.window}` === keySig)
-      if (matchIdx >= 0) {
-        next[matchIdx] = rec
+      const matchIndices = []
+      for (let idx = 0; idx < next.length; idx++) {
+        if (next[idx].id === rec.id || `${next[idx].provider}:${next[idx].window}` === keySig) {
+          matchIndices.push(idx)
+        }
+      }
+      if (matchIndices.length > 0) {
+        next[matchIndices[0]] = rec
+        for (let k = matchIndices.length - 1; k >= 1; k--) {
+          next.splice(matchIndices[k], 1)
+        }
       } else {
         next.push(rec)
       }
@@ -1988,11 +2089,13 @@ function sanitizeQuotaEntry(entry, index) {
   const usedRatio = quotaUsedRatio(entry)
   if (usedRatio === null) return null
   const isPaidCredit = entry.isPaidCredit === true
-  const resetsAtMs = Number.isFinite(entry.resetsAtMs) ? Math.round(entry.resetsAtMs) : null
-  const windowStartMs = Number.isFinite(entry.windowStartMs) ? Math.round(entry.windowStartMs) : null
+  const resetsAtMs = isValidEpochMs(entry.resetsAtMs) ? Math.round(entry.resetsAtMs) : null
+  const windowStartMs = isValidEpochMs(entry.windowStartMs) ? Math.round(entry.windowStartMs) : null
   const perishable = entry.perishable === true && !isPaidCredit && resetsAtMs !== null
   const engineId = sanitizeEngineId(entry.engineId ?? entry.id, index)
-  const rawLabel = typeof entry.label === 'string' ? entry.label.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 80) : ''
+  const rawLabel = typeof entry.label === 'string'
+    ? stripEmailAddresses(entry.label.replace(/[\r\n\0]+/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 80)
+    : ''
   const provider = typeof entry.provider === 'string' && entry.provider.trim() ? entry.provider.trim().toLowerCase() : null
   const windowName = typeof entry.window === 'string' && entry.window.trim() ? canonicalQuotaWindowName(entry.window) : null
   const source = entry.source === 'live' || entry.source === 'local-user' ? entry.source : null
@@ -2047,7 +2150,9 @@ export function extractBridgeTelemetry({
     } else if (validReading(src.memory.percent, 100)) {
       memUsedRatio = round4(clamp01(src.memory.percent / 100))
     }
-    memBasis = src.memory.basis === 'macos-vm-stat-active' ? 'macos-vm-stat-active' : 'os-freemem'
+    if (memUsedRatio !== null) {
+      memBasis = src.memory.basis === 'macos-vm-stat-active' ? 'macos-vm-stat-active' : 'os-freemem'
+    }
   }
 
   let diskFreeGb = null
@@ -2090,7 +2195,7 @@ export function extractBridgeQuotas({
   nowMs = null,
   liveMaxAgeMs = DEFAULT_LIVE_QUOTA_MAX_AGE_MS,
 } = {}) {
-  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const effectiveNowMs = isValidEpochMs(nowMs) ? nowMs : Date.now()
   const effectiveMaxAgeMs =
     typeof liveMaxAgeMs === 'number' && Number.isFinite(liveMaxAgeMs) && liveMaxAgeMs >= 0
       ? liveMaxAgeMs
@@ -2130,9 +2235,11 @@ export function extractBridgeQuotas({
     for (const position of ['primary', 'secondary']) {
       const win = limits[position]
       if (!win || typeof win !== 'object' || !Number.isFinite(win.usedPercent) || win.usedPercent < 0) continue
-      const resetsAtMs = typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt) ? Math.round(win.resetsAt) : null
+      const resetsAtMs = isValidEpochMs(win.resetsAt) ? Math.round(win.resetsAt) : null
       const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
-      const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
+      const windowStartMs = resetsAtMs !== null && windowMinutes !== null && isValidEpochMs(resetsAtMs - windowMinutes * MINUTE_MS)
+        ? resetsAtMs - windowMinutes * MINUTE_MS
+        : null
       const desc = codexWindowDescriptor(position, windowMinutes)
       pushLive(
         {
@@ -2169,9 +2276,11 @@ export function extractBridgeQuotas({
     for (let i = 0; i < windows.length; i++) {
       const win = windows[i]
       if (!win || typeof win !== 'object' || !Number.isFinite(win.usedPercent) || win.usedPercent < 0) continue
-      const resetsAtMs = typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt) ? Math.round(win.resetsAt) : null
+      const resetsAtMs = isValidEpochMs(win.resetsAt) ? Math.round(win.resetsAt) : null
       const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
-      const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
+      const windowStartMs = resetsAtMs !== null && windowMinutes !== null && isValidEpochMs(resetsAtMs - windowMinutes * MINUTE_MS)
+        ? resetsAtMs - windowMinutes * MINUTE_MS
+        : null
       const desc = claudeWindowDescriptor(win.window, windowMinutes, i)
       pushLive(
         {
@@ -2194,10 +2303,12 @@ export function extractBridgeQuotas({
     for (let i = 0; i < localQuotas.length; i++) {
       const item = localQuotas[i]
       if (!item || typeof item !== 'object') continue
-      const resetsAtMs = Number.isFinite(item.resetsAtMs)
+      const resetIsoSource = typeof item.resetsAt === 'string' ? item.resetsAt : (typeof item.resetAt === 'string' ? item.resetAt : null)
+      const parsedReset = resetIsoSource && !CONTROL_CHAR_RE.test(resetIsoSource) ? Date.parse(resetIsoSource) : NaN
+      const resetsAtMs = isValidEpochMs(item.resetsAtMs)
         ? Math.round(item.resetsAtMs)
-        : typeof item.resetsAt === 'string' && Number.isFinite(Date.parse(item.resetsAt))
-          ? Date.parse(item.resetsAt)
+        : isValidEpochMs(parsedReset)
+          ? Math.round(parsedReset)
           : null
       const usedRatio = quotaUsedRatio(item)
       const isPaidCredit = item.isPaidCredit === true
@@ -2382,16 +2493,18 @@ function formatRelativeReset(resetsAtMs, nowMs) {
 }
 
 function formatUtcTimestampShort(ms) {
-  if (!Number.isFinite(ms)) return ''
-  const iso = new Date(ms).toISOString()
+  const iso = toSafeIsoString(ms)
+  if (!iso) return ''
   return `${iso.slice(5, 10)} ${iso.slice(11, 16)} UTC`
 }
 
 function sanitizeBriefText(raw, maxLen = 140) {
   if (typeof raw !== 'string') return ''
-  return raw
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\u2014/g, ', ')
+  return stripEmailAddresses(
+    raw
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\u2014/g, ', ')
+  )
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen)
@@ -2413,7 +2526,7 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
         : 1 - usedRatio
     )
     const isPaidCredit = entry.isPaidCredit === true
-    const resetsAtMs = Number.isFinite(entry.resetsAtMs) ? entry.resetsAtMs : null
+    const resetsAtMs = isValidEpochMs(entry.resetsAtMs) ? entry.resetsAtMs : null
     const perishable = entry.perishable === true && !isPaidCredit && resetsAtMs !== null
     const label = sanitizeBriefText(entry.label || entry.engineId || `할당량 ${records.length + 1}`, 64) || `할당량 ${records.length + 1}`
     records.push({
@@ -2443,16 +2556,17 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
       const resetsIso =
         node.capacity?.resetsAt ||
         (Array.isArray(node.timeline) ? node.timeline.find(e => e?.kind === 'quota_reset')?.at : null)
-      const parsedReset = typeof resetsIso === 'string' ? Date.parse(resetsIso) : NaN
+      const parsedReset = typeof resetsIso === 'string' && !CONTROL_CHAR_RE.test(resetsIso) ? Date.parse(resetsIso) : NaN
+      const nodeIdStr = typeof node.id === 'string' ? node.id : ''
       pushRecord({
-        id: node.id,
-        engineId: node.engineId || node.id.replace(/^resource:quota:/, ''),
+        id: nodeIdStr || undefined,
+        engineId: node.engineId || (nodeIdStr ? nodeIdStr.replace(/^resource:quota:/, '') : undefined),
         label: node.label,
         usedRatio: node.capacity?.usedRatio,
         remainingRatio: node.capacity?.remainingRatio,
         isPaidCredit: node.isPaidCredit === true || node.resourceKind === 'non_perishable_paid',
         perishable: node.perishable === true && node.isPaidCredit !== true,
-        resetsAtMs: Number.isFinite(parsedReset) ? parsedReset : null,
+        resetsAtMs: isValidEpochMs(parsedReset) ? parsedReset : null,
       })
     }
   }
@@ -2535,11 +2649,14 @@ export function buildResourceUtilizationBrief({
   surplusSandboxPlan = null,
   nowMs = null,
 } = {}) {
+  const parsedEvalAt = typeof evaluation?.evaluatedAt === 'string' && !CONTROL_CHAR_RE.test(evaluation.evaluatedAt)
+    ? Date.parse(evaluation.evaluatedAt)
+    : NaN
   const effectiveNowMs =
-    Number.isFinite(nowMs)
+    isValidEpochMs(nowMs)
       ? Math.round(nowMs)
-      : typeof evaluation?.evaluatedAt === 'string' && Number.isFinite(Date.parse(evaluation.evaluatedAt))
-        ? Date.parse(evaluation.evaluatedAt)
+      : isValidEpochMs(parsedEvalAt)
+        ? Math.round(parsedEvalAt)
         : Date.now()
 
   const normTelemetry = normalizeTelemetry(telemetry)
@@ -2585,7 +2702,15 @@ export function buildResourceUtilizationBrief({
     normBacklog.pendingDreamTurns
 
   const missingTelemetry = effectiveEval.telemetryAvailable === false
-  const wiki = surplusSandboxPlan?.wikiSummary
+  const rawWiki = surplusSandboxPlan?.wikiSummary && typeof surplusSandboxPlan.wikiSummary === 'object'
+    ? surplusSandboxPlan.wikiSummary
+    : null
+  const wiki = rawWiki
+    ? {
+        expiredCount: Math.floor(nonNegNumber(rawWiki.expiredCount, 0)),
+        staleRefsCount: Math.floor(nonNegNumber(rawWiki.staleRefsCount, 0)),
+      }
+    : null
   const wikiCount = wiki ? wiki.expiredCount + wiki.staleRefsCount : 0
   const wikiOnly = totalActionableBacklog === 0 && wikiCount > 0
   const contextNote = missingTelemetry || wikiOnly ? explanation : null
@@ -2611,7 +2736,7 @@ export function buildResourceUtilizationBrief({
           ? 'success'
           : 'primary'
 
-  const suggestionCount = actions.length || (wikiOnly && surplusSandboxPlan?.eligible ? surplusSandboxPlan.tasks?.length : 0)
+  const suggestionCount = actions.length || (wikiOnly && surplusSandboxPlan?.eligible && Array.isArray(surplusSandboxPlan.tasks) ? surplusSandboxPlan.tasks.length : 0)
   const heroBadges = missingTelemetry ? ['관측 대기'] : [
     `로컬 여유 ${headroomPct}%`,
     `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
@@ -2930,10 +3055,11 @@ export function buildSurplusSandboxLintPlan({
     const id = ref?.fromId ?? ref?.sourceId ?? ref?.pageId ?? ref?.from ?? ref?.id
     return typeof id === 'string' && id.trim()
   }).length
-  const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? 0) || 0))
+  const quarantinedCount = Math.floor(nonNegNumber(wh?.quarantinedCount, 0))
+  const rawAclEpoch = Number(wh?.aclEpoch)
   const wikiSummary = wh
     ? {
-        aclEpoch: Number(wh.aclEpoch) || 1,
+        aclEpoch: Number.isSafeInteger(rawAclEpoch) && rawAclEpoch >= 1 ? rawAclEpoch : 1,
         expiredCount,
         staleRefsCount,
         quarantinedCount,
@@ -3039,7 +3165,7 @@ export function createResourceUtilizationHttpHandler({
 
   async function evaluateSnapshot() {
     const rawNow = resolveOptionValue(now)
-    const effectiveNowMs = Number.isFinite(rawNow) ? rawNow : Date.now()
+    const effectiveNowMs = isValidEpochMs(rawNow) ? rawNow : Date.now()
 
     let baseTelemetry
     if (typeof readTelemetry === 'function') {
@@ -3119,7 +3245,9 @@ export function createResourceUtilizationHttpHandler({
 
     const evaluation = evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs: effectiveNowMs })
     const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: effectiveNowMs })
-    const wikiHealth = typeof getWikiHealth === 'function' ? await Promise.resolve(getWikiHealth()).catch(() => null) : null
+    const wikiHealth = typeof getWikiHealth === 'function'
+      ? await Promise.resolve().then(() => getWikiHealth()).catch(() => null)
+      : null
     const surplusSandboxPlan = buildSurplusSandboxLintPlan({ evaluation, wikiHealth, policy })
     // Wiki work is measured separately; do not inflate ontology counts or authorize tasks.
     const wiki = surplusSandboxPlan.wikiSummary
