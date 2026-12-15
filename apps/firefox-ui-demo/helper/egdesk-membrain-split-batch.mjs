@@ -10,37 +10,47 @@ export const SPLIT_BATCH_HEADER = 'Several inputs follow, each under its own "##
 export const splitBatchPrefix = k => `About Input ${k} only (the "Message" of this question is the one under "### Input ${k}"; do not use the other inputs). `
 export const splitBatchName = (name, piece) => `${name}#${piece}`
 
+const MAX_BATCH_QUESTIONS = 400
+const MAX_QUESTION_NAME_LEN = 120
+
 /** A client that records every request and answers nothing usable: a flow run on it asks every first-stage question and proposes nothing. */
 export function createProbeClient(recorded) {
   return { decide: async request => {
-    recorded.push({ input: request.input, questions: request.questions })
-    return { answers: Object.fromEntries(request.questions.map(question => [question.name, { type: 'missing' }])), model: 'probe', usage: null, latencyMs: 0 }
+    const qs = Array.isArray(request?.questions) ? request.questions : []
+    recorded.push({ input: request?.input, questions: qs })
+    return { answers: Object.fromEntries(qs.filter(q => typeof q?.name === 'string').map(question => [question.name, { type: 'missing' }])), model: 'probe', usage: null, latencyMs: 0 }
   } }
 }
 
-const keyOf = request => JSON.stringify([request.input, request.questions])
+const keyOf = request => JSON.stringify([request?.input, request?.questions])
 
 /**
  * buildSplitBatch(recorded) → { request: { input, questions }, entries: [{ piece, key, names: [[original, renamed]] }] } | null
  * recorded: per piece, the requests its dry run made. A request whose instructions are not plain text, or whose names collide inside the piece, stays out (it is asked by itself later).
  */
 export function buildSplitBatch(recorded) {
-  const blocks = [], questions = [], entries = []
+  if (!Array.isArray(recorded)) return null
+  const blocks = [], questions = [], entries = [], globalUsed = new Set()
   let inputNo = 0
   recorded.forEach((requests, pieceIndex) => {
+    if (!Array.isArray(requests)) return
     const piece = pieceIndex + 1, used = new Set(), numberOf = new Map()
     for (const request of requests) {
-      if (!Array.isArray(request?.questions) || typeof request.input !== 'string') continue
-      if (request.questions.some(q => typeof q?.instructions !== 'string' || used.has(q.name))) continue
+      if (!Array.isArray(request?.questions) || !request.questions.length || typeof request.input !== 'string') continue
+      if (questions.length + request.questions.length > MAX_BATCH_QUESTIONS) continue
+      if (request.questions.some(q => typeof q?.name !== 'string' || !q.name.trim() || typeof q?.instructions !== 'string' || used.has(q.name))) continue
+      const renamedList = request.questions.map(q => splitBatchName(q.name, piece))
       if (new Set(request.questions.map(q => q.name)).size !== request.questions.length) continue
+      if (renamedList.some(r => r.length > MAX_QUESTION_NAME_LEN || globalUsed.has(r))) continue
       if (!numberOf.has(request.input)) { inputNo += 1; numberOf.set(request.input, inputNo); blocks.push(`### Input ${inputNo}\n${request.input}`) }
       const k = numberOf.get(request.input), names = []
-      for (const q of request.questions) {
+      request.questions.forEach((q, qi) => {
+        const renamed = renamedList[qi]
         used.add(q.name)
-        const renamed = splitBatchName(q.name, piece)
+        globalUsed.add(renamed)
         names.push([q.name, renamed])
         questions.push({ ...q, name: renamed, instructions: splitBatchPrefix(k) + q.instructions })
-      }
+      })
       entries.push({ piece: pieceIndex, key: keyOf(request), names })
     }
   })
@@ -52,13 +62,14 @@ const zeroUsage = usage => (usage && typeof usage === 'object' ? Object.fromEntr
 
 /** The client one piece runs on: a request equal to a recorded one is answered from the batch response (once); anything else goes to the real client. A failed batch answers nothing from cache. */
 export function createReplayClient({ client, built, result, index }) {
-  const mine = new Map(built.entries.filter(entry => entry.piece === index).map(entry => [entry.key, entry]))
+  const mine = new Map((Array.isArray(built?.entries) ? built.entries : []).filter(entry => entry.piece === index).map(entry => [entry.key, entry]))
   return { decide: async request => {
-    const entry = result ? mine.get(keyOf(request)) : null
+    const entry = built && result ? mine.get(keyOf(request)) : null
     if (!entry) return client.decide(request)
     mine.delete(entry.key)
     const answers = Object.create(null)
-    for (const [name, renamed] of entry.names) answers[name] = result.answers?.[renamed] ?? { type: 'missing' }
+    const rawAnswers = result.answers && typeof result.answers === 'object' ? result.answers : null
+    for (const [name, renamed] of entry.names) answers[name] = rawAnswers && Object.hasOwn(rawAnswers, renamed) ? rawAnswers[renamed] : { type: 'missing' }
     // the batch's usage is shown once (on the first answer taken from it), never counted again for the others
     const first = !built.usageTaken
     built.usageTaken = true

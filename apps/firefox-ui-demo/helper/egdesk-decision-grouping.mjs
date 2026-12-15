@@ -17,8 +17,16 @@ export const ITEM_MIN_CHARS = 12
 export const questionFamily = name => String(name).replace(/\d+/g, '#')
 const tokens = text => new Set(String(text ?? '').match(/[\p{L}\p{N}_#]+/gu) ?? [])
 function inputText(input) {
-  const out = []
-  const visit = v => { if (typeof v === 'string') out.push(v); else if (Array.isArray(v)) v.forEach(visit); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k !== 'role') visit(x) } }
+  const out = [], seen = new WeakSet()
+  const visit = v => {
+    if (typeof v === 'string') out.push(v)
+    else if (v && typeof v === 'object') {
+      if (seen.has(v)) return
+      seen.add(v)
+      if (Array.isArray(v)) v.forEach(visit)
+      else for (const [k, x] of Object.entries(v)) { if (k !== 'role') visit(x) }
+    }
+  }
   if (typeof input === 'string') out.push(input)
   else for (const m of Array.isArray(input) ? input : []) { if (m?.role === 'developer' || m?.role === 'system') continue; visit(m?.content) }
   return out.join('\n')
@@ -56,7 +64,7 @@ export function lintGroupedRequest(body) {
   const questions = Array.isArray(body?.questions) ? body.questions : []
   const seenInput = tokens(inputText(body?.input))
   const groups = new Map()
-  for (const q of questions) { const f = questionFamily(q?.name); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(q) }
+  for (const q of questions) { if (!q || typeof q !== 'object') continue; const f = questionFamily(q.name); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(q) }
   const families = []
   for (const [family, list] of groups) {
     if (list.length < 2) continue

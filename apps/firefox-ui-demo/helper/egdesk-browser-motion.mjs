@@ -42,15 +42,23 @@ export async function askRequestedMotion({ goal, client, thresholds, timeoutMs, 
   return picked.state === 'accepted' && VALID_MOTIONS.has(picked.value) ? picked.value : null
 }
 export const isHistory = motion => motion === 'back' || motion === 'forward'
-export const atEdge = (scroll, motion) => scroll && Number.isFinite(scroll.y) && Number.isFinite(scroll.maxY) && scroll.maxY >= 0 &&
-  (motion === 'bottom' || motion === 'down' ? Math.abs(scroll.maxY - scroll.y) <= 1 : Math.abs(scroll.y) <= 1)
+export const atEdge = (scroll, motion) => Boolean(scroll && Number.isFinite(scroll.y) && Number.isFinite(scroll.maxY) && scroll.maxY >= 0 &&
+  (motion === 'bottom' || motion === 'down' ? Math.abs(scroll.maxY - scroll.y) <= 1 : (motion === 'top' || motion === 'up') && Math.abs(scroll.y) <= 1))
 
 export async function runRequestedMotion({ motion, observed, cardId, callTool, act, entry, finish, signal, isDecisionCurrent }) {
-  const { snapshot } = observed
   const complete = seen => finish('done', { url: seen.snapshot.url, observationId: seen.observationId })
   const unverified = () => finish('escalated', { reason: 'tool_failed', code: 'BROWSER_ACTION_UNVERIFIED' })
-  if (!isHistory(motion) && (!Number.isFinite(snapshot.scroll?.y) || !Number.isFinite(snapshot.scroll?.maxY))) return unverified()
+  if (!VALID_MOTIONS.has(motion) || !observed?.snapshot) return unverified()
+  const { snapshot } = observed
+  if (!isHistory(motion) && (!Number.isFinite(snapshot.scroll?.y) || !Number.isFinite(snapshot.scroll?.maxY) || snapshot.scroll.maxY < 0)) return unverified()
   if (!isHistory(motion) && atEdge(snapshot.scroll, motion)) return complete(observed)
+  const waitDelay = ms => new Promise(resolve => {
+    if (signal?.aborted) return resolve()
+    const onAbort = () => { clearTimeout(timer); resolve() }
+    const timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve() }, ms)
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+  const historyMatched = (snap, target) => snap?.url === target && (target !== snapshot.url || (snap.documentId != null && snap.documentId !== snapshot.documentId))
   let before = observed
   for (let attempt = 0; attempt < 3; attempt++) {
     if (signal?.aborted) return finish('aborted')
@@ -58,25 +66,28 @@ export async function runRequestedMotion({ motion, observed, cardId, callTool, a
     const args = { cardId, observationId: before.observationId, expectedRevision: before.snapshot.revision }
     const moved = isHistory(motion) ? await act(entry, 'egdesk_browser_history', { ...args, action: motion }, { op: 'open' })
       : await act(entry, 'egdesk_browser_scroll', { ...args, direction: motion, amount: 'page' })
-    if (moved.held) return finish('escalated', { reason: 'human_step', staleBy: 'user-hold' })
-    if (!moved.ok) return finish('escalated', { reason: 'tool_failed', code: moved.code })
+    if (signal?.aborted) return finish('aborted')
+    if (moved?.held) return finish('escalated', { reason: 'human_step', staleBy: 'user-hold' })
+    if (!moved?.ok) return finish('escalated', { reason: 'tool_failed', code: moved?.code })
     const target = moved.result?.dispatchReceipt?.targetUrl
-    if (isHistory(motion) && (moved.result?.status !== 'history-dispatched' || !target)) return unverified()
+    if (isHistory(motion) && (moved.result?.status !== 'history-dispatched' || typeof target !== 'string' || !target)) return unverified()
     let fresh
     try {
       fresh = await callTool('egdesk_browser_observe', { cardId })
       // First observation may race the replacement document. Never dispatch the history move twice.
       if (isHistory(motion)) for (const delay of [80, 180, 400, 850]) {
-        if (fresh?.snapshot?.url === target && (target !== snapshot.url || fresh.snapshot.documentId !== snapshot.documentId)) break
+        if (historyMatched(fresh?.snapshot, target)) break
         if (signal?.aborted) return finish('aborted')
-        await new Promise(resolve => setTimeout(resolve, delay))
+        await waitDelay(delay)
+        if (signal?.aborted) return finish('aborted')
         fresh = await callTool('egdesk_browser_observe', { cardId })
       }
     } catch (error) { return finish('escalated', isBrowserUserHold(error) ? { reason: 'human_step', staleBy: 'user-hold' } : { reason: 'observe_failed' }) }
+    if (signal?.aborted) return finish('aborted')
     if (!fresh?.snapshot || !fresh.observationId || fresh.observationId === before.observationId) return unverified()
     const now = fresh.snapshot
-    if (isHistory(motion)) return now.url === target && (now.url !== snapshot.url || now.documentId !== snapshot.documentId) ? complete(fresh) : unverified()
-    if (now.documentId !== snapshot.documentId || now.url !== snapshot.url || !Number.isFinite(now.scroll?.y) || !Number.isFinite(now.scroll?.maxY)) return unverified()
+    if (isHistory(motion)) return historyMatched(now, target) ? complete(fresh) : unverified()
+    if (now.documentId !== snapshot.documentId || now.url !== snapshot.url || !Number.isFinite(now.scroll?.y) || !Number.isFinite(now.scroll?.maxY) || now.scroll.maxY < 0) return unverified()
     if (atEdge(now.scroll, motion)) return complete(fresh)
     if (motion === 'up' || motion === 'down') return (now.scroll.y - before.snapshot.scroll.y) * (motion === 'up' ? -1 : 1) > 0 ? complete(fresh) : unverified()
     if (motion !== 'bottom' || !(now.scroll.maxY > before.snapshot.scroll.maxY && now.scroll.y > before.snapshot.scroll.y)) return unverified()

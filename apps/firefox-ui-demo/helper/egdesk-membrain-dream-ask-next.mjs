@@ -16,22 +16,24 @@ export function createDreamAskNext() {
     return [...(rooms.get(key(cid, profile))?.pending.values() ?? [])]
   }
   function committed(cid, profile, graph, id, resolves) {
-    const row = graph.membrainLog?.find((r) => r.changeId === id),
+    if (!graph || !Array.isArray(graph.membrainLog)) return
+    const row = graph.membrainLog.find((r) => r && r.changeId === id),
       p = row?.provenance
     if (!p || row.revertedAt || p.conversationId !== cid || (p.agentProfileId ?? null) !== (profile ?? null)) return
     const k = key(cid, profile)
     let room = rooms.get(k)
-    if (row.kind === 'dream_question' && row.reason?.trim()) {
-      if (!room) {
-        rooms.set(k, (room = { cid, pending: new Map(), seen: new Set() }))
-        if (rooms.size > 128) rooms.delete(rooms.keys().next().value)
-      }
+    if (row.kind === 'dream_question' && typeof row.reason === 'string') {
       const text = row.reason.trim(),
         fingerprint = text
           .normalize('NFKC')
           .toLowerCase()
           .replace(/[\s?？]+/g, ' ')
           .trim()
+      if (!text || !fingerprint) return
+      if (!room) {
+        rooms.set(k, (room = { cid, pending: new Map(), seen: new Set() }))
+        if (rooms.size > 128) rooms.delete(rooms.keys().next().value)
+      }
       if (room.seen.has(fingerprint)) return
       room.seen.add(fingerprint)
       if (room.seen.size > 128) room.seen.delete(room.seen.values().next().value)
@@ -41,7 +43,8 @@ export function createDreamAskNext() {
       room &&
       resolves &&
       room.pending.get(resolves)?.answer !== p.answerId &&
-      row.added?.some((a) => a.collection === 'nodes') &&
+      Array.isArray(row.added) &&
+      row.added.some((a) => a?.collection === 'nodes') &&
       !['dream_hold', 'dream_question'].includes(row.kind)
     )
       room.pending.delete(resolves)
@@ -66,13 +69,17 @@ export function createDreamAskNext() {
     ticket,
     bound: (run) => bound.has(run),
     bind(run, ticket) {
+      if (!run || typeof run !== 'object') return
       bound.set(run, ticket)
     },
     published(run) {
-      bound.get(run)?.consume()
+      if (!run || typeof run !== 'object') return
+      const t = bound.get(run)
       bound.delete(run)
+      t?.consume?.()
     },
     forget(match) {
+      if (typeof match !== 'function') return
       for (const [k, r] of rooms) if (match(r.cid)) rooms.delete(k)
     },
   }
