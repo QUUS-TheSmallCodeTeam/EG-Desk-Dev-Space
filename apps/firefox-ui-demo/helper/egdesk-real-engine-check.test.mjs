@@ -440,6 +440,25 @@ test('the marquee shape follow and left drag pan flags are listed once in notRep
   }
 })
 
+// Round 20261215 nextround C3 (임시 이름): three more flags read outside the bridge file, like EGDESK_LEFT_DRAG_PAN above: the card chrome
+// keyboard resize and the focus clock on first frame are read by the overlay itself, and the recording timeline console text is read by the
+// shared timeline core (the bridge's recording timeline module and the chrome both call it). Each is listed once in notReproduced.flags and is still read.
+test('the card chrome keyboard resize, focus clock on first frame and recording timeline console text flags are listed once in notReproduced.flags and are read where they are used', () => {
+  for (const [flag, pref, file] of [
+    ['EGDESK_CARD_CHROME_KB_RESIZE', 'egdesk.cardChromeKbResize', ['overlay', 'resources', 'EGDeskCardChromeKbResize.sys.mjs']],
+    ['EGDESK_FOCUS_CLOCK_ON_FIRST_FRAME', 'egdesk.focusClockOnFirstFrame', ['overlay', 'JS', 'eg-desk-surface.uc.js']],
+    ['EGDESK_RECORDING_TIMELINE_CONSOLE_TEXT', 'egdesk.recordingTimelineConsoleText', ['overlay', 'resources', 'EGDeskRecordingTimelineCore.sys.mjs']],
+  ]) {
+    const source = fs.readFileSync(path.join(app, ...file), 'utf8')
+    assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === flag).length, 1, `${flag} must be listed exactly once`)
+    assert.equal(BRIDGE_COMPOSITION.flags.includes(flag), false, `${flag} is not reproduced by the real-engine check`)
+    assert.ok(source.includes(`'${flag}'`), `${flag} is read by ${file.at(-1)}`)
+    assert.ok(source.includes(`'${pref}'`), `the pref ${pref} is read by ${file.at(-1)}`)
+  }
+  // the bridge side of the console text flag: the bridge's recording timeline module asks the shared core with its own env
+  assert.match(fs.readFileSync(path.join(here, 'egdesk-recording-timeline.mjs'), 'utf8'), /isRecordingTimelineConsoleTextEnabled\(env\)/)
+})
+
 test('a turn that does not finish in time is interrupted once and ends the conversation; nothing is retried', async t => {
   const script = { set: 'real-engine-slow-v1', conversations: [{ id: 'slow', turns: [{ say: 'slow', expect: { turnStatus: 'completed' } }, { say: 'never sent' }] }] }
   const w = world(t, { turns: [{ steps: [{ delayMs: 500 }], final: 'late' }] })
