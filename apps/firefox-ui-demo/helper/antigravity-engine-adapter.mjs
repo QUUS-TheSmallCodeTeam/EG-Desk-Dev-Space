@@ -546,10 +546,10 @@ export function createAntigravityEngineAdapter(options = {}) {
 
   function scheduleIdle(session) {
     clearIdle(session)
-    if (!session.proc || session.activeTurn || session.proc.broker.size() > 0) return
+    if (!session.proc || session.activeTurn || session.turnStarting || session.proc.broker.size() > 0) return
     session.idleTimer = setTimer(() => {
       session.idleTimer = null
-      if (session.proc && !session.activeTurn && session.proc.broker.size() === 0) void closeProcess(session)
+      if (session.proc && !session.activeTurn && !session.turnStarting && session.proc.broker.size() === 0) void closeProcess(session)
     }, limits.idleTimeoutMs)
   }
 
@@ -602,7 +602,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     }
     const active = [...sessions.values()].filter(entry =>
       entry !== exceptSession && entry.proc && !entry.proc.exited && !entry.evicting && !inFlightProcRefs.has(entry.proc))
-    const idle = active.filter(entry => !entry.activeTurn && entry.proc.broker.size() === 0)
+    const idle = active.filter(entry => !entry.activeTurn && !entry.turnStarting && entry.proc.broker.size() === 0)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
     const busyCount = (active.length - idle.length) + inFlightProcs.size
     if (busyCount >= limits.residentLimit) {
@@ -829,7 +829,7 @@ export function createAntigravityEngineAdapter(options = {}) {
 
   function rememberSession(session) {
     if (sessions.size >= limits.maxSessions && !sessions.has(session.threadId)) {
-      const oldest = [...sessions.values()].filter(entry => !entry.proc && !entry.starting && !entry.activeTurn)
+      const oldest = [...sessions.values()].filter(entry => !entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting)
         .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0]
       if (oldest) sessions.delete(oldest.threadId)
     }
@@ -1027,6 +1027,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           proc,
           starting: null,
           activeTurn: null,
+          turnStarting: false,
           lastUsedAt: now(),
           idleTimer: null,
           settleTimer: null,
@@ -1181,6 +1182,7 @@ export function createAntigravityEngineAdapter(options = {}) {
                 proc: liveProc,
                 starting: null,
                 activeTurn: null,
+                turnStarting: false,
                 lastUsedAt: now(),
                 idleTimer: null,
                 settleTimer: null,
@@ -1380,7 +1382,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       const threadId = typeof params?.threadId === 'string' ? params.threadId : ''
       const session = sessions.get(threadId)
       if (!session || !session.loaded) throw definite(chatError('THREAD_NOT_LOADED', 'Resume this Antigravity conversation first', 409))
-      if (session.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
+      if (session.activeTurn || session.turnStarting) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
       const basePrompt = antigravityPromptBlocks(params)
       const requestedModel = checkedModel(params?.model)
       const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
@@ -1394,101 +1396,114 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (boardId && !session.boardId) session.boardId = boardId
       if (roomScope && !session.roomScope) session.roomScope = roomScope
 
-      if (session.closingPromise || session.evicting || !isProcUsable(session.proc)) {
-        if (session.closingPromise) await session.closingPromise.catch(() => {})
-        assertStillUsable()
-        await this.resumeThread({
-          threadId,
-          cwd: params?.cwd ?? session.spec.cwd,
-          model: requestedModel ?? session.spec.model,
-          ...(clientThreadId ? { clientThreadId } : {}),
-          ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
-          ...(session.boardId ? { boardId: session.boardId } : {}),
-          ...(session.roomScope ? { roomScope: session.roomScope } : {}),
-        })
-        assertStillUsable()
-      }
-      const proc = session.proc
-      if (!isProcUsable(proc)) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
-      if (proc.mcpNonce && (session.boardId || session.roomScope || clientThreadId)) {
-        mcpServer?.bindSessionScope?.(proc.mcpNonce, {
-          ...(session.boardId ? { boardId: session.boardId } : {}),
-          ...(session.roomScope ? { roomScope: session.roomScope } : {}),
-          ...(clientThreadId ? { clientThreadId } : {}),
-        })
-      }
-      const acpSessionId = session.acpSessionId || threadId
-
-      clearIdle(session)
-      if (requestedModel && requestedModel !== session.currentModelId) {
-        try {
-          await proc.client.setModel({ sessionId: acpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+      session.turnStarting = true
+      try {
+        if (session.closingPromise || session.evicting || !isProcUsable(session.proc)) {
+          if (session.closingPromise) await session.closingPromise.catch(() => {})
           assertStillUsable()
-          session.currentModelId = requestedModel
-          session.spec.model = requestedModel
-        } catch (error) {
-          handleSetModelError(error, { session })
+          await this.resumeThread({
+            threadId,
+            cwd: params?.cwd ?? session.spec.cwd,
+            model: requestedModel ?? session.spec.model,
+            ...(clientThreadId ? { clientThreadId } : {}),
+            ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
+            ...(session.boardId ? { boardId: session.boardId } : {}),
+            ...(session.roomScope ? { roomScope: session.roomScope } : {}),
+          })
+          assertStillUsable()
+        }
+        if (!session.loaded) throw definite(chatError('THREAD_NOT_LOADED', 'Resume this Antigravity conversation first', 409))
+        const proc = session.proc
+        if (!isProcUsable(proc)) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+        if (proc.mcpNonce && (session.boardId || session.roomScope || clientThreadId)) {
+          mcpServer?.bindSessionScope?.(proc.mcpNonce, {
+            ...(session.boardId ? { boardId: session.boardId } : {}),
+            ...(session.roomScope ? { roomScope: session.roomScope } : {}),
+            ...(clientThreadId ? { clientThreadId } : {}),
+          })
+        }
+        const acpSessionId = session.acpSessionId || threadId
+
+        clearIdle(session)
+        if (requestedModel && requestedModel !== session.currentModelId) {
+          try {
+            await proc.client.setModel({ sessionId: acpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+            assertStillUsable()
+            session.currentModelId = requestedModel
+            session.spec.model = requestedModel
+          } catch (error) {
+            session.turnStarting = false
+            handleSetModelError(error, { session })
+          }
+        }
+        if (!session.loaded || session.proc !== proc || !isProcUsable(proc)) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+        }
+
+        const prompt = session.pendingResumeSummary
+          ? [{ type: 'text', text: session.pendingResumeSummary }, ...basePrompt]
+          : basePrompt
+        session.pendingResumeSummary = null
+
+        const turnId = String(randomUUID()).toLowerCase()
+        const turn = { turnId, interruptRequested: false, permissionDenialKind: null }
+        session.activeTurn = turn
+        session.lastUsedAt = now()
+        if (proc.mcpNonce) mcpServer?.bindSessionTurn?.(proc.mcpNonce, turnId)
+
+        const started = session.translator.beginTurn(turnId)
+        for (const event of started) deliver('notification', event)
+
+        // Fire `session/prompt` asynchronously while streaming `session/update`.
+        void proc.client.prompt({ sessionId: acpSessionId, prompt }).then(result => {
+          if (session.activeTurn !== turn) return
+          session.activeTurn = null
+          if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
+          session.lastUsedAt = now()
+          clearSettle(session)
+          if (proc.broker.size() > 0) {
+            for (const notification of proc.broker.abortAll()) deliver('notification', notification)
+          }
+          const cancelled = turn.interruptRequested || result?.stopReason === 'cancelled'
+          const fallbackMessage = !cancelled && turn.permissionDenialKind
+            ? (turn.permissionDenialKind === 'autoDenied'
+              ? ANTIGRAVITY_USER_MESSAGES.permissionAutoDenied
+              : ANTIGRAVITY_USER_MESSAGES.permissionDeclined)
+            : null
+          for (const event of session.translator.finishTurn({
+            status: cancelled ? 'interrupted' : 'completed',
+            fallbackMessage,
+          })) deliver('notification', event)
+          scheduleIdle(session)
+        }, error => {
+          if (session.activeTurn !== turn) return
+          session.activeTurn = null
+          if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
+          session.lastUsedAt = now()
+          clearSettle(session)
+          if (proc.broker.size() > 0) {
+            for (const notification of proc.broker.abortAll()) deliver('notification', notification)
+          }
+          if (turn.interruptRequested) {
+            for (const event of session.translator.finishTurn({ status: 'interrupted' })) deliver('notification', event)
+            scheduleIdle(session)
+            return
+          }
+          const classified = classifyAntigravityError(error)
+          if (classified.kind === 'auth') markAuthRequired()
+          for (const event of session.translator.finishTurn({ status: 'failed', error: classified })) {
+            deliver('notification', event)
+          }
+          scheduleIdle(session)
+        })
+
+        return { turn: { id: turnId, status: 'inProgress', items: [] } }
+      } finally {
+        session.turnStarting = false
+        if (!session.activeTurn && !session.idleTimer && isProcUsable(session.proc) && !disposed && isReady()) {
+          scheduleIdle(session)
         }
       }
-
-      const prompt = session.pendingResumeSummary
-        ? [{ type: 'text', text: session.pendingResumeSummary }, ...basePrompt]
-        : basePrompt
-      session.pendingResumeSummary = null
-
-      const turnId = String(randomUUID()).toLowerCase()
-      const turn = { turnId, interruptRequested: false, permissionDenialKind: null }
-      session.activeTurn = turn
-      session.lastUsedAt = now()
-      if (proc.mcpNonce) mcpServer?.bindSessionTurn?.(proc.mcpNonce, turnId)
-
-      const started = session.translator.beginTurn(turnId)
-      for (const event of started) deliver('notification', event)
-
-      // Fire `session/prompt` asynchronously while streaming `session/update`.
-      void proc.client.prompt({ sessionId: acpSessionId, prompt }).then(result => {
-        if (session.activeTurn !== turn) return
-        session.activeTurn = null
-        if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
-        session.lastUsedAt = now()
-        clearSettle(session)
-        if (proc.broker.size() > 0) {
-          for (const notification of proc.broker.abortAll()) deliver('notification', notification)
-        }
-        const cancelled = turn.interruptRequested || result?.stopReason === 'cancelled'
-        const fallbackMessage = !cancelled && turn.permissionDenialKind
-          ? (turn.permissionDenialKind === 'autoDenied'
-            ? ANTIGRAVITY_USER_MESSAGES.permissionAutoDenied
-            : ANTIGRAVITY_USER_MESSAGES.permissionDeclined)
-          : null
-        for (const event of session.translator.finishTurn({
-          status: cancelled ? 'interrupted' : 'completed',
-          fallbackMessage,
-        })) deliver('notification', event)
-        scheduleIdle(session)
-      }, error => {
-        if (session.activeTurn !== turn) return
-        session.activeTurn = null
-        if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
-        session.lastUsedAt = now()
-        clearSettle(session)
-        if (proc.broker.size() > 0) {
-          for (const notification of proc.broker.abortAll()) deliver('notification', notification)
-        }
-        if (turn.interruptRequested) {
-          for (const event of session.translator.finishTurn({ status: 'interrupted' })) deliver('notification', event)
-          scheduleIdle(session)
-          return
-        }
-        const classified = classifyAntigravityError(error)
-        if (classified.kind === 'auth') markAuthRequired()
-        for (const event of session.translator.finishTurn({ status: 'failed', error: classified })) {
-          deliver('notification', event)
-        }
-        scheduleIdle(session)
-      })
-
-      return { turn: { id: turnId, status: 'inProgress', items: [] } }
     },
 
     async interruptTurn(threadId, turnId) {

@@ -65,6 +65,7 @@ export function createInternalTurns({ setTimer = (fn, ms) => setTimeout(fn, ms),
       const done = new Promise((resolve, reject) => { settle = { resolve, reject } })
       const traceOf = () => attempts.map(x => x.trace)
       const failWith = (code, message) => Object.assign(fail(code, message), { trace: traceOf() })
+      if (signal?.aborted) throw failWith('INTERNAL_TURN_TIMEOUT', 'Internal turn timed out')
       const release = id => { live.delete(id); try { void Promise.resolve(engine.releaseThread?.(id, slot)).catch(() => {}) } catch { /* best effort */ } }
       const stop = () => settle.reject(failWith('INTERNAL_TURN_TIMEOUT', 'Internal turn timed out'))
       timer = setTimer(stop, Math.max(1, timeoutMs)); timer?.unref?.()
@@ -144,6 +145,7 @@ export function createInternalTurns({ setTimer = (fn, ms) => setTimeout(fn, ms),
         return { text: out, via: w.via, model: w.selected.model, effort: w.selected.effort, source: w.selected.source, trace: traceOf(), ...(attempts.length > 1 ? { hedged: true } : {}) }
       } finally {
         over = true
+        signal?.removeEventListener?.('abort', stop)
         clearTimer(timer); if (hedgeTimer) clearTimer(hedgeTimer)
         for (const at of attempts) if (at.id) release(at.id)
       }

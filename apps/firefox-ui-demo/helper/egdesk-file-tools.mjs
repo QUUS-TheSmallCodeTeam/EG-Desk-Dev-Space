@@ -102,6 +102,18 @@ export async function resolveTarget(root, relative, { write = false } = {}) {
   return { root: realRoot, target, relative: path.relative(realRoot, target), stat }
 }
 
+async function atomicWriteFile(target, content, mode) {
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  const temp = path.join(path.dirname(target), `.egdesk-write-${randomBytes(6).toString('hex')}`)
+  try {
+    await fs.writeFile(temp, content, { mode, flag: 'wx' })
+    await fs.rename(temp, target) // atomic within the folder
+  } catch (error) {
+    if (error?.code !== 'EEXIST') await fs.unlink(temp).catch(() => {})
+    throw error
+  }
+}
+
 const isBinary = buffer => buffer.subarray(0, 8192).includes(0)
 const cutLine = (line, max) => (line.length > max ? `${line.slice(0, max)}… (line cut at ${max} chars)` : line)
 
@@ -259,7 +271,8 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
           if (Date.now() - began > L.searchMs) { stoppedBy = 'time'; return }
           const full = path.join(dir, entry.name)
           if (entry.isSymbolicLink()) continue // never follow links while searching
-          if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name)) await walk(full); continue }
+          const skipName = CASE_FOLD_SEGMENTS ? entry.name.toLowerCase() : entry.name
+          if (entry.isDirectory()) { if (!SKIP_DIRS.has(skipName)) await walk(full); continue }
           if (!entry.isFile()) continue
           if (++files > L.searchFiles) { stoppedBy = 'files'; return }
           let buffer
@@ -333,12 +346,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
         if (decision?.decision !== 'allow' && decision?.decision !== 'none') return respond(false, { error: { code: 'FILE_GATE_UNAVAILABLE' } })
       }
       if (after === null) await fs.unlink(r.target)
-      else {
-        await fs.mkdir(path.dirname(r.target), { recursive: true })
-        const temp = path.join(path.dirname(r.target), `.egdesk-write-${randomBytes(6).toString('hex')}`)
-        await fs.writeFile(temp, after, { mode: r.stat ? r.stat.mode & 0o7777 : 0o644, flag: 'wx' })
-        await fs.rename(temp, r.target) // atomic within the folder
-      }
+      else await atomicWriteFile(r.target, after, r.stat ? r.stat.mode & 0o7777 : 0o644)
       try { onFileChange(run, { path: r.relative, kind, diff: preview.diff }) } catch { /* the screen's change view is advisory */ }
       const editId = `edit-${++editSeq}`
       remember(run, { editId, runKey: run?.answerId ?? null, root: r.root, relative: r.relative, kind, before, afterSha: after === null ? null : sha256(after),
@@ -359,12 +367,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       if (r.stat) { if (!r.stat.isFile()) return refused('FILE_NOT_A_FILE'); current = sha256(await fs.readFile(r.target)) }
       if (current !== record.afterSha) return respond(true, { status: 'undo_conflict', editId: record.editId, path: record.relative })
       if (record.before === null) { if (r.stat) await fs.unlink(r.target) }
-      else {
-        await fs.mkdir(path.dirname(r.target), { recursive: true })
-        const temp = path.join(path.dirname(r.target), `.egdesk-write-${randomBytes(6).toString('hex')}`)
-        await fs.writeFile(temp, record.before, { mode: r.stat ? r.stat.mode & 0o7777 : 0o644, flag: 'wx' })
-        await fs.rename(temp, r.target)
-      }
+      else await atomicWriteFile(r.target, record.before, r.stat ? r.stat.mode & 0o7777 : 0o644)
       list.splice(index, 1)
       try { onFileChange(run, { path: record.relative, kind: 'undo', diff: '' }) } catch { /* advisory */ }
       return respond(true, { status: 'undone', editId: record.editId, path: record.relative, restored: record.before === null ? 'removed' : 'previous' })
