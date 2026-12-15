@@ -13,7 +13,17 @@ const BASE_COMMIT = '9bb947ee'; // 임시 이름 (Lane PERFBATCH): the verified 
 const overlay = 'overlay/JS/eg-desk-surface.uc.js';
 const current = fs.readFileSync(new URL('../' + overlay, import.meta.url), 'utf8');
 const bridgeText = fs.readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8');
-const show = (sha, file) => execFileSync('git', ['show', `${sha}:apps/firefox-ui-demo/${file}`], { encoding: 'utf8', maxBuffer: 1 << 28 });
+// 9bb947ee exists only in the integration history; the published history carries the same uc.js at 40566c10 (publish rewrite, identical blob),
+// so a public clone reads the same base there. Neither commit present = the original error, never a skip.
+const BASE_COMMIT_PUBLIC = '40566c10';
+const show = (sha, file) => {
+  const revs = sha === BASE_COMMIT ? [BASE_COMMIT, BASE_COMMIT_PUBLIC] : [sha];
+  let lastError;
+  for (const rev of revs) {
+    try { return execFileSync('git', ['show', `${rev}:apps/firefox-ui-demo/${file}`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (error) { lastError = error; }
+  }
+  throw lastError;
+};
 const gitOnly = check => t => {
   try { check(t); } catch (error) {
     if (error?.code !== 'EGUARD') throw error;
