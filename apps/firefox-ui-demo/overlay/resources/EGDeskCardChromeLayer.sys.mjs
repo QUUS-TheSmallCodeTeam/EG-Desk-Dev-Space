@@ -66,6 +66,10 @@ export const CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR = 'data-egd-n3opt-d';
 export const CARD_CHROME_CORNER_HANDLE_OUTSET_FLAG = 'EGDESK_CHROME_CORNER_HANDLE_OUTSET';
 export const CARD_CHROME_CORNER_HANDLE_OUTSET_CAPABILITY = 'chromeCornerHandleOutset';
 export const CARD_CHROME_CORNER_HANDLE_OUTSET_ROOT_ATTR = 'data-egd-chrome-corner-outset';
+// 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나), 기본 꺼짐): 플래그가 켜지면 크롬 층 활성 카드 바에 기존 활성 머리 그라데이션을 적용한다.
+export const CARD_CHROME_ACTIVE_BAR_HEAD_FLAG = 'EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD';
+export const CARD_CHROME_ACTIVE_BAR_HEAD_CAPABILITY = 'cardChromeActiveBarHead';
+export const CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR = 'data-egd-active-bar-head';
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 
@@ -511,6 +515,11 @@ export function isLowZoomGripHybridCapEnabled(bridgeState) {
 // 임시 이름 (Lane N6CORNER): NW/NE 모서리 손잡이 외곽 이동 단독 플래그 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
 export function isChromeCornerHandleOutsetCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_CORNER_HANDLE_OUTSET_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromeActiveBarHeadCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_ACTIVE_BAR_HEAD_CAPABILITY] === true;
 }
 
 // 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(40% 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 40% 초과 32px 바).
@@ -1171,6 +1180,8 @@ export function createCardChromeLayerController({
   initialCornerHandleOutset = false,
   // 임시 이름 (Lane GRIP50): 저배율 손잡이 띠 경계(미지정 시 기본 0.405 불변)
   initialLowZoomGripHybridThreshold = CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD,
+  // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 활성 카드 크롬 바에 기존 활성 머리 그라데이션 재사용(기본 꺼짐)
+  initialActiveBarHead = false,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -1209,6 +1220,7 @@ export function createCardChromeLayerController({
   let lowZoomGripHybrid = initialLowZoomGripHybrid === true; // 임시 이름 (Lane N3OPT-D): 기본 꺼짐
   let cornerHandleOutset = initialCornerHandleOutset === true; // 임시 이름 (Lane N6CORNER): 기본 꺼짐
   let lowZoomGripHybridThreshold = resolveLowZoomHybridThreshold(initialLowZoomGripHybridThreshold, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD); // 임시 이름 (Lane GRIP50): 미지정 시 기본 0.405 불변
+  let activeBarHead = initialActiveBarHead === true; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -1303,6 +1315,11 @@ export function createCardChromeLayerController({
       } else {
         try { root.removeAttribute?.(CARD_CHROME_CORNER_HANDLE_OUTSET_ROOT_ATTR); } catch {}
       }
+      if (activeBarHead) {
+        try { root.setAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR, '1'); } catch {}
+      } else {
+        try { root.removeAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR); } catch {}
+      }
     } else if (everEnabled) {
       try {
         if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
@@ -1312,6 +1329,7 @@ export function createCardChromeLayerController({
       try { root.removeAttribute?.(CARD_CHROME_LAYER_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_LOWZOOM_HYBRID_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_CORNER_HANDLE_OUTSET_ROOT_ATTR); } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR); } catch {}
     }
   };
 
@@ -3049,6 +3067,15 @@ export function createCardChromeLayerController({
     return lowZoomGripHybridThreshold;
   };
 
+  // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 활성 카드 크롬 바 배경 그라데이션 플래그 동적 전환(기본 꺼짐).
+  const setActiveBarHead = (next) => {
+    const target = next === true;
+    if (target === activeBarHead) return activeBarHead;
+    activeBarHead = target;
+    applyRootAttr(enabled);
+    return activeBarHead;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
   let lookObserver = null;
   if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
@@ -3116,6 +3143,8 @@ export function createCardChromeLayerController({
     setCornerHandleOutset, // 임시 이름 (Lane N6CORNER)
     getLowZoomGripHybridThreshold: () => lowZoomGripHybridThreshold, // 임시 이름 (Lane GRIP50)
     setLowZoomGripHybridThreshold, // 임시 이름 (Lane GRIP50)
+    isActiveBarHead: () => activeBarHead, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
+    setActiveBarHead, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF

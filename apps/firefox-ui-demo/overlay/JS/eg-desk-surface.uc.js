@@ -43765,6 +43765,7 @@
   let lowZoomGripHybridCapEnabled = false; // 임시 이름 (Lane N3OPT-D): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID (default off)
   let chromeCornerHandleOutsetCapEnabled = false; // 임시 이름 (Lane N6CORNER): EGDESK_CHROME_CORNER_HANDLE_OUTSET (default off)
   let lowZoomGripHybridThresholdCap = null; // 임시 이름 (Lane GRIP50): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD (미설정 시 null -> 기본 0.405 불변)
+  let cardChromeActiveBarHeadCapEnabled = false; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -43850,6 +43851,9 @@
       lowZoomGripHybridThresholdCap = typeof cardChromeLayerModule?.getLowZoomGripHybridThresholdCap === 'function'
         ? cardChromeLayerModule.getLowZoomGripHybridThresholdCap(bridgeState)
         : (typeof bridgeState.capabilities.lowZoomGripHybridThreshold === 'number' ? bridgeState.capabilities.lowZoomGripHybridThreshold : null); // 임시 이름 (Lane GRIP50)
+      cardChromeActiveBarHeadCapEnabled = typeof cardChromeLayerModule?.isCardChromeActiveBarHeadCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeActiveBarHeadCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromeActiveBarHead === true; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
@@ -43860,6 +43864,7 @@
       try { state.cardChromeLayer?.setLowZoomGripHybrid?.(lowZoomGripHybridCapEnabled); } catch {} // 임시 이름 (Lane N3OPT-D)
       try { state.cardChromeLayer?.setCornerHandleOutset?.(chromeCornerHandleOutsetCapEnabled); } catch {} // 임시 이름 (Lane N6CORNER)
       try { state.cardChromeLayer?.setLowZoomGripHybridThreshold?.(lowZoomGripHybridThresholdCap); } catch {} // 임시 이름 (Lane GRIP50)
+      try { state.cardChromeLayer?.setActiveBarHead?.(cardChromeActiveBarHeadCapEnabled); } catch {} // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -56701,6 +56706,7 @@
           initialLowZoomGripHybrid: typeof lowZoomGripHybridCapEnabled !== 'undefined' ? lowZoomGripHybridCapEnabled : false, // 임시 이름 (Lane N3OPT-D): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID (default off)
           initialCornerHandleOutset: typeof chromeCornerHandleOutsetCapEnabled !== 'undefined' ? chromeCornerHandleOutsetCapEnabled : false, // 임시 이름 (Lane N6CORNER): EGDESK_CHROME_CORNER_HANDLE_OUTSET (default off)
           initialLowZoomGripHybridThreshold: typeof lowZoomGripHybridThresholdCap !== 'undefined' ? lowZoomGripHybridThresholdCap : null, // 임시 이름 (Lane GRIP50): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD (unset -> 0.405)
+          initialActiveBarHead: typeof cardChromeActiveBarHeadCapEnabled !== 'undefined' ? cardChromeActiveBarHeadCapEnabled : false, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on; the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {
