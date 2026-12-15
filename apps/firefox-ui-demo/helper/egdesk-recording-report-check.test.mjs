@@ -31,13 +31,29 @@ function call(service, method, url, body, fakePid = null, port = 39611) {
 }
 
 // onCommand(event, service, log): what the senders do when the bridge broadcasts a recording command (all via HTTP, like the real window)
-function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 300, port = 39611 }) {
+function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 2000, stopAckMs = 2000, port = 39611, setTimer: customSetTimer, clearTimer: customClearTimer } = {}) {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'egd-h0cwinf3-'))
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  const timers = new Set()
+  const pendingCommands = []
+  let service
+  const trackTimer = (fn, ms) => {
+    const timer = (customSetTimer || setTimeout)(() => { timers.delete(timer); fn() }, ms)
+    timers.add(timer)
+    return timer
+  }
+  const untrackTimer = timer => { timers.delete(timer); (customClearTimer || clearTimeout)(timer) }
+  t.after(async () => {
+    try { await service?.closing({ capMs: 200 }) } catch {}
+    for (const timer of timers) untrackTimer(timer)
+    rmSync(dataDir, { recursive: true, force: true })
+  })
   const spawned = [], sessionEvents = [], log = []
   let clock = 1_765_740_000_000
-  let service
-  const broadcast = event => { if (event.type === 'recording.command') queueMicrotask(() => onCommand?.(event, service, log)) }
+  const broadcast = event => {
+    if (event.type !== 'recording.command' || !onCommand) return
+    const done = Promise.resolve().then(() => onCommand(event, service, log))
+    pendingCommands.push(done)
+  }
   const spawn = (bin, args) => {
     const child = new EventEmitter()
     Object.assign(child, { exitCode: null, signalCode: null, stderr: new EventEmitter(), stdout: new EventEmitter() })
@@ -45,14 +61,15 @@ function fixture(t, { check, onCommand, identify = fakeIdentify, startAckMs = 30
     child.stdin = { written: '', write(x) { this.written += x; if (/^q/.test(x)) queueMicrotask(() => { child.stdout.emit('data', '{"event":"stopped","frames":3}\n'); exit(0, null) }) }, on() {} }
     child.kill = sig => exit(null, sig)
     const micOn = args[args.indexOf('--mic') + 1] === 'on'
-    setTimeout(() => child.stdout.emit('data', JSON.stringify({ event: 'started', windows: 1, windowIds: [7], display: { width: 1280, height: 720 }, fps: 5, scale: 1, mic: { enabled: micOn, active: micOn, reason: micOn ? 'active' : 'disabled' } }) + '\n'), 5)
+    trackTimer(() => child.stdout.emit('data', JSON.stringify({ event: 'started', windows: 1, windowIds: [7], display: { width: 1280, height: 720 }, fps: 5, scale: 1, mic: { enabled: micOn, active: micOn, reason: micOn ? 'active' : 'disabled' } }) + '\n'), 5)
     spawned.push({ bin, args, child })
     return child
   }
   service = createScreenRecordingService({ enabled: () => true, broadcast, emitSessionEvent: ev => sessionEvents.push(ev), dataDir, port, now: () => (clock += 100), spawn, exists: async () => true,
-    recorderPath: '/x/egdesk-screen-recorder', startAckMs, stopAckMs: 300, startupMs: 80, quitMs: 60, intMs: 60, verify: async () => ({ by: 'bridge', ok: true }),
-    reportCheck: () => check, identifyReporter: identify })
-  return { service, spawned, sessionEvents, log }
+    recorderPath: '/x/egdesk-screen-recorder', startAckMs, stopAckMs, startupMs: 2000, quitMs: 500, intMs: 500, verify: async () => ({ by: 'bridge', ok: true }),
+    setTimer: trackTimer, clearTimer: untrackTimer, reportCheck: () => check, identifyReporter: identify })
+  const drainCommands = () => Promise.allSettled([...pendingCommands])
+  return { service, spawned, sessionEvents, log, drainCommands }
 }
 const arg = (args, k) => args[args.indexOf(k) + 1]
 const located = (id, pid, userNonce = null) => ({ id, state: 'located', geometry: {}, pid, initialMask: null, ...(userNonce ? { userNonce } : {}) })
@@ -64,7 +81,7 @@ const raceLocated = async (event, service, log) => {
   log.push(['window', await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX)])  // the window: no pending press
 }
 
-test('H0CWIN F3 negative control (check off = current behaviour): the forged first located report names the recorder --pid and turns the microphone on', async t => {
+test('H0CWIN F3 negative control (check off = current behaviour): the forged first located report names the recorder --pid and turns the microphone on', { timeout: 15_000 }, async t => {
   const f = fixture(t, { check: false, onCommand: raceLocated })
   const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
   assert.equal(start.status, 200)
@@ -74,11 +91,11 @@ test('H0CWIN F3 negative control (check off = current behaviour): the forged fir
   await call(f.service, 'POST', '/v1/recording/stop')
 })
 
-test('H0CWIN F3 check on: the forged located report is refused, the window report wins: --pid is the Firefox pid, microphone off, userInitiated false', async t => {
+test('H0CWIN F3 check on: the forged located report is refused, the window report wins: --pid is the Firefox pid, microphone off, userInitiated false', { timeout: 15_000 }, async t => {
   const f = fixture(t, { check: true, onCommand: raceLocated })
   const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
   assert.equal(start.status, 200)
-  await new Promise(r => setTimeout(r, 20))
+  await f.drainCommands()
   const forged = f.log.find(([who]) => who === 'forged')[1]
   assert.deepEqual([forged.status, forged.body], [403, { status: 'refused', reason: 'reporter-not-firefox' }])
   assert.equal(f.log.find(([who]) => who === 'window')[1].status, 200)
@@ -90,7 +107,7 @@ test('H0CWIN F3 check on: the forged located report is refused, the window repor
   await call(f.service, 'POST', '/v1/recording/stop')
 })
 
-test('H0CWIN F3 check on: the real record-button path still passes (window located with its own pending value -> microphone on, userInitiated true)', async t => {
+test('H0CWIN F3 check on: the real record-button path still passes (window located with its own pending value -> microphone on, userInitiated true)', { timeout: 15_000 }, async t => {
   const f = fixture(t, { check: true, onCommand: async (event, service, log) => { if (event.command === 'locate') log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX, NONCE), FIREFOX)) } })
   const start = await call(f.service, 'POST', '/v1/recording/start', { initiator: 'user', nonce: NONCE })
   assert.equal(start.status, 200)
@@ -106,7 +123,7 @@ test('H0CWIN F3 check on: the real record-button path still passes (window locat
   await call(g.service, 'POST', '/v1/recording/stop')
 })
 
-test('H0CWIN F3 check on: an allowed Firefox sender may not name another pid in located (reporter-pid-mismatch)', async t => {
+test('H0CWIN F3 check on: an allowed Firefox sender may not name another pid in located (reporter-pid-mismatch)', { timeout: 15_000 }, async t => {
   const f = fixture(t, { check: true, onCommand: async (event, service, log) => {
     if (event.command !== 'locate') return
     log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, ATTACKER), FIREFOX))
@@ -114,13 +131,14 @@ test('H0CWIN F3 check on: an allowed Firefox sender may not name another pid in 
   } })
   const start = await call(f.service, 'POST', '/v1/recording/start', {})
   assert.equal(start.status, 200)
+  await f.drainCommands()
   assert.deepEqual(f.log[0].body, { status: 'refused', reason: 'reporter-pid-mismatch' })
   assert.equal(f.log[1].status, 200)
   assert.equal(arg(f.spawned[0].args, '--pid'), String(FIREFOX))
   await call(f.service, 'POST', '/v1/recording/stop')
 })
 
-test('H0CWIN F3 check on: one recording is locked to its first accepted sender (mask / stopped / failed from another process are refused)', async t => {
+test('H0CWIN F3 check on: one recording is locked to its first accepted sender (mask / stopped / failed from another process are refused)', { timeout: 15_000 }, async t => {
   const f = fixture(t, { check: true, onCommand: async (event, service) => { if (event.command === 'locate') await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX) } })
   const start = await call(f.service, 'POST', '/v1/recording/start', {})
   assert.equal(start.status, 200)
@@ -140,7 +158,7 @@ test('H0CWIN F3 check on: one recording is locked to its first accepted sender (
   await call(f.service, 'POST', '/v1/recording/stop')
 })
 
-test('H0CWIN F3 window source: a forged started report with the value is refused when the check is on (control: it wins when off)', async t => {
+test('H0CWIN F3 window source: a forged started report with the value is refused when the check is on (control: it wins when off)', { timeout: 15_000 }, async t => {
   for (const check of [false, true]) {
     const f = fixture(t, { check, onCommand: async (event, service, log) => {
       if (event.command !== 'start') return
@@ -149,6 +167,7 @@ test('H0CWIN F3 window source: a forged started report with the value is refused
     } })
     const start = await call(f.service, 'POST', '/v1/recording/start', { source: 'window', initiator: 'user', nonce: NONCE })
     assert.equal(start.status, 200, `check ${check}`)
+    await f.drainCommands()
     assert.equal(start.body.recording.userInitiated, !check, `check ${check}`)
     assert.equal(f.log[0].status, check ? 403 : 200)
     // the window's own stop report is still accepted from the locked sender
@@ -161,7 +180,7 @@ test('H0CWIN F3 window source: a forged started report with the value is refused
 
 // Round 20261215 H0CWINFIX (in aa4f71a5): closing() of a window-source recording waits for the window's own 'stopped' report and finishes
 // through it. With the check on, only the sender locked to that recording can be that report; check off is the negative control.
-test('H0CWIN F3 with H0CWINFIX closing(): while the bridge closes, only the locked window finishes a window recording (control: a forged stopped report wins when off)', async t => {
+test('H0CWIN F3 with H0CWINFIX closing(): while the bridge closes, only the locked window finishes a window recording (control: a forged stopped report wins when off)', { timeout: 15_000 }, async t => {
   for (const check of [false, true]) {
     const f = fixture(t, { check, onCommand: async (event, service, log) => {
       if (event.command === 'start') await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'started', info: {} }, FIREFOX)
@@ -176,7 +195,7 @@ test('H0CWIN F3 with H0CWINFIX closing(): while the bridge closes, only the lock
     // H0CWINFIX in both modes: the stopped event is out as saved before closing() settles
     assert.equal(f.sessionEvents.map(e => e.state).join(','), 'started,stopped', `check ${check}`)
     assert.notEqual(f.sessionEvents[1].saved, false, `check ${check}`)
-    await new Promise(r => setTimeout(r, 20))  // the fake senders' later reports (after the first accepted one) arrive
+    await f.drainCommands()  // the fake senders' later reports (after the first accepted one) arrive
     assert.deepEqual(f.log.map(r => r.status), check ? [403, 403, 200] : [200, 200, 200], `check ${check}`)
     if (check) assert.deepEqual(f.log.slice(0, 2).map(r => r.body.reason), ['reporter-not-firefox', 'reporter-locked'])
     const last = f.service.snapshot().last
@@ -185,10 +204,11 @@ test('H0CWIN F3 with H0CWINFIX closing(): while the bridge closes, only the lock
   }
 })
 
-test('H0CWIN F3 check on fails closed: when the sender cannot be identified no recording starts (no-window-ack), nothing is spawned', async t => {
+test('H0CWIN F3 check on fails closed: when the sender cannot be identified no recording starts (no-window-ack), nothing is spawned', { timeout: 15_000 }, async t => {
   for (const pid of ['broken', 9999]) {
-    const f = fixture(t, { check: true, onCommand: async (event, service, log) => { if (event.command === 'locate') log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, 4242), pid)) } })
+    const f = fixture(t, { check: true, startAckMs: 300, onCommand: async (event, service, log) => { if (event.command === 'locate') log.push(await call(service, 'POST', '/v1/recording/report', located(event.id, 4242), pid)) } })
     const start = await call(f.service, 'POST', '/v1/recording/start', {})
+    await f.drainCommands()
     assert.equal(start.status, 504)
     assert.equal(start.body.status, 'no-window-ack')
     assert.deepEqual(f.log[0].body, { status: 'refused', reason: pid === 'broken' ? 'reporter-check-failed' : 'reporter-not-found' })
@@ -196,7 +216,7 @@ test('H0CWIN F3 check on fails closed: when the sender cannot be identified no r
   }
 })
 
-test('H0CWIN F3 parseLsofPeer / createReportPeerIdentifier: client end only, own pid left out, ambiguous and missing owners refused, exe and profile checked, cached', async () => {
+test('H0CWIN F3 parseLsofPeer / createReportPeerIdentifier: client end only, own pid left out, ambiguous and missing owners refused, exe and profile checked, cached', { timeout: 15_000 }, async () => {
   const out = 'p100\nf5\nn127.0.0.1:39218->127.0.0.1:51000\np200\nf7\nn127.0.0.1:51000->127.0.0.1:39218\np300\nf9\nn127.0.0.1:51000->127.0.0.1:40000\n'
   assert.deepEqual(parseLsofPeer(out, { remotePort: 51000, localPort: 39218, ownPid: 100 }), [200])
   assert.deepEqual(parseLsofPeer(out + 'p201\nf3\nn127.0.0.1:51000->127.0.0.1:39218\n', { remotePort: 51000, localPort: 39218, ownPid: 100 }), [200, 201])
@@ -230,7 +250,7 @@ test('H0CWIN F3 parseLsofPeer / createReportPeerIdentifier: client end only, own
 })
 
 // ps prints the arguments joined by spaces without quotes; the macOS profile path of EG-Desk (scripts/run-firefox-mcp-target.sh) has a space.
-test('H0CWIN F3 profile check: a profile path with a space (macOS .../Application Support/...) is matched as a whole; other profiles are still refused', async () => {
+test('H0CWIN F3 profile check: a profile path with a space (macOS .../Application Support/...) is matched as a whole; other profiles are still refused', { timeout: 15_000 }, async () => {
   const PROFILE = '/Users/u/Library/Application Support/Firefox/Profiles/egtc3irr.egdesk.default-release'
   const FF = '/Users/u/Applications/Firefox.app/Contents/MacOS/firefox'
   const idFor = (psArgs, profile = PROFILE) => createReportPeerIdentifier({ ownPid: 100, profile: () => profile, run: async (bin, args) => {
@@ -247,34 +267,107 @@ test('H0CWIN F3 profile check: a profile path with a space (macOS .../Applicatio
 })
 
 // Real lsof on this Mac: the sender is a separate node process (not Firefox). No recorder, screen, camera or microphone is used.
-test('H0CWIN F3 real lsof: a separate local process is identified by its TCP connection; refused by the default policy, accepted only by an explicit test policy for its own pid', { skip: !existsSync('/usr/sbin/lsof') && 'no lsof' }, async t => {
-  const send = (port, body) => new Promise(resolve => execFile(process.execPath, ['-e', `
+test('H0CWIN F3 real lsof: a separate local process is identified by its TCP connection; refused by the default policy, accepted only by an explicit test policy for its own pid', { timeout: 45_000, skip: !existsSync('/usr/sbin/lsof') && 'no lsof' }, async t => {
+  const children = new Set()
+  t.after(() => { for (const child of children) { try { child.kill('SIGKILL') } catch {} } })
+  const send = (port, body) => new Promise(resolve => {
+    const child = execFile(process.execPath, ['-e', `
     const body = JSON.parse(process.argv[1]); if (body.pid === 'self') body.pid = process.pid
     fetch('http://127.0.0.1:${port}/v1/recording/report', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-      .then(async r => console.log(JSON.stringify({ status: r.status, body: await r.json(), pid: process.pid })), e => console.log(JSON.stringify({ error: String(e) })))`, JSON.stringify(body)], { timeout: 8000 }, (e, out) => resolve(e ? { error: String(e) } : JSON.parse(String(out).trim()))))
+      .then(async r => console.log(JSON.stringify({ status: r.status, body: await r.json(), pid: process.pid })), e => console.log(JSON.stringify({ error: String(e) })))`, JSON.stringify(body)], { timeout: 15_000 }, (e, out) => {
+      children.delete(child)
+      if (e) return resolve({ error: String(e) })
+      try { resolve(JSON.parse(String(out).trim())) } catch { resolve({ error: 'invalid-output', out: String(out) }) }
+    })
+    children.add(child)
+  })
   for (const [policy, claim, want] of [['default', 'self', 'reporter-not-firefox'], ['own-exe', 'self', 'accepted'], ['own-exe', 1234567, 'reporter-pid-mismatch']]) {
     const server = http.createServer()
     await new Promise(r => server.listen(0, '127.0.0.1', r))
     server.unref()
-    t.after(() => { server.closeAllConnections(); server.close() })
+    t.after(() => { server.closeAllConnections(); if (server.listening) server.close() })
     const port = server.address().port
     const results = []
-    const f = fixture(t, { check: true, startAckMs: 2500, port,
-      identify: createReportPeerIdentifier(policy === 'own-exe' ? { exeAllowed: ({ exe }) => exe === process.execPath } : {}),
+    const f = fixture(t, { check: true, startAckMs: want === 'accepted' ? 15_000 : 3_000, port,
+      identify: createReportPeerIdentifier({ timeoutMs: 8_000, ...(policy === 'own-exe' ? { exeAllowed: ({ exe }) => exe === process.execPath } : {}) }),
       onCommand: async event => { if (event.command === 'locate') results.push(await send(port, located(event.id, claim))) } })
     server.on('request', (req, res) => f.service.handle(req, res, new URL(req.url, `http://127.0.0.1:${port}`)))
-    // the start itself is an in-process call (the start route is not what is checked here)
-    const start = await call(f.service, 'POST', '/v1/recording/start', {}, null, port)
-    assert.equal(results.length, 1, policy)
-    if (want === 'accepted') {
-      assert.equal(results[0].status, 200, JSON.stringify(results[0]))
-      assert.equal(start.status, 200)
-      assert.equal(arg(f.spawned[0].args, '--pid'), String(results[0].pid), 'lsof found the sending process')
-      await call(f.service, 'POST', '/v1/recording/stop', undefined, null, port)
-    } else {
-      assert.deepEqual(results[0].body, { status: 'refused', reason: want }, JSON.stringify(results[0]))
-      assert.equal(start.status, 504)
-      assert.equal(f.spawned.length, 0)
+    try {
+      // the start itself is an in-process call (the start route is not what is checked here)
+      const start = await call(f.service, 'POST', '/v1/recording/start', {}, null, port)
+      await f.drainCommands()
+      assert.equal(results.length, 1, policy)
+      if (want === 'accepted') {
+        assert.equal(results[0].status, 200, JSON.stringify(results[0]))
+        assert.equal(start.status, 200)
+        assert.equal(arg(f.spawned[0].args, '--pid'), String(results[0].pid), 'lsof found the sending process')
+        await call(f.service, 'POST', '/v1/recording/stop', undefined, null, port)
+      } else {
+        assert.deepEqual(results[0].body, { status: 'refused', reason: want }, JSON.stringify(results[0]))
+        assert.equal(start.status, 504)
+        assert.equal(f.spawned.length, 0)
+      }
+    } finally {
+      await f.service.closing({ capMs: 500 }).catch(() => {})
+      server.closeAllConnections()
+      if (server.listening) server.close()
     }
   }
+})
+
+// Round 20261215 F3HANG (임시 이름): maxTimer must be unref'd so an unstopped recording never pins a process open for 30.5 min,
+// stop() timeout on window source must clear maxTimer, and stopWindows() must clear waitExit timers once the recorder exits.
+test('F3HANG regression: maxTimer is unrefd on both sources, window stop timeout clears maxTimer, and stopWindows clears waitExit timers', { timeout: 15_000 }, async t => {
+  const makeTimerSpy = () => {
+    const active = new Map()
+    const created = []
+    let nextId = 1
+    return {
+      active,
+      created,
+      setTimer: (fn, ms) => {
+        const entry = { id: nextId++, ms, unrefd: false, cleared: false, unref() { this.unrefd = true; return this } }
+        entry.real = setTimeout(() => { active.delete(entry); fn() }, ms)
+        entry.real.unref?.()
+        active.set(entry, true)
+        created.push(entry)
+        return entry
+      },
+      clearTimer: entry => {
+        if (!entry) return
+        entry.cleared = true
+        active.delete(entry)
+        clearTimeout(entry.real)
+      },
+    }
+  }
+
+  // 1) egdesk-windows source: maxTimer is unref'd, and stopWindows clears both maxTimer and waitExit timers immediately on exit
+  const winTimers = makeTimerSpy()
+  const fWin = fixture(t, { check: true, setTimer: winTimers.setTimer, clearTimer: winTimers.clearTimer,
+    onCommand: async (event, service) => { if (event.command === 'locate') await call(service, 'POST', '/v1/recording/report', located(event.id, FIREFOX), FIREFOX) } })
+  const winStart = await call(fWin.service, 'POST', '/v1/recording/start', {})
+  assert.equal(winStart.status, 200)
+  const winMaxTimer = winTimers.created.find(x => x.ms >= 30 * 60_000)
+  assert.ok(winMaxTimer, 'egdesk-windows start created maxTimer')
+  assert.equal(winMaxTimer.unrefd, true, 'egdesk-windows maxTimer must be unrefd')
+  const winStop = await call(fWin.service, 'POST', '/v1/recording/stop')
+  assert.equal(winStop.status, 200)
+  assert.equal(winMaxTimer.cleared, true, 'stopWindows clears maxTimer')
+  assert.equal(winTimers.active.size, 0, 'no dangling waitExit or maxTimer left after stopWindows')
+
+  // 2) window source: maxTimer is unref'd, and a 504 no-stop-ack timeout clears maxTimer
+  const pageTimers = makeTimerSpy()
+  const fPage = fixture(t, { check: true, stopAckMs: 40, setTimer: pageTimers.setTimer, clearTimer: pageTimers.clearTimer,
+    onCommand: async (event, service) => { if (event.command === 'start') await call(service, 'POST', '/v1/recording/report', { id: event.id, state: 'started', info: {} }, FIREFOX) } })
+  const pageStart = await call(fPage.service, 'POST', '/v1/recording/start', { source: 'window' })
+  assert.equal(pageStart.status, 200)
+  const pageMaxTimer = pageTimers.created.find(x => x.ms >= 30 * 60_000)
+  assert.ok(pageMaxTimer, 'window start created maxTimer')
+  assert.equal(pageMaxTimer.unrefd, true, 'window maxTimer must be unrefd')
+  const pageStop = await call(fPage.service, 'POST', '/v1/recording/stop')
+  assert.equal(pageStop.status, 504)
+  assert.equal(pageStop.body.status, 'no-stop-ack')
+  assert.equal(pageMaxTimer.cleared, true, 'window stop timeout clears maxTimer')
+  assert.equal(pageTimers.active.size, 0, 'no dangling timers left after window stop timeout')
 })

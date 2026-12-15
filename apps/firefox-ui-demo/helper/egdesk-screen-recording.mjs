@@ -367,6 +367,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     // Safety net behind the window's own maxMs: if the window never stops, ask once more.
     const maxMs = Number(options.maxMs) > 0 ? Number(options.maxMs) : 30 * 60_000
     rec.maxTimer = setTimer(() => { if (rec.state === 'recording') command(rec, 'stop', { reason: 'bridge-max-length' }) }, maxMs + SCREEN_RECORDING_HTTP.graceMs)
+    rec.maxTimer?.unref?.()
     return { code: 200, body: { status: 'recording', recording: publicOf(rec) } }
   }
 
@@ -470,6 +471,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     emitSession(rec, 'started')
     await writeSidecar(rec).catch(() => {})
     rec.maxTimer = setTimer(() => { if (rec.state === 'recording') { rec.stopReason = 'max-length'; stopWindows(rec) } }, rec.maxMs + SCREEN_RECORDING_HTTP.graceMs)
+    rec.maxTimer?.unref?.()
     return { code: 200, body: { status: 'recording', recording: publicOf(rec) } }
   }
 
@@ -503,7 +505,11 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     rec.state = 'stopping'; rec.stopReason ||= reason || 'requested'
     rec.stopping = (async () => {
       clearTimer(rec.maxTimer)
-      const waitExit = ms => Promise.race([rec.exited, new Promise(resolve => setTimer(() => resolve(null), ms))])
+      const waitExit = ms => new Promise(resolve => {
+        let settled = false
+        const timer = setTimer(() => { if (settled) return; settled = true; resolve(null) }, ms)
+        rec.exited.then(value => { if (settled) return; settled = true; clearTimer(timer); resolve(value) })
+      })
       if (alive(rec.proc)) { try { rec.proc.stdin.write('q\n') } catch {} }
       if (!await waitExit(quitMs) && alive(rec.proc)) { try { rec.proc.kill('SIGINT') } catch {} }
       if (!await waitExit(intMs) && alive(rec.proc)) { try { rec.proc.kill('SIGKILL') } catch {}; rec.error ||= 'recorder-killed'; await waitExit(2000) }
@@ -546,10 +552,11 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (rec.source === DEFAULT_SOURCE && !rec.proc) return { code: 409, body: { status: 'busy', reason: 'starting', recording: publicOf(rec) } }
     if (rec.source === DEFAULT_SOURCE) { await stopWindows(rec); return { code: 200, body: { status: rec.state, recording: publicOf(rec) } } }
     rec.state = 'stopping'
+    clearTimer(rec.maxTimer)
     const wait = waitFor(rec, 'stopped', stopAckMs)
     command(rec, 'stop', { reason: 'requested' })
     const ack = await wait
-    if (!ack) { rec.state = 'failed'; rec.error = 'no-stop-ack'; last = rec; return { code: 504, body: { status: 'no-stop-ack', recording: publicOf(rec) } } }
+    if (!ack) { clearTimer(rec.maxTimer); rec.state = 'failed'; rec.error = 'no-stop-ack'; last = rec; return { code: 504, body: { status: 'no-stop-ack', recording: publicOf(rec) } } }
     await finish(rec, ack.info)
     return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
   }
@@ -636,6 +643,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       const capped = await Promise.race([Promise.resolve(done).then(() => false, () => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
       clearTimer(capTimer)
       if (capped) {
+        clearTimer(rec.maxTimer)
         if (ownStop && rec.waiters.stopped) { rec.waiters.stopped(null); await Promise.resolve() }
         else if (!ownStop) rec.waiters.finished?.(null)
       }
