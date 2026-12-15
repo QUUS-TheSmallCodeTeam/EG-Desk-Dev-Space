@@ -6,8 +6,35 @@ import { assertFullPublicCheckpoint } from './seed-chat-history-pagination.mjs';
 
 const MARKER = 'EGDESK_QA_HISTORY_';
 const PROJECTION_KIND = 'egdesk-chat-history-qa-projection-v1';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const copy = value => JSON.parse(JSON.stringify(value));
 const sha256 = text => createHash('sha256').update(text).digest('hex');
+
+function assertNoForbiddenKeys(value, label, depth = 0) {
+  if (!value || typeof value !== 'object') return;
+  assert.ok(depth <= 32, `${label} nesting too deep`);
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoForbiddenKeys(item, label, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    assert.ok(!FORBIDDEN_KEYS.has(key), `${label} contains forbidden key ${key}`);
+    assertNoForbiddenKeys(value[key], label, depth + 1);
+  }
+}
+
+function parseCursorSeq(raw) {
+  if (typeof raw === 'number') {
+    assert.ok(Number.isSafeInteger(raw) && raw >= 0, 'history cursor must be a non-negative integer');
+    return raw;
+  }
+  if (typeof raw === 'string' && /^(?:0|[1-9]\d*)$/.test(raw)) {
+    const parsed = Number(raw);
+    assert.ok(Number.isSafeInteger(parsed), 'history cursor out of safe integer range');
+    return parsed;
+  }
+  assert.fail('history cursor must be a non-negative integer');
+}
 
 export function makeSeed() {
   const suffix = randomBytes(6).toString('hex');
@@ -76,16 +103,20 @@ function mergeUnique(target, values, key, kind) {
 }
 
 export async function readCanonical(readOnly, clientThreadId) {
+  assert.ok(typeof clientThreadId === 'string' && clientThreadId.trim().length > 0, 'clientThreadId is required');
   const threads = [];
+  const seenThreadCursors = new Set();
   let cursor;
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const page = await readOnly.threads({ cursor, limit: 50 });
+    assertNoForbiddenKeys(page, 'thread listing page');
     assert.equal(page?.protocolVersion, 1);
     assert.ok(Array.isArray(page.threads), 'thread listing missing threads');
     assert.equal(typeof page.hasMore, 'boolean', 'thread listing needs explicit hasMore');
     threads.push(...page.threads);
     if (!page.hasMore) break;
-    assert.ok(page.nextCursor != null && page.nextCursor !== cursor, 'thread listing stalled');
+    assert.ok(page.nextCursor != null && page.nextCursor !== '' && page.nextCursor !== cursor && !seenThreadCursors.has(page.nextCursor), 'thread listing stalled');
+    seenThreadCursors.add(page.nextCursor);
     cursor = page.nextCursor;
     if (pageNumber === 99) throw new Error('thread listing exceeded 100 explicit pages');
   }
@@ -97,13 +128,14 @@ export async function readCanonical(readOnly, clientThreadId) {
   let afterSeq = 0, thread = null, lastCoverage = null, projectionTruncated = false;
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const page = await readOnly.history({ clientThreadId, afterSeq, limit: 100 });
+    assertNoForbiddenKeys(page, 'history page');
     assert.equal(page?.protocolVersion, 1);
     assert.ok(Array.isArray(page.runs) && Array.isArray(page.messages) && Array.isArray(page.events),
       'history page needs runs, messages and events');
     assert.equal(typeof page.hasMore, 'boolean', 'history needs explicit hasMore');
     assert.equal(typeof page.projectionTruncated, 'boolean', 'history needs explicit projectionTruncated');
     for (const event of page.events) {
-      assert.ok(Number.isSafeInteger(event.seq) && event.seq > afterSeq,
+      assert.ok(Number.isSafeInteger(event?.seq) && event.seq > afterSeq,
         'history afterSeq must be exclusive for every returned event');
     }
     assert.equal(page.thread?.clientThreadId, clientThreadId);
@@ -115,8 +147,8 @@ export async function readCanonical(readOnly, clientThreadId) {
     mergeUnique(messages, page.messages, 'localMessageId', 'message');
     mergeUnique(events, page.events, 'eventId', 'event');
     if (!page.hasMore) break;
-    const next = Number(page.nextCursor);
-    assert.ok(Number.isSafeInteger(next) && next > afterSeq, 'history cursor did not advance');
+    const next = parseCursorSeq(page.nextCursor);
+    assert.ok(next > afterSeq, 'history cursor did not advance');
     afterSeq = next;
     if (pageNumber === 99) throw new Error('history exceeded 100 explicit pages');
   }
@@ -128,8 +160,16 @@ export async function readCanonical(readOnly, clientThreadId) {
     assert.ok(Number.isSafeInteger(event.seq) && event.seq > 0, 'event sequence must be positive');
     if (index) assert.ok(event.seq > orderedEvents[index - 1].seq, 'events must have unique ascending seq');
   }
-  const savedRuns = [...runs.values()].sort((a, b) => a.firstSeq - b.firstSeq);
-  const savedMessages = [...messages.values()].sort((a, b) => a.seq - b.seq);
+  const savedRuns = [...runs.values()];
+  for (const run of savedRuns) {
+    assert.ok(Number.isSafeInteger(run.firstSeq) && run.firstSeq >= 0, 'run firstSeq must be a non-negative integer');
+  }
+  savedRuns.sort((a, b) => a.firstSeq - b.firstSeq);
+  const savedMessages = [...messages.values()];
+  for (const message of savedMessages) {
+    assert.ok(Number.isSafeInteger(message.seq) && message.seq >= 0, 'message seq must be a non-negative integer');
+  }
+  savedMessages.sort((a, b) => a.seq - b.seq);
   const attachmentRefs = savedRuns.flatMap(run => run.contextCaptures || []);
   const briefingRefs = savedRuns.map(run => run.briefing).filter(Boolean);
   return copy({ kind: PROJECTION_KIND, clientThreadId, title: thread.title,
@@ -144,7 +184,9 @@ export function assertImported({ importRequest, receipt, observed }) {
   assert.equal(receipt?.imported, true, 'first import must create local history');
   assert.equal(receipt?.alreadyImported, false);
   assert.equal(receipt?.clientThreadId, importRequest.clientThreadId);
-  assert.equal(receipt?.localConversationId, observed.thread.localConversationId);
+  assert.ok(typeof receipt?.localConversationId === 'string' && receipt.localConversationId.length > 0,
+    'import receipt must include localConversationId');
+  assert.equal(receipt.localConversationId, observed.thread.localConversationId);
   assert.equal(observed.thread.conversationId, snapshot.conversationId);
   assert.equal(coverage(receipt.coverage, 'import coverage').status, 'complete');
   assert.equal(observed.coverage.status, 'complete');
@@ -165,6 +207,8 @@ export function assertImported({ importRequest, receipt, observed }) {
   }
   assertFullPublicCheckpoint(observed.attachmentRefs, original.contextCaptures, 'attachment references');
   assertFullPublicCheckpoint(observed.briefingRefs, [original.briefing], 'Briefing references');
-  assert.ok(observed.events.every((item, index, all) => index === 0 || item.seq > all[index - 1].seq));
+  assert.ok(Array.isArray(observed.events) && observed.events.length > 0, 'imported history must include events');
+  assert.ok(observed.events.every((item, index, all) => Number.isSafeInteger(item?.seq) && item.seq > 0 && (index === 0 || item.seq > all[index - 1].seq)),
+    'imported events must have positive ascending integer seq');
   return true;
 }

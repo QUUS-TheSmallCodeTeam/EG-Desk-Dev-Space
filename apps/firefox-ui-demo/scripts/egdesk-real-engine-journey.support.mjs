@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { runFakeAppServer } from './real-engine/fake-app-server.mjs'
 import { DECISION_KEY_ENV, runConversation } from '../helper/egdesk-real-engine-check.mjs'
@@ -18,6 +19,12 @@ import { SAYS } from './egdesk-all-on-live-measure.mjs'
 
 /** A script copy with every whileRunning afterMs shortened (the validation runs in real time, in seconds not tens of seconds). */
 export function fastScript(script, { afterMs = 1200 } = {}) {
+  if (typeof afterMs !== 'number' || !Number.isFinite(afterMs) || afterMs <= 0) {
+    throw new RangeError('fastScript afterMs must be a positive finite number')
+  }
+  if (!script || !Array.isArray(script.conversations)) {
+    throw new TypeError('fastScript requires a script with conversations')
+  }
   const copy = structuredClone(script)
   for (const conversation of copy.conversations) for (const turn of conversation.turns) if (turn.whileRunning) turn.whileRunning.afterMs = afterMs
   return copy
@@ -46,8 +53,22 @@ const sleepMs = command => { const m = /sleep (\d+)/.exec(command); return m ? N
  */
 export function journeyWorld(t, fakeScript, { decisions = true, commandMs = seconds => (seconds >= 40 ? 8000 : 3500), steerContract = true, persisted = false, judge = null, virtualClock = true } = {}) {
   if (virtualClock) useVirtualClock(t)
-  const base = fs.realpathSync(createPrivateQaTempDirectory('egdesk-journey-'))
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const tempRoot = fs.realpathSync.native(os.tmpdir())
+  const base = fs.realpathSync.native(createPrivateQaTempDirectory('egdesk-journey-'))
+  const activeTimers = new Set()
+  t.after(() => {
+    for (const timer of activeTimers) clearTimeout(timer)
+    activeTimers.clear()
+    try {
+      const info = fs.lstatSync(base)
+      if (!info.isSymbolicLink() && info.isDirectory() && path.dirname(base) === tempRoot
+          && path.basename(base).startsWith('egdesk-journey-')) {
+        fs.rmSync(base, { recursive: true, force: true })
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  })
   const out = path.join(base, 'out'), stderrLines = [], spawns = [], commands = [], decisionRows = []
   const scripted = judge ?? scriptedDecisions() // c26: a judge of the caller's own (ruleJudge) for the rewrite scripts
   const spawn = (bin, argv, options) => {
@@ -58,15 +79,51 @@ export function journeyWorld(t, fakeScript, { decisions = true, commandMs = seco
       exit: code => { child.exitCode = code; child.emit('close', code, null) } })
     return child
   }
-  const killGroup = async child => { child.stdin.end(); await new Promise(resolve => { if (child.exitCode != null) return resolve(); child.once('close', resolve); setTimeout(resolve, 500) }); return { signal: 'SIGTERM' } }
+  const killGroup = async child => {
+    child.stdin.end()
+    await new Promise(resolve => {
+      if (child.exitCode != null) return resolve()
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        activeTimers.delete(timer)
+        child.off('close', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, 500)
+      activeTimers.add(timer)
+      child.once('close', finish)
+    })
+    return { signal: 'SIGTERM' }
+  }
   // the command runner: the command "runs" for commandMs(sleep N) and prints what the model will report; kill() ends it at once (what an interrupt does)
   const runnerSpawn = (file, args) => {
     const command = String(args.at(-1)), child = new EventEmitter(), began = performance.now()
+    const duration = commandMs(sleepMs(command))
+    if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) {
+      throw new RangeError('commandMs must return a finite non-negative number')
+    }
+    const entry = { command, killedAfterMs: null }
+    commands.push(entry)
     let ended = false
-    const end = (code, signal) => { if (ended) return; ended = true; clearTimeout(timer); child.stdout.end(); child.emit('close', code, signal) }
-    const timer = setTimeout(() => { child.stdout.write(`${/echo (\S+)/.exec(command)?.[1] ?? 'done'}\n`); end(0, null) }, commandMs(sleepMs(command)))
-    Object.assign(child, { pid: 9000 + commands.length, stdout: new PassThrough(), stderr: new PassThrough(), kill: signal => { commands.at(-1).killedAfterMs = Math.round(performance.now() - began); end(null, signal ?? 'SIGTERM'); return true } })
-    commands.push({ command, killedAfterMs: null })
+    const end = (code, signal) => {
+      if (ended) return
+      ended = true
+      clearTimeout(timer)
+      activeTimers.delete(timer)
+      child.stdout.end()
+      child.stderr.end()
+      child.emit('close', code, signal)
+    }
+    const timer = setTimeout(() => { child.stdout.write(`${/echo (\S+)/.exec(command)?.[1] ?? 'done'}\n`); end(0, null) }, duration)
+    activeTimers.add(timer)
+    Object.assign(child, { pid: 9000 + commands.length - 1, stdout: new PassThrough(), stderr: new PassThrough(), kill: signal => {
+      if (!ended && entry.killedAfterMs === null) entry.killedAfterMs = Math.round(performance.now() - began)
+      end(null, signal ?? 'SIGTERM')
+      return true
+    } })
     return child
   }
   // the Decision provider: the journey's scripted answers; every request is counted with its estimated input tokens (what the real run would be charged about)
@@ -80,12 +137,23 @@ export function journeyWorld(t, fakeScript, { decisions = true, commandMs = seco
   const deps = { spawn, runnerSpawn, fetchImpl, killGroup, killGroupRunner: (child, signal) => { try { child.kill(signal) } catch { /* gone */ } }, // the product's kill of a command's process group: here, the fake command ends gitStatus: async () => null,
     inspectNative: () => ({ version: '0.171.0-alpha.13', schemaMatch: steerContract, boardPeerContract: steerContract ? 'c'.repeat(64) : null, ...(persisted ? { threadDelete: true } : {}) }),
     env: { PATH: '/usr/bin:/bin', HOME: path.join(base, 'home'), [DECISION_KEY_ENV]: 'egd-synthetic-not-a-key-0021', OPENAI_API_KEY: 'sk-synthetic-must-not-reach-the-child' } }
-  const wire = () => spawns.flatMap((_, i) => { try { return fs.readFileSync(path.join(base, `fake-app-server-${i + 1}.log`), 'utf8').trim().split('\n').map(line => JSON.parse(line)) } catch { return [] } })
+  const wire = () => spawns.flatMap((_, i) => {
+    const logPath = path.join(base, `fake-app-server-${i + 1}.log`)
+    try {
+      const stat = fs.lstatSync(logPath)
+      if (stat.isSymbolicLink() || !stat.isFile()) return []
+      return fs.readFileSync(logPath, 'utf8').split('\n').map(l => l.trim()).filter(Boolean).map(line => JSON.parse(line))
+    } catch { return [] }
+  })
   return { base, out, options, deps, spawns, commands, decisionRows, stderrLines, wire }
 }
 
 /** Run one conversation of a script in a world; returns the check's own conversation record. */
-export const runJourneyConversation = (w, script, conversationId) => runConversation({ options: w.options, set: script.set, conversation: script.conversations.find(c => c.id === conversationId), deps: w.deps })
+export const runJourneyConversation = (w, script, conversationId) => {
+  const conversation = script?.conversations?.find(c => c.id === conversationId)
+  if (!conversation) throw new Error(`Unknown journey conversation: ${conversationId}`)
+  return runConversation({ options: w.options, set: script.set, conversation, deps: w.deps })
+}
 
 /** What a run cost on the Decisions side and on the engine side: requests and estimated input tokens, main turns, writer forks, steers, interrupts. */
 export function costOf(w, record) {
@@ -93,8 +161,17 @@ export function costOf(w, record) {
   // The conversation's own thread is the one of its first turn/start. Every other turn/start is the product's internal writing turn: on a fork of it, or (since L5 c24's
   // fallback for an ephemeral parent) on a fresh ephemeral thread of its own.
   const turnStarts = inbound('turn/start'), mainThread = turnStarts[0]?.params?.threadId ?? null, forkTurns = turnStarts.filter(m => m.params?.threadId !== mainThread)
+  const counts = Object.create(null)
+  for (const r of w.decisionRows) {
+    const k = r.names[0]?.replace(/_?\d+$/, '') ?? '?'
+    counts[k] = (counts[k] ?? 0) + 1
+  }
+  const byFamily = {}
+  for (const [k, v] of Object.entries(counts)) {
+    Object.defineProperty(byFamily, k, { value: v, enumerable: true, writable: true, configurable: true })
+  }
   return { decisionRequests: w.decisionRows.length, decisionEstTokens: w.decisionRows.reduce((n, r) => n + r.est, 0), engineTurns: turnStarts.length - forkTurns.length, writerForkTurns: forkTurns.length,
-    steers: inbound('turn/steer').length, interrupts: inbound('turn/interrupt').length, scriptedTurns: record.turns.length, byFamily: w.decisionRows.reduce((m, r) => { const k = r.names[0]?.replace(/_?\d+$/, '') ?? '?'; m[k] = (m[k] ?? 0) + 1; return m }, {}) }
+    steers: inbound('turn/steer').length, interrupts: inbound('turn/interrupt').length, scriptedTurns: record.turns.length, byFamily }
 }
 
 /**
@@ -103,13 +180,14 @@ export function costOf(w, record) {
  * It stands in for the real judge in the fake validation of the rewrite scripts: it shows the mechanics work, not how the real judge reads anything.
  */
 export function ruleJudge(rule) {
+  if (typeof rule !== 'function') throw new TypeError('ruleJudge requires a function')
   const base = scriptedDecisions(), flat = content => (typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => (typeof part?.text === 'string' ? part.text : '')).join('\n') : '')
   let reading = 0
   return { answer: async wire => {
     const answers = await base.answer(wire)
-    if (!wire.questions.some(q => /^sup_\d+$/.test(q.name))) return answers
+    if (!Array.isArray(wire?.questions) || !wire.questions.some(q => /^sup_\d+$/.test(q?.name))) return answers
     reading += 1
-    const text = (Array.isArray(wire.input) ? wire.input.map(m => flat(m.content)) : [String(wire.input)]).join('\n')
+    const text = (Array.isArray(wire.input) ? wire.input.map(m => flat(m?.content)) : wire.input == null ? [] : [String(wire.input)]).join('\n')
     const sentences = new Map([...text.matchAll(/Sentence S(\d+):\n"""\n([\s\S]*?)\n"""/g)].map(m => [Number(m[1]) - 1, m[2]]))
     return answers.map(a => {
       const m = /^(sup|tense)_(\d+)$/.exec(a.name)

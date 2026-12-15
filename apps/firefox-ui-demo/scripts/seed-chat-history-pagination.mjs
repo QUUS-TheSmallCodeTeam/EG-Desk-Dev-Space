@@ -3,6 +3,7 @@
 // Run only before Main starts the bridge; never invokes Codex or a provider.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,7 +11,65 @@ import { assertQaFixtureManifest } from './egdesk-chat-qa-profile.mjs';
 
 export const PAGED_EVENT_COUNT = 125;
 export const PAGINATION_SEED_FILE = 'canonical-pagination-seed.json';
+const ALLOWED_STORE_MODULE_NAME = 'egdesk-chat-store.mjs';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const scriptPath = fileURLToPath(import.meta.url);
+
+function isAncestor(candidate, target) {
+  return candidate === target || target.startsWith(`${candidate}${path.sep}`);
+}
+
+function normalizeForPlatform(p) {
+  return (process.platform === 'win32' || process.platform === 'darwin') ? p.toLowerCase() : p;
+}
+
+function isLiveUserAppDataPath(target) {
+  let canonical = path.resolve(target);
+  try { canonical = fs.realpathSync.native(target); } catch {}
+  const normTarget = normalizeForPlatform(canonical);
+  const homes = [];
+  for (const fn of [() => os.homedir(), () => os.userInfo().homedir]) {
+    try {
+      const h = fn();
+      if (typeof h === 'string' && path.isAbsolute(h)) {
+        try { homes.push(fs.realpathSync.native(h)); } catch { homes.push(path.resolve(h)); }
+      }
+    } catch {}
+  }
+  for (const home of new Set(homes)) {
+    for (const dir of [
+      path.join(home, 'Library', 'Application Support', 'eg-desk'),
+      path.join(home, 'Library', 'Application Support', 'Firefox'),
+      path.join(home, '.mozilla', 'firefox'),
+      path.join(home, 'AppData', 'Roaming', 'Mozilla', 'Firefox'),
+      path.join(home, 'AppData', 'Roaming', 'eg-desk'),
+      path.join(home, 'AppData', 'Local', 'eg-desk'),
+    ]) {
+      let resolvedDir = path.resolve(dir);
+      try { resolvedDir = fs.realpathSync.native(dir); } catch {}
+      if (isAncestor(normalizeForPlatform(resolvedDir), normTarget)) return true;
+    }
+  }
+  return false;
+}
+
+function parseCursorSeq(raw) {
+  if (typeof raw === 'number') {
+    assert.ok(Number.isSafeInteger(raw) && raw >= 0, 'StoreA event cursor must be a non-negative integer');
+    return raw;
+  }
+  if (typeof raw === 'string' && /^(?:0|[1-9]\d*)$/.test(raw)) {
+    const parsed = Number(raw);
+    assert.ok(Number.isSafeInteger(parsed), 'StoreA event cursor out of safe integer range');
+    return parsed;
+  }
+  assert.fail('StoreA event cursor must be a non-negative integer');
+}
+
+function lstatOrNull(file) {
+  try { return fs.lstatSync(file); }
+  catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+}
 
 export function assertFullPublicCheckpoint(actual, expected, label = 'public checkpoint') {
   if (Array.isArray(expected)) {
@@ -18,6 +77,9 @@ export function assertFullPublicCheckpoint(actual, expected, label = 'public che
     expected.forEach((item, index) => assertFullPublicCheckpoint(actual[index], item, `${label}[${index}]`));
   } else if (expected && typeof expected === 'object') {
     assert.ok(actual && typeof actual === 'object' && !Array.isArray(actual), `${label} object is missing`);
+    for (const key of Object.keys(actual)) {
+      assert.ok(!FORBIDDEN_KEYS.has(key), `${label} contains forbidden key ${key}`);
+    }
     for (const [key, value] of Object.entries(expected)) {
       assert.ok(Object.hasOwn(actual, key), `${label}.${key} is missing`);
       assertFullPublicCheckpoint(actual[key], value, `${label}.${key}`);
@@ -41,12 +103,12 @@ function allEvents(store, clientThreadId) {
     const batch = store.listEvents(clientThreadId, { afterSeq, limit: 100 });
     assert.ok(Array.isArray(batch.events) && typeof batch.hasMore === 'boolean', 'StoreA needs explicit event pages');
     for (const event of batch.events) {
-      assert.ok(event.seq > afterSeq, 'StoreA afterSeq must be exclusive');
+      assert.ok(Number.isSafeInteger(event?.seq) && event.seq > afterSeq, 'StoreA afterSeq must be exclusive');
       events.push(event);
     }
     if (!batch.hasMore) return events;
-    const next = Number(batch.nextCursor);
-    assert.ok(Number.isSafeInteger(next) && next > afterSeq, 'StoreA event cursor stalled');
+    const next = parseCursorSeq(batch.nextCursor);
+    assert.ok(next > afterSeq, 'StoreA event cursor stalled');
     afterSeq = next;
   }
   throw new Error('StoreA event scan exceeded 100 pages');
@@ -55,8 +117,13 @@ function allEvents(store, clientThreadId) {
 export function seedCanonicalPagedHistory({ openChatStore, dataDir, ownerScope,
   eventCount = PAGED_EVENT_COUNT, now = Date.now() }) {
   assert.equal(typeof openChatStore, 'function');
+  assert.ok(typeof dataDir === 'string' && path.isAbsolute(dataDir) && !/[\r\n\0]/.test(dataDir),
+    'explicit absolute dataDir is required');
+  assert.ok(!isLiveUserAppDataPath(dataDir), 'Refusing to seed live user app-data or Firefox profile directory');
   assert.ok(Number.isSafeInteger(eventCount) && eventCount > 100 && eventCount <= 500);
-  assert.ok(typeof ownerScope === 'string' && ownerScope, 'explicit local ownerScope is required');
+  assert.ok(typeof ownerScope === 'string' && ownerScope.trim().length > 0 && !ownerScope.includes('\0'),
+    'explicit local ownerScope is required');
+  assert.ok(Number.isSafeInteger(now) && now > 0, 'seed timestamp must be a positive integer');
   const suffix = randomBytes(6).toString('hex');
   const marker = `EGDESK_QA_HISTORY_PAGINATION_${suffix}`;
   const clientThreadId = `qa-page-client-${suffix}`;
@@ -137,10 +204,12 @@ export function seedCanonicalPagedHistory({ openChatStore, dataDir, ownerScope,
 }
 
 function cliPairs(args) {
+  assert.equal(args.length, 6, 'Expected unique --profile, --store-module and --owner-scope pairs');
   const options = new Map();
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index], value = args[index + 1];
-    assert.ok(['--profile', '--store-module', '--owner-scope'].includes(key) && value && !options.has(key),
+    assert.ok(['--profile', '--store-module', '--owner-scope'].includes(key)
+      && typeof value === 'string' && value && !value.startsWith('--') && !/[\r\n\0]/.test(value) && !options.has(key),
       'Expected unique --profile, --store-module and --owner-scope pairs');
     options.set(key, value);
   }
@@ -154,15 +223,21 @@ async function cli() {
   const options = cliPairs(process.argv.slice(2));
   const manifest = assertQaFixtureManifest(options.get('--profile'));
   assert.ok(manifest.backendDataDir, 'QA profile lacks a backend data directory');
-  assert.equal(fs.realpathSync.native(process.env.EGDESK_DATA_DIR || ''), manifest.backendDataDir,
+  const envDataDir = process.env.EGDESK_DATA_DIR;
+  assert.ok(typeof envDataDir === 'string' && envDataDir === manifest.backendDataDir
+    && fs.realpathSync.native(envDataDir) === manifest.backendDataDir,
     'EGDESK_DATA_DIR must match this guarded QA profile');
   const modulePath = options.get('--store-module');
   assert.ok(path.isAbsolute(modulePath), '--store-module must be absolute');
+  const moduleStat = fs.lstatSync(modulePath);
+  assert.ok(!moduleStat.isSymbolicLink() && moduleStat.isFile(), 'StoreA module must be a regular non-symlink file');
   assert.equal(fs.realpathSync.native(modulePath), modulePath, 'StoreA module must not be a symlink');
   assert.equal(path.dirname(modulePath), path.resolve(path.dirname(scriptPath), '../helper'),
     'StoreA module must be in the EG-Desk helper directory');
+  assert.equal(path.basename(modulePath), ALLOWED_STORE_MODULE_NAME,
+    `StoreA module must be ${ALLOWED_STORE_MODULE_NAME}`);
   const checkpointPath = path.join(manifest.backendDataDir, PAGINATION_SEED_FILE);
-  assert.ok(!fs.existsSync(checkpointPath), 'pagination seed already exists in this QA data directory');
+  assert.equal(lstatOrNull(checkpointPath), null, 'pagination seed already exists in this QA data directory');
   const module = await import(pathToFileURL(modulePath).href);
   const checkpoint = seedCanonicalPagedHistory({ openChatStore: module.openChatStore,
     dataDir: manifest.backendDataDir, ownerScope: options.get('--owner-scope') });

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { openChatStore } from '../helper/egdesk-chat-store.mjs';
@@ -29,8 +29,47 @@ const opaque = value => typeof value === 'string' && !!value.trim() && value.len
 const record = (list, value, limit = 1024) => { if (list.length >= limit) throw fail('QA_TRACE_LIMIT', 'Bounded fixture evidence is full', 429); list.push(value); return value; };
 const FILE_READS = new Set(['readRoomProjectDefault', 'openProject', 'listDirectory', 'resolvePath', 'readFile', 'createDraft', 'readDraft']);
 const ORIGINAL_WRITES = new Set(['saveOriginal', 'revertReviewed', 'deleteCreated', 'saveAs']);
+const RESERVED_LIVE_PORTS = new Set([39218, 39219, 2828, 6000]);
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasForbiddenKey(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 32) return true;
+  if (Array.isArray(value)) return value.some(item => hasForbiddenKey(item, depth + 1));
+  return Object.keys(value).some(key => FORBIDDEN_KEYS.has(key) || hasForbiddenKey(value[key], depth + 1));
+}
+
+function tokensEqual(supplied, expected) {
+  if (typeof supplied !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(supplied, 'utf8'), b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function lstatOrNull(file) {
+  try { return fs.lstatSync(file); }
+  catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+}
+
+function readRegularNoFollow(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    assert.ok(stat.isFile() && stat.nlink === 1, 'Expected unlinked regular fixture file');
+    return fs.readFileSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+function writeRegularNoFollow(file, text) {
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    assert.ok(stat.isFile() && stat.nlink === 1, 'Expected unlinked regular fixture file');
+    fs.writeFileSync(fd, text, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
 
 export function chatOriginFileFixtureEnabled(env = process.env) {
+  if (!env || typeof env !== 'object') throw fail('QA_ORIGIN_FILE_OPT_IN', 'Explicit model-free fixture mode is required');
   const flag = env.EGDESK_QA_CHAT_ORIGIN_FILE_FIXTURE;
   if (flag == null || flag === '0') return false;
   if (flag !== '1' || env.EGDESK_QA_FIXTURE_TRANSPORT !== '1' || env.EGDESK_QA_REAL_TURN !== '0') throw fail('QA_ORIGIN_FILE_OPT_IN', 'Explicit model-free fixture mode is required');
@@ -61,10 +100,11 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
   if (env.EGDESK_QA_FIXTURE_TOKEN != null) assert.equal(env.EGDESK_QA_FIXTURE_TOKEN, token);
   assert.equal(typeof broadcast, 'function');
   const config = qaBridgeConfig(env), manifest = assertQaFixtureManifest(profile);
+  assert.ok(config.fixture === true && !RESERVED_LIVE_PORTS.has(config.port), 'Explicit nonproduction fixture port required');
   assertFreshQaFixtureProfile(profile);
   assert.notEqual(process.platform, 'win32', 'No-process fixture uses the private POSIX QA lane');
   const prefsFile = path.join(manifest.profile, 'prefs.js');
-  assert.equal(fs.existsSync(prefsFile), false, 'Use a fresh profile without pre-existing preferences');
+  assert.equal(lstatOrNull(prefsFile), null, 'Use a fresh profile without pre-existing preferences');
   const root = createPrivateQaTempDirectory('egdesk-chat-origin-file-');
   const chatDir = path.join(root, 'chat'), fileDir = path.join(root, 'files');
   const folders = { original: path.join(root, 'original'), other: path.join(root, 'other') };
@@ -134,7 +174,10 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
           : { turn: { id: `origin-run-${randomUUID()}`, status: 'inProgress', items: [] } };
       }, respond: () => { throw fail('QA_RPC_BLOCKED', 'No provider tools or approval response'); } });
     chat.setConnection(true);
-  } catch (cause) { await mount?.close(); store.close(); throw new Error(`Origin fixture setup failed; owned evidence retained at ${root}`, { cause }); }
+  } catch (cause) {
+    try { await mount?.close(); } finally { store.close(); }
+    throw new Error(`Origin fixture setup failed; owned evidence retained at ${root}`, { cause });
+  }
   const chatHandler = createChatHttpHandler(chat, async () => {});
   const readDb = (file, fn) => {
     const stat = fs.lstatSync(file);
@@ -147,13 +190,14 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
   function snapshot() {
     if (disposed && cached) return structuredClone({ ...cached, disposed: true, requests });
     const retained = original ? chat.runOutputs.commandOutput(`${original.conversationId}/${original.runId}`, original.itemId) : null;
+    const sourceStat = lstatOrNull(sourcePath);
     return { kind: 'egdesk-chat-origin-file-fixture', fixture: true, profile: manifest.profile, ...config, root, database, draftDatabase,
       folders, sourcePath, otherPath, projects: structuredClone(projects), boards: CHAT_ORIGIN_FILE_BOARDS, preparedRoom, original: structuredClone(original), advanced, disposed,
       effects: { ...effects }, requests: structuredClone(requests), controls: structuredClone(controls), fakeRpc: structuredClone(fakeRpc), registrations: structuredClone(registrations),
       frames: structuredClone(frames), persisted: persisted(), chat: chat.snapshot(),
       retainedOutputSha256: retained ? hash(retained.head + retained.tail) : null, retainedBytes: chat.runOutputs.totalBytes,
-      sourceSha256: fs.existsSync(sourcePath) ? hash(fs.readFileSync(sourcePath)) : null,
-      otherSha256: hash(fs.readFileSync(otherPath)), nativeUiVerified: false,
+      sourceSha256: sourceStat ? hash(readRegularNoFollow(sourcePath)) : null,
+      otherSha256: hash(readRegularNoFollow(otherPath)), nativeUiVerified: false,
       actual: ['Chat HTTP/runtime/store', 'accepted private run origin', 'RunOutputStore', 'File mount/HTTP/project store', 'managed draft SQLite'],
       synthetic: ['owned picker setup grants', 'provider acceptance RPC', 'command completion notification', 'controlled source change'],
       unverified: ['native UI until Main runs the verifier', 'real provider execution'] };
@@ -185,14 +229,19 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
       if (action === 'advance-current') {
         const stat = fs.lstatSync(sourcePath);
         assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && fs.realpathSync.native(sourcePath) === sourcePath);
-        assert.equal(hash(fs.readFileSync(sourcePath)), hash(CHAT_ORIGIN_FILE_TEXT.historic));
-        fs.writeFileSync(sourcePath, CHAT_ORIGIN_FILE_TEXT.current); effects.controlledSourceWrites++; advanced = true;
+        assert.equal(hash(readRegularNoFollow(sourcePath)), hash(CHAT_ORIGIN_FILE_TEXT.historic));
+        writeRegularNoFollow(sourcePath, CHAT_ORIGIN_FILE_TEXT.current); effects.controlledSourceWrites++; advanced = true;
       } else if (action === 'choose-other-default') {
         await setupFile('saveRoomProjectDefault', { roomId: preparedRoom, boardId: CHAT_ORIGIN_FILE_BOARDS.other,
           expectedProjectId: projects.other.projectId, expectedRootId: projects.other.rootId });
-      } else if (action === 'missing-file') fs.renameSync(sourcePath, path.join(folders.original, 'source.missing'));
-      else if (action === 'disconnect-root') { await mount.close(); mount = makeMount(); }
+      } else if (action === 'missing-file') {
+        const stat = fs.lstatSync(sourcePath);
+        assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && fs.realpathSync.native(sourcePath) === sourcePath);
+        fs.renameSync(sourcePath, path.join(folders.original, 'source.missing'));
+      } else if (action === 'disconnect-root') { await mount.close(); mount = makeMount(); }
       else if (action === 'replace-root') {
+        const dirStat = fs.lstatSync(folders.original);
+        assert.ok(dirStat.isDirectory() && !dirStat.isSymbolicLink() && fs.realpathSync.native(folders.original) === folders.original);
         fs.renameSync(folders.original, path.join(root, 'original-retired')); fs.mkdirSync(folders.original, { mode: 0o700 });
         fs.writeFileSync(sourcePath, 'REPLACEMENT_ROOT_DO_NOT_READ\n', { flag: 'wx', mode: 0o600 }); effects.controlledSourceWrites++;
       } else if (action === 'account-change') account = `different-fake-owner:${randomUUID()}`;
@@ -207,21 +256,22 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
     let url; try { url = new URL(req.url, config.origin); } catch { return false; }
     const route = url.pathname, controlled = [CHAT_ORIGIN_FILE_STATE, CHAT_ORIGIN_FILE_CONTROL].includes(route);
     if (!controlled && !/^\/(?:chat(?:\/|$)|v1\/files(?:\/|$)|terminal(?:\/|$)|providers?(?:\/|$))/.test(route)) return false;
-    let trace, ended = false;
+    let trace, ended = false, ownsSeedLock = false;
     try {
       if (disposed) throw fail('QA_FIXTURE_CLOSED', 'Fixture closed', 503);
       if (!guardBridgeRequest(req, config.port) || url.origin !== config.origin || suppliedUrl && suppliedUrl.href !== url.href) throw fail('QA_LOOPBACK_REQUIRED', 'Owned loopback request required');
-      setBridgeCors(req, res);
+      setBridgeCors(req, res, config.port);
       if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return true; }
       if (controlled) {
-        if (req.headers['x-egdesk-qa-token'] !== token) throw fail('QA_TOKEN_REQUIRED', 'Fixture token required');
-        if (url.search) throw fail('QA_CONTROL_INPUT', 'Control query is not accepted', 400);
+        if (!tokensEqual(req.headers['x-egdesk-qa-token'], token)) throw fail('QA_TOKEN_REQUIRED', 'Fixture token required');
+        if (url.search || req.url !== route) throw fail('QA_CONTROL_INPUT', 'Control routes require literal paths with no query', 400);
         if (route === CHAT_ORIGIN_FILE_STATE && req.method === 'GET') sendJson(res, 200, snapshot());
-        else if (route === CHAT_ORIGIN_FILE_CONTROL && req.method === 'POST') sendJson(res, 200, await control(await readJsonBody(req)));
+        else if (route === CHAT_ORIGIN_FILE_CONTROL && req.method === 'POST') sendJson(res, 200, await control(await readJsonBody(req, { maxBytes: 2048 })));
         else throw fail('QA_METHOD', 'Unsupported control method', 405);
         return true;
       }
       trace = record(requests, { sequence: requests.length + 1, method: req.method, path: route, query: Object.fromEntries(url.searchParams), delegated: false, status: null });
+      if (req.url !== `${route}${url.search}`) throw fail('QA_ROUTE_BLOCKED', 'Literal route path required');
       if (route === '/chat/approval' || route === '/chat/user-input') effects.approvalPosts++;
       const operation = Object.keys(EGDESK_FILE_ENDPOINTS).find(name => EGDESK_FILE_ENDPOINTS[name] === route);
       if (ORIGINAL_WRITES.has(operation)) effects.uiOriginalWriteAttempts++;
@@ -229,25 +279,33 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
       const fileRead = req.method === 'POST' && FILE_READS.has(operation);
       if (!chatRead && !fileRead && !(req.method === 'POST' && route === '/chat/send')) throw fail('QA_ROUTE_BLOCKED', 'No provider, shell, approval, picker or original write is enabled');
       const body = req.method === 'POST' ? await readJsonBody(req) : null;
+      if (body && hasForbiddenKey(body)) throw fail('QA_INVALID_BODY', 'Forbidden prototype key in request payload', 400);
       if (body) trace.request = structuredClone(body);
       if (route === '/chat/send') {
         if (original || seedStarting || !preparedRoom || body.clientThreadId !== preparedRoom || body.message !== CHAT_ORIGIN_FILE_SEED || body.profileEnabled === true
             || body.engineId && body.engineId !== 'codex' || body.conversationId || body.stateless || body.projectTarget
             || ['cwd', 'contextSnapshotIds', 'selectedSources', 'attachments', 'agentProfile', 'systemPrompt', 'toolMode', 'executionPolicy'].some(key => body[key] != null && !(Array.isArray(body[key]) && body[key].length === 0))) throw fail('QA_SEED_ONLY', 'Only one ordinary prepared-room send is allowed');
-        assertOrdinarySend(body); seedStarting = true;
+        assertOrdinarySend(body); seedStarting = true; ownsSeedLock = true;
       }
       const response = { setHeader: (name, value) => res.setHeader(name, value), writeHead(status, headers) { trace.status = status; res.writeHead(status, headers); },
-        end(bytes) { ended = true; const packet = JSON.parse(bytes); trace.response = chatRead && ['/chat/state', '/chat/history', '/chat/history/threads'].includes(route)
-          ? { protocolVersion: packet.protocolVersion, runIds: packet.runs?.map(run => run.runId) } : packet; res.end(bytes); } };
+        end(bytes) {
+          ended = true;
+          try {
+            const packet = JSON.parse(bytes);
+            trace.response = chatRead && ['/chat/state', '/chat/history', '/chat/history/threads'].includes(route)
+              ? { protocolVersion: packet.protocolVersion, runIds: packet.runs?.map(run => run.runId) } : packet;
+          } catch { trace.response = null; }
+          res.end(bytes);
+        } };
       trace.delegated = true;
       assert.equal(await (fileRead ? mount.handle(replay(req, body), response, url) : chatHandler(replay(req, body), response, url)), true);
       if (route === '/chat/send') {
-        if (trace.status === 202 && trace.response.accepted) await finishAccepted(body, trace.response);
-        seedStarting = false;
+        if (trace.status === 202 && trace.response?.accepted) await finishAccepted(body, trace.response);
+        if (ownsSeedLock) { seedStarting = false; ownsSeedLock = false; }
       }
       return true;
     } catch (cause) {
-      if (route === '/chat/send') seedStarting = false;
+      if (ownsSeedLock) { seedStarting = false; ownsSeedLock = false; }
       if (ended) throw cause;
       const status = cause.httpStatus || 500, code = cause.code || 'QA_ORIGIN_FILE_ERROR';
       if (trace) { trace.status = status; trace.code = code; }
@@ -256,7 +314,12 @@ export async function createChatOriginFileFixture({ profile, token, env = proces
   }
   return Object.freeze({ handle, snapshot, dispose() {
     if (closing) return closing;
-    cached = snapshot(); disposed = true;
-    closing = Promise.resolve().then(async () => { await chat.queue; await mount.close(); store.close(); }); return closing;
+    try { cached = snapshot(); } catch {}
+    disposed = true;
+    closing = Promise.resolve().then(async () => {
+      try { await chat.queue; } catch {}
+      try { await mount.close(); } finally { store.close(); }
+    });
+    return closing;
   } });
 }

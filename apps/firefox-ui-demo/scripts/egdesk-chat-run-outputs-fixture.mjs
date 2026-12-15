@@ -14,15 +14,29 @@ const PASS = `${Array.from({ length: 72 }, (_, index) => `Synthetic retained log
 const FAIL = `FAIL src/fixture.test.js\n  ● synthetic fixture failure\n\n    Expected: 1\n    Received: 2\n\n      at fixture (src/fixture.test.js:7:3)\n\nTests:       1 failed, 2 passed, 3 total\n${CHAT_RUN_OUTPUT_MARKER}: fail\n`
 const DIFF = `@@ -1 +1 @@\n-before fixture\n+${CHAT_RUN_DIFF_MARKER}\n`
 const copy = value => structuredClone(value)
-const validId = value => typeof value === 'string' && !!value.trim() && value.length <= 300
+const validId = value => typeof value === 'string' && !!value.trim() && value.length <= 300 && !/[\u0000-\u001f\u007f/]/.test(value)
+const RESERVED_LIVE_PORTS = new Set(['39218', '39219', '2828', '6000'])
+const ALLOWED_QUERY_KEYS = new Set(['conversationId', 'runId', 'itemId'])
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MAX_TRACE = 2048
 
 export function chatRunOutputsFixtureEnabled(env = process.env) {
+  if (!env || typeof env !== 'object') throw new Error('Invalid run-outputs fixture environment')
   const flag = env.EGDESK_QA_RUN_OUTPUTS_FIXTURE
   if (flag != null && !['0', '1'].includes(flag)) throw new Error('Invalid run-outputs fixture gate')
   if (flag !== '1') return false
-  if (env.EGDESK_QA_FIXTURE_TRANSPORT !== '1' || env.EGDESK_QA_REAL_TURN !== '0'
-    || env.EGDESK_QA_PROJECT_FILE_FIXTURE === '1') {
+  if (env.EGDESK_QA_FIXTURE_TRANSPORT !== '1' || env.EGDESK_QA_REAL_TURN !== '0') {
     throw new Error('Run outputs require isolated model-free transport, separate from project File fixtures')
+  }
+  if (env.EGDESK_QA_FIXTURE_PORT != null && RESERVED_LIVE_PORTS.has(String(env.EGDESK_QA_FIXTURE_PORT))) {
+    throw new Error('Run outputs require a nonproduction fixture port')
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if ((/^EGDESK_QA_.*_FIXTURE$/.test(key) && key !== 'EGDESK_QA_RUN_OUTPUTS_FIXTURE'
+      || ['EGDESK_QA_BROWSER_NEGATIVE', 'EGDESK_QA_BROWSER_RELAY'].includes(key))
+      && value != null && value !== '' && value !== '0') {
+      throw new Error(`Run outputs require isolated model-free transport, separate from ${key}`)
+    }
   }
   return true
 }
@@ -62,56 +76,70 @@ export function createChatRunOutputsFixture({ runs, envelope, env = process.env 
     const ids = chatRunOutputFixtureIds(run.runId)
     const lost = run.scenario === 'RUN_OUTPUTS_LOST'
     const commands = lost ? [[ids.fail, 1, FAIL]] : [[ids.pass, 0, PASS], [ids.fail, 1, FAIL]]
-    for (const [id, exitCode, text] of commands) {
-      store.completeCommand(run.answerId, id, text)
-      const activity = { id, kind: 'commandExecution', status: 'completed', title: 'npm test (synthetic, never executed)',
-        detail: { command: 'npm test', cwd: ROOT, exitCode, durationMs: 1250 }, sourceRefs: [] }
-      run.activities.set(id, activity)
-      envelope(run, 'activity.completed', copy(activity), id)
-    }
-    if (!lost) {
-      const path = `${ROOT}/src/fixture.test.js`
-      for (const [itemId, status] of [[ids.change, 'completed'], [ids.proposed, 'inProgress']]) {
-        store.setFileChanges(run.answerId, itemId, [{ path, kind: { type: 'update' }, diff: DIFF }], status)
+    try {
+      for (const [id, exitCode, text] of commands) {
+        store.completeCommand(run.answerId, id, text)
+        const activity = { id, kind: 'commandExecution', status: 'completed', title: 'npm test (synthetic, never executed)',
+          detail: { command: 'npm test', cwd: ROOT, exitCode, durationMs: 1250 }, sourceRefs: [] }
+        run.activities.set(id, activity)
+        envelope(run, 'activity.completed', copy(activity), id)
       }
-      store.setTurnDiff(run.answerId, `diff --git a/src/fixture.test.js b/src/fixture.test.js\n--- a/src/fixture.test.js\n+++ b/src/fixture.test.js\n${DIFF}`)
-      const activity = { id: ids.change, kind: 'fileChange', status: 'completed', title: 'Synthetic file change (no file written)',
-        detail: { changeCount: 1, changes: [{ path, kind: 'update' }] }, sourceRefs: [] }
-      run.activities.set(ids.change, activity)
-      envelope(run, 'activity.completed', copy(activity), ids.change)
-      const approval = { approvalId: ids.approval, kind: 'fileChange', status: 'pending', choices: ['decline', 'cancel'],
-        itemId: ids.proposed, reason: 'Synthetic proposed change; viewing never approves or writes it', cwd: ROOT, paths: [path] }
-      run.pendingApprovals.push(approval)
-      envelope(run, 'approval.required', { approval: copy(approval) }, ids.proposed)
-    } else store.forget(run.answerId)
-    const messageId = `${run.runId}-output-message`
-    const text = lost ? 'Synthetic retained output was discarded. Open its result to verify unavailable state.'
-      : 'Synthetic command results and proposed changes are ready to inspect. No command or file operation ran.'
-    run.messages.set(messageId, { id: messageId, role: 'assistant', status: lost ? 'completed' : 'streaming', text })
-    envelope(run, 'message.started', { messageId, phase: 'answer' }, messageId)
-    // Normal guidance remains streaming for ONE explicit, fixed-marker use of
-    // the transport's existing token-protected /__qa/delta seam. No timers,
-    // output-read side effects, control endpoint or callback are added here.
-    if (lost) envelope(run, 'message.completed', { messageId, text, phase: 'answer' }, messageId)
-    else envelope(run, 'message.delta', { messageId, delta: text, phase: 'answer' }, messageId)
-    run.fixtureStage = lost ? 'run-outputs-lost' : 'run-outputs-ready'
-    if (lost) { run.status = 'completed'; envelope(run, 'run.completed', { status: 'completed' }) }
-    seeded.set(run.runId, { scenario: run.scenario, conversationId: run.conversationId, runId: run.runId, ids: { ...ids }, lost })
-    return true
+      if (!lost) {
+        const path = `${ROOT}/src/fixture.test.js`
+        for (const [itemId, status] of [[ids.change, 'completed'], [ids.proposed, 'inProgress']]) {
+          store.setFileChanges(run.answerId, itemId, [{ path, kind: { type: 'update' }, diff: DIFF }], status)
+        }
+        store.setTurnDiff(run.answerId, `diff --git a/src/fixture.test.js b/src/fixture.test.js\n--- a/src/fixture.test.js\n+++ b/src/fixture.test.js\n${DIFF}`)
+        const activity = { id: ids.change, kind: 'fileChange', status: 'completed', title: 'Synthetic file change (no file written)',
+          detail: { changeCount: 1, changes: [{ path, kind: 'update' }] }, sourceRefs: [] }
+        run.activities.set(ids.change, activity)
+        envelope(run, 'activity.completed', copy(activity), ids.change)
+        const approval = { approvalId: ids.approval, kind: 'fileChange', status: 'pending', choices: ['decline', 'cancel'],
+          itemId: ids.proposed, reason: 'Synthetic proposed change; viewing never approves or writes it', cwd: ROOT, paths: [path] }
+        run.pendingApprovals.push(approval)
+        envelope(run, 'approval.required', { approval: copy(approval) }, ids.proposed)
+      } else store.forget(run.answerId)
+      const messageId = `${run.runId}-output-message`
+      const text = lost ? 'Synthetic retained output was discarded. Open its result to verify unavailable state.'
+        : 'Synthetic command results and proposed changes are ready to inspect. No command or file operation ran.'
+      run.messages.set(messageId, { id: messageId, role: 'assistant', status: lost ? 'completed' : 'streaming', text })
+      envelope(run, 'message.started', { messageId, phase: 'answer' }, messageId)
+      // Normal guidance remains streaming for ONE explicit, fixed-marker use of
+      // the transport's existing token-protected /__qa/delta seam. No timers,
+      // output-read side effects, control endpoint or callback are added here.
+      if (lost) envelope(run, 'message.completed', { messageId, text, phase: 'answer' }, messageId)
+      else envelope(run, 'message.delta', { messageId, delta: text, phase: 'answer' }, messageId)
+      run.fixtureStage = lost ? 'run-outputs-lost' : 'run-outputs-ready'
+      if (lost) { run.status = 'completed'; envelope(run, 'run.completed', { status: 'completed' }) }
+      seeded.set(run.runId, { scenario: run.scenario, conversationId: run.conversationId, runId: run.runId, ids: { ...ids }, lost })
+      return true
+    } catch (error) {
+      store.forget(run.answerId)
+      throw error
+    }
   }
 
   function route(method, url) {
     if (!CHAT_RUN_OUTPUT_ROUTES.includes(url?.pathname)) return null
-    if (method === 'OPTIONS') { options.push({ method, path: url.pathname }); return { status: 204, body: {} } }
-    const query = Object.fromEntries(url.searchParams)
+    if (method === 'OPTIONS') {
+      if (options.length < MAX_TRACE) options.push({ method, path: url.pathname })
+      return { status: 204, body: {} }
+    }
+    const params = url?.searchParams
+    const query = {}
+    if (params && typeof params.entries === 'function') {
+      for (const [key, value] of params.entries()) {
+        if (!FORBIDDEN_KEYS.has(key) && !Object.hasOwn(query, key)) query[key] = value
+      }
+    }
     let response
     const error = (status, code) => ({ status, body: { code, error: code } })
     if (disposed) response = error(410, 'RUN_OUTPUT_FIXTURE_DISPOSED')
     else if (method !== 'GET') response = error(405, 'METHOD_NOT_ALLOWED')
-    else if ([...url.searchParams.keys()].some(key => !['conversationId', 'runId', 'itemId'].includes(key)
-      || url.searchParams.getAll(key).length !== 1)
+    else if (!params || typeof params.keys !== 'function' || typeof params.getAll !== 'function'
+      || [...params.keys()].some(key => !ALLOWED_QUERY_KEYS.has(key) || params.getAll(key).length !== 1)
       || !validId(query.conversationId) || !validId(query.runId)
-      || (url.pathname === '/chat/command-output' || query.itemId !== undefined) && !validId(query.itemId)) {
+      || (url.pathname === '/chat/command-output' || Object.hasOwn(query, 'itemId')) && !validId(query.itemId)) {
       response = error(400, 'INVALID_RUN_OUTPUT_QUERY')
     } else {
       const run = runs.get(query.runId), record = seeded.get(query.runId)
@@ -122,9 +150,9 @@ export function createChatRunOutputsFixture({ runs, envelope, env = process.env 
         response = output ? { status: 200, body: { protocolVersion: 1, conversationId: run.conversationId, runId: run.runId, ...output } }
           : error(404, 'COMMAND_OUTPUT_UNAVAILABLE')
       } else response = { status: 200, body: { protocolVersion: 1, conversationId: run.conversationId, runId: run.runId,
-        ...store.changes(run.answerId, { itemId: query.itemId ?? null }) } }
+        ...store.changes(run.answerId, { itemId: Object.hasOwn(query, 'itemId') ? query.itemId : null }) } }
     }
-    requests.push({ method, path: url.pathname, query, status: response.status })
+    if (requests.length < MAX_TRACE) requests.push({ method, path: url.pathname, query, status: response.status })
     return response
   }
 

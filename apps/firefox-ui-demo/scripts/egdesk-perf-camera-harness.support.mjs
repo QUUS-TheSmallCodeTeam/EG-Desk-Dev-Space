@@ -5,8 +5,14 @@ import * as ViewportExtras from '../overlay/resources/EGDeskViewportExtras.sys.m
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 
 export function section(s, start, end, from = 0) {
-  const a = s.indexOf(start, from), b = s.indexOf(end, a + start.length);
-  assert.ok(a >= 0 && b > a, start);
+  assert.equal(typeof s, 'string', 'section source must be a string');
+  assert.equal(typeof start, 'string', 'section start marker must be a string');
+  assert.equal(typeof end, 'string', 'section end marker must be a string');
+  assert.ok(Number.isInteger(from) && from >= 0, 'section offset must be a non-negative integer');
+  const a = s.indexOf(start, from);
+  assert.ok(a >= 0, start);
+  const b = s.indexOf(end, a + start.length);
+  assert.ok(b > a, start);
   return s.slice(a, b);
 }
 
@@ -14,6 +20,17 @@ export function section(s, start, end, from = 0) {
 // Fake CSS pixels and a dirty-layout bit model an engine flush, not Gecko timing.
 // The browser adapter returns fixture text metrics. Other optional flags are off.
 export function run(src, on, { onsite = false, immediate = false, fullscreenFit = false, jumpZoom = null, reverse = null, longPan = false, hook = false, hz = 120, zoomComposite = false, look = true } = {}) {
+  assert.equal(typeof src, 'string', 'harness requires surface source string');
+  if (typeof hz !== 'number' || !Number.isFinite(hz) || hz <= 0) {
+    throw new RangeError('hz must be a positive finite number');
+  }
+  if (reverse !== null && (!Array.isArray(reverse) || reverse.length !== 2
+      || !reverse.every(v => typeof v === 'number' && Number.isFinite(v) && v > 0))) {
+    throw new RangeError('reverse must be a pair of positive finite numbers');
+  }
+  if (jumpZoom !== null && (typeof jumpZoom !== 'number' || !Number.isFinite(jumpZoom) || jumpZoom <= 0)) {
+    throw new RangeError('jumpZoom must be a positive finite number');
+  }
   const opt = src.includes('function cameraBatchTick(');
   const frames = new Map(), entries = new Map(), clusterButtons = new Map(), byId = new Map();
   const css = [], movingClass = [], classEvents = [];
@@ -21,7 +38,7 @@ export function run(src, on, { onsite = false, immediate = false, fullscreenFit 
   const write = () => { dirty = true; };
   const read = () => { reads++; if (dirty) { flushes++; dirty = false; } };
   const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
-  const props = () => new Proxy({}, { set(o, k, v) { if (o[k] !== v) write(); o[k] = v; return true; } });
+  const props = () => new Proxy({}, { set(o, k, v) { const prev = Object.hasOwn(o, k) ? o[k] : undefined; if (prev !== v) write(); o[k] = v; return true; } });
   function node(id, box = rect(0, 0, 8, 8)) {
     const attrs = new Map(), style = props(); style.setProperty = (k, v) => { style[k] = v; };
     const n = { id, style, dataset: props(), classList: { contains: () => false }, isConnected: true, textContent: '',
@@ -32,10 +49,20 @@ export function run(src, on, { onsite = false, immediate = false, fullscreenFit 
     n.removeAttribute = k => { if (attrs.delete(k)) write(); };
     n.contains = child => n === child || n.children.some(c => c.contains(child));
     n.querySelectorAll = () => n.children.flatMap(c => [...(c.control ? [c] : []), ...c.querySelectorAll()]);
-    n.appendChild = child => { n.children.push(child); child.parentNode = n; write(); return child; };
-    n.remove = () => { if (n.parentNode) n.parentNode.children = n.parentNode.children.filter(c => c !== n); write(); };
+    n.appendChild = child => { n.children.push(child); child.parentNode = n; child.isConnected = true; write(); return child; };
+    n.remove = () => {
+      if (document.activeElement && n.contains(document.activeElement)) document.activeElement = null;
+      if (n.parentNode) n.parentNode.children = n.parentNode.children.filter(c => c !== n);
+      n.parentNode = null;
+      n.isConnected = false;
+      write();
+    };
     n.getAttribute = k => attrs.get(k) ?? null;
-    n.replaceChildren = (...children) => { n.children.length = 0; children.forEach(n.appendChild); };
+    n.replaceChildren = (...children) => {
+      for (const old of n.children) { old.parentNode = null; old.isConnected = false; }
+      n.children.length = 0;
+      children.forEach(n.appendChild);
+    };
     n.focus = () => { document.activeElement = n; };
     if (id) byId.set(id, n);
     return n;
@@ -95,7 +122,7 @@ export function run(src, on, { onsite = false, immediate = false, fullscreenFit 
     section(src, '    let edgeDotsFrame =', '    state.refreshCanvasEdgeDots =')];
   pieces.push('let agentOnsiteLastRawDots = null;', section(src, '  function agentOnsiteDecorateEdgeDot(', '  function agentOnsiteOnEdgeDotClick('));
   if (opt) pieces.push(section(src, '  let cameraBatchEnabled =', '  // EGD-DESIGN-V9-CAMERABATCH-JS-END'),
-    `cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, false, detailWidth, detailHeight, viewport); bridgeCameraBatchField({ capabilities: { perfCameraBatch: ${on} } });`);
+    `cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, false, detailWidth, detailHeight, viewport); bridgeCameraBatchField({ capabilities: { perfCameraBatch: ${Boolean(on)} } });`);
   if (src.includes('  function perfZoomCompositeFrame(')) pieces.push(
     section(src, '  const PERF_ZOOM_COMPOSITE_ROOT_CLASS =', '  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END'),
     'bridgePerfZoomCompositeField({ capabilities: { perfZoomComposite: ' + Boolean(zoomComposite) + ' } });');

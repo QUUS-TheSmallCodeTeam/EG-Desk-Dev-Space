@@ -11,20 +11,36 @@ const viewSrc = readFileSync(new URL('../overlay/resources/EGDeskJointBoardView.
 const sl = surface.split('\n');
 const ws = sl.findIndex(l => l.startsWith('  let jointDesk = null,arrangeUI=null;'));
 assert.ok(ws >= 0 && sl[ws + 1].startsWith('  const arrange=()=>arrangeUI??='));
-const decl = (src, name) => { const s = src.indexOf(`  function ${name}(`); assert.ok(s >= 0, name); return src.slice(s, src.indexOf('\n  }', s) + 4); };
+const decl = (src, name) => {
+  const s = src.indexOf(`  function ${name}(`);
+  assert.ok(s >= 0, name);
+  const end = src.indexOf('\n  }', s);
+  assert.ok(end > s, name);
+  return src.slice(s, end + 4);
+};
 export const INST = '11111111-1111-4111-8111-111111111111', BOARD_ID = '22222222-2222-4222-8222-222222222222', EPOCH = 'epoch1', OFFSET = { x: 100, y: 50 };
 
 class Node {
   constructor(tag, attrs = {}) { this.tag = tag; this.attrs = { ...attrs }; this.kids = []; this.listeners = {}; this.dataset = {}; this.isConnected = true;
     this.style = { setProperty() {} }; this.parentNode = null; this.hidden = false; this.checked = false; this.disabled = false; this.value = ''; this._text = ''; }
   get id() { return this.attrs.id; } set id(v) { this.attrs.id = v; }
-  get classList() { const c = () => String(this.attrs.class || '').split(/\s+/); return { contains: x => c().includes(x), add: x => { this.attrs.class = [...new Set([...c(), x])].join(' '); }, remove: x => { this.attrs.class = c().filter(y => y !== x).join(' '); } }; }
+  get classList() { const c = () => String(this.attrs.class || '').split(/\s+/).filter(Boolean); return { contains: x => c().includes(x), add: x => { this.attrs.class = [...new Set([...c(), x])].join(' '); }, remove: x => { this.attrs.class = c().filter(y => y !== x).join(' '); } }; }
   get textContent() { return this._text + this.kids.map(k => k.textContent ?? '').join(''); } set textContent(v) { this._text = v; this.kids = []; }
-  setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; } hasAttribute(k) { return k in this.attrs; } removeAttribute(k) { delete this.attrs[k]; }
-  append(...n) { for (const x of n) { x.parentNode = this; this.kids.push(x); } } appendChild(n) { this.append(n); }
-  replaceChildren(...n) { this.kids = []; this.append(...n); }
-  addEventListener(t, f) { (this.listeners[t] ||= []).push(f); } removeEventListener() {}
-  remove() { if (this.contains(this.ownerDoc?.activeElement)) this.ownerDoc.activeElement = null; this.isConnected = false; this.parentNode?.kids.splice(this.parentNode.kids.indexOf(this), 1); }
+  setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; } hasAttribute(k) { return Object.hasOwn(this.attrs, k); } removeAttribute(k) { delete this.attrs[k]; }
+  append(...n) { for (const x of n) { x.parentNode = this; x.isConnected = true; this.kids.push(x); } } appendChild(n) { this.append(n); }
+  replaceChildren(...n) { for (const old of this.kids) { old.parentNode = null; old.isConnected = false; } this.kids = []; this.append(...n); }
+  addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
+  removeEventListener(t, f) { const list = this.listeners[t]; if (!list) return; const idx = list.indexOf(f); if (idx >= 0) list.splice(idx, 1); }
+  remove() {
+    if (this.contains(this.ownerDoc?.activeElement)) this.ownerDoc.activeElement = null;
+    this.isConnected = false;
+    const parent = this.parentNode;
+    if (parent) {
+      const idx = parent.kids.indexOf(this);
+      if (idx >= 0) parent.kids.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
   contains(n) { return n === this || this.kids.some(k => k.contains?.(n)); }
   focus() { this.ownerDoc.activeElement = this; }
   walk() { return this.kids.flatMap(k => [k, ...k.walk()]); }
@@ -33,7 +49,7 @@ class Node {
     return this.walk().filter(n => m ? (m[1] ? n.attrs['data-presentation-control'] === m[1] : 'data-presentation-control' in n.attrs) : n.matches(sel)); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   getClientRects() { return [1]; }
-  fire(t, e = {}) { for (const f of this.listeners[t] || []) f({ target: this, preventDefault() {}, stopPropagation() {}, ...e }); }
+  fire(t, e = {}) { for (const f of [...(this.listeners[t] || [])]) f({ target: this, preventDefault() {}, stopPropagation() {}, ...e }); }
 }
 
 const DEFAULT_SPEC = { cards: [{ id: 'vA', item: 'item-A', rect: { x: 140, y: 110, width: 300, height: 200 }, z: 3, kind: 'note' }, { id: 'vB', item: 'item-B', rect: { x: 400, y: 190, width: 300, height: 200 }, z: 4, kind: 'note' }],
@@ -65,6 +81,7 @@ export function world({ WorkbenchArrange, http, grant, spec = DEFAULT_SPEC }) {
   state.boards.projections.proj1 = projection;
   // REAL pose() & friends, compiled from the production JointBoardView source
   const leaseLine = viewSrc.split('\n').find(l => l.trim().startsWith('const lease = '));
+  assert.ok(leaseLine, 'const lease line in EGDeskJointBoardView');
   const poseBody = `let view = { instance: INST, boards: [board], singles: [] }, layouts = JSON.parse(prefGet())[INST + '/me'] || {}, instanceScope = INST + '/me';
     const local = JSON.parse(prefGet()); const boards = () => view.boards; const getB = k => boards().find(b => b.id === k || b.id + '' === k);
     ${leaseLine}\n${['boardLayout', 'saveGeometry', 'findCard', 'pose'].map(n => decl(viewSrc, n)).join('\n')}\nreturn pose;`;
@@ -73,7 +90,8 @@ export function world({ WorkbenchArrange, http, grant, spec = DEFAULT_SPEC }) {
   const JD = { recordPose: pose, presentationBoard: p => p.id === 'proj1' ? { scope: 'board', board } : null, fresh: async () => grant() };
   const win = { innerWidth: 1000, innerHeight: 700, requestAnimationFrame: () => 1, setInterval: () => 1, clearInterval() {}, getComputedStyle: () => ({ visibility: 'visible', minWidth: '', minHeight: '' }),
     fetch: async (...a) => { fetches.push(a); throw new Error('no shared-board network in a personal arrangement'); },
-    addEventListener(t, f) { if (t === 'keydown') keyHandlers.push(f); }, removeEventListener() {} };
+    addEventListener(t, f) { if (t === 'keydown') keyHandlers.push(f); },
+    removeEventListener(t, f) { if (t !== 'keydown') return; const idx = keyHandlers.indexOf(f); if (idx >= 0) keyHandlers.splice(idx, 1); } };
   doc.defaultView = win;
   const persistentEntityGeometry = n => ({ ...poses.get(n.id) });
   const applyPersistentEntityGeometry = (n, g) => { poses.set(n.id, { ...poses.get(n.id), ...g }); };
@@ -100,7 +118,10 @@ export function world({ WorkbenchArrange, http, grant, spec = DEFAULT_SPEC }) {
   const arrangeWith = async option => { await real.arrange().open('proj1', null); const r = control(option); assert.ok(r && !r.disabled, `option ${option} offered: ${ui().map(n => n.attrs['data-presentation-control'])}`);
     r.checked = true; r.fire('change'); control('apply').fire('click'); };
   const panelUndo = async () => { await real.arrange().open('proj1', null); const b = control('undo'); const o = !!b; if (b) b.fire('click'); real.arrange().close(); return o; };
-  const manualMove = (id, dx) => { const b = poses.get(id); const before = { x: b.x, y: b.y, width: b.width, height: b.height };
+  const manualMove = (id, dx) => {
+    assert.ok(Number.isFinite(dx), 'manualMove dx must be finite');
+    const b = poses.get(id); assert.ok(b, `unknown card ${id}`);
+    const before = { x: b.x, y: b.y, width: b.width, height: b.height };
     assert.ok(state.canvasLayoutHistory.record({ label: 'move', items: [{ id, before, after: { ...before, x: before.x + dx } }] })); applyPersistentEntityGeometry(doc.getElementById(id), { x: before.x + dx }); real.markDirty?.(); JD.recordPose(doc.getElementById(id)); };
   // Persisted layout must equal what is on screen for both Board cards (the non-Board card C is not part of the pose store).
   const persistedMatchesScreen = () => JSON.stringify(reloaded()) === JSON.stringify(seen().cards.filter(c => spec.cards.some(x => x.id === c[0])));
