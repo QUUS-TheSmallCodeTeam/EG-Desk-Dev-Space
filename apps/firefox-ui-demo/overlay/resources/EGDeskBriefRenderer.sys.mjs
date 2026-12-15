@@ -1285,6 +1285,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const trigger = () => onSpotlight(refTarget);
           g.addEventListener('click', trigger);
           g.addEventListener('keydown', ev => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault?.();
               trigger();
@@ -1619,6 +1620,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const trigger = () => onSpotlight(item.cardRef);
           row.addEventListener('click', trigger);
           row.addEventListener('keydown', ev => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
           });
         }
@@ -1754,6 +1756,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
 
       // Keyboard navigation isolated inside tablist (never triggers root presenter ArrowLeft/ArrowRight!)
       tabList.addEventListener('keydown', ev => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'ArrowRight') {
           ev.preventDefault?.();
           ev.stopPropagation?.();
@@ -1917,6 +1920,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const trigger = () => onSpotlight(msg.cardRef);
           msgG.addEventListener('click', trigger);
           msgG.addEventListener('keydown', ev => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
           });
         }
@@ -1966,6 +1970,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const trigger = () => onSpotlight(actor.cardRef);
           g.addEventListener('click', trigger);
           g.addEventListener('keydown', ev => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
           });
         }
@@ -2127,6 +2132,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const trigger = () => onSpotlight(pt.cardRef);
           g.addEventListener('click', trigger);
           g.addEventListener('keydown', ev => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
           });
         }

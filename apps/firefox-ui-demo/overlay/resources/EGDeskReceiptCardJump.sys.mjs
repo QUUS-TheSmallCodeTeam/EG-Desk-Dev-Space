@@ -382,6 +382,7 @@ export function createReceiptCardJumpControl({
 
   link.addEventListener('click', activate);
   link.addEventListener('keydown', (ev) => {
+    if (ev?.isComposing || ev?.keyCode === 229) return;
     if (ev?.key === 'Enter' || ev?.key === ' ') activate(ev);
   });
   return link;

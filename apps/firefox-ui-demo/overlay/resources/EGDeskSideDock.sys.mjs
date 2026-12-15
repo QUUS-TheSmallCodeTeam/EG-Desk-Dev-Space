@@ -900,9 +900,12 @@ export function createSideDock({
         if (entry.card) unpinCard(entry.card, { focus: true });
       },
     }, SIDE_DOCK_TEXT.popToCanvasButton);
+    const initialCloseLabel = entry.card ? SIDE_DOCK_TEXT.tabUnpinTitle : SIDE_DOCK_TEXT.closeTabTitle;
     const unpinItemBtn = el('button', {
       type: 'button',
       class: 'egd-side-dock-stack-unpin',
+      title: initialCloseLabel,
+      'aria-label': initialCloseLabel,
       data: { testid: 'side-dock-stack-unpin', stackId: entry.id },
       onmousedown: (ev) => { ev.stopPropagation(); },
       onclick: (ev) => {
@@ -921,6 +924,7 @@ export function createSideDock({
       onclick: () => toggleStackItemCollapsed(entry.id),
       onkeydown: (ev) => {
         if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.target && ev.target !== headEl && ev.target.closest?.('button, a, input, textarea, select')) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -1092,6 +1096,7 @@ export function createSideDock({
         onclick: () => selectTab(entry.id),
         onkeydown: (ev) => {
           if (ev.isComposing || ev.keyCode === 229) return;
+          if (ev.target && ev.target !== tab && ev.target.closest?.('button, a, input, textarea, select')) return;
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
             ev.stopPropagation();

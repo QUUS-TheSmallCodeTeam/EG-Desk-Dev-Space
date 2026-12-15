@@ -1082,6 +1082,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         if (clickable) {
           row.addEventListener('click', () => onSpotlightCard(item.cardId));
           row.addEventListener('keydown', (ev) => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault?.();
               onSpotlightCard(item.cardId);

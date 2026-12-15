@@ -1331,6 +1331,7 @@ export function createDeskCardScrollRailController({
   thumb.addEventListener('pointercancel', endDrag);
 
   track.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     const page = Math.max(80, Math.round((lastMetrics.clientHeight || 360) * RAIL_STEP_RATIO));
     if (ev.key === 'ArrowUp') { ev.preventDefault(); driveScroll('by', -64); }
     else if (ev.key === 'ArrowDown') { ev.preventDefault(); driveScroll('by', 64); }

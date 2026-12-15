@@ -3542,7 +3542,7 @@ export function createSpatialBriefController({
       const onTextareaBlur = () => closeEditor({ save: true });
       const onTextareaKeydown = ev => {
         ev?.stopPropagation?.();
-        if (!ev || ev.isComposing || ev.keyCode === 229) return;
+        if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
         if (ev.key === 'Escape') {
           ev.preventDefault?.();
           closeEditor({ save: false });
@@ -3552,6 +3552,9 @@ export function createSpatialBriefController({
         } else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
           ev.preventDefault?.();
           closeEditor({ save: true });
+          try { nodeEl.focus?.({ preventScroll: true }); } catch {
+            try { nodeEl.focus?.(); } catch {}
+          }
         }
       };
 

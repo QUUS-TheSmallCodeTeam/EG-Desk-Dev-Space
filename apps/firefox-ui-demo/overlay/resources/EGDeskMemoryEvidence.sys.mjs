@@ -76,7 +76,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       data: { egMemory: 'card-jump', testid: 'memory-evidence-card-jump', cardId: target.cardId, cardKind: target.kind || '' },
     }, MEMORY_SOURCE_LINK_GLYPH);
     link.addEventListener('click', go);
-    link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+    link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
     return link;
   };
   const tracePart = (name, pin) => {
@@ -227,7 +227,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       const go = ev => { try { ev.stopPropagation(); ev.preventDefault(); } catch { /* a plain call */ } if (!alive()) return; close(false); try { openSource(source); } catch { /* the answer may be gone; the panel is closed either way */ } };
       const link = el('span', { class: 'egd-codex-receipt-link egd-memory-source-link', role: 'link', tabindex: '0', title: MEMORY_SOURCE_LINK_TEXT, 'aria-label': MEMORY_SOURCE_LINK_TEXT, ...marker('source') }, MEMORY_SOURCE_LINK_GLYPH);
       link.addEventListener('click', go);
-      link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+      link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
       extras.push(link);
     }
     if (cardLink) extras.push(cardLink);
