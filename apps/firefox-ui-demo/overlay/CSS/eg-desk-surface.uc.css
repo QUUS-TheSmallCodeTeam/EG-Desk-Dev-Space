@@ -40627,4 +40627,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-BACKBARDIM-END */
 
+/* EGD-DESIGN-V9-TOPCLAMP-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-TOPCLAMP (Lane TOPCLAMP, EGDESK_CARD_CHROME_TOP_CLAMP / data-egd-chrome-top-clamp="1", default off).
+   대표님 결정 25번 대안 (나) · 추가 29 대안: 카드 윗변이 화면(또는 2분할 창) 위로 나갔을 때
+   크롬 층 바를 화면 위쪽 안에 불투명 배경과 아래 경계선으로 붙인다(반투명 금지, --egd-* 토큰만 사용). */
+:root.egd-design-virtual[data-egd-chrome-top-clamp="1"] .egd-card-chrome-item[data-chrome-top-clamped="1"] > .egd-card-chrome-bar {
+  bottom: auto;
+  background: var(--egd-surface-elevated);
+  border-bottom: 1px solid var(--egd-outline);
+  border-radius: 0;
+}
+:root.egd-design-virtual[data-egd-chrome-top-clamp="1"] .egd-card-chrome-item[data-chrome-top-clamped="1"][data-selected="1"] > .egd-card-chrome-bar {
+  border-color: var(--egd-primary);
+}
+/* EGD-DESIGN-V9-TOPCLAMP-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

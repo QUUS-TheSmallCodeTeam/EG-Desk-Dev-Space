@@ -800,6 +800,7 @@ export function createCardChromeOverlaysController({
     const sharedChromeBarCards = shared?.chromeBarCards || null;
     const sharedChromeBarHeights = shared?.chromeBarHeights || null; // 임시 이름 (Lane N3OPT-D + P1FE): 카드별 실효 바 높이(꺼짐 시 null -> 32px)
     const sharedChromeBarMinWidths = shared?.chromeBarMinWidths || null; // 임시 이름 (Lane GRIP50, R4-L8): 카드별 실효 바 최소 폭(꺼짐 시 null -> barH)
+    const sharedChromeBarClampedBounds = shared?.chromeBarClampedBounds || null; // 임시 이름 (Lane TOPCLAMP): 상단 고정된 바의 화면 y 범위(꺼짐 시 null)
     // Round 20261215 Main merge: P7FIX eligibility (eligibleCardIds, marker/outline excluded) wins, then P1FE shared set, then the standalone check.
     const hasBarForCard = (card) => (shared?.eligibleCardIds
       ? shared.eligibleCardIds.has(card.id)
@@ -913,6 +914,12 @@ export function createCardChromeOverlaysController({
       quickbarSizeCache = null;
     }
 
+    const clampedActiveBar = showQuickbar && activeQuickbarTarget && typeof sharedChromeBarClampedBounds?.get === 'function'
+      ? sharedChromeBarClampedBounds.get(activeQuickbarTarget.card.id) || null
+      : null;
+    const quickbarTopSafeY = clampedActiveBar
+      ? Math.max(CARD_CHROME_TOPBAR_SAFE_Y_PX, Math.ceil(clampedActiveBar.bottom) + CARD_CHROME_QUICKBAR_GAP_PX)
+      : CARD_CHROME_TOPBAR_SAFE_Y_PX;
     const quickbarPlacement = showQuickbar
       ? computeQuickbarPlacement(activeQuickbarTarget.screenRect, {
         viewportWidth: vpW,
@@ -921,6 +928,7 @@ export function createCardChromeOverlaysController({
         chromeBarHeight: barHeightForCard(activeQuickbarTarget.card),
         barWidth: measuredBarW,
         barHeight: measuredBarH,
+        topSafeY: quickbarTopSafeY,
         dockRect,
       })
       : null;
@@ -975,17 +983,22 @@ export function createCardChromeOverlaysController({
             const barH = barHeightForCard(c);
             const barW = Math.max(r.width, barMinWidthForCard(c, barH));
             if (barH > 0) {
+              const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
+                ? sharedChromeBarClampedBounds.get(c.id) || null
+                : null;
+              const barTop = clampedBounds ? clampedBounds.top : (r.top - barH);
+              const barBottom = clampedBounds ? clampedBounds.bottom : r.top;
               overlayOccluders.push({
                 card: c,
                 z: rec.z,
                 order: rec.order,
                 screenRect: {
                   left: r.left,
-                  top: r.top - barH,
+                  top: barTop,
                   width: barW,
                   height: barH,
                   right: r.left + barW,
-                  bottom: r.top,
+                  bottom: barBottom,
                 },
               });
             }
