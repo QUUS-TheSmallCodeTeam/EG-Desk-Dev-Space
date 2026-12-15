@@ -53,6 +53,7 @@ export const ESCAPE_LAYER_REGISTRY = Object.freeze([
   { id: 'board-switcher', kind: 'panel', label: '보드 목록' },
   { id: 'rail-search', kind: 'search', label: '검색 결과' },
   { id: 'chat-peek', kind: 'peek', label: '크게 띄운 카드 위 대화' },
+  { id: 'focus-split', kind: 'peek', label: '집중 보기 분할' },
   { id: 'focus-view', kind: 'focus', label: '집중 보기' },
   { id: 'view-fullscreen', kind: 'fullscreen', label: '크게 보기' },
 ].map(Object.freeze));

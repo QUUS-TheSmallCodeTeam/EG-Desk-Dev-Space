@@ -41586,6 +41586,135 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* -- Wave 3 A11y & Modal Fixes BEGIN -- */
+/* 임시 이름(승인 대기): Wave 3 A11y & Modal Fixes (P1-4 narrow File Card single-scroller & unclipped actions/tree,
+   P1-5 Desk Menu z-index above top rail, P1-6 narrow-viewport modal clearance above #egd-zoom-indicator & sticky head,
+   P2-1 scroll rail track/button focus-visible emphasis, P2-2 vertical right-edge #egd-side-dock-collapsed-tab). */
+:root.egd-design-virtual .egd-board-menu,
+:root.egd-design-virtual #egd-desk-menu {
+  z-index: 100125;
+}
+:root.egd-design-virtual .egd-store-panel {
+  padding-top: 0;
+  scroll-padding-top: 56px;
+}
+:root.egd-design-virtual .egd-store-panel > .egd-store-panel-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  margin: 0 -16px;
+  padding: 14px 16px 10px;
+  background: inherit;
+  border-bottom: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-store-panel > .egd-store-actions {
+  padding-bottom: 4px;
+}
+@media (max-width: 1080px) {
+  :root.egd-design-virtual :is(#egd-desk-history, #egd-board-history, #egd-portable-dialog, .egd-board-canvas-export) {
+    top: 60px;
+    max-height: calc(100vh - 184px);
+  }
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) {
+  grid-template-rows: auto fit-content(24%) auto minmax(0, 1fr) auto auto;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-toolbar {
+  gap: 5px;
+  padding: 5px 8px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-tree-panel {
+  max-height: 124px;
+  padding: 0 8px 6px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-tab {
+  min-height: 28px;
+  padding: 3px 10px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-tree-item {
+  min-height: 26px;
+  padding: 3px 8px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-title {
+  margin: 0 0 2px;
+  font-size: 14px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-details {
+  margin-bottom: 2px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace {
+  gap: 3px;
+  padding: 6px 10px 6px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace:has(> :is(.egdesk-file-editor-label, .egdesk-file-code-editor, .egdesk-file-viewer):not([hidden])):not(:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))) {
+  overflow-y: hidden;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace:not(:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))) .egdesk-file-editor-label {
+  flex: 1 1 0;
+  min-height: 76px;
+  gap: 3px;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace:not(:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))) .egdesk-file-code-editor {
+  flex: 1 1 0;
+  min-height: 54px;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace:not(:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))) .egdesk-file-code-editor .cm-editor {
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-actions {
+  flex: 0 0 auto;
+  margin-top: 4px;
+  gap: 4px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-actions button {
+  min-height: 26px;
+  padding: 3px 8px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace > p {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.35;
+}
+:root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail:focus-within .egd-card-scroll-rail-track {
+  width: 10px;
+  background: var(--egd-primary-container);
+  border-color: var(--egd-primary);
+}
+:root.egd-design-virtual #egd-card-scroll-rail .egd-card-scroll-rail-track:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+  border-color: var(--egd-primary);
+  box-shadow: 0 0 0 2px var(--egd-primary-container);
+}
+:root.egd-design-virtual #egd-card-scroll-rail .egd-card-scroll-rail-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual #egd-side-dock-collapsed-tab {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  white-space: nowrap;
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  padding: 12px 4px;
+}
+:root.egd-design-virtual.egd-side-dock-collapsed:not(.egd-side-dock-left) #egd-canvas-design-bar {
+  right: 40px;
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-store-panel > .egd-store-panel-head {
+    border-bottom-color: var(--egd-outline);
+  }
+}
+/* -- Wave 3 A11y & Modal Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
