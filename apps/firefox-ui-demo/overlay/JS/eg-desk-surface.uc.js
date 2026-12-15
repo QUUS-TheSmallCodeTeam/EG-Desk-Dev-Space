@@ -45221,6 +45221,19 @@
     }
 
     let targetCamera;
+    // 임시 이름 (R11 L5): 2차 바 위 여백(2분할·단일 집중 공용)은 크롬 층 resolveCardChromeSubbarHeight 한 곳의 값을 따른다. 채팅은 대화
+    // 머리줄이 있을 때만 더한다. 잘라 쓰는 시험 하네스에는 cardChromeLayerModule 선언이 없을 수 있어 typeof 로 먼저 확인한다(없으면 0).
+    const subbarClearanceForCard = (targetCard) => {
+      if (!targetCard) return 0;
+      const kind = targetCard.classList?.contains?.('egd-browser-card') ? 'browser'
+        : targetCard.classList?.contains?.('egd-memo-card') ? 'memo'
+          : targetCard.classList?.contains?.('egd-ontology-card') ? 'ontology'
+            : (targetCard.classList?.contains?.('egd-chat-card')
+              && (targetCard._egdChromeSubbarNode?.classList?.contains?.('egd-codex-conversation-hud-head')
+                || targetCard.querySelector?.('.egd-codex-conversation-hud-head'))) ? 'chat' : '';
+      const resolve = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule?.resolveCardChromeSubbarHeight : null;
+      return kind && typeof resolve === 'function' ? (Number(resolve(kind)) || 0) : 0;
+    };
     if (hasLiveSplit) {
       if (cameraZoomSession) {
         if (!fullscreen._splitPrimaryResized) {
@@ -45236,20 +45249,8 @@
         && !targetCard.classList?.contains?.('egd-widget-chromeless');
       // 임시 이름 (Lane SPLITBAR + Lane TOPCLAMP): 기본(플래그 꺼짐)은 위 여백 32px(결정 25번 (가))을 남겨 두 칸의 크롬 바가 카드 바깥에 보이게 하고,
       // 상단 고정 플래그(EGDESK_CARD_CHROME_TOP_CLAMP, 기본 꺼짐)가 켜지면 위 여백을 0으로 두고 카드 윗변 안쪽에 바를 붙인다(결정 25번 대안 (나)).
-      // 임시 이름 (Lane SPLITBAR + P7CHROME-A): 크롬 레이어가 켜진 2분할 집중 보기에서도 단일 집중 보기와 같은 원리로
-      // 바 높이(32px, 2차 바 플래그 켜짐 시 브라우저 32px/메모 28px 추가)만큼 위 여백을 남겨 두 칸의 크롬 바가 화면 안에 보이게 한다.
-      const subbarClearanceForCard = (targetCard) => {
-        if (!targetCard) return 0;
-        if (targetCard.classList?.contains?.('egd-browser-card')) return 32;
-        if (targetCard.classList?.contains?.('egd-memo-card')) return 28;
-        if (targetCard.classList?.contains?.('egd-ontology-card')) return 22;
-        if (targetCard.classList?.contains?.('egd-chat-card')
-          && (targetCard._egdChromeSubbarNode?.classList?.contains?.('egd-codex-conversation-hud-head')
-            || targetCard.querySelector?.('.egd-codex-conversation-hud-head'))) {
-          return 40;
-        }
-        return 0;
-      };
+      // 임시 이름 (Lane SPLITBAR + P7CHROME-A/B): 크롬 레이어가 켜진 2분할 집중 보기에서도 단일 집중 보기와 같은 원리로 바 높이(32px)와
+      // 2차 바(브라우저·메모·온톨로지 렌즈 줄·채팅 대화 머리줄, 높이는 subbarClearanceForCard) 만큼 위 여백을 남겨 두 칸의 크롬 바가 화면 안에 보이게 한다.
       const splitSubbarExtra = (state.cardChromeLayer?.isCardChromeSubbar?.() === true)
         ? Math.max(subbarClearanceForCard(card), subbarClearanceForCard(secondCard))
         : 0;
@@ -45340,13 +45341,7 @@
           height: parsePxNumber(fullscreen.rect?.height),
         };
       const focusSubbarExtra = (state.cardChromeLayer?.isCardChromeSubbar?.() === true)
-        ? (card?.classList?.contains?.('egd-browser-card') ? 32
-          : card?.classList?.contains?.('egd-memo-card') ? 28
-            : card?.classList?.contains?.('egd-ontology-card') ? 22
-              : (card?.classList?.contains?.('egd-chat-card')
-                && (card._egdChromeSubbarNode?.classList?.contains?.('egd-codex-conversation-hud-head')
-                  || card.querySelector?.('.egd-codex-conversation-hud-head'))) ? 40
-                : 0)
+        ? subbarClearanceForCard(card)
         : 0;
       const focusChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
         && !state.surface.initialBrowserFocus
