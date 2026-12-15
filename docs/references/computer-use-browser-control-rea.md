@@ -233,8 +233,8 @@ OpenAI 설치 정적 분석은 설계 판단의 근거이고, 아래 EG-Desk 구
 `b1cc997`의 headless **4개 크기 PASS**와 screenshot 중앙 검토가 보고됐다(`g8yY7m`). 전체 원시 JSON은 보존되지 않아 이 기록은 4개 크기 범위에 한정하며 assertion 수·전체 시나리오 통과 수로 확장하지 않는다.
 이전 추가 실행 `iI8pfJ`의 reload 실패와 EGA4 보강을 별도로 기록하며, 기존 EGQ2의 역사적 결과는 보존한다.
 
-**중앙 자동 회귀:** 추출 테스트 의존성 실패 1건은 시험 수정 `b39da9d`의 Main 통합 후 해결됐다. `deff647` 실행은 **532/532, fail 0, skip 0, 10.97초**로 보고됐다. 이전 406/406·506/506과 별도 시점 결과이며 native 효과의 검증은 아니다.
-후속 Main `b706baa`는 `0adf25a`의 approve command/file 테스트 2개를 합친 **tests-only 변경**이며 production 변경은 없다. 2026-10-23 **16:56 UTC 중앙 534/534, fail 0, skip 0, 10.934초**, runtime 파일 독립 **94/94·Ohm CLEAR**가 보고됐다. 앞선 532/deff647 결과는 역사적 수치로 보존하며 서로 다른 시점·범위의 수치를 합산하지 않는다. 이 후속 기록은 중앙·독립 검토 보고이며 본 문서 작업의 재실행 결과가 아니다.
+**중앙 자동 회귀:** 추출 테스트 의존성 실패 1건은 시험 수정 커밋 메시지 “test: cover agent projection invalidation in semantic zoom”의 Main 통합 후 해결됐다. `deff647` 실행은 **532/532, fail 0, skip 0, 10.97초**로 보고됐다. 이전 406/406·506/506과 별도 시점 결과이며 native 효과의 검증은 아니다.
+후속 Main `b706baa`는 커밋 메시지 “test(chat): verify accepted approvals continue the same run”의 approve command/file 테스트 2개를 합친 **tests-only 변경**이며 production 변경은 없다. 2026-10-23 **16:56 UTC 중앙 534/534, fail 0, skip 0, 10.934초**, runtime 파일 독립 **94/94·Ohm CLEAR**가 보고됐다. 앞선 532/deff647 결과는 역사적 수치로 보존하며 서로 다른 시점·범위의 수치를 합산하지 않는다. 이 후속 기록은 중앙·독립 검토 보고이며 본 문서 작업의 재실행 결과가 아니다.
 
 **소유 browser-negative:** `692b241` 실행 EGQ3은 `automatedAssertionsPassed:true`, `completedCases:[browser-negative]`다. 11개 거부 각각 actor perform 증가가 0이다(누적값 자체가 모두 0이라는 뜻은 아님).
 reload 영수증은 `owned-card-semantic-proxy` reveal `attempts:1` 뒤 `owned-card-reload-button` 경로, detail·idle 상태와 9/9 hit-test를 기록한다. Card 5/context 17을 유지하면서 innerWindowId `27917287425 → 27917287426`, actor document가 교체됐고, stale 거부 후 새 문서 perform은 0이었다.
@@ -386,7 +386,7 @@ L48 `willTerminate`는 관찰 종료 뒤 정리 시점이다. 그때 foreground 
 | N8 | `native/focus-restore-6yqdDW/47-current-native-rea-attempt-raw.json` | 2026-10-23 REA/Ghidra 초기화 미완료·세션 종료 기록. 현행 REA 함수 dossier 미확보; runtime 증거 아님 |
 | N9 | `native/focus-restore-6yqdDW/48-current-native-stop-queue-llvm-raw.json` | `2026-10-23T14:57:14Z`; N7과 같은 helper 26.1015.1001540·SHA·UUID. `raw_results`의 지정 함수 출력·파일 메타데이터를 대조한 직접 LLVM 정적 근거이며 REA 함수 dossier가 아님. 대상 실행·UI 입력·프로세스 메모리·runtime 관측 없음 |
 | EGQ1 | 별도 QA 보관: `egdesk-chat-evidence-CJTqA3/result.json` | 2026-10-23, `42db7c0` 실행 보고. result의 거부/양성 대조·cameraSurfaceIsolation·headless·backend 전후 카운터만 대조; 설치 OpenAI 제어 재현 실험이 아님 |
-| EGQ2 | 별도 QA 보관: `egdesk-chat-evidence-Abaf75/result.json` | reload 관찰 `2026-10-23T15:10:39.320Z`. 실행 runtime `7aeb22a`; 실행한 QA runner의 후속 커밋 `86c7156`(main 통합 `283f472`). `browserDocumentReplacement`·headless·backend 전후 카운터 대조 |
+| EGQ2 | 별도 QA 보관: `egdesk-chat-evidence-Abaf75/result.json` | reload 관찰 `2026-10-23T15:10:39.320Z`. 실행 runtime `7aeb22a`; 실행한 QA runner의 후속 커밋 메시지 “test: verify stale browser observations across actual document reloads”(main 통합 `283f472`). `browserDocumentReplacement`·headless·backend 전후 카운터 대조 |
 | EGA1–EGA5 | 2026-10-23 중앙 개발·QA 보고; Main 통합 `deff647`, 개별 커밋·범위는 6.1 참조 | 구현·중앙 532/532·PNG 검토는 보고 근거. 지정 EGQ3–EGQ6 JSON은 별도 직접 대조. `g8yY7m`은 4개 크기 PASS·screenshot 검토 보고만 보존; 전체 원시 JSON/해시 미확보 |
 | EGQ3 | 별도 QA 보관: `egdesk-chat-evidence-rPD8tz/result.json` | `692b241` 실행(Main 보고), reload 관찰 `2026-10-23T16:31:49.090Z`. 자동 PASS·11개 거부 actor 증가 0·reload 영수증·후조건·backend 0 직접 대조. 소유 headless UI/actor + synthetic B-service이며 visual/model/provider/native OS 증거 아님 |
 | EGQ4 | 별도 QA 보관: `egdesk-chat-evidence-L14Faw/marker-result.json`; `owned-marker-detail.png`, `owned-marker-outline.png` | JSON의 표시 상태·DOM receipt·정리·3,000ms 반환 보류 직접 확인. PNG는 Main의 한정된 시각 PASS 보고이며 원시 `visualPass:null`과 구분 |
