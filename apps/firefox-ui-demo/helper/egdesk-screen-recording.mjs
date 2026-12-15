@@ -389,7 +389,18 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     return { segments: segs, segmentFailures: Math.max(rec.segmentFailures ?? 0, segs.filter(x => x.ok === false).length), segmentGaps: gaps, droppedFrames: rec.droppedFrames ?? null }
   }
   const hashSegments = async rec => { for (const seg of rec.segments ?? []) { try { const bytes = await fs.readFile(path.join(dir, seg.file)); seg.bytes = bytes.length; seg.sha256 = sha(bytes) } catch { seg.missing = true } } }
-  const writeSidecar = (rec, extra) => fs.writeFile(path.join(dir, `${rec.id}.json`), JSON.stringify(sidecarOf(rec, extra), null, 1))
+  // 임시 이름 (round 20261215 R8BFIX): atomic temp-file + rename so an interrupted sidecar write never leaves a half-written JSON file
+  const writeSidecarAtomic = async (filePath, text) => {
+    const tmp = `${filePath}.${pid}.${randomBytes(4).toString('hex')}.tmp`
+    try {
+      await fs.writeFile(tmp, text)
+      await fs.rename(tmp, filePath)
+    } catch (error) {
+      await fs.unlink(tmp).catch(() => {})
+      throw error
+    }
+  }
+  const writeSidecar = (rec, extra) => writeSidecarAtomic(path.join(dir, `${rec.id}.json`), JSON.stringify(sidecarOf(rec, extra), null, 1))
   const logFilter = rec => { (rec.filterLog ||= []).push({ atMs: now() - rec.startedMs, windows: rec.windowIds?.length ?? 0, windowIds: rec.windowIds ?? [], maskRev: rec.maskRev ?? 0 }); if (rec.filterLog.length > 200) rec.filterLog.splice(1, 1) }
 
   /** One JSON line of the recorder's stdout. */
@@ -505,22 +516,28 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     return rec.stopping
   }
 
-  async function finish(rec, info) {
-    rec.info = info
-    clearTimer(rec.maxTimer)
-    rec.state = info?.state === 'finished' || info?.error == null ? 'finished' : 'failed'
-    if (info?.error) { rec.state = 'failed'; rec.error = extractErrorText(info.error) || 'failed' }
-    rec.verification = await verify({ dir, id: rec.id }).catch(error => ({ by: 'bridge', ok: false, error: (extractErrorText(error) || 'verify-failed').slice(0, 160) }))
-    // Keep the check next to the sidecar so the file explains itself later.
-    try {
-      const sidecarPath = path.join(dir, `${rec.id}.json`)
-      const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'))
-      await fs.writeFile(sidecarPath, JSON.stringify({ ...sidecar, verification: { recorder: sidecar.verification ?? null, bridge: rec.verification } }, null, 1))
-    } catch {}
-    if (rec.verification && rec.verification.ok === false && rec.state === 'finished') rec.state = 'failed', rec.error ||= `verify-${rec.verification.error || 'mismatch'}`
-    last = rec
-    emitSession(rec, 'stopped')
-    rec.waiters.finished?.(true) // 임시 이름 (round 20261215 H0CWINFIX): lets closing() wait for a finish an HTTP stop is still doing
+  // 임시 이름 (round 20261215 R8BFIX): rec.finishing holds the in-flight finish() promise so closing() waits for it within its cap
+  function finish(rec, info) {
+    if (rec.finishing) return rec.finishing
+    const p = (async () => {
+      rec.info = info
+      clearTimer(rec.maxTimer)
+      rec.state = info?.state === 'finished' || info?.error == null ? 'finished' : 'failed'
+      if (info?.error) { rec.state = 'failed'; rec.error = extractErrorText(info.error) || 'failed' }
+      rec.verification = await verify({ dir, id: rec.id }).catch(error => ({ by: 'bridge', ok: false, error: (extractErrorText(error) || 'verify-failed').slice(0, 160) }))
+      // Keep the check next to the sidecar so the file explains itself later.
+      try {
+        const sidecarPath = path.join(dir, `${rec.id}.json`)
+        const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'))
+        await writeSidecarAtomic(sidecarPath, JSON.stringify({ ...sidecar, verification: { recorder: sidecar.verification ?? null, bridge: rec.verification } }, null, 1))
+      } catch {}
+      if (rec.verification && rec.verification.ok === false && rec.state === 'finished') rec.state = 'failed', rec.error ||= `verify-${rec.verification.error || 'mismatch'}`
+      last = rec
+      emitSession(rec, 'stopped')
+      rec.waiters.finished?.(true) // 임시 이름 (round 20261215 H0CWINFIX): lets closing() wait for a finish an HTTP stop is still doing
+    })().finally(() => { if (rec.finishing === p) rec.finishing = null })
+    rec.finishing = p
+    return p
   }
 
   async function stop() {
@@ -591,7 +608,16 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
    *  event is sent (at most capMs; temporary name closingCapMs), so the bridge can await it before it closes the event stream. */
   async function closing({ capMs = closingCapMs } = {}) {
     const rec = current
-    if (!rec || !['starting', 'recording', 'stopping'].includes(rec.state)) return
+    if (!rec) return
+    if (rec.finishing) {
+      let capTimer = null
+      await Promise.race([Promise.resolve(rec.finishing).catch(() => {}), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
+      clearTimer(capTimer)
+      if (rec.sessionStoppedEmitted) return
+      emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
+      return
+    }
+    if (!['starting', 'recording', 'stopping'].includes(rec.state)) return
     if (rec.source !== DEFAULT_SOURCE) {
       // Round 20261215 H0CWINFIX: the window source also waits (at most capMs) for the window's own 'stopped' report and finishes through
       // finish(), which sends the 'stopped' session event before the bridge closes the event stream; with no report in time the event goes
@@ -607,8 +633,12 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
         await finish(rec, ack.info)
       })() : waitFor(rec, 'finished', capMs) // 임시 이름 (H0CWINFIX): the 'finished' waiter is called by finish() after its 'stopped' session event
       let capTimer = null
-      await Promise.race([Promise.resolve(done).catch(() => {}), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
+      const capped = await Promise.race([Promise.resolve(done).then(() => false, () => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])
       clearTimer(capTimer)
+      if (capped) {
+        if (ownStop && rec.waiters.stopped) { rec.waiters.stopped(null); await Promise.resolve() }
+        else if (!ownStop) rec.waiters.finished?.(null)
+      }
       if (rec.sessionStoppedEmitted) return
       emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
       return
