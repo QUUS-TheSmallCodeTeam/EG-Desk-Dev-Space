@@ -3577,7 +3577,9 @@ export function createCardChromeLayerController({
     let panDx = 0;
     let panDy = 0;
     if (occlusionCacheEnabled) {
-      if (sameStackHiddenPainted && occDirtyCards.size === 0) {
+      // 임시 이름 (Lane OCCDIM): 허용 오차(1e-3) 순수 팬 재사용은 투영 사각형으로 재는 빠른 카메라 프레임(useFastCamera)에서만 쓴다.
+      // 실측 프레임(정지 후 1회 재측정·syncNow·비-fast 동기화)은 꺼짐 경로처럼 정확 비교(방식 2) 또는 재계산으로 판정해, 투영 오차가 남은 구멍을 넘겨받지 않는다.
+      if (useFastCamera && sameStackHiddenPainted && occDirtyCards.size === 0) {
         let panOk = true;
         let panFound = false;
         const pv = prevOcc.rectVals;
@@ -3743,7 +3745,8 @@ export function createCardChromeLayerController({
               }
             } else if (!changedCards.has(m.card)
               && r.left === cached.l && r.top === cached.t && r.width === cached.w && r.height === cached.h
-              && cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth && cached.bt === m.barTopOffset) {
+              && cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth && cached.bt === m.barTopOffset
+              && !(occlusionCacheEnabled && !useFastCamera && cached.approx === true)) { // 임시 이름 (Lane OCCDIM): 켬 경로 실측 프레임은 빠른 프레임 결과(approx)를 다시 쓰지 않는다
               const st = stackByCard.get(m.card);
               if (st.z > maxChangedZ || (st.z === maxChangedZ && st.order > maxChangedOrder)) {
                 reuse = true;
@@ -3762,7 +3765,7 @@ export function createCardChromeLayerController({
             m.occlusion = cached.occ;
             occCacheStats.layerReuseHits += 1;
             const curWorld = occlusionCacheEnabled && canCacheWorld ? (worldRectCache.get(m.card) || cached.worldRect || null) : null;
-            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset, worldRect: curWorld });
+            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset, worldRect: curWorld, approx: occlusionCacheEnabled && (useFastCamera || cached.approx === true) }); // 임시 이름 (Lane OCCDIM): approx
           } else {
             needCompute.push(m);
           }
@@ -3823,7 +3826,7 @@ export function createCardChromeLayerController({
           m.occlusion = occ;
           const r = m.screenRect;
           const curWorld = occlusionCacheEnabled && canCacheWorld ? (worldRectCache.get(m.card) || null) : null;
-          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset, worldRect: curWorld });
+          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset, worldRect: curWorld, approx: occlusionCacheEnabled && useFastCamera }); // 임시 이름 (Lane OCCDIM): 빠른 프레임(투영 사각형) 계산 결과 표시
         }
       }
     }
