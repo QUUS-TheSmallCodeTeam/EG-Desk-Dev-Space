@@ -12,7 +12,7 @@ export const BOARD_AGENT_ASK_LIMIT_COPY = Object.freeze({
 export const boardAgentAskSupported = state => Array.isArray(state?.capabilities?.portable) && state.capabilities.portable.includes('boardAgentAsk');
 const stale = '보드, Agent 또는 공개 설정이 바뀌었습니다. 다시 열어 확인해 주세요.';
 const unavailable = '이 컴퓨터에서 보드 Agent 답변을 사용할 수 없습니다. 직접 회신은 계속 쓸 수 있습니다.';
-const cleanExcerpt = value => value.replace(/\r\n?/g, '\n').normalize('NFC').trim();
+const cleanExcerpt = value => (typeof value === 'string' ? value : '').replace(/\r\n?/g, '\n').normalize('NFC').trim();
 const validExcerpt = value => typeof value === 'string' && value === cleanExcerpt(value) && !!value &&
   !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.replace(/[\n\t]/g, '')) && encoder.encode(value).length <= MAX_EXCERPT_BYTES;
 const validExcerpts = values => Array.isArray(values) && values.length <= MAX_EXCERPTS && values.every(validExcerpt);
@@ -99,7 +99,7 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
   }
   function editExcerpt(index, text) {
     const s = active;
-    if (forStep(s, 'policy') && index < s.view.inputs.length) s.view.inputs[index] = text;
+    if (forStep(s, 'policy') && Number.isInteger(index) && index >= 0 && index < s.view.inputs.length) s.view.inputs[index] = typeof text === 'string' ? text : '';
   }
   function editInstructions(value) {
     if (forStep(active, 'policy')) active.view.publicInstructions = value;
@@ -306,9 +306,16 @@ export function boardAgentAskContent(el, view, flow, onClose) {
 const lifecycleWork = new Set();
 export const boardAskLifecycleBusy = id => lifecycleWork.has(id);
 export function claimBoardAskLifecycle(ids) {
-  if (ids.some(boardAskLifecycleBusy)) return null;
-  for (const id of ids) lifecycleWork.add(id);
-  return () => { for (const id of ids) lifecycleWork.delete(id); };
+  if (!Array.isArray(ids)) return null;
+  const claimed = [...new Set(ids)];
+  if (claimed.some(boardAskLifecycleBusy)) return null;
+  for (const id of claimed) lifecycleWork.add(id);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const id of claimed) lifecycleWork.delete(id);
+  };
 }
 
 export async function transitionBoardAskLifecycle(post, boardId, action, current) {

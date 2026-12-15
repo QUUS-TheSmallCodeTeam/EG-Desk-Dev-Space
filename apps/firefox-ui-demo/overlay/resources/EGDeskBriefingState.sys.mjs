@@ -7,7 +7,9 @@
 // the dim layer drawn from it must never take pointer input.
 import { usableArtifact } from './EGDeskChatState.sys.mjs';
 import { inputEvidenceKey } from './EGDeskInputContext.sys.mjs';
-const copy = value => JSON.parse(JSON.stringify(value));
+const copy = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+const nullDict = () => Object.create(null);
+const ownProp = (obj, key) => !!obj && typeof obj === 'object' && Object.hasOwn(obj, key);
 
 export const BRIEFING_MAX_TARGETS = 6;
 export const BRIEFING_COMMENT_MAX = 2000;
@@ -60,13 +62,18 @@ function validStepTargets(step) {
 }
 
 export function validBriefing(briefing) {
-  return typeof briefing?.id === 'string' && !!briefing.id && (briefing.title === undefined || typeof briefing.title === 'string')
-    && Array.isArray(briefing.steps) && briefing.steps.length > 0
-    && new Set(briefing.steps.map(step => step.id)).size === briefing.steps.length
-    && briefing.steps.every(step => typeof step.id === 'string' && step.id
-      && typeof step.text === 'string' && validStepTargets(step)
-      && (step.fallback === undefined || typeof step.fallback === 'string')
-      && (step.emphasis === undefined || BRIEFING_EMPHASIS.includes(step.emphasis)));
+  if (typeof briefing?.id !== 'string' || !briefing.id || (briefing.title !== undefined && typeof briefing.title !== 'string')
+      || !Array.isArray(briefing.steps) || briefing.steps.length === 0) return false;
+  const seen = new Set();
+  for (const step of briefing.steps) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+    if (typeof step.id !== 'string' || !step.id || seen.has(step.id)) return false;
+    seen.add(step.id);
+    if (typeof step.text !== 'string' || !validStepTargets(step)) return false;
+    if (step.fallback !== undefined && typeof step.fallback !== 'string') return false;
+    if (step.emphasis !== undefined && !BRIEFING_EMPHASIS.includes(step.emphasis)) return false;
+  }
+  return true;
 }
 
 // CHAT-05 '브리핑 요청': an answer without a briefing offers to ask its Agent
@@ -75,12 +82,45 @@ export function validBriefing(briefing) {
 // tools are registered (the publish tool exists there); never for Claude rooms.
 export const BRIEFING_REQUEST_LABEL = '브리핑 요청';
 const BRIEFING_REQUEST_EXCERPT = 40;
+function stripInlineMarkdown(input) {
+  const len = input.length;
+  let out = '';
+  let cachedBracket = -1;
+  let noMoreBrackets = false;
+  let cachedParen = -1;
+  let noMoreParens = false;
+  let i = 0;
+  while (i < len) {
+    const ch = input[i];
+    if (ch === '*' || ch === '_' || ch === '`' || ch === '~') { i++; continue; }
+    if (ch === '[' && !noMoreBrackets) {
+      if (cachedBracket < i + 1) {
+        cachedBracket = input.indexOf(']', i + 1);
+        if (cachedBracket === -1) noMoreBrackets = true;
+      }
+      if (!noMoreBrackets && cachedBracket + 1 < len && input[cachedBracket + 1] === '(' && !noMoreParens) {
+        if (cachedParen < cachedBracket + 2) {
+          cachedParen = input.indexOf(')', cachedBracket + 2);
+          if (cachedParen === -1) noMoreParens = true;
+        }
+        if (!noMoreParens) {
+          out += input.slice(i + 1, cachedBracket);
+          i = cachedParen + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
 function answerExcerpt(text) {
   let fenced = false;
   for (const raw of String(text || '').split('\n')) {
     if (/^\s*(```|~~~)/.test(raw)) { fenced = !fenced; continue; }
     if (fenced) continue;
-    const line = raw.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '').replace(/[*_`~]|\[([^\]]*)\]\([^)]*\)/g, (match, label) => label ?? '').trim();
+    const line = stripInlineMarkdown(raw.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')).trim();
     if (line) return line.length > BRIEFING_REQUEST_EXCERPT ? `${line.slice(0, BRIEFING_REQUEST_EXCERPT).trimEnd()}…` : line;
   }
   return '';
@@ -480,7 +520,8 @@ const savedCommentFor = (saved, session, step) => saved && typeof saved.id === '
 // copying the step text; without one it keeps the older inline form.
 export function briefingCommentDraft(session, comment, resolved, saved = null) {
   const step = currentBriefingStep(session);
-  if (!step || !String(comment).trim()) throw new Error('단계 의견을 입력해 주세요.');
+  const cleaned = String(comment ?? '').trim();
+  if (!step || !cleaned) throw new Error('단계 의견을 입력해 주세요.');
   const title = session.briefing.title || '답변 브리핑';
   const contextSnapshotIds = [...new Set((resolved || []).filter(item => item.reference).map(item => item.reference.sourceId))];
   if (saved) {
@@ -493,7 +534,7 @@ export function briefingCommentDraft(session, comment, resolved, saved = null) {
   }
   return {
     briefingId: session.briefing.id, stepId: step.id,
-    text: `[${title} · ${session.index + 1}단계 · ${session.briefing.id}/${step.id}]\n${step.text}\n\n의견: ${String(comment).trim()}`,
+    text: `[${title} · ${session.index + 1}단계 · ${session.briefing.id}/${step.id}]\n${step.text}\n\n의견: ${cleaned}`,
     contextSnapshotIds,
   };
 }
@@ -625,10 +666,10 @@ export function createBriefingComments({ session, record, request, current, incl
     originalText: record.attempt?.recoveryVisible && !record.attempt.receipt ? record.attempt.body.text : null,
     canRetry: record.attempt?.phase === 'unknown' && !record.attempt.retryBlocked && record.attempt.anchor === anchor,
     comments: (record.comments || []).filter(row => row.stepId === step.id).map(row => ({ ...copy(row),
-      included: included(row), draftError: record.draftErrors?.[row.id] || null,
-      ...(record.resolving?.[row.id] ? { stateBusy: true } : {}),
-      ...(record.changing?.[row.id] ? { changeBusy: record.changing[row.id] } : {}),
-      ...(record.stateErrors?.[row.id] ? { stateError: record.stateErrors[row.id] } : {}) })),
+      included: included(row), draftError: ownProp(record.draftErrors, row.id) ? record.draftErrors[row.id] : null,
+      ...(ownProp(record.resolving, row.id) && record.resolving[row.id] ? { stateBusy: true } : {}),
+      ...(ownProp(record.changing, row.id) && record.changing[row.id] ? { changeBusy: record.changing[row.id] } : {}),
+      ...(ownProp(record.stateErrors, row.id) && record.stateErrors[row.id] ? { stateError: record.stateErrors[row.id] } : {}) })),
     canDiscard: record.attempt?.phase !== 'saving' && (!!String(record.text || '').trim() || ['unknown', 'failed'].includes(record.attempt?.phase)) });
   // Only the resolved state of a saved comment may change (the helper keeps
   // its text and anchor). The row changes after the helper's own receipt for
@@ -636,8 +677,8 @@ export function createBriefingComments({ session, record, request, current, incl
   const setResolved = async (id, resolved) => {
     if (!live() || typeof resolved !== 'boolean') return false;
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
-    if (!row || record.resolving?.[id] || record.changing?.[id]) return false;
-    (record.resolving ||= {})[id] = true;
+    if (!row || (ownProp(record.resolving, id) && record.resolving[id]) || (ownProp(record.changing, id) && record.changing[id])) return false;
+    (record.resolving ||= nullDict())[id] = true;
     if (record.stateErrors) delete record.stateErrors[id];
     notify();
     try {
@@ -650,9 +691,9 @@ export function createBriefingComments({ session, record, request, current, incl
     } catch (error) {
       if (!live()) return false;
       if (error?.code === 'BRIEFING_COMMENT_DELETED') { forget(id); phase = 'idle'; message = `의견 #${row.seq}은 이미 삭제되었습니다.`; return false; }
-      (record.stateErrors ||= {})[id] = resolved ? '해결됨으로 바꾸지 못했습니다. 다시 시도해 주세요.' : '다시 열지 못했습니다. 다시 시도해 주세요.';
+      (record.stateErrors ||= nullDict())[id] = resolved ? '해결됨으로 바꾸지 못했습니다. 다시 시도해 주세요.' : '다시 열지 못했습니다. 다시 시도해 주세요.';
       return false;
-    } finally { delete record.resolving[id]; notify(); }
+    } finally { if (record.resolving) delete record.resolving[id]; notify(); }
   };
   const attach = id => {
     if (!live()) return false;
@@ -661,16 +702,16 @@ export function createBriefingComments({ session, record, request, current, incl
     try {
       verifiedBriefingComment(row, origin);
       if (!included(row)) include(row, origin);
-      record.draftErrors ||= {}; delete record.draftErrors[id];
+      record.draftErrors ||= nullDict(); delete record.draftErrors[id];
       phase = record.attempt?.phase === 'unknown' ? 'unknown' : 'included';
       message = `의견 #${row.seq}을 대화 초안에 포함했습니다. 아직 전송하지 않았습니다.`
         + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
       notify(); return true;
     } catch (error) {
       if (!live()) return false;
-      record.draftErrors ||= {}; record.draftErrors[id] = `#${row.seq} 저장됐지만 초안에 넣지 못함`;
+      record.draftErrors ||= nullDict(); record.draftErrors[id] = `#${row.seq} 저장됐지만 초안에 넣지 못함`;
       phase = record.attempt?.phase === 'unknown' ? 'unknown' : 'saved';
-      message = `${record.draftErrors[id]}. ${error.message}` + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
+      message = `${record.draftErrors[id]}. ${error?.message || ''}` + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
       notify(); return false;
     }
   };
@@ -722,16 +763,16 @@ export function createBriefingComments({ session, record, request, current, incl
       if (!live()) return false;
       // A rejected validation/authority request did not save; a lost response,
       // timeout, 5xx or invalid success receipt may have committed already.
-      const rejected = [400, 401, 404, 405, 413].includes(error.status)
+      const rejected = [400, 401, 404, 405, 413].includes(error?.status)
         || ['INVALID_BRIEFING_COMMENT', 'BRIEFING_STEP_UNKNOWN', 'BRIEFING_COMMENT_LIMIT', 'BRIEFING_COMMENT_CONFLICT', 'BRIEFING_COMMENT_DELETED',
           'CONTEXT_THREAD_REQUIRED', 'CONTEXT_THREAD_MISMATCH', 'CONTEXT_TOOL_UNSUPPORTED', 'NATIVE_BINDING_MISMATCH', 'NATIVE_ACCOUNT_MISMATCH',
-          'NATIVE_ACCOUNT_UNVERIFIED', 'ENGINE_PROFILE_MISMATCH', 'IDENTITY_REQUIRED'].includes(error.code);
+          'NATIVE_ACCOUNT_UNVERIFIED', 'ENGINE_PROFILE_MISMATCH', 'IDENTITY_REQUIRED'].includes(error?.code);
       attempt.phase = rejected ? 'failed' : 'unknown'; phase = attempt.phase;
       if (!rejected) attempt.recoveryVisible = true;
       // A conflicting/unauthorized original operation cannot be retried under
       // a fresh key by this action, nor silently reinterpreted as a new save.
       attempt.retryBlocked = rejected;
-      message = rejected ? `의견 저장 요청이 거절되었습니다. ${error.message}` : unknownMessage;
+      message = rejected ? `의견 저장 요청이 거절되었습니다. ${error?.message || ''}` : unknownMessage;
       notify();
       if (!rejected) await refresh();
       return false;
@@ -773,8 +814,8 @@ export function createBriefingComments({ session, record, request, current, incl
   const change = async (id, kind, payload) => {
     if (!live()) return false;
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
-    if (!row || record.resolving?.[id] || record.changing?.[id]) return false;
-    (record.changing ||= {})[id] = kind;
+    if (!row || (ownProp(record.resolving, id) && record.resolving[id]) || (ownProp(record.changing, id) && record.changing[id])) return false;
+    (record.changing ||= nullDict())[id] = kind;
     if (record.stateErrors) delete record.stateErrors[id];
     notify();
     let refreshAfter = false;
@@ -803,7 +844,7 @@ export function createBriefingComments({ session, record, request, current, incl
       // Deleted elsewhere: the row leaves (a delete has nothing left to do).
       if (error?.code === 'BRIEFING_COMMENT_DELETED') { forget(id); phase = 'idle'; message = `의견 #${row.seq}은 이미 삭제되었습니다.`; return kind === 'delete'; }
       refreshAfter = error?.code === 'BRIEFING_COMMENT_CONFLICT';
-      (record.stateErrors ||= {})[id] = error?.code === 'BRIEFING_COMMENT_CONFLICT'
+      (record.stateErrors ||= nullDict())[id] = error?.code === 'BRIEFING_COMMENT_CONFLICT'
         ? '다른 곳에서 먼저 바뀌었습니다. 저장된 의견을 다시 확인해 주세요.'
         : kind === 'edit' ? '의견을 고치지 못했습니다. 다시 시도해 주세요.' : '의견을 삭제하지 못했습니다. 다시 시도해 주세요.';
       return false;
@@ -819,13 +860,14 @@ export function createBriefingComments({ session, record, request, current, incl
     if (record.draftErrors) delete record.draftErrors[id];
   };
   const editComment = (id, text) => {
+    const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
+    if (!row) return Promise.resolve(false);
     const cleaned = String(text ?? '').trim();
     if (!cleaned || cleaned.length > BRIEFING_COMMENT_MAX) {
-      if (live()) { (record.stateErrors ||= {})[id] = !cleaned ? '고친 의견을 입력해 주세요.' : `단계 의견은 ${BRIEFING_COMMENT_MAX}자까지 남길 수 있습니다.`; notify(); }
+      if (live()) { (record.stateErrors ||= nullDict())[id] = !cleaned ? '고친 의견을 입력해 주세요.' : `단계 의견은 ${BRIEFING_COMMENT_MAX}자까지 남길 수 있습니다.`; notify(); }
       return Promise.resolve(false);
     }
-    const row = record.comments?.find(item => item.id === id);
-    if (row && row.text === cleaned) return Promise.resolve(true);
+    if (row.text === cleaned) return Promise.resolve(true);
     return change(id, 'edit', { text: cleaned });
   };
   // Take a comment already put in the Chat draft back out (draft only; the

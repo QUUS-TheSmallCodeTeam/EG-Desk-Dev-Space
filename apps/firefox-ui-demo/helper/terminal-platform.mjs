@@ -8,8 +8,64 @@ import { createWindowsPtyProcess } from './terminal-windows-process.mjs'
 const fail = (code, message, httpStatus = 400, details = {}) => {
   throw Object.assign(new Error(message), { code, httpStatus, ...details })
 }
-const envValue = (env, name) => env[Object.keys(env).find(key => key.toLowerCase() === name.toLowerCase())]
+const envValue = (env, name) => {
+  if (!env || typeof env !== 'object') return undefined
+  const target = name.toLowerCase()
+  const key = Object.keys(env).find(candidate => candidate.toLowerCase() === target)
+  return key === undefined ? undefined : env[key]
+}
+const envString = (env, name) => {
+  const value = envValue(env, name)
+  return typeof value === 'string' && value ? value : undefined
+}
 const isFile = candidate => { try { return fs.statSync(candidate).isFile() } catch { return false } }
+
+const privatePipeZdotdirs = new Set()
+let pipeZdotdirCleanupRegistered = false
+let cachedPipeZdotdir = null
+
+function registerPipeZdotdirCleanup() {
+  if (pipeZdotdirCleanupRegistered) return
+  pipeZdotdirCleanupRegistered = true
+  process.once('exit', () => {
+    for (const dir of privatePipeZdotdirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
+    privatePipeZdotdirs.clear()
+    cachedPipeZdotdir = null
+  })
+}
+
+function isTrustedPrivateDir(dir) {
+  if (typeof dir !== 'string' || !dir) return false
+  try {
+    const stat = fs.lstatSync(dir)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false
+    if ((stat.mode & 0o777) !== 0o700) return false
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+function ensurePrivatePipeZdotdir() {
+  if (isTrustedPrivateDir(cachedPipeZdotdir)) return cachedPipeZdotdir
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-zsh-'))
+    try { fs.chmodSync(dir, 0o700) } catch {}
+    if (!isTrustedPrivateDir(dir)) {
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+      return null
+    }
+    cachedPipeZdotdir = dir
+    privatePipeZdotdirs.add(dir)
+    registerPipeZdotdirCleanup()
+    return dir
+  } catch {
+    return null
+  }
+}
 
 export function terminalDimensions(cols = 80, rows = 24) {
   if (!Number.isSafeInteger(cols) || cols < 2 || cols > 1000
@@ -20,6 +76,7 @@ export function terminalDimensions(cols = 80, rows = 24) {
 }
 
 export function windowsBuildNumber(release = os.release()) {
+  if (typeof release !== 'string') return null
   const match = /^(\d+)\.(\d+)\.(\d+)(?:\.\d+)?$/.exec(release)
   return match && Number(match[1]) >= 10 ? Number(match[3]) : null
 }
@@ -33,17 +90,17 @@ export function supportsWindowsConpty(release = os.release()) {
 export function terminalShellCatalog({ platform = process.platform, env = process.env,
   exists = isFile, release = os.release() } = {}) {
   if (platform !== 'win32') {
-    const executable = envValue(env, 'SHELL') || (platform === 'darwin' ? '/bin/zsh' : '/bin/bash')
+    const executable = envString(env, 'SHELL') || (platform === 'darwin' ? '/bin/zsh' : '/bin/bash')
     return { ok: true, platform, defaultShellId: 'default', transport: 'pty', ptyRequired: false,
       shells: [{ id: 'default', label: path.posix.basename(executable), available: true, executable }] }
   }
-  const systemRoot = envValue(env, 'SystemRoot') || envValue(env, 'WINDIR') || 'C:\\Windows'
+  const systemRoot = envString(env, 'SystemRoot') || envString(env, 'WINDIR') || 'C:\\Windows'
   // User-facing shells must not depend on a hidden Codex runtime/cache PATH.
-  const roots = [...new Set([envValue(env, 'ProgramW6432'), envValue(env, 'ProgramFiles')].filter(Boolean))]
+  const roots = [...new Set([envString(env, 'ProgramW6432'), envString(env, 'ProgramFiles')].filter(Boolean))]
   const pwsh = roots.map(root => path.win32.join(root, 'PowerShell', '7', 'pwsh.exe')).find(exists)
   const powershell = pwsh || path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const systemCmd = path.win32.join(systemRoot, 'System32', 'cmd.exe')
-  const comspec = envValue(env, 'ComSpec')
+  const comspec = envString(env, 'ComSpec')
   const cmd = typeof comspec === 'string' && path.win32.normalize(comspec).toLowerCase() === systemCmd.toLowerCase()
     ? comspec : systemCmd
   const supported = supportsWindowsConpty(release)
@@ -74,7 +131,7 @@ export function resolveTerminalShell({ shellId, shell } = {}, options = {}) {
   }
   if (shellId != null && shellId !== 'default') fail('INVALID_TERMINAL_SHELL', 'This platform accepts the default shell ID')
   const executable = shell ?? catalog.shells[0].executable
-  if (typeof executable !== 'string' || !executable || executable.length > 4096 || /[\0\r\n]/.test(executable)) {
+  if (typeof executable !== 'string' || !executable.trim() || executable.length > 4096 || /[\0\r\n]/.test(executable)) {
     fail('INVALID_TERMINAL_SHELL', 'A bounded POSIX shell executable is required')
   }
   return { id: 'default', label: path.posix.basename(executable), executable, args: [], available: true }
@@ -94,7 +151,7 @@ export function withoutAsideRuntimeEnv(env = process.env) {
       if (/^ASIDE_/i.test(name)) continue
       if (typeof value === 'string' && ASIDE_DIR.test(value)) continue
     }
-    out[name] = value
+    Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true })
   }
   return out
 }
@@ -118,7 +175,7 @@ export function createTerminalSessionFactory({ registry, platform = process.plat
   startWindowsProcess = createWindowsPtyProcess, windowsPowerShellInitialization = null,
   newId = () => 'term-' + randomBytes(6).toString('hex'), warn = console.warn, openUrl = null } = {}) {
   if (!registry || typeof registry.register !== 'function') throw new TypeError('A terminal registry is required')
-  if (typeof cwd !== 'string' || !(platform === 'win32' ? path.win32 : path).isAbsolute(cwd)) {
+  if (typeof cwd !== 'string' || cwd.includes('\0') || !(platform === 'win32' ? path.win32 : path.posix).isAbsolute(cwd)) {
     throw new TypeError('A trusted absolute terminal working directory is required')
   }
   const catalog = () => terminalShellCatalog({ platform, env, release, exists })
@@ -147,9 +204,14 @@ export function createTerminalSessionFactory({ registry, platform = process.plat
               : 'Windows terminal creation could not be confirmed. Do not retry automatically.', 503,
             { transport: 'unavailable', usePty: false, degraded: false, nativeCreated: definite ? false : error?.nativeCreated === true ? true : null })
         }
-        return registry.register({ id: sessionId, process: windowsProcess, usePty: true,
-          shell: choice.executable, shellId: choice.id, shellLabel: choice.label,
-          transport: 'conpty', windowsBuildNumber: windowsBuildNumber(release), ...size })
+        try {
+          return registry.register({ id: sessionId, process: windowsProcess, usePty: true,
+            shell: choice.executable, shellId: choice.id, shellLabel: choice.label,
+            transport: 'conpty', windowsBuildNumber: windowsBuildNumber(release), ...size })
+        } catch (error) {
+          try { windowsProcess?.kill?.() } catch {}
+          throw error
+        }
       }
       let nativeProcess, usePty = true, reason = null
       try {
@@ -163,15 +225,24 @@ export function createTerminalSessionFactory({ registry, platform = process.plat
         usePty = false
         reason = 'PTY_UNAVAILABLE'
         warn('[terminal] native PTY unavailable; starting explicitly limited pipe transport')
+        const pipeEnv = { ...environment, TERM: 'dumb', COLUMNS: String(size.cols), LINES: String(size.rows),
+          PS1: '\\n$ ', PROMPT: '\\n$ ' }
+        const privateZdotdir = ensurePrivatePipeZdotdir()
+        if (privateZdotdir) pipeEnv.ZDOTDIR = privateZdotdir
+        else delete pipeEnv.ZDOTDIR
         nativeProcess = spawnPipe(choice.executable, choice.args, { cwd, shell: false,
-          env: { ...environment, TERM: 'dumb', COLUMNS: String(size.cols), LINES: String(size.rows),
-            ZDOTDIR: '/tmp/egdesk-zsh', PS1: '\\n$ ', PROMPT: '\\n$ ' },
+          env: pipeEnv,
           stdio: ['pipe', 'pipe', 'pipe'] })
       }
-      return registry.register({ id: sessionId, process: nativeProcess, usePty,
-        shell: choice.executable, shellId: choice.id, shellLabel: choice.label,
-        transport: usePty ? 'pty' : 'pipe',
-        transportReason: reason, ...size })
+      try {
+        return registry.register({ id: sessionId, process: nativeProcess, usePty,
+          shell: choice.executable, shellId: choice.id, shellLabel: choice.label,
+          transport: usePty ? 'pty' : 'pipe',
+          transportReason: reason, ...size })
+      } catch (error) {
+        try { nativeProcess?.kill?.() } catch {}
+        throw error
+      }
     },
   }
 }

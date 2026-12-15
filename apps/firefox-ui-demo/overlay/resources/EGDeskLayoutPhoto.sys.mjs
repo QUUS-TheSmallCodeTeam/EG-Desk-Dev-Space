@@ -57,8 +57,34 @@ const APP_ROLE = /^(팀 앱 꺼짐 · 저장된 상태|변경 허용|읽기 전�
 // entire free-text leaves containing recognizable URI/domain/address/key material, not just
 // the matched substring. The caller's pixel approval still governs free-form Board prose.
 const SENSITIVE = /(?:[\p{Cc}&&[^\n\r\t]]|\p{Cf}|\p{Cs})/v;
-const NETWORK_OR_SECRET = /(?:\b[A-Z][A-Z0-9+.-]{1,24}:\/{1,2}|\b(?:https?|ftp|file|data|javascript|about|mailto|tel|chrome|resource|blob|moz-extension):|\b(?:www\.|localhost\b)|[\p{L}\p{N}][\p{L}\p{N}_+-]*(?:\.[\p{L}\p{N}][\p{L}\p{N}_-]*)*\.[\p{L}]{2,63}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}|[@<>\\]|\b(?:bearer|password|passwd|authorization|credential|api[ _-]?key|secret(?:[ _-]?key)?|token|host(?:name)?|user(?:name)?)\s*[:=]|\b(?:sk|pk|ghp|gho|xox[baprs])[-_][\w-]+|\b(?=[a-z0-9+/_=-]{20,}\b)(?=[a-z0-9+/_=-]*\d)[a-z0-9+/_=-]+\b|\b[a-f0-9]{24,}\b|(?:호스트(?:명)?|사용자(?:명)?|비밀번호|접근 키|계정(?:명|\s*ID)?|작성자)\s*[:=])/iu;
-const safeCopy = s => !SENSITIVE.test(s) && !NETWORK_OR_SECRET.test(s);
+const NETWORK_OR_SECRET = /(?:\b[A-Z][A-Z0-9+.-]{1,24}:\/{1,2}|\b(?:https?|ftp|file|data|javascript|about|mailto|tel|chrome|resource|blob|moz-extension):|\b(?:www\.|localhost\b)|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}|[@<>\\]|\b(?:bearer|password|passwd|authorization|credential|api[ _-]?key|secret(?:[ _-]?key)?|token|host(?:name)?|user(?:name)?)\s*[:=]|\b(?:sk|pk|ghp|gho|xox[baprs])[-_][\w-]+|\b(?=[a-z0-9+/_=-]{20,}\b)(?=[a-z0-9+/_=-]*\d)[a-z0-9+/_=-]+\b|\b[a-f0-9]{24,}\b|(?:호스트(?:명)?|사용자(?:명)?|비밀번호|접근 키|계정(?:명|\s*ID)?|작성자)\s*[:=])/iu;
+const DOMAIN_TLD = /[\p{L}]{2,63}\b/iuy;
+const DOMAIN_LABEL_CHAR = /[\p{L}\p{N}_+-]/u;
+const DOMAIN_ALNUM = /[\p{L}\p{N}]/u;
+function hasDomainLike(text) {
+  for (let dot = text.indexOf('.'); dot !== -1; dot = text.indexOf('.', dot + 1)) {
+    DOMAIN_TLD.lastIndex = dot + 1;
+    if (!DOMAIN_TLD.test(text)) continue;
+    let hasAlnum = false;
+    for (let i = dot - 1; i >= 0; i--) {
+      let ch = text[i];
+      const code = text.charCodeAt(i);
+      if (code >= 0xdc00 && code <= 0xdfff && i > 0) {
+        const hi = text.charCodeAt(i - 1);
+        if (hi >= 0xd800 && hi <= 0xdbff) { ch = text.slice(i - 1, i + 1); i--; }
+      }
+      if (!DOMAIN_LABEL_CHAR.test(ch)) break;
+      if (DOMAIN_ALNUM.test(ch)) { hasAlnum = true; break; }
+    }
+    if (hasAlnum) return true;
+  }
+  return false;
+}
+const safeCopy = s => {
+  if (typeof s !== 'string' || SENSITIVE.test(s)) return false;
+  const nfc = s.normalize('NFC');
+  return !NETWORK_OR_SECRET.test(nfc) && !hasDomainLike(nfc);
+};
 function leaf(n) {
   // Exactly one text node, as produced by the first-party renderer. Never use textContent
   // (it would aggregate unknown elements, links, form/remote content, or hidden text).

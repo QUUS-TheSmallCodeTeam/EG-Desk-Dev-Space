@@ -29,7 +29,9 @@ export function memoLinkLines(memo, { memoRect, rectOf, segment, anchorAttached 
     if (line) out.push({ key: `${kind}:${targetId}`, kind, targetId, label: label || '', segment: line });
   };
   if (memo.anchor?.kind === 'card' && anchorAttached) add('anchor', memo.anchor.cardId, memo.anchor.label);
-  for (const link of Array.isArray(memo.links) ? memo.links : []) add('link', link.targetViewId, link.label);
+  for (const link of Array.isArray(memo.links) ? memo.links : []) {
+    if (link && typeof link === 'object') add('link', link.targetViewId, link.label);
+  }
   return out;
 }
 
@@ -44,6 +46,7 @@ export function memoUnlinkChoices(memo, { titleOf = () => '' } = {}) {
     out.push({ kind: 'anchor', targetId: memo.anchor.cardId, label: `${label}에서 떼기`, title: `${label}과의 연결을 끊습니다. 메모는 지금 자리에 남습니다.` });
   }
   for (const link of Array.isArray(memo?.links) ? memo.links : []) {
+    if (!link || typeof link !== 'object') continue;
     const label = name(link.targetViewId, link.label);
     out.push({ kind: 'link', targetId: link.targetViewId, label: `${label} 연결 끊기`, title: `${label}로 가는 선을 지웁니다.` });
   }
@@ -135,13 +138,16 @@ export function shouldTempSnapDuringDrag({ physicsOn = false, dragging = false, 
 }
 
 function normRefText(value) {
-  return typeof value === 'string' ? value.trim() : '';
+  return typeof value === 'string' ? value.trim().normalize('NFC') : '';
 }
 
 function normUri(value) {
   const raw = normRefText(value);
   if (!raw) return '';
-  return raw.replace(/#.*$/, '').replace(/\/+$/, '');
+  const hashAt = raw.indexOf('#');
+  let end = hashAt >= 0 ? hashAt : raw.length;
+  while (end > 0 && raw.charCodeAt(end - 1) === 47) end--;
+  return raw.slice(0, end);
 }
 
 // Compute direct 1-hop factual relationships for a single subject card.

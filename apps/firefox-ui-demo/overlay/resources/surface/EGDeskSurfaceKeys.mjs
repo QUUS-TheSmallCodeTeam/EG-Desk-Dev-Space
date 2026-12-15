@@ -137,17 +137,19 @@ export function focusViewEscapeRoute({
 // Which item of a group keeps tabindex 0: the focused one, else the last one
 // focused, else the first usable one. -1 when none is usable.
 export function rovingStop({ count = 0, focused = -1, lastFocused = -1, isSkipped = () => false } = {}) {
-  const ok = i => Number.isInteger(i) && i >= 0 && i < count && !isSkipped(i);
+  const safeCount = Number.isSafeInteger(count) && count > 0 ? count : 0;
+  const ok = i => Number.isInteger(i) && i >= 0 && i < safeCount && !isSkipped(i);
   if (ok(focused)) return focused;
   if (ok(lastFocused)) return lastFocused;
-  for (let i = 0; i < count; i++) if (ok(i)) return i;
+  for (let i = 0; i < safeCount; i++) if (ok(i)) return i;
   return -1;
 }
 
 // tabindex values for the group: 0 on the stop, -1 everywhere else.
 export function rovingTabIndexes(options = {}) {
-  const stop = rovingStop(options);
-  return Array.from({ length: Math.max(0, options.count || 0) }, (_, i) => (i === stop ? 0 : -1));
+  const safeCount = Number.isSafeInteger(options?.count) && options.count > 0 ? options.count : 0;
+  const stop = rovingStop({ ...options, count: safeCount });
+  return Array.from({ length: safeCount }, (_, i) => (i === stop ? 0 : -1));
 }
 
 const ROVING_STEP = Object.freeze({ ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 });
@@ -155,27 +157,29 @@ const ROVING_STEP = Object.freeze({ ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, A
 // Next index for an arrow key inside a one-row group (wraps at both ends).
 // Left/Up go back, Right/Down go on, Home/End jump. null for other keys.
 export function rovingNextIndex(key, { count = 0, current = -1, isSkipped = () => false, loop = true } = {}) {
+  const safeCount = Number.isSafeInteger(count) && count > 0 ? count : 0;
   const step = typeof key === 'string' && Object.hasOwn(ROVING_STEP, key) ? ROVING_STEP[key] : 0;
-  if (!count) return null;
+  if (!safeCount) return null;
   if (key === 'Home' || key === 'End') {
     const forward = key === 'Home';
-    for (let n = 0; n < count; n++) {
-      const i = forward ? n : count - 1 - n;
+    for (let n = 0; n < safeCount; n++) {
+      const i = forward ? n : safeCount - 1 - n;
       if (!isSkipped(i)) return i;
     }
     return null;
   }
   if (!step) return null;
-  let i = current;
-  for (let n = 0; n < count; n++) {
+  const validCurrent = Number.isInteger(current) && current >= 0 && current < safeCount;
+  let i = validCurrent ? current : (step > 0 ? -1 : safeCount);
+  for (let n = 0; n < safeCount; n++) {
     i += step;
-    if (i < 0 || i >= count) {
-      if (!loop) return current;
-      i = (i + count) % count;
+    if (i < 0 || i >= safeCount) {
+      if (!loop) return validCurrent ? current : null;
+      i = ((i % safeCount) + safeCount) % safeCount;
     }
     if (!isSkipped(i)) return i;
   }
-  return current;
+  return validCurrent ? current : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -188,7 +192,10 @@ export function keyboardTooltipText({ ariaLabel = '', title = '', text = '', max
   const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   const name = clean(ariaLabel) || clean(String(title ?? '').split(' — ')[0]) || clean(text);
   if (!name) return '';
-  return name.length > max ? `${name.slice(0, max - 1)}…` : name;
+  const safeMax = Number.isFinite(max) ? Math.floor(max) : 80;
+  if (safeMax <= 0) return '';
+  if (name.length <= safeMax) return name;
+  return safeMax === 1 ? '…' : `${name.slice(0, safeMax - 1)}…`;
 }
 
 // A tooltip whose text equals what the control already shows adds nothing.
@@ -200,16 +207,20 @@ export function keyboardTooltipNeeded({ name = '', visibleText = '' } = {}) {
 // Where the tooltip goes: under the control, or above it when the control is
 // in the lower part of the screen (the Dock). Kept inside the viewport.
 export function keyboardTooltipPosition(anchor, size, viewport, { gap = 6, margin = 4 } = {}) {
-  const w = Math.max(0, size?.width || 0), h = Math.max(0, size?.height || 0);
-  const vw = Math.max(0, viewport?.width || 0), vh = Math.max(0, viewport?.height || 0);
-  const below = (anchor.top + anchor.height / 2) < vh / 2;
-  const top = below ? anchor.top + anchor.height + gap : anchor.top - gap - h;
-  const left = anchor.left + anchor.width / 2 - w / 2;
+  const num = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+  const ax = num(anchor?.left, 0), ay = num(anchor?.top, 0);
+  const aw = Math.max(0, num(anchor?.width, 0)), ah = Math.max(0, num(anchor?.height, 0));
+  const w = Math.max(0, num(size?.width, 0)), h = Math.max(0, num(size?.height, 0));
+  const vw = Math.max(0, num(viewport?.width, 0)), vh = Math.max(0, num(viewport?.height, 0));
+  const safeGap = num(gap, 6), safeMargin = num(margin, 4);
+  const below = (ay + ah / 2) < vh / 2;
+  const top = below ? ay + ah + safeGap : ay - safeGap - h;
+  const left = ax + aw / 2 - w / 2;
   const clampTo = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high));
   return {
     side: below ? 'below' : 'above',
-    left: Math.round(clampTo(left, margin, vw - w - margin)),
-    top: Math.round(clampTo(top, margin, vh - h - margin)),
+    left: Math.round(clampTo(left, safeMargin, vw - w - safeMargin)),
+    top: Math.round(clampTo(top, safeMargin, vh - h - safeMargin)),
   };
 }
 

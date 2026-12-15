@@ -62,9 +62,13 @@ export function createFileCardZone(deps) {
   const formatErrorText = value => FileCardState.extractErrorText(value, FILE_ERROR_TEXT_OPTIONS);
 
   async function requestLocalFilePacket(path, body, requestOptions = {}) {
-    if (!/^\/v1\/files\//.test(path)) throw new Error('허용되지 않은 파일 서비스 경로입니다.');
+    const validPath = typeof path === 'string' && path.length <= 512
+      && /^\/v1\/files\/[A-Za-z0-9._~/-]+$/.test(path)
+      && !path.includes('//')
+      && !path.split('/').some(seg => seg === '.' || seg === '..');
+    if (!validPath) throw new Error('허용되지 않은 파일 서비스 경로입니다.');
     const headers = { 'Content-Type': 'application/json' };
-    for (const [name, value] of Object.entries(requestOptions.headers || {})) {
+    for (const [name, value] of Object.entries(requestOptions?.headers || {})) {
       if (name.toLowerCase() !== 'x-egdesk-picker-channel' || typeof value !== 'string') throw new Error('허용되지 않은 파일 채널 헤더입니다.');
       headers['X-EGDesk-Picker-Channel'] = value;
     }
@@ -96,7 +100,7 @@ export function createFileCardZone(deps) {
       }
       return packet;
     } catch (error) {
-      if (error.name === 'AbortError') throw new Error('파일 요청의 완료를 확인하지 못했습니다. 편집 내용을 유지하고 상태를 다시 확인하세요.');
+      if (error?.name === 'AbortError') throw new Error('파일 요청의 완료를 확인하지 못했습니다. 편집 내용을 유지하고 상태를 다시 확인하세요.');
       throw error;
     } finally { window.clearTimeout(timer); }
   }
@@ -191,7 +195,7 @@ export function createFileCardZone(deps) {
   async function openVerifiedRunReview({ target, changes, readOrigin, isCurrent } = {}) {
     const rows = Array.isArray(changes) ? changes.map(row => ({ ...row })) : [];
     const kindOf = row => typeof row?.kind === 'string' ? row.kind : row?.kind?.type;
-    const pathOf = row => row?.movePath || row?.kind?.move_path || row?.path;
+    const pathOf = row => [row?.movePath, row?.kind?.move_path, row?.path].find(value => typeof value === 'string' && value) || null;
     if (!rows.length || typeof isCurrent !== 'function' || rows.some(row => typeof row?.path !== 'string' || !row.path)) return { status: 'unavailable' };
     const first = rows.find(row => kindOf(row) !== 'delete' && typeof pathOf(row) === 'string');
     const location = first ? { path: pathOf(first), line: 1 } : { rootOnly: true };
@@ -199,7 +203,9 @@ export function createFileCardZone(deps) {
     if (opened?.status !== 'opened') return opened || { status: 'unavailable' };
     const view = document.getElementById(opened.cardId)?._fileView;
     if (typeof view?.showChangeReview !== 'function') return { status: 'unavailable' };
-    if (isCurrent(target) !== true) return { status: 'stale' };
+    let stillCurrent = false;
+    try { stillCurrent = isCurrent(target) === true; } catch { stillCurrent = false; }
+    if (!stillCurrent) return { status: 'stale' };
     await view.showChangeReview(rows);
     return { ...opened, ...(first ? {} : { deletionsOnly: true }) };
   }
@@ -528,7 +534,7 @@ export function createFileCardZone(deps) {
           try { latest = await service.openProject({ boardId }); } catch { return unchanged() ? 'unavailable' : 'stale'; }
           if (!unchanged()) return 'stale';
           const next = latest?.source === 'board' ? latest.project : null;
-          const validNext = next?.status === 'connected' && ['projectId', 'rootId', 'directoryId'].every(key => typeof next[key] === 'string' && next[key]);
+          const validNext = next?.status === 'connected' && ['projectId', 'rootId', 'directoryId'].every(key => validProjectId(next[key]));
           if (validNext && boundProject && next.projectId === boundProject.projectId && next.rootId === boundProject.rootId) {
             if (next.displayPath !== boundProject.displayPath || rootNeedsReconnect) { rememberProject(next, boundTarget); publish(boundView.snapshot()); }
             return 'same';
@@ -559,10 +565,12 @@ export function createFileCardZone(deps) {
             followNotice(`${label}의 프로젝트 폴더가 ‘${name}’(으)로 바뀌었습니다. 저장하지 않은 작업사본이 있어 이 카드는 이전 폴더를 유지합니다.`, open);
             return 'kept-dirty';
           }
-          rememberProject(next, boundTarget);
           const opened = await boundView.openProject(next);
-          if (!card.isConnected || view !== boundView) return 'stale';
-          if (opened) followNotice(`${label}의 프로젝트 폴더가 바뀌어 ‘${next.title || next.name || '프로젝트'}’을(를) 열었습니다.`);
+          if (!unchanged()) return 'stale';
+          if (opened) {
+            rememberProject(next, boundTarget);
+            followNotice(`${label}의 프로젝트 폴더가 바뀌어 ‘${next.title || next.name || '프로젝트'}’을(를) 열었습니다.`);
+          }
           publish(boundView.snapshot());
           return opened ? 'followed' : 'unavailable';
         };
@@ -696,7 +704,7 @@ export function createFileCardZone(deps) {
                 projectReference = null; projectTarget = null; projectConnection = null;
                 // The previous content record remains recoverable, but only the
                 // new project Card owns automatic project hydration next time.
-                delete card._fileRecord.project;
+                if (card._fileRecord) delete card._fileRecord.project;
                 rootNeedsReconnect = true;
                 notice.hidden = false;
                 notice.textContent = '프로젝트 폴더 연결이 갱신되어 새 파일 카드에서 열었습니다. 이 카드에는 이전 파일 연결 정보와 복원 가능한 작업사본을 유지했습니다. 원본 재연결을 확인하세요.';

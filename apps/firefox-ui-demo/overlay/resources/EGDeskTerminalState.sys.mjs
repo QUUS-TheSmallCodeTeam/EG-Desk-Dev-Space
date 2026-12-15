@@ -36,7 +36,7 @@ export function createTerminalCloseController({ requestKill, readStatus, onState
           if (evidence) { publish({ phase: 'confirmed', evidence, receipt: responseFields(result), error: null }); return true; }
           if (isUnknown(result)) { publish({ phase: 'unknown', error: '세션이 조회되지 않지만 실행 종료는 확인되지 않았습니다.' }); return false; }
           publish({ killAccepted: result?.httpStatus === 200 && result?.ok === true && result?.status === 'STOP_REQUESTED' && result?.stopRequested === true });
-        } catch (error) { publish({ error: error.message }); }
+        } catch (error) { publish({ error: extractErrorText(error) || String(error ?? '') }); }
       }
       let failures = 0;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -55,7 +55,7 @@ export function createTerminalCloseController({ requestKill, readStatus, onState
           publish({ attempts: attempt, error: null });
         } catch (error) {
           failures++;
-          publish({ attempts: attempt, error: error.message });
+          publish({ attempts: attempt, error: extractErrorText(error) || String(error ?? '') });
           if (failures >= maxFailures) { publish({ phase: 'offline' }); return false; }
         }
         if (attempt < maxAttempts) await wait(intervalMs);
@@ -230,12 +230,18 @@ export function quotePosixShell(value) {
 }
 
 export function quotePowerShell(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
+  // PowerShell treats Unicode smart single quotes (U+2018..U+201B) as string delimiters
+  // alongside ASCII apostrophe; double all of them to prevent single-quote breakout.
+  return `'${String(value).replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
 }
 
 export function terminalRunNonce(random = () => Math.random()) {
   let nonce = '';
-  while (nonce.length < 16) nonce += Math.floor(random() * 36).toString(36);
+  while (nonce.length < 16) {
+    const sample = Number(random());
+    const clamped = Number.isFinite(sample) ? Math.min(Math.max(sample, 0), 1 - Number.EPSILON) : 0;
+    nonce += Math.floor(clamped * 36).toString(36);
+  }
   return nonce.slice(0, 16);
 }
 
