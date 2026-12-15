@@ -58,6 +58,7 @@ import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-de
 import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient as modeGatedClientBase } from './egdesk-upper-bundle.mjs'
 import { createQaTalkLog, qaTalkLogOn, qaTimedClient } from './egdesk-qa-talk-log.mjs'
 import { createScreenRecordingService } from './egdesk-screen-recording.mjs'
+import { createTrackpadThreeFingerService } from './egdesk-trackpad-three-finger.mjs' // 임시 이름 (lane WHEEL3F)
 import { createRecordingTimelineService } from './egdesk-recording-timeline.mjs' // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off)
 import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
@@ -706,6 +707,8 @@ const runRequesters = createRunRequesters({ presence: presenceMirror })
 // Screen recording v1 (round d, L37; temporary flag name EGDESK_SCREEN_RECORDING, read inside the module, default off): control line for the window's recorder. See helper/egdesk-screen-recording.mjs.
 // Lane P6a: emitSessionEvent broadcasts { type:'recording', state:'started'|'stopped', id, startedAtMs, dir } over SSE.
 const screenRecording = createScreenRecordingService({ broadcast: event => broadcast(event), emitSessionEvent: event => broadcast(event), dataDir, port: BRIDGE_PORT })
+// Lane WHEEL3F (임시 이름: EGDESK_TRACKPAD_THREE_FINGER_SCROLL, default off; read inside the module): trackpad 3-finger drag frames from the native helper go out on /events.
+const trackpadThreeFinger = createTrackpadThreeFingerService({ broadcast: event => broadcast(event), port: BRIDGE_PORT })
 // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off; inactive when EGDESK_SCREEN_RECORDING is off): recording-synchronized timeline writer.
 recordingTimeline = createRecordingTimelineService({ env: process.env, port: BRIDGE_PORT, recordingsDir: screenRecording.snapshot().dir, recordingDirOf: id => screenRecording.dirOf(id) }) // H0CWIN F4 (임시 이름: recordingsDir): closes step logs a killed bridge left open; RECPATH (임시 이름: recordingDirOf): folder by recording id when the flag leaves dir out
 decisionCallLog?.onCall?.((key, row) => recordingTimeline.onDecisionCall(key, row))
@@ -2168,6 +2171,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(parseLowZoomGripHybridThreshold(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD) ? { lowZoomGripHybridThreshold: parseLowZoomGripHybridThreshold(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD) } : {}),
         // Lane BACKBARDIM (임시 이름: EGDESK_CHROME_OCCLUDED_BAR_DIM, default off): owner decision 16 option (na), renders the occluded portion of a back card chrome bar dimmed with existing tokens while keeping pointer hit-testing excluded so clicks/hover/drag go to the front card.
         ...(process.env.EGDESK_CHROME_OCCLUDED_BAR_DIM === 'on' ? { chromeOccludedBarDim: true } : {}),
+        // Lane WHEEL3F (임시 이름: EGDESK_TRACKPAD_THREE_FINGER_SCROLL, default off): trackpad 3-finger drag scrolls the hovered (else the active) desk card through the native helper (helper-native/trackpad-three-finger).
+        ...(process.env.EGDESK_TRACKPAD_THREE_FINGER_SCROLL === 'on' ? { trackpadThreeFingerScroll: true } : {}),
         // Lane P7CHROME-A (임시 이름: EGDESK_CARD_CHROME_SUBBAR, default off): screen-fixed Layer 2 subbar for Browser toolbar and Memo targetbar (at zoom <= 40%, visible only on active/selected/hovered cards).
         ...(process.env.EGDESK_CARD_CHROME_SUBBAR === 'on' ? { cardChromeSubbar: true } : {}),
         // Lane LOOKOFFFOCUS (임시 이름: EGDESK_FOCUS_LOOKOFF, default off): with the virtual look off, places the Focus View capsule and its exit pill at the bottom center inside the viewport and takes the 4 magnetic desk ports out of the card flow (edge-anchored, hidden at rest) using existing --egd-* tokens only.
@@ -2369,6 +2374,7 @@ async function dispatchBridgeRoute(req, res, url) {
   if (await handlePresenceMirrorHttp(req, res, url)) return
   if (await recordingTimeline?.handleHttp?.(req, res, url)) return
   if (await screenRecording.handle(req, res, url)) return
+  if (await trackpadThreeFinger.handle(req, res, url)) return // 임시 이름 (lane WHEEL3F): 404 while the flag is off
   if (await procedureHttp.handle(req, res, url)) return
   if (await handleRunRequesterReadHttp(req, res, url)) return
   if (await handleRunRequesterHttp(req, res, url)) return
@@ -2465,6 +2471,7 @@ async function shutdown() {
   try { await screenRecording.closing() } catch {} // a running recording is told to stop and finish its file; round 20261215 P6S-a: awaited (capped) so the 'stopped' event and the sidecar end go out before the connections close
   if (gracefulExitOn()) { try { await screenRecording.drain?.({ capMs: GRACEFUL_RECORDING_DRAIN_MS }) } catch {} } // 임시 이름 (EXITFIX, R8B L1): a finish closing() stopped waiting for
   try { await recordingTimeline?.closing?.() } catch {}
+  try { await trackpadThreeFinger.closing() } catch {} // 임시 이름 (lane WHEEL3F)
   boardAgentAsk.close()
   try { terminalRegistry.requestStopAll() } catch {}
   acceptingFileRoots = false
@@ -2508,6 +2515,7 @@ process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
 process.on('exit', () => {
   if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
+  try { trackpadThreeFinger.stop() } catch {} // 임시 이름 (lane WHEEL3F): the helper also exits on its own when its stdin closes
   acceptingFileRoots = false
   pendingFileRoots.clear()
   try { agentWikiRuntime?.close?.() } catch {}

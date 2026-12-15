@@ -203,6 +203,9 @@ const BASE_BRIDGE_SHUTDOWN = [
   "  if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }",
   "  try { await screenRecording.closing() } catch {} // a running recording is told to stop and finish its file; round 20261215 P6S-a: awaited (capped) so the 'stopped' event and the sidecar end go out before the connections close",
   "  try { await recordingTimeline?.closing?.() } catch {}",
+  // Lane WHEEL3F/WHEELINT (임시 이름 EGDESK_TRACKPAD_THREE_FINGER_SCROLL, default off) stops the three-finger helper here. Flag off this is a
+  // no-op: startFor() returns before spawning, so stop() finds no child. It is part of the base path, not an EXITFIX flag-on line.
+  "  try { await trackpadThreeFinger.closing() } catch {} // 임시 이름 (lane WHEEL3F)",
   "  boardAgentAsk.close()",
   "  try { terminalRegistry.requestStopAll() } catch {}",
   "  acceptingFileRoots = false",
@@ -245,6 +248,8 @@ const BASE_BRIDGE_SHUTDOWN = [
 const BASE_BRIDGE_EXIT_HANDLER = [
   "process.on('exit', () => {",
   "  if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)",
+  // Lane WHEEL3F/WHEELINT (임시 이름, default off) also stops the three-finger helper in the last safety net; flag off it is a no-op (no child).
+  "  try { trackpadThreeFinger.stop() } catch {} // 임시 이름 (lane WHEEL3F): the helper also exits on its own when its stdin closes",
   "  acceptingFileRoots = false",
   "  pendingFileRoots.clear()",
   "  try { agentWikiRuntime?.close?.() } catch {}",
