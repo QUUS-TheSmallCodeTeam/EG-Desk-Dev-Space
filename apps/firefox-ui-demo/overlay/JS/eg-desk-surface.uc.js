@@ -15915,6 +15915,7 @@
     const root = document.documentElement;
     root.classList.toggle('egd-pan-ready', !!state.panModifier);
     root.classList.toggle('egd-pan-dragging', !!root.dataset.egdPanDragging);
+    if (state.leftDragShiftMarqueeCursor?.() === true) root.classList.remove('egd-pan-ready'); // 임시 이름 (Lane LEFTDRAG-B, EGDESK_LEFT_DRAG_PAN 켬일 때만 true): 켬 + 선택 도구 + 빈 캔버스 위 Shift = 누르면 선택 사각형이라 이동 준비 커서(grab)를 걷음
   }
 
   function currentViewportAgendaLabel() {
@@ -58182,6 +58183,43 @@
       ev.preventDefault();
       ev.stopPropagation();
     }, true);
+    // 임시 이름 (Lane LEFTDRAG-B, EGDESK_LEFT_DRAG_PAN 켬일 때만 할 일이 있음): 켬 + 선택 도구 + 빈 캔버스 위에서 Shift 를 누르고 있으면
+    // 누를 때 선택 사각형이 된다(해석기 'marquee'). 그때 syncPanModeCursor 가 이동 준비 커서(egd-pan-ready = CSS grab)를 걷어서
+    // 지금 선택 사각형 때와 같은 뷰포트 커서(CSS #egd-canvas-viewport cursor: default)가 보인다. Shift 선택 사각형을 끄는 중에는
+    // 카드 위를 지나도 걷힌 채로 둔다. 카드 본문 위 Shift(이동)·⌘·Space·가운데 버튼·손 도구·카드 전체화면은 해석기가 'marquee' 가
+    // 아니어서 지금 커서 그대로다. 꺼짐이면 늘 false 라 여기서 syncPanModeCursor 를 부르지 않고, syncPanModeCursor 결과도 기준과 같다.
+    const leftDragHover = { target: null, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false }; // 임시 이름
+    let leftDragShiftCursorShown = false; // 임시 이름: syncPanModeCursor 가 마지막으로 걷었는지
+    const isLeftDragHoverEmpty = (target) => { // 임시 이름: 위 viewport mousedown 의 빈 캔버스 판단과 같은 규칙(공간 프레임 제외 → isEmptyDeskTarget)
+      if (!target) return false;
+      if (target.closest?.('.egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-node, .egd-brief-spatial-port')) return false;
+      return canvasMarquee?.isEmptyDeskTarget
+        ? canvasMarquee.isEmptyDeskTarget(target, { viewport, layer })
+        : (target === viewport || target === layer || !!target.classList?.contains?.('egd-board-region'));
+    };
+    const wantLeftDragShiftCursor = () => { // 임시 이름: 싼 검사부터(꺼짐 플래그 읽기는 Shift 를 누른 채 빈 캔버스 위일 때만)
+      if (!state.panModifier) return false;
+      if (!canvasMarquee?.isLeftDragMarqueeModifier?.(leftDragHover)) return false;
+      if (!marqueeSel && !isLeftDragHoverEmpty(leftDragHover.target)) return false;
+      if (state.cardFullscreen?.cardId || !leftDragPanOn()) return false;
+      return canvasMarquee.resolveEmptyCanvasMouseDownAction?.(
+        { button: 0, shiftKey: leftDragHover.shiftKey, altKey: leftDragHover.altKey, ctrlKey: leftDragHover.ctrlKey, metaKey: leftDragHover.metaKey },
+        { panModifier: true, activeTool: state.activeTool, isShapeTool: activeToolIsShape(), leftDragPan: true },
+      ) === 'marquee';
+    };
+    state.leftDragShiftMarqueeCursor = () => (leftDragShiftCursorShown = wantLeftDragShiftCursor()); // 임시 이름: syncPanModeCursor 가 부름
+    const leftDragCursorTrack = (ev) => { // 임시 이름: 수정키를 기억하고, 걷어야 하는지가 바뀌었을 때만 다시 맞춤
+      leftDragHover.shiftKey = !!ev.shiftKey;
+      leftDragHover.altKey = !!ev.altKey;
+      leftDragHover.ctrlKey = !!ev.ctrlKey;
+      leftDragHover.metaKey = !!ev.metaKey;
+      if (wantLeftDragShiftCursor() !== leftDragShiftCursorShown) syncPanModeCursor();
+    };
+    window.addEventListener('mousemove', (ev) => { leftDragHover.target = ev.target || null; leftDragCursorTrack(ev); }); // 임시 이름
+    window.addEventListener('mouseup', leftDragCursorTrack); // 임시 이름: 위 mouseup 이 선택 사각형을 끝낸 뒤에 돈다(붙은 순서)
+    // 아래 Shift keydown 처리기(handleCanvasZoomKeydown, 캡처)보다 먼저 붙어서, 그 처리기의 syncPanModeCursor 가 새 수정키를 본다.
+    window.addEventListener('keydown', leftDragCursorTrack, true); // 임시 이름
+    window.addEventListener('keyup', leftDragCursorTrack, true); // 임시 이름
 
     // Global wheel capture:
     // - gesture start on active card body: native page scroll for that session
