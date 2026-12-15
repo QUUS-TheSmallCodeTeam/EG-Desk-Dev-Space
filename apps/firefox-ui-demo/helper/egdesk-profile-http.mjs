@@ -152,7 +152,7 @@ export async function handleProfileHttp(req, url, { store, readJson = readJsonBo
     }
     send(status, result)
   } catch (error) {
-    const known = typeof error.code === 'string' && Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
+    const known = typeof error?.code === 'string' && Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
     send(known ? error.httpStatus : 500, {
       code: known ? error.code : 'PROFILE_ERROR',
       error: known ? (publicText(extractErrorText(error), 2000) || 'Profile request could not be completed') : 'Profile request could not be completed',

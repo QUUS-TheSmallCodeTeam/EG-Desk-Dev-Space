@@ -765,7 +765,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       list = [{ x: 0, y: 0, w: fw, h: fh }]
     }
     rec.maskRev = (rec.maskRev ?? 0) + 1
-    const entry = { revision: rec.maskRev, atMs: now() - rec.startedMs, boxes: list.length, ...(fallback ? { fallback: true, ...(meta?.reason ? { reason: String(meta.reason).slice(0, 60) } : {}) } : {}) }
+    const safeReason = typeof meta?.reason === 'string' ? meta.reason : (typeof meta?.reason === 'number' && Number.isFinite(meta.reason) ? String(meta.reason) : '')
+    const entry = { revision: rec.maskRev, atMs: now() - rec.startedMs, boxes: list.length, ...(fallback ? { fallback: true, ...(safeReason ? { reason: safeReason.slice(0, 60) } : {}) } : {}) }
     rec.maskRevisions.push(entry); if (rec.maskRevisions.length > 200) rec.maskRevisions.splice(1, 1)
     try { rec.proc.stdin.write(JSON.stringify({ mask: list, rev: rec.maskRev }) + '\n') } catch { return false }
     return true
