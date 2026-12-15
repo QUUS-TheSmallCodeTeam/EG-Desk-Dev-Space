@@ -552,6 +552,13 @@
         return ptyId;
       },
       isConnected: () => connected,
+      recheckConnection: () => {
+        if (unloaded || closeRequested || connected || connectPending || pendingAttach || detachPending) return false;
+        if (exitConfirmed || spawnPhase === 'unknown') return false;
+        if (!statusEl || statusEl.classList?.contains?.('hidden') || typeof statusEl.onclick !== 'function') return false;
+        void recheckAfterBridgeRecovery().catch(reportAsyncError);
+        return true;
+      },
       // c35: ms since the session last printed anything, or null when it has printed nothing yet (a shell that is still starting up has not shown its prompt)
       outputIdleMs: () => (lastOutputAtMs ? Date.now() - lastOutputAtMs : null),
       // u1: true while the shell's line editor is reading a line (zsh's zle and bash 5's readline switch bracketed paste on at each prompt: xterm's `modes.bracketedPasteMode`), false before
@@ -798,6 +805,18 @@
     })();
     try { return await connectPending; }
     finally { connectPending = null; }
+  }
+
+  async function recheckAfterBridgeRecovery() {
+    if (unloaded || closeRequested || connected || connectPending || pendingAttach || detachPending) return false;
+    if (exitConfirmed || spawnPhase === 'unknown') return false;
+    const hadSession = Boolean(ptyId);
+    const reconnected = await connectBridge();
+    if (reconnected || unloaded || closeRequested || exitConfirmed || !hadSession) return reconnected;
+    // Bridge is reachable again, but the prior PTY is gone (e.g. bridge restarted).
+    // Never auto-spawn a replacement shell or replay input; refresh shell catalog so '새 터미널 열기' works cleanly.
+    try { await loadShellCatalog(); } catch {}
+    return false;
   }
 
   shellButton.addEventListener('click', () => {

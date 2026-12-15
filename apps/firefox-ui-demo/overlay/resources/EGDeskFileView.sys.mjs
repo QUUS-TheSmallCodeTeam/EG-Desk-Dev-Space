@@ -637,8 +637,19 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const openCurrent = (generation, rootId, scope) => present(generation) && scopeCurrent(scope)
     && (activeRoot?.rootId || null) === rootId && (!scope || scope.rootId === rootId)
   const announce = message => { status.textContent = message; onState(snapshot()) }
+  const isTransientNetworkError = cause => {
+    if (!cause || typeof cause !== 'object') return false
+    if (cause.isNetworkError === true || cause.code === 'BRIDGE_UNREACHABLE' || cause.code === 'NETWORK_ERROR') return true
+    const msg = typeof cause.message === 'string' ? cause.message : ''
+    return (cause.name === 'TypeError' && /NetworkError|Failed to fetch|Load failed|fetch/i.test(msg))
+      || /^NetworkError\b|ECONNREFUSED|Failed to fetch/i.test(msg)
+  }
   const showError = cause => {
     const details = cause?.details
+    const transientNetwork = !(details?.fileMayExist === true)
+      && !['TARGET_EXISTS', 'SAVE_AS_UNAVAILABLE', 'SAVE_AS_FAILED'].includes(cause?.code || '')
+      && !Object.hasOwn(FILE_ERROR_MESSAGES, cause?.code || '')
+      && isTransientNetworkError(cause)
     if (details?.fileMayExist === true) {
       const target = typeof details.targetName === 'string' && !/[\\/\u0000-\u001f\u007f]/.test(details.targetName) ? details.targetName : '새 파일'
       error.textContent = details.created === true
@@ -648,11 +659,35 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     else if (cause?.code === 'SAVE_AS_UNAVAILABLE') error.textContent = '새 파일 저장 기능을 사용할 수 없습니다. 작업사본은 유지됩니다.'
     else if (cause?.code === 'SAVE_AS_FAILED') error.textContent = '새 파일을 만들지 못했습니다. 저장 위치를 확인하세요. 작업사본은 유지됩니다.'
     else if (Object.hasOwn(FILE_ERROR_MESSAGES, cause?.code || '')) error.textContent = FILE_ERROR_MESSAGES[cause.code]
+    else if (transientNetwork) error.textContent = FILE_REQUEST_FAILED_TEXT
     else error.textContent = extractErrorText(cause, FILE_ERROR_TEXT_OPTIONS) || FILE_REQUEST_FAILED_TEXT
+    if (error.dataset) {
+      if (transientNetwork) error.dataset.transientNetwork = 'true'
+      else delete error.dataset.transientNetwork
+    }
     error.hidden = !error.textContent
     announce(details?.fileMayExist === true ? '새 파일 확인 필요 · 작업사본 유지' : '작업에 실패했습니다. 편집 중인 내용은 그대로 남아 있습니다.')
   }
-  const clearError = () => { error.textContent = ''; error.hidden = true }
+  const clearError = () => {
+    if (error.dataset) delete error.dataset.transientNetwork
+    error.textContent = ''
+    error.hidden = true
+  }
+  async function onBridgeRecovered() {
+    if (disposed) return false
+    const hadTransientError = error.dataset?.transientNetwork === 'true' && !error.hidden
+    if (hadTransientError) {
+      clearError()
+      announce(dirty() ? '저장되지 않은 변경이 있습니다.' : (draft ? '작업사본 저장됨 · 원본 유지' : (activeRoot ? '폴더가 연결되었습니다.' : '')))
+    }
+    if (activeRoot) {
+      try {
+        await refreshGitStatus()
+        if (activeTab === 'changes') await refreshChanges()
+      } catch {}
+    }
+    return hadTransientError
+  }
   // The viewer also carries read-only file information. Only its no-file
   // prompt yields to a rendered result, never to a pending run or script chooser.
   const refreshViewerVisibility = () => {
@@ -1905,7 +1940,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     const saved = fileId ? null : await service.readDraft({ draftId })
     return openFile(fileId || saved.fileId, draftId, { focus: false })
   }, snapshot, flush, close, dispose: close,
-  onFileChanged, flushFileChanges, revealLine, refreshGitStatus, refreshChanges, showTab: selectTab,
+  onFileChanged, flushFileChanges, revealLine, refreshGitStatus, refreshChanges, onBridgeRecovered, showTab: selectTab,
   saveOriginal, openProject, setProjectScripts, openAt, showChangeReview, check,
   codeEditorReady, setReadOnly: value => codeEditor.setReadOnly(value), get editorMode() { return codeEditor.mode } }
 }

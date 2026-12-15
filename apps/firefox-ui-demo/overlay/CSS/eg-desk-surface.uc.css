@@ -41715,6 +41715,92 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 /* -- Wave 3 A11y & Modal Fixes END -- */
+/* -- Wave 4 Journey Fixes BEGIN -- */
+/* 임시 이름(승인 대기): Wave 4 Chaotic Journey Fixes (P1-2 narrow #egd-agenda-switcher clearance from Side-Dock & #egd-canvas-design-bar,
+   P1-4 #egd-dock unobstructed-lane centering & clamping clear of #egd-zoom-indicator when Side-Dock is open,
+   P2-4 #egd-preset-bag .egd-bag-list bottom/top overflow fade mask so scrolled board chips never hard-clip above +). */
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-agenda-switcher {
+  box-sizing: border-box;
+  left: min(
+    max(112px, calc((100vw - min(100vw - 176px, 900px)) / 2)),
+    max(90px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 428px))
+  );
+  max-width: max(220px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 102px));
+}
+@media (min-width: 1280px) {
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-agenda-switcher {
+    left: min(
+      max(112px, calc((100vw - min(100vw - 176px, 1100px)) / 2)),
+      max(90px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 428px))
+    );
+  }
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-agenda-switcher {
+  box-sizing: border-box;
+  left: calc(90px + var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)));
+  max-width: max(220px, calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 102px));
+}
+:root.egd-design-virtual:has(#egd-agenda-switcher:not([hidden])) #egd-canvas-design-bar {
+  display: none;
+}
+@media (min-width: 1261px) {
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-dock {
+    left: calc(272px + (100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 288px) / 2);
+    max-width: max(200px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 288px));
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-dock {
+    left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 272px + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 288px) / 2);
+    max-width: max(200px, calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 288px));
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+}
+@media (min-width: 900px) and (max-width: 1260px) {
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-dock {
+    max-width: max(180px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 252px));
+  }
+  :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-dock {
+    max-width: max(180px, calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 252px));
+  }
+}
+@media (max-width: 899px) {
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-dock {
+    max-width: max(160px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 24px));
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-dock {
+    max-width: max(160px, calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 24px));
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-list {
+  padding-block: 4px 10px;
+  scroll-padding-block: 8px 20px;
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-list[data-egd-overflow-bottom="1"] {
+  mask-image: linear-gradient(to bottom, currentColor 0%, currentColor calc(100% - 28px), transparent 100%);
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-list[data-egd-overflow-top="1"][data-egd-overflow-bottom="1"] {
+  mask-image: linear-gradient(to bottom, transparent 0%, currentColor 18px, currentColor calc(100% - 28px), transparent 100%);
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-list[data-egd-overflow-top="1"]:not([data-egd-overflow-bottom="1"]) {
+  mask-image: linear-gradient(to bottom, transparent 0%, currentColor 18px, currentColor 100%);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-preset-bag .egd-bag-list[data-egd-overflow-bottom="1"],
+  :root.egd-design-virtual #egd-preset-bag .egd-bag-list[data-egd-overflow-top="1"] {
+    mask-image: none;
+  }
+}
+/* -- Wave 4 Journey Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

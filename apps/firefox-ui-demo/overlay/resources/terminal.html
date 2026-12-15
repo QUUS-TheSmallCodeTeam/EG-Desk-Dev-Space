@@ -66,6 +66,25 @@
       :root.egd-design-virtual #terminal-toolbar :is(select, button) { background: var(--egd-terminal-control); border-color: var(--egd-terminal-control-line); }
     }
     /* EGD-DESIGN-V9-TERM-FRAME-END */
+
+    /* EGD-DESIGN-V9-VISQAFIX-FRAME-BEGIN */
+    :root.egd-design-virtual #status-overlay {
+      line-height: 1.45;
+      max-width: min(90%, 380px);
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--egd-terminal-control) 94%, var(--egd-terminal-bg));
+      border: 1px solid var(--egd-terminal-control-line);
+      box-shadow: 0 8px 24px color-mix(in srgb, var(--egd-terminal-bg) 82%, transparent);
+    }
+    @media (prefers-contrast: more), (forced-colors: active) {
+      :root.egd-design-virtual #status-overlay {
+        background: var(--egd-terminal-bg);
+        border: 2px solid var(--egd-terminal-ink);
+        box-shadow: none;
+      }
+    }
+    /* EGD-DESIGN-V9-VISQAFIX-FRAME-END */
   </style>
 </head>
 <body>

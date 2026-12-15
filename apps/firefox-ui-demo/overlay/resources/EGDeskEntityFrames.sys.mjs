@@ -17,6 +17,8 @@ export const ENTITY_FRAME_DEFAULT_PAD = Object.freeze({
   padBottom: 24,
 });
 
+export const ENTITY_FRAME_CHROME_BAR_CLEARANCE = 32;
+
 export const ENTITY_FRAME_SAFE_LEFT_INSET = 112;
 
 export const ENTITY_FRAME_DEFAULT_EMPTY_SIZE = Object.freeze({
@@ -392,6 +394,16 @@ export function createEntityFrameStore(options = {}) {
     padTop: Math.max(0, finiteNumber(options.pad?.padTop, ENTITY_FRAME_DEFAULT_PAD.padTop)),
     padBottom: Math.max(0, finiteNumber(options.pad?.padBottom, ENTITY_FRAME_DEFAULT_PAD.padBottom)),
   };
+  const getPadTop = typeof options.getPadTop === 'function' ? options.getPadTop : null;
+  const resolvePad = () => {
+    if (!getPadTop) return pad;
+    try {
+      const nextTop = finiteNumber(getPadTop(), pad.padTop);
+      return nextTop >= 0 && nextTop !== pad.padTop ? { ...pad, padTop: nextTop } : pad;
+    } catch {
+      return pad;
+    }
+  };
   const emptySize = {
     width: Math.max(160, finiteNumber(options.emptySize?.width, ENTITY_FRAME_DEFAULT_EMPTY_SIZE.width)),
     height: Math.max(100, finiteNumber(options.emptySize?.height, ENTITY_FRAME_DEFAULT_EMPTY_SIZE.height)),
@@ -528,7 +540,7 @@ export function createEntityFrameStore(options = {}) {
       previousFrameId = other.frameId;
       const remainingRects = collectRectsForFrame(other, cardRects);
       if (remainingRects.length) {
-        other.bounds = computeEntityFrameBounds(remainingRects, pad);
+        other.bounds = computeEntityFrameBounds(remainingRects, resolvePad());
       }
       other.updatedAt = now();
     }
@@ -581,7 +593,7 @@ export function createEntityFrameStore(options = {}) {
       const explicitUpdateBounds = normalizeEntityRect(bounds);
       const rects = collectRectsForFrame(existing, cardRects);
       if (rects.length) {
-        existing.bounds = computeEntityFrameBounds(rects, pad);
+        existing.bounds = computeEntityFrameBounds(rects, resolvePad());
         if (addedAnyCard && !explicitUpdateBounds && !skipLeftNudge) {
           nudgeFrameRightOfLeftRail(existing, cardRects);
         }
@@ -618,7 +630,7 @@ export function createEntityFrameStore(options = {}) {
       height: emptySize.height,
     };
     const computedBounds = initialRects.length
-      ? computeEntityFrameBounds(initialRects, { ...pad, fallbackRect: fallback })
+      ? computeEntityFrameBounds(initialRects, { ...resolvePad(), fallbackRect: fallback })
       : fallback;
 
     const record = {
@@ -670,7 +682,7 @@ export function createEntityFrameStore(options = {}) {
 
     const rects = collectRectsForFrame(frame, cardRects, cleanCard, resolvedRect);
     if (rects.length) {
-      frame.bounds = computeEntityFrameBounds(rects, pad);
+      frame.bounds = computeEntityFrameBounds(rects, resolvePad());
       if (!alreadyBound) {
         nudgeFrameRightOfLeftRail(frame, cardRects, cleanCard, resolvedRect);
       }
@@ -726,7 +738,7 @@ export function createEntityFrameStore(options = {}) {
     frame.cardIds.splice(idx, 1);
     const rects = collectRectsForFrame(frame, cardRects);
     if (rects.length) {
-      frame.bounds = computeEntityFrameBounds(rects, pad);
+      frame.bounds = computeEntityFrameBounds(rects, resolvePad());
     } else {
       frame.bounds = {
         x: frame.bounds.x,
@@ -868,7 +880,7 @@ export function createEntityFrameStore(options = {}) {
     if (!frame) return null;
     const rects = collectRectsForFrame(frame, cardRects);
     if (!rects.length) return cloneFrame(frame);
-    const next = computeEntityFrameBounds(rects, pad);
+    const next = computeEntityFrameBounds(rects, resolvePad());
     const changed = (
       next.x !== frame.bounds.x
       || next.y !== frame.bounds.y

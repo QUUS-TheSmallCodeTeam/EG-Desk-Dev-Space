@@ -10035,8 +10035,12 @@
         initialBrowserFocus: !!state.surface.initialBrowserFocus,
         recoveryBackupKey: state.surface.recoveryBackupKey || null, recoveryAcknowledged: !!state.surface.recoveryAcknowledged },
       boardProjections: cloneJson(state.boards),
-      ...(state.entityFrames?.serialize ? { entityFrames: cloneJson(state.entityFrames.serialize()) } : {}),
-      ...(state.canvasConnectors?.serialize ? { canvasConnectors: cloneJson(state.canvasConnectors.serialize()) } : {}),
+      ...(state.entityFrames?.serialize
+        ? { entityFrames: cloneJson(state.entityFrames.serialize()) }
+        : (state._unloadEntityFramesSnapshot ? { entityFrames: cloneJson(state._unloadEntityFramesSnapshot) } : {})),
+      ...(state.canvasConnectors?.serialize
+        ? { canvasConnectors: cloneJson(state.canvasConnectors.serialize()) }
+        : (state._unloadCanvasConnectorsSnapshot ? { canvasConnectors: cloneJson(state._unloadCanvasConnectorsSnapshot) } : {})),
       chat: {
         threads: cloneJson(state.codex.threads.map(({ localRuns, localHistoryCoverage, ...thread }) => ({
           ...normalizeChatRequestProjectDraft(thread), messages: deskRecordBridgeBacked && thread.localConversationId ? [] : ChatState.chatSpeechOnly(thread.messages || []).map(({ liveRevision, localHistory, localSeq, ...message }) => message),
@@ -10577,6 +10581,9 @@
     }
     if (record.sourceRef && !options.newTerminal) bindCardSourceRef(view,
       record.type === 'browser' && view._sourceRef ? view._sourceRef : record.sourceRef);
+    if (record.type === 'browser' && typeof record.runtimeState?.title === 'string' && record.runtimeState.title.trim()) {
+      view._restoreInitialTitle?.(record.runtimeState.title.trim());
+    }
     if (options.newTerminal) { view.dataset.runtimeContinuity = 'new-session'; registerSourceRefCard(view); }
     applyPersistentEntityGeometry(view, geometry);
     if (!view._savedBoardMember && typeof surfaceZones !== 'undefined') surfaceZones.annotation?.restoreCardAnnotations(view, record.annotations);
@@ -12324,6 +12331,7 @@
       card = spawnBrowserCard(typeof SurfaceState !== 'undefined' && SurfaceState.restorableBrowserUri ? SurfaceState.restorableBrowserUri(savedUri, { guard: typeof signinGuardOn === 'function' && signinGuardOn() }) : savedUri, { // c36
         openMode: 'new',
         sourceRef: cardState.sourceRef || {},
+        ...(typeof runtime.title === 'string' && runtime.title.trim() ? { initialTitle: runtime.title.trim() } : {}),
         ...(Object.hasOwn(runtime, 'browserIdentity') ? { browserIdentity: runtime.browserIdentity } : {}),
       });
     } else if (cardState.type === 'settings') {
@@ -12548,25 +12556,32 @@
       refreshDeskMinimap();
       if (!options.merge && state.entityFrames?.hydrate) {
         try {
-          const rawFrames = snapshot.entityFrames && typeof snapshot.entityFrames === 'object'
-            ? cloneJson(snapshot.entityFrames)
-            : { version: 1, frames: [] };
-          if (restoredIds.size && Array.isArray(rawFrames.frames)) {
-            for (const f of rawFrames.frames) {
-              if (Array.isArray(f?.cardIds)) {
-                f.cardIds = [...new Set(f.cardIds.map(cid => restoredIds.get(cid) || cid))];
+          const hasSnapshotFrames = snapshot.entityFrames && typeof snapshot.entityFrames === 'object';
+          if (hasSnapshotFrames) {
+            const rawFrames = cloneJson(snapshot.entityFrames);
+            if (restoredIds.size && Array.isArray(rawFrames.frames)) {
+              for (const f of rawFrames.frames) {
+                if (Array.isArray(f?.cardIds)) {
+                  f.cardIds = [...new Set(f.cardIds.map(cid => restoredIds.get(cid) || cid))];
+                }
               }
             }
+            state.entityFrames.hydrate(rawFrames);
+          } else if (state.surface?.restoring && (state.entityFrames.listFrames?.().length || 0) > 0) {
+            if (restoredIds.size) state.entityFrames.remapCardIds?.(restoredIds);
+          } else {
+            state.entityFrames.hydrate({ version: 1, frames: [] });
           }
-          state.entityFrames.hydrate(rawFrames);
         } catch {}
       }
       if (!options.merge && state.canvasConnectors?.hydrate) {
         try {
-          const rawConns = snapshot.canvasConnectors && typeof snapshot.canvasConnectors === 'object'
-            ? snapshot.canvasConnectors
-            : { version: 1, connectors: [] };
-          state.canvasConnectors.hydrate(rawConns);
+          const hasSnapshotConns = snapshot.canvasConnectors && typeof snapshot.canvasConnectors === 'object';
+          if (hasSnapshotConns) {
+            state.canvasConnectors.hydrate(snapshot.canvasConnectors);
+          } else if (!(state.surface?.restoring && (state.canvasConnectors.list?.().length || 0) > 0)) {
+            state.canvasConnectors.hydrate({ version: 1, connectors: [] });
+          }
         } catch {}
       }
       if (restoredIds.size) {
@@ -19504,6 +19519,19 @@
   }
 
   // Redraws the saved Board rows only when what they show has changed.
+  function syncBoardRailOverflowFade(list = document.getElementById('egd-bag-boards')) {
+    if (!list?.dataset) return false;
+    const overflow = (list.scrollHeight || 0) - (list.clientHeight || 0);
+    const hasOverflow = overflow > 2;
+    const topOverflow = hasOverflow && (list.scrollTop || 0) > 2;
+    const bottomOverflow = hasOverflow && ((list.scrollTop || 0) + (list.clientHeight || 0) < (list.scrollHeight || 0) - 2);
+    if (topOverflow) list.dataset.egdOverflowTop = '1';
+    else delete list.dataset.egdOverflowTop;
+    if (bottomOverflow) list.dataset.egdOverflowBottom = '1';
+    else delete list.dataset.egdOverflowBottom;
+    return hasOverflow;
+  }
+
   function syncBoardRail(list = document.getElementById('egd-bag-boards')) {
     if (!list) return false;
     const rows = LeftRail.boardRailRows(agendaListEntries({ filter: 'all', query: '' }), {
@@ -19511,11 +19539,20 @@
       activeBoardId: state.boards.projections[state.boards.activeProjectionId]?.boardId || null,
     });
     const signature = LeftRail.boardRailSignature(rows);
-    if (signature === boardRailSignatureShown) return false;
+    if (signature === boardRailSignatureShown) {
+      if (typeof syncBoardRailOverflowFade === 'function') syncBoardRailOverflowFade(list);
+      return false;
+    }
     boardRailSignatureShown = signature;
     const focused = document.activeElement;
     renderBoardRail(list, rows, focused && list.contains(focused) ? focused.dataset.boardId : null);
     syncEmptyCanvasHint();
+    if (typeof syncBoardRailOverflowFade === 'function') {
+      syncBoardRailOverflowFade(list);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => syncBoardRailOverflowFade(list));
+      }
+    }
     return true;
   }
 
@@ -19580,6 +19617,12 @@
       data: { testid: 'file-sidebar-open' }, onclick: () => openFileFromUserAction() }, deskIcon('folder'), el('span', {}, '파일')));
 
     const list = el('div', { id: 'egd-bag-boards', class: 'egd-bag-list', role: 'group', 'aria-label': '저장한 보드' });
+    list.addEventListener?.('scroll', () => { if (typeof syncBoardRailOverflowFade === 'function') syncBoardRailOverflowFade(list); }, { passive: true });
+    const onRailResize = () => { if (typeof syncBoardRailOverflowFade === 'function') syncBoardRailOverflowFade(list); };
+    if (typeof window !== 'undefined') {
+      window.addEventListener?.('resize', onRailResize);
+      window.addEventListener?.('unload', () => window.removeEventListener?.('resize', onRailResize), { once: true });
+    }
     bag.appendChild(list);
     bag.appendChild(el('button', { class: 'egd-bag-add', type: 'button', title: '새 보드', 'aria-label': '새 보드',
       data: { testid: 'rail-board-new' }, onclick: () => createNewAgenda() }, deskIcon('plus')));
@@ -37458,8 +37501,11 @@
       Object.assign(state.codex, patch);
       if (Object.hasOwn(patch, 'engines') && typeof progressiveDisclosureSyncEngines === 'function') progressiveDisclosureSyncEngines(patch.engines); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       if (typeof progressiveDisclosureOn === 'function' && progressiveDisclosureOn() && typeof progressiveDisclosureSyncMountedEngineChips === 'function' && (Object.hasOwn(patch, 'engines') || Object.hasOwn(patch, 'authStatus') || Object.hasOwn(patch, 'connected') || Object.hasOwn(patch, 'error') || Object.hasOwn(patch, 'bridgeError'))) progressiveDisclosureSyncMountedEngineChips(true); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
-      if (!wasCodexConnected && state.codex.connected === true && typeof resourceGadget !== 'undefined') {
-        try { resourceGadget?._wakeFromBridgeReconnect?.(); } catch {}
+      if (!wasCodexConnected && state.codex.connected === true) {
+        if (typeof resourceGadget !== 'undefined') {
+          try { resourceGadget?._wakeFromBridgeReconnect?.(); } catch {}
+        }
+        try { notifyCardsBridgeRecovered(); } catch {}
       }
       state.codex.threads = state.codex.threads.map(thread => ChatState.reconcileNativeThread(thread, state.codex.authStatus, state.codex));
       emit();
@@ -43992,8 +44038,15 @@
         // 고정·해제로 Browser 카드가 Focus/사이드 면을 드나들면 페이지 쪽 휠 잠금과 스크롤바 숨김도 함께 따라간다 (D2).
         // 카드를 옮기면 Browser 페이지가 새로 만들어져 잠금이 풀린 채 뜨므로, 카드 생성 직후의 재동기(400·1400ms)와 같은 간격으로 한 번씩 더 맞춘다.
         if (['pin', 'unpin', 'remove', 'restore-session'].includes(info?.reason || '')) {
-          try { syncAllBrowserCardWheelLocks(); } catch {}
-          for (const delay of [400, 1400]) window.setTimeout(() => { try { syncAllBrowserCardWheelLocks(); } catch {} }, delay);
+          const syncReparentedBrowsers = () => {
+            try { syncAllBrowserCardWheelLocks(); } catch {}
+            for (const bCard of document.querySelectorAll('.egd-browser-card')) {
+              try { bCard._reattachBrowserListeners?.(); } catch {}
+              try { bCard._syncBrowserTitleFromDom?.(); } catch {}
+            }
+          };
+          syncReparentedBrowsers();
+          for (const delay of [400, 1400]) window.setTimeout(syncReparentedBrowsers, delay);
         }
         syncSideDockTriggers();
         if (state.cardFullscreen) {
@@ -54656,9 +54709,12 @@
     ].join('-');
     const agentBridgeRequestTopic = `egdesk:agent-request:${agentBridgeId}`;
     const agentBridgeResponseTopic = `egdesk:agent-response:${agentBridgeId}`;
+    const initialBrowserTitle = typeof options.initialTitle === 'string' && options.initialTitle.trim()
+      ? options.initialTitle.trim()
+      : browserDisplayHost(normalizedUrl);
     const browserState = {
       uri: normalizedUrl,
-      title: browserDisplayHost(normalizedUrl),
+      title: initialBrowserTitle,
       loading: true,
       canGoBack: false,
       canGoForward: false,
@@ -54958,7 +55014,9 @@
         const title = xulBrowser?.contentTitle || xulBrowser?.contentDocument?.title;
         if (title) return String(title).trim();
       } catch {}
-      return browserDisplayHost(browserState.uri);
+      const hostFallback = browserDisplayHost(browserState.uri);
+      if (browserState.title && browserState.title !== hostFallback) return browserState.title;
+      return hostFallback;
     };
     const readBrowserDocument = () => {
       try {
@@ -55950,6 +56008,18 @@
       securityIcon.replaceChildren(browserSecurityGlyph(browserState.uri));
       securityIcon.title = isStartPage ? '' : BrowserChrome.browserSecurityLabel(browserState.security);
       if (typeof syncInsecureHead === 'function') syncInsecureHead(card, pageStatus, { security: browserState.security, loading: browserState.loading, startPage: isStartPage }); // V9-INSECURE
+      const nextPageTitle = pageTitle.textContent;
+      if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) {
+        const nextDockLabel = nextPageTitle.length > 22 ? `${nextPageTitle.slice(0, 21).trimEnd()}…` : nextPageTitle;
+        try { sideDockInstance.refreshTabLabel?.(card, nextDockLabel); } catch {}
+      }
+      if (card.classList?.contains?.('egd-card-collapsed') && typeof syncCardMinimizedTile === 'function') {
+        try { syncCardMinimizedTile(card, true); } catch {}
+      }
+      if (card._egdPrevPageTitle !== undefined && nextPageTitle !== card._egdPrevPageTitle) {
+        try { state.cardChromeLayer?.scheduleSync?.(); } catch {}
+      }
+      card._egdPrevPageTitle = nextPageTitle;
       if (document.activeElement !== urlInput) urlInput.value = browserVisibleAddress(browserState.uri);
       applyBrowserToolbarButton(backButton, 'back');
       applyBrowserToolbarButton(forwardButton, 'forward');
@@ -56011,6 +56081,7 @@
         && requestedUri !== 'about:blank';
       if (nextUri && !isTransientInitialBlank) browserState.uri = nextUri;
       browserState.security = browserSecurityKind(browserState.uri);
+      if (browserState.uri !== previousUri) browserState.title = '';
       browserState.title = readBrowserTitle();
       if (browserState.uri !== previousUri) {
         pushBrowserHistory(browserState.uri, { replace: options.replaceHistory });
@@ -57395,6 +57466,37 @@
       onProgressChange() {}, onStatusChange() {}, onSecurityChange() {}, onContentBlockingEvent() {},
     };
     card._browserLocationListener = browserLocationListener;
+    card._reattachBrowserListeners = () => {
+      try {
+        xulBrowser.webProgress?.removeProgressListener?.(browserLocationListener);
+      } catch {}
+      try {
+        xulBrowser.webProgress?.addProgressListener?.(browserLocationListener, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_WINDOW);
+      } catch {}
+    };
+    card._syncBrowserTitleFromDom = () => {
+      try {
+        const liveTitle = xulBrowser?.contentTitle || xulBrowser?.contentDocument?.title;
+        if (liveTitle && String(liveTitle).trim()) {
+          browserState.title = String(liveTitle).trim();
+          syncBrowserChrome();
+          return true;
+        }
+        syncBrowserChrome();
+      } catch {}
+      return false;
+    };
+    card._restoreInitialTitle = (title) => {
+      const clean = typeof title === 'string' ? title.trim() : '';
+      if (!clean) return false;
+      const hostFallback = browserDisplayHost(browserState.uri);
+      if (!browserState.title || browserState.title === hostFallback) {
+        browserState.title = clean;
+        syncBrowserChrome();
+        return true;
+      }
+      return false;
+    };
     try { xulBrowser.webProgress?.addProgressListener(browserLocationListener, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_WINDOW); } catch {}
     // BRW-03/04: only a script's own window.close() becomes DOMWindowClose; a
     // page-opened popup card then closes and reports closedBy 'page'.
@@ -64591,10 +64693,11 @@
   function syncCardMinimizedTile(card, collapsed, { onExpand = null, onClose = null } = {}) {
     if (!card || !CardMinimize?.syncMinimizedCardTileDom) return null;
     try {
+      const existingTile = card.querySelector?.('.egd-minimized-tile') || card._egdChromeMinimizedTileNode || null;
       return CardMinimize.syncMinimizedCardTileDom(card, document, {
         collapsed: !!collapsed,
-        onExpand,
-        onClose,
+        onExpand: onExpand ?? existingTile?._onExpand ?? null,
+        onClose: onClose ?? existingTile?._onClose ?? null,
         createKindGlyph: (iconName) => (typeof deskIcon === 'function' ? deskIcon(iconName, 'egd-minimized-tile-glyph-svg') : null),
       });
     } catch (error) {
@@ -65482,6 +65585,12 @@
       }
     };
     const onEntityFramesUnload = () => {
+      try {
+        if (typeof state !== 'undefined' && state) {
+          const snap = store.serialize();
+          state._unloadEntityFramesSnapshot = typeof cloneJson === 'function' ? cloneJson(snap) : JSON.parse(JSON.stringify(snap));
+        }
+      } catch {}
       try { runtime.destroy(); } catch { flushEntityFramesPrefFile(); }
     };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -65509,8 +65618,16 @@
     };
 
     const validGeom = g => Boolean(g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.width) && Number.isFinite(g.height) && g.width > 0 && g.height > 0);
+    if (typeof state !== 'undefined' && state) state._unloadEntityFramesSnapshot = null;
     const store = EntityFrames.createEntityFrameStore({
       getSafeMinLeft: typeof getEntityFrameSafeMinLeft === 'function' ? getEntityFrameSafeMinLeft : null,
+      getPadTop: () => {
+        const base = EntityFrames.ENTITY_FRAME_DEFAULT_PAD.padTop;
+        const chromeOn = typeof cardChromeLayerOn === 'function'
+          ? cardChromeLayerOn()
+          : document.documentElement?.dataset?.egdCardChromeLayer === '1';
+        return chromeOn ? base + (EntityFrames.ENTITY_FRAME_CHROME_BAR_CLEARANCE || 32) : base;
+      },
       getCardRect: (cardId) => {
         const card = document.getElementById(cardId);
         if (!card?.isConnected) return null;
@@ -65950,6 +66067,7 @@
     if (!canvasLayer || !CanvasConnectors?.createCanvasConnectorStore || !CanvasConnectors?.createCanvasConnectorController) return null;
 
     const store = CanvasConnectors.createCanvasConnectorStore();
+    if (typeof state !== 'undefined' && state) state._unloadCanvasConnectorsSnapshot = null;
     try {
       const saved = readSurfacePref(CANVAS_CONNECTORS_PREF_KEY);
       if (saved && typeof saved === 'object') store.hydrate(saved);
@@ -65982,6 +66100,12 @@
       }
     };
     const onConnectorsUnload = () => {
+      try {
+        if (typeof state !== 'undefined' && state) {
+          const snap = store.serialize();
+          state._unloadCanvasConnectorsSnapshot = typeof cloneJson === 'function' ? cloneJson(snap) : JSON.parse(JSON.stringify(snap));
+        }
+      } catch {}
       cancelScheduledSyncAll();
       flushConnectorsPrefFile();
     };
@@ -67279,6 +67403,45 @@
   }
 
   let wave34UnloadBound = false;
+  function notifyCardsBridgeRecovered() {
+    let terminalChecked = 0;
+    const filePending = [];
+    for (const card of document.querySelectorAll?.('.egd-terminal-card') || []) {
+      if (!card?.isConnected) continue;
+      try {
+        const api = (card._termBrowser || card.querySelector?.('iframe'))?.contentWindow?.terminalAPI;
+        if (typeof api?.recheckConnection === 'function' && api.recheckConnection() === true) {
+          terminalChecked += 1;
+        }
+      } catch {}
+    }
+    for (const card of document.querySelectorAll?.('.egd-file-card') || []) {
+      const view = card?._fileView;
+      if (card?.isConnected && typeof view?.onBridgeRecovered === 'function') {
+        filePending.push(Promise.resolve().then(() => view.onBridgeRecovered()).catch(() => false));
+      }
+    }
+    return {
+      terminalChecked,
+      fileDone: Promise.all(filePending).then(list => list.filter(Boolean).length),
+    };
+  }
+
+  function snapW34() {
+    try {
+      if (typeof state !== 'undefined' && state) {
+        if (state.entityFrames?.serialize && !state._unloadEntityFramesSnapshot) {
+          const snap = state.entityFrames.serialize();
+          state._unloadEntityFramesSnapshot = typeof cloneJson === 'function' ? cloneJson(snap) : JSON.parse(JSON.stringify(snap));
+        }
+        if (state.canvasConnectors?.serialize && !state._unloadCanvasConnectorsSnapshot) {
+          const snap = state.canvasConnectors.serialize();
+          state._unloadCanvasConnectorsSnapshot = typeof cloneJson === 'function' ? cloneJson(snap) : JSON.parse(JSON.stringify(snap));
+        }
+      }
+    } catch {}
+  }
+
   function teardownWave34Runtimes() {
     wave34UnloadBound = false;
     lastSyncedOntologyGraphRef = null;
@@ -67315,6 +67478,7 @@
     try { entityFramesRuntime = null; } catch {}
     try { cardDragSnapRuntime = null; } catch {}
     try {
+      if (typeof snapW34 === 'function') snapW34();
       if (typeof state !== 'undefined' && state) {
         state.agentCameraFollow = null;
         state.spatialStoryline = null;
@@ -67357,10 +67521,6 @@
       ensureSpatialBriefLayer(canvasLayer);
       installAgentCameraFollow(canvasViewport);
       installSpatialStoryline();
-      if (!wave34UnloadBound) {
-        wave34UnloadBound = true;
-        window.addEventListener?.('unload', teardownWave34Runtimes, { once: true });
-      }
       installEmptyCanvasHint(canvasViewport, canvasLayer);
       installDeskCloseShortcut();
       installEmergencyStopShortcut();
@@ -67508,6 +67668,10 @@
       installArrowRowKeys();
       restoreSurfaceEntry(lifecycle, deskSession, legacyStore);
       installFirstRunDeskEntry();
+      if (!wave34UnloadBound) {
+        wave34UnloadBound = true;
+        window.addEventListener?.('unload', teardownWave34Runtimes, { once: true });
+      }
       window.setTimeout(() => { if (typeof restoreSideDockSession === 'function') restoreSideDockSession(); }, 0);
       state.codex.localHistoryBootReady = true;
       if (state.codex.legacyChatBackupRequired && !state.codex.legacyChatBackupKey) boardNotice(state.codex.localHistoryError);
