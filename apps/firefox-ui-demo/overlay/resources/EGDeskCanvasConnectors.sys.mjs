@@ -28,6 +28,41 @@ export const CANVAS_CONNECTOR_STATE_LABELS = Object.freeze({
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// 임시 이름 (Lane P7CHROME-D, EGDESK_CARD_CHROME_PILL, default off): with the card chrome layer on, the pill body already keeps one
+// screen size (EGD-DESIGN-V9-SCREENLABELS). Two pill parts still followed the zoom: a pill placed below its line (24 canvas px drop)
+// and the label edit field opened from a pill. This flag marks them so the CSS block EGD-DESIGN-V9-CHROMEPILL holds them in screen px.
+// Read only from root attributes: with the flag off no attribute is written and the base output stays byte for byte.
+export const CONNECTOR_PILL_SCREEN_FLAG = 'EGDESK_CARD_CHROME_PILL';
+export const CONNECTOR_PILL_SCREEN_CAPABILITY = 'cardChromePill';
+export const CONNECTOR_PILL_SCREEN_ROOT_ATTR = 'data-egd-card-chrome-pill';
+export const CONNECTOR_PILL_PLACEMENT_ATTR = 'data-connector-placement';
+
+export function isConnectorPillScreenCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CONNECTOR_PILL_SCREEN_CAPABILITY] === true;
+}
+
+// The marks follow this flag's root attribute only; the CSS block adds the card chrome layer attribute and the look class,
+// so the order in which the three root states arrive does not matter.
+export function connectorPillScreenFlagOn(root) {
+  if (!root || typeof root.getAttribute !== 'function') return false;
+  return root.getAttribute(CONNECTOR_PILL_SCREEN_ROOT_ATTR) === '1';
+}
+
+// Writes or removes the root attribute; returns true only when it changed, so the caller redraws the pills once.
+export function syncConnectorPillScreenAttr(doc, on) {
+  const root = doc?.documentElement;
+  if (!root || typeof root.getAttribute !== 'function') return false;
+  const had = root.getAttribute(CONNECTOR_PILL_SCREEN_ROOT_ATTR) === '1';
+  if (Boolean(on) === had) return false;
+  try {
+    if (on) root.setAttribute(CONNECTOR_PILL_SCREEN_ROOT_ATTR, '1');
+    else root.removeAttribute(CONNECTOR_PILL_SCREEN_ROOT_ATTR);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function finiteOr(value, fallback) {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
@@ -297,6 +332,7 @@ export function resolveConnectorPillPlacement(geom, rawPillPos, {
   cardRects = [],
   tightLiftPx = 24,
   lowZoomMin = 0.25,
+  screenBelow = false, // 임시 이름 (Lane P7CHROME-D): true only while EGDESK_CARD_CHROME_PILL keeps the below drop at 24 screen px
 } = {}) {
   const base = rawPillPos || geom?.midpoint || { x: 0, y: 0 };
   const spanDx = Math.abs((geom?.to?.x ?? 0) - (geom?.from?.x ?? 0));
@@ -358,6 +394,12 @@ export function resolveConnectorPillPlacement(geom, rawPillPos, {
   const aboveOverlap = Math.max(above1xOverlap, aboveLowZoomOverlap);
   const centerOverlap = overlapAreaAt(base.x, base.y, halfW, halfH);
   const belowOverlap = overlapAreaAt(base.x, base.y + tightLiftPx, halfW, halfH);
+  if (screenBelow) { // 임시 이름 (Lane P7CHROME-D): the drop is 24 / zoom canvas px, so the below spot is checked at 1x and at the lowest zoom, as the lift is
+    const belowScreenOverlap = Math.max(belowOverlap, overlapAreaAt(base.x, base.y + maxLiftWorld, halfW, halfH)); // 임시 이름 (Lane P7CHROME-D)
+    const screenPlacement = aboveOverlap <= centerOverlap && aboveOverlap <= belowScreenOverlap ? 'above' : (belowScreenOverlap <= centerOverlap ? 'below' : 'center'); // 임시 이름 (Lane P7CHROME-D)
+    const screenY = screenPlacement === 'above' ? base.y - tightLiftPx : (screenPlacement === 'below' ? base.y + tightLiftPx : base.y); // 임시 이름 (Lane P7CHROME-D)
+    return { x: round1(base.x), y: round1(screenY), tight: screenPlacement === 'above', placement: screenPlacement, maxWidthPx }; // 임시 이름 (Lane P7CHROME-D)
+  } // 임시 이름 (Lane P7CHROME-D)
 
   if (aboveOverlap <= centerOverlap && aboveOverlap <= belowOverlap) {
     return {
@@ -940,6 +982,20 @@ export function createCanvasConnectorController({
     return true;
   }
 
+  // 임시 이름 (Lane P7CHROME-D): the label edit field (made by the surface inside onLabelEdit, in this layer) copies where its pill sits,
+  // so the flag's CSS keeps the same screen gap under a lifted, centred or dropped pill.
+  function markInlineEditPlacement(connectorId, pillEl) {
+    if (!layerEl || typeof layerEl.querySelectorAll !== 'function') return null;
+    const form = Array.from(layerEl.querySelectorAll('.egd-conn-inline-edit') || [])
+      .find(node => node?.getAttribute?.('data-connector-id') === connectorId) || null;
+    if (!form) return null;
+    for (const name of ['data-connector-tight', CONNECTOR_PILL_PLACEMENT_ATTR]) {
+      const value = pillEl?.getAttribute?.(name);
+      if (value) form.setAttribute(name, value);
+    }
+    return form;
+  }
+
   function syncAll() {
     if (disposed) return 0;
     const host = ensureLayer();
@@ -1070,6 +1126,8 @@ export function createCanvasConnectorController({
               : 'var(--egdv-conn-idle, var(--egd-primary))'
     );
 
+    const pillScreenOn = connectorPillScreenFlagOn(doc?.documentElement); // 임시 이름 (Lane P7CHROME-D): false unless EGDESK_CARD_CHROME_PILL is on
+
     for (const { item, geom } of activeItems) {
       const strokeColor = stateStrokeColor(item.state);
       const group = createSvgEl(doc, 'g', {
@@ -1117,12 +1175,14 @@ export function createCanvasConnectorController({
       const pillPlacement = resolveConnectorPillPlacement(geom, rawPillPos, {
         label: item.label,
         cardRects,
+        screenBelow: pillScreenOn, // 임시 이름 (Lane P7CHROME-D)
       });
       const pillWrap = doc.createElement('div');
       pillWrap.className = 'egd-desk-connector-pill';
       pillWrap.setAttribute('data-connector-id', item.id);
       pillWrap.setAttribute('data-connector-state', item.state);
       if (pillPlacement.tight) pillWrap.setAttribute('data-connector-tight', 'true');
+      if (pillScreenOn && pillPlacement.placement === 'below') pillWrap.setAttribute(CONNECTOR_PILL_PLACEMENT_ATTR, 'below'); // 임시 이름 (Lane P7CHROME-D)
       pillWrap.setAttribute('data-testid', 'desk-connector-pill');
       pillWrap.setAttribute('data-no-window-drag', 'true');
       pillWrap.style.left = `${round1(pillPlacement.x)}px`;
@@ -1159,6 +1219,7 @@ export function createCanvasConnectorController({
         ev.stopPropagation?.();
         if (typeof onLabelEdit === 'function') {
           onLabelEdit(item);
+          if (connectorPillScreenFlagOn(doc?.documentElement)) markInlineEditPlacement(item.id, pillWrap); // 임시 이름 (Lane P7CHROME-D)
         }
       });
       pillWrap.appendChild(textBtn);
