@@ -99,6 +99,17 @@ export const CARD_CHROME_SUBBAR_ROOT_ATTR = 'data-egd-card-chrome-subbar';
 export const CARD_CHROME_SUBBAR_LOWZOOM_THRESHOLD = 0.405;
 export const CARD_CHROME_BROWSER_SUBBAR_HEIGHT_PX = 32;
 export const CARD_CHROME_MEMO_SUBBAR_HEIGHT_PX = 28;
+// 임시 이름 (Lane PERFCHROME, 기본 꺼짐): 크롬 층 동기화 비용 줄이기 세 가지를 한 플래그로 묶는다(꺼짐이면 지금과 같음).
+//   (1) 화면 밖 카드 바: 크롬 문서에는 전역 규칙 [hidden] { display: none !important } 가 있어 hidden 속성을 쓰면 바 프레임을 늘 지웠다 다시 만든다.
+//       그래서 hidden 속성 대신 data-chrome-soft-hidden="1" 표시와 인라인 visibility:hidden 으로 숨긴다(프레임 유지).
+//       visibility:hidden 이라 Tab 순서·접근성 트리·포인터 대상에서는 지금처럼 빠지고, 접근성 모듈은 이 표시를 hidden 과 같이 다룬다.
+//   (2) 크롬 바로 카드 끌기: 끄는 동안 같은 카메라·뷰포트에서 실측한 사각형을 다시 쓰고, 끄는 카드와 서명이 바뀐(같이 움직인) 카드만 다시 잰다.
+//   (3) 카메라 프레임: 카드 자체의 class·시맨틱 단계 속성만 바뀐 변화는 프레임 전체를 느린(전체 실측) 경로로 보내지 않고 그 카드만 다시 잰다.
+//       처음 화면에 들어온 카드의 보드 이름표·메뉴를 이 모듈이 크롬 바로 옮기며 생긴 머리줄 빠짐 기록은 버린다(줌 중 전체 실측의 실제 원인, 측정으로 확인).
+export const CARD_CHROME_PARTIAL_SYNC_FLAG = 'EGDESK_CARD_CHROME_PARTIAL_SYNC';
+export const CARD_CHROME_PARTIAL_SYNC_CAPABILITY = 'cardChromePartialSync';
+export const CARD_CHROME_PARTIAL_SYNC_ROOT_ATTR = 'data-egd-card-chrome-partial-sync';
+export const CARD_CHROME_SOFT_HIDDEN_ATTR = 'data-chrome-soft-hidden'; // 임시 이름 (Lane PERFCHROME): 플래그 켜짐에서 화면 밖 항목 표시(FOCUSTAB 의 data-chrome-offscreen 과 다름)
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 결정 25번 대안 (나) · 추가 29 대안.
@@ -741,6 +752,35 @@ export function isCardChromeTranslateCapEnabled(bridgeState) {
 // 임시 이름 (Lane PERFOCC): 가림 캐시·부분 dirty 빠른 카메라 경로 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
 export function isCardChromeOcclusionCacheCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_OCCLUSION_CACHE_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFCHROME): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromePartialSyncCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_PARTIAL_SYNC_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFCHROME): 카드 관찰 기록이 모두 카드 자체의 class 또는 시맨틱 단계(data-egd-semantic-level) 속성 변화인지.
+// style·hidden 변화나 머리줄 하위 변화가 하나라도 섞이면 false(지금처럼 전체 동기화).
+export function isCardClassOrSemanticOnlyMutation(records, card) {
+  if (!Array.isArray(records) || records.length === 0 || !card) return false;
+  for (const r of records) {
+    if (!r || r.type !== 'attributes' || r.target !== card) return false;
+    if (r.attributeName !== 'class' && r.attributeName !== 'data-egd-semantic-level') return false;
+  }
+  return true;
+}
+
+// 임시 이름 (Lane PERFCHROME): 이 모듈이 옛 제목 줄에서 크롬 바로 옮긴 요소가 빠지면서 생긴 기록인지(추가 노드 없음, 빠진 노드가 모두 표시된 노드).
+// 처음 화면에 들어온 카드의 머리 정보를 맞출 때 보드 이름표·보드 메뉴를 옮기며 생기는 기록으로, 이미 그 자리에서 머리 정보를 맞췄으므로 새 정보가 없다.
+export function isSelfRelocationRemovalRecord(record, movedNodes) {
+  if (!record || record.type !== 'childList' || !movedNodes || typeof movedNodes.has !== 'function') return false;
+  const added = record.addedNodes || [];
+  const removed = record.removedNodes || [];
+  if (added.length > 0 || removed.length === 0) return false;
+  for (const node of removed) {
+    if (!movedNodes.has(node)) return false;
+  }
+  return true;
 }
 
 // 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
@@ -1567,6 +1607,8 @@ export function createCardChromeLayerController({
   initialKeepInLookOff = false,
   // 임시 이름 (Lane P7CHROME-A): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리(기본 꺼짐)
   initialCardChromeSubbar = false,
+  // 임시 이름 (Lane PERFCHROME): 화면 밖 바 visibility 숨김 + 끌기 중 부분 실측 + class·시맨틱 단계 변화 부분 실측(기본 꺼짐)
+  initialPartialSync = false,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && (룩 켜짐 || keepInLookOff)'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -1619,6 +1661,7 @@ export function createCardChromeLayerController({
   let lookOffStyleEl = null; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 전용 <style> 노드
   let lastLookOn = null; // 임시 이름 (Lane LOOKOFFCHROME): 직전 룩 상태 추적
   let cardChromeSubbarOn = initialCardChromeSubbar === true; // 임시 이름 (Lane P7CHROME-A): 기본 꺼짐
+  let partialSyncEnabled = initialPartialSync === true; // 임시 이름 (Lane PERFCHROME): 기본 꺼짐
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -1681,6 +1724,42 @@ export function createCardChromeLayerController({
   const markOccDirty = () => { occTopologyDirty = true; occDirtyCards.clear(); }; // 임시 이름 (Lane PERFOCC3)
   const markCardOccDirty = (card) => { if (card) occDirtyCards.add(card); }; // 임시 이름 (Lane PERFOCC3)
   const dirtyMetadataIds = new Set(); // cardIds whose header/card attributes mutated
+  // 임시 이름 (Lane PERFCHROME): class·시맨틱 단계만 바뀐 카드(그 카드만 다시 재고 머리 정보만 다시 맞춤, 프레임 전체 빠른 경로는 유지).
+  const lightDirtyIds = new Set();
+  // 임시 이름 (Lane PERFCHROME): 플래그 켜짐에서 화면 밖 항목을 hidden 속성 대신 표시 + 인라인 visibility:hidden 으로 숨긴다(프레임 유지).
+  // 바 안에 키보드 초점이 있으면 hidden(display:none) 과 같은 결과가 되도록 표시를 붙인 뒤 초점을 뺀다(문서 본문으로).
+  const setItemOffscreen = (entry, off) => {
+    const item = entry?.item;
+    if (!item) return;
+    if (item.hidden) item.hidden = false;
+    const cur = item.getAttribute?.(CARD_CHROME_SOFT_HIDDEN_ATTR) === '1';
+    if (off === cur) return;
+    if (off) {
+      item.setAttribute?.(CARD_CHROME_SOFT_HIDDEN_ATTR, '1');
+      if (item.style) item.style.visibility = 'hidden';
+      const active = doc.activeElement;
+      if (active && active !== item && typeof item.contains === 'function' && item.contains(active)) {
+        try { active.blur?.(); } catch {}
+      }
+    } else {
+      item.removeAttribute?.(CARD_CHROME_SOFT_HIDDEN_ATTR);
+      if (item.style) item.style.visibility = '';
+    }
+  };
+  // 임시 이름 (Lane PERFCHROME): 플래그를 끌 때 표시로 숨긴 항목을 지금 방식(hidden 속성)으로 되돌린다.
+  const restoreOffscreenItemsToHidden = () => {
+    for (const entry of entries.values()) {
+      const item = entry?.item;
+      if (!item || item.getAttribute?.(CARD_CHROME_SOFT_HIDDEN_ATTR) !== '1') continue;
+      item.removeAttribute?.(CARD_CHROME_SOFT_HIDDEN_ATTR);
+      if (item.style) item.style.visibility = '';
+      item.hidden = true;
+    }
+  };
+  // 임시 이름 (Lane PERFCHROME): 머리 정보 맞추기 중 이 모듈이 옛 제목 줄에서 옮긴 요소(빠짐 기록 1회만 무시하고 지운다).
+  let selfMovedNodes = new WeakSet();
+  // 임시 이름 (Lane PERFCHROME): 크롬 바 끌기 한 번 동안의 실측 사각형 표 { drag, rects: Map<card, { left, top, width, height, sig, camKey, vpKey }> }.
+  let dragRectSession = null;
   let vpRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached viewport rect for zero-read camera frames
   let lastSyncedTransform = null; // 임시 이름 (Lane SAMEFRAME): layer.style.transform synced on last flush
   let lastSyncedCameraKey = null; // 임시 이름 (Lane SAMEFRAME): camera pan/zoom key synced on last flush
@@ -1768,6 +1847,11 @@ export function createCardChromeLayerController({
       } else {
         try { root.removeAttribute?.(CARD_CHROME_SUBBAR_ROOT_ATTR); } catch {}
       }
+      if (partialSyncEnabled) {
+        try { root.setAttribute?.(CARD_CHROME_PARTIAL_SYNC_ROOT_ATTR, '1'); } catch {} // 임시 이름 (Lane PERFCHROME)
+      } else {
+        try { root.removeAttribute?.(CARD_CHROME_PARTIAL_SYNC_ROOT_ATTR); } catch {} // 임시 이름 (Lane PERFCHROME)
+      }
     } else if (everEnabled) {
       try {
         if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
@@ -1782,6 +1866,7 @@ export function createCardChromeLayerController({
       try { root.removeAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_TRANSLATE_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_SUBBAR_ROOT_ATTR); } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_PARTIAL_SYNC_ROOT_ATTR); } catch {} // 임시 이름 (Lane PERFCHROME)
     }
   };
 
@@ -1789,6 +1874,7 @@ export function createCardChromeLayerController({
     if (activeDrag) {
       const { card, moved } = activeDrag;
       activeDrag = null;
+      dragRectSession = null; // 임시 이름 (Lane PERFCHROME): 끌기가 끝나면 다음 동기화는 전체 실측
       if (card) {
         delete card._egdLayerChromeDragActive;
         try { card._egdOnChromeDragEnd?.(); } catch {}
@@ -2240,6 +2326,7 @@ export function createCardChromeLayerController({
     try {
       const records = entry.relocations || (entry.relocations = []);
       if (!legacyTitleRowHidden(card)) {
+        if (partialSyncEnabled) for (const rec of records) selfMovedNodes.delete(rec.node); // 임시 이름 (Lane PERFCHROME): 되돌린 뒤의 빠짐은 우리 것이 아니다
         restoreSavedRelocatedTabIndex(entry);
         restoreRelocatedNodes(records);
         return;
@@ -2248,7 +2335,10 @@ export function createCardChromeLayerController({
       for (let i = records.length - 1; i >= 0; i -= 1) {
         const rec = records[i];
         const home = rec.where === 'bar' ? entry.bar : rec.head;
-        if (rec.node?.parentNode !== home) records.splice(i, 1);
+        if (rec.node?.parentNode !== home) {
+          if (partialSyncEnabled) selfMovedNodes.delete(rec.node); // 임시 이름 (Lane PERFCHROME)
+          records.splice(i, 1);
+        }
       }
       for (const step of planLegacyTitleRowRelocations(card)) {
         if (records.some(rec => rec.node === step.node)) continue;
@@ -2261,6 +2351,8 @@ export function createCardChromeLayerController({
           prev: step.node.previousSibling || null,
           tabindex: step.node.getAttribute?.('tabindex') ?? null, // 임시 이름 (Lane N4FIX2)
         };
+        // 임시 이름 (Lane PERFCHROME): 스스로 옮긴 요소 표시(머리줄을 지켜보는 카드만: 빠짐 기록이 실제로 오는 경우에만 표시가 쓰인다)
+        if (partialSyncEnabled && cardObservers.get(card.id)?.withHeader === true) selfMovedNodes.add(step.node);
         if (step.where === 'bar') {
           entry.bar.insertBefore(step.node, entry.actionsEl);
         } else {
@@ -2597,6 +2689,25 @@ export function createCardChromeLayerController({
       const observedId = card.id;
       try {
         observer = new MutationObserverCtor((mutations) => {
+          // 임시 이름 (Lane PERFCHROME): 플래그 켜짐에서 이 모듈이 스스로 옮긴 요소의 빠짐 기록은 버린다(남은 기록이 없으면 아무것도 하지 않음).
+          if (partialSyncEnabled && Array.isArray(mutations) && mutations.length > 0) {
+            const rest = mutations.filter((r) => {
+              if (!isSelfRelocationRemovalRecord(r, selfMovedNodes)) return true;
+              for (const node of r.removedNodes) selfMovedNodes.delete(node);
+              return false;
+            });
+            if (rest.length === 0) return;
+            mutations = rest;
+          }
+          // 임시 이름 (Lane PERFCHROME): 플래그 켜짐에서 카드 자체의 class·시맨틱 단계만 바뀌었으면 전체 동기화 대신
+          // 그 카드만 다시 재도록 표시하고(그려짐 캐시도 버림) 카메라 동기화만 예약한다. 다음 카메라 프레임은 빠른 경로를 그대로 탄다.
+          if (partialSyncEnabled && isCardClassOrSemanticOnlyMutation(mutations, card)) {
+            lightDirtyIds.add(observedId);
+            paintedCache.delete(card);
+            markCardOccDirty(card);
+            scheduleCameraSync();
+            return;
+          }
           dirtyMetadataIds.add(observedId);
           if (occlusionCacheEnabled) {
             const isCardAttrMutation = !Array.isArray(mutations) || mutations.length === 0
@@ -2855,6 +2966,38 @@ export function createCardChromeLayerController({
     const viewportWidth = vpRect.width > 0 ? vpRect.width : curWinW;
     const viewportHeight = vpRect.height > 0 ? vpRect.height : curWinH;
 
+    // 임시 이름 (Lane PERFCHROME): 크롬 바 끌기 동안(플래그 켜짐) 같은 카메라·뷰포트·서명에서 이미 실측한 카드 사각형을 그대로 다시 쓴다.
+    // 끄는 카드, 머리·속성이 바뀐 카드, 서명(인라인 위치·크기·class·시맨틱 단계)이 바뀐(같이 움직인) 카드만 다시 잰다. 끌기가 끝나면 표를 버리고 전체 실측으로 돌아간다.
+    let dragSession = null;
+    if (partialSyncEnabled && activeDrag?.card) {
+      if (!dragRectSession || dragRectSession.drag !== activeDrag) dragRectSession = { drag: activeDrag, rects: new Map() };
+      dragSession = dragRectSession;
+    } else if (dragRectSession) {
+      dragRectSession = null;
+    }
+    const dragMovingCard = dragSession ? activeDrag.card : null;
+    const dragCamKey = dragSession ? `${camera.pan.x}|${camera.pan.y}|${camera.zoom}|${layerTransformStr}` : '';
+    const dragVpKey = dragSession ? `${vpRect.left}|${vpRect.top}|${viewportWidth}|${viewportHeight}` : '';
+    const tryDragReuseRect = (card) => {
+      if (!dragSession || forceFull || !card || card === dragMovingCard) return null;
+      if (card.id && (dirtyMetadataIds.has(card.id) || lightDirtyIds.has(card.id))) return null;
+      const rec = dragSession.rects.get(card);
+      if (!rec || rec.camKey !== dragCamKey || rec.vpKey !== dragVpKey || rec.sig !== cardGeometrySignature(card)) return null;
+      return { left: rec.left, top: rec.top, width: rec.width, height: rec.height, right: rec.left + rec.width, bottom: rec.top + rec.height };
+    };
+    const noteDragRect = (card, screenRect) => {
+      if (!dragSession || !card || !screenRect) return;
+      dragSession.rects.set(card, {
+        left: screenRect.left,
+        top: screenRect.top,
+        width: screenRect.width,
+        height: screenRect.height,
+        sig: cardGeometrySignature(card),
+        camKey: dragCamKey,
+        vpKey: dragVpKey,
+      });
+    };
+
     // 임시 이름 (Lane R6M1FIX, R6 M1): 시맨틱 축약(outline·marker) 카드도 월드 사각형을 캐시한다. 이 단계에서도 바깥 상자는 월드 상자 그대로라
     // (CSS: 감싼 상자와 z-index 는 그대로 두고 칠과 원래 자식만 숨김) 투영값이 실측과 같고, 단계가 바뀌면 서명(시맨틱 단계 포함)이 달라져 다시 잰다.
     // 예전에는 이 카드들을 캐시하지 않아 줌 아웃 화면의 카메라 프레임마다 apply() 안에서 getBoundingClientRect 강제 레이아웃이 생겼다.
@@ -2886,6 +3029,7 @@ export function createCardChromeLayerController({
     const tryFastProjectedRect = (card) => {
       if (!useFastCamera) return null;
       if (occlusionCacheEnabled && card?.id && dirtyMetadataIds.has(card.id)) return null;
+      if (lightDirtyIds.size > 0 && card?.id && lightDirtyIds.has(card.id)) return null; // 임시 이름 (Lane PERFCHROME): class·시맨틱 단계가 바뀐 카드는 실측
       const cached = worldRectCache.get(card);
       if (!cached) return null;
       if (cached.zoom0 < 0.25 && camera.zoom > cached.zoom0 * 2) return null;
@@ -2903,6 +3047,7 @@ export function createCardChromeLayerController({
     for (const card of candidates) {
       const hasNativeGbcr = typeof card.getBoundingClientRect === 'function';
       let screenRect = tryFastProjectedRect(card);
+      if (!screenRect && hasNativeGbcr) screenRect = tryDragReuseRect(card); // 임시 이름 (Lane PERFCHROME)
       if (screenRect) {
         measuredRealRect.add(card);
       } else {
@@ -2911,6 +3056,7 @@ export function createCardChromeLayerController({
           if (screenRect) {
             measuredRealRect.add(card);
             saveWorldRect(card, screenRect);
+            noteDragRect(card, screenRect); // 임시 이름 (Lane PERFCHROME)
           }
         }
         if (!screenRect) {
@@ -3022,9 +3168,13 @@ export function createCardChromeLayerController({
         screenRect = screenRects.get(card.id);
       } else {
         screenRect = tryFastProjectedRect(card);
+        if (!screenRect && hasNativeGbcr) screenRect = tryDragReuseRect(card); // 임시 이름 (Lane PERFCHROME)
         if (!screenRect) {
           screenRect = readOccluderScreenRect(card, vpRect, camera);
-          if (screenRect && hasNativeGbcr) saveWorldRect(card, screenRect);
+          if (screenRect && hasNativeGbcr) {
+            saveWorldRect(card, screenRect);
+            noteDragRect(card, screenRect); // 임시 이름 (Lane PERFCHROME)
+          }
         }
         if (screenRect && card.id && !screenRects.has(card.id)) {
           screenRects.set(card.id, screenRect);
@@ -3041,7 +3191,8 @@ export function createCardChromeLayerController({
       directRectVals[order * 4 + 3] = screenRect.height;
       if (directWorldRects) directWorldRects[order] = canCacheWorld ? (worldRectCache.get(card) || null) : null;
       let painted;
-      if (cameraOnly && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
+      // 임시 이름 (Lane PERFCHROME): 끌기 중(플래그 켜짐)에는 끄는 카드가 아니고 속성이 그대로인 카드의 그려짐 캐시도 다시 쓴다.
+      if ((cameraOnly || (dragSession && card !== dragMovingCard)) && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
         painted = paintedCache.get(card);
       } else {
         painted = isCardOccluderPainted(card, win);
@@ -3474,14 +3625,16 @@ export function createCardChromeLayerController({
       const focusExcluded = Boolean(focusedIds && !focusedIds.has(card.id));
 
       if (!focusTabPolicyEnabled) {
-        if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
+        if (partialSyncEnabled) setItemOffscreen(entry, !layout.visible); // 임시 이름 (Lane PERFCHROME)
+        else if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
         if (!layout.visible) {
           if (entry.dim) removeDimEntry(entry);
           continue;
         }
       } else {
         const shouldHide = !layout.visible && focusExcluded;
-        if (entry.item.hidden !== shouldHide) entry.item.hidden = shouldHide;
+        if (partialSyncEnabled) setItemOffscreen(entry, shouldHide); // 임시 이름 (Lane PERFCHROME)
+        else if (entry.item.hidden !== shouldHide) entry.item.hidden = shouldHide;
         if (shouldHide) {
           if (entry.dim) removeDimEntry(entry);
           applyFocusTabExclusion(entry, true);
@@ -3536,7 +3689,7 @@ export function createCardChromeLayerController({
             entry.item.setAttribute('data-resizable', '0');
             for (const hit of entry.resizeEls) hit.hidden = true;
           }
-          if (!entry.metadataSynced || !cameraOnly || dirtyMetadataIds.has(card.id) || !cardObservers.has(card.id)) {
+          if (!entry.metadataSynced || !(cameraOnly || dragSession) || dirtyMetadataIds.has(card.id) || lightDirtyIds.has(card.id) || !cardObservers.has(card.id)) { // 임시 이름 (Lane PERFCHROME): 끌기 중·class 변화 조건
             syncEntryMetadata(entry, card);
             entry.metadataSynced = true;
           }
@@ -3663,7 +3816,8 @@ export function createCardChromeLayerController({
         }
       }
 
-      const metadataSyncedNow = !entry.metadataSynced || !cameraOnly || dirtyMetadataIds.has(card.id) || !cardObservers.has(card.id);
+      // 임시 이름 (Lane PERFCHROME): 끌기 중(플래그 켜짐)에는 카메라 프레임처럼 속성이 바뀐 카드만 머리 정보를 다시 맞춘다. lightDirtyIds 는 꺼짐이면 늘 비어 있다.
+      const metadataSyncedNow = !entry.metadataSynced || !(cameraOnly || dragSession) || dirtyMetadataIds.has(card.id) || lightDirtyIds.has(card.id) || !cardObservers.has(card.id);
       if (metadataSyncedNow) {
         syncEntryMetadata(entry, card);
         entry.metadataSynced = true;
@@ -3699,6 +3853,7 @@ export function createCardChromeLayerController({
     }
 
     dirtyMetadataIds.clear();
+    lightDirtyIds.clear(); // 임시 이름 (Lane PERFCHROME)
 
     for (const [id, entry] of entries) {
       if (activeIds.has(id)) continue;
@@ -3722,7 +3877,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane SAMEFRAME): 현재 카메라·transform 이 직전 동기화와 동일하면 중복 rAF 예약을 건너뛴다.
   const isCameraSynced = () => {
-    if (destroyed || !enabled || pendingFullSync || dirtyMetadataIds.size > 0) return false;
+    if (destroyed || !enabled || pendingFullSync || dirtyMetadataIds.size > 0 || lightDirtyIds.size > 0) return false; // 임시 이름 (Lane PERFCHROME): lightDirtyIds
     if (lastSyncedTransform === null || lastSyncedCameraKey === null) return false;
     const camera = readCamera();
     return String(layer.style?.transform || '') === lastSyncedTransform
@@ -4235,6 +4390,21 @@ export function createCardChromeLayerController({
     return cardChromeSubbarOn;
   };
 
+  // 임시 이름 (Lane PERFCHROME): 부분 동기화 플래그 동적 전환(기본 꺼짐). 끄면 남은 표시를 전체 동기화 쪽으로 넘기고 끌기 표를 버린다.
+  const setPartialSyncEnabled = (next) => {
+    const target = next === true;
+    if (target === partialSyncEnabled) return partialSyncEnabled;
+    partialSyncEnabled = target;
+    if (!partialSyncEnabled) restoreOffscreenItemsToHidden();
+    for (const id of lightDirtyIds) dirtyMetadataIds.add(id);
+    lightDirtyIds.clear();
+    dragRectSession = null;
+    selfMovedNodes = new WeakSet();
+    applyRootAttr(enabled);
+    if (enabled && !destroyed) scheduleSync();
+    return partialSyncEnabled;
+  };
+
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
   let lookObserver = null;
   if (typeof isLookOn === 'function' && typeof MutationObserverCtor === 'function' && doc.documentElement) {
@@ -4358,6 +4528,8 @@ export function createCardChromeLayerController({
     isLookOffFallbackActive: () => lookOffFallbackActive, // 임시 이름 (Lane LOOKOFFCHROME)
     isCardChromeSubbar: () => cardChromeSubbarOn, // 임시 이름 (Lane P7CHROME-A)
     setCardChromeSubbar, // 임시 이름 (Lane P7CHROME-A)
+    isPartialSyncEnabled: () => partialSyncEnabled, // 임시 이름 (Lane PERFCHROME)
+    setPartialSyncEnabled, // 임시 이름 (Lane PERFCHROME)
     setSyncPartner: (partner) => {
       syncPartner = partner || null;
       prevOccSnapshot = null;

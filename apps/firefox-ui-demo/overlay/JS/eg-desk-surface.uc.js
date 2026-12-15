@@ -44306,6 +44306,7 @@
     }
     return String(node.textContent || '').trim();
   }
+  let cardChromePartialSyncCapEnabled = false; // 임시 이름 (Lane PERFCHROME): EGDESK_CARD_CHROME_PARTIAL_SYNC (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -44430,6 +44431,9 @@
       focusLookOffCapEnabled = typeof FocusStage !== 'undefined' && typeof FocusStage?.isFocusLookOffCapEnabled === 'function'
         ? FocusStage.isFocusLookOffCapEnabled(bridgeState)
         : bridgeState.capabilities.focusLookOff === true; // 임시 이름 (Lane LOOKOFFFOCUS)
+      cardChromePartialSyncCapEnabled = typeof cardChromeLayerModule?.isCardChromePartialSyncCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromePartialSyncCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromePartialSync === true; // 임시 이름 (Lane PERFCHROME)
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
@@ -44462,6 +44466,7 @@
       if (prevTileTitleSeparator !== tileTitleSeparatorCapEnabled) {
         try { state.renderSemanticProjections?.(); } catch {}
       }
+      try { state.cardChromeLayer?.setPartialSyncEnabled?.(cardChromePartialSyncCapEnabled); } catch {} // 임시 이름 (Lane PERFCHROME)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -57462,6 +57467,7 @@
           initialOcclusionCache: typeof cardChromeOcclusionCacheCapEnabled !== 'undefined' ? cardChromeOcclusionCacheCapEnabled : false, // 임시 이름 (Lane PERFOCC): EGDESK_CARD_CHROME_OCCLUSION_CACHE (default off)
           initialKeepInLookOff: typeof cardChromeLookOffCapEnabled !== 'undefined' ? cardChromeLookOffCapEnabled : false, // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
           initialCardChromeSubbar: typeof cardChromeSubbarCapEnabled !== 'undefined' ? cardChromeSubbarCapEnabled : false, // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
+          initialPartialSync: typeof cardChromePartialSyncCapEnabled !== 'undefined' ? cardChromePartialSyncCapEnabled : false, // 임시 이름 (Lane PERFCHROME): EGDESK_CARD_CHROME_PARTIAL_SYNC (default off)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on (or keepInLookOff is on); the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {

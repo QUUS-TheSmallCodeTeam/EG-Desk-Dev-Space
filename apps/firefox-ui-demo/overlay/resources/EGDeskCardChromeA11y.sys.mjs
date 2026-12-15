@@ -66,7 +66,7 @@ const isDisabledControl = (el) => el?.disabled === true || el?.hasAttribute?.('d
 export function findNearestDrawnBarControl(bar, lostControl) {
   if (!bar || !lostControl) return null;
   const item = bar.closest?.(ITEM_SELECTOR);
-  if (item && (item.hidden === true || item.getAttribute?.('data-chrome-focus-excluded') === '1')) return null;
+  if (item && (isItemHiddenLike(item) || item.getAttribute?.('data-chrome-focus-excluded') === '1')) return null;
   const all = [
     ...Array.from(bar.querySelectorAll?.('.' + BOARD_MENU_CLASS) || []),
     ...Array.from(bar.querySelectorAll?.(BUTTON_SELECTOR) || []),
@@ -123,8 +123,12 @@ export function sortChromeItems(items, orderIds, { firstId = null } = {}) {
 }
 
 function shown(node) {
-  return Boolean(node) && node.isConnected !== false && !node.closest?.('[hidden]');
+  return Boolean(node) && node.isConnected !== false && !node.closest?.('[hidden], [data-chrome-soft-hidden="1"]'); // 임시 이름 (Lane PERFCHROME): 화면 밖 표시도 숨김
 }
+
+// 임시 이름 (Lane PERFCHROME): 크롬 층 플래그 EGDESK_CARD_CHROME_PARTIAL_SYNC 켜짐에서 화면 밖 항목은 hidden 속성 대신
+// data-chrome-soft-hidden="1" 로 숨긴다. 이 모듈의 판정에서는 hidden 과 같이 다룬다(꺼짐에서는 이 표시가 붙지 않는다).
+const isItemHiddenLike = (item) => item?.hidden === true || item?.getAttribute?.('data-chrome-soft-hidden') === '1';
 
 /**
  * True when keyboard focus has no home: nothing focused, the page body, a detached node, or the very control
@@ -148,7 +152,7 @@ export function focusIsLost(doc, lastControl = null) {
 export function planFocusHandoff({ doc, host, cardId, key, order = [] }) {
   if (!doc || !host || !cardId) return null;
   const items = Array.from(host.querySelectorAll(ITEM_SELECTOR));
-  const itemOf = id => items.find(item => item.dataset?.cardId === id && item.hidden !== true && item.getAttribute?.('data-chrome-focus-excluded') !== '1') || null;
+  const itemOf = id => items.find(item => item.dataset?.cardId === id && !isItemHiddenLike(item) && item.getAttribute?.('data-chrome-focus-excluded') !== '1') || null;
   const own = itemOf(cardId);
   if (own) {
     const same = key === 'grip'
@@ -295,7 +299,7 @@ export function attachCardChromeA11y({
       activeBarFocus = null;
       return;
     }
-    if (item.hidden === true || item.getAttribute?.('data-chrome-focus-excluded') === '1' || !shown(bar) || !isDrawnControl(bar)) {
+    if (isItemHiddenLike(item) || item.getAttribute?.('data-chrome-focus-excluded') === '1' || !shown(bar) || !isDrawnControl(bar)) {
       activeBarFocus = null;
       return;
     }
