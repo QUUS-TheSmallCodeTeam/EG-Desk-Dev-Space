@@ -484,6 +484,133 @@ export function resolveConnectorPillPlacement(geom, rawPillPos, {
   };
 }
 
+// 임시 이름(승인 대기): P1-1 connector pill occlusion helpers — hides background connector pills
+// covered by a strictly higher-z foreground non-minimized card so they neither bleed visually
+// nor steal clicks (while preserving connect-mode, inline-editing, and unoccluded pills).
+export const CANVAS_CONNECTOR_OCCLUDED_ATTR = 'data-connector-occluded';
+
+function readConnectorTargetZIndex(target) {
+  if (!target || typeof target !== 'object') return null;
+  if (target.fullscreen === true || target.element?.classList?.contains?.('egd-card-fullscreen')) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  if (typeof target.zIndex === 'number' && Number.isFinite(target.zIndex)) return target.zIndex;
+  const rawInline = target.element?.style?.zIndex;
+  if (rawInline !== undefined && rawInline !== null && rawInline !== '') {
+    const parsed = Number.parseInt(String(rawInline), 10);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function readRawTargetRect(rect) {
+  if (!rect || typeof rect !== 'object') return null;
+  const x = finiteOr(rect.x ?? rect.left, NaN);
+  const y = finiteOr(rect.y ?? rect.top, NaN);
+  const width = finiteOr(rect.width ?? rect.w, NaN);
+  const height = finiteOr(rect.height ?? rect.h, NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) return null;
+  if (!(width > 0 && height > 0)) return null;
+  return { x, y, width, height };
+}
+
+function isOccluderCardExcluded(target) {
+  if (!target || target.kind !== 'card') return true;
+  if (target.hidden === true || target.collapsed === true || target.minimized === true) return true;
+  const el = target.element;
+  if (el) {
+    if (el.hidden === true || el.isConnected === false) return true;
+    if (el.dataset?.closeState) return true;
+    const cl = el.classList;
+    if (cl?.contains?.('egd-card-collapsed') || cl?.contains?.('egd-side-dock-card')) return true;
+    if (el.dataset?.sideDockPinned === 'true') return true;
+  }
+  return false;
+}
+
+export function computeConnectorPillWorldBox(pillPlacement, {
+  label = '',
+  zoom = 1,
+  screenLabels = false,
+  screenBelow = false,
+  tightLiftPx = 24,
+} = {}) {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const baseX = finiteOr(pillPlacement?.x, 0);
+  let baseY = finiteOr(pillPlacement?.y, 0);
+  const tight = Boolean(pillPlacement?.tight);
+  const below = pillPlacement?.placement === 'below';
+  if (screenLabels && safeZoom !== 1) {
+    if (tight) baseY += tightLiftPx - tightLiftPx / safeZoom;
+    else if (below && screenBelow) baseY += tightLiftPx / safeZoom - tightLiftPx;
+  }
+  const labelText = String(label || '');
+  const rawW = Math.max(48, Math.min(180, labelText.length * 9 + 28));
+  const maxW = finiteOr(pillPlacement?.maxWidthPx, 0);
+  const screenW = maxW > 0 ? Math.min(rawW, maxW) : rawW;
+  const screenH = 24;
+  const cssScale = screenLabels
+    ? 1 / safeZoom
+    : Math.max(1, Math.min(tight ? 1.12 : 1.32, 1 / safeZoom));
+  return {
+    x: round1(baseX),
+    y: round1(baseY),
+    halfWidth: round1((screenW * cssScale) / 2),
+    halfHeight: round1((screenH * cssScale) / 2),
+  };
+}
+
+export function isConnectorPillOccluded(pillBox, connector, targets = [], {
+  connectMode = false,
+  editing = false,
+  minAreaRatio = 0.5,
+} = {}) {
+  if (connectMode || editing) return false;
+  if (!pillBox || !Number.isFinite(pillBox.x) || !Number.isFinite(pillBox.y)) return false;
+  if (!connector?.from || !connector?.to || !Array.isArray(targets) || targets.length === 0) return false;
+
+  const fromKey = endpointKey(connector.from);
+  const toKey = endpointKey(connector.to);
+  let fromZ = null;
+  let toZ = null;
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    if (!t) continue;
+    const tk = endpointKey(t);
+    if (tk === fromKey) fromZ = readConnectorTargetZIndex(t) ?? (t.kind === 'frame' ? 0 : null);
+    else if (tk === toKey) toZ = readConnectorTargetZIndex(t) ?? (t.kind === 'frame' ? 0 : null);
+  }
+  if (fromZ === null && toZ === null) return false;
+  const endpointMaxZ = Math.max(fromZ ?? -Infinity, toZ ?? -Infinity);
+
+  const cx = pillBox.x;
+  const cy = pillBox.y;
+  const hw = Number.isFinite(pillBox.halfWidth) && pillBox.halfWidth > 0 ? pillBox.halfWidth : 0;
+  const hh = Number.isFinite(pillBox.halfHeight) && pillBox.halfHeight > 0 ? pillBox.halfHeight : 0;
+  const pillArea = hw > 0 && hh > 0 ? (2 * hw) * (2 * hh) : 0;
+  const threshold = Number.isFinite(minAreaRatio) && minAreaRatio > 0 && minAreaRatio <= 1 ? minAreaRatio : 0.5;
+
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    if (isOccluderCardExcluded(t)) continue;
+    const tk = endpointKey(t);
+    if (tk === fromKey || tk === toKey) continue;
+    const cardZ = readConnectorTargetZIndex(t);
+    if (cardZ === null || !(cardZ > endpointMaxZ)) continue;
+    const r = readRawTargetRect(t.rect);
+    if (!r) continue;
+    if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
+      return true;
+    }
+    if (pillArea > 0) {
+      const ow = Math.max(0, Math.min(cx + hw, r.x + r.width) - Math.max(cx - hw, r.x));
+      const oh = Math.max(0, Math.min(cy + hh, r.y + r.height) - Math.max(cy - hh, r.y));
+      if ((ow * oh) / pillArea >= threshold) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Pure in-memory store for 1st-class Desk Canvas Connectors.
  */
@@ -732,6 +859,7 @@ export function createCanvasConnectorController({
   store = createCanvasConnectorStore(),
   getTargetRect = () => null,
   listTargets = () => [],
+  getZoom = null,
   clientToWorld = (x, y) => ({ x, y }),
   onChange = null,
   onLabelEdit = null,
@@ -832,6 +960,7 @@ export function createCanvasConnectorController({
       setConnectSource(null);
       clearDropTargets();
     }
+    syncPillOcclusion();
     return connectMode;
   }
 
@@ -1298,10 +1427,13 @@ export function createCanvasConnectorController({
       seenCardRectKeys.add(key);
       cardRects.push(nr);
     };
+    const liveTargets = [];
     if (typeof listTargets === 'function') {
       try {
         for (const t of listTargets() || []) {
-          if (t?.kind === 'card' && t.rect) pushCardRect(t.rect);
+          if (!t) continue;
+          liveTargets.push(t);
+          if (t.kind === 'card' && t.rect) pushCardRect(t.rect);
         }
       } catch {}
     }
@@ -1319,6 +1451,11 @@ export function createCanvasConnectorController({
     );
 
     const pillScreenOn = connectorPillScreenFlagOn(doc?.documentElement); // 임시 이름 (Lane P7CHROME-D): false unless EGDESK_CARD_CHROME_PILL is on
+
+    const editingConnectorId = findEditingConnectorId();
+    const currentZoom = readCurrentZoom();
+    const screenLabelsOn = isScreenLabelsModeOn();
+    const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
 
     for (const { item, geom } of activeItems) {
       const strokeColor = stateStrokeColor(item.state);
@@ -1440,9 +1577,113 @@ export function createCanvasConnectorController({
       pillWrap.appendChild(removeBtn);
 
       labelsLayerEl.appendChild(pillWrap);
+      pillWrap._egdPillPlacement = pillPlacement;
+      const pillBox = computeConnectorPillWorldBox(pillPlacement, {
+        label: item.label,
+        zoom: currentZoom,
+        screenLabels: screenLabelsOn,
+        screenBelow: screenBelowOn,
+      });
+      const occluded = isConnectorPillOccluded(pillBox, item, liveTargets, {
+        connectMode,
+        editing: editingConnectorId === item.id,
+      });
+      applyPillOcclusionState(pillWrap, occluded);
     }
 
     return activeItems.length;
+  }
+
+  function readCurrentZoom() {
+    if (typeof getZoom === 'function') {
+      const z = Number(getZoom());
+      if (Number.isFinite(z) && z > 0) return z;
+    }
+    const tr = String(canvasLayer?.style?.transform || '');
+    const m = /scale\(\s*([0-9.eE+-]+)/.exec(tr);
+    if (m) {
+      const z = Number.parseFloat(m[1]);
+      if (Number.isFinite(z) && z > 0) return z;
+    }
+    return 1;
+  }
+
+  function isScreenLabelsModeOn() {
+    const root = doc?.documentElement;
+    if (!root) return false;
+    return root.getAttribute?.('data-egd-card-chrome-layer') === '1'
+      && Boolean(root.classList?.contains?.('egd-design-virtual'));
+  }
+
+  function findEditingConnectorId() {
+    const editEl = layerEl?.querySelector?.('.egd-conn-inline-edit')
+      || doc?.documentElement?.querySelector?.('.egd-conn-inline-edit')
+      || null;
+    return editEl?.getAttribute?.('data-connector-id') || null;
+  }
+
+  function applyPillOcclusionState(pillWrap, occluded) {
+    if (!pillWrap) return;
+    if (occluded) {
+      if (pillWrap.getAttribute?.(CANVAS_CONNECTOR_OCCLUDED_ATTR) !== 'true') {
+        pillWrap.setAttribute?.(CANVAS_CONNECTOR_OCCLUDED_ATTR, 'true');
+      }
+      if (pillWrap.getAttribute?.('aria-hidden') !== 'true') {
+        pillWrap.setAttribute?.('aria-hidden', 'true');
+      }
+      if (pillWrap.hidden !== true) pillWrap.hidden = true;
+    } else if (pillWrap.getAttribute?.(CANVAS_CONNECTOR_OCCLUDED_ATTR) === 'true' || pillWrap.hidden === true) {
+      pillWrap.removeAttribute?.(CANVAS_CONNECTOR_OCCLUDED_ATTR);
+      pillWrap.removeAttribute?.('aria-hidden');
+      pillWrap.hidden = false;
+    }
+  }
+
+  function syncPillOcclusion() {
+    if (disposed || !labelsLayerEl) return 0;
+    const pills = Array.from(labelsLayerEl.children || []).filter(
+      node => node?.classList?.contains?.('egd-desk-connector-pill'),
+    );
+    if (pills.length === 0) return 0;
+    const liveTargets = [];
+    if (typeof listTargets === 'function') {
+      try {
+        for (const t of listTargets() || []) {
+          if (t) liveTargets.push(t);
+        }
+      } catch {}
+    }
+    const editingConnectorId = findEditingConnectorId();
+    const currentZoom = readCurrentZoom();
+    const screenLabelsOn = isScreenLabelsModeOn();
+    const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
+    let occludedCount = 0;
+    for (let i = 0; i < pills.length; i += 1) {
+      const pillWrap = pills[i];
+      const cid = pillWrap.getAttribute?.('data-connector-id');
+      const item = cid ? store.getConnector(cid) : null;
+      if (!item) continue;
+      const placement = pillWrap._egdPillPlacement || {
+        x: Number.parseFloat(pillWrap.style?.left) || 0,
+        y: Number.parseFloat(pillWrap.style?.top) || 0,
+        tight: pillWrap.getAttribute?.('data-connector-tight') === 'true',
+        placement: pillWrap.dataset?.connectorPlacement || 'center',
+        maxWidthPx: Number.parseFloat(pillWrap.style?.maxWidth) || 0,
+      };
+      const pillBox = computeConnectorPillWorldBox(placement, {
+        label: item.label,
+        zoom: currentZoom,
+        screenLabels: screenLabelsOn,
+        screenBelow: screenBelowOn,
+      });
+      const occluded = isConnectorPillOccluded(pillBox, item, liveTargets, {
+        connectMode,
+        editing: editingConnectorId === item.id,
+      });
+      applyPillOcclusionState(pillWrap, occluded);
+      if (occluded) occludedCount += 1;
+    }
+    return occludedCount;
   }
 
   function dispose() {
@@ -1474,6 +1715,7 @@ export function createCanvasConnectorController({
     isDragging: () => Boolean(dragState),
     syncPillLayer, // 임시 이름 (Lane P7CHROME-E)
     pillLayerEditHost, // 임시 이름 (Lane P7CHROME-E)
+    syncPillOcclusion,
     dispose,
   };
 }

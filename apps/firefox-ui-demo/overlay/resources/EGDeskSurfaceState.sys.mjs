@@ -3109,6 +3109,8 @@ export function resolveFocusQuietBoardLabelPlacements(
         { x: obs.x - rect.width - safeGap, y: belowY },
         { x: clampX(obs.x + obs.width + safeGap), y: belowY },
         { x: clampX(obs.x - rect.width - safeGap), y: belowY },
+        { x: region.x, y: obs.y + obs.height + safeGap },
+        { x: clampX(rect.x), y: obs.y + obs.height + safeGap },
         { x: region.x, y: obs.y - rect.height - safeGap },
         { x: clampX(obs.x + obs.width + safeGap), y: obs.y - rect.height - safeGap },
       );
@@ -3309,6 +3311,8 @@ export function computeZoomRailCardClearanceState({
     ? config.minOverlapPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minOverlapPx;
   const minVisibleEdgePx = Number.isFinite(config?.minVisibleEdgePx) && config.minVisibleEdgePx >= 0
     ? config.minVisibleEdgePx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minVisibleEdgePx;
+  const minVisibleLeftPx = Number.isFinite(config?.minVisibleLeftPx)
+    ? config.minVisibleLeftPx : null;
   const minShiftPx = Number.isFinite(config?.minShiftPx) && config.minShiftPx >= 0
     ? config.minShiftPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minShiftPx;
   const yieldScale = Number.isFinite(config?.yieldScale) && config.yieldScale > 0 && config.yieldScale <= 1
@@ -3368,12 +3372,16 @@ export function computeZoomRailCardClearanceState({
   }
 
   const scaledRightAtZero = rail.left + rail.width * yieldScale;
-  const maxRetreat = Math.max(0, Math.floor(scaledRightAtZero - minVisibleEdgePx));
+  const edgeMaxRetreat = Math.max(0, Math.floor(scaledRightAtZero - minVisibleEdgePx));
+  const maxRetreat = minVisibleLeftPx !== null
+    ? Math.min(edgeMaxRetreat, Math.max(0, Math.floor(rail.left - minVisibleLeftPx)))
+    : edgeMaxRetreat;
   const neededRetreat = overlap.minCardLeft !== null
     ? Math.ceil((scaledRightAtZero + padPx) - overlap.minCardLeft)
     : maxRetreat;
+  const safeMinShift = Math.min(minShiftPx, maxRetreat, Math.max(0, Math.floor(rail.left)));
   const retreat = maxRetreat > 0
-    ? Math.max(Math.min(minShiftPx, maxRetreat), Math.min(maxRetreat, Math.max(0, neededRetreat)))
+    ? Math.max(safeMinShift, Math.min(maxRetreat, Math.max(0, neededRetreat)))
     : 0;
   const shiftX = retreat > 0 ? -retreat : 0;
   const effectiveRailRight = Math.round((scaledRightAtZero + shiftX) * 100) / 100;

@@ -41470,6 +41470,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-occluded="true"] {
+  display: none;
+  pointer-events: none;
+}
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
