@@ -43,6 +43,16 @@ export const CARD_CHROME_QUICKBAR_HIDE_AT_1X_FLAG = 'EGDESK_QUICKBAR_HIDE_AT_1X'
 export const CARD_CHROME_QUICKBAR_HIDE_AT_1X_CAPABILITY = 'quickbarHideAtZoomOne';
 export const CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD = 1;
 
+// 임시 이름 (Lane QBARN2, P7 재감사 N-2 선택지): 기본 꺼짐 플래그/능력 — 크롬 바가 full·compact 로 보이는 카드(0.4x 포함)에서 빠른 작업 막대를 숨기고, outline/marker/narrow/tight·크롬 없는 카드에서만 표시.
+export const CARD_CHROME_QUICKBAR_HIDE_WHEN_CHROME_BAR_FLAG = 'EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR';
+export const CARD_CHROME_QUICKBAR_HIDE_WHEN_CHROME_BAR_CAPABILITY = 'quickbarHideWhenChromeBar';
+// 임시 이름 (Lane QBARN2): EGDeskCardChromeLayer.sys.mjs(26~29행)와 동일한 폭 경계(단독 import 호환을 위해 정적 import 없이 선언).
+export const CARD_CHROME_QUICKBAR_NARROW_WIDTH_PX = 120;
+export const CARD_CHROME_QUICKBAR_TIGHT_WIDTH_PX = 150;
+export const CARD_CHROME_QUICKBAR_COMPACT_WIDTH_PX = 260;
+export const CARD_CHROME_QUICKBAR_MIN_ACTION_BAR_HEIGHT_PX = 20;
+export const CARD_CHROME_QUICKBAR_HIDE_DENSITIES = Object.freeze(['full', 'compact']);
+
 export const CARD_CHROME_RING_BORDER_PX = 2;
 export const CARD_CHROME_RAIL_WIDTH_PX = 18;
 // 임시 이름 (Lane P1FE): 호버·드래그 시 넓어지는 스크롤 레일 폭(22px)까지 가림 영역에 포함한다.
@@ -188,6 +198,45 @@ export function shouldHideQuickbarAtZoom(zoom, {
     ? Number(threshold)
     : CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD;
   return z >= cutoff;
+}
+
+// 임시 이름 (Lane QBARN2, P7 재감사 N-2 선택지): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isQuickbarHideWhenChromeBarCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_QUICKBAR_HIDE_WHEN_CHROME_BAR_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane QBARN2): 화면 너비 기준 크롬 바 밀도 단계 계산(EGDeskCardChromeLayer.computeChromeLayoutState 와 동일).
+export function resolveQuickbarChromeBarDensity(screenRect, {
+  narrowThreshold = CARD_CHROME_QUICKBAR_NARROW_WIDTH_PX,
+  tightThreshold = CARD_CHROME_QUICKBAR_TIGHT_WIDTH_PX,
+  compactThreshold = CARD_CHROME_QUICKBAR_COMPACT_WIDTH_PX,
+} = {}) {
+  const width = parseNum(screenRect?.width, 0);
+  const height = parseNum(screenRect?.height, 0);
+  if (!(width > 0) || !(height > 0)) return 'narrow';
+  if (width < narrowThreshold) return 'narrow';
+  if (width < tightThreshold) return 'tight';
+  if (width < compactThreshold) return 'compact';
+  return 'full';
+}
+
+// 임시 이름 (Lane QBARN2, P7 재감사 N-2): 크롬 바가 정상 표시(full·compact, 단추 노출 높이 >= 20px)되는 카드에서는 빠른 작업 막대를 숨기고,
+// outline/marker(hasChromeBar=false)·narrow·tight·크롬 없는 카드·6px 손잡이 띠(rail)에서는 유지한다.
+export function shouldHideQuickbarForChromeBar({
+  enabled = false,
+  hasChromeBar = false,
+  screenRect = null,
+  density = null,
+  barHeight = CARD_CHROME_BAR_HEIGHT_PX,
+} = {}) {
+  if (enabled !== true) return false;
+  if (hasChromeBar !== true) return false;
+  const effectiveBarH = parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX);
+  if (!(effectiveBarH >= CARD_CHROME_QUICKBAR_MIN_ACTION_BAR_HEIGHT_PX)) return false;
+  const resolvedDensity = typeof density === 'string' && density
+    ? density
+    : resolveQuickbarChromeBarDensity(screenRect);
+  return resolvedDensity === 'full' || resolvedDensity === 'compact';
 }
 
 function readViewportRect(viewport, win) {
@@ -477,6 +526,7 @@ export function createCardChromeOverlaysController({
   occlusionHelpers = null, // 임시 이름 (Lane P1FE): { computeChromeOcclusion, collectChromeOccluders, outset, attr } 정적 import 없이 주입
   initialEnabled = true,
   initialHideQuickbarAtZoomOne = false, // 임시 이름 (Lane QBAR, Option B): default off
+  initialHideQuickbarWhenChromeBar = false, // 임시 이름 (Lane QBARN2, Option N-2): default off
 } = {}) {
   if (!doc || !viewport || !layer) return null;
   const parentHost = chromeLayerHost || doc.getElementById?.('egd-card-chrome-layer') || null;
@@ -563,6 +613,7 @@ export function createCardChromeOverlaysController({
 
   let enabled = false;
   let hideQuickbarAtZoomOne = initialHideQuickbarAtZoomOne === true; // 임시 이름 (Lane QBAR)
+  let hideQuickbarWhenChromeBar = initialHideQuickbarWhenChromeBar === true; // 임시 이름 (Lane QBARN2)
   let destroyed = false;
   let rafId = 0;
   let frameCoordinator = null; // 임시 이름: Lane PERF single-rAF coordinator (EGDeskCardChromeLayer)
@@ -786,10 +837,24 @@ export function createCardChromeOverlaysController({
 
     const blocked = isQuickbarBlockedGlobally();
     const quickbarHiddenByZoom = shouldHideQuickbarAtZoom(camera.zoom, { enabled: hideQuickbarAtZoomOne });
+    // 임시 이름 (Lane QBARN2): 크롬 바가 full·compact 로 보이는 활성 카드에서는 빠른 작업 막대를 숨긴다(추가 레이아웃 읽기 0).
+    const quickbarHiddenByChromeBar = Boolean(
+      activeQuickbarTarget && shouldHideQuickbarForChromeBar({
+        enabled: hideQuickbarWhenChromeBar,
+        hasChromeBar: activeQuickbarTarget.hasChromeBar,
+        screenRect: activeQuickbarTarget.screenRect,
+        density: typeof shared?.chromeBarDensities?.get === 'function'
+          ? shared.chromeBarDensities.get(activeQuickbarTarget.card.id)
+          : null,
+        barHeight: barHeightForCard(activeQuickbarTarget.card),
+      }),
+    );
     const activeIsFullscreen = Boolean(
       activeQuickbarTarget && typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card),
     );
-    const showQuickbar = Boolean(activeQuickbarTarget && !blocked && !quickbarHiddenByZoom && !activeIsFullscreen);
+    const showQuickbar = Boolean(
+      activeQuickbarTarget && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
+    );
     const fastCamera = Boolean(shared?.fastCamera); // 임시 이름 (Lane SAMEFRAME)
     const vpKey = `${vpRect.left}|${vpRect.top}|${vpW}|${vpH}`;
     let dockRect = null;
@@ -984,6 +1049,7 @@ export function createCardChromeOverlaysController({
       ringItems,
       activeQuickbarTarget,
       quickbarHiddenByZoom,
+      quickbarHiddenByChromeBar,
       quickbarPlacement,
       quickbarCanSideDock,
       quickbarLayoutKey,
@@ -1017,6 +1083,7 @@ export function createCardChromeOverlaysController({
       ringItems,
       activeQuickbarTarget,
       quickbarHiddenByZoom,
+      quickbarHiddenByChromeBar,
       quickbarPlacement,
       quickbarCanSideDock,
       quickbarLayoutKey,
@@ -1130,7 +1197,7 @@ export function createCardChromeOverlaysController({
 
     // WRITE quick-action bar for active visible card.
     if (!activeQuickbarTarget || !quickbarPlacement) {
-      if (quickbarHiddenByZoom) delete quickbarCache.cardId;
+      if (quickbarHiddenByZoom || quickbarHiddenByChromeBar) delete quickbarCache.cardId;
       hideQuickbar(occAttr);
       try { onSyncGeometry?.(railGeometry); } catch {}
       return;
@@ -1314,6 +1381,15 @@ export function createCardChromeOverlaysController({
     return hideQuickbarAtZoomOne;
   };
 
+  // 임시 이름 (Lane QBARN2): P7 재감사 N-2 기준(full·compact 크롬 바 표시 시 숨김) 런타임 전환.
+  const setHideQuickbarWhenChromeBar = (next) => {
+    const target = next === true;
+    if (target === hideQuickbarWhenChromeBar) return hideQuickbarWhenChromeBar;
+    hideQuickbarWhenChromeBar = target;
+    if (enabled && !destroyed) scheduleSync();
+    return hideQuickbarWhenChromeBar;
+  };
+
   setEnabled(initialEnabled);
   // 임시 이름 (Lane P1F-d, R2-H2 / Lane LOFIX): starting off (capability or look off) changes nothing in setEnabled, so hide every overlay container here.
   if (!enabled) {
@@ -1332,6 +1408,8 @@ export function createCardChromeOverlaysController({
     setEnabled,
     isHideQuickbarAtZoomOne: () => hideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
     setHideQuickbarAtZoomOne, // 임시 이름 (Lane QBAR)
+    isHideQuickbarWhenChromeBar: () => hideQuickbarWhenChromeBar, // 임시 이름 (Lane QBARN2)
+    setHideQuickbarWhenChromeBar, // 임시 이름 (Lane QBARN2)
     setFrameCoordinator: (coordinator) => { // 임시 이름: Lane PERF single-rAF coordinator
       frameCoordinator = coordinator || null;
       if (frameCoordinator) cancelLocalRaf();
