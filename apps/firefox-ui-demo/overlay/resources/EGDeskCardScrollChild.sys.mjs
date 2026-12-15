@@ -17,7 +17,7 @@
  * A page outside a locked Browser Card is never touched.
  */
 
-import { SET_WHEEL_LOCK_MESSAGE, WHEEL_LOCK_SHARED_KEY, isBrowserWheelLocked } from './EGDeskCardScrollFrames.sys.mjs';
+import { SET_WHEEL_LOCK_MESSAGE, WHEEL_LOCK_SHARED_KEY, WHEEL_LINE_PASS_SHARED_KEY, isBrowserWheelLocked, isWheelLinePassOn } from './EGDeskCardScrollFrames.sys.mjs';
 
 const MAX_CANDIDATE_NODES = 180;
 const SCROLL_EPSILON = 4;
@@ -153,7 +153,14 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
       if (!this.#wheelListener) {
         this.#wheelListener = (ev) => {
           if (!this.#wheelLocked) return;
+          // 임시 이름 (레인 WHEELDEV): deltaMode 를 이 리스너에서 가장 먼저 읽는다(deltaX/deltaY 보다 앞).
+          // 이 액터는 시스템 권한 코드라 dom.event.wheel-deltaMode-lines.disabled 개입을 받지 않는다(실측은 레인 보고).
+          let deltaMode = 0;
+          try { deltaMode = Number(ev.deltaMode) || 0; } catch {}
           if (ev.ctrlKey || ev.metaKey) return;
+          // 켬(EGDESK_WHEEL_BY_INPUT / egdesk.wheelByInput)일 때만: 줄(LINE)·쪽(PAGE) 휠(일반 마우스)은 막지 않아
+          // 페이지가 포인터 아래를 스스로 스크롤한다. 정밀(PIXEL) 휠은 아래처럼 막는다(캔버스 이동). 꺼짐 = 모두 막음(지금 그대로).
+          if ((deltaMode === 1 || deltaMode === 2) && this.#linePassOn()) return;
           // Prevent remote APZ from scrolling the page while the Browser Card
           // is in Desk Mode (non-Focus). Chrome's parent listener pans canvas.
           // The same listener in an iframe keeps that iframe from scrolling on its own.
@@ -166,6 +173,15 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
     } else if (this.#wheelListener) {
       try { win.removeEventListener('wheel', this.#wheelListener, { capture: true }); } catch {}
       this.#listenerAttached = false;
+    }
+  }
+
+  // 임시 이름 (레인 WHEELDEV): 크롬이 알린 켬 여부(EGDeskCardScrollFrames.publishWheelLinePass). 읽기 실패 = 꺼짐.
+  #linePassOn() {
+    try {
+      return isWheelLinePassOn(Services.cpmm.sharedData.get(WHEEL_LINE_PASS_SHARED_KEY));
+    } catch {
+      return false;
     }
   }
 

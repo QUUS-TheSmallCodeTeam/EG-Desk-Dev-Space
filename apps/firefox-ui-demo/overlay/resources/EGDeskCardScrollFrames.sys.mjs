@@ -33,6 +33,34 @@ export const SET_WHEEL_LOCK_MESSAGE = 'EGDeskCardScroll:SetWheelLock';
 // 임시 이름: sharedData key holding the browser ids whose card is wheel-locked.
 export const WHEEL_LOCK_SHARED_KEY = 'egdesk.cardScroll.wheelLockedBrowsers.v1';
 
+// 임시 이름 (레인 WHEELDEV): EGDESK_WHEEL_BY_INPUT / egdesk.wheelByInput 켬 여부(불리언 하나, 브라우저 id 와 무관).
+// 켜져 있으면 잠긴 프레임도 줄(LINE)·쪽(PAGE) 휠은 막지 않아 페이지가 스스로 스크롤한다. 꺼짐·없음·읽기 실패 = 지금처럼 일반 휠을 모두 막는다.
+export const WHEEL_LINE_PASS_SHARED_KEY = 'egdesk.cardScroll.wheelLinePass.v1';
+
+/** 공유 값이 정확히 true 일 때만 줄 휠을 통과시킨다. */
+export function isWheelLinePassOn(raw) {
+  return raw === true;
+}
+
+const publishedLinePass = new WeakMap();
+/**
+ * 임시 이름 (레인 WHEELDEV): 켬 여부를 콘텐츠 프로세스에 알린다(크롬만 부름). 같은 값이면 다시 보내지 않는다.
+ * 프레임이 휠 이벤트마다 이 값을 읽으므로 따로 메시지를 보내지 않는다.
+ */
+export function publishWheelLinePass(on, sharedData = globalThis.Services?.ppmm?.sharedData) {
+  const next = on === true;
+  if (!sharedData || typeof sharedData.set !== 'function') return { ok: false, on: next, changed: false };
+  if (publishedLinePass.get(sharedData) === next) return { ok: true, on: next, changed: false };
+  try {
+    sharedData.set(WHEEL_LINE_PASS_SHARED_KEY, next);
+    sharedData.flush?.();
+    publishedLinePass.set(sharedData, next);
+    return { ok: true, on: next, changed: true };
+  } catch {
+    return { ok: false, on: next, changed: false };
+  }
+}
+
 function usableBrowserId(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
