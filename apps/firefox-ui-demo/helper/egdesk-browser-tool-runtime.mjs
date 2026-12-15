@@ -1,7 +1,7 @@
 import { requestedSiteEvidence } from './egdesk-browser-authority.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { CURRENT_ACTION_GATE_POLICY, actionGate, classifyAction } from './egdesk-browser-action-classifier.mjs'
-import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
+import { AUTH_OPAQUE_HOSTS, authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { createActJournal } from './egdesk-browser-procedure-journal.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { DEFAULT_NAVIGATION_POLICY, evaluateNavigation, formResultLanded, normalizeNavigationPolicy, sitePatternsFromInput } from './egdesk-browser-url-policy.mjs'
@@ -210,6 +210,7 @@ function hostSite(hostname) {
   const host = String(hostname || '').toLowerCase().replace(/\.$/, '')
   if (!host || host.includes(':') || host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host) || !host.includes('.')) return null
   const labels = host.split('.')
+  if (labels.some(label => !label)) return null
   const keep = MULTI_LABEL_SUFFIXES.has(labels.slice(-2).join('.')) ? 3 : 2
   return labels.length >= keep ? labels.slice(-keep).join('.') : null
 }
@@ -217,6 +218,7 @@ export function sameSiteNavigation(fromUrl, toUrl) {
   let from, to
   try { from = new URL(fromUrl); to = new URL(toUrl) } catch { return false }
   if (![from, to].every(url => ['http:', 'https:'].includes(url.protocol))) return false
+  if (from.username || from.password || to.username || to.password) return false
   if (from.protocol === 'https:' && to.protocol === 'http:') return false
   const fromSite = hostSite(from.hostname)
   const toSite = hostSite(to.hostname)
@@ -533,9 +535,27 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
   // handoff, then responseAtMs plus the UI/actor timing, or timedOutAtMs.
   // budgetMs is the same deadline as a relative budget, so Firefox can spend
   // it on its own monotonic clock (REA 웹8, BRW-12).
+  const OPAQUE_MESSAGE = 'This Browser Card shows a sign-in page of an AI service. The person signs in themselves; EG-Desk does not observe or operate it'
+  const opaqueSite = site => {
+    if (typeof site !== 'string' || !site) return false
+    const host = site.toLowerCase().replace(/\.$/, '')
+    return isAuthOpaqueUrl(`https://${host}/`) || AUTH_OPAQUE_HOSTS.some(h => h === host || h.endsWith(`.${host}`))
+  }
+  function rejectIfOpaqueUrl(url, card = null) {
+    if (authOpaqueOn() && isAuthOpaqueUrl(url)) {
+      if (card) card.observation = null
+      reject('BROWSER_CARD_OPAQUE', OPAQUE_MESSAGE)
+    }
+  }
   async function requestUi(payload, binding, run, trace = {}, { budgetMs = timeoutMs } = {}) {
     // c34 (flag EGDESK_TERMINAL_OPEN_URL): a card showing an AI provider's sign-in or account page, and any request to go to one, is opaque to the Agent (no observe, screenshot, click, fill, navigate, open)
-    if (payload.kind !== 'cancel' && authOpaqueOn() && (isAuthOpaqueUrl(payload.binding?.url) || isAuthOpaqueUrl(payload.url) || isAuthOpaqueUrl(payload.action?.url))) reject('BROWSER_CARD_OPAQUE', 'This Browser Card shows a sign-in page of an AI service. The person signs in themselves; EG-Desk does not observe or operate it')
+    if (payload.kind !== 'cancel' && authOpaqueOn() && (
+      isAuthOpaqueUrl(payload.binding?.url) ||
+      isAuthOpaqueUrl(payload.guard?.url) ||
+      isAuthOpaqueUrl(payload.url) ||
+      isAuthOpaqueUrl(payload.action?.url) ||
+      opaqueSite(payload.site)
+    )) reject('BROWSER_CARD_OPAQUE', OPAQUE_MESSAGE)
     const requestId = randomUUID()
     const targetCardEpoch = payload.selection?.cardEpoch || payload.binding?.cardEpoch || payload.cardEpoch
     if (!short(targetCardEpoch, 160)) reject('BROWSER_UI_PROTOCOL', 'Browser request has no exact Card generation')
@@ -739,6 +759,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     let snapshot
     try { snapshot = observationFrom({ ...response, snapshot: withoutWait(response?.snapshot) }, card.cardId) }
     catch (error) { throw Object.assign(new Error('Wait ended without a verifiable observation; observe again before acting'), { code: 'BROWSER_WAIT_OUTCOME_UNKNOWN', ...(error?.arrival ? { arrival: error.arrival } : {}) }) }
+    rejectIfOpaqueUrl(snapshot.url, card)
     if (!record(reported) || reported.for !== args.for || !['met', 'timeout'].includes(reported.outcome) ||
         !Number.isSafeInteger(reported.elapsedMs) || reported.elapsedMs < 0) {
       reject('BROWSER_WAIT_OUTCOME_UNKNOWN', 'Wait ended without a verifiable observation; observe again before acting')
@@ -775,6 +796,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     let snapshot
     try { snapshot = observationFrom({ ...response, snapshot: withoutWait(response?.snapshot) }, card.cardId) }
     catch (error) { throw Object.assign(new Error('Wait ended without a verifiable observation; observe again before acting'), { code: 'BROWSER_WAIT_OUTCOME_UNKNOWN', ...(error?.arrival ? { arrival: error.arrival } : {}) }) }
+    rejectIfOpaqueUrl(snapshot.url, card)
     if (!record(reported) || reported.for !== condition || !['met', 'timeout'].includes(reported.outcome) ||
         !Number.isSafeInteger(reported.elapsedMs) || reported.elapsedMs < 0 ||
         !Number.isSafeInteger(reported.matchCount) || reported.matchCount < 0) {
@@ -837,7 +859,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     egdesk_browser_press: 1, egdesk_browser_scroll: 1, egdesk_browser_history: 1 }
   const JOURNAL_OK = new Set(['ok', 'postcondition-observed', 'history-dispatched', 'key-dispatched'])
   async function executeDispatch(run, event) {
-    if (!JOURNAL_ACTS[event?.tool] || !procedureFlag()) return executeDispatchInner(run, event)
+    if (!Object.hasOwn(JOURNAL_ACTS, event?.tool) || !procedureFlag()) return executeDispatchInner(run, event)
     let before = null
     try {
       const args = event.arguments
@@ -854,11 +876,18 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     try {
       if (before && JOURNAL_OK.has(result?.status)) {
         const args = event.arguments
-        const hasText = ['egdesk_browser_fill', 'egdesk_browser_select'].includes(event.tool) && typeof args.text === 'string' && before.displaySafe === true
-        procedureJournal.record(run.clientThreadId, args.cardId, { at: now(), runId: run.runId ?? run.answerId, tool: event.tool, expectedTarget: args.expectedTarget ?? null,
+        const targetSafe = before.displaySafe === true && args.expectedTarget?.role !== 'password' && before.facts?.sensitiveRegion !== true
+        const hasText = ['egdesk_browser_fill', 'egdesk_browser_select'].includes(event.tool) && typeof args.text === 'string' && targetSafe
+        const expectedTarget = args.expectedTarget
+          ? (targetSafe || !Object.hasOwn(args.expectedTarget, 'value') ? args.expectedTarget : { ...args.expectedTarget, value: '' })
+          : null
+        const postcond = args.postcondition && args.postcondition.kind
+          ? { kind: args.postcondition.kind, ...(typeof args.postcondition.value === 'string' && (args.postcondition.kind !== 'target-value' || targetSafe) ? { value: args.postcondition.value } : {}) }
+          : null
+        procedureJournal.record(run.clientThreadId, args.cardId, { at: now(), runId: run.runId ?? run.answerId, tool: event.tool, expectedTarget,
           ...(hasText ? { text: args.text } : {}), ...(args.url ? { url: args.url } : {}), ...(args.key ? { key: args.key } : {}),
           ...(args.direction ? { direction: args.direction } : {}), ...(args.amount ? { amount: args.amount } : {}), ...(args.action ? { action: args.action } : {}),
-          ...(args.postcondition && args.postcondition.kind ? { postcondition: { kind: args.postcondition.kind, ...(typeof args.postcondition.value === 'string' ? { value: args.postcondition.value } : {}) } } : {}),
+          ...(postcond ? { postcondition: postcond } : {}),
           ...(typeof result.after?.url === 'string' ? { afterUrl: result.after.url } : {}), ...before })
       }
     } catch { /* The journal never changes an act's outcome. */ }
@@ -874,6 +903,8 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     const card = binding.cards.get(args.cardId)
     if (!card) reject('BROWSER_CARD_NOT_SELECTED', 'Browser Card was not selected for this run')
     if (card.userHeld) throw userHoldError()
+    rejectIfOpaqueUrl(card.ui?.url, card)
+    rejectIfOpaqueUrl(card.observation?.snapshot?.url, card)
     if (card.busy) reject('BROWSER_CARD_BUSY', 'Wait for the current Browser request to finish')
     if (!READ_TOOLS.has(tool) && card.permission !== 'interact') reject('BROWSER_INTERACTION_NOT_GRANTED', 'Read-only Browser context does not authorize interaction')
     if (tool === 'egdesk_browser_observe') {
@@ -882,6 +913,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       const response = await observeRequest(run, binding, card, { textLimit: OBSERVE_READ_TEXT_LIMIT, elementLimit: 80 }, trace)
       if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended during observation')
       const snapshot = observationFrom(response, card.cardId)
+      rejectIfOpaqueUrl(snapshot.url, card)
       adoptNavigationPolicy(binding, response)
       const recovery = recordObservation(card, snapshot)
       return { status: 'observed', cardId: card.cardId, observationId: card.observation.id,
@@ -895,6 +927,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       const response = await observeRequest(run, binding, card, SCREENSHOT_OBSERVE_OPTIONS, trace)
       if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended during observation')
       const snapshot = observationFrom(response, card.cardId)
+      rejectIfOpaqueUrl(snapshot.url, card)
       narrowPointerFallback(card, snapshot)
       if (!validScreenshot(snapshot.screenshot)) reject('BROWSER_OBSERVATION_UNAVAILABLE', 'The selected Browser did not return a verifiable screenshot')
       const { send, ...screenshot } = snapshot.screenshot
@@ -1152,10 +1185,15 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       card.busy = true
       try {
         while (readbackIsCurrent && !dialog && performance.now() < end && !binding.closed) {
-          const response = await requestUi({ kind: 'observe', runId: binding.runId, clientThreadId: binding.clientThreadId, cardId: card.cardId, binding: card.ui,
+          const poll = requestUi({ kind: 'observe', runId: binding.runId, clientThreadId: binding.clientThreadId, cardId: card.cardId, binding: card.ui,
             options: { textLimit: 60, elementLimit: 80 } }, binding, run, {}, { budgetMs: Math.max(1, Math.floor(end - performance.now())) })
-          const fresh = observationFrom(response, card.cardId)
-          if (binding.closed || binding.ownerKey !== ownerNow(binding) || run.status !== 'inProgress' || response.dialog || fresh.url !== before.url || fresh.documentId !== before.documentId) break
+          binding.pending.add(poll)
+          let pollResponse
+          try { pollResponse = await poll } finally { binding.pending.delete(poll) }
+          if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended during action; effect is unknown')
+          const fresh = observationFrom(pollResponse, card.cardId)
+          rejectIfOpaqueUrl(fresh.url, card)
+          if (run.status !== 'inProgress' || pollResponse.dialog || fresh.url !== before.url || fresh.documentId !== before.documentId) break
           if (loading(fresh)) sawLoading = true
           else if (sawLoading || fresh.text.some(line => !before.text.includes(line)) || elements(fresh).some(item => !prior.has(item))) {
             recordObservation(card, fresh)
@@ -1163,6 +1201,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
           }
           await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(250, end - performance.now()))))
         }
+        if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended during action; effect is unknown')
       } catch (error) { markUnknown(); throw error } finally { card.busy = false }
       markUnknown()
       return { ...common, status: 'postcondition-unverified', externalEffectVerified: false }
@@ -1226,6 +1265,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
   async function requestSite(run, binding, card, args) {
     const site = sitePatternsFromInput(args.site)
     if (!site.ok) reject('INVALID_BROWSER_TOOL', 'Site request needs a host or http(s) URL')
+    if (authOpaqueOn() && (isAuthOpaqueUrl(args.site) || opaqueSite(site.site))) reject('BROWSER_CARD_OPAQUE', OPAQUE_MESSAGE)
     if (binding.refusedSites.has(site.site)) reject('BROWSER_NAVIGATE_OUT_OF_SCOPE', 'The person refused that site in this run; do not ask again')
     beginMutation(binding)
     const trace = {}
@@ -1233,6 +1273,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     if (source && !(observed?.id === source.observationId && observed.snapshot.revision === source.revision &&
         observed.snapshot.interactiveElements.some(el => !el.disabled && el.ref === source.ref && el.tag === 'a' && el.href === source.href) &&
         sitePatternsFromInput(source.href).site === site.site && navigationDecision(binding, observed.snapshot.url, source.href).reason === 'outside-site')) reject('BROWSER_OBSERVATION_STALE', 'Observe this Browser Card again before acting')
+    card.busy = true
     const pending = requestUi({ ...(source ? { conversationRequested: true } : {}), kind: 'allow-site', runId: binding.runId, clientThreadId: binding.clientThreadId,
       cardId: card.cardId, binding: card.ui, site: site.site, patterns: [...site.patterns] }, binding, run, trace,
       { budgetMs: Math.min(SITE_REQUEST_BUDGET_MS, 60000) })
@@ -1246,7 +1287,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       }
       throw error
     }
-    finally { binding.pending.delete(pending) }
+    finally { binding.pending.delete(pending); card.busy = false }
     if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended during the site request')
     if (!['site-allowed', 'site-refused', 'site-pending'].includes(response?.status)) reject('BROWSER_UI_PROTOCOL', 'Browser UI site answer is unreadable')
     adoptNavigationPolicy(binding, response)
@@ -1272,19 +1313,22 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
   // when the UI's binding proves that identity. The URL follows the D-B1 rule
   // from the source Card's current page.
   async function openCard(run, binding, card, args) {
-    if (binding.cards.size >= MAX_RUN_CARDS) reject('BROWSER_CARD_LIMIT', 'This run already has four Browser Cards')
+    if (binding.cards.size + (binding.openingCards || 0) >= MAX_RUN_CARDS) reject('BROWSER_CARD_LIMIT', 'This run already has four Browser Cards')
     const fromUrl = card.observation?.snapshot?.url ?? card.ui?.url ?? null
     const navigation = navigationDecision(binding, fromUrl, args.url)
     if (!navigation.allowed) rejectNavigation(navigation)
     beginMutation(binding)
     const trace = {}
+    card.busy = true
+    binding.openingCards = (binding.openingCards || 0) + 1
     const pending = requestUi({ kind: 'open-card', runId: binding.runId, clientThreadId: binding.clientThreadId,
       cardId: card.cardId, binding: card.ui, url: args.url, permission: card.permission,
       navigationScope: navigation.reason === 'allow-list' ? 'allowed-site' : 'same-site' }, binding, run, trace)
     binding.pending.add(pending)
     let response
-    try { response = await pending } finally { binding.pending.delete(pending) }
+    try { response = await pending } finally { binding.pending.delete(pending); binding.openingCards = Math.max(0, (binding.openingCards || 1) - 1); card.busy = false }
     if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended while opening a Card')
+    if (binding.cards.size >= MAX_RUN_CARDS) reject('BROWSER_CARD_LIMIT', 'This run already has four Browser Cards')
     const opened = response?.binding
     if (response?.status !== 'card-opened' || !record(opened) || !short(opened.cardId, 160) || binding.cards.has(opened.cardId) ||
         !short(opened.cardEpoch, 160) || opened.profileId !== card.profileId || opened.accountId !== card.accountId ||
@@ -1292,6 +1336,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
         opened.authorityEpoch !== card.authorityEpoch) {
       reject('BROWSER_BINDING_STALE', 'The opened Browser Card did not bind with the same profile, container and account')
     }
+    rejectIfOpaqueUrl(opened.url)
     adoptNavigationPolicy(binding, response)
     const entry = { cardId: opened.cardId, profileId: card.profileId, accountId: card.accountId, selectedUrl: args.url,
       permission: card.permission, selectionToken: null, clientThreadId: binding.clientThreadId, sourceId: null,
@@ -1317,6 +1362,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     binding.pending.add(pending)
     let response
     try { response = await pending } finally { binding.pending.delete(pending); card.busy = false }
+    if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended while closing a Card')
     if (response?.status !== 'card-closed') reject('BROWSER_ACTION_UNVERIFIED', 'The Browser Card was not confirmed closed')
     binding.cards.delete(card.cardId)
     binding.selectedCards = binding.selectedCards.filter(item => item.cardId !== card.cardId)
@@ -1389,8 +1435,10 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
   async function cancelRun(run) {
     if (short(run?.answerId, 160)) closedRuns.add(run.answerId)
     const binding = bindings.get(run?.answerId) || pendingBindings.get(run?.answerId)
-    if (!binding) return []
+    if (!binding || binding.closed) return []
     binding.closed = true
+    bindings.delete(run.answerId)
+    binding.calls.clear()
     for (const card of binding.cards.values()) { card.observation = null; card.lastFill = null; card.noEffectClick = null }
     return cancelCards(binding)
   }
@@ -1408,6 +1456,8 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
         if (!seen.has(binding)) {
           seen.add(binding)
           binding.closed = true
+          binding.calls.clear()
+          for (const card of binding.cards.values()) { card.observation = null; card.lastFill = null; card.noEffectClick = null }
           pending.push(cancelCards(binding))
         }
       }

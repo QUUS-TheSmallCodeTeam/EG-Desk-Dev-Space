@@ -38,6 +38,11 @@ const READ_COLUMNS = [
 const byteEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const NATIVE_INIT_FAILURE = Symbol('native-init-failure');
+const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)?.get;
+const isUint8Array = value => {
+  if (!ArrayBuffer.isView(value) || typeof typedArrayTag !== 'function') return false;
+  try { return typedArrayTag.call(value) === 'Uint8Array'; } catch { return false; }
+};
 
 class ImportFailure extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -48,7 +53,7 @@ const validId = n => Number.isSafeInteger(n) && n > 0 && n < 0xffffffff;
 const isBooleanInteger = n => n === 0 || n === 1;
 const sizeOf = value => typeof value === 'string' ? (value.length > MAX_FIELD_BYTES ?
   MAX_FIELD_BYTES + 1 : byteEncoder.encode(value).length) :
-  value instanceof Uint8Array ? value.byteLength : Array.isArray(value) ? value.length : 0;
+  isUint8Array(value) ? value.byteLength : Array.isArray(value) ? value.length : 0;
 
 function safeName(value) {
   if (typeof value !== 'string') return 'Chrome profile';
@@ -358,7 +363,7 @@ function geckoAdapter(browserWindow) {
       } finally {
         signal?.removeEventListener('abort', onAbort);
         if (timer !== undefined) stopTimer(timer);
-        if (connection) await connection.close();
+        if (connection) { try { await connection.close(); } catch {} }
       }
     }
 
@@ -402,8 +407,16 @@ function geckoAdapter(browserWindow) {
         const attached = [];
         const observer = { observe(subject, topic) {
           try {
-            const context = topic === 'browsing-context-attached' ?
-              (subject?.QueryInterface?.(ci.nsILoadContext) ?? subject) : null;
+            let context = null;
+            if (topic === 'browsing-context-attached') {
+              if (subject?.originAttributes) {
+                context = subject;
+              } else if (typeof subject?.QueryInterface === 'function') {
+                try { context = subject.QueryInterface(ci.nsILoadContext); } catch { context = subject; }
+              } else {
+                context = subject;
+              }
+            }
             const changed = context ? context.originAttributes?.userContextId : subject?.wrappedJSObject?.userContextId;
             if (changed === 0) return;
             if (!validId(changed) || changed === id) onInvalidated();
@@ -465,7 +478,7 @@ function rowBytes(row) {
 }
 
 function asBytes(value) {
-  if (value instanceof Uint8Array) return value;
+  if (isUint8Array(value)) return value.byteLength <= MAX_FIELD_BYTES ? new Uint8Array(value) : value;
   if (Array.isArray(value) && value.length <= MAX_FIELD_BYTES &&
       value.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return Uint8Array.from(value);
   return null;
@@ -612,15 +625,30 @@ async function cookieCommitment(crypt, salt, snapshot) {
 }
 
 function sameBytes(left, right) {
-  if (!(left instanceof Uint8Array) || !(right instanceof Uint8Array) || left.length !== right.length) return false;
+  if (!isUint8Array(left) || !isUint8Array(right) || left.length !== right.length) return false;
   let difference = 0;
   for (let i = 0; i < left.length; i++) difference |= left[i] ^ right[i];
   return difference === 0;
 }
 
+function unwatchOwner(record) {
+  if (!record) return;
+  const unwatch = record.unwatch;
+  record.unwatch = null;
+  if (typeof unwatch === 'function') { try { unwatch(); } catch {} }
+  if (record.salt) { try { record.salt.fill(0); } catch {} record.salt = null; }
+  if (record.commitment) { try { record.commitment.fill(0); } catch {} record.commitment = null; }
+}
+
+function invalidateOwner(record) {
+  if (!record) return;
+  record.invalidated = true;
+  unwatchOwner(record);
+}
+
 function ownerInvalidator(record) {
   // Capture only the small owner record, not the import's transient cookies.
-  return () => { record.invalidated = true; };
+  return () => { invalidateOwner(record); };
 }
 
 /**
@@ -635,7 +663,8 @@ function ownerInvalidator(record) {
  * synthetic data in tests. Native access and policy are independently checked
  * in Gecko; there are no native-path or native-Keychain overrides.
  */
-export function createBrowserCookieImporter(options = {}) {
+export function createBrowserCookieImporter(rawOptions = {}) {
+  const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
   const adapter = options.adapter === undefined ? geckoAdapter(options.browserWindow) : options.adapter;
   const profiles = new Map();
   const ownedImports = new Map();
@@ -668,13 +697,17 @@ export function createBrowserCookieImporter(options = {}) {
     return { supported: true, scopeModes: ['preserve', 'standard-web'] };
   }
 
-  async function listProfiles({ explicitUserRequest = false } = {}) {
-    profiles.clear();
+  async function listProfiles(params) {
+    const { explicitUserRequest = false } = params && typeof params === 'object' ? params : {};
     const available = availability();
-    if (!available.supported) return { ...available, profiles: [] };
+    if (!available.supported) {
+      if (!busy) profiles.clear();
+      return { ...available, profiles: [] };
+    }
     if (explicitUserRequest !== true) return { supported: false, profiles: [], reason: 'explicit-user-request-required' };
     if (busy) return { supported: false, profiles: [], reason: 'busy' };
     busy = true;
+    profiles.clear();
     try {
       const source = await adapter.readRoot();
       if (!availability().supported) return { supported: false, profiles: [], reason: 'access-changed' };
@@ -747,8 +780,9 @@ export function createBrowserCookieImporter(options = {}) {
     } catch { return false; }
   }
 
-  async function importProfile({ profileId, explicitUserConsent = false, scopeMode = 'preserve',
-    explicitScopeCompatibilityConsent = false, signal } = {}) {
+  async function importProfile(params) {
+    const { profileId, explicitUserConsent = false, scopeMode = 'preserve',
+      explicitScopeCompatibilityConsent = false, signal } = params && typeof params === 'object' ? params : {};
     const counts = counts0();
     const receipt = (status, reason, extra = {}) => ({ status, counts: { ...counts },
       ...(reason ? { reason } : {}), ...extra });
@@ -767,6 +801,7 @@ export function createBrowserCookieImporter(options = {}) {
     if (ownedImports.size >= MAX_OWNED_IMPORTS) return receipt('failed', 'import-receipt-limit');
     busy = true;
     let ownedId = null, containerName = null, emptyBeforeWrites = false, owner = null, published = false;
+    let pendingSalt = null, pendingCommitment = null;
     const prepared = [], attempted = new Map();
     try {
       const data = await adapter.readSqlite(profile.directory, { maxRows: MAX_ROWS, maxBytes: MAX_BYTES,
@@ -893,19 +928,23 @@ export function createBrowserCookieImporter(options = {}) {
         !sameCookie(cookie, byKey.get(JSON.stringify([cookie.host, cookie.name, cookie.path])), ownedId))) fail('cookie-readback-mismatch');
       const snapshot = cookieSnapshot(actual, ownedId);
       const salt = new Uint8Array(32);
+      pendingSalt = salt;
       adapter.crypto.getRandomValues(salt);
       const commitment = await cookieCommitment(adapter.crypto, salt, snapshot);
+      pendingCommitment = commitment;
       interrupted(signal);
       if (!availability().supported) fail('unavailable');
       const current = adapter.cookies.list(attrs);
       if (current?.then || owner.invalidated ||
           identitySnapshot(adapter.getIdentity(ownedId), ownedId, containerName) !== fingerprint ||
           cookieSnapshot(current, ownedId) !== snapshot) {
-        owner.invalidated = true;
+        invalidateOwner(owner);
         fail('unavailable');
       }
       owner.salt = salt;
       owner.commitment = commitment;
+      pendingSalt = null;
+      pendingCommitment = null;
       ownedImports.set(ownedId, owner);
       published = true;
       counts.imported = prepared.length;
@@ -927,7 +966,9 @@ export function createBrowserCookieImporter(options = {}) {
       counts.failed++;
       return receipt('failed', safeReason(error, 'import-failed'));
     } finally {
-      if (!published && typeof owner?.unwatch === 'function') { try { owner.unwatch(); } catch {} }
+      if (pendingSalt) { try { pendingSalt.fill(0); } catch {} pendingSalt = null; }
+      if (pendingCommitment) { try { pendingCommitment.fill(0); } catch {} pendingCommitment = null; }
+      if (!published) unwatchOwner(owner);
       for (const cookie of prepared) cookie.value = '';
       busy = false;
     }
@@ -944,11 +985,15 @@ export function createBrowserCookieImporter(options = {}) {
     let removalStarted = false;
     try {
       const attrs = { userContextId, privateBrowsingId: 0 };
-      const verifiedIdentity = () => !owner.invalidated &&
-        identitySnapshot(adapter.getIdentity(userContextId), userContextId, owner.name) === owner.fingerprint;
+      const verifiedIdentity = () => {
+        if (owner.invalidated) return false;
+        const ok = identitySnapshot(adapter.getIdentity(userContextId), userContextId, owner.name) === owner.fingerprint;
+        if (!ok) invalidateOwner(owner);
+        return ok;
+      };
       const unused = () => {
         const inUse = adapter.identityInUse(userContextId);
-        if (inUse === true) owner.invalidated = true;
+        if (inUse === true) invalidateOwner(owner);
         return inUse === false;
       };
       if (!verifiedIdentity()) return { status: 'cleanup-required', reason: 'ownership-unverified' };
@@ -959,12 +1004,12 @@ export function createBrowserCookieImporter(options = {}) {
       const digest = await cookieCommitment(adapter.crypto, owner.salt, snapshot);
       const same = sameBytes(digest, owner.commitment);
       digest.fill(0);
-      if (!same) { owner.invalidated = true; return { status: 'cleanup-required', reason: 'import-changed' }; }
+      if (!same) { invalidateOwner(owner); return { status: 'cleanup-required', reason: 'import-changed' }; }
       if (!verifiedIdentity()) return { status: 'cleanup-required', reason: 'ownership-unverified' };
       if (!unused()) return { status: 'cleanup-required', reason: 'identity-in-use-or-unverified' };
       const current = adapter.cookies.list(attrs);
       if (current?.then || cookieSnapshot(current, userContextId) !== snapshot) {
-        owner.invalidated = true;
+        invalidateOwner(owner);
         return { status: 'cleanup-required', reason: 'import-changed' };
       }
       // No await from the final checks through deletion. A partly failed wipe
@@ -975,17 +1020,15 @@ export function createBrowserCookieImporter(options = {}) {
       const remaining = adapter.cookies.list(attrs);
       if (!Array.isArray(remaining) || remaining.length || !verifiedIdentity()) fail('unavailable');
       if (!unused()) fail('unavailable');
-      owner.unwatch();
-      owner.unwatch = null;
+      if (typeof owner.unwatch === 'function') { owner.unwatch(); owner.unwatch = null; }
       if (adapter.removeIdentity(userContextId) !== true || adapter.getIdentity(userContextId) != null) fail('unavailable');
       const after = adapter.cookies.list(attrs);
       if (!Array.isArray(after) || after.length) fail('unavailable');
       owner.discarded = true;
-      owner.salt.fill(0); owner.commitment.fill(0);
-      owner.salt = null; owner.commitment = null;
+      unwatchOwner(owner);
       return { status: 'discarded' };
     } catch {
-      if (removalStarted) owner.invalidated = true;
+      if (removalStarted) invalidateOwner(owner);
       return { status: 'cleanup-required', reason: 'cleanup-unconfirmed' };
     } finally { busy = false; }
   }

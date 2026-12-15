@@ -39,11 +39,12 @@ export function createAgentOn({ isOn, setTimer, clearTimer, face, make } = {}) {
   const leaving = new WeakMap(); // mark → timer id
   const find = card => { try { return [...(card?.children || [])].find(child => child?.classList?.contains(AGENTON_CLASS)) || null; } catch { return null; } };
   const drop = mark => {
-    try {
-      const timer = leaving.get(mark);
-      if (timer !== undefined) { leaving.delete(mark); if (typeof clearTimer === 'function') clearTimer(timer); }
-      mark.remove();
-    } catch { /* the mark is gone */ }
+    const timer = leaving.get(mark);
+    if (timer !== undefined) {
+      leaving.delete(mark);
+      try { if (typeof clearTimer === 'function') clearTimer(timer); } catch { /* timer gone */ }
+    }
+    try { mark.remove(); } catch { /* the mark is gone */ }
   };
   return {
     sync(card, fact) {
@@ -132,10 +133,12 @@ export function agentOnsiteEnabled(bridgeState) {
 }
 
 export function trimOnsiteLine(value, max = 36) {
+  const limit = Number.isFinite(Number(max)) ? Math.floor(Number(max)) : 36;
+  if (limit <= 0) return '';
   const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const chars = [...clean];
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : clean;
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : clean;
 }
 
 export function agentColorSlot(identity) {
@@ -288,20 +291,24 @@ export function onsiteCardFact(kind, input = {}) {
       const statusText = trimOnsiteLine(input.statusText) || AGENT_ONSITE_TEXT[explicit] || AGENT_ONSITE_TEXT.memoWorking;
       return Object.freeze({ kind, state: explicit, name, agentKey, avatar: input.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
     }
-    if (pending.length > 0) {
-      const first = pending[0];
-      const profile = typeof input.agentOf === 'function' ? input.agentOf(first.agentId) : null;
-      const name = nameOf(profile?.name || first.agentName || input.fallbackName);
+    const lookupMemoAgent = agentId => {
+      if (typeof input.agentOf !== 'function') return null;
+      try { return input.agentOf(agentId) || null; } catch { return null; }
+    };
+    const firstPending = pending.find(item => item && typeof item === 'object');
+    if (firstPending) {
+      const profile = lookupMemoAgent(firstPending.agentId);
+      const name = nameOf(profile?.name || firstPending.agentName || input.fallbackName);
       if (!name) return null;
-      const agentKey = nameOf(profile?.id || first.agentId || name);
+      const agentKey = nameOf(profile?.id || firstPending.agentId || name);
       return Object.freeze({ kind, state: AGENT_ONSITE_STATES.working, name, agentKey, avatar: profile?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText: AGENT_ONSITE_TEXT.memoWorking });
     }
-    if (failed.length > 0) {
-      const first = failed[0];
-      const profile = typeof input.agentOf === 'function' ? input.agentOf(first.agentId) : null;
-      const name = nameOf(profile?.name || first.agentName || input.fallbackName);
+    const firstFailed = failed.find(item => item && typeof item === 'object');
+    if (firstFailed) {
+      const profile = lookupMemoAgent(firstFailed.agentId);
+      const name = nameOf(profile?.name || firstFailed.agentName || input.fallbackName);
       if (!name) return null;
-      const agentKey = nameOf(profile?.id || first.agentId || name);
+      const agentKey = nameOf(profile?.id || firstFailed.agentId || name);
       return Object.freeze({ kind, state: AGENT_ONSITE_STATES.failed, name, agentKey, avatar: profile?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText: AGENT_ONSITE_TEXT.failed });
     }
     return null;
@@ -879,8 +886,25 @@ export function layoutOnsiteEdgeDots(dots = [], {
   // and keep top W4 pills clear of visible card top borders via normal gutter, horizontal slide,
   // tight-gutter height, or compact margin fit.
   const topEntries = bySide.get('top');
+  const topInitial = new WeakMap();
+  for (const e of topEntries) {
+    topInitial.set(e, { x: e.x, y: e.y, size: { ...e.size }, halfW: e.halfW, halfH: e.halfH, fit: e.fit });
+  }
   const layoutTopEntries = (extraLo = -Infinity, extraHi = Infinity) => {
     if (!topEntries.length || !topEntries.some(e => e.onsite)) return;
+    if (extraLo > -Infinity || extraHi < Infinity) {
+      for (const e of topEntries) {
+        const init = topInitial.get(e);
+        if (!init) continue;
+        e.x = init.x;
+        e.y = init.y;
+        e.size = { ...init.size };
+        e.halfW = init.halfW;
+        e.halfH = init.halfH;
+        e.fit = init.fit;
+        e.omit = false;
+      }
+    }
     const railBottom = topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom))) : 0;
     const minTopY = Math.max(edgePad, railBottom ? railBottom + 6 : edgePad);
     const tightTopY = Math.max(edgePad, railBottom ? railBottom + 1 : edgePad);
@@ -1425,7 +1449,8 @@ export function createOnsitePresence({
     }
     return removed;
   };
-  const clearEdgeTrace = cardId => {
+  const clearEdgeTrace = rawCardId => {
+    const cardId = nameOf(rawCardId);
     if (!cardId || !edges.has(cardId)) return false;
     const entry = edges.get(cardId);
     dropTimer(entry);
@@ -1460,13 +1485,28 @@ export function createOnsitePresence({
       face: payload.face,
       timer: undefined,
     };
-    if (ttlMs > 0 && typeof setTimer === 'function') {
-      next.timer = setTimer(() => {
-        if (edges.get(cardId) === next) {
+    if (ttlMs > 0) {
+      if (typeof setTimer !== 'function') {
+        if (prev) {
           edges.delete(cardId);
           notifyEdge();
         }
-      }, ttlMs);
+        return;
+      }
+      try {
+        next.timer = setTimer(() => {
+          if (edges.get(cardId) === next) {
+            edges.delete(cardId);
+            notifyEdge();
+          }
+        }, ttlMs);
+      } catch {
+        if (prev) {
+          edges.delete(cardId);
+          notifyEdge();
+        }
+        return;
+      }
     }
     edges.set(cardId, next);
     notifyEdge();
@@ -1538,7 +1578,8 @@ export function createOnsitePresence({
           try { update(next, rec.payload); } catch { /* ignore */ }
         };
         if (typeof setTimer === 'function') {
-          rec.liveTimer = setTimer(applyLiveText, 0);
+          try { rec.liveTimer = setTimer(applyLiveText, 0); }
+          catch { applyLiveText(); }
         } else {
           applyLiveText();
         }
@@ -1572,7 +1613,10 @@ export function createOnsitePresence({
 
       if (fact && normalizedState(fact.state) && nameOf(fact.name)) {
         const faceView = resolveFace(fact.avatar, fact.name);
-        if (!faceView) return false;
+        if (!faceView) {
+          if (existing) dropCard(card, { clearEdge: true });
+          return false;
+        }
         const payload = {
           kind: fact.kind || 'chat',
           state: fact.state,
@@ -1585,7 +1629,10 @@ export function createOnsitePresence({
         };
         if (existing) dropTimer(existing);
         const mark = renderMark(card, payload);
-        if (!mark) return false;
+        if (!mark) {
+          dropCard(card, { clearEdge: true });
+          return false;
+        }
         const rec = marks.get(card);
 
         if (payload.state === AGENT_ONSITE_STATES.working) {
@@ -1597,14 +1644,21 @@ export function createOnsitePresence({
           setEdgeTrace(cardId, payload, edgeMs);
         } else if (emitEdge && cardId) {
           setEdgeTrace(cardId, payload, holdMs);
+        } else if (cardId && edges.get(cardId)?.state === AGENT_ONSITE_STATES.working) {
+          clearEdgeTrace(cardId);
         }
         if (typeof setTimer !== 'function') {
           dropMark(card);
           return false;
         }
-        rec.timer = setTimer(() => {
-          if (marks.get(card) === rec) dropMark(card);
-        }, holdMs);
+        try {
+          rec.timer = setTimer(() => {
+            if (marks.get(card) === rec) dropMark(card);
+          }, holdMs);
+        } catch {
+          dropMark(card);
+          return false;
+        }
         return true;
       }
 
@@ -1627,11 +1681,16 @@ export function createOnsitePresence({
         statusText: AGENT_ONSITE_TEXT.done,
       };
       const mark = renderMark(card, donePayload);
-      if (!mark) { dropMark(card); return false; }
+      if (!mark) { dropCard(card, { clearEdge: true }); return false; }
       const rec = marks.get(card);
-      rec.timer = setTimer(() => {
-        if (marks.get(card) === rec) dropMark(card);
-      }, doneMs);
+      try {
+        rec.timer = setTimer(() => {
+          if (marks.get(card) === rec) dropMark(card);
+        }, doneMs);
+      } catch {
+        dropCard(card, { clearEdge: true });
+        return false;
+      }
       if (cardId) setEdgeTrace(cardId, donePayload, edgeMs);
       return true;
     },
@@ -1661,15 +1720,17 @@ export function createOnsitePresence({
     },
 
     handleEdgeDotClick(card) {
-      if (!on() || !card?.id) return false;
-      const info = edges.get(card.id);
+      const cardId = nameOf(card?.id);
+      if (!on() || !cardId) return false;
+      const info = edges.get(cardId);
       if (!info || info.state !== AGENT_ONSITE_STATES.done) return false;
-      clearEdgeTrace(card.id);
+      clearEdgeTrace(cardId);
       this.pulseArrival(card, info);
       return true;
     },
 
-    edgeInfo(cardId) {
+    edgeInfo(rawCardId) {
+      const cardId = nameOf(rawCardId);
       if (!on() || !cardId) return null;
       pruneDisconnected();
       return edges.get(cardId) || null;

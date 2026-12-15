@@ -133,7 +133,14 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 // happens to say "이번 달" (the invoice family's link did); a statement list that shows "11월" and "10월" needs the date.
 const isDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
 export const localDay = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
-const httpUrl = value => typeof value === 'string' && /^https?:\/\//i.test(value)
+const parseHttpUrl = value => {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+  } catch { return null }
+}
+const httpUrl = value => parseHttpUrl(value) !== null
 
 function pathOf(href) {
   try { const url = new URL(href); return compactText(`${url.pathname}${url.search}`, 80) || '/' } catch { return compactText(href, 80) }
@@ -209,10 +216,24 @@ function namesButton(request, label) {
   const name = norm(label), words = norm(request)
   return !!name && new RegExp('(?:^| )' + name + '(?:을|를|버튼)?(?: |$)', 'u').test(words)
 }
+function regionLabelsOf(nav) {
+  const labels = []
+  if (typeof nav?.regionLabel === 'string' && nav.regionLabel.trim()) labels.push(nav.regionLabel)
+  if (Array.isArray(nav?.regionLabels)) {
+    for (const label of nav.regionLabels) {
+      if (typeof label === 'string' && label.trim()) labels.push(label)
+    }
+  }
+  return labels
+}
+function hasRestrictedRegion(nav, snapshot, classify, allowedCategories) {
+  return regionLabelsOf(nav).some(label => SENSITIVE_REGION.test(label) ||
+    !allowedCategories.includes(classify({ mode: 'activate', label, role: 'region', url: snapshot?.url })?.category))
+}
 export function readOnlyPress(element, snapshot, { classify = classifyAction, isAllowedUrl = defaultAllowedUrl } = {}) {
   const nav = element?.nav
   if (!record(nav) || nav.sensitiveRegion === true) return null
-  if (typeof nav.regionLabel === 'string' && nav.regionLabel.trim() && (SENSITIVE_REGION.test(nav.regionLabel) || classify({ mode: 'activate', label: nav.regionLabel, role: 'region', url: snapshot?.url })?.category !== 'none')) return null
+  if (hasRestrictedRegion(nav, snapshot, classify, ['none'])) return null
   if (record(nav.form)) {
     const form = nav.form
     if (form.method !== 'get' || form.sensitive === true || !Array.isArray(form.fields) || !form.fields.every(kind => SAFE_GET_FIELDS.has(kind))) return null
@@ -307,7 +328,9 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
   // but prefer a descriptive title to an address label. Query and fragment are part of the destination.
   const destinations = new Map()
   const offerLink = (element, label, needsGrant) => {
-    const url = new URL(element.href), key = url.href
+    const url = parseHttpUrl(element.href)
+    if (!url) return
+    const key = url.href
     const name = label || pathOf(key), address = name.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '')
     const score = !label ? 0 : address === url.host || address === key.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '') || /^https?:\/\//i.test(name) ? 1 : 2
     const prev = askSite ? destinations.get(key) : null
@@ -333,7 +356,7 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
     if (element.disabled === true) { excluded.disabled++; continue }
     const label = compactText(element.label, 100)
     if (kind === 'choice') {
-      const safe = name => !SENSITIVE_REGION.test(name) && !SENSITIVE_LABEL.test(name) && classify({ mode: 'activate', label: name, role: element.role, tag: element.tag, url: snapshot.url })?.category === 'none'
+      const safe = name => !SENSITIVE_REGION.test(name) && !isSensitiveLabel(name) && classify({ mode: 'activate', label: name, role: element.role, tag: element.tag, url: snapshot.url })?.category === 'none'
       if (!safe(label) || element.choice.regionLabels?.some(name => !safe(name))) { excluded.gated++; continue }
       const offer = (name, desired) => entries.push({ label: '[C' + (++counters.choice) + '] ' + name, description: 'reversible selection; now: ' + compactText(element.selectedLabel || element.value, 60), item: { kind, element, desired } })
       if (element.tag === 'select') {
@@ -342,7 +365,7 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
       continue
     }
     if (kind === 'fill') {
-      if (SENSITIVE_LABEL.test(label)) { excluded.sensitive++; continue }
+      if (isSensitiveLabel(label)) { excluded.sensitive++; continue }
       counters.fill++
       entries.push({ label: `[F${counters.fill}] ${label || 'text field'}`,
         description: element.value ? `text field, current value: ${compactText(element.value, 60)}` : 'empty text field', item: { kind, element } })
@@ -371,10 +394,13 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
       (judged?.category === 'pay' && judged.term === '예매' && /예매\s*(내역|현황|조회|확인|목록)/.test(String(element.label ?? ''))))
     const registerLink = phraseLink || (kind === 'navigate' && judged?.category === 'submit' && judged.reason === 'submit-vocabulary' && /등록/.test(judged.term ?? '') && isAllowedUrl(element.href, snapshot))
     const writeSubmit = askSite && kind === 'press' && ['submit', 'image'].includes(element.nav?.type) && element.nav?.form?.method === 'post'
+    const postSubmitUrl = writeSubmit ? parseHttpUrl(nav.form.submitUrl) : null
+    const postPageUrl = postSubmitUrl ? parseHttpUrl(snapshot.url) : null
     const post = writeSubmit && authority?.layer === 'conversation' && nav.sensitiveRegion === false && nav.form.sensitive === false &&
       typeof nav.regionLabel === 'string' && !SENSITIVE_REGION.test([label, nav.regionLabel, snapshot.url, nav.form.submitUrl].join(' ')) &&
+      !hasRestrictedRegion(nav, snapshot, classify, ['none', 'submit']) &&
       Array.isArray(nav.form.fields) && nav.form.fields.every(field => field !== 'hidden' && (SAFE_GET_FIELDS.has(field) || ['tel','email','time','fieldset'].includes(field))) &&
-      httpUrl(nav.form.submitUrl) && isAllowedUrl(nav.form.submitUrl, snapshot) && new URL(nav.form.submitUrl).origin === new URL(snapshot.url).origin &&
+      postSubmitUrl && postPageUrl && isAllowedUrl(nav.form.submitUrl, snapshot) && postSubmitUrl.origin === postPageUrl.origin &&
       ['none','submit'].includes(classify({mode:'activate',label:hrefWords(nav.form.submitUrl),role:'link',tag:'a',href:true,url:snapshot.url})?.category) &&
       (['none','submit'].includes(judged?.category) || (judged?.category === 'pay' && judged.term === 'submit order' && /^submit order$/i.test(label) &&
         // The label alone also occurs on real checkouts. Only the publicly known non-transactional demonstration endpoint disambiguates it by code.
@@ -483,7 +509,12 @@ export function controlLines(snapshot, { limit = MAX_CONTROL_LINES, textCombobox
     if (label) out.push(line(String(element.role ?? ''), label, option.item.kind === 'fill' && typeof element.value === 'string' && element.value !== element.label ? element.value : ''))
   }
   // Even already-selected radios/lists (no action) supply evidence for goal_met.
-  for (const el of snapshot?.interactiveElements ?? []) if (elementKind(el) === 'choice' && ![el.label, el.selectedLabel, ...(el.choice.regionLabels ?? [])].some(name => SENSITIVE_LABEL.test(name) || SENSITIVE_REGION.test(name) || classifyAction({ mode: 'activate', label: name, role: el.role, url: snapshot.url })?.category !== 'none')) out.unshift(line(el.role, el.label || 'list', el.selectedLabel || el.value))
+  for (const el of Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : []) {
+    if (!record(el) || elementKind(el) !== 'choice') continue
+    const regionLabels = Array.isArray(el.choice?.regionLabels) ? el.choice.regionLabels : []
+    if ([el.label, el.selectedLabel, el.value, ...regionLabels].some(name => typeof name === 'string' && name && (isSensitiveLabel(name) || SENSITIVE_REGION.test(name) || classifyAction({ mode: 'activate', label: name, role: el.role, url: snapshot.url })?.category !== 'none'))) continue
+    out.unshift(line(el.role, el.label || 'list', el.selectedLabel || el.value))
+  }
   for (const control of built.personOnly) out.push(line(String(control.role ?? ''), control.label, control.value))
   for (const link of built.offSite) out.push(`link to another site: ${compactText(link.label, 60)}`)
   const credentials = built.excluded.sensitive + (Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements.filter(element => String(element?.role ?? '') === 'password').length : 0)
@@ -617,7 +648,7 @@ export async function decideReflexStep({ chatTask = false, goal, snapshot, optio
     input: [{ role: 'developer', content: options.some(o => o.item.kind === 'choice') ? REFLEX_RULES + '\n' + 'Pick [C] check/uncheck or list selections only for the exact choices and states explicitly requested by the person, never as an inferred prerequisite. For multiple requested choices, continue until each has the requested state.' : REFLEX_RULES }, { role: 'user', content: evidence }],
     questions: [
       ...(resultOnly ? links.map((o, i) => predicateQuestion('result_' + i,
-        'On this search results page, is the observed link ' + JSON.stringify(compactText(o.item.element.label, 100)) + ' (' + new URL(o.item.element.href).hostname + ') a search result item itself? Search tabs, domain filters, menus and promotions are not result items. Judge this link only; code counts the items.')) : [choiceQuestion('next_step', entrySiteLinks && options.some(o => o.item.askSite)
+        'On this search results page, is the observed link ' + JSON.stringify(compactText(o.item.element.label, 100)) + ' (' + (parseHttpUrl(o.item.element.href)?.hostname ?? '') + ') a search result item itself? Search tabs, domain filters, menus and promotions are not result items. Judge this link only; code counts the items.')) : [choiceQuestion('next_step', entrySiteLinks && options.some(o => o.item.askSite)
         ? 'Which option moves toward the goal next? For an ordinal search result use the result destinations in page order, not the search page navigation controls. Selecting a link marked as requiring Card site permission asks the user on the Card; select the intended link rather than asking for its permission in chat.'
         : 'Which option moves toward the goal next?', choices)]),
       ...lists.map((o, i) => predicateQuestion('select_' + i, 'Person said: ' + JSON.stringify(goal) + '. Does the person explicitly ask to set the observed list ' + JSON.stringify(compactText(o.item.element.label, 100) || 'list') + ' to ' + JSON.stringify(compactText(o.item.element.options.find(p => p.value === o.item.desired)?.label, 100)) + ' as the next browser action? Equivalent wording counts. Mention, negation, a condition, or a different option does not.')),
@@ -1041,6 +1072,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       let seenNow
       try { seenNow = await look() } catch (error) { return isBrowserUserHold(error) ? { held: true } : { result: finish('escalated', { reason: 'observe_failed', code: typeof error?.code === 'string' ? error.code : null }) } }
       if (signal?.aborted) return { aborted: true }
+      if (isDecisionCurrent && !isDecisionCurrent()) return { result: finish('fallback', { reason: 'evidence_unavailable' }) }
       if (!sameDocument(seenNow.now)) { rounds.push({ replaced: true }); return replan() }
       const find = (now, wanted) => candidates(now).find(o => fieldRef(o) === wanted.ref && o.item.kind === wanted.kind && targetKey(o.item.element, { value: wanted.kind !== 'fill' }) === wanted.key)
       let current = approved ? find(seenNow.now, approved) : null
@@ -1076,6 +1108,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         // the guard is taken from a look AFTER the request (it took longer than the page's changes): the decided target must still be the same element
         try { seenNow = await look() } catch (error) { return isBrowserUserHold(error) ? { held: true } : { result: finish('escalated', { reason: 'observe_failed' }) } }
         if (signal?.aborted) return { aborted: true }
+        if (isDecisionCurrent && !isDecisionCurrent()) return { result: finish('fallback', { reason: 'evidence_unavailable' }) }
         if (!sameDocument(seenNow.now)) { row.replaced = true; return replan() }
         current = find(seenNow.now, approved)
         if (!current) { before = seenNow.now; approved = null; continue }
@@ -1119,7 +1152,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       const docKey = `${url}|${documentId}`
       let answered = null
       if (answer) {
-        const key = Object.keys(values).find(key => key.replace(/\s+/g, ' ').trim() === answer.name)
+        const key = Object.keys(values || {}).find(key => key.replace(/\s+/g, ' ').trim() === answer.name)
         const option = documentId === answer.documentId && url === answer.url && fields.find(option => fieldRef(option) === answer.ref)
         if (key && pending.has(key) && option && !reserved.has(answer.ref)) { bind(key, option); answered = key }
         answer = null
@@ -1419,6 +1452,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
           let settled = null
           const settle = async () => {
             if (settled) return settled
+            if (signal?.aborted || (isDecisionCurrent && !isDecisionCurrent())) return (settled = 'no')
             const seenAt = async () => {
               try {
                 const seen = await callTool('egdesk_browser_observe', { cardId })
@@ -1429,19 +1463,23 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
               }
             }
             let kind = await seenAt()
-            if (!kind) {
+            if (!kind && !signal?.aborted && (!isDecisionCurrent || isDecisionCurrent())) {
               try { await callTool('egdesk_browser_wait', { cardId, for: 'load', timeoutMs: 5000 }) } catch (err) { if (isBrowserUserHold(err)) throw err; if (postArrived(err?.arrival?.url ?? null, to, snapshot.url)) kind = 'unobserved' }
-              kind = kind ?? await seenAt()
+              if (!kind && !signal?.aborted && (!isDecisionCurrent || isDecisionCurrent())) kind = await seenAt()
             }
-            if (signal?.aborted || (isDecisionCurrent && !isDecisionCurrent())) return 'no'
+            if (signal?.aborted || (isDecisionCurrent && !isDecisionCurrent())) return (settled = 'no')
             return (settled = kind ?? 'no')
           }
           const result = await act(entry, 'egdesk_browser_click', { cardId, observationId, expectedRevision: snapshot.revision, ref: option.item.element.ref, expectedTarget: expectedTargetOf(option.item.element), postcondition: { kind: 'url', value: to } },
             { op: 'submit', target: label, landed: async () => (await settle()) !== 'no', landedStatus: 'form-result-observed' })
           if (result.held) return heldResult()
+          if (signal?.aborted) return finish('aborted')
+          if (isDecisionCurrent && !isDecisionCurrent()) return finish('fallback', { reason: 'evidence_unavailable' })
           if (result.ok && result.result?.status === 'postcondition-observed') return finish('done', { url: to, postedTo: to })
           try {
             const kind = await settle()
+            if (signal?.aborted) return finish('aborted')
+            if (isDecisionCurrent && !isDecisionCurrent()) return finish('fallback', { reason: 'evidence_unavailable' })
             if (kind === 'arrived') return finish('done', { url: to, postedTo: to })
             if (kind === 'unobserved') return finish('done', { url: to, postedTo: to, arrivalUnobserved: true })
           } catch (err) { if (isBrowserUserHold(err)) return heldResult() }
@@ -1507,7 +1545,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
           const { status, after, observationId: freshId } = done.result ?? {}
           if (signal?.aborted) return finish('aborted')
           if (status !== 'postcondition-observed' || !freshId || !after) return finish('escalated', { reason: 'observe_failed' })
-          return finish('done', { url: after.url, observationId: freshId, text: after.text.slice(0, 40).map(line => compactText(line, 180)) })
+          return finish('done', { url: after.url, observationId: freshId, text: (Array.isArray(after.text) ? after.text : []).slice(0, 40).map(line => compactText(line, 180)) })
         }
         if (option.item.kind === 'choice') {
           if (done.result?.status !== 'postcondition-observed') return finish('escalated', { reason: 'tool_failed', code: 'BROWSER_OUTCOME_UNKNOWN' })
