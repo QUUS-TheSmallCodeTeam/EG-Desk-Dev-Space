@@ -395,6 +395,17 @@ test('the composition reproduces the bridge: every decisionContext key, runtime 
   assert.match(bridge, /createOwnToolsWiring\(/)
 })
 
+// Round 20261215 R9FIX L11 (임시 이름): the recording flags are read in the recording service module the bridge makes, not in the bridge file,
+// so the test above cannot see them; they are listed once in notReproduced.flags and the module still reads each (no stale entry).
+test('the recording service flags (report check, mask hold until first, dir by id) are listed once in notReproduced.flags and are read by the recording module', () => {
+  const recording = fs.readFileSync(path.join(here, 'egdesk-screen-recording.mjs'), 'utf8')
+  for (const flag of ['EGDESK_RECORDING_REPORT_CHECK', 'EGDESK_RECORDING_MASK_HOLD_UNTIL_FIRST', 'EGDESK_RECORDING_DIR_BY_ID']) {
+    assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === flag).length, 1, `${flag} must be listed exactly once`)
+    assert.equal(BRIDGE_COMPOSITION.flags.includes(flag), false, `${flag} is not reproduced by the real-engine check`)
+    assert.ok(recording.includes(`'${flag}'`) || recording.includes(`process.env.${flag}`), `${flag} is read by egdesk-screen-recording.mjs`)
+  }
+})
+
 test('a turn that does not finish in time is interrupted once and ends the conversation; nothing is retried', async t => {
   const script = { set: 'real-engine-slow-v1', conversations: [{ id: 'slow', turns: [{ say: 'slow', expect: { turnStatus: 'completed' } }, { say: 'never sent' }] }] }
   const w = world(t, { turns: [{ steps: [{ delayMs: 500 }], final: 'late' }] })
