@@ -21,6 +21,8 @@ export const DRAG_SNAP_LABELS = Object.freeze({
 });
 
 function finiteNumber(value, fallback) {
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'symbol') return fallback;
+  if (typeof value === 'string' && value.trim() === '') return fallback;
   const num = Number(value);
   return Number.isFinite(num) ? num : fallback;
 }
@@ -96,10 +98,10 @@ export function resolveDragSnapZone({
 } = {}) {
   if (altKey === true) return null;
 
-  const x = Number(clientX);
-  const y = Number(clientY);
-  const vw = Number(viewportWidth);
-  const vh = Number(viewportHeight);
+  const x = finiteNumber(clientX, NaN);
+  const y = finiteNumber(clientY, NaN);
+  const vw = finiteNumber(viewportWidth, NaN);
+  const vh = finiteNumber(viewportHeight, NaN);
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(vw) || !Number.isFinite(vh)) {
     return null;
   }

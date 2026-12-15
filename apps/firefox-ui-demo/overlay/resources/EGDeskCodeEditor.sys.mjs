@@ -33,7 +33,9 @@ const LANGUAGE_BY_EXTENSION = Object.freeze({
 // Syntax highlighting is chosen by the file name's last extension only.
 export function codeLanguageForName(name) {
   const match = /\.([A-Za-z0-9]+)$/.exec(String(name || ''))
-  return match ? LANGUAGE_BY_EXTENSION[match[1].toLowerCase()] || null : null
+  if (!match) return null
+  const ext = match[1].toLowerCase()
+  return Object.hasOwn(LANGUAGE_BY_EXTENSION, ext) ? LANGUAGE_BY_EXTENSION[ext] : null
 }
 
 // Soft line wrapping is enabled for markdown and plain-text prose workcopies so
@@ -156,6 +158,8 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
   let textareaComposing = false
   let mountPromise = null
   let destroyed = false
+  let imeWaitTimer = null
+  let imeWaitResolve = null
   let languageSlot = null
   let readOnlySlot = null
   let lineWrappingSlot = null
@@ -163,11 +167,14 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
   // The File view wraps the editor in a <label> for the textarea's name. A
   // click on CodeMirror's text must not run that label's activation (moving
   // focus to the hidden textarea); panel controls keep their own behavior.
-  host.addEventListener?.('click', event => {
+  const onHostClick = event => {
     if (!event.target?.closest?.('input, button, select, textarea, a, label')) event.preventDefault?.()
-  })
-  textarea.addEventListener?.('compositionstart', () => { textareaComposing = true })
-  textarea.addEventListener?.('compositionend', () => { textareaComposing = false })
+  }
+  const onCompositionStart = () => { textareaComposing = true }
+  const onCompositionEnd = () => { textareaComposing = false }
+  host.addEventListener?.('click', onHostClick)
+  textarea.addEventListener?.('compositionstart', onCompositionStart)
+  textarea.addEventListener?.('compositionend', onCompositionEnd)
 
   function extensions() {
     const b = bundle
@@ -220,7 +227,16 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
       try { loaded = await (typeof loadBundle === 'function' ? loadBundle() : null) } catch { loaded = null }
       if (!loaded || typeof loaded.EditorView !== 'function' || typeof loaded.EditorState?.create !== 'function') return false
       // Never swap the element under an active IME composition.
-      while (textareaComposing && !destroyed) await new Promise(resolve => timers.setTimeout(resolve, 50))
+      while (textareaComposing && !destroyed) {
+        await new Promise(resolve => {
+          imeWaitResolve = resolve
+          imeWaitTimer = timers.setTimeout(() => {
+            imeWaitTimer = null
+            imeWaitResolve = null
+            resolve()
+          }, 50)
+        })
+      }
       try { return adopt(loaded) } catch {
         view = null; bundle = null; host.hidden = true; textarea.hidden = false
         host.replaceChildren?.()
@@ -303,6 +319,24 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
     get composing() { return view ? !!view.composing : textareaComposing },
     get scrollTop() { return view ? view.scrollDOM.scrollTop : textarea.scrollTop },
     set scrollTop(value) { if (view) view.scrollDOM.scrollTop = value; else textarea.scrollTop = value },
-    destroy() { destroyed = true; view?.destroy(); view = null },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      if (imeWaitTimer !== null) {
+        try { timers.clearTimeout?.(imeWaitTimer) } catch {}
+        imeWaitTimer = null
+      }
+      if (imeWaitResolve) {
+        const resolve = imeWaitResolve
+        imeWaitResolve = null
+        resolve()
+      }
+      host.removeEventListener?.('click', onHostClick)
+      textarea.removeEventListener?.('compositionstart', onCompositionStart)
+      textarea.removeEventListener?.('compositionend', onCompositionEnd)
+      listeners.clear()
+      view?.destroy()
+      view = null
+    },
   }
 }

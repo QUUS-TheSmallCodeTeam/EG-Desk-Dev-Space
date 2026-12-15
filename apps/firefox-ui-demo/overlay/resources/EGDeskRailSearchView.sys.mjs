@@ -74,15 +74,16 @@ export function mergeAskDraft(existing, text) {
 // last and is never cut by the limit; it is first only when it is alone.
 export function composeResults({ scope, local = [], web = null, ask = null, navigation = false, limit = 14 } = {}) {
   const id = normalizeScope(scope);
-  const found = local.filter(result => result && scopeAllows(id, result));
+  const found = (Array.isArray(local) ? local : []).filter(result => result && scopeAllows(id, result));
   const webRow = id === 'all' ? web : null;
   const ordered = webRow && navigation ? [webRow, ...found] : [...found, ...(webRow ? [webRow] : [])];
-  return ask ? [...ordered.slice(0, Math.max(0, limit - 1)), ask] : ordered.slice(0, limit);
+  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 14;
+  return ask ? [...ordered.slice(0, Math.max(0, safeLimit - 1)), ask] : ordered.slice(0, safeLimit);
 }
 
 // What the panel says when no row was found (the request row is not a found row).
 export function emptyState({ scope, results = [] } = {}) {
-  if (results.some(result => result.type !== 'ask')) return null;
+  if ((Array.isArray(results) ? results : []).some(result => result && result.type !== 'ask')) return null;
   const id = normalizeScope(scope);
   return id === 'all'
     ? { message: '결과 없음', widenLabel: null }
@@ -173,7 +174,7 @@ export function matchQuickActions(query, { actions = RAIL_SEARCH_QUICK_ACTIONS, 
 
   const handlerMap = handlers && typeof handlers === 'object' ? handlers : {};
   return matched.map(action => {
-    const handler = typeof handlerMap[action.id] === 'function' ? handlerMap[action.id] : null;
+    const handler = Object.hasOwn(handlerMap, action.id) && typeof handlerMap[action.id] === 'function' ? handlerMap[action.id] : null;
     return {
       key: action.key || `action:${action.id}`,
       id: action.id,

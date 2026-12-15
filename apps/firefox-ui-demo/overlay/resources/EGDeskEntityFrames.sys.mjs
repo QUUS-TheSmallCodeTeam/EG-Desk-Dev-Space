@@ -32,8 +32,8 @@ export const ENTITY_FRAME_COLLAPSED_SIZE = Object.freeze({
 export const ENTITY_FRAME_COPY = Object.freeze({
   promoteButton: '캔버스에 묶기',
   promoteHint: '이 주제를 캔버스 엔티티 프레임으로 묶어 카드를 함께 정리합니다',
-  cardCountBadge: (count) => `${Math.max(0, Math.floor(Number(count) || 0))}개 카드`,
-  factCountBadge: (count) => `사실 ${Math.max(0, Math.floor(Number(count) || 0))}건`,
+  cardCountBadge: (count) => `${nonNegativeInt(count, 0)}개 카드`,
+  factCountBadge: (count) => `사실 ${nonNegativeInt(count, 0)}건`,
   collapseLabel: '접기',
   expandLabel: '펼치기',
   inspectLabel: '기억',
@@ -46,13 +46,22 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function finiteNumber(value, fallback) {
+function toFiniteNumber(value) {
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'symbol') return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
   const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+function finiteNumber(value, fallback) {
+  const num = toFiniteNumber(value);
   return Number.isFinite(num) ? num : fallback;
 }
 
 function nonNegativeInt(value, fallback = 0) {
-  const num = Math.floor(Number(value));
+  const parsed = toFiniteNumber(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const num = Math.floor(parsed);
   return Number.isFinite(num) && num >= 0 ? num : fallback;
 }
 
@@ -95,40 +104,48 @@ export function normalizeEntityRect(value) {
   let y;
   let width;
   let height;
+  const vx = toFiniteNumber(value.x);
+  const vy = toFiniteNumber(value.y);
+  const vw = toFiniteNumber(value.width);
+  const vh = toFiniteNumber(value.height);
+  const vl = toFiniteNumber(value.left);
+  const vt = toFiniteNumber(value.top);
+  const vr = toFiniteNumber(value.right);
+  const vb = toFiniteNumber(value.bottom);
   if (
-    Number.isFinite(Number(value.x))
-    && Number.isFinite(Number(value.y))
-    && Number.isFinite(Number(value.width))
-    && Number.isFinite(Number(value.height))
+    Number.isFinite(vx)
+    && Number.isFinite(vy)
+    && Number.isFinite(vw)
+    && Number.isFinite(vh)
   ) {
-    x = Number(value.x);
-    y = Number(value.y);
-    width = Number(value.width);
-    height = Number(value.height);
+    x = vx;
+    y = vy;
+    width = vw;
+    height = vh;
   } else if (
-    Number.isFinite(Number(value.left))
-    && Number.isFinite(Number(value.top))
-    && Number.isFinite(Number(value.width))
-    && Number.isFinite(Number(value.height))
+    Number.isFinite(vl)
+    && Number.isFinite(vt)
+    && Number.isFinite(vw)
+    && Number.isFinite(vh)
   ) {
-    x = Number(value.left);
-    y = Number(value.top);
-    width = Number(value.width);
-    height = Number(value.height);
+    x = vl;
+    y = vt;
+    width = vw;
+    height = vh;
   } else if (
-    Number.isFinite(Number(value.left))
-    && Number.isFinite(Number(value.top))
-    && Number.isFinite(Number(value.right))
-    && Number.isFinite(Number(value.bottom))
+    Number.isFinite(vl)
+    && Number.isFinite(vt)
+    && Number.isFinite(vr)
+    && Number.isFinite(vb)
   ) {
-    x = Number(value.left);
-    y = Number(value.top);
-    width = Number(value.right) - Number(value.left);
-    height = Number(value.bottom) - Number(value.top);
+    x = vl;
+    y = vt;
+    width = vr - vl;
+    height = vb - vt;
   } else {
     return null;
   }
-  if (!Number.isFinite(x) || !Number.isFinite(y) || width < 0 || height < 0) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) || width < 0 || height < 0) return null;
   return { x, y, width, height };
 }
 
@@ -197,7 +214,7 @@ export function clampEntityFrameBoundsToSafeLeft(
 ) {
   const rect = normalizeEntityRect(bounds);
   if (!rect) return { bounds: null, shiftX: 0 };
-  const safeMin = Number(minLeft);
+  const safeMin = toFiniteNumber(minLeft);
   if (!Number.isFinite(safeMin) || rect.x >= safeMin) {
     return { bounds: { ...rect }, shiftX: 0 };
   }
@@ -225,8 +242,8 @@ export function rectCenter(rect) {
  */
 export function isPointInsideRect(point, rect, margin = 0) {
   if (!isPlainObject(point)) return false;
-  const px = Number(point.x);
-  const py = Number(point.y);
+  const px = toFiniteNumber(point.x);
+  const py = toFiniteNumber(point.y);
   const normalized = normalizeEntityRect(rect);
   if (!Number.isFinite(px) || !Number.isFinite(py) || !normalized) return false;
   const m = finiteNumber(margin, 0);
@@ -259,8 +276,8 @@ export function resolveEntityFrameDisplayRect(frame) {
  * (worldX, worldY) and that does NOT already contain excludeCardId.
  */
 export function findEntityFrameAtPoint(frames, worldX, worldY, excludeCardId = null) {
-  const px = Number(worldX);
-  const py = Number(worldY);
+  const px = toFiniteNumber(worldX);
+  const py = toFiniteNumber(worldY);
   if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
   const list = Array.isArray(frames) ? frames : [];
   const exclude = cleanString(excludeCardId);
@@ -767,8 +784,8 @@ export function createEntityFrameStore(options = {}) {
 
   const moveFrameWithCards = (frameId, dx, dy, { cardRects = null } = {}) => {
     const frame = frames.get(cleanString(frameId));
-    const deltaX = Number(dx);
-    const deltaY = Number(dy);
+    const deltaX = toFiniteNumber(dx);
+    const deltaY = toFiniteNumber(dy);
     if (!frame || !Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
       return { moved: false, frame: frame ? cloneFrame(frame) : null, dx: 0, dy: 0, movedCards: [] };
     }
@@ -926,7 +943,8 @@ export function createEntityFrameStore(options = {}) {
   const setGraphConceptLinks = (nextLinks, frameId = null) => {
     // A promotion replaces just its incident edges. A reload replaces all of them.
     const retained = frameId ? graphConceptLinks.filter(l => l.fromFrameId !== frameId && l.toFrameId !== frameId) : [];
-    graphConceptLinks = normalizeConceptLinks([...retained, ...nextLinks]).map(l => ({ ...l, id: graphLinkId(l) }));
+    const incoming = Array.isArray(nextLinks) ? nextLinks : [];
+    graphConceptLinks = normalizeConceptLinks([...retained, ...incoming]).map(l => ({ ...l, id: graphLinkId(l) }));
   };
 
   const setConceptLinks = (nextLinks = []) => {
@@ -2164,23 +2182,26 @@ export function createEntityFrameController(doc, options = {}) {
 
   const beginFrameDrag = (frameId, clientX, clientY) => {
     const frame = store.getFrame(frameId);
-    if (!frame || !Number.isFinite(Number(clientX)) || !Number.isFinite(Number(clientY))) {
+    const cx = toFiniteNumber(clientX);
+    const cy = toFiniteNumber(clientY);
+    if (!frame || !Number.isFinite(cx) || !Number.isFinite(cy)) {
       dragSession = null;
       return false;
     }
     dragSession = {
       frameId: frame.frameId,
-      lastClientX: Number(clientX),
-      lastClientY: Number(clientY),
+      lastClientX: cx,
+      lastClientY: cy,
     };
     return true;
   };
 
   const stepFrameDrag = (clientX, clientY, { zoom = 1, cardRects = null } = {}) => {
     if (!dragSession) return { moved: false, dx: 0, dy: 0, movedCards: [] };
-    const cx = Number(clientX);
-    const cy = Number(clientY);
-    const safeZoom = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
+    const cx = toFiniteNumber(clientX);
+    const cy = toFiniteNumber(clientY);
+    const parsedZoom = toFiniteNumber(zoom);
+    const safeZoom = Number.isFinite(parsedZoom) && parsedZoom > 0 ? parsedZoom : 1;
     if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
       return { moved: false, dx: 0, dy: 0, movedCards: [] };
     }
@@ -2397,9 +2418,10 @@ export function createEntityFrameController(doc, options = {}) {
         }
         if (entry.macroStackEl) {
           if (nextLod === 'macro' && !frame.collapsed) {
-            const members = typeof resolveMemberCards === 'function'
+            const rawMembers = typeof resolveMemberCards === 'function'
               ? resolveMemberCards(frame)
               : frame.cardIds.map(resolveDomCardInfo);
+            const members = Array.isArray(rawMembers) ? rawMembers.filter(Boolean) : [];
             const macroKey = `${pinOpen ? 1 : 0}|${frame.label || ''}|${members.map((m) => `${m.id}:${m.kind}:${m.title}:${m.active ? 1 : 0}`).join('|')}`;
             if (lastMacroRenderKeyByFrame.get(frame.frameId) !== macroKey || entry.macroStackEl.hidden) {
               lastMacroRenderKeyByFrame.set(frame.frameId, macroKey);

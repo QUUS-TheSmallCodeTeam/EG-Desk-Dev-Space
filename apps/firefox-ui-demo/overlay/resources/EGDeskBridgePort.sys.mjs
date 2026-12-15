@@ -16,7 +16,7 @@ export function readBridgePort(prefs) {
   } catch { return DEFAULT_BRIDGE_PORT; }
 }
 
-export const bridgeOrigin = (port = DEFAULT_BRIDGE_PORT) => `http://127.0.0.1:${port}`;
+export const bridgeOrigin = (port = DEFAULT_BRIDGE_PORT) => `http://127.0.0.1:${parseBridgePort(port) ?? DEFAULT_BRIDGE_PORT}`;
 
 // Only an explicit pref moves this window; unset (or invalid) is null so every built-in address, including the one a QA copy
 // rewrites, stays exactly as written.
@@ -30,5 +30,7 @@ export function explicitBridgePort(prefs) {
 // Same address on the explicit port; with no explicit port the address is returned untouched.
 export function rebaseBridgeUrl(url, port) {
   if (port === null || port === undefined) return url;
-  return String(url).replace(/^http:\/\/127\.0\.0\.1:\d+/, bridgeOrigin(port));
+  const validPort = parseBridgePort(port);
+  if (validPort === null) return url;
+  return String(url).replace(/^http:\/\/127\.0\.0\.1:\d+(?=[/?#]|$)/, bridgeOrigin(validPort));
 }

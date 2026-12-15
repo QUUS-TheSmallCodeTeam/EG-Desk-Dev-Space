@@ -16,6 +16,7 @@ export const HOST_ACTIVITY_ROW_LIMIT = 200;
 export const HOST_ACTIONS = Object.freeze(['pause', 'stop', 'stopApp', 'handBack']);
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const own = (map, key) => (Object.hasOwn(map, key) ? map[key] : undefined);
 const text = (value, max = 128) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const int = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const BUNDLE_ID = /^[A-Za-z0-9.-]{1,255}$/;
@@ -200,19 +201,19 @@ function rowView(row, formatTime) {
       return view(row.active ? `Codex 컴퓨터 조작 시작 · ${row.calls}번째` : `Codex 컴퓨터 조작 끝 · 모두 ${row.calls}번`, null, 'codex');
     case 'control': {
       const epoch = row.epoch !== null ? HOST_ACTIVITY_COPY.epochLabel(row.epoch) : null;
-      if (row.event === 'state') return view(HOST_ACTIVITY_COPY.leaseRowPrefix(LEASE_LABELS[row.state] ?? '알 수 없음'), null, row.state === 'ai' ? 'agent' : 'default', epoch);
+      if (row.event === 'state') return view(HOST_ACTIVITY_COPY.leaseRowPrefix(own(LEASE_LABELS, row.state) ?? '알 수 없음'), null, row.state === 'ai' ? 'agent' : 'default', epoch);
       if (row.event === 'yielded') return view(row.reason === 'user-request' ? '일시중지 · 사람에게 넘김' : '사람이 손대서 Agent가 양보함', null, 'person', epoch);
       if (row.event === 'stopped') {
         const what = row.scope === 'app' ? `${row.app ?? '앱'} 중지` : '모든 Agent 입력 중지';
         const detail = [`보내지 않은 동작 ${row.notDispatched}개`, row.inFlight ? `진행 중이던 동작 ${row.inFlight}개 정리` : null].filter(Boolean).join(' · ') || null;
         return view(what, detail, 'danger', epoch);
       }
-      const reason = row.reason ? HOST_GATE_REASON_LABELS[row.reason] ?? null : null;
+      const reason = row.reason ? own(HOST_GATE_REASON_LABELS, row.reason) ?? null : null;
       return view(row.state === 'open' ? HOST_ACTIVITY_COPY.gateOpen : HOST_ACTIVITY_COPY.gateClosed, reason, row.state === 'open' ? 'agent' : 'danger', epoch);
     }
     case 'command': {
       const detail = [row.app, row.steps !== null ? `입력 ${row.steps}번` : null, row.code].filter(Boolean).join(' · ');
-      return view(COMMAND_PHASES[row.phase], detail || null, ['preempted', 'unknown'].includes(row.phase) ? 'danger' : 'agent');
+      return view(own(COMMAND_PHASES, row.phase) ?? COMMAND_PHASES.unknown, detail || null, ['preempted', 'unknown'].includes(row.phase) ? 'danger' : 'agent');
     }
     default: return view('알 수 없는 기록');
   }
@@ -228,24 +229,24 @@ export function hostActivityView(state, { connected = true, formatTime = at => n
       controller: null, target: null, lease: null, gate: null, agent: null, rows: [], actions: [], notes: [HOST_ACTIVITY_NOTES.privacy] };
   }
   const { lease, gate, agent } = state;
-  const controller = HOST_CONTROLLER_LABELS[state.controller] ?? HOST_CONTROLLER_LABELS.none;
+  const controller = own(HOST_CONTROLLER_LABELS, state.controller) ?? HOST_CONTROLLER_LABELS.none;
   const leaseView = lease ? {
-    label: lease.state ? LEASE_LABELS[lease.state] : HOST_ACTIVITY_COPY.leaseUnknown,
+    label: lease.state ? (own(LEASE_LABELS, lease.state) ?? HOST_ACTIVITY_COPY.leaseUnknown) : HOST_ACTIVITY_COPY.leaseUnknown,
     epoch: lease.epoch,
     epochLabel: lease.epoch !== null ? HOST_ACTIVITY_COPY.epochLabel(lease.epoch) : HOST_ACTIVITY_COPY.epochUnknown,
-    reasons: lease.reasons.map(reason => LEASE_REASON_LABELS[reason]),
+    reasons: lease.reasons.map(reason => own(LEASE_REASON_LABELS, reason)).filter(Boolean),
     yielded: lease.yielded,
     stoppedApps: lease.stoppedApps,
   } : null;
   const gateView = gate ? {
     open: gate.state === 'open',
     label: gate.state === 'open' ? HOST_ACTIVITY_COPY.gateOpen : HOST_ACTIVITY_COPY.gateClosed,
-    reason: gate.state === 'open' ? null : gate.reason ? HOST_GATE_REASON_LABELS[gate.reason] : null,
+    reason: gate.state === 'open' ? null : gate.reason ? (own(HOST_GATE_REASON_LABELS, gate.reason) ?? null) : null,
     epoch: gate.epoch,
   } : null;
   const agentView = agent ? {
-    label: AGENT_LABELS[agent.state],
-    detail: agent.code ? AGENT_CODE_LABELS[agent.code] ?? null : null,
+    label: own(AGENT_LABELS, agent.state) ?? AGENT_LABELS.unknown,
+    detail: agent.code ? own(AGENT_CODE_LABELS, agent.code) ?? null : null,
     alive: agent.alive,
   } : null;
   const target = state.target ? {

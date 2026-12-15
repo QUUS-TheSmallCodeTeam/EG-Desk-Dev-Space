@@ -79,8 +79,15 @@ const nameOf = c => (c.kind === 'item' ? `goes_to_${c.alias}` : c.kind === 'web'
 /** rankRoute(candidates, answers, bars) -> { key, kind } | null. Code combines the predicates (R2); undecided keeps today's highlight. */
 export function rankRoute(candidates, answers = {}, bars = HUD_ROUTING_BARS) {
   if (!candidates?.wire?.length) return null;
-  const p = c => (typeof answers?.[nameOf(c)] === 'number' ? answers[nameOf(c)] : null);
-  const yes = c => p(c) !== null && p(c) >= bars.yes, no = c => p(c) !== null && p(c) <= bars.no;
+  const yesBar = Number.isFinite(bars?.yes) ? bars.yes : HUD_ROUTING_BARS.yes;
+  const noBar = Number.isFinite(bars?.no) ? bars.no : HUD_ROUTING_BARS.no;
+  const p = c => {
+    const key = nameOf(c);
+    if (!answers || typeof answers !== 'object' || !Object.hasOwn(answers, key)) return null;
+    const val = answers[key];
+    return typeof val === 'number' && Number.isFinite(val) ? val : null;
+  };
+  const yes = c => p(c) !== null && p(c) >= yesBar, no = c => p(c) !== null && p(c) <= noBar;
   const items = candidates.wire.filter(c => c.kind === 'item');
   const itemYes = items.filter(yes);
   if (itemYes.length === 1 && items.every(c => c === itemYes[0] || no(c))) return { key: candidates.keyOf.get(itemYes[0].alias), kind: 'item' };
