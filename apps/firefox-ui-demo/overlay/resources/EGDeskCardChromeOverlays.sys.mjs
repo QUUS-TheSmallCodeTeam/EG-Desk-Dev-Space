@@ -45,6 +45,10 @@ export const CARD_CHROME_QUICKBAR_HIDE_ZOOM_THRESHOLD = 1;
 // 임시 이름 (Lane PERFXLATE, 기본 꺼짐): 오버레이(선택 링·빠른 작업 막대) translate3d 이동 및 레일 기하 캐시 재사용.
 export const CARD_CHROME_TRANSLATE_FLAG = 'EGDESK_CARD_CHROME_TRANSLATE';
 export const CARD_CHROME_TRANSLATE_CAPABILITY = 'cardChromeTranslate';
+// 임시 이름 (Lane PERFOCC, 기본 꺼짐): 순수 팬 중 overlayOccluders 재조립과 오버레이 가림 재계산을 건너뛰고 이전 결과를 재사용한다.
+export const CARD_CHROME_OCCLUSION_CACHE_FLAG = 'EGDESK_CARD_CHROME_OCCLUSION_CACHE';
+export const CARD_CHROME_OCCLUSION_CACHE_CAPABILITY = 'cardChromeOcclusionCache';
+const OVERLAY_OCCLUSION_PURE_PAN_EPS = 1e-3;
 
 // 임시 이름 (Lane QBARN2, P7 재감사 N-2 선택지): 기본 꺼짐 플래그/능력 — 크롬 바가 full·compact 로 보이는 카드(0.4x 포함)에서 빠른 작업 막대를 숨기고, outline/marker/narrow/tight·크롬 없는 카드에서만 표시.
 export const CARD_CHROME_QUICKBAR_HIDE_WHEN_CHROME_BAR_FLAG = 'EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR';
@@ -192,6 +196,74 @@ export function isQuickbarHideAtZoomOneCapEnabled(bridgeState) {
 // 임시 이름 (Lane PERFXLATE): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
 export function isCardChromeTranslateCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_TRANSLATE_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFOCC): 오버레이 가림 캐시 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromeOcclusionCacheCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_OCCLUSION_CACHE_CAPABILITY] === true;
+}
+
+function overlayOcclusionRound(value) {
+  return Math.round(value * 10) / 10;
+}
+
+// 임시 이름 (Lane PERFOCC): EGDeskCardChromeLayer.buildChromeOcclusionClipPath 와 동일한 evenodd clip-path 직렬화(미주입 시 대체용).
+function buildFallbackOverlayClipPath(region, holes) {
+  if (!region || !Array.isArray(holes) || holes.length === 0) return '';
+  const rl = overlayOcclusionRound(region.left);
+  const rt = overlayOcclusionRound(region.top);
+  const rr = overlayOcclusionRound(region.right);
+  const rb = overlayOcclusionRound(region.bottom);
+  const origin = `${rl}px ${rt}px`;
+  const pts = new Array(5 + holes.length * 6);
+  pts[0] = origin;
+  pts[1] = `${rr}px ${rt}px`;
+  pts[2] = `${rr}px ${rb}px`;
+  pts[3] = `${rl}px ${rb}px`;
+  pts[4] = origin;
+  let idx = 5;
+  for (let i = 0; i < holes.length; i += 1) {
+    const h = holes[i];
+    const hl = overlayOcclusionRound(h.left);
+    const ht = overlayOcclusionRound(h.top);
+    const hr = overlayOcclusionRound(h.right);
+    const hb = overlayOcclusionRound(h.bottom);
+    const hOrigin = `${hl}px ${ht}px`;
+    pts[idx++] = hOrigin;
+    pts[idx++] = `${hr}px ${ht}px`;
+    pts[idx++] = `${hr}px ${hb}px`;
+    pts[idx++] = `${hl}px ${hb}px`;
+    pts[idx++] = hOrigin;
+    pts[idx++] = origin;
+  }
+  return `polygon(evenodd, ${pts.join(', ')})`;
+}
+
+// 임시 이름 (Lane PERFOCC): 뷰포트 기준(origin {0,0}) 스크롤 레일 자리의 가림 결과를 순수 팬 이동량만큼 평행 이동한다.
+function translateViewportOriginOcclusion(occ0, dx, dy, buildClipPath) {
+  if (!occ0 || !occ0.occluded || !occ0.region || !Array.isArray(occ0.holes) || occ0.holes.length === 0) {
+    return occ0 || { region: null, holes: [], clipPath: '', occluded: false };
+  }
+  if (dx === 0 && dy === 0) return occ0;
+  const r0 = occ0.region;
+  const region = {
+    left: r0.left + dx,
+    top: r0.top + dy,
+    right: r0.right + dx,
+    bottom: r0.bottom + dy,
+  };
+  const holes = new Array(occ0.holes.length);
+  for (let i = 0; i < occ0.holes.length; i += 1) {
+    const h = occ0.holes[i];
+    holes[i] = {
+      left: h.left + dx,
+      top: h.top + dy,
+      right: h.right + dx,
+      bottom: h.bottom + dy,
+    };
+  }
+  const formatter = typeof buildClipPath === 'function' ? buildClipPath : buildFallbackOverlayClipPath;
+  return { region, holes, clipPath: formatter(region, holes), occluded: true };
 }
 
 // 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
@@ -551,6 +623,7 @@ export function createCardChromeOverlaysController({
   initialHideQuickbarAtZoomOne = false, // 임시 이름 (Lane QBAR, Option B): default off
   initialHideQuickbarWhenChromeBar = false, // 임시 이름 (Lane QBARN2, Option N-2): default off
   initialTranslatePosition = false, // 임시 이름 (Lane PERFXLATE): default off
+  initialOcclusionCache = false, // 임시 이름 (Lane PERFOCC): default off
   // 임시 이름 (Lane LOOKOFFCHROME): 룩 켜짐 판정. 룩 꺼짐 + 크롬 유지 플래그 켬일 때 선택 링은 유지하고 빠른 작업 막대는 숨긴다. null 이면 룩 게이트 없음(단독 시험용).
   isLookOn = null,
 } = {}) {
@@ -646,6 +719,23 @@ export function createCardChromeOverlaysController({
   let hideQuickbarAtZoomOne = initialHideQuickbarAtZoomOne === true; // 임시 이름 (Lane QBAR)
   let hideQuickbarWhenChromeBar = initialHideQuickbarWhenChromeBar === true; // 임시 이름 (Lane QBARN2)
   let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): default off
+  let occlusionCacheEnabled = initialOcclusionCache === true; // 임시 이름 (Lane PERFOCC): default off
+  let prevOverlayOccCache = null; // 임시 이름 (Lane PERFOCC): 순수 팬 중 overlayOccluders 및 가림 결과 재사용 캐시
+  const overlayOccStats = { // 임시 이름 (Lane PERFOCC): 시험·측정용 읽기 전용 카운터
+    overlayOccludersBuildCount: 0,
+    overlayOccludersItemTotal: 0,
+    overlayComputeCalls: 0,
+    overlayReuseHits: 0,
+    overlayComputeMs: 0,
+  };
+  const resetOcclusionCacheStats = () => {
+    overlayOccStats.overlayOccludersBuildCount = 0;
+    overlayOccStats.overlayOccludersItemTotal = 0;
+    overlayOccStats.overlayComputeCalls = 0;
+    overlayOccStats.overlayReuseHits = 0;
+    overlayOccStats.overlayComputeMs = 0;
+  };
+  const clearOverlayOccCache = () => { prevOverlayOccCache = null; }; // 임시 이름 (Lane PERFOCC)
   let lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE): Phase 1 계산 레일 기하 재사용 캐시
   let destroyed = false;
   let rafId = 0;
@@ -775,7 +865,15 @@ export function createCardChromeOverlaysController({
       }
       let observer = null;
       try {
-        observer = new MutationObserverCtor(() => scheduleSync());
+        observer = new MutationObserverCtor(() => {
+          clearOverlayOccCache();
+          if (occlusionCacheEnabled && frameCoordinator?.isEnabled?.() && typeof frameCoordinator.scheduleDirtyCardSync === 'function') {
+            cancelLocalRaf();
+            frameCoordinator.scheduleDirtyCardSync();
+          } else {
+            scheduleSync();
+          }
+        });
         observer.observe(card, {
           attributes: true,
           attributeFilter: ['style', 'class', 'hidden', 'data-egd-semantic-level'],
@@ -1018,48 +1116,276 @@ export function createCardChromeOverlaysController({
       }
       if (baseOccluders && stackByCard) {
         // 앞 카드 본문뿐 아니라 앞 카드의 화면 고정 크롬 바(위 32px)도 뒤 카드 오버레이를 가린다(순수 산술, 추가 레이아웃 읽기 0).
-        const overlayOccluders = [];
-        for (const rec of baseOccluders) {
-          overlayOccluders.push(rec);
-          const c = rec.card;
-          if (c && hasBarForCard(c)
-            && !c.classList?.contains?.('egd-card-collapsed')
-            && !c.classList?.contains?.('egd-side-dock-card')
-            && c.dataset?.sideDockPinned !== 'true') {
+        const clipPathBuilder = typeof shared?.buildChromeOcclusionClipPath === 'function'
+          ? shared.buildChromeOcclusionClipPath
+          : buildFallbackOverlayClipPath;
+        const fullscreenState = state?.cardFullscreen || null;
+        const currentFullscreenKey = occlusionCacheEnabled
+          ? `${fullscreenCardId || ''}|${fullscreenState?.mode || ''}|${fullscreenState?.split ? '1' : '0'}|${fullscreenState?.secondaryCardId || ''}`
+          : '';
+        const currentBoardKey = occlusionCacheEnabled
+          ? `${state?.boards?.activeProjectionId || ''}|${state?.boardSelectionRevision || 0}|${state?.activeBoardId || state?.boardId || ''}`
+          : '';
+        const currentLookOn = occlusionCacheEnabled ? quickbarLookAllowed() : true;
+        const hasCoordinatedEpoch = Boolean(shared && typeof shared.occCacheEpoch === 'number');
+
+        let canReuseOverlayOcc = false;
+        let totalDx = 0;
+        let totalDy = 0;
+        if (occlusionCacheEnabled && prevOverlayOccCache
+          && prevOverlayOccCache.zoom === camera.zoom
+          && prevOverlayOccCache.vpLeft === vpRect.left
+          && prevOverlayOccCache.vpTop === vpRect.top
+          && prevOverlayOccCache.vpW === vpW
+          && prevOverlayOccCache.vpH === vpH
+          && prevOverlayOccCache.fullscreenKey === currentFullscreenKey
+          && prevOverlayOccCache.boardKey === currentBoardKey
+          && prevOverlayOccCache.lookOn === currentLookOn
+          && prevOverlayOccCache.occOutset === occOutset
+          && prevOverlayOccCache.baseCount === baseOccluders.length) {
+          let geomOk = false;
+          if (hasCoordinatedEpoch) {
+            if (shared.occPurePan === true && prevOverlayOccCache.epoch === shared.occCacheEpoch) {
+              totalDx = parseNum(shared.occEpochPanDx, 0);
+              totalDy = parseNum(shared.occEpochPanDy, 0);
+              geomOk = true;
+            }
+          } else if (prevOverlayOccCache.epoch === null) {
+            geomOk = true;
+            let panFound = false;
+            const prevCards = prevOverlayOccCache.baseCards;
+            const prevZs = prevOverlayOccCache.baseZs;
+            const prevOrders = prevOverlayOccCache.baseOrders;
+            const prevRects = prevOverlayOccCache.baseRects0;
+            for (let i = 0; i < baseOccluders.length; i += 1) {
+              const rec = baseOccluders[i];
+              const r = rec?.screenRect;
+              if (!rec || !r || prevCards[i] !== rec.card || prevZs[i] !== rec.z || prevOrders[i] !== rec.order) {
+                geomOk = false;
+                break;
+              }
+              const k = i * 4;
+              if (Math.abs(r.width - prevRects[k + 2]) > OVERLAY_OCCLUSION_PURE_PAN_EPS
+                || Math.abs(r.height - prevRects[k + 3]) > OVERLAY_OCCLUSION_PURE_PAN_EPS) {
+                geomOk = false;
+                break;
+              }
+              const dx = r.left - prevRects[k];
+              const dy = r.top - prevRects[k + 1];
+              if (!panFound) {
+                totalDx = dx;
+                totalDy = dy;
+                panFound = true;
+              } else if (Math.abs(dx - totalDx) > OVERLAY_OCCLUSION_PURE_PAN_EPS
+                || Math.abs(dy - totalDy) > OVERLAY_OCCLUSION_PURE_PAN_EPS) {
+                geomOk = false;
+                break;
+              }
+            }
+          }
+          if (geomOk) {
+            let barOk = true;
+            const pBarHas = prevOverlayOccCache.barHas;
+            const pBarH = prevOverlayOccCache.barH;
+            const pBarW = prevOverlayOccCache.barW;
+            const pBarTopRel = prevOverlayOccCache.barTopRel;
+            for (let i = 0; i < baseOccluders.length; i += 1) {
+              const rec = baseOccluders[i];
+              const c = rec.card;
+              const r = rec.screenRect;
+              const hasBar = Boolean(
+                c && hasBarForCard(c)
+                && !c.classList?.contains?.('egd-card-collapsed')
+                && !c.classList?.contains?.('egd-side-dock-card')
+                && c.dataset?.sideDockPinned !== 'true',
+              );
+              const barH = hasBar ? barHeightForCard(c) : 0;
+              const activeBar = hasBar && barH > 0 ? 1 : 0;
+              if (pBarHas[i] !== activeBar) { barOk = false; break; }
+              if (activeBar) {
+                const barW = Math.max(r.width, barMinWidthForCard(c, barH));
+                const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
+                  ? sharedChromeBarClampedBounds.get(c.id) || null
+                  : null;
+                const barTopRel = clampedBounds ? (clampedBounds.top - r.top) : -barH;
+                if (pBarH[i] !== barH
+                  || Math.abs(pBarW[i] - barW) > OVERLAY_OCCLUSION_PURE_PAN_EPS
+                  || Math.abs(pBarTopRel[i] - barTopRel) > OVERLAY_OCCLUSION_PURE_PAN_EPS) {
+                  barOk = false;
+                  break;
+                }
+              }
+            }
+            if (barOk) canReuseOverlayOcc = true;
+          }
+        }
+
+        if (occlusionCacheEnabled && !canReuseOverlayOcc) {
+          const baseCount = baseOccluders.length;
+          const barHas = new Uint8Array(baseCount);
+          const barH = new Float64Array(baseCount);
+          const barW = new Float64Array(baseCount);
+          const barTopRel = new Float64Array(baseCount);
+          const baseCards = hasCoordinatedEpoch ? null : new Array(baseCount);
+          const baseZs = hasCoordinatedEpoch ? null : new Array(baseCount);
+          const baseOrders = hasCoordinatedEpoch ? null : new Array(baseCount);
+          const baseRects0 = hasCoordinatedEpoch ? null : new Float64Array(baseCount * 4);
+          for (let i = 0; i < baseCount; i += 1) {
+            const rec = baseOccluders[i];
+            const c = rec.card;
             const r = rec.screenRect;
-            const barH = barHeightForCard(c);
-            const barW = Math.max(r.width, barMinWidthForCard(c, barH));
-            if (barH > 0) {
+            if (!hasCoordinatedEpoch) {
+              baseCards[i] = c;
+              baseZs[i] = rec.z;
+              baseOrders[i] = rec.order;
+              baseRects0[i * 4] = r.left;
+              baseRects0[i * 4 + 1] = r.top;
+              baseRects0[i * 4 + 2] = r.width;
+              baseRects0[i * 4 + 3] = r.height;
+            }
+            const hasBar = Boolean(
+              c && hasBarForCard(c)
+              && !c.classList?.contains?.('egd-card-collapsed')
+              && !c.classList?.contains?.('egd-side-dock-card')
+              && c.dataset?.sideDockPinned !== 'true',
+            );
+            const bh = hasBar ? barHeightForCard(c) : 0;
+            if (hasBar && bh > 0) {
+              barHas[i] = 1;
+              barH[i] = bh;
+              barW[i] = Math.max(r.width, barMinWidthForCard(c, bh));
               const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
                 ? sharedChromeBarClampedBounds.get(c.id) || null
                 : null;
-              const barTop = clampedBounds ? clampedBounds.top : (r.top - barH);
-              const barBottom = clampedBounds ? clampedBounds.bottom : r.top;
-              overlayOccluders.push({
-                card: c,
-                z: rec.z,
-                order: rec.order,
-                screenRect: {
-                  left: r.left,
-                  top: barTop,
-                  width: barW,
-                  height: barH,
-                  right: r.left + barW,
-                  bottom: barBottom,
-                },
-              });
+              barTopRel[i] = clampedBounds ? (clampedBounds.top - r.top) : -bh;
             }
           }
+          totalDx = hasCoordinatedEpoch ? parseNum(shared.occEpochPanDx, 0) : 0;
+          totalDy = hasCoordinatedEpoch ? parseNum(shared.occEpochPanDy, 0) : 0;
+          prevOverlayOccCache = {
+            epoch: hasCoordinatedEpoch ? shared.occCacheEpoch : null,
+            zoom: camera.zoom,
+            vpLeft: vpRect.left,
+            vpTop: vpRect.top,
+            vpW,
+            vpH,
+            fullscreenKey: currentFullscreenKey,
+            boardKey: currentBoardKey,
+            lookOn: currentLookOn,
+            occOutset,
+            baseCount,
+            barHas,
+            barH,
+            barW,
+            barTopRel,
+            baseCards,
+            baseZs,
+            baseOrders,
+            baseRects0,
+            ringOccByCard: new Map(),
+            railEntry: null,
+            qbEntry: null,
+          };
+        }
+
+        const readNow = typeof win?.performance?.now === 'function'
+          ? () => win.performance.now()
+          : (typeof globalThis.performance?.now === 'function' ? () => globalThis.performance.now() : null);
+        let overlayOccluders = null;
+        const ensureOverlayOccluders = () => {
+          if (overlayOccluders) return overlayOccluders;
+          const t0 = readNow ? readNow() : 0;
+          overlayOccluders = [];
+          for (const rec of baseOccluders) {
+            overlayOccluders.push(rec);
+            const c = rec.card;
+            if (c && hasBarForCard(c)
+              && !c.classList?.contains?.('egd-card-collapsed')
+              && !c.classList?.contains?.('egd-side-dock-card')
+              && c.dataset?.sideDockPinned !== 'true') {
+              const r = rec.screenRect;
+              const barH = barHeightForCard(c);
+              const barW = Math.max(r.width, barMinWidthForCard(c, barH));
+              if (barH > 0) {
+                const clampedBounds = c?.id && typeof sharedChromeBarClampedBounds?.get === 'function'
+                  ? sharedChromeBarClampedBounds.get(c.id) || null
+                  : null;
+                const barTop = clampedBounds ? clampedBounds.top : (r.top - barH);
+                const barBottom = clampedBounds ? clampedBounds.bottom : r.top;
+                overlayOccluders.push({
+                  card: c,
+                  z: rec.z,
+                  order: rec.order,
+                  screenRect: {
+                    left: r.left,
+                    top: barTop,
+                    width: barW,
+                    height: barH,
+                    right: r.left + barW,
+                    bottom: barBottom,
+                  },
+                });
+              }
+            }
+          }
+          overlayOccStats.overlayOccludersBuildCount += 1;
+          overlayOccStats.overlayOccludersItemTotal += overlayOccluders.length;
+          if (readNow) overlayOccStats.overlayComputeMs += (readNow() - t0);
+          return overlayOccluders;
+        };
+
+        const runOverlayOcclusion = (stack, rect, opts) => {
+          const occList = ensureOverlayOccluders();
+          const t0 = readNow ? readNow() : 0;
+          overlayOccStats.overlayComputeCalls += 1;
+          const res = computeOverlayElementOcclusion(stack, rect, occList, opts);
+          if (readNow) overlayOccStats.overlayComputeMs += (readNow() - t0);
+          return res;
+        };
+
+        if (!occlusionCacheEnabled) {
+          ensureOverlayOccluders();
         }
 
         for (const item of ringItems) {
           const ringStack = stackByCard.get(item.card);
-          item.occlusion = ringStack
-            ? computeOverlayElementOcclusion(ringStack, item.screenRect, overlayOccluders, {
+          if (!ringStack) {
+            item.occlusion = { clipPath: '', occluded: false };
+            continue;
+          }
+          const r = item.screenRect;
+          let reused = false;
+          if (occlusionCacheEnabled && canReuseOverlayOcc && prevOverlayOccCache) {
+            const cached = prevOverlayOccCache.ringOccByCard.get(item.card);
+            if (cached
+              && cached.z === ringStack.z
+              && cached.order === ringStack.order
+              && Math.abs(r.width - cached.w) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+              && Math.abs(r.height - cached.h) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+              && Math.abs((r.left - cached.l0) - totalDx) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+              && Math.abs((r.top - cached.t0) - totalDy) <= OVERLAY_OCCLUSION_PURE_PAN_EPS) {
+              item.occlusion = cached.occ;
+              overlayOccStats.overlayReuseHits += 1;
+              reused = true;
+            }
+          }
+          if (!reused) {
+            item.occlusion = runOverlayOcclusion(ringStack, r, {
               outset: 0,
               computeOcclusion: occCompute,
-            })
-            : { clipPath: '', occluded: false };
+            });
+            if (occlusionCacheEnabled && prevOverlayOccCache) {
+              prevOverlayOccCache.ringOccByCard.set(item.card, {
+                occ: item.occlusion,
+                z: ringStack.z,
+                order: ringStack.order,
+                l0: r.left - totalDx,
+                t0: r.top - totalDy,
+                w: r.width,
+                h: r.height,
+              });
+            }
+          }
         }
 
         const railCardFullscreen = Boolean(
@@ -1076,11 +1402,52 @@ export function createCardChromeOverlaysController({
             right: railGeometry.left + railW,
             bottom: railGeometry.top + railGeometry.height,
           };
-          railOcclusion = computeOverlayElementOcclusion(railStack, railRect, overlayOccluders, {
-            outset: occOutset,
-            origin: { left: 0, top: 0 },
-            computeOcclusion: occCompute,
-          });
+          let reused = false;
+          if (occlusionCacheEnabled && canReuseOverlayOcc && prevOverlayOccCache?.railEntry) {
+            const cached = prevOverlayOccCache.railEntry;
+            // computeScrollRailScreenGeometry 는 left/top 을 정수 px(Math.ceil/Math.round)로 맞추므로
+            // 소수점 팬 중에는 카드 이동량과 최대 1px 이내 반올림 차이만 난다(뷰포트 클램핑 시 높이·위치가 달라져 무효화됨).
+            if (cached.card === railCard
+              && cached.z === railStack.z
+              && cached.order === railStack.order
+              && cached.outset === occOutset
+              && Math.abs(railRect.width - cached.w) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+              && Math.abs(railRect.height - cached.h) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+              && Math.abs((railRect.left - cached.l0) - totalDx) <= 1.05
+              && Math.abs((railRect.top - cached.t0) - totalDy) <= 1.05) {
+              const regShiftX = railRect.left - cached.lAtCompute;
+              const regShiftY = railRect.top - cached.tAtCompute;
+              railOcclusion = cached.occ.occluded
+                ? translateViewportOriginOcclusion(cached.occ, regShiftX, regShiftY, clipPathBuilder)
+                : cached.occ;
+              overlayOccStats.overlayReuseHits += 1;
+              reused = true;
+            }
+          }
+          if (!reused) {
+            railOcclusion = runOverlayOcclusion(railStack, railRect, {
+              outset: occOutset,
+              origin: { left: 0, top: 0 },
+              computeOcclusion: occCompute,
+            });
+            if (occlusionCacheEnabled && prevOverlayOccCache) {
+              prevOverlayOccCache.railEntry = {
+                card: railCard,
+                z: railStack.z,
+                order: railStack.order,
+                outset: occOutset,
+                l0: railRect.left - totalDx,
+                t0: railRect.top - totalDy,
+                lAtCompute: railRect.left,
+                tAtCompute: railRect.top,
+                w: railRect.width,
+                h: railRect.height,
+                panDx0: totalDx,
+                panDy0: totalDy,
+                occ: railOcclusion,
+              };
+            }
+          }
         }
 
         if (quickbarPlacement && activeQuickbarTarget) {
@@ -1094,12 +1461,49 @@ export function createCardChromeOverlaysController({
             right: quickbarPlacement.left + qbOccW,
             bottom: quickbarPlacement.top + measuredBarH,
           };
-          quickbarOcclusion = qbStack
-            ? computeOverlayElementOcclusion(qbStack, qbRect, overlayOccluders, {
-              outset: occOutset,
-              computeOcclusion: occCompute,
-            })
-            : { clipPath: '', occluded: false };
+          if (!qbStack) {
+            quickbarOcclusion = { clipPath: '', occluded: false };
+          } else {
+            let reused = false;
+            if (occlusionCacheEnabled && canReuseOverlayOcc && prevOverlayOccCache?.qbEntry) {
+              const cached = prevOverlayOccCache.qbEntry;
+              // computeQuickbarPlacement 는 left/top 을 정수 px(Math.round)로 맞추므로 자유 이동 중에는 1px 이내 반올림 차이만 난다.
+              // 뷰포트 끝·독에 부딪혀 고정(클램핑)되거나 placement('above'/'below'/'pinned-top')가 바뀌면 즉시 무효화해 재계산한다.
+              if (cached.card === activeQuickbarTarget.card
+                && cached.z === qbStack.z
+                && cached.order === qbStack.order
+                && cached.outset === occOutset
+                && cached.placement === quickbarPlacement.placement
+                && Math.abs(qbRect.width - cached.w) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+                && Math.abs(qbRect.height - cached.h) <= OVERLAY_OCCLUSION_PURE_PAN_EPS
+                && Math.abs((qbRect.left - cached.l0) - totalDx) <= 1.05
+                && Math.abs((qbRect.top - cached.t0) - totalDy) <= 1.05) {
+                quickbarOcclusion = cached.occ;
+                overlayOccStats.overlayReuseHits += 1;
+                reused = true;
+              }
+            }
+            if (!reused) {
+              quickbarOcclusion = runOverlayOcclusion(qbStack, qbRect, {
+                outset: occOutset,
+                computeOcclusion: occCompute,
+              });
+              if (occlusionCacheEnabled && prevOverlayOccCache) {
+                prevOverlayOccCache.qbEntry = {
+                  card: activeQuickbarTarget.card,
+                  z: qbStack.z,
+                  order: qbStack.order,
+                  outset: occOutset,
+                  placement: quickbarPlacement.placement,
+                  l0: qbRect.left - totalDx,
+                  t0: qbRect.top - totalDy,
+                  w: qbRect.width,
+                  h: qbRect.height,
+                  occ: quickbarOcclusion,
+                };
+              }
+            }
+          }
         }
       }
     }
@@ -1404,6 +1808,7 @@ export function createCardChromeOverlaysController({
   const onResize = () => {
     dockRectCache = null;
     lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
+    clearOverlayOccCache(); // 임시 이름 (Lane PERFOCC)
     clearQuickbarSizeCaches();
     scheduleSync();
   };
@@ -1418,6 +1823,7 @@ export function createCardChromeOverlaysController({
       disconnectLayerObserver();
       dockRectCache = null;
       lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
+      clearOverlayOccCache(); // 임시 이름 (Lane PERFOCC)
       clearQuickbarSizeCaches();
       clearRings();
       clearCardObservers();
@@ -1431,6 +1837,7 @@ export function createCardChromeOverlaysController({
       host.hidden = false;
       ringsHost.hidden = false;
       railSlot.hidden = false;
+      clearOverlayOccCache(); // 임시 이름 (Lane PERFOCC)
       connectLayerObserver();
       try { onRailHostChange?.(railSlot); } catch {}
       scheduleSync();
@@ -1444,6 +1851,7 @@ export function createCardChromeOverlaysController({
     enabled = false;
     frameCoordinator = null;
     lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
+    clearOverlayOccCache(); // 임시 이름 (Lane PERFOCC)
     cancelLocalRaf();
     disconnectLayerObserver();
     clearRings();
@@ -1481,6 +1889,16 @@ export function createCardChromeOverlaysController({
     return translatePositionEnabled;
   };
 
+  // 임시 이름 (Lane PERFOCC): 오버레이 순수 팬 가림 캐시 동적 전환(기본 꺼짐).
+  const setOcclusionCacheEnabled = (next) => {
+    const target = next === true;
+    if (target === occlusionCacheEnabled) return occlusionCacheEnabled;
+    occlusionCacheEnabled = target;
+    clearOverlayOccCache();
+    if (enabled && !destroyed) scheduleSync();
+    return occlusionCacheEnabled;
+  };
+
   setEnabled(initialEnabled);
   // 임시 이름 (Lane P1F-d, R2-H2 / Lane LOFIX): starting off (capability or look off) changes nothing in setEnabled, so hide every overlay container here.
   if (!enabled) {
@@ -1503,8 +1921,13 @@ export function createCardChromeOverlaysController({
     setHideQuickbarWhenChromeBar, // 임시 이름 (Lane QBARN2)
     isTranslatePositionEnabled: () => translatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
     setTranslatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
+    isOcclusionCacheEnabled: () => occlusionCacheEnabled, // 임시 이름 (Lane PERFOCC)
+    setOcclusionCacheEnabled, // 임시 이름 (Lane PERFOCC)
+    getOcclusionCacheStats: () => ({ ...overlayOccStats }), // 임시 이름 (Lane PERFOCC)
+    resetOcclusionCacheStats, // 임시 이름 (Lane PERFOCC)
     setFrameCoordinator: (coordinator) => { // 임시 이름: Lane PERF single-rAF coordinator
       frameCoordinator = coordinator || null;
+      clearOverlayOccCache(); // 임시 이름 (Lane PERFOCC)
       if (frameCoordinator) cancelLocalRaf();
       if (enabled && !destroyed) connectLayerObserver();
     },

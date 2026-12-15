@@ -43966,6 +43966,7 @@
   let cardChromeTopClampCapEnabled = false; // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
   let cardChromeActiveBarHeadCapEnabled = false; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
   let cardChromeTranslateCapEnabled = false; // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+  let cardChromeOcclusionCacheCapEnabled = false; // 임시 이름 (Lane PERFOCC): EGDESK_CARD_CHROME_OCCLUSION_CACHE (default off)
   let cardChromeLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
   let cardChromeSubbarCapEnabled = false; // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
   function cardChromeLayerOn() {
@@ -44072,6 +44073,9 @@
       cardChromeTranslateCapEnabled = typeof cardChromeLayerModule?.isCardChromeTranslateCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeTranslateCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeTranslate === true; // 임시 이름 (Lane PERFXLATE)
+      cardChromeOcclusionCacheCapEnabled = typeof cardChromeLayerModule?.isCardChromeOcclusionCacheCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeOcclusionCacheCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromeOcclusionCache === true; // 임시 이름 (Lane PERFOCC)
       cardChromeLookOffCapEnabled = typeof cardChromeLayerModule?.isCardChromeLookOffCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeLookOffCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME)
@@ -44098,6 +44102,8 @@
       try { state.cardChromeLayer?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
       try { state.cardChromeOverlays?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
       try { state.cardScrollRail?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
+      try { state.cardChromeLayer?.setOcclusionCacheEnabled?.(cardChromeOcclusionCacheCapEnabled); } catch {} // 임시 이름 (Lane PERFOCC)
+      try { state.cardChromeOverlays?.setOcclusionCacheEnabled?.(cardChromeOcclusionCacheCapEnabled); } catch {} // 임시 이름 (Lane PERFOCC)
       try { state.cardChromeLayer?.setCardChromeSubbar?.(cardChromeSubbarCapEnabled); } catch {} // 임시 이름 (Lane P7CHROME-A)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
@@ -57025,6 +57031,7 @@
           initialTopClamp: typeof cardChromeTopClampCapEnabled !== 'undefined' ? cardChromeTopClampCapEnabled : false, // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
           initialActiveBarHead: typeof cardChromeActiveBarHeadCapEnabled !== 'undefined' ? cardChromeActiveBarHeadCapEnabled : false, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
           initialTranslatePosition: typeof cardChromeTranslateCapEnabled !== 'undefined' ? cardChromeTranslateCapEnabled : false, // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+          initialOcclusionCache: typeof cardChromeOcclusionCacheCapEnabled !== 'undefined' ? cardChromeOcclusionCacheCapEnabled : false, // 임시 이름 (Lane PERFOCC): EGDESK_CARD_CHROME_OCCLUSION_CACHE (default off)
           initialKeepInLookOff: typeof cardChromeLookOffCapEnabled !== 'undefined' ? cardChromeLookOffCapEnabled : false, // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
           initialCardChromeSubbar: typeof cardChromeSubbarCapEnabled !== 'undefined' ? cardChromeSubbarCapEnabled : false, // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on (or keepInLookOff is on); the module follows root class changes.
@@ -57070,6 +57077,7 @@
           initialHideQuickbarAtZoomOne: typeof quickbarHideAtZoomOneCapEnabled !== 'undefined' ? quickbarHideAtZoomOneCapEnabled : false, // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X
           initialHideQuickbarWhenChromeBar: typeof quickbarHideWhenChromeBarCapEnabled !== 'undefined' ? quickbarHideWhenChromeBarCapEnabled : false, // 임시 이름 (Lane QBARN2): EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR
           initialTranslatePosition: typeof cardChromeTranslateCapEnabled !== 'undefined' ? cardChromeTranslateCapEnabled : false, // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+          initialOcclusionCache: typeof cardChromeOcclusionCacheCapEnabled !== 'undefined' ? cardChromeOcclusionCacheCapEnabled : false, // 임시 이름 (Lane PERFOCC): EGDESK_CARD_CHROME_OCCLUSION_CACHE (default off)
           isLookOn: () => (typeof cardChromeLayerModule !== 'undefined' && typeof cardChromeLayerModule?.isCardChromeLookOn === 'function' ? cardChromeLayerModule.isCardChromeLookOn(document) === true : true), // 임시 이름 (Lane LOOKOFFCHROME)
           // 임시 이름 (Lane P1FE): 정적 import 없이 P1F-d 가림 계산 함수를 옵션으로 주입(없으면 잘라 내기 생략).
           occlusionHelpers: typeof cardChromeLayerModule !== 'undefined' && cardChromeLayerModule ? {

@@ -80,6 +80,11 @@ export const CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR = 'data-egd-active-bar-head';
 export const CARD_CHROME_TRANSLATE_FLAG = 'EGDESK_CARD_CHROME_TRANSLATE';
 export const CARD_CHROME_TRANSLATE_CAPABILITY = 'cardChromeTranslate';
 export const CARD_CHROME_TRANSLATE_ROOT_ATTR = 'data-egd-card-chrome-translate';
+// 임시 이름 (Lane PERFOCC, 기본 꺼짐): 순수 팬(줌·월드 기하·zIndex 불변) 중 가림 결과·clip-path·overlayOccluders 를 재사용하고,
+// 일부 카드에만 dirtyMetadataIds 가 쌓였을 때 나머지 카드의 빠른 카메라 투영(useFastCamera)을 유지한다.
+export const CARD_CHROME_OCCLUSION_CACHE_FLAG = 'EGDESK_CARD_CHROME_OCCLUSION_CACHE';
+export const CARD_CHROME_OCCLUSION_CACHE_CAPABILITY = 'cardChromeOcclusionCache';
+const CARD_CHROME_OCCLUSION_PURE_PAN_EPS = 1e-3;
 // 임시 이름 (Lane LOOKOFFCHROME, 대표님 결정 16번 대안 (나), 기본 꺼짐): 룩 꺼짐에서도 화면 고정 크롬 층과 선택 링을 유지하고 옛 크롬은 숨기는 플래그.
 export const CARD_CHROME_LOOKOFF_FLAG = 'EGDESK_CARD_CHROME_LOOKOFF';
 export const CARD_CHROME_LOOKOFF_CAPABILITY = 'cardChromeLookOff';
@@ -727,6 +732,11 @@ export function isCardChromeActiveBarHeadCapEnabled(bridgeState) {
 // 임시 이름 (Lane PERFXLATE): 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
 export function isCardChromeTranslateCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_TRANSLATE_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFOCC): 가림 캐시·부분 dirty 빠른 카메라 경로 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromeOcclusionCacheCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_OCCLUSION_CACHE_CAPABILITY] === true;
 }
 
 // 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
@@ -1510,6 +1520,8 @@ export function createCardChromeLayerController({
   initialActiveBarHead = false,
   // 임시 이름 (Lane PERFXLATE): 크롬 항목 위치를 left/top 대신 transform: translate3d 로 이동(기본 꺼짐)
   initialTranslatePosition = false,
+  // 임시 이름 (Lane PERFOCC): 순수 팬 가림 캐시 및 부분 dirtyMetadataIds 빠른 카메라 경로(기본 꺼짐)
+  initialOcclusionCache = false,
   // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐에서도 화면 고정 크롬 층과 선택 링을 유지하는 플래그(기본 꺼짐)
   initialKeepInLookOff = false,
   // 임시 이름 (Lane P7CHROME-A): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리(기본 꺼짐)
@@ -1558,6 +1570,7 @@ export function createCardChromeLayerController({
   let topClampEnabled = initialTopClamp === true; // 임시 이름 (Lane TOPCLAMP): 기본 꺼짐
   let activeBarHead = initialActiveBarHead === true; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐
   let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): 기본 꺼짐
+  let occlusionCacheEnabled = initialOcclusionCache === true; // 임시 이름 (Lane PERFOCC): 기본 꺼짐
   let keepInLookOff = initialKeepInLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME): 기본 꺼짐
   let lookOffFallbackActive = false; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 크롬 스타일 주입 여부
   let lookOffStyleEl = null; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 전용 <style> 노드
@@ -1570,6 +1583,7 @@ export function createCardChromeLayerController({
   let destroyed = false;
   let pendingFullSync = false; // 임시 이름: Lane PERF camera-only vs full metadata sync coalescing
   let pendingCameraSync = false;
+  let pendingDirtyCardSync = false; // 임시 이름 (Lane PERFOCC): 일부 카드 속성·머리줄 변화만 있을 때 전체 강제 재측정을 피한다.
   let syncPartner = null; // 임시 이름: Lane PERF coordinated single-rAF read/write partner
   // 임시 이름 (Lane FOCUSTAB): 항목이 떨어지거나 층이 꺼질 때 옮겨 둔 요소의 원래 tabindex 도 함께 복원한다.
   const restoreSavedRelocatedTabIndex = (entry) => {
@@ -1599,6 +1613,27 @@ export function createCardChromeLayerController({
   // 임시 이름 (Lane PERFOCC3): 직전 프레임의 가림 입력·결과. 순수 팬·소수 카드 이동 때 영향받지 않는 카드의 결과를 재사용한다.
   let prevOccSnapshot = null;
   let occTopologyDirty = true; // 임시 이름 (Lane PERFOCC3): 카드 추가·제거·창 크기 변경 등 전체 재계산 표시
+  let occCacheEpoch = 0; // 임시 이름 (Lane PERFOCC): 순수 팬 구간 식별 세대(무효화 시 증가)
+  let occEpochPanX0 = 0; // 임시 이름 (Lane PERFOCC): 현재 순수 팬 세대 시작 pan.x
+  let occEpochPanY0 = 0; // 임시 이름 (Lane PERFOCC): 현재 순수 팬 세대 시작 pan.y
+  const occCacheStats = { // 임시 이름 (Lane PERFOCC): 시험·측정용 읽기 전용 카운터
+    layerComputeCalls: 0,
+    layerReuseHits: 0,
+    layerComputeMs: 0,
+    purePanFrames: 0,
+    recomputeFrames: 0,
+    partialDirtyFastCameraFrames: 0,
+    dirtyMetadataFastBypassFrames: 0,
+  };
+  const resetOcclusionCacheStats = () => {
+    occCacheStats.layerComputeCalls = 0;
+    occCacheStats.layerReuseHits = 0;
+    occCacheStats.layerComputeMs = 0;
+    occCacheStats.purePanFrames = 0;
+    occCacheStats.recomputeFrames = 0;
+    occCacheStats.partialDirtyFastCameraFrames = 0;
+    occCacheStats.dirtyMetadataFastBypassFrames = 0;
+  };
   const occDirtyCards = new Set(); // 임시 이름 (Lane PERFOCC3): 속성이 바뀐(또는 끌기 중인) 카드 표시
   const markOccDirty = () => { occTopologyDirty = true; occDirtyCards.clear(); }; // 임시 이름 (Lane PERFOCC3)
   const markCardOccDirty = (card) => { if (card) occDirtyCards.add(card); }; // 임시 이름 (Lane PERFOCC3)
@@ -2462,10 +2497,17 @@ export function createCardChromeLayerController({
       let observer = null;
       const observedId = card.id;
       try {
-        observer = new MutationObserverCtor(() => {
+        observer = new MutationObserverCtor((mutations) => {
           dirtyMetadataIds.add(observedId);
-          markCardOccDirty(card);
-          scheduleSync();
+          if (occlusionCacheEnabled) {
+            const isCardAttrMutation = !Array.isArray(mutations) || mutations.length === 0
+              || mutations.some(m => !m || !m.target || m.target === card);
+            if (isCardAttrMutation) markCardOccDirty(card);
+            scheduleDirtyCardSync();
+          } else {
+            markCardOccDirty(card);
+            scheduleSync();
+          }
         });
         observer.observe(card, {
           attributes: true,
@@ -2502,8 +2544,10 @@ export function createCardChromeLayerController({
     }
     entries.clear();
     dirtyMetadataIds.clear();
+    pendingDirtyCardSync = false; // 임시 이름 (Lane PERFOCC)
     prevOccSnapshot = null; // 임시 이름 (Lane PERFOCC3)
     occTopologyDirty = true;
+    occCacheEpoch += 1; // 임시 이름 (Lane PERFOCC)
     occDirtyCards.clear();
     vpRectCache = null;
     lastSyncedTransform = null;
@@ -2622,9 +2666,12 @@ export function createCardChromeLayerController({
       try { win.cancelAnimationFrame(rafId); } catch {}
     }
     rafId = 0;
-    const cameraOnly = !forceFull && !pendingFullSync && (pendingCameraSync || fastCamera) && typeof MutationObserverCtor === 'function';
+    const cameraOnly = !forceFull && !pendingFullSync
+      && (pendingCameraSync || fastCamera || (occlusionCacheEnabled && pendingDirtyCardSync))
+      && typeof MutationObserverCtor === 'function';
     pendingFullSync = false;
     pendingCameraSync = false;
+    pendingDirtyCardSync = false;
     if (destroyed) {
       cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
       return;
@@ -2652,7 +2699,17 @@ export function createCardChromeLayerController({
     // 확대 쪽 정밀도는 tryFastProjectedRect 의 2배 규칙(zoom0 < 0.25)이 다시 재서 맞춘다.
     const canCacheWorld = transformMatchesCamera && camera.zoom > 0
       && (camera.zoom >= 0.05 || Math.abs(parsedTransform.zoom - camera.zoom) <= camera.zoom * 0.001);
-    const useFastCamera = Boolean(fastCamera && cameraOnly && dirtyMetadataIds.size === 0 && canCacheWorld);
+    const hadDirtyMetadata = dirtyMetadataIds.size > 0;
+    const useFastCamera = Boolean(
+      fastCamera
+      && cameraOnly
+      && (occlusionCacheEnabled || !hadDirtyMetadata)
+      && canCacheWorld,
+    );
+    if (fastCamera && cameraOnly && canCacheWorld && hadDirtyMetadata) {
+      if (occlusionCacheEnabled) occCacheStats.partialDirtyFastCameraFrames += 1;
+      else occCacheStats.dirtyMetadataFastBypassFrames += 1;
+    }
 
     const fullscreenState = state?.cardFullscreen || null;
     const fullscreenCardId = fullscreenState?.cardId || null;
@@ -2724,6 +2781,7 @@ export function createCardChromeLayerController({
 
     const tryFastProjectedRect = (card) => {
       if (!useFastCamera) return null;
+      if (occlusionCacheEnabled && card?.id && dirtyMetadataIds.has(card.id)) return null;
       const cached = worldRectCache.get(card);
       if (!cached) return null;
       if (cached.zoom0 < 0.25 && camera.zoom > cached.zoom0 * 2) return null;
@@ -2838,6 +2896,7 @@ export function createCardChromeLayerController({
     const directPainted = new Array(directCount); // 임시 이름 (Lane PERFOCC3): 순서별 그려짐(가림 참여) 여부
     const directRectVals = new Float64Array(directCount * 4); // 임시 이름 (Lane PERFOCC3): 순서별 가림용 사각형 값 사본(left, top, width, height)
     const directHasRect = new Uint8Array(directCount); // 임시 이름 (Lane PERFOCC3): 순서별 가림용 사각형 유무
+    const directWorldRects = occlusionCacheEnabled ? new Array(directCount) : null; // 임시 이름 (Lane PERFOCC): 순서별 월드 사각형 캐시 참조
     for (let order = 0; order < directCount; order += 1) {
       const card = directCards[order];
       if (!card || card.hidden) {
@@ -2876,6 +2935,7 @@ export function createCardChromeLayerController({
       directRectVals[order * 4 + 1] = screenRect.top;
       directRectVals[order * 4 + 2] = screenRect.width;
       directRectVals[order * 4 + 3] = screenRect.height;
+      if (directWorldRects) directWorldRects[order] = canCacheWorld ? (worldRectCache.get(card) || null) : null;
       let painted;
       if (cameraOnly && card.id && paintedCache.has(card) && !dirtyMetadataIds.has(card.id) && cardObservers.has(card.id)) {
         painted = paintedCache.get(card);
@@ -2909,6 +2969,13 @@ export function createCardChromeLayerController({
     const camPanY = parseNum(camera?.pan?.y, 0);
     const vpLeftNum = parseNum(vpRect?.left, 0);
     const vpTopNum = parseNum(vpRect?.top, 0);
+    const currentBoardKey = occlusionCacheEnabled
+      ? `${state?.boards?.activeProjectionId || ''}|${state?.boardSelectionRevision || 0}|${state?.activeBoardId || state?.boardId || ''}`
+      : '';
+    const currentFullscreenKey = occlusionCacheEnabled
+      ? `${fullscreenCardId || ''}|${fullscreenState?.mode || ''}|${fullscreenState?.split ? '1' : '0'}|${fullscreenState?.secondaryCardId || ''}`
+      : '';
+    const currentLookOn = occlusionCacheEnabled ? lookOn() : true;
     const prevOcc = prevOccSnapshot;
     const sameTopologyBase = Boolean(
       !occTopologyDirty
@@ -2916,7 +2983,14 @@ export function createCardChromeLayerController({
       && prevOcc.zoom === camera.zoom
       && prevOcc.vpLeft === vpLeftNum
       && prevOcc.vpTop === vpTopNum
-      && prevOcc.directCards.length === directCount,
+      && prevOcc.directCards.length === directCount
+      && (!occlusionCacheEnabled || (
+        prevOcc.vpW === viewportWidth
+        && prevOcc.vpH === viewportHeight
+        && prevOcc.boardKey === currentBoardKey
+        && prevOcc.fullscreenKey === currentFullscreenKey
+        && prevOcc.lookOn === currentLookOn
+      )),
     );
     let sameDirectOrder = sameTopologyBase;
     let sameStackHiddenPainted = sameTopologyBase;
@@ -2937,11 +3011,62 @@ export function createCardChromeLayerController({
       }
     }
 
-    // 재사용 방식: 0 없음, 1 순수 팬(모든 사각형이 같은 양만큼 격자 위에서 평행 이동), 2 카메라 정지 + 4장 이하 변화.
+    // 재사용 방식: 0 없음, 1 순수 팬(모든 사각형이 같은 양만큼 평행 이동), 2 카메라 정지 + 4장 이하 변화.
     let occReuseMode = 0; // 임시 이름 (Lane PERFOCC3)
     let panDx = 0;
     let panDy = 0;
-    if (sameStackHiddenPainted && occDirtyCards.size === 0
+    if (occlusionCacheEnabled) {
+      if (sameStackHiddenPainted && occDirtyCards.size === 0) {
+        let panOk = true;
+        let panFound = false;
+        const pv = prevOcc.rectVals;
+        const ph = prevOcc.hasRect;
+        const prevWorldRects = prevOcc.worldRects;
+        const camDx = camPanX - prevOcc.panX;
+        const camDy = camPanY - prevOcc.panY;
+        for (let order = 0; order < directCount; order += 1) {
+          if (directHidden[order]) continue;
+          if (ph[order] !== directHasRect[order]) { panOk = false; break; }
+          if (!directHasRect[order]) continue;
+          const k = order * 4;
+          const pl = pv[k]; const pt = pv[k + 1]; const pw = pv[k + 2]; const phh = pv[k + 3];
+          const cl = directRectVals[k]; const ct = directRectVals[k + 1]; const cw = directRectVals[k + 2]; const chh = directRectVals[k + 3];
+          const sameWorld = Boolean(
+            canCacheWorld
+            && prevWorldRects
+            && directWorldRects
+            && prevWorldRects[order]
+            && directWorldRects[order] === prevWorldRects[order],
+          );
+          if (sameWorld) {
+            if (!panFound) {
+              panDx = camDx;
+              panDy = camDy;
+              panFound = true;
+            } else if (Math.abs(camDx - panDx) > CARD_CHROME_OCCLUSION_PURE_PAN_EPS || Math.abs(camDy - panDy) > CARD_CHROME_OCCLUSION_PURE_PAN_EPS) {
+              panOk = false;
+              break;
+            }
+            continue;
+          }
+          if (Math.abs(pw - cw) > CARD_CHROME_OCCLUSION_PURE_PAN_EPS || Math.abs(phh - chh) > CARD_CHROME_OCCLUSION_PURE_PAN_EPS) {
+            panOk = false;
+            break;
+          }
+          const dx = cl - pl;
+          const dy = ct - pt;
+          if (!panFound) {
+            panDx = dx;
+            panDy = dy;
+            panFound = true;
+          } else if (Math.abs(dx - panDx) > CARD_CHROME_OCCLUSION_PURE_PAN_EPS || Math.abs(dy - panDy) > CARD_CHROME_OCCLUSION_PURE_PAN_EPS) {
+            panOk = false;
+            break;
+          }
+        }
+        if (panOk && (panFound || directCount === 0)) occReuseMode = 1;
+      }
+    } else if (sameStackHiddenPainted && occDirtyCards.size === 0
       && (prevOcc.panX !== camPanX || prevOcc.panY !== camPanY)) {
       let panOk = true;
       let panFound = false;
@@ -3039,10 +3164,22 @@ export function createCardChromeLayerController({
           let reuse = false;
           if (cached) {
             if (occReuseMode === 1) {
-              reuse = cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth && cached.bt === m.barTopOffset && r.width === cached.w && r.height === cached.h
-                && isOcclusionGridExactRect(r.left, r.top, r.width, r.height)
-                && isOcclusionGridExactRect(cached.l, cached.t, cached.w, cached.h)
-                && (r.left - cached.l) === panDx && (r.top - cached.t) === panDy;
+              if (occlusionCacheEnabled) {
+                const curWorld = canCacheWorld ? (worldRectCache.get(m.card) || null) : null;
+                reuse = cached.bh === m.effectiveBarHeight
+                  && cached.bw === m.effectiveBarMinWidth
+                  && cached.bt === m.barTopOffset
+                  && (
+                    (cached.worldRect && curWorld && cached.worldRect === curWorld)
+                    || (Math.abs(r.width - cached.w) <= CARD_CHROME_OCCLUSION_PURE_PAN_EPS
+                      && Math.abs(r.height - cached.h) <= CARD_CHROME_OCCLUSION_PURE_PAN_EPS)
+                  );
+              } else {
+                reuse = cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth && cached.bt === m.barTopOffset && r.width === cached.w && r.height === cached.h
+                  && isOcclusionGridExactRect(r.left, r.top, r.width, r.height)
+                  && isOcclusionGridExactRect(cached.l, cached.t, cached.w, cached.h)
+                  && (r.left - cached.l) === panDx && (r.top - cached.t) === panDy;
+              }
             } else if (!changedCards.has(m.card)
               && r.left === cached.l && r.top === cached.t && r.width === cached.w && r.height === cached.h
               && cached.bh === m.effectiveBarHeight && cached.bw === m.effectiveBarMinWidth && cached.bt === m.barTopOffset) {
@@ -3062,7 +3199,9 @@ export function createCardChromeLayerController({
           }
           if (reuse) {
             m.occlusion = cached.occ;
-            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset });
+            occCacheStats.layerReuseHits += 1;
+            const curWorld = occlusionCacheEnabled && canCacheWorld ? (worldRectCache.get(m.card) || cached.worldRect || null) : null;
+            nextOcclusionByCard.set(m.card, { occ: cached.occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset, worldRect: curWorld });
           } else {
             needCompute.push(m);
           }
@@ -3110,14 +3249,38 @@ export function createCardChromeLayerController({
         for (let i = 0; i < needCompute.length; i += 1) {
           const m = needCompute[i];
           const st = stackByCard.get(m.card);
-          const occ = candOccluders.length > 0
-            ? computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, barHeight: m.effectiveBarHeight, barMinWidth: m.effectiveBarMinWidth, barTopOffset: m.barTopOffset })
-            : emptyOcc;
+          let occ = emptyOcc;
+          if (candOccluders.length > 0) {
+            const readNow = typeof win?.performance?.now === 'function'
+              ? () => win.performance.now()
+              : (typeof globalThis.performance?.now === 'function' ? () => globalThis.performance.now() : null);
+            const t0 = readNow ? readNow() : 0;
+            occCacheStats.layerComputeCalls += 1;
+            occ = computeChromeOcclusion({ card: m.card, screenRect: m.screenRect, z: st.z, order: st.order }, candOccluders, { sorted: true, barHeight: m.effectiveBarHeight, barMinWidth: m.effectiveBarMinWidth, barTopOffset: m.barTopOffset });
+            if (readNow) occCacheStats.layerComputeMs += (readNow() - t0);
+          }
           m.occlusion = occ;
           const r = m.screenRect;
-          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset });
+          const curWorld = occlusionCacheEnabled && canCacheWorld ? (worldRectCache.get(m.card) || null) : null;
+          nextOcclusionByCard.set(m.card, { occ, l: r.left, t: r.top, w: r.width, h: r.height, bh: m.effectiveBarHeight, bw: m.effectiveBarMinWidth, bt: m.barTopOffset, worldRect: curWorld });
         }
       }
+    }
+
+    if (occlusionCacheEnabled && occReuseMode === 1 && prevOcc?.occlusionByCard) {
+      for (const [cardRef, entry] of prevOcc.occlusionByCard) {
+        if (!nextOcclusionByCard.has(cardRef)) {
+          nextOcclusionByCard.set(cardRef, entry);
+        }
+      }
+    }
+    if (occReuseMode === 1) {
+      occCacheStats.purePanFrames += 1;
+    } else {
+      occCacheStats.recomputeFrames += 1;
+      occCacheEpoch += 1;
+      occEpochPanX0 = camPanX;
+      occEpochPanY0 = camPanY;
     }
 
     prevOccSnapshot = {
@@ -3126,12 +3289,18 @@ export function createCardChromeLayerController({
       panY: camPanY,
       vpLeft: vpLeftNum,
       vpTop: vpTopNum,
+      vpW: viewportWidth,
+      vpH: viewportHeight,
+      boardKey: currentBoardKey,
+      fullscreenKey: currentFullscreenKey,
+      lookOn: currentLookOn,
       directCards,
       directZs,
       directHidden,
       directPainted,
       rectVals: directRectVals,
       hasRect: directHasRect,
+      worldRects: directWorldRects,
       occlusionByCard: nextOcclusionByCard,
     };
     occTopologyDirty = false;
@@ -3156,9 +3325,14 @@ export function createCardChromeLayerController({
           chromeBarMinWidths,
           chromeBarClampedBounds, // 임시 이름 (Lane TOPCLAMP): 상단 고정 바 화면 범위(꺼짐 시 null)
           computeChromeOcclusion,
+          buildChromeOcclusionClipPath, // 임시 이름 (Lane PERFOCC): 오버레이 레일 순수 팬 평행이동용 clip-path 직렬화 공유
           collectChromeOccluders,
           occlusionOutset: CARD_CHROME_OCCLUSION_OUTSET_PX,
           occludedAttr: CARD_CHROME_OCCLUDED_ATTR,
+          occCacheEpoch: occlusionCacheEnabled ? occCacheEpoch : null, // 임시 이름 (Lane PERFOCC)
+          occPurePan: occlusionCacheEnabled ? (occReuseMode === 1) : false, // 임시 이름 (Lane PERFOCC)
+          occEpochPanDx: occlusionCacheEnabled ? (camPanX - occEpochPanX0) : 0, // 임시 이름 (Lane PERFOCC)
+          occEpochPanDy: occlusionCacheEnabled ? (camPanY - occEpochPanY0) : 0, // 임시 이름 (Lane PERFOCC)
         });
       } catch {
         partnerSnapshot = null;
@@ -3468,6 +3642,13 @@ export function createCardChromeLayerController({
     enqueueSync();
   };
 
+  // 임시 이름 (Lane PERFOCC): 개별 카드 관찰자 변화만 있을 때 pendingFullSync 대신 부분 dirty 동기화를 예약한다.
+  const scheduleDirtyCardSync = () => {
+    if (destroyed || !enabled) return;
+    pendingDirtyCardSync = true;
+    enqueueSync();
+  };
+
   // 임시 이름: Lane PERF camera-only sync (pan/zoom transform updates skip clean header metadata rescans)
   const scheduleCameraSync = () => {
     if (destroyed || !enabled) return;
@@ -3754,6 +3935,9 @@ export function createCardChromeLayerController({
     if (target === enabled) {
       const fallbackChanged = syncLookOffFallback(wantLookOffFallback);
       if (enabled && (fallbackChanged || lookChanged)) {
+        prevOccSnapshot = null;
+        markOccDirty();
+        occCacheEpoch += 1;
         scheduleSync();
         try { onLookChange?.(currentLookOn); } catch {}
       }
@@ -3774,6 +3958,7 @@ export function createCardChromeLayerController({
       }
       pendingFullSync = false;
       pendingCameraSync = false;
+      pendingDirtyCardSync = false; // 임시 이름 (Lane PERFOCC)
       clearAllEntries();
       host.hidden = true;
     } else {
@@ -3820,6 +4005,7 @@ export function createCardChromeLayerController({
     lowZoomGripHybrid = target;
     if (interactiveTrackingNeeded()) connectHybridListeners();
     else disconnectHybridListeners();
+    markOccDirty();
     applyRootAttr(enabled);
     if (enabled && !destroyed) scheduleSync();
     return lowZoomGripHybrid;
@@ -3839,6 +4025,7 @@ export function createCardChromeLayerController({
     const target = resolveLowZoomHybridThreshold(next, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD);
     if (target === lowZoomGripHybridThreshold) return lowZoomGripHybridThreshold;
     lowZoomGripHybridThreshold = target;
+    markOccDirty();
     if (enabled && lowZoomGripHybrid && !destroyed) scheduleSync();
     return lowZoomGripHybridThreshold;
   };
@@ -3898,6 +4085,22 @@ export function createCardChromeLayerController({
     return translatePositionEnabled;
   };
 
+  // 임시 이름 (Lane PERFOCC): 순수 팬 가림 캐시·부분 dirty 빠른 카메라 경로 동적 전환(기본 꺼짐).
+  const setOcclusionCacheEnabled = (next) => {
+    const target = next === true;
+    if (target === occlusionCacheEnabled) return occlusionCacheEnabled;
+    occlusionCacheEnabled = target;
+    prevOccSnapshot = null;
+    markOccDirty();
+    occCacheEpoch += 1;
+    if (!occlusionCacheEnabled && pendingDirtyCardSync) {
+      pendingDirtyCardSync = false;
+      pendingFullSync = true;
+    }
+    if (enabled && !destroyed) scheduleSync();
+    return occlusionCacheEnabled;
+  };
+
   // 임시 이름 (Lane P7CHROME-A): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리 플래그 동적 전환(기본 꺼짐).
   const setCardChromeSubbar = (next) => {
     const target = next === true;
@@ -3915,6 +4118,7 @@ export function createCardChromeLayerController({
     }
     if (interactiveTrackingNeeded()) connectHybridListeners();
     else disconnectHybridListeners();
+    markOccDirty();
     applyRootAttr(enabled);
     if (enabled && !destroyed) scheduleSync();
     return cardChromeSubbarOn;
@@ -4024,14 +4228,24 @@ export function createCardChromeLayerController({
     setActiveBarHead, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
     isTranslatePositionEnabled: () => translatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
     setTranslatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
+    isOcclusionCacheEnabled: () => occlusionCacheEnabled, // 임시 이름 (Lane PERFOCC)
+    setOcclusionCacheEnabled, // 임시 이름 (Lane PERFOCC)
+    getOcclusionCacheStats: () => ({ ...occCacheStats }), // 임시 이름 (Lane PERFOCC)
+    resetOcclusionCacheStats, // 임시 이름 (Lane PERFOCC)
     isKeepInLookOff: () => keepInLookOff, // 임시 이름 (Lane LOOKOFFCHROME)
     setKeepInLookOff, // 임시 이름 (Lane LOOKOFFCHROME)
     isLookOffFallbackActive: () => lookOffFallbackActive, // 임시 이름 (Lane LOOKOFFCHROME)
     isCardChromeSubbar: () => cardChromeSubbarOn, // 임시 이름 (Lane P7CHROME-A)
     setCardChromeSubbar, // 임시 이름 (Lane P7CHROME-A)
-    setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
+    setSyncPartner: (partner) => {
+      syncPartner = partner || null;
+      prevOccSnapshot = null;
+      markOccDirty();
+      occCacheEpoch += 1;
+    }, // 임시 이름: Lane PERF + PERFOCC
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF
+    scheduleDirtyCardSync, // 임시 이름 (Lane PERFOCC): 개별 카드 변경 시 pendingFullSync 없이 부분 dirty 동기화 예약
     syncCameraNow, // 임시 이름 (Lane SAMEFRAME)
     isCameraSynced, // 임시 이름 (Lane SAMEFRAME)
     getKnownClientRect, // 임시 이름 (Lane EDGEDOTS)
