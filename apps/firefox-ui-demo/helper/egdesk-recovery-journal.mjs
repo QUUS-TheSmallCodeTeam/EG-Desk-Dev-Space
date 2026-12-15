@@ -50,6 +50,7 @@ export function planDeskRetention(rows, { rule = DESK_RETENTION, now, utcOffsetM
   const keep = new Set(rows.slice(0, rule.recent).map(row => row.generation))
   const today = localDayOf(now, utcOffsetMinutes), days = new Set()
   for (const row of rows) { // Newest first, so the first row seen for a day is that day's newest.
+    if (!safeCount(row.createdAt)) continue
     const day = localDayOf(row.createdAt, utcOffsetMinutes)
     if (today - day >= rule.dailyDays || days.has(day)) continue
     days.add(day)

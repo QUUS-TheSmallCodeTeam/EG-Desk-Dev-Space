@@ -29,7 +29,12 @@ export function multiAgentConflictEnabled(bridgeState) {
 
 const HANGUL_START = 0xAC00;
 const HANGUL_END = 0xD7A3;
-const TRAILING_IGNORED = /[\s)\]}>'".,!?·…]+$/u;
+const TRAILING_IGNORED_CHAR = /[\s)\]}>'".,!?·…]/u;
+function stripTrailingIgnored(value) {
+  let end = value.length;
+  while (end > 0 && TRAILING_IGNORED_CHAR.test(value[end - 1])) end--;
+  return value.slice(0, end);
+}
 const DIGIT_BATCHIM = new Set(['0', '1', '3', '6', '7', '8']);
 const LETTER_BATCHIM = new Set(['L', 'M', 'N', 'R']);
 
@@ -44,7 +49,7 @@ const cleanKey = (value) => (typeof value === 'string' && value.trim() ? value.t
 
 /** True when the last spoken syllable of `word` ends with a final consonant (받침). */
 export function hasBatchim(word) {
-  const text = String(word ?? '').replace(TRAILING_IGNORED, '');
+  const text = stripTrailingIgnored(String(word ?? ''));
   const last = [...text].at(-1);
   if (!last) return false;
   const code = last.codePointAt(0);
@@ -95,8 +100,9 @@ function normalizeEntry(entry, now = 0) {
   if (!agentKey) return null;
   const runKey = cleanKey(entry.runKey || entry.runId || entry.taskKey || entry.threadId || agentKey);
   const permission = entry.permission === 'observe' ? 'observe' : 'interact';
-  const startedAt = Number.isFinite(entry.startedAt) ? entry.startedAt : now;
-  const lastBeatAt = Number.isFinite(entry.lastBeatAt) ? entry.lastBeatAt : now;
+  const fallbackNow = Number.isFinite(now) ? now : 0;
+  const startedAt = Number.isFinite(entry.startedAt) ? entry.startedAt : fallbackNow;
+  const lastBeatAt = Number.isFinite(entry.lastBeatAt) ? entry.lastBeatAt : fallbackNow;
   return { agentKey, name, runKey, permission, startedAt, lastBeatAt };
 }
 
@@ -397,7 +403,7 @@ export function createMultiAgentConflictController({ isOn, make, update } = {}) 
   };
 
   const pruneDisconnected = () => {
-    for (const card of [...nodes.keys()]) {
+    for (const card of new Set([...states.keys(), ...nodes.keys()])) {
       if (card?.isConnected === false) {
         unmount(card);
         states.delete(card);

@@ -73,6 +73,11 @@ const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayBrand = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayProto, 'byteLength').get;
 const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+function rawBytesLength(bytes) {
+  try {
+    return typedArrayBrand.call(bytes) === 'Uint8Array' ? typedArrayByteLength.call(bytes) : arrayBufferByteLength.call(bytes);
+  } catch { return null; }
+}
 export function portableSourceFromBytes(fileName, bytes) {
   let data;
   try {
@@ -122,6 +127,7 @@ const pad = number => String(number).padStart(2, '0');
 export function portableTimeText(at) {
   if (!Number.isFinite(at) || at <= 0) return null;
   const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 /** '512바이트', '1.2KB', '3.4MB'. */
@@ -417,7 +423,8 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
     if (epoch !== generation) return snapshot();
     // A cancelled picker is not an error (Excalidraw's AbortError path).
     if (!picked) return publish({ busy: false });
-    if (picked.bytes?.length > PORTABLE_MAX_FILE_BYTES) return publish({ busy: false, error: ERROR_TEXT.PORTABLE_FILE_TOO_LARGE });
+    const rawLength = rawBytesLength(picked.bytes);
+    if (rawLength !== null && rawLength > PORTABLE_MAX_FILE_BYTES) return publish({ busy: false, error: ERROR_TEXT.PORTABLE_FILE_TOO_LARGE });
     const source = portableSourceFromBytes(picked.fileName, picked.bytes);
     if (!source) return publish({ busy: false, error: ERROR_TEXT.PORTABLE_FILE_DAMAGED });
     secret = '';
@@ -501,6 +508,7 @@ export function createEGDeskPortableState({ bundleService, chooseExportSink, cho
     activeAbort?.abort()
     activeAbort = new AbortController()
     await clearPreviews()
+    if (!current(epoch)) return snapshot()
     publish({ phase: 'export-preparing', error: null, receipt: null })
     try {
       const preview = await bundleService.planExport({ rootIds, signal: activeAbort.signal })
@@ -539,6 +547,7 @@ export function createEGDeskPortableState({ bundleService, chooseExportSink, cho
     activeAbort?.abort()
     activeAbort = new AbortController()
     await clearPreviews()
+    if (!current(epoch)) return snapshot()
     try {
       const source = await chooseImportSource({ extension: '.egdesk' })
       if (!current(epoch)) return snapshot()

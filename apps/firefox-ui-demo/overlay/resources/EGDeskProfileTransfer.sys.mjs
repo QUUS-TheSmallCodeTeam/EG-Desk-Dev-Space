@@ -24,13 +24,31 @@ const same = (a, b) => a === b || (a !== null && b !== null && typeof a === 'obj
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 const errorCode = (error, fallback) => typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.code) ? error.code : fallback
 
+const trimDotsSpaces = (value, leading = true) => {
+  let start = 0, end = value.length
+  if (leading) while (start < end && (value.charCodeAt(start) === 46 || value.charCodeAt(start) === 32)) start++
+  while (end > start && (value.charCodeAt(end - 1) === 46 || value.charCodeAt(end - 1) === 32)) end--
+  return value.slice(start, end)
+}
+const stripProfileExts = value => {
+  let end = value.length
+  while (end > 0) {
+    const tail3 = end >= 3 ? value.slice(end - 3, end).toLowerCase() : ''
+    if (tail3 === '.md') { end -= 3; continue }
+    const tail5 = end >= 5 ? value.slice(end - 5, end).toLowerCase() : ''
+    if (tail5 === '.toml') { end -= 5; continue }
+    break
+  }
+  return value.slice(0, end)
+}
+
 /** A portable basename, bounded in UTF-8 bytes, with the selected extension. */
 export function profileTransferFilename(filename, format = 'md') {
   if (!PROFILE_EXPORT_FORMATS.includes(format)) throw new TypeError('Unsupported profile export format')
   let base = (typeof filename === 'string' ? filename : '').normalize('NFC')
     .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '-')
     .replace(/[\uD800-\uDFFF]/gu, '-').replace(/\s+/g, ' ').trim()
-    .replace(/(?:\.(?:md|toml))+$/i, '').replace(/^[. ]+|[. ]+$/g, '')
+  base = trimDotsSpaces(stripProfileExts(base), true)
   const encoder = new TextEncoder()
   let bytes = 0, bounded = ''
   for (const char of Array.from(base).slice(0, 80)) {
@@ -38,7 +56,7 @@ export function profileTransferFilename(filename, format = 'md') {
     if (bytes + size > 180) break
     bounded += char; bytes += size
   }
-  base = bounded.replace(/[. ]+$/g, '') || 'agent'
+  base = trimDotsSpaces(bounded, false) || 'agent'
   if (/^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(base)) base = `agent-${base}`
   return `${base}.${format === 'codex-toml' ? 'toml' : 'md'}`
 }

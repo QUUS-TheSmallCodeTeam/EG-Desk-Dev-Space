@@ -512,7 +512,10 @@ function cleanPng(input) {
         if (idat.length || palette || !length || length % 3 || length > 768) imageFail('PNG palette is damaged')
         palette = true
       }
-      ended = type === 'IEND'
+      if (type === 'IEND') {
+        if (length !== 0) imageFail('PNG end chunk is damaged')
+        ended = true
+      }
     }
     if (PNG_KEEP.has(type)) kept.push(input.subarray(offset, dataEnd + 4))
     else if (type.charCodeAt(0) < 0x61) imageFail('PNG has a required part EG-Desk cannot read') // Upper-case first letter: critical chunk.

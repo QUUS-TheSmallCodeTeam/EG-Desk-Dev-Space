@@ -30,7 +30,10 @@ export function serviceOrigin(value) {
     throw Error('invalid-address');
   return u.origin;
 }
+const obj = (v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : bad());
+const num = (v, min = 0) => (typeof v === 'number' && Number.isFinite(v) && v >= min ? v : bad());
 function checkedCard(raw, scope) {
+  raw = obj(raw);
   const c = {
     id: ident(raw.id),
     access: ident(raw.access),
@@ -53,46 +56,59 @@ function checkedCard(raw, scope) {
   )
     c.position = { x: raw.position.x, y: raw.position.y };
   if(scope==='board'&&raw.layoutPhotoGrant)c.layoutPhotoGrant=ident(raw.layoutPhotoGrant);
-  if(raw.app){const a=raw.app;if(!teamAppTypes.includes(a.type)||!isAppState(a.type,a.state)||!isAppRef(a.ref)||!Number.isSafeInteger(a.rev)||a.rev<1)bad();c.app={type:a.type,state:a.state,ref:a.ref,rev:a.rev,available:a.available===true,mayEdit:a.mayEdit===true&&scope==='board',...(a.editStamp&&scope==='board'?{editStamp:ident(a.editStamp)}:{})};}
+  if(raw.app){const a=obj(raw.app);if(!teamAppTypes.includes(a.type)||!isAppState(a.type,a.state)||!isAppRef(a.ref)||!Number.isSafeInteger(a.rev)||a.rev<1)bad();c.app={type:a.type,state:a.state,ref:a.ref,rev:a.rev,available:a.available===true,mayEdit:a.mayEdit===true&&scope==='board',...(a.editStamp&&scope==='board'?{editStamp:ident(a.editStamp)}:{})};}
   if (c.own) {
-    c.grants = list(raw.grants).map((g) => ({
-      id: ident(g.id),
-      person: user(g.person),
-      scope: g.scope === 'single' ? 'single' : 'board',photo:g.photo===true,...(c.app?{appEdit:g.appEdit===true}:{}),
-    }));
-    c.replies = list(raw.replies, 5000).map((r) => ({
-      id: ident(r.id),
-      src: user(r.src),
-      body: str(r.body, 2000),
-      at: Number(r.at),
-      rev: Number(r.rev),
-    }));
+    c.grants = list(raw.grants).map((g) => {
+      g = obj(g);
+      return {
+        id: ident(g.id),
+        person: user(g.person),
+        scope: g.scope === 'single' ? 'single' : 'board',photo:g.photo===true,...(c.app?{appEdit:g.appEdit===true}:{}),
+      };
+    });
+    c.replies = list(raw.replies, 5000).map((r) => {
+      r = obj(r);
+      return {
+        id: ident(r.id),
+        src: user(r.src),
+        body: str(r.body, 2000),
+        at: num(r.at, 0),
+        rev: Number.isSafeInteger(r.rev) && r.rev > 0 ? r.rev : bad(),
+      };
+    });
   }
   return c;
 }
 export function checkedView(v) {
   if (v?.version !== 1) bad();
-  const inv = (i, sent) => ({
-    id: ident(i.id),
-    kind: ['form', 'join', 'single'].includes(i.kind) ? i.kind : bad(),
-    title: str(i.title, 120),
-    [sent ? 'to' : 'from']: user(i[sent ? 'to' : 'from']),
-    ...(sent ? {} : { expires: Number(i.expires) }),
-  });
+  const self = obj(v.self);
+  const inv = (i, sent) => {
+    i = obj(i);
+    return {
+      id: ident(i.id),
+      kind: ['form', 'join', 'single'].includes(i.kind) ? i.kind : bad(),
+      title: str(i.title, 120),
+      [sent ? 'to' : 'from']: user(i[sent ? 'to' : 'from']),
+      ...(sent ? {} : { expires: num(i.expires, 0) }),
+    };
+  };
   return {
     version: 1,
     instance: ident(v.instance),
-    self: { id: user(v.self.id), name: str(v.self.name, 60) },appCatalog:list(v.appCatalog??[],2).filter(t=>teamAppTypes.includes(t)),
-    boards: list(v.boards).map((b) => {const cards=list(b.cards,120).map(c=>checkedCard(c,'board'));const members=new Set(cards.map(c=>c.id));const links=list(b.links??[],120).map(r=>{if(!members.has(r.child)||!members.has(r.parent)||r.child===r.parent||!['waits','refers'].includes(r.kind))bad();return {child:ident(r.child),parent:ident(r.parent),kind:r.kind,stamp:ident(r.stamp)};});return ({
+    self: { id: user(self.id), name: str(self.name, 60) },appCatalog:list(v.appCatalog??[],2).filter(t=>teamAppTypes.includes(t)),
+    boards: list(v.boards).map((b) => {b=obj(b);const cards=list(b.cards,120).map(c=>checkedCard(c,'board'));const members=new Set(cards.map(c=>c.id));const links=list(b.links??[],120).map(r=>{r=obj(r);if(!members.has(r.child)||!members.has(r.parent)||r.child===r.parent||!['waits','refers'].includes(r.kind))bad();return {child:ident(r.child),parent:ident(r.parent),kind:r.kind,stamp:ident(r.stamp)};});return ({
       id: ident(b.id),
       title: str(b.title, 100),
       epoch: ident(b.epoch),
       role: b.role === 'founder' ? 'founder' : 'member',
       cards,links,
-      people: list(b.people).map((p) => ({
-        person: user(p.person),
-        role: p.role === 'founder' ? 'founder' : 'member',
-      })),
+      people: list(b.people).map((p) => {
+        p = obj(p);
+        return {
+          person: user(p.person),
+          role: p.role === 'founder' ? 'founder' : 'member',
+        };
+      }),
     });}),
     singles: list(v.singles).map((c) => checkedCard(c, 'single')),
     invites: list(v.invites).map((i) => inv(i, false)),
@@ -102,9 +118,12 @@ export function checkedView(v) {
 export const localBoardId = (instance, board) => 'joint-' + ident(instance) + '-' + ident(board);
 export function jointSnapshot(instance, b, poses = {}) {
   let i = 0;
+  const poseMap = poses && typeof poses === 'object' ? poses : {};
   const cards = b.cards.map((c) => {
     const n = i++,
-      saved = poses[c.access + ':' + c.id],
+      poseKey = c.access + ':' + c.id,
+      rawSaved = Object.hasOwn(poseMap, poseKey) ? poseMap[poseKey] : null,
+      saved = rawSaved && typeof rawSaved === 'object' && Number.isFinite(rawSaved.x) && Number.isFinite(rawSaved.y) ? rawSaved : null,
       p = saved || c.position || { x: 36 + (n % 2) * 365, y: 49 + Math.floor(n / 2) * 249 };
     return {
       id: c.id,
@@ -112,9 +131,9 @@ export function jointSnapshot(instance, b, poses = {}) {
       geometry: {
         x: p.x,
         y: p.y,
-        width: saved?.width || 342,
-        height: saved?.height || 228,
-        zIndex: saved?.zIndex || n + 1,
+        width: Number.isFinite(saved?.width) && saved.width > 0 ? saved.width : 342,
+        height: Number.isFinite(saved?.height) && saved.height > 0 ? saved.height : 228,
+        zIndex: Number.isFinite(saved?.zIndex) && saved.zIndex > 0 ? saved.zIndex : n + 1,
       },
       runtimeState: {
         item: c.id,
@@ -137,20 +156,23 @@ export function jointSnapshot(instance, b, poses = {}) {
   };
 }
 export function scrubJointSession(s, managedIds) {
+  if (!s || typeof s !== 'object') return s;
   const projectionState = s.boardProjections || {};
+  const projections = projectionState.projections && typeof projectionState.projections === 'object' ? projectionState.projections : {};
   const ids = new Set(managedIds || []);
   const jointIds = new Set();
   const isJoint = (k) =>
     jointIds.has(k) || (typeof k === 'string' && /^joint-[0-9a-f-]{36}-[0-9a-f-]{36}$/.test(k));
-  for (const [k, p] of Object.entries(projectionState.projections || {})) {
-    if (!p.jointAccess && !isJoint(p.boardId)) continue;
+  for (const [k, p] of Object.entries(projections)) {
+    if (!p || typeof p !== 'object' || (!p.jointAccess && !isJoint(p.boardId))) continue;
     jointIds.add(p.boardId);
     ids.add(k);
-    for (const m of p.members || []) ids.add(m.viewId);
-    delete projectionState.projections[k];
+    for (const m of Array.isArray(p.members) ? p.members : []) if (m && typeof m === 'object' && m.viewId) ids.add(m.viewId);
+    delete projections[k];
     if (projectionState.activeProjectionId === k) projectionState.activeProjectionId = null;
   }
-  const previous = projectionState.projections?.[projectionState.activeProjectionId];
+  const activeKey = projectionState.activeProjectionId;
+  const previous = typeof activeKey === 'string' && Object.hasOwn(projections, activeKey) ? projections[activeKey] : null;
   const neutral = previous?.boardId || 'agenda-default';
   if (isJoint(s.agenda?.id)) {
     s.agenda.id = neutral;
@@ -160,7 +182,7 @@ export function scrubJointSession(s, managedIds) {
   if (ids.has(s.desk?.activeCardId)) s.desk.activeCardId = null;
   if (s.agenda) s.agenda.memberCardIds = (s.agenda.memberCardIds || []).filter((k) => !ids.has(k));
   if (s.desk) s.desk.collapsedViewIds = (s.desk.collapsedViewIds || []).filter((k) => !ids.has(k));
-  s.cards = (s.cards || []).filter((c) => !ids.has(c.id) && c.type !== 'joint-item');
+  s.cards = (s.cards || []).filter((c) => !c || (!ids.has(c.id) && c.type !== 'joint-item'));
   return s;
 }
 export function createJointClient({ request, apply, unavailable, uuid: random, timeoutSignal }) {

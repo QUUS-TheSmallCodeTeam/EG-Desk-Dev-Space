@@ -111,7 +111,7 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
     for (const id of acknowledged) if (committed || (saved && !saved.has(id))) acknowledged.delete(id)
   }
   async function drain(resuming = false) {
-    if (running || stopped || saving) return
+    if (running || stopped || saving || timer !== null) return
     running = true
     try {
       const initial = refresh()
@@ -124,9 +124,11 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
         const beforeRequest = () => { if (!stopped && pending[0] === head && !head.stored) persist(refresh()) }
         try { await send(head.id, beforeRequest) } catch (error) {
           if (retryable(error)) {
+            if (stopped) return
             if (acknowledged.size || pending.some(item => !item.stored)) persist(refresh())
             const delay = backoff[Math.min(attempt, backoff.length - 1)]
             attempt++
+            if (timer !== null) { clearTimer(timer); timer = null }
             timer = setTimer(() => { timer = null; void drain() }, delay)
             return
           }

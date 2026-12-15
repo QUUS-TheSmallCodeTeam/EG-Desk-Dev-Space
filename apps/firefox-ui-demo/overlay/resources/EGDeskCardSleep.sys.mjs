@@ -24,6 +24,9 @@ export const FRAME_REMOVE_DELAY_MS = 150;  // keep the frame until the live page
 
 export function visibleSize(rect, viewport) {
   if (!rect || !viewport) return { width: 0, height: 0 };
+  if (![rect.left, rect.right, rect.top, rect.bottom, viewport.width, viewport.height].every(Number.isFinite) || viewport.width <= 0 || viewport.height <= 0) {
+    return { width: 0, height: 0 };
+  }
   const width = Math.min(rect.right, viewport.width) - Math.max(rect.left, 0);
   const height = Math.min(rect.bottom, viewport.height) - Math.max(rect.top, 0);
   return { width: Math.max(0, width), height: Math.max(0, height) };
@@ -153,7 +156,12 @@ export function createCardSleeper({ cards, viewport, now = () => Date.now(), onF
         if (card.excluded()) { wake(card.id, entry, card); continue; }
         const scale = card.scale ? card.scale() : null;
         const verdict = sleepVerdict({ rect: card.rect(), viewport: vp, asleep: entry.asleep, scale, sleptScale: entry.sleptScale });
-        if (entry.preparing) continue;
+        if (entry.preparing) {
+          if (verdict !== 'sleep') {
+            entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.since = 0; entry.verdict = 'keep';
+          }
+          continue;
+        }
         if (verdict === 'keep') { entry.since = 0; entry.verdict = 'keep'; entry.failedAt = 0; continue; }
         if (entry.verdict !== verdict) { entry.verdict = verdict; entry.since = t; }
         const need = verdict === 'sleep' ? SLEEP_DELAY_MS : WAKE_DELAY_MS;
@@ -164,7 +172,12 @@ export function createCardSleeper({ cards, viewport, now = () => Date.now(), onF
           if (typeof card.prepareSleep === 'function') {
             const token = entry.token = (entry.token || 0) + 1; entry.preparing = true;
             const finish = (r) => {
-              if (entry.token !== token || known.get(card.id) !== entry) return;
+              if (entry.token !== token || known.get(card.id) !== entry) {
+                if (r && r.framed === true && known.get(card.id) === entry && !entry.asleep) {
+                  try { card.setAwake(true); } catch {}
+                }
+                return;
+              }
               entry.preparing = false;
               if (r && r.framed === false) { // not painted yet or capture failed: stay awake and retry on the next tick, up to CAPTURE_GRACE_MS
                 entry.failedAt = entry.failedAt || now();

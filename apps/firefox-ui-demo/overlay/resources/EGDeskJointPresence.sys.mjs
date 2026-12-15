@@ -56,7 +56,7 @@ export function checkedPresence(raw, board) {
       resolved.push({ tag: row.tag, member: row.member });
     }
   }
-  if (raw.version !== 1 || raw.board !== board || !alias.test(raw.self) || !Array.isArray(raw.members) || raw.members.length > PRESENCE.maxMembers) bad();
+  if (raw.version !== 1 || raw.board !== board || typeof raw.self !== 'string' || !alias.test(raw.self) || !Array.isArray(raw.members) || raw.members.length > PRESENCE.maxMembers) bad();
   const seen = new Set([raw.self]);
   return {
     self: raw.self,
@@ -142,6 +142,8 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
   };
   const sentAt = new Map();
   const pending = new Set();
+  const dirty = new Set();
+  let gen = 0;
   let flight = Promise.resolve();
   const level = (board) => share.get(board) || 'off';
   const open = () => {
@@ -185,6 +187,7 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
     return run;
   }
   async function exchangeAll() {
+    const g = gen;
     const me = mine();
     if (!me) return 0;
     const live = open();
@@ -192,17 +195,31 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
     let done = 0;
     await Promise.all(
       live.map(async (board) => {
-        const time = now();
-        if (pending.has(board.id) || (sentAt.has(board.id) && time - sentAt.get(board.id) < PRESENCE.publishMs)) return;
+        if (pending.has(board.id)) return;
+        const firstTime = now();
+        if (!dirty.has(board.id) && sentAt.has(board.id) && firstTime - sentAt.get(board.id) < PRESENCE.publishMs) return;
         pending.add(board.id);
-        sentAt.set(board.id, time);
         try {
-          const answer = checkedPresence(await send(outgoing(board, me)), board.id);
-          feeds.set(board.id, { at: now(), members: answer.members, self: answer.self });
-          for (const row of answer.resolved) if (watched.has(row.tag)) answered.set(row.tag, { board: board.id, alias: row.member, at: now() });
-          done++;
-        } catch {
-          /* optional signal: keep working without it */
+          let passes = 0;
+          do {
+            if (g !== gen) return;
+            const time = now();
+            const currentMe = passes === 0 ? me : mine();
+            const currentBoard = passes === 0 ? board : open().find((b) => b.id === board.id);
+            if (!currentMe || !currentBoard) { dirty.delete(board.id); return; }
+            dirty.delete(board.id);
+            sentAt.set(board.id, time);
+            try {
+              const answer = checkedPresence(await send(outgoing(currentBoard, currentMe)), board.id);
+              if (g !== gen) return;
+              feeds.set(board.id, { at: now(), members: answer.members, self: answer.self });
+              for (const row of answer.resolved) if (watched.has(row.tag)) answered.set(row.tag, { board: board.id, alias: row.member, at: now() });
+              done++;
+            } catch {
+              /* optional signal: keep working without it */
+            }
+            passes++;
+          } while (g === gen && dirty.has(board.id) && passes < 4);
         } finally {
           pending.delete(board.id);
         }
@@ -258,6 +275,7 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
         /* a failed save never changes what is shared */
       }
       // Tell the service now rather than at the next cadence: turning sharing off withdraws the record there at once.
+      if (pending.has(board)) dirty.add(board);
       sentAt.delete(board);
       void tick().catch(() => {});
       return true;
@@ -304,6 +322,8 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
       sentAt.clear();
     },
     reset() {
+      gen++;
+      dirty.clear();
       feeds.clear();
       sentAt.clear();
       claimed.clear();
@@ -346,10 +366,12 @@ export function createShareStore({ read = null, write = null } = {}) {
       return false;
     }
   };
+  const safeScope = (scope) => typeof scope === 'string' && scope.length > 0 && scope !== '__proto__' && scope !== 'constructor' && scope !== 'prototype';
   return {
     /** seats: [{ id, epoch }] of the Boards this person is on now -> { [boardId]: level } */
     load(scope, seats) {
-      const mine = all()[scope];
+      const store = all();
+      const mine = safeScope(scope) && Object.hasOwn(store, scope) ? store[scope] : null;
       const out = {};
       if (!mine || typeof mine !== 'object' || Array.isArray(mine)) return out;
       for (const seat of Array.isArray(seats) ? seats : []) {
@@ -361,14 +383,16 @@ export function createShareStore({ read = null, write = null } = {}) {
     /** load(), and remove from the store whatever of this scope no longer applies (a Board left, an older seat). Writes only when something is removed. */
     prune(scope, seats) {
       const levels = this.load(scope, seats);
-      const mine = all()[scope];
+      if (!safeScope(scope)) return levels;
+      const store = all();
+      const mine = Object.hasOwn(store, scope) ? store[scope] : undefined;
       const stored = mine && typeof mine === 'object' && !Array.isArray(mine) ? Object.keys(mine).length : mine === undefined ? 0 : -1;
       if (stored !== Object.keys(levels).length) this.save(scope, levels, seats);
       return levels;
     },
     /** levels: { [boardId]: level } as the presence module reports them; seats as above. Writes only this scope. */
     save(scope, levels, seats) {
-      if (typeof scope !== 'string' || !scope) return false;
+      if (!safeScope(scope)) return false;
       const next = { ...all() };
       const mine = {};
       for (const seat of Array.isArray(seats) ? seats : []) {
@@ -381,6 +405,7 @@ export function createShareStore({ read = null, write = null } = {}) {
     },
     /** Signing out of the service on this Desk forgets the choices made for it. */
     forget(scope) {
+      if (!safeScope(scope)) return true;
       const next = { ...all() };
       if (!Object.hasOwn(next, scope)) return true;
       delete next[scope];

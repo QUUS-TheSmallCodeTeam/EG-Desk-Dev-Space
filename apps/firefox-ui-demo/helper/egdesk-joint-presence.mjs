@@ -122,7 +122,7 @@ export function createJointPresence({ access, now = Date.now, secret = randomByt
     const focusIds = [...new Set(rows.map(record => record.focus).filter(Boolean))]
     const visible = focusIds.length ? new Set(seated(person, board, focusIds)?.visible || []) : new Set()
     const members = rows.map(record => {
-      const age = time - record.at, inputAge = Math.min(L.inputCapMs, record.inputAge + age)
+      const age = Math.max(0, time - record.at), inputAge = Math.min(L.inputCapMs, record.inputAge + age)
       return { member: alias(board, record.person), active: age <= L.staleMs && inputAge <= L.activeInputMs,
         inputAgeMs: step(inputAge, L.inputStepMs), ageMs: step(age, L.ageStepMs),
         viewport: record.viewport ? { ...record.viewport } : null, focusCard: record.focus && visible.has(record.focus) ? record.focus : null }
