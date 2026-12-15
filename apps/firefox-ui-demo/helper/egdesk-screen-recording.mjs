@@ -197,6 +197,79 @@ async function verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile
   return result
 }
 
+// Round 20261215 H0CWIN F3 (임시 이름: EGDESK_RECORDING_REPORT_CHECK, REPORT_CHECK, createReportPeerIdentifier, reporterPid; default off = old behavior).
+// Who sent a window report? Any same-user local process can reach /v1/recording/report over loopback, so with the check on the bridge
+// asks the OS which process owns the other end of the request's TCP connection (macOS lsof), and accepts the report only when that
+// process is an allowed EG-Desk Firefox: executable named firefox and, when EGDESK_FIREFOX_PROFILE is set, started with that profile.
+// A 'located' report must name its own sender's pid (so '--pid' can never point at another process), and the first accepted sender
+// of a recording is the only one whose later reports (started / mask / stopped / failed) are accepted for that recording.
+// Cost: one lsof per new TCP connection (about 50 ms here; cached per socket) and one lsof + ps per new sender pid (cached).
+// Any failure (lsof missing, timeout, no or several owners, unexpected output) refuses that report; the recording then waits for a
+// report that can be checked and otherwise fails as 'no-window-ack' (fail closed: no recording rather than an unchecked pid or mic).
+export const REPORT_CHECK = Object.freeze({ lsof: '/usr/sbin/lsof', ps: '/bin/ps', timeoutMs: 2000, exeNames: Object.freeze(['firefox', 'firefox-bin']) })
+const LOOPBACK_NAME = '(?:127\\.0\\.0\\.1|\\[::1\\]|\\[::ffff:127\\.0\\.0\\.1\\]|localhost)'
+function execFileText(bin, args, timeout) {
+  return new Promise((resolve, reject) => execFile(bin, args, { timeout, maxBuffer: 1 << 20 }, (error, stdout) => error ? reject(error) : resolve(String(stdout))))
+}
+/** Process ids owning the client end (remotePort -> localPort) of a loopback TCP connection, from 'lsof -Fpn' output. The bridge's own pid is left out. */
+export function parseLsofPeer(text, { remotePort, localPort, ownPid = process.pid } = {}) {
+  const re = new RegExp(`^${LOOPBACK_NAME}:${Number(remotePort)}->${LOOPBACK_NAME}:${Number(localPort)}$`)
+  const pids = new Set()
+  let pid = null
+  for (const line of String(text || '').split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('n') && re.test(line.slice(1)) && Number.isInteger(pid) && pid > 1 && pid !== ownPid) pids.add(pid)
+  }
+  return [...pids]
+}
+/** 임시 이름: one request -> { ok, pid?, exe?, reason? }. run(bin, args, timeoutMs) resolves to stdout text (injectable for tests). */
+export function createReportPeerIdentifier({ run = execFileText, ownPid = process.pid, profile = () => process.env.EGDESK_FIREFOX_PROFILE || '', exeAllowed = null, timeoutMs = REPORT_CHECK.timeoutMs } = {}) {
+  const bySocket = new WeakMap()
+  const byPid = new Map()
+  const describe = pid => {
+    if (!byPid.has(pid)) {
+      byPid.set(pid, (async () => {
+        const txt = await run(REPORT_CHECK.lsof, ['-nP', '-a', '-p', String(pid), '-d', 'txt', '-Fn'], timeoutMs)
+        const exe = String(txt).split('\n').find(l => l.startsWith('n'))?.slice(1) || ''
+        const args = String(await run(REPORT_CHECK.ps, ['-ww', '-o', 'args=', '-p', String(pid)], timeoutMs)).trim()
+        return { exe, args }
+      })().catch(() => null))
+      if (byPid.size > 32) byPid.delete(byPid.keys().next().value)
+    }
+    return byPid.get(pid)
+  }
+  const allowed = ({ exe, args }) => {
+    if (typeof exeAllowed === 'function') return exeAllowed({ exe, args }) === true
+    if (!exe || !REPORT_CHECK.exeNames.includes(path.basename(exe))) return false
+    let want = ''
+    try { want = String(profile() || '') } catch {}
+    const norm = p => p.replace(/^['"]|['"]$/g, '').replace(/\/+$/, '')
+    if (!want) return true
+    // ps prints the arguments joined by spaces without quotes, so a profile path with a space (macOS .../Application Support/...) is
+    // several words there: it is also matched as one run of whole words (round 20261215 H0CWIN F3, rebase onto aa4f71a5).
+    const target = norm(want)
+    return args.split(/\s+/).some(a => norm(a) === target) || [target, `${target}/`].some(t => ` ${args} `.includes(` ${t} `))
+  }
+  return async function identifyReportPeer(req) {
+    const socket = req?.socket
+    const remotePort = socket?.remotePort, localPort = socket?.localPort
+    if (!Number.isInteger(remotePort) || !Number.isInteger(localPort)) return { ok: false, reason: 'reporter-unknown' }
+    let peer = bySocket.get(socket)
+    if (!peer) {
+      peer = Promise.resolve().then(() => run(REPORT_CHECK.lsof, ['-nP', `-iTCP:${remotePort}`, '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs)).then(text => {
+        const pids = parseLsofPeer(text, { remotePort, localPort, ownPid })
+        return pids.length === 1 ? { pid: pids[0] } : { reason: pids.length ? 'reporter-ambiguous' : 'reporter-not-found' }
+      }, () => ({ reason: 'reporter-check-failed' }))
+      bySocket.set(socket, peer)
+    }
+    const found = await peer
+    if (!found.pid) return { ok: false, reason: found.reason }
+    const info = await describe(found.pid)
+    if (!info) return { ok: false, pid: found.pid, reason: 'reporter-check-failed' }
+    return allowed(info) ? { ok: true, pid: found.pid, exe: info.exe } : { ok: false, pid: found.pid, exe: info.exe, reason: 'reporter-not-firefox' }
+  }
+}
+
 function execFileJson(bin, args, timeout) {
   return new Promise((resolve, reject) => execFile(bin, args, { timeout, maxBuffer: 1 << 20 }, (error, stdout) => {
     if (error) return reject(error)
@@ -208,7 +281,8 @@ function execFileJson(bin, args, timeout) {
  * createScreenRecordingService({ enabled, broadcast, dataDir, now?, verify?, setTimer?, clearTimer?, pid? })
  * -> { start(options), stop(), report(body), snapshot(), handle(req, res, url) }
  */
-export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */, isPidAlive: pidAlive = isPidAlive /* 임시 이름 (H0CWIN F4) */ } = {}) {
+export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */, isPidAlive: pidAlive = isPidAlive /* 임시 이름 (H0CWIN F4) */,
+  reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
@@ -216,6 +290,21 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   const isOn = () => { try { return enabled() === true } catch { return false } }
   // H0CWIN F4 (임시 이름): leftovers of a killed bridge are closed once, here, before this service records anything (flag off: nothing is read).
   if (isOn()) { try { failLeftoverSidecars({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
+  const checkOn = () => { try { return reportCheck() === true } catch { return true } }  // H0CWIN F3: a throwing flag reader counts as on (fail closed)
+  let identify = identifyReporter
+  const identifyOf = () => (identify ||= createReportPeerIdentifier())
+  /** H0CWIN F3 (임시 이름): checks one /report request before report() sees it. Returns null when accepted, else the refusal reason. */
+  async function checkReport(req, body) {
+    const who = await Promise.resolve().then(() => identifyOf()(req)).catch(() => ({ ok: false, reason: 'reporter-check-failed' }))
+    if (!who || who.ok !== true || !Number.isInteger(who.pid)) return who?.reason || 'reporter-unverified'
+    if (body?.state === 'located' && body.pid !== who.pid) return 'reporter-pid-mismatch'
+    const rec = current  // read after the await: the lock check and set below run without a gap
+    if (rec && body?.id === rec.id) {
+      if (rec.reporterPid == null) rec.reporterPid = who.pid
+      else if (rec.reporterPid !== who.pid) return 'reporter-locked'
+    }
+    return null
+  }
   const waitFor = (rec, key, ms) => new Promise(resolve => {
     const timer = setTimer(() => { rec.waiters[key] = null; resolve(null) }, ms)
     rec.waiters[key] = value => { clearTimer(timer); rec.waiters[key] = null; resolve(value) }
@@ -472,7 +561,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(415, { status: 'refused', reason: 'json-required' })
       try { body = await readJsonBody(req, { maxBytes: SCREEN_RECORDING_HTTP.bodyBytes }) } catch { return reply(400, { status: 'invalid' }) }
     }
-    if (sub === '/report') return reply(await report(body) ? 200 : 409, { status: 'ok' })
+    if (sub === '/report') {
+      if (checkOn()) { const refused = await checkReport(req, body); if (refused) return reply(403, { status: 'refused', reason: refused }) }
+      return reply(await report(body) ? 200 : 409, { status: 'ok' })
+    }
     if (sub === '/stop') { const r = await stop(); return reply(r.code, r.body) }
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !START_KEYS.has(k))) return reply(400, { status: 'invalid', reason: 'unknown-field' })
     if (body.source !== undefined && ![DEFAULT_SOURCE, 'window'].includes(body.source)) return reply(400, { status: 'invalid', reason: 'source' })
