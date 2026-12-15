@@ -63,6 +63,7 @@ import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
@@ -480,34 +481,53 @@ export function createLineFramer({ maxLineChars = CLAUDE_TRANSPORT_LIMITS.maxLin
   let length = 0
   let head = ''
   let discarding = false
+  let decoder = null
   const reset = () => { parts = []; length = 0; head = '' }
+  function pushText(text) {
+    let start = 0
+    for (;;) {
+      const newline = text.indexOf('\n', start)
+      const piece = text.slice(start, newline === -1 ? text.length : newline)
+      if (!discarding) {
+        if (length + piece.length > maxLineChars) {
+          const prefix = (head + piece.slice(0, OVERSIZE_PREFIX_CHARS)).slice(0, OVERSIZE_PREFIX_CHARS)
+          reset()
+          discarding = true
+          onOversized(prefix)
+        } else if (piece) {
+          parts.push(piece)
+          length += piece.length
+          if (head.length < OVERSIZE_PREFIX_CHARS) head += piece.slice(0, OVERSIZE_PREFIX_CHARS - head.length)
+        }
+      }
+      if (newline === -1) return
+      if (discarding) discarding = false
+      else { const line = parts.join(''); reset(); onLine(line) }
+      start = newline + 1
+    }
+  }
   return {
     push(chunk) {
-      const text = typeof chunk === 'string' ? chunk : String(chunk)
-      let start = 0
-      for (;;) {
-        const newline = text.indexOf('\n', start)
-        const piece = text.slice(start, newline === -1 ? text.length : newline)
-        if (!discarding) {
-          if (length + piece.length > maxLineChars) {
-            const prefix = (head + piece.slice(0, OVERSIZE_PREFIX_CHARS)).slice(0, OVERSIZE_PREFIX_CHARS)
-            reset()
-            discarding = true
-            onOversized(prefix)
-          } else if (piece) {
-            parts.push(piece)
-            length += piece.length
-            if (head.length < OVERSIZE_PREFIX_CHARS) head += piece.slice(0, OVERSIZE_PREFIX_CHARS - head.length)
-          }
-        }
-        if (newline === -1) return
-        if (discarding) discarding = false
-        else { const line = parts.join(''); reset(); onLine(line) }
-        start = newline + 1
+      let text
+      if (typeof chunk === 'string') {
+        text = decoder ? decoder.end() + chunk : chunk
+        decoder = null
+      } else if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+        if (!decoder) decoder = new StringDecoder('utf8')
+        text = decoder.write(chunk)
+      } else {
+        text = decoder ? decoder.end() + String(chunk) : String(chunk)
+        decoder = null
       }
+      if (text) pushText(text)
     },
     /** The unterminated tail, if any (a truncated oversized line yields ''). */
     flush() {
+      if (decoder) {
+        const tail = decoder.end()
+        decoder = null
+        if (tail) pushText(tail)
+      }
       const line = discarding ? '' : parts.join('')
       discarding = false
       reset()

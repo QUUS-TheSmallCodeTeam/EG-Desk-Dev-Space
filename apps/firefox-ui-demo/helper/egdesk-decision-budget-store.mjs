@@ -37,13 +37,14 @@ function readPrivateFile(file) {
     const info = fstatSync(fd)
     if (!info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info, 0o077)) throw new BudgetContentError('not a private regular file')
     if (info.size > MAX_DECISION_BUDGET_BYTES) throw new BudgetContentError('too large')
-    const buffer = Buffer.alloc(info.size)
+    const buffer = Buffer.alloc(Math.min(info.size, MAX_DECISION_BUDGET_BYTES) + 1)
     let read = 0
     while (read < buffer.length) {
       const count = readSync(fd, buffer, read, buffer.length - read, read)
       if (count === 0) break
       read += count
     }
+    if (read > MAX_DECISION_BUDGET_BYTES) throw new BudgetContentError('too large')
     return { text: buffer.subarray(0, read).toString('utf8') }
   } finally { closeSync(fd) }
 }
@@ -82,10 +83,14 @@ export function openDecisionBudgetStore(options = {}) {
   const safeNow = () => { try { const t = typeof now === 'function' ? now() : Date.now(); return Number.isFinite(t) ? Math.trunc(t) : Date.now() } catch { return Date.now() } }
   let status = 'unavailable', writable = false, dir = null, file = null, state = null
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const targetDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(targetDir)
+    dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, DECISION_BUDGET_FILE)
   } catch (error) {
@@ -116,6 +121,8 @@ export function openDecisionBudgetStore(options = {}) {
   }
 
   function write(next) {
+    const dirStat = lstatSync(dir)
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ version: DECISION_BUDGET_VERSION, ...next }, null, 2)}\n`
     const bytes = Buffer.from(body, 'utf8')
     if (bytes.length > MAX_DECISION_BUDGET_BYTES) throw new BudgetContentError('too large')

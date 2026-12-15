@@ -89,7 +89,7 @@ export function createDecisionHttpHandler(options = {}) {
         if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST for the warm-up signal', code: 'METHOD_NOT_ALLOWED' }); return true }
         const body = await readJsonBody(req, { maxBytes: 256 })
         // only the closed word; the composer's text never comes here and is not read if it did
-        if (body?.reason !== 'composer') { sendJson(res, 400, { error: 'reason must be composer', code: 'DECISION_WARMUP_REASON' }); return true }
+        if (!Object.hasOwn(body, 'reason') || body.reason !== 'composer') { sendJson(res, 400, { error: 'reason must be composer', code: 'DECISION_WARMUP_REASON' }); return true }
         sendJson(res, 200, warmup.trigger('composer'))
         return true
       }
@@ -98,7 +98,7 @@ export function createDecisionHttpHandler(options = {}) {
         if (req.method === 'GET') { sendJson(res, 200, modeStatus()); return true }
         if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use GET or POST for the decision mode', code: 'METHOD_NOT_ALLOWED' }); return true }
         const body = await readJsonBody(req, { maxBytes: BODY_LIMIT })
-        if (!modes.includes(body?.mode)) { sendJson(res, 400, { error: 'mode must be off, advisory or on', code: 'DECISION_MODE_INVALID' }); return true }
+        if (!Object.hasOwn(body, 'mode') || !modes.includes(body.mode)) { sendJson(res, 400, { error: 'mode must be off, advisory or on', code: 'DECISION_MODE_INVALID' }); return true }
         const previousMode = mode.mode
         if (mode.save(body.mode) !== true) sendJson(res, 500, { error: 'The decision mode could not be saved', code: 'DECISION_MODE_NOT_SAVED', ...modeStatus() })
         else {
@@ -114,7 +114,7 @@ export function createDecisionHttpHandler(options = {}) {
         if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use GET or POST for the Gemini tier', code: 'METHOD_NOT_ALLOWED' }); return true }
         const body = await readJsonBody(req, { maxBytes: BODY_LIMIT })
         const allowed = Array.isArray(geminiTier.tiers) ? geminiTier.tiers : ['paid', 'free']
-        if (!allowed.includes(body?.tier)) { sendJson(res, 400, { error: 'tier must be paid or free', code: 'DECISION_GEMINI_TIER_INVALID' }); return true }
+        if (!Object.hasOwn(body, 'tier') || !allowed.includes(body.tier)) { sendJson(res, 400, { error: 'tier must be paid or free', code: 'DECISION_GEMINI_TIER_INVALID' }); return true }
         if (geminiTier.save(body.tier) !== true) {
           sendJson(res, 500, { error: 'The Gemini tier could not be saved', code: 'DECISION_GEMINI_TIER_NOT_SAVED', ...geminiTierStatus() })
         } else {
@@ -169,7 +169,7 @@ export function createDecisionHttpHandler(options = {}) {
       }
       if (req.method === 'POST') {
         const body = body0
-        if (!validDecisionApiKey(body.apiKey)) { sendJson(res, 400, { error: 'This does not look like an API key', code: 'DECISION_KEY_INVALID' }); return true }
+        if (!Object.hasOwn(body, 'apiKey') || !validDecisionApiKey(body.apiKey)) { sendJson(res, 400, { error: 'This does not look like an API key', code: 'DECISION_KEY_INVALID' }); return true }
         if (!target.store.writable) { sendJson(res, 409, { error: 'The key cannot be saved on this computer', code: 'DECISION_STORE_UNAVAILABLE', store: target.store.status }); return true }
         const verified = await target.verifyKey(body.apiKey)
         if (!SAVE_ON.has(verified?.status)) {

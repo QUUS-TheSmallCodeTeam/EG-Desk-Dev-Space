@@ -62,7 +62,14 @@ const isWarmupBody = body => {
   if (typeof body !== 'string' || body.length > 1024) return false
   try {
     const x = JSON.parse(body), fixed = CONTENT_FREE_REQUESTS.warmup
-    return x?.input === fixed.input && Array.isArray(x.questions) && x.questions.length === 1 && x.questions[0]?.name === fixed.questions[0].name
+    if (x?.input !== fixed.input) return false
+    const qName = fixed.questions[0].name
+    if (Array.isArray(x.questions)) return x.questions.length === 1 && x.questions[0]?.name === qName
+    if (x.questions && typeof x.questions === 'object') {
+      const keys = Object.keys(x.questions)
+      return keys.length === 1 && keys[0] === qName && x.questions[qName]?.type === 'noul'
+    }
+    return false
   } catch { return false }
 }
 

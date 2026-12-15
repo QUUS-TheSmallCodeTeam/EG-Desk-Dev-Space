@@ -1,5 +1,9 @@
 // Transport-independent JSON-RPC. Importing this module never starts Codex.
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+
+const GOOGLE_SECRET_RE = /\b(?:AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{10,})\b|(?<![A-Za-z0-9_/-])1\/\/[0-9A-Za-z_-]{20,}/g
+const redactRpcErrorText = text => publicText(String(text ?? '').replace(GOOGLE_SECRET_RE, '[REDACTED]'), 2000) || 'Codex request failed'
 
 const DEFAULT_RPC_TIMEOUT_MS = 30000
 const MAX_RPC_TIMEOUT_MS = 2_147_483_647
@@ -78,7 +82,7 @@ export class AppServerRpc {
       const rawMessage = typeof message.error?.message === 'string' && extractErrorText(message.error.message)
         ? message.error.message
         : (extractErrorText(message.error) || 'Codex request failed')
-      pending.reject(Object.assign(new Error(rawMessage), { code: message.error?.code }))
+      pending.reject(Object.assign(new Error(redactRpcErrorText(rawMessage)), { code: message.error?.code }))
     } else pending.resolve(message.result)
   }
 

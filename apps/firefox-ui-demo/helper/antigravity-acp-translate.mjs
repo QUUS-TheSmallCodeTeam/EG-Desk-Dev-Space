@@ -5,7 +5,7 @@
 // server requests into EG-Desk's Codex-shaped internal vocabulary so
 // CodexChatRuntime keeps every sanitizer, approval flow, and durable projection
 // unchanged. Never logs or forwards raw thinking text, file bodies, or secrets.
-import { MAX_TEXT, publicText } from './codex-chat-values.mjs'
+import { MAX_TEXT, publicText, safeSlice } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 
@@ -33,8 +33,10 @@ const strictPlainObject = value => {
   const proto = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null ? value : null
 }
+const GOOGLE_SECRET_RE = /\b(?:AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{10,})\b|(?<![A-Za-z0-9_/-])1\/\/[0-9A-Za-z_-]{20,}/g
+const safePublicText = (value, max) => publicText(String(value ?? '').replace(GOOGLE_SECRET_RE, '[REDACTED]'), max)
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
-const shortText = (value, max) => typeof value === 'string' && value.trim() ? publicText(value.trim(), max) || null : null
+const shortText = (value, max) => typeof value === 'string' && value.trim() ? safePublicText(value.trim(), max) || null : null
 
 const AUTH_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|re-?authenticate|sign in|auth(?:entication)? (?:required|failed|expired)|oauth)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*401\b|\b401\s+(?:unauthorized|unauthenticated)\b/i
 const QUOTA_PATTERN = /\b(?:quota|rate.?limit|resource_exhausted|too many requests|usage limit|capacity exhausted)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b/i
@@ -100,7 +102,7 @@ export function classifyAntigravityError(error) {
     kind: 'unknown',
     code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'ANTIGRAVITY_ERROR',
     origin: 'antigravity',
-    message: publicText(raw || 'Antigravity 요청을 처리하지 못했습니다.', 500) || 'Antigravity 요청을 처리하지 못했습니다.',
+    message: safePublicText(raw || 'Antigravity 요청을 처리하지 못했습니다.', 500) || 'Antigravity 요청을 처리하지 못했습니다.',
   }
 }
 
@@ -228,12 +230,20 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
           }
           const remaining = L.maxAgentText - openMessage.text.length
           if (remaining <= 0) { stats.truncatedText++; return events }
-          const chunk = text.length > remaining ? text.slice(0, remaining) : text
+          const chunk = text.length > remaining ? safeSlice(text, remaining) : text
           if (chunk.length < text.length) stats.truncatedText++
+          if (!chunk) return events
           if (chunk.trim()) hasAssistantText = true
           openMessage.text += chunk
-          for (let offset = 0; offset < chunk.length; offset += L.maxDelta) {
-            events.push(n('item/agentMessage/delta', { itemId: openMessage.itemId, delta: chunk.slice(offset, offset + L.maxDelta) }))
+          for (let offset = 0; offset < chunk.length; ) {
+            let end = Math.min(chunk.length, offset + L.maxDelta)
+            if (end < chunk.length) {
+              const hi = chunk.charCodeAt(end - 1), lo = chunk.charCodeAt(end)
+              if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--
+            }
+            if (end <= offset) end = Math.min(chunk.length, offset + 1)
+            events.push(n('item/agentMessage/delta', { itemId: openMessage.itemId, delta: chunk.slice(offset, end) }))
+            offset = end
           }
           return events
         }
@@ -258,9 +268,9 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
             : safeToolItem(update, cwd, L)
           if (!item) return []
           tools.set(id, item)
-          const events = []
+          const events = !prev ? flushMessage('commentary') : []
           if (!prev) events.push(n('item/started', { item: { ...item, status: 'inProgress' } }))
-          if (item.status !== 'inProgress') events.push(n('item/completed', { item }))
+          if (item.status !== 'inProgress' && (!prev || prev.status === 'inProgress')) events.push(n('item/completed', { item }))
           return events
         }
         case 'plan': {
