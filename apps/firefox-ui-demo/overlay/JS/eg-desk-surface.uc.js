@@ -43953,6 +43953,7 @@
   let cardChromeTopClampCapEnabled = false; // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
   let cardChromeActiveBarHeadCapEnabled = false; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
   let cardChromeTranslateCapEnabled = false; // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+  let cardChromeLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -44057,6 +44058,10 @@
       cardChromeTranslateCapEnabled = typeof cardChromeLayerModule?.isCardChromeTranslateCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeTranslateCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeTranslate === true; // 임시 이름 (Lane PERFXLATE)
+      cardChromeLookOffCapEnabled = typeof cardChromeLayerModule?.isCardChromeLookOffCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeLookOffCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromeLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME)
+      try { state.cardChromeLayer?.setKeepInLookOff?.(cardChromeLookOffCapEnabled); } catch {} // 임시 이름 (Lane LOOKOFFCHROME)
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
@@ -56987,10 +56992,15 @@
           initialTopClamp: typeof cardChromeTopClampCapEnabled !== 'undefined' ? cardChromeTopClampCapEnabled : false, // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
           initialActiveBarHead: typeof cardChromeActiveBarHeadCapEnabled !== 'undefined' ? cardChromeActiveBarHeadCapEnabled : false, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
           initialTranslatePosition: typeof cardChromeTranslateCapEnabled !== 'undefined' ? cardChromeTranslateCapEnabled : false, // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
-          // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on; the module follows root class changes.
+          initialKeepInLookOff: typeof cardChromeLookOffCapEnabled !== 'undefined' ? cardChromeLookOffCapEnabled : false, // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
+          // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on (or keepInLookOff is on); the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {
             try { state.cardChromeOverlays?.setEnabled?.(active); } catch {}
+            try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
+          },
+          onLookChange: () => {
+            try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
             try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
           },
         });
@@ -57026,6 +57036,7 @@
           initialHideQuickbarAtZoomOne: typeof quickbarHideAtZoomOneCapEnabled !== 'undefined' ? quickbarHideAtZoomOneCapEnabled : false, // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X
           initialHideQuickbarWhenChromeBar: typeof quickbarHideWhenChromeBarCapEnabled !== 'undefined' ? quickbarHideWhenChromeBarCapEnabled : false, // 임시 이름 (Lane QBARN2): EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR
           initialTranslatePosition: typeof cardChromeTranslateCapEnabled !== 'undefined' ? cardChromeTranslateCapEnabled : false, // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+          isLookOn: () => (typeof cardChromeLayerModule !== 'undefined' && typeof cardChromeLayerModule?.isCardChromeLookOn === 'function' ? cardChromeLayerModule.isCardChromeLookOn(document) === true : true), // 임시 이름 (Lane LOOKOFFCHROME)
           // 임시 이름 (Lane P1FE): 정적 import 없이 P1F-d 가림 계산 함수를 옵션으로 주입(없으면 잘라 내기 생략).
           occlusionHelpers: typeof cardChromeLayerModule !== 'undefined' && cardChromeLayerModule ? {
             computeChromeOcclusion: cardChromeLayerModule.computeChromeOcclusion,

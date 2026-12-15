@@ -2155,6 +2155,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_SIDE_DOCK) ? { sideDock: true } : {}),
         // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER, default on; opt out with =off/0/false/no/disabled): fixed screen-size card chrome layer outside #egd-canvas-layer transform.
         ...(isDefaultOnFlag(process.env.EGDESK_CARD_CHROME_LAYER) ? { cardChromeLayer: true } : {}),
+        // Lane LOOKOFFCHROME (임시 이름: EGDESK_CARD_CHROME_LOOKOFF, default off): keeps Layer 2 card chrome layer and selection rings active when the virtual look is off (Decision 16 option (나)), while hiding legacy card chrome and keeping Look-OFF decorations and Focus View behavior unchanged.
+        ...(process.env.EGDESK_CARD_CHROME_LOOKOFF === 'on' ? { cardChromeLookOff: true } : {}),
         // Lane N3OPT-D (임시 이름: EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID, default off): at zoom <= 40%, resting cards show a 6px gap-safe top grip strip and active/selected/hovered cards expand to a 24px compact bar (including 25% outline/marker).
         ...(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID === 'on' ? { lowZoomGripHybrid: true } : {}),
         // Lane N6CORNER (임시 이름: EGDESK_CHROME_CORNER_HANDLE_OUTSET, default off): moves Layer 2 card chrome NW/NE resize corner handles outward (top: -44px; left/right: -12px) independently of EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID to remove the 2x2px chrome bar corner overlap.
