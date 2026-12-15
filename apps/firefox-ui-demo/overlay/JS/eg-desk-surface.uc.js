@@ -15921,9 +15921,31 @@
     }
     return 'chrome';
   }
+  function isStorylineHudOpenForEsc() { // 임시 이름 (Lane ESCCOMBO)
+    if (typeof state === 'undefined' || !state.spatialStoryline?.isRegistered?.()) return false;
+    if (state.spatialStoryline?.isPlaying?.()) return true;
+    if (typeof state.spatialStoryline?.hasEscapeListener === 'function' && !state.spatialStoryline.hasEscapeListener()) return false;
+    const hud = typeof document !== 'undefined' ? document.getElementById?.('egd-storyline-hud') : null;
+    if (!hud || hud.isConnected === false || hud.hidden === true) return false;
+    const rootList = document?.documentElement?.classList;
+    if (rootList && typeof rootList.contains === 'function') {
+      for (const cls of ['egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split', 'egd-initial-browser-focus', 'egd-card-focus-stage']) {
+        if (rootList.contains(cls)) return false;
+      }
+    }
+    try {
+      const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window.getComputedStyle(hud) : null;
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    } catch {}
+    return true;
+  }
   function hasCanvasSelectionForEsc() { // 임시 이름
     if (state.surface?.initialBrowserFocus) return false;
     if (typeof deskReveal !== 'undefined' && deskReveal?.active === true) return false;
+    // 임시 이름 (Lane ESCCOMBO): egdesk.escClearSelection 켜짐일 때 드래그 중이거나
+    // 보이는 스토리라인 HUD가 열려 있으면 최하위 선택 해제 층은 양보한다(위에서 하나만 원칙, 꺼짐은 무영향).
+    if (state.dragSnap?.isDragging?.() === true || state.entityFrames?.isDragging?.() === true || state.canvasPlacementDragActive?.() === true) return false;
+    if (isStorylineHudOpenForEsc()) return false;
     if (state.activeEntityId) return true;
     try {
       return !!document.querySelector?.('.egd-entity-active, .egd-entity-selected');
@@ -57901,6 +57923,7 @@
 
     // --- the pointer gesture: snap while dragging, one undo step on release ---
     let gesture = null;
+    state.canvasPlacementDragActive = () => Boolean(gesture); // 임시 이름 (Lane ESCCOMBO)
     const gestureObserver = new MutationObserver(() => applyGestureSnap());
     const applyGestureSnap = () => {
       const g = gesture;
@@ -58413,7 +58436,8 @@
     });
     window.addEventListener('keydown', ev => {
       const ride = shapeRide;
-      if (!ride || gesture !== ride.g) return;
+      // 임시 이름 (Lane ESCCOMBO): 위 capture 층(메뉴·다이얼로그 등)이 이미 Esc를 소비했으면 동시 취소하지 않는다.
+      if (!ride || gesture !== ride.g || ev.defaultPrevented) return;
       const isCancel = canvasMarquee?.isMarqueeCancelKey
         ? canvasMarquee.isMarqueeCancelKey(ev)
         : (ev.key === 'Escape' && ev.isComposing !== true && ev.keyCode !== 229 && ev.which !== 229);
@@ -58424,6 +58448,7 @@
       gestureObserver.disconnect();
       endShapeRide();
       try { g.card._egdCancelDrag?.(); } catch {}
+      if (g.card?._egdLayerChromeDragActive) delete g.card._egdLayerChromeDragActive; // 임시 이름 (Lane ESCCOMBO)
       for (const item of [{ node: g.card, start: g.start }, ...g.members, ...ride.shapes]) {
         if (item.node?.isConnected && item.start) applyPersistentEntityGeometry(item.node, { x: item.start.x, y: item.start.y });
       }
@@ -61368,6 +61393,7 @@
       resolveZone: (opts) => DragSnap?.resolveDragSnapZone?.(opts) || null,
       preview: dragSnapPreview,
       isActive: () => dragSnapPreview?.isVisible?.() === true,
+      isDragging: () => Boolean(activeDrag), // 임시 이름 (Lane ESCCOMBO)
       getCurrent: () => dragSnapPreview?.getCurrent?.() || null,
     };
     state.edgePan = {
@@ -62526,6 +62552,7 @@
       store,
       controller,
       layer: framesLayer,
+      isDragging: () => Boolean(draggingFrame), // 임시 이름 (Lane ESCCOMBO)
       promoteSubject: (detail) => promoteEntityFrameFromDetail(detail),
       restoreFrame: (spec) => {
         const res = store.promoteSubjectToFrame({ skipLeftNudge: true, ...(spec || {}) });

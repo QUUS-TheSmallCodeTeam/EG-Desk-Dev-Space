@@ -592,6 +592,7 @@ export function createStorylineController({
     dismiss,
     isRegistered: () => Boolean(activeStoryline),
     isPlaying: () => playing,
+    hasEscapeListener: () => escapeListenerBound, // 임시 이름 (Lane ESCCOMBO)
     getStepIndex: () => stepIndex,
     getStoryline: () => activeStoryline,
     dispose,
