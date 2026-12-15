@@ -1130,7 +1130,7 @@ export function isCardEligibleForChromeLayer(card, { layerId = 'egd-canvas-layer
   const cl = card.classList;
   if (!cl?.contains?.('egd-canvas-card')) return false;
   if (!cardHasVisibleChromeBar(card)) return false;
-  const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
+  const isFullscreen = cl.contains('egd-card-fullscreen') || cl.contains('egd-card-focus-split-secondary') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
   const parentId = card.parentElement?.id || card.parentNode?.id || '';
   if (!isFullscreen && parentId !== layerId) return false;
   return true;
@@ -2289,7 +2289,7 @@ export function createCardChromeLayerController({
       return;
     }
     if (ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey) return;
-    if (card.classList?.contains?.('egd-card-fullscreen') || state?.cardFullscreen?.cardId === card.id) {
+    if (card.classList?.contains?.('egd-card-fullscreen') || card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && (state?.cardFullscreen?.cardId === card.id || state?.cardFullscreen?.split?.cardId === card.id))) {
       focusCard?.(card, { skipClearance: true });
       return;
     }
@@ -2328,7 +2328,7 @@ export function createCardChromeLayerController({
       startPanDrag?.(ev);
       return;
     }
-    if (card.classList?.contains?.('egd-card-fullscreen') || state?.cardFullscreen?.cardId === card.id) return;
+    if (card.classList?.contains?.('egd-card-fullscreen') || card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && (state?.cardFullscreen?.cardId === card.id || state?.cardFullscreen?.split?.cardId === card.id))) return;
     if (card.classList?.contains?.('egd-card-collapsed')) return;
     if (activeDrag || activeResize) endActivePointerOp(false, { schedule: false });
     focusCard?.(card, { skipClearance: true });
@@ -3084,7 +3084,7 @@ export function createCardChromeLayerController({
     if (!card || !card.id) return false;
     const cl = card.classList;
     if (!cl?.contains?.('egd-canvas-card')) return false;
-    const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
+    const isFullscreen = cl.contains('egd-card-fullscreen') || cl.contains('egd-card-focus-split-secondary') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
     const parentId = card.parentElement?.id || card.parentNode?.id || '';
     // 임시 이름 (Lane P7CHROME-B): 플래그 켜짐 시 접힌 카드의 최소화 타일(.egd-minimized-tile)도 층 2 화면 고정 타일로 수용한다.
     if (cardChromeSubbarOn && cl.contains('egd-card-collapsed')) {
@@ -3570,7 +3570,12 @@ export function createCardChromeLayerController({
       if (!screenRect) continue;
       screenRects.set(card.id, screenRect);
       const isCollapsed = Boolean(card.classList?.contains?.('egd-card-collapsed'));
-      const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
+      const isFullscreen = Boolean(
+        card.classList?.contains?.('egd-card-fullscreen')
+        || card.classList?.contains?.('egd-card-focus-split-secondary')
+        || (fullscreenCardId && card.id === fullscreenCardId)
+        || (fullscreenState?.split?.cardId && card.id === fullscreenState.split.cardId),
+      );
       const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
       const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
       const interactive = active || selected || hoveredCardId === card.id || focusedCardId === card.id || activeDrag?.card === card || activeResize?.card === card;
