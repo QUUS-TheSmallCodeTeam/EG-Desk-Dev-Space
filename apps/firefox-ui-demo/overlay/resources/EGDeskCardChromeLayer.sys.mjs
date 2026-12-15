@@ -4236,6 +4236,37 @@ export function createCardChromeLayerController({
     }
   };
 
+  // 임시 이름 (Lane M9): 선택·활성 카드 전환·해제 시 레이아웃 읽기 없이 Layer 2 크롬 바·흐림 복제의 active/selected 속성만 즉시 맞춘다.
+  const syncSelectionAttrs = () => {
+    if (destroyed || !enabled) return;
+    const activeId = state?.activeEntityId || null;
+    for (const [id, entry] of entries) {
+      const card = entry.card;
+      const activeAttr = (card?.classList?.contains?.('egd-entity-active') || activeId === id) ? '1' : '0';
+      const selectedAttr = card?.classList?.contains?.('egd-entity-selected') ? '1' : '0';
+      if (entry.cache.active !== activeAttr) {
+        entry.cache.active = activeAttr;
+        if (entry.item.dataset) entry.item.dataset.active = activeAttr;
+        entry.item.setAttribute('data-active', activeAttr);
+      }
+      if (entry.cache.selected !== selectedAttr) {
+        entry.cache.selected = selectedAttr;
+        if (entry.item.dataset) entry.item.dataset.selected = selectedAttr;
+        entry.item.setAttribute('data-selected', selectedAttr);
+      }
+      if (entry.dim) {
+        if (entry.dim.cache.active !== activeAttr) {
+          entry.dim.cache.active = activeAttr;
+          entry.dim.item.setAttribute('data-active', activeAttr);
+        }
+        if (entry.dim.cache.selected !== selectedAttr) {
+          entry.dim.cache.selected = selectedAttr;
+          entry.dim.item.setAttribute('data-selected', selectedAttr);
+        }
+      }
+    }
+  };
+
   const scheduleSync = () => {
     if (destroyed || !enabled) return;
     pendingFullSync = true;
@@ -4916,6 +4947,7 @@ export function createCardChromeLayerController({
       occCacheEpoch += 1;
     }, // 임시 이름: Lane PERF + PERFOCC
     scheduleSync,
+    syncSelectionAttrs, // 임시 이름 (Lane M9)
     scheduleCameraSync, // 임시 이름: Lane PERF
     scheduleDirtyCardSync, // 임시 이름 (Lane PERFOCC): 개별 카드 변경 시 pendingFullSync 없이 부분 dirty 동기화 예약
     syncCameraNow, // 임시 이름 (Lane SAMEFRAME)

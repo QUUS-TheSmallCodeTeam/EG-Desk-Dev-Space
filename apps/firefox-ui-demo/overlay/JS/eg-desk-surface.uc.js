@@ -8255,6 +8255,8 @@
       revealing: deskReveal.active,
     });
     if (!ok) return false;
+    // Keep an in-flight programmatic exit animation running instead of restarting its 280ms timer on repeated Esc.
+    if (deskReveal.active && deskReveal.exiting) return true;
     deskRevealYieldStageAnimator();
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     const target = deskRevealTargetForExit(state.cardFullscreen);
@@ -8269,6 +8271,8 @@
     }
     const isFocus = fullscreen?.mode === 'focus' || (!!state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
     if (!isFocus) return false;
+    // Avoid restarting an already-running programmatic exit animation on repeated exit triggers.
+    if (deskReveal.active && deskReveal.exiting) return true;
     deskRevealYieldStageAnimator();
     if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
     const target = deskRevealTargetForExit(fullscreen);
@@ -15127,7 +15131,7 @@
     if (!entity || !entity.isConnected) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15136,7 +15140,7 @@
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15154,7 +15158,7 @@
     if (!active) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15163,7 +15167,7 @@
     active.classList.add('egd-entity-active');
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(active); state.cardScrollRail?.sync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    try { syncBrowserCardWheelLock(active); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -16234,6 +16238,7 @@
   function hasCanvasSelectionForEsc() { // 임시 이름
     if (state.surface?.initialBrowserFocus) return false;
     if (typeof deskReveal !== 'undefined' && deskReveal?.active === true) return false;
+    if (state._focusStageTransitionInFlight === true) return false;
     // 임시 이름 (Lane ESCCOMBO): egdesk.escClearSelection 켜짐일 때 드래그 중이거나
     // 보이는 스토리라인 HUD가 열려 있으면 최하위 선택 해제 층은 양보한다(위에서 하나만 원칙, 꺼짐은 무영향).
     if (state.dragSnap?.isDragging?.() === true || state.entityFrames?.isDragging?.() === true || state.canvasPlacementDragActive?.() === true) return false;
