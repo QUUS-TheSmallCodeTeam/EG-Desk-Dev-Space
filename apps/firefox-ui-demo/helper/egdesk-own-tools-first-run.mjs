@@ -26,26 +26,46 @@ export function firstRunPaths(dataDir) {
 
 /** Read-only checks: existence, emptiness, executability, flags. Never reads a file's contents; never touches ~/.codex. */
 export function firstRunChecks({ env = process.env, home = os.homedir(), platform = os.platform(), fsImpl = fs, nodeVersion = process.versions.node } = {}) {
+  const safeEnv = env && typeof env === 'object' ? env : {}
   let dataDir = null, dataError = null
-  try { dataDir = appDataDirectory(env, home, platform) } catch (error) { dataError = error?.code ?? 'INVALID_DATA_DIR' }
+  try { dataDir = appDataDirectory(safeEnv, home, platform) } catch (error) { dataError = error?.code ?? 'INVALID_DATA_DIR' }
   const p = dataDir ? firstRunPaths(dataDir) : null
-  const exists = target => { try { fsImpl.statSync(target); return true } catch { return false } }
+  const statOf = target => { try { return fsImpl.statSync(target) } catch { return null } }
+  const exists = target => Boolean(statOf(target))
+  const isDir = target => Boolean(statOf(target)?.isDirectory?.())
+  const isFile = target => Boolean(statOf(target)?.isFile?.())
   const empty = target => { try { return fsImpl.readdirSync(target).length === 0 } catch { return null } }
   const executable = target => { try { fsImpl.accessSync(target, fs.constants.X_OK); return true } catch { return false } }
-  const bin = env.EGDESK_CODEX_BIN || null
-  const userHome = path.join(home, '.codex')
-  const codexHome = env.CODEX_HOME || null
+  const underDirLexical = (root, target) => {
+    if (typeof root !== 'string' || typeof target !== 'string' || !path.isAbsolute(target) || target.includes('\0')) return false
+    const rel = path.relative(path.resolve(root), path.resolve(target))
+    return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel)
+  }
+  const underDirReal = (root, target) => {
+    if (!underDirLexical(root, target)) return false
+    if (typeof fsImpl.realpathSync !== 'function') return true
+    try {
+      const rel = path.relative(fsImpl.realpathSync(root), fsImpl.realpathSync(target))
+      return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel)
+    } catch { return false }
+  }
+  const bin = typeof safeEnv.EGDESK_CODEX_BIN === 'string' && safeEnv.EGDESK_CODEX_BIN ? safeEnv.EGDESK_CODEX_BIN : null
+  const userHome = typeof home === 'string' && home ? path.resolve(path.join(home, '.codex')) : null
+  const codexHome = typeof safeEnv.CODEX_HOME === 'string' && safeEnv.CODEX_HOME ? safeEnv.CODEX_HOME : null
+  const resolvedCodexHome = codexHome && !codexHome.includes('\0') ? path.resolve(codexHome) : null
+  const matchesOwnedHome = Boolean(resolvedCodexHome && p && resolvedCodexHome === path.resolve(p.home))
+  const matchesUserHome = Boolean(resolvedCodexHome && userHome && resolvedCodexHome === userHome)
   const checks = [
-    { id: 'node', ok: Number(nodeVersion.split('.')[0]) >= 20, detail: `node ${nodeVersion}` },
-    { id: 'data_dir', ok: Boolean(dataDir) && exists(dataDir), detail: dataDir ?? dataError },
-    { id: 'install_dir', ok: Boolean(p) && exists(p.install), detail: p?.install ?? null, todo: 'step 1' },
-    { id: 'codex_bin', ok: Boolean(bin) && path.isAbsolute(bin) && Boolean(p) && bin.startsWith(`${p.install}${path.sep}`) && executable(bin),
-      detail: bin ? (p && bin.startsWith(`${p.install}${path.sep}`) ? bin : `${bin} (not under ${p?.install})`) : 'EGDESK_CODEX_BIN not set', todo: 'step 2' },
-    { id: 'codex_home', ok: Boolean(codexHome) && Boolean(p) && codexHome === p.home && exists(codexHome),
-      detail: !codexHome ? 'CODEX_HOME not set (the shared app-server would use ~/.codex)' : codexHome === userHome ? 'CODEX_HOME is ~/.codex: the person\'s own home, not an EG-Desk one' : codexHome, todo: 'step 2' },
-    { id: 'signed_in', ok: Boolean(p) && exists(path.join(p.home, 'auth.json')), detail: 'auth.json present in the EG-Desk home (existence only; never read)', todo: 'step 3' },
-    { id: 'engine_folder', ok: Boolean(p) && (!exists(p.engineFolder) || empty(p.engineFolder) === true), detail: p?.engineFolder ?? null },
-    { id: 'flags', ok: true, detail: `EGDESK_OWN_TOOLS=${env.EGDESK_OWN_TOOLS ?? '(off)'} EGDESK_TERMINAL_GATE=${env.EGDESK_TERMINAL_GATE ?? '(off)'}` },
+    { id: 'node', ok: Number(String(nodeVersion ?? '').split('.')[0]) >= 20, detail: `node ${nodeVersion}` },
+    { id: 'data_dir', ok: Boolean(dataDir) && isDir(dataDir), detail: dataDir ?? dataError },
+    { id: 'install_dir', ok: Boolean(p) && isDir(p.install), detail: p?.install ?? null, todo: 'step 1' },
+    { id: 'codex_bin', ok: Boolean(bin) && Boolean(p) && underDirReal(p.install, bin) && isFile(bin) && executable(bin),
+      detail: bin ? (p && underDirLexical(p.install, bin) ? bin : `${bin} (not under ${p?.install})`) : 'EGDESK_CODEX_BIN not set', todo: 'step 2' },
+    { id: 'codex_home', ok: matchesOwnedHome && isDir(codexHome),
+      detail: !codexHome ? 'CODEX_HOME not set (the shared app-server would use ~/.codex)' : matchesUserHome ? 'CODEX_HOME is ~/.codex: the person\'s own home, not an EG-Desk one' : codexHome, todo: 'step 2' },
+    { id: 'signed_in', ok: Boolean(p) && isFile(path.join(p.home, 'auth.json')), detail: 'auth.json present in the EG-Desk home (existence only; never read)', todo: 'step 3' },
+    { id: 'engine_folder', ok: Boolean(p) && (!exists(p.engineFolder) || (isDir(p.engineFolder) && empty(p.engineFolder) === true)), detail: p?.engineFolder ?? null },
+    { id: 'flags', ok: true, detail: `EGDESK_OWN_TOOLS=${safeEnv.EGDESK_OWN_TOOLS ?? '(off)'} EGDESK_TERMINAL_GATE=${safeEnv.EGDESK_TERMINAL_GATE ?? '(off)'}` },
   ]
   return { dataDir, paths: p, checks }
 }

@@ -30,8 +30,9 @@ const open = value => { try { return typeof value === 'function' ? value() : val
 const safeGraphOf = store => { try { return typeof store?.readGraph === 'function' ? store.readGraph() : null } catch { return null } }
 const resolveSelfSkip = flag => (flag === true ? true : flag === false ? false : process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on')
 const deskTopics = (source, boardId, filterOpts = null) => {
-  const raw = source.placeTopics?.(boardId) ?? []
-  const kept = filterOpts?.selfSkip === true ? filterPlaceTopics(raw, filterOpts) : raw
+  const raw = source.placeTopics?.(boardId)
+  const list = Array.isArray(raw) ? raw.filter(topic => topic && typeof topic === 'object') : []
+  const kept = filterOpts?.selfSkip === true ? filterPlaceTopics(list, filterOpts) : list
   return kept
     .map(topic => ({ ...target(topic), title: topic.title, count: topic.count, firstAt: topic.firstAt, lastAt: topic.lastAt, turns: topic.turns }))
     .filter(topic => topic.conceptId || topic.snapshotId)
@@ -47,15 +48,23 @@ const deskObservationItems = (source, boards, at = Date.now(), filterOpts = null
 }
 
 /** After a turn: the picks go to the graph with the same turn id (a repeated turn counts once). → the store result or null. */
-export function recordPlaceTopicsGraph({ ontology, desk, boardId, picks, turnId, at, selfSkip } = {}) {
+export function recordPlaceTopicsGraph(options = {}) {
   try {
+    const { ontology, desk, boardId, picks, turnId, at, selfSkip } = options && typeof options === 'object' ? options : {}
     const store = open(ontology), source = open(desk)
-    if (!store || typeof store.applyPlaceObservations !== 'function' || !source || typeof boardId !== 'string') return null
+    if (!store || typeof store.applyPlaceObservations !== 'function' || !source || typeof boardId !== 'string' || !boardId.trim()) return null
     const board = source.board?.(boardId)
-    const title = typeof board?.title === 'string' ? board.title : ''
-    if (!title) return null
+    if (!board || (board.lifecycle && board.lifecycle !== 'active')) return null
+    if (typeof source.boardAgentAskLifecycle === 'function') {
+      let life = 'active'
+      try { life = source.boardAgentAskLifecycle(boardId, 'get')?.lifecycle ?? 'active' } catch { life = 'purge' }
+      if (life !== 'active') return null
+    }
+    const title = typeof board.title === 'string' ? board.title : ''
+    if (!title.trim()) return null
     const skipOn = resolveSelfSkip(selfSkip)
-    const list = skipOn ? filterPlaceTopics(picks, { selfSkip: true, graph: safeGraphOf(store) }) : (Array.isArray(picks) ? picks : [])
+    const safePicks = Array.isArray(picks) ? picks.filter(pick => pick && typeof pick === 'object') : []
+    const list = skipOn ? filterPlaceTopics(safePicks, { selfSkip: true, graph: safeGraphOf(store) }) : safePicks
     const topics = list.map(pick => ({ ...target(pick), title: pick.title })).filter(topic => topic.conceptId || topic.snapshotId)
     if (!topics.length) return null
     return store.applyPlaceObservations({ boardId, boardTitle: title, topics, turnId, at })
@@ -76,14 +85,15 @@ const aliveBoards = source => {
 }
 
 /** Renames and removals (and the return of a restored Board with the topics the Desk still holds). → { changed } or null. */
-export function syncPlaceGraph({ ontology, desk, selfSkip } = {}) {
+export function syncPlaceGraph(options = {}) {
   try {
+    const { ontology, desk, selfSkip } = options && typeof options === 'object' ? options : {}
     const store = open(ontology), source = open(desk)
     if (!store || typeof store.syncPlaces !== 'function' || !source) return null
     const skipOn = resolveSelfSkip(selfSkip)
     const filterOpts = skipOn ? { selfSkip: true, graph: safeGraphOf(store) } : null
     // EGDESK_PERF_BOARD_SCALE-BEGIN
-    const perfArg = arguments[0]?.perfBoardScale
+    const perfArg = options?.perfBoardScale
     if (perfArg === true || (perfArg === undefined && !['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_PERF_BOARD_SCALE ?? '').trim().toLowerCase()))) return syncPlaceGraphBatched(store, source, filterOpts)
     // EGDESK_PERF_BOARD_SCALE-END
     const boards = aliveBoards(source)

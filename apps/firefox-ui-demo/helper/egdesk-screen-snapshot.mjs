@@ -6,7 +6,7 @@ export const SCREEN_SNAPSHOT_LIMITS = Object.freeze({ windows: 60, panels: 16, t
 
 export const screenMapEnabled = (env = process.env) => env?.[SCREEN_MAP_FLAG] === 'on'
 
-const str = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
+const str = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, max) : ''
 const num = value => Number.isFinite(value) && Math.abs(value) <= 1e7 ? Math.round(value * 10) / 10 : null
 // L176: the time the summary was made, as an ISO string (an epoch-ms number is converted; anything else is null).
 const isoTime = value => { const t = typeof value === 'string' ? Date.parse(value) : value; return Number.isFinite(t) && Math.abs(t) <= 8.64e15 ? new Date(t).toISOString() : null }
@@ -15,7 +15,7 @@ const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : []
 /** Clamp an untrusted summary to the limits. Returns null when it is not an object. */
 export function clampScreenSnapshot(input, limits = SCREEN_SNAPSHOT_LIMITS) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
-  const rect = r => r && typeof r === 'object' ? { x: num(r.x), y: num(r.y), width: num(r.width), height: num(r.height) } : null
+  const rect = r => r && typeof r === 'object' && !Array.isArray(r) ? { x: num(r.x), y: num(r.y), width: num(r.width), height: num(r.height) } : null
   const windows = list(input.windows, limits.windows).filter(w => w && typeof w === 'object').map(w => ({
     id: str(w.id, limits.id), kind: str(w.kind, 40), title: str(w.title, limits.text), board: str(w.board, limits.text),
     rect: rect(w.rect), z: num(w.z), selected: w.selected === true, focused: w.focused === true,
@@ -30,9 +30,12 @@ export function clampScreenSnapshot(input, limits = SCREEN_SNAPSHOT_LIMITS) {
     viewport: rect({ x: 0, y: 0, width: input.viewport?.width, height: input.viewport?.height }),
     activeBoard: str(input.activeBoard, limits.text), windows, panels, testids, controls,
     truncated: input.truncated === true || (Array.isArray(input.windows) && input.windows.length > limits.windows) ||
+      (Array.isArray(input.panels) && input.panels.length > limits.panels) ||
       (Array.isArray(input.testids) && input.testids.length > limits.testids) || (Array.isArray(input.controls) && input.controls.length > limits.controls),
   }
 }
+
+const MAX_WAITERS = 64
 
 export function createScreenSnapshotStore({ enabled = screenMapEnabled, now = Date.now, limits = SCREEN_SNAPSHOT_LIMITS } = {}) {
   let latest = null
@@ -51,10 +54,20 @@ export function createScreenSnapshotStore({ enabled = screenMapEnabled, now = Da
     get() { return enabled() === true ? latest : null },
     /** Resolve with the next snapshot, or the current one after timeoutMs. */
     next(timeoutMs, setTimer = setTimeout, clearTimer = clearTimeout) {
+      if (enabled() !== true) return Promise.resolve(null)
+      const delay = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? Math.min(timeoutMs, 30000) : 1500
+      if (waiters.length >= MAX_WAITERS) return Promise.resolve(latest)
       return new Promise(resolve => {
-        const timer = setTimer(() => { waiters = waiters.filter(w => w !== done); resolve(latest) }, timeoutMs)
-        const done = value => { clearTimer(timer); resolve(value) }
+        let settled = false
+        let timer = null
+        const done = value => {
+          if (settled) return
+          settled = true
+          if (timer !== null) clearTimer(timer)
+          resolve(enabled() === true ? value : null)
+        }
         waiters.push(done)
+        timer = setTimer(() => { waiters = waiters.filter(w => w !== done); done(latest) }, delay)
       })
     },
   }
@@ -68,7 +81,8 @@ export function createScreenSnapshotHttp({ store, send, readBody, broadcast, wai
     if (req.method === 'POST') {
       let body
       try { body = await readBody(req, { maxBytes: SCREEN_SNAPSHOT_LIMITS.bodyBytes }) } catch (error) {
-        send(res, error?.httpStatus || 400, { error: 'Invalid screen snapshot' }); return true
+        const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus < 600 ? error.httpStatus : 400
+        send(res, status, { error: 'Invalid screen snapshot' }); return true
       }
       const out = store.put(body)
       send(res, out.status, out.ok ? { accepted: true } : { error: 'Invalid screen snapshot' })

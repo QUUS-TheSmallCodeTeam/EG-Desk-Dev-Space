@@ -1,12 +1,15 @@
 // Transport-independent JSON-RPC. Importing this module never starts Codex.
 import { extractErrorText } from './egdesk-error-text.mjs'
 
+const DEFAULT_RPC_TIMEOUT_MS = 30000
+const MAX_RPC_TIMEOUT_MS = 2_147_483_647
+
 export class AppServerRpc {
-  constructor({ send, onNotification = () => {}, onRequest = () => {}, timeoutMs = 30000, experimentalApi = false }) {
+  constructor({ send, onNotification = () => {}, onRequest = () => {}, timeoutMs = DEFAULT_RPC_TIMEOUT_MS, experimentalApi = false }) {
     this.send = send
     this.onNotification = onNotification
     this.onRequest = onRequest
-    this.timeoutMs = timeoutMs
+    this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, MAX_RPC_TIMEOUT_MS) : DEFAULT_RPC_TIMEOUT_MS
     this.experimentalApi = experimentalApi
     this.pending = new Map()
     this.nextId = 1
@@ -49,26 +52,29 @@ export class AppServerRpc {
 
   respond(id, result, error) {
     if (this.closed || !this.ready) throw new Error('Codex app-server is not connected')
-    this.send(JSON.stringify(error ? { id, error } : { id, result }))
+    this.send(JSON.stringify(error != null ? { id, error } : { id, result: result === undefined ? null : result }))
   }
 
   receive(raw) {
     if (this.closed) return
     let message
     try { message = JSON.parse(String(raw)) } catch { return }
-    if (!message || typeof message !== 'object') return
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return
     // Server requests also carry an id; never consume them as client responses.
     if (typeof message.method === 'string') {
-      if (Object.hasOwn(message, 'id')) this.onRequest(message)
+      if (Object.hasOwn(message, 'id') && message.id !== null && message.id !== undefined) this.onRequest(message)
       else this.onNotification(message)
       return
     }
+    if (!Object.hasOwn(message, 'id')) return
     const pending = this.pending.get(message.id)
     if (!pending) return
-    if (!Object.hasOwn(message, 'result') && !Object.hasOwn(message, 'error')) return
+    const hasResult = Object.hasOwn(message, 'result')
+    const hasError = Object.hasOwn(message, 'error')
+    if (!hasResult && !hasError) return
     this.pending.delete(message.id)
     clearTimeout(pending.timer)
-    if (message.error) {
+    if (hasError && (message.error != null || !hasResult)) {
       const rawMessage = typeof message.error?.message === 'string' && extractErrorText(message.error.message)
         ? message.error.message
         : (extractErrorText(message.error) || 'Codex request failed')

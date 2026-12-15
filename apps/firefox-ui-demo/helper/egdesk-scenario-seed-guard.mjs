@@ -26,10 +26,13 @@ export const defaultSeedDir = (home = os.homedir()) => path.join(home, '.cache',
 const h = text => createHash('sha256').update(text).digest('hex').slice(0, 16)
 export const normalize = text => String(text).normalize('NFKC').toLowerCase().replace(/[\s"'`“”‘’.,:;!?()[\]{}<>|*_#~\-–—/\\=+…·→]+/g, '')
 
-function windowsOf(norm, size) { const out = []; for (let i = 0; i + size <= norm.length; i++) out.push(norm.slice(i, i + size)); return out }
+function windowsOf(norm, size) { if (!Number.isSafeInteger(size) || size <= 0) return []; const out = []; for (let i = 0; i + size <= norm.length; i++) out.push(norm.slice(i, i + size)); return out }
 /** seedFingerprints(seed) → { long: [hash], short: { [length]: [hash] } } */
 export function seedFingerprints(seed) {
-  const units = [seed.title, ...seed.pages.flatMap(p => [p.title, p.body]), ...seed.turns.map(t => t.text), ...seed.facts.map(f => f.text)].filter(Boolean)
+  const pages = Array.isArray(seed?.pages) ? seed.pages : []
+  const turns = Array.isArray(seed?.turns) ? seed.turns : []
+  const facts = Array.isArray(seed?.facts) ? seed.facts : []
+  const units = [seed?.title, ...pages.flatMap(p => [p?.title, p?.body]), ...turns.map(t => t?.text), ...facts.map(f => f?.text)].filter(Boolean)
   const long = new Set(), short = {}
   for (const unit of units) {
     const norm = normalize(unit)
@@ -49,21 +52,45 @@ export function loadSeedGuard({ env = process.env, home = os.homedir(), dirs = n
     if (!existsSync(m)) continue
     let manifest, prints
     try { manifest = JSON.parse(readFileSync(m, 'utf8')); prints = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {} } catch { throw new Error(`scenario seed manifest unreadable: ${m}`) }
-    for (const row of manifest.seeds ?? []) seeds.push({ ...row, dir, prints: prints[`${row.id}|${row.variant}`] ?? null })
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || (manifest.seeds !== undefined && !Array.isArray(manifest.seeds)) || !prints || typeof prints !== 'object' || Array.isArray(prints)) {
+      throw new Error(`scenario seed manifest unreadable: ${m}`)
+    }
+    for (const row of manifest.seeds ?? []) {
+      const key = `${row.id}|${row.variant}`
+      seeds.push({ ...row, dir, prints: Object.hasOwn(prints, key) ? prints[key] : null })
+    }
   }
   return seeds.length || owner.active ? createSeedGuard(seeds, { exclusions: owner }) : null
 }
 
 /** createSeedGuard(seeds: [{ id, variant, privacy, prints }]) → { check(body, declared?) → null | refusal text, seeds } */
 export function createSeedGuard(seeds, { exclusions = noExclusions } = {}) {
-  const indexed = seeds.map(s => ({ ...s, long: new Set(s.prints?.long ?? []), short: Object.entries(s.prints?.short ?? {}).map(([n, list]) => [Number(n), new Set(list)]) }))
+  const indexed = (Array.isArray(seeds) ? seeds : []).map(s => ({
+    ...s,
+    long: new Set(Array.isArray(s.prints?.long) ? s.prints.long : []),
+    short: Object.entries(s.prints?.short ?? {}).map(([n, list]) => [Number(n), new Set(Array.isArray(list) ? list : [])]).filter(([n]) => Number.isSafeInteger(n) && n >= 1),
+  }))
   const lengths = [...new Set(indexed.flatMap(s => s.short.map(([n]) => n)))]
-  const strings = value => { const out = []; const walk = v => { if (typeof v === 'string') out.push(v); else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.values(v).forEach(walk) }; walk(value); return out }
-  function matches(body) {
-    if (!indexed.length) return []
+  const strings = value => {
+    const out = []
+    const walk = v => {
+      if (typeof v === 'string') out.push(v)
+      else if (Array.isArray(v)) v.forEach(walk)
+      else if (v && typeof v === 'object') {
+        for (const [k, val] of Object.entries(v)) { out.push(k); walk(val) }
+      }
+    }
+    walk(value)
+    return out
+  }
+  function extractStrings(raw) {
     let parsed
-    try { parsed = JSON.parse(body) } catch { parsed = body }
-    const norms = strings(parsed).map(normalize).filter(Boolean)
+    try { parsed = JSON.parse(raw) } catch { parsed = raw }
+    return strings(parsed)
+  }
+  function matches(extracted) {
+    if (!indexed.length) return []
+    const norms = extracted.map(normalize).filter(Boolean)
     const long = new Set(norms.flatMap(n => windowsOf(n, FINGERPRINT_WINDOW).map(h)))
     const short = new Map(lengths.map(n => [n, new Set(norms.flatMap(x => windowsOf(x, n).map(h)))]))
     return indexed.filter(s => [...s.long].some(x => long.has(x)) || s.short.some(([n, set]) => [...set].some(x => short.get(n).has(x))))
@@ -71,16 +98,22 @@ export function createSeedGuard(seeds, { exclusions = noExclusions } = {}) {
   return {
     seeds: indexed.map(({ id, variant, privacy }) => ({ id, variant, privacy })),
     check(body, declared = []) {
-      if (exclusions.active && exclusions.textExcluded(String(body))) return 'carries material the owner excluded from simulation scenarios'
+      const raw = String(body ?? '')
+      const extracted = extractStrings(raw)
+      if (exclusions.active && (exclusions.textExcluded(raw) || extracted.some(s => exclusions.textExcluded(s)))) return 'carries material the owner excluded from simulation scenarios'
+      if (declared != null && !Array.isArray(declared)) return 'declares malformed scenario seeds'
       for (const d of declared ?? []) {
         if (d?.privacy !== 'owner-approved') return `declares seed ${d?.id ?? '?'} with privacy ${d?.privacy ?? 'none'} (only owner-approved seeds may be sent)`
-        const known = indexed.find(s => s.id === d.id)
-        if (known && known.privacy !== 'owner-approved') return `declares seed ${d.id} as owner-approved, the manifest says ${known.privacy}`
+        const known = indexed.find(s => s.id === d.id && (!d.variant || s.variant === d.variant) && s.privacy !== 'owner-approved')
+        if (known) return `declares seed ${d.id} as owner-approved, the manifest says ${known.privacy}`
       }
-      const hit = matches(String(body))
+      const hit = matches(extracted)
       const local = hit.find(s => s.privacy !== 'owner-approved')
       if (local) return `built from the ${local.privacy} scenario seed ${local.id} (${local.variant})`
-      if (hit.length) { const left = secretsIn(String(body)); if (left.length) return `built from the scenario seed ${hit[0].id} and still holds ${left.join(', ')}` }
+      if (hit.length) {
+        const left = [...new Set([...secretsIn(raw), ...extracted.flatMap(s => secretsIn(s))])]
+        if (left.length) return `built from the scenario seed ${hit[0].id} and still holds ${left.join(', ')}`
+      }
       return null
     },
   }
@@ -93,7 +126,7 @@ export function createSeedGuard(seeds, { exclusions = noExclusions } = {}) {
  */
 let loaded = null
 export function seedRefusal(body, { declared = [], guard } = {}) {
-  const at = `${process.env.EGDESK_SCENARIO_SEEDS ?? ''}|${process.env[EXCLUDE_ENV] ?? ''}|${os.homedir()}`
+  const at = `${process.env.EGDESK_SCENARIO_SEEDS ?? ''}\0${process.env[EXCLUDE_ENV] ?? ''}\0${os.homedir()}`
   if (guard === undefined && loaded?.at !== at) loaded = { at, guard: loadSeedGuard() }
   const g = guard !== undefined ? guard : loaded.guard
   return (g ?? createSeedGuard([])).check(body, declared)

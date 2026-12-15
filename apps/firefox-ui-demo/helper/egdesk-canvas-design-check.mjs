@@ -21,7 +21,7 @@ export function normalizeCanvasCheckDto(raw) {
     const declared = new Set()
     const cards = raw.cards.map(c => {
       if (!exactKeys(c, Object.hasOwn(c ?? {}, 'label') ? ['alias', 'kind', 'label'] : ['alias', 'kind']) || !CARD_ALIAS.test(c.alias) || !KINDS.has(c.kind) || declared.has(c.alias)) throw 0
-      if (Object.hasOwn(c, 'label') && !plainText(c.label, 40)) throw 0
+      if (Object.hasOwn(c, 'label') && (!plainText(c.label, 40) || c.label !== c.label.normalize('NFC') || c.label.trim() !== c.label)) throw 0
       declared.add(c.alias); return { alias: c.alias, kind: c.kind, ...(Object.hasOwn(c, 'label') ? { label: c.label } : {}) }
     })
     const groups = raw.groups.map(g => {
@@ -45,7 +45,7 @@ const flowQuestion = 'Given the board purpose, the card kinds, the listed relati
 
 export function prepareCanvasDesignCheck({ mode = 'off', binding = '', dto } = {}) {
   const manual = { status: 'manual', packet: null }
-  if (!binding || !['advisory', 'on'].includes(mode)) return manual
+  if (typeof binding !== 'string' || !binding || !['advisory', 'on'].includes(mode)) return manual
   const clean = normalizeCanvasCheckDto(dto)
   if (!clean) return manual
   const locations = [...new Set(clean.items.flatMap(i => i.aliases))]
@@ -69,21 +69,31 @@ export function prepareCanvasDesignCheck({ mode = 'off', binding = '', dto } = {
  * An unusable answer (refusal, missing, wrong type) is 'manual'. The result is mode-agnostic (the bar's own judgment, also for calibration); the HTTP
  * handler decides what a mode may return: advisory replies with the verdict kind only, never findings.
  */
+const validProb = p => typeof p === 'number' && Number.isFinite(p) && p >= 0 && p <= 1
+
 export function readCanvasDesignCheck(prepared, answers, currentBinding) {
   const base = { status: 'manual', understandable: null, findings: [], where: null }
-  if (prepared?.status !== 'prepared' || prepared.kind !== 'check' || currentBinding !== prepared.binding) return base
-  const flow = readPredicate(answers, 'understandable', CANVAS_CHECK_BARS.understandable)
-  const rows = prepared.dto.items.map(i => ({ item: i, ...readPredicate(answers, `issue_${i.name}`, CANVAS_CHECK_BARS.issue) }))
-  if (flow.probability === null || rows.some(r => r.probability === null)) return base
+  if (prepared?.status !== 'prepared' || prepared.kind !== 'check' || typeof currentBinding !== 'string' || !currentBinding || currentBinding !== prepared.binding) return base
+  const safeAnswers = answers && typeof answers === 'object' ? answers : null
+  if (!safeAnswers || !Object.hasOwn(safeAnswers, 'understandable')) return base
+  const flow = readPredicate(safeAnswers, 'understandable', CANVAS_CHECK_BARS.understandable)
+  const rows = prepared.dto.items.map(i => {
+    const k = `issue_${i.name}`
+    return { item: i, ...(Object.hasOwn(safeAnswers, k) ? readPredicate(safeAnswers, k, CANVAS_CHECK_BARS.issue) : { state: 'unknown', probability: null }) }
+  })
+  if (!validProb(flow.probability) || rows.some(r => !validProb(r.probability))) return base
   const applies = rows.filter(r => r.state === 'yes').sort((a, b) => b.probability - a.probability)
   const understood = flow.probability >= CANVAS_CHECK_BARS.understandable, flawed = flow.probability <= CANVAS_CHECK_BARS.flawed
   const verdict = understood && !applies.length ? 'ok' : flawed && applies.length ? 'findings' : 'inconclusive'
   const out = { status: verdict, verdict, understandable: flow.probability, findings: [], where: null }
   if (verdict !== 'findings') return out
   out.findings = applies.map(r => ({ item: r.item.name, aliases: [...r.item.aliases], p: r.probability }))
-  const where = readChoice(answers, 'where', { minConfidence: CANVAS_CHECK_BARS.where, minMargin: CANVAS_CHECK_BARS.margin })
-  const named = new Set(out.findings.flatMap(f => f.aliases))
-  if (where.state === 'accepted' && where.value !== WHERE_NONE && named.has(where.value)) out.where = { alias: where.value, p: where.confidence }
+  const rawWhere = Object.hasOwn(safeAnswers, 'where') ? safeAnswers.where : null
+  if (rawWhere?.type === 'choice' && Array.isArray(rawWhere.probabilities)) {
+    const where = readChoice(safeAnswers, 'where', { minConfidence: CANVAS_CHECK_BARS.where, minMargin: CANVAS_CHECK_BARS.margin })
+    const named = new Set(out.findings.flatMap(f => f.aliases))
+    if (where.state === 'accepted' && validProb(where.confidence) && where.value !== WHERE_NONE && named.has(where.value)) out.where = { alias: where.value, p: where.confidence }
+  }
   return out
 }
 

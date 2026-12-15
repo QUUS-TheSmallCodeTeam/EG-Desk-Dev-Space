@@ -15,7 +15,7 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const text = value => String(value ?? '')
 const boundsOf = element => {
   const b = element?.bounds
-  return record(b) && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(b[key])) ? b : null
+  return record(b) && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(b[key])) && b.width >= 0 && b.height >= 0 ? b : null
 }
 const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 const elementsOf = snapshot => (Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : []).filter(item => record(item) && typeof item.ref === 'string')
@@ -42,22 +42,26 @@ export function summarizeChange(before, after, ref) {
   const targetFields = []
   let target = 'same'
   if (!targetAfter) target = 'gone'
-  else if (targetBefore) {
+  else if (!targetBefore) target = 'changed'
+  else {
     if (text(targetBefore.role) !== text(targetAfter.role)) targetFields.push('role')
     if (text(targetBefore.label) !== text(targetAfter.label)) targetFields.push('label')
     if (text(targetBefore.href) !== text(targetAfter.href)) targetFields.push('href')
+    if (text(targetBefore.tag) !== text(targetAfter.tag)) targetFields.push('tag')
     if (text(targetBefore.value) !== text(targetAfter.value)) targetFields.push('value')
     if ((targetBefore.disabled === true) !== (targetAfter.disabled === true)) targetFields.push('enabled')
     if (targetFields.length) target = 'changed'
     const a = boundsOf(targetBefore), b = boundsOf(targetAfter)
-    if (a && b && (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height)) { targetFields.push('position'); if (target === 'same') target = 'moved' }
+    if ((!a !== !b) || (a && b && (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height))) { targetFields.push('position'); if (target === 'same') target = 'moved' }
   }
   const box = boundsOf(targetAfter) ?? boundsOf(targetBefore)
   let changed = 0, added = 0, removed = 0, onTarget = false, unknownBox = false, dialogAppeared = false
   const touch = element => { const b = boundsOf(element); if (!b || !box) unknownBox = true; else if (overlaps(b, box)) onTarget = true }
   for (const [key, item] of now) {
     const old = was.get(key)
-    if (!old) { added++; touch(item); if (DIALOG_ROLES.has(text(item.role))) dialogAppeared = true; continue }
+    const isDialog = DIALOG_ROLES.has(text(item.role).toLowerCase())
+    if (!old) { added++; touch(item); if (isDialog) dialogAppeared = true; continue }
+    if (isDialog && !DIALOG_ROLES.has(text(old.role).toLowerCase())) dialogAppeared = true
     if (key === ref) continue
     const b = boundsOf(old), c = boundsOf(item)
     const moved = (!b !== !c) || (b && c && (b.x !== c.x || b.y !== c.y || b.width !== c.width || b.height !== c.height))
@@ -92,6 +96,7 @@ export function changeEligible(option) {
 }
 /** A different target may take the act in place only when it is the same kind of step; anything else goes back to the loop's own decision on a fresh observation. */
 export function changeRetargetable(from, to) {
-  return changeEligible(to) && to.item.kind === from.item.kind && to.item.kind !== 'navigate' && !!to.item.named === !!from.item.named &&
+  return changeEligible(from) && changeEligible(to) && typeof from.item.kind === 'string' && from.item.kind.length > 0 &&
+    to.item.kind === from.item.kind && to.item.kind !== 'navigate' && !!to.item.named === !!from.item.named &&
     to.item.readOnly?.kind === from.item.readOnly?.kind && to.item.readOnly?.kind !== 'get_form'
 }

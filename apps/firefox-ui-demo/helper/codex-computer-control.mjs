@@ -24,7 +24,7 @@ export const COMPUTER_CONTROL_FEATURES = Object.freeze(['computer_use', 'browser
 // Plugin servers turned off by pluginId (the browser-ceiling rule, 9ce901c).
 // cua_repl serves browser and computer control together.
 const PLUGIN_CONTROL_KINDS = new Set(['browser', 'desktop'])
-const LIVE_SERVER_STATUSES = new Set(['connected', 'starting'])
+const hasPluginId = server => typeof server?.pluginId === 'string' && server.pluginId.trim().length > 0
 
 export function normalizeComputerControlPolicy(value) {
   if (!COMPUTER_CONTROL_POLICIES.includes(value)) throw chatError('INVALID_COMPUTER_CONTROL_POLICY', "Computer control policy must be 'inherit' or 'off'", 400)
@@ -36,7 +36,7 @@ const unverified = message => chatError('COMPUTER_CONTROL_UNVERIFIED', `${messag
 // Which listed server 'off' turns off, or must find off on the thread.
 function controlTarget(server, computerUse, directNames) {
   const kind = nativeMcpServerKind(server, { computerUse: computerUse.has(server.name) })
-  if (server.pluginId) return PLUGIN_CONTROL_KINDS.has(kind) ? 'plugin' : null
+  if (hasPluginId(server)) return PLUGIN_CONTROL_KINDS.has(kind) ? 'plugin' : null
   if (kind !== 'desktop') return null
   return directNames.has(server.name) ? 'direct' : 'unmanaged'
 }
@@ -58,8 +58,12 @@ export async function loadComputerControlOffOverrides(request, { cwd = null } = 
   const plugins = Object.create(null), mcp_servers = Object.create(null)
   for (const server of servers) {
     const target = controlTarget(server, computerUse, directNames)
-    if (target === 'plugin') plugins[server.pluginId] = { enabled: false }
-    else if (target === 'direct') mcp_servers[server.name] = { enabled: false }
+    if (target === 'plugin') {
+      plugins[server.pluginId] = { enabled: false }
+      if (directNames.has(server.name) && nativeMcpServerKind({ ...server, pluginId: null }, { computerUse: computerUse.has(server.name) }) === 'desktop') {
+        mcp_servers[server.name] = { enabled: false }
+      }
+    } else if (target === 'direct') mcp_servers[server.name] = { enabled: false }
   }
   // A direct declaration the inventory did not list is still turned off when
   // its name or a Computer Use marker says it drives the desktop.
@@ -81,13 +85,16 @@ export async function loadComputerControlOffOverrides(request, { cwd = null } = 
  * check still ran). Throws COMPUTER_CONTROL_UNVERIFIED otherwise.
  */
 export async function verifyComputerControlOff(request, threadId, plan) {
+  if (typeof threadId !== 'string' || !threadId) throw unverified('The thread id is unavailable to confirm computer control is off')
   let servers
   try { servers = await listNativeMcpServers(request, threadId) } catch { throw unverified('The thread\'s MCP servers could not be read to confirm computer control is off') }
   const computerUse = plan?.computerUse instanceof Set ? plan.computerUse : new Set()
   const directNames = plan?.directNames instanceof Set ? plan.directNames : new Set()
   for (const server of servers) {
     if (!controlTarget(server, computerUse, directNames)) continue
-    if (Object.keys(server.tools).length || LIVE_SERVER_STATUSES.has(server.runtimeStatus)) throw unverified('The thread still has a tool that can control the computer')
+    if (Reflect.ownKeys(server.tools).length || server.resources.length || server.resourceTemplates.length || server.toolsError != null || server.runtimeStatus !== 'disabled') {
+      throw unverified('The thread still has a tool that can control the computer')
+    }
   }
   let features
   try { features = await readNativeThreadFeatures(request, threadId) } catch { throw unverified('The thread\'s feature switches could not be read to confirm computer control is off') }
