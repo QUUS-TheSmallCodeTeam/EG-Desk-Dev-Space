@@ -6858,7 +6858,11 @@
         for (const [id, next] of drawn) {
           try {
             if (!next.line.isConnected) continue;
-            const button = next.line.closest('.egd-chat-card')?.querySelector('.egd-codex-conversation-hud-head [data-eg-memory="open"]');
+            const chatCard = next.line.closest('.egd-chat-card');
+            const button = chatCard?.querySelector('.egd-codex-conversation-hud-head [data-eg-memory="open"]')
+              || (chatCard?._egdChromeSubbarNode?.classList?.contains?.('egd-codex-conversation-hud-head')
+                ? chatCard._egdChromeSubbarNode.querySelector?.('[data-eg-memory="open"]')
+                : null);
             if (button?.classList.contains(MemoryFx.MEMFX_FADE_CLASS)) { flyFxSeen.get(id)?.add(next.answerId); continue; }
             if (!button?.classList.contains(MemoryFx.MEMFX_GAIN_CLASS) && !next.stored) continue; // not known yet to be a record: its stored line decides
             flyFxSeen.get(id)?.add(next.answerId);
@@ -22570,7 +22574,9 @@
       return { kind: 'file', title, fileLines, fileStatus };
     }
     if (kind === 'ontology') {
-      const summary = card.querySelector?.('.egd-ontology-human-sub, .egd-ontology-summary, .egd-ontology-header-lens')?.textContent?.trim() || '';
+      const summary = card.querySelector?.('.egd-ontology-human-sub, .egd-ontology-summary, .egd-ontology-header-lens')?.textContent?.trim()
+        || (card._egdChromeSubbarNode?.classList?.contains?.('egd-ontology-header-lens') ? card._egdChromeSubbarNode.textContent?.trim() : '')
+        || '';
       return { kind: 'ontology', title, ontologySummary: summary };
     }
     const body = card.querySelector?.('.egd-result-card-body, .egd-card-body');
@@ -41691,6 +41697,7 @@
         // V9-FOCUSHEAD: with the look on the opener is one picture until a saved procedure is known. Look off: a read, no write.
         if (typeof syncHeadGlyph === 'function') syncHeadGlyph(actions.querySelector('[data-testid="chat-procedures"]'), 'procedure', typeof quietEmptyProcedureCount === 'undefined' ? null : quietEmptyProcedureCount);
       }
+      if (state.cardChromeLayer?.isCardChromeSubbar?.() === true) state.cardChromeLayer?.scheduleSync?.(); // 임시 이름 (Lane P7CHROME-B)
       const open = codex.activeThreadId ? getCodexThreadById(codex, codex.activeThreadId) : null;
       const name = ChatFrame.chatFrameTitle({ thread: open, view: normalizeHudView(codex.hudView) });
       if (titleLabel.textContent !== name.text) titleLabel.textContent = name.text;
@@ -45195,11 +45202,20 @@
       // 상단 고정 플래그(EGDESK_CARD_CHROME_TOP_CLAMP, 기본 꺼짐)가 켜지면 위 여백을 0으로 두고 카드 윗변 안쪽에 바를 붙인다(결정 25번 대안 (나)).
       // 임시 이름 (Lane SPLITBAR + P7CHROME-A): 크롬 레이어가 켜진 2분할 집중 보기에서도 단일 집중 보기와 같은 원리로
       // 바 높이(32px, 2차 바 플래그 켜짐 시 브라우저 32px/메모 28px 추가)만큼 위 여백을 남겨 두 칸의 크롬 바가 화면 안에 보이게 한다.
+      const subbarClearanceForCard = (targetCard) => {
+        if (!targetCard) return 0;
+        if (targetCard.classList?.contains?.('egd-browser-card')) return 32;
+        if (targetCard.classList?.contains?.('egd-memo-card')) return 28;
+        if (targetCard.classList?.contains?.('egd-ontology-card')) return 22;
+        if (targetCard.classList?.contains?.('egd-chat-card')
+          && (targetCard._egdChromeSubbarNode?.classList?.contains?.('egd-codex-conversation-hud-head')
+            || targetCard.querySelector?.('.egd-codex-conversation-hud-head'))) {
+          return 40;
+        }
+        return 0;
+      };
       const splitSubbarExtra = (state.cardChromeLayer?.isCardChromeSubbar?.() === true)
-        ? Math.max(
-          card?.classList?.contains?.('egd-browser-card') ? 32 : (card?.classList?.contains?.('egd-memo-card') ? 28 : 0),
-          secondCard?.classList?.contains?.('egd-browser-card') ? 32 : (secondCard?.classList?.contains?.('egd-memo-card') ? 28 : 0),
-        )
+        ? Math.max(subbarClearanceForCard(card), subbarClearanceForCard(secondCard))
         : 0;
       const splitChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
         && !(typeof cardChromeTopClampOn === 'function' && cardChromeTopClampOn())
@@ -45288,7 +45304,13 @@
           height: parsePxNumber(fullscreen.rect?.height),
         };
       const focusSubbarExtra = (state.cardChromeLayer?.isCardChromeSubbar?.() === true)
-        ? (card?.classList?.contains?.('egd-browser-card') ? 32 : (card?.classList?.contains?.('egd-memo-card') ? 28 : 0))
+        ? (card?.classList?.contains?.('egd-browser-card') ? 32
+          : card?.classList?.contains?.('egd-memo-card') ? 28
+            : card?.classList?.contains?.('egd-ontology-card') ? 22
+              : (card?.classList?.contains?.('egd-chat-card')
+                && (card._egdChromeSubbarNode?.classList?.contains?.('egd-codex-conversation-hud-head')
+                  || card.querySelector?.('.egd-codex-conversation-hud-head'))) ? 40
+                : 0)
         : 0;
       const focusChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
         && !state.surface.initialBrowserFocus

@@ -461,7 +461,8 @@ export function syncMinimizedCardTileDom(card, doc, {
 } = {}) {
   if (!card || typeof card !== 'object') return null;
 
-  const existing = card.querySelector?.(`.${MINIMIZED_TILE_CLASS}`) || null;
+  const existing = card.querySelector?.(`.${MINIMIZED_TILE_CLASS}`)
+    || (card._egdChromeMinimizedTileNode?.classList?.contains?.(MINIMIZED_TILE_CLASS) ? card._egdChromeMinimizedTileNode : null);
 
   if (!collapsed) {
     if (existing) {

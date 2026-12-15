@@ -110,6 +110,10 @@ export const CARD_CHROME_PARTIAL_SYNC_FLAG = 'EGDESK_CARD_CHROME_PARTIAL_SYNC';
 export const CARD_CHROME_PARTIAL_SYNC_CAPABILITY = 'cardChromePartialSync';
 export const CARD_CHROME_PARTIAL_SYNC_ROOT_ATTR = 'data-egd-card-chrome-partial-sync';
 export const CARD_CHROME_SOFT_HIDDEN_ATTR = 'data-chrome-soft-hidden'; // 임시 이름 (Lane PERFCHROME): 플래그 켜짐에서 화면 밖 항목 표시(FOCUSTAB 의 data-chrome-offscreen 과 다름)
+// 임시 이름 (Lane P7CHROME-B, 결정 43-3, EGDESK_CARD_CHROME_SUBBAR 공유, 기본 꺼짐): 온톨로지 렌즈 줄(22px)·채팅 대화 머리줄(40px)·최소화 타일(96px) 층 2 화면 고정 크기 분리.
+export const CARD_CHROME_ONTOLOGY_SUBBAR_HEIGHT_PX = 22;
+export const CARD_CHROME_CHAT_SUBBAR_HEIGHT_PX = 40;
+export const CARD_CHROME_MINIMIZED_TILE_SIZE_PX = 96;
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 결정 25번 대안 (나) · 추가 29 대안.
@@ -870,11 +874,36 @@ export function isCardChromeSubbarCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_SUBBAR_CAPABILITY] === true;
 }
 
-// 임시 이름 (Lane P7CHROME-A): 카드 종류별 화면 고정 2차 바 높이(px). 브라우저 32px, 메모 28px, 그 외 0.
+// 임시 이름 (Lane P7CHROME-A + P7CHROME-B): 카드 종류별 화면 고정 2차 바 높이(px). 브라우저 32px, 메모 28px, 온톨로지 22px, 채팅 40px, 그 외 0.
 export function resolveCardChromeSubbarHeight(kind) {
   if (kind === 'browser') return CARD_CHROME_BROWSER_SUBBAR_HEIGHT_PX;
   if (kind === 'memo') return CARD_CHROME_MEMO_SUBBAR_HEIGHT_PX;
+  if (kind === 'ontology') return CARD_CHROME_ONTOLOGY_SUBBAR_HEIGHT_PX;
+  if (kind === 'chat') return CARD_CHROME_CHAT_SUBBAR_HEIGHT_PX;
   return 0;
+}
+
+// 임시 이름 (Lane P7CHROME-B, 결정 43-3): 최소화 타일(.egd-minimized-tile) 층 2 표시·크기 순수 판정.
+// 40% 이하(<=0.405)에서는 활성·선택·호버·초점 카드에만 96x96px 화면 고정 타일로 보이고, 비활성 카드에서는 숨긴다.
+export function resolveCardChromeMinimizedTileState({
+  enabled = false,
+  collapsed = false,
+  fullscreen = false,
+  zoom = 1,
+  interactive = false,
+  threshold = CARD_CHROME_SUBBAR_LOWZOOM_THRESHOLD,
+} = {}) {
+  if (enabled !== true) {
+    return { active: false, visible: false, size: 0, mode: 'off' };
+  }
+  if (!collapsed || fullscreen) {
+    return { active: false, visible: false, size: 0, mode: 'none' };
+  }
+  const z = parseNum(zoom, 1);
+  if (z > threshold || interactive) {
+    return { active: true, visible: true, size: CARD_CHROME_MINIMIZED_TILE_SIZE_PX, mode: 'visible' };
+  }
+  return { active: true, visible: false, size: 0, mode: 'hidden' };
 }
 
 // 임시 이름 (Lane P7CHROME-A, 결정 43-3): 2차 바 표시·높이 순수 판정. 40% 이하(<=0.405)에서는 활성·선택·호버·초점 카드에만 보인다(23번과 같은 규칙).
@@ -903,40 +932,120 @@ export function resolveCardChromeSubbarState({
   return { active: true, visible: false, height: 0, mode: 'hidden' };
 }
 
-// 임시 이름 (Lane P7CHROME-A): 브라우저·메모 카드 머리의 직계 2차 바(.egd-desk-window-toolbar / .egd-memo-targetbar)만 찾는다.
+// 임시 이름 (Lane P7CHROME-A + P7CHROME-B): 카드 종류별 층 2 2차 바 요소 탐색.
+// 브라우저(.egd-desk-window-toolbar), 메모(.egd-memo-targetbar), 온톨로지(.egd-ontology-header-lens), 채팅(.egd-codex-conversation-hud-head).
 export function findCardSubbarElement(card, kind = detectCardKind(card)) {
-  if (!card || (kind !== 'browser' && kind !== 'memo')) return null;
-  for (const head of childElementsOf(card)) {
-    if (!head?.classList?.contains?.('egd-card-header')) continue;
-    for (const child of childElementsOf(head)) {
-      if (kind === 'memo' && child?.classList?.contains?.('egd-memo-targetbar')) return child;
-      if (kind === 'browser' && child?.classList?.contains?.('egd-desk-window-toolbar') && !child?.classList?.contains?.('egd-memo-targetbar')) {
-        return child;
+  if (!card) return null;
+  if (kind === 'browser' || kind === 'memo') {
+    for (const head of childElementsOf(card)) {
+      if (!head?.classList?.contains?.('egd-card-header')) continue;
+      for (const child of childElementsOf(head)) {
+        if (kind === 'memo' && child?.classList?.contains?.('egd-memo-targetbar')) return child;
+        if (kind === 'browser' && child?.classList?.contains?.('egd-desk-window-toolbar') && !child?.classList?.contains?.('egd-memo-targetbar')) {
+          return child;
+        }
       }
     }
+    return null;
+  }
+  if (kind === 'ontology') {
+    for (const head of childElementsOf(card)) {
+      if (!head?.classList?.contains?.('egd-card-header')) continue;
+      for (const child of childElementsOf(head)) {
+        if (child?.classList?.contains?.('egd-ontology-header-lens')) return child;
+        if (child?.classList?.contains?.('egd-desk-window-titlebar')) {
+          for (const node of childElementsOf(child)) {
+            if (node?.classList?.contains?.('egd-ontology-header-lens')) return node;
+            if (node?.classList?.contains?.('egd-desk-window-identity')) {
+              for (const leaf of childElementsOf(node)) {
+                if (leaf?.classList?.contains?.('egd-ontology-header-lens')) return leaf;
+              }
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+  if (kind === 'chat') {
+    for (const child of childElementsOf(card)) {
+      if (!child?.classList?.contains?.('egd-chat-card-body')) continue;
+      const head = child.querySelector?.('.egd-codex-conversation-hud-head') || null;
+      if (head) return head;
+    }
+    return null;
   }
   return null;
 }
 
-// 임시 이름 (Lane P7CHROME-A): 층 2로 옮겨 둔 브라우저 툴바·메모 타깃바를 원래 부모(.egd-card-header)의 원래 자리로 되돌린다.
-export function restoreSubbarRelocation(entry) {
+// 임시 이름 (Lane P7CHROME-B): 접힌 카드의 직계 최소화 타일(.egd-minimized-tile)을 찾는다.
+export function findCardMinimizedTileElement(card) {
+  if (!card) return null;
+  for (const child of childElementsOf(card)) {
+    if (child?.classList?.contains?.('egd-minimized-tile')) return child;
+  }
+  return null;
+}
+
+// 임시 이름 (Lane P7CHROME-A + P7CHROME-B): 층 2로 옮겨 둔 2차 바(브라우저 툴바·메모 타깃바·온톨로지 렌즈·채팅 대화 머리줄)를 원래 부모의 원래 자리로 되돌린다.
+export function restoreSubbarRelocation(entry, card = null) {
   if (!entry) return false;
   const rec = entry.subbarRelocation;
   entry.subbarRelocation = null;
+  const targetCard = card || entry.card || null;
+  if (targetCard && targetCard._egdChromeSubbarNode && (!rec?.node || targetCard._egdChromeSubbarNode === rec.node)) {
+    try { delete targetCard._egdChromeSubbarNode; } catch {}
+  }
   let restored = false;
-  if (rec?.node && rec.parent && typeof rec.parent.insertBefore === 'function') {
+  if (rec?.node) {
     try {
-      if (!entry.subbarSlot || rec.node.parentNode === entry.subbarSlot) {
-        if (rec.next && rec.next.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.next);
-        else if (rec.prev && rec.prev.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.prev.nextSibling || null);
-        else rec.parent.insertBefore(rec.node, null);
-        restored = true;
+      const parentConnected = rec.parent && rec.parent.isConnected !== false;
+      if (parentConnected && typeof rec.parent.insertBefore === 'function') {
+        if (!entry.subbarSlot || rec.node.parentNode === entry.subbarSlot) {
+          if (rec.next && rec.next.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.next);
+          else if (rec.prev && rec.prev.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.prev.nextSibling || null);
+          else rec.parent.insertBefore(rec.node, null);
+          restored = true;
+        }
+      } else if (entry.subbarSlot && rec.node.parentNode === entry.subbarSlot) {
+        rec.node.remove?.();
       }
     } catch { /* ignore in mock DOMs */ }
   }
   if (entry.subbarSlot) {
     try { entry.subbarSlot.remove?.(); } catch {}
     entry.subbarSlot = null;
+  }
+  return restored;
+}
+
+// 임시 이름 (Lane P7CHROME-B): 층 2로 옮겨 둔 최소화 타일(.egd-minimized-tile)을 원래 카드의 원래 자리로 되돌린다.
+export function restoreMinimizedTileRelocation(entry, card = null) {
+  if (!entry) return false;
+  const rec = entry.minimizedRelocation;
+  entry.minimizedRelocation = null;
+  const targetCard = card || entry.card || null;
+  if (targetCard && targetCard._egdChromeMinimizedTileNode && (!rec?.node || targetCard._egdChromeMinimizedTileNode === rec.node)) {
+    try { delete targetCard._egdChromeMinimizedTileNode; } catch {}
+  }
+  let restored = false;
+  if (rec?.node && rec.parent && typeof rec.parent.insertBefore === 'function') {
+    try {
+      if (!entry.minimizedSlot || rec.node.parentNode === entry.minimizedSlot) {
+        if (rec.next && rec.next.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.next);
+        else if (rec.prev && rec.prev.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.prev.nextSibling || null);
+        else rec.parent.insertBefore(rec.node, null);
+        restored = true;
+      }
+      if (targetCard && !targetCard.classList?.contains?.('egd-card-collapsed')) {
+        rec.node.hidden = true;
+        rec.node.setAttribute?.('aria-hidden', 'true');
+      }
+    } catch { /* ignore in mock DOMs */ }
+  }
+  if (entry.minimizedSlot) {
+    try { entry.minimizedSlot.remove?.(); } catch {}
+    entry.minimizedSlot = null;
   }
   return restored;
 }
@@ -1184,8 +1293,11 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
     return node ? String(node.textContent || '').trim() : '';
   };
   if (kind === 'chat') {
+    const relocatedTitleNode = card._egdChromeSubbarNode?.querySelector?.('.egd-codex-conversation-hud-title');
+    const relocatedTitle = relocatedTitleNode ? String(relocatedTitleNode.textContent || '').trim() : '';
     return readText('.egd-chat-card-title')
       || readText('.egd-codex-conversation-hud-title')
+      || relocatedTitle
       || readText('.egd-codex-thread-active-title')
       || FALLBACK_TITLE_BY_KIND.chat;
   }
@@ -1255,6 +1367,10 @@ export function isChromeDragHandleTarget(target, ev = null) {
     return false;
   }
   if (handle && handle.closest?.('.egd-card-chrome-bar')) {
+    return true;
+  }
+  // 임시 이름 (Lane P7CHROME-B): 층 2 최소화 타일 몸체(단추·[data-no-window-drag] 제외)는 이동 손잡이로 허용.
+  if (target.closest?.('.egd-card-chrome-minimized-tile') && target.closest?.('.egd-minimized-tile')) {
     return true;
   }
   // 합성 이벤트가 바 자체(.egd-card-chrome-bar)에 직접 전달된 경우, 좌표가 손잡이·제목 사각형 안일 때만 허용
@@ -1691,8 +1807,20 @@ export function createCardChromeLayerController({
     entry.dim = null;
     try { dim.item.remove(); } catch {}
   };
-  // cardId -> entry. 임시 이름 (Lane N4FIX + P7CHROME-A + WIDGETC): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소, 이름 상자, 2차 바를 되돌리는 표.
-  const entries = new CardChromeEntryMap((entry) => { removeDimEntry(entry); restoreSubbarRelocation(entry); restoreWidgetNameBox(entry); restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2, BACKBARDIM, WIDGETC): 이름 상자·편집 입력 칸·흐림 복제 바도 정리
+  // cardId -> entry. 임시 이름 (Lane N4FIX + P7CHROME-A + WIDGETC + P7CHROME-B): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소, 이름 상자, 2차 바, 최소화 타일을 되돌리는 표.
+  const entries = new CardChromeEntryMap((entry) => {
+    removeDimEntry(entry);
+    restoreSubbarRelocation(entry, entry?.card);
+    restoreMinimizedTileRelocation(entry, entry?.card);
+    if (entry?.card) {
+      try { if (entry.card.dataset && 'egdMinTileHost' in entry.card.dataset) delete entry.card.dataset.egdMinTileHost; } catch {}
+      try { entry.card.removeAttribute?.('data-egd-min-tile-host'); } catch {}
+    }
+    restoreWidgetNameBox(entry);
+    restoreWidgetTitleEditInput(entry);
+    restoreSavedRelocatedTabIndex(entry);
+    restoreRelocatedNodes(entry?.relocations);
+  }); // 임시 이름 (Lane N4FIX2, BACKBARDIM, WIDGETC): 이름 상자·편집 입력 칸·흐림 복제 바도 정리
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
@@ -2329,7 +2457,7 @@ export function createCardChromeLayerController({
   const syncLegacyTitleRowRelocations = (entry, card) => {
     try {
       const records = entry.relocations || (entry.relocations = []);
-      if (!legacyTitleRowHidden(card)) {
+      if (!legacyTitleRowHidden(card) || card?.classList?.contains?.('egd-card-collapsed')) {
         if (partialSyncEnabled) for (const rec of records) selfMovedNodes.delete(rec.node); // 임시 이름 (Lane PERFCHROME): 되돌린 뒤의 빠짐은 우리 것이 아니다
         restoreSavedRelocatedTabIndex(entry);
         restoreRelocatedNodes(records);
@@ -2345,6 +2473,8 @@ export function createCardChromeLayerController({
         }
       }
       for (const step of planLegacyTitleRowRelocations(card)) {
+        // 임시 이름 (Lane P7CHROME-B): 2차 바 플래그가 켜지면 온톨로지 렌즈 줄(where='head')은 층 2 subbar 가 맡는다.
+        if (cardChromeSubbarOn && step.where === 'head') continue;
         if (records.some(rec => rec.node === step.node)) continue;
         const rec = {
           node: step.node,
@@ -2369,8 +2499,8 @@ export function createCardChromeLayerController({
     } catch { /* ignore in mock DOMs */ }
   };
 
-  // 임시 이름 (Lane P7CHROME-A, 결정 43-3): 브라우저 2번째 줄 툴바·메모 타깃바를 층 2(.egd-card-chrome-subbar)로 옮기고 40% 이하 표시 규칙을 반영한다.
-  // 플래그가 꺼져 있거나 첫 브라우저 집중(egd-initial-browser-focus) 상태이면 원래 자리로 되돌려 aa4f71a5 와 동일하게 유지한다.
+  // 임시 이름 (Lane P7CHROME-A + P7CHROME-B, 결정 43-3): 브라우저 툴바·메모 타깃바·온톨로지 렌즈 줄·채팅 대화 머리줄을 층 2(.egd-card-chrome-subbar)로 옮기고 40% 이하 표시 규칙을 반영한다.
+  // 플래그가 꺼져 있거나 첫 브라우저 집중(egd-initial-browser-focus) 상태이면 원래 자리로 되돌려 기준 HEAD 와 동일하게 유지한다.
   const clearSubbarEntryAttrs = (entry) => {
     if (!entry) return;
     if (entry.cache.subbarMode !== undefined) {
@@ -2380,11 +2510,19 @@ export function createCardChromeLayerController({
     }
     delete entry.cache.memoAnchor;
   };
+  const restoreHeadRelocationForNode = (entry, node) => {
+    const records = entry?.relocations;
+    if (!Array.isArray(records) || !node) return;
+    const idx = records.findIndex(r => r?.where === 'head' && r.node === node);
+    if (idx < 0) return;
+    const [rec] = records.splice(idx, 1);
+    restoreRelocatedNodes([rec]);
+  };
   const syncSubbarRelocation = (entry, card, subbarState) => {
     try {
       if (!cardChromeSubbarOn || !subbarState?.active || !legacyTitleRowHidden(card)) {
         if (entry.subbarRelocation || entry.subbarSlot) {
-          const restored = restoreSubbarRelocation(entry);
+          const restored = restoreSubbarRelocation(entry, card);
           clearSubbarEntryAttrs(entry);
           if (restored) {
             try { card?._deskWindowShell?.notifyResize?.(); } catch {}
@@ -2394,8 +2532,21 @@ export function createCardChromeLayerController({
         }
         return;
       }
-      if (entry.subbarRelocation && entry.subbarSlot && entry.subbarRelocation.node?.parentNode !== entry.subbarSlot) {
-        entry.subbarRelocation = null;
+      if (entry.subbarRelocation && entry.subbarSlot) {
+        const rec = entry.subbarRelocation;
+        const detachedFromSlot = rec.node?.parentNode !== entry.subbarSlot;
+        const parentDetached = rec.parent && rec.parent.isConnected === false;
+        const freshChatNode = entry.kind === 'chat' ? findCardSubbarElement(card, 'chat') : null;
+        const replacedByFresh = Boolean(freshChatNode && freshChatNode !== rec.node);
+        if (detachedFromSlot || parentDetached || replacedByFresh) {
+          if (rec.node && rec.node.parentNode === entry.subbarSlot) {
+            try { rec.node.remove?.(); } catch {}
+          }
+          if (card?._egdChromeSubbarNode === rec.node) {
+            try { delete card._egdChromeSubbarNode; } catch {}
+          }
+          entry.subbarRelocation = null;
+        }
       }
       if (!entry.subbarRelocation) {
         const toolbarNode = findCardSubbarElement(card, entry.kind);
@@ -2406,6 +2557,10 @@ export function createCardChromeLayerController({
           }
           clearSubbarEntryAttrs(entry);
           return;
+        }
+        if (entry.kind === 'ontology') {
+          // N4FIX 가 .egd-card-header 로 먼저 옮겨 둔 렌즈 줄이면 원래 부모(.egd-desk-window-identity)로 먼저 되돌린 뒤 층 2 로 옮긴다.
+          restoreHeadRelocationForNode(entry, toolbarNode);
         }
         if (!entry.subbarSlot) {
           const slot = doc.createElement('div');
@@ -2427,6 +2582,7 @@ export function createCardChromeLayerController({
           prev: toolbarNode.previousSibling || null,
         };
         entry.subbarSlot.appendChild(toolbarNode);
+        card._egdChromeSubbarNode = toolbarNode;
         try { card?._deskWindowShell?.notifyResize?.(); } catch {}
       }
       const nextMode = subbarState.visible ? 'visible' : 'hidden';
@@ -2450,6 +2606,93 @@ export function createCardChromeLayerController({
             entry.subbarSlot.removeAttribute?.('data-memo-anchor');
           }
         }
+      }
+    } catch { /* ignore in mock DOMs */ }
+  };
+
+  // 임시 이름 (Lane P7CHROME-B, 결정 43-3): 최소화 타일(.egd-minimized-tile)을 층 2(.egd-card-chrome-minimized-tile, 96x96px 고정)로 옮기고 40% 이하 표시 규칙을 반영한다.
+  const clearMinimizedTileEntryAttrs = (entry, card = null) => {
+    if (!entry) return;
+    if (entry.cache.minimizedMode !== undefined) {
+      delete entry.cache.minimizedMode;
+      try { if (entry.item.dataset && 'chromeMinimized' in entry.item.dataset) delete entry.item.dataset.chromeMinimized; } catch {}
+      try { entry.item.removeAttribute?.('data-chrome-minimized'); } catch {}
+    }
+    const targetCard = card || entry.card || null;
+    if (targetCard) {
+      try { if (targetCard.dataset && 'egdMinTileHost' in targetCard.dataset) delete targetCard.dataset.egdMinTileHost; } catch {}
+      try { targetCard.removeAttribute?.('data-egd-min-tile-host'); } catch {}
+    }
+    if (entry.bar && entry.bar.hidden) {
+      entry.bar.hidden = false;
+    }
+  };
+  const syncMinimizedTileRelocation = (entry, card, minimizedTileState) => {
+    try {
+      if (!cardChromeSubbarOn || !minimizedTileState?.active || !legacyTitleRowHidden(card)) {
+        if (entry.minimizedRelocation || entry.minimizedSlot || entry.cache.minimizedMode !== undefined) {
+          restoreMinimizedTileRelocation(entry, card);
+          clearMinimizedTileEntryAttrs(entry, card);
+        }
+        return;
+      }
+      if (entry.minimizedRelocation && entry.minimizedSlot && entry.minimizedRelocation.node?.parentNode !== entry.minimizedSlot) {
+        if (card?._egdChromeMinimizedTileNode === entry.minimizedRelocation.node) {
+          try { delete card._egdChromeMinimizedTileNode; } catch {}
+        }
+        entry.minimizedRelocation = null;
+      }
+      if (!entry.minimizedRelocation) {
+        const tileNode = findCardMinimizedTileElement(card);
+        if (!tileNode) {
+          if (entry.minimizedSlot) {
+            try { entry.minimizedSlot.remove?.(); } catch {}
+            entry.minimizedSlot = null;
+          }
+          clearMinimizedTileEntryAttrs(entry, card);
+          return;
+        }
+        if (!entry.minimizedSlot) {
+          const slot = doc.createElement('div');
+          slot.className = 'egd-card-chrome-minimized-tile';
+          slot.setAttribute('data-testid', 'card-chrome-minimized-tile');
+          slot.addEventListener('mousedown', (ev) => {
+            if (ev.button !== 0) return;
+            const liveCard = doc.getElementById?.(card.id) || card;
+            if (!liveCard?.isConnected) return;
+            if (ev.target?.closest?.('button, .egd-minimized-tile-btn, [data-no-window-drag]')) {
+              focusCard?.(liveCard, { skipClearance: true });
+              return;
+            }
+            startDragForCard(liveCard, ev);
+          });
+          entry.item.appendChild(slot);
+          entry.minimizedSlot = slot;
+        }
+        entry.minimizedRelocation = {
+          node: tileNode,
+          parent: tileNode.parentNode,
+          next: tileNode.nextSibling || null,
+          prev: tileNode.previousSibling || null,
+        };
+        entry.minimizedSlot.appendChild(tileNode);
+        card._egdChromeMinimizedTileNode = tileNode;
+      }
+      if (entry.bar && !entry.bar.hidden) {
+        entry.bar.hidden = true;
+      }
+      const nextMode = minimizedTileState.visible ? 'visible' : 'hidden';
+      if (entry.cache.minimizedMode !== nextMode) {
+        entry.cache.minimizedMode = nextMode;
+        if (entry.item.dataset) entry.item.dataset.chromeMinimized = nextMode;
+        entry.item.setAttribute('data-chrome-minimized', nextMode);
+      }
+      if (entry.minimizedSlot && entry.minimizedSlot.hidden !== !minimizedTileState.visible) {
+        entry.minimizedSlot.hidden = !minimizedTileState.visible;
+      }
+      if (card.getAttribute?.('data-egd-min-tile-host') !== nextMode) {
+        if (card.dataset) card.dataset.egdMinTileHost = nextMode;
+        card.setAttribute?.('data-egd-min-tile-host', nextMode);
       }
     } catch { /* ignore in mock DOMs */ }
   };
@@ -2622,10 +2865,21 @@ export function createCardChromeLayerController({
     if (!card || !card.id) return false;
     const cl = card.classList;
     if (!cl?.contains?.('egd-canvas-card')) return false;
+    const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
+    const parentId = card.parentElement?.id || card.parentNode?.id || '';
+    // 임시 이름 (Lane P7CHROME-B): 플래그 켜짐 시 접힌 카드의 최소화 타일(.egd-minimized-tile)도 층 2 화면 고정 타일로 수용한다.
+    if (cardChromeSubbarOn && cl.contains('egd-card-collapsed')) {
+      if (card.isConnected === false || card.hidden || isFullscreen) return false;
+      if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
+      if (parentId !== layerId) return false;
+      const existingEntry = entries.get(card.id);
+      return Boolean(existingEntry?.minimizedRelocation?.node || findCardMinimizedTileElement(card));
+    }
+    const cardKind = cardChromeSubbarOn ? detectCardKind(card) : '';
     const allowSubbarInteractiveSemantic = Boolean(
       cardChromeSubbarOn
       && !lowZoomGripHybrid
-      && (detectCardKind(card) === 'browser' || detectCardKind(card) === 'memo')
+      && (cardKind === 'browser' || cardKind === 'memo' || cardKind === 'ontology' || cardKind === 'chat')
       && isCardInteractiveForHybrid(card),
     );
     const eligible = lowZoomGripHybrid
@@ -2642,8 +2896,6 @@ export function createCardChromeLayerController({
         })
         : cardHasVisibleChromeBar(card, { hasHeader: cardHasHeaderFast });
     if (!eligible) return false;
-    const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
-    const parentId = card.parentElement?.id || card.parentNode?.id || '';
     if (!isFullscreen && parentId !== layerId) return false;
     return true;
   };
@@ -2685,7 +2937,7 @@ export function createCardChromeLayerController({
     for (const [id, { card, withHeader }] of wanted) {
       keepIds.add(id);
       const existing = cardObservers.get(id);
-      if (existing && existing.card === card && existing.withHeader === withHeader) continue;
+      if (existing && existing.card === card && existing.withHeader === withHeader && existing.subbarOn === cardChromeSubbarOn) continue;
       if (existing) {
         try { existing.observer.disconnect(); } catch {}
       }
@@ -2725,6 +2977,7 @@ export function createCardChromeLayerController({
         });
         observer.observe(card, {
           attributes: true,
+          ...(cardChromeSubbarOn ? { childList: true } : {}),
           attributeFilter: cardChromeSubbarOn
             ? ['style', 'class', 'hidden', 'data-egd-semantic-level', 'data-memo-anchor']
             : ['style', 'class', 'hidden', 'data-egd-semantic-level'],
@@ -2741,8 +2994,14 @@ export function createCardChromeLayerController({
             attributeFilter: ['hidden', 'title', 'aria-label', 'aria-pressed', 'aria-expanded'],
           });
         }
+        if (cardChromeSubbarOn && withHeader && detectCardKind(card) === 'chat') {
+          const chatBody = card.querySelector?.('.egd-chat-card-body') || null;
+          if (chatBody && chatBody !== card) {
+            observer.observe(chatBody, { childList: true, subtree: true });
+          }
+        }
       } catch { /* ignore in mock DOMs */ }
-      if (observer) cardObservers.set(id, { card, observer, withHeader });
+      if (observer) cardObservers.set(id, { card, observer, withHeader, subbarOn: cardChromeSubbarOn });
     }
     for (const [id, rec] of cardObservers) {
       if (keepIds.has(id)) continue;
@@ -2789,6 +3048,15 @@ export function createCardChromeLayerController({
     if (entry?.subbarRelocation?.node && typeof entry.subbarRelocation.node.querySelectorAll === 'function') {
       for (const el of Array.from(entry.subbarRelocation.node.querySelectorAll('button, input'))) {
         if (el && !seen.has(el)) { seen.add(el); out.push(el); }
+      }
+    }
+    if (entry?.minimizedRelocation?.node) {
+      const tileNode = entry.minimizedRelocation.node;
+      if (!seen.has(tileNode)) { seen.add(tileNode); out.push(tileNode); }
+      if (typeof tileNode.querySelectorAll === 'function') {
+        for (const el of Array.from(tileNode.querySelectorAll('button'))) {
+          if (el && !seen.has(el)) { seen.add(el); out.push(el); }
+        }
       }
     }
     return out;
@@ -3069,12 +3337,25 @@ export function createCardChromeLayerController({
       }
       if (!screenRect) continue;
       screenRects.set(card.id, screenRect);
-      chromeBarCards.add(card);
+      const isCollapsed = Boolean(card.classList?.contains?.('egd-card-collapsed'));
       const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
       const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
       const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
       const interactive = active || selected || hoveredCardId === card.id || focusedCardId === card.id || activeDrag?.card === card || activeResize?.card === card;
-      const hybrid = lowZoomGripHybrid
+      let minimizedTileState = null;
+      if (cardChromeSubbarOn && isCollapsed) {
+        minimizedTileState = resolveCardChromeMinimizedTileState({
+          enabled: true,
+          collapsed: true,
+          fullscreen: isFullscreen,
+          zoom: camera?.zoom,
+          interactive,
+        });
+      }
+      if (!minimizedTileState?.active) {
+        chromeBarCards.add(card);
+      }
+      const hybrid = (!minimizedTileState?.active && lowZoomGripHybrid)
         ? resolveLowZoomHybridMode({
           enabled: true,
           fullscreen: isFullscreen,
@@ -3083,14 +3364,16 @@ export function createCardChromeLayerController({
           threshold: lowZoomGripHybridThreshold,
         })
         : null;
-      const effectiveBarHeight = hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX;
-      const effectiveBarMinWidth = resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
+      const effectiveBarHeight = minimizedTileState?.active ? 0 : (hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX);
+      const effectiveBarMinWidth = minimizedTileState?.active ? 0 : resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
       let subbarState = null;
-      if (cardChromeSubbarOn) {
+      if (cardChromeSubbarOn && !minimizedTileState?.active) {
         const cardKind = detectCardKind(card);
-        if (cardKind === 'browser' || cardKind === 'memo') {
+        if (cardKind === 'browser' || cardKind === 'memo' || cardKind === 'ontology' || cardKind === 'chat') {
           const existingEntry = entries.get(card.id);
-          const hasSubbarNode = Boolean(existingEntry?.subbarRelocation?.node || findCardSubbarElement(card, cardKind));
+          const existingRec = existingEntry?.subbarRelocation || null;
+          const existingValid = Boolean(existingRec?.node && (!existingRec.parent || existingRec.parent.isConnected !== false));
+          const hasSubbarNode = Boolean(existingValid || findCardSubbarElement(card, cardKind));
           if (hasSubbarNode) {
             subbarState = resolveCardChromeSubbarState({
               enabled: true,
@@ -3103,10 +3386,10 @@ export function createCardChromeLayerController({
         }
       }
       const effectiveSubbarHeight = subbarState ? subbarState.height : 0;
-      if (chromeBarHeights) chromeBarHeights.set(card.id, effectiveBarHeight + effectiveSubbarHeight);
-      if (chromeBarMinWidths) chromeBarMinWidths.set(card.id, effectiveBarMinWidth);
+      if (chromeBarHeights && !minimizedTileState?.active) chromeBarHeights.set(card.id, effectiveBarHeight + effectiveSubbarHeight);
+      if (chromeBarMinWidths && !minimizedTileState?.active) chromeBarMinWidths.set(card.id, effectiveBarMinWidth);
       const isSemanticProxy = lowZoomGripHybrid && isCardSemanticChromeHidden(card);
-      const resizable = cardHasResizableHits(card) && !(lowZoomGripHybrid && (isSemanticProxy || hybrid?.mode === 'rail'));
+      const resizable = !minimizedTileState?.active && cardHasResizableHits(card) && !(lowZoomGripHybrid && (isSemanticProxy || hybrid?.mode === 'rail'));
       const layout = computeChromeLayoutState(screenRect, {
         viewportWidth,
         viewportHeight,
@@ -3114,9 +3397,9 @@ export function createCardChromeLayerController({
         focusMode,
         resizable,
         barHeight: effectiveBarHeight + effectiveSubbarHeight,
-        topClamp: topClampEnabled,
+        topClamp: minimizedTileState?.active ? false : topClampEnabled,
       });
-      const barTopOffset = topClampEnabled && layout.topClamped ? layout.barTopOffset : null;
+      const barTopOffset = (!minimizedTileState?.active && topClampEnabled && layout.topClamped) ? layout.barTopOffset : null;
       if (chromeBarClampedBounds && layout.visible && barTopOffset !== null) {
         const clampedTop = screenRect.top + barTopOffset;
         chromeBarClampedBounds.set(card.id, { top: clampedTop, bottom: clampedTop + effectiveBarHeight });
@@ -3136,6 +3419,7 @@ export function createCardChromeLayerController({
         effectiveBarMinWidth,
         barTopOffset,
         subbarState,
+        minimizedTileState,
         occlusion: null,
       });
     }
@@ -3217,7 +3501,7 @@ export function createCardChromeLayerController({
     for (let i = 0; i < measured.length; i += 1) {
       const m = measured[i];
       if (!m.layout.visible) continue;
-      if (!stackByCard.has(m.card)) {
+      if (!stackByCard.has(m.card) || m.minimizedTileState?.active) {
         m.occlusion = emptyOcc;
         continue;
       }
@@ -3782,7 +4066,10 @@ export function createCardChromeLayerController({
         entry.item.removeAttribute?.('data-chrome-low-zoom');
       }
       if (cardChromeSubbarOn || entry.subbarRelocation || entry.subbarSlot || entry.cache.subbarMode !== undefined) {
-        syncSubbarRelocation(entry, card, m.subbarState); // 임시 이름 (Lane P7CHROME-A)
+        syncSubbarRelocation(entry, card, m.subbarState); // 임시 이름 (Lane P7CHROME-A + P7CHROME-B)
+      }
+      if (cardChromeSubbarOn || entry.minimizedRelocation || entry.minimizedSlot || entry.cache.minimizedMode !== undefined) {
+        syncMinimizedTileRelocation(entry, card, m.minimizedTileState); // 임시 이름 (Lane P7CHROME-B)
       }
 
       if (entry.cache.active !== activeAttr) {
@@ -3825,7 +4112,7 @@ export function createCardChromeLayerController({
       }
 
       // 임시 이름 (Lane PERFCHROME): 끌기 중(플래그 켜짐)에는 카메라 프레임처럼 속성이 바뀐 카드만 머리 정보를 다시 맞춘다. lightDirtyIds 는 꺼짐이면 늘 비어 있다.
-      const metadataSyncedNow = !entry.metadataSynced || !(cameraOnly || dragSession) || dirtyMetadataIds.has(card.id) || lightDirtyIds.has(card.id) || !cardObservers.has(card.id);
+      const metadataSyncedNow = !m.minimizedTileState?.active && (!entry.metadataSynced || !(cameraOnly || dragSession) || dirtyMetadataIds.has(card.id) || lightDirtyIds.has(card.id) || !cardObservers.has(card.id));
       if (metadataSyncedNow) {
         syncEntryMetadata(entry, card);
         entry.metadataSynced = true;
@@ -4123,6 +4410,14 @@ export function createCardChromeLayerController({
       scheduleSync();
     }
   };
+  const onSubbarLayerMouseDown = (ev) => {
+    if (!enabled || !cardChromeSubbarOn || ev.button !== 0) return;
+    const card = ev.target?.closest?.('.egd-canvas-card');
+    if (!card || !card.isConnected || !card.classList?.contains?.('egd-card-collapsed')) return;
+    if (card.getAttribute?.('data-egd-min-tile-host') !== 'hidden') return;
+    focusCard?.(card, { skipClearance: true });
+    scheduleSync();
+  };
   const connectHybridListeners = () => {
     if (destroyed || !interactiveTrackingNeeded() || hybridListenersActive) return;
     layer.addEventListener?.('mouseover', onHybridPointerOver);
@@ -4133,6 +4428,7 @@ export function createCardChromeLayerController({
     layer.addEventListener?.('focusout', onHybridFocusOut);
     host.addEventListener?.('focusin', onHybridFocusIn);
     host.addEventListener?.('focusout', onHybridFocusOut);
+    layer.addEventListener?.('mousedown', onSubbarLayerMouseDown, true);
     hybridListenersActive = true;
   };
   const disconnectHybridListeners = () => {
@@ -4145,6 +4441,7 @@ export function createCardChromeLayerController({
     layer.removeEventListener?.('focusout', onHybridFocusOut);
     host.removeEventListener?.('focusin', onHybridFocusIn);
     host.removeEventListener?.('focusout', onHybridFocusOut);
+    layer.removeEventListener?.('mousedown', onSubbarLayerMouseDown, true);
     hoveredCardId = null;
     focusedCardId = null;
     hybridListenersActive = false;
@@ -4376,7 +4673,7 @@ export function createCardChromeLayerController({
     return occlusionCacheEnabled;
   };
 
-  // 임시 이름 (Lane P7CHROME-A): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리 플래그 동적 전환(기본 꺼짐).
+  // 임시 이름 (Lane P7CHROME-A + P7CHROME-B): 브라우저 툴바·메모 타깃바·온톨로지 렌즈 줄·채팅 대화 머리줄·최소화 타일 화면 고정 크기 분리 플래그 동적 전환(기본 꺼짐).
   const setCardChromeSubbar = (next) => {
     const target = next === true;
     if (target === cardChromeSubbarOn) return cardChromeSubbarOn;
@@ -4384,8 +4681,11 @@ export function createCardChromeLayerController({
     if (!cardChromeSubbarOn) {
       for (const entry of entries.values()) {
         const liveCard = doc.getElementById?.(entry.cardId) || entry.card;
-        const restored = restoreSubbarRelocation(entry);
+        const restored = restoreSubbarRelocation(entry, liveCard);
         clearSubbarEntryAttrs(entry);
+        restoreMinimizedTileRelocation(entry, liveCard);
+        clearMinimizedTileEntryAttrs(entry, liveCard);
+        dirtyMetadataIds.add(entry.cardId);
         if (restored) {
           try { liveCard?._deskWindowShell?.notifyResize?.(); } catch {}
         }

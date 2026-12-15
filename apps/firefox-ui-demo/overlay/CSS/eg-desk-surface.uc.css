@@ -41017,4 +41017,414 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-CARDEDGE-END */
 
+/* EGD-DESIGN-V9-CHROMESUBBARB-BEGIN */
+/* 임시 이름 (Lane P7CHROME-B, 결정 43-3, EGDESK_CARD_CHROME_SUBBAR / data-egd-card-chrome-subbar="1", 기본 꺼짐):
+   온톨로지 렌즈 줄(.egd-ontology-header-lens, 22px), 채팅 대화 머리줄(.egd-codex-conversation-hud-head, 40px),
+   최소화 타일(.egd-minimized-tile, 96x96px)을 층 2(#egd-card-chrome-layer)의 화면 고정 크기로 분리한다.
+   40% 이하(zoom <= 0.405)에서는 활성·선택·호버·초점 카드에만 보인다. 플래그 꺼짐 시 아무 규칙도 적용되지 않는다. --egd-* 토큰만 사용. */
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-subbar {
+  height: 22px;
+  min-height: 22px;
+  max-height: 22px;
+  min-width: 180px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-bar {
+  bottom: calc(100% + 22px);
+  min-width: 180px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-subbar > .egd-ontology-header-lens {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 22px;
+  min-height: 22px;
+  max-height: 22px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  text-align: left;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface-variant);
+  border-left: 1px solid var(--egd-outline);
+  border-right: 1px solid var(--egd-outline);
+  border-top: 1px solid var(--egd-outline-variant);
+  border-bottom: none;
+  cursor: default;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-selected="1"][data-chrome-subbar="visible"] > .egd-card-chrome-subbar > .egd-ontology-header-lens {
+  border-left-color: var(--egd-primary);
+  border-right-color: var(--egd-primary);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-n {
+  top: -62px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-e,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-w {
+  top: -50px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-nw,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-ne {
+  top: -64px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-n {
+  top: -54px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-e,
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-w {
+  top: -42px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-nw,
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="ontology"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-ne {
+  top: -58px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-subbar {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  min-width: 240px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-bar {
+  bottom: calc(100% + 40px);
+  min-width: 240px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-subbar > .egd-codex-conversation-hud-head {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 4px 10px;
+  background: var(--egd-chat-paper);
+  color: var(--egd-on-surface);
+  border-left: 1px solid var(--egd-outline);
+  border-right: 1px solid var(--egd-outline);
+  border-top: 1px solid var(--egd-outline-variant);
+  border-bottom: none;
+  font-family: var(--egd-font);
+  cursor: default;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-selected="1"][data-chrome-subbar="visible"] > .egd-card-chrome-subbar > .egd-codex-conversation-hud-head {
+  border-left-color: var(--egd-primary);
+  border-right-color: var(--egd-primary);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-center {
+  flex: 1 1 120px;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-title {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-lg);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-badges {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 99 auto;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  gap: 3px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-badges:empty {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-sub {
+  flex: 0 99 auto;
+  width: auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--egd-radius-sm);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  cursor: pointer;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) *|*.egd-ui-icon {
+  width: 15px;
+  height: 15px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head > button.egd-codex-engine-chip {
+  flex: 0 3 auto;
+  min-width: 0;
+  height: 26px;
+  min-height: 26px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head > .egd-usage-meter {
+  flex: 0 0 auto;
+  min-height: 26px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head > :is(.egd-codex-return-dm, .egd-codex-board-bind-chip) {
+  flex: 0 3 auto;
+  min-width: 0;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-n {
+  top: -80px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-e,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-w {
+  top: -68px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-nw,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-ne {
+  top: -82px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-n {
+  top: -72px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-e,
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-w {
+  top: -60px;
+}
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-nw,
+:root.egd-design-virtual[data-egd-n3opt-d="1"][data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-card-kind="chat"][data-chrome-low-zoom="compact"][data-chrome-subbar="visible"] > .egd-card-chrome-resize-ne {
+  top: -76px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized] > .egd-card-chrome-bar {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile[hidden],
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="hidden"] > .egd-card-chrome-minimized-tile {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] #egd-canvas-layer > .egd-canvas-card.egd-card-collapsed[data-egd-min-tile-host]:not(.egd-card-fullscreen) > :is(.egd-card-header, .egd-chat-card-head) {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] #egd-canvas-layer > .egd-canvas-card.egd-card-collapsed[data-egd-min-tile-host="visible"]:not(.egd-card-fullscreen),
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] #egd-canvas-layer > .egd-canvas-card.egd-card-collapsed[data-egd-min-tile-host="visible"]:is(.egd-entity-active, .egd-entity-selected, :hover):not(.egd-card-fullscreen) {
+  background: transparent;
+  border-color: transparent;
+  outline-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+/* 임시 이름 (Lane P7CHROME-B-r, DSN-03): 초점 상태 선택자는 정본 초점 링 밖의 outline 값을 쓰지 않는다. 초점이 카드 안에 있을 때의 outline 은
+   위 첫 선택자(아이디 포함, 같은 우선순위의 기존 초점 규칙보다 뒤)가 가리고, 이 규칙은 그 밖의 겉모양만 맞춘다. */
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] #egd-canvas-layer > .egd-canvas-card.egd-card-collapsed[data-egd-min-tile-host="visible"]:focus-within:not(.egd-card-fullscreen) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="visible"] > .egd-card-chrome-minimized-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  height: 96px;
+  min-height: 96px;
+  max-height: 96px;
+  box-sizing: border-box;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--egd-outline);
+  border-radius: var(--egd-radius-xl);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egd-card-shadow);
+  pointer-events: auto;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="visible"]:hover > .egd-card-chrome-minimized-tile {
+  border-color: var(--egd-primary);
+  box-shadow: var(--egd-card-shadow-active);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="visible"][data-active="1"] > .egd-card-chrome-minimized-tile {
+  box-shadow: var(--egd-card-shadow-active);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="visible"][data-selected="1"] > .egd-card-chrome-minimized-tile {
+  border-color: var(--egd-primary);
+  box-shadow: var(--egd-card-shadow-active);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="visible"] > .egd-card-chrome-minimized-tile > .egd-minimized-tile {
+  position: relative;
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 94px;
+  min-height: 94px;
+  max-height: 94px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  padding: 27px 6px 5px;
+  border-radius: var(--egd-radius-lg);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  cursor: grab;
+  user-select: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-icon {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--egd-radius-md);
+  background: var(--egd-surface);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-favicon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--egd-radius-sm);
+  object-fit: contain;
+  display: block;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-base);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-title {
+  width: 100%;
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-sm);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-actions {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egd-radius-pill);
+  background: var(--egd-surface-elevated);
+  pointer-events: none;
+  clip-path: inset(50%);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-item[data-chrome-minimized="visible"]:is([data-active="1"], [data-selected="1"], :hover, :focus-within) > .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-actions {
+  display: inline-flex;
+  pointer-events: auto;
+  clip-path: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-btn {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--egd-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-sm);
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-btn:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-close:hover {
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile > .egd-minimized-tile .egd-minimized-tile-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-ontology-header-lens,
+  :root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head,
+  :root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile,
+  :root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-minimized-tile .egd-minimized-tile-actions {
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-ontology-header-lens {
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-CHROMESUBBARB-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

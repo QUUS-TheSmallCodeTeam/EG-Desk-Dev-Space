@@ -383,8 +383,9 @@ test('P7CHROME-A-1. pure: constants, default-off capability predicate, heights, 
 
   assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('browser'), 32);
   assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('memo'), 28);
-  assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('chat'), 0);
-  assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('ontology'), 0);
+  assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('ontology'), 22);
+  assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('chat'), 40);
+  assert.equal(CardChromeLayer.resolveCardChromeSubbarHeight('settings'), 0);
 
   // Flag OFF -> always off
   assert.deepEqual(
@@ -393,7 +394,7 @@ test('P7CHROME-A-1. pure: constants, default-off capability predicate, heights, 
   );
   // Unsupported card kind -> none
   assert.deepEqual(
-    CardChromeLayer.resolveCardChromeSubbarState({ enabled: true, kind: 'chat', zoom: 1, interactive: true }),
+    CardChromeLayer.resolveCardChromeSubbarState({ enabled: true, kind: 'settings', zoom: 1, interactive: true }),
     { active: false, visible: false, height: 0, mode: 'none' },
   );
   // > 40% (1.0x, 2.0x): visible for both active and inactive
