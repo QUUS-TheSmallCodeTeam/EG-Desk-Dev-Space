@@ -417,6 +417,17 @@ test('the focus exit flag (EGDESK_FOCUS_EXIT_SMOOTH) is listed once in notReprod
   assert.ok(overlay.includes("'egdesk.focusExitSmooth'"), 'the pref egdesk.focusExitSmooth is read by eg-desk-surface.uc.js')
 })
 
+// Round 20261215 R11 L3 (임시 이름): the Esc top-only flag (EGDESK_ESC_TOP_ONLY / pref egdesk.escTopOnly) is read by the overlay itself,
+// like EGDESK_FOCUS_EXIT_SMOOTH above, so it is listed once in notReproduced.flags and the overlay still reads it.
+test('the Esc top-only flag (EGDESK_ESC_TOP_ONLY) is listed once in notReproduced.flags and is read by the overlay', () => {
+  const overlay = fs.readFileSync(path.join(app, 'overlay', 'JS', 'eg-desk-surface.uc.js'), 'utf8')
+  const flag = 'EGDESK_ESC_TOP_ONLY'
+  assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === flag).length, 1, `${flag} must be listed exactly once`)
+  assert.equal(BRIDGE_COMPOSITION.flags.includes(flag), false, `${flag} is not reproduced by the real-engine check`)
+  assert.ok(overlay.includes(`'${flag}'`), `${flag} is read by eg-desk-surface.uc.js`)
+  assert.ok(overlay.includes("'egdesk.escTopOnly'"), 'the pref egdesk.escTopOnly is read by eg-desk-surface.uc.js')
+})
+
 test('a turn that does not finish in time is interrupted once and ends the conversation; nothing is retried', async t => {
   const script = { set: 'real-engine-slow-v1', conversations: [{ id: 'slow', turns: [{ say: 'slow', expect: { turnStatus: 'completed' } }, { say: 'never sent' }] }] }
   const w = world(t, { turns: [{ steps: [{ delayMs: 500 }], final: 'late' }] })
