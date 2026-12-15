@@ -112,7 +112,7 @@ const boardTitleAmbiguous = (boards, target) => {
 export function membershipUndoable({ last, membership = {}, boards = [] } = {}) {
   if (!last || (last.action !== 'add' && last.action !== 'remove') || !idOk(last.cardId)) return false
   if (!Number.isInteger(last.turnsSince) || last.turnsSince < 1 || last.turnsSince > MEMBERSHIP_UNDO_TURNS) return false
-  if (!membership || !Object.hasOwn(membership, last.cardId)) return false
+  if (!membership || typeof membership !== 'object' || Array.isArray(membership) || !Object.hasOwn(membership, last.cardId)) return false
   if ((membership[last.cardId] ?? null) !== (last.boardId ?? null)) return false
   const prev = last.prevBoardId ?? null
   return prev === null || boards.some(board => board.id === prev)
@@ -177,7 +177,7 @@ export async function askBoardMembership({ message, cards: givenCards, boards: g
 const CHANGES = new Set(['add', 'remove', 'undo'])
 const targetOf = store => { try { return typeof store === 'function' ? store() : store } catch { return null } }
 const membershipOf = value => {
-  const out = {}
+  const out = Object.create(null)
   if (!value || typeof value !== 'object' || Array.isArray(value)) return out
   for (const [id, boardId] of Object.entries(value).slice(0, 400)) if (idOk(id)) out[id] = idOk(boardId) ? boardId : null
   return out
@@ -194,31 +194,51 @@ export function listBoardMembershipReceipts({ store, clientThreadId } = {}) {
 /** Once per turn: the first answer is applied by the screen, a repeat (reload, bridge restart) only shows the same receipt. */
 export function createBoardMembershipTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
+  const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
   return {
     receipts: clientThreadId => (enabled() ? listBoardMembershipReceipts({ store, clientThreadId }) : []),
     async intent(body) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
-      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
-      const key = `${room}/${runId}`
+      const answerId = idOk(body?.turn?.answerId) ? body.turn.answerId : null
+      const key = `${room}\0${runId}`
       if (seen.has(key)) return { ...seen.get(key), apply: false }
       // The store is the record: a turn that already changed a card's Board is never applied twice, also after a bridge restart.
       let rows = []
       try { rows = targetOf(store)?.listCardBoardTalk?.(room) ?? [] } catch { return { status: 'none' } }
       const kept = rows.find(row => row.runId === runId)
-      if (kept) return { status: kept.action, cardId: kept.cardId, boardId: kept.boardId ?? null, receiptText: kept.text, apply: false }
+      if (kept) {
+        const existing = { status: kept.action, cardId: kept.cardId, boardId: kept.boardId ?? null, receiptText: kept.text }
+        keep(key, existing)
+        return { ...existing, apply: false }
+      }
+      keep(key, { status: 'none' })
       const result = await askBoardMembership({ message: body.message, cards: body.cards, boards: body.boards, membership: membershipOf(body.membership), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status === 'none') { seen.set(key, none); if (seen.size > 200) seen.delete(seen.keys().next().value) } return none }
+      if (!CHANGES.has(pub.status)) {
+        const none = { status: 'none' }
+        if (pub.status === 'none') keep(key, none)
+        else seen.delete(key)
+        return none
+      }
       const out = { status: pub.status, cardId: pub.cardId, boardId: pub.boardId, receiptText: pub.receiptText }
       // Without the record the change could be applied twice after a restart and could not be taken back: no record, no change.
+      let saved
       try {
-        const saved = targetOf(store)?.recordCardBoardTalk?.({ clientThreadId: room, runId, answerId: typeof body.turn.answerId === 'string' ? body.turn.answerId : null, action: pub.status, cardId: pub.cardId, boardId: pub.boardId, prevBoardId: pub.prevBoardId, cardTitle: pub.cardTitle, text: pub.receiptText, ts: now() })
-        if (!saved) return { status: 'none' }
-      } catch { return { status: 'none' } }
-      seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value)
+        saved = targetOf(store)?.recordCardBoardTalk?.({ clientThreadId: room, runId, answerId, action: pub.status, cardId: pub.cardId, boardId: pub.boardId, prevBoardId: pub.prevBoardId, cardTitle: pub.cardTitle, text: pub.receiptText, ts: now() })
+      } catch { seen.delete(key); return { status: 'none' } }
+      if (!saved) { seen.delete(key); return { status: 'none' } }
+      if (saved.inserted === false) {
+        const existing = typeof saved.action === 'string' && typeof saved.cardId === 'string' && typeof saved.text === 'string'
+          ? { status: saved.action, cardId: saved.cardId, boardId: saved.boardId ?? null, receiptText: saved.text }
+          : out
+        keep(key, existing)
+        return { ...existing, apply: false }
+      }
+      keep(key, out)
       return { ...out, apply: true }
     },
   }

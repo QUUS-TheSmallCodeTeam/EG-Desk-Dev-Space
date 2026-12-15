@@ -123,7 +123,11 @@ export function checkRequestDto(enumeration, { purpose } = {}) {
 /** Adapter from the presentation controller's designScene() (+ host extras) to enumerateCanvasChecks input. */
 export function sceneFromDesk(desk, { groups = [], important = [], refs = {}, labels = {}, capabilities = {} } = {}) {
   const imp = new Set(important);
+  const ownRefs = refs && typeof refs === 'object' ? refs : null;
+  const ownLabels = labels && typeof labels === 'object' ? labels : null;
   return { links: desk?.links || [], groups, capabilities,
     cards: (desk?.cards || []).map(c => ({ id: c.id, rect: c.rect, kind: c.kind, maySend: c.maySendDescriptor === true, movable: c.movable === true && c.pinned === false,
-      inFrame: c.inFrame !== false, important: imp.has(c.id), refs: refs[c.id] || [], ...(labels[c.id] ? { label: labels[c.id] } : {}) })) };
+      inFrame: c.inFrame !== false, important: imp.has(c.id),
+      refs: ownRefs && Object.hasOwn(ownRefs, c.id) && Array.isArray(ownRefs[c.id]) ? ownRefs[c.id] : [],
+      ...(ownLabels && Object.hasOwn(ownLabels, c.id) && typeof ownLabels[c.id] === 'string' && ownLabels[c.id] ? { label: ownLabels[c.id] } : {}) })) };
 }

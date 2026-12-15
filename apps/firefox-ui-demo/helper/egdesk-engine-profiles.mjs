@@ -181,6 +181,16 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
     return stat
   }
 
+  function ownedClaudeHome(id) {
+    if (find(id)?.engine !== 'claude') throw profileError('ENGINE_PROFILE_NOT_FOUND', 'Unknown or unavailable Claude profile', 404)
+    const home = ownedDir(id)
+    try {
+      assertPrivateDir(enginesDir)
+      assertPrivateDir(home)
+      return home
+    } catch { throw profileError('ENGINE_PROFILE_HOME_UNAVAILABLE', 'The private Claude profile folder is unavailable', 409) }
+  }
+
   function ownedCodexHome(id) {
     if (!isolatedCodex || find(id)?.engine !== 'codex') throw profileError('ENGINE_PROFILE_NOT_FOUND', 'Unknown or unavailable Codex profile', 404)
     const home = ownedDir(id)
@@ -268,10 +278,12 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
       if (!engine) throw profileError('ENGINE_PROFILE_NOT_FOUND', 'Unknown engine profile', 404)
       if (engine === 'claude') method ??= 'claudeai'
       if (engine === 'claude' && !['claudeai', 'console'].includes(method)) throw profileError('CLAUDE_LOGIN_METHOD_INVALID', 'Unknown login method')
-      const configDir = isDefault(id) ? null : engine === 'codex' ? ownedCodexHome(id).home : ownedDir(id)
+      const configDir = isDefault(id) ? null : engine === 'codex' ? ownedCodexHome(id).home : ownedClaudeHome(id)
       const envName = engine === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'
       const base = engine === 'claude' ? `claude auth login --${method}` : 'codex login'
-      if (configDir && engine === 'codex' && /['\r\n\0]/.test(configDir)) throw profileError('ENGINE_PROFILE_HOME_UNAVAILABLE', 'The Codex login folder cannot be passed to Terminal', 409)
+      if (configDir && (engine === 'codex' ? /['\u0000-\u001f\u007f]/ : /[\u0000-\u001f\u007f]/).test(configDir)) {
+        throw profileError('ENGINE_PROFILE_HOME_UNAVAILABLE', `The ${engine === 'codex' ? 'Codex' : 'Claude'} login folder cannot be passed to Terminal`, 409)
+      }
       const line = !configDir ? base : engine === 'codex'
         ? `env -i HOME="$HOME" PATH="$PATH" CODEX_HOME=${shellQuote(configDir)} codex -c cli_auth_credentials_store=file login`
         : `${envName}=${shellQuote(configDir)} ${base}`

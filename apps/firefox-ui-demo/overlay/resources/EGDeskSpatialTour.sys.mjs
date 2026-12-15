@@ -86,13 +86,14 @@ export function normalizeStoryline(raw, { now = Date.now() } = {}) {
   if (steps.length === 0) {
     return { ok: false, error: '유효한 targetId를 가진 스토리라인 단계가 없습니다.' };
   }
+  const ts = Number.isFinite(now) ? now : Date.now();
   return {
     ok: true,
     storyline: {
-      id: cleanText(raw.id || '', 64) || `story-${now.toString(36)}`,
+      id: cleanText(raw.id || '', 64) || `story-${ts.toString(36)}`,
       title: cleanText(raw.title || '', 72) || '책상 흐름 보기',
       steps,
-      createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : now,
+      createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : ts,
     },
   };
 }
@@ -462,7 +463,9 @@ export function createStorylineController({
     }
 
     const resolved = resolveTarget(step.targetId, step.targetKind);
-    if (!resolved?.rect) {
+    const rect = resolved?.rect;
+    const validRect = !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0;
+    if (!validRect) {
       if (newlyUnfoldedId) {
         try { frames?.toggleCollapse?.(newlyUnfoldedId, true); } catch {}
         autoUnfoldedFrameIds.delete(newlyUnfoldedId);
@@ -476,21 +479,28 @@ export function createStorylineController({
     restoreAutoUnfoldedFrames(enclosingFrameId);
 
     const fromCamera = getCamera();
-    const viewport = getViewport();
+    const rawViewport = getViewport();
+    const viewport = {
+      left: Number.isFinite(rawViewport?.left) ? rawViewport.left : 0,
+      top: Number.isFinite(rawViewport?.top) ? rawViewport.top : 0,
+      width: Number.isFinite(rawViewport?.width) && rawViewport.width > 0 ? rawViewport.width : 1280,
+      height: Number.isFinite(rawViewport?.height) && rawViewport.height > 0 ? rawViewport.height : 810,
+    };
     const targetBand = SPATIAL_LEVEL_ZOOM_BANDS[step.level] || SPATIAL_LEVEL_ZOOM_BANDS.card;
-    const toCamera = computeRectFramingCamera(resolved.rect, viewport, {
+    const toCamera = computeRectFramingCamera(rect, viewport, {
       minZoom: Math.min(0.22, targetBand.min),
       maxZoom: Math.max(1.35, targetBand.max),
       padding: 56,
     });
     // Respect requested macro/meso/micro altitude gently while still keeping target readable.
-    const clampedZoom = Math.max(targetBand.min, Math.min(targetBand.max, Math.min(toCamera.zoom, targetBand.ideal)));
-    const centerWorldX = resolved.rect.x + resolved.rect.width / 2;
-    const centerWorldY = resolved.rect.y + resolved.rect.height / 2;
+    const rawZoom = Number.isFinite(toCamera?.zoom) ? toCamera.zoom : targetBand.ideal;
+    const clampedZoom = Math.max(targetBand.min, Math.min(targetBand.max, Math.min(rawZoom, targetBand.ideal)));
+    const centerWorldX = rect.x + rect.width / 2;
+    const centerWorldY = rect.y + rect.height / 2;
     const goalCamera = {
       pan: {
-        x: Math.round((viewport.left || 0) + (viewport.width || 1280) / 2 - centerWorldX * clampedZoom),
-        y: Math.round((viewport.top || 0) + (viewport.height || 810) / 2 - centerWorldY * clampedZoom),
+        x: Math.round(viewport.left + viewport.width / 2 - centerWorldX * clampedZoom),
+        y: Math.round(viewport.top + viewport.height / 2 - centerWorldY * clampedZoom),
       },
       zoom: Math.round(clampedZoom * 1000) / 1000,
     };
@@ -525,7 +535,8 @@ export function createStorylineController({
   function start(index = 0) {
     if (!activeStoryline) return false;
     const total = activeStoryline.steps.length;
-    for (let i = Math.max(0, index); i < total; i += 1) {
+    const from = Number.isInteger(index) ? Math.max(0, index) : 0;
+    for (let i = from; i < total; i += 1) {
       if (goToStep(i)) return true;
     }
     return false;
