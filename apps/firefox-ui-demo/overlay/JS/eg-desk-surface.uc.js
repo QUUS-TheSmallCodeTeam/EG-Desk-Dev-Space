@@ -41912,6 +41912,7 @@
     const beginChatWindowDrag = (ev) => {
       if (startPanIfNeeded(ev)) return;
       if (isCardFullscreen(card)) return;
+      if (card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && state?.cardFullscreen?.split?.cardId === card.id)) return;
       if (ev.button !== 0 || ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
       if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !ev.target?.closest?.('.egd-minimized-tile')) return; // Lane P1 (임시 이름)
       focusCard();
@@ -41931,6 +41932,7 @@
       hit.addEventListener('mousedown', (ev) => {
         if (startPanIfNeeded(ev)) return;
         if (ev.button !== 0 || isCardFullscreen(card)) return;
+        if (card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && state?.cardFullscreen?.split?.cardId === card.id)) return;
         focusCard();
         const style = window.getComputedStyle(card);
         // The Dock fit may show the window shorter than its saved height; the
@@ -50447,6 +50449,7 @@
       if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
       if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn() && !ev.target?.closest?.('.egd-minimized-tile')) return; // Lane P1 (임시 이름)
       if (isCardFullscreen(card)) return;
+      if (card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && state?.cardFullscreen?.split?.cardId === card.id)) return;
       focusCanvasCard(card, { skipClearance: true });
       drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
       ev.preventDefault();
@@ -50465,6 +50468,7 @@
     for (const hit of resizeHits) {
       hit.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0 || isCardFullscreen(card)) return;
+        if (card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && state?.cardFullscreen?.split?.cardId === card.id)) return;
         focusCanvasCard(card, { skipClearance: true });
         const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(card) : null;
         const startBox = typeof measureLegacyResizeStartBox === 'function'
@@ -58693,6 +58697,13 @@
     document.documentElement.appendChild(guidesHost);
     let guideTimer = 0;
 
+    const isCardFullscreen = card => Boolean(
+      card && (
+        card.classList?.contains?.('egd-card-fullscreen')
+        || card.classList?.contains?.('egd-card-focus-split-secondary')
+        || (card.id && (state?.cardFullscreen?.cardId === card.id || state?.cardFullscreen?.split?.cardId === card.id))
+      ),
+    );
     const cardOf = node => {
       const direct = node?.closest?.('.egd-canvas-card');
       if (direct) return direct;
