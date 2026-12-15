@@ -9433,7 +9433,7 @@
     if (type === 'memo') return cloneJson(card._memoRecord || null);
     if (type === 'browser') {
       return {
-        uri: normalizeBrowserNavigationUri(card._browserState?.uri || card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || 'https://duckduckgo.com'),
+        uri: normalizeBrowserNavigationUri(card._browserState?.uri || (card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value || card._sourceRef?.uri || 'https://duckduckgo.com'),
         title: card._browserState?.title || '',
         firstUseBrowser: false,
         fixedLogicalHeight: card._fixedLogicalHeight || null,
@@ -13086,7 +13086,7 @@
   function cardSubtitleForRailSearch(card) {
     if (!card) return '';
     if (card.classList.contains('egd-browser-card')) {
-      const rawUri = card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || '';
+      const rawUri = (card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value || card._sourceRef?.uri || '';
       if (!rawUri || (typeof EGDESK_START_URI !== 'undefined' && rawUri === EGDESK_START_URI) || rawUri.startsWith('chrome://userchrome/') || rawUri === 'about:blank') {
         return '시작 페이지';
       }
@@ -13160,7 +13160,9 @@
           ? focusSwitcherCardTitle(card)
           : (card.classList?.contains?.('egd-browser-card')
             ? (card.querySelector?.('.egd-card-page-title')?.textContent?.trim()
-              || (card.querySelector?.('.egd-card-url')?.value ? railSearchUrlTitle(card.querySelector('.egd-card-url').value) : '')
+              || ((card.querySelector?.('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value
+                ? railSearchUrlTitle((card.querySelector?.('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url')).value)
+                : '')
               || fallbackTitle)
             : fallbackTitle);
         const title = (typeof humanTitle === 'string' && humanTitle.trim()) ? humanTitle.trim() : fallbackTitle;
@@ -15732,7 +15734,7 @@
     if (card.classList.contains('egd-chat-card')) {
       return card.querySelector('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
-    const urlInput = card.querySelector('.egd-card-url');
+    const urlInput = card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url');
     if (urlInput && typeof urlInput.value === 'string' && urlInput.value.trim()) {
       return '브라우저';
     }
@@ -15765,7 +15767,7 @@
     resourceGadgetHud ||= mod.createResourceGadgetHud({
       document, window,
       getLayer: () => document.getElementById('egd-canvas-layer'),
-      getZoom: () => canvasZoom(),
+      getZoom: () => (resourceGadgetHud?.getSlot?.()?.closest?.('#egd-card-chrome-layer') ? 1 : canvasZoom()),
       getHostParent: () => document.getElementById('egd-desk-rail')?.parentNode || null,
     });
     return resourceGadgetHud.sync({ gadget, toolbar });
@@ -15779,7 +15781,7 @@
       ? document.getElementById(state.cardFullscreen.cardId) : null;
     // 상단 바가 숨는 집중 보기에서만 자원 표시를 Browser 주소줄로 옮긴다(크게 보기는 상단 바가 남는다).
     const focusedBrowserToolbar = fullscreenCard?.classList.contains('egd-browser-card') && state.cardFullscreen.mode === 'focus'
-      ? fullscreenCard.querySelector('.egd-desk-window-toolbar') : null;
+      ? (fullscreenCard.querySelector('.egd-desk-window-toolbar') || fullscreenCard._deskWindowShell?.slots?.toolbar || null) : null;
     // Lane P1F-c (임시 이름: EGDeskScreenLabels): with the card chrome layer on, the gadget stays a Desk HUD node placed over the toolbar (no zoom correction).
     const gadgetInHud = typeof screenLabelsGadgetSync === 'function' && screenLabelsGadgetSync(gadget, focusedBrowserToolbar);
     if (gadgetInHud) {
@@ -28121,7 +28123,7 @@
       if (inFocus) {
         const card = state.cardFullscreen?.cardId ? document.getElementById?.(state.cardFullscreen.cardId) : null;
         const toolbar = focusedBrowserToolbar
-          || (card?.classList?.contains?.('egd-browser-card') ? card.querySelector?.('.egd-desk-window-toolbar') : null);
+          || (card?.classList?.contains?.('egd-browser-card') ? (card.querySelector?.('.egd-desk-window-toolbar') || card._deskWindowShell?.slots?.toolbar || null) : null);
         if (toolbar && !(typeof screenLabelsGadgetSync === 'function' && screenLabelsGadgetSync(target, toolbar))) { // Lane P1F-c (임시 이름: EGDeskScreenLabels): with the layer on the HUD host holds the gadget, it does not move into the canvas
           const duplicate = toolbar.querySelector?.('.egd-card-duplicate');
           if (duplicate && (target.parentElement !== toolbar || target.nextElementSibling !== duplicate)) {
@@ -41785,7 +41787,7 @@
     if (card.classList.contains('egd-browser-card')) {
       const pageTitle = card.querySelector?.('.egd-card-page-title')?.textContent?.trim();
       if (pageTitle && pageTitle !== 'about:blank') return pageTitle;
-      const rawUrl = card.querySelector?.('.egd-card-url')?.value || card._browserUrl || card._sourceRef?.uri || card.dataset?.url || '';
+      const rawUrl = (card.querySelector?.('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value || card._browserUrl || card._sourceRef?.uri || card.dataset?.url || '';
       if (rawUrl && typeof browserDisplayHost === 'function') {
         const host = browserDisplayHost(rawUrl);
         if (host) return host;
@@ -43965,6 +43967,7 @@
   let cardChromeActiveBarHeadCapEnabled = false; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
   let cardChromeTranslateCapEnabled = false; // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
   let cardChromeLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
+  let cardChromeSubbarCapEnabled = false; // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
   }
@@ -44073,6 +44076,9 @@
         ? cardChromeLayerModule.isCardChromeLookOffCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME)
       try { state.cardChromeLayer?.setKeepInLookOff?.(cardChromeLookOffCapEnabled); } catch {} // 임시 이름 (Lane LOOKOFFCHROME)
+      cardChromeSubbarCapEnabled = typeof cardChromeLayerModule?.isCardChromeSubbarCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeSubbarCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromeSubbar === true; // 임시 이름 (Lane P7CHROME-A)
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
@@ -44092,6 +44098,7 @@
       try { state.cardChromeLayer?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
       try { state.cardChromeOverlays?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
       try { state.cardScrollRail?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
+      try { state.cardChromeLayer?.setCardChromeSubbar?.(cardChromeSubbarCapEnabled); } catch {} // 임시 이름 (Lane P7CHROME-A)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -44688,11 +44695,19 @@
         && !targetCard.classList?.contains?.('egd-widget-chromeless');
       // 임시 이름 (Lane SPLITBAR + Lane TOPCLAMP): 기본(플래그 꺼짐)은 위 여백 32px(결정 25번 (가))을 남겨 두 칸의 크롬 바가 카드 바깥에 보이게 하고,
       // 상단 고정 플래그(EGDESK_CARD_CHROME_TOP_CLAMP, 기본 꺼짐)가 켜지면 위 여백을 0으로 두고 카드 윗변 안쪽에 바를 붙인다(결정 25번 대안 (나)).
+      // 임시 이름 (Lane SPLITBAR + P7CHROME-A): 크롬 레이어가 켜진 2분할 집중 보기에서도 단일 집중 보기와 같은 원리로
+      // 바 높이(32px, 2차 바 플래그 켜짐 시 브라우저 32px/메모 28px 추가)만큼 위 여백을 남겨 두 칸의 크롬 바가 화면 안에 보이게 한다.
+      const splitSubbarExtra = (state.cardChromeLayer?.isCardChromeSubbar?.() === true)
+        ? Math.max(
+          card?.classList?.contains?.('egd-browser-card') ? 32 : (card?.classList?.contains?.('egd-memo-card') ? 28 : 0),
+          secondCard?.classList?.contains?.('egd-browser-card') ? 32 : (secondCard?.classList?.contains?.('egd-memo-card') ? 28 : 0),
+        )
+        : 0;
       const splitChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
         && !(typeof cardChromeTopClampOn === 'function' && cardChromeTopClampOn())
         && !state.surface.initialBrowserFocus
         && (splitCardHasChrome(card) || splitCardHasChrome(secondCard)))
-        ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
+        ? ((typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32) + splitSubbarExtra)
         : 0;
       const splitSafe = (splitChromeClearance > 0 || focusPillClearance > 0)
         ? (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.applyChromeBarTopClearance === 'function'
@@ -44768,11 +44783,14 @@
           width: parsePxNumber(fullscreen.rect?.width),
           height: parsePxNumber(fullscreen.rect?.height),
         };
+      const focusSubbarExtra = (state.cardChromeLayer?.isCardChromeSubbar?.() === true)
+        ? (card?.classList?.contains?.('egd-browser-card') ? 32 : (card?.classList?.contains?.('egd-memo-card') ? 28 : 0))
+        : 0;
       const focusChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
         && !state.surface.initialBrowserFocus
         && card.dataset?.chromeless !== 'true'
         && !card.classList?.contains?.('egd-widget-chromeless'))
-        ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
+        ? ((typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32) + focusSubbarExtra)
         : 0;
       targetCamera = typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeCameraFocusPose === 'function'
         ? CameraFocus.computeCameraFocusPose(world, safe, ZOOM_MAX, { chromeBarHeight: focusChromeClearance, bottomClearance: focusPillClearance })
@@ -46347,7 +46365,7 @@
         if (root.style.top !== top) root.style.top = top;
       }
     }
-    const badge = root.querySelector('.egd-memo-anchor');
+    const badge = root.querySelector('.egd-memo-anchor') || root._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-memo-anchor');
     if (badge) {
       const label = anchorState === 'attached' ? memoBadgeTargetLabel(memo) : '';
       // Write only a changed text: the Canvas observer watches child changes
@@ -46909,9 +46927,9 @@
     const title = root.querySelector('.egd-memo-title');
     if (title) title.textContent = memo.seq ? `메모 #${memo.seq}` : '메모';
     root.dataset.memoResolved = memo.resolved ? 'true' : 'false';
-    const toggle = root.querySelector('.egd-memo-toggle');
+    const toggle = root.querySelector('.egd-memo-toggle') || shell.slots?.toolbar?.querySelector?.('.egd-memo-toggle');
     if (toggle) { toggle.textContent = memo.expanded ? '접기' : '펼치기'; toggle.setAttribute('aria-expanded', String(memo.expanded)); }
-    const resolve = root.querySelector('.egd-memo-resolve');
+    const resolve = root.querySelector('.egd-memo-resolve') || shell.slots?.toolbar?.querySelector?.('.egd-memo-resolve');
     if (resolve) { resolve.textContent = memo.resolved ? '다시 열기' : '해결'; resolve.setAttribute('aria-pressed', String(memo.resolved)); }
     const textarea = root.querySelector('.egd-memo-text');
     if (textarea && !root._memoTextDirty && document.activeElement !== textarea && textarea.value !== memo.text) textarea.value = memo.text;
@@ -49826,7 +49844,7 @@
     if (typeof card._browserControls?.getState === 'function') {
       return card._browserControls.getState();
     }
-    const uri = normalizeBrowserNavigationUri(card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || 'https://duckduckgo.com');
+    const uri = normalizeBrowserNavigationUri((card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value || card._sourceRef?.uri || 'https://duckduckgo.com');
     return {
       cardId: card.id,
       uri,
@@ -51830,7 +51848,7 @@
           type: 'button', class: 'egd-store-primary', data: { testid: 'browser-cookie-open-result' }, onclick: () => {
             const target = resultCard;
             close(false);
-            if (target?.isConnected) { focusCanvasCard(target); revealOpenCanvasCard(target, { kind: 'browser' }); target.querySelector('.egd-card-url')?.focus(); }
+            if (target?.isConnected) { focusCanvasCard(target); revealOpenCanvasCard(target, { kind: 'browser' }); (target.querySelector('.egd-card-url') || target._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.focus(); }
           },
         }, '새 브라우저 카드로 이동') : null, el('button', { type: 'button', onclick: () => close(true) }, '닫기')));
       }
@@ -53745,9 +53763,9 @@
     };
     const focusBrowserMenuReturn = (anchor, actionResult = null) => {
       const target = [
-        actionResult?.querySelector?.('.egd-card-url'),
+        actionResult?.querySelector?.('.egd-card-url') || actionResult?._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'),
         anchor,
-        card.isConnected ? card.querySelector('.egd-card-url') : null,
+        card.isConnected ? (card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url')) : null,
         document.querySelector('#egd-dock .egd-dock-btn[data-id="browser"]'),
       ].find(node => node?.isConnected && !node.disabled);
       target?.focus?.();
@@ -55924,7 +55942,8 @@
       else if (allowFocusRestore && entry.card.isConnected && focusWasOnProxy) {
         const previous = entry.focusBeforeCompact;
         const target = previous?.isConnected && entry.card.contains(previous) ? previous
-          : entry.card.querySelector('.egd-card-url, .egd-card-header button, .egd-chat-card-header button, input, button, [tabindex]');
+          : (entry.card.querySelector('.egd-card-url, .egd-card-header button, .egd-chat-card-header button, input, button, [tabindex]')
+            || entry.card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url, button'));
         try { target?.focus({ preventScroll: true }); } catch {}
         if (document.activeElement === entry.proxy) viewport.focus({ preventScroll: true });
       } else if (focusWasOnProxy) viewport.focus({ preventScroll: true });
@@ -57007,6 +57026,7 @@
           initialActiveBarHead: typeof cardChromeActiveBarHeadCapEnabled !== 'undefined' ? cardChromeActiveBarHeadCapEnabled : false, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
           initialTranslatePosition: typeof cardChromeTranslateCapEnabled !== 'undefined' ? cardChromeTranslateCapEnabled : false, // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
           initialKeepInLookOff: typeof cardChromeLookOffCapEnabled !== 'undefined' ? cardChromeLookOffCapEnabled : false, // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
+          initialCardChromeSubbar: typeof cardChromeSubbarCapEnabled !== 'undefined' ? cardChromeSubbarCapEnabled : false, // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on (or keepInLookOff is on); the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {
@@ -60517,7 +60537,7 @@
         focusInitialBrowserCard(card);
         window.setTimeout(() => {
           if (!card.isConnected || state.surface.browserCardId !== card.id) return;
-          const input = card.querySelector('.egd-card-url');
+          const input = card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url');
           if (!input) return;
           if (input.value === EGDESK_START_URI) input.value = '';
           input.placeholder = '주소 또는 검색어 입력';
@@ -61001,7 +61021,7 @@
         const rawUrl = card._browserUrl
           || card._browserState?.url
           || card._browserState?.uri
-          || card.querySelector?.('.egd-card-url')?.value
+          || (card.querySelector?.('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url'))?.value
           || card.dataset?.url
           || '';
         const cleanUrl = sanitizeChatDropUrl(rawUrl, 180);
@@ -61899,7 +61919,7 @@
               : isTerminal ? 'terminal'
                 : (card.dataset?.deskWindowKind || card.dataset?.cardKind || 'card');
       const titleEl = card.querySelector?.('.egd-chat-card-title, .egd-codex-conversation-hud-title, .egd-card-title, .egd-desk-window-title');
-      const urlEl = card.querySelector?.('.egd-card-url');
+      const urlEl = card.querySelector?.('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url');
       const memoEl = isMemo ? card.querySelector?.('textarea, .egd-memo-text, .egd-memo-body') : null;
       const activeThread = isChat && state.codex?.activeThreadId
         ? (state.codex?.threads || []).find(item => item?.id === state.codex.activeThreadId)
