@@ -2,8 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
-import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
+import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 export const MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION = 1
 export const MEMORY_FRAGMENT_KINDS = Object.freeze([
@@ -353,7 +353,7 @@ function validateCommonWriteFields(raw) {
 
 function initializeLedgerDb(db) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
-  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') {
+  if (enableSqliteWalMode(db) !== 'wal') {
     throw ledgerError('MEMORY_FRAGMENT_OPEN_FAILED', 'WAL journal mode could not be enabled')
   }
   db.exec('PRAGMA synchronous=FULL;')
@@ -364,9 +364,8 @@ function initializeLedgerDb(db) {
     throw ledgerError('MEMORY_FRAGMENT_CORRUPT', 'Memory fragment ledger failed integrity check; it was not reset')
   }
 
-  const version = db.prepare('PRAGMA user_version').get().user_version
-  const appId = db.prepare('PRAGMA application_id').get().application_id
-  if (version === MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION) {
+  const requireCurrent = () => {
+    const appId = db.prepare('PRAGMA application_id').get().application_id
     if (appId !== APPLICATION_ID) {
       throw ledgerError('MEMORY_FRAGMENT_UNSUPPORTED_VERSION', 'Database application_id does not match memory fragment ledger; it was not reset')
     }
@@ -374,92 +373,121 @@ function initializeLedgerDb(db) {
     if (REQUIRED_TABLES.some(name => !found.has(name))) {
       throw ledgerError('MEMORY_FRAGMENT_CORRUPT', 'Memory fragment ledger schema is incomplete; it was not reset')
     }
+  }
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version === MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION) {
+    requireCurrent()
     return
   }
 
-  if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+  if (version !== 0) {
     throw ledgerError('MEMORY_FRAGMENT_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
   }
 
-  db.exec(`BEGIN IMMEDIATE;
-    CREATE TABLE memory_fragment_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE memory_fragments (
-      scope_id TEXT NOT NULL,
-      fragment_id TEXT NOT NULL,
-      receipt_id TEXT NOT NULL,
-      idempotency_key TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN ('claim','decision','observation','lesson','fact','plan','note')),
-      title TEXT,
-      content TEXT NOT NULL,
-      source_ref_json TEXT NOT NULL,
-      source_ref_canonical TEXT NOT NULL,
-      consent_json TEXT NOT NULL,
-      metadata_json TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL,
-      PRIMARY KEY (scope_id, fragment_id),
-      UNIQUE (scope_id, receipt_id),
-      UNIQUE (scope_id, idempotency_key)
-    );
-    CREATE TABLE memory_fragment_receipts (
-      scope_id TEXT NOT NULL,
-      receipt_id TEXT NOT NULL,
-      fragment_id TEXT NOT NULL,
-      idempotency_key TEXT NOT NULL,
-      operation TEXT NOT NULL CHECK (operation IN ('write', 'correct')),
-      request_hash TEXT NOT NULL,
-      target_fragment_id TEXT,
-      recorded_at TEXT NOT NULL,
-      PRIMARY KEY (scope_id, idempotency_key),
-      UNIQUE (scope_id, receipt_id),
-      FOREIGN KEY (scope_id, fragment_id) REFERENCES memory_fragments (scope_id, fragment_id)
-    );
-    CREATE TABLE memory_fragment_edges (
-      scope_id TEXT NOT NULL,
-      edge_id TEXT NOT NULL,
-      from_fragment_id TEXT NOT NULL,
-      to_fragment_id TEXT NOT NULL,
-      relation TEXT NOT NULL CHECK (relation = 'supersedes'),
-      reason TEXT,
-      created_at TEXT NOT NULL,
-      PRIMARY KEY (scope_id, edge_id),
-      CHECK (from_fragment_id != to_fragment_id),
-      UNIQUE (scope_id, relation, from_fragment_id),
-      UNIQUE (scope_id, relation, to_fragment_id),
-      FOREIGN KEY (scope_id, from_fragment_id) REFERENCES memory_fragments (scope_id, fragment_id),
-      FOREIGN KEY (scope_id, to_fragment_id) REFERENCES memory_fragments (scope_id, fragment_id)
-    );
-    CREATE INDEX memory_fragments_scope_created ON memory_fragments (scope_id, created_at, fragment_id);
-    CREATE INDEX memory_fragment_receipts_scope_fragment ON memory_fragment_receipts (scope_id, fragment_id);
-    CREATE INDEX memory_fragment_edges_scope_from ON memory_fragment_edges (scope_id, from_fragment_id);
-    CREATE INDEX memory_fragment_edges_scope_to ON memory_fragment_edges (scope_id, to_fragment_id);
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const currentVersion = db.prepare('PRAGMA user_version').get().user_version
+    if (currentVersion === MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION) {
+      db.exec('COMMIT')
+      requireCurrent()
+      return
+    }
+    if (currentVersion !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+      throw ledgerError('MEMORY_FRAGMENT_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
+    }
+    db.exec(`
+      CREATE TABLE memory_fragment_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE memory_fragments (
+        scope_id TEXT NOT NULL,
+        fragment_id TEXT NOT NULL,
+        receipt_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('claim','decision','observation','lesson','fact','plan','note')),
+        title TEXT,
+        content TEXT NOT NULL,
+        source_ref_json TEXT NOT NULL,
+        source_ref_canonical TEXT NOT NULL,
+        consent_json TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scope_id, fragment_id),
+        UNIQUE (scope_id, receipt_id),
+        UNIQUE (scope_id, idempotency_key)
+      );
+      CREATE TABLE memory_fragment_receipts (
+        scope_id TEXT NOT NULL,
+        receipt_id TEXT NOT NULL,
+        fragment_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        operation TEXT NOT NULL CHECK (operation IN ('write', 'correct')),
+        request_hash TEXT NOT NULL,
+        target_fragment_id TEXT,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (scope_id, idempotency_key),
+        UNIQUE (scope_id, receipt_id),
+        FOREIGN KEY (scope_id, fragment_id) REFERENCES memory_fragments (scope_id, fragment_id)
+      );
+      CREATE TABLE memory_fragment_edges (
+        scope_id TEXT NOT NULL,
+        edge_id TEXT NOT NULL,
+        from_fragment_id TEXT NOT NULL,
+        to_fragment_id TEXT NOT NULL,
+        relation TEXT NOT NULL CHECK (relation = 'supersedes'),
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scope_id, edge_id),
+        CHECK (from_fragment_id != to_fragment_id),
+        UNIQUE (scope_id, relation, from_fragment_id),
+        UNIQUE (scope_id, relation, to_fragment_id),
+        FOREIGN KEY (scope_id, from_fragment_id) REFERENCES memory_fragments (scope_id, fragment_id),
+        FOREIGN KEY (scope_id, to_fragment_id) REFERENCES memory_fragments (scope_id, fragment_id)
+      );
+      CREATE INDEX memory_fragments_scope_created ON memory_fragments (scope_id, created_at, fragment_id);
+      CREATE INDEX memory_fragment_receipts_scope_fragment ON memory_fragment_receipts (scope_id, fragment_id);
+      CREATE INDEX memory_fragment_edges_scope_from ON memory_fragment_edges (scope_id, from_fragment_id);
+      CREATE INDEX memory_fragment_edges_scope_to ON memory_fragment_edges (scope_id, to_fragment_id);
 
-    CREATE TRIGGER memory_fragments_no_update BEFORE UPDATE ON memory_fragments
-    BEGIN SELECT RAISE(ABORT, 'memory_fragments rows are immutable'); END;
-    CREATE TRIGGER memory_fragments_no_delete BEFORE DELETE ON memory_fragments
-    BEGIN SELECT RAISE(ABORT, 'memory_fragments rows cannot be deleted'); END;
+      CREATE TRIGGER memory_fragments_no_update BEFORE UPDATE ON memory_fragments
+      BEGIN SELECT RAISE(ABORT, 'memory_fragments rows are immutable'); END;
+      CREATE TRIGGER memory_fragments_no_delete BEFORE DELETE ON memory_fragments
+      BEGIN SELECT RAISE(ABORT, 'memory_fragments rows cannot be deleted'); END;
 
-    CREATE TRIGGER memory_fragment_receipts_no_update BEFORE UPDATE ON memory_fragment_receipts
-    BEGIN SELECT RAISE(ABORT, 'memory_fragment_receipts rows are immutable'); END;
-    CREATE TRIGGER memory_fragment_receipts_no_delete BEFORE DELETE ON memory_fragment_receipts
-    BEGIN SELECT RAISE(ABORT, 'memory_fragment_receipts rows cannot be deleted'); END;
+      CREATE TRIGGER memory_fragment_receipts_no_update BEFORE UPDATE ON memory_fragment_receipts
+      BEGIN SELECT RAISE(ABORT, 'memory_fragment_receipts rows are immutable'); END;
+      CREATE TRIGGER memory_fragment_receipts_no_delete BEFORE DELETE ON memory_fragment_receipts
+      BEGIN SELECT RAISE(ABORT, 'memory_fragment_receipts rows cannot be deleted'); END;
 
-    CREATE TRIGGER memory_fragment_edges_no_update BEFORE UPDATE ON memory_fragment_edges
-    BEGIN SELECT RAISE(ABORT, 'memory_fragment_edges rows are immutable'); END;
-    CREATE TRIGGER memory_fragment_edges_no_delete BEFORE DELETE ON memory_fragment_edges
-    BEGIN SELECT RAISE(ABORT, 'memory_fragment_edges rows cannot be deleted'); END;
+      CREATE TRIGGER memory_fragment_edges_no_update BEFORE UPDATE ON memory_fragment_edges
+      BEGIN SELECT RAISE(ABORT, 'memory_fragment_edges rows are immutable'); END;
+      CREATE TRIGGER memory_fragment_edges_no_delete BEFORE DELETE ON memory_fragment_edges
+      BEGIN SELECT RAISE(ABORT, 'memory_fragment_edges rows cannot be deleted'); END;
 
-    INSERT INTO memory_fragment_meta (key, value) VALUES ('contract', 'memory-fragment-ledger-slice-1');
-    INSERT INTO memory_fragment_meta (key, value) VALUES ('schema_version', '${MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION}');
-    PRAGMA application_id=${APPLICATION_ID};
-    PRAGMA user_version=${MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION};
-    COMMIT;`)
+      INSERT INTO memory_fragment_meta (key, value) VALUES ('contract', 'memory-fragment-ledger-slice-1');
+      INSERT INTO memory_fragment_meta (key, value) VALUES ('schema_version', '${MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION}');
+      PRAGMA application_id=${APPLICATION_ID};
+      PRAGMA user_version=${MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION};`)
+    db.exec('COMMIT')
+  } catch (error) {
+    try { db.exec('ROLLBACK') } catch { /* preserve original error */ }
+    throw error
+  }
 }
 
 function hydrateFragmentRow(row) {
   if (!row) return null
+  let sourceRef
+  let consent
+  let metadata
+  try {
+    sourceRef = JSON.parse(row.source_ref_json)
+    consent = JSON.parse(row.consent_json)
+    metadata = JSON.parse(row.metadata_json)
+  } catch (error) {
+    throw ledgerError('MEMORY_FRAGMENT_CORRUPT', 'Stored memory fragment payload is corrupted; database was not reset', error)
+  }
   return {
     scopeId: row.scope_id,
     fragmentId: row.fragment_id,
@@ -468,9 +496,9 @@ function hydrateFragmentRow(row) {
     kind: row.kind,
     title: row.title ?? null,
     content: row.content,
-    sourceRef: JSON.parse(row.source_ref_json),
-    consent: JSON.parse(row.consent_json),
-    metadata: JSON.parse(row.metadata_json),
+    sourceRef,
+    consent,
+    metadata,
     supersedesFragmentId: row.supersedes_fragment_id ?? null,
     supersededByFragmentId: row.superseded_by_fragment_id ?? null,
     isActive: (row.superseded_by_fragment_id ?? null) === null,
@@ -536,12 +564,10 @@ export function openMemoryFragmentLedger({ dbPath, now = Date.now } = {}) {
   }
   const filename = path.join(canonicalDir, baseName)
   const isPrivateFile = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
-  try {
-    if (!isPrivateFile(lstatSync(filename))) {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: suffix !== '' })) {
       throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger database must be a private, unlinked regular file')
     }
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
   }
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
   if (!isPrivateFile(lstatSync(filename))) {

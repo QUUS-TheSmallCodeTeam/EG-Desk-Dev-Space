@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 const VERSION = 5
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
@@ -440,11 +441,10 @@ function scrubBackups(filename, clientThreadId, localConversationId) {
 
 function initialize(db, filename) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
-  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500)
+  if (enableSqliteWalMode(db) !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500)
   db.exec('PRAGMA synchronous=FULL;')
   if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) fail('STORE_OPEN_FAILED', 'FULL durability could not be enabled', 500)
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('STORE_CORRUPT', 'Chat database failed integrity check; database was not reset', 500)
-  const version = db.prepare('PRAGMA user_version').get().user_version
   const tablesPresent = (required = REQUIRED_TABLES) => {
     const found = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
     return required.every(name => found.has(name))
@@ -453,8 +453,12 @@ function initialize(db, filename) {
     const found = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name))
     return names.every(name => found.has(name))
   })
-  if (version === VERSION) {
+  const requireCurrent = () => {
     if (!tablesPresent(V5_TABLES) || !columnsPresent(V5_COLUMNS)) fail('STORE_CORRUPT', 'Chat schema is incomplete; database was not reset', 500)
+  }
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version === VERSION) {
+    requireCurrent()
     return
   }
   if ([1, 2, 3, 4].includes(version)) {
@@ -462,23 +466,46 @@ function initialize(db, filename) {
     backupVersion(db, filename, version)
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.exec(`${version === 1 ? V2_UPGRADE : ''} ${version < 3 ? V3_UPGRADE : ''} ${version < 4 ? V4_UPGRADE : ''} ${V5_UPGRADE} PRAGMA user_version=${VERSION};`)
+      const current = db.prepare('PRAGMA user_version').get().user_version
+      if (current === VERSION) {
+        db.exec('COMMIT')
+        requireCurrent()
+        return
+      }
+      if (![1, 2, 3, 4].includes(current)) fail('UNSUPPORTED_STORE_VERSION', 'Existing chat database has an unsupported schema; database was not reset', 500)
+      db.exec(`${current === 1 ? V2_UPGRADE : ''} ${current < 3 ? V3_UPGRADE : ''} ${current < 4 ? V4_UPGRADE : ''} ${V5_UPGRADE} PRAGMA user_version=${VERSION};`)
       db.exec('COMMIT')
     } catch (error) {
       try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ }
+      if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
       fail('STORE_MIGRATION_FAILED', `Chat history could not be upgraded; the v${version} database was kept unchanged`, 500, error)
     }
     return
   }
-  if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) fail('UNSUPPORTED_STORE_VERSION', 'Existing chat database has an unsupported schema; database was not reset', 500)
-  db.exec(`BEGIN IMMEDIATE;
-    ${V1_TABLES}
-    ${V2_UPGRADE}
-    ${V3_UPGRADE}
-    ${V4_UPGRADE}
-    ${V5_UPGRADE}
-    PRAGMA user_version=${VERSION};
-    COMMIT;`)
+  if (version !== 0) fail('UNSUPPORTED_STORE_VERSION', 'Existing chat database has an unsupported schema; database was not reset', 500)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const current = db.prepare('PRAGMA user_version').get().user_version
+    if (current === VERSION) {
+      db.exec('COMMIT')
+      requireCurrent()
+      return
+    }
+    if (current !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+      fail('UNSUPPORTED_STORE_VERSION', 'Existing chat database has an unsupported schema; database was not reset', 500)
+    }
+    db.exec(`
+      ${V1_TABLES}
+      ${V2_UPGRADE}
+      ${V3_UPGRADE}
+      ${V4_UPGRADE}
+      ${V5_UPGRADE}
+      PRAGMA user_version=${VERSION};`)
+    db.exec('COMMIT')
+  } catch (error) {
+    try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ }
+    throw error
+  }
 }
 
 /** Synchronous local-only event store. The caller admits public records before writing. */
@@ -491,9 +518,11 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonical, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
   const filename = path.join(canonical, `chat-${digest(ownerScope)}.sqlite`)
   const privateDatabase = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
-  try {
-    if (!privateDatabase(lstatSync(filename))) fail('INVALID_STORE_SCOPE', 'Chat database must be a private, unlinked regular file')
-  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: suffix !== '' })) {
+      fail('INVALID_STORE_SCOPE', 'Chat database must be a private, unlinked regular file')
+    }
+  }
   const descriptor = openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   closeSync(descriptor)
   // Windows ignores POSIX modes; inherited DACLs must actually be private.

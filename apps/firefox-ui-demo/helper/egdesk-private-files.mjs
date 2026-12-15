@@ -79,3 +79,22 @@ export function isOwnedAndPrivate(target, info, mask = 0o022) {
     return false;
   }
 }
+
+// Verify a SQLite database or sidecar (-wal/-shm/-journal) is a private,
+// unlinked regular file (or absent). For ephemeral sidecars, tolerate a peer
+// unlinking or recreating the file between lstatSync and isOwnedAndPrivate.
+export function isPrivateSqliteFile(target, { ephemeral = false } = {}) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let info;
+    try {
+      info = fs.lstatSync(target);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return true;
+      throw error;
+    }
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) return false;
+    if (isOwnedAndPrivate(target, info, 0o077)) return true;
+    if (!ephemeral) return false;
+  }
+  return false;
+}

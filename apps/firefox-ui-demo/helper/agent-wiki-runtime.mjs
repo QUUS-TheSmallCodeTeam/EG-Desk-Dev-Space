@@ -129,6 +129,18 @@ function unlinkPublicationFile(file, written) {
   }
 }
 
+function safeSlice(text, limit) {
+  const s = String(text ?? '')
+  if (s.length <= limit) return s
+  let end = limit
+  if (end > 0 && end < s.length) {
+    const hi = s.charCodeAt(end - 1)
+    const lo = s.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end -= 1
+  }
+  return s.slice(0, end)
+}
+
 function writeJsonFileAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
   const tmpPath = filePath + '.' + randomUUID() + '.tmp'
@@ -138,6 +150,7 @@ function writeJsonFileAtomic(filePath, data) {
     try {
       written = fs.fstatSync(fd, { bigint: true })
       fs.writeFileSync(fd, JSON.stringify(data, null, 2) + '\n')
+      fs.fsyncSync(fd)
     } finally { fs.closeSync(fd) }
     fs.renameSync(tmpPath, filePath)
     return written
@@ -3580,7 +3593,7 @@ export function createAgentWikiRuntime({
       ? Math.max(targetEpoch, nextMonotonicStateEpoch())
       : nextMonotonicStateEpoch()
     stateEpoch = candidate
-    lastEpochReason = String(reason || 'mutation').slice(0, 80)
+    lastEpochReason = safeSlice(reason || 'mutation', 80)
     lastEpochAt = safeNowIso()
     if (recordEntryId) {
       const k = agentId ? entryEpochKey(agentId, recordEntryId) : String(recordEntryId)
@@ -3678,15 +3691,40 @@ export function createAgentWikiRuntime({
     return next
   }
 
+  function aclPolicyUnavailable() {
+    return Object.assign(new Error('Agent Wiki ACL policy unavailable'), { code: 'AGENT_WIKI_ACL_UNAVAILABLE', httpStatus: 503 })
+  }
+
   function loadAclPolicy() {
-    const raw = readJsonFileSafe(aclPath, null)
-    if (!isPlainObject(raw)) {
+    let bytes
+    try {
+      bytes = readMetadataBytes(aclPath)
+    } catch {
+      throw aclPolicyUnavailable()
+    }
+    if (bytes === null) {
       return { epoch: 1, revokedSources: [], auditLog: [] }
     }
+    let raw
+    try {
+      raw = JSON.parse(bytes)
+    } catch {
+      throw aclPolicyUnavailable()
+    }
+    if (
+      !isPlainObject(raw)
+      || Object.hasOwn(raw, '__proto__')
+      || !Number.isSafeInteger(raw.epoch)
+      || raw.epoch < 1
+      || !Array.isArray(raw.revokedSources)
+      || !Array.isArray(raw.auditLog)
+    ) {
+      throw aclPolicyUnavailable()
+    }
     return {
-      epoch: Number.isSafeInteger(raw.epoch) && raw.epoch >= 1 ? raw.epoch : 1,
-      revokedSources: Array.isArray(raw.revokedSources) ? raw.revokedSources : [],
-      auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
+      epoch: raw.epoch,
+      revokedSources: raw.revokedSources,
+      auditLog: raw.auditLog,
     }
   }
 
@@ -3802,7 +3840,7 @@ export function createAgentWikiRuntime({
     policy.revokedSources.push({
       sourcePattern: pattern,
       agentId: targetAgent,
-      reason: String(reason || 'authority_revoked').slice(0, 160),
+      reason: safeSlice(reason || 'authority_revoked', 160),
       actor: String(actor || 'owner').slice(0, 80),
       revokedAt: ts,
       epoch: policy.epoch,

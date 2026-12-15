@@ -412,6 +412,9 @@ export class ImmutableContextStore {
 
   async readProjection(ownerKey, sourceId) {
     const manifest = await this.getRecord(ownerKey, 'sources', sourceId)
+    if (!manifest.shape || typeof manifest.shape !== 'object' || typeof manifest.shape.readable !== 'boolean') {
+      fail('SNAPSHOT_CORRUPT', 'Captured source shape metadata is missing or invalid', 409)
+    }
     if (!manifest.payloads?.projection || !manifest.shape.readable) fail('UNSUPPORTED_SOURCE_FORMAT', 'Capture is preserved, but this format has no supported text projection', 422)
     if (manifest.hash !== manifest.payloads.source?.hash) fail('SNAPSHOT_CORRUPT', 'Captured source hash does not match its payload manifest', 409)
     await this.readBlob(ownerKey, manifest.hash)

@@ -4,7 +4,8 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PLACE_TOPIC_LIMIT, mergeTopics, normalizeTopics } from "./egdesk-place-topics.mjs"
 import { PRIVATE_KEYS } from './egdesk-chat-store.mjs'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 import { DAY_MS, DESK_AUTOSAVE_MERGE_MS, DESK_RETENTION, autosaveWindowMerges, planDeskRetention } from './egdesk-recovery-journal.mjs'
 
 // RT-07 / CTX-01 / CTX-02 local Desk store (one SQLite file per owner scope).
@@ -494,49 +495,74 @@ function createSearch(db) {
 }
 function initialize(db, filename) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
-  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500)
+  if (enableSqliteWalMode(db) !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500)
   db.exec('PRAGMA synchronous=FULL;')
   if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) fail('STORE_OPEN_FAILED', 'FULL durability could not be enabled', 500)
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('STORE_CORRUPT', 'Desk database failed integrity check; database was not reset', 500)
   const version = db.prepare('PRAGMA user_version').get().user_version
   const found = () => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','trigger')").all().map(row => row.name))
-  const migrate = steps => {
+  const requireCurrent = () => {
+    const names = found()
+    const columns = new Set(db.prepare('PRAGMA table_info(desk_generations)').all().map(row => row.name))
+    if ([...V3_REQUIRED, 'board_agent_ask_lifecycle'].some(name => !names.has(name)) || V2_COLUMNS.some(name => !columns.has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+  }
+  const migrate = (expectedVersion, steps) => {
     db.exec('BEGIN IMMEDIATE')
-    try { steps(); db.exec(`PRAGMA user_version=${VERSION}`); db.exec('COMMIT') }
-    catch (error) {
+    try {
+      const current = db.prepare('PRAGMA user_version').get().user_version
+      if (current === VERSION) {
+        db.exec('COMMIT')
+        requireCurrent()
+        return
+      }
+      if (current !== expectedVersion) fail('UNSUPPORTED_STORE_VERSION', 'Existing Desk database has an unsupported schema; database was not reset', 500)
+      if (expectedVersion === 0 && db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+        fail('UNSUPPORTED_STORE_VERSION', 'Existing Desk database has an unsupported schema; database was not reset', 500)
+      }
+      steps()
+      db.exec(`PRAGMA user_version=${VERSION}`)
+      db.exec('COMMIT')
+    } catch (error) {
       try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ }
       throw error
     }
   }
   if (version === VERSION) {
-    const names = found()
-    const columns = new Set(db.prepare('PRAGMA table_info(desk_generations)').all().map(row => row.name))
-    if ([...V3_REQUIRED, 'board_agent_ask_lifecycle'].some(name => !names.has(name)) || V2_COLUMNS.some(name => !columns.has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+    requireCurrent()
     return
   }
   if (version === 1) {
     if (V1_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
     backup(db, filename, 1)
-    try { migrate(() => { db.exec(V2_UPGRADE); createSearch(db); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
-    catch (error) { fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v1 database was kept unchanged', 500, { cause: error }) }
+    try { migrate(1, () => { db.exec(V2_UPGRADE); createSearch(db); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
+    catch (error) {
+      if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
+      fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v1 database was kept unchanged', 500, { cause: error })
+    }
     return
   }
   if (version === 2) {
     if (V2_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
     backup(db, filename, 2)
-    try { migrate(() => { db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
-    catch (error) { fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v2 database was kept unchanged', 500, { cause: error }) }
+    try { migrate(2, () => { db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
+    catch (error) {
+      if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
+      fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v2 database was kept unchanged', 500, { cause: error })
+    }
     return
   }
   if (version === 3) {
     if (V3_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
     backup(db, filename, 3)
-    try { migrate(() => db.exec(V4_UPGRADE)) }
-    catch (error) { fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v3 database was kept unchanged', 500, { cause: error }) }
+    try { migrate(3, () => db.exec(V4_UPGRADE)) }
+    catch (error) {
+      if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
+      fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v3 database was kept unchanged', 500, { cause: error })
+    }
     return
   }
-  if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) fail('UNSUPPORTED_STORE_VERSION', 'Existing Desk database has an unsupported schema; database was not reset', 500)
-  migrate(() => { db.exec(V1_SCHEMA); db.exec(V2_UPGRADE); createSearch(db); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) })
+  if (version !== 0) fail('UNSUPPORTED_STORE_VERSION', 'Existing Desk database has an unsupported schema; database was not reset', 500)
+  migrate(0, () => { db.exec(V1_SCHEMA); db.exec(V2_UPGRADE); createSearch(db); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) })
 }
 
 /**
@@ -559,9 +585,11 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonicalDir, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')
   const filename = path.join(canonicalDir, `desk-${owner}.sqlite`)
   const privateDatabase = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
-  try {
-    if (!privateDatabase(lstatSync(filename))) fail('INVALID_STORE_SCOPE', 'Desk database must be a private, unlinked regular file')
-  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: suffix !== '' })) {
+      fail('INVALID_STORE_SCOPE', 'Desk database must be a private, unlinked regular file')
+    }
+  }
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
   if (!privateDatabase(lstatSync(filename))) fail('INVALID_STORE_SCOPE', 'Desk database must be a private, unlinked regular file')
   let db

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }) }
 const validRecord = record => {
@@ -23,7 +24,7 @@ export async function openEGDeskManagedDraftStore({ directory, ownerScope } = {}
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const candidate = `${databasePath}${suffix}`
     const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
-    if (existing && (!existing.isFile() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Managed draft database is not a regular file')
+    if (existing && (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1)) fail('INVALID_STORE_SCOPE', 'Managed draft database is not a regular file')
   }
   const created = await fs.open(databasePath, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   await created.close()
@@ -32,7 +33,9 @@ export async function openEGDeskManagedDraftStore({ directory, ownerScope } = {}
   let db
   try {
     db = new DatabaseSync(databasePath)
-    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;')
+    db.exec('PRAGMA busy_timeout=5000;')
+    if (enableSqliteWalMode(db) !== 'wal') fail('DRAFT_STORE_CORRUPT', 'Managed draft database is damaged; nothing was reset')
+    db.exec('PRAGMA synchronous=FULL;')
     if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') fail('DRAFT_STORE_CORRUPT', 'Managed draft database is damaged; nothing was reset')
     db.exec('CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, head TEXT NOT NULL, payload TEXT NOT NULL);')
   } catch (cause) {

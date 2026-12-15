@@ -1,7 +1,8 @@
 import { constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 // RT-07 / CHAT-06 local workflow store: one SQLite file for the task graph
 // journal, the native task ledger, Agent plans, task sources and written gate
@@ -40,49 +41,67 @@ const fail = (code, message) => { throw workflowStoreError(code, message) }
 
 function initialize(db) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
-  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') fail('WORKFLOW_STORE_OPEN_FAILED', 'WAL could not be enabled')
+  if (enableSqliteWalMode(db) !== 'wal') fail('WORKFLOW_STORE_OPEN_FAILED', 'WAL could not be enabled')
   db.exec('PRAGMA synchronous=FULL;')
   if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) fail('WORKFLOW_STORE_OPEN_FAILED', 'FULL durability could not be enabled')
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('WORKFLOW_STORE_CORRUPT', 'Workflow database failed its integrity check; it was not reset')
-  const version = db.prepare('PRAGMA user_version').get().user_version
-  if (version === VERSION) {
+  const requireCurrent = () => {
     const found = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','trigger')").all().map(row => row.name))
     if (REQUIRED.some(name => !found.has(name))) fail('WORKFLOW_STORE_CORRUPT', 'Workflow schema is incomplete; the database was not reset')
+  }
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version === VERSION) {
+    requireCurrent()
     return
   }
-  if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+  if (version !== 0) {
     fail('WORKFLOW_STORE_UNSUPPORTED_VERSION', 'Existing workflow database has an unsupported schema; it was not reset')
   }
-  db.exec(`BEGIN IMMEDIATE;
-    CREATE TABLE task_events (
-      seq INTEGER PRIMARY KEY CHECK (seq > 0),
-      at TEXT NOT NULL, type TEXT NOT NULL, event_json TEXT NOT NULL
-    );
-    CREATE TRIGGER task_events_append_only BEFORE UPDATE ON task_events
-      BEGIN SELECT RAISE(ABORT, 'task events are append-only'); END;
-    CREATE TRIGGER task_events_kept BEFORE DELETE ON task_events
-      BEGIN SELECT RAISE(ABORT, 'task events are kept'); END;
-    CREATE TRIGGER task_events_in_order BEFORE INSERT ON task_events
-      WHEN NEW.seq <> (SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events)
-      BEGIN SELECT RAISE(ABORT, 'task events are appended in seq order'); END;
-    CREATE TABLE ledger_meta (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      revision INTEGER NOT NULL CHECK (revision >= 0), digest TEXT NOT NULL
-    );
-    CREATE TABLE ledger_rows (
-      collection TEXT NOT NULL CHECK (collection IN ('graphs','attempts','approvals','boardFences')),
-      pos INTEGER NOT NULL CHECK (pos >= 0), row_json TEXT NOT NULL,
-      PRIMARY KEY (collection, pos)
-    );
-    CREATE TABLE records (
-      kind TEXT NOT NULL CHECK (kind IN ('plan','source','gate-answer')),
-      record_key TEXT NOT NULL, ord INTEGER NOT NULL, record_json TEXT NOT NULL,
-      PRIMARY KEY (kind, record_key)
-    );
-    CREATE INDEX records_order ON records (kind, ord);
-    CREATE TABLE store_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-    PRAGMA user_version=${VERSION};
-    COMMIT;`)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const current = db.prepare('PRAGMA user_version').get().user_version
+    if (current === VERSION) {
+      db.exec('COMMIT')
+      requireCurrent()
+      return
+    }
+    if (current !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+      fail('WORKFLOW_STORE_UNSUPPORTED_VERSION', 'Existing workflow database has an unsupported schema; it was not reset')
+    }
+    db.exec(`
+      CREATE TABLE task_events (
+        seq INTEGER PRIMARY KEY CHECK (seq > 0),
+        at TEXT NOT NULL, type TEXT NOT NULL, event_json TEXT NOT NULL
+      );
+      CREATE TRIGGER task_events_append_only BEFORE UPDATE ON task_events
+        BEGIN SELECT RAISE(ABORT, 'task events are append-only'); END;
+      CREATE TRIGGER task_events_kept BEFORE DELETE ON task_events
+        BEGIN SELECT RAISE(ABORT, 'task events are kept'); END;
+      CREATE TRIGGER task_events_in_order BEFORE INSERT ON task_events
+        WHEN NEW.seq <> (SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events)
+        BEGIN SELECT RAISE(ABORT, 'task events are appended in seq order'); END;
+      CREATE TABLE ledger_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        revision INTEGER NOT NULL CHECK (revision >= 0), digest TEXT NOT NULL
+      );
+      CREATE TABLE ledger_rows (
+        collection TEXT NOT NULL CHECK (collection IN ('graphs','attempts','approvals','boardFences')),
+        pos INTEGER NOT NULL CHECK (pos >= 0), row_json TEXT NOT NULL,
+        PRIMARY KEY (collection, pos)
+      );
+      CREATE TABLE records (
+        kind TEXT NOT NULL CHECK (kind IN ('plan','source','gate-answer')),
+        record_key TEXT NOT NULL, ord INTEGER NOT NULL, record_json TEXT NOT NULL,
+        PRIMARY KEY (kind, record_key)
+      );
+      CREATE INDEX records_order ON records (kind, ord);
+      CREATE TABLE store_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+      PRAGMA user_version=${VERSION};`)
+    db.exec('COMMIT')
+  } catch (error) {
+    try { db.exec('ROLLBACK') } catch { /* Keep the original failure. */ }
+    throw error
+  }
 }
 
 /**
@@ -138,9 +157,11 @@ export function openWorkflowStore({ directory } = {}) {
   }
   const filename = path.join(canonicalDir, WORKFLOW_STORE_FILE)
   const privateDatabase = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
-  try {
-    if (!privateDatabase(lstatSync(filename))) throw new TypeError('Workflow database must be a private, unlinked regular file')
-  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: suffix !== '' })) {
+      throw new TypeError('Workflow database must be a private, unlinked regular file')
+    }
+  }
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
   if (!privateDatabase(lstatSync(filename))) throw new TypeError('Workflow database must be a private, unlinked regular file')
   let db
