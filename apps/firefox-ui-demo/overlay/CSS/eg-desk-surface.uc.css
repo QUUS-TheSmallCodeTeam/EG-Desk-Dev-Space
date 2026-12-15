@@ -30053,7 +30053,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1px solid var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-card);
   background: var(--egd-surface-elevated);
-  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-rest);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-rest);
 }
 :root.egd-design-virtual .egd-vbrief-presenter-bar {
   position: sticky;
@@ -30850,7 +30850,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: transparent;
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
-  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-rest);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-rest);
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger) {
   border-color: transparent;
@@ -31023,7 +31023,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: transparent;
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
-  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-rest);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-rest);
   font-weight: 700;
 }
 :root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-panel {
@@ -33663,14 +33663,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-family: var(--egd-font);
   font-size: 11px;
   font-weight: 600;
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-link-empty {
   padding: 10px 6px;
   font-family: var(--egd-font);
   font-size: 12px;
   line-height: 1.4;
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
   text-align: center;
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-link-option {
@@ -33719,7 +33719,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex: 0 0 auto;
   font-size: 10px;
   font-weight: 600;
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
   white-space: nowrap;
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-link-option[data-linked="true"] .egd-brief-spatial-link-state {
@@ -33941,7 +33941,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1px solid var(--egd-outline-variant);
   border-radius: var(--egdv-radius-card);
   background: var(--egdv-well);
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
   font-size: 12px;
   line-height: 1.45;
   margin-bottom: 10px;
@@ -33989,12 +33989,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
   font-variant-numeric: tabular-nums;
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-countdown {
   font-size: 11px;
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
   font-variant-numeric: tabular-nums;
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-form {
@@ -34016,7 +34016,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-field-label {
   font-size: 11px;
   font-weight: 500;
-  color: var(--egd-on-surface-muted);
+  color: var(--egd-on-surface-variant);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
