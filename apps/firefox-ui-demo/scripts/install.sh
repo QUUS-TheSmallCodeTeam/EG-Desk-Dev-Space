@@ -100,20 +100,20 @@ fetch_pinned_loader() {
 verify_pinned_loader() {
   local dir="$1" rel expected actual listing
   if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
-    echo "[ERROR] SHA-256 도구(sha256sum 또는 shasum)가 없어 로더를 확인할 수 없습니다."
+    echo "[ERROR] SHA-256 도구(sha256sum 또는 shasum)가 없어 로더를 확인할 수 없습니다." >&2
     return 1
   fi
   while read -r rel expected; do
     [[ -n "$rel" ]] || continue
     if [[ ! -f "$dir/$rel" ]] || [[ -L "$dir/$rel" ]]; then
-      echo "[ERROR] 고정 로더 파일이 없습니다: $rel"
+      echo "[ERROR] 고정 로더 파일이 없습니다: $rel" >&2
       return 1
     fi
     actual="$(sha256_of "$dir/$rel")"
     if [[ "$actual" != "$expected" ]]; then
-      echo "[ERROR] 로더 파일 SHA-256 이 고정값과 다릅니다: $rel"
-      echo "        받은 값 $actual"
-      echo "        고정값 $expected"
+      echo "[ERROR] 로더 파일 SHA-256 이 고정값과 다릅니다: $rel" >&2
+      echo "        받은 값 $actual" >&2
+      echo "        고정값 $expected" >&2
       return 1
     fi
   done <<EOF
@@ -126,7 +126,7 @@ EOF
   fi
   listing="$(ls -A "$dir/profile/chrome/utils" | LC_ALL=C sort | tr '\n' ' ')"
   if [[ "$listing" != "$FXAC_UTILS " ]]; then
-    echo "[ERROR] 로더 utils 폴더 구성이 고정값과 다릅니다: $listing"
+    echo "[ERROR] 로더 utils 폴더 구성이 고정값과 다릅니다: $listing" >&2
     return 1
   fi
   echo "[info] fx-autoconfig ${FXAC_COMMIT:0:7} (2026-07-23) 확인: 파일 8개 SHA-256 일치"
@@ -272,6 +272,9 @@ fi
 
 FF_PROFILE=""
 for d in "$FF_PROFILES_ROOT"/*.default-release "$FF_PROFILES_ROOT"/*.default; do
+  if [[ -L "$d" ]]; then
+    refuse_symlink_or_non_dir "$d"
+  fi
   if [[ -d "$d" && ! -L "$d" ]]; then
     FF_PROFILE="$d"
     break

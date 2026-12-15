@@ -90,6 +90,9 @@ refuse_symlink "$FF_INSTALL/defaults/pref/config-prefs.js"
 FF_PROFILE=""
 if [[ -d "$FF_PROFILES_ROOT" && ! -L "$FF_PROFILES_ROOT" ]]; then
   for d in "$FF_PROFILES_ROOT"/*.default-release "$FF_PROFILES_ROOT"/*.default; do
+    if [[ -L "$d" ]]; then
+      refuse_symlink "$d"
+    fi
     if [[ -d "$d" && ! -L "$d" ]]; then
       FF_PROFILE="$d"
       break
@@ -111,6 +114,10 @@ if [[ -n "$FF_PROFILE" ]]; then
   refuse_symlink "$FF_PROFILE/chrome/JS"
   refuse_symlink "$FF_PROFILE/chrome/CSS"
   refuse_symlink "$FF_PROFILE/chrome/userChrome.css"
+  if [[ -d "$FF_PROFILE/chrome/utils" && -n "$(find "$FF_PROFILE/chrome/utils" -type l -print -quit 2>/dev/null)" ]]; then
+    echo "[ERROR] utils 폴더 안에 심볼릭 링크가 있어 제거를 중단합니다: $FF_PROFILE/chrome/utils" >&2
+    exit 1
+  fi
 fi
 
 echo "[step] Removing bootstrap ..."
