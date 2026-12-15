@@ -173,6 +173,11 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
       const resolved = await resolveApp(target.app, await openApps())
       if (resolved.error) { extras.error = resolved.error; throw new Error('app') }
       const app = resolved.app
+      const appKey = keyOf(app)
+      if (!extras.approvedAppKey || appKey !== extras.approvedAppKey || !extras.run || !stateOf(extras.run).accepted.has(appKey)) {
+        extras.error = OWN.notApproved
+        throw new Error('not-approved')
+      }
       const windows = await windowsOf(app)
       const window = target.windowId === undefined ? windows.find(w => w.bounds?.width >= 120 && w.bounds?.height >= 80) ?? windows[0] : windows.find(w => w.windowId === target.windowId)
       if (!window) { extras.error = OWN.windowNotFound; throw new Error('window') }
@@ -180,7 +185,7 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
     }
     const asked = async fn => {
       try { return await fn() } catch (error) {
-        if (!extras.error) extras.error = error?.helperCode && HELPER_CODES[error.helperCode] ? HELPER_CODES[error.helperCode] : error?.code === 'HOST_AGENT_REFUSED' ? HELPER_CODES.capture_failed : OWN.helperUnavailable
+        if (!extras.error) extras.error = typeof error?.helperCode === 'string' && Object.hasOwn(HELPER_CODES, error.helperCode) ? HELPER_CODES[error.helperCode] : error?.code === 'HOST_AGENT_REFUSED' ? HELPER_CODES.capture_failed : OWN.helperUnavailable
         throw error
       }
     }
@@ -224,7 +229,7 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
   }
 
   async function handle(run, event) {
-    const tool = event?.tool, method = METHOD_OF[tool]
+    const tool = event?.tool, method = typeof tool === 'string' && Object.hasOwn(METHOD_OF, tool) ? METHOD_OF[tool] : null
     if (event?.namespace || !method) return refuse(refusal(['unknown_tool', 'No such computer tool.']))
     const args = event.arguments && typeof event.arguments === 'object' && !Array.isArray(event.arguments) ? event.arguments : {}
     const allowed = method === 'listApps' ? [] : method === 'listWindows' ? ['app'] : method === 'capture' ? ['app', 'windowId', 'maxEdge'] : ['app', 'windowId']
@@ -242,12 +247,13 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
       // A look at an app needs the person's answer first. The app is resolved by the same rules as the read itself.
       let resolved
       try { resolved = await resolveApp(adapterArgs.target?.app ?? '', await openApps()) } catch (error) {
-        return refuse(refusal(error?.helperCode && HELPER_CODES[error.helperCode] ? HELPER_CODES[error.helperCode] : OWN.helperUnavailable))
+        return refuse(refusal(typeof error?.helperCode === 'string' && Object.hasOwn(HELPER_CODES, error.helperCode) ? HELPER_CODES[error.helperCode] : OWN.helperUnavailable))
       }
       if (resolved.error) return refuse(refusal(resolved.error))
       // Do not ask the person for an app a locked screen cannot show anyway (U3, D12).
       try { if ((await host.permissions?.())?.screenLocked === true) return refuse(refusal(HELPER_CODES.screen_locked)) } catch { /* unknown: go on */ }
       if (!(await approve(run, resolved.app))) return refuse(refusal(OWN.notApproved))
+      extras.approvedAppKey = keyOf(resolved.app)
     }
     const result = await adapter.call(method, adapterArgs, { commandId: `${event.callId ?? 'call'}`.slice(0, 128) })
     if (result.ok !== true) return refuse(extras.error ? refusal(extras.error) : refusal(HELPER_CODES.capture_failed))

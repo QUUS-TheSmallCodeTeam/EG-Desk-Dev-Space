@@ -24,7 +24,7 @@ const person = (lease, state, reason) => frozen({ ...lease, state, owner: 'perso
 
 /** An agent task starts on the card: take the lease (or join it). Refused while the person holds a pause (hold). */
 export function leaseStart(lease, taskKey, now, { hold = false } = {}) {
-  if (hold || typeof taskKey !== 'string' || !taskKey) return lease;
+  if (hold || typeof taskKey !== 'string' || !taskKey || !Number.isFinite(now)) return lease;
   if (lease.state === 'agent') {
     if (lease.tasks.includes(taskKey)) return frozen({ ...lease, lastBeatAt: now });
     return frozen({ ...lease, tasks: [...lease.tasks, taskKey], lastBeatAt: now });
@@ -69,18 +69,24 @@ export function leaseReset(lease, reason = 'reset') {
 
 /** The agent did something on this card: push the inactivity expiry out. */
 export function leaseBeat(lease, now) {
-  return lease.state === 'agent' ? frozen({ ...lease, lastBeatAt: now }) : lease;
+  return lease.state === 'agent' && Number.isFinite(now) ? frozen({ ...lease, lastBeatAt: now }) : lease;
 }
 
 /** Inactivity expiry: release when the agent has been silent for ms. */
 export function leaseExpire(lease, now, ms = CARD_LEASE_EXPIRY_MS) {
   if (lease.state !== 'agent') return lease;
+  if (!Number.isFinite(now) || !Number.isFinite(lease.lastBeatAt) || !Number.isFinite(ms) || ms <= 0) {
+    return person(lease, 'person', 'expired');
+  }
   return now - lease.lastBeatAt >= ms ? person(lease, 'person', 'expired') : lease;
 }
 
 /** Ms until the lease would expire (0 when it is not an agent lease): the caller's timer delay. */
 export function leaseExpiryIn(lease, now, ms = CARD_LEASE_EXPIRY_MS) {
-  return lease.state === 'agent' ? Math.max(1, lease.lastBeatAt + ms - now) : 0;
+  if (lease.state !== 'agent') return 0;
+  if (!Number.isFinite(now) || !Number.isFinite(lease.lastBeatAt) || !Number.isFinite(ms) || ms <= 0) return 1;
+  const remaining = lease.lastBeatAt + ms - now;
+  return Number.isFinite(remaining) ? Math.max(1, remaining) : 1;
 }
 
 /** The person's real input is blocked only while the agent holds the lease. */

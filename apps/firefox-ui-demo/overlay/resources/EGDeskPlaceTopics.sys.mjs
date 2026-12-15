@@ -29,7 +29,9 @@ export function markTopicsStale(cache) {
   for (const entry of cache?.values?.() ?? []) { entry.at = 0; if (entry.pending) entry.again = true; count++; }
   return count;
 }
-export function sliceLabel(slice) { return PLACE_TOPIC_TEXT.slices[slice] || PLACE_TOPIC_TEXT.slices.unknown; }
+export function sliceLabel(slice) {
+  return typeof slice === 'string' && Object.hasOwn(PLACE_TOPIC_TEXT.slices, slice) ? PLACE_TOPIC_TEXT.slices[slice] : PLACE_TOPIC_TEXT.slices.unknown;
+}
 // Round j (L74): ontology snapshots (`ontology-snapshot:company-server@present`) are topics too; the same tail rule as helper/egdesk-place-topics.mjs (a test keeps them equal).
 const SNAPSHOT_PREFIX = 'ontology-snapshot:';
 const SNAPSHOT_TAIL = /\s*[·・]\s*(?:과거|현재|미래|계획|가정|시점 불명|past|present|future|planned|hypothetical)\s*$/i;
@@ -43,7 +45,7 @@ export function topicChips(list, limit = PLACE_TOPIC_SHOWN) {
     const concept = id.startsWith('ontology:') && id.length > 9;
     if (!snapshot && !concept) continue;
     const raw = (typeof item.title === 'string' && item.title.trim()) || id.slice(snapshot ? SNAPSHOT_PREFIX.length : 9);
-    const slice = PLACE_TOPIC_TEXT.slices[item.timeSlice] ? item.timeSlice : 'unknown';
+    const slice = typeof item.timeSlice === 'string' && Object.hasOwn(PLACE_TOPIC_TEXT.slices, item.timeSlice) ? item.timeSlice : 'unknown';
     // Round j (Main, iso): a snapshot's own document node also arrives as an `ontology:` item with its time ('회사 서버 · 현재', present); its tail is not said twice either.
     const title = snapshot || slice !== 'unknown' ? (raw.replace(SNAPSHOT_TAIL, '').trim() || raw) : raw;
     all.push({ id, kind: snapshot ? 'snapshot' : 'concept', conceptId: snapshot ? '' : id.slice(9), snapshotId: snapshot ? id.slice(SNAPSHOT_PREFIX.length) : '',

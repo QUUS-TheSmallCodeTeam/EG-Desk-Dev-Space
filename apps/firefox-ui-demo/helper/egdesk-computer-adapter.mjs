@@ -201,7 +201,8 @@ export function normalizeActionResult(raw, { dispatched = true } = {}) {
   const tail = { ...(hint ? { hint } : {}), ...(nextCall ? { nextCall } : {}) }
   if (effect === 'refused') {
     const code = codeText(source.error?.code) || CODES.PROVIDER_REFUSED
-    return { effect, route, summary, dispatched: false, error: { code, hint: hintText(source.error?.hint) || HINTS[code] || null }, ...tail }
+    const knownHint = Object.hasOwn(HINTS, code) ? HINTS[code] : null
+    return { effect, route, summary, dispatched: false, error: { code, hint: hintText(source.error?.hint) || knownHint || null }, ...tail }
   }
   const delivery = { mode: DELIVERY_MODES.includes(source.delivery?.mode) ? source.delivery.mode : 'unknown' }
   const delivered = source.delivery?.deliveredCount ?? source.delivery?.delivered_count
@@ -219,7 +220,8 @@ export function normalizeActionResult(raw, { dispatched = true } = {}) {
 
 export function refusedResult(code, { hint = null, nextCall = null } = {}) {
   const call = nextCallOf(nextCall)
-  return { effect: 'refused', route: null, summary: '', dispatched: false, error: { code, hint: hint || HINTS[code] || null }, ...(call ? { nextCall: call } : {}) }
+  const knownHint = typeof code === 'string' && Object.hasOwn(HINTS, code) ? HINTS[code] : null
+  return { effect: 'refused', route: null, summary: '', dispatched: false, error: { code, hint: hint || knownHint || null }, ...(call ? { nextCall: call } : {}) }
 }
 
 const captureAgain = target => ({ tool: 'capture', arguments: { target } })
@@ -231,9 +233,10 @@ const refusedLease = (code, target) => refusedResult(code, RECAPTURE_CODES.has(c
 // true when input was sent and then stopped, 'unknown' when the provider
 // failed or ran out of time after the gate let input through.
 function unknownOutcome(target, { code = CODES.HOST_ACTION_OUTCOME_UNKNOWN, dispatched = 'unknown' } = {}) {
+  const knownHint = typeof code === 'string' && Object.hasOwn(HINTS, code) ? HINTS[code] : null
   const outcome = {
     effect: 'unverifiable', route: null, delivery: { mode: 'unknown' }, evidence: [], summary: '', dispatched,
-    outcomeCode: code, hint: HINTS[code] || HINTS[CODES.HOST_ACTION_OUTCOME_UNKNOWN],
+    outcomeCode: code, hint: knownHint || HINTS[CODES.HOST_ACTION_OUTCOME_UNKNOWN],
   }
   return RECAPTURE_CODES.has(code) || code === CODES.HOST_ACTION_OUTCOME_UNKNOWN ? { ...outcome, nextCall: captureAgain(target) } : outcome
 }
@@ -355,6 +358,9 @@ export function createComputerAdapter({ provider, lease = null, deliveryCeiling 
 
   async function act(method, args, { commandId, deadlineMs }) {
     if (!lease) return refusedResult(CODES.NO_HOST_LEASE)
+    if (deadlineMs !== null && deadlineMs !== undefined && (!Number.isFinite(deadlineMs) || deadlineMs <= 0)) {
+      return refusedLease(HOST_LEASE_CODES.EXPIRED, args.target)
+    }
     let guarantee = 'may-activate'
     try {
       const reported = provider.guarantee?.(method, args)
