@@ -162,6 +162,7 @@ export async function openWorkflowRuntime({
     graph = await openTaskGraph({ store: stores.store, maxConcurrency, execute: adapter.execute, interrupt: adapter.interrupt,
       requestApproval: adapter.requestApproval, verifyReceipt: adapter.verifyReceipt,
       canStart: context => plans ? plans.canStart(context) : true,
+      canActivate: ({ graphId }) => { const plan = plans?.byGraph?.(graphId); return !plan || plan.status === 'approved' },
       additionalLaunchReason: () => localCapacity?.additionalLaunchReason(),
       onQueueChange: (graphId, pressure) => {
         if (pressure) holdRetry()
@@ -191,7 +192,11 @@ export async function openWorkflowRuntime({
       if (closed) throw nativeTaskError('TASK_STORAGE_UNAVAILABLE', 'Local task storage is unavailable', 503)
     }
     const auth = (...args) => { checkOpen(); return ensureAuth(...args) }
-    handleTasks = createTaskHttpHandler({ graph, adapter, ensureAuth: auth, checkOpen, port, continueGate, hintsOfGraph: graphId => plans?.hintsOfGraph?.(graphId) })
+    handleTasks = createTaskHttpHandler({ graph, adapter, ensureAuth: auth, checkOpen, port, continueGate, hintsOfGraph: graphId => plans?.hintsOfGraph?.(graphId),
+      assertGraphApproved: graphId => {
+        const plan = plans?.byGraph?.(graphId)
+        if (plan && plan.status !== 'approved') throw nativeTaskError('PLAN_APPROVAL_REQUIRED', 'Plan must be approved before activation or execution', 409)
+      } })
     handleSources = createTaskSourceHttpHandler({ sources, ensureAuth: auth, checkOpen, sourceScope, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
     handlePlans = createTaskPlanHttpHandler({ plans, ensureAuth: auth, checkOpen, port })
   } catch (error) {

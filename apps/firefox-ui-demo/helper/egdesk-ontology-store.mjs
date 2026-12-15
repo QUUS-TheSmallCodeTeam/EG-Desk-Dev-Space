@@ -1278,13 +1278,19 @@ export class OntologyStore {
         const aboutNode = graph.nodes.find(node => node.id === aboutId);
         const secretNeedles = [fact.value, fact.displayFact, fact.summary].filter(v => typeof v === 'string' && v.trim().length >= 3).map(v => v.trim());
         if (aboutNode && secretNeedles.length) {
+          const normNeedles = [...new Set(secretNeedles.map(normForbidValue).filter(n => n.length >= 3))];
+          const containsSecret = value => typeof value === 'string' && (
+            secretNeedles.some(needle => value.includes(needle))
+            || normNeedles.some(needle => normForbidValue(value).includes(needle))
+          );
           const before = {};
           const after = {};
-          if (typeof aboutNode.body === 'string' && secretNeedles.some(needle => aboutNode.body.includes(needle))) {
+          const bodyTainted = containsSecret(aboutNode.body);
+          if (bodyTainted) {
             before.body = aboutNode.body;
             after.body = `# ${aboutNode.label || aboutNode.id}`;
           }
-          if (typeof aboutNode.summary === 'string' && secretNeedles.some(needle => aboutNode.summary.includes(needle))) {
+          if (containsSecret(aboutNode.summary) || (bodyTainted && typeof aboutNode.summary === 'string' && aboutNode.summary !== (aboutNode.label || aboutNode.id))) {
             before.summary = aboutNode.summary;
             after.summary = aboutNode.label || aboutNode.id;
           }

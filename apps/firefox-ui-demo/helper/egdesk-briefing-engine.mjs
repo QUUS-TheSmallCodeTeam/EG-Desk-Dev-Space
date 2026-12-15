@@ -19,7 +19,14 @@ export const BRIEFING_ENGINE_LIMITS = Object.freeze({ turnMs: 90_000, totalMs: 2
 const MAX_STEPS = 20, MAX_TARGETS = 12, MAX_NEW = 6
 const safeObj = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
 const ownVal = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined)
-const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : undefined
+const safeSlice = (value, max) => {
+  if (typeof value !== 'string' || !Number.isFinite(max) || max <= 0) return ''
+  if (value.length <= max) return value
+  let end = Math.floor(max)
+  if (end > 0 && end < value.length && value.charCodeAt(end - 1) >= 0xd800 && value.charCodeAt(end - 1) <= 0xdbff && value.charCodeAt(end) >= 0xdc00 && value.charCodeAt(end) <= 0xdfff) end--
+  return value.slice(0, end)
+}
+const text = (value, max) => (typeof value === 'string' ? safeSlice(value, max) : undefined)
 
 /** The one JSON object of a reply (code fences and surrounding prose tolerated), or null. */
 export function parseEngineJson(reply, max = BRIEFING_ENGINE_LIMITS.replyMax) {
@@ -136,7 +143,7 @@ export function createBriefingEngine(options = {}) {
   if (typeof runText !== 'function') throw new TypeError('runText is required')
   const rawLimits = safeObj(limits)
   const L = { ...BRIEFING_ENGINE_LIMITS, ...Object.fromEntries(Object.entries(rawLimits).filter(([k, v]) => Object.hasOwn(BRIEFING_ENGINE_LIMITS, k) && typeof v === 'number' && Number.isFinite(v) && v > 0)) }
-  const answer = typeof report === 'string' ? report.slice(0, L.reportMax) : ''
+  const answer = typeof report === 'string' ? safeSlice(report, L.reportMax) : ''
   const readNow = () => { try { const t = now(); return Number.isFinite(t) ? t : NaN } catch { return NaN } }
   const started = readNow()
   let turns = 0, refused = 0, schemaInvalid = 0, last = null
@@ -176,7 +183,7 @@ export function createBriefingEngine(options = {}) {
     if (kind === 'briefing_fill') return parseEngineJson(await ask(fillPrompt(request), null, effort), L.replyMax)
     if (kind === 'briefing_component') {
       const reply = await ask(componentPrompt(request, answer), null, effort)
-      const markdown = typeof reply === 'string' ? unfence(reply).slice(0, L.componentMax) : ''
+      const markdown = typeof reply === 'string' ? safeSlice(unfence(reply), L.componentMax) : ''
       return markdown ? { markdown } : null
     }
     return null

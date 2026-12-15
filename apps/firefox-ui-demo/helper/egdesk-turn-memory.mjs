@@ -601,6 +601,13 @@ const materialKey = id => createHmac('sha256', MATERIAL_SECRET).update(id).diges
 const dateOf = value => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) && !Number.isNaN(Date.parse(value)) ? value.slice(0, 10) : null)
 const acceptedAt = page => (Array.isArray(page.statusReadings) ? page.statusReadings.filter(r => r?.state === 'accepted' && r.status === page.status).at(-1)?.confirmedAt ?? null : null)
 const bounded = (value, fallback, low, high) => (Number.isSafeInteger(value) ? Math.min(high, Math.max(low, value)) : fallback)
+const safeSlice = (value, max) => {
+  if (typeof value !== 'string' || !Number.isFinite(max) || max <= 0) return ''
+  if (value.length <= max) return value
+  let end = Math.floor(max)
+  if (end > 0 && end < value.length && value.charCodeAt(end - 1) >= 0xd800 && value.charCodeAt(end - 1) <= 0xdbff && value.charCodeAt(end) >= 0xdc00 && value.charCodeAt(end) <= 0xdfff) end--
+  return value.slice(0, end)
+}
 
 // The pages of one turn's materials, in order: this turn's packet first (when it was attached), then the held ones. Permission per page.
 function materialRows(result, wiki, { scope, attached, max }) {
@@ -635,7 +642,7 @@ export function memoryEvidence(result, wiki, { scope = null, attached = true, ch
     return rows.map(({ page }, index) => {
       const id = `mem${index + 1}`, guarded = typeof page.mayRead === 'function' || ['utterance', 'conversation'].includes(materialKind(page))
       if (guarded) return { id, kind: 'context', time: page.time.slice, source: 'memory', opaque: true }
-      const body = page.body.length > size ? `${page.body.slice(0, size).trimEnd()} […]` : page.body
+      const body = page.body.length > size ? `${safeSlice(page.body, size).trimEnd()} […]` : page.body
       return { id, kind: 'memory', time: page.time.slice, status: page.status, source: page.provenance.kind, text: `${page.title}\n${body}` }
     })
   } catch { return [] }
@@ -684,7 +691,7 @@ export function memoryMaterials(result, wiki, { scope = null, attached = true, e
         status: page.status, ...(!held && typeof pick?.statusRead === 'string' ? { statusReading: pick.statusRead } : {}), ...(typeof pending === 'string' ? { statusPending: pending } : {}),
         // recordedAt: when the record was made (a written page's creation, an utterance's time); statusAt: when its status was confirmed by the person
         ...(dateOf(page.spokenAt) ? { recordedAt: dateOf(page.spokenAt) } : {}), ...(dateOf(acceptedAt(page)) ? { statusAt: dateOf(acceptedAt(page)) } : {}),
-        title: compactText(page.title, MATERIAL_LIMITS.titleChars), excerpt: page.body.length > chars ? `${page.body.slice(0, chars).trimEnd()} […]` : page.body,
+        title: compactText(page.title, MATERIAL_LIMITS.titleChars), excerpt: page.body.length > chars ? `${safeSlice(page.body, chars).trimEnd()} […]` : page.body,
         links: Object.freeze(links), held }, 'key', { value: materialKey(page.id), enumerable: false }))
     }))
   } catch { return none }

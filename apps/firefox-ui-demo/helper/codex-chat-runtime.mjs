@@ -1356,7 +1356,11 @@ export class CodexChatRuntime {
   // a caller's ownerKey/epoch, or borrow Codex's identity for another engine.
   // Cycle 9: the run of a finished answer, by its identities (the briefing flow proposes through that run's own context binding). Null when it is gone.
   runFor({ conversationId, runId, answerId } = {}) {
-    for (const run of this.runs.values()) if (run.conversationId === conversationId && run.runId === runId && run.answerId === answerId) return run
+    for (const run of this.runs.values()) {
+      if (run.conversationId !== conversationId || run.runId !== runId || run.answerId !== answerId) continue
+      if (this.deletedRunBindings.has(run) || (run.clientThreadId && this.deletedConversations.has(run.clientThreadId))) continue
+      return run
+    }
     return null
   }
 
@@ -5399,8 +5403,10 @@ export class CodexChatRuntime {
     }
     if (event.method === 'turn/completed') return this.finish(run, event.turn)
     // Item completion can be delivered asynchronously after the turn metadata.
-    // Keep its authoritative public item without reopening or re-running the turn.
+    // Keep its authoritative public item without reopening or re-running the turn,
+    // except once a turn was explicitly interrupted or cancelled.
     if (event.method === 'item/completed') {
+      if (run.status === 'interrupted' || run.status === 'cancelled') return
       await this.applyItem(run, { ...event.item, completionConfirmed: true }, true)
       if (event.qaCommandReceipt && run.executionPolicy?.mode === READ_ONLY_QA &&
           JSON.stringify(this.qaOutputMarkersByRun.get(run.answerId)) === JSON.stringify(event.qaOutputMarkers) &&
@@ -5751,7 +5757,7 @@ export class CodexChatRuntime {
     const keepLate = this.keepLateFlag()
     let timer = null, lateTimer = null
     const expired = new Promise(resolve => { timer = setTimeout(() => { if (!keepLate) controller.abort(); resolve(null) }, budgetMs) })
-    if (keepLate) lateTimer = setTimeout(() => controller.abort(), budgetMs + LATE_CONTEXT_MS)
+    if (keepLate) { lateTimer = setTimeout(() => controller.abort(), budgetMs + LATE_CONTEXT_MS); lateTimer.unref?.() }
     let speech = null
     let ontologyFingerprints = null
     let ontologyCallMeta = null
@@ -5871,7 +5877,7 @@ export class CodexChatRuntime {
       const on = typeof setup.placeContext === 'function' ? setup.placeContext() : setup.placeContext
       if (on !== true) return []
       const source = typeof setup.placeSource === 'function' ? setup.placeSource() : setup.placeSource
-      const profileId = context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? (typeof body?.profileId === 'string' ? body.profileId : null)
+      const profileId = context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null
       // body.placeBoardId (the Board the chat card sits on) comes first; unlike body.boardId it switches nothing else off.
       const originBoardId = this.placeOriginOf(body, context)
       // Round j (L70, flag setup.placeTopics, EGDESK_PLACE_TOPICS, default off): the recorded topics of the origin Board and the visible Boards above it ride in the summaries.
@@ -7950,12 +7956,12 @@ export class CodexChatRuntime {
         this.claudeReportedModels?.delete(id)
       }
     }
-    if (deleted) {
-      storeRouteBuckets.delete(routeGenKey)
+    if (deleted || !store) {
+      if (deleted) storeRouteBuckets.delete(routeGenKey)
       for (const [run, { identity: { clientThreadId, localConversationId, conversationId } }] of runsToForget) {
         this.deletedRunBindings.set(run, { clientThreadId, localConversationId, conversationId })
       }
-      this.releaseDeletedCodexEfforts(key, native)
+      if (deleted) this.releaseDeletedCodexEfforts(key, native)
     }
     // Reading the flag may create a different generation in the same store.
     // That does not undo the deletion, and must not leave the old native runs
@@ -10224,6 +10230,7 @@ export class CodexChatRuntime {
   turnMemoryView(key) {
     const turn = key && typeof key === 'object' ? this.turnMemoryTurns.get(key) : null
     if (!turn || turn.ready !== true || !turn.result || !turn.wiki || this.turnMemoryMode() !== 'on') return null
+    if (this.deletedRunBindings.has(key) || (key.clientThreadId && this.deletedConversations.has(key.clientThreadId))) return null
     // Once the turn was accepted it must still be the latest turn of its conversation: a later turn (with or without memory) ends it.
     if (turn.attached !== undefined && this.turnMemoryLatest.get(turn.threadKey) !== turn) return null
     return turn
