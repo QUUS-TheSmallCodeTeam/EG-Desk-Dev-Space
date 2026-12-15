@@ -133,6 +133,32 @@ export function failLeftoverSidecars({ dir, ownPid = process.pid, isAlive = isPi
   }
   return changed
 }
+/** 임시 이름 (round 20261215 R9FIX L10: LEFTOVER_SIDECAR_TMP, removeLeftoverSidecarTemps): a bridge killed between the temp-file write
+ *  and the rename of writeSidecarAtomic leaves `<id>.json.<pid>.<8 hex>.tmp` beside the sidecar. Same rule as failLeftoverSidecars: only
+ *  that name for an id start() makes, only regular files directly in the folder (no symlink, no hard link), only when the bridge that
+ *  wrote it (the pid in the name) is gone or is this bridge's reused id. Such a file never became the sidecar (the `.json` beside it, if
+ *  any, is the last one written, and failLeftoverSidecars closes it), so it is removed. Returns the names it removed. */
+export const LEFTOVER_SIDECAR_TMP = /^(rec-\d{14}-[0-9a-f]{6})\.json\.([1-9]\d{0,9})\.[0-9a-f]{8}\.tmp$/
+export function removeLeftoverSidecarTemps({ dir, ownPid = process.pid, isAlive = isPidAlive } = {}) {
+  const removed = []
+  let names = []
+  try { names = fsSync.readdirSync(dir) } catch { return removed }
+  for (const name of names) {
+    const match = LEFTOVER_SIDECAR_TMP.exec(name)
+    if (!match || !RECORDING_ID.test(match[1])) continue
+    const writerPid = Number(match[2])
+    if (!Number.isSafeInteger(writerPid) || writerPid <= 1) continue
+    if (writerPid !== ownPid && isAlive(writerPid)) continue
+    try {
+      const file = path.join(dir, name)
+      const st = fsSync.lstatSync(file)
+      if (!st.isFile() || st.nlink !== 1) continue
+      fsSync.unlinkSync(file)
+      removed.push(name)
+    } catch {}
+  }
+  return removed
+}
 
 /** Re-reads a finished recording from disk. Independent of the window's own report. */
 export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING_HTTP.ffprobe, run = execFileJson, readFile = fs.readFile, access = fs.access } = {}) {
@@ -245,14 +271,22 @@ export function parseLsofPeer(text, { remotePort, localPort, ownPid = process.pi
 export function createReportPeerIdentifier({ run = execFileText, ownPid = process.pid, profile = () => process.env.EGDESK_FIREFOX_PROFILE || '', exeAllowed = null, timeoutMs = REPORT_CHECK.timeoutMs } = {}) {
   const bySocket = new WeakMap()
   const byPid = new Map()
+  // Round 20261215 R9FIX (M2): only a finished lsof + ps answer is kept per pid (as before). A failed one (lsof/ps error, timeout) is
+  // dropped once it settles, so the next report from that pid is checked again instead of being refused until the bridge restarts.
+  // Reports that arrive while one check is running still share it. Cost of not keeping failures: at most one more lsof + ps per
+  // report after a failure, each capped by timeoutMs (2 s), and window reports are a handful per recording.
   const describe = pid => {
     if (!byPid.has(pid)) {
-      byPid.set(pid, (async () => {
+      const pending = (async () => {
         const txt = await run(REPORT_CHECK.lsof, ['-nP', '-a', '-p', String(pid), '-d', 'txt', '-Fn'], timeoutMs)
         const exe = String(txt).split('\n').find(l => l.startsWith('n'))?.slice(1) || ''
         const args = String(await run(REPORT_CHECK.ps, ['-ww', '-o', 'args=', '-p', String(pid)], timeoutMs)).trim()
         return { exe, args }
-      })().catch(() => null))
+      })().catch(() => {
+        if (byPid.get(pid) === pending) byPid.delete(pid)  // R9FIX (M2): a failure is not kept
+        return null
+      })
+      byPid.set(pid, pending)
       if (byPid.size > 32) byPid.delete(byPid.keys().next().value)
     }
     return byPid.get(pid)
@@ -275,10 +309,14 @@ export function createReportPeerIdentifier({ run = execFileText, ownPid = proces
     if (!Number.isInteger(remotePort) || !Number.isInteger(localPort)) return { ok: false, reason: 'reporter-unknown' }
     let peer = bySocket.get(socket)
     if (!peer) {
-      peer = Promise.resolve().then(() => run(REPORT_CHECK.lsof, ['-nP', `-iTCP:${remotePort}`, '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs)).then(text => {
+      const pending = Promise.resolve().then(() => run(REPORT_CHECK.lsof, ['-nP', `-iTCP:${remotePort}`, '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs)).then(text => {
         const pids = parseLsofPeer(text, { remotePort, localPort, ownPid })
         return pids.length === 1 ? { pid: pids[0] } : { reason: pids.length ? 'reporter-ambiguous' : 'reporter-not-found' }
-      }, () => ({ reason: 'reporter-check-failed' }))
+      }, () => {
+        if (bySocket.get(socket) === pending) bySocket.delete(socket)  // R9FIX (M2): a failed lsof is not kept for this connection
+        return { reason: 'reporter-check-failed' }
+      })
+      peer = pending
       bySocket.set(socket, peer)
     }
     const found = await peer
@@ -318,6 +356,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   const withoutDir = (rec, payload) => { if (rec?.dirById !== true) return payload; const { dir: _dir, ...rest } = payload; return rest }
   // H0CWIN F4 (임시 이름): leftovers of a killed bridge are closed once, here, before this service records anything (flag off: nothing is read).
   if (isOn()) { try { failLeftoverSidecars({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
+  // Round 20261215 R9FIX L10 (임시 이름): temp files of a sidecar write the kill cut short go by the same rule, at the same time (flag off: nothing is read).
+  if (isOn()) { try { removeLeftoverSidecarTemps({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
   const checkFlagOn = () => { try { return reportCheck() === true } catch { return true } }  // H0CWIN F3: a throwing flag reader counts as on (fail closed)
   // Round 20261215 F3WINGUARD (임시 이름: platform, toolExists, reportCheckLog, reportCheckUnsupportedReason):
   // the lsof/ps peer check only runs on macOS with both /usr/sbin/lsof and /bin/ps present; elsewhere, skip the check (= flag-off path) and log why once.

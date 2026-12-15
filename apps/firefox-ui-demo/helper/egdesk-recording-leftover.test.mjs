@@ -342,3 +342,49 @@ for (const source of ['egdesk-windows', 'window']) {
     for (const [f, b] of media) assertSame(f, b, path.basename(f))
   })
 }
+
+// Round 20261215 R9FIX L10 (임시 이름: the case names below): writeSidecarAtomic writes <id>.json.<pid>.<8 hex>.tmp and renames it; a bridge
+// killed between the two leaves the temp file. The next start removes it by the rule of the .json sweep above (flag off: nothing is read).
+test('R9FIX L10: a sidecar temp file a killed bridge left between write and rename is removed at the next start by the .json sweep rule; others stay', t => {
+  const { dataDir, dir } = dataDirFor(t, 'egd-r9fix-l10-')
+  const dead = deadPid()
+  const outside = path.join(dataDir, 'outside.txt')
+  fs.writeFileSync(outside, 'outside')
+  fs.writeFileSync(path.join(dir, `${ID}.json`), sidecarText(ID, 'recording', dead))
+  // the crash itself: a writer process puts a half-written temp file under its own pid and dies before the rename
+  const child = spawnSync(process.execPath, ['-e', `const fs = require('node:fs'); const name = ${JSON.stringify(`${ID}.json.`)} + process.pid + '.0a1b2c3d.tmp'; fs.writeFileSync(require('node:path').join(${JSON.stringify(dir)}, name), ${JSON.stringify(sidecarText(ID, 'stopping', 0).slice(0, 40))}); process.stdout.write(name)`], { encoding: 'utf8' })
+  assert.equal(child.status, 0)
+  const crashed = child.stdout
+  assert.match(crashed, /^rec-\d{14}-[0-9a-f]{6}\.json\.\d+\.0a1b2c3d\.tmp$/)
+  const ownReused = `${ID2}.json.${process.pid}.1a2b3c4d.tmp`  // this bridge has written nothing yet: its own pid there is a reused pid
+  fs.writeFileSync(path.join(dir, ownReused), '{"schema":')
+  const kept = {
+    liveWriter: `${ID3}.json.${process.ppid}.2a3b4c5d.tmp`,  // another live process may still rename it
+    symlink: `${ID3}.json.${dead}.3a4b5c6d.tmp`,
+    hardLink: `${ID3}.json.${dead}.4a5b6c7d.tmp`,
+    folder: `${ID3}.json.${dead}.5a6b7c8d.tmp`,
+    otherName: `notes.json.${dead}.6a7b8c9d.tmp`,
+    otherSuffix: `${ID}.json.${dead}.7a8b9c0d.tmp.bak`,
+    shortHex: `${ID}.json.${dead}.abc.tmp`,
+    media: `${ID}.mp4`,
+  }
+  fs.writeFileSync(path.join(dir, kept.liveWriter), '{')
+  fs.symlinkSync(outside, path.join(dir, kept.symlink))
+  fs.linkSync(outside, path.join(dir, kept.hardLink))
+  fs.mkdirSync(path.join(dir, kept.folder))
+  for (const name of [kept.otherName, kept.otherSuffix, kept.shortHex, kept.media]) fs.writeFileSync(path.join(dir, name), 'x')
+  const all = () => fs.readdirSync(dir).sort()
+  const before = all()
+  const sidecarBefore = stamp(path.join(dir, `${ID}.json`))
+
+  // negative control: recording flag off reads and changes nothing (the temp files and the open sidecar stay)
+  nextBridge(dataDir, { recording: false })
+  assert.deepEqual(all(), before)
+  assertSame(path.join(dir, `${ID}.json`), sidecarBefore, 'flag off')
+
+  nextBridge(dataDir)
+  assert.deepEqual(all(), before.filter(n => n !== crashed && n !== ownReused).sort(), 'only the dead writer\'s and the reused-pid temp files are removed')
+  for (const name of Object.values(kept)) assert.ok(fs.lstatSync(path.join(dir, name)), `${name} stays`)
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'outside', 'the symlink / hard link target is untouched')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, `${ID}.json`), 'utf8')).state, 'failed', 'the .json sweep still closes the open sidecar')
+})
