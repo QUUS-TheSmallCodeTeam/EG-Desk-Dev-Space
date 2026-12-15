@@ -165,6 +165,75 @@ export function restoreMarqueeSelectionSnapshot(snapshot) {
   return { entities, active };
 }
 
+// 임시 이름 (Lane MARQUEESHAPE, 결정 '추가 28' 대안, 기본 꺼짐): flag and pref names.
+export const MARQUEE_SHAPE_FOLLOW_FLAG = 'EGDESK_MARQUEE_SHAPE_FOLLOW'; // 임시 이름
+export const MARQUEE_SHAPE_FOLLOW_PREF = 'egdesk.marqueeShapeFollow'; // 임시 이름
+
+function parseShapeFollowToken(value) { // 임시 이름
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0) return false;
+  if (typeof value !== 'string') return null;
+  const norm = value.trim().toLowerCase();
+  if (!norm) return null;
+  if (norm === 'on' || norm === 'true' || norm === '1' || norm === 'yes' || norm === 'enabled') return true;
+  if (norm === 'off' || norm === 'false' || norm === '0' || norm === 'no' || norm === 'disabled') return false;
+  return null;
+}
+
+// 임시 이름 (Lane MARQUEESHAPE): default OFF. Env EGDESK_MARQUEE_SHAPE_FOLLOW overrides pref egdesk.marqueeShapeFollow
+// when explicitly set; anything unreadable or unset stays off.
+export function isMarqueeShapeFollowEnabled({ env = null, prefs = null, readPref = null } = {}) {
+  try {
+    if (env && typeof env.get === 'function') {
+      const envParsed = parseShapeFollowToken(env.get(MARQUEE_SHAPE_FOLLOW_FLAG));
+      if (envParsed !== null) return envParsed;
+    }
+  } catch { /* ignore env read error */ }
+  try {
+    if (typeof readPref === 'function') {
+      const prefParsed = parseShapeFollowToken(readPref(MARQUEE_SHAPE_FOLLOW_PREF));
+      if (prefParsed !== null) return prefParsed;
+    }
+  } catch { /* ignore pref read error */ }
+  try {
+    if (prefs) {
+      const boolType = Number.isInteger(prefs.PREF_BOOL) ? prefs.PREF_BOOL : 128;
+      const strType = Number.isInteger(prefs.PREF_STRING) ? prefs.PREF_STRING : 32;
+      const type = typeof prefs.getPrefType === 'function' ? prefs.getPrefType(MARQUEE_SHAPE_FOLLOW_PREF) : 0;
+      if (type === boolType && typeof prefs.getBoolPref === 'function') {
+        return prefs.getBoolPref(MARQUEE_SHAPE_FOLLOW_PREF, false) === true;
+      }
+      if ((type === strType || type === 0) && typeof prefs.getStringPref === 'function') {
+        const prefParsed = parseShapeFollowToken(prefs.getStringPref(MARQUEE_SHAPE_FOLLOW_PREF, ''));
+        if (prefParsed !== null) return prefParsed;
+      }
+    }
+  } catch { /* ignore pref read error */ }
+  return false;
+}
+
+// 임시 이름 (Lane MARQUEESHAPE, default off): the canvas shapes that ride along when `card` is dragged.
+// Same rule as resolveMoveSeedIds: only when the dragged card is itself part of the selection, and only selected,
+// live, on-canvas shapes (not inside a card or the side dock, not hidden, not being drawn or typed into).
+export function resolveFollowShapes(card, selectedShapes = [], { layer = null } = {}) {
+  if (!card?.id || !card.classList?.contains?.('egd-entity-selected')) return [];
+  if (!Array.isArray(selectedShapes) || !selectedShapes.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const shape of selectedShapes) {
+    if (!shape?.id || shape === card || seen.has(shape)) continue;
+    if (shape.isConnected === false || shape.hidden === true) continue;
+    const cls = shape.classList;
+    if (!cls?.contains?.('egd-canvas-shape') || !cls.contains('egd-entity-selected')) continue;
+    if (cls.contains('egd-canvas-shape-drawing') || shape.dataset?.editing === 'true') continue;
+    if (shape.closest?.('.egd-canvas-card, .egd-side-dock-card')) continue;
+    if (layer && typeof layer.contains === 'function' && !layer.contains(shape)) continue;
+    seen.add(shape);
+    out.push(shape);
+  }
+  return out;
+}
+
 // 임시 이름
 export function resolveMoveSeedIds(card, selectedCardIds = []) {
   if (!card?.id) return [];
