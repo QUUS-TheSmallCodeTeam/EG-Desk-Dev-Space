@@ -466,7 +466,7 @@ test('P5b Claude: flag OFF matches legacy byte-for-byte; flag ON injects 1 tool 
   assert.equal(prePayload.error.code, 'GUIDANCE_REQUIRED')
   assert.equal(hOn.captured.serverRequests.length, 0)
 
-  // Guidance call hits fake bridge :39451 and returns ONLY this thread's 2 allowed actions + sessionToken
+  // Guidance call hits fake bridge (dynamic port) and returns ONLY this thread's 2 allowed actions + sessionToken
   const guideCall = await hOn.captured.controlHandlers.mcp_message(
     {
       subtype: 'mcp_message',
@@ -615,7 +615,7 @@ test('P5b Codex: flag OFF matches legacy byte-for-byte; flag ON injects 1 dynami
   assert.equal(JSON.parse(cOn.responses[0].result.contentItems[0].text).error.code, 'GUIDANCE_REQUIRED')
   assert.equal(cOn.deliveredServerRequests.length, 0)
 
-  // Guidance call returns live context from fake bridge :39451 + rules + ONLY thread's 2 actions + sessionToken
+  // Guidance call returns live context from fake bridge (dynamic port) + rules + ONLY thread's 2 actions + sessionToken
   cOn.adapter.serverRequest({
     id: 'rpc-2',
     method: 'item/tool/call',
