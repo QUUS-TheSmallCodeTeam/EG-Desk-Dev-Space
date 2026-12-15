@@ -277,7 +277,7 @@ export function boardRenameResult(currentTitle, input) {
 // Keys on a Board list row. While a name is being edited the row leaves every
 // key to the field.
 export function boardRowKeyAction(ev, { editing = false } = {}) {
-  if (editing || !ev || ev.ctrlKey || ev.metaKey || ev.altKey) return null;
+  if (editing || !ev || ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return null;
   if (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) return 'actions';
   if (ev.shiftKey) return null;
   if (ev.key === 'F2') return 'rename';

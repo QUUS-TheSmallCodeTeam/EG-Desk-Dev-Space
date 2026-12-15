@@ -331,7 +331,7 @@ export function bindComposite(root, options = {}) {
   };
 
   const onKeyDown = event => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
     const items = readItems();
     const current = itemFrom(items, event.target);
     if (current < 0) return;
@@ -497,6 +497,7 @@ export function bindTooltipTriggers(root, {
   };
   // Escape closes the tooltip first and is not passed to the layer below.
   const onDocumentKey = event => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && ctl.getState().openId != null && ctl.escape()) event.stopPropagation();
   };
   const doc = root.ownerDocument;

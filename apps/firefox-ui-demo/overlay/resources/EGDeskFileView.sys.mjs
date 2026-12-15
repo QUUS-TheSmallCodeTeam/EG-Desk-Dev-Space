@@ -321,6 +321,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const viewKey = operationId('egdesk-file')
   // Roving radio/tab keys (APG): arrows and Home/End move and select.
   const bindRovingKeys = (container, items, select) => container.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return
     const enabled = items().filter(item => !item.disabled && item.getAttribute('aria-disabled') !== 'true')
     const index = enabled.indexOf(event.target)
     if (index < 0) return
@@ -690,6 +691,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   function treeItems() { return [...tree.querySelectorAll('[role="treeitem"]')].filter(item => !item.closest('[hidden]')) }
   tree.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return
     const item = event.target.closest?.('[role="treeitem"]')
     if (!item || !tree.contains(item)) return
     const items = treeItems()

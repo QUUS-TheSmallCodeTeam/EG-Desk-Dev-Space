@@ -2932,6 +2932,7 @@ export function createVisualBriefView({
     };
     const onDocKeyDown = ev => {
       if (moreMenu.hidden) return;
+      if (ev?.isComposing || ev?.keyCode === 229) return;
       if (ev?.key === 'Escape') {
         ev.preventDefault?.();
         ev.stopPropagation?.();
@@ -3454,6 +3455,7 @@ export function createVisualBriefView({
       };
       filterInput.addEventListener('input', () => applyTocFilter(filterInput.value));
       filterInput.addEventListener('keydown', ev => {
+        if (ev?.isComposing || ev?.keyCode === 229) return;
         if (ev?.key === 'Escape' && filterInput.value) {
           ev.preventDefault?.();
           ev.stopPropagation?.();

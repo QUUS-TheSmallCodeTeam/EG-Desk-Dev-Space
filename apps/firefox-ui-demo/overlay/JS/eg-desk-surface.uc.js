@@ -863,7 +863,7 @@
       el('button', { class: 'egd-codex-chip egd-codex-chip-subtle', type: 'button', data: { testid: 'chat-agent-peek-activity', focusKey: 'agent-peek-activity' },
         onclick: () => onOpenActivity?.() }, '활동 기록 보기')));
     panel.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       onClose?.();
@@ -1441,7 +1441,7 @@
   // role and its keys here. Keys aimed at that menu button stay with it.
   function bindChatRoomRowKeys(row, activate) {
     row.addEventListener('keydown', (ev) => {
-      if (ev.target !== row || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (ev.target !== row || ev.isComposing || ev.keyCode === 229 || ev.altKey || ev.ctrlKey || ev.metaKey) return;
       if (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar') return;
       ev.preventDefault();
       activate();
@@ -2723,7 +2723,7 @@
       panel._finishInputSourceChange?.(); panel._finishInputScope?.(); panel.remove();
     };
     panel.addEventListener('mousedown', event => event.stopPropagation());
-    panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } });
+    panel.addEventListener('keydown', event => { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.stopPropagation(); close(); } });
     panel.appendChild(el('header', {}, el('strong', {}, snapshots ? '당시 입력 캡처' : `${thread.title} · 자료 첨부`),
       el('button', { 'aria-label': '첨부 패널 닫기', onclick: close }, '닫기')));
     const body = el('div', { class: 'egd-codex-input-panel-body' });
@@ -3321,7 +3321,7 @@
       && ChatState.clientThreadBinding(getCodexThreadById(state.codex, threadId)) === binding;
     panel._projectScopeCurrent = current;
     panel.addEventListener('mousedown', event => event.stopPropagation());
-    panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } });
+    panel.addEventListener('keydown', event => { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } });
     panel.appendChild(el('header', {}, el('strong', {}, `${thread.title} · 실행 프로젝트`),
       el('button', { type: 'button', 'aria-label': '실행 프로젝트 상세 닫기', onclick: close }, '닫기')));
     const body = el('div', { class: 'egd-codex-input-panel-body egd-chat-project-body', role: 'region', tabindex: '0',
@@ -4432,7 +4432,7 @@
       };
       const onEscape = event => {
         const shown = state.codex.briefingSession, panel = document.getElementById('egd-answer-briefing');
-        if (shown?.focusReturn !== receiver || event.key !== 'Escape' || event.isComposing || event.defaultPrevented
+        if (shown?.focusReturn !== receiver || event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented
             || (!panel?.contains(event.target) && event.target !== receivingElement)) return;
         closeAnswerBriefing(event); event.preventDefault(); event.stopPropagation();
       };
@@ -8546,7 +8546,7 @@
       deskPhysicsEndDrag({ skipSettle: true });
     };
     const onKeyDown = ev => {
-      if (!deskObjectPhysicsOn() || !deskPhysics.drag) return;
+      if (!deskObjectPhysicsOn() || !deskPhysics.drag || ev?.isComposing || ev?.keyCode === 229) return;
       if (ev?.key === 'Escape') {
         deskPhysicsEndDrag({ skipSettle: true });
         try {
@@ -10178,7 +10178,7 @@
       class: 'egd-board-menu', role: 'menu', 'aria-label': text.heading,
       data: { projectionId: projection.id }, style: { left: Math.round(pos.left) + 'px', top: Math.round(pos.top) + 'px', width: '232px' },
     }, ...lines);
-    menu.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeBoardRegionMenu({ restoreFocus: true }); } });
+    menu.addEventListener('keydown', (ev) => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeBoardRegionMenu({ restoreFocus: true }); } });
     const onOutside = (ev) => { if (menu.contains(ev.target) || anchor.contains(ev.target)) return; closeBoardRegionMenu(); };
     window.addEventListener('mousedown', onOutside, true);
     window.addEventListener('wheel', onOutside, true);
@@ -10518,6 +10518,7 @@
     const menu = el('div', { class: 'egd-board-menu', role: 'menu', 'aria-label': text.scopeMenuTitle,
       data: { projectionId, agentId: profileId }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, width: `${menuWidth}px` } }, ...items);
     menu.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeBoardRegionMenu({ restoreFocus: true }); return; }
       const at = items.indexOf(document.activeElement);
       const next = ev.key === 'ArrowDown' ? (at + 1) % items.length : ev.key === 'ArrowUp' ? (at - 1 + items.length) % items.length : -1;
@@ -10763,7 +10764,7 @@
       onclick: (ev) => { ev.stopPropagation(); dismissBoardMembershipSuggestion(view); } },
     suggestion.decline));
     chip.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       dismissBoardMembershipSuggestion(view);
@@ -10963,6 +10964,7 @@
       data: { projectionId }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, ...(menuWidth !== 152 ? { width: `${menuWidth}px` } : {}) },
     }, ...items);
     const onKeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -11029,6 +11031,7 @@
       data: { viewId: view.id }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, width: `${menuWidth}px` },
     }, ...items);
     const onKeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -11268,7 +11271,7 @@
       if (focusKey) panel.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
     };
     panel.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       close();
@@ -11298,7 +11301,7 @@
       confirming: false, busy: false, loading: false, message: '버전 기록을 불러오는 중입니다…', failed: false });
     const panel = el('section', { id: 'egd-board-history', class: 'egd-store-panel', role: 'dialog', 'aria-label': `${boardHistory.title} 버전 기록`, data: { testid: 'board-history', boardId } });
     panel.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       if (boardHistory.busy) return;
@@ -12240,7 +12243,7 @@
       tabindex: '-1',
       onclick: (ev) => { if (ev.target === dialog) keepOpen(); },
       onkeydown: (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
         keepOpen();
         ev.preventDefault();
         ev.stopPropagation();
@@ -12452,7 +12455,7 @@
       'aria-labelledby': 'egd-board-confirm-title', 'aria-describedby': 'egd-board-confirm-copy', tabindex: '-1',
       onclick: (ev) => { if (ev.target === dialog) closeBoardConfirm(); },
       onkeydown: (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
         closeBoardConfirm();
         ev.preventDefault();
         ev.stopPropagation();
@@ -14000,6 +14003,7 @@
         if (ev.target === dialog) closeAgendaCloseGuard();
       },
       onkeydown: (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Escape') {
           closeAgendaCloseGuard();
           ev.preventDefault();
@@ -14088,7 +14092,7 @@
       if (returnFocus?.isConnected) returnFocus.focus();
     };
     const onWindowEsc = (ev) => {
-      if (ev.key !== 'Escape' || ev.isComposing || !dialog.isConnected) return;
+      if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || !dialog.isConnected) return;
       ev.preventDefault();
       ev.stopPropagation();
       close();
@@ -14141,7 +14145,7 @@
       el('button', { type: 'button', onclick: close }, '취소'));
     const dialog = el('div', { id: 'egd-board-scope', class: 'egd-edge egd-frosted', role: 'dialog',
       'aria-labelledby': 'egd-board-scope-title', onkeydown: ev => {
-        if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ev.stopPropagation(); close(); }
+        if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); ev.stopPropagation(); close(); }
       } }, panel);
     document.documentElement.appendChild(dialog);
     try { if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('keydown', onWindowEsc, true); } catch {}
@@ -14209,7 +14213,7 @@
   function startBoardDraw() {
     closeAgendaSwitcher();
     boardDrawEnd();
-    const onKey = ev => { if (ev.key === 'Escape' && !ev.isComposing && boardDrawSession?.stage !== 'naming') { ev.preventDefault(); boardDrawEnd(); } };
+    const onKey = ev => { if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && boardDrawSession?.stage !== 'naming') { ev.preventDefault(); boardDrawEnd(); } };
     window.addEventListener('keydown', onKey, true);
     boardDrawSession = { stage: 'armed', box: null, off: () => window.removeEventListener('keydown', onKey, true) };
     document.documentElement.dataset.egdBoardDraw = 'armed';
@@ -14229,7 +14233,7 @@
     const onKey = boardDrawSession?.off;
     boardDrawSession = { stage: 'drawing', box, off: onKey };
     if (!onKey) {
-      const esc = e => { if (e.key === 'Escape' && !e.isComposing && boardDrawSession?.stage === 'drawing') { e.preventDefault(); boardDrawEnd(); } };
+      const esc = e => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && boardDrawSession?.stage === 'drawing') { e.preventDefault(); boardDrawEnd(); } };
       window.addEventListener('keydown', esc, true);
       boardDrawSession.off = () => window.removeEventListener('keydown', esc, true);
     }
@@ -14554,6 +14558,7 @@
         switchAgenda(entry.id);
       },
       onkeydown: (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.target?.closest?.('.egd-agenda-switch-row-action')) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return handleAgendaRowKey(ev, entry, ev.currentTarget);
         ev.preventDefault();
@@ -14714,6 +14719,7 @@
             renderAgain(true);
           },
           onkeydown: (ev) => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Escape') {
               state.agenda.switcherQuery = '';
               renderAgain(true);
@@ -15293,7 +15299,7 @@
     cue._dismiss = dismiss;
     for (const type of ['mousedown', 'focusin']) chatCard.addEventListener(type, dismiss, { capture: true, signal: chatListeners.signal });
     cue.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       dismiss();
@@ -16221,7 +16227,7 @@
       node.setAttribute('aria-live', 'polite');
       node.tabIndex = 0;
       node.addEventListener('click', () => openAttentionNotice());
-      node.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); openAttentionNotice(); } });
+      node.addEventListener('keydown', ev => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Enter') { ev.preventDefault(); openAttentionNotice(); } });
       document.documentElement.appendChild(node);
     }
     node.textContent = '';
@@ -16826,6 +16832,7 @@
       else if (rowRect.bottom > bottom) stack.scrollTop += Math.ceil(rowRect.bottom - bottom);
     };
     const onKeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -17265,7 +17272,7 @@
       }
     });
     panel.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape' || ev.isComposing || search.composing || ev.target === input) return;
+      if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || search.composing || ev.target === input) return;
       ev.preventDefault(); ev.stopPropagation();
       input.focus({ preventScroll: true });
     });
@@ -17640,7 +17647,7 @@
     }
     gadget.appendChild(detail);
     const onOutside = (event) => { if (opened && !gadget.contains(event.target)) close(); };
-    const onKeydown = (event) => { if (opened && event.key === 'Escape') { event.stopPropagation(); close(true); } };
+    const onKeydown = (event) => { if (opened && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) { event.stopPropagation(); close(true); } };
     document.addEventListener('mousedown', onOutside, true);
     document.addEventListener('keydown', onKeydown, true);
     const refresh = async () => {
@@ -18234,6 +18241,7 @@
       if (typeof progressiveDisclosureMountDockMenu === 'function') progressiveDisclosureMountDockMenu(menu); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
 
       const onKeydown = event => {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
@@ -25420,7 +25428,7 @@
             staticHighlight: ann.staticHighlight ? 'true' : 'false',
           },
           onkeydown: ev => {
-            if (ev?.key !== 'Tab' || ev.altKey || ev.ctrlKey || ev.metaKey || !calloutButtons.length) return;
+            if (ev?.isComposing || ev?.keyCode === 229 || ev?.key !== 'Tab' || ev.altKey || ev.ctrlKey || ev.metaKey || !calloutButtons.length) return;
             const firstBtn = calloutButtons[0];
             const lastBtn = calloutButtons[calloutButtons.length - 1];
             const chip = canvasAnswerBriefingFindActiveChip(canvasAnswerBriefingFlow);
@@ -25865,7 +25873,7 @@
         annotationType: step.annotationType,
       },
       onkeydown: ev => {
-        if (ev?.key !== 'Tab' || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+        if (ev?.isComposing || ev?.keyCode === 229 || ev?.key !== 'Tab' || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey) return;
         if (ev.currentTarget?.getAttribute?.('aria-pressed') !== 'true') return;
         const callout = document.getElementById?.('egd-briefing-ann-callout');
         const firstControl = callout?.querySelector?.('button:not([hidden]):not([disabled])') || callout;
@@ -29497,6 +29505,7 @@
                   if (typeof switchAgenda === 'function') switchAgenda(boardId);
                 },
                 onkeydown: (ev) => {
+                  if (ev.isComposing || ev.keyCode === 229) return;
                   if (ev.key === 'Escape' && boardSwitcherCalmMoreOpen) {
                     boardSwitcherCalmHandleEscape(panel, ev);
                     return;
@@ -32839,6 +32848,7 @@
             style: menuPositionStyle,
             onclick: (ev) => ev.stopPropagation(),
             onkeydown: (ev) => {
+              if (ev.isComposing || ev.keyCode === 229) return;
               if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancelDelete(); }
             },
           },
@@ -33537,6 +33547,7 @@
             .find((node) => node.dataset.focusKey === key)?.focus({ preventScroll: true });
           // Esc closes the list and hands focus back to what opened it; the arrow keys walk its rows.
           const memberMenuKeydown = (returnFocusKey) => (ev) => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             const items = [...ev.currentTarget.querySelectorAll('button:not([disabled])')];
             const at = items.indexOf(document.activeElement);
             const step = ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0;
@@ -45340,7 +45351,7 @@
       openChatForAgentChip();
     }, true);
     window.addEventListener('keydown', (ev) => {
-      if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.isComposing || !agentChipFrom(ev.target)) return;
+      if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.isComposing || ev.keyCode === 229 || !agentChipFrom(ev.target)) return;
       ev.preventDefault();
       openChatForAgentChip();
     });
@@ -46559,7 +46570,7 @@
     memoRelink = { root, stop, mode };
     document.documentElement.setAttribute('data-egd-memo-relinking', 'true');
     window.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault(); ev.stopPropagation();
       stop();
       root._memoMissing?.relink.focus?.();
@@ -47242,7 +47253,7 @@
   const AccountMenuFocus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusNavigation.sys.mjs');
   function handleAccountMenuKeydown(ev) {
     const menu = ev.target?.closest?.('.egd-settings-account-menu');
-    if (!menu || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return false;
+    if (!menu || ev.isComposing || ev.keyCode === 229 || ev.altKey || ev.ctrlKey || ev.metaKey) return false;
     const intent = AccountMenuFocus.compositeKeyIntent(ev.key, { orientation: 'vertical', homeEnd: menu.open === true });
     if (!intent) return false;
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
@@ -51303,6 +51314,7 @@
     el('div', { class: 'egd-browser-account-note', role: 'presentation' }, model.note), ...items, remember);
     panel._outsideHandler = ev => { if (!panel.contains(ev.target)) close(); };
     panel.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       const enabled = Array.from(panel.querySelectorAll('button'));
       const at = enabled.indexOf(document.activeElement);
       if (ev.key === 'Escape') {
@@ -51918,6 +51930,7 @@
       }
     };
     panel.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); requestClose(); }
     });
     browserCookieImportSession = { card, panel, close };
@@ -53875,6 +53888,7 @@
       panel._anchor = anchor;
       panel._keydownHandler = (ev) => {
         if (browserMenuPanel !== panel) return;
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Escape') {
           ev.preventDefault();
           ev.stopPropagation();
@@ -54277,7 +54291,7 @@
       panel._count = count;
       panel._closeAgentTimeline = (opts) => closeAgentTimeline(opts);
       panel.addEventListener('keydown', (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
         ev.preventDefault();
         ev.stopPropagation();
         closeAgentTimeline({ restoreFocus: true });
@@ -55997,7 +56011,7 @@
         visualStyle: [card.style.display, card.style.visibility, card.style.opacity].join('|'),
       };
       const leaveBriefingReading = event => {
-        if (!entry.briefingIdentity || !entry.briefingReading || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+        if (!entry.briefingIdentity || !entry.briefingReading || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
         if (event.target.closest?.('input, textarea, select, [contenteditable="true"], [role="menu"], dialog, [popover]')) return;
         event.preventDefault(); event.stopPropagation();
         entry.briefingReading = false; delete entry.proxy.dataset.briefingExposure; restoreBriefingReadingFocus(entry);
@@ -58792,6 +58806,7 @@
       }, ...items);
       const enabled = () => items.filter(node => !node.disabled);
       menu.addEventListener('keydown', ev => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePlacementMenu({ restoreFocus: true }); return; }
         const list = enabled();
         if (!list.length) return;
@@ -58984,7 +58999,7 @@
         panel = el('section', { class: 'egd-store-panel egd-board-canvas-export', role: 'dialog',
           'aria-label': '저장된 보드 내보내기', data: { testid: 'board-canvas-export', boardId } });
         panel.addEventListener('mousedown', event => event.stopPropagation());
-        panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } });
+        panel.addEventListener('keydown', event => { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } });
         document.documentElement.appendChild(panel);
       }
       const busy = ['fetching', 'saving'].includes(view.status);
@@ -59358,6 +59373,7 @@
 
   function bindDeskMenuKeydown(menu, items) {
     menu.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeDeskMenu({ restoreFocus: true }); return; }
       const current = items.indexOf(document.activeElement);
       const next = ev.key === 'ArrowDown' ? (current + 1) % items.length : ev.key === 'ArrowUp' ? (current - 1 + items.length) % items.length
@@ -59546,7 +59562,7 @@
     if (!panel) {
       panel = el('section', { id: 'egd-portable-dialog', class: 'egd-store-panel', role: 'dialog', data: { testid: 'portable-dialog' } });
       panel.addEventListener('keydown', (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
         ev.preventDefault();
         ev.stopPropagation();
         closePortableDialog();
@@ -59772,7 +59788,7 @@
   // DRAWER-REUSE-END
     const panel = el('section', { id: 'egd-desk-history', class: 'egd-store-panel', role: 'dialog', 'aria-label': '복구 기록', data: { testid: 'desk-history' } });
     panel.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       if (deskHistory.busy) return;
@@ -60375,7 +60391,7 @@
       id: 'egd-first-entry-notice', class: 'egd-edge', role: 'status',
       data: { testid: 'first-entry-connection', state: view.state },
       onkeydown: (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
         ev.preventDefault(); ev.stopPropagation();
         closeFirstEntryNotice();
       },
@@ -60567,6 +60583,7 @@
 
   function handleArrowRowKeydown(ev) {
     if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    if (ev.isComposing || ev.keyCode === 229) return; // 조합 중 키는 무시(IMECHECK)
     const intent = ArrowRowNavigation.compositeKeyIntent(ev.key);
     const target = ev.target;
     if (!intent || !target?.matches?.(ARROW_ROW_ITEMS)) return;
@@ -60639,7 +60656,7 @@
 
   function installArrowRowKeys() {
     try { window.__egdeskArrowRowKeysCleanup?.(); } catch {}
-    const hideOnKey = ev => { if (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === ' ') hideKeyboardTooltip(); };
+    const hideOnKey = ev => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === ' ') hideKeyboardTooltip(); };
     window.addEventListener('keydown', handleArrowRowKeydown);
     window.addEventListener('keydown', hideOnKey, true);
     window.addEventListener('focusin', handleRovingFocusIn, true);
@@ -63764,6 +63781,7 @@
     });
 
     const onAgentFollowKeyDown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if ((ev.key === 'Escape' || ev.code === 'Escape') && agentCameraFollowInstance?.isFollowing?.()) {
         if (agentCameraFollowInstance.onUserInput('escape')) {
           ev.preventDefault();

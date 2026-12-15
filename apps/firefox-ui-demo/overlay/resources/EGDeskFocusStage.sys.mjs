@@ -434,7 +434,7 @@ export function createFocusCardSwitcher({
     'aria-expanded': 'false',
     data: { testid: 'focus-card-switcher' },
     onkeydown: (ev) => {
-      if (open || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
+      if (open || ev.isComposing || ev.keyCode === 229 || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
       ev.preventDefault();
       ev.stopPropagation();
       openMenu();
@@ -639,7 +639,7 @@ export function createFocusSplitControls({
     'aria-expanded': 'false',
     data: { testid: 'focus-split-toggle' },
     onkeydown: (ev) => {
-      if (splitActive || menuOpen || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
+      if (splitActive || menuOpen || ev.isComposing || ev.keyCode === 229 || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
       ev.preventDefault();
       ev.stopPropagation();
       openMenu();
@@ -763,7 +763,7 @@ export function createFocusSplitControls({
       try { onRatioChange(ratio); } catch {}
     },
     onkeydown: (ev) => {
-      if (!splitActive || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+      if (!splitActive || ev.isComposing || ev.keyCode === 229 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
       ev.preventDefault();
       ev.stopPropagation();
       const step = ev.shiftKey ? 0.1 : 0.04;

@@ -1091,6 +1091,7 @@ export function createSideDock({
         },
         onclick: () => selectTab(entry.id),
         onkeydown: (ev) => {
+          if (ev.isComposing || ev.keyCode === 229) return;
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
             ev.stopPropagation();
@@ -1319,6 +1320,7 @@ export function createSideDock({
       },
       onkeydown: (ev) => {
         if (layoutMode !== 'stack' || entries.length <= getStackVisibleIds().length) return;
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         ev.stopPropagation();
