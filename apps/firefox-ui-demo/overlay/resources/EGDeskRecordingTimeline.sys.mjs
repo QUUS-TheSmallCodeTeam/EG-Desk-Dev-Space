@@ -40,6 +40,7 @@ import {
   sanitizeUrl,
 } from './EGDeskRecordingTimelineCore.sys.mjs';
 import { registerTimelineParentController } from './EGDeskRecordingTimelineParent.sys.mjs';
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 
 const FLUSH_INTERVAL_MS = 250;
 const FLUSH_BATCH_SIZE = 40;
@@ -218,8 +219,8 @@ export function createRecordingTimelineController(deps = {}) {
     : (typeof win?.fetch === 'function' ? win.fetch.bind(win) : globalThis.fetch);
   const resolveBridgeUrl = deps.bridgeUrl || (u => u);
   const now = deps.now || (() => Date.now());
-  const setTimer = deps.setTimeout || (win?.setTimeout ? win.setTimeout.bind(win) : setTimeout);
-  const clearTimer = deps.clearTimeout || (win?.clearTimeout ? win.clearTimeout.bind(win) : clearTimeout);
+  const setTimer = deps.setTimeout || (typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setSystemTimeout);
+  const clearTimer = deps.clearTimeout || (typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearSystemTimeout);
   const checkEnabled = deps.isEnabled || (() => isChromeRecordingTimelineEnabled({
     prefs: deps.prefs,
     env: deps.env,
@@ -245,6 +246,8 @@ export function createRecordingTimelineController(deps = {}) {
   let sessionUnloadListener = null;
   let lastActiveCardId = null;
   let bridgeOffId = null;
+  let destroyed = false;
+  let lifecycleGen = 0;
 
   const isActive = () => Boolean(session && !session.closed);
 
@@ -476,7 +479,8 @@ export function createRecordingTimelineController(deps = {}) {
           }
         },
         onNetworkEvent: (_networkEvent, channel) => {
-          const loadInfo = channel?.loadInfo;
+          let loadInfo = null;
+          try { loadInfo = channel?.loadInfo || null; } catch {}
           const cardId =
             s.bcToCard.get(loadInfo?.browsingContextID) ||
             s.bcToCard.get(loadInfo?.topBrowsingContextID) ||
@@ -519,7 +523,7 @@ export function createRecordingTimelineController(deps = {}) {
                 ...(meta.statusText ? { statusText: meta.statusText } : {}),
                 ...(meta.contentType ? { contentType: meta.contentType } : {}),
                 ...(meta.fromCache ? { fromCache: true } : {}),
-                ...(Number.isFinite(timingMs) ? { timingMs: Math.round(timingMs) } : {}),
+                ...(Number.isFinite(timingMs) && timingMs >= 0 ? { timingMs: Math.round(timingMs) } : {}),
                 ...(attrInfo?.attribution ? { attribution: attrInfo.attribution } : {}),
               },
             });
@@ -730,6 +734,7 @@ export function createRecordingTimelineController(deps = {}) {
   }
 
   const parentControllerCallbacks = {
+    window: win || null,
     onChildActorReady(actor, info) {
       if (!isActive() || !session || !info?.cardId) return;
       if (Number.isFinite(info.bcId)) session.bcToCard.set(info.bcId, info.cardId);
@@ -769,6 +774,7 @@ export function createRecordingTimelineController(deps = {}) {
   };
 
   async function startSession(detail, triggerOrigin = 'dom') {
+    if (destroyed) return { ok: false, reason: 'destroyed' };
     // Flag off: return before anything is attached (no actor, no observer, no listeners).
     if (!checkEnabled()) return { ok: false, reason: 'disabled' };
     if (!isSafeRecordingId(detail.id) || !isSafeAbsoluteDir(detail.dir)) {
@@ -781,8 +787,25 @@ export function createRecordingTimelineController(deps = {}) {
       // The bridge already answered 404 for this recording: do not observe it again.
       return { ok: false, reason: 'bridge-off' };
     }
+    const myGen = ++lifecycleGen;
     if (session && !session.closed) {
-      await stopSession(session.id, 'replaced');
+      await stopSession(session.id, 'replaced', { fromStart: true });
+    }
+    if (destroyed) return { ok: false, reason: 'destroyed' };
+    if (myGen !== lifecycleGen) {
+      if (session && !session.closed && session.id === detail.id) {
+        return { ok: true, id: session.id, deduplicated: true };
+      }
+      return { ok: false, reason: 'superseded' };
+    }
+
+    // Defensive cleanup before re-attaching in case any prior resource remained.
+    detachDeskListeners();
+    stopParentNetworkObserver();
+    detachSessionUnload();
+    if (unregisterParent) {
+      unregisterParent();
+      unregisterParent = null;
     }
 
     const actorHeld = acquireActor() === true;
@@ -850,7 +873,8 @@ export function createRecordingTimelineController(deps = {}) {
     sessionUnloadListener = null;
   }
 
-  async function stopSession(id = null, reason = 'stopped') {
+  async function stopSession(id = null, reason = 'stopped', { fromStart = false } = {}) {
+    if (!fromStart) lifecycleGen += 1;
     const s = session;
     if (!s || s.closed) return { ok: false, reason: 'not-recording' };
     if (id && s.id !== id) return { ok: false, reason: 'id-mismatch' };
@@ -885,6 +909,8 @@ export function createRecordingTimelineController(deps = {}) {
       s.flushTimer = null;
     }
     dropPending(s);
+    s.channelAttribution?.clear?.();
+    s.knownCardIds?.clear?.();
     if (session === s) session = null;
     return { ok: true, id: s.id, writerMode: s.writerMode, dropped: s.droppedCount };
   }
@@ -900,7 +926,7 @@ export function createRecordingTimelineController(deps = {}) {
   }
 
   function attachWindowListeners() {
-    if (!win || domRecordingListener) return;
+    if (destroyed || !win || domRecordingListener) return;
     // Flag off: attach nothing at all.
     if (!checkEnabled()) return;
     domRecordingListener = event => {
@@ -914,6 +940,8 @@ export function createRecordingTimelineController(deps = {}) {
   }
 
   function destroy() {
+    destroyed = true;
+    lifecycleGen += 1;
     if (win && domRecordingListener) {
       try { win.removeEventListener(RECORDING_STATE_DOM_EVENT, domRecordingListener); } catch {}
     }

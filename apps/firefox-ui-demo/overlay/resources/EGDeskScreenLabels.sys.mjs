@@ -85,6 +85,7 @@ export function createResourceGadgetHud({
   let gadget = null;
   let rafId = 0;
   let observer = null;
+  let observedLayer = null;
   let lastSize = null;
   const styleCache = {}; // 임시 이름: Lane PERF dirty-check cache to avoid redundant forced reflows
 
@@ -119,7 +120,10 @@ export function createResourceGadgetHud({
     const slotH = `${world.height}px`;
     if (styleCache.slotW !== slotW) { styleCache.slotW = slotW; slot.style.width = slotW; }
     if (styleCache.slotH !== slotH) { styleCache.slotH = slotH; slot.style.height = slotH; }
-    const slotHidden = win?.getComputedStyle ? win.getComputedStyle(slot).display === 'none' : false;
+    let slotHidden = false;
+    if (win?.getComputedStyle) {
+      try { slotHidden = win.getComputedStyle(slot)?.display === 'none'; } catch { slotHidden = false; }
+    }
     const pos = hudPositionForSlot(slot.getBoundingClientRect());
     if (slotHidden || !pos) { if (!host.hidden) host.hidden = true; return; }
     const leftPx = `${pos.left}px`;
@@ -138,9 +142,12 @@ export function createResourceGadgetHud({
   const stopObserving = () => {
     try { observer?.disconnect(); } catch {}
     observer = null;
-    if (rafId && typeof win?.cancelAnimationFrame === 'function') win.cancelAnimationFrame(rafId);
+    observedLayer = null;
+    if (rafId && typeof win?.cancelAnimationFrame === 'function') {
+      try { win.cancelAnimationFrame(rafId); } catch {}
+    }
     rafId = 0;
-    win?.removeEventListener?.('resize', schedule);
+    try { win?.removeEventListener?.('resize', schedule); } catch {}
   };
 
   const release = () => {
@@ -179,12 +186,27 @@ export function createResourceGadgetHud({
       else slot.setAttribute(name, value);
     }
     const layer = getLayer();
+    if (observer && layer !== observedLayer) {
+      try { observer.disconnect(); } catch {}
+      observer = null;
+      observedLayer = null;
+      if (!layer) {
+        try { win?.removeEventListener?.('resize', schedule); } catch {}
+      }
+    }
     if (!observer && layer && typeof MutationObserverCtor === 'function') {
+      let nextObserver = null;
       try {
-        observer = new MutationObserverCtor(() => schedule());
-        observer.observe(layer, { attributes: true, attributeFilter: ['style'] });
+        nextObserver = new MutationObserverCtor(() => schedule());
+        nextObserver.observe(layer, { attributes: true, attributeFilter: ['style'] });
         win?.addEventListener?.('resize', schedule);
-      } catch { observer = null; }
+        observer = nextObserver;
+        observedLayer = layer;
+      } catch {
+        try { nextObserver?.disconnect?.(); } catch {}
+        observer = null;
+        observedLayer = null;
+      }
     }
     place();
     return true;

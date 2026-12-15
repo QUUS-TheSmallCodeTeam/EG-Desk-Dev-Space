@@ -267,11 +267,17 @@ export async function collectWindowMaskBoxes({
     return cardCoverBoxes(frame, answer);
   }));
   const boxes = [];
-  for (const answer of answers) boxes.push(...answer.boxes);
+  for (const answer of answers) {
+    if (answer.reason === 'no-rect') throw new Error('frame-rect-unavailable');
+    boxes.push(...answer.boxes);
+  }
   const chromeList = typeof chromeCovers === 'function' ? chromeCovers() : [];
   if (!Array.isArray(chromeList)) throw new Error('chrome-covers-unavailable');
   for (const rect of chromeList) {
-    if (rect && finite(rect.left) && finite(rect.top) && positive(rect.width) && positive(rect.height)) {
+    if (!rect || typeof rect !== 'object' || !finite(rect.left) || !finite(rect.top) || !nonNeg(rect.width) || !nonNeg(rect.height)) {
+      throw new Error('invalid-chrome-cover');
+    }
+    if (rect.width > 0 && rect.height > 0) {
       boxes.push(wholeBoxCss(rect, 'chrome-field'));
     }
   }
@@ -314,8 +320,8 @@ export function readWindowMetrics(win) {
  */
 export function createRecordingMaskProducer(deps = {}) {
   const win = deps.window;
-  const setTimer = deps.setTimeout || (win ? win.setTimeout.bind(win) : setSystemTimeout);
-  const clearTimer = deps.clearTimeout || (win ? win.clearTimeout.bind(win) : clearSystemTimeout);
+  const setTimer = deps.setTimeout || (typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setSystemTimeout);
+  const clearTimer = deps.clearTimeout || (typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearSystemTimeout);
   const getMetrics = deps.windowMetrics || (() => readWindowMetrics(win));
   const maskQueryMs = positive(deps.maskQueryMs) ? deps.maskQueryMs : RECORDING_MASK_DEFAULTS.maskQueryMs;
 
@@ -361,39 +367,52 @@ export function createRecordingMaskProducer(deps = {}) {
   async function tick(s) {
     if (s !== session || !s.running) return;
     if (s.busy) return;
+    if (s.timer != null) {
+      clearTimer(s.timer);
+      s.timer = null;
+    }
     s.busy = true;
     try {
       const res = await computeNow(s.display);
       if (s !== session || !s.running) return;
       // Union with previous tick's boxes on non-fallback transitions so a moving
-      // sensitive field never shows uncovered for a frame.
+      // sensitive field never shows uncovered for a frame. If the union exceeds maxBoxes,
+      // fail closed to a whole-window cover rather than truncating boxes.
       let boxesToSend = res.boxes;
+      let effectiveFallback = res.fallback === true;
+      let effectiveReason = res.reason || 'mask-failed';
       let unionApplied = false;
-      if (!res.fallback && s.prevBoxes.length > 0) {
+      if (!effectiveFallback && s.prevBoxes.length > 0) {
         const curKey = displayBoxesKey(res.boxes, false);
         const prevKey = displayBoxesKey(s.prevBoxes, false);
         if (curKey !== prevKey) {
-          boxesToSend = res.boxes.concat(s.prevBoxes).slice(0, RECORDING_MASK_DEFAULTS.maxBoxes);
+          if (res.boxes.length + s.prevBoxes.length > RECORDING_MASK_DEFAULTS.maxBoxes) {
+            boxesToSend = [res.windowBox || fullDisplayFallbackBox(s.display, null)];
+            effectiveFallback = true;
+            effectiveReason = 'box-limit-exceeded';
+          } else {
+            boxesToSend = res.boxes.concat(s.prevBoxes);
+          }
           unionApplied = true;
         }
       }
-      const nextKey = displayBoxesKey(boxesToSend, res.fallback);
-      const shouldSend = !s.sentOnce || nextKey !== s.lastSentKey || res.fallback !== s.lastFallback;
+      const nextKey = displayBoxesKey(boxesToSend, effectiveFallback);
+      const shouldSend = !s.sentOnce || nextKey !== s.lastSentKey || effectiveFallback !== s.lastFallback;
       s.prevBoxes = res.fallback ? [] : res.boxes;
       if (shouldSend) {
         const payload = {
           id: s.id,
           state: 'mask',
           boxes: boxesToSend,
-          ...(res.fallback ? { fallback: true, reason: res.reason || 'mask-failed' } : {}),
+          ...(effectiveFallback ? { fallback: true, reason: effectiveReason } : {}),
         };
         try {
           await deps.report?.(payload);
           s.sentOnce = true;
           s.lastSentKey = nextKey;
-          s.lastFallback = res.fallback;
+          s.lastFallback = effectiveFallback;
           s.reportsSent += 1;
-          if (res.fallback) s.fallbackCount += 1;
+          if (effectiveFallback) s.fallbackCount += 1;
         } catch {}
       }
       if (unionApplied) {
@@ -405,7 +424,8 @@ export function createRecordingMaskProducer(deps = {}) {
     } finally {
       s.busy = false;
       if (s === session && s.running) {
-        s.timer = setTimer(() => tick(s), s.pollMs);
+        if (s.timer != null) clearTimer(s.timer);
+        s.timer = setTimer(() => { s.timer = null; return tick(s); }, s.pollMs);
       }
     }
   }
@@ -440,7 +460,7 @@ export function createRecordingMaskProducer(deps = {}) {
       try { win.addEventListener('resize', s.onResize); } catch {}
     }
     // Kick off immediately so the first verified mask reaches stdin right away.
-    s.timer = setTimer(() => tick(s), 0);
+    s.timer = setTimer(() => { s.timer = null; return tick(s); }, 0);
     return true;
   }
 
@@ -448,7 +468,10 @@ export function createRecordingMaskProducer(deps = {}) {
     if (!session) return false;
     const s = session;
     s.running = false;
-    if (s.timer != null) clearTimer(s.timer);
+    if (s.timer != null) {
+      clearTimer(s.timer);
+      s.timer = null;
+    }
     if (s.onResize && win && typeof win.removeEventListener === 'function') {
       try { win.removeEventListener('resize', s.onResize); } catch {}
     }

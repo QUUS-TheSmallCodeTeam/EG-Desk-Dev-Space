@@ -187,6 +187,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   }
 
   receiveMessage(message) {
+    if (!message || typeof message !== 'object') return null;
     if (message.name === 'EGDeskRecordingTimeline:Start') {
       this.#start(message.data || {});
       return { ok: true, active: this.#active };
@@ -206,10 +207,14 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     this.#stop();
   }
 
+  #safeContentWindow() {
+    try { return this.contentWindow || null; } catch { return null; }
+  }
+
   #start(config) {
     if (this.#active && this.#sessionId === config.id) return;
     this.#stop();
-    const win = this.contentWindow;
+    const win = this.#safeContentWindow();
     if (!win) return;
 
     this.#active = true;
@@ -462,7 +467,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
 
   #detachInputListeners() {
     // Lane P6S-b: detach from the exact window the listeners were attached to.
-    const win = this.#inputListenerWin || this.contentWindow;
+    const win = this.#inputListenerWin || this.#safeContentWindow();
     this.#inputListenerWin = null;
     if (win) {
       for (const type of INPUT_EVENTS) {
@@ -485,8 +490,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
 
     this.#consoleListenersReady = false;
 
+    let apiListener = null;
     try {
-      const apiListener = new lazy.ConsoleAPIListener(innerWindowId);
+      apiListener = new lazy.ConsoleAPIListener(innerWindowId);
       apiListener.on('message', (_eventName, data = {}) => {
         if (!this.#active) return;
         const wallMs = resolveConsoleMessageWallMs({
@@ -499,7 +505,8 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         const frames = Array.isArray(data.stacktrace) && data.stacktrace.length
           ? normalizeStackFrames(data.stacktrace, TIMELINE_LIMITS.stackMaxFrames)
           : captureCurrentStackFrames();
-        const hasGesture = Boolean(this.contentWindow?.document?.hasValidTransientUserGestureActivation);
+        let hasGesture = false;
+        try { hasGesture = Boolean(this.#safeContentWindow()?.document?.hasValidTransientUserGestureActivation); } catch {}
         const { stepId, attribution } = attributeBrowserEvent({
           activeSyncStep: this.#currentSyncStep(),
           lastStep: this.#lastStep,
@@ -527,10 +534,13 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       });
       apiListener.startListening();
       this.#consoleApiListener = apiListener;
-    } catch {}
+    } catch {
+      try { apiListener?.destroy?.(); } catch {}
+    }
 
+    let errListener = null;
     try {
-      const errListener = new lazy.ConsoleListener(innerWindowId);
+      errListener = new lazy.ConsoleListener(innerWindowId);
       const onError = (level, data = {}) => {
         if (!this.#active) return;
         if (level !== 'error' && level !== 'warn') return;
@@ -542,7 +552,8 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         });
         if (wallMs === null) return;
         const frames = normalizeStackFrames(data.stacktrace || [], TIMELINE_LIMITS.stackMaxFrames);
-        const hasGesture = Boolean(this.contentWindow?.document?.hasValidTransientUserGestureActivation);
+        let hasGesture = false;
+        try { hasGesture = Boolean(this.#safeContentWindow()?.document?.hasValidTransientUserGestureActivation); } catch {}
         const { stepId, attribution } = attributeBrowserEvent({
           activeSyncStep: this.#currentSyncStep(),
           lastStep: this.#lastStep,
@@ -578,7 +589,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       errListener.on('warn', onError);
       errListener.startListening();
       this.#consoleErrorListener = errListener;
-    } catch {}
+    } catch {
+      try { errListener?.destroy?.(); } catch {}
+    }
 
     // Cached messages from before recording started are dropped above (timeStamp < startedAtMs);
     // cached messages from AFTER recording started (during DOMWindowCreated -> ChildReady -> Start IPC)
@@ -646,6 +659,10 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     if (this.#altStacks.size <= MAX_ALT_STACKS) return;
     for (const [k, v] of this.#altStacks) {
       if (nowMs - v.atMs > ALT_STACK_TTL_MS) this.#altStacks.delete(k);
+    }
+    while (this.#altStacks.size > MAX_ALT_STACKS) {
+      const oldest = this.#altStacks.keys().next().value;
+      this.#altStacks.delete(oldest);
     }
   }
 

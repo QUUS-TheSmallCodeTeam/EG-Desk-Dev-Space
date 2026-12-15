@@ -56,7 +56,7 @@ const wholeBox = (rect, kind) => ({ x: Math.floor(rect.left), y: Math.floor(rect
  */
 export function cardCoverBoxes(frame, report, { marginPx = SCREEN_RECORDING.maskMarginPx, slackPx = SCREEN_RECORDING.viewportSlackPx } = {}) {
   const rect = frame?.rect
-  if (!rect || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return { boxes: [], whole: false, reason: 'no-rect' }
+  if (!rect || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) || rect.width < 0 || rect.height < 0) return { boxes: [], whole: false, reason: 'no-rect' }
   if (frame.cover) return { boxes: [wholeBox(rect, `card-${frame.cover}`)], whole: true, reason: frame.cover }
   const normalized = normalizeMaskReport(report)
   if (!normalized.ok) return { boxes: [wholeBox(rect, 'card-unreadable')], whole: true, reason: normalized.reason }
@@ -67,7 +67,14 @@ export function cardCoverBoxes(frame, report, { marginPx = SCREEN_RECORDING.mask
   const boxes = []
   for (const region of normalized.report.regions) {
     const box = maskRegionInViewport(region.rect, viewport, marginPx)
-    if (box) boxes.push({ x: Math.floor(rect.left) + box.x, y: Math.floor(rect.top) + box.y, width: box.width, height: box.height, kind: region.kind })
+    if (box) {
+      // Expand outward (floor/ceil) so fractional card offsets never shrink the mask on right/bottom edges.
+      const x0 = Math.floor(rect.left + box.x)
+      const y0 = Math.floor(rect.top + box.y)
+      const x1 = Math.ceil(rect.left + box.x + box.width)
+      const y1 = Math.ceil(rect.top + box.y + box.height)
+      boxes.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, kind: region.kind })
+    }
   }
   return { boxes, whole: false, reason: null }
 }
@@ -77,8 +84,15 @@ export const maskKey = boxes => boxes.map(b => `${b.x},${b.y},${b.width},${b.hei
 
 /** Boxes in canvas pixels, grown by one pixel so a rescaled edge never uncovers a pixel. */
 export function scaleBoxes(boxes, sx, sy, canvas) {
+  if (!Array.isArray(boxes) || !(Number.isFinite(sx) && sx > 0) || !(Number.isFinite(sy) && sy > 0) ||
+      !(Number.isFinite(canvas?.width) && canvas.width > 0) || !(Number.isFinite(canvas?.height) && canvas.height > 0)) {
+    throw new Error('invalid-scale-inputs')
+  }
   const out = []
   for (const b of boxes) {
+    if (!b || ![b.x, b.y, b.width, b.height].every(Number.isFinite) || b.width < 0 || b.height < 0) {
+      throw new Error('invalid-mask-box')
+    }
     const x0 = Math.max(0, Math.floor(b.x * sx) - 1), y0 = Math.max(0, Math.floor(b.y * sy) - 1)
     const x1 = Math.min(canvas.width, Math.ceil((b.x + b.width) * sx) + 1), y1 = Math.min(canvas.height, Math.ceil((b.y + b.height) * sy) + 1)
     if (x1 > x0 && y1 > y0) out.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
@@ -145,8 +159,16 @@ export function createScreenRecorder(deps) {
       return cardCoverBoxes(frame, answer)
     }))
     const boxes = []
-    for (const answer of answers) boxes.push(...answer.boxes)
-    for (const rect of deps.chromeCovers?.() || []) if (rect && rect.width > 0 && rect.height > 0) boxes.push(wholeBox(rect, 'chrome-field'))
+    for (const answer of answers) {
+      if (answer.reason === 'no-rect') throw new Error('frame-rect-unavailable')
+      boxes.push(...answer.boxes)
+    }
+    for (const rect of deps.chromeCovers?.() || []) {
+      if (!rect || typeof rect !== 'object' || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) || rect.width < 0 || rect.height < 0) {
+        throw new Error('invalid-chrome-cover')
+      }
+      if (rect.width > 0 && rect.height > 0) boxes.push(wholeBox(rect, 'chrome-field'))
+    }
     const wholeCards = answers.filter(a => a.whole).length
     return { boxes, wholeCards }
   }
@@ -170,12 +192,14 @@ export function createScreenRecorder(deps) {
       }
       const painted = masks.boxes.concat(r.prevBoxes)
       r.prevBoxes = masks.boxes
+      let scaled
+      try { scaled = scaleBoxes(painted, r.canvas.width / wCss, r.canvas.height / hCss, r.canvas) } catch { throw Object.assign(new Error('mask-failed'), { drop: 'mask-failed' }) }
       try { bitmap = await deps.capture({ x: 0, y: 0, width: wCss, height: hCss }, r.options.scale) } catch { throw Object.assign(new Error('capture-failed'), { drop: 'capture-failed' }) }
       if (r !== run || r.state !== 'recording') return
       const ctx = r.ctx
       ctx.drawImage(bitmap, 0, 0, r.canvas.width, r.canvas.height)
       ctx.fillStyle = '#000000'
-      for (const box of scaleBoxes(painted, r.canvas.width / wCss, r.canvas.height / hCss, r.canvas)) ctx.fillRect(box.x, box.y, box.width, box.height)
+      for (const box of scaled) ctx.fillRect(box.x, box.y, box.width, box.height)
       r.framesDrawn++; r.segDrawn++
       r.segRevMax = Math.max(r.segRevMax, r.maskRevision)
     } catch (error) {
@@ -217,14 +241,27 @@ export function createScreenRecorder(deps) {
       startedAt: new Date(now()).toISOString(), startedMs: now(), segments: [], totalBytes: 0, framesDrawn: 0, framesDropped: 0, dropReasons: {},
       maskRevision: 0, maskRevisions: [], lastMaskKey: null, prevBoxes: [], busy: false, timer: null, maxTimer: null,
       segStartMs: 0, segRevMin: 0, segRevMax: 0, segDrawn: 0, segDropped: 0, chain: Promise.resolve(), windowCss: { width: win.innerWidth, height: win.innerHeight } }
+    const stopAllTracks = stream => {
+      let tracks = []
+      try { tracks = stream?.getTracks?.() || [] } catch {}
+      for (const t of tracks) { try { t?.stop?.() } catch {} }
+    }
+    if (!(Number.isFinite(win?.innerWidth) && win.innerWidth > 0 && Number.isFinite(win?.innerHeight) && win.innerHeight > 0)) {
+      return { ok: false, reason: 'no-window-size' }
+    }
     const width = Math.max(2, Math.round(win.innerWidth * options.scale)), height = Math.max(2, Math.round(win.innerHeight * options.scale))
     r.canvas = doc.createElementNS('http://www.w3.org/1999/xhtml', 'canvas')
     r.canvas.width = width; r.canvas.height = height
     r.ctx = r.canvas.getContext('2d', { alpha: false })
     if (!r.ctx) return { ok: false, reason: 'canvas-unavailable' }
+    // Reserve run synchronously before any await so concurrent start() calls cannot race and leak streams/recorders.
+    run = r
     try {
       await IOUtils.makeDirectory(dir, { createAncestors: true, ignoreExisting: true })
-      if (await IOUtils.exists(sidecarPath) || await IOUtils.exists(filePath)) return { ok: false, reason: 'exists' }
+      if (await IOUtils.exists(sidecarPath) || await IOUtils.exists(filePath)) {
+        if (run === r) run = null
+        return { ok: false, reason: 'exists' }
+      }
       // Node, owner and runtime are stored before the first frame exists (contract).
       await persist(r)
       // Measured in Firefox: captureStream(0)+requestFrame reaches the encoder about once a second; captureStream(rate) follows the canvas.
@@ -235,15 +272,17 @@ export function createScreenRecorder(deps) {
       r.recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: SCREEN_RECORDING.bitsPerSecond })
       r.recorder.ondataavailable = event => { if (event.data?.size) r.chain = r.chain.then(() => writeSegment(r, event.data)).catch(error => { r.error = `write-failed: ${error?.message || error}`.slice(0, 200) }) }
       r.stopped = new Promise(resolve => { r.recorder.onstop = resolve; r.recorder.onerror = () => { r.error = 'recorder-error'; resolve() } })
+      r.state = 'recording'
+      r.startedMs = now()
+      r.recorder.start(options.timesliceMs)
     } catch (error) {
       r.state = 'failed'; r.error = `start-failed: ${error?.message || error}`.slice(0, 200)
-      try { r.stream?.getTracks().forEach(t => t.stop()) } catch {}
+      stopAllTracks(r.stream)
+      clearTimer(r.timer); clearTimer(r.maxTimer)
+      indicator(false)
+      if (run === r) run = null
       return { ok: false, reason: 'start-failed', detail: r.error }
     }
-    run = r
-    r.state = 'recording'
-    r.startedMs = now()
-    r.recorder.start(options.timesliceMs)
     indicator(true)
     r.maxTimer = setTimer(() => { stop('max-length') }, options.maxMs)
     r.timer = setTimer(() => tick(r), 0)
@@ -261,7 +300,9 @@ export function createScreenRecorder(deps) {
     try { r.recorder.state !== 'inactive' && r.recorder.stop() } catch {}
     let giveUp; await Promise.race([r.stopped, new Promise(resolve => { giveUp = setTimer(resolve, 5000) })]); clearTimer(giveUp)
     await r.chain
-    try { r.stream.getTracks().forEach(t => t.stop()) } catch {}
+    let stopTracks = []
+    try { stopTracks = r.stream?.getTracks?.() || [] } catch {}
+    for (const t of stopTracks) { try { t?.stop?.() } catch {} }
     r.endedAt = new Date(now()).toISOString()
     // Check what reached the disk: the file size must equal the sum of the segments.
     try {

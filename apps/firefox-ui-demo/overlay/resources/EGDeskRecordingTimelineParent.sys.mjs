@@ -15,22 +15,29 @@ const BaseJSWindowActorParent = globalThis.JSWindowActorParent || class {};
 
 export class EGDeskRecordingTimelineParent extends BaseJSWindowActorParent {
   #resolveCardContext() {
-    const context = this.browsingContext || this.manager?.browsingContext;
-    const bcId = context?.id ?? null;
-    const topBcId = context?.top?.id ?? bcId;
-    const browser = context?.top?.embedderElement || context?.embedderElement || null;
-    const card = browser?.closest?.('.egd-browser-card') || null;
-    const cardId = typeof card?.id === 'string' && card.id ? card.id : null;
-    return { context, bcId, topBcId, browser, card, cardId };
+    try {
+      const context = this.browsingContext || this.manager?.browsingContext;
+      const bcId = context?.id ?? null;
+      const topBcId = context?.top?.id ?? bcId;
+      const browser = context?.top?.embedderElement || context?.embedderElement || null;
+      const card = browser?.closest?.('.egd-browser-card') || null;
+      const cardId = typeof card?.id === 'string' && card.id ? card.id : null;
+      const ownerWindow = card?.ownerGlobal || browser?.ownerGlobal || null;
+      return { context, bcId, topBcId, browser, card, cardId, ownerWindow };
+    } catch {
+      return null;
+    }
   }
 
   receiveMessage(message) {
-    if (!activeControllers.size) return null;
+    if (!activeControllers.size || !message || typeof message !== 'object') return null;
     const info = this.#resolveCardContext();
-    if (!info.cardId) return null;
+    if (!info?.cardId) return null;
 
+    const targets = [...activeControllers];
     if (message.name === 'EGDeskRecordingTimeline:ChildReady') {
-      for (const controller of activeControllers) {
+      for (const controller of targets) {
+        if (info.ownerWindow && controller.window && controller.window !== info.ownerWindow) continue;
         try {
           controller.onChildActorReady?.(this, info);
         } catch {}
@@ -41,7 +48,8 @@ export class EGDeskRecordingTimelineParent extends BaseJSWindowActorParent {
     if (message.name === 'EGDeskRecordingTimeline:Event') {
       const payload = message.data && typeof message.data === 'object' ? message.data : null;
       if (!payload) return null;
-      for (const controller of activeControllers) {
+      for (const controller of targets) {
+        if (info.ownerWindow && controller.window && controller.window !== info.ownerWindow) continue;
         try {
           controller.onBrowserActorEvent?.(info, payload);
         } catch {}

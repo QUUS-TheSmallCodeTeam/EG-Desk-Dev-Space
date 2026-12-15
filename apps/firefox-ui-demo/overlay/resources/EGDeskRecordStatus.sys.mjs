@@ -6,7 +6,9 @@
 
 export const RECORD_STATUS_INITIAL = Object.freeze({ savedAt: null, failed: false });
 
-const validTime = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
+// ECMAScript Date TimeClip bound (±8,640,000,000,000,000 ms); values beyond it produce Invalid Date / NaN clocks.
+const MAX_VALID_TIME_MS = 8_640_000_000_000_000;
+const validTime = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_VALID_TIME_MS;
 
 // One write result → the next status. A write that did not run changes nothing.
 export function nextRecordStatus(previous, { saved, at } = {}) {

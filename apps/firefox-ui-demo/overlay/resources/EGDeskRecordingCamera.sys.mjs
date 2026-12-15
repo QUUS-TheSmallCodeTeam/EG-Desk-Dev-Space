@@ -415,6 +415,7 @@ export function createRecordingCameraController({
       return getStatus();
     }
     if (!enabled) {
+      sessionSeq += 1;
       detachAndStopStream();
       state = RECORDING_CAMERA_STATES.DISABLED;
       reason = 'disabled';
@@ -425,6 +426,7 @@ export function createRecordingCameraController({
     }
     const getUserMedia = resolveGetUserMedia();
     if (!getUserMedia) {
+      sessionSeq += 1;
       detachAndStopStream();
       state = RECORDING_CAMERA_STATES.UNAVAILABLE;
       reason = 'media-unavailable';
@@ -630,6 +632,7 @@ export function createRecordingCameraController({
   };
 
   const setEnabled = (nextEnabled, { persist = true } = {}) => {
+    if (disposed) return Promise.resolve(getStatus());
     const on = normalizeRecordingCameraEnabled(nextEnabled);
     enabled = on;
     if (persist && prefs) writeRecordingCameraEnabled(prefs, on);
@@ -653,6 +656,7 @@ export function createRecordingCameraController({
   };
 
   const resetPosition = () => {
+    if (disposed) return;
     customPosition = null;
     applyCustomPosition(null);
     emitStatus();
@@ -666,6 +670,7 @@ export function createRecordingCameraController({
     win.removeEventListener?.('pointermove', onPointerMove, true);
     win.removeEventListener?.('pointerup', onPointerUp, true);
     win.removeEventListener?.('pointercancel', onPointerUp, true);
+    win.removeEventListener?.('blur', endDrag);
   };
 
   const onPointerMove = (ev) => {
@@ -688,6 +693,7 @@ export function createRecordingCameraController({
     if (disposed || !ev) return;
     if (ev.button !== undefined && ev.button !== 0) return;
     if (ev.target === hideButton || ev.target?.closest?.('.egd-recording-camera-hide')) return;
+    if (dragState) endDrag();
     const rect = container.getBoundingClientRect?.() || {
       left: (win.innerWidth || 1280) - size - margin,
       top: (win.innerHeight || 720) - size - margin,
@@ -703,6 +709,7 @@ export function createRecordingCameraController({
     win.addEventListener?.('pointermove', onPointerMove, true);
     win.addEventListener?.('pointerup', onPointerUp, true);
     win.addEventListener?.('pointercancel', onPointerUp, true);
+    win.addEventListener?.('blur', endDrag);
     ev.preventDefault?.();
     ev.stopPropagation?.();
   };
@@ -740,6 +747,11 @@ export function createRecordingCameraController({
     sessionSeq += 1;
     recording = false;
     recordingId = null;
+    userSession = false;
+    hiddenForSession = false;
+    reason = null;
+    errorName = null;
+    errorMessage = null;
     detachAndStopStream();
     state = RECORDING_CAMERA_STATES.IDLE;
     container.removeEventListener?.('pointerdown', onPointerDown);

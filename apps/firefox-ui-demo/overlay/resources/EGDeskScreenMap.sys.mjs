@@ -11,6 +11,7 @@ const CONTROL_SELECTOR = 'button, a[href], input, select, textarea, summary, [ro
 const WINDOW_SELECTOR = '.egd-desk-window, .egd-chat-card';
 // Panels: a testid that names an open panel or dialog. Matches the surface's own names (chat-*-panel, settings-*, *-dialog, procedure-panel, ...).
 const PANEL_RE = /(?:^|-)(?:panel|dialog|drawer|ontology)(?:-|$)|^settings-account$|^chat-membrain-ontology$/;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const clip = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
 const px = value => { const n = typeof value === 'number' ? value : parseFloat(value); return Number.isFinite(n) ? n : 0; };
 
@@ -25,7 +26,8 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const all = (Array.isArray(input.windows) ? input.windows : []).map((w, index) => ({ w, index }));
   all.sort((a, b) => (px(a.w?.z) - px(b.w?.z)) || (a.index - b.index));
-  const windows = all.slice(-limits.windows).map(({ w }, order) => ({
+  const winCap = Number.isFinite(limits?.windows) && limits.windows >= 0 ? Math.floor(limits.windows) : SCREEN_MAP_LIMITS.windows;
+  const windows = (winCap > 0 ? all.slice(-winCap) : []).map(({ w }, order) => ({
     id: clip(w?.id, limits.id), kind: clip(w?.kind, 40), title: clip(w?.title, limits.text), board: clip(w?.board, limits.text),
     rect: { x: Math.round(px(w?.rect?.x)), y: Math.round(px(w?.rect?.y)), width: Math.round(px(w?.rect?.width)), height: Math.round(px(w?.rect?.height)) },
     z: Math.round(px(w?.z)), order, selected: w?.selected === true, focused: w?.focused === true,
@@ -33,7 +35,7 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
   const seenTestids = new Set();
   const panels = [];
   const testids = [];
-  let truncated = all.length > limits.windows;
+  let truncated = all.length > winCap;
   for (const t of Array.isArray(input.testids) ? input.testids : []) {
     const testid = clip(t?.testid, limits.id);
     if (!testid) continue;
@@ -63,8 +65,8 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
   const rank = new Map();
   windows.forEach((w, i) => { if (w.id && !rank.has(w.id)) rank.set(w.id, { tier: (w.focused || w.selected) ? 0 : 1, focused: w.focused ? 0 : 1, front: -i }); });
   // a control inside a window that is not in the window list (not read, or past the window cap) still belongs to a window: after the listed
-  // windows, before the controls outside any window
-  const bucketOf = c => { const r = rank.get(c.windowId); return r ? [r.tier, r.focused, r.front] : c.windowId ? [1, 1, -Infinity] : [2, 0, 0]; };
+  // windows (whose front is -i <= 0), before the controls outside any window
+  const bucketOf = c => { const r = rank.get(c.windowId); return r ? [r.tier, r.focused, r.front] : c.windowId ? [1, 1, 1] : [2, 0, 0]; };
   const ordered = cands.map((c, i) => ({ c, i, b: bucketOf(c) })).sort((x, y) => (x.b[0] - y.b[0]) || (x.b[1] - y.b[1]) || (x.b[2] - y.b[2]) || (x.c.rect.y - y.c.rect.y) || (x.c.rect.x - y.c.rect.x) || (x.i - y.i));
   const perWindow = limits.perWindowControls > 0 ? limits.perWindowControls : limits.controls;
   const taken = new Map();
@@ -80,7 +82,8 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
   const controls = ordered.filter(e => picked.has(e)).map(e => e.c);
   if (cands.length > controls.length) truncated = true;
   return {
-    reason: clip(input.reason, 24), capturedAt: Number.isFinite(input.now) ? new Date(input.now).toISOString() : null,
+    reason: clip(input.reason, 24),
+    capturedAt: typeof input.now === 'number' && Number.isFinite(input.now) && Math.abs(input.now) <= MAX_DATE_MS ? new Date(input.now).toISOString() : null,
     viewport: { width: Math.round(px(input.viewport?.width)), height: Math.round(px(input.viewport?.height)) },
     activeBoard: clip(input.activeBoard, limits.text), windows, panels, testids, controls, truncated,
   };
@@ -88,13 +91,16 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
 
 const visible = (node, view) => {
   if (!node || node.hidden === true) return false;
-  const style = view?.getComputedStyle?.(node);
+  let style = null;
+  try { style = view?.getComputedStyle?.(node); } catch { return false; }
   if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
-  const r = node.getBoundingClientRect?.();
+  let r = null;
+  try { r = node.getBoundingClientRect?.(); } catch { return false; }
   return !r || (r.width > 0 && r.height > 0);
 };
 const onScreen = (node, viewport) => {
-  const r = node.getBoundingClientRect?.();
+  let r = null;
+  try { r = node.getBoundingClientRect?.(); } catch { return false; }
   if (!r || !viewport.width || !viewport.height) return true;
   return r.right > 0 && r.bottom > 0 && r.left < viewport.width && r.top < viewport.height;
 };
@@ -104,9 +110,13 @@ const onScreen = (node, viewport) => {
  * Bounded: at most 4x the testid limit of elements are looked at.
  */
 export function readScreenSummary(root, ctx = {}, limits = SCREEN_MAP_LIMITS) {
-  const view = ctx.view || null;
+  const safeCtx = ctx && typeof ctx === 'object' ? ctx : {};
+  const view = safeCtx.view || null;
   const viewport = { width: view?.innerWidth || 0, height: view?.innerHeight || 0 };
-  const selected = new Set(ctx.selectedIds || []);
+  if (!root || typeof root.querySelectorAll !== 'function') {
+    return buildScreenSummary({ reason: safeCtx.reason, now: safeCtx.now, viewport, activeBoard: safeCtx.activeBoard, windows: [], testids: [], controls: [] }, limits);
+  }
+  const selected = new Set(safeCtx.selectedIds || []);
   const windows = [];
   for (const node of Array.from(root.querySelectorAll(WINDOW_SELECTOR))) {
     if (windows.length >= limits.windows * 2) break;
@@ -115,10 +125,10 @@ export function readScreenSummary(root, ctx = {}, limits = SCREEN_MAP_LIMITS) {
     const r = node.getBoundingClientRect?.() || {};
     windows.push({
       id: node.id || '', kind: node.dataset?.deskWindowKind || (node.classList?.contains('egd-chat-card') ? 'chat' : ''),
-      title: ctx.titleOf?.(node) || node.getAttribute?.('aria-label') || '', board: ctx.boardOf?.(node) || '',
+      title: safeCtx.titleOf?.(node) || node.getAttribute?.('aria-label') || '', board: safeCtx.boardOf?.(node) || '',
       rect: { x: r.left, y: r.top, width: r.width, height: r.height }, z: node.style?.zIndex,
       selected: selected.has(node.id) || node.getAttribute?.('aria-selected') === 'true',
-      focused: (!!ctx.focusedId && ctx.focusedId === node.id) || (typeof node.contains === 'function' && !!view?.document?.activeElement && node.contains(view.document.activeElement)),
+      focused: (!!safeCtx.focusedId && safeCtx.focusedId === node.id) || (typeof node.contains === 'function' && !!view?.document?.activeElement && node.contains(view.document.activeElement)),
     });
   }
   const testids = [];
@@ -144,5 +154,5 @@ export function readScreenSummary(root, ctx = {}, limits = SCREEN_MAP_LIMITS) {
     const owner = typeof node.closest === 'function' ? node.closest(WINDOW_SELECTOR) : null;
     controls.push({ label, kind: node.getAttribute?.('role') || String(node.tagName || '').toLowerCase(), windowId: owner?.id || '', rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
   }
-  return buildScreenSummary({ reason: ctx.reason, now: ctx.now, viewport, activeBoard: ctx.activeBoard, windows, testids, controls }, limits);
+  return buildScreenSummary({ reason: safeCtx.reason, now: safeCtx.now, viewport, activeBoard: safeCtx.activeBoard, windows, testids, controls }, limits);
 }
