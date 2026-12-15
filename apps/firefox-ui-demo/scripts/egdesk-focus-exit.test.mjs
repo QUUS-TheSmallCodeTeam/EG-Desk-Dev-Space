@@ -1,0 +1,615 @@
+// 임시 이름 (Lane FOCUSEXIT): 집중 보기 종료 경로 최적화 플래그(egdesk.focusExitSmooth / EGDESK_FOCUS_EXIT_SMOOTH, 기본 꺼짐)의
+// 음성 대조(플래그 꺼짐 = 기존과 동일), 강제 레이아웃 및 동기 투영 갱신 이연, 그리고 꺼짐/켬 최종 화면(카드 위치, 카메라, 의미 단계) 동치를 검증한다.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const surfaceJs = fs.readFileSync(path.join(rootDir, 'overlay', 'JS', 'eg-desk-surface.uc.js'), 'utf8');
+
+const DeskReveal = await import(pathToFileURL(path.join(rootDir, 'overlay', 'resources', 'EGDeskRevealTransition.sys.mjs')).href);
+const FocusStage = await import(pathToFileURL(path.join(rootDir, 'overlay', 'resources', 'EGDeskFocusStage.sys.mjs')).href);
+const CameraFocus = await import(pathToFileURL(path.join(rootDir, 'overlay', 'resources', 'EGDeskCameraFocus.sys.mjs')).href);
+const SurfaceState = await import(pathToFileURL(path.join(rootDir, 'overlay', 'resources', 'EGDeskSurfaceState.sys.mjs')).href);
+
+function extractFunction(source, name) {
+  const marker = `function ${name}(`;
+  const start = source.indexOf(marker);
+  assert.notEqual(start, -1, `missing function ${name} in eg-desk-surface.uc.js`);
+  let paren = 0;
+  let i = source.indexOf('(', start);
+  for (; i < source.length; i++) {
+    if (source[i] === '(') paren++;
+    else if (source[i] === ')') { paren--; if (paren === 0) break; }
+  }
+  const openBrace = source.indexOf('{', i);
+  assert.notEqual(openBrace, -1, `missing body for ${name}`);
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+  for (let j = openBrace; j < source.length; j++) {
+    const ch = source[j];
+    const next = source[j + 1];
+    if (inLineComment) { if (ch === '\n') inLineComment = false; continue; }
+    if (inBlockComment) { if (ch === '*' && next === '/') { inBlockComment = false; j++; } continue; }
+    if (escaped) { escaped = false; continue; }
+    if (inSingle) { if (ch === '\\') escaped = true; else if (ch === "'") inSingle = false; continue; }
+    if (inDouble) { if (ch === '\\') escaped = true; else if (ch === '"') inDouble = false; continue; }
+    if (inTemplate) { if (ch === '\\') escaped = true; else if (ch === '`') inTemplate = false; continue; }
+    if (ch === '/' && next === '/') { inLineComment = true; j++; continue; }
+    if (ch === '/' && next === '*') { inBlockComment = true; j++; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return source.slice(start, j + 1);
+    }
+  }
+  throw new Error(`unterminated function ${name}`);
+}
+
+function extractMarkedBlock(source, beginMarker, endMarker) {
+  const b = source.indexOf(beginMarker);
+  const e = source.indexOf(endMarker);
+  assert.notEqual(b, -1, `missing ${beginMarker}`);
+  assert.notEqual(e, -1, `missing ${endMarker}`);
+  return source.slice(b + beginMarker.length, e);
+}
+
+function makeClassList(set) {
+  return {
+    add(...names) { for (const n of names) if (n) set.add(n); },
+    remove(...names) { for (const n of names) set.delete(n); },
+    contains(n) { return set.has(n); },
+    toggle(n, force) {
+      if (force === true) { set.add(n); return true; }
+      if (force === false) { set.delete(n); return false; }
+      if (set.has(n)) { set.delete(n); return false; }
+      set.add(n);
+      return true;
+    },
+    [Symbol.iterator]() { return set[Symbol.iterator](); },
+  };
+}
+
+function createFocusExitHarness({
+  smooth = false,
+  deskRevealOn = true,
+  initialZoom = 0.4,
+  initialPan = { x: 120, y: 80 },
+  focusZoom = 1.25,
+  focusPan = { x: 240, y: 120 },
+  ambientOn = true,
+} = {}) {
+  let now = 1000;
+  let rafSeq = 0;
+  let timerSeq = 0;
+  const rafs = new Map();
+  const timers = new Map();
+
+  const metrics = {
+    rootOffsetHeightReads: 0,
+    chromeGbcrReads: 0,
+    cardGbcrReads: 0,
+    revealVarWrites: 0,
+    renderSemanticCalls: 0,
+    renderSemanticDuringInFlight: 0,
+    perfZoomCompositeCalls: [],
+    syncSideDockCalls: 0,
+    syncAgendaRailCalls: 0,
+    entityFramesSyncAllCalls: 0,
+    canvasConnectorsSyncAllCalls: 0,
+    scrollRailSyncCalls: 0,
+    ambientSyncStateCalls: 0,
+    refreshEdgeDotsCalls: 0,
+    syncZoomOutScaleCalls: 0,
+    cameraTargets: [],
+  };
+
+  const rootClasses = new Set(['egd-design-virtual', 'egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-camera-focus-active']);
+  const rootProps = new Map();
+  const rootAttrs = new Map();
+  const rootEl = {
+    classList: makeClassList(rootClasses),
+    dataset: {},
+    style: {
+      setProperty(k, v) {
+        if (k.startsWith('--egd-reveal-')) metrics.revealVarWrites++;
+        rootProps.set(k, String(v));
+      },
+      removeProperty(k) { rootProps.delete(k); },
+      getPropertyValue(k) { return rootProps.get(k) || ''; },
+    },
+    get offsetHeight() {
+      metrics.rootOffsetHeightReads++;
+      return 720;
+    },
+    getAttribute(k) { return rootAttrs.has(k) ? rootAttrs.get(k) : null; },
+    setAttribute(k, v) { rootAttrs.set(k, String(v)); },
+    hasAttribute(k) { return rootAttrs.has(k); },
+    removeAttribute(k) { rootAttrs.delete(k); },
+  };
+
+  const viewportClasses = new Set();
+  const viewportEl = {
+    id: 'egd-canvas-viewport',
+    classList: makeClassList(viewportClasses),
+    style: { setProperty() {}, removeProperty() {} },
+  };
+
+  const makeChromeBar = (id, rect) => {
+    const attrs = new Map();
+    return {
+      id,
+      getBoundingClientRect() {
+        metrics.chromeGbcrReads++;
+        return rect;
+      },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      attrs,
+    };
+  };
+
+  const railBar = makeChromeBar('egd-desk-rail', { left: 0, top: 0, right: 1280, bottom: 52, width: 1280, height: 52 });
+  const dockBar = makeChromeBar('egd-dock', { left: 400, top: 662, right: 880, bottom: 720, width: 480, height: 58 });
+  const bagBar = makeChromeBar('egd-preset-bag', { left: 0, top: 80, right: 120, bottom: 520, width: 120, height: 440 });
+  const zoomBar = makeChromeBar('egd-zoom-indicator', { left: 1120, top: 670, right: 1260, bottom: 710, width: 140, height: 40 });
+
+  let semanticObserverRaf = 0;
+  const scheduleObserverSemanticRefresh = () => {
+    if (semanticObserverRaf) return;
+    semanticObserverRaf = windowObj.requestAnimationFrame(() => {
+      semanticObserverRaf = 0;
+      state.renderSemanticProjections();
+    });
+  };
+  const makeCard = (id, kind, rect) => {
+    const cls = new Set(['egd-canvas-card', 'egd-desk-window', `egd-${kind}-card`]);
+    if (id === 'card-chat') cls.add('egd-card-fullscreen');
+    const baseCl = makeClassList(cls);
+    const cardCl = {
+      ...baseCl,
+      remove(...names) {
+        const hadFs = cls.has('egd-card-fullscreen');
+        baseCl.remove(...names);
+        if (hadFs && !cls.has('egd-card-fullscreen')) scheduleObserverSemanticRefresh();
+      },
+    };
+    const style = {
+      left: `${rect.x}px`,
+      top: `${rect.y}px`,
+      width: `${rect.w}px`,
+      height: `${rect.h}px`,
+      zIndex: String(rect.z),
+      maxWidth: '',
+      maxHeight: '',
+    };
+    const dataset = { deskWindowKind: kind, egdSemanticLevel: 'detail' };
+    return {
+      id,
+      isConnected: true,
+      hidden: false,
+      classList: cardCl,
+      classes: cls,
+      style,
+      dataset,
+      getBoundingClientRect() {
+        metrics.cardGbcrReads++;
+        const x = parseFloat(style.left) * state.zoom + state.pan.x;
+        const y = parseFloat(style.top) * state.zoom + state.pan.y;
+        const w = parseFloat(style.width) * state.zoom;
+        const h = parseFloat(style.height) * state.zoom;
+        return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+      },
+      focus() {},
+      contains() { return false; },
+      querySelector() { return null; },
+    };
+  };
+
+  const cards = [
+    makeCard('card-chat', 'chat', { x: 100, y: 100, w: 472, h: 540, z: 40020 }),
+    makeCard('card-browser', 'browser', { x: 640, y: 100, w: 560, h: 540, z: 40015 }),
+    makeCard('card-memo', 'memo', { x: 1260, y: 100, w: 320, h: 260, z: 40010 }),
+    makeCard('widget-artboard', 'widget', { x: 1640, y: 100, w: 420, h: 340, z: 40012 }),
+  ];
+  const cardById = new Map(cards.map((c) => [c.id, c]));
+  const elById = new Map([
+    ['egd-canvas-viewport', viewportEl],
+    ['egd-desk-rail', railBar],
+    ['egd-dock', dockBar],
+    ['egd-preset-bag', bagBar],
+    ['egd-zoom-indicator', zoomBar],
+    ...cards.map((c) => [c.id, c]),
+  ]);
+
+  const state = {
+    pan: { ...focusPan },
+    zoom: focusZoom,
+    panTarget: { ...focusPan },
+    zoomTarget: focusZoom,
+    activeEntityId: 'card-chat',
+    canvasSelectionRevision: 0,
+    surface: { initialBrowserFocus: false, browserCardId: 'card-browser' },
+    cardFullscreen: {
+      cardId: 'card-chat',
+      mode: 'focus',
+      rect: { left: '100px', top: '100px', width: '472px', height: '540px', zIndex: '40020' },
+      previousCamera: { pan: { ...initialPan }, zoom: initialZoom },
+      previousHudHidden: true,
+      previousMinimapOpen: false,
+      previousActiveElement: null,
+      _focusStageApplied: true,
+      _cameraFocusZoom: true,
+      focusCamera: { pan: { ...focusPan }, zoom: focusZoom },
+    },
+    entityFrames: {
+      syncAll() { metrics.entityFramesSyncAllCalls++; },
+    },
+    canvasConnectors: {
+      syncAll() { metrics.canvasConnectorsSyncAllCalls++; },
+    },
+    cardScrollRail: {
+      sync() { metrics.scrollRailSyncCalls++; },
+    },
+    cardChromeLayer: {
+      scheduleSync() {},
+      syncCameraNow() {},
+    },
+    cardChromeOverlays: {
+      scheduleSync() {},
+    },
+    renderSemanticProjections() {
+      if (state._focusStageTransitionInFlight) {
+        metrics.renderSemanticDuringInFlight++;
+        return;
+      }
+      metrics.renderSemanticCalls++;
+      const level = state.zoom < 0.5 ? 'outline' : 'detail';
+      for (const c of cards) {
+        c.dataset.egdSemanticLevel = c.classList.contains('egd-card-fullscreen') ? 'detail' : level;
+      }
+    },
+    refreshSemanticProjections() {
+      scheduleObserverSemanticRefresh();
+    },
+    refreshCanvasEdgeDots() {
+      metrics.refreshEdgeDotsCalls++;
+    },
+    setCanvasViewportTarget(next) {
+      if (next?.pan) { state.pan = { ...next.pan }; state.panTarget = { ...next.pan }; }
+      if (Number.isFinite(next?.zoom)) { state.zoom = next.zoom; state.zoomTarget = next.zoom; }
+      metrics.cameraTargets.push({ zoom: state.zoom, pan: { ...state.pan }, inFlight: Boolean(state._focusStageTransitionInFlight) });
+      state.renderSemanticProjections();
+      api.deskRevealSyncVisuals();
+      api.ambientChromeScheduleSync();
+    },
+  };
+
+  const windowObj = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    performance: { now: () => now },
+    requestAnimationFrame(fn) {
+      const id = ++rafSeq;
+      rafs.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id) { rafs.delete(id); },
+    setTimeout(fn, ms) {
+      const id = ++timerSeq;
+      timers.set(id, { fn, at: now + (Number(ms) || 0) });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const documentObj = {
+    documentElement: rootEl,
+    body: {},
+    activeElement: null,
+    getElementById(id) { return elById.get(id) || null; },
+    querySelectorAll(sel) {
+      if (sel.includes('egd-entity-active')) {
+        return cards.filter((c) => c.classes.has('egd-entity-active') || c.classes.has('egd-entity-selected'));
+      }
+      if (sel.includes('egd-canvas-card')) return cards;
+      return [];
+    },
+  };
+
+  let ambientChromeSyncFrame = 0;
+  const AMBIENT_CHROME_OVERLAP_IDS = ['egd-desk-rail', 'egd-dock', 'egd-zoom-indicator'];
+  const AMBIENT_CHROME_OVERLAP_ATTR = 'data-egd-ambient-overlap';
+  const AMBIENT_CHROME_REST_ATTR = 'data-egd-ambient-rest';
+  const ambientDeskChromeOn = () => ambientOn;
+  const ambientChromeSyncSurfaceAttrs = () => {};
+  const ambientChromeCardWorkingNow = () => !state.cardFullscreen && Boolean(state.activeEntityId);
+  const ambientChromeRectsOverlap = (a, b, pad = 0) => (
+    a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad
+  );
+
+  const revealBlock = extractMarkedBlock(
+    surfaceJs,
+    '// EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN (W1; flag EGDESK_DESK_REVEAL_TRANSITION, capability deskRevealTransition, default off):',
+    '// EGD-DESIGN-V9-DESKREVEAL-JS-END',
+  );
+
+  const compiledSrc = `
+    let focusStageAnimator = null;
+    let sideDockInstance = null;
+    let ambientChromeSyncFrame = 0;
+    const AMBIENT_CHROME_OVERLAP_IDS = ${JSON.stringify(AMBIENT_CHROME_OVERLAP_IDS)};
+    const AMBIENT_CHROME_OVERLAP_ATTR = ${JSON.stringify(AMBIENT_CHROME_OVERLAP_ATTR)};
+    const AMBIENT_CHROME_REST_ATTR = ${JSON.stringify(AMBIENT_CHROME_REST_ATTR)};
+    ${extractFunction(surfaceJs, 'focusExitSmoothOn')}
+    ${extractFunction(surfaceJs, 'cancelFocusExitPostSync')}
+    ${extractFunction(surfaceJs, 'flushFocusExitPostSyncNow')}
+    ${extractFunction(surfaceJs, 'scheduleFocusExitPostSync')}
+    ${extractFunction(surfaceJs, 'ambientChromeSyncOverlap')}
+    ${extractFunction(surfaceJs, 'ambientChromeSyncState')}
+    ${extractFunction(surfaceJs, 'ambientChromeScheduleSync')}
+    ${extractFunction(surfaceJs, 'ambientChromeOnSelectionChange')}
+    ${extractFunction(surfaceJs, 'applyCardRect')}
+    ${extractFunction(surfaceJs, 'focusReducedMotionNow')}
+    ${extractFunction(surfaceJs, 'ensureFocusStageAnimator')}
+    ${extractFunction(surfaceJs, 'focusStageCleanup')}
+    ${extractFunction(surfaceJs, 'focusStageAnimateExit')}
+    ${extractFunction(surfaceJs, 'setActiveEntity')}
+    ${extractFunction(surfaceJs, 'exitCardFullscreen')}
+    ${revealBlock}
+    return {
+      focusExitSmoothOn,
+      bridgeDeskRevealTransitionField,
+      deskRevealTransitionOn,
+      deskRevealOnFocusStart,
+      deskRevealSyncVisuals,
+      deskRevealTargetForExit,
+      deskRevealStartChromeEnter,
+      deskRevealAnimateTo,
+      deskRevealResetState,
+      deskRevealInterceptExit,
+      deskRevealAfterExit,
+      exitCardFullscreen,
+      focusStageAnimateExit,
+      ambientChromeSyncState,
+      ambientChromeScheduleSync,
+      ambientChromeOnSelectionChange,
+      flushFocusExitPostSyncNow,
+    };
+  `;
+
+  const syncSideDockTriggers = () => { metrics.syncSideDockCalls++; };
+  const syncViewportAgendaRail = () => { metrics.syncAgendaRailCalls++; };
+  const restoreHudAfterCardFullscreen = () => {};
+  const syncAllBrowserCardWheelLocks = () => {};
+  const syncBrowserCardWheelLock = () => {};
+  const syncZoomOutControlScaleCss = () => { metrics.syncZoomOutScaleCalls++; };
+  const perfZoomCompositeFrame = (_vp, settled) => { metrics.perfZoomCompositeCalls.push(Boolean(settled)); };
+  const readSurfacePref = (pref) => (pref === 'egdesk.focusExitSmooth' && smooth ? 'on' : '');
+  const servicesRef = () => ({ prefs: { getStringPref: () => '' }, env: { get: () => '' } });
+  const persistentEntityGeometry = (c) => ({
+    x: parseFloat(c.style.left),
+    y: parseFloat(c.style.top),
+    width: parseFloat(c.style.width),
+    height: parseFloat(c.style.height),
+  });
+
+  const api = new Function(
+    'ChromeUtils', 'console', 'TAG', 'window', 'document', 'state',
+    'FocusStage', 'CameraFocus', 'SurfaceState', 'FirstRun',
+    'persistentEntityGeometry', 'prefersReducedMotion', 'designVirtualWatch',
+    'scheduleDeskSessionSave', 'syncStartPageDeskEntry', 'ZOOM_MIN', 'ZOOM_MAX', 'performance',
+    'syncSideDockTriggers', 'syncViewportAgendaRail', 'restoreHudAfterCardFullscreen',
+    'syncAllBrowserCardWheelLocks', 'syncBrowserCardWheelLock', 'syncZoomOutControlScaleCss',
+    'perfZoomCompositeFrame', 'readSurfacePref', 'servicesRef',
+    'ambientDeskChromeOn', 'ambientChromeSyncSurfaceAttrs', 'ambientChromeCardWorkingNow', 'ambientChromeRectsOverlap',
+    compiledSrc,
+  )(
+    { importESModule: () => DeskReveal }, console, '[test]', windowObj, documentObj, state,
+    FocusStage, CameraFocus, SurfaceState, {},
+    persistentEntityGeometry, () => false, { isOn: () => true },
+    () => {}, () => {}, 0.01, 4, windowObj.performance,
+    syncSideDockTriggers, syncViewportAgendaRail, restoreHudAfterCardFullscreen,
+    syncAllBrowserCardWheelLocks, syncBrowserCardWheelLock, syncZoomOutControlScaleCss,
+    perfZoomCompositeFrame, readSurfacePref, servicesRef,
+    ambientDeskChromeOn, ambientChromeSyncSurfaceAttrs, ambientChromeCardWorkingNow, ambientChromeRectsOverlap,
+  );
+
+  const origAmbientSync = api.ambientChromeSyncState;
+  void origAmbientSync;
+
+  api.bridgeDeskRevealTransitionField({ capabilities: { deskRevealTransition: deskRevealOn } });
+  if (deskRevealOn) api.deskRevealOnFocusStart(cardById.get('card-chat'));
+
+  const stepRaf = (dt = 16) => {
+    now += dt;
+    const batch = [...rafs.entries()];
+    rafs.clear();
+    for (const [, fn] of batch) fn(now);
+    return batch.length;
+  };
+  const drainAll = (maxSteps = 40) => {
+    for (let i = 0; i < maxSteps; i++) {
+      const ranRaf = stepRaf(20);
+      let ranTimer = 0;
+      for (const [id, entry] of [...timers.entries()]) {
+        if (entry.at <= now) { timers.delete(id); entry.fn(); ranTimer++; }
+      }
+      if (!ranRaf && !ranTimer && rafs.size === 0 && timers.size === 0) break;
+    }
+  };
+  const snapshotFinal = () => ({
+    camera: { zoom: +state.zoom.toFixed(4), panX: +state.pan.x.toFixed(2), panY: +state.pan.y.toFixed(2) },
+    cardFullscreen: state.cardFullscreen,
+    activeEntityId: state.activeEntityId,
+    inFlight: Boolean(state._focusStageTransitionInFlight),
+    rootClasses: [...rootClasses].sort(),
+    cards: cards.map((c) => ({
+      id: c.id,
+      left: c.style.left,
+      top: c.style.top,
+      width: c.style.width,
+      height: c.style.height,
+      zIndex: c.style.zIndex,
+      semanticLevel: c.dataset.egdSemanticLevel,
+      fullscreen: c.classes.has('egd-card-fullscreen'),
+      active: c.classes.has('egd-entity-active'),
+      selected: c.classes.has('egd-entity-selected'),
+    })),
+    ambientRest: rootAttrs.get(AMBIENT_CHROME_REST_ATTR) || null,
+    overlaps: {
+      rail: railBar.attrs.get(AMBIENT_CHROME_OVERLAP_ATTR) || null,
+      dock: dockBar.attrs.get(AMBIENT_CHROME_OVERLAP_ATTR) || null,
+      zoom: zoomBar.attrs.get(AMBIENT_CHROME_OVERLAP_ATTR) || null,
+    },
+  });
+
+  return { api, state, cards, cardById, rootClasses, rootProps, metrics, stepRaf, drainAll, snapshotFinal, rafs, timers };
+}
+
+test('FOCUSEXIT 1. flag defaults OFF and activates only via pref or env opt-in', () => {
+  let prefVal = '';
+  let servicePrefVal = '';
+  let envVal = '';
+  const compiled = new Function(
+    'readSurfacePref',
+    'servicesRef',
+    `${extractFunction(surfaceJs, 'focusExitSmoothOn')}\nreturn focusExitSmoothOn;`,
+  )(
+    (k) => (k === 'egdesk.focusExitSmooth' ? prefVal : ''),
+    () => ({
+      prefs: { getStringPref: (k) => (k === 'egdesk.focusExitSmooth' ? servicePrefVal : '') },
+      env: { get: (k) => (k === 'EGDESK_FOCUS_EXIT_SMOOTH' ? envVal : '') },
+    }),
+  );
+
+  assert.equal(compiled(), false, 'default must be OFF');
+  prefVal = 'off';
+  assert.equal(compiled(), false, 'off string stays OFF');
+  prefVal = 'on';
+  assert.equal(compiled(), true, 'readSurfacePref on turns flag ON');
+  prefVal = '';
+  servicePrefVal = 'on';
+  assert.equal(compiled(), true, 'Services.prefs string on turns flag ON');
+  servicePrefVal = '';
+  envVal = 'on';
+  assert.equal(compiled(), true, 'EGDESK_FOCUS_EXIT_SMOOTH=on turns flag ON');
+  envVal = 'off';
+  assert.equal(compiled(), false, 'EGDESK_FOCUS_EXIT_SMOOTH=off stays OFF');
+});
+
+test('FOCUSEXIT 2. negative control (flag OFF) preserves exact baseline layout/projection behavior', () => {
+  const off = createFocusExitHarness({ smooth: false, deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(off.api.focusExitSmoothOn(), false);
+
+  assert.equal(off.api.exitCardFullscreen(), true);
+  assert.ok(off.metrics.chromeGbcrReads >= 3, 'flag OFF keeps baseline deskRevealTargetForExit rail/dock/bag gBCR reads');
+  assert.equal(off.state._focusStageTransitionInFlight, undefined, 'flag OFF does not mark transition in-flight in deskRevealAnimateTo');
+
+  off.stepRaf(40);
+  assert.ok(off.metrics.renderSemanticCalls >= 1, 'flag OFF still runs renderSemanticProjections synchronously on intermediate exit frames');
+  assert.equal(off.metrics.perfZoomCompositeCalls.length, 0, 'flag OFF does not invoke perfZoomCompositeFrame in deskRevealAnimateTo');
+
+  off.drainAll();
+  assert.ok(off.metrics.rootOffsetHeightReads >= 1, 'flag OFF still performs baseline offsetHeight read in deskRevealStartChromeEnter');
+  assert.ok(off.metrics.cardGbcrReads >= 1, 'flag OFF still runs synchronous ambientChromeSyncOverlap card gBCR');
+});
+
+test('FOCUSEXIT 3. flag ON eliminates forced layouts and intermediate renderSemanticProjections on Desk Reveal exit', () => {
+  const on = createFocusExitHarness({ smooth: true, deskRevealOn: true, initialZoom: 0.4 });
+  assert.equal(on.api.focusExitSmoothOn(), true);
+
+  assert.equal(on.api.exitCardFullscreen(), true);
+  assert.equal(on.metrics.chromeGbcrReads, 0, 'flag ON skips hidden rail/dock/bag gBCR on exit start');
+  assert.equal(on.state._focusStageTransitionInFlight, true, 'flag ON marks exit transition in-flight immediately');
+
+  // Same-vsync tick (now === startAt, t === 0) is skipped cleanly without redundant camera apply
+  on.stepRaf(0);
+  assert.equal(on.metrics.cameraTargets.length, 0, 'same-vsync t=0 tick skips no-op camera apply');
+
+  // Intermediate frames defer renderSemanticProjections and engage perfZoomCompositeFrame
+  on.stepRaf(40);
+  on.stepRaf(40);
+  on.stepRaf(40);
+  assert.equal(on.metrics.renderSemanticCalls, 0, 'no full renderSemanticProjections during intermediate exit frames');
+  assert.ok(on.metrics.perfZoomCompositeCalls.includes(false), 'perfZoomCompositeFrame(viewport, false) active during exit glide');
+  assert.equal(on.metrics.cardGbcrReads, 0, 'no ambient overlap gBCR during exit glide');
+
+  on.drainAll();
+  assert.equal(on.metrics.rootOffsetHeightReads, 0, 'flag ON eliminates forced offsetHeight reflow in deskRevealStartChromeEnter');
+  assert.equal(on.state._focusStageTransitionInFlight, false, 'in-flight flag cleared after settle');
+  assert.ok(on.metrics.perfZoomCompositeCalls.at(-1) === true, 'perfZoomCompositeFrame(viewport, true) called on settle');
+  assert.equal(on.metrics.renderSemanticCalls, 1, 'renderSemanticProjections runs once after settle');
+  assert.equal(on.metrics.entityFramesSyncAllCalls, 1, 'entityFrames.syncAll runs once after settle');
+  assert.equal(on.metrics.canvasConnectorsSyncAllCalls, 1, 'canvasConnectors.syncAll runs once after settle');
+  assert.equal(on.metrics.syncSideDockCalls, 1, 'syncSideDockTriggers deduplicated to 1 call');
+  assert.equal(on.metrics.syncAgendaRailCalls, 1, 'syncViewportAgendaRail deduplicated to 1 call');
+});
+
+test('FOCUSEXIT 4. flag ON defers sync forced layouts on non-Desk-Reveal (focusStageAnimateExit) exit path and cleans up on cancel', () => {
+  const on = createFocusExitHarness({ smooth: true, deskRevealOn: false, initialZoom: 0.4 });
+  assert.equal(on.api.exitCardFullscreen(), true);
+
+  // Immediately after exitCardFullscreen returns (before first rAF), zero forced card gBCR or connector syncAll happened
+  assert.equal(on.metrics.cardGbcrReads, 0, 'ambientChromeSyncOverlap deferred before first rAF');
+  assert.equal(on.metrics.canvasConnectorsSyncAllCalls, 0, 'canvasConnectors.syncAll deferred until settle');
+  assert.equal(on.metrics.entityFramesSyncAllCalls, 0, 'entityFrames.syncAll deferred until settle');
+  assert.equal(on.metrics.syncSideDockCalls, 1, 'syncSideDockTriggers called once');
+  assert.equal(on.metrics.syncAgendaRailCalls, 1, 'syncViewportAgendaRail called once');
+  assert.equal(on.state._focusStageTransitionInFlight, true, 'stage animator marks transition in-flight');
+
+  on.drainAll();
+  assert.equal(on.state._focusStageTransitionInFlight, false, 'in-flight cleared on settle');
+  assert.equal(on.metrics.entityFramesSyncAllCalls, 1, 'entityFrames.syncAll flushed after settle');
+  assert.equal(on.metrics.canvasConnectorsSyncAllCalls, 1, 'canvasConnectors.syncAll flushed after settle');
+  assert.ok(on.metrics.cardGbcrReads >= 1, 'ambient overlap synced once after settle');
+
+  // Verify cancel/abort mid-reveal restores transition flag cleanly
+  const aborted = createFocusExitHarness({ smooth: true, deskRevealOn: true, initialZoom: 0.4 });
+  aborted.api.exitCardFullscreen();
+  aborted.stepRaf(40);
+  assert.equal(aborted.state._focusStageTransitionInFlight, true);
+  aborted.api.deskRevealResetState();
+  assert.equal(aborted.state._focusStageTransitionInFlight, false, 'deskRevealResetState clears in-flight flag on cancel');
+  assert.ok(aborted.metrics.renderSemanticCalls >= 1, 'cancel flushes semantic projections');
+});
+
+test('FOCUSEXIT 5. flag OFF vs flag ON produce identical final screen state (cards, camera, semantic levels, classes, overlaps) across zooms 0.4 / 1 / 2', () => {
+  for (const deskRevealOn of [true, false]) {
+    for (const z of [0.4, 1, 2]) {
+      const pan = { x: Math.round(140 - 100 * z), y: Math.round(150 - 100 * z) };
+      const off = createFocusExitHarness({ smooth: false, deskRevealOn, initialZoom: z, initialPan: pan });
+      const on = createFocusExitHarness({ smooth: true, deskRevealOn, initialZoom: z, initialPan: pan });
+
+      off.api.exitCardFullscreen();
+      on.api.exitCardFullscreen();
+      off.drainAll();
+      on.drainAll();
+
+      assert.deepEqual(
+        on.snapshotFinal(),
+        off.snapshotFinal(),
+        `final state must match exactly for deskReveal=${deskRevealOn} zoom=${z}`,
+      );
+      const expectedSem = z < 0.5 ? 'outline' : 'detail';
+      for (const c of on.snapshotFinal().cards) {
+        assert.equal(c.semanticLevel, expectedSem, `card ${c.id} semantic level at zoom=${z}`);
+      }
+    }
+  }
+});

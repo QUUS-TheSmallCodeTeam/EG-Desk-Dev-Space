@@ -7503,13 +7503,31 @@
     outlineCard: null,
     unloadBound: false,
     motionObserver: null,
+    smoothInFlight: false, // temporary name (Lane FOCUSEXIT)
+    needsResetFlush: false, // temporary name (Lane FOCUSEXIT)
+    lastVars: null, // temporary name (Lane FOCUSEXIT)
   };
   function deskRevealTransitionOn() {
     return deskReveal.enabled === true && !!DeskReveal;
   }
   function deskRevealClearStyleVars(root = document.documentElement) {
     if (!root?.style) return;
+    deskReveal.lastVars = null;
     for (const prop of DESK_REVEAL_STYLE_PROPS) root.style.removeProperty(prop);
+  }
+  function deskRevealFinishSmoothTransition({ flush = false } = {}) { // temporary name (Lane FOCUSEXIT)
+    if (!deskReveal.smoothInFlight) return;
+    deskReveal.smoothInFlight = false;
+    state._focusStageTransitionInFlight = false;
+    const viewport = typeof document?.getElementById === 'function' ? document.getElementById('egd-canvas-viewport') : null;
+    if (typeof perfZoomCompositeFrame === 'function' && viewport) {
+      try { perfZoomCompositeFrame(viewport, true); } catch {}
+    }
+    if (flush) {
+      try { state.renderSemanticProjections?.(); } catch {}
+      try { if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport); } catch {}
+      try { state.refreshCanvasEdgeDots?.(); } catch {}
+    }
   }
   function deskRevealClearOutline() {
     if (deskReveal.outlineTimer) { try { window.clearTimeout(deskReveal.outlineTimer); } catch {} deskReveal.outlineTimer = 0; }
@@ -7565,6 +7583,10 @@
   function deskRevealClearTimers() {
     if (deskReveal.animFrame) { try { window.cancelAnimationFrame(deskReveal.animFrame); } catch {} deskReveal.animFrame = 0; }
     if (deskReveal.settleTimer) { try { window.clearTimeout(deskReveal.settleTimer); } catch {} deskReveal.settleTimer = 0; }
+    if (deskReveal.smoothInFlight) {
+      deskReveal.needsResetFlush = true;
+      deskRevealFinishSmoothTransition({ flush: false });
+    }
   }
   function deskRevealFinishChromeEnter() {
     if (deskReveal.chromeTimer) { try { window.clearTimeout(deskReveal.chromeTimer); } catch {} deskReveal.chromeTimer = 0; }
@@ -7583,7 +7605,10 @@
     const cl = document.documentElement?.classList;
     if (!cl) return;
     cl.add(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
-    try { void document.documentElement.offsetHeight; } catch {}
+    // temporary name (Lane FOCUSEXIT): double-rAF already guarantees a painted frame, so skip forced offsetHeight reflow when flag is on.
+    if (!(typeof focusExitSmoothOn === 'function' && focusExitSmoothOn())) {
+      try { void document.documentElement.offsetHeight; } catch {}
+    }
     let started = false;
     const beginFade = () => {
       if (started) return;
@@ -7622,6 +7647,14 @@
   }
   function deskRevealResetState() {
     deskRevealClearTimers();
+    if (deskReveal.needsResetFlush) {
+      deskReveal.needsResetFlush = false;
+      const viewport = typeof document?.getElementById === 'function' ? document.getElementById('egd-canvas-viewport') : null;
+      try { state.renderSemanticProjections?.(); } catch {}
+      try { if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport); } catch {}
+      try { state.refreshCanvasEdgeDots?.(); } catch {}
+    }
+    deskReveal.lastVars = null;
     deskReveal.active = false;
     deskReveal.exiting = false;
     deskReveal.focusCamera = null;
@@ -7732,7 +7765,17 @@
     const vars = DeskReveal.revealStyleVars(p, { designOn, zoom: state.zoom });
     const root = document.documentElement;
     if (root?.style) {
-      for (const [key, val] of Object.entries(vars)) root.style.setProperty(key, val);
+      const smooth = typeof focusExitSmoothOn === 'function' && focusExitSmoothOn();
+      if (smooth) {
+        if (!deskReveal.lastVars) deskReveal.lastVars = Object.create(null);
+        for (const [key, val] of Object.entries(vars)) {
+          if (deskReveal.lastVars[key] === val) continue;
+          deskReveal.lastVars[key] = val;
+          root.style.setProperty(key, val);
+        }
+      } else {
+        for (const [key, val] of Object.entries(vars)) root.style.setProperty(key, val);
+      }
     }
   }
   // 임시 이름 (Lane P2F): true unless the running focus session was framed at 1x because EGDESK_CAMERA_FOCUS_ZOOM was off when it started (focusStageSyncFrame decides once per session).
@@ -7772,17 +7815,26 @@
   }
   function deskRevealTargetForExit(fullscreen) {
     const card = fullscreen?.cardId ? document.getElementById(fullscreen.cardId) : null;
+    const smooth = typeof focusExitSmoothOn === 'function' && focusExitSmoothOn();
+    const isInitial = !!(state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
+    const preferred = !isInitial && fullscreen?.previousCamera ? fullscreen.previousCamera : null;
+    // temporary name (Lane FOCUSEXIT): skip hidden chrome gBCR reads when returning directly to previousCamera.
+    if (smooth && fullscreen?._cameraFocusZoom !== false && !isInitial && preferred && Number.isFinite(preferred.zoom) && preferred.zoom > 0) {
+      if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeZoomExitTargetCamera === 'function') {
+        return CameraFocus.computeZoomExitTargetCamera({ isInitial, previousCamera: preferred, fallbackCamera: null });
+      }
+      return { pan: { x: Number(preferred.pan?.x) || 0, y: Number(preferred.pan?.y) || 0 }, zoom: preferred.zoom };
+    }
     const focusCam = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: state.zoom };
     const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const skipHiddenChromeGbcr = smooth && Boolean(document.documentElement?.classList?.contains?.('egd-card-focus-active'));
     const safe = DeskReveal.computeDeskSafeRect({
       viewport,
-      railRect: document.getElementById('egd-desk-rail')?.getBoundingClientRect?.(),
-      dockRect: document.getElementById('egd-dock')?.getBoundingClientRect?.(),
-      bagRect: document.getElementById('egd-preset-bag')?.getBoundingClientRect?.(),
+      railRect: skipHiddenChromeGbcr ? null : document.getElementById('egd-desk-rail')?.getBoundingClientRect?.(),
+      dockRect: skipHiddenChromeGbcr ? null : document.getElementById('egd-dock')?.getBoundingClientRect?.(),
+      bagRect: skipHiddenChromeGbcr ? null : document.getElementById('egd-preset-bag')?.getBoundingClientRect?.(),
     });
-    const isInitial = !!(state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
     const deskFit = card?.isConnected ? SurfaceState.fitSurfaceCamera(persistentEntityGeometry(card), safe) : null;
-    const preferred = !isInitial && fullscreen?.previousCamera ? fullscreen.previousCamera : null;
     const fallback = DeskReveal.computeRevealTargetCamera({
       focusCamera: focusCam,
       deskFitCamera: deskFit,
@@ -7843,12 +7895,19 @@
       if (commitOnDone) return deskRevealCommit({ preserveCamera: true, reduced: true });
       return true;
     }
+    const smooth = typeof focusExitSmoothOn === 'function' && focusExitSmoothOn();
     deskReveal.active = true;
     deskReveal.exiting = Boolean(commitOnDone && !returnToFocus);
+    if (smooth) {
+      deskReveal.needsResetFlush = false;
+      deskReveal.smoothInFlight = true;
+      state._focusStageTransitionInFlight = true;
+    }
     document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
     const fromCamera = { pan: { ...state.pan }, zoom: state.zoom };
     const startAt = performance.now();
     const dur = Math.max(80, durationMs);
+    let appliedAnyFrame = false;
     const step = (now) => {
       deskReveal.animFrame = 0;
       if (!deskRevealTransitionOn() || !deskRevealInFocusContext()) {
@@ -7856,6 +7915,59 @@
         return;
       }
       const t = Math.min(1, Math.max(0, (now - startAt) / dur));
+      if (smooth) {
+        const viewport = typeof document?.getElementById === 'function' ? document.getElementById('egd-canvas-viewport') : null;
+        if (t === 0 && !appliedAnyFrame) {
+          deskReveal.animFrame = window.requestAnimationFrame(step);
+          return;
+        }
+        appliedAnyFrame = true;
+        if (t < 1) {
+          state._focusStageTransitionInFlight = true;
+          if (typeof perfZoomCompositeFrame === 'function' && viewport) {
+            try { perfZoomCompositeFrame(viewport, false); } catch {}
+          }
+          const pose = DeskReveal.interpolateRevealCamera(fromCamera, toCamera, t);
+          state.setCanvasViewportTarget?.(pose, { immediate: true });
+          deskReveal.animFrame = window.requestAnimationFrame(step);
+          return;
+        }
+        deskReveal.smoothInFlight = false;
+        if (typeof perfZoomCompositeFrame === 'function' && viewport) {
+          try { perfZoomCompositeFrame(viewport, true); } catch {}
+        }
+        if (commitOnDone && !returnToFocus) {
+          state.setCanvasViewportTarget?.(toCamera, { immediate: true });
+          deskRevealCommit({ preserveCamera: true, reduced: false });
+          state._focusStageTransitionInFlight = false;
+          try { if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport); } catch {}
+          if (typeof state.refreshSemanticProjections === 'function') {
+            try { state.refreshSemanticProjections(); } catch {}
+          } else {
+            state._focusExitSemanticSyncPending = true;
+          }
+          state._focusExitEdgeDotsPending = true;
+          if (typeof scheduleFocusExitPostSync === 'function') {
+            scheduleFocusExitPostSync();
+          } else {
+            state._focusExitSemanticSyncPending = false;
+            state._focusExitEdgeDotsPending = false;
+            try { if (typeof state.refreshSemanticProjections !== 'function') state.renderSemanticProjections?.(); } catch {}
+            try { state.refreshCanvasEdgeDots?.(); } catch {}
+          }
+          return;
+        }
+        state._focusStageTransitionInFlight = false;
+        state.setCanvasViewportTarget?.(toCamera, { immediate: true });
+        if (returnToFocus) {
+          deskReveal.active = false;
+          deskReveal.exiting = false;
+          document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
+          deskRevealClearStyleVars();
+          return;
+        }
+        return;
+      }
       const pose = DeskReveal.interpolateRevealCamera(fromCamera, toCamera, t);
       state.setCanvasViewportTarget?.(pose, { immediate: true });
       if (t < 1) {
@@ -21616,9 +21728,11 @@
   function ambientChromeScheduleSync() {
     if (!ambientDeskChromeOn() || ambientChromeSyncFrame) return;
     if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
+    if (state._focusStageTransitionInFlight && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) { state._focusExitAmbientPending = true; return; } // 임시 이름 (Lane FOCUSEXIT)
     ambientChromeSyncFrame = window.requestAnimationFrame(() => {
       ambientChromeSyncFrame = 0;
       if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
+      if (state._focusStageTransitionInFlight && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) { state._focusExitAmbientPending = true; return; } // 임시 이름 (Lane FOCUSEXIT)
       ambientChromeSyncState();
     });
   }
@@ -21686,6 +21800,11 @@
   }
   function ambientChromeOnSelectionChange() {
     if (!ambientDeskChromeOn()) return;
+    if (state._focusExitDeferSyncLayout && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) {
+      state._focusExitAmbientPending = true;
+      ambientChromeScheduleSync();
+      return;
+    }
     ambientChromeSyncState();
   }
   let ambientChromeLastInput = 'pointer';
@@ -42080,6 +42199,69 @@
     return false;
   }
 
+  // 임시 이름 (Lane FOCUSEXIT): 집중 보기 종료 경로의 강제 레이아웃 및 동기 투영 갱신을 이연하는 플래그(기본 꺼짐).
+  const FOCUS_EXIT_SMOOTH_PREF = 'egdesk.focusExitSmooth'; // 임시 이름
+  const FOCUS_EXIT_SMOOTH_ENV = 'EGDESK_FOCUS_EXIT_SMOOTH'; // 임시 이름
+  function focusExitSmoothOn() { // 임시 이름
+    try {
+      const pref = 'egdesk.focusExitSmooth';
+      if (typeof readSurfacePref === 'function' && readSurfacePref(pref) === 'on') return true;
+      const s = typeof servicesRef === 'function' ? servicesRef() : null;
+      if (s?.prefs?.getStringPref?.(pref, '') === 'on') return true;
+      if (s?.env?.get?.('EGDESK_FOCUS_EXIT_SMOOTH') === 'on') return true;
+    } catch {}
+    return false;
+  }
+
+  function cancelFocusExitPostSync() { // 임시 이름 (Lane FOCUSEXIT)
+    if (state._focusExitPostSyncRaf) {
+      try { window.cancelAnimationFrame?.(state._focusExitPostSyncRaf); } catch {}
+      state._focusExitPostSyncRaf = 0;
+    }
+    state._focusExitPostSyncPending = false;
+    state._focusExitSemanticSyncPending = false;
+    state._focusExitEdgeDotsPending = false;
+    state._focusExitAmbientPending = false;
+  }
+
+  function flushFocusExitPostSyncNow() { // 임시 이름 (Lane FOCUSEXIT)
+    state._focusExitPostSyncRaf = 0;
+    const needPost = Boolean(state._focusExitPostSyncPending);
+    const needSemantic = Boolean(state._focusExitSemanticSyncPending);
+    const needEdgeDots = Boolean(state._focusExitEdgeDotsPending);
+    const needAmbient = Boolean(state._focusExitAmbientPending);
+    state._focusExitPostSyncPending = false;
+    state._focusExitSemanticSyncPending = false;
+    state._focusExitEdgeDotsPending = false;
+    state._focusExitAmbientPending = false;
+    if (state.cardFullscreen) return;
+    if (needSemantic) {
+      try { state.renderSemanticProjections?.(); } catch {}
+    }
+    if (needSemantic || needEdgeDots) {
+      try { state.refreshCanvasEdgeDots?.(); } catch {}
+    }
+    if (needPost) {
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); } catch {}
+    }
+    if (needAmbient && typeof ambientChromeSyncState === 'function') {
+      try { ambientChromeSyncState(); } catch {}
+    }
+  }
+
+  function scheduleFocusExitPostSync() { // 임시 이름 (Lane FOCUSEXIT)
+    if (state._focusExitPostSyncRaf) return;
+    if (typeof window?.requestAnimationFrame !== 'function') {
+      flushFocusExitPostSyncNow();
+      return;
+    }
+    state._focusExitPostSyncRaf = window.requestAnimationFrame(() => {
+      flushFocusExitPostSyncNow();
+    });
+  }
+
   function ensureFocusStageAnimator() {
     if (focusStageAnimator) return focusStageAnimator;
     focusStageAnimator = FocusStage.createFocusAnimator({
@@ -42102,6 +42284,9 @@
           if (typeof perfZoomCompositeFrame === 'function' && viewport) {
             perfZoomCompositeFrame(viewport, true);
           }
+          if ((state._focusExitPostSyncPending || state._focusExitAmbientPending) && typeof scheduleFocusExitPostSync === 'function') {
+            scheduleFocusExitPostSync();
+          }
         } else if (phase === 'cancel') {
           const wasMoving = Boolean(state._focusStageTransitionInFlight);
           state._focusStageTransitionInFlight = false;
@@ -42112,6 +42297,9 @@
             try { state.renderSemanticProjections?.(); } catch {}
             try { if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport); } catch {}
             try { state.refreshCanvasEdgeDots?.(); } catch {}
+          }
+          if ((state._focusExitPostSyncPending || state._focusExitAmbientPending) && typeof scheduleFocusExitPostSync === 'function') {
+            scheduleFocusExitPostSync();
           }
         }
       },
@@ -44895,7 +45083,7 @@
     if (repinSplitSecondCard && splitSecondCard?.isConnected) {
       if (fullscreen) fullscreen._repinSplitSecondCard = splitSecondCard;
     }
-    syncSideDockTriggers();
+    if (!state._focusExitSkipCleanupSideDockSync) syncSideDockTriggers();
   }
 
   function focusStageAnimateExit(toCamera, options = {}) {
@@ -44959,6 +45147,7 @@
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+    if (typeof cancelFocusExitPostSync === 'function') cancelFocusExitPostSync(); // 임시 이름 (Lane FOCUSEXIT)
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     try { state.canvasConnectors?.setConnectMode?.(false); } catch {}
     try { if (state.spatialStoryline?.isPlaying?.()) state.spatialStoryline.stop({ reason: 'focus-enter', keepHud: true }); } catch {}
@@ -45043,9 +45232,16 @@
     document.documentElement.classList.remove('egd-card-focus-active');
     document.documentElement.classList.remove('egd-maximize-hud-peek');
     document.documentElement.classList.remove('egd-maximize-hud-pinned');
-    if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard, fullscreen);
-    state.cardFullscreen = null;
-    if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+    const smoothExit = typeof focusExitSmoothOn === 'function' && focusExitSmoothOn(); // 임시 이름 (Lane FOCUSEXIT, 기본 꺼짐)
+    const prevSkipSideDockSync = state._focusExitSkipCleanupSideDockSync;
+    if (smoothExit) state._focusExitSkipCleanupSideDockSync = true;
+    try {
+      if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard, fullscreen);
+      state.cardFullscreen = null;
+      if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+    } finally {
+      if (smoothExit) state._focusExitSkipCleanupSideDockSync = prevSkipSideDockSync;
+    }
     if (fullscreen._repinSplitSecondCard?.isConnected && typeof sideDockInstance !== 'undefined' && !sideDockInstance?.isPinned?.(fullscreen._repinSplitSecondCard)) {
       try { sideDockInstance.pinCard(fullscreen._repinSplitSecondCard, { activate: true }); } catch {}
     }
@@ -45057,41 +45253,57 @@
     // 크게 보는 동안 사용자가 미니맵을 다시 열었으면 그대로 둔다(토글로 닫지 않는다).
     if (fullscreen.previousMinimapOpen && !document.getElementById('egd-desk-minimap')) toggleDeskMinimap();
     const hasSuspendedTour = Boolean(fullscreen.suspendedTourBriefId && typeof spatialBriefControllerInstance !== 'undefined');
-    if (!options.preserveCamera && initialBrowserFocus && fullscreenCard?.isConnected && options.restoreRect !== false
-        && typeof state.setCanvasViewportTarget === 'function') {
-      // The first Browser's restoreRect may be the full initial viewport at
-      // world (0, 0). Fit the camera into Desk chrome; never rewrite that rect.
-      const revealPlan = typeof FirstRun !== 'undefined' && typeof FirstRun?.buildFirstDeskRevealPlan === 'function'
-        ? FirstRun.buildFirstDeskRevealPlan({
-          viewport: {
-            width: typeof window !== 'undefined' ? window.innerWidth : 1440,
-            height: typeof window !== 'undefined' ? window.innerHeight : 900,
-          },
-          browserCard: persistentEntityGeometry(fullscreenCard),
-          hasOtherCards: (document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card')?.length || 0) > 1,
-          sideDockHasTabs: state.sideDock?.hasTabs?.() === true,
-          sideDockWidth: state.sideDock?.reservedWidth?.() || (typeof SideDock !== 'undefined' ? SideDock?.SIDE_DOCK_DEFAULT_WIDTH : 420) || 420,
-          reducedMotion: typeof prefersReducedMotion === 'function' ? prefersReducedMotion() : false,
-        })
-        : null;
-      state.surface.lastFirstDeskRevealPlan = revealPlan;
-      if (revealPlan?.suppressCanvasHintArrows && document.documentElement?.dataset) {
-        document.documentElement.dataset.egdSuppressEmptyArrows = 'true';
-      }
-      const camera = SurfaceState.fitSurfaceCamera(
-        persistentEntityGeometry(fullscreenCard), safeViewportRect({ avoidHud: false }));
-      state.setCanvasViewportTarget(camera, { immediate: true });
-    } else if (!options.preserveCamera && !hasSuspendedTour && options.restoreRect !== false && fullscreen.previousCamera) {
-      if (typeof focusStageAnimateExit === 'function' && fullscreen._focusStageApplied && !options.immediate) {
-        focusStageAnimateExit(fullscreen.previousCamera, options);
-      } else {
-        state.setCanvasViewportTarget?.(fullscreen.previousCamera, { immediate: true });
+    const willAnimateStageExit = !options.preserveCamera
+      && !(initialBrowserFocus && fullscreenCard?.isConnected && options.restoreRect !== false && typeof state.setCanvasViewportTarget === 'function')
+      && !hasSuspendedTour
+      && options.restoreRect !== false
+      && Boolean(fullscreen.previousCamera)
+      && typeof focusStageAnimateExit === 'function'
+      && Boolean(fullscreen._focusStageApplied)
+      && !options.immediate;
+    if (!smoothExit || !willAnimateStageExit) {
+      if (!options.preserveCamera && initialBrowserFocus && fullscreenCard?.isConnected && options.restoreRect !== false
+          && typeof state.setCanvasViewportTarget === 'function') {
+        // The first Browser's restoreRect may be the full initial viewport at
+        // world (0, 0). Fit the camera into Desk chrome; never rewrite that rect.
+        const revealPlan = typeof FirstRun !== 'undefined' && typeof FirstRun?.buildFirstDeskRevealPlan === 'function'
+          ? FirstRun.buildFirstDeskRevealPlan({
+            viewport: {
+              width: typeof window !== 'undefined' ? window.innerWidth : 1440,
+              height: typeof window !== 'undefined' ? window.innerHeight : 900,
+            },
+            browserCard: persistentEntityGeometry(fullscreenCard),
+            hasOtherCards: (document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card')?.length || 0) > 1,
+            sideDockHasTabs: state.sideDock?.hasTabs?.() === true,
+            sideDockWidth: state.sideDock?.reservedWidth?.() || (typeof SideDock !== 'undefined' ? SideDock?.SIDE_DOCK_DEFAULT_WIDTH : 420) || 420,
+            reducedMotion: typeof prefersReducedMotion === 'function' ? prefersReducedMotion() : false,
+          })
+          : null;
+        state.surface.lastFirstDeskRevealPlan = revealPlan;
+        if (revealPlan?.suppressCanvasHintArrows && document.documentElement?.dataset) {
+          document.documentElement.dataset.egdSuppressEmptyArrows = 'true';
+        }
+        const camera = SurfaceState.fitSurfaceCamera(
+          persistentEntityGeometry(fullscreenCard), safeViewportRect({ avoidHud: false }));
+        state.setCanvasViewportTarget(camera, { immediate: true });
+      } else if (!options.preserveCamera && !hasSuspendedTour && options.restoreRect !== false && fullscreen.previousCamera) {
+        if (typeof focusStageAnimateExit === 'function' && fullscreen._focusStageApplied && !options.immediate) {
+          focusStageAnimateExit(fullscreen.previousCamera, options);
+        } else {
+          state.setCanvasViewportTarget?.(fullscreen.previousCamera, { immediate: true });
+        }
       }
     }
     if (hasSuspendedTour) {
       try { spatialBriefControllerInstance.resumeTour?.(fullscreen.suspendedTourBriefId, { reframe: true }); } catch {}
     }
-    if (fullscreenCard?.isConnected) setActiveEntity(fullscreenCard);
+    const prevDeferSyncLayout = state._focusExitDeferSyncLayout;
+    if (smoothExit) state._focusExitDeferSyncLayout = true;
+    try {
+      if (fullscreenCard?.isConnected) setActiveEntity(fullscreenCard);
+    } finally {
+      if (smoothExit) state._focusExitDeferSyncLayout = prevDeferSyncLayout;
+    }
     if (!options.skipFocusRestore && options.restoreRect !== false) {
       const prevEl = fullscreen.previousActiveElement;
       if (prevEl?.isConnected && !prevEl.hidden && typeof prevEl.focus === 'function') {
@@ -45104,10 +45316,27 @@
         }
       }
     }
-    syncViewportAgendaRail();
-    try { state.entityFrames?.syncAll?.(); } catch {}
-    try { state.canvasConnectors?.syncAll?.(); } catch {}
-    try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    if (!smoothExit || !fullscreenCard?.isConnected) {
+      syncViewportAgendaRail();
+    }
+    if (smoothExit) {
+      try { syncAllBrowserCardWheelLocks(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      state._focusExitPostSyncPending = true;
+      if (willAnimateStageExit) {
+        focusStageAnimateExit(fullscreen.previousCamera, options);
+      } else if (typeof scheduleFocusExitPostSync === 'function') {
+        scheduleFocusExitPostSync();
+      } else {
+        state._focusExitPostSyncPending = false;
+        try { state.entityFrames?.syncAll?.(); } catch {}
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+        try { state.cardScrollRail?.sync?.(); } catch {}
+      }
+    } else {
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      try { syncAllBrowserCardWheelLocks(); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    }
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
