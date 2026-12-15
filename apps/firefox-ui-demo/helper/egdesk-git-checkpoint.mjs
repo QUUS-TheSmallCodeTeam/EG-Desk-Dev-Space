@@ -34,10 +34,19 @@ export const EGDESK_CHECKPOINT_LIMITS = Object.freeze({
   patchMaxBytes: 1024 * 1024,
 })
 const CHECKPOINT_REF = /^refs\/egdesk\/checkpoints\/[A-Za-z0-9][A-Za-z0-9-]{0,63}$/
-const HARDENED_ARGS = Object.freeze(['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'safe.bareRepository=explicit', '-c', 'core.quotePath=false'])
+const HARDENED_ARGS_BASE = Object.freeze([
+  '--literal-pathspecs',
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.untrackedCache=false',
+  '-c', 'safe.bareRepository=explicit',
+  '-c', 'core.quotePath=false',
+  '-c', 'commit.gpgsign=false',
+  '-c', 'protocol.ext.allow=never',
+])
 const SCRATCH_INDEX_ARGS = Object.freeze(['-c', 'core.splitIndex=false', '-c', 'splitIndex.sharedIndexExpire=never', '-c', 'sparse.expectFilesOutsideOfPatterns=false'])
 const fail = (code, message) => { throw new GitReviewError(code, message) }
 const decode = bytes => new TextDecoder('utf-8').decode(bytes || new Uint8Array())
+const positiveInt = (value, fallback) => (Number.isSafeInteger(value) && value > 0 ? value : fallback)
 
 async function findGit(env, platform) {
   const names = platform === 'win32' ? ['git.exe'] : ['git']
@@ -59,37 +68,51 @@ async function findGit(env, platform) {
  * rootPath is the verified real project folder (it may be a subfolder of the
  * repository; the diff is relative to it).
  */
-export function createEGDeskGitCheckpoint({ enabled = false, execFile = nodeExecFile, gitExecutable = null, env = process.env, platform = process.platform, limits = {}, makeId = randomUUID } = {}) {
-  const bounds = { ...EGDESK_CHECKPOINT_LIMITS, ...limits }
+export function createEGDeskGitCheckpoint(options = {}) {
+  const { enabled = false, execFile = nodeExecFile, gitExecutable = null, env = process.env, platform = process.platform, limits = {}, makeId = randomUUID } = options && typeof options === 'object' ? options : {}
+  const rawLimits = limits && typeof limits === 'object' ? limits : {}
+  const bounds = {
+    timeoutMs: positiveInt(rawLimits.timeoutMs, EGDESK_CHECKPOINT_LIMITS.timeoutMs),
+    metadataMaxBytes: positiveInt(rawLimits.metadataMaxBytes, EGDESK_CHECKPOINT_LIMITS.metadataMaxBytes),
+    patchMaxBytes: positiveInt(rawLimits.patchMaxBytes, EGDESK_CHECKPOINT_LIMITS.patchMaxBytes),
+  }
   const baseEnv = egdeskGitEnv(env)
+  delete baseEnv.GIT_CONFIG
+  const hardenedArgs = [...HARDENED_ARGS_BASE, '-c', `core.hooksPath=${platform === 'win32' ? 'NUL' : '/dev/null'}`]
   const durable = ['-c', 'core.fsync=objects,reference', '-c', 'core.fsyncMethod=fsync', ...(platform === 'darwin' || platform === 'win32' ? ['-c', 'core.fsyncMethod=batch'] : [])]
   let executable = null
   // As in egdesk-git-review.mjs: on macOS /usr/bin/git is a shim that opens
   // the Command Line Tools installer when they are missing; never pop it.
   const resolveGit = async () => gitExecutable || (executable ||= (async () => {
-    const found = await findGit(env, platform)
+    const found = await findGit(env && typeof env === 'object' ? env : {}, platform)
     if (!found || platform !== 'darwin' || found !== '/usr/bin/git') return found
     const developer = await new Promise(resolve => {
-      execFile('/usr/bin/xcode-select', ['-p'], { timeout: 2000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : String(stdout).trim()))
+      try {
+        execFile('/usr/bin/xcode-select', ['-p'], { timeout: 2000, windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : String(stdout).trim()))
+      } catch { resolve(null) }
     })
     if (!developer || !path.isAbsolute(developer)) return null
     try { await fs.access(path.join(developer, 'usr', 'bin', 'git'), constants.X_OK); return found }
     catch { return null }
-  })())
+  })().catch(() => { executable = null; return null }))
 
   async function run(cwd, args, { extraEnv = {}, maxBytes = bounds.metadataMaxBytes } = {}) {
     const file = await resolveGit()
     if (!file) fail('GIT_UNAVAILABLE', 'git is not available')
     return new Promise((resolve, reject) => {
-      execFile(file, [...HARDENED_ARGS, ...args], { cwd, env: { ...baseEnv, ...extraEnv }, timeout: bounds.timeoutMs, maxBuffer: maxBytes, encoding: 'buffer', windowsHide: true, killSignal: 'SIGKILL' }, (error, stdout) => {
-        const output = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '')
-        if (!error) return resolve({ code: 0, stdout: output, truncated: false })
-        if (error.code === 'ENOENT' || error.code === 'EACCES') return reject(new GitReviewError('GIT_UNAVAILABLE', 'git is not available'))
-        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: null, stdout: output, truncated: true })
-        if (error.killed || error.signal) return reject(new GitReviewError('GIT_TIMEOUT', 'git did not answer in time'))
-        if (Number.isInteger(error.code)) return resolve({ code: error.code, stdout: output, truncated: false })
+      try {
+        execFile(file, [...hardenedArgs, ...args], { cwd, env: { ...baseEnv, ...extraEnv }, timeout: bounds.timeoutMs, maxBuffer: maxBytes, encoding: 'buffer', windowsHide: true, killSignal: 'SIGKILL' }, (error, stdout) => {
+          const output = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '')
+          if (!error) return resolve({ code: 0, stdout: output, truncated: false })
+          if (error.code === 'ENOENT' || error.code === 'EACCES') return reject(new GitReviewError('GIT_UNAVAILABLE', 'git is not available'))
+          if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: null, stdout: output, truncated: true })
+          if (error.killed || error.signal) return reject(new GitReviewError('GIT_TIMEOUT', 'git did not answer in time'))
+          if (Number.isInteger(error.code)) return resolve({ code: error.code, stdout: output, truncated: false })
+          reject(new GitReviewError('GIT_FAILED', 'git could not be started'))
+        })
+      } catch {
         reject(new GitReviewError('GIT_FAILED', 'git could not be started'))
-      })
+      }
     })
   }
   const must = async (cwd, args, options) => {
@@ -97,7 +120,7 @@ export function createEGDeskGitCheckpoint({ enabled = false, execFile = nodeExec
     if (result.code !== 0) fail('GIT_FAILED', 'git checkpoint step failed')
     return decode(result.stdout).trim()
   }
-  const checkedRoot = rootPath => { if (typeof rootPath !== 'string' || !path.isAbsolute(rootPath)) fail('INVALID_PATH', 'An absolute verified root is required'); return rootPath }
+  const checkedRoot = rootPath => { if (typeof rootPath !== 'string' || rootPath.includes('\0') || !path.isAbsolute(rootPath)) fail('INVALID_PATH', 'An absolute verified root is required'); return rootPath }
   const checkedRef = ref => { if (typeof ref !== 'string' || !CHECKPOINT_REF.test(ref)) fail('INVALID_REF', 'Only EG-Desk checkpoint refs are accepted'); return ref }
 
   async function isRepository(rootPath) {
@@ -105,16 +128,32 @@ export function createEGDeskGitCheckpoint({ enabled = false, execFile = nodeExec
     return result.code === 0
   }
 
-  async function capture(rootPath, { label = '' } = {}) {
+  async function capture(rootPath, opts = {}) {
     if (!enabled) return { enabled: false }
+    const { label = '' } = opts && typeof opts === 'object' ? opts : {}
     const cwd = checkedRoot(rootPath)
     if (!await isRepository(cwd)) return { enabled: true, isRepo: false }
     let commonDir = await must(cwd, ['rev-parse', '--git-common-dir'])
+    if (!commonDir || /[\0\r\n]/.test(commonDir)) fail('GIT_FAILED', 'git common dir is invalid')
     if (!path.isAbsolute(commonDir)) commonDir = path.resolve(await fs.realpath(cwd), commonDir)
-    const id = String(makeId()).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64) || `${Date.now()}`
+    commonDir = path.resolve(commonDir)
+    let commonStat
+    try { commonStat = await fs.lstat(commonDir) } catch { fail('GIT_FAILED', 'git common dir is unavailable') }
+    if (commonStat.isSymbolicLink() || !commonStat.isDirectory()) fail('GIT_FAILED', 'git common dir must be a real directory')
+    let rawId = ''
+    try {
+      const generated = makeId()
+      rawId = typeof generated === 'string' || typeof generated === 'number' ? String(generated) : ''
+    } catch { rawId = '' }
+    const id = rawId.replace(/[^A-Za-z0-9-]/g, '').replace(/^-+/, '').slice(0, 64) || `${Date.now()}`
     const ref = `${EGDESK_CHECKPOINT_REF_PREFIX}${id}`
     checkedRef(ref)
     const scratch = path.join(commonDir, `egdesk-checkpoint-index-${id}`)
+    for (const candidate of [scratch, `${scratch}.lock`]) {
+      let exists = false
+      try { await fs.lstat(candidate); exists = true } catch (err) { if (err?.code !== 'ENOENT') fail('GIT_FAILED', 'checkpoint scratch path unavailable') }
+      if (exists) fail('GIT_FAILED', 'checkpoint scratch path already exists')
+    }
     const indexEnv = {
       GIT_INDEX_FILE: scratch,
       GIT_AUTHOR_NAME: 'EG-Desk', GIT_AUTHOR_EMAIL: 'checkpoint@egdesk.invalid',
@@ -127,7 +166,8 @@ export function createEGDeskGitCheckpoint({ enabled = false, execFile = nodeExec
       await must(cwd, [...SCRATCH_INDEX_ARGS, ...durable, 'add', '-A', '--', '.'], { extraEnv: indexEnv })
       const tree = await must(cwd, [...SCRATCH_INDEX_ARGS, ...durable, 'write-tree'], { extraEnv: indexEnv })
       if (!/^[0-9a-f]{40,64}$/.test(tree)) fail('GIT_FAILED', 'git write-tree returned no tree')
-      const message = `egdesk checkpoint${label ? ` ${String(label).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 80)}` : ''}`
+      const cleanLabel = typeof label === 'string' && label ? label.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 80) : ''
+      const message = `egdesk checkpoint${cleanLabel ? ` ${cleanLabel}` : ''}`
       const commit = await must(cwd, [...durable, 'commit-tree', tree, ...(headExists ? ['-p', 'HEAD'] : []), '-m', message], { extraEnv: indexEnv })
       if (!/^[0-9a-f]{40,64}$/.test(commit)) fail('GIT_FAILED', 'git commit-tree returned no commit')
       await must(cwd, [...durable, 'update-ref', ref, commit])
@@ -138,8 +178,9 @@ export function createEGDeskGitCheckpoint({ enabled = false, execFile = nodeExec
     }
   }
 
-  async function diff(rootPath, { fromRef, toRef } = {}) {
+  async function diff(rootPath, opts = {}) {
     if (!enabled) return { enabled: false }
+    const { fromRef, toRef } = opts && typeof opts === 'object' ? opts : {}
     const cwd = checkedRoot(rootPath)
     checkedRef(fromRef); checkedRef(toRef)
     const range = [`${fromRef}^{commit}`, `${toRef}^{commit}`]
@@ -147,7 +188,7 @@ export function createEGDeskGitCheckpoint({ enabled = false, execFile = nodeExec
     if (patch.code !== 0 && !patch.truncated) fail('GIT_FAILED', 'git diff failed')
     let text = decode(patch.stdout)
     if (patch.truncated) text = text.slice(0, text.lastIndexOf('\n') + 1)
-    const counted = await run(cwd, ['diff', '-M', '--numstat', '-z', '--relative', ...range, '--', '.'])
+    const counted = await run(cwd, ['diff', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--numstat', '-z', '--relative', ...range, '--', '.'])
     const files = counted.code === 0 ? [...parseNumstat(decode(counted.stdout))].map(([relativePath, count]) => ({ relativePath, previousPath: count.previousPath, additions: count.additions, deletions: count.deletions, binary: count.binary })) : []
     return { enabled: true, patch: text, files, truncated: patch.truncated }
   }

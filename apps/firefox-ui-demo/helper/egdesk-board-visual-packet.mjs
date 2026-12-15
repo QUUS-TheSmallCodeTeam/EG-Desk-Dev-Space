@@ -135,22 +135,32 @@ function sanitizePng(image, width, height) {
 export function validateBoardVisual(visual) {
   if (accepted.has(visual)) return visual
   try {
-    const hasPair=visual!=null&&Object.hasOwn(visual,'allowPair');if (!exactKeys(visual, ['image', 'width', 'height', 'composition', 'candidates',...(hasPair?['allowPair']:[])])||hasPair&&typeof visual.allowPair!=='boolean') return null
+    const hasPair = visual !== null && typeof visual === 'object' && Object.hasOwn(visual, 'allowPair')
+    if (!exactKeys(visual, ['image', 'width', 'height', 'composition', 'candidates', ...(hasPair ? ['allowPair'] : [])])) return null
+    const allowPair = hasPair ? visual.allowPair : undefined
+    if (hasPair && typeof allowPair !== 'boolean') return null
     const { width, height, composition, candidates } = visual
     if (!Number.isInteger(width) || width < 1 || width > maxWidth ||
         !Number.isInteger(height) || height < 1 || height > maxHeight ||
-        !exactKeys(composition, compositionKeys) || !compositionKeys.every(key => compositionValues[key].includes(composition[key])) ||
+        !exactKeys(composition, compositionKeys) ||
         !Array.isArray(candidates) || candidates.length > visualOptions.length || Object.keys(candidates).length !== candidates.length) return null
+    const compEntries = []
+    for (const key of compositionKeys) {
+      const val = composition[key]
+      if (typeof val !== 'string' || !compositionValues[key].includes(val)) return null
+      compEntries.push([key, val])
+    }
     const offered = new Set()
     for (let i = 0; i < candidates.length; i++) {
+      if (!Object.hasOwn(candidates, i)) return null
       const option = candidates[i]
-      if (!Object.hasOwn(candidates, i) || !Object.hasOwn(boardVisualNames, option) || typeof option !== 'string' || offered.has(option)) return null
+      if (typeof option !== 'string' || !Object.hasOwn(boardVisualNames, option) || offered.has(option)) return null
       offered.add(option)
     }
     const image = sanitizePng(visual.image, width, height)
     if (!image) return null
-    const out = Object.freeze({ image, width, height,...(hasPair?{allowPair:visual.allowPair}:{}),
-      composition: Object.freeze(Object.fromEntries(compositionKeys.map(key => [key, composition[key]]))),
+    const out = Object.freeze({ image, width, height, ...(hasPair ? { allowPair } : {}),
+      composition: Object.freeze(Object.fromEntries(compEntries)),
       candidates: Object.freeze(visualOptions.filter(option => offered.has(option))),
     })
     accepted.add(out)
@@ -171,19 +181,35 @@ const visualQuestion = [
 /** Attach only the bounded image, composition, and trusted caller's feasible enum choices. */
 export function attachBoardVisual(prepared, visual) {
   const dto = validateBoardVisual(visual)
-  if (!dto || prepared?.status !== 'prepared') return null
+  if (!dto || !prepared || typeof prepared !== 'object' || prepared.status !== 'prepared') return null
+  if (!prepared.packet || typeof prepared.packet !== 'object' || !Array.isArray(prepared.options)) return null
   const { input, questions } = prepared.packet
+  if (!Array.isArray(input) || !Array.isArray(questions) || input.length !== 1 || questions.length !== 1) return null
   const [message] = input
-  const [cue, scene] = message.content
   const [question] = questions
+  if (!message || typeof message !== 'object' || message.role !== 'user' || !Array.isArray(message.content) || message.content.length !== 2) return null
+  const [cue, scene] = message.content
   // Fail closed on schema drift: this adapter only accepts the board planner's packet.
-  if (input.length !== 1 || questions.length !== 1 || message.role !== 'user' || message.content.length !== 2 ||
-      cue?.type !== 'input_text' || scene?.type !== 'input_json' || question?.type !== 'choice' || question.name !== 'board_view') return null
+  if (!cue || typeof cue !== 'object' || cue.type !== 'input_text' ||
+      !scene || typeof scene !== 'object' || scene.type !== 'input_json' || !scene.data || typeof scene.data !== 'object' || Array.isArray(scene.data) ||
+      !question || typeof question !== 'object' || question.type !== 'choice' || question.name !== 'board_view' ||
+      typeof question.instructions !== 'string' || !Array.isArray(question.choices) ||
+      !question.choices.every(x => x && typeof x === 'object' && typeof x.value === 'string')) return null
   const choices = dto.candidates.filter(key => !prepared.options.includes(key))
-  const base=prepared.options.filter(k=>k!=='pair'||dto.allowPair!==false);return { ...prepared, options: [...base, ...choices], packet: {
+  const base = prepared.options.filter(k => k !== 'pair' || dto.allowPair !== false)
+  const mergedChoices = [
+    ...question.choices.filter(x => dto.allowPair !== false || x.value !== '선택한 두 장 나란히 비교'),
+    ...choices.map(key => ({ value: boardVisualNames[key] })),
+  ]
+  let nextQuestion
+  try {
+    nextQuestion = choiceQuestion('board_view', `${question.instructions} ${visualQuestion}`, mergedChoices)
+  } catch {
+    return null
+  }
+  return { ...prepared, options: [...base, ...choices], packet: {
     input: [{ role: 'user', content: [cue, { type: 'input_json', data: { ...scene.data, composition: dto.composition } },
       { type: 'input_image', image_url: dto.image, detail: 'low' }] }],
-    questions: [choiceQuestion('board_view', `${question.instructions} ${visualQuestion}`,
-      [...question.choices.filter(x=>dto.allowPair!==false||x.value!=='선택한 두 장 나란히 비교'), ...choices.map(key => ({ value: boardVisualNames[key] }))])],
+    questions: [nextQuestion],
   } }
 }

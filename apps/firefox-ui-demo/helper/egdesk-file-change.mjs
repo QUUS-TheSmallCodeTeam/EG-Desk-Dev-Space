@@ -35,6 +35,12 @@ export const FILE_CHANGE_KINDS = Object.freeze(['add', 'update', 'delete'])
 
 const textOrNull = value => typeof value === 'string' ? value : null
 const pathOrNull = value => typeof value === 'string' && value && value.length <= FILE_CHANGE_LIMITS.maxPathChars && !value.includes('\0') ? value : null
+const relativeGitPathOrNull = value => {
+  const path = pathOrNull(value)
+  if (!path || /[\r\n\\]/.test(path) || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null
+  if (path.split('/').some(part => part === '' || part === '.' || part === '..')) return null
+  return path
+}
 
 function shape({ path, kind, movePath = null, diff = null, oldText = null, newText = null, source, viaShell = false, omitted = null }) {
   return { path, kind, movePath, diff, oldText, newText, source, viaShell, omitted }
@@ -65,8 +71,13 @@ export function fileChangeFromAcpDiff(content) {
 export function hunksToUnified(hunks) {
   if (!Array.isArray(hunks)) return ''
   const range = (start, count) => count === 0 ? `${Math.max(0, start - 1)},0` : count === 1 ? String(start) : `${start},${count}`
-  return hunks.filter(hunk => hunk && Array.isArray(hunk.lines) && Number.isInteger(hunk.oldStart) && Number.isInteger(hunk.newStart))
-    .map(hunk => `@@ -${range(hunk.oldStart, hunk.oldLines)} +${range(hunk.newStart, hunk.newLines)} @@\n${hunk.lines.map(line => String(line)).join('\n')}\n`)
+  return hunks.filter(hunk => hunk && typeof hunk === 'object' && Array.isArray(hunk.lines)
+    && Number.isSafeInteger(hunk.oldStart) && hunk.oldStart >= 0
+    && Number.isSafeInteger(hunk.newStart) && hunk.newStart >= 0
+    && Number.isSafeInteger(hunk.oldLines) && hunk.oldLines >= 0
+    && Number.isSafeInteger(hunk.newLines) && hunk.newLines >= 0
+    && hunk.lines.every(line => typeof line === 'string'))
+    .map(hunk => `@@ -${range(hunk.oldStart, hunk.oldLines)} +${range(hunk.newStart, hunk.newLines)} @@\n${hunk.lines.join('\n')}\n`)
     .join('')
 }
 
@@ -130,10 +141,11 @@ export function fileChangesFromGitPatch(patchText) {
       const header = /^diff --git a\/(.+) b\/(.+)$/.exec(lines[0])
       if (header) { oldPath = renameFrom || header[1]; newPath = renameTo || header[2] }
     }
-    const path = pathOrNull(kind === 'add' ? newPath : renameFrom || oldPath || newPath)
+    const path = relativeGitPathOrNull(kind === 'add' ? newPath : renameFrom || oldPath || newPath)
     if (!path) continue
     const body = lines.slice(bodyStart).join('\n')
-    const movePath = kind === 'update' && renameTo && renameTo !== path ? renameTo : null
+    const safeRenameTo = relativeGitPathOrNull(renameTo)
+    const movePath = kind === 'update' && safeRenameTo && safeRenameTo !== path ? safeRenameTo : null
     if (binary) { out.push(shape({ path, kind, movePath, source: 'git', viaShell: true, omitted: 'unavailable' })); continue }
     if (kind === 'update') { out.push(shape({ path, kind, movePath, diff: body ? `${body.replace(/\n?$/, '\n')}` : '', source: 'git', viaShell: true })); continue }
     // add/delete: the whole text, rebuilt from the +/- lines.
@@ -151,42 +163,88 @@ export function fileChangesFromGitPatch(patchText) {
   return out
 }
 
-const byteLength = text => typeof text === 'string' ? new TextEncoder().encode(text).length : 0
+const byteLength = text => typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : 0
 
 /** Per-file 256 KiB and per-run 1 MiB bounds; past them only the path stays. */
 export function boundFileChanges(changes) {
   let total = 0
-  return (Array.isArray(changes) ? changes : []).slice(0, FILE_CHANGE_LIMITS.maxFiles).map(change => {
-    const size = byteLength(change.diff) + byteLength(change.oldText) + byteLength(change.newText)
-    if (!size || change.omitted) return change
-    if (size > FILE_CHANGE_LIMITS.maxFileBytes) return { ...change, diff: null, oldText: null, newText: null, omitted: 'fileLimit' }
-    if (total + size > FILE_CHANGE_LIMITS.maxRunBytes) return { ...change, diff: null, oldText: null, newText: null, omitted: 'runLimit' }
-    total += size
-    return change
-  })
+  return (Array.isArray(changes) ? changes : [])
+    .filter(change => change && typeof change === 'object')
+    .slice(0, FILE_CHANGE_LIMITS.maxFiles)
+    .map(change => {
+      const size = byteLength(change.diff) + byteLength(change.oldText) + byteLength(change.newText)
+      if (!size) return change
+      if (size > FILE_CHANGE_LIMITS.maxFileBytes) return { ...change, diff: null, oldText: null, newText: null, omitted: 'fileLimit' }
+      if (total + size > FILE_CHANGE_LIMITS.maxRunBytes) return { ...change, diff: null, oldText: null, newText: null, omitted: 'runLimit' }
+      total += size
+      return change
+    })
 }
 
-const joinRoot = (root, relative) => `${root.replace(/[\\/]+$/, '')}/${relative}`
-const sameKey = value => String(value).replace(/\\/g, '/').normalize('NFC')
+const isAbsolutePath = value => /^(?:\/|[A-Za-z]:[\\/])/.test(value)
+const normalizeSlashes = value => {
+  const unix = value.replace(/\\/g, '/')
+  const drive = /^[A-Za-z]:/.exec(unix)?.[0] ?? ''
+  const rest = drive ? unix.slice(drive.length) : unix
+  const leading = rest.startsWith('/') ? '/' : ''
+  const parts = []
+  for (const part of rest.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (parts.length && parts.at(-1) !== '..') parts.pop()
+      else if (!leading) parts.push('..')
+    } else parts.push(part)
+  }
+  return `${drive}${leading}${parts.join('/')}` || leading || '.'
+}
+const sameKey = value => normalizeSlashes(value).normalize('NFC')
+const resolveUnderRoot = (root, candidate) => {
+  const clean = pathOrNull(candidate)
+  if (!clean || /[\r\n]/.test(clean)) return null
+  if (!root) return clean
+  const baseRoot = normalizeSlashes(root).replace(/\/+$/, '')
+  if (!baseRoot) return null
+  if (!isAbsolutePath(clean)) {
+    const rawParts = clean.replace(/\\/g, '/').split('/')
+    const relParts = []
+    for (const part of rawParts) {
+      if (!part || part === '.') continue
+      if (part === '..') return null
+      relParts.push(part)
+    }
+    if (!relParts.length) return null
+    const joined = `${baseRoot}/${relParts.join('/')}`
+    return pathOrNull(joined)
+  }
+  const normalized = normalizeSlashes(clean)
+  const key = normalized.normalize('NFC')
+  const rootKey = baseRoot.normalize('NFC')
+  if (key !== rootKey && !key.startsWith(`${rootKey}/`)) return null
+  return pathOrNull(normalized)
+}
 
 /**
  * A turn's engine changes (exact) plus the checkpoint changes for files no
  * engine reported — those were changed by shell commands (viaShell: true).
  * root: the project folder the checkpoint paths are relative to.
  */
-export function mergeTurnChanges({ engine = [], checkpoint = [], root = null } = {}) {
+export function mergeTurnChanges(options = {}) {
+  const { engine = [], checkpoint = [], root = null } = options && typeof options === 'object' ? options : {}
+  const safeRoot = pathOrNull(root)
   const seen = new Set()
   const out = []
-  for (const change of engine) {
-    if (!change?.path) continue
-    seen.add(sameKey(change.path))
-    if (change.movePath) seen.add(sameKey(change.movePath))
+  for (const change of Array.isArray(engine) ? engine : []) {
+    const changePath = pathOrNull(change?.path)
+    if (!changePath) continue
+    seen.add(sameKey(changePath))
+    const changeMovePath = pathOrNull(change?.movePath)
+    if (changeMovePath) seen.add(sameKey(changeMovePath))
     out.push(change)
   }
-  for (const change of checkpoint) {
-    if (!change?.path) continue
-    const absolute = root && !/^(?:\/|[A-Za-z]:[\\/])/.test(change.path) ? joinRoot(root, change.path) : change.path
-    const moved = change.movePath && root && !/^(?:\/|[A-Za-z]:[\\/])/.test(change.movePath) ? joinRoot(root, change.movePath) : change.movePath
+  for (const change of Array.isArray(checkpoint) ? checkpoint : []) {
+    const absolute = resolveUnderRoot(safeRoot, change?.path)
+    if (!absolute) continue
+    const moved = change?.movePath != null ? resolveUnderRoot(safeRoot, change.movePath) : null
     if (seen.has(sameKey(absolute)) || (moved && seen.has(sameKey(moved)))) continue
     seen.add(sameKey(absolute))
     out.push({ ...change, path: absolute, movePath: moved || null, viaShell: true })

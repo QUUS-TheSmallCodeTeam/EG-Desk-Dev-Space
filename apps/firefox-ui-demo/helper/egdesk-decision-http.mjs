@@ -10,7 +10,8 @@ export const DECISION_GEMINI_TIER_FLAG = 'EGDESK_DECISION_GEMINI_TIER'
 export const decisionGeminiTierEnabled = (env = process.env) => env?.[DECISION_GEMINI_TIER_FLAG] === 'on'
 export const DECISION_GEMINI_TIER_PROVIDERS = Object.freeze(['gemini_paid', 'gemini_free'])
 
-export function createDecisionGeminiTier({ settings, paidStore, freeStore, verifyKey } = {}) {
+export function createDecisionGeminiTier(options = {}) {
+  const { settings, paidStore, freeStore, verifyKey } = options && typeof options === 'object' ? options : {}
   if (!settings || !paidStore || !freeStore || typeof verifyKey !== 'function') {
     throw new TypeError('settings, paidStore, freeStore and verifyKey are required')
   }
@@ -39,8 +40,8 @@ export function createDecisionGeminiTier({ settings, paidStore, freeStore, verif
         free: keyView(freeStore),
       },
     }),
-    store: provider => (Object.hasOwn(stores, provider) ? stores[provider] : null),
-    verify: provider => (Object.hasOwn(stores, provider) ? verifyKey : null),
+    store: provider => (typeof provider === 'string' && Object.hasOwn(stores, provider) ? stores[provider] : null),
+    verify: provider => (typeof provider === 'string' && Object.hasOwn(stores, provider) ? verifyKey : null),
   })
 }
 
@@ -67,7 +68,8 @@ const ROUTES = new Set(['/decision/status', '/decision/credential', '/decision/m
 // mode: the bridge-settings adapter { mode, saved, persisted, save(mode) } (optional).
 // Revoke Board grants synchronously after each successful save, before returning status.
 // onSettingsChanged is the existing notifier for the other Decisions surfaces.
-export function createDecisionHttpHandler({ store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null, geminiTier = null } = {}) {
+export function createDecisionHttpHandler(options = {}) {
+  const { store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null, geminiTier = null } = options && typeof options === 'object' ? options : {}
   if (!store || typeof verifyKey !== 'function') throw new TypeError('store and verifyKey are required')
   const modeStatus = () => (mode ? { mode: mode.mode, saved: mode.saved, persisted: mode.persisted, modes: [...modes] } : null)
   const geminiTierStatus = () => (geminiTier ? geminiTier.status() : null)
@@ -127,25 +129,40 @@ export function createDecisionHttpHandler({ store, verifyKey, budget = null, mod
         else sendJson(res, 200, status())
         return true
       }
+      if (req.method !== 'POST' && req.method !== 'DELETE') {
+        sendJson(res, 405, { error: 'Use POST or DELETE for the decision credential', code: 'METHOD_NOT_ALLOWED' })
+        return true
+      }
       // L121 / Z-GEMINI-DUAL-KEY: with providerUi or geminiTier the credential routes name a provider (body.provider on POST, ?provider= on DELETE); without both, `store` and `verifyKey` as before.
       const body0 = req.method === 'POST' ? await readJsonBody(req, { maxBytes: BODY_LIMIT }) : null
       let target = { store, verifyKey }
       if (providerUi || geminiTier) {
-        const rawWord = req.method === 'POST' ? body0?.provider : url.searchParams.get('provider')
+        const providerMsg = geminiTier && providerUi ? 'provider must be gemini, openai, gemini_paid or gemini_free'
+          : providerUi ? 'provider must be gemini or openai'
+            : 'provider must be gemini_paid or gemini_free'
+        let rawWord
+        if (req.method === 'POST') {
+          rawWord = Object.hasOwn(body0, 'provider') ? body0.provider : undefined
+        } else {
+          const allProviders = url.searchParams.getAll('provider')
+          if (allProviders.length > 1) { sendJson(res, 400, { error: providerMsg, code: 'DECISION_PROVIDER_INVALID' }); return true }
+          rawWord = allProviders.length === 1 ? allProviders[0] : null
+        }
+        if (rawWord !== null && rawWord !== undefined && typeof rawWord !== 'string') {
+          sendJson(res, 400, { error: providerMsg, code: 'DECISION_PROVIDER_INVALID' })
+          return true
+        }
         const word = rawWord ?? (providerUi ? providerUi.main : null)
         if (word !== null && word !== undefined) {
-          const tierPicked = geminiTier?.store?.(word) ?? null
-          const picked = tierPicked || (providerUi ? providerUi.store(word) : null)
+          const tierPicked = typeof word === 'string' ? (geminiTier?.store?.(word) ?? null) : null
+          const picked = tierPicked || (typeof word === 'string' && providerUi ? providerUi.store(word) : null)
           if (!picked) {
-            const msg = geminiTier && providerUi ? 'provider must be gemini, openai, gemini_paid or gemini_free'
-              : providerUi ? 'provider must be gemini or openai'
-                : 'provider must be gemini_paid or gemini_free'
-            sendJson(res, 400, { error: msg, code: 'DECISION_PROVIDER_INVALID' })
+            sendJson(res, 400, { error: providerMsg, code: 'DECISION_PROVIDER_INVALID' })
             return true
           }
           target = { store: picked, verifyKey: tierPicked ? geminiTier.verify(word) : providerUi.verify(word) }
-          if (picked.source === 'file' && (req.method === 'POST' || req.method === 'DELETE')) { sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' }); return true }
-        } else if (target.store.source === 'file' && (req.method === 'POST' || req.method === 'DELETE')) {
+          if (picked.source === 'file') { sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' }); return true }
+        } else if (target.store.source === 'file') {
           sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' })
           return true
         }
@@ -185,8 +202,9 @@ export function createDecisionHttpHandler({ store, verifyKey, budget = null, mod
       sendJson(res, 405, { error: 'Use POST or DELETE for the decision credential', code: 'METHOD_NOT_ALLOWED' })
       return true
     } catch (error) {
-      const code = typeof error?.code === 'string' ? error.code : 'DECISION_BAD_REQUEST'
-      sendJson(res, Number.isSafeInteger(error?.httpStatus) ? error.httpStatus : 400, { error: 'The request could not be read', code })
+      const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'DECISION_BAD_REQUEST'
+      const statusCode = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 400
+      sendJson(res, statusCode, { error: 'The request could not be read', code })
       return true
     }
   }

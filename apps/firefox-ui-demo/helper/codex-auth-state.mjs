@@ -1,9 +1,13 @@
 const nonIdentityLabels = new Set(['chatgpt', 'codex', 'openai', 'apikey', 'api-key', 'amazonbedrock'])
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+const AUTH_MODE = /^[A-Za-z0-9._-]{1,64}$/
+const MAX_EPOCH_MS = 8.64e15
+const validEpochMs = value => Number.isFinite(value) && value > 0 && value <= MAX_EPOCH_MS
 
 function publicAccountId(value) {
   if (typeof value !== 'string') return null
   const id = value.trim()
-  return id && id.length <= 512 && !nonIdentityLabels.has(id.toLowerCase()) ? id : null
+  return id && id.length <= 512 && !CONTROL_CHARS.test(id) && !nonIdentityLabels.has(id.toLowerCase()) ? id : null
 }
 
 // PlanType enum of the codex 0.162.1 app-server schema (GetAccountResponse,
@@ -22,7 +26,7 @@ export function publicPlanType(value) {
 function publicEmail(value) {
   if (typeof value !== 'string') return null
   const email = value.trim()
-  return email.length <= 512 && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null
+  return email.length <= 512 && !CONTROL_CHARS.test(email) && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null
 }
 
 // CLI 0.156.1 account/read normally exposes {type, email, planType} for
@@ -37,14 +41,14 @@ export function normalizeNativeAuth(authResult, accountResult) {
   const planType = isChatgpt ? publicPlanType(account.planType) : null
   return {
     isLoggedIn: authResult?.authMethod === 'chatgpt' || isChatgpt,
-    authMode: typeof authResult?.authMethod === 'string' ? authResult.authMethod : (isChatgpt ? 'chatgpt' : null),
+    authMode: typeof authResult?.authMethod === 'string' && AUTH_MODE.test(authResult.authMethod) ? authResult.authMethod : (isChatgpt ? 'chatgpt' : null),
     accountId,
     accountEmail,
     planType,
     identityStatus: accountId || accountEmail ? 'known' : 'unknown',
     identityBasis: accountId ? 'accountId' : accountEmail ? 'email' : null,
     source: 'app-server',
-    requiresOpenaiAuth: authResult?.requiresOpenaiAuth ?? true,
+    requiresOpenaiAuth: typeof authResult?.requiresOpenaiAuth === 'boolean' ? authResult.requiresOpenaiAuth : true,
   }
 }
 
@@ -103,14 +107,17 @@ export function publicAccessFailure(value) {
   const cause = accessCause(value.cause)
   const kind = cause ? ACCESS_CAUSES.get(cause).kind : value.kind
   if (!ACCESS_FAILURE_KINDS.includes(kind)) return null
-  if (!Number.isFinite(value.at) || value.at <= 0) return null
-  const identity = typeof value.identity === 'string' && value.identity.length <= 600 ? value.identity : null
-  return { kind, cause, at: Math.round(value.at), identity }
+  if (!validEpochMs(value.at)) return null
+  const at = Math.round(value.at)
+  if (!Number.isSafeInteger(at) || at <= 0 || at > MAX_EPOCH_MS) return null
+  const identity = typeof value.identity === 'string' && value.identity.trim() && value.identity.length <= 600 && !CONTROL_CHARS.test(value.identity) ? value.identity : null
+  return { kind, cause, at, identity }
 }
 
 export function accessFailureScope(failure) {
-  const cause = failure?.cause ? ACCESS_CAUSES.get(failure.cause) : null
-  return cause?.scope ?? (failure ? 'account' : null)
+  if (!failure || typeof failure !== 'object' || Array.isArray(failure)) return null
+  const cause = failure.cause ? ACCESS_CAUSES.get(failure.cause) : null
+  return cause?.scope ?? 'account'
 }
 
 // The recorded failure, when it belongs to the signed-in identity.
@@ -127,7 +134,7 @@ function accessRow(state, label, detail, recovery, failure = null, extra = {}) {
 // A reached limit whose reset time (usage.resetsAt) has already passed: the
 // last observation is old, not proof of recovery; nothing is resumed (D-S5).
 function limitResetPassed(rateLimits, at) {
-  return [rateLimits?.primary, rateLimits?.secondary].some(window => Number.isFinite(window?.resetsAt) && window.resetsAt <= at)
+  return [rateLimits?.primary, rateLimits?.secondary].some(window => validEpochMs(window?.resetsAt) && window.resetsAt <= at)
 }
 
 /**
@@ -136,7 +143,7 @@ function limitResetPassed(rateLimits, at) {
  * usage limit → permission → ok. Labels are the Chat header chip text.
  */
 export function accountAccessState(authState, usage = null, now = Date.now()) {
-  const at = Number.isFinite(now) && now > 0 ? now : Date.now()
+  const at = validEpochMs(now) ? now : Date.now()
   if (!authState?.isLoggedIn) {
     if (authState?.loginInProgress) return accessRow('loginInProgress', '로그인 중…', 'ChatGPT 로그인을 진행하고 있습니다.', [])
     return accessRow('loginRequired', '로그인 필요', 'ChatGPT 계정으로 로그인하면 대화를 시작할 수 있습니다.', ['login'])
@@ -150,7 +157,7 @@ export function accountAccessState(authState, usage = null, now = Date.now()) {
   }
   const limit = usage?.level === 'limit'
   if (failure?.kind === 'quota' || limit) {
-    const resetsAt = Number.isFinite(usage?.resetsAt) && usage.resetsAt > at ? usage.resetsAt : null
+    const resetsAt = validEpochMs(usage?.resetsAt) && usage.resetsAt > at ? usage.resetsAt : null
     const resetLabel = resetsAt !== null && typeof usage.resetLabel === 'string' && usage.resetLabel ? usage.resetLabel : null
     const reached = typeof authState.rateLimits?.reachedType === 'string' ? authState.rateLimits.reachedType : null
     const noWindowReset = reached !== null && reached !== 'rate_limit_reached'
@@ -180,5 +187,6 @@ export function accountAccessState(authState, usage = null, now = Date.now()) {
 export function usageRefreshDue(authState, usage = null, now = Date.now()) {
   if (!authState?.isLoggedIn) return false
   if (currentAccessFailure(authState)?.kind === 'quota') return true
-  return usage?.level === 'limit' && (usage.stale === true || limitResetPassed(authState.rateLimits, Number.isFinite(now) ? now : Date.now()))
+  const at = validEpochMs(now) ? now : Date.now()
+  return usage?.level === 'limit' && (usage.stale === true || limitResetPassed(authState.rateLimits, at))
 }

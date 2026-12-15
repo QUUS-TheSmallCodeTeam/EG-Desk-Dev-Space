@@ -47,7 +47,8 @@ function efforts(values) {
 
 /** One already-public row rebuilt from the allow-list, or null. */
 export function publicModelRow(row) {
-  const id = modelId(row?.id)
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null
+  const id = modelId(row.id)
   if (!id) return null
   const supportedEfforts = efforts(row.supportedEfforts).filter(effort => effort !== 'persistent' || id === PERSISTENT_MODEL)
   const defaultEffort = effortToken(row.defaultEffort)
@@ -79,8 +80,11 @@ export function publicCodexModel(model) {
  * Public rows (at most `limit`, unique ids, at most one default), or null when
  * the list is unknown. null is never replaced by [] or an invented list.
  */
-export function publicModelRows(rows, { limit = MODEL_CATALOG_LIMIT } = {}) {
+export function publicModelRows(rows, options = {}) {
   if (!Array.isArray(rows)) return null
+  const rawLimit = options && typeof options === 'object' ? options.limit : undefined
+  if (rawLimit === 0) return null
+  const limit = Number.isSafeInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, MODEL_CATALOG_LIMIT) : MODEL_CATALOG_LIMIT
   const list = []
   let defaultSeen = false
   for (const raw of rows) {
@@ -91,7 +95,7 @@ export function publicModelRows(rows, { limit = MODEL_CATALOG_LIMIT } = {}) {
       defaultSeen = true
     }
     list.push(row)
-    if (list.length === limit) break
+    if (list.length >= limit) break
   }
   return list.length ? list : null
 }
@@ -101,7 +105,12 @@ export function publicModelRows(rows, { limit = MODEL_CATALOG_LIMIT } = {}) {
  * and `maxPages` pages. Any failed or malformed page makes the whole list
  * unknown (null): a partial list would refuse models it never reached.
  */
-export async function readCodexModelCatalog(request, { limit = MODEL_CATALOG_LIMIT, maxPages = MODEL_CATALOG_MAX_PAGES } = {}) {
+export async function readCodexModelCatalog(request, options = {}) {
+  if (typeof request !== 'function') return null
+  const opts = options && typeof options === 'object' ? options : {}
+  if (opts.limit === 0 || opts.maxPages === 0) return null
+  const limit = Number.isSafeInteger(opts.limit) && opts.limit >= 1 ? Math.min(opts.limit, MODEL_CATALOG_LIMIT) : MODEL_CATALOG_LIMIT
+  const maxPages = Number.isSafeInteger(opts.maxPages) && opts.maxPages >= 1 ? Math.min(opts.maxPages, MODEL_CATALOG_MAX_PAGES) : MODEL_CATALOG_MAX_PAGES
   const rows = []
   const cursors = new Set()
   let cursor = null
@@ -133,16 +142,19 @@ export async function readCodexModelCatalog(request, { limit = MODEL_CATALOG_LIM
  * - refresh({ clear }): clear forgets the previous list first (account change).
  * - onChange(rows) runs after the public value changed.
  */
-export function createModelCatalogSync({ request, ready = () => true, identity = () => null, onChange = () => {}, read = readCodexModelCatalog } = {}) {
+export function createModelCatalogSync(options = {}) {
+  const { request, ready = () => true, identity = () => null, onChange = () => {}, read = readCodexModelCatalog } = options && typeof options === 'object' ? options : {}
   let rows = null, rowsOwner = null, generation = 0, inFlight = null
   const snapshot = () => rows && ready() && identity() === rowsOwner ? rows.map(row => ({ ...row, supportedEfforts: [...row.supportedEfforts] })) : null
   const set = next => {
-    const changed = JSON.stringify(next) !== JSON.stringify(rows)
-    rowsOwner = next ? identity() : null
+    const nextOwner = next ? identity() : null
+    const changed = nextOwner !== rowsOwner || JSON.stringify(next) !== JSON.stringify(rows)
+    rowsOwner = nextOwner
     rows = next
     if (changed) onChange(snapshot())
   }
-  function refresh({ clear = false } = {}) {
+  function refresh(opts = {}) {
+    const { clear = false } = opts && typeof opts === 'object' ? opts : {}
     if (!ready()) { generation += 1; inFlight = null; set(null); return Promise.resolve(null) }
     const owner = identity()
     if (clear) set(null)
@@ -152,7 +164,7 @@ export function createModelCatalogSync({ request, ready = () => true, identity =
     entry.promise = (async () => {
       let next = null
       try { next = await read(request) } catch { next = null }
-      if (mine === generation && identity() === owner) set(publicModelRows(next))
+      if (mine === generation && ready() && identity() === owner) set(publicModelRows(next))
       return snapshot()
     })().finally(() => { if (inFlight === entry) inFlight = null })
     inFlight = entry
@@ -175,7 +187,8 @@ export function createModelCatalogSync({ request, ready = () => true, identity =
  *   model, the model that will run is `currentModel` when it is listed;
  *   otherwise the effort must be listed by at least one model.
  */
-export function assertModelSelection(models, { model, effort, currentModel = null } = {}) {
+export function assertModelSelection(models, options = {}) {
+  const { model, effort, currentModel = null } = options && typeof options === 'object' ? options : {}
   const list = publicModelRows(models)
   if (effort === 'persistent' && (!list || !model)) {
     throw chatError('EFFORT_UNSUPPORTED', 'This effort requires an explicitly selected model with verified support', 400)

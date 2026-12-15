@@ -30,14 +30,16 @@ export const CODEX_COMPUTER_SERVICE = 'com.openai.sky.CUAService'
 // summary().controller: who is driving the computer as far as EG-Desk can see.
 export const HOST_CONTROLLERS = Object.freeze(['codex-computer-use', 'none'])
 const MAX_RUNS = 64
+const MAX_EPOCH_MS = 8.64e15
+const validEpochMs = value => Number.isFinite(value) && value >= 1 && value <= MAX_EPOCH_MS
 const BUNDLE_ID = /^[A-Za-z0-9.-]{1,255}$/
 const RUN_ID = /^[\w.:-]{1,128}$/
 
 const appOf = value => {
-  if (!value || typeof value !== 'object') return null
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const bundleId = typeof value.bundleId === 'string' && BUNDLE_ID.test(value.bundleId) ? value.bundleId : null
   const pid = Number.isSafeInteger(value.pid) && value.pid > 0 ? value.pid : null
-  const name = typeof value.name === 'string' && value.name ? value.name.slice(0, 128) : null
+  const name = typeof value.name === 'string' && value.name && !value.name.includes('\0') ? value.name.slice(0, 128) : null
   return bundleId || pid || name ? { bundleId, name, pid } : null
 }
 const sameApp = (a, b) => Boolean(a && b && (a.pid && b.pid ? a.pid === b.pid : a.bundleId && a.bundleId === b.bundleId))
@@ -48,7 +50,8 @@ const sameApp = (a, b) => Boolean(a && b && (a.pid && b.pid ? a.pid === b.pid : 
  * noteHostEvent / noteComputerUse / noteControlEvent return the new row, or null when the input
  * is not something this list records.
  */
-export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs = 3000 } = {}) {
+export function createHostActivity(options = {}) {
+  const { now = Date.now, limit = 500, bounceWindowMs = 3000 } = options && typeof options === 'object' ? options : {}
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) throw new TypeError('limit must be 1..10000')
   if (!Number.isFinite(bounceWindowMs) || bounceWindowMs < 0) throw new TypeError('bounceWindowMs must be >= 0')
   let rows = [], seq = 0
@@ -57,7 +60,8 @@ export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs
   const activeRuns = new Map() // runId → { calls, lastAt }
   const runs = new Map()
 
-  const stampOf = value => (Number.isFinite(value) && value > 0 ? Math.min(Math.round(value), now()) : now())
+  const safeNow = () => { const t = now(); return validEpochMs(t) ? Math.round(t) : Date.now() }
+  const stampOf = value => { const cur = safeNow(); return validEpochMs(value) ? Math.min(Math.round(value), cur) : cur }
   // Rows stay ordered by (at, seq); a host event mapped a little earlier than
   // a row already stored goes in its place.
   function insert(row) {
@@ -70,8 +74,8 @@ export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs
 
   function noteFrontApp(app, at) {
     const row = { seq: ++seq, at, kind: 'front-app', app, previous: front, duringCodex: activeRuns.size > 0 }
-    if (previousFront && front && frontAt !== null && sameApp(app, previousFront) && !sameApp(app, front) && at - frontAt <= bounceWindowMs) {
-      row.returnedAfterMs = Math.max(0, at - frontAt)
+    if (previousFront && front && frontAt !== null && sameApp(app, previousFront) && !sameApp(app, front) && at >= frontAt && at - frontAt <= bounceWindowMs) {
+      row.returnedAfterMs = at - frontAt
     }
     previousFront = front
     front = app
@@ -104,16 +108,24 @@ export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs
     if (!details || typeof details !== 'object' || typeof details.runId !== 'string' || !RUN_ID.test(details.runId)) return null
     const calls = Number.isSafeInteger(details.calls) && details.calls >= 0 ? details.calls : 0
     const active = details.active === true
-    const lastAt = Number.isFinite(details.lastAt) ? details.lastAt : null
+    const lastAt = validEpochMs(details.lastAt) ? details.lastAt : null
     const before = runs.get(details.runId)
     if (before && before.calls === calls && before.active === active) return null
     // A call that ended without a new lastAt (the runtime keeps the old one
     // when the real end is unknown) is placed at the time we learned it.
-    const at = before && before.lastAt === lastAt ? now() : stampOf(lastAt)
+    const at = before && before.lastAt === lastAt ? safeNow() : stampOf(lastAt)
+    runs.delete(details.runId)
     runs.set(details.runId, { calls, active, lastAt })
-    if (runs.size > MAX_RUNS) runs.delete(runs.keys().next().value)
-    if (active) activeRuns.set(details.runId, { calls, lastAt: at })
-    else activeRuns.delete(details.runId)
+    if (runs.size > MAX_RUNS) {
+      const evicted = runs.keys().next().value
+      runs.delete(evicted)
+      activeRuns.delete(evicted)
+    }
+    if (active) {
+      activeRuns.delete(details.runId)
+      activeRuns.set(details.runId, { calls, lastAt: at })
+      if (activeRuns.size > MAX_RUNS) activeRuns.delete(activeRuns.keys().next().value)
+    } else activeRuns.delete(details.runId)
     return insert({ seq: ++seq, at, kind: 'codex-computer', runId: details.runId, calls, active })
   }
 
@@ -125,13 +137,16 @@ export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs
   let leaseState = null, gateState = null
   function noteControlEvent(event) {
     if (!event || typeof event !== 'object') return null
-    const at = now()
+    const at = safeNow()
     if (event.type === 'control.state') {
       const status = event.status
-      if (!status || !LEASE_STATES.has(status.state) || status.state === leaseState) return null
+      if (!status || typeof status !== 'object' || !LEASE_STATES.has(status.state) || status.state === leaseState) return null
       const previous = leaseState
       leaseState = status.state
-      return insert({ seq: ++seq, at, kind: 'control', event: 'state', state: status.state, from: previous, epoch: count(status.epoch), yielded: status.yielded === true, reasons: Array.isArray(status.reasons) ? status.reasons.filter(reason => typeof reason === 'string').slice(0, 4) : [] })
+      const reasons = Array.isArray(status.reasons)
+        ? status.reasons.filter(reason => typeof reason === 'string' && reason && !reason.includes('\0')).slice(0, 4).map(reason => reason.slice(0, 64))
+        : []
+      return insert({ seq: ++seq, at, kind: 'control', event: 'state', state: status.state, from: previous, epoch: count(status.epoch), yielded: status.yielded === true, reasons })
     }
     if (event.type === 'control.yielded') {
       return insert({ seq: ++seq, at, kind: 'control', event: 'yielded', reason: event.reason === 'user-request' ? 'user-request' : 'human-input', epoch: count(event.epoch) })
@@ -142,16 +157,19 @@ export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs
     }
     if (event.type === 'gate.state') {
       const status = event.status
-      if (!status || !['open', 'closed'].includes(status.state)) return null
-      const key = `${status.state}:${status.epoch}`
+      if (!status || typeof status !== 'object' || !['open', 'closed'].includes(status.state)) return null
+      const epoch = count(status.epoch)
+      const key = `${status.state}:${epoch}`
       if (key === gateState) return null
       gateState = key
-      return insert({ seq: ++seq, at, kind: 'control', event: 'gate', state: status.state, reason: typeof status.reason === 'string' ? status.reason.slice(0, 32) : null, epoch: count(status.epoch) })
+      const reason = typeof status.reason === 'string' && status.reason && !status.reason.includes('\0') ? status.reason.slice(0, 32) : null
+      return insert({ seq: ++seq, at, kind: 'control', event: 'gate', state: status.state, reason, epoch })
     }
     if (event.type === 'command.receipt') {
       if (!RECEIPT_PHASES.has(event.phase) || event.phase === 'enqueued') return null
       const app = typeof event.app === 'string' && LANE.test(event.app) ? event.app : null
-      const row = { seq: ++seq, at, kind: 'command', phase: event.phase, commandId: typeof event.commandId === 'string' ? event.commandId.slice(0, 128) : null, app }
+      const commandId = typeof event.commandId === 'string' && event.commandId && !event.commandId.includes('\0') ? event.commandId.slice(0, 128) : null
+      const row = { seq: ++seq, at, kind: 'command', phase: event.phase, commandId, app }
       if (typeof event.code === 'string' && CODE.test(event.code)) row.code = event.code
       if (count(event.steps) !== null) row.steps = event.steps
       return insert(row)
@@ -159,7 +177,8 @@ export function createHostActivity({ now = Date.now, limit = 500, bounceWindowMs
     return null
   }
 
-  function list({ sinceAt = null, limit: count = 100 } = {}) {
+  function list(opts = {}) {
+    const { sinceAt = null, limit: count = 100 } = opts && typeof opts === 'object' ? opts : {}
     const n = Number.isSafeInteger(count) && count > 0 ? Math.min(count, limit) : 100
     const from = Number.isFinite(sinceAt) ? rows.filter(row => row.at > sinceAt) : rows
     const copyOf = value => (value && typeof value === 'object' ? (Array.isArray(value) ? [...value] : { ...value }) : value)
