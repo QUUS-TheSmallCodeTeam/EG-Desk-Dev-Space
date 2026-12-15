@@ -3231,6 +3231,8 @@ export function createCardChromeLayerController({
       ? `${fullscreenCardId || ''}|${fullscreenState?.mode || ''}|${fullscreenState?.split ? '1' : '0'}|${fullscreenState?.secondaryCardId || ''}`
       : '';
     const currentLookOn = occlusionCacheEnabled ? lookOn() : true;
+    // 임시 이름 (Lane R10L3 (가)): resize 없이 장치 픽셀 비율만 바뀌면(같은 CSS 크기의 1x/2x 모니터 이동) 가림 캐시를 버린다. 꺼짐 경로는 읽지 않는다.
+    const currentDpr = occlusionCacheEnabled ? (win?.devicePixelRatio || 1) : 1;
     const prevOcc = prevOccSnapshot;
     const sameTopologyBase = Boolean(
       !occTopologyDirty
@@ -3245,6 +3247,7 @@ export function createCardChromeLayerController({
         && prevOcc.boardKey === currentBoardKey
         && prevOcc.fullscreenKey === currentFullscreenKey
         && prevOcc.lookOn === currentLookOn
+        && prevOcc.dpr === currentDpr // 임시 이름 (Lane R10L3 (가))
       )),
     );
     let sameDirectOrder = sameTopologyBase;
@@ -3549,6 +3552,7 @@ export function createCardChromeLayerController({
       boardKey: currentBoardKey,
       fullscreenKey: currentFullscreenKey,
       lookOn: currentLookOn,
+      dpr: currentDpr, // 임시 이름 (Lane R10L3 (가))
       directCards,
       directZs,
       directHidden,
@@ -3877,7 +3881,8 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane SAMEFRAME): 현재 카메라·transform 이 직전 동기화와 동일하면 중복 rAF 예약을 건너뛴다.
   const isCameraSynced = () => {
-    if (destroyed || !enabled || pendingFullSync || dirtyMetadataIds.size > 0 || lightDirtyIds.size > 0) return false; // 임시 이름 (Lane PERFCHROME): lightDirtyIds
+    // 임시 이름 (Lane R10L3 (다)): 가림 캐시 켬에서 예약된 부분 dirty 동기화(pendingDirtyCardSync)가 남아 있으면 동기화된 것으로 보지 않는다.
+    if (destroyed || !enabled || pendingFullSync || (occlusionCacheEnabled && pendingDirtyCardSync) || dirtyMetadataIds.size > 0 || lightDirtyIds.size > 0) return false; // 임시 이름 (Lane PERFCHROME): lightDirtyIds
     if (lastSyncedTransform === null || lastSyncedCameraKey === null) return false;
     const camera = readCamera();
     return String(layer.style?.transform || '') === lastSyncedTransform
