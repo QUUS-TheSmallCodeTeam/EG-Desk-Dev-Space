@@ -11,6 +11,7 @@ import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
 import * as ChatRunResult from '../overlay/resources/EGDeskChatRunResult.sys.mjs';
 import * as ChatChangeReview from '../overlay/resources/EGDeskChatChangeReview.sys.mjs';
 import * as InputContext from '../overlay/resources/EGDeskInputContext.sys.mjs';
+import * as ErrorText from '../overlay/resources/EGDeskErrorText.sys.mjs';
 import { CodexChatRuntime } from '../helper/codex-chat-runtime.mjs';
 import { createCodexEngineAdapter } from '../helper/codex-engine-adapter.mjs';
 import { createClaudeEngineAdapter } from '../helper/claude-engine-adapter.mjs';
@@ -58,7 +59,7 @@ function between(start, end, from = 0) {
   return source.slice(a, b);
 }
 function compile(body, bindings) {
-  bindings = { bridgeUrl: url => url, ...bindings }; // the bridge address helper of the production script (pref egdesk.bridge.port; unset leaves it as written)
+  bindings = { bridgeUrl: url => url, ErrorText, ...bindings }; // the bridge address helper of the production script (pref egdesk.bridge.port; unset leaves it as written)
   return compileFunction(body, Object.keys(bindings), { filename: 'egdesk-surface-production.js' })(...Object.values(bindings));
 }
 // Extract the real controller and give each fixture its own animation-frame

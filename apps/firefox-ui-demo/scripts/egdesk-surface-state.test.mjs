@@ -20,6 +20,7 @@ import * as ChatChangeReview from '../overlay/resources/EGDeskChatChangeReview.s
 import * as Markdown from '../overlay/resources/EGDeskMarkdown.sys.mjs';
 import * as InputContext from '../overlay/resources/EGDeskInputContext.sys.mjs';
 import * as Briefing from '../overlay/resources/EGDeskBriefingState.sys.mjs';
+import * as ErrorText from '../overlay/resources/EGDeskErrorText.sys.mjs';
 import * as FileCard from '../overlay/resources/EGDeskFileCardState.sys.mjs';
 import { createEGDeskFileServiceCallbacks, createEGDeskNativeFilePickers } from '../overlay/resources/EGDeskFileView.sys.mjs';
 import { createDeskRecoveryStore, missingDeskRecoveryViews } from '../overlay/resources/EGDeskRecoveryState.sys.mjs';
@@ -118,7 +119,7 @@ function savedBriefingUiHarness({ respond, engineId = 'codex', verified = true, 
     setActiveEntity: node => { if (!allowClose) throw new Error('comment refresh must not activate a Canvas object');
       selectionRestores.push(node); onSetActiveEntity?.(node); },
     cloneJson: value => JSON.parse(JSON.stringify(value)), updateThreadById, emit, scheduleDeskSessionSave: () => { saves++; },
-    refreshDeskMinimap: () => refreshMinimap?.() };
+    refreshDeskMinimap: () => refreshMinimap?.(), ErrorText };
   const openerStart = surfaceSource.indexOf('  async function openAnswerBriefing('), openerEnd = surfaceSource.indexOf('\n  }\n', openerStart);
   const optionalMinimapDefinitions = ['acceptedInputReceipt', 'visibleInputAnswer', 'historyReadReferenceCurrent', 'briefingReadReferenceCurrent',
     'rememberBriefingMinimapEvidence', 'clearMinimapBriefingSearchLabels', 'clearBriefingMinimapDisplay']
@@ -3881,7 +3882,7 @@ test('passive Board status stays off the lower Chat composer while its close con
     replaceChildren(...next) { this.children = next; },
     remove() { notice = null; },
   });
-  const showNotice = compileFunction(`return function boardNotice(message) {${body}\n  }`, ['document', 'el', 'deskIcon'])(document, el, name => ({ icon: name }));
+  const showNotice = compileFunction(`return function boardNotice(message) {${body}\n  }`, ['document', 'el', 'deskIcon', 'ErrorText'])(document, el, name => ({ icon: name }), ErrorText);
   showNotice('작업 결과를 확인해 주세요.');
   assert.equal(notice.role, 'status');
   assert.match(notice.class, /egd-edge egd-frosted/);
@@ -5817,20 +5818,20 @@ test('actual send path preserves draft B and new attachments typed during delaye
 test('production evidence restore requests and verifies the saved range before marking loaded', async () => {
   const body = surfaceSource.match(/else shell\.slots\.content\.appendChild\(el\('button', \{ 'aria-label': '저장된 당시 입력 불러오기', onclick: async \(\) => \{([\s\S]*?)\n    \} \}, '당시 입력 불러오기'\)\);/)?.[1];
   assert.ok(body);
-  const restore = compileFunction(`return (async () => {${body}\n})();`, ['state', 'reference', 'shell', 'InputContext', 'document', 'boardNotice']);
+  const restore = compileFunction(`return (async () => {${body}\n})();`, ['state', 'reference', 'shell', 'InputContext', 'document', 'boardNotice', 'ErrorText']);
   const reference = { sourceId: 'source', hash: 'fixed', presentationRange: { startLine: 201, endLine: 240 } };
   const stored = { capture: { sourceId: 'source', hash: 'fixed', capturedAt: 1, sourceRef: {}, captureScope: { type: 'file' } },
     source: { role: 'source', mime: 'text/plain', hash: 'fixed', rangeHash: 'range', text: '201–240', range: { startLine: 201, endLine: 240, totalLines: 300 }, nextLine: 241 }, delivered: null, bindings: [] };
   const shell = { root: { isConnected: true, _inputEvidenceLoaded: false }, slots: { content: { replaceChildren() {} } } };
   let requested;
   const state = { codexBridge: { readInput: async (_ref, range) => { requested = range; return stored; } } };
-  await restore(state, reference, shell, InputContext, markdownDOM().ownerDocument, () => assert.fail('valid range'));
+  await restore(state, reference, shell, InputContext, markdownDOM().ownerDocument, () => assert.fail('valid range'), ErrorText);
   assert.deepEqual(requested, reference.presentationRange);
   assert.equal(shell.root._inputEvidenceLoaded, true);
   shell.root._inputEvidenceLoaded = false;
   stored.source.range = { startLine: 1, endLine: 200, totalLines: 300 };
   let error;
-  await restore(state, reference, shell, InputContext, markdownDOM().ownerDocument, value => { error = value; });
+  await restore(state, reference, shell, InputContext, markdownDOM().ownerDocument, value => { error = value; }, ErrorText);
   assert.equal(shell.root._inputEvidenceLoaded, false);
   assert.match(error, /요청 행 범위/);
   stored.source.range = { startLine: 201, endLine: 239, totalLines: 300 };
@@ -5914,11 +5915,11 @@ function deskCloseShortcutHarness(os = 'Darwin') {
   let hudClosed = 0;
   const close = compileFunction(`${declaration('closeCanvasCard')}\nreturn closeCanvasCard;`,
     ['state', 'isCardFullscreen', 'exitCardFullscreen', 'unregisterSourceRefCard', 'setActiveEntity',
-      'syncOntologyPresentationState', 'markAgendaDirty', 'boardNotice', 'console', 'TAG'])(
+      'syncOntologyPresentationState', 'markAgendaDirty', 'boardNotice', 'console', 'TAG', 'ErrorText'])(
     state, card => state.cardFullscreen?.cardId === card.id,
     (_card, options) => { assert.deepEqual(options, { restoreRect: false }); state.cardFullscreen = null; },
     card => unregistered.push(card.id), card => { state.activeEntityId = card?.id || null; },
-    () => {}, () => {}, message => notices.push(message), { warn() {} }, 'test');
+    () => {}, () => {}, message => notices.push(message), { warn() {} }, 'test', ErrorText);
   const source = surfaceSource.match(/  function installDeskCloseShortcut\(\) \{[^]*?\n  }/)?.[0];
   assert.ok(source, 'production Desk close-shortcut installer must exist');
   const dispose = compileFunction(`${source}; return installDeskCloseShortcut;`,
@@ -6097,13 +6098,13 @@ test('File UI transport forwards only the real picker nonce, not Engine identity
 test('File UI transport preserves sanitized native partial-file warning details', async () => {
   const body = surfaceSource.match(/  async function requestLocalFilePacket\(path, body, requestOptions = \{\}\) \{([\s\S]*?)\n  \}/)?.[1];
   assert.ok(body);
-  const request = compileFunction(`return (async () => {${body}\n})();`, ['path', 'body', 'requestOptions', 'window', 'fetch']);
+  const request = compileFunction(`return (async () => {${body}\n})();`, ['path', 'body', 'requestOptions', 'window', 'fetch', 'FileCardState']);
   const window = { AbortController, setTimeout: () => 1, clearTimeout() {} };
   const details = JSON.parse('{"warnings":[{"kind":"native-partial-file","name":"draft.txt"}],"__proto__":{"unsafe":true},"constructor":"unsafe"}');
   const fetch = async () => ({ ok: false, status: 409, json: async () => ({
     ok: false, code: 'NATIVE_PARTIAL_FILE', error: 'Partial native file remains', details,
   }) });
-  await assert.rejects(() => request('/v1/files/save-as', {}, {}, window, fetch), error => {
+  await assert.rejects(() => request('/v1/files/save-as', {}, {}, window, fetch, FileCard), error => {
     assert.equal(error.code, 'NATIVE_PARTIAL_FILE');
     assert.equal(error.status, 409);
     assert.deepEqual(error.details, { warnings: [{ kind: 'native-partial-file', name: 'draft.txt' }] });
@@ -6249,7 +6250,7 @@ test('public agenda.clearView retains live Terminal and session after failed ter
   assert.ok(clearCanvas && clearView);
   assert.ok(surfaceSource.includes('clearView: clearCurrentAgendaView'));
   const bindPublicApi = compileFunction(`async function clearCanvasEntitiesForRestore() {${clearCanvas}\n}\nasync function clearCurrentAgendaView(options = {}) {${clearView}\n}\nreturn {clearView:clearCurrentAgendaView};`,
-    ['state', 'document', 'unregisterSourceRefCard', 'isCardFullscreen', 'exitCardFullscreen', 'syncViewportAgendaRail', 'refreshDeskMinimap', 'boardNotice']);
+    ['state', 'document', 'unregisterSourceRefCard', 'isCardFullscreen', 'exitCardFullscreen', 'syncViewportAgendaRail', 'refreshDeskMinimap', 'boardNotice', 'ErrorText']);
   for (const failure of [false, new Error('KILL_FAILED'), { exited: true, exitConfirmed: false }]) {
     let confirmed = false, cleanupCalls = 0, closeCalls = 0, removed = false, refreshes = 0;
     let sessionId = 'actual-session-fixture';
@@ -6264,7 +6265,7 @@ test('public agenda.clearView retains live Terminal and session after failed ter
     const notices = [];
     const api = bindPublicApi(state, { querySelectorAll: selector => selector === '.egd-canvas-card' && !removed ? [terminal] : [] },
       card => { delete state.sourceRefs.cardsByKey[card.id]; }, card => !!card && state.cardFullscreen?.cardId === card.id,
-      () => { state.cardFullscreen = null; }, () => { refreshes++; }, () => {}, message => notices.push(message));
+      () => { state.cardFullscreen = null; }, () => { refreshes++; }, () => {}, message => notices.push(message), ErrorText);
     assert.equal(await api.clearView(), false);
     assert.equal(removed, false);
     assert.equal(cleanupCalls, 0, 'cleanup must not clear the session reference or issue an unconfirmed kill');
@@ -6371,7 +6372,7 @@ function inputInspectorHarness({ engineId = 'codex', capture = null, beforeTrack
     return signature === 'async refreshInputSourceChange(' && trackingTransform ? trackingTransform(code) : code;
   };
   const deps = { document, window, state, ChatState: Chat, BriefingState: Briefing, InputContext, epochScope, fetchJson,
-    cloneJson: value => JSON.parse(JSON.stringify(value)), boardNotice: message => notices.push(message) };
+    cloneJson: value => JSON.parse(JSON.stringify(value)), boardNotice: message => notices.push(message), ErrorText };
   const guards = ['briefingInputReferences', 'briefingRangeIssue', 'acceptedInputReceipt', 'visibleInputAnswer', 'inputDeliveryProof', 'inputDeliveryMatches',
     'briefingReadReferenceCurrent', 'historyReadReferenceCurrent', 'inputAuthorizationFailure', 'invalidateInputReadOnDenial']
     .filter(name => surfaceSource.includes(`  function ${name}(`)).map(declaration).join('\n');
@@ -6847,7 +6848,7 @@ function briefingOriginHarness({ capture = null, location = 'briefingInputs', tw
   const scopeMethod = scopeStart < 0 ? '' : `${surfaceSource.slice(scopeStart, scopeEnd + 8)},`;
   let nonce = 0;
   const deps = { state: h.state, document: h.document, ChatState: Chat, BriefingState: Briefing, InputContext, epochScope: h.epochScope,
-    cloneJson: copy, chatBindingNonce: () => `briefing-${++nonce}`, boardNotice: text => h.notices.push(text),
+    cloneJson: copy, chatBindingNonce: () => `briefing-${++nonce}`, boardNotice: text => h.notices.push(text), ErrorText,
     renderAnswerBriefing: () => renders.push(h.state.codex.briefingSession?.presentationId),
     briefingResolvedTargets: () => [], fitBriefingTargets: () => fits.push('fit'),
     spawnInputEvidence: (ref, stored, options) => {
@@ -13072,7 +13073,7 @@ function firstSendBriefingUiHarness({ hasAReceipt = false, assistantLifecycle = 
     epochScope: briefing.epochScope, fetchJson: transport.fetchJson, cloneJson: copy, spawns,
     resolveCanvasCardPlacement: () => ({ x: 1000, y: 2400, width: 400, height: 300 }), spawnDeskWindowShell: makeShell,
     revealPlacedCanvasCard: () => assert.fail('batch evidence must not reveal a card'), boardNotice: text => h.notices.push(text),
-    refreshDeskMinimap: () => minimap.refreshDeskMinimap() };
+    refreshDeskMinimap: () => minimap.refreshDeskMinimap(), ErrorText };
   const actual = compileFunction(`let cardSeq = 0;\n${names.map(declaration).join('\n')}\nconst spawn = spawnInputEvidence;
     spawnInputEvidence = (...args) => { const card = spawn(...args); spawns.push({ reference: args[0], card }); return card; };
     return { ${['async inspectInput(', 'async readInput(', 'async openInputEvidence('].map(method).join(',\n')} };`, Object.keys(deps))(...Object.values(deps));

@@ -3425,7 +3425,7 @@
               const refs = await bridge.captureInputs(thread.id, [source]);
               if (refs?.length) await bridge.inspectInput(thread.id, refs[0]);
             }
-            catch (error) { boardNotice(error.message); }
+            catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
           } }, chipLabel),
         el('button', { type: 'button', class: 'egd-chat-chip-remove', 'aria-label': `첨부 제거: ${chipLabel}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },
           onclick: () => bridge.removeInputSource(thread.id, source.id) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')));
@@ -4386,7 +4386,7 @@
                 && rememberBriefingMinimapEvidence(session, ranged, opened) && typeof refreshDeskMinimap === 'function') refreshDeskMinimap();
           } catch (error) {
             if (!readCurrent()) { stopPreparation(); return; }
-            boardNotice(error.message);
+            boardNotice(ErrorText.extractErrorText(error) || '당시 입력을 열지 못했습니다.');
           }
         }
       }
@@ -4659,7 +4659,7 @@
                     && document.activeElement === focusedElement
                     && (state.codex.activityRoomGeneration || 0) === roomGeneration
                     && (session.interaction?.revision || 0) === interactionRevision) fitBriefingTargets(briefingResolvedTargets(session));
-              } catch (error) { if (isCurrent()) boardNotice(error.message); }
+              } catch (error) { if (isCurrent()) boardNotice(ErrorText.extractErrorText(error) || '당시 입력을 열지 못했습니다.'); }
             } }, '고정 근거 다시 열기');
           body.insertBefore(row.retry, row.end);
         }
@@ -5096,7 +5096,7 @@
         const snapshot = InputContext.inputEvidenceSnapshot(result, reference);
         shell.slots.content.replaceChildren(InputContext.inputSnapshotView(document, snapshot, { includeDelivered: false }));
         shell.root._inputEvidenceLoaded = true;
-      } catch (error) { boardNotice(error.message); }
+      } catch (error) { boardNotice(ErrorText.extractErrorText(error) || '당시 입력을 열지 못했습니다.'); }
     } }, '당시 입력 불러오기'));
     return shell.root;
   }
@@ -9421,9 +9421,7 @@
 
   function boardNotice(message) {
     let notice = document.getElementById('egd-board-notice');
-    const text = typeof ErrorText !== 'undefined'
-      ? ErrorText.extractErrorText(message, { coercePrimitive: true })
-      : (typeof message === 'string' && message.trim() && message.trim() !== '[object Object]' ? message.trim() : '');
+    const text = ErrorText.extractErrorText(message, { coercePrimitive: true });
     if (!text) return;
     if (!notice) {
       notice = el('div', { id: 'egd-board-notice', role: 'status', class: 'egd-edge egd-frosted' });
@@ -11516,7 +11514,7 @@
           return false;
         }
       } catch (error) {
-        const detail = typeof ErrorText !== 'undefined' ? ErrorText.extractErrorText(error) : (error?.message || '');
+        const detail = ErrorText.extractErrorText(error);
         boardNotice(detail ? `화면을 유지했습니다: ${detail}` : '화면을 유지했습니다.');
         return false;
       }
@@ -11956,7 +11954,7 @@
         try { state.entityFrames?.unbindCard?.(id); } catch {}
         try { state.canvasConnectors?.removeForTarget?.('card', id); } catch {}
       } catch (error) {
-        const detail = typeof ErrorText !== 'undefined' ? ErrorText.extractErrorText(error) : (error?.message || '');
+        const detail = ErrorText.extractErrorText(error);
         boardNotice(detail ? `보드 구성원을 닫지 못했습니다: ${detail}` : '보드 구성원을 닫지 못했습니다.');
         refreshBoardRegion(projection);
         return false;
@@ -38498,7 +38496,7 @@
         };
         let context;
         try { context = readContext(); }
-        catch (error) { if (!options.silent) boardNotice(error.message); return null; }
+        catch (error) { if (!options.silent) boardNotice(ErrorText.extractErrorText(error) || '당시 입력을 열지 못했습니다.'); return null; }
         const contextScope = context.scope, capturedContext = JSON.stringify(context);
         const activeRoom = state.codex.activeThreadId, roomGeneration = state.codex.activityRoomGeneration || 0;
         const inspectNonce = state.codex.inputInspectNonce;
@@ -38592,7 +38590,7 @@
               invalidateInputReadOnDenial(thread.id, reference, identity, inputPanel);
             }
             if (!options.silent) {
-              const detail = typeof ErrorText !== 'undefined' ? ErrorText.extractErrorText(error) : (error?.message || '');
+              const detail = ErrorText.extractErrorText(error);
               boardNotice(detail ? `당시 입력을 열지 못했습니다: ${detail}` : '당시 입력을 열지 못했습니다.');
             }
           }
@@ -45073,7 +45071,7 @@
         // A53: the notice names the kind of window that was kept, not always a File.
         const kept = { __proto__: null, file: '파일 창', 'input-evidence': '자료 창', terminal: '터미널 창', memo: '메모 창',
           browser: '브라우저 창', result: '결과 창' }[card.dataset?.deskWindowKind] || '창';
-        const detail = typeof ErrorText !== 'undefined' ? ErrorText.extractErrorText(error) : (error?.message || '');
+        const detail = ErrorText.extractErrorText(error);
         boardNotice(detail ? `${kept}을 유지했습니다: ${detail}` : `${kept}을 유지했습니다.`);
         return false;
       });
@@ -46136,7 +46134,7 @@
             ? MemoState.detachMemo(root._memoRecord, { x: root.offsetLeft, y: root.offsetTop })
             : MemoState.unlinkMemo(root._memoRecord, choice.targetId);
           updateMemoRecord(root, next, 'memo-unlink');
-        } catch (error) { boardNotice(error.message); }
+        } catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
         anchor?.focus?.();
       },
     }, choice.label));
@@ -46197,7 +46195,7 @@
       delete root._memoAnchorProjectionId;
       updateMemoRecord(root, next, 'memo-relink');
       return true;
-    } catch (error) { boardNotice(error.message); return false; }
+    } catch (error) { boardNotice(ErrorText.extractErrorText(error)); return false; }
   }
 
   // What follows the anchor state on the memo: its line, and for '대상 없음'
@@ -46343,7 +46341,7 @@
     let draft;
     const draftFor = (record, label) => MemoState.memoAskDraft(record, { agentId, agentName, question, target: label });
     try { draft = draftFor(memo, target); }
-    catch (error) { boardNotice(error.message); return false; }
+    catch (error) { boardNotice(ErrorText.extractErrorText(error) || '메모 질문을 완료하지 못했습니다. 대화방 상태와 메모의 질문을 확인해 주세요.'); return false; }
     root.dataset.memoAsking = 'true';
     renderMemoCard(root);
     let scope, reservation, thread, submittedDraft, refreshTimer, roomGeneration, askChatCard;
@@ -46757,7 +46755,7 @@
           markAgendaDirty('memo-edit', root);
         }
       }
-      catch (error) { boardNotice(error.message); }
+      catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
     };
     root._flushMemoDraft = () => {
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; }
@@ -46767,7 +46765,7 @@
       class: 'egd-memo-text', placeholder: '메모를 입력합니다', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
       data: { testid: 'memo-text' },
       oninput: () => {
-        try { stageText(); } catch (error) { boardNotice(error.message); return; }
+        try { stageText(); } catch (error) { boardNotice(ErrorText.extractErrorText(error)); return; }
         if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(saveText, 400);
       },
       onkeydown: (ev) => {
@@ -46801,7 +46799,7 @@
         try {
           const result = MemoState.appendMemoReply(root._memoRecord, { author: { kind: 'user' }, text: replyInput.value });
           if (result.appended) { replyInput.value = ''; updateMemoRecord(root, result.memo, 'memo-reply'); }
-        } catch (error) { boardNotice(error.message); }
+        } catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
       } });
     const askStatus = el('div', { class: 'egd-memo-ask-status', hidden: true, data: { testid: 'memo-ask-status' } });
     const select = el('select', { class: 'egd-memo-ask-agent', 'aria-label': '질문을 받을 Agent', data: { testid: 'memo-ask-agent' },
@@ -50844,7 +50842,11 @@
     const plan = browserAccountContextModule().planAccountSwitch({ currentUserContextId: current,
       targetUserContextId: target.userContextId, url, formState: 'unknown' });
     if (plan.action === 'unchanged') return card;
-    if (plan.action === 'blocked') { boardNotice(plan.message || '이 브라우저의 분리 환경을 바꿀 수 없습니다.'); return null; }
+    if (plan.action === 'blocked') {
+      const blockedText = ErrorText.extractErrorText(plan.message);
+      boardNotice(blockedText || '이 브라우저의 분리 환경을 바꿀 수 없습니다.');
+      return null;
+    }
     const confirmed = arguments[2]?.confirmed === true;
     if (plan.action === 'confirm' && !confirmed && !window.confirm(plan.message)) return null;
     let identity = null;
@@ -52998,7 +53000,7 @@
           agentBridgePending.delete(data.requestId);
           window.clearTimeout(pending.timer);
           if (data.ok) pending.resolve(data.payload);
-          else pending.reject(new Error((typeof ErrorText !== 'undefined' ? ErrorText.extractErrorText(data.error) : (typeof data.error === 'string' ? data.error : '')) || 'Browser agent bridge failed'));
+          else pending.reject(new Error(ErrorText.extractErrorText(data.error) || 'Browser agent bridge failed'));
         });
         manager.loadFrameScript(
           'data:application/javascript;charset=utf-8,' + encodeURIComponent(browserAgentFrameScriptSource()),
@@ -54303,7 +54305,7 @@
         // The actor's own phase claim and counts; dispatch decides with its lease.
         showAgentActivity(result.dispatchPhase === 'not-dispatched'
           ? '조작을 보내지 않음 · 다시 관찰 필요' : '조작 결과 미확인 · 다시 관찰 필요');
-        const refusedText = typeof ErrorText !== 'undefined' ? ErrorText.extractErrorText(result.error) : String(result.error || '');
+        const refusedText = ErrorText.extractErrorText(result.error);
         throw Object.assign(new Error((refusedText || 'Browser action was refused').slice(0, 500)),
           { browserToolActor: { dispatchPhase: result.dispatchPhase, timing: result.timing,
             obscuredBy: result.obscuredBy, ...(dialog ? { dialog } : {}),

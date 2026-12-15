@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
+import * as ErrorText from '../overlay/resources/EGDeskErrorText.sys.mjs';
 
 const overlay = new URL('../overlay/', import.meta.url);
 const read = path => readFileSync(new URL(path, overlay), 'utf8');
@@ -107,6 +108,7 @@ async function terminalWindow({ api, options = {}, windowOverrides = {}, depOver
     TAG: 'unit', el: makeNode, allocCardSeq: () => 7, raiseCardZ: () => 3, state, boardCloseRequests: new Set(),
     completeAgendaClose: () => { events.push('board-close'); },
     RunResult: {
+      extractErrorText: ErrorText.extractErrorText,
       summarizeRunResult: () => { events.push('run-result'); return { outcome: 'passed', headline: '완료' }; },
       renderRunResultCard: () => makeNode('div'),
     },
@@ -382,9 +384,9 @@ test('a close that is refused names the kind of window that was kept', async () 
   const body = surface.match(/^  function closeCanvasCard\(card, cleanup\) \{([\s\S]*?)^  \}/m)?.[1];
   assert.ok(body, 'exercise the production close path');
   const notices = [];
-  const close = compileFunction(body, ['card', 'cleanup', 'closeCanvasCard', 'boardNotice']);
+  const close = compileFunction(body, ['card', 'cleanup', 'closeCanvasCard', 'boardNotice', 'ErrorText']);
   const refuse = kind => close({ dataset: kind ? { deskWindowKind: kind } : {}, _beforeClose: async () => { throw new Error('사유'); }, remove: () => assert.fail('the window stays') },
-    undefined, () => assert.fail('not approved'), text => notices.push(text));
+    undefined, () => assert.fail('not approved'), text => notices.push(text), ErrorText);
   assert.deepEqual([await refuse('terminal'), await refuse('file'), await refuse('memo'), await refuse(null), await refuse('toString')],
     [false, false, false, false, false]);
   assert.deepEqual(notices, ['터미널 창을 유지했습니다: 사유', '파일 창을 유지했습니다: 사유', '메모 창을 유지했습니다: 사유',
