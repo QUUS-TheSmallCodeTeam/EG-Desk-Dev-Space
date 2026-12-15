@@ -8,6 +8,10 @@
 //      룩 꺼짐 + 플래그 켬은 알약이 화면 아래 가운데 안에 있고 포트가 흐름 밖, 룩 켬은 플래그와 무관하게 같은 값
 //   6. 실제 focusStageSyncFrame 본문을 꺼내 돌린 동작 시험: 룩 꺼짐(옛 1배 경로) + 플래그 켬일 때만 알약 자리만큼 카드 아래를 비우고
 //      (단일·2분할, 알약이 숨겨진 채 시작해도 같은 값, 숨김 상태 복원), 플래그 끔·크게 보기·룩 켬(1배·카메라 경로)은 그대로
+//   7. (Lane LOOKOFFSPLIT) 2분할 오른쪽 칸 카드·구분선 자리 규칙: 선택자가 룩 꺼짐 + 플래그로 한정되고 룩 켬이 되살리는 규칙(여섯 속성·머리줄 모서리·구분선 자리)과 같은 선택자 모양·같은 값,
+//      구분선 바탕·선·손잡이·가리킴 색은 넣지 않음
+//   8. (Lane LOOKOFFSPLIT) 헤드리스 Gecko 증명(1280x720, 실제 분할 컨트롤이 만든 구분선): 룩 꺼짐 + 플래그 끔은 오른쪽 칸이 숨겨지고 구분선이 화면 아래인 지금 결함 그대로,
+//      이전 주입 규칙만 켠 대조도 같은 결함, 플래그 켬은 오른쪽 칸이 칸 크기대로 보이고 구분선이 두 칸 사이에서 눌리고 끌리며 겹침 0, 룩 켬은 플래그와 무관하게 같은 값
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -497,4 +501,277 @@ test('6. focusStageSyncFrame (real body): Look OFF 1x path + flag ON leaves the 
     { fitSurfaceCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 1 }) }, 10, () => ({ animate() {}, cancel() {} }), undefined);
   assert.doesNotThrow(() => bareFs(bareCard, { mode: 'focus', rect: { left: '100px', top: '80px', width: '600px', height: '400px' } }, { ...SAFE }));
   assert.equal(bareCard.style.height, '720px', 'without the new bindings the 1x path is today\'s');
+});
+
+// 임시 이름 (Lane LOOKOFFSPLIT): 룩 켬이 되살리는 규칙·자리 규칙을 룩 꺼짐 + 플래그에서만 같은 값으로 옮긴 것을 확인한다.
+const SPLIT_SEC = '.egd-canvas-card.egd-card-focus-split-secondary';
+const LOOK_ON_PREFIX = ':root.egd-design-virtual';
+const declMap = (rule) => Object.fromEntries(rule.declarations.map(([p, v]) => [p, String(v).trim()]));
+const withLookOffPrefix = (lookOnSelector) => {
+  assert.ok(lookOnSelector.startsWith(LOOK_ON_PREFIX), `Look ON selector shape: ${lookOnSelector}`);
+  return `:root:not(.egd-design-virtual)[data-egd-focus-lookoff="1"]${lookOnSelector.slice(LOOK_ON_PREFIX.length)}`;
+};
+
+test('7. LOOKOFFSPLIT CSS: split right-pane card + divider placement are Look OFF + flag scoped and equal the Look ON rules they mirror (same scope, no new look)', () => {
+  const css = FocusStage.buildFocusLookOffCss();
+  const rules = readCssRules(css);
+  const lookOnRules = readCssRules(surfaceCss);
+
+  // right-pane card: the Look ON revive rule (CSS ~28767) carries exactly these six properties
+  const onSec = lookOnRules.find((r) => r.selectors.length === 2
+    && r.selectors.includes(`${LOOK_ON_PREFIX}.egd-card-focus-split ${SPLIT_SEC}`)
+    && r.selectors.includes(`${LOOK_ON_PREFIX}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer ${SPLIT_SEC}`));
+  assert.ok(onSec, 'Look ON revive rule (reference) exists');
+  assert.deepEqual(Object.keys(declMap(onSec)).sort(), ['border', 'border-radius', 'box-shadow', 'opacity', 'pointer-events', 'visibility']);
+  const offSec = rules.find((r) => r.selectors.some((s) => s.endsWith(`#egd-canvas-layer ${SPLIT_SEC}`)));
+  assert.ok(offSec, 'Look OFF right-pane revive rule exists');
+  assert.deepEqual(offSec.selectors, onSec.selectors.map(withLookOffPrefix), 'same two selectors as Look ON, only the Look OFF + flag prefix differs');
+  assert.deepEqual(declMap(offSec), declMap(onSec), 'same declarations as the Look ON revive rule');
+  assert.equal(declMap(offSec).visibility, 'visible');
+  assert.ok(offSec.selectors.every((s) => REQUIRED_PREFIX.test(s)), 'scoped to Look OFF + flag');
+  // the frozen hide rule (CSS ~1960) is what the second selector has to beat: it carries #egd-canvas-layer, so does ours
+  assert.match(surfaceCss, /:root\.egd-card-fullscreen-active #egd-canvas-layer :is\(\.egd-canvas-card:not\(\.egd-card-fullscreen\), \.egd-canvas-shape, \.egd-memo-tether\) \{\n  visibility: hidden;\n\}/);
+  assert.ok(offSec.selectors.some((s) => s.includes('#egd-canvas-layer')), 'second selector reaches the frozen rule specificity');
+
+  // right-pane header corner: the Look ON header rule (CSS ~28776)
+  const onHead = lookOnRules.find((r) => r.selectors.length === 1 && r.selectors[0] === `${LOOK_ON_PREFIX}.egd-card-focus-split ${SPLIT_SEC} :is(.egd-card-header, .egd-chat-card-header, .egd-desk-window-head)`);
+  assert.ok(onHead, 'Look ON header rule (reference) exists');
+  const offHead = rules.find((r) => r.selectors.length === 1 && r.selectors[0] === withLookOffPrefix(onHead.selectors[0]));
+  assert.ok(offHead, 'Look OFF header rule exists');
+  assert.deepEqual(declMap(offHead), declMap(onHead));
+  assert.deepEqual(declMap(offHead), { 'border-radius': '0' });
+
+  // divider: only the Look ON placement rule (CSS ~28779: fixed position, stacking, drag cursor); its background:transparent is the no-look default
+  const onDiv = lookOnRules.find((r) => r.selectors.length === 1 && r.selectors[0] === `${LOOK_ON_PREFIX} #egd-focus-split-divider` && r.declarations.some(([p]) => p === 'position'));
+  assert.ok(onDiv, 'Look ON divider placement rule (reference) exists');
+  const { background: onBackground, ...onPlacement } = declMap(onDiv);
+  assert.equal(onBackground, 'transparent', 'the Look ON base rule paints nothing');
+  const divRules = rules.filter((r) => r.selectors.some((s) => s.includes('#egd-focus-split-divider')));
+  assert.equal(divRules.length, 1, 'exactly one divider rule (no ::before/::after/hover/[hidden] rules)');
+  assert.deepEqual(divRules[0].selectors, [withLookOffPrefix(onDiv.selectors[0])]);
+  assert.deepEqual(declMap(divRules[0]), onPlacement, 'same placement values as Look ON');
+  assert.deepEqual(onPlacement, { position: 'fixed', top: '0', bottom: '0', width: '8px', 'z-index': '100075', cursor: 'col-resize' });
+  // not added on purpose (Look ON look, left to the owner): fill, 1px line, handle dots, hover/press colors
+  assert.equal(css.includes('::before'), false);
+  assert.equal(css.includes('::after'), false);
+  assert.equal(divRules.some((r) => r.declarations.some(([p]) => /^(?:background|border|box-shadow|outline)/.test(p))), false, 'no fill or edge on the divider');
+  // the stylesheet itself is untouched: rules ride the injected style only
+  assert.equal(surfaceCss.includes('data-egd-focus-lookoff'), false);
+});
+
+test('8. LOOKOFFSPLIT headless Gecko proof (1280x720): Look OFF flag OFF keeps the hidden right pane, flag ON shows it and puts the real divider between the panes, Look ON identical either way', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'focus-lookoffsplit-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  await gecko.setViewport(1280, 720);
+
+  // negative control inside the test: today's injected rule list = the current one minus the LOOKOFFSPLIT rules (no git history involved)
+  const injected = FocusStage.buildFocusLookOffCss();
+  const baselineInjected = injected.split('\n').filter((line) => !/focus-split-secondary|#egd-focus-split-divider/.test(line)).join('\n');
+  assert.ok(baselineInjected.length < injected.length && baselineInjected.includes('#egd-focus-capsule') && baselineInjected.includes('.egd-desk-port'), 'baseline fragment keeps the pill/port rules and drops only the split rules');
+  assert.equal(injected.split('\n').length - baselineInjected.split('\n').length, 3, 'exactly three rules were added (right pane, its header, divider placement)');
+
+  const result = await gecko.eval(`(async () => {
+    const mkStyle = (css) => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return s; };
+    mkStyle(${JSON.stringify(surfaceCss)});
+    // snapshots are taken right after class changes: read settled values, not mid-transition ones
+    mkStyle('*, *::before, *::after { transition: none !important; animation: none !important; }');
+    document.body.style.margin = '0';
+    const FS = await import(${JSON.stringify(focusStageDataUrl)});
+    const root = document.documentElement;
+    // same builder as the surface script's el()
+    const el = (tag, props = {}, ...children) => {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(props)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') node.className = v;
+        else if (k === 'style') { if (typeof v === 'string') node.style.cssText = v; else Object.assign(node.style, v); }
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (k === 'data') for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = dv;
+        else node.setAttribute(k, v);
+      }
+      for (const c of children) {
+        if (c == null) continue;
+        node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+      }
+      return node;
+    };
+
+    const viewport = el('div', { id: 'egd-canvas-viewport', style: 'position:relative; width:1280px; height:720px; overflow:hidden;' });
+    const layer = el('div', { id: 'egd-canvas-layer', style: 'position:absolute; inset:0; transform-origin:0 0; transform:translate(0px, 0px) scale(1);' });
+    viewport.appendChild(layer);
+    document.body.appendChild(viewport);
+
+    // pane height 660px: the 1x Focus path leaves the pill strip below the panes (like the real layout).
+    // Only left/top/width/height are inline, as in the real frames; box-sizing, border, radius and the rest come from the stylesheet.
+    const mkCard = (id, cls, left, width, label) => {
+      const card = el('section', { id, class: cls, style: 'left:' + left + 'px; top:0px; width:' + width + 'px; height:660px;' },
+        el('div', { class: 'egd-card-header' }, label),
+        el('div', { class: 'egd-card-body' }, el('textarea', { style: 'width:100%; height:100%; box-sizing:border-box;' })));
+      layer.appendChild(card);
+      return card;
+    };
+    const primary = mkCard('card-primary', 'egd-canvas-card egd-chat-card egd-card-fullscreen egd-card-focus-framed', 0, 636, 'chat');
+    const secondary = mkCard('card-secondary', 'egd-canvas-card egd-browser-card egd-card-focus-split-secondary', 644, 636, 'browser');
+
+    const tools = el('div', { id: 'egd-desk-tools-mock' });
+    document.body.appendChild(tools);
+    // the real split controls build and position the divider (inline left/top/width/height come from sync())
+    const ratios = [];
+    const controls = FS.createFocusSplitControls({ window, document, el, onRatioChange: (v) => ratios.push(v) });
+    const divider = controls.dividerEl;
+    tools.appendChild(divider);
+    const capsule = el('div', { id: 'egd-focus-capsule', class: 'egd-focus-capsule' }, el('button', { id: 'egd-focus-view-exit', type: 'button' }, 'exit'));
+    tools.appendChild(capsule);
+    capsule.style.left = 'calc(0px + (100vw - 0px) / 2)';
+    capsule.style.right = 'auto';
+    capsule.style.transform = 'translateX(-50%)';
+    const exit = capsule.firstChild;
+    const SYNC = { visible: true, isSplit: true, splitRatio: 0.5, dividerRect: { left: 636, top: 0, width: 8, height: 660 }, safeRect: { left: 0, width: 1280 } };
+
+    const r = (node) => { const b = node.getBoundingClientRect(); return { left: Math.round(b.left * 10) / 10, top: Math.round(b.top * 10) / 10, right: Math.round(b.right * 10) / 10, bottom: Math.round(b.bottom * 10) / 10, width: Math.round(b.width * 10) / 10, height: Math.round(b.height * 10) / 10 }; };
+    const area = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const inView = (b) => b.width > 0 && b.height > 0 && b.left >= 0 && b.top >= 0 && b.right <= 1280 && b.bottom <= 720;
+    const cardInfo = (card) => {
+      const cs = getComputedStyle(card);
+      const head = card.querySelector('.egd-card-header');
+      const b = r(card);
+      const hit = (x, y) => { const top = document.elementFromPoint(x, y); return !!top && card.contains(top); };
+      return {
+        rect: b, visibility: cs.visibility, opacity: cs.opacity, pointerEvents: cs.pointerEvents, boxSizing: cs.boxSizing,
+        borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderTopLeftRadius, boxShadow: cs.boxShadow, headRadius: getComputedStyle(head).borderTopLeftRadius,
+        minWidth: cs.minWidth, hitCenter: hit(Math.round((b.left + b.right) / 2), 360), hitLower: hit(Math.round((b.left + b.right) / 2), 520),
+      };
+    };
+    const snap = (label) => {
+      root.classList.add('egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split');
+      capsule.hidden = false;
+      controls.sync(SYNC);
+      const p = cardInfo(primary);
+      const s = cardInfo(secondary);
+      const dc = getComputedStyle(divider);
+      const before = getComputedStyle(divider, '::before');
+      const after = getComputedStyle(divider, '::after');
+      const dr = r(divider);
+      const er = r(exit);
+      const cr = r(capsule);
+      const cx = Math.round(dr.left + dr.width / 2);
+      const reachable = document.elementFromPoint(cx, 300) === divider;
+      ratios.length = 0;
+      const mk = (type, x) => new MouseEvent(type, { bubbles: true, cancelable: true, view: window, button: 0, clientX: x, clientY: 300 });
+      divider.dispatchEvent(mk('mousedown', cx));
+      window.dispatchEvent(mk('mousemove', 800));
+      window.dispatchEvent(mk('mouseup', 800));
+      const dragRatios = [...ratios];
+      const out = {
+        label,
+        attr: root.getAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR),
+        styleTag: !!document.getElementById(FS.FOCUS_LOOKOFF_STYLE_ID),
+        primary: p,
+        secondary: s,
+        divider: { position: dc.position, zIndex: dc.zIndex, cursor: dc.cursor, backgroundColor: dc.backgroundColor, beforeContent: before.content, afterContent: after.content, rect: dr, inline: divider.style.cssText, reachable, dragRatios },
+        exit: { rect: er, inView: inView(er) },
+        capsule: { rect: cr, inView: inView(cr) },
+        overlaps: { dividerPrimary: area(dr, r(primary)), dividerSecondary: area(dr, r(secondary)), panes: area(r(primary), r(secondary)), exitPanes: area(er, r(primary)) + area(er, r(secondary)), capsulePanes: area(cr, r(primary)) + area(cr, r(secondary)), dividerPill: area(dr, cr) },
+      };
+      controls.sync({ visible: false });
+      out.dividerHiddenDisplay = getComputedStyle(divider).display;
+      root.classList.remove('egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split');
+      capsule.hidden = true;
+      return out;
+    };
+
+    const out = {};
+    root.classList.remove('egd-design-virtual');
+    out.offOff = snap('lookOff-flagOff');
+    // negative control: the injected rules as they were before this lane (pill + ports, no split rules), flag attribute on
+    const baselineStyle = mkStyle(${JSON.stringify(baselineInjected)});
+    root.setAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR, '1');
+    out.offBaseline = snap('lookOff-flagOn-baselineRules');
+    root.removeAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR);
+    baselineStyle.remove();
+    FS.syncFocusLookOffStyle(document, true);
+    out.offOn = snap('lookOff-flagOn');
+    FS.syncFocusLookOffStyle(document, false);
+    out.offOffAgain = snap('lookOff-flagOff-again');
+    root.classList.add('egd-design-virtual');
+    out.onOff = snap('lookOn-flagOff');
+    FS.syncFocusLookOffStyle(document, true);
+    out.onOn = snap('lookOn-flagOn');
+    FS.syncFocusLookOffStyle(document, false);
+    root.classList.remove('egd-design-virtual');
+    return JSON.stringify(out);
+  })()`);
+  const res = JSON.parse(result);
+
+  // Look OFF + flag OFF: today's defect (negative control from the real stylesheet)
+  assert.equal(res.offOff.attr, null);
+  assert.equal(res.offOff.styleTag, false);
+  assert.equal(res.offOff.secondary.visibility, 'hidden', 'right pane card is hidden today (frozen rule)');
+  assert.equal(res.offOff.secondary.hitCenter, false);
+  assert.equal(res.offOff.secondary.boxSizing, 'content-box');
+  assert.equal(res.offOff.secondary.borderTopWidth, '1px');
+  assert.equal(res.offOff.secondary.rect.width, 638, 'content-box + 1px borders: 2px wider than its half');
+  assert.equal(res.offOff.divider.position, 'static', 'divider has no Look-OFF placement today');
+  assert.ok(res.offOff.divider.rect.top >= 720, `divider sits below the viewport today: ${JSON.stringify(res.offOff.divider.rect)}`);
+  assert.equal(res.offOff.divider.reachable, false, 'divider cannot be reached by a pointer today');
+  assert.equal(res.offOff.primary.visibility, 'visible');
+
+  // negative control 2: flag ON with the injected rules as they were before this lane still leaves the right pane hidden and the divider unplaced
+  assert.equal(res.offBaseline.attr, '1');
+  assert.equal(res.offBaseline.secondary.visibility, 'hidden');
+  assert.equal(res.offBaseline.divider.position, 'static');
+  assert.equal(res.offBaseline.divider.reachable, false);
+  assert.equal(res.offBaseline.exit.inView, true, 'the pill rules of the earlier lane are in effect in this control');
+
+  // Look OFF + flag ON: right pane visible and sized to its half, real divider placed and draggable between the panes, nothing new on the divider
+  assert.equal(res.offOn.attr, '1');
+  assert.equal(res.offOn.styleTag, true);
+  const sec = res.offOn.secondary;
+  assert.equal(sec.visibility, 'visible');
+  assert.equal(sec.opacity, '1');
+  assert.equal(sec.pointerEvents, 'auto');
+  assert.equal(sec.borderTopWidth, '0px');
+  assert.equal(sec.borderRadius, '0px');
+  assert.equal(sec.boxShadow, 'none');
+  assert.equal(sec.headRadius, '0px');
+  assert.equal(sec.hitCenter, true, 'right pane card receives the pointer in its body');
+  assert.equal(sec.hitLower, true);
+  assert.deepEqual(sec.rect, { left: 644, top: 0, right: 1280, bottom: 660, width: 636, height: 660 }, 'fits exactly in its half (no 2px overflow)');
+  assert.deepEqual(res.offOn.primary, res.offOff.primary, 'left pane is not touched by the new rules');
+  assert.equal(res.offOn.divider.position, 'fixed');
+  assert.equal(res.offOn.divider.zIndex, '100075');
+  assert.equal(res.offOn.divider.cursor, 'col-resize');
+  assert.equal(res.offOn.divider.backgroundColor, 'rgba(0, 0, 0, 0)', 'no new fill');
+  assert.equal(res.offOn.divider.beforeContent, 'none', 'no new line');
+  assert.equal(res.offOn.divider.afterContent, 'none', 'no new handle');
+  assert.deepEqual(res.offOn.divider.rect, { left: 636, top: 0, right: 644, bottom: 660, width: 8, height: 660 }, 'divider sits at the rect the split controls gave it (between the panes)');
+  assert.equal(res.offOn.divider.reachable, true, 'a pointer at the divider reaches the divider');
+  assert.equal(res.offOn.divider.dragRatios.length, 1, 'real divider drag handler fired once');
+  assert.ok(Math.abs(res.offOn.divider.dragRatios[0] - (800 / (1280 - 8))) < 0.002, JSON.stringify(res.offOn.divider.dragRatios));
+  assert.equal(res.offOn.dividerHiddenDisplay, 'none', 'divider [hidden] still hides it');
+  assert.deepEqual(res.offOn.overlaps, { dividerPrimary: 0, dividerSecondary: 0, panes: 0, exitPanes: 0, capsulePanes: 0, dividerPill: 0 }, 'nothing overlaps (panes, divider, exit pill, capsule)');
+  assert.equal(res.offOn.exit.inView, true, 'exit pill stays on screen (earlier lane result kept)');
+  assert.equal(res.offOn.capsule.inView, true);
+
+  // flag OFF again: today's values exactly
+  assert.deepEqual({ s: res.offOffAgain.secondary, d: res.offOffAgain.divider, p: res.offOffAgain.primary, e: res.offOffAgain.exit }, { s: res.offOff.secondary, d: res.offOff.divider, p: res.offOff.primary, e: res.offOff.exit });
+
+  // Look ON: the flag changes nothing, and Look ON keeps its own look (fill, line, handle) that Look OFF deliberately does not copy
+  assert.deepEqual(res.onOn.secondary, res.onOff.secondary, 'Look ON right pane identical with the flag ON');
+  assert.deepEqual(res.onOn.primary, res.onOff.primary);
+  assert.deepEqual(res.onOn.divider, res.onOff.divider);
+  assert.deepEqual(res.onOn.exit, res.onOff.exit);
+  assert.deepEqual(res.onOn.overlaps, res.onOff.overlaps);
+  assert.equal(res.onOff.secondary.visibility, 'visible');
+  assert.equal(res.onOff.divider.position, 'fixed');
+  assert.equal(res.onOff.divider.zIndex, '100075');
+  assert.notEqual(res.onOff.divider.beforeContent, 'none', 'Look ON paints the 1px line');
+  assert.notEqual(res.onOff.divider.afterContent, 'none', 'Look ON paints the handle');
 });

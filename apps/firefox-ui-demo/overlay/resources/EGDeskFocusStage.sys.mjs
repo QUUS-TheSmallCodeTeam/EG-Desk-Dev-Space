@@ -960,6 +960,15 @@ export function buildFocusLookOffCss() {
     `${P} .egd-desk-port:hover, ${P} .egd-desk-port:focus-visible { background: var(--egd-primary); }`,
     `${P} .egd-desk-port:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
     `${P}:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) .egd-desk-port, ${P} .egd-side-dock-card > .egd-desk-port, ${P} #egd-side-dock .egd-desk-port { display: none; }`,
+    // 임시 이름 (Lane LOOKOFFSPLIT, 같은 플래그): 룩 꺼짐 2분할 오른쪽 칸 카드. 룩 꺼짐에는 "크게 보기 중 다른 카드 숨김" 동결 규칙(CSS 1960행 근처, visibility: hidden)만 있고
+    // 룩 켬(CSS 28767행 근처)이 되살리는 규칙이 없어 오른쪽 칸 카드가 안 보인다. 룩 켬이 되살리는 것(보임·불투명·포인터·테두리 없음·모서리 0·그림자 없음)과 머리줄 모서리만 같은 값으로 되살린다.
+    // 동결 규칙이 아이디(#egd-canvas-layer)를 포함하므로, 이기려면 룩 켬과 같은 두 번째 선택자(#egd-canvas-layer 포함)가 필요하다. 테두리 0 은 칸 맞춤에도 필요하다(이 카드는 content-box 라 테두리 1px 이면 가로·세로 2px 가 칸 밖으로 넘친다).
+    // 일부러 뺀 것: 룩 켬 CSS 29239행의 min-width/min-height 0(이 카드의 기본 min-width 320px 는 칸이 320px 아래로 줄 때 칸 밖으로 넘친다)과 활성 칸 표시(29534행). 보고서의 선택지.
+    `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary, ${P}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer .egd-canvas-card.egd-card-focus-split-secondary { visibility: visible; opacity: 1; pointer-events: auto; border: 0; border-radius: 0; box-shadow: none; }`,
+    `${P}.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary :is(.egd-card-header, .egd-chat-card-header, .egd-desk-window-head) { border-radius: 0; }`,
+    // 임시 이름 (Lane LOOKOFFSPLIT, 같은 플래그): 분할 구분선 자리. 룩 꺼짐에는 구분선 규칙이 없어 흐름 속(화면 아래)에 놓여 보이지도 끌 수도 없다.
+    // 룩 켬(CSS 28779행 근처)의 자리 규칙(고정 위치·겹침 순서·끌기 커서)만 같은 값으로 준다. 바탕·1px 선·손잡이 점·가리킴 색은 모양이라 넣지 않았다(보고서의 선택지).
+    `${P} #egd-focus-split-divider { position: fixed; top: 0; bottom: 0; width: 8px; z-index: 100075; cursor: col-resize; }`,
   ].join('\n');
 }
 
