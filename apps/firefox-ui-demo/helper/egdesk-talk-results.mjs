@@ -33,8 +33,9 @@ export const TALK_RESULT_KINDS = Object.freeze({
 })
 const UNDO = 'undo'
 const UNDOABLE = new Set(['membership', 'bind', 'memo'])
+const MAX_DATE_MS = 8.64e15
 
-export const talkResultsOn = (env = process.env) => env?.[TALK_RESULTS_FLAG] === 'on'
+export const talkResultsOn = (env = process.env) => Boolean(env && typeof env === 'object' && Object.hasOwn(env, TALK_RESULTS_FLAG) && env[TALK_RESULTS_FLAG] === 'on')
 
 /** One line of text: control characters and line breaks become one space, clipped to TALK_RESULTS_LINE_CHARS code points. */
 export function receiptLine(text) {
@@ -46,7 +47,7 @@ export function receiptLine(text) {
 
 const timeOf = value => {
   const ms = typeof value === 'number' ? value : typeof value === 'string' && value ? Date.parse(value) : NaN
-  return Number.isFinite(ms) && ms > 0 ? ms : null
+  return Number.isFinite(ms) && ms > 0 && ms <= MAX_DATE_MS ? ms : null
 }
 
 /**
@@ -59,9 +60,12 @@ const timeOf = value => {
 export function talkResultFacts({ rows = [], records = [], fromTs = null, shown = {} } = {}) {
   const facts = []
   const lastOf = new Map()
+  const shownMap = shown && typeof shown === 'object' ? shown : {}
+  const isShown = flow => Object.hasOwn(shownMap, flow) && shownMap[flow] === true
   for (const row of Array.isArray(rows) ? rows : []) {
-    const flow = TALK_RESULT_KINDS[row?.kind]
-    if (!flow || shown?.[flow] !== true) continue
+    const kind = row?.kind
+    const flow = typeof kind === 'string' && Object.hasOwn(TALK_RESULT_KINDS, kind) ? TALK_RESULT_KINDS[kind] : null
+    if (!flow || !isShown(flow)) continue
     const text = receiptLine(row.text), ts = timeOf(row.ts)
     if (!text || ts === null) continue
     const fact = { flow, text, state: 'done', ts, order: facts.length }
@@ -73,7 +77,7 @@ export function talkResultFacts({ rows = [], records = [], fromTs = null, shown 
     facts.push(fact)
   }
   const start = timeOf(fromTs)
-  if (shown?.membrain === true && start !== null) {
+  if (isShown('membrain') && start !== null) {
     for (const record of Array.isArray(records) ? records : []) {
       const text = receiptLine(record?.text), ts = timeOf(record?.at)
       if (!text || ts === null || ts < start) continue
@@ -89,11 +93,18 @@ export function talkResultFacts({ rows = [], records = [], fromTs = null, shown 
  */
 export function talkResultsBlock({ env = process.env, facts = [] } = {}) {
   if (!talkResultsOn(env)) return null
-  const lines = (Array.isArray(facts) ? facts : []).filter(fact => fact && typeof fact.text === 'string' && fact.text && Number.isFinite(fact.ts) && Object.hasOwn(TALK_RESULT_STATES, fact.state))
-    .map(fact => `- [${new Date(fact.ts).toISOString()}] ${TALK_RESULT_STATES[fact.state]}: ${fact.text}`).slice(-TALK_RESULTS_MAX_LINES)
+  const lines = []
+  for (const fact of Array.isArray(facts) ? facts : []) {
+    if (!fact || typeof fact !== 'object' || typeof fact.ts !== 'number' || !Number.isFinite(fact.ts) || fact.ts <= 0 || fact.ts > MAX_DATE_MS) continue
+    if (typeof fact.state !== 'string' || !Object.hasOwn(TALK_RESULT_STATES, fact.state)) continue
+    const text = receiptLine(fact.text)
+    if (!text) continue
+    lines.push(`- [${new Date(fact.ts).toISOString()}] ${TALK_RESULT_STATES[fact.state]}: ${text}`)
+  }
+  const recent = lines.slice(-TALK_RESULTS_MAX_LINES)
   const fixed = TALK_RESULTS_HEAD.length + TALK_RESULTS_TAIL.length + 1
-  while (lines.length && fixed + lines.reduce((sum, line) => sum + line.length + 1, 0) > TALK_RESULTS_CHARS) lines.shift()
-  return lines.length ? [TALK_RESULTS_HEAD, ...lines, TALK_RESULTS_TAIL].join('\n') : null
+  while (recent.length && fixed + recent.reduce((sum, line) => sum + line.length + 1, 0) > TALK_RESULTS_CHARS) recent.shift()
+  return recent.length ? [TALK_RESULTS_HEAD, ...recent, TALK_RESULTS_TAIL].join('\n') : null
 }
 
 /**
@@ -103,15 +114,16 @@ export function talkResultsBlock({ env = process.env, facts = [] } = {}) {
  * Reads only. Any failure gives null: the turn goes on without the block.
  */
 export function createTalkResults({ enabled = () => false, store = null, shown = () => ({}), records = null, turns = TALK_RESULTS_TURNS } = {}) {
+  const safeTurns = Number.isInteger(turns) && turns >= 1 && turns <= 50 ? turns : TALK_RESULTS_TURNS
   return async function talkResults({ clientThreadId, conversationId = null, requestId = null } = {}) {
     try {
-      if (!enabled() || typeof clientThreadId !== 'string' || !clientThreadId) return null
+      if (!enabled() || typeof clientThreadId !== 'string' || !clientThreadId.trim() || clientThreadId.length > 300 || clientThreadId.includes('\0')) return null
       const target = typeof store === 'function' ? store() : store
-      const window = target?.listTalkReceiptWindow?.(clientThreadId, { turns, requestId })
+      const window = target?.listTalkReceiptWindow?.(clientThreadId, { turns: safeTurns, requestId })
       if (!window || !Array.isArray(window.rows)) return null
       const flows = { ...(shown() || {}) }
       let auto = []
-      if (flows.membrain === true && typeof records === 'function' && typeof conversationId === 'string' && conversationId) {
+      if (flows.membrain === true && typeof records === 'function' && typeof conversationId === 'string' && conversationId.trim() && !conversationId.includes('\0')) {
         const listed = await records(conversationId)
         auto = Array.isArray(listed) ? listed : []
       }

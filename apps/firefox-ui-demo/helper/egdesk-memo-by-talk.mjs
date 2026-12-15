@@ -22,7 +22,8 @@ const idOk = value => typeof value === 'string' && !!value.trim() && value.lengt
 
 /** The request's input: two facts and the person's message. No card name, no memo text, no answer text. */
 export function memoInput({ message, hasAnswer, hasBefore = false, canUndo } = {}) {
-  return `Facts:\n- An answer to the Message has been given: ${hasAnswer ? 'yes' : 'no'}\n- An answer the assistant gave before the Message exists in this conversation: ${hasBefore ? 'yes' : 'no'}\n- A memo kept by talk in the last ${MEMO_UNDO_TURNS} messages is still open: ${canUndo ? 'yes' : 'no'}\n\nMessage:\n${String(message).trim()}`
+  const msg = typeof message === 'string' ? message.trim() : ''
+  return `Facts:\n- An answer to the Message has been given: ${hasAnswer ? 'yes' : 'no'}\n- An answer the assistant gave before the Message exists in this conversation: ${hasBefore ? 'yes' : 'no'}\n- A memo kept by talk in the last ${MEMO_UNDO_TURNS} messages is still open: ${canUndo ? 'yes' : 'no'}\n\nMessage:\n${msg}`
 }
 
 const questionFor = ({ hasAnswer, hasBefore = false, canUndo }) => choiceQuestion('memo_by_talk_intent', MEMO_QUESTION, [
@@ -76,42 +77,56 @@ const openOf = value => (Array.isArray(value) ? value.filter(idOk).slice(0, 200)
 export function listMemoTalkReceipts({ store, clientThreadId } = {}) {
   try {
     const rows = targetOf(store)?.listMemoTalk?.(clientThreadId)
-    return Array.isArray(rows) ? rows.map(r => ({ runId: r.runId, answerId: r.answerId ?? null, action: r.action, memoId: r.memoId, text: r.text })) : []
+    return Array.isArray(rows) ? rows.filter(r => r && typeof r === 'object').map(r => ({ runId: r.runId, answerId: r.answerId ?? null, action: r.action, memoId: r.memoId, text: r.text })) : []
   } catch { return [] }
 }
 
 /** Once per turn: the first answer is applied by the screen, a repeat (reload, bridge restart) only shows the same receipt. */
 export function createMemoByTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
-  const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
+  const keep = (key, value) => {
+    seen.delete(key)
+    seen.set(key, value)
+    if (seen.size > 200) seen.delete(seen.keys().next().value)
+  }
+  const safeNow = () => {
+    const t = typeof now === 'function' ? Number(now()) : Date.now()
+    return Number.isFinite(t) ? t : Date.now()
+  }
   return {
     receipts: clientThreadId => (enabled() ? listMemoTalkReceipts({ store, clientThreadId }) : []),
-    async intent(body) {
+    async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
       const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
       const answerId = idOk(body?.turn?.answerId) ? body.turn.answerId : null
-      const key = `${room}/${runId}`
+      const key = JSON.stringify([room, runId])
       if (seen.has(key)) return { ...seen.get(key), apply: false }
       // The store is the record: a turn that already made or removed a memo is never applied twice, also after a bridge restart.
-      let rows = []
-      try { const s = typeof store === 'function' ? store() : store; rows = s?.listMemoTalk?.(room) ?? [] } catch { return { status: 'none' } }
+      let rawRows = []
+      try { const s = typeof store === 'function' ? store() : store; rawRows = s?.listMemoTalk?.(room) ?? [] } catch { return { status: 'none' } }
+      const rows = Array.isArray(rawRows) ? rawRows.filter(row => row && typeof row === 'object') : []
       const kept = rows.find(row => row.runId === runId)
       if (kept) return { status: kept.action, memoId: kept.memoId, receiptText: kept.text, apply: false }
-      keep(key, { status: 'none' }) // a second request of the same turn never asks again while the first is being answered
-      const result = await askMemoByTalk({ message: body.message, hasAnswer: body.hasAnswer === true, hasBefore: body.hasBefore === true, memoId: body.memoId, open: openOf(body.open), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
+      const pending = { status: 'none' }
+      keep(key, pending) // a second request of the same turn never asks again while the first is being answered
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      }
+      const result = await askMemoByTalk({ message: body.message, hasAnswer: body.hasAnswer === true, hasBefore: body.hasBefore === true, memoId: body.memoId, open: openOf(body.open), last: rows.at(-1) ?? null, client, thresholds: resolvedThresholds, timeoutMs, signal })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status !== 'none') seen.delete(key); return none }
+      if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status !== 'none' && seen.get(key) === pending) seen.delete(key); return none }
       const out = { status: pub.status, memoId: pub.memoId, receiptText: pub.receiptText, ...(pub.source ? { source: pub.source } : {}) }
       // Without the record the memo could be made twice after a restart and could not be taken back: no record, no change.
       let saved
       try {
         const s = typeof store === 'function' ? store() : store
-        saved = s?.recordMemoTalk?.({ clientThreadId: room, runId, answerId, action: pub.status, memoId: pub.memoId, text: pub.receiptText, ts: now() })
-      } catch { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
-      if (!saved) { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+        saved = s?.recordMemoTalk?.({ clientThreadId: room, runId, answerId, action: pub.status, memoId: pub.memoId, text: pub.receiptText, ts: safeNow() })
+      } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+      if (!saved) { if (seen.get(key) === pending) seen.delete(key); return { status: 'none', reason: 'not_stored' } }
       if (saved.inserted === false) {
         const existing = typeof saved.action === 'string' && typeof saved.memoId === 'string' && typeof saved.text === 'string'
           ? { status: saved.action, memoId: saved.memoId, receiptText: saved.text }

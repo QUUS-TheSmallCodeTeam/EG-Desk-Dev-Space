@@ -20,8 +20,8 @@ export const OPEN_NONE = 'none'
 export const OPEN_QUESTION = 'Does the Message ask the assistant to OPEN or SWITCH the screen to one of the listed saved Boards, that is, to go to that Board (answer open_N with that Board\'s number; for contrastive negation such as "not A, open B", choose B), or to go back to the Board that was in view before the last switch made this way (back)? Answer none when the Message is about anything else, including a question about a Board, work to do on a Board, running a task or command in a Board\'s project, putting a card or this conversation into a Board, showing a card, creating, renaming, closing or deleting a Board, pure negations asking NOT to open or switch a Board, quoting or mentioning such phrases without asking to open a Board, undoing something else (such as card layout, memos, or code edits), and when it does not make clear which listed Board it means. Boards and what is in view are given only so you know what exists.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
-const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, OPEN_TITLE_CHARS)
-const normalizedBoardTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const titleOf = value => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, OPEN_TITLE_CHARS) : '')
+const normalizedBoardTitle = title => (typeof title === 'string' ? title.normalize('NFKC').toLowerCase() : '')
 const boardTitleAmbiguous = (boards, target) => {
   const key = normalizedBoardTitle(target?.title)
   return boards.filter(item => normalizedBoardTitle(item.title) === key).length > 1
@@ -42,18 +42,20 @@ export function openCandidates(boards) {
 
 /** Is the last switch made this way still open to going back: within OPEN_BACK_TURNS human messages, the Board it opened is still in view, the one before is still listed. */
 export function backable({ last, currentBoardId = null, boards = [] } = {}) {
-  if (!last || !idOk(last.boardId) || !idOk(last.prevBoardId)) return false
+  if (!last || typeof last !== 'object' || !idOk(last.boardId) || !idOk(last.prevBoardId)) return false
   if (!Number.isInteger(last.turnsSince) || last.turnsSince < 1 || last.turnsSince > OPEN_BACK_TURNS) return false
-  return last.boardId === currentBoardId && boards.some(board => board.id === last.prevBoardId)
+  return Array.isArray(boards) && last.boardId === currentBoardId && boards.some(board => board?.id === last.prevBoardId)
 }
 
 /** The question's input: the Boards' names by number, which one is in view, and (only while going back is possible) the one before. Never a card name or a memo. */
 export function openInput({ message, boards, currentBoardId = null, prevBoardId = null } = {}) {
-  const numberOf = id => boards.findIndex(board => board.id === id)
-  const name = id => { const at = id === null ? -1 : numberOf(id); return id === null ? 'none' : at >= 0 ? `${at + 1}. ${boards[at].title}` : 'a Board that is not listed' }
-  const list = boards.length ? boards.map((board, i) => `${i + 1}. ${board.title}`).join('\n') : '(none)'
+  const items = Array.isArray(boards) ? boards : []
+  const numberOf = id => items.findIndex(board => board?.id === id)
+  const name = id => { const at = id === null ? -1 : numberOf(id); return id === null ? 'none' : at >= 0 ? `${at + 1}. ${items[at].title}` : 'a Board that is not listed' }
+  const list = items.length ? items.map((board, i) => `${i + 1}. ${board.title}`).join('\n') : '(none)'
   const before = prevBoardId === null ? '' : `\n\nBefore the last switch made by talk: ${name(prevBoardId)}`
-  return `Boards:\n${list}\n\nIn view now: ${name(currentBoardId)}${before}\n\nMessage:\n${String(message).trim()}`
+  const msg = typeof message === 'string' ? message.trim() : ''
+  return `Boards:\n${list}\n\nIn view now: ${name(currentBoardId)}${before}\n\nMessage:\n${msg}`
 }
 
 const optionsFor = (boards, canBack) => [
@@ -86,7 +88,7 @@ export async function askBoardOpen({ message, boards: given, currentBoardId = nu
   const receipt = { useCase: 'chat.board_open', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   if (read.value === OPEN_BACK) return canBack ? { status: 'back', boardId: last.prevBoardId, prevBoardId: current, receipt } : { status: 'none', receipt }
-  const picked = /^open_(\d{1,3})$/.exec(String(read.value))
+  const picked = typeof read.value === 'string' ? /^open_([1-9]\d{0,2})$/.exec(read.value) : null
   const board = picked ? boards[Number(picked[1]) - 1] : null
   if (board && boardTitleAmbiguous(boards, board)) return { status: 'none', reason: 'board_ambiguous', receipt }
   if (!board || board.id === current) return { status: 'none', receipt }
@@ -99,37 +101,59 @@ export async function askBoardOpen({ message, boards: given, currentBoardId = nu
  */
 export function createBoardOpenTalk({ enabled = () => false, client, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
-  const rooms = new Map() // room -> { turns, last: { boardId, prevBoardId, turn } | null }
-  const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
+  const rooms = new Map() // room -> { turns, seq, lastSeq, last: { boardId, prevBoardId, turn } | null }
+  const keep = (key, value) => {
+    seen.delete(key)
+    seen.set(key, value)
+    if (seen.size > 200) seen.delete(seen.keys().next().value)
+  }
   const roomOf = room => {
     let entry = rooms.get(room)
-    if (!entry) { entry = { turns: 0, last: null }; rooms.set(room, entry); if (rooms.size > 200) rooms.delete(rooms.keys().next().value) }
+    if (!entry) {
+      entry = { turns: 0, seq: 0, lastSeq: 0, last: null }
+    } else {
+      rooms.delete(room)
+    }
+    rooms.set(room, entry)
+    if (rooms.size > 200) rooms.delete(rooms.keys().next().value)
     return entry
   }
   return {
-    async intent(body) {
+    async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
       const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
-      const key = `${room}/${runId}`
+      const key = JSON.stringify([room, runId])
       if (seen.has(key)) return { ...seen.get(key), apply: false }
-      keep(key, { status: 'none' }) // in-flight guard while the first request is being answered
+      const pending = { status: 'none' }
+      keep(key, pending) // in-flight guard while the first request is being answered
       const entry = roomOf(room)
-      const nextTurn = entry.turns + 1
-      const last = entry.last ? { boardId: entry.last.boardId, prevBoardId: entry.last.prevBoardId, turnsSince: nextTurn - entry.last.turn } : null
-      const result = await askBoardOpen({ message: body.message, boards: body.boards, currentBoardId: body.currentBoardId, last, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
+      const requestSeq = ++entry.seq
+      const snapshotTurn = entry.turns + 1
+      const last = entry.last ? { boardId: entry.last.boardId, prevBoardId: entry.last.prevBoardId, turnsSince: snapshotTurn - entry.last.turn } : null
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      }
+      const result = await askBoardOpen({ message: body.message, boards: body.boards, currentBoardId: body.currentBoardId, last, client, thresholds: resolvedThresholds, timeoutMs, signal })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (pub.status !== 'open' && pub.status !== 'back') {
-        if (pub.status === 'fallback' || pub.status === 'uncertain') { seen.delete(key); return { status: 'none' } }
-        entry.turns = nextTurn
+        if (pub.status === 'fallback' || pub.status === 'uncertain') {
+          if (seen.get(key) === pending) seen.delete(key)
+          return { status: 'none' }
+        }
+        entry.turns += 1
         const none = pub.reason === 'board_ambiguous' ? { status: 'none', reason: 'board_ambiguous' } : { status: 'none' }
         keep(key, none)
         return none
       }
-      entry.turns = nextTurn
-      entry.last = pub.status === 'back' ? null : { boardId: pub.boardId, prevBoardId: pub.prevBoardId, turn: entry.turns } // going back is not itself taken back
+      entry.turns += 1
+      if (requestSeq >= entry.lastSeq) {
+        entry.lastSeq = requestSeq
+        entry.last = pub.status === 'back' ? null : { boardId: pub.boardId, prevBoardId: pub.prevBoardId, turn: entry.turns } // going back is not itself taken back
+      }
       const out = { status: pub.status, boardId: pub.boardId }
       keep(key, out)
       return { ...out, apply: true }

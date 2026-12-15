@@ -5,34 +5,44 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 export const MEMORY_FLOW_QUESTION = 'Does the person ask to arrange a remembered thing visually on the Desk, as a flow diagram or laid-out timeline (e.g. 흐름도로 정리해줘, 타임라인으로 데스크에 펼쳐줘)? Select the one clearly intended concept. Just opening the memory map, asking for a plain text summary or prose, pure negations asking not to draw a diagram or lay it out on the Desk, quoted or hypothetical examples, editing memory, showing a card, opening a Board, saving a memo, undoing card layout, or ambiguity means none.'
 
 const list = value => Array.isArray(value) ? value : []
-const clip = (value, max = 160) => typeof value === 'string' ? value.trim().slice(0, max) : ''
-const normalizedConceptTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const isObj = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const clip = (value, max = 160) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max) : '')
+const normalizedConceptTitle = title => (typeof title === 'string' ? title.normalize('NFKC').toLowerCase() : '')
 const conceptTitleAmbiguous = (concepts, target) => {
   const key = normalizedConceptTitle(target?.title)
   return concepts.filter(item => normalizedConceptTitle(item.title) === key).length > 1
 }
 const slices = ['past', 'present', 'future']
+const orderOf = value => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 export function buildMemoryFlow(graph, id) {
+  if (!isObj(graph) || typeof id !== 'string' || !id) return null
   const concept = memoryShowConcepts(graph).find(c => c.id === id)
   if (!concept) return null
   const rows = list(graph.membrainLog), sources = new Map()
-  for (const row of rows) for (const item of list(row?.added)) {
-    if (!['snapshots', 'occurrences', 'nodes'].includes(item?.collection)) continue
-    const turn = row.provenance?.turn || {}
-    sources.set(`${item.collection}/${item.key}`, { at: clip(row.at, 40), conversationId: clip(turn.conversationId, 512), answerId: clip(turn.answerId, 512), kind: row.kind })
+  for (const row of rows) {
+    if (!isObj(row)) continue
+    for (const item of list(row.added)) {
+      if (!isObj(item) || !['snapshots', 'occurrences', 'nodes'].includes(item.collection) || typeof item.key !== 'string' || !item.key) continue
+      const turn = isObj(row.provenance?.turn) ? row.provenance.turn : {}
+      sources.set(`${item.collection}/${item.key}`, { at: clip(row.at, 40), conversationId: clip(turn.conversationId, 512), answerId: clip(turn.answerId, 512), kind: row.kind })
+    }
   }
   const source = (key) => { const row = sources.get(key); return row ? { at: row.at, conversationId: row.conversationId, answerId: row.answerId } : null }
   const occurrences = new Map()
-  for (const item of list(graph.occurrences)) { if (!occurrences.has(item.snapshotId)) occurrences.set(item.snapshotId, []); occurrences.get(item.snapshotId).push(item) }
-  const local = s => occurrences.get(s.snapshotId) || list(s.occurrences)
-  const matches = list(graph.snapshots).filter(s => slices.includes(s.timeSlice) && local(s).some(o => o.refId === s.rootRef && o.conceptId === id))
+  for (const item of list(graph.occurrences)) {
+    if (!isObj(item) || typeof item.snapshotId !== 'string' || !item.snapshotId) continue
+    if (!occurrences.has(item.snapshotId)) occurrences.set(item.snapshotId, [])
+    occurrences.get(item.snapshotId).push(item)
+  }
+  const local = s => (occurrences.get(s.snapshotId) || list(s.occurrences)).filter(isObj)
+  const matches = list(graph.snapshots).filter(s => isObj(s) && typeof s.snapshotId === 'string' && s.snapshotId && slices.includes(s.timeSlice) && local(s).some(o => o.refId === s.rootRef && o.conceptId === id))
   const bands = slices.map(slice => matches.filter(s => s.timeSlice === slice).sort((a,b) => (source(`snapshots/${a.snapshotId}`)?.at || '').localeCompare(source(`snapshots/${b.snapshotId}`)?.at || '')))
   // Reserve a slot per represented time band, then prefer its latest remaining records.
   let spare = 4 - bands.filter(b => b.length).length
   const counts = bands.map(b => +!!b.length)
   for (const i of [1,0,2]) { const n = Math.min(spare, Math.max(0,bands[i].length-1)); counts[i] += n; spare -= n }
-  const snapshots = bands.flatMap((b,i) => b.slice(-counts[i]).map(s => ({ id: s.snapshotId, time: s.timeSlice, title: clip(s.label,80), source: source(`snapshots/${s.snapshotId}`), parts: local(s).filter(o => o.parentRef != null).sort((a,b) => a.order-b.order).slice(0,8).map(o => ({ title: clip(o.label,80), layer: clip(o.layer,32), source: source(`occurrences/${o.refId}`) })) })))
-  const facts = list(graph.nodes).filter(n => n.type === 'fact' && n.about === id).map(n => ({ id:n.id, text:clip(n.value || n.summary), source:source(`nodes/${n.id}`), next:n.supersededBy })).sort((a,b) => (a.source?.at || '').localeCompare(b.source?.at || '')).slice(-8)
+  const snapshots = bands.flatMap((b,i) => b.slice(-counts[i]).map(s => ({ id: s.snapshotId, time: s.timeSlice, title: clip(s.label,80), source: source(`snapshots/${s.snapshotId}`), parts: local(s).filter(o => o.parentRef != null).sort((a,b) => orderOf(a.order) - orderOf(b.order)).slice(0,8).map(o => ({ title: clip(o.label,80), layer: clip(o.layer,32), source: typeof o.refId === 'string' ? source(`occurrences/${o.refId}`) : null })) })))
+  const facts = list(graph.nodes).filter(n => isObj(n) && n.type === 'fact' && n.about === id && typeof n.id === 'string' && n.id).map(n => ({ id:n.id, text:clip(n.value || n.summary), source:source(`nodes/${n.id}`), next: typeof n.supersededBy === 'string' ? n.supersededBy : null })).sort((a,b) => (a.source?.at || '').localeCompare(b.source?.at || '')).slice(-8)
   const ids = new Set(facts.map(f => f.id))
   return { title:concept.title, snapshots, facts:facts.map(({next,...f}) => ({...f, next:ids.has(next) ? next : null})) }
 }
@@ -55,7 +65,7 @@ export async function askMemoryFlow({ message, graph, client, thresholds: overri
   const r = readChoice(result?.answers, 'memory_flow_pick', { minConfidence: t.choice, minMargin: t.margin })
   const receipt = { useCase: 'chat.memory_flow', usage: result?.usage, value: r.value, state: r.state, confidence: r.confidence }
   if (r.state !== 'accepted') return { status: 'uncertain', receipt }
-  const picked = /^concept_(\d+)$/.exec(String(r.value))
+  const picked = typeof r.value === 'string' ? /^concept_([1-9]\d?)$/.exec(r.value) : null
   const concept = picked ? concepts[Number(picked[1]) - 1] : null
   if (!concept) return { status: 'none', receipt }
   if (conceptTitleAmbiguous(concepts, concept)) return { status: 'none', reason: 'concept_ambiguous', receipt }
@@ -64,7 +74,12 @@ export async function askMemoryFlow({ message, graph, client, thresholds: overri
 }
 
 export function createMemoryFlowTalk({ enabled = () => false, client, graph, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal } = {}) {
-  const seen = new Set()
+  const seen = new Map()
+  const keep = (key, token) => {
+    seen.delete(key)
+    seen.set(key, token)
+    if (seen.size > 200) seen.delete(seen.keys().next().value)
+  }
   return {
     async intent(body, { signal: callSignal } = {}) {
       if (!enabled()) return { status: 'none' }
@@ -77,28 +92,33 @@ export function createMemoryFlowTalk({ enabled = () => false, client, graph, thr
           || typeof message !== 'string' || !clip(message) || message.length > 4000) return { status: 'none' }
       const key = JSON.stringify([room, run])
       if (seen.has(key)) return { status: 'none' }
-      seen.add(key)
-      if (seen.size > 200) seen.delete(seen.values().next().value)
+      const pending = Symbol('pending')
+      keep(key, pending)
       let g
       try { g = typeof graph === 'function' ? await graph() : null }
-      catch { seen.delete(key); return { status: 'none' } }
+      catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      }
       const result = await askMemoryFlow({
         message,
         graph: g,
         client,
-        thresholds: typeof thresholds === 'function' ? thresholds() : thresholds,
+        thresholds: resolvedThresholds,
         timeoutMs,
         signal: activeSignal,
       })
       if (result.receipt && typeof log === 'function') { try { log(result.receipt) } catch { /* log only */ } }
       if (result.status === 'fallback') {
-        seen.delete(key)
+        if (seen.get(key) === pending) seen.delete(key)
         return { status: 'fallback', reason: result.reason }
       }
       if (result.status === 'uncertain') {
-        seen.delete(key)
+        if (seen.get(key) === pending) seen.delete(key)
         return { status: 'none' }
       }
+      keep(key, true)
       if (result.status !== 'flow') {
         return result.reason === 'concept_ambiguous' ? { status: 'none', reason: 'concept_ambiguous' } : { status: 'none' }
       }

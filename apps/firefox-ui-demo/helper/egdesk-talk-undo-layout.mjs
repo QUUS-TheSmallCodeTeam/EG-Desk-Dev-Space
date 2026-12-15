@@ -21,10 +21,12 @@ export const TALK_UNDO_LAYOUT_LABELS = Object.freeze(['move', 'resize', 'arrange
 export const TALK_UNDO_LAYOUT_QUESTION = 'Does the Message ask the assistant to UNDO or REDO a recent manual card placement, move, resize, or layout change on the Desk? Answer undo_layout when the Message asks to cancel or revert the most recent manual card placement, move, resize, or layout change back to the layout before that change. Answer redo_layout when the Message asks to re-apply, redo, or restore a card placement, move, resize, or layout change that was just undone on the Desk, including colloquial requests to restore or return to the previously moved or changed arrangement, especially when Facts show undo is no and redo is yes. Answer none for everything else, including pure negations asking not to undo or redo card layout or to leave the current layout as is, quoted or hypothetical examples of undo or redo requests, undoing text edits, cancelling a memory record, changing or undoing Board membership, switching Boards, deleting, removing, or undoing a memo card, requesting a new card move, resize, or arrangement, reverting git or code changes, or general conversation. Use Facts only to distinguish undo_layout from redo_layout when the Message is about Desk card layout; still answer undo_layout or redo_layout for a clear layout undo or redo request even when both Facts are no, and never let Facts turn a non-layout message into undo_layout or redo_layout.'
 
 const safeLabel = value => (typeof value === 'string' && TALK_UNDO_LAYOUT_LABELS.includes(value) ? value : 'none')
+const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 
 /** Request input for the decision model: closed layout-history facts and the person's message. Never card names, IDs, URLs, or coordinates. */
 export function talkUndoLayoutInput({ message, canUndo = false, canRedo = false, lastLabel = null } = {}) {
-  return `Facts:\n- A recent manual card layout change can be undone: ${canUndo === true ? 'yes' : 'no'}\n- A recently undone card layout change can be redone: ${canRedo === true ? 'yes' : 'no'}\n- Last manual layout step kind: ${safeLabel(lastLabel)}\n\nMessage:\n${String(message).trim()}`
+  const msg = typeof message === 'string' ? message.trim() : ''
+  return `Facts:\n- A recent manual card layout change can be undone: ${canUndo === true ? 'yes' : 'no'}\n- A recently undone card layout change can be redone: ${canRedo === true ? 'yes' : 'no'}\n- Last manual layout step kind: ${safeLabel(lastLabel)}\n\nMessage:\n${msg}`
 }
 
 const question = choiceQuestion('talk_undo_layout_intent', TALK_UNDO_LAYOUT_QUESTION, [
@@ -73,6 +75,7 @@ export async function askTalkUndoLayout({ message, canUndo = false, canRedo = fa
 export function createTalkUndoLayout({ enabled = () => false, client, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   const keep = (key, value) => {
+    seen.delete(key)
     seen.set(key, value)
     if (seen.size > 200) seen.delete(seen.keys().next().value)
   }
@@ -80,18 +83,23 @@ export function createTalkUndoLayout({ enabled = () => false, client, thresholds
     async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
-      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
-      const key = `${room}/${runId}`
+      const key = JSON.stringify([room, runId])
       if (seen.has(key)) return { ...seen.get(key), apply: false }
-      keep(key, { status: 'none' })
+      const pending = { status: 'none' }
+      keep(key, pending)
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      }
       const result = await askTalkUndoLayout({
         message: body.message,
         canUndo: body.canUndo === true,
         canRedo: body.canRedo === true,
         lastLabel: body.lastLabel ?? null,
         client,
-        thresholds: typeof thresholds === 'function' ? thresholds() : thresholds,
+        thresholds: resolvedThresholds,
         timeoutMs,
         signal,
       })
@@ -107,7 +115,7 @@ export function createTalkUndoLayout({ enabled = () => false, client, thresholds
         keep(key, out)
         return { ...out, apply: true }
       }
-      if (pub.status === 'fallback' || pub.status === 'uncertain') seen.delete(key)
+      if ((pub.status === 'fallback' || pub.status === 'uncertain') && seen.get(key) === pending) seen.delete(key)
       return { status: 'none' }
     },
   }

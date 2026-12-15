@@ -14,16 +14,20 @@ export { RUN_PROJECT_TALK_TEXT }
 export const RUN_PROJECT_NONE = 'none'
 export const RUN_PROJECT_MAX_CANDIDATES = 8
 export const RUN_PROJECT_QUESTION = 'Does the Message explicitly ask to RUN or DO THIS request in one of the listed Other Projects instead of the Current Project (changing the execution project or working folder where the work runs)? Answer with that project (project_N) only when the person clearly asks to switch the execution location or working folder to that listed project (such as running or starting a task, command, app, or server for that project). The "(Board: ...)" part of a candidate label is only identifying context for which project folder it belongs to; mentioning a Board name alone does not mean a request to change the execution project. Answer none when the Message does not ask to change where the work runs, including Board or card UI actions such as putting, moving, or removing a card in a Board, opening or switching a Board, connecting or disconnecting a conversation to a Board, or undoing card layout, showing a card, or saving a memo, as well as when it only mentions a project or Board as a topic, asks about the projects, uses negations asking not to use a listed project or to stay in the Current Project, gives a quoted example or wording question, asks to run in multiple listed projects at once, or does not make clear which single listed project is meant. Requests to explain, ask questions about, compare, or describe how a project builds, works, or is structured are not execution-project switches and must always answer none unless the person explicitly asks to run or execute a task, command, app, or server in that project.'
-const NAME = value => typeof value === 'string' && !!value.trim() && value.length <= 120 && !/[\0\n\r]/.test(value)
+const NAME = value => typeof value === 'string' && !!value.trim() && value.length <= 120 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(value)
 const ID = /^[A-Za-z0-9._:-]{1,128}$/
+const turnIdOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const optionValue = index => `project_${index + 1}`
 
 /** One candidate's line for the model: names only (the Board's title and the project folder's display name). Never a path, never an id. */
 const candidateLabel = c => (c.project && c.project !== c.board ? `${c.project} (Board: ${c.board})` : c.board)
+const normalizedCandidateLabel = c => candidateLabel(c).replace(/\s+/g, ' ').normalize('NFKC').toLowerCase()
 
 /** The question's input: the person's message, the current project's name and the candidates' names. */
 export function runProjectInput({ message, current, candidates } = {}) {
-  return `Current Project: ${current || '(none)'}\nOther Projects:\n${candidates.map((c, i) => `- ${optionValue(i)}: ${candidateLabel(c)}`).join('\n')}\n\nMessage:\n${String(message).trim()}`
+  const list = Array.isArray(candidates) ? candidates : []
+  const msg = typeof message === 'string' ? message.trim() : ''
+  return `Current Project: ${typeof current === 'string' && current ? current : '(none)'}\nOther Projects:\n${list.map((c, i) => `- ${optionValue(i)}: ${candidateLabel(c)}`).join('\n')}\n\nMessage:\n${msg}`
 }
 
 function checkedCandidates(candidates) {
@@ -58,8 +62,8 @@ export async function askRunProjectPick({ message, current, candidates, client, 
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   const index = list.findIndex((_, i) => optionValue(i) === read.value)
   if (index < 0) return { status: 'none', receipt }
-  const pickedLabel = candidateLabel(list[index]).normalize('NFKC').toLowerCase()
-  if (list.filter(c => candidateLabel(c).normalize('NFKC').toLowerCase() === pickedLabel).length > 1) {
+  const pickedLabel = normalizedCandidateLabel(list[index])
+  if (list.filter(c => normalizedCandidateLabel(c) === pickedLabel).length > 1) {
     return { status: 'none', reason: 'ambiguous_candidate', receipt }
   }
   const name = list[index].project || list[index].board
@@ -68,7 +72,11 @@ export async function askRunProjectPick({ message, current, candidates, client, 
 
 /** The persisted receipts of one conversation: [{ runId, answerId, text }] (empty without a store). */
 export function listRunProjectReceipts({ store, conversationId } = {}) {
-  try { const s = typeof store === 'function' ? store() : store; const rows = s?.listRunProjectTalk?.(conversationId); return Array.isArray(rows) ? rows.map(r => ({ runId: r.runId, answerId: r.answerId ?? null, text: r.text })) : [] } catch { return [] }
+  try {
+    const s = typeof store === 'function' ? store() : store
+    const rows = s?.listRunProjectTalk?.(conversationId)
+    return Array.isArray(rows) ? rows.filter(r => r && typeof r === 'object').map(r => ({ runId: r.runId, answerId: r.answerId ?? null, text: r.text })) : []
+  } catch { return [] }
 }
 
 /**
@@ -78,11 +86,19 @@ export function listRunProjectReceipts({ store, conversationId } = {}) {
 export function createRunProjectTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now, timeoutMs = 4000 } = {}) {
   const picks = new Map()
   const target = () => { try { return typeof store === 'function' ? store() : store } catch { return null } }
+  const safeNow = () => {
+    const t = typeof now === 'function' ? Number(now()) : Date.now()
+    return Number.isFinite(t) ? t : Date.now()
+  }
   return {
     receipts: conversationId => (enabled() ? listRunProjectReceipts({ store: target, conversationId }) : []),
-    async pick(body) {
+    async pick(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
-      const result = await askRunProjectPick({ message: body?.message, current: body?.current ?? null, candidates: body?.candidates, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { return { status: 'none' } }
+      }
+      const result = await askRunProjectPick({ message: body?.message, current: body?.current ?? null, candidates: body?.candidates, client, thresholds: resolvedThresholds, timeoutMs, signal })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (pub.status !== 'pick') return { status: 'none' }
@@ -94,9 +110,10 @@ export function createRunProjectTalk({ enabled = () => false, client, thresholds
       if (!enabled()) return { status: 'none', reason: 'off' }
       const turn = body?.turn
       const pick = typeof body?.pickId === 'string' ? picks.get(body.pickId) : null
-      if (!pick || typeof turn?.conversationId !== 'string' || typeof turn?.runId !== 'string' || !ID.test(turn.runId)) return { status: 'none', reason: 'invalid_input' }
+      if (!pick || !turnIdOk(turn?.conversationId) || typeof turn?.runId !== 'string' || !ID.test(turn.runId)) return { status: 'none', reason: 'invalid_input' }
+      const answerId = turnIdOk(turn.answerId) ? turn.answerId : null
       try {
-        const kept = target()?.recordRunProjectTalk?.({ conversationId: turn.conversationId, runId: turn.runId, answerId: typeof turn.answerId === 'string' ? turn.answerId : null, text: pick.text, ts: now() })
+        const kept = target()?.recordRunProjectTalk?.({ conversationId: turn.conversationId, runId: turn.runId, answerId, text: pick.text, ts: safeNow() })
         if (!kept) return { status: 'none', reason: 'not_stored' }
         picks.delete(body.pickId)
         return { status: 'recorded', text: kept.text }

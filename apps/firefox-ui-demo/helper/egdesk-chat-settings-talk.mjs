@@ -26,8 +26,13 @@ const turnIdOk = value => typeof value === 'string' && !!value.trim() && value.l
 
 /** The effort one step up or down the offered list ('same' at the end of the range or when the current value is not on the list). */
 export function stepEffort({ levels, current, direction } = {}) {
-  if (!Array.isArray(levels) || !levels.every(v => typeof v === 'string' && ID.test(v)) || new Set(levels).size !== levels.length) return { effort: null, edge: false }
-  const at = levels.indexOf(current)
+  if (!Array.isArray(levels) || (direction !== 'up' && direction !== 'down')) return { effort: null, edge: false }
+  const seen = new Set()
+  for (let i = 0; i < levels.length; i++) {
+    if (!Object.hasOwn(levels, i) || typeof levels[i] !== 'string' || !ID.test(levels[i]) || seen.has(levels[i])) return { effort: null, edge: false }
+    seen.add(levels[i])
+  }
+  const at = typeof current === 'string' ? levels.indexOf(current) : -1
   if (at < 0) return { effort: null, edge: false }
   const next = at + (direction === 'up' ? 1 : -1)
   return next < 0 || next >= levels.length ? { effort: current, edge: true } : { effort: levels[next], edge: false }
@@ -35,7 +40,9 @@ export function stepEffort({ levels, current, direction } = {}) {
 
 /** The question's input: the person's message and the current setting only (engine name, current effort, offered levels). */
 export function settingsInput({ message, engine, effort, levels } = {}) {
-  return `Current Settings:\n- Engine: ${engine}\n- Effort: ${effort}\n- Offered efforts (low to high): ${levels.join(', ')}\n\nMessage:\n${String(message).trim()}`
+  const list = Array.isArray(levels) ? levels : []
+  const msg = typeof message === 'string' ? message.trim() : ''
+  return `Current Settings:\n- Engine: ${typeof engine === 'string' ? engine : ''}\n- Effort: ${typeof effort === 'string' ? effort : ''}\n- Offered efforts (low to high): ${list.join(', ')}\n\nMessage:\n${msg}`
 }
 
 /**
@@ -66,53 +73,71 @@ export async function askSettingsIntent({ message, engine, effort, levels, clien
 
 /** The persisted receipts of one conversation: [{ runId, answerId, effort, text }] (empty without a store). */
 export function listSettingsReceipts({ store, conversationId } = {}) {
-  try { const s = typeof store === 'function' ? store() : store; const rows = s?.listSettingsTalk?.(conversationId); return Array.isArray(rows) ? rows.map(r => ({ runId: r.runId, answerId: r.answerId ?? null, effort: r.effort, text: r.text })) : [] } catch { return [] }
+  try {
+    const s = typeof store === 'function' ? store() : store
+    const rows = s?.listSettingsTalk?.(conversationId)
+    return Array.isArray(rows) ? rows.filter(r => r && typeof r === 'object').map(r => ({ runId: r.runId, answerId: r.answerId ?? null, effort: r.effort, text: r.text })) : []
+  } catch { return [] }
 }
 
 /** Once per turn: the first answer is applied, a repeat (reload) only shows the same receipt. */
 export function createSettingsTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
-  const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
+  const keep = (key, value) => {
+    seen.delete(key)
+    seen.set(key, value)
+    if (seen.size > 200) seen.delete(seen.keys().next().value)
+  }
   const target = () => { try { return typeof store === 'function' ? store() : store } catch { return null } }
+  const safeNow = () => {
+    const t = typeof now === 'function' ? Number(now()) : Date.now()
+    return Number.isFinite(t) ? t : Date.now()
+  }
   return {
     receipts: conversationId => (enabled() ? listSettingsReceipts({ store: target, conversationId }) : []),
-    async intent(body) {
+    async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const conversationId = turnIdOk(body?.turn?.conversationId) ? body.turn.conversationId : null
       const runId = turnIdOk(body?.turn?.runId) ? body.turn.runId : null
       if (!conversationId || !runId) return { status: 'none', reason: 'invalid_input' }
       const answerId = turnIdOk(body?.turn?.answerId) ? body.turn.answerId : null
-      const key = `${conversationId}/${runId}`
+      const key = JSON.stringify([conversationId, runId])
       if (seen.has(key)) { const old = seen.get(key); return { ...old, apply: false } }
       // The same record outlives a reload and a bridge restart: a turn that already changed the effort is never changed twice.
       if (store != null) {
         let rows
         try { const s = typeof store === 'function' ? store() : store; rows = s?.listSettingsTalk?.(conversationId) } catch { return { status: 'none' } }
-        const kept = Array.isArray(rows) ? rows.find(row => row.runId === runId) : null
+        const kept = Array.isArray(rows) ? rows.find(row => row && typeof row === 'object' && row.runId === runId) : null
         if (kept) return { status: kept.text === CHAT_SETTINGS_TALK_TEXT.faster ? 'lower' : 'raise', effort: kept.effort, receiptText: kept.text, apply: false }
       }
-      keep(key, { status: 'none' })
+      const pending = { status: 'none' }
+      keep(key, pending)
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      }
       const result = await askSettingsIntent({
         message: body?.message,
         engine: body?.engine,
         effort: body?.effort,
         levels: body?.levels,
         client,
-        thresholds: typeof thresholds === 'function' ? thresholds() : thresholds,
+        thresholds: resolvedThresholds,
         timeoutMs,
+        signal,
       })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (pub.status === 'fallback' || pub.status === 'uncertain') { seen.delete(key); return { status: 'none' } }
+      if (pub.status === 'fallback' || pub.status === 'uncertain') { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
       const out = { status: pub.status, ...(pub.effort ? { effort: pub.effort } : {}), ...(pub.receiptText ? { receiptText: pub.receiptText } : {}) }
       if (out.status === 'raise' || out.status === 'lower') {
         if (store != null) {
           let saved
           try {
             const s = typeof store === 'function' ? store() : store
-            saved = s?.recordSettingsTalk?.({ conversationId, runId, answerId, effort: out.effort, text: out.receiptText, ts: now() })
-          } catch { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
-          if (!saved) { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+            saved = s?.recordSettingsTalk?.({ conversationId, runId, answerId, effort: out.effort, text: out.receiptText, ts: safeNow() })
+          } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+          if (!saved) { if (seen.get(key) === pending) seen.delete(key); return { status: 'none', reason: 'not_stored' } }
           if (saved.inserted === false) {
             const existing = typeof saved.effort === 'string' && typeof saved.text === 'string'
               ? { status: saved.text === CHAT_SETTINGS_TALK_TEXT.faster ? 'lower' : 'raise', effort: saved.effort, receiptText: saved.text }

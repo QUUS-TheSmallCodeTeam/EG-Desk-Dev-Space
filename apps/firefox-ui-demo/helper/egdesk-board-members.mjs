@@ -39,8 +39,25 @@ function boardStore(chat) {
 
 const storeFailure = (error, what) => {
   if (error?.code === 'INVALID_CHAT_RECORD' || error?.code === 'ROOM_MEMBER_LIMIT') return chatError('INVALID_BOARD_MEMBERS', error.message, 400)
-  if (typeof error?.httpStatus === 'number' && error.httpStatus < 500 && typeof error.code === 'string') return error
+  if (Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus < 500 && typeof error.code === 'string') return error
   return chatError('CHAT_STORE_UNAVAILABLE', `Local chat history could not ${what} the Board members`, 503)
+}
+
+const nowOf = chat => {
+  try {
+    const t = typeof chat?.now === 'function' ? Number(chat.now()) : Date.now()
+    return Number.isFinite(t) ? t : Date.now()
+  } catch { return Date.now() }
+}
+
+function assertMembersList(members) {
+  if (!Array.isArray(members)) throw chatError('INVALID_BOARD_MEMBERS', 'members must be a list', 400)
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i]
+    if (!Object.hasOwn(members, i) || !m || typeof m !== 'object' || Array.isArray(m)) {
+      throw chatError('INVALID_BOARD_MEMBERS', 'members must be a list of member records', 400)
+    }
+  }
 }
 
 /** The room's saved members in order; a room never saved reads as empty. */
@@ -50,10 +67,11 @@ export function readBoardMembers(chat, clientThreadId) {
   try {
     if (!store.getConversation(id)) return { clientThreadId: id, members: [], saved: false, rosterSaved: false, ...(bindOn() ? { boardId: null } : {}) }
     const answer = store.listRoomMembers(id)
+    const members = Array.isArray(answer?.members) ? answer.members : []
     // A first engine send can create a conversation without ever setting its roster.
     // Once explicitly cleared, an empty list is authoritative and must not be reseeded.
-    const rosterSaved = answer.members.length > 0 || store.hasExplicitEmptyRoster?.(id) === true
-    return { ...answer, saved: rosterSaved, rosterSaved, ...(bindOn() && typeof store.getRoomBoard === 'function' ? { boardId: store.getRoomBoard(id) } : {}) }
+    const rosterSaved = members.length > 0 || store.hasExplicitEmptyRoster?.(id) === true
+    return { ...answer, members, saved: rosterSaved, rosterSaved, ...(bindOn() && typeof store.getRoomBoard === 'function' ? { boardId: store.getRoomBoard(id) } : {}) }
   } catch (error) { throw storeFailure(error, 'read') }
 }
 
@@ -62,11 +80,14 @@ export function readBoardMembers(chat, clientThreadId) {
 function topicErasePlan(chat, store, room) {
   if (process.env.EGDESK_BOARD_TOPIC !== 'on' || typeof chat?.eraseBoardTopics !== 'function') return null
   let boardId = null, oldIds = []
-  try { boardId = store.getRoomBoard?.(room) ?? null; oldIds = (store.listRoomMembers(room)?.members ?? []).map(m => m.profileId).filter(Boolean) } catch { return null }
+  const profileIdsOf = list => (Array.isArray(list) ? list : [])
+    .map(m => (m && typeof m === 'object' && typeof m.profileId === 'string' && m.profileId ? m.profileId : null))
+    .filter(Boolean)
+  try { boardId = store.getRoomBoard?.(room) ?? null; oldIds = [...new Set(profileIdsOf(store.listRoomMembers(room)?.members))] } catch { return null }
   if (!boardId) return null
   return (members, nextBoardId = boardId) => {
     try {
-      const keep = new Set((members ?? []).map(m => m.profileId).filter(Boolean))
+      const keep = new Set(profileIdsOf(members))
       const gone = nextBoardId !== boardId ? oldIds : oldIds.filter(id => !keep.has(id))
       if (gone.length) chat.eraseBoardTopics({ room, boardId, profileIds: gone })
     } catch { /* the next consent check erases it */ }
@@ -76,17 +97,17 @@ function topicErasePlan(chat, store, room) {
 /** Replace the room's members (in order) in one write; the room is created when new. */
 export function writeBoardMembers(chat, body) {
   const fields = bindOn() ? ROOM_FIELDS_BIND : ROOM_FIELDS
-  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !fields.has(key))) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body, 'clientThreadId') || Object.keys(body).some(key => !fields.has(key))) {
     throw chatError('INVALID_BOARD_MEMBERS', 'Send {clientThreadId, members}', 400)
   }
   const id = roomId(body.clientThreadId)
   // Flag on: {clientThreadId, boardId} alone binds (or, with null, unbinds) the room's Board and leaves the roster as it is.
   if (bindOn() && Object.hasOwn(body, 'boardId')) {
     const boardId = boardIdValue(body.boardId)
-    if (Object.hasOwn(body, 'members') && !Array.isArray(body.members)) throw chatError('INVALID_BOARD_MEMBERS', 'members must be a list', 400)
+    if (Object.hasOwn(body, 'members')) assertMembersList(body.members)
     const store = boardStore(chat)
     if (typeof store.setRoomBoard !== 'function') throw chatError('CHAT_ACTION_UNAVAILABLE', 'This bridge does not keep Board Thread Boards', 501)
-    const now = typeof chat.now === 'function' ? chat.now() : Date.now()
+    const now = nowOf(chat)
     try {
       if (!store.getConversation(id)) store.createConversation({ clientThreadId: id, createdAt: now })
       const before = topicErasePlan(chat, store, id)
@@ -96,9 +117,10 @@ export function writeBoardMembers(chat, body) {
       return { accepted: true, ...roster, boardId }
     } catch (error) { throw storeFailure(error, 'save') }
   }
-  if (!Array.isArray(body.members)) throw chatError('INVALID_BOARD_MEMBERS', 'members must be a list', 400)
+  if (!Object.hasOwn(body, 'members')) throw chatError('INVALID_BOARD_MEMBERS', 'members must be a list', 400)
+  assertMembersList(body.members)
   const store = boardStore(chat)
-  const now = typeof chat.now === 'function' ? chat.now() : Date.now()
+  const now = nowOf(chat)
   try {
     if (!store.getConversation(id)) store.createConversation({ clientThreadId: id, createdAt: now })
     const before = topicErasePlan(chat, store, id)

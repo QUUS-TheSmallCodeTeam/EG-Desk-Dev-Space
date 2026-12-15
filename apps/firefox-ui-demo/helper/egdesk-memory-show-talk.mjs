@@ -17,8 +17,8 @@ export const SHOW_TITLE_CHARS = 80
 export const MEMORY_SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person what is remembered about one of the listed concepts, that is, to open or look at the record of that thing in the memory map (answer concept_N with that concept\'s number)? When the Message uses a contrastive negation (such as asking not for one concept but for another), choose only the affirmatively requested listed concept. Answer none when the Message is about anything else, including arranging or laying out a remembered thing on the Desk as a visual flow diagram or timeline, a plain question that only wants an answer in words, a request to remember, change or forget something, showing a card or a Board, pure negations asking not to open the memory map or not to show remembered records, quoted or hypothetical examples of memory requests, and when it does not make clear which listed concept it means. Concepts are given only so you know what exists.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
-const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, SHOW_TITLE_CHARS)
-const normalizedConceptTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const titleOf = value => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, SHOW_TITLE_CHARS) : '')
+const normalizedConceptTitle = title => (typeof title === 'string' ? title.normalize('NFKC').toLowerCase() : '')
 const conceptTitleAmbiguous = (concepts, target) => {
   const key = normalizedConceptTitle(target?.title)
   return concepts.filter(item => normalizedConceptTitle(item.title) === key).length > 1
@@ -48,7 +48,9 @@ export function memoryShowConcepts(graph) {
 
 /** The question's input: the concepts' names by number and the person's message. */
 export function memoryShowInput({ message, concepts } = {}) {
-  return `Concepts:\n${concepts.map((item, i) => `${i + 1}. ${item.title}`).join('\n')}\n\nMessage:\n${String(message).trim()}`
+  const list = Array.isArray(concepts) ? concepts : []
+  const msg = typeof message === 'string' ? message.trim() : ''
+  return `Concepts:\n${list.map((item, i) => `${i + 1}. ${item?.title ?? ''}`).join('\n')}\n\nMessage:\n${msg}`
 }
 
 const questionFor = concepts => choiceQuestion('memory_show_pick', MEMORY_SHOW_QUESTION, [
@@ -74,7 +76,7 @@ export async function askMemoryShow({ message, graph, client, thresholds: overri
   const read = readChoice(result?.answers, 'memory_show_pick', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.memory_show', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
-  const pick = /^concept_(\d{1,2})$/.exec(String(read.value))
+  const pick = typeof read.value === 'string' ? /^concept_([1-9]\d?)$/.exec(read.value) : null
   const concept = pick ? concepts[Number(pick[1]) - 1] : null
   if (!concept) return { status: 'none', receipt }
   if (conceptTitleAmbiguous(concepts, concept)) return { status: 'none', reason: 'concept_ambiguous', receipt }
@@ -84,23 +86,32 @@ export async function askMemoryShow({ message, graph, client, thresholds: overri
 /** Once per turn: the first answer is applied by the screen, a repeat only says the same without applying. Nothing is stored. graph: () => the store's current graph (or null). */
 export function createMemoryShowTalk({ enabled = () => false, client, graph, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
-  const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
+  const keep = (key, value) => {
+    seen.delete(key)
+    seen.set(key, value)
+    if (seen.size > 200) seen.delete(seen.keys().next().value)
+  }
   return {
     async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
-      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
-      const key = `${room}/${runId}`
+      const key = JSON.stringify([room, runId])
       if (seen.has(key)) return { ...seen.get(key), apply: false }
-      keep(key, { status: 'none' }) // a second request of the same turn never asks again, whatever the first one answers
+      const pending = { status: 'none' }
+      keep(key, pending) // a second request of the same turn never asks again, whatever the first one answers
       let current = null
       try { current = typeof graph === 'function' ? await graph() : null } catch { current = null }
-      const result = await askMemoryShow({ message: body.message, graph: current, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs, signal })
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { if (seen.get(key) === pending) seen.delete(key); return { status: 'none' } }
+      }
+      const result = await askMemoryShow({ message: body.message, graph: current, client, thresholds: resolvedThresholds, timeoutMs, signal })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (pub.status !== 'show') {
-        if (pub.status === 'fallback' || pub.status === 'uncertain') seen.delete(key)
+        if ((pub.status === 'fallback' || pub.status === 'uncertain') && seen.get(key) === pending) seen.delete(key)
         return { status: 'none' }
       }
       const out = { status: 'show', conceptId: pub.conceptId }
