@@ -58,6 +58,9 @@ impl Rect {
     pub fn is_finite(&self) -> bool {
         [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite()) && self.width >= 0.0 && self.height >= 0.0
     }
+    pub fn has_area(&self) -> bool {
+        self.is_finite() && self.width > 0.0 && self.height > 0.0
+    }
     pub fn close_to(&self, other: &Rect, tolerance: f64) -> bool {
         (self.x - other.x).abs() <= tolerance
             && (self.y - other.y).abs() <= tolerance
@@ -181,20 +184,51 @@ fn non_empty(value: &Option<String>, max: usize) -> Option<String> {
 }
 
 const ENTRY_ROLES: [&str; 5] = ["AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField", "AXSearchField"];
-const PHRASES: [&str; 22] = [
-    "password", "passcode", "passwd", "secret", "token", "api key", "apikey", "one-time", "one time code", "verification code",
-    "security code", "card number", "credit card", "social security", "비밀번호", "암호", "패스워드", "인증번호", "보안코드",
-    "카드번호", "주민등록", "비번",
+const PHRASES: [&str; 36] = [
+    "password", "passcode", "passwd", "passphrase", "secret", "token", "api key", "apikey", "private key", "secret key",
+    "access key", "recovery key", "recovery code", "seed phrase", "auth token", "one time", "one time code",
+    "verification code", "security code", "card number", "credit card", "social security", "비밀번호", "암호",
+    "패스워드", "인증번호", "인증코드", "인증 코드", "보안코드", "보안 코드", "카드번호", "카드 번호", "주민등록",
+    "비번", "계좌번호", "계좌 번호",
 ];
-const WHOLE_WORDS: [&str; 5] = ["pin", "otp", "cvv", "cvc", "ssn"];
+const WHOLE_WORDS: [&str; 10] = ["pin", "otp", "totp", "cvv", "cvv2", "cvc", "cvc2", "ssn", "mfa", "2fa"];
+
+/// Splits camelCase/PascalCase boundaries and turns separators into spaces so
+/// identifiers like `api_key`, `cardNumber`, `userPin`, `smsOtp` match the
+/// same phrase/word list without matching unrelated words like `Pineapple`.
+fn normalize_secret_hint(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    for (idx, &ch) in chars.iter().enumerate() {
+        if matches!(ch, '_' | '-' | '.' | '/' | ':' | '\\') || ch.is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            continue;
+        }
+        if idx > 0 && ch.is_uppercase() {
+            let prev = chars[idx - 1];
+            let next_lower = chars.get(idx + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+        }
+        for lower in ch.to_lowercase() {
+            out.push(lower);
+        }
+    }
+    out
+}
 
 /// Whether a label-like text names a secret.
 pub fn names_a_secret(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    if PHRASES.iter().any(|phrase| lower.contains(phrase)) {
+    let normalized = normalize_secret_hint(text);
+    if PHRASES.iter().any(|phrase| normalized.contains(phrase)) {
         return true;
     }
-    lower.split(|c: char| !c.is_alphanumeric()).any(|word| WHOLE_WORDS.contains(&word))
+    normalized.split(|c: char| !c.is_alphanumeric()).any(|word| WHOLE_WORDS.contains(&word))
 }
 
 /// Some(reason) when the element is sensitive.
@@ -202,7 +236,7 @@ pub fn sensitive_reason(attrs: &NodeAttrs) -> Option<&'static str> {
     let subrole = attrs.subrole.as_deref().unwrap_or("");
     let role = attrs.role.as_deref().unwrap_or("");
     let description = attrs.role_description.as_deref().unwrap_or("").to_lowercase();
-    if subrole == "AXSecureTextField" || role == "AXSecureTextField" || description.contains("secure") {
+    if subrole == "AXSecureTextField" || role == "AXSecureTextField" || description.contains("secure") || description.contains("보안") {
         return Some("secure_field");
     }
     if ENTRY_ROLES.contains(&role) {
@@ -225,6 +259,9 @@ fn interesting(attrs: &NodeAttrs, label: &Option<String>, value: &Option<String>
 }
 
 fn relative(frame: &Option<Rect>, window: &Rect) -> Option<Rect> {
+    if !window.is_finite() {
+        return None;
+    }
     let frame = frame.as_ref().filter(|f| f.is_finite())?;
     let round = |v: f64| (v * 10.0).round() / 10.0;
     Some(Rect::new(round(frame.x - window.x), round(frame.y - window.y), round(frame.width), round(frame.height)))
@@ -261,14 +298,15 @@ fn step_inner<N: AxNode>(node: &N, depth: usize, window: &Rect, deadline: Instan
         .or_else(|| non_empty(&attrs.help, MAX_LABEL));
     if let Some(reason) = reason {
         walk.sensitive_count += 1;
-        match attrs.frame.filter(|f| f.is_finite()) {
+        // Fail closed on zero-area or non-finite sensitive frames so lazy/empty AX bounds never skip masking.
+        match attrs.frame.filter(|f| f.has_area()) {
             Some(rect) => walk.regions.push(MaskRegion { rect, reason }),
             None => walk.unframed_sensitive += 1,
         }
     }
     let value = if reason.is_some() { None } else { non_empty(&node.value(), MAX_VALUE) };
     let web_area = role == "AXWebArea";
-    let frame = attrs.frame.filter(|f| f.is_finite());
+    let frame = attrs.frame.filter(|f| f.has_area());
     let mut web_unreadable = false;
     let children = if depth >= MAX_DEPTH {
         walk.complete = false;
@@ -332,22 +370,34 @@ pub struct PxRect {
 }
 
 /// Mask regions (window points) → output pixels (top-left origin), padded and
-/// clipped to the image; regions outside the window are dropped.
+/// clipped to the image; regions outside the window are dropped. Any non-finite
+/// mask region fails closed by covering the whole output frame.
 pub fn mask_pixels(regions: &[MaskRegion], window: &Rect, out_width: u32, out_height: u32) -> Vec<PxRect> {
-    if window.width <= 0.0 || window.height <= 0.0 || out_width == 0 || out_height == 0 {
+    if !window.is_finite() || window.width <= 0.0 || window.height <= 0.0 || out_width == 0 || out_height == 0 {
         return Vec::new();
     }
     let sx = f64::from(out_width) / window.width;
     let sy = f64::from(out_height) / window.height;
     let (w, h) = (f64::from(out_width), f64::from(out_height));
+    let full = PxRect { x: 0.0, y: 0.0, width: w, height: h };
     regions
         .iter()
         .filter_map(|region| {
             let r = &region.rect;
-            let left = ((r.x - MASK_PAD_POINTS - window.x) * sx).max(0.0);
-            let top = ((r.y - MASK_PAD_POINTS - window.y) * sy).max(0.0);
-            let right = ((r.right() + MASK_PAD_POINTS - window.x) * sx).min(w);
-            let bottom = ((r.bottom() + MASK_PAD_POINTS - window.y) * sy).min(h);
+            if !r.is_finite() {
+                return Some(full);
+            }
+            let raw_left = (r.x - MASK_PAD_POINTS - window.x) * sx;
+            let raw_top = (r.y - MASK_PAD_POINTS - window.y) * sy;
+            let raw_right = (r.right() + MASK_PAD_POINTS - window.x) * sx;
+            let raw_bottom = (r.bottom() + MASK_PAD_POINTS - window.y) * sy;
+            if ![raw_left, raw_top, raw_right, raw_bottom].iter().all(|v| v.is_finite()) {
+                return Some(full);
+            }
+            let left = raw_left.max(0.0);
+            let top = raw_top.max(0.0);
+            let right = raw_right.min(w);
+            let bottom = raw_bottom.min(h);
             (right > left && bottom > top).then(|| PxRect { x: left, y: top, width: right - left, height: bottom - top })
         })
         .collect()
@@ -424,7 +474,7 @@ pub fn geometry_revision(window_id: u32, bounds: &Rect) -> u32 {
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
         let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
         out.push(B64[(n >> 18) as usize & 63] as char);
@@ -682,5 +732,47 @@ mod tests {
         assert_eq!(geometry_revision(5, &a), geometry_revision(5, &a));
         assert_ne!(geometry_revision(5, &a), geometry_revision(6, &a));
         assert_ne!(geometry_revision(5, &a), geometry_revision(5, &Rect::new(10.0, 10.0, 301.0, 200.0)));
+    }
+
+    #[test]
+    fn secret_identifiers_with_separators_camelcase_and_korean_role_are_masked() {
+        let by_id = |id: &str| NodeAttrs { role: Some("AXTextField".into()), identifier: Some(id.into()), ..NodeAttrs::default() };
+        for secret in [
+            "api_key", "openai-api-key", "card_number", "cardNumber", "credit_card", "creditCard",
+            "userPin", "cardCvv", "smsOtp", "totpCode", "private_key", "recoveryCode", "mfa_code",
+            "인증코드", "계좌번호",
+        ] {
+            assert_eq!(sensitive_reason(&by_id(secret)), Some("sensitive_hint"), "{secret}");
+        }
+        for safe in ["Pineapple", "Pinball", "Spinning", "ShippingAddress", "userName", "searchBox"] {
+            assert_eq!(sensitive_reason(&by_id(safe)), None, "{safe}");
+        }
+        let ko_secure = NodeAttrs {
+            role: Some("AXTextField".into()),
+            role_description: Some("보안 텍스트 필드".into()),
+            ..NodeAttrs::default()
+        };
+        assert_eq!(sensitive_reason(&ko_secure), Some("secure_field"));
+    }
+
+    #[test]
+    fn zero_area_sensitive_or_web_area_and_non_finite_masks_fail_closed() {
+        let mut zero_pw = node("AXSecureTextField", vec![]);
+        zero_pw.attrs.frame = Some(Rect::new(110.0, 120.0, 0.0, 0.0));
+        let walk = walk_tree(&node("AXWindow", vec![zero_pw]), &window(), far());
+        assert_eq!(walk.unframed_sensitive, 1, "0x0 sensitive frame must count as unframed");
+        assert!(walk.regions.is_empty());
+
+        let mut zero_web = node("AXWebArea", vec![]);
+        zero_web.attrs.frame = Some(Rect::new(100.0, 100.0, 0.0, 500.0));
+        let web_walk = walk_tree(&node("AXWindow", vec![zero_web]), &window(), far());
+        assert!(!web_walk.complete, "0-width unreadable web area must fail closed");
+
+        let nan_region = MaskRegion { rect: Rect::new(f64::NAN, 10.0, 20.0, 20.0), reason: "secure_field" };
+        let px = mask_pixels(&[nan_region], &window(), 800, 600);
+        assert_eq!(px, vec![PxRect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 }]);
+
+        let nan_win = Rect::new(f64::NAN, 0.0, 800.0, 600.0);
+        assert!(mask_pixels(&[MaskRegion { rect: Rect::new(10.0, 10.0, 20.0, 20.0), reason: "secure_field" }], &nan_win, 800, 600).is_empty());
     }
 }

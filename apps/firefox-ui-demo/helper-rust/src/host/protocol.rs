@@ -259,7 +259,7 @@ pub fn parse_inbound(line: &str) -> Result<Inbound, ProtocolError> {
 }
 
 fn content_request(kind: &str, object: &serde_json::Map<String, Value>) -> RequestKind {
-    let window_id = object.get("windowId").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    let window_id = object.get("windowId").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
     let pid = object.get("pid").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()).filter(|v| *v > 0);
     let (Some(window_id), Some(pid)) = (window_id, pid) else { return RequestKind::Invalid("windowId and pid are required") };
     if kind == "readElements" {
@@ -406,9 +406,11 @@ mod tests {
         );
         for bad in [
             r#"{"id":"c4","type":"capture"}"#,
+            r#"{"id":"c4","type":"capture","windowId":0,"pid":42}"#,
             r#"{"id":"c4","type":"capture","windowId":-1,"pid":42}"#,
             r#"{"id":"c4","type":"capture","windowId":7,"pid":0}"#,
             r#"{"id":"c4","type":"capture","windowId":7,"pid":42,"maxEdge":100000}"#,
+            r#"{"id":"c4","type":"readElements","windowId":0,"pid":42}"#,
             r#"{"id":"c4","type":"readElements","windowId":"7","pid":42}"#,
         ] {
             assert!(matches!(parse_inbound(bad), Ok(Inbound::Request { kind: RequestKind::Invalid(_), .. })), "{bad}");
@@ -480,5 +482,11 @@ mod tests {
         assert_eq!(on["capabilities"]["capture"], true);
         assert_eq!(on["capabilities"]["accessibility"], true);
         assert_eq!(on["capabilities"]["input"], false);
+    }
+
+    #[test]
+    fn deeply_nested_json_does_not_panic() {
+        let nested = "[".repeat(512) + &"]".repeat(512);
+        assert_eq!(parse_inbound(&nested), Err(ProtocolError::NotJson));
     }
 }

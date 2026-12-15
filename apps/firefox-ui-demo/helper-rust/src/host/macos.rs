@@ -18,8 +18,9 @@
 //!   gated), so titles are read only when the preflight says yes.
 
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +36,7 @@ use core_graphics::window::{
     kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowName, kCGWindowNumber,
     kCGWindowOwnerName, kCGWindowOwnerPID,
 };
-use objc2::msg_send;
+use objc2::{msg_send, ClassType};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
@@ -225,7 +226,12 @@ impl Observer for MacObserver {
             // SAFETY: type checked above; get rule keeps the array's ownership.
             let dict = unsafe { RawDict::wrap_under_get_rule(item as _) };
             // SAFETY (all statics below): immutable framework constants.
-            let layer = number(&dict, unsafe { kCGWindowLayer }).and_then(|value| value.to_i64()).unwrap_or(0) as i32;
+            let Some(layer) = number(&dict, unsafe { kCGWindowLayer })
+                .and_then(|value| value.to_i64())
+                .and_then(|value| i32::try_from(value).ok())
+            else {
+                continue;
+            };
             if layer != 0 && !query.all_layers {
                 continue;
             }
@@ -239,7 +245,10 @@ impl Observer for MacObserver {
             else {
                 continue;
             };
-            let pid = number(&dict, unsafe { kCGWindowOwnerPID }).and_then(|value| value.to_i64()).unwrap_or(0) as i32;
+            let pid = number(&dict, unsafe { kCGWindowOwnerPID })
+                .and_then(|value| value.to_i64())
+                .and_then(|value| i32::try_from(value).ok())
+                .unwrap_or(0);
             windows.push(WindowInfo {
                 window_id,
                 pid,
@@ -300,15 +309,22 @@ unsafe fn notification_app(note: &NSNotification) -> Option<AppRef> {
     if pointer.is_null() {
         return None;
     }
+    let is_app: bool = msg_send![pointer, isKindOfClass: NSRunningApplication::class()];
+    if !is_app {
+        return None;
+    }
     Some(app_ref(&*(pointer as *const NSRunningApplication)))
 }
 
 type EventSender = SyncSender<(u64, HostEvent)>;
 
-fn report_service_change(tracker: &ServiceTracker, events: &EventSender) {
+fn report_service_change(tracker: &ServiceTracker, events: &EventSender) -> bool {
     if let Some(change) = tracker.observe(service_status()) {
-        let _ = events.try_send((mono_ms(), HostEvent::ServiceChanged(change)));
+        if matches!(events.try_send((mono_ms(), HostEvent::ServiceChanged(change))), Err(TrySendError::Disconnected(_))) {
+            return false;
+        }
     }
+    true
 }
 
 /// Activation, launch and terminate observers on a private serial queue, so
@@ -326,9 +342,14 @@ fn install_workspace_observers(events: EventSender, tracker: Arc<ServiceTracker>
 
             let activation_events = events.clone();
             let activation = RcBlock::new(move |note: NonNull<NSNotification>| {
-                if let Some(app) = notification_app(note.as_ref()) {
-                    let _ = activation_events.try_send((mono_ms(), HostEvent::AppActivated(app)));
-                }
+                // Never unwind across an Objective-C block boundary; drain autoreleased objects each callback.
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    autoreleasepool(|_| {
+                        if let Some(app) = notification_app(note.as_ref()) {
+                            let _ = activation_events.try_send((mono_ms(), HostEvent::AppActivated(app)));
+                        }
+                    });
+                }));
             });
             std::mem::forget(center.addObserverForName_object_queue_usingBlock(
                 Some(NSWorkspaceDidActivateApplicationNotification),
@@ -338,12 +359,16 @@ fn install_workspace_observers(events: EventSender, tracker: Arc<ServiceTracker>
             ));
 
             let lifecycle = RcBlock::new(move |note: NonNull<NSNotification>| {
-                let is_service = notification_app(note.as_ref())
-                    .and_then(|app| app.bundle_id)
-                    .is_some_and(|bundle_id| bundle_id == SERVICE_BUNDLE_ID);
-                if is_service {
-                    report_service_change(&tracker, &events);
-                }
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    autoreleasepool(|_| {
+                        let is_service = notification_app(note.as_ref())
+                            .and_then(|app| app.bundle_id)
+                            .is_some_and(|bundle_id| bundle_id == SERVICE_BUNDLE_ID);
+                        if is_service {
+                            let _ = report_service_change(&tracker, &events);
+                        }
+                    });
+                }));
             });
             for name in [NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification] {
                 std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&queue), &lifecycle));
@@ -366,7 +391,9 @@ pub fn run(args: HostObserveArgs) -> i32 {
     let interval = Duration::from_millis(args.service_poll_ms);
     std::thread::spawn(move || loop {
         std::thread::sleep(interval);
-        report_service_change(&tracker, &events);
+        if !report_service_change(&tracker, &events) {
+            break;
+        }
     });
 
     // The main run loop keeps AppKit's running-application cache and the

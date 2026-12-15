@@ -20,7 +20,7 @@
 //!   heartbeat silence, oversized line) the run ends.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -89,6 +89,9 @@ pub fn check_socket_path(path: &Path) -> Result<(), String> {
         return Err("socket path must be absolute".into());
     }
     let bytes = path.as_os_str().as_bytes();
+    if bytes.split(|&b| b == b'/').any(|segment| segment == b"." || segment == b"..") {
+        return Err("socket path must not contain '.' or '..' segments".into());
+    }
     if bytes.len() > MAX_SOCKET_PATH || bytes.contains(&0) {
         return Err(format!("socket path must be at most {MAX_SOCKET_PATH} bytes"));
     }
@@ -139,11 +142,21 @@ impl SocketIdentity {
 pub fn bind_socket(path: &Path) -> io::Result<(UnixListener, SocketIdentity)> {
     let listener = UnixListener::bind(path)?;
     let secured = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .and_then(|_| std::fs::symlink_metadata(path));
+        .and_then(|_| std::fs::symlink_metadata(path))
+        .and_then(|meta| {
+            if !meta.file_type().is_socket() || meta.uid() != effective_uid() || meta.mode() & 0o077 != 0 {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "bound socket failed ownership/mode check"));
+            }
+            Ok(meta)
+        });
     match secured {
         Ok(meta) => Ok((listener, SocketIdentity { path: path.to_path_buf(), dev: meta.dev(), ino: meta.ino() })),
         Err(error) => {
-            let _ = std::fs::remove_file(path);
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
+                if meta.file_type().is_socket() && meta.uid() == effective_uid() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
             Err(error)
         }
     }
@@ -188,7 +201,7 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> io::Result<L
             return Ok(LineRead::Eof);
         }
         if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
-            if line.len() + position > max {
+            if line.len().saturating_add(position) > max {
                 return Ok(LineRead::TooLong);
             }
             line.extend_from_slice(&available[..position]);
@@ -202,11 +215,71 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> io::Result<L
             });
         }
         let length = available.len();
-        if line.len() + length > max {
+        if line.len().saturating_add(length) > max {
             return Ok(LineRead::TooLong);
         }
         line.extend_from_slice(available);
         reader.consume(length);
+    }
+}
+
+/// Reads one '\n'-terminated line while enforcing a single cumulative deadline
+/// across all underlying syscalls (prevents Slowloris 1-byte trickle bypasses).
+pub fn read_stream_bounded_line(reader: &mut BufReader<UnixStream>, max: usize, deadline: Instant) -> io::Result<LineRead> {
+    let mut line: Vec<u8> = Vec::new();
+    let mut timeout_initialized = false;
+    loop {
+        if reader.buffer().is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(LineRead::TimedOut);
+            }
+            let clamped = remaining.max(Duration::from_millis(1));
+            if let Err(err) = reader.get_ref().set_read_timeout(Some(clamped)) {
+                // On macOS, setsockopt(SO_RCVTIMEO) can fail with EINVAL once the peer
+                // closes the socket even while unread bytes remain in the kernel buffer.
+                // After the first timeout is installed, let fill_buf drain buffered bytes.
+                if !timeout_initialized {
+                    return Err(err);
+                }
+            } else {
+                timeout_initialized = true;
+            }
+        }
+        let available = match reader.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                return Ok(LineRead::TimedOut);
+            }
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            return Ok(LineRead::Eof);
+        }
+        if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
+            if line.len().saturating_add(position) > max {
+                return Ok(LineRead::TooLong);
+            }
+            line.extend_from_slice(&available[..position]);
+            reader.consume(position + 1);
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(match String::from_utf8(line) {
+                Ok(text) => LineRead::Line(text),
+                Err(_) => LineRead::NotUtf8,
+            });
+        }
+        let length = available.len();
+        if line.len().saturating_add(length) > max {
+            return Ok(LineRead::TooLong);
+        }
+        line.extend_from_slice(available);
+        reader.consume(length);
+        if Instant::now() >= deadline {
+            return Ok(LineRead::TimedOut);
+        }
     }
 }
 
@@ -246,8 +319,9 @@ fn authenticate(stream: UnixStream, config: &AcceptConfig) -> Result<Client, (&'
         Ok(writer) => writer,
         Err(_) => return Err(("bad_hello", stream)),
     };
+    let hello_deadline = config.deadline.min(Instant::now() + config.hello_timeout);
     let mut reader = BufReader::new(stream);
-    let code = match read_bounded_line(&mut reader, MAX_INBOUND_LINE) {
+    let code = match read_stream_bounded_line(&mut reader, MAX_INBOUND_LINE, hello_deadline) {
         Ok(LineRead::Line(text)) => match protocol::parse_inbound(&text) {
             Ok(Inbound::Hello { nonce }) if constant_time_eq(nonce.as_bytes(), config.nonce.as_bytes()) => {
                 return Ok(Client { reader, writer });
@@ -283,9 +357,9 @@ pub fn accept_client(listener: &UnixListener, config: &AcceptConfig, stop: &Atom
                         let _ = stream.write_all(format!("{}\n", protocol::hello_rejected(code)).as_bytes());
                     }
                     let _ = stream.shutdown(std::net::Shutdown::Both);
-                    failures += 1;
+                    failures = failures.saturating_add(1);
                     eprintln!("host-observe: rejected a connection ({code})");
-                    if failures >= config.max_failures {
+                    if failures >= config.max_failures.max(1) {
                         return Err(ExitReason::AuthFailures);
                     }
                 }
@@ -327,7 +401,8 @@ pub fn serve_client(
         Err(_) => return ExitReason::Io,
     };
     let writer = Arc::new(Mutex::new(writer));
-    if write_line(&writer, &protocol::hello_ok_with(config.pid, config.heartbeat_timeout.as_millis() as u64, elapsed_ms(start), observer.content_enabled())).is_err() {
+    let heartbeat_ms = u64::try_from(config.heartbeat_timeout.as_millis()).unwrap_or(u64::MAX);
+    if write_line(&writer, &protocol::hello_ok_with(config.pid, heartbeat_ms, elapsed_ms(start), observer.content_enabled())).is_err() {
         return ExitReason::Io;
     }
 
@@ -340,7 +415,7 @@ pub fn serve_client(
             while !stop.load(Ordering::SeqCst) {
                 match events.recv_timeout(EVENT_POLL) {
                     Ok((mono_ms, event)) => {
-                        seq += 1;
+                        seq = seq.saturating_add(1);
                         if write_line(&writer, &event.to_line(seq, mono_ms)).is_err() {
                             // The reader sees the shutdown as EOF or an error.
                             let _ = shutdown_handle.shutdown(std::net::Shutdown::Both);
@@ -355,7 +430,8 @@ pub fn serve_client(
     };
 
     let reason = loop {
-        let line = match read_bounded_line(&mut reader, MAX_INBOUND_LINE) {
+        let line_deadline = Instant::now() + config.heartbeat_timeout;
+        let line = match read_stream_bounded_line(&mut reader, MAX_INBOUND_LINE, line_deadline) {
             Ok(LineRead::Line(line)) => line,
             Ok(LineRead::Eof) => break ExitReason::ClientClosed,
             Ok(LineRead::TimedOut) => break ExitReason::HeartbeatLost,
@@ -606,6 +682,78 @@ mod tests {
         let (_tx, rx) = sync_channel(1);
         let reason = serve_client(accepted, Arc::new(FakeObserver), rx, Instant::now(), &ServeConfig { heartbeat_timeout: Duration::from_secs(5), pid: 1 });
         assert_eq!(reason, ExitReason::Protocol);
+        client.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn socket_path_rejects_dot_and_dotdot_segments() {
+        let dir = private_dir();
+        assert!(check_socket_path(&dir.join("..").join("h.sock")).is_err());
+        assert!(check_socket_path(&dir.join(".").join("h.sock")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn slowloris_byte_trickle_still_hits_hello_and_heartbeat_deadlines() {
+        // 1) Hello slowloris: trickle 1 byte every 50ms when hello_timeout is 200ms -> must timeout and fail auth.
+        let dir = private_dir();
+        let path = dir.join("h.sock");
+        let (listener, _identity) = bind_socket(&path).unwrap();
+        let stop = AtomicBool::new(false);
+        let client_path = path.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(&client_path).unwrap();
+            for _ in 0..12 {
+                if stream.write_all(b"{").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let started = Instant::now();
+        let cfg = AcceptConfig {
+            nonce: NONCE.into(),
+            deadline: Instant::now() + Duration::from_millis(2_000),
+            hello_timeout: Duration::from_millis(200),
+            expected_uid: effective_uid(),
+            max_failures: 1,
+        };
+        assert_eq!(accept_client(&listener, &cfg, &stop).err(), Some(ExitReason::AuthFailures));
+        assert!(started.elapsed() < Duration::from_millis(1_000), "hello trickle must not stall past hello_timeout");
+        client.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // 2) Heartbeat slowloris: authenticate, then trickle 1 byte every 50ms when heartbeat_timeout is 200ms -> HeartbeatLost.
+        let dir = private_dir();
+        let path = dir.join("h.sock");
+        let (listener, _identity) = bind_socket(&path).unwrap();
+        let stop = AtomicBool::new(false);
+        let client_path = path.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(&client_path).unwrap();
+            send(&mut stream, &format!(r#"{{"type":"hello","v":1,"nonce":"{NONCE}"}}"#));
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(recv(&mut reader)["type"], "hello.ok");
+            for _ in 0..12 {
+                if stream.write_all(b"{").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let accepted = accept_client(&listener, &config(5_000), &stop).unwrap();
+        let (_tx, rx) = sync_channel(1);
+        let started = Instant::now();
+        let reason = serve_client(
+            accepted,
+            Arc::new(FakeObserver),
+            rx,
+            Instant::now(),
+            &ServeConfig { heartbeat_timeout: Duration::from_millis(200), pid: 1 },
+        );
+        assert_eq!(reason, ExitReason::HeartbeatLost);
+        assert!(started.elapsed() < Duration::from_millis(1_000), "heartbeat trickle must not stall past heartbeat_timeout");
         client.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
