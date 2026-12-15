@@ -86,6 +86,14 @@ export const CARD_CHROME_LOOKOFF_CAPABILITY = 'cardChromeLookOff';
 export const CARD_CHROME_LOOKOFF_ROOT_ATTR = 'data-egd-card-chrome-lookoff';
 export const CARD_CHROME_LOOKOFF_STYLE_ID = 'egd-card-chrome-lookoff-style';
 const CARD_CHROME_XHTML_NS = 'http://www.w3.org/1999/xhtml';
+// 임시 이름 (Lane P7CHROME-A, 결정 43-3, 기본 꺼짐): 브라우저 2번째 줄 툴바(.egd-desk-window-toolbar)·메모 타깃바(.egd-memo-targetbar)를 층 2 화면 고정 크기로 분리.
+// 40% 이하(zoom <= 0.405)에서는 활성·선택·호버·초점 카드에만 보인다(23번과 같은 규칙).
+export const CARD_CHROME_SUBBAR_FLAG = 'EGDESK_CARD_CHROME_SUBBAR';
+export const CARD_CHROME_SUBBAR_CAPABILITY = 'cardChromeSubbar';
+export const CARD_CHROME_SUBBAR_ROOT_ATTR = 'data-egd-card-chrome-subbar';
+export const CARD_CHROME_SUBBAR_LOWZOOM_THRESHOLD = 0.405;
+export const CARD_CHROME_BROWSER_SUBBAR_HEIGHT_PX = 32;
+export const CARD_CHROME_MEMO_SUBBAR_HEIGHT_PX = 28;
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 결정 25번 대안 (나) · 추가 29 대안.
@@ -803,6 +811,82 @@ export function resolveLowZoomHybridMode({
   return { mode: 'rail', barHeight: CARD_CHROME_LOWZOOM_HYBRID_RAIL_HEIGHT_PX };
 }
 
+// 임시 이름 (Lane P7CHROME-A, 기본 꺼짐): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리 능력 판정.
+export function isCardChromeSubbarCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_SUBBAR_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane P7CHROME-A): 카드 종류별 화면 고정 2차 바 높이(px). 브라우저 32px, 메모 28px, 그 외 0.
+export function resolveCardChromeSubbarHeight(kind) {
+  if (kind === 'browser') return CARD_CHROME_BROWSER_SUBBAR_HEIGHT_PX;
+  if (kind === 'memo') return CARD_CHROME_MEMO_SUBBAR_HEIGHT_PX;
+  return 0;
+}
+
+// 임시 이름 (Lane P7CHROME-A, 결정 43-3): 2차 바 표시·높이 순수 판정. 40% 이하(<=0.405)에서는 활성·선택·호버·초점 카드에만 보인다(23번과 같은 규칙).
+export function resolveCardChromeSubbarState({
+  enabled = false,
+  kind = '',
+  fullscreen = false,
+  zoom = 1,
+  interactive = false,
+  threshold = CARD_CHROME_SUBBAR_LOWZOOM_THRESHOLD,
+} = {}) {
+  if (enabled !== true) {
+    return { active: false, visible: false, height: 0, mode: 'off' };
+  }
+  const baseHeight = resolveCardChromeSubbarHeight(kind);
+  if (baseHeight <= 0) {
+    return { active: false, visible: false, height: 0, mode: 'none' };
+  }
+  if (fullscreen) {
+    return { active: true, visible: true, height: baseHeight, mode: 'visible' };
+  }
+  const z = parseNum(zoom, 1);
+  if (z > threshold || interactive) {
+    return { active: true, visible: true, height: baseHeight, mode: 'visible' };
+  }
+  return { active: true, visible: false, height: 0, mode: 'hidden' };
+}
+
+// 임시 이름 (Lane P7CHROME-A): 브라우저·메모 카드 머리의 직계 2차 바(.egd-desk-window-toolbar / .egd-memo-targetbar)만 찾는다.
+export function findCardSubbarElement(card, kind = detectCardKind(card)) {
+  if (!card || (kind !== 'browser' && kind !== 'memo')) return null;
+  for (const head of childElementsOf(card)) {
+    if (!head?.classList?.contains?.('egd-card-header')) continue;
+    for (const child of childElementsOf(head)) {
+      if (kind === 'memo' && child?.classList?.contains?.('egd-memo-targetbar')) return child;
+      if (kind === 'browser' && child?.classList?.contains?.('egd-desk-window-toolbar') && !child?.classList?.contains?.('egd-memo-targetbar')) {
+        return child;
+      }
+    }
+  }
+  return null;
+}
+
+// 임시 이름 (Lane P7CHROME-A): 층 2로 옮겨 둔 브라우저 툴바·메모 타깃바를 원래 부모(.egd-card-header)의 원래 자리로 되돌린다.
+export function restoreSubbarRelocation(entry) {
+  if (!entry) return false;
+  const rec = entry.subbarRelocation;
+  entry.subbarRelocation = null;
+  let restored = false;
+  if (rec?.node && rec.parent && typeof rec.parent.insertBefore === 'function') {
+    try {
+      if (!entry.subbarSlot || rec.node.parentNode === entry.subbarSlot) {
+        if (rec.next && rec.next.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.next);
+        else if (rec.prev && rec.prev.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.prev.nextSibling || null);
+        else rec.parent.insertBefore(rec.node, null);
+        restored = true;
+      }
+    } catch { /* ignore in mock DOMs */ }
+  }
+  if (entry.subbarSlot) {
+    try { entry.subbarSlot.remove?.(); } catch {}
+    entry.subbarSlot = null;
+  }
+  return restored;
+}
+
 export function detectCardKind(card) {
   if (!card) return 'card';
   const declared = card.dataset?.deskWindowKind;
@@ -1054,7 +1138,7 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
   if (kind === 'browser') {
     const pageTitle = readText('.egd-card-page-title');
     if (pageTitle) return pageTitle;
-    const urlInput = card.querySelector('.egd-card-url');
+    const urlInput = card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url');
     const urlVal = urlInput ? String(urlInput.value || '').trim() : '';
     return urlVal || FALLBACK_TITLE_BY_KIND.browser;
   }
@@ -1428,6 +1512,8 @@ export function createCardChromeLayerController({
   initialTranslatePosition = false,
   // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐에서도 화면 고정 크롬 층과 선택 링을 유지하는 플래그(기본 꺼짐)
   initialKeepInLookOff = false,
+  // 임시 이름 (Lane P7CHROME-A): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리(기본 꺼짐)
+  initialCardChromeSubbar = false,
   // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && (룩 켜짐 || keepInLookOff)'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
@@ -1476,6 +1562,7 @@ export function createCardChromeLayerController({
   let lookOffFallbackActive = false; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 크롬 스타일 주입 여부
   let lookOffStyleEl = null; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 전용 <style> 노드
   let lastLookOn = null; // 임시 이름 (Lane LOOKOFFCHROME): 직전 룩 상태 추적
+  let cardChromeSubbarOn = initialCardChromeSubbar === true; // 임시 이름 (Lane P7CHROME-A): 기본 꺼짐
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -1504,8 +1591,8 @@ export function createCardChromeLayerController({
     entry.dim = null;
     try { dim.item.remove(); } catch {}
   };
-  // cardId -> entry. 임시 이름 (Lane N4FIX): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소를 되돌리는 표.
-  const entries = new CardChromeEntryMap((entry) => { removeDimEntry(entry); restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2, BACKBARDIM): 편집 입력 칸·흐림 복제 바도 정리
+  // cardId -> entry. 임시 이름 (Lane N4FIX + P7CHROME-A): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소와 2차 바를 되돌리는 표.
+  const entries = new CardChromeEntryMap((entry) => { removeDimEntry(entry); restoreSubbarRelocation(entry); restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2, BACKBARDIM): 편집 입력 칸·흐림 복제 바도 정리
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
@@ -1598,6 +1685,11 @@ export function createCardChromeLayerController({
       } else {
         try { root.removeAttribute?.(CARD_CHROME_TRANSLATE_ROOT_ATTR); } catch {}
       }
+      if (cardChromeSubbarOn) {
+        try { root.setAttribute?.(CARD_CHROME_SUBBAR_ROOT_ATTR, '1'); } catch {}
+      } else {
+        try { root.removeAttribute?.(CARD_CHROME_SUBBAR_ROOT_ATTR); } catch {}
+      }
     } else if (everEnabled) {
       try {
         if (root.dataset && 'egdCardChromeLayer' in root.dataset) {
@@ -1611,6 +1703,7 @@ export function createCardChromeLayerController({
       try { root.removeAttribute?.(CARD_CHROME_TOP_CLAMP_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR); } catch {}
       try { root.removeAttribute?.(CARD_CHROME_TRANSLATE_ROOT_ATTR); } catch {}
+      try { root.removeAttribute?.(CARD_CHROME_SUBBAR_ROOT_ATTR); } catch {}
     }
   };
 
@@ -2081,6 +2174,91 @@ export function createCardChromeLayerController({
     } catch { /* ignore in mock DOMs */ }
   };
 
+  // 임시 이름 (Lane P7CHROME-A, 결정 43-3): 브라우저 2번째 줄 툴바·메모 타깃바를 층 2(.egd-card-chrome-subbar)로 옮기고 40% 이하 표시 규칙을 반영한다.
+  // 플래그가 꺼져 있거나 첫 브라우저 집중(egd-initial-browser-focus) 상태이면 원래 자리로 되돌려 aa4f71a5 와 동일하게 유지한다.
+  const clearSubbarEntryAttrs = (entry) => {
+    if (!entry) return;
+    if (entry.cache.subbarMode !== undefined) {
+      delete entry.cache.subbarMode;
+      try { if (entry.item.dataset && 'chromeSubbar' in entry.item.dataset) delete entry.item.dataset.chromeSubbar; } catch {}
+      try { entry.item.removeAttribute?.('data-chrome-subbar'); } catch {}
+    }
+    delete entry.cache.memoAnchor;
+  };
+  const syncSubbarRelocation = (entry, card, subbarState) => {
+    try {
+      if (!cardChromeSubbarOn || !subbarState?.active || !legacyTitleRowHidden(card)) {
+        if (entry.subbarRelocation || entry.subbarSlot) {
+          const restored = restoreSubbarRelocation(entry);
+          clearSubbarEntryAttrs(entry);
+          if (restored) {
+            try { card?._deskWindowShell?.notifyResize?.(); } catch {}
+          }
+        } else {
+          clearSubbarEntryAttrs(entry);
+        }
+        return;
+      }
+      if (entry.subbarRelocation && entry.subbarSlot && entry.subbarRelocation.node?.parentNode !== entry.subbarSlot) {
+        entry.subbarRelocation = null;
+      }
+      if (!entry.subbarRelocation) {
+        const toolbarNode = findCardSubbarElement(card, entry.kind);
+        if (!toolbarNode) {
+          if (entry.subbarSlot) {
+            try { entry.subbarSlot.remove?.(); } catch {}
+            entry.subbarSlot = null;
+          }
+          clearSubbarEntryAttrs(entry);
+          return;
+        }
+        if (!entry.subbarSlot) {
+          const slot = doc.createElement('div');
+          slot.className = 'egd-card-chrome-subbar';
+          slot.setAttribute('data-testid', 'card-chrome-subbar');
+          slot.setAttribute('data-no-window-drag', 'true');
+          slot.addEventListener('mousedown', (ev) => {
+            if (ev.button !== 0) return;
+            const liveCard = doc.getElementById?.(card.id) || card;
+            if (liveCard?.isConnected) focusCard?.(liveCard, { skipClearance: true });
+          });
+          entry.item.insertBefore(slot, entry.bar.nextSibling || null);
+          entry.subbarSlot = slot;
+        }
+        entry.subbarRelocation = {
+          node: toolbarNode,
+          parent: toolbarNode.parentNode,
+          next: toolbarNode.nextSibling || null,
+          prev: toolbarNode.previousSibling || null,
+        };
+        entry.subbarSlot.appendChild(toolbarNode);
+        try { card?._deskWindowShell?.notifyResize?.(); } catch {}
+      }
+      const nextMode = subbarState.visible ? 'visible' : 'hidden';
+      if (entry.cache.subbarMode !== nextMode) {
+        entry.cache.subbarMode = nextMode;
+        if (entry.item.dataset) entry.item.dataset.chromeSubbar = nextMode;
+        entry.item.setAttribute('data-chrome-subbar', nextMode);
+      }
+      if (entry.subbarSlot && entry.subbarSlot.hidden !== !subbarState.visible) {
+        entry.subbarSlot.hidden = !subbarState.visible;
+      }
+      if (entry.kind === 'memo' && entry.subbarSlot) {
+        const anchorState = card.dataset?.memoAnchor || card.getAttribute?.('data-memo-anchor') || '';
+        if (entry.cache.memoAnchor !== anchorState) {
+          entry.cache.memoAnchor = anchorState;
+          if (anchorState) {
+            if (entry.subbarSlot.dataset) entry.subbarSlot.dataset.memoAnchor = anchorState;
+            entry.subbarSlot.setAttribute('data-memo-anchor', anchorState);
+          } else {
+            try { if (entry.subbarSlot.dataset && 'memoAnchor' in entry.subbarSlot.dataset) delete entry.subbarSlot.dataset.memoAnchor; } catch {}
+            entry.subbarSlot.removeAttribute?.('data-memo-anchor');
+          }
+        }
+      }
+    } catch { /* ignore in mock DOMs */ }
+  };
+
   // 임시 이름 (Lane N4FIX2): A안 플래그 상태와 연필 단추.
   let widgetTitleEditButtonOn = initialWidgetTitleEditButton === true;
   const openWidgetTitleEditorInBar = (entry) => {
@@ -2214,13 +2392,25 @@ export function createCardChromeLayerController({
     if (!card || !card.id) return false;
     const cl = card.classList;
     if (!cl?.contains?.('egd-canvas-card')) return false;
+    const allowSubbarInteractiveSemantic = Boolean(
+      cardChromeSubbarOn
+      && !lowZoomGripHybrid
+      && (detectCardKind(card) === 'browser' || detectCardKind(card) === 'memo')
+      && isCardInteractiveForHybrid(card),
+    );
     const eligible = lowZoomGripHybrid
       ? cardHasVisibleChromeBar(card, {
         hasHeader: cardHasHeaderFast,
         allowSemanticOutline: true,
         allowSemanticMarker: isCardInteractiveForHybrid(card),
       })
-      : cardHasVisibleChromeBar(card, { hasHeader: cardHasHeaderFast });
+      : allowSubbarInteractiveSemantic
+        ? cardHasVisibleChromeBar(card, {
+          hasHeader: cardHasHeaderFast,
+          allowSemanticOutline: true,
+          allowSemanticMarker: true,
+        })
+        : cardHasVisibleChromeBar(card, { hasHeader: cardHasHeaderFast });
     if (!eligible) return false;
     const isFullscreen = cl.contains('egd-card-fullscreen') || (Boolean(fullscreenCardId) && card.id === fullscreenCardId);
     const parentId = card.parentElement?.id || card.parentNode?.id || '';
@@ -2279,7 +2469,9 @@ export function createCardChromeLayerController({
         });
         observer.observe(card, {
           attributes: true,
-          attributeFilter: ['style', 'class', 'hidden', 'data-egd-semantic-level'],
+          attributeFilter: cardChromeSubbarOn
+            ? ['style', 'class', 'hidden', 'data-egd-semantic-level', 'data-memo-anchor']
+            : ['style', 'class', 'hidden', 'data-egd-semantic-level'],
         });
         const headerNode = withHeader
           ? card.querySelector?.('.egd-chat-card-header, .egd-desk-window-titlebar, .egd-card-header')
@@ -2334,6 +2526,11 @@ export function createCardChromeLayerController({
         for (const btn of Array.from(root.querySelectorAll('button'))) {
           if (btn && !seen.has(btn)) { seen.add(btn); out.push(btn); }
         }
+      }
+    }
+    if (entry?.subbarRelocation?.node && typeof entry.subbarRelocation.node.querySelectorAll === 'function') {
+      for (const el of Array.from(entry.subbarRelocation.node.querySelectorAll('button, input'))) {
+        if (el && !seen.has(el)) { seen.add(el); out.push(el); }
       }
     }
     return out;
@@ -2538,7 +2735,7 @@ export function createCardChromeLayerController({
     const screenRects = new Map();
     const measuredRealRect = new WeakSet();
     const chromeBarCards = new WeakSet();
-    const chromeBarHeights = lowZoomGripHybrid ? new Map() : null; // 임시 이름 (Lane N3OPT-D + P1FE): 카드별 실효 바 높이 공유(꺼짐 시 null)
+    const chromeBarHeights = (lowZoomGripHybrid || cardChromeSubbarOn) ? new Map() : null; // 임시 이름 (Lane N3OPT-D + P1FE + P7CHROME-A): 카드별 실효 바 높이 공유(꺼짐 시 null)
     const chromeBarMinWidths = lowZoomGripHybrid ? new Map() : null; // 임시 이름 (Lane GRIP50, R4-L8): 카드별 실효 바 최소 폭 공유(꺼짐 시 null)
     const chromeBarClampedBounds = topClampEnabled ? new Map() : null; // 임시 이름 (Lane TOPCLAMP): 상단 고정된 크롬 바 화면 y 범위 공유(꺼짐 시 null)
     for (const card of candidates) {
@@ -2564,18 +2761,37 @@ export function createCardChromeLayerController({
       const isFullscreen = Boolean(card.classList?.contains?.('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId));
       const active = Boolean(card.classList?.contains?.('egd-entity-active') || state?.activeEntityId === card.id);
       const selected = Boolean(card.classList?.contains?.('egd-entity-selected'));
+      const interactive = active || selected || hoveredCardId === card.id || focusedCardId === card.id || activeDrag?.card === card || activeResize?.card === card;
       const hybrid = lowZoomGripHybrid
         ? resolveLowZoomHybridMode({
           enabled: true,
           fullscreen: isFullscreen,
           zoom: camera?.zoom,
-          interactive: active || selected || hoveredCardId === card.id || focusedCardId === card.id || activeDrag?.card === card || activeResize?.card === card,
+          interactive,
           threshold: lowZoomGripHybridThreshold,
         })
         : null;
       const effectiveBarHeight = hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX;
       const effectiveBarMinWidth = resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
-      if (chromeBarHeights) chromeBarHeights.set(card.id, effectiveBarHeight);
+      let subbarState = null;
+      if (cardChromeSubbarOn) {
+        const cardKind = detectCardKind(card);
+        if (cardKind === 'browser' || cardKind === 'memo') {
+          const existingEntry = entries.get(card.id);
+          const hasSubbarNode = Boolean(existingEntry?.subbarRelocation?.node || findCardSubbarElement(card, cardKind));
+          if (hasSubbarNode) {
+            subbarState = resolveCardChromeSubbarState({
+              enabled: true,
+              kind: cardKind,
+              fullscreen: isFullscreen,
+              zoom: camera?.zoom,
+              interactive,
+            });
+          }
+        }
+      }
+      const effectiveSubbarHeight = subbarState ? subbarState.height : 0;
+      if (chromeBarHeights) chromeBarHeights.set(card.id, effectiveBarHeight + effectiveSubbarHeight);
       if (chromeBarMinWidths) chromeBarMinWidths.set(card.id, effectiveBarMinWidth);
       const isSemanticProxy = lowZoomGripHybrid && isCardSemanticChromeHidden(card);
       const resizable = cardHasResizableHits(card) && !(lowZoomGripHybrid && (isSemanticProxy || hybrid?.mode === 'rail'));
@@ -2585,7 +2801,7 @@ export function createCardChromeLayerController({
         fullscreen: isFullscreen,
         focusMode,
         resizable,
-        barHeight: effectiveBarHeight,
+        barHeight: effectiveBarHeight + effectiveSubbarHeight,
         topClamp: topClampEnabled,
       });
       const barTopOffset = topClampEnabled && layout.topClamped ? layout.barTopOffset : null;
@@ -2607,6 +2823,7 @@ export function createCardChromeLayerController({
         effectiveBarHeight,
         effectiveBarMinWidth,
         barTopOffset,
+        subbarState,
         occlusion: null,
       });
     }
@@ -3125,6 +3342,9 @@ export function createCardChromeLayerController({
         delete entry.cache.hybridMode;
         entry.item.removeAttribute?.('data-chrome-low-zoom');
       }
+      if (cardChromeSubbarOn || entry.subbarRelocation || entry.subbarSlot || entry.cache.subbarMode !== undefined) {
+        syncSubbarRelocation(entry, card, m.subbarState); // 임시 이름 (Lane P7CHROME-A)
+      }
 
       if (entry.cache.active !== activeAttr) {
         entry.cache.active = activeAttr;
@@ -3405,8 +3625,9 @@ export function createCardChromeLayerController({
     relocationFocusObserverActive = false;
   };
 
-  // 임시 이름 (Lane N3OPT-D): 저배율 호버·초점 카드 추적. 층과 플래그가 모두 켜진 동안에만 리스너를 붙이고, 꺼지거나 destroy 되면 즉시 해제한다.
+  // 임시 이름 (Lane N3OPT-D + P7CHROME-A): 저배율 호버·초점 카드 추적. 층과 관련 플래그 중 하나가 켜진 동안에만 리스너를 붙이고, 꺼지거나 destroy 되면 즉시 해제한다.
   let hybridListenersActive = false;
+  const interactiveTrackingNeeded = () => Boolean(enabled && (lowZoomGripHybrid || cardChromeSubbarOn));
   const cardIdFromNode = (node) => {
     if (!node || typeof node.closest !== 'function') return null;
     const item = node.closest('.egd-card-chrome-item');
@@ -3415,7 +3636,7 @@ export function createCardChromeLayerController({
     return card?.id || null;
   };
   const onHybridPointerOver = (ev) => {
-    if (!enabled || !lowZoomGripHybrid) return;
+    if (!interactiveTrackingNeeded()) return;
     const id = cardIdFromNode(ev.target);
     if (id !== hoveredCardId) {
       hoveredCardId = id;
@@ -3423,7 +3644,7 @@ export function createCardChromeLayerController({
     }
   };
   const onHybridPointerOut = (ev) => {
-    if (!enabled || !lowZoomGripHybrid || !hoveredCardId) return;
+    if (!interactiveTrackingNeeded() || !hoveredCardId) return;
     const nextId = cardIdFromNode(ev.relatedTarget);
     if (nextId !== hoveredCardId) {
       hoveredCardId = nextId;
@@ -3431,7 +3652,7 @@ export function createCardChromeLayerController({
     }
   };
   const onHybridFocusIn = (ev) => {
-    if (!enabled || !lowZoomGripHybrid) return;
+    if (!interactiveTrackingNeeded()) return;
     const id = cardIdFromNode(ev.target);
     if (id !== focusedCardId) {
       focusedCardId = id;
@@ -3439,7 +3660,7 @@ export function createCardChromeLayerController({
     }
   };
   const onHybridFocusOut = (ev) => {
-    if (!enabled || !lowZoomGripHybrid || !focusedCardId) return;
+    if (!interactiveTrackingNeeded() || !focusedCardId) return;
     const nextId = cardIdFromNode(ev.relatedTarget);
     if (nextId !== focusedCardId) {
       focusedCardId = nextId;
@@ -3447,7 +3668,7 @@ export function createCardChromeLayerController({
     }
   };
   const connectHybridListeners = () => {
-    if (destroyed || !enabled || !lowZoomGripHybrid || hybridListenersActive) return;
+    if (destroyed || !interactiveTrackingNeeded() || hybridListenersActive) return;
     layer.addEventListener?.('mouseover', onHybridPointerOver);
     layer.addEventListener?.('mouseout', onHybridPointerOut);
     host.addEventListener?.('mouseover', onHybridPointerOver);
@@ -3559,7 +3780,7 @@ export function createCardChromeLayerController({
       host.hidden = false;
       connectLayerObserver();
       connectRelocationFocusObserver(); // 임시 이름 (Lane N4FIX)
-      if (lowZoomGripHybrid) connectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
+      if (interactiveTrackingNeeded()) connectHybridListeners(); // 임시 이름 (Lane N3OPT-D + P7CHROME-A)
       scheduleSync();
     }
     try { onActiveChange?.(enabled); } catch {}
@@ -3597,7 +3818,7 @@ export function createCardChromeLayerController({
     const target = next === true;
     if (target === lowZoomGripHybrid) return lowZoomGripHybrid;
     lowZoomGripHybrid = target;
-    if (enabled && lowZoomGripHybrid) connectHybridListeners();
+    if (interactiveTrackingNeeded()) connectHybridListeners();
     else disconnectHybridListeners();
     applyRootAttr(enabled);
     if (enabled && !destroyed) scheduleSync();
@@ -3675,6 +3896,28 @@ export function createCardChromeLayerController({
     applyRootAttr(enabled);
     if (enabled && !destroyed) scheduleSync();
     return translatePositionEnabled;
+  };
+
+  // 임시 이름 (Lane P7CHROME-A): 브라우저 2번째 줄 툴바·메모 타깃바 화면 고정 크기 분리 플래그 동적 전환(기본 꺼짐).
+  const setCardChromeSubbar = (next) => {
+    const target = next === true;
+    if (target === cardChromeSubbarOn) return cardChromeSubbarOn;
+    cardChromeSubbarOn = target;
+    if (!cardChromeSubbarOn) {
+      for (const entry of entries.values()) {
+        const liveCard = doc.getElementById?.(entry.cardId) || entry.card;
+        const restored = restoreSubbarRelocation(entry);
+        clearSubbarEntryAttrs(entry);
+        if (restored) {
+          try { liveCard?._deskWindowShell?.notifyResize?.(); } catch {}
+        }
+      }
+    }
+    if (interactiveTrackingNeeded()) connectHybridListeners();
+    else disconnectHybridListeners();
+    applyRootAttr(enabled);
+    if (enabled && !destroyed) scheduleSync();
+    return cardChromeSubbarOn;
   };
 
   // 임시 이름 (Lane P1F-d, R2-H2): 룩은 환경 설정(pref)·브리지 능력 두 경로로 언제든 바뀔 수 있어, 루트 class 변화를 직접 따라간다.
@@ -3784,6 +4027,8 @@ export function createCardChromeLayerController({
     isKeepInLookOff: () => keepInLookOff, // 임시 이름 (Lane LOOKOFFCHROME)
     setKeepInLookOff, // 임시 이름 (Lane LOOKOFFCHROME)
     isLookOffFallbackActive: () => lookOffFallbackActive, // 임시 이름 (Lane LOOKOFFCHROME)
+    isCardChromeSubbar: () => cardChromeSubbarOn, // 임시 이름 (Lane P7CHROME-A)
+    setCardChromeSubbar, // 임시 이름 (Lane P7CHROME-A)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF
