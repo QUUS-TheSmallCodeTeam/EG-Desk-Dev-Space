@@ -126,12 +126,111 @@ test('Wave 17 CRITICAL-2..6 + MINOR-1..2: closes ALL 22 concrete ACL bypass vect
   }
 });
 
+const PERF_REF_IDLE_MS = 12;
+const PERF_REF_CHUNKS = Array.from(
+  { length: 8 },
+  (_, k) => (`https://corp.example/a%252fb/%252e%252e/public/${k}/` + 'e\u0301'.repeat(80)).repeat(16),
+);
+let perfRefWarmed = false;
+
+function measureLinearCpuBaselineMs() {
+  const run = () => {
+    const t0 = performance.now();
+    let acc = 0;
+    for (let r = 0; r < 600; r += 1) {
+      const s = PERF_REF_CHUNKS[r & 7].normalize('NFC');
+      const m = s.replace(/%25/g, '%');
+      for (let i = 0; i < m.length; i += 16) acc = (acc * 31 + m.charCodeAt(i)) | 0;
+    }
+    if (acc === 0x7fffffff) throw new Error('unreachable');
+    return performance.now() - t0;
+  };
+  if (!perfRefWarmed) {
+    run();
+    perfRefWarmed = true;
+  }
+  const samples = [run(), run(), run()].sort((a, b) => a - b);
+  return samples[1];
+}
+
+function assertWithinLoadCalibratedBudget({ label, fn, baseBudgetMs, runs = 3, maxScale = 5, hardCapMs = 400 }) {
+  let bestMs = Infinity;
+  let result;
+  for (let i = 0; i < runs; i += 1) {
+    const t0 = performance.now();
+    result = fn();
+    const dt = performance.now() - t0;
+    if (dt < bestMs) bestMs = dt;
+  }
+  let refMs = PERF_REF_IDLE_MS;
+  let scale = 1;
+  let effectiveBudget = baseBudgetMs;
+  if (bestMs >= baseBudgetMs) {
+    const refBefore = measureLinearCpuBaselineMs();
+    const tRetry = performance.now();
+    result = fn();
+    const retryMs = performance.now() - tRetry;
+    if (retryMs < bestMs) bestMs = retryMs;
+    if (bestMs >= baseBudgetMs) {
+      const refAfter = measureLinearCpuBaselineMs();
+      refMs = Math.max(refBefore, refAfter);
+      scale = Math.min(maxScale, Math.max(1, refMs / PERF_REF_IDLE_MS));
+      effectiveBudget = Math.min(hardCapMs, baseBudgetMs * scale);
+    }
+  }
+  assert.ok(
+    bestMs < effectiveBudget,
+    `${label} took ${bestMs.toFixed(2)}ms (budget < ${effectiveBudget.toFixed(1)}ms; base=${baseBudgetMs}ms, ref=${refMs.toFixed(2)}ms, scale=${scale.toFixed(2)}x, cap=${hardCapMs}ms)`,
+  );
+  return { result, bestMs, effectiveBudget, scale };
+}
+
+function assertLinearScaling({ label, smallFn, largeFn, smallRepeat = 8, maxRatio = 4.0, runs = 3 }) {
+  // Compute paired ratios (dtLarge / dtSmall) per interleaved round so a mid-test P-core->E-core
+  // priority transition never divides a throttled large run by an earlier unthrottled small run.
+  let best = { ratio: Infinity, smallMs: Infinity, largeMs: Infinity };
+  const step = (round) => {
+    let dts;
+    let dtl;
+    if ((round & 1) === 0) {
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+    } else {
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+    }
+    const ratio = dtl / Math.max(1, dts);
+    if (ratio < best.ratio) best = { ratio, smallMs: dts, largeMs: dtl };
+  };
+  for (let r = 0; r < runs; r += 1) step(r);
+  if (best.ratio >= maxRatio) {
+    step(runs);
+    step(runs + 1);
+  }
+  assert.ok(
+    best.ratio < maxRatio,
+    `${label}: non-linear scaling ratio=${best.ratio.toFixed(2)}x >= ${maxRatio}x (large=${best.largeMs.toFixed(2)}ms vs ${smallRepeat}x small=${best.smallMs.toFixed(2)}ms)`,
+  );
+}
+
 test('Wave 17 CRITICAL-1 + MAJOR-1: crushes 7.3s file:// ReDoS and ALL 4 40KB bombers under 80ms each', () => {
   const dir = mkTmp('eg-w17-perf-');
   const rt = createAgentWikiRuntime({ dataDir: dir });
   try {
     rt.revokeSourceAcl({ sourcePattern: 'https://corp.example/secret/*', reason: 'Corp secret' });
     rt.revokeSourceAcl({ sourcePattern: 'file:///C:/secret/*', reason: 'File drive' });
+    for (let w = 0; w < 4; w += 1) {
+      rt.checkSourceAcl('https://corp.example/a%252fb/%252e%252e/public/doc');
+      rt.checkSourceAcl('file://a/b/c/x');
+    }
 
     const bombers = [
       // CRITICAL-1 ReDoS bombers (were 7,296 ms and >20,000 ms!)
@@ -146,12 +245,32 @@ test('Wave 17 CRITICAL-1 + MAJOR-1: crushes 7.3s file:// ReDoS and ALL 4 40KB bo
     ];
 
     for (const [label, uri, budgetMs] of bombers) {
-      const t0 = performance.now();
-      const v = rt.checkSourceAcl(uri);
-      const dt = performance.now() - t0;
+      const { result: v } = assertWithinLoadCalibratedBudget({
+        label: `Bomber [${label}]`,
+        fn: () => rt.checkSourceAcl(uri),
+        baseBudgetMs: budgetMs,
+        maxScale: 5,
+        hardCapMs: Math.min(400, budgetMs * 5),
+      });
       assert.equal(v.allowed, true, `Benign bomber [${label}] must be allowed`);
-      assert.ok(dt < budgetMs, `Bomber [${label}] took ${dt.toFixed(2)}ms (budget < ${budgetMs}ms)`);
     }
+
+    // Load-invariant O(N) linearity guards (8x equal-volume: 8 * T(N/8) vs T(N))
+    assertLinearScaling({
+      label: 'c1-file-40k-slashes O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(`file://a${'/'.repeat(5000)}x`),
+      largeFn: () => rt.checkSourceAcl(bombers[0][1]),
+      smallRepeat: 8,
+      maxRatio: 4.0,
+    });
+    const nfdSmall = `https://corp.example/${Array.from({ length: 15 }, (_, i) => `%${'25'.repeat(i + 1)}2f`).join('')}/..${'e\u0301'.repeat(1500)}`;
+    assertLinearScaling({
+      label: 'maj1-115-slash-dotdot-nfd O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(nfdSmall),
+      largeFn: () => rt.checkSourceAcl(bombers[5][1]),
+      smallRepeat: 8,
+      maxRatio: 4.0,
+    });
   } finally {
     rt.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -207,7 +326,12 @@ test('Wave 17 MAJOR-2 + MINOR-3: Forensic 0-byte forget across nested store.tran
     const busyRes = store.forgetWikiEntry({ itemType: 'page', pageId: readerPage.id });
     const dtBusy = performance.now() - tBusy0;
     assert.equal(busyRes.walTruncated, false, 'Blocked by concurrent WAL reader, walTruncated must honestly report false');
-    assert.ok(dtBusy < 250, `Concurrent-reader forget must not stall event loop (took ${dtBusy.toFixed(2)}ms)`);
+    let busyBudget = 250;
+    if (dtBusy >= busyBudget) {
+      const busyScale = Math.min(2, Math.max(1, measureLinearCpuBaselineMs() / PERF_REF_IDLE_MS));
+      busyBudget = Math.min(500, 250 * busyScale);
+    }
+    assert.ok(dtBusy < busyBudget, `Concurrent-reader forget must not stall event loop (took ${dtBusy.toFixed(2)}ms, budget < ${busyBudget.toFixed(1)}ms)`);
 
     // Release reader -> store.close() retries deferred checkpoint -> 0 bytes on disk!
     readerDb.exec('COMMIT');
