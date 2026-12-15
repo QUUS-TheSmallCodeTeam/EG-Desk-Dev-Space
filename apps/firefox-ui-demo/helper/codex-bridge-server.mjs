@@ -2165,7 +2165,7 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_CHROME_OCCLUDED_BAR_DIM === 'on' ? { chromeOccludedBarDim: true } : {}),
         // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
-        // Lane QBARN2 (임시 이름: EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR, default off): P7 reaudit N-2 option — hides Layer 2 quick-action bar when the active card shows a full/compact chrome bar (including 0.4x), showing quickbar only for outline/marker/narrow/tight/chromeless cards.
+        // Lane QBARN2 (임시 이름: EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR, default off): P7 reaudit N-2 option: hides Layer 2 quick-action bar when the active card shows a full/compact chrome bar (including 0.4x), showing quickbar only for outline/marker/narrow/tight/chromeless cards.
         ...(process.env.EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR === 'on' ? { quickbarHideWhenChromeBar: true } : {}),
         // Lane N4FIX2 (임시 이름: EGDESK_WIDGET_TITLE_EDIT_BUTTON, default off): owner decision ② option A, a pencil button in the widget card chrome bar opens the existing widget title editor in the bar title place
         ...(process.env.EGDESK_WIDGET_TITLE_EDIT_BUTTON === 'on' ? { widgetTitleEditButton: true } : {}),

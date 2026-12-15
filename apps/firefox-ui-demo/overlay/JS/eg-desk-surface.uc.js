@@ -37382,7 +37382,7 @@
         try { recordingCameraController?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: a lost bridge may hide the stop event, so the recording camera turns off
         try { screenRecordingHud?.onBridgeDisconnected?.(); } catch {} // round 20261215 P6S-a: the record button and its clock go back to stopped (re-read from the bridge after reconnect)
         try { screenRecordingDirFill?.reset?.(); } catch {} // 임시 이름 (RECPATH): recording events still waiting for their folder are dropped (null unless the bridge flag left dir out)
-        try { if (screenRecorder?.active?.()) void Promise.resolve(screenRecorder.stop('bridge-lost')).catch(() => {}); } catch {} // 임시 이름 (H0CWINFIX): 'bridge-lost' — round 20261215 H0CWINFIX: a window-source recording in this window ends with the lost bridge and closes its own file, so the stopped record button matches what records
+        try { if (screenRecorder?.active?.()) void Promise.resolve(screenRecorder.stop('bridge-lost')).catch(() => {}); } catch {} // 임시 이름 (H0CWINFIX): 'bridge-lost'; round 20261215 H0CWINFIX: a window-source recording in this window ends with the lost bridge and closes its own file, so the stopped record button matches what records
         scheduleReconnect();
       };
       } finally { epochScope.finish(token); }
@@ -56231,7 +56231,7 @@
           }
         }
       } catch { briefingMarkers.clear(); currentBriefingTargets = []; }
-      // 임시 이름 (Lane EDGEDOTS): 읽기·쓰기 분리 — 루프 DOM 쓰기 전에 dirty visibility 만 1회 일괄 읽기.
+      // 임시 이름 (Lane EDGEDOTS): 읽기·쓰기 분리: 루프 DOM 쓰기 전에 dirty visibility 만 1회 일괄 읽기.
       for (const entry of entries.values()) {
         if (entry.card.isConnected) authorVisible(entry);
       }
@@ -56853,12 +56853,8 @@
         };
         const avoidCards = batchRects ? avoidBatchCards : (batchEnabledNow ? avoidKnownCards : () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
           cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } });
-        if (!batchEnabledNow || dots.some(dot => dot.side === 'bottom')) {
-          try {
-            const dockRect = cachedDockRect !== undefined ? cachedDockRect : document.getElementById('egd-dock')?.getBoundingClientRect();
-            if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } });
-          } catch {}
-        }
+        // round 20261215 Main INTFIX1: the dock rule stays one line before avoidCards() (u1/5 pins that order)
+        if (!batchEnabledNow || dots.some(dot => dot.side === 'bottom')) try { const dockRect = cachedDockRect !== undefined ? cachedDockRect : document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
         avoidCards();
         if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (batchRects) dots = cameraBatchOnsiteDots(dots, safe, batchRects.screen, edgeDotNodes); // EGDESK_PERF_CAMERA_BATCH

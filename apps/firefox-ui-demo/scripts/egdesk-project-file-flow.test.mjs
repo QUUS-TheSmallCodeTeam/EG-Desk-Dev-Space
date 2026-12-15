@@ -215,7 +215,10 @@ test('typed-command editor saves only user entries, then check displays actual e
 
 test('shared RunResult styles separate metadata and bound command/output scrolling without File-only duplicates', async t => {
   const css = await fs.readFile(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
-  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  // Round 20261215 Main INTFIX1: a marked V9 look block (/* EGD-DESIGN-V9-<NAME>-BEGIN/END */, under the look root class and its own default-off flag) is not shared RunResult styling;
+  // an unmarked rule that hangs RunResult styles on a File/Chat parent still fails (negative control in the next test).
+  const withoutLookBlocks = text => text.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '');
+  const rules = [...withoutLookBlocks(css).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .map(([, selectors, body]) => ({ selectors: selectors.split(',').map(selector => selector.trim()), body }))
     .filter(rule => rule.selectors.some(selector => selector.includes('.egdesk-run-result')));
   assert.ok(rules.length > 0);
@@ -1715,4 +1718,17 @@ test('a dirty Board-project File card keeps its folder and offers a separate car
   h.projects.set('board-a', project('again'));
   assert.ok((await h.zone.onBoardProjectChanged('board-a')).includes('followed'));
   assert.equal(other._fileView.snapshot().rootId, 'root-again');
+});
+
+// Round 20261215 Main INTFIX1 negative control: only a marked V9 look block is set aside; the same File-parent selector outside a marked block is still caught.
+test('shared RunResult check: an unmarked File-parent RunResult rule is still caught, a marked V9 look block is set aside', () => {
+  const withoutLookBlocks = text => text.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '');
+  const offenders = text => [...withoutLookBlocks(text).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .flatMap(([, selectors]) => selectors.split(',').map(selector => selector.trim()))
+    .filter(selector => selector.includes('.egdesk-run-result') && !selector.startsWith('.egdesk-run-result'));
+  const marked = '/* EGD-DESIGN-V9-SAMPLE-BEGIN */\n:root.egd-design-virtual .egdesk-file-viewer .egdesk-run-result { min-width: 0; }\n/* EGD-DESIGN-V9-SAMPLE-END */\n';
+  const unmarked = '.egdesk-file-viewer .egdesk-run-result { min-width: 0; }\n';
+  assert.deepEqual(offenders('.egdesk-run-result { min-width: 0; }\n' + marked), []);
+  assert.deepEqual(offenders(marked + unmarked), ['.egdesk-file-viewer .egdesk-run-result']);
+  assert.deepEqual(offenders('/* EGD-DESIGN-V9-A-BEGIN */\n/* EGD-DESIGN-V9-B-END */\n' + unmarked), ['.egdesk-file-viewer .egdesk-run-result'], 'mismatched markers set nothing aside');
 });
