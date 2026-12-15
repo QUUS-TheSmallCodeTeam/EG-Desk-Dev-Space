@@ -41451,4 +41451,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-CHROMEPILLLAYER-END */
 
+/* EGD-DESIGN-V9-VISQAFIX-BEGIN */
+/* 임시 이름(승인 대기): EGD-DESIGN-V9-VISQAFIX (V1 short compact scroll rail + V3 restored missing-member card top corner join with Layer 2 chrome bar). */
+:root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail[data-compact="1"] {
+  gap: 0;
+  padding: 3px 2px;
+}
+:root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail[data-compact="1"] .egd-card-scroll-rail-btn {
+  display: none;
+}
+:root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail[data-compact="1"] .egd-card-scroll-rail-track {
+  min-height: 0;
+}
+:root.egd-design-virtual #egd-card-scroll-rail.egd-card-scroll-rail[data-compact="1"] .egd-card-scroll-rail-thumb {
+  min-height: 12px;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card[data-testid="board-missing-member"]:not(.egd-card-collapsed, .egd-side-dock-card, [data-egd-semantic-level="outline"], [data-egd-semantic-level="marker"]) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* EGD-DESIGN-V9-VISQAFIX-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

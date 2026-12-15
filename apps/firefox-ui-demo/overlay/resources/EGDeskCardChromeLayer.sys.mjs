@@ -1091,6 +1091,12 @@ export function detectCardKind(card) {
   if (cl?.contains?.('egd-settings-card')) return 'settings';
   if (cl?.contains?.('egd-result-card')) return 'result';
   if (cl?.contains?.('egd-brief-card')) return 'brief';
+  if (cl?.contains?.('egd-board-missing')) {
+    const savedType = String(card._savedBoardMember?.type || '').toLowerCase();
+    if (savedType && Object.prototype.hasOwnProperty.call(KIND_ICON_BY_CARD_KIND, savedType)) return savedType;
+    if (card.querySelector?.('button[data-testid="board-new-terminal"]')) return 'terminal';
+    return 'card';
+  }
   return 'card';
 }
 
@@ -1122,7 +1128,7 @@ export function cardHasVisibleChromeBar(card, {
   if (sem === 'marker' && !allowSemanticMarker) return false;
   if (card.dataset?.chromeless === 'true' || cl?.contains?.('egd-widget-chromeless')) return false;
   if (typeof hasHeader === 'function') return Boolean(hasHeader(card));
-  return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header'));
+  return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header') || cl?.contains?.('egd-board-missing'));
 }
 
 export function isCardEligibleForChromeLayer(card, { layerId = 'egd-canvas-layer', fullscreenCardId = null } = {}) {
@@ -1319,6 +1325,9 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
     const node = card.querySelector(sel);
     return node ? String(node.textContent || '').trim() : '';
   };
+  if (card.classList?.contains?.('egd-board-missing')) {
+    return readText('strong') || FALLBACK_TITLE_BY_KIND[kind] || '창';
+  }
   if (kind === 'chat') {
     const relocatedTitleNode = card._egdChromeSubbarNode?.querySelector?.('.egd-codex-conversation-hud-title');
     const relocatedTitle = relocatedTitleNode ? String(relocatedTitleNode.textContent || '').trim() : '';
@@ -1724,6 +1733,7 @@ export function createCardChromeLayerController({
   focusCard = null,
   revealCard = null, // 임시 이름 (Lane FOCUSTAB): 데스크 화면 밖 카드 크롬에 포커스가 갈 때 호출할 기존 카메라 이동 콜백
   toggleFullscreen = null,
+  closeCard = null,
   startPanDrag = null,
   markAgendaDirty = null,
   onGeometryMutated = null,
@@ -2270,6 +2280,9 @@ export function createCardChromeLayerController({
           } finally {
             internalActionDispatch = false;
           }
+          scheduleSync();
+        } else if (spec.key === 'close' && liveCard.classList?.contains?.('egd-board-missing') && typeof closeCard === 'function') {
+          closeCard(liveCard);
           scheduleSync();
         }
       });
@@ -2858,20 +2871,21 @@ export function createCardChromeLayerController({
     }
     for (const { btn, spec } of entry.buttons.values()) {
       const source = card.querySelector?.(spec.selector) || null;
-      const show = Boolean(source && !source.hidden);
+      const missingCloseFallback = Boolean(!source && spec.key === 'close' && card.classList?.contains?.('egd-board-missing') && typeof closeCard === 'function');
+      const show = Boolean((source && !source.hidden) || missingCloseFallback);
       if (btn.hidden !== !show) btn.hidden = !show;
       if (!show) continue;
-      const label = source.getAttribute?.('aria-label') || source.title || spec.defaultLabel;
-      const tooltip = source.title || label;
+      const label = source ? (source.getAttribute?.('aria-label') || source.title || spec.defaultLabel) : spec.defaultLabel;
+      const tooltip = source ? (source.title || label) : label;
       if (btn.getAttribute?.('aria-label') !== label) btn.setAttribute('aria-label', label);
       if (btn.title !== tooltip) btn.title = tooltip;
-      const pressed = source.getAttribute?.('aria-pressed');
+      const pressed = source ? source.getAttribute?.('aria-pressed') : null;
       if (pressed != null) {
         if (btn.getAttribute?.('aria-pressed') !== pressed) btn.setAttribute('aria-pressed', pressed);
       } else if (btn.hasAttribute?.('aria-pressed')) {
         btn.removeAttribute('aria-pressed');
       }
-      const expanded = source.getAttribute?.('aria-expanded');
+      const expanded = source ? source.getAttribute?.('aria-expanded') : null;
       if (expanded != null) {
         if (btn.getAttribute?.('aria-expanded') !== expanded) btn.setAttribute('aria-expanded', expanded);
       } else if (btn.hasAttribute?.('aria-expanded')) {
@@ -2890,6 +2904,7 @@ export function createCardChromeLayerController({
   );
 
   const cardHasHeaderFast = (card) => {
+    if (card?.classList?.contains?.('egd-board-missing')) return true;
     const cached = headerCache.get(card);
     if (cached && cached.isConnected !== false && card.contains?.(cached)) return true;
     const found = card.querySelector?.('.egd-chat-card-header, .egd-card-header') || null;

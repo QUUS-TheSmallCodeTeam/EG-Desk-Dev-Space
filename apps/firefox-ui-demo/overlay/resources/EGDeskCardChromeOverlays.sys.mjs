@@ -25,7 +25,7 @@ export function cardHasVisibleChromeBar(card) {
   const sem = String(card.dataset?.egdSemanticLevel || card.getAttribute?.('data-egd-semantic-level') || '');
   if (sem === 'outline' || sem === 'marker') return false;
   if (card.dataset?.chromeless === 'true' || cl?.contains?.('egd-widget-chromeless')) return false;
-  return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header'));
+  return Boolean(card.querySelector?.('.egd-chat-card-header, .egd-card-header') || cl?.contains?.('egd-board-missing'));
 }
 
 // 임시 이름 (Lane P1FE): 정적 import 없이 P1F-d 가림 속성 이름·기본 여유만 선언(계산 함수는 옵션·공유 컨텍스트로 주입).
@@ -467,23 +467,25 @@ export function computeScrollRailScreenGeometry(card, viewportRect = { left: 0, 
   if (!rect || rect.width <= 4 || rect.height <= 4) return null;
 
   const vpH = parseNum(viewportRect?.height, 0);
+  const maxCardHeight = Math.max(1, Math.floor(rect.height + 1e-6));
+  const effectiveMinHeight = Math.min(minHeight, maxCardHeight);
   let top = Math.round(rect.top);
-  let height = Math.round(rect.height);
+  let height = Math.min(Math.round(rect.height), maxCardHeight);
 
   if (vpH > 0) {
-    const safeBottom = Math.max(topSafeY + minHeight, vpH - bottomSafeMargin);
+    const safeBottom = Math.max(topSafeY + effectiveMinHeight, vpH - bottomSafeMargin);
     const visTop = Math.max(topSafeY, rect.top);
     const visBottom = Math.min(safeBottom, rect.bottom);
     const visHeight = visBottom - visTop;
-    if ((rect.top < topSafeY || rect.bottom > safeBottom) && visHeight >= minHeight) {
+    if ((rect.top < topSafeY || rect.bottom > safeBottom) && visHeight >= effectiveMinHeight) {
       top = Math.round(visTop);
-      height = Math.round(visHeight);
+      height = Math.min(Math.round(visHeight), maxCardHeight);
     }
   }
 
-  if (height < minHeight) {
-    top = Math.round(rect.top + (rect.height - minHeight) / 2);
-    height = minHeight;
+  if (height < effectiveMinHeight) {
+    top = Math.round(rect.top + (rect.height - effectiveMinHeight) / 2);
+    height = effectiveMinHeight;
   }
 
   const cardZ = parseInt(card.style?.zIndex, 10);

@@ -75,21 +75,23 @@ export function projectRailScreenGeometryFromWorld(
   const rectBottom = rectTop + rectHeight;
 
   const vpH = Number.isFinite(Number(viewportSize?.height)) ? Number(viewportSize.height) : 0;
+  const maxCardHeight = Math.max(1, Math.floor(rectHeight + 1e-6));
+  const effectiveMinHeight = Math.min(minHeight, maxCardHeight);
   let top = Math.round(rectTop);
-  let height = Math.round(rectHeight);
+  let height = Math.min(Math.round(rectHeight), maxCardHeight);
   if (vpH > 0) {
-    const safeBottom = Math.max(topSafeY + minHeight, vpH - bottomSafeMargin);
+    const safeBottom = Math.max(topSafeY + effectiveMinHeight, vpH - bottomSafeMargin);
     const visTop = Math.max(topSafeY, rectTop);
     const visBottom = Math.min(safeBottom, rectBottom);
     const visHeight = visBottom - visTop;
-    if ((rectTop < topSafeY || rectBottom > safeBottom) && visHeight >= minHeight) {
+    if ((rectTop < topSafeY || rectBottom > safeBottom) && visHeight >= effectiveMinHeight) {
       top = Math.round(visTop);
-      height = Math.round(visHeight);
+      height = Math.min(Math.round(visHeight), maxCardHeight);
     }
   }
-  if (height < minHeight) {
-    top = Math.round(rectTop + (rectHeight - minHeight) / 2);
-    height = minHeight;
+  if (height < effectiveMinHeight) {
+    top = Math.round(rectTop + (rectHeight - effectiveMinHeight) / 2);
+    height = effectiveMinHeight;
   }
   const zIndex = Number.isFinite(Number(worldRect.zIndex))
     ? Math.max(40050, Number(worldRect.zIndex))
@@ -804,7 +806,17 @@ export function createDeskCardScrollRailController({
       if (posCache.left !== leftPx) { posCache.left = leftPx; rail.style.left = leftPx; }
       if (posCache.top !== topPx) { posCache.top = topPx; rail.style.top = topPx; }
     }
-    if (posCache.height !== heightPx) { posCache.height = heightPx; rail.style.height = heightPx; }
+    if (posCache.height !== heightPx) {
+      posCache.height = heightPx;
+      rail.style.height = heightPx;
+      const hNum = parseFloat(heightPx);
+      const compact = Number.isFinite(hNum) && hNum > 0 && hNum < 92;
+      if (posCache.compact !== compact) {
+        posCache.compact = compact;
+        if (compact) rail.dataset.compact = '1';
+        else if ('compact' in rail.dataset) delete rail.dataset.compact;
+      }
+    }
     if (posCache.zIndex !== zStr) { posCache.zIndex = zStr; rail.style.zIndex = zStr; }
     if (posCache.counterScale !== counterScaleStr) {
       posCache.counterScale = counterScaleStr;
@@ -932,25 +944,27 @@ export function createDeskCardScrollRailController({
 
   function applyThumbFromLastMetrics({ skipTrackDomRead = false } = {}) {
     const railH = parseFloat(rail.style.height) || 200;
+    const compact = rail.dataset?.compact === '1' || railH < 92;
     let trackH = 0;
     if (!skipTrackDomRead) {
       const measured = track.clientHeight || 0;
       if (measured > 0) {
         trackH = measured;
-        if (cameraDeferEnabled && railH > measured) {
+        if (cameraDeferEnabled && !compact && railH > measured) {
           lastTrackOverhead = Math.max(0, Math.min(120, railH - measured));
         }
       }
     }
     if (!(trackH > 0)) {
-      const overhead = cameraDeferEnabled ? lastTrackOverhead : RAIL_DEFAULT_TRACK_OVERHEAD_PX;
-      trackH = Math.max(60, railH - overhead);
+      const overhead = compact ? 10 : (cameraDeferEnabled ? lastTrackOverhead : RAIL_DEFAULT_TRACK_OVERHEAD_PX);
+      trackH = Math.max(compact ? 12 : 60, railH - overhead);
     }
     const computed = computeRailThumbMetrics({
       scrollTop: lastMetrics.scrollTop,
       scrollHeight: lastMetrics.scrollHeight,
       clientHeight: lastMetrics.clientHeight,
       trackHeight: trackH,
+      minThumbPx: compact ? 12 : RAIL_MIN_THUMB_PX,
     });
     if (!computed.scrollable) {
       rail.dataset.visible = '0';
