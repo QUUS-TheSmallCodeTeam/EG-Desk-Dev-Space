@@ -8954,6 +8954,7 @@
   let DeskWideTable = null;
   try { DeskWideTable = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDeskWideTable.sys.mjs'); } catch (error) { console.warn(TAG, 'design.deskWideTable', error); }
   let deskWideTableRootObserver = null, deskWideTableCanvasObserver = null, deskWideTableChromeObserver = null, deskWideTableRaf = 0;
+  let deskWideTableCanvasStyleSig = '';
   function ensureDeskWideTableObservers() {
     if (typeof MutationObserver !== 'function') return false;
     let attached = false;
@@ -8965,7 +8966,15 @@
     if (!deskWideTableCanvasObserver) {
       const canvasLayer = document.getElementById?.('egd-canvas-layer');
       if (canvasLayer) {
-        deskWideTableCanvasObserver = new MutationObserver(() => { deskWideTableScheduleSync(); });
+        deskWideTableCanvasStyleSig = DeskWideTable?.canvasLayerNonCameraStyleSignature?.(canvasLayer) || '';
+        deskWideTableCanvasObserver = new MutationObserver((records) => {
+          const decision = DeskWideTable?.evaluateDeskWideTableCanvasMutations?.(records, canvasLayer, deskWideTableCanvasStyleSig);
+          if (decision) {
+            deskWideTableCanvasStyleSig = decision.canvasStyleSig;
+            if (!decision.shouldSync) return;
+          }
+          deskWideTableScheduleSync();
+        });
         deskWideTableCanvasObserver.observe(canvasLayer, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
         attached = true;
       }
@@ -9002,6 +9011,7 @@
     deskWideTableRootObserver = null;
     deskWideTableCanvasObserver = null;
     deskWideTableChromeObserver = null;
+    deskWideTableCanvasStyleSig = '';
     if (deskWideTableRaf && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
       try { window.cancelAnimationFrame(deskWideTableRaf); } catch {}
     }

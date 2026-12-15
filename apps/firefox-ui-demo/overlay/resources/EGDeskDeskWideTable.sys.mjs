@@ -47,6 +47,109 @@ export function deskWideTableSignature(rootEl) {
   }
 }
 
+/**
+ * Normalized inline style declarations on #egd-canvas-layer excluding pure camera properties
+ * (`transform` and `--egd-board-label-scale`), which never alter descendant card layout widths.
+ */
+export function canvasLayerNonCameraStyleSignature(canvasLayer) {
+  try {
+    const raw = typeof canvasLayer?.getAttribute === 'function'
+      ? canvasLayer.getAttribute('style')
+      : canvasLayer?.style?.cssText;
+    if (typeof raw !== 'string' || !raw.trim()) return '';
+    const kept = [];
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf(':');
+      if (idx < 0) continue;
+      const prop = part.slice(0, idx).trim().toLowerCase();
+      if (!prop || prop === 'transform' || prop === '--egd-board-label-scale') continue;
+      const val = part.slice(idx + 1).trim();
+      if (val) kept.push(`${prop}:${val}`);
+    }
+    kept.sort();
+    return kept.join(';');
+  } catch {
+    return '';
+  }
+}
+
+function isSemanticOverlayNode(node) {
+  try {
+    if (!node) return false;
+    if (node.classList?.contains?.('egd-semantic-proxy') || node.classList?.contains?.('egd-semantic-cluster')) {
+      return true;
+    }
+    if (typeof node.closest === 'function') {
+      return Boolean(node.closest('.egd-semantic-proxy, .egd-semantic-cluster'));
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isOnlySemanticClusterNodes(addedNodes, removedNodes) {
+  try {
+    const added = addedNodes ? Array.from(addedNodes) : [];
+    const removed = removedNodes ? Array.from(removedNodes) : [];
+    if (added.length + removed.length === 0) return false;
+    for (const node of added) {
+      if (node?.classList?.contains?.('egd-semantic-cluster') !== true) return false;
+    }
+    for (const node of removed) {
+      if (node?.classList?.contains?.('egd-semantic-cluster') !== true) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decides whether a batch of #egd-canvas-layer MutationRecords requires resyncing wide-table overflow.
+ * Skips pure camera style mutations on #egd-canvas-layer (`transform` / `--egd-board-label-scale`)
+ * and semantic-zoom proxy/cluster overlay updates; fails open (returns shouldSync: true) for any
+ * card resize, content/DOM insertion, class/visibility toggle, non-camera canvas style change, or empty call.
+ */
+export function evaluateDeskWideTableCanvasMutations(records, canvasLayer, prevCanvasStyleSig = '') {
+  const prevSig = String(prevCanvasStyleSig || '');
+  try {
+    const nextSig = canvasLayer ? canvasLayerNonCameraStyleSignature(canvasLayer) : prevSig;
+    if (!Array.isArray(records) || records.length === 0) {
+      return { shouldSync: true, canvasStyleSig: nextSig };
+    }
+    if (nextSig !== prevSig) {
+      return { shouldSync: true, canvasStyleSig: nextSig };
+    }
+    for (const record of records) {
+      if (!record) return { shouldSync: true, canvasStyleSig: nextSig };
+      const target = record.target;
+      if (record.type === 'attributes') {
+        if (canvasLayer && target === canvasLayer && record.attributeName === 'style') {
+          continue;
+        }
+        if (isSemanticOverlayNode(target)) {
+          continue;
+        }
+        return { shouldSync: true, canvasStyleSig: nextSig };
+      }
+      if (record.type === 'childList') {
+        if (isSemanticOverlayNode(target)) {
+          continue;
+        }
+        if (canvasLayer && target === canvasLayer && isOnlySemanticClusterNodes(record.addedNodes, record.removedNodes)) {
+          continue;
+        }
+        return { shouldSync: true, canvasStyleSig: nextSig };
+      }
+      return { shouldSync: true, canvasStyleSig: nextSig };
+    }
+    return { shouldSync: false, canvasStyleSig: nextSig };
+  } catch {
+    return { shouldSync: true, canvasStyleSig: prevSig };
+  }
+}
+
 /** True only for a visible, non-fullscreen, non-side-dock Desk card while the flag class is active on root. */
 export function isDeskModeWideTableCard(rootEl, cardEl) {
   try {
