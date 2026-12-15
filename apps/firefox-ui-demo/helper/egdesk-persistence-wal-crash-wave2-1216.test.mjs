@@ -19,6 +19,7 @@ import { openDeskStore } from './egdesk-desk-store.mjs'
 import { JointError, createJointStore } from './egdesk-joint-board-store.mjs'
 import { openEGDeskManagedDraftStore } from './egdesk-managed-drafts.mjs'
 import { openMemoryFragmentLedger } from './egdesk-memory-fragment-ledger.mjs'
+import { isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { openProfileStore } from './egdesk-profile-store.mjs'
 import { openEGDeskProjectStore } from './egdesk-project-store.mjs'
 import { createRecordingTimelineService } from './egdesk-recording-timeline.mjs'
@@ -386,4 +387,33 @@ test('W2-10: screen-recording verifyRecordingFiles handles null/primitive sideca
     if (row.data?.tool) assert.equal(row.data.tool.isWellFormed(), true)
     if (row.data?.reason) assert.equal(row.data.reason.isWellFormed(), true)
   }
+})
+
+test('W2-11: isPrivateSqliteFile ephemeral mode tolerates peer unlink/nlink=0 churn while immediately rejecting hardlinks, symlinks, and 0644 mode', t => {
+  const dir = makeTempDir(t)
+  const walPath = path.join(dir, 'sample.sqlite-wal')
+  const decoy = path.join(dir, 'decoy.txt')
+  fs.writeFileSync(decoy, 'x', { mode: 0o600 })
+
+  // Missing sidecar is valid.
+  assert.equal(isPrivateSqliteFile(walPath, { ephemeral: true }), true)
+
+  // Private regular sidecar is valid.
+  fs.writeFileSync(walPath, 'wal', { mode: 0o600 })
+  assert.equal(isPrivateSqliteFile(walPath, { ephemeral: true }), true)
+
+  // World/group-readable 0644 sidecar fails closed immediately.
+  fs.chmodSync(walPath, 0o644)
+  assert.equal(isPrivateSqliteFile(walPath, { ephemeral: true }), false)
+  fs.unlinkSync(walPath)
+
+  // Symlink sidecar fails closed immediately.
+  fs.symlinkSync(decoy, walPath)
+  assert.equal(isPrivateSqliteFile(walPath, { ephemeral: true }), false)
+  fs.unlinkSync(walPath)
+
+  // Hardlinked sidecar (nlink=2) fails closed immediately.
+  fs.linkSync(decoy, walPath)
+  assert.equal(isPrivateSqliteFile(walPath, { ephemeral: true }), false)
+  fs.unlinkSync(walPath)
 })
