@@ -212,19 +212,31 @@ function validateAndPrepareDbPath(dbPath, readOnly) {
     }
     return { filename: ':memory:' }
   }
-  if (typeof dbPath !== 'string' || !path.isAbsolute(dbPath) || dbPath.includes('\0')) {
+  if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0') || /[\\/]$/.test(dbPath)) {
     throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'An explicit absolute SQLite dbPath is required')
   }
-  const baseName = path.basename(dbPath)
-  const parentDir = path.dirname(dbPath)
-  if (!baseName || baseName === '.' || baseName === '..' || parentDir === path.parse(dbPath).root) {
+  const cleanDbPath = path.resolve(dbPath)
+  const baseName = path.basename(cleanDbPath)
+  const parentDir = path.dirname(cleanDbPath)
+  if (!baseName || baseName === '.' || baseName === '..' || parentDir === path.parse(cleanDbPath).root) {
     throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'A dedicated private SQLite file path is required')
   }
   if (baseName.toLowerCase() === PRODUCTION_ONTOLOGY_DB) {
     throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Isolated ONT-01 draft lifecycle store must not open production ontology.sqlite')
   }
 
-  if (!readOnly) {
+  let existingParent = null
+  try {
+    existingParent = lstatSync(parentDir)
+  } catch (cause) {
+    if (cause?.code !== 'ENOENT') {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Parent directory does not exist', cause)
+    }
+  }
+  if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) {
+    throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Store directory must be a real private (0700) directory owned by this user')
+  }
+  if (!readOnly && !existingParent) {
     mkdirSync(parentDir, { recursive: true, mode: 0o700 })
   }
   let dirStat

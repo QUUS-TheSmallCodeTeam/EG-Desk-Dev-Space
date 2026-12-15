@@ -190,7 +190,8 @@ export function exportFileName({ scope, title, at } = {}) {
 function normalizedExportDir(directory) {
   if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory)) return null
   if (directory === '/' || /^[A-Za-z]:[\\/]$/.test(directory)) return directory
-  return directory.replace(/[\\/]+$/, '') || '/'
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(directory) ? path.win32 : path.posix
+  return pathImpl.resolve(directory)
 }
 
 /**
@@ -224,7 +225,10 @@ export function homeRelativePath(target, home = os.homedir()) {
 export async function ensureExportDirectory(directory) {
   const cleanDir = normalizedExportDir(directory)
   if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'The export folder must be an absolute path', 500)
-  await fsp.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  let existing = null
+  try { existing = await fsp.lstat(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
+  if (!existing) await fsp.mkdir(cleanDir, { recursive: true, mode: 0o700 })
   const info = await fsp.lstat(cleanDir)
   if (!info.isDirectory() || info.isSymbolicLink()) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
 }
@@ -239,6 +243,9 @@ export async function ensureExportDirectory(directory) {
 export async function createExportSink(directory, fileName) {
   const cleanDir = normalizedExportDir(directory)
   if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'The export folder must be an absolute path', 500)
+  let dirInfo
+  try { dirInfo = await fsp.lstat(cleanDir) } catch { fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500) }
+  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
   if (typeof fileName !== 'string' || !EXPORT_FILE.test(fileName) || fileName.includes('..')) {
     fail('PORTABLE_HTTP_INPUT', 'Export file name must be a plain .egdesk file name')
   }

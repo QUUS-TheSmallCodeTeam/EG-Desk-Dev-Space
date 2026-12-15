@@ -86,7 +86,19 @@ export function resolveHostAgentExecutable({ executable = null, helperRustDir = 
 
 /** A fresh 0700 directory (mkdtemp) under os.tmpdir() and the socket path in it. */
 export function createSocketDirectory({ base = os.tmpdir(), fsImpl = fs, getuid = process.getuid } = {}) {
-  const dir = fsImpl.mkdtempSync(path.join(base, 'egdesk-host-'))
+  if (typeof base !== 'string' || !base || base.includes('\0') || !path.isAbsolute(base)) {
+    throw issue(CODES.SOCKET_PATH, 'The socket base directory is invalid')
+  }
+  const cleanBase = path.resolve(base)
+  try {
+    const baseStat = fsImpl.lstatSync(cleanBase)
+    if (!baseStat.isDirectory() || baseStat.isSymbolicLink()) {
+      throw issue(CODES.SOCKET_PATH, 'The socket base directory must not be a symbolic link')
+    }
+  } catch (error) {
+    throw error.code ? error : issue(CODES.SOCKET_PATH, 'The socket base directory is unavailable')
+  }
+  const dir = fsImpl.mkdtempSync(path.join(cleanBase, 'egdesk-host-'))
   const cleanup = () => {
     try { fsImpl.unlinkSync(socketPath) } catch {}
     try { fsImpl.rmdirSync(dir) } catch {}

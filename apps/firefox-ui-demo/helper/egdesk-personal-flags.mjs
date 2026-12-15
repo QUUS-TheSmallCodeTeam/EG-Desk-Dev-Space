@@ -6,6 +6,7 @@
 // It runs before applyUpperBundle so EGDESK_UPPER from the file switches the bundle the same way an explicit value does.
 // File shape: { "flags": { "EGDESK_UPPER": "on", ... } } (a bare object of flags is accepted too).
 import fs from 'node:fs'
+import path from 'node:path'
 
 export const PERSONAL_FLAGS_FILE = 'egdesk-personal-flags.json'
 const MAX_PERSONAL_FLAGS_BYTES = 64 * 1024
@@ -18,10 +19,13 @@ function readSafeFlagsFile(file) {
   if (typeof file !== 'string' || !file || file.includes('\0') || /[\\/]$/.test(file)) return null
   let fd
   try {
-    const lstat = fs.lstatSync(file)
+    const cleanFile = path.resolve(file)
+    const parentStat = fs.lstatSync(path.dirname(cleanFile))
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null
+    const lstat = fs.lstatSync(cleanFile)
     if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.nlink !== 1 || lstat.size > MAX_PERSONAL_FLAGS_BYTES) return null
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)
-    fd = fs.openSync(file, flags)
+    fd = fs.openSync(cleanFile, flags)
     const stat = fs.fstatSync(fd)
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_PERSONAL_FLAGS_BYTES) return null
     if (process.platform !== 'win32' && (stat.uid !== process.getuid() || (stat.mode & 0o022) !== 0)) return null

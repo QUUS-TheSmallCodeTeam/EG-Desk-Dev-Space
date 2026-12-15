@@ -100,10 +100,20 @@ export function isPidAlive(pid) {
 /** 임시 이름 (H0CWIN F4): the sidecar of recording `id` when the bridge that recorded it is gone; null when it is not a sidecar of this format,
  *  that bridge may still be recording (another live process), or no bridge is named. ownPid: this bridge, which has recorded nothing yet
  *  when the sweep runs, so its own id in a sidecar is a reused id of a killed bridge. */
-export function readLeftoverSidecar(dir, id, { ownPid = process.pid, isAlive = isPidAlive } = {}) {
-  if (typeof dir !== 'string' || !dir || typeof id !== 'string' || !RECORDING_ID.test(id)) return null
+function safeRecordingDir(dir) {
+  if (typeof dir !== 'string' || !dir || dir.includes('\0') || !path.isAbsolute(dir)) return null
+  const cleanDir = path.resolve(dir)
   try {
-    const file = path.join(dir, `${id}.json`)
+    const st = fsSync.lstatSync(cleanDir)
+    if (st.isSymbolicLink() || !st.isDirectory()) return null
+    return fsSync.realpathSync.native(cleanDir)
+  } catch { return null }
+}
+export function readLeftoverSidecar(dir, id, { ownPid = process.pid, isAlive = isPidAlive } = {}) {
+  const safeDir = safeRecordingDir(dir)
+  if (!safeDir || typeof id !== 'string' || !RECORDING_ID.test(id)) return null
+  try {
+    const file = path.join(safeDir, `${id}.json`)
     const st = fsSync.lstatSync(file)
     if (!st.isFile() || st.nlink !== 1) return null
     const sidecar = JSON.parse(fsSync.readFileSync(file, 'utf8'))
@@ -119,15 +129,17 @@ export function readLeftoverSidecar(dir, id, { ownPid = process.pid, isAlive = i
  *  unknown). Returns the ids it changed. */
 export function failLeftoverSidecars({ dir, ownPid = process.pid, isAlive = isPidAlive } = {}) {
   const changed = []
+  const safeDir = safeRecordingDir(dir)
+  if (!safeDir) return changed
   let names = []
-  try { names = fsSync.readdirSync(dir) } catch { return changed }
+  try { names = fsSync.readdirSync(safeDir) } catch { return changed }
   for (const name of names) {
     const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : ''
     if (!RECORDING_ID.test(id)) continue
-    const sidecar = readLeftoverSidecar(dir, id, { ownPid, isAlive })
+    const sidecar = readLeftoverSidecar(safeDir, id, { ownPid, isAlive })
     if (!sidecar || !OPEN_SIDECAR_STATES.has(sidecar.state)) continue
     try {
-      fsSync.writeFileSync(path.join(dir, name), JSON.stringify({ ...sidecar, state: 'failed', stopReason: sidecar.stopReason ?? 'bridge-closing', error: sidecar.error ?? 'bridge-closing' }, null, 1), { flag: NO_FOLLOW_WRITE })
+      fsSync.writeFileSync(path.join(safeDir, name), JSON.stringify({ ...sidecar, state: 'failed', stopReason: sidecar.stopReason ?? 'bridge-closing', error: sidecar.error ?? 'bridge-closing' }, null, 1), { flag: NO_FOLLOW_WRITE })
       changed.push(id)
     } catch {}
   }
@@ -141,8 +153,10 @@ export function failLeftoverSidecars({ dir, ownPid = process.pid, isAlive = isPi
 export const LEFTOVER_SIDECAR_TMP = /^(rec-\d{14}-[0-9a-f]{6})\.json\.([1-9]\d{0,9})\.[0-9a-f]{8}\.tmp$/
 export function removeLeftoverSidecarTemps({ dir, ownPid = process.pid, isAlive = isPidAlive } = {}) {
   const removed = []
+  const safeDir = safeRecordingDir(dir)
+  if (!safeDir) return removed
   let names = []
-  try { names = fsSync.readdirSync(dir) } catch { return removed }
+  try { names = fsSync.readdirSync(safeDir) } catch { return removed }
   for (const name of names) {
     const match = LEFTOVER_SIDECAR_TMP.exec(name)
     if (!match || !RECORDING_ID.test(match[1])) continue
@@ -150,7 +164,7 @@ export function removeLeftoverSidecarTemps({ dir, ownPid = process.pid, isAlive 
     if (!Number.isSafeInteger(writerPid) || writerPid <= 1) continue
     if (writerPid !== ownPid && isAlive(writerPid)) continue
     try {
-      const file = path.join(dir, name)
+      const file = path.join(safeDir, name)
       const st = fsSync.lstatSync(file)
       if (!st.isFile() || st.nlink !== 1) continue
       fsSync.unlinkSync(file)
@@ -721,7 +735,17 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     rec.maxMs = Math.min(2 * 60 * 60_000, Math.max(1000, Number.isFinite(body.maxMs) ? body.maxMs : 30 * 60_000))
     rec.startedAt = new Date(now()).toISOString(); rec.startedMs = now(); rec.maskRev = 0; rec.maskRevisions = []; rec.filterLog = []
     const file = path.join(dir, rec.fileName)
-    try { await fs.mkdir(dir, { recursive: true }); await writeSidecar(rec) } catch { return fail(500, 'failed', 'sidecar-unwritable') }  // owner, runtime, node first
+    try {
+      const cleanRecDir = typeof dir === 'string' && !dir.includes('\0') ? path.resolve(dir) : null
+      if (!cleanRecDir) throw new Error('invalid recording dir')
+      let existingRecDir = null
+      try { existingRecDir = await fs.lstat(cleanRecDir) } catch (err) { if (err?.code !== 'ENOENT') throw err }
+      if (existingRecDir && (existingRecDir.isSymbolicLink() || !existingRecDir.isDirectory())) throw new Error('symlink recording dir')
+      if (!existingRecDir) await fs.mkdir(cleanRecDir, { recursive: true })
+      const recDirStat = await fs.lstat(cleanRecDir)
+      if (recDirStat.isSymbolicLink() || !recDirStat.isDirectory()) throw new Error('symlink recording dir')
+      await writeSidecar(rec)
+    } catch { return fail(500, 'failed', 'sidecar-unwritable') }  // owner, runtime, node first
     const initialMask = where.initialMask && typeof where.initialMask === 'object' ? where.initialMask : null
     const args = recorderArgs({ pid: firefoxPid, file, fps: rec.fps, maxMs: rec.maxMs, scale, userInitiated: rec.userInitiated, holdUntilMaskMs: initialMask ? MASK_HOLD_MS : 0, holdUntilFirstMask: isMaskHoldUntilFirstEnabled() })
     let proc

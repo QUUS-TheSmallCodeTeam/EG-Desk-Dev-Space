@@ -129,15 +129,29 @@ async function main(argv) {
       'usage: serve ABS_DATA_DIR [PORT] | serve-tls ABS_DATA_DIR HTTPS_ORIGIN BIND_IP CERT_CHAIN_PEM KEY_PEM | issue/rotate ABS_DATA_DIR ACCOUNT DISPLAY_NAME ABS_NEW_KEY_FILE',
     );
   const resolvedDir = path.resolve(dir);
-  fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
+  let existingDir = null;
+  try { existingDir = fs.lstatSync(resolvedDir); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  if (existingDir && (existingDir.isSymbolicLink() || !existingDir.isDirectory())) {
+    throw Error('use a private data directory (mode 0700)');
+  }
+  if (!existingDir) fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
+  const dirStat = fs.lstatSync(resolvedDir);
   if (
-    fs.lstatSync(resolvedDir).isSymbolicLink() ||
-    !fs.statSync(resolvedDir).isDirectory() ||
-    (process.platform !== 'win32' && fs.statSync(resolvedDir).mode & 0o077)
+    dirStat.isSymbolicLink() ||
+    !dirStat.isDirectory() ||
+    (process.platform !== 'win32' && dirStat.mode & 0o077)
   )
     throw Error('use a private data directory (mode 0700)');
-  const file = path.join(resolvedDir, 'joint.sqlite');
-  if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) throw Error('database must be a regular file');
+  const canonicalDir = fs.realpathSync.native(resolvedDir);
+  const file = path.join(canonicalDir, 'joint.sqlite');
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const candidate = `${file}${suffix}`;
+    let candidateStat = null;
+    try { candidateStat = fs.lstatSync(candidate); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    if (candidateStat && (candidateStat.isSymbolicLink() || !candidateStat.isFile())) {
+      throw Error('database must be a regular file');
+    }
+  }
   let teamApps=null;const descriptor=process.env.EGDESK_TEAM_APPS_DESCRIPTOR;if(descriptor&&['serve','serve-tls'].includes(cmd)){const {loadTeamApps}=await import('./egdesk-joint-miniapp-runner.mjs');teamApps=await loadTeamApps(descriptor);await teamApps.verify();}
   const store = createJointStore(file,{teamApps});
   if (cmd === 'serve' || cmd === 'serve-tls') {

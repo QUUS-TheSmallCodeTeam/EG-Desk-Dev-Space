@@ -186,10 +186,15 @@ export async function openEGDeskProjectStore(options = {}) {
       typeof ownerScope !== 'string' || !ownerScope || ownerScope.length > 512 || ownerScope.includes('\0')) {
     fail('INVALID_STORE_SCOPE', 'Absolute project directory and owner scope are required', 500)
   }
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  const directoryStat = await fs.lstat(directory)
+  const cleanDir = path.resolve(directory)
+  let existingDir = null
+  try { existingDir = await fs.lstat(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
+  if (!existingDir) await fs.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  const directoryStat = await fs.lstat(cleanDir)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
-  const databasePath = path.join(directory, `projects-${createHash('sha256').update(ownerScope).digest('hex')}.sqlite`)
+  const canonicalDir = await fs.realpath(cleanDir)
+  const databasePath = path.join(canonicalDir, `projects-${createHash('sha256').update(ownerScope).digest('hex')}.sqlite`)
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const candidate = `${databasePath}${suffix}`
     const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))

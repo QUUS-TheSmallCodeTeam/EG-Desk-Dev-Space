@@ -126,9 +126,14 @@ export async function checkExistingOntologyBridge({ profilePath, port = configur
 }
 
 function privateDirectory(directory) {
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const stat = fs.lstatSync(directory)
-  const canonical = fs.realpathSync.native(directory)
+  if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory)) throw new Error('Ontology directory is not private')
+  const cleanDir = path.resolve(directory)
+  let existing = null
+  try { existing = fs.lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error('Ontology directory is not private')
+  if (!existing) fs.mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+  const stat = fs.lstatSync(cleanDir)
+  const canonical = fs.realpathSync.native(cleanDir)
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonical, stat)) throw new Error('Ontology directory is not private')
   return canonical
 }
@@ -168,7 +173,7 @@ function createOnce(filename, bytes) {
 }
 
 function profileDataDirectory(dataDir, profileId) {
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || !HEX.test(profileId)) throw new Error('Invalid ontology data binding')
+  if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir) || !HEX.test(profileId)) throw new Error('Invalid ontology data binding')
   let directory = privateDirectory(dataDir)
   for (const component of ['ontology', 'profiles', profileId]) directory = privateDirectory(path.join(directory, component))
   return directory

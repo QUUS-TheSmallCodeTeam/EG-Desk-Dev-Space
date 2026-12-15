@@ -3,7 +3,7 @@
 // every persisted entry passes through validateVisualBrief().
 
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import {
   VISUAL_BRIEF_CHECK_STATUSES,
@@ -26,8 +26,50 @@ export function createVisualBriefStore({
   now = () => Date.now(),
 } = {}) {
   const cap = Number.isSafeInteger(maxBriefs) && maxBriefs > 0 ? Math.min(maxBriefs, 200) : DEFAULT_MAX_BRIEFS
-  const filePath = typeof dataDir === 'string' && dataDir.trim()
-    ? path.join(dataDir, 'briefs', 'visual-briefs.json')
+  const cleanDataDir = typeof dataDir === 'string' && dataDir.trim() && !dataDir.includes('\0')
+    ? path.resolve(dataDir)
+    : null
+
+  function resolveSafeBriefFile({ create = false } = {}) {
+    if (!cleanDataDir) return null
+    try {
+      let rootStat = null
+      try { rootStat = lstatSync(cleanDataDir) } catch (error) { if (error?.code !== 'ENOENT') return null }
+      if (rootStat && (rootStat.isSymbolicLink() || !rootStat.isDirectory())) return null
+      if (!rootStat) {
+        if (!create) return null
+        mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+        rootStat = lstatSync(cleanDataDir)
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null
+      }
+      const canonicalRoot = realpathSync.native(cleanDataDir)
+      const briefsDir = path.join(canonicalRoot, 'briefs')
+      let briefsStat = null
+      try { briefsStat = lstatSync(briefsDir) } catch (error) { if (error?.code !== 'ENOENT') return null }
+      if (briefsStat && (briefsStat.isSymbolicLink() || !briefsStat.isDirectory())) return null
+      if (!briefsStat) {
+        if (!create) return null
+        mkdirSync(briefsDir, { recursive: false, mode: 0o700 })
+        briefsStat = lstatSync(briefsDir)
+        if (briefsStat.isSymbolicLink() || !briefsStat.isDirectory()) return null
+      }
+      return path.join(briefsDir, 'visual-briefs.json')
+    } catch {
+      return null
+    }
+  }
+
+  let initialDirSafe = false
+  if (cleanDataDir) {
+    try {
+      const rootStat = lstatSync(cleanDataDir)
+      initialDirSafe = !rootStat.isSymbolicLink() && rootStat.isDirectory()
+    } catch (error) {
+      initialDirSafe = error?.code === 'ENOENT'
+    }
+  }
+  const filePath = cleanDataDir && initialDirSafe
+    ? path.join(cleanDataDir, 'briefs', 'visual-briefs.json')
     : null
 
   /** Ordered newest-first list of normalized Visual Brief objects. */
@@ -38,36 +80,37 @@ export function createVisualBriefStore({
   const safeTs = value => (Number.isSafeInteger(value) && value > 0 ? value : 0)
   const nextMonotonicTs = brief => Math.max(now(), Math.max(safeTs(brief?.updatedAt), safeTs(brief?.createdAt)) + 1)
 
-  function quarantineCorruptFile() {
-    if (!filePath) return
+  function quarantineCorruptFile(targetFile = filePath) {
+    if (!targetFile) return
     try {
-      const st = lstatSync(filePath)
+      const st = lstatSync(targetFile)
       if (!st.isFile() && !st.isSymbolicLink()) return
       const stamp = safeTs(now()) || Date.now()
-      const aside = `${filePath}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`
-      renameSync(filePath, aside)
+      const aside = `${targetFile}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`
+      renameSync(targetFile, aside)
     } catch {}
   }
 
   function loadFromDisk() {
-    if (!filePath) return
+    const safeFile = resolveSafeBriefFile({ create: false })
+    if (!safeFile) return
     let raw
     try {
-      const fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+      const fd = openSync(safeFile, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
       try { raw = readFileSync(fd, 'utf8') } finally { closeSync(fd) }
     } catch (error) {
       if (error?.code === 'ENOENT') return
-      if (error?.code === 'ELOOP') quarantineCorruptFile()
+      if (error?.code === 'ELOOP') quarantineCorruptFile(safeFile)
       return
     }
     try {
       const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        quarantineCorruptFile()
+        quarantineCorruptFile(safeFile)
         return
       }
       if (Object.hasOwn(parsed, '__proto__') || Object.hasOwn(parsed, 'constructor') || Object.hasOwn(parsed, 'prototype')) {
-        quarantineCorruptFile()
+        quarantineCorruptFile(safeFile)
         return
       }
       if (Number.isSafeInteger(parsed.version) && parsed.version > 2) {
@@ -75,7 +118,7 @@ export function createVisualBriefStore({
         return
       }
       if (!Array.isArray(parsed.briefs)) {
-        quarantineCorruptFile()
+        quarantineCorruptFile(safeFile)
         return
       }
       const loaded = []
@@ -91,17 +134,17 @@ export function createVisualBriefStore({
       seq = Number.isSafeInteger(parsed.seq) && parsed.seq >= 0 ? parsed.seq : loaded.length
     } catch {
       // Corrupted file is set aside and store starts cleanly empty; never crash bridge boot.
-      quarantineCorruptFile()
+      quarantineCorruptFile(safeFile)
     }
   }
 
   function persistToDisk() {
     if (!filePath || unsupportedVersion) return
-    const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+    const safeFile = resolveSafeBriefFile({ create: true })
+    if (!safeFile) return
+    const tmp = `${safeFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
     let fd = null
     try {
-      const dir = path.dirname(filePath)
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
       const payload = JSON.stringify({ version: 2, seq, briefs: items }, null, 2)
       const bytes = Buffer.from(payload, 'utf8')
       fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600)
@@ -110,7 +153,7 @@ export function createVisualBriefStore({
       fsyncSync(fd)
       closeSync(fd)
       fd = null
-      renameSync(tmp, filePath)
+      renameSync(tmp, safeFile)
     } catch {
       if (fd !== null) { try { closeSync(fd) } catch {} }
       try {

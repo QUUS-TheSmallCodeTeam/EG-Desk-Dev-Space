@@ -44,8 +44,9 @@ export function belongsToSession(name, sessionId) {
 export function deleteClaudeSessionFiles(options = {}) {
   const { configDir, sessionId, recorded = false, uid = typeof process.getuid === 'function' ? process.getuid() : null, platform = process.platform } = options && typeof options === 'object' ? options : {}
   const pathImpl = platform === 'win32' ? path.win32 : path.posix
-  const cleanDir = typeof configDir === 'string' ? configDir.replace(platform === 'win32' ? /[\\/]+$/ : /\/+$/, '') : ''
-  if (typeof sessionId !== 'string' || !UUID.test(sessionId) || typeof configDir !== 'string' || configDir.includes('\0') || !cleanDir || !pathImpl.isAbsolute(cleanDir)) return { state: 'remains', files: 0, reason: 'invalid' }
+  const isAbsConfig = typeof configDir === 'string' && !configDir.includes('\0') && pathImpl.isAbsolute(configDir)
+  const cleanDir = isAbsConfig ? pathImpl.resolve(configDir) : ''
+  if (typeof sessionId !== 'string' || !UUID.test(sessionId) || !isAbsConfig || !cleanDir || cleanDir === pathImpl.parse(cleanDir).root || !pathImpl.isAbsolute(cleanDir)) return { state: 'remains', files: 0, reason: 'invalid' }
   if (recorded !== true) return { state: 'remains', files: 0, reason: 'not_recorded' }
   let files = 0, reason = null
   const note = why => { reason ??= why }

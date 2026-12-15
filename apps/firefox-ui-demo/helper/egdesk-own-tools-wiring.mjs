@@ -19,8 +19,9 @@ export const ownToolsShadow = env => env?.[OWN_TOOLS_FLAG] === 'shadow'
 
 /** The empty folder Codex runs in: <dataDir>/engine-folders/empty, owner-only. Null when it cannot be made or is not empty. */
 export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
-  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir) || dataDir.includes('\0')) return null
-  const parent = path.join(dataDir, 'engine-folders')
+  if (typeof dataDir !== 'string' || !dataDir || !path.isAbsolute(dataDir) || dataDir.includes('\0')) return null
+  const cleanDataDir = path.resolve(dataDir)
+  const parent = path.join(cleanDataDir, 'engine-folders')
   const folder = path.join(parent, 'empty')
   const checkExistingDir = target => {
     if (typeof fsImpl.lstatSync !== 'function') return true
@@ -32,12 +33,13 @@ export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
     }
   }
   try {
-    if (!checkExistingDir(parent) || !checkExistingDir(folder)) return null
+    if (!checkExistingDir(cleanDataDir) || !checkExistingDir(parent) || !checkExistingDir(folder)) return null
     fsImpl.mkdirSync(folder, { recursive: true, mode: 0o700 })
     if (typeof fsImpl.lstatSync === 'function') {
+      const dataStat = fsImpl.lstatSync(cleanDataDir)
       const parentStat = fsImpl.lstatSync(parent)
       const folderStat = fsImpl.lstatSync(folder)
-      if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || folderStat.isSymbolicLink() || !folderStat.isDirectory()) return null
+      if (dataStat.isSymbolicLink() || !dataStat.isDirectory() || parentStat.isSymbolicLink() || !parentStat.isDirectory() || folderStat.isSymbolicLink() || !folderStat.isDirectory()) return null
       if ((folderStat.mode & 0o077) !== 0 && typeof fsImpl.chmodSync === 'function') fsImpl.chmodSync(folder, 0o700)
     }
     return fsImpl.readdirSync(folder).length === 0 ? folder : null

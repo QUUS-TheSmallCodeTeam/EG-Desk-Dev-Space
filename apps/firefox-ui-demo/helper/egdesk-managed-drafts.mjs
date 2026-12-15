@@ -15,12 +15,17 @@ const validRecord = record => {
  * sole owner of source snapshots. SQLite UPDATE ... WHERE head is the CAS.
  */
 export async function openEGDeskManagedDraftStore({ directory, ownerScope } = {}) {
-  if (typeof directory !== 'string' || !path.isAbsolute(directory) || typeof ownerScope !== 'string' || !ownerScope || ownerScope.length > 512) fail('INVALID_STORE_SCOPE', 'Absolute managed directory and owner scope are required')
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  const directoryStat = await fs.lstat(directory)
+  if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory) || typeof ownerScope !== 'string' || !ownerScope || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute managed directory and owner scope are required')
+  const cleanDir = path.resolve(directory)
+  let existingDir = null
+  try { existingDir = await fs.lstat(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
+  if (!existingDir) await fs.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  const directoryStat = await fs.lstat(cleanDir)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
+  const canonicalDir = await fs.realpath(cleanDir)
   const fileName = `${createHash('sha256').update(ownerScope).digest('hex')}.sqlite`
-  const databasePath = path.join(directory, fileName)
+  const databasePath = path.join(canonicalDir, fileName)
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const candidate = `${databasePath}${suffix}`
     const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))

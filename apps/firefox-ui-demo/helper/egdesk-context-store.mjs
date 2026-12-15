@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { link, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { chatError, publicText, verifyLocalFile } from './codex-chat-values.mjs'
@@ -86,12 +86,13 @@ export function sourceShape(text, mime = 'text/plain', filename = '') {
 
 export class ImmutableContextStore {
   constructor({ dataDir, now = Date.now, maxCaptureBytes = 32 * 1024 * 1024, allowedRoots = [process.cwd()], managedFileView = null } = {}) {
-    if (!dataDir || !path.isAbsolute(dataDir)) fail('INVALID_DATA_DIR', 'An absolute app-owned data directory is required')
-    this.root = path.join(dataDir, 'context')
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) fail('INVALID_DATA_DIR', 'An absolute app-owned data directory is required')
+    this.dataDir = path.resolve(dataDir)
+    this.root = path.join(this.dataDir, 'context')
     this.now = now
     this.maxCaptureBytes = maxCaptureBytes
     this.managedFileView = managedFileView
-    if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.some(root => typeof root !== 'string' || !path.isAbsolute(root))) fail('INVALID_CONTEXT_ROOTS', 'Context file roots must be configured absolute directories')
+    if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.some(root => typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0'))) fail('INVALID_CONTEXT_ROOTS', 'Context file roots must be configured absolute directories')
     this.allowedRoots = allowedRoots
     this._retentionLocks = new Map()
   }
@@ -118,9 +119,27 @@ export class ImmutableContextStore {
 
   async directory(ownerKey, kind) {
     if (!RECORD_KINDS.includes(kind)) fail('INVALID_RECORD', 'Invalid context record kind')
-    const dir = path.join(this.root, this.ownerScope(ownerKey), kind)
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    return dir
+    let baseStat = null
+    try { baseStat = await lstat(this.dataDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (baseStat && (baseStat.isSymbolicLink() || !baseStat.isDirectory())) fail('INVALID_DATA_DIR', 'Context data directory must not be a symbolic link')
+    if (!baseStat) {
+      await mkdir(this.dataDir, { recursive: true, mode: 0o700 })
+      const created = await lstat(this.dataDir)
+      if (created.isSymbolicLink() || !created.isDirectory()) fail('INVALID_DATA_DIR', 'Context data directory must not be a symbolic link')
+    }
+    let cur = await realpath(this.dataDir)
+    for (const seg of ['context', this.ownerScope(ownerKey), kind]) {
+      cur = path.join(cur, seg)
+      let st = null
+      try { st = await lstat(cur) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (st && (st.isSymbolicLink() || !st.isDirectory())) fail('INVALID_DATA_DIR', 'Context storage directory must not be a symbolic link')
+      if (!st) {
+        try { await mkdir(cur, { recursive: false, mode: 0o700 }) } catch (error) { if (error?.code !== 'EEXIST') throw error }
+        const created = await lstat(cur)
+        if (created.isSymbolicLink() || !created.isDirectory()) fail('INVALID_DATA_DIR', 'Context storage directory must not be a symbolic link')
+      }
+    }
+    return cur
   }
 
   async blob(ownerKey, bytes) {

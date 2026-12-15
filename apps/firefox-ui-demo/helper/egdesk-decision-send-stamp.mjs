@@ -7,7 +7,7 @@
 //   { version: 1, startedAt, endedAt | null, runner, pid }   startedAt: just before a request leaves; endedAt: when its response (or error) came back
 // A request whose start stamp cannot be written is not sent (the wrapped fetch rejects before calling the network).
 import { randomBytes } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DECISIONS_ENDPOINT } from './egdesk-decision-client.mjs'
@@ -18,20 +18,48 @@ export const SEND_STAMP_FILE = '.egdesk-decision-last-send.json'
 export function sendStampPath(env = process.env) {
   const given = env?.EGDESK_DECISION_SEND_STAMP
   if (typeof given === 'string' && given) {
-    if (!path.isAbsolute(given)) throw new Error('EGDESK_DECISION_SEND_STAMP must be an absolute path')
+    if (given.includes('\0') || !path.isAbsolute(given) || /[\\/]$/.test(given)) throw new Error('EGDESK_DECISION_SEND_STAMP must be an absolute path')
     return given
   }
   const home = typeof env?.HOME === 'string' && env.HOME ? env.HOME : os.homedir()
   return path.join(home, SEND_STAMP_FILE)
 }
 
-const notLink = file => { try { if (lstatSync(file).isSymbolicLink()) throw new Error(`the send stamp ${file} is a symbolic link`) } catch (error) { if (error?.code !== 'ENOENT') throw error } }
+function safeStampLocation(file, { createDir = false } = {}) {
+  if (typeof file !== 'string' || !file || file.includes('\0') || /[\\/]$/.test(file)) {
+    throw new Error(`the send stamp path is invalid`)
+  }
+  const cleanFile = path.resolve(file)
+  const baseName = path.basename(cleanFile)
+  if (!baseName || baseName === '.' || baseName === '..') throw new Error(`the send stamp path is invalid`)
+  const parentDir = path.dirname(cleanFile)
+  let existingParent = null
+  try { existingParent = lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existingParent && (existingParent.isSymbolicLink() || !existingParent.isDirectory())) {
+    throw new Error(`the send stamp directory ${parentDir} is a symbolic link`)
+  }
+  if (!existingParent) {
+    if (!createDir) return null
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+    const created = lstatSync(parentDir)
+    if (created.isSymbolicLink() || !created.isDirectory()) {
+      throw new Error(`the send stamp directory ${parentDir} is a symbolic link`)
+    }
+  }
+  const target = path.join(realpathSync.native(parentDir), baseName)
+  try {
+    const st = lstatSync(target)
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`the send stamp ${file} is a symbolic link`)
+  } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  return target
+}
 
 /** -> { startedAt, endedAt, runner, pid, lastAt } | null (no stamp yet). lastAt: the later of the two times, in ms. Throws on an unreadable stamp. */
 export function readSendStamp(file) {
-  notLink(file)
+  const target = safeStampLocation(file, { createDir: false })
+  if (!target) return null
   let text
-  try { text = readFileSync(file, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return null; throw error }
+  try { text = readFileSync(target, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return null; throw error }
   const raw = JSON.parse(text)
   const ms = v => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null)
   const started = ms(raw?.startedAt), ended = ms(raw?.endedAt)
@@ -41,13 +69,12 @@ export function readSendStamp(file) {
 
 /** Writes the stamp atomically, 0600. */
 export function writeSendStamp(file, { startedAt, endedAt = null, runner, pid = process.pid }) {
-  notLink(file)
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}.tmp`
+  const target = safeStampLocation(file, { createDir: true })
+  const tmp = `${target}.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}.tmp`
   try {
     writeFileSync(tmp, JSON.stringify({ version: 1, startedAt, endedAt, runner: String(runner), pid }) + '\n', { mode: 0o600, flag: 'wx' })
     chmodSync(tmp, 0o600)
-    renameSync(tmp, file)
+    renameSync(tmp, target)
   } catch (error) {
     try { unlinkSync(tmp) } catch {}
     throw error

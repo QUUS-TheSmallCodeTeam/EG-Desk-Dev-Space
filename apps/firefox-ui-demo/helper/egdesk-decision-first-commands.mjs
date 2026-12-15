@@ -36,7 +36,12 @@ const readRegularFile = (fsApi, target, maxBytes = MAX_READ_BYTES) => {
 export function readGitState(root, options = {}) {
   const { fsApi = fs } = options && typeof options === 'object' ? options : {}
   if (typeof root !== 'string' || !root || root.includes('\0')) return null
-  const git = path.join(root, '.git')
+  const cleanRoot = path.resolve(root)
+  try {
+    const rootSt = statNoFollow(fsApi, cleanRoot)
+    if (rootSt.isSymbolicLink?.() || !rootSt.isDirectory()) return null
+  } catch { return null }
+  const git = path.join(cleanRoot, '.git')
   try {
     const st = statNoFollow(fsApi, git)
     if (st.isSymbolicLink?.() || !st.isDirectory()) return null
@@ -87,9 +92,14 @@ export function namesBranch(message, name) {
 export function buildCommandOptions(root, optionsArg = {}) {
   const { fsApi = fs, message = '' } = optionsArg && typeof optionsArg === 'object' ? optionsArg : {}
   if (typeof root !== 'string' || !root || root.includes('\0')) return []
+  const cleanRoot = path.resolve(root)
+  try {
+    const rootSt = statNoFollow(fsApi, cleanRoot)
+    if (rootSt.isSymbolicLink?.() || !rootSt.isDirectory()) return []
+  } catch { return [] }
   const options = [], add = (kind, command, what) => { if (kind === 'git-merge' || options.length < DECISION_FIRST_LIMITS.options) options.push({ id: `o${options.length + 1}`, kind, command, what }) }
-  const read = p => readRegularFile(fsApi, path.join(root, p), MAX_READ_BYTES)
-  const exists = p => { try { return !statNoFollow(fsApi, path.join(root, p)).isSymbolicLink?.() } catch { return false } }
+  const read = p => readRegularFile(fsApi, path.join(cleanRoot, p), MAX_READ_BYTES)
+  const exists = p => { try { return !statNoFollow(fsApi, path.join(cleanRoot, p)).isSymbolicLink?.() } catch { return false } }
   let scripts = {}
   try { const pkg = JSON.parse(read('package.json') ?? 'null'); if (pkg && pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)) scripts = pkg.scripts } catch { /* no package.json */ }
   const names = SAFE_SCRIPTS.filter(n => Object.hasOwn(scripts, n) && typeof scripts[n] === 'string' && SCRIPT_NAME.test(n))
@@ -97,7 +107,7 @@ export function buildCommandOptions(root, optionsArg = {}) {
   if (!names.includes('test') && (exists('test') || exists('tests'))) add('test', 'node --test', 'run the tests of the project (node --test)')
   if (exists('.git')) {
     add('git', 'git status', 'show the git status of the project (git status)'); add('git', 'git diff --stat', 'show which files changed, with line counts (git diff --stat)'); add('git', 'git log --oneline -n 10', 'show the last ten commits (git log)')
-    const state = readGitState(root, { fsApi })
+    const state = readGitState(cleanRoot, { fsApi })
     if (state && !state.merging) for (const name of state.branches.filter(b => b !== state.branch && namesBranch(message, b)).slice(0, DECISION_FIRST_LIMITS.merges)) add('git-merge', `git merge ${name}`, `merge the local branch "${name}" into the current branch${state.branch ? ` "${state.branch}"` : ''} (git merge ${name})`)
   }
   return options

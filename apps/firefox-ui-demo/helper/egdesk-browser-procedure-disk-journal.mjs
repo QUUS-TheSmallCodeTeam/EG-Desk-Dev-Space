@@ -6,7 +6,8 @@
 // procedure draft's own rule (fieldDisplaySafe and not role password) plus a sensitive page region: otherwise the typed text, a
 // target-value postcondition (usually the same text) and the target's value are dropped, so a password never reaches the disk.
 // Not covered: page and navigation addresses are written as they are, query string included (no address redaction helper exists yet).
-import { chmodSync, closeSync, constants, lstatSync, openSync } from 'node:fs'
+import { chmodSync, closeSync, constants, lstatSync, openSync, realpathSync } from 'node:fs'
+import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { publicText } from './codex-chat-values.mjs'
 import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
@@ -64,16 +65,28 @@ export function journalSafeEntry(entry) {
 }
 
 export function openDiskActJournal({ filename, now = Date.now, retentionDays = JOURNAL_RETENTION_DAYS } = {}) {
-  if (typeof filename !== 'string' || !filename.trim() || filename.includes('\0') || filename === ':memory:' || filename.startsWith('file:')) {
+  if (typeof filename !== 'string' || !filename.trim() || filename.includes('\0') || filename === ':memory:' || filename.startsWith('file:') || /[\\/]$/.test(filename)) {
     throw new TypeError('A journal file is required')
   }
-  const sidecars = [`${filename}-wal`, `${filename}-shm`, `${filename}-journal`]
-  assertRegularUnlinked(filename, false)
+  const cleanPath = path.resolve(filename)
+  const parentDir = path.dirname(cleanPath)
+  const baseName = path.basename(cleanPath)
+  if (!baseName || baseName === '.' || baseName === '..') {
+    throw new TypeError('A journal file is required')
+  }
+  let parentStat
+  try { parentStat = lstatSync(parentDir) } catch { throw new TypeError('Journal directory must be a real directory') }
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    throw new TypeError('Journal directory must not be a symbolic link')
+  }
+  const canonicalFile = path.join(realpathSync.native(parentDir), baseName)
+  const sidecars = [`${canonicalFile}-wal`, `${canonicalFile}-shm`, `${canonicalFile}-journal`]
+  assertRegularUnlinked(canonicalFile, false)
   for (const sidecar of sidecars) assertRegularUnlinked(sidecar, false)
-  const fd = openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
+  const fd = openSync(canonicalFile, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   try { closeSync(fd) } catch { /* closed */ }
-  assertRegularUnlinked(filename, true)
-  try { chmodSync(filename, 0o600) } catch { /* best-effort tighten */ }
+  assertRegularUnlinked(canonicalFile, true)
+  try { chmodSync(canonicalFile, 0o600) } catch { /* best-effort tighten */ }
   const keepDays = typeof retentionDays === 'number' && Number.isFinite(retentionDays) && retentionDays > 0
     ? Math.min(MAX_RETENTION_DAYS, retentionDays)
     : JOURNAL_RETENTION_DAYS
@@ -83,7 +96,7 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
   }
   let db
   try {
-    db = new DatabaseSync(filename)
+    db = new DatabaseSync(canonicalFile)
     db.exec('PRAGMA busy_timeout = 5000')
     enableSqliteWalMode(db)
     for (const sidecar of sidecars) {

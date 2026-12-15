@@ -146,8 +146,9 @@ function isSameOrInside(candidate, root) {
 function createProbeEmptyDir(env = process.env) {
   const isSafeAbs = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0') && path.isAbsolute(value) && !hasDotDotSegment(value)
   const tmpEnv = typeof env?.TMPDIR === 'string' ? env.TMPDIR.trim() : ''
-  const rawBase = tmpEnv ? tmpEnv : os.tmpdir()
-  if (!isSafeAbs(rawBase)) return null
+  const rawInput = tmpEnv ? tmpEnv : os.tmpdir()
+  if (!isSafeAbs(rawInput)) return null
+  const rawBase = path.resolve(rawInput)
   const safeReal = target => { try { return realpathSync(target) } catch { return null } }
   const realCwd = safeReal(process.cwd())
   const realHome = safeReal(os.homedir())

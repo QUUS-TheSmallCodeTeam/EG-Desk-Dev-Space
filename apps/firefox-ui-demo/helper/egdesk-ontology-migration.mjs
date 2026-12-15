@@ -61,7 +61,7 @@ export function readOntologySeed(options) {
       || typeof ontologyRoot !== 'string' || !ontologyRoot || ontologyRoot.includes('\0') || !path.isAbsolute(ontologyRoot)) {
     fail('Absolute graphPath and ontologyRoot are required');
   }
-  const cleanRoot = stripTrailingSlashes(ontologyRoot);
+  const cleanRoot = path.resolve(ontologyRoot);
   if (!cleanRoot || cleanRoot === path.parse(cleanRoot).root) fail('Ontology source root must be a non-symlink directory');
   let rootStat, root;
   try {

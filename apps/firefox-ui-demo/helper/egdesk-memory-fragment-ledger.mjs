@@ -545,18 +545,24 @@ function hydrateEdgeRow(row) {
  * 4. Persistent private SQLite storage with strict scopeId isolation
  */
 export function openMemoryFragmentLedger({ dbPath, now = Date.now } = {}) {
-  if (typeof dbPath !== 'string' || !path.isAbsolute(dbPath) || dbPath.includes('\0')) {
+  if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0') || /[\\/]$/.test(dbPath)) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'An explicit absolute SQLite dbPath is required')
   }
-  const baseName = path.basename(dbPath)
-  const parentDir = path.dirname(dbPath)
-  if (!baseName || baseName === '.' || baseName === '..' || parentDir === path.parse(dbPath).root) {
+  const cleanDbPath = path.resolve(dbPath)
+  const baseName = path.basename(cleanDbPath)
+  const parentDir = path.dirname(cleanDbPath)
+  if (!baseName || baseName === '.' || baseName === '..' || parentDir === path.parse(cleanDbPath).root) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'A dedicated private SQLite file path is required')
   }
 
   assertPatchedSqliteRuntime()
 
-  mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+  let existingParent = null
+  try { existingParent = lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger directory must be a real, private (0700) directory owned by this user', error) }
+  if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) {
+    throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger directory must be a real, private (0700) directory owned by this user')
+  }
+  if (!existingParent) mkdirSync(parentDir, { recursive: true, mode: 0o700 })
   const dirStat = lstatSync(parentDir)
   const canonicalDir = dirStat.isDirectory() && !dirStat.isSymbolicLink() ? realpathSync.native(parentDir) : null
   if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, dirStat, 0o077)) {
