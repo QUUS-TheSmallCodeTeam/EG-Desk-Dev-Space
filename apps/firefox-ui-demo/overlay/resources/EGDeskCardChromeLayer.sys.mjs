@@ -72,6 +72,9 @@ export const CARD_CHROME_OCCLUDED_BAR_DIM_FLAG = 'EGDESK_CHROME_OCCLUDED_BAR_DIM
 export const CARD_CHROME_OCCLUDED_BAR_DIM_CAPABILITY = 'chromeOccludedBarDim';
 export const CARD_CHROME_OCCLUDED_BAR_DIM_ROOT_ATTR = 'data-egd-chrome-occluded-bar-dim';
 export const CARD_CHROME_OCCLUDED_DIM_ATTR = 'data-chrome-occluded-dim';
+// Lane OCCDIM-B (흐림 켬 경로 내부 여유, 새 플래그 없음): Gecko app unit(1/60px) 의 절반(1/120px)을 넘는 겹침만 흐림 복제 대상으로 본다.
+// 빠른 카메라 투영 부동소수 오차(관측 최대 8.5e-4px)로 생기는 0px² 일시 복제는 무시하고, 실제 1 app unit(1/60px) 겹침은 유지한다.
+export const CARD_CHROME_OCCLUDED_BAR_DIM_EPS_PX = 1 / 120;
 // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나), 기본 꺼짐): 플래그가 켜지면 크롬 층 활성 카드 바에 기존 활성 머리 그라데이션을 적용한다.
 export const CARD_CHROME_ACTIVE_BAR_HEAD_FLAG = 'EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD';
 export const CARD_CHROME_ACTIVE_BAR_HEAD_CAPABILITY = 'cardChromeActiveBarHead';
@@ -521,18 +524,27 @@ export function buildChromeOcclusionHolesClipPath(holes) {
   return `polygon(evenodd, ${pts.join(', ')})`;
 }
 
-// 임시 이름 (Lane BACKBARDIM + TOPCLAMP): 가림 구멍 중 크롬 바 세로 띠와 겹치는 구멍이 있는지 판정.
+// 임시 이름 (Lane BACKBARDIM + TOPCLAMP + OCCDIM-B): 가림 구멍 중 크롬 바 세로 띠와 겹치는 구멍이 있는지 판정.
 // barTopOffset 이 없으면 기존([-barHeight-4, 0]), 상단 고정 시([barTopOffset-4, barTopOffset+barHeight+4]).
-export function holesIntersectChromeBar(holes, barHeight = CARD_CHROME_BAR_HEIGHT_PX, barTopOffset = null) {
+// 기본 여유 epsilon 은 1/120px(app unit 1/60px 의 절반)이며, 띠 안쪽으로 epsilon 보다 깊이 들어온 겹침만 참으로 본다.
+export function holesIntersectChromeBar(
+  holes,
+  barHeight = CARD_CHROME_BAR_HEIGHT_PX,
+  barTopOffset = null,
+  epsilon = CARD_CHROME_OCCLUDED_BAR_DIM_EPS_PX,
+) {
   if (!Array.isArray(holes) || holes.length === 0) return false;
   const effectiveBarH = Math.max(0, parseNum(barHeight, CARD_CHROME_BAR_HEIGHT_PX));
   const hasClampedBarTop = typeof barTopOffset === 'number' && Number.isFinite(barTopOffset);
   const topBound = hasClampedBarTop ? (barTopOffset - 4) : -(effectiveBarH + 4);
   const bottomBound = hasClampedBarTop ? (barTopOffset + effectiveBarH + 4) : 0;
+  const eps = Number.isFinite(epsilon) && epsilon > 0 ? epsilon : 0;
+  const topEdge = topBound + eps;
+  const bottomEdge = bottomBound - eps;
   for (let i = 0; i < holes.length; i += 1) {
     const h = holes[i];
     if (!h) continue;
-    if (h.top < bottomBound && h.bottom > topBound) return true;
+    if (h.top < bottomEdge && h.bottom > topEdge) return true;
   }
   return false;
 }

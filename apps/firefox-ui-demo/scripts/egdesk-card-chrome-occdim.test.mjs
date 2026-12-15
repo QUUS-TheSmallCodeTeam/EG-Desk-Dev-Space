@@ -404,13 +404,15 @@ const startScene = ({ off, on }) => {
   assert.deepEqual(b, a, 'scene: ON equals OFF at start');
 };
 
-// 글라이드 끝 프레임은 두 경로 모두 투영 사각형으로 계산한다(이 시험이 노리는 문턱 조건이 실제로 생기는지 확인).
+// 글라이드 끝 프레임은 두 경로 모두 투영 사각형으로 계산한다.
+// Lane OCCDIM-B(기본 여유 1/120px) 적용 후에는 2.15e-6px 투영 오차가 1/120px 미만이라 빠른 프레임에서도 일시 복제가 생기지 않는다.
 const glideEnd = ({ off, on }) => {
   off.glideEndFrame();
   on.glideEndFrame();
   const a = off.read();
   const b = on.read();
-  assert.equal(a.dim, true, 'glide end (fast frame): projected hole bottom -35.99999… crosses the -(32+4) strip bound, so OFF also dims transiently');
+  assert.equal(a.dim, false, 'glide end (fast frame): sub-1/120px projection error does not create a transient dim clone');
+  assert.equal(a.dimCount, 0, 'glide end (fast frame): no transient .egd-card-chrome-dim-item');
   assert.deepEqual(b, a, 'glide end (fast frame): ON equals OFF (both compute from projected rects)');
   assert.ok(off.timers.size >= 1 && on.timers.size >= 1, 'fast frame schedules the one-shot settle re-measure');
 };
@@ -442,12 +444,16 @@ test('2. OCCDIM repro: syncNow() right after the glide-end fast frame clears the
     glideEnd({ off, on });
 
     off.ctrl.syncNow();
+    on.ctrl.resetOcclusionCacheStats();
     on.ctrl.syncNow();
     const a = off.read();
     const b = on.read();
-    assert.equal(a.dim, false, 'OFF negative control: syncNow removes the dim clone');
-    assert.equal(b.dim, false, 'ON: syncNow removes the dim clone');
+    assert.equal(a.dim, false, 'OFF negative control: syncNow keeps dim cleared');
+    assert.equal(b.dim, false, 'ON: syncNow keeps dim cleared');
     assert.deepEqual(b, a, 'ON equals OFF after syncNow');
+    const st = on.ctrl.getOcclusionCacheStats();
+    assert.equal(st.purePanFrames, 0, 'ON syncNow after fast frame does not take the tolerance pure-pan reuse');
+    assert.ok(st.layerComputeCalls >= 1, `ON syncNow after fast frame recomputes from real rects (got ${st.layerComputeCalls})`);
 
     // 정지 타이머가 그 뒤에 돌아도(이미 실측 결과) 그대로다.
     off.fireSettle();
@@ -569,7 +575,13 @@ test('4. OCCDIM code fragments: baseline gate admitted tolerance pure-pan reuse 
       }
     }
   }
-  // 문턱 판정 함수는 바꾸지 않았다(-36 경계는 겹치지 않음, -35.99999 는 겹침).
+  // Lane OCCDIM-B 새 경계(기본 여유 1/120px, 엄격 비교 >): 투영 오차(0, 2^-16, 8.5e-4, 1/120px)는 거짓, 실제 1 app unit(1/60px)은 참.
+  // 명시적 epsilon=0 은 기존 엄격 경계(음성 대조)를 유지한다.
+  assert.equal(CardChromeLayer.CARD_CHROME_OCCLUDED_BAR_DIM_EPS_PX, 1 / 120);
   assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 }], 32, null), false);
-  assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 + 2 ** -16 }], 32, null), true);
+  assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 + 2 ** -16 }], 32, null), false);
+  assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 + 8.5e-4 }], 32, null), false);
+  assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 + 1 / 120 }], 32, null), false);
+  assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 + 1 / 60 }], 32, null), true);
+  assert.equal(CardChromeLayer.holesIntersectChromeBar([{ left: 0, top: -48, right: 404, bottom: -36 + 2 ** -16 }], 32, null, 0), true);
 });
