@@ -341,6 +341,7 @@ function execFileJson(bin, args, timeout) {
 export function createScreenRecordingService({ enabled = () => process.env.EGDESK_SCREEN_RECORDING === 'on', broadcast, emitSessionEvent = null, dataDir, now = Date.now, verify = verifyRecordingFiles, setTimer = setTimeout, clearTimer = clearTimeout, pid = process.pid, port = 39218, startAckMs = SCREEN_RECORDING_HTTP.startAckMs, stopAckMs = SCREEN_RECORDING_HTTP.stopAckMs, spawn = spawnProcess, recorderPath = WINDOW_CAPTURE.recorder, exists = p => fs.access(p).then(() => true, () => false), startupMs = WINDOW_CAPTURE.startupMs, quitMs = WINDOW_CAPTURE.quitMs, intMs = WINDOW_CAPTURE.intMs, closingCapMs = 8000 /* 임시 이름 (round 20261215 P6S-a) */, isPidAlive: pidAlive = isPidAlive /* 임시 이름 (H0CWIN F4) */,
   reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null,
   platform = process.platform /* 임시 이름 (round 20261215 F3WINGUARD) */, toolExists = p => fsSync.existsSync(p) /* 임시 이름 (round 20261215 F3WINGUARD) */, reportCheckLog = line => console.error(line) /* 임시 이름 (round 20261215 F3WINGUARD) */,
+  reportRefusalLog = line => console.error(line) /* 임시 이름 (round 20261215 RECREFLOG) */,
   dirById = () => process.env.EGDESK_RECORDING_DIR_BY_ID === 'on' /* 임시 이름 (round 20261215 RECPATH): flag and option names */ } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
@@ -372,6 +373,17 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   }
   if (checkFlagOn()) getReportCheckSkipReason()
   const checkOn = () => checkFlagOn() && !getReportCheckSkipReason()
+  // Round 20261215 RECREFLOG (임시 이름: reportRefusalLog, logReportRefusal): with the check on, a refused /report left no trace; the
+  // recording only failed later as 'no-window-ack'. Each refusal reason now goes to the bridge log, at most once per reason per 10 s.
+  // Only the reason token is written (no pid, path or request body). Check off never reaches this.
+  const loggedRefusalAt = new Map()
+  const logReportRefusal = reason => {
+    const token = /^[a-z0-9-]{1,40}$/.test(String(reason)) ? String(reason) : 'reporter-other'
+    const at = now(), last = loggedRefusalAt.get(token)
+    if (last !== undefined && at - last < 10_000) return
+    loggedRefusalAt.set(token, at)
+    try { reportRefusalLog(`[egdesk-codex-bridge] recording report refused (${token})`) } catch {}
+  }
   let identify = identifyReporter
   const identifyOf = () => (identify ||= createReportPeerIdentifier())
   /** H0CWIN F3 (임시 이름): checks one /report request before report() sees it. Returns null when accepted, else the refusal reason. */
@@ -671,7 +683,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       try { body = await readJsonBody(req, { maxBytes: SCREEN_RECORDING_HTTP.bodyBytes }) } catch { return reply(400, { status: 'invalid' }) }
     }
     if (sub === '/report') {
-      if (checkOn()) { const refused = await checkReport(req, body); if (refused) return reply(403, { status: 'refused', reason: refused }) }
+      if (checkOn()) { const refused = await checkReport(req, body); if (refused) { logReportRefusal(refused); return reply(403, { status: 'refused', reason: refused }) } }
       return reply(await report(body) ? 200 : 409, { status: 'ok' })
     }
     if (sub === '/stop') { const r = await stop(); return reply(r.code, r.body) }
