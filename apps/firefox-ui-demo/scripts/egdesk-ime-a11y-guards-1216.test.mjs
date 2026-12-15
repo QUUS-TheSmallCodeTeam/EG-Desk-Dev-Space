@@ -1042,12 +1042,19 @@ test('DEF-FOCUS-03d: EGDeskCanvasConnectors dotBtn state cycle restores focus to
   ctrl.syncAll();
   const dot = canvasLayer.querySelector('.egd-desk-connector-dot');
   assert.ok(dot);
+  assert.equal(store.getConnector('conn-1').state, 'idle');
   dot.focus();
   assert.equal(doc.activeElement, dot);
   dot.click();
-  const rebuiltDot = canvasLayer.querySelector('.egd-desk-connector-dot');
-  assert.ok(rebuiltDot && rebuiltDot !== dot, 'syncAll rebuilt the dot button');
-  assert.equal(doc.activeElement, rebuiltDot, 'focus restored to rebuilt dot button instead of body');
+  assert.equal(store.getConnector('conn-1').state, 'active', 'dot click cycles connector state idle -> active');
+  const pill = canvasLayer.querySelector('.egd-desk-connector-pill[data-connector-id="conn-1"]');
+  assert.equal(pill?.getAttribute('data-connector-state'), 'active', 'DOM state attribute updated after click');
+  const currentDot = canvasLayer.querySelector('.egd-desk-connector-dot');
+  assert.ok(currentDot && currentDot.isConnected, 'dot button remains connected after syncAll (reused in-place or rebuilt)');
+  assert.equal(doc.activeElement, currentDot, 'focus retained on dot button instead of stranding on body');
+  currentDot.click();
+  assert.equal(store.getConnector('conn-1').state, 'done', 'second click on retained dot cycles active -> done');
+  assert.equal(doc.activeElement, canvasLayer.querySelector('.egd-desk-connector-dot'), 'focus still retained after second cycle');
 });
 
 // ===========================================================================

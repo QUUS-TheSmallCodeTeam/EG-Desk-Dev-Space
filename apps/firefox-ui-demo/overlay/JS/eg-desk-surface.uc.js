@@ -10162,17 +10162,17 @@
       const key = `${fromId}\u0000${toId}\u0000${label}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      state.canvasConnectors.add({
+      const added = state.canvasConnectors.add({
         from: { kind: 'card', id: fromId, side: typeof raw.from.side === 'string' ? raw.from.side : null },
         to: { kind: 'card', id: toId, side: typeof raw.to.side === 'string' ? raw.to.side : null },
         label,
         state: typeof raw.state === 'string' && raw.state ? raw.state : 'idle',
         direction: typeof raw.direction === 'string' && raw.direction ? raw.direction : 'forward',
         kind: typeof raw.kind === 'string' && raw.kind ? raw.kind : 'causal',
-      });
-      restored += 1;
+      }, { deferSync: true });
+      if (added?.ok !== false) restored += 1;
     }
-    state.canvasConnectors.syncAll?.();
+    state.canvasConnectors.syncAll?.(restored > 0 ? { persist: true } : undefined);
   }
 
   function boardEntityFramesForMembers(ids, projection = null) {
@@ -12699,22 +12699,31 @@
     ));
     const ownedSet = new Set(ownedIds);
     const boardFramesToPrune = [];
+    let removedBoardConnectors = 0;
     for (const f of state.entityFrames?.listFrames?.() || []) {
       const fCards = Array.isArray(f?.cardIds) ? f.cardIds : [];
       if (fCards.length > 0 && fCards.every(cid => ownedSet.has(cid))) {
         boardFramesToPrune.push(f.frameId || f.id);
       }
     }
+    const flushDeferredBoardConnectors = () => {
+      if (removedBoardConnectors > 0) {
+        try { state.canvasConnectors?.syncAll?.({ persist: true }); } catch {}
+        removedBoardConnectors = 0;
+      }
+    };
     for (const id of ownedIds) {
       const view = document.getElementById(id);
       if (!view) continue;
       try {
         if (view._beforeClose && !(await view._beforeClose())) {
+          flushDeferredBoardConnectors();
           boardNotice('파일 변경을 기록하지 못해 보드를 유지했습니다. 파일 카드의 상태를 확인한 뒤 다시 닫아 주세요.');
           refreshBoardRegion(projection);
           return false;
         }
         if (view._closeOwnedRuntime && !(await view._closeOwnedRuntime())) {
+          flushDeferredBoardConnectors();
           boardNotice('터미널 종료가 아직 확인되지 않았습니다. 해당 화면을 유지합니다.');
           refreshBoardRegion(projection);
           return false;
@@ -12726,8 +12735,13 @@
         unregisterSourceRefCard(view);
         view.remove();
         try { state.entityFrames?.unbindCard?.(id); } catch {}
-        try { state.canvasConnectors?.removeForTarget?.('card', id); } catch {}
+        try {
+          removedBoardConnectors += (typeof state.canvasConnectors?.removeForTargetDeferred === 'function'
+            ? state.canvasConnectors.removeForTargetDeferred('card', id)
+            : state.canvasConnectors?.removeForTarget?.('card', id)) || 0;
+        } catch {}
       } catch (error) {
+        flushDeferredBoardConnectors();
         const detail = ErrorText.extractErrorText(error);
         boardNotice(detail ? `보드 구성원을 닫지 못했습니다: ${detail}` : '보드 구성원을 닫지 못했습니다.');
         refreshBoardRegion(projection);
@@ -12740,7 +12754,7 @@
       try { state.entityFrames?.removeFrame?.(fid); } catch {}
     }
     try { state.entityFrames?.syncAll?.(); } catch {}
-    try { state.canvasConnectors?.syncAll?.(); } catch {}
+    try { state.canvasConnectors?.syncAll?.(removedBoardConnectors > 0 ? { persist: true } : undefined); } catch {}
     if (state.spatialStoryline?.isRegistered?.() && state.spatialStorylineBoardId === projection.boardId) {
       try { state.spatialStoryline.stop({ reason: 'board-close', keepHud: false }); } catch {}
     }
@@ -21428,8 +21442,33 @@
   function agentOnsiteSyncCardWithRun(card, fact, runId = null, opts = undefined) {
     const ctrl = agentOnsiteController();
     if (!ctrl || !card) return false;
+    const prevMark = card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
+      || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
+      || null;
     const ok = ctrl.sync(card, fact, opts) === true;
-    if (ok) agentOnsiteSyncBadgeInset(card);
+    if (ok) {
+      const nextMark = (prevMark && prevMark.parentNode === card) ? prevMark
+        : card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
+          || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
+          || null;
+      if (nextMark) {
+        const badgeState = nextMark.getAttribute?.(AgentOn.AGENT_ONSITE_STATE_ATTR) || '';
+        const winW = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
+        const winH = typeof window !== 'undefined' ? (window.innerHeight || 0) : 0;
+        const panX = typeof state !== 'undefined' ? (state?.pan?.x || 0) : 0;
+        const panY = typeof state !== 'undefined' ? (state?.pan?.y || 0) : 0;
+        const zoom = typeof state !== 'undefined' ? (state?.zoom || 1) : 1;
+        const insetKey = `${badgeState}|${nextMark.textContent || ''}|${nextMark.hidden ? 1 : 0}|${card.style?.left || ''}|${card.style?.top || ''}|${panX}|${panY}|${zoom}|${winW}|${winH}`;
+        if (nextMark !== prevMark || card._egdOnsiteBadgeInsetKey !== insetKey) {
+          agentOnsiteSyncBadgeInset(card, nextMark);
+          card._egdOnsiteBadgeInsetKey = insetKey;
+        }
+      } else {
+        delete card._egdOnsiteBadgeInsetKey;
+      }
+    } else {
+      delete card._egdOnsiteBadgeInsetKey;
+    }
     if (runId) {
       if (fact?.state === AgentOn.AGENT_ONSITE_STATES.working) {
         if (ok) agentOnsiteBindCardRun(card, runId);
@@ -21887,7 +21926,7 @@
     try {
       const layer = document.getElementById('egd-canvas-layer');
       if (!layer) return 0;
-      const rail = agentOnsiteReadRect('egd-desk-rail');
+      let rail = undefined;
       let insetCount = 0;
       for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
         if (!card || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
@@ -21895,6 +21934,7 @@
           || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
           || null;
         if (!mark) continue;
+        if (rail === undefined) rail = agentOnsiteReadRect('egd-desk-rail');
         if (agentOnsiteSyncBadgeInset(card, mark, rail)) insetCount += 1;
       }
       return insetCount;
@@ -23572,10 +23612,7 @@
     }
     if (!(zoom > 0) || typeof place !== 'function') return false;
     try {
-      const railRects = zoomLandmarksChromeRects(['egd-preset-bag', 'egd-desk-rail']);
-      const allChromeRects = zoomLandmarksChromeRects(['egd-preset-bag', 'egd-desk-rail', 'egd-dock', 'egd-zoom-indicator']);
-
-      // 1. Keep visible outline landmark tiles clear of left/top chrome rails
+      // 1. Collect outline landmark tiles, marker/cluster targets, and board regions BEFORE reading HUD chrome gBCRs!
       const outlineEntries = [];
       const outlineInput = [];
       for (const entry of (entries?.values?.() || [])) {
@@ -23590,22 +23627,7 @@
         outlineEntries.push(entry);
         outlineInput.push({ id: entry.card.id, x: baseRect.x, y: baseRect.y, width: baseRect.width, height: baseRect.height });
       }
-      const resolvedOutlines = typeof SurfaceState?.resolveLandmarkRailClearance === 'function'
-        ? SurfaceState.resolveLandmarkRailClearance(outlineInput, railRects, { gap: 8 })
-        : outlineInput.map(t => ({ ...t, shifted: false }));
-      for (let i = 0; i < resolvedOutlines.length; i += 1) {
-        const res = resolvedOutlines[i];
-        const entry = outlineEntries[i];
-        const natural = outlineInput[i];
-        if (res.shifted) {
-          entry._egdLandmarkOverlapOffset = { dx: res.x - natural.x, dy: res.y - natural.y };
-          place(entry.proxy, res.x, res.y, res.width, res.height, entry.rect.x, entry.rect.y, zoom);
-        } else {
-          delete entry._egdLandmarkOverlapOffset;
-        }
-      }
 
-      // 2. Keep visible memo/card marker icons and cluster pills clear of outline landmark tiles and chrome rails
       const markerTargets = [];
       const markerInput = [];
       const entryById = new Map();
@@ -23634,6 +23656,32 @@
         markerTargets.push({ kind: 'cluster', button, natural });
         markerInput.push(natural);
       }
+
+      const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
+      if (outlineInput.length === 0 && markerInput.length === 0 && regions.length === 0) {
+        for (const head of [...zoomLandmarksTrackedHeads]) zoomLandmarksResetHead(head);
+        return true;
+      }
+
+      const allChromeRects = zoomLandmarksChromeRects(['egd-preset-bag', 'egd-desk-rail', 'egd-dock', 'egd-zoom-indicator']);
+      const railRects = allChromeRects.filter(r => r.id === 'egd-preset-bag' || r.id === 'egd-desk-rail');
+
+      const resolvedOutlines = typeof SurfaceState?.resolveLandmarkRailClearance === 'function'
+        ? SurfaceState.resolveLandmarkRailClearance(outlineInput, railRects, { gap: 8 })
+        : outlineInput.map(t => ({ ...t, shifted: false }));
+      for (let i = 0; i < resolvedOutlines.length; i += 1) {
+        const res = resolvedOutlines[i];
+        const entry = outlineEntries[i];
+        const natural = outlineInput[i];
+        if (res.shifted) {
+          entry._egdLandmarkOverlapOffset = { dx: res.x - natural.x, dy: res.y - natural.y };
+          place(entry.proxy, res.x, res.y, res.width, res.height, entry.rect.x, entry.rect.y, zoom);
+        } else {
+          delete entry._egdLandmarkOverlapOffset;
+        }
+      }
+
+      // 2. Keep visible memo/card marker icons and cluster pills clear of outline landmark tiles and chrome rails
       const markerObstacles = [...resolvedOutlines, ...allChromeRects];
       const resolvedMarkers = typeof SurfaceState?.resolveLandmarkMarkerPlacements === 'function'
         ? SurfaceState.resolveLandmarkMarkerPlacements(markerInput, markerObstacles, { gap: 6 })
@@ -23660,7 +23708,7 @@
       const detailChromeObstacles = [];
       const rootEl = document?.documentElement;
       const chromeLayerOn = Boolean(rootEl && (rootEl.getAttribute?.('data-egd-card-chrome-layer') === '1' || rootEl.dataset?.egdCardChromeLayer === '1'));
-      if (chromeLayerOn && state?.focusViewQuietChrome?.isOn?.() !== true) {
+      if (regions.length > 0 && chromeLayerOn && state?.focusViewQuietChrome?.isOn?.() !== true) {
         const hybridOn = rootEl.getAttribute?.('data-egd-n3opt-d') === '1';
         const hybridThreshold = Number(state?.cardChromeLayer?.getLowZoomGripHybridThreshold?.()) || 0.405;
         for (const entry of (entries?.values?.() || [])) {
@@ -23687,7 +23735,6 @@
         }
       }
       const labelObstacles = [...resolvedOutlines, ...resolvedMarkers, ...detailChromeObstacles, ...allChromeRects];
-      const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
       const seenHeads = new Set();
       const labelTargets = [];
       const labelInput = [];
@@ -29623,6 +29670,11 @@
         focusViewQuietChromeResetAllBoardLabels();
         return false;
       }
+      const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
+      if (regions.length === 0) {
+        focusViewQuietChromeResetAllBoardLabels();
+        return true;
+      }
       const obstacles = [];
       const seenCards = new Set();
       for (const entry of (entries?.values?.() || [])) {
@@ -29655,7 +29707,6 @@
       }
       obstacles.push(...focusViewQuietChromeReadChromeRects(['egd-preset-bag', 'egd-desk-rail', 'egd-dock', 'egd-zoom-indicator']));
 
-      const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
       const seenHeads = new Set();
       const targets = [];
       const input = [];
@@ -33780,6 +33831,74 @@
       taskAnswerReveal.beforeRender();
       membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
       if (typeof drawerPaused !== 'undefined' && drawerPaused) { drawerDirty = true; return; } // DRAWER-REUSE
+      // Fast-path incremental streaming patch for coalesced message.delta frames:
+      // updates ONLY the live streaming bubble's content in-place (preserving DOM, composer,
+      // ResizeObserver, and bottom scroll pin) and falls back to full render on any structural change.
+      const deltaBatch = codex?._deltaEmitBatch;
+      if (deltaBatch && deltaBatch.kind === 'message.delta' && !deltaBatch.requiresFullRender && deltaBatch.messageIds?.size > 0) {
+        const explicitThread = codex.activeThreadId ? getCodexThreadById(codex, codex.activeThreadId) : null;
+        const streamThread = explicitThread || (codex.detachedBoardThread === true ? null : (codex.threads?.[0] || null));
+        const streamHudView = normalizeHudView(codex.hudView) === 'conversation' && explicitThread ? 'conversation' : 'list';
+        const liveMsgEl = streamHudView === 'conversation' ? body.querySelector('.egd-codex-messages') : null;
+        if (liveMsgEl && streamThread && liveMsgEl.dataset?.threadId === streamThread.id) {
+          if (deltaBatch.threadIds?.size > 0 && !deltaBatch.threadIds.has(streamThread.id)) {
+            taskAnswerReveal.afterRender();
+            return;
+          }
+          const rows = Array.from(liveMsgEl.querySelectorAll('[data-testid="chat-message"]'));
+          const rowById = new Map();
+          for (const r of rows) if (r?.dataset?.messageId) rowById.set(r.dataset.messageId, r);
+          const msgById = new Map();
+          let visibleCount = 0;
+          for (const m of streamThread.messages || []) {
+            if (!m) continue;
+            if (m.role === 'assistant' && m.status === 'streaming' && !m.content) continue;
+            if (ChatState.awaitResumeMessageView?.(m) || ChatState.systemNoticeMessageView?.(m)) continue;
+            visibleCount += 1;
+            if (m.id) msgById.set(m.id, m);
+          }
+          if (rows.length === visibleCount) {
+            const patches = [];
+            let canPatchAll = true;
+            for (const mid of deltaBatch.messageIds) {
+              const msg = msgById.get(mid);
+              const row = rowById.get(mid);
+              if (!msg || !row || msg.role !== 'assistant' || msg.status !== 'streaming') {
+                canPatchAll = false;
+                break;
+              }
+              const contentEl = row.querySelector('.egd-codex-bubble-content');
+              if (!contentEl) {
+                canPatchAll = false;
+                break;
+              }
+              const parts = extractCodexResultLinks(msg);
+              if (parts.links?.length > 0) {
+                canPatchAll = false;
+                break;
+              }
+              patches.push({ msg, contentEl, text: parts.text || '…' });
+            }
+            if (canPatchAll && patches.length > 0) {
+              const wasAtBottom = pendingMessageScroll?.element === liveMsgEl
+                ? Boolean(pendingMessageScroll.state?.atBottom)
+                : ChatHistoryView.atLogBottom(liveMsgEl);
+              for (const { msg, contentEl, text } of patches) {
+                if (streamThread.type === 'dm' && text.length > 320) contentEl.dataset.roomy = 'true';
+                else if (contentEl.dataset?.roomy !== undefined) delete contentEl.dataset.roomy;
+                contentEl.textContent = '';
+                appendRichText(contentEl, text, msg, streamThread);
+              }
+              if (wasAtBottom) {
+                liveMsgEl.scrollTop = liveMsgEl.scrollHeight;
+                if (pendingMessageScroll?.element === liveMsgEl) pendingMessageScroll = null;
+              }
+              taskAnswerReveal.afterRender();
+              return;
+            }
+          }
+        }
+      }
       const quietMemory = typeof memoryQuiet === 'function' && memoryQuiet(codex);
       if (quietMemory) codexBridge.closeMemoryEvidence?.(body);
       membrainLiveDrawn = new Set();
@@ -37173,6 +37292,58 @@
     const emit = () => {
       normalizeThreads();
       if (typeof syncOpenConversation === 'function') syncOpenConversation();
+      const deltaMeta = state?.codex?._activeDeltaEvent || null;
+      if (deltaMeta && state?.codex) state.codex._activeDeltaEvent = null;
+      if (deltaMeta && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        let pending = state.codex._pendingDeltaEmit;
+        if (!pending) {
+          pending = {
+            kind: deltaMeta.eventName === 'message.delta' ? 'message.delta' : 'delta',
+            threadIds: new Set(),
+            messageIds: new Set(),
+            requiresFullRender: deltaMeta.eventName !== 'message.delta',
+            rafId: 0,
+          };
+          state.codex._pendingDeltaEmit = pending;
+        }
+        const tid = deltaMeta.run?.localThreadId || null;
+        if (tid) pending.threadIds.add(tid);
+        if (deltaMeta.messageId) pending.messageIds.add(deltaMeta.messageId);
+        if (deltaMeta.eventName !== 'message.delta') pending.requiresFullRender = true;
+        if (!state.codex._deltaEmitUnloadBound && typeof window.addEventListener === 'function') {
+          state.codex._deltaEmitUnloadBound = true;
+          window.addEventListener('unload', () => {
+            const p = state?.codex?._pendingDeltaEmit;
+            if (p?.rafId) {
+              try { window.cancelAnimationFrame?.(p.rafId); } catch {}
+              p.rafId = 0;
+            }
+            if (state?.codex) state.codex._pendingDeltaEmit = null;
+          }, { once: true });
+        }
+        if (!pending.rafId) {
+          pending.rafId = window.requestAnimationFrame(() => {
+            const batch = state?.codex?._pendingDeltaEmit;
+            if (!batch) return;
+            batch.rafId = 0;
+            state.codex._pendingDeltaEmit = null;
+            state.codex._deltaEmitBatch = batch;
+            try {
+              emit();
+            } finally {
+              if (state?.codex) state.codex._deltaEmitBatch = null;
+            }
+          });
+        }
+        return;
+      }
+      if (!state?.codex?._deltaEmitBatch && state?.codex?._pendingDeltaEmit) {
+        const stale = state.codex._pendingDeltaEmit;
+        state.codex._pendingDeltaEmit = null;
+        if (stale.rafId && typeof window !== 'undefined') {
+          try { window.cancelAnimationFrame?.(stale.rafId); } catch {}
+        }
+      }
       for (const watch of memoReadWatches.values()) observeMemoReadWatch(watch);
       taskAnswers?.sync();
       const projectPanel = document.getElementById('egd-codex-input-panel');
@@ -38413,6 +38584,15 @@
               }
               browserTaskOwners.delete(run);
             }
+            if (run && (event.event === 'message.delta' || event.event === 'summary.delta') && state?.codex) {
+              state.codex._activeDeltaEvent = {
+                eventName: event.event,
+                messageId: event.details?.messageId || event.itemId || null,
+                runId: run.runId || null,
+                conversationId: run.conversationId || null,
+                run,
+              };
+            }
             if (run) { syncProtocolRun(run); emit(); }
             state.noteChatAttention?.(event, run);
             state.noteWorkChatEvent?.(event, run); // L1 c17
@@ -39273,7 +39453,17 @@
         }
         // A successful nested subscribe commits the same Set entry for its caller.
         pendingSubscriptions.delete(listener);
-        return () => listeners.delete(listener);
+        return () => {
+          const removed = listeners.delete(listener);
+          if (listeners.size === 0 && state?.codex?._pendingDeltaEmit) {
+            const p = state.codex._pendingDeltaEmit;
+            state.codex._pendingDeltaEmit = null;
+            if (p.rafId && typeof window !== 'undefined') {
+              try { window.cancelAnimationFrame?.(p.rafId); } catch {}
+            }
+          }
+          return removed;
+        };
       },
       setDraft(draft, threadId = state.codex.activeThreadId) {
         const value = typeof draft === 'string' ? draft : '';
@@ -42521,7 +42711,7 @@
     let presentationHeight = Number.isFinite(dockLimit) && dockLimit >= minHeight ? Math.min(savedHeight, dockLimit) : savedHeight;
 
     const zoomRect = visibleChatZoomRect();
-    const cardRect = card.getBoundingClientRect?.();
+    const cardRect = zoomRect ? card.getBoundingClientRect?.() : null;
     const cameraZoom = state?.zoom;
     const rectsFinite = Boolean(zoomRect && cardRect)
       && [cardRect.left, cardRect.right, cardRect.top, zoomRect.left, zoomRect.right, zoomRect.top, zoomRect.bottom].every(Number.isFinite);
@@ -44686,7 +44876,11 @@
   }
 
   function scheduleSpatialBriefCardEdgesRefresh({ immediate = false } = {}) {
-    if (typeof state !== 'undefined') state.canvasConnectors?.syncAll?.();
+    if (typeof state !== 'undefined' && state?.canvasConnectors) {
+      if (immediate) state.canvasConnectors.syncAll?.();
+      else if (typeof state.canvasConnectors.scheduleSyncAll === 'function') state.canvasConnectors.scheduleSyncAll();
+      else state.canvasConnectors.syncAll?.();
+    }
     if (!hasExpandedSpatialBriefs()) return false;
     if (immediate) return flushSpatialBriefCardEdgesNow();
     if (spatialCardEdgeRefreshRaf) return true;
@@ -57616,6 +57810,13 @@
   function syncBrowserBoardCollision({ card, bar, board, title, badge, hand, zoom }) {
     const active = card.dataset.egdAgentControl === 'operating' || card.dataset.egdAgentControl === 'user';
     if (!bar || !board || card.isConnected === false) return;
+    if (!active || board.hidden) {
+      const inactiveKey = `off:${active ? 1 : 0}:${board.hidden ? 1 : 0}`;
+      if (card._egdBoardCollisionKey === inactiveKey && card.dataset.egdBoardVisualHidden === undefined) return;
+      card._egdBoardCollisionKey = inactiveKey;
+      delete card.dataset.egdBoardVisualHidden;
+      return;
+    }
     const barRect = bar.getBoundingClientRect();
     const key = JSON.stringify([active, card.dataset.egdAgentControl, barRect?.width, zoom,
       bar.textContent, bar.querySelector?.('.egd-card-page-status')?.hidden,
@@ -58456,6 +58657,7 @@
       for (const entry of entries.values()) {
         if (entry.card.isConnected) authorVisible(entry);
       }
+      let cachedSafeViewport = null;
       for (const entry of entries.values()) {
         const { card, proxy } = entry;
         if (!card.isConnected) continue;
@@ -58473,7 +58675,8 @@
           if (card.classList.contains('egd-card-fullscreen') || card.classList.contains('egd-side-dock-card') || card.classList.contains('egd-card-focus-split-secondary')) {
             if (card.style.maxHeight) card.style.maxHeight = '';
           } else {
-            fitCodexChatCardToReadableViewport(card, safeViewportRect(), entry.bodyFontPx);
+            cachedSafeViewport ||= safeViewportRect();
+            fitCodexChatCardToReadableViewport(card, cachedSafeViewport, entry.bodyFontPx);
           }
         }
         if (entry.kind === 'browser') card._browserPresentation?.layout();
@@ -59305,7 +59508,9 @@
               try { state.cardScrollRail?.syncGeometry?.(); } catch {}
             }
             try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
-            try { state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+            if (typeof scheduleSpatialBriefCardEdgesRefresh !== 'function') {
+              try { state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+            }
           },
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
@@ -65537,9 +65742,20 @@
         scheduleDeskSessionSave();
       }
     };
+    let connectorsSyncAllRafId = 0;
+    const cancelScheduledSyncAll = () => {
+      if (connectorsSyncAllRafId) {
+        try { window.cancelAnimationFrame?.(connectorsSyncAllRafId); } catch {}
+        connectorsSyncAllRafId = 0;
+      }
+    };
+    const onConnectorsUnload = () => {
+      cancelScheduledSyncAll();
+      flushConnectorsPrefFile();
+    };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', flushConnectorsPrefFile);
-      window.addEventListener('unload', flushConnectorsPrefFile);
+      window.addEventListener('unload', onConnectorsUnload);
     }
 
     const getTargetRect = (kind, id) => {
@@ -65551,11 +65767,13 @@
         }
         const frameEl = document.querySelector(`#egd-entity-frames-layer > .egd-entity-frame[data-frame-id="${CSS.escape(frame.frameId || frame.id)}"]`);
         if (frameEl) {
+          const explicitFw = parseFloat(frameEl.style.width);
+          const explicitFh = parseFloat(frameEl.style.height);
           return {
             x: parseFloat(frameEl.style.left) || frame.bounds.x,
             y: parseFloat(frameEl.style.top) || frame.bounds.y,
-            width: Math.max(parseFloat(frameEl.style.width) || frame.bounds.width, frameEl.offsetWidth || 0),
-            height: Math.max(parseFloat(frameEl.style.height) || frame.bounds.height, frameEl.offsetHeight || 0),
+            width: explicitFw > 0 ? explicitFw : Math.max(frame.bounds.width, frameEl.offsetWidth || 0),
+            height: explicitFh > 0 ? explicitFh : Math.max(frame.bounds.height, frameEl.offsetHeight || 0),
           };
         }
         return frame.bounds;
@@ -65575,8 +65793,8 @@
                 ? {
                     x: parseFloat(frameEl.style.left) || ownerFrame.bounds.x,
                     y: parseFloat(frameEl.style.top) || ownerFrame.bounds.y,
-                    width: Math.max(parseFloat(frameEl.style.width) || ownerFrame.bounds.width, frameEl.offsetWidth || 0),
-                    height: Math.max(parseFloat(frameEl.style.height) || ownerFrame.bounds.height, frameEl.offsetHeight || 0),
+                    width: (parseFloat(frameEl.style.width) || 0) > 0 ? parseFloat(frameEl.style.width) : Math.max(ownerFrame.bounds.width, frameEl.offsetWidth || 0),
+                    height: (parseFloat(frameEl.style.height) || 0) > 0 ? parseFloat(frameEl.style.height) : Math.max(ownerFrame.bounds.height, frameEl.offsetHeight || 0),
                   }
                 : ownerFrame.bounds;
             return { ...fRect, _collapsedProxyFrameId: fid };
@@ -65592,10 +65810,12 @@
           height: card.offsetHeight > 0 ? card.offsetHeight : 96,
         };
       }
+      const explicitW = parsePxNumber(card.style?.width, NaN);
+      const explicitH = parsePxNumber(card.style?.height, NaN);
       return {
         ...g,
-        width: Math.max(g.width, card.offsetWidth || 0),
-        height: Math.max(g.height, card.offsetHeight || 0),
+        width: explicitW > 0 ? g.width : Math.max(g.width, card.offsetWidth || 0),
+        height: explicitH > 0 ? g.height : Math.max(g.height, card.offsetHeight || 0),
       };
     };
 
@@ -65779,16 +65999,35 @@
       controller,
       attachMagneticPorts: (elNode, kind, id) => controller.attachMagneticPorts(elNode, kind, id),
       attachPortsToAll,
-      syncAll: () => {
+      syncAll: (options = null) => {
+        cancelScheduledSyncAll();
         attachPortsToAll();
         const count = controller.syncAll();
         syncMemoTethers();
+        if (options?.persist === true) persistConnectors();
         return count;
       },
+      scheduleSyncAll: () => {
+        if (connectorsSyncAllRafId) return true;
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          connectorsSyncAllRafId = window.requestAnimationFrame(() => {
+            connectorsSyncAllRafId = 0;
+            attachPortsToAll();
+            controller.syncAll();
+            syncMemoTethers();
+          });
+          return true;
+        }
+        attachPortsToAll();
+        controller.syncAll();
+        syncMemoTethers();
+        return true;
+      },
       syncPillOcclusion: () => controller.syncPillOcclusion?.() || 0,
-      add: (spec) => {
+      add: (spec, options = null) => {
         const res = store.addConnector(spec);
-        if (res.ok) {
+        if (res.ok && options?.deferSync !== true) {
+          cancelScheduledSyncAll();
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
@@ -65798,6 +66037,7 @@
       update: (id, patch) => {
         const res = store.updateConnector(id, patch);
         if (res.ok) {
+          cancelScheduledSyncAll();
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
@@ -65808,6 +66048,7 @@
         const ok = store.removeConnector(id);
         if (ok) {
           if (inlineEditorEl?.getAttribute?.('data-connector-id') === id) closeInlineLabelEditor();
+          cancelScheduledSyncAll();
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
@@ -65820,6 +66061,7 @@
         const editingId = inlineEditorEl?.getAttribute?.('data-connector-id');
         if (editingId && !store.getConnector(editingId)) closeInlineLabelEditor();
         if (removed > 0) {
+          cancelScheduledSyncAll();
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
@@ -65828,9 +66070,17 @@
         }
         return removed;
       },
+      removeForTargetDeferred: (kind, id) => {
+        controller.clearTargetInteraction?.(kind, id);
+        const removed = store.removeConnectorsForTarget(kind, id);
+        const editingId = inlineEditorEl?.getAttribute?.('data-connector-id');
+        if (editingId && !store.getConnector(editingId)) closeInlineLabelEditor();
+        return removed;
+      },
       remapTargets: (idMap, kind = 'card') => {
         const res = store.remapTargetIds(idMap, kind);
         if (res.remapped > 0) {
+          cancelScheduledSyncAll();
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
@@ -65843,6 +66093,7 @@
         closeInlineLabelEditor();
         controller.cancelPortDrag?.();
         const n = store.hydrate(data);
+        cancelScheduledSyncAll();
         controller.syncAll();
         syncMemoTethers();
         persistConnectors();
@@ -65860,12 +66111,13 @@
         return res;
       },
       dispose: () => {
+        cancelScheduledSyncAll();
         closeInlineLabelEditor();
         flushConnectorsPrefFile();
         canvasLayer.removeEventListener('mousedown', onCanvasConnectModeMouseDown, true);
         if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
           window.removeEventListener('pagehide', flushConnectorsPrefFile);
-          window.removeEventListener('unload', flushConnectorsPrefFile);
+          window.removeEventListener('unload', onConnectorsUnload);
         }
         controller.dispose();
         canvasConnectorsRuntime = null;
