@@ -1,70 +1,123 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const MCP_PACKAGE = process.env.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest';
-const MARIONETTE_PORT = process.env.EGDESK_MARIONETTE_PORT || '2828';
-const SCREENSHOT_PATH = process.argv[2] || '/tmp/egdesk-agenda-lifecycle-verify.png';
+export const MAX_MCP_STDOUT_BYTES = 32 * 1024 * 1024;
+const MAX_MCP_STDERR_BYTES = 64 * 1024;
+const RESERVED_LIVE_PORTS = new Set([2828, 6000, 39218, 39219]);
+const DEFAULT_SCREENSHOT_PATH = '/tmp/egdesk-agenda-lifecycle-verify.png';
 
 const jsSourcePath = fileURLToPath(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url));
 const cssSourcePath = fileURLToPath(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url));
 const jsSourceUrl = pathToFileURL(jsSourcePath).href;
-const cssText = readFileSync(cssSourcePath, 'utf8');
 
-const proc = spawn('npx', [
-  '-y',
-  MCP_PACKAGE,
-  '--connectExisting',
-  '--marionettePort',
-  MARIONETTE_PORT,
-  '--enablePrivilegedContext',
-  '--enableScript',
-], { stdio: ['pipe', 'pipe', 'pipe'] });
+export function validateConfig(argv = [], env = process.env) {
+  const mcpPackage = String(env?.EGDESK_FIREFOX_MCP_PACKAGE || '@mozilla/firefox-devtools-mcp-moz@latest');
+  if (!mcpPackage || mcpPackage.startsWith('-') || /[\u0000-\u001f\u007f]/.test(mcpPackage)) {
+    throw new Error('Invalid EGDESK_FIREFOX_MCP_PACKAGE');
+  }
+  const marionettePort = String(env?.EGDESK_MARIONETTE_PORT || '2829');
+  if (!/^[1-9][0-9]{0,4}$/.test(marionettePort)) {
+    throw new Error(`Invalid EGDESK_MARIONETTE_PORT: ${marionettePort}`);
+  }
+  const portNum = Number(marionettePort);
+  if (portNum < 1024 || portNum > 65535 || RESERVED_LIVE_PORTS.has(portNum)) {
+    throw new Error(`Refused reserved or out-of-range EGDESK_MARIONETTE_PORT: ${marionettePort}`);
+  }
+  const screenshotPath = argv[0] || DEFAULT_SCREENSHOT_PATH;
+  if (typeof screenshotPath !== 'string' || !path.isAbsolute(screenshotPath)
+      || /[\u0000-\u001f\u007f]/.test(screenshotPath) || screenshotPath.split(/[\\/]/).includes('..')) {
+    throw new Error('Screenshot path must be an absolute canonical path without traversal or control bytes');
+  }
+  return { mcpPackage, marionettePort, screenshotPath };
+}
 
+export function createBoundedStdoutConsumer(pendingMap, onOverflow, maxBytes = MAX_MCP_STDOUT_BYTES) {
+  let stdoutBuffer = '';
+  let overflowed = false;
+  return (chunk) => {
+    if (overflowed) return;
+    stdoutBuffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (Buffer.byteLength(stdoutBuffer, 'utf8') > maxBytes) {
+      overflowed = true;
+      stdoutBuffer = '';
+      onOverflow(new Error(`MCP stdout exceeded maximum buffer size (${maxBytes} bytes)`));
+      return;
+    }
+    let index;
+    while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
+      const line = stdoutBuffer.slice(0, index).trim();
+      stdoutBuffer = stdoutBuffer.slice(index + 1);
+      if (!line.startsWith('{')) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (message?.id != null && pendingMap.has(message.id)) {
+        const { resolve, reject } = pendingMap.get(message.id);
+        pendingMap.delete(message.id);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
+      }
+    }
+  };
+}
+
+export function stopMcpChild(child, timeoutMs = 500) {
+  try { child?.stdin?.end(); } catch {}
+  if (!child || child.pid == null || child.exitCode !== null || child.signalCode !== null) return null;
+  const delay = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 500;
+  const timer = setTimeout(() => {
+    if (child.pid != null && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM'); } catch {}
+    }
+  }, delay);
+  timer.unref?.();
+  return timer;
+}
+
+export function evaluateAgendaLifecycleFailures({ lifecycle, cleanup } = {}) {
+  const failures = [];
+  if (lifecycle?.renamed !== 'Renamed Lifecycle') failures.push('rename result');
+  if (typeof lifecycle?.afterDuplicate?.duplicateId !== 'string' || !lifecycle.afterDuplicate.duplicateId
+      || lifecycle?.afterDuplicate?.activeTitle !== 'Lifecycle Copy'
+      || lifecycle?.afterDuplicate?.dirty !== false) {
+    failures.push('duplicate active title');
+  }
+  if (lifecycle?.afterDuplicate?.uri !== 'https://example.com/egdesk-lifecycle-a') failures.push('duplicate restored uri');
+  if (lifecycle?.afterDeleteInactive?.hasOriginal !== false) failures.push('inactive delete');
+  if (lifecycle?.afterDeleteActive?.cardCount !== 0 || lifecycle?.afterDeleteActive?.dirty !== false) {
+    failures.push('active delete fallback');
+  }
+  if (lifecycle?.switcherOpen !== true || !Number.isSafeInteger(lifecycle?.rowActions) || lifecycle.rowActions < 3) {
+    failures.push('switcher action buttons');
+  }
+  if (cleanup?.dirty !== false || cleanup?.hasSavedState !== false || cleanup?.cardCount !== 0) failures.push('cleanup');
+  return failures;
+}
+
+let proc = null;
 let nextId = 1;
-let stdoutBuffer = '';
 let stderrBuffer = '';
 const pending = new Map();
 
-proc.stdout.on('data', (chunk) => {
-  stdoutBuffer += chunk.toString();
-  let index;
-  while ((index = stdoutBuffer.indexOf('\n')) >= 0) {
-    const line = stdoutBuffer.slice(0, index).trim();
-    stdoutBuffer = stdoutBuffer.slice(index + 1);
-    if (!line.startsWith('{')) continue;
-    const message = JSON.parse(line);
-    if (message.id && pending.has(message.id)) {
-      const { resolve, reject } = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) reject(new Error(JSON.stringify(message.error)));
-      else resolve(message.result);
-    }
-  }
-});
-
-proc.stderr.on('data', (chunk) => {
-  stderrBuffer += chunk.toString();
-});
-
-proc.on('exit', (code, signal) => {
-  for (const { reject } of pending.values()) {
-    reject(new Error(`MCP server exited code=${code} signal=${signal}`));
-  }
+function rejectPending(error) {
+  for (const { reject } of pending.values()) reject(error);
   pending.clear();
-});
+}
 
 function request(method, params = {}, timeoutMs = 45000) {
-  const id = nextId++;
-  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-
   return new Promise((resolve, reject) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) {
+      reject(new Error(`MCP transport unavailable for ${method}`));
+      return;
+    }
+    const id = nextId++;
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Timeout waiting for ${method}`));
-    }, timeoutMs);
+    }, Math.max(0, timeoutMs));
 
     pending.set(id, {
       resolve: (value) => {
@@ -76,18 +129,28 @@ function request(method, params = {}, timeoutMs = 45000) {
         reject(error);
       },
     });
+    try {
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
   });
 }
 
 function notify(method, params = {}) {
-  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) return;
+  try {
+    proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  } catch {}
 }
 
 function resultText(result) {
-  return (result.content || []).map((item) => item.text || '').join('\n');
+  return (result?.content || []).map((item) => item?.text || '').join('\n');
 }
 
-function parseToolJson(text) {
+export function parseToolJson(text) {
   const trimmed = String(text || '').trim();
   if (trimmed.startsWith('Error:')) throw new Error(trimmed);
   // firefox-devtools-mcp >= 0.7: result JSON is wrapped in a ```json fence
@@ -106,7 +169,12 @@ async function callTool(name, args = {}, timeoutMs = 45000) {
   if (name === 'evaluate_privileged_script' && typeof toolArgs.expression === 'string') {
     toolArgs = { function: `() => (\n${toolArgs.expression}\n)` };
   }
-  return request('tools/call', { name, arguments: toolArgs }, timeoutMs);
+  const result = await request('tools/call', { name, arguments: toolArgs }, timeoutMs);
+  const text = resultText(result).trim();
+  if (result?.isError || /^Error:/m.test(text)) {
+    throw new Error(`${name}: ${text}`);
+  }
+  return result;
 }
 
 function remountExpression(styleId) {
@@ -152,7 +220,34 @@ function remountExpression(styleId) {
   })()`;
 }
 
-async function main() {
+async function main(config) {
+  const { mcpPackage, marionettePort, screenshotPath } = config;
+  stderrBuffer = '';
+  proc = spawn('npx', [
+    '-y',
+    mcpPackage,
+    '--connectExisting',
+    '--marionettePort',
+    marionettePort,
+    '--enablePrivilegedContext',
+    '--enableScript',
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+  proc.stdin.on('error', () => {});
+  proc.stdout.on('data', createBoundedStdoutConsumer(pending, (error) => {
+    rejectPending(error);
+    try { proc?.stdout?.destroy(); } catch {}
+    stopMcpChild(proc, 0);
+  }));
+  proc.stderr.on('data', (chunk) => {
+    stderrBuffer = (stderrBuffer + chunk.toString('utf8')).slice(-MAX_MCP_STDERR_BYTES);
+  });
+  proc.on('error', (error) => {
+    rejectPending(new Error(`MCP server spawn error: ${error.message}`));
+  });
+  proc.on('exit', (code, signal) => {
+    rejectPending(new Error(`MCP server exited code=${code} signal=${signal}`));
+  });
+
   await request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
@@ -173,112 +268,129 @@ async function main() {
     throw new Error(`Remount failed: ${JSON.stringify(remount, null, 2)}`);
   }
 
-  const lifecycle = parseToolJson(resultText(await callTool('evaluate_privileged_script', {
-    expression: `(() => {
-      const api = window.__egdesk;
-      api.agenda.clearSavedState();
-      api.agenda.clearView();
+  let cleanupRan = false;
+  const runCleanup = async () => {
+    cleanupRan = true;
+    return parseToolJson(resultText(await callTool('evaluate_privileged_script', {
+      expression: `(() => {
+        const api = window.__egdesk;
+        api.agenda.clearSavedState();
+        api.agenda.close({ force: true });
+        return {
+          dirty: !!api.state.agenda.dirty,
+          hasSavedState: !!api.state.agenda.hasSavedState,
+          cardCount: document.querySelectorAll('.egd-canvas-card').length,
+        };
+      })()`,
+    }, 30000)));
+  };
 
-      api.state.agenda.activeAgendaId = 'agenda-lifecycle-a';
-      api.state.agenda.activeTitle = 'Lifecycle A';
-      const card = api.cardRuntime.openBrowserCard('https://example.com/egdesk-lifecycle-a', { openMode: 'new' });
-      card.style.left = '210px';
-      card.style.top = '170px';
-      api.agenda.markDirty('lifecycle-a', card);
-      api.agenda.save();
+  try {
+    const lifecycle = parseToolJson(resultText(await callTool('evaluate_privileged_script', {
+      expression: `(() => {
+        const api = window.__egdesk;
+        api.agenda.clearSavedState();
+        api.agenda.clearView();
 
-      const renamed = api.agenda.rename('agenda-lifecycle-a', 'Renamed Lifecycle');
-      const duplicateId = api.agenda.duplicate('agenda-lifecycle-a', {
-        title: 'Lifecycle Copy',
-        activate: true,
-      });
-      const afterDuplicateCard = document.querySelector('.egd-browser-card');
-      const afterDuplicate = {
-        duplicateId,
-        activeId: api.state.agenda.activeAgendaId,
-        activeTitle: api.state.agenda.activeTitle,
-        uri: afterDuplicateCard?.querySelector('.egd-card-url')?.value || null,
-        dirty: api.state.agenda.dirty,
-        list: api.agenda.list().map((entry) => ({ id: entry.id, title: entry.title, current: entry.current })),
-      };
+        api.state.agenda.activeAgendaId = 'agenda-lifecycle-a';
+        api.state.agenda.activeTitle = 'Lifecycle A';
+        const card = api.cardRuntime.openBrowserCard('https://example.com/egdesk-lifecycle-a', { openMode: 'new' });
+        card.style.left = '210px';
+        card.style.top = '170px';
+        api.agenda.markDirty('lifecycle-a', card);
+        api.agenda.save();
 
-      api.agenda.delete('agenda-lifecycle-a');
-      const afterDeleteInactive = {
-        hasOriginal: !!api.agenda.readStore().agendas['agenda-lifecycle-a'],
-        titles: api.agenda.list().map((entry) => entry.title),
-        activeTitle: api.state.agenda.activeTitle,
-      };
+        const renamed = api.agenda.rename('agenda-lifecycle-a', 'Renamed Lifecycle');
+        const duplicateId = api.agenda.duplicate('agenda-lifecycle-a', {
+          title: 'Lifecycle Copy',
+          activate: true,
+        });
+        const afterDuplicateCard = document.querySelector('.egd-browser-card');
+        const afterDuplicate = {
+          duplicateId,
+          activeId: api.state.agenda.activeAgendaId,
+          activeTitle: api.state.agenda.activeTitle,
+          uri: afterDuplicateCard?.querySelector('.egd-card-url')?.value || null,
+          dirty: api.state.agenda.dirty,
+          list: api.agenda.list().map((entry) => ({ id: entry.id, title: entry.title, current: entry.current })),
+        };
 
-      api.agenda.delete(duplicateId, { force: true });
-      const afterDeleteActive = {
-        activeId: api.state.agenda.activeAgendaId,
-        activeTitle: api.state.agenda.activeTitle,
-        cardCount: document.querySelectorAll('.egd-canvas-card').length,
-        dirty: api.state.agenda.dirty,
-        storeAgendaIds: Object.keys(api.agenda.readStore().agendas || {}),
-        list: api.agenda.list().map((entry) => ({ id: entry.id, title: entry.title, current: entry.current, saved: entry.saved })),
-      };
+        api.agenda.delete('agenda-lifecycle-a');
+        const afterDeleteInactive = {
+          hasOriginal: !!api.agenda.readStore().agendas['agenda-lifecycle-a'],
+          titles: api.agenda.list().map((entry) => entry.title),
+          activeTitle: api.state.agenda.activeTitle,
+        };
 
-      api.agenda.toggleSwitcher();
-      const rowActions = document.querySelectorAll('.egd-agenda-switch-row-action').length;
+        api.agenda.delete(duplicateId, { force: true });
+        const afterDeleteActive = {
+          activeId: api.state.agenda.activeAgendaId,
+          activeTitle: api.state.agenda.activeTitle,
+          cardCount: document.querySelectorAll('.egd-canvas-card').length,
+          dirty: api.state.agenda.dirty,
+          storeAgendaIds: Object.keys(api.agenda.readStore().agendas || {}),
+          list: api.agenda.list().map((entry) => ({ id: entry.id, title: entry.title, current: entry.current, saved: entry.saved })),
+        };
 
-      return {
-        renamed,
-        afterDuplicate,
-        afterDeleteInactive,
-        afterDeleteActive,
-        switcherOpen: !!document.getElementById('egd-agenda-switcher'),
-        rowActions,
-      };
-    })()`,
-  }, 30000)));
+        api.agenda.toggleSwitcher();
+        const rowActions = document.querySelectorAll('.egd-agenda-switch-row-action').length;
 
-  const screenshot = resultText(await callTool('screenshot_page', { saveTo: SCREENSHOT_PATH }, 30000));
+        return {
+          renamed,
+          afterDuplicate,
+          afterDeleteInactive,
+          afterDeleteActive,
+          switcherOpen: !!document.getElementById('egd-agenda-switcher'),
+          rowActions,
+        };
+      })()`,
+    }, 30000)));
 
-  const cleanup = parseToolJson(resultText(await callTool('evaluate_privileged_script', {
-    expression: `(() => {
-      const api = window.__egdesk;
-      api.agenda.clearSavedState();
-      api.agenda.close({ force: true });
-      return {
-        dirty: api.state.agenda.dirty,
-        hasSavedState: api.state.agenda.hasSavedState,
-        cardCount: document.querySelectorAll('.egd-canvas-card').length,
-      };
-    })()`,
-  }, 30000)));
+    const screenshot = resultText(await callTool('screenshot_page', { saveTo: screenshotPath }, 30000));
+    const cleanup = await runCleanup();
 
-  const failures = [];
-  if (lifecycle.renamed !== 'Renamed Lifecycle') failures.push('rename result');
-  if (!lifecycle.afterDuplicate.duplicateId || lifecycle.afterDuplicate.activeTitle !== 'Lifecycle Copy') failures.push('duplicate active title');
-  if (lifecycle.afterDuplicate.uri !== 'https://example.com/egdesk-lifecycle-a') failures.push('duplicate restored uri');
-  if (lifecycle.afterDeleteInactive.hasOriginal) failures.push('inactive delete');
-  if (lifecycle.afterDeleteActive.cardCount !== 0 || lifecycle.afterDeleteActive.dirty) failures.push('active delete fallback');
-  if (!lifecycle.switcherOpen || lifecycle.rowActions < 3) failures.push('switcher action buttons');
-  if (cleanup.dirty || cleanup.hasSavedState || cleanup.cardCount !== 0) failures.push('cleanup');
-  if (failures.length) {
-    throw new Error(`Agenda lifecycle verification failed (${failures.join(', ')}): ${JSON.stringify({ lifecycle, cleanup }, null, 2)}`);
+    const failures = evaluateAgendaLifecycleFailures({ lifecycle, cleanup });
+    if (failures.length) {
+      throw new Error(`Agenda lifecycle verification failed (${failures.join(', ')}): ${JSON.stringify({ lifecycle, cleanup }, null, 2)}`);
+    }
+
+    console.log(JSON.stringify({
+      ok: true,
+      contextId: contextMatch[1],
+      screenshot: screenshotPath,
+      remount,
+      lifecycle,
+      cleanup,
+      screenshotResult: screenshot,
+    }, null, 2));
+  } finally {
+    if (!cleanupRan) {
+      try { await runCleanup(); } catch {}
+    }
   }
-
-  console.log(JSON.stringify({
-    ok: true,
-    contextId: contextMatch[1],
-    screenshot: SCREENSHOT_PATH,
-    remount,
-    lifecycle,
-    cleanup,
-    screenshotResult: screenshot,
-  }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  if (stderrBuffer.trim()) {
-    console.error('\n[MCP stderr]');
-    console.error(stderrBuffer.trim());
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync.native(path.resolve(process.argv[1])) === realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
   }
-  process.exitCode = 1;
-}).finally(() => {
-  proc.stdin.end();
-  setTimeout(() => proc.kill('SIGTERM'), 500);
-});
+}
+
+if (isDirectExecution()) {
+  Promise.resolve()
+    .then(() => main(validateConfig(process.argv.slice(2), process.env)))
+    .catch((error) => {
+      console.error(error?.stack || error?.message || String(error));
+      if (stderrBuffer.trim()) {
+        console.error('\n[MCP stderr]');
+        console.error(stderrBuffer.trim());
+      }
+      process.exitCode = 1;
+    })
+    .finally(() => {
+      stopMcpChild(proc, 500);
+    });
+}
