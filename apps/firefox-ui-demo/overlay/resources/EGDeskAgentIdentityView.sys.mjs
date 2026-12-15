@@ -4,11 +4,13 @@
 // header. Pure display models: no DOM, no fetch. eg-desk-surface.uc.js draws
 // what these return.
 import { agentWorkingView, displayRunKey, displayProfileAvatar, isRunBusy, profileAvatarView } from './EGDeskChatState.sys.mjs';
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 
 export const AVATAR_ASSET_ID = /^img-[0-9a-f]{64}$/;
 // D-A3: the profile store keeps PNG, JPEG and WebP photos of 512KB at most.
 export const AVATAR_IMAGE_MEDIA_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/webp']);
 export const AVATAR_IMAGE_MAX_BYTES = 512 * 1024;
+const AVATAR_IMAGE_MAX_BASE64_LEN = Math.ceil(AVATAR_IMAGE_MAX_BYTES / 3) * 4;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export const isAvatarAssetId = value => typeof value === 'string' && AVATAR_ASSET_ID.test(value);
@@ -25,7 +27,7 @@ export function agentAvatarImageSource(payload, assetId) {
   const mediaType = typeof payload.mediaType === 'string' ? payload.mediaType.trim().toLowerCase() : '';
   if (!AVATAR_IMAGE_MEDIA_TYPES.includes(mediaType)) return null;
   const base64 = typeof payload.imageBase64 === 'string' ? payload.imageBase64.replace(/\s+/g, '') : '';
-  if (!base64 || base64.length % 4 !== 0 || !BASE64.test(base64)) return null;
+  if (!base64 || base64.length > AVATAR_IMAGE_MAX_BASE64_LEN || base64.length % 4 !== 0 || !BASE64.test(base64)) return null;
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
   const bytes = base64.length / 4 * 3 - padding;
   if (bytes <= 0 || bytes > AVATAR_IMAGE_MAX_BYTES) return null;
@@ -43,30 +45,54 @@ export const AVATAR_RETRY_DELAYS_MS = Object.freeze([2000, 8000, 30000]);
  * that fails or is not the photo asked for is tried again after each wait in
  * `retryDelays`, and `onChange` runs when a photo arrives.
  */
-export function createAvatarImageCache({ load, onChange, setTimer = (run, delay) => globalThis.setTimeout(run, delay), retryDelays = AVATAR_RETRY_DELAYS_MS } = {}) {
+export function createAvatarImageCache({ load, onChange, setTimer, clearTimer, retryDelays = AVATAR_RETRY_DELAYS_MS } = {}) {
+  const schedule = typeof setTimer === 'function' ? setTimer : (setTimer === undefined ? setSystemTimeout : null);
+  const cancel = typeof clearTimer === 'function' ? clearTimer : (setTimer === undefined && clearTimer === undefined ? clearSystemTimeout : null);
+  const delays = Array.isArray(retryDelays) ? retryDelays : AVATAR_RETRY_DELAYS_MS;
   const sources = new Map();
   const failures = new Map();
+  const timers = new Map();
+  let disposed = false;
   const read = (assetId) => {
+    if (disposed) return;
     Promise.resolve().then(() => load(assetId)).then((payload) => {
+      if (disposed) return;
       const source = agentAvatarImageSource(payload, assetId);
       if (!source) throw new Error('The photo could not be read');
       sources.set(assetId, source);
       failures.delete(assetId);
-      onChange?.();
+      timers.delete(assetId);
+      try { onChange?.(); } catch { /* isolate UI redraw error from photo-load retry */ }
     }).catch(() => {
+      if (disposed) return;
       const failed = failures.get(assetId) || 0;
-      if (failed >= retryDelays.length) return;
+      if (failed >= delays.length || typeof schedule !== 'function') return;
       failures.set(assetId, failed + 1);
-      setTimer(() => { if (!sources.get(assetId)) read(assetId); }, retryDelays[failed]);
+      try {
+        const timerId = schedule(() => {
+          timers.delete(assetId);
+          if (!disposed && !sources.get(assetId)) read(assetId);
+        }, delays[failed]);
+        if (timerId !== undefined) timers.set(assetId, timerId);
+      } catch { /* timer unavailable in current scope */ }
     });
   };
   return {
     get(assetId) {
-      if (!isAvatarAssetId(assetId)) return null;
+      if (disposed || !isAvatarAssetId(assetId)) return null;
       if (sources.has(assetId)) return sources.get(assetId);
       sources.set(assetId, null);
       read(assetId);
       return null;
+    },
+    dispose() {
+      disposed = true;
+      if (typeof cancel === 'function') {
+        for (const timerId of timers.values()) {
+          try { cancel(timerId); } catch { /* already cleared */ }
+        }
+      }
+      timers.clear();
     },
   };
 }
@@ -76,7 +102,8 @@ export function messageAuthorAvatar(message, author, roomProfile = null) {
   if (message?.role !== 'assistant') return null;
   const captured = displayProfileAvatar(message.authorAvatar);
   if (captured) return captured;
-  return roomProfile?.avatar && roomProfile.name === author ? displayProfileAvatar(roomProfile.avatar) : null;
+  return roomProfile?.avatar && typeof author === 'string' && author.trim() !== '' && typeof roomProfile.name === 'string' && roomProfile.name === author
+    ? displayProfileAvatar(roomProfile.avatar) : null;
 }
 
 const authorName = (run, fallback) => typeof run?.authorName === 'string' && run.authorName.trim() ? run.authorName.trim() : fallback;
@@ -118,7 +145,9 @@ export function resolveCardAgentIdentity(entries, { threadFor, runsFor, roomProf
   for (const entry of ranked) {
     const thread = threadFor?.(entry.clientThreadId) || null;
     if (!thread) continue;
-    const run = (runsFor?.(thread) || []).find(candidate => candidate?.runId === entry.runId) || null;
+    const entryRunId = typeof entry.runId === 'string' && entry.runId ? entry.runId : '';
+    const runs = runsFor?.(thread);
+    const run = entryRunId && Array.isArray(runs) ? (runs.find(candidate => candidate?.runId === entryRunId) || null) : null;
     const room = roomProfileFor?.(thread) || null;
     return { name: authorName(run, typeof room?.name === 'string' && room.name.trim() ? room.name.trim() : 'Codex'),
       avatar: displayProfileAvatar(run?.authorAvatar) || displayProfileAvatar(room?.avatar),
@@ -193,7 +222,7 @@ export function fileCardAgentBadges(runs, cards) {
     let best = null;
     for (const run of Array.isArray(runs) ? runs : []) {
       if (!run || run.project?.projectId !== scope.projectId || run.project?.rootId !== scope.rootId) continue;
-      const inside = (Array.isArray(run.paths) ? run.paths : []).map(path => pathInsideRoot(scope.rootPath, path)).filter(Boolean);
+      const inside = [...new Set((Array.isArray(run.paths) ? run.paths : []).map(path => pathInsideRoot(scope.rootPath, path)).filter(Boolean))];
       if (!inside.length) continue;
       const candidate = { run, inside, busy: run.busy === true };
       if (!best || (candidate.busy && !best.busy)) best = candidate;

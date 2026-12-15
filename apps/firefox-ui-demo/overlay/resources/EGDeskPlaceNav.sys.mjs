@@ -22,7 +22,7 @@ const LETTER_EU = new Set(['M', 'N']);
 
 /** true when the particle after `word` is '으로' (the last sound has a final other than ㄹ), false for '로'. */
 export function takesEuro(word) {
-  const text = String(word ?? '').replace(TRAILING_SKIPPED, '');
+  const text = String(word ?? '').normalize('NFC').replace(TRAILING_SKIPPED, '');
   const last = [...text].at(-1);
   if (!last) return false;
   const code = last.codePointAt(0);
@@ -81,7 +81,7 @@ export function attachedPlaces(run) {
  */
 export function placeNavChips({ on = false, run = null, lastOfRun = true, activeBoardId = null, boardTitles = {} } = {}) {
   if (on !== true || lastOfRun !== true) return [];
-  const titles = boardTitles && typeof boardTitles === 'object' ? boardTitles : {};
+  const titles = boardTitles && typeof boardTitles === 'object' && !Array.isArray(boardTitles) ? boardTitles : {};
   return attachedPlaces(run)
     .filter(place => place.boardId !== activeBoardId && Object.hasOwn(titles, place.boardId))
     .map(place => {

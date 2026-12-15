@@ -101,8 +101,11 @@ export function openWanted({ designOn, shownRef, selectedRef } = {}) {
 
 /** Where a press was, in percent of the map's box ('42.0% 61.5%'); null when it cannot be told. */
 export function originPercent(point, rect) {
-  const w = Number(rect?.width), h = Number(rect?.height), x = Number(point?.x) - Number(rect?.left), y = Number(point?.y) - Number(rect?.top);
-  if (!(w > 0) || !(h > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (typeof point?.x !== 'number' || typeof point?.y !== 'number'
+    || typeof rect?.left !== 'number' || typeof rect?.top !== 'number'
+    || typeof rect?.width !== 'number' || typeof rect?.height !== 'number') return null;
+  const w = rect.width, h = rect.height, x = point.x - rect.left, y = point.y - rect.top;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || !(w > 0) || !(h > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const pct = (value, size) => `${(Math.min(1, Math.max(0, value / size)) * 100).toFixed(1)}%`;
   return `${pct(x, w)} ${pct(y, h)}`;
 }

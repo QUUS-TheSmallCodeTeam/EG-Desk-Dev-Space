@@ -95,9 +95,9 @@ export function planMembershipChange(projections, { action = 'add', projectionId
 // where they are and the next save maps them 1:1. Nothing opens anew.
 export function inPlaceBoardProjection(snapshot, projectionId) {
   const projection = planBoardProjection(snapshot, projectionId);
-  projection.idMap = Object.fromEntries(Object.keys(projection.idMap).map(id => [id, id]));
+  projection.idMap = Object.fromEntries(Object.keys(projection.idMap || {}).map(id => [id, id]));
   for (const member of projection.members) member.viewId = member.sourceId;
-  projection.bindings = copy(snapshot.agenda?.contextBindings || []);
+  projection.bindings = copy(snapshot?.agenda?.contextBindings || []);
   projection.offset = { x: 0, y: 0 };
   projection.dirty = false;
   return projection;
@@ -126,22 +126,27 @@ export function membershipTalkFacts({ projections, views = [], focusedId = null,
   const membership = {};
   for (const view of Array.isArray(views) ? views : []) {
     if (!talkText(view?.id) || view.eligible !== true || Object.hasOwn(membership, view.id)) continue;
-    membership[view.id] = keyOf(view.projectionId);
+    const boardId = keyOf(view.projectionId);
+    Object.defineProperty(membership, view.id, { value: boardId, enumerable: true, writable: true, configurable: true });
     const focused = view.id === focusedId;
     const self = view.id === selfId;
-    if ((focused || self) && talkText(view.title)) cards.push({ id: view.id, kind: talkText(view.kind) || 'card', focused, self, boardId: membership[view.id], title: talkText(view.title) });
+    if ((focused || self) && talkText(view.title)) cards.push({ id: view.id, kind: talkText(view.kind) || 'card', focused, self, boardId, title: talkText(view.title) });
   }
   return { cards, boards, membership };
 }
 
 /** The request for a finished turn of a DM: the person's message and the facts above; null when there is nothing to ask (a Board Thread, an unfinished turn, nothing that could change). */
 export function membershipTalkRequest({ run, thread, dm = false, clientThreadId, facts } = {}) {
-  if (!run || run.status !== 'completed' || !run.runId || dm !== true || !talkText(clientThreadId) || !facts) return null;
-  const user = (thread?.messages || []).filter(m => m?.role === 'user').at(-1);
+  if (!run || run.status !== 'completed' || !run.runId || dm !== true || !talkText(clientThreadId) || !facts || typeof facts !== 'object') return null;
+  const messages = Array.isArray(thread?.messages) ? thread.messages : [];
+  const user = messages.filter(m => m?.role === 'user').at(-1);
   const message = String(user?.text ?? user?.content ?? '').trim();
   if (!message || message.length > 4000) return null;
-  if (!facts.boards.length && !Object.values(facts.membership).some(Boolean)) return null;
-  return { message, clientThreadId, cards: facts.cards, boards: facts.boards, membership: facts.membership, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+  const boards = Array.isArray(facts.boards) ? facts.boards : [];
+  const cards = Array.isArray(facts.cards) ? facts.cards : [];
+  const membership = facts.membership && typeof facts.membership === 'object' ? facts.membership : {};
+  if (!boards.length && !Object.values(membership).some(Boolean)) return null;
+  return { message, clientThreadId, cards, boards, membership, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
 }
 
 /** What a bridge answer means on this screen: { action: 'add', viewId, projectionId } or { action: 'remove', viewId }, or null when the Board is not open any more. */
