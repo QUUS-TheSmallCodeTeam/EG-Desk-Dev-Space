@@ -387,14 +387,22 @@ test('2. CSS block EGD-DESIGN-V9-N3OPTD obeys scope, token-only, no outline:none
   assert.match(polishTestSrc, /const EXTRA_STRIP_BLOCK_NAMES = \[[^\]]*'N3OPTD'[^\]]*\]/, 'N3OPTD registered in EXTRA_STRIP_BLOCK_NAMES');
 
   // Frozen ranges: CSS lines 1..17856 and helper/egdesk-desk-http.mjs must match b94b1ab1 byte-for-byte.
-  const baseCss = execFileSync('git', ['show', 'b94b1ab1:apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css'], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 27 }).replace(/\r\n/g, '\n');
+  // b94b1ab1 exists only in the integration history; the published history carries the same two files at 68758ed0 (identical blobs),
+  // so a public clone reads the same frozen baseline there. Neither commit present = failure, never a skip.
+  const showFrozenBase = (rel, maxBuffer) => {
+    for (const rev of ['b94b1ab1', '68758ed0']) {
+      try { return execFileSync('git', ['show', `${rev}:${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer, stdio: ['ignore', 'pipe', 'ignore'] }); } catch {}
+    }
+    throw new Error(`frozen baseline missing for ${rel}: neither b94b1ab1 nor 68758ed0 is in this clone`);
+  };
+  const baseCss = showFrozenBase('apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css', 1 << 27).replace(/\r\n/g, '\n');
   assert.equal(
     surfaceCss.split('\n').slice(0, 17856).join('\n'),
     baseCss.split('\n').slice(0, 17856).join('\n'),
     'frozen CSS lines 1..17856 unchanged vs b94b1ab1',
   );
   const curHttp = readFileSync(path.join(appDir, 'helper/egdesk-desk-http.mjs'), 'utf8');
-  const baseHttp = execFileSync('git', ['show', 'b94b1ab1:apps/firefox-ui-demo/helper/egdesk-desk-http.mjs'], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 26 });
+  const baseHttp = showFrozenBase('apps/firefox-ui-demo/helper/egdesk-desk-http.mjs', 1 << 26);
   assert.equal(curHttp, baseHttp, 'helper/egdesk-desk-http.mjs unchanged vs b94b1ab1');
 });
 
