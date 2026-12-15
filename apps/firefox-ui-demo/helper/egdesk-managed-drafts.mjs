@@ -20,14 +20,26 @@ export async function openEGDeskManagedDraftStore({ directory, ownerScope } = {}
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
   const fileName = `${createHash('sha256').update(ownerScope).digest('hex')}.sqlite`
   const databasePath = path.join(directory, fileName)
-  const existing = await fs.lstat(databasePath).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
-  if (existing && (!existing.isFile() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Managed draft database is not a regular file')
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const candidate = `${databasePath}${suffix}`
+    const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
+    if (existing && (!existing.isFile() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Managed draft database is not a regular file')
+  }
   const created = await fs.open(databasePath, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   await created.close()
   await fs.chmod(databasePath, 0o600)
   const { DatabaseSync } = await import('node:sqlite')
-  const db = new DatabaseSync(databasePath)
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, head TEXT NOT NULL, payload TEXT NOT NULL);')
+  let db
+  try {
+    db = new DatabaseSync(databasePath)
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;')
+    if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') fail('DRAFT_STORE_CORRUPT', 'Managed draft database is damaged; nothing was reset')
+    db.exec('CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, head TEXT NOT NULL, payload TEXT NOT NULL);')
+  } catch (cause) {
+    try { db?.close() } catch { /* Keep the original failure. */ }
+    if (cause?.code === 'DRAFT_STORE_CORRUPT') throw cause
+    fail('DRAFT_STORE_CORRUPT', 'Managed draft database is damaged; nothing was reset')
+  }
   const insert = db.prepare('INSERT OR IGNORE INTO drafts (id, head, payload) VALUES (?, ?, ?)')
   const select = db.prepare('SELECT payload FROM drafts WHERE id = ?')
   const update = db.prepare('UPDATE drafts SET head = ?, payload = ? WHERE id = ? AND head = ?')
@@ -46,7 +58,9 @@ export async function openEGDeskManagedDraftStore({ directory, ownerScope } = {}
       if (typeof id !== 'string' || !id) return null
       const row = select.get(id)
       if (!row) return null
-      const record = JSON.parse(row.payload)
+      let record
+      try { record = JSON.parse(row.payload) }
+      catch { fail('INVALID_DRAFT', 'Stored draft record is corrupted') }
       validRecord(record)
       return record
     },

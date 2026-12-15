@@ -18,7 +18,7 @@ const EXT = Object.freeze(Object.assign(Object.create(null), { 'text/plain': '.t
 
 /** A plain, unique file name from a capture label; never a path. */
 export function attachmentFileName(label, mime, taken) {
-  const base = String(label ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s~]+/, '').trim().slice(0, 80) || 'capture'
+  const base = Array.from(String(label ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s~]+/, '').trim()).slice(0, 80).join('').trim() || 'capture'
   const mimeType = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : ''
   const ext = path.extname(base) ? '' : (Object.hasOwn(EXT, mimeType) ? EXT[mimeType] : '')
   for (let index = 1; ; index++) {
@@ -76,22 +76,25 @@ export function createContextAttachmentProvider({ store, ownerKey, ownerKeys = n
     },
     async importCopy({ name, mime, bytes, sha256 }) {
       const key = owner()
-      const hash = await store.blob(key, bytes)
-      if (hash !== sha256) fail('PORTABLE_ENTRY_UNSAFE', 'Attachment hash changed while importing', 400)
-      const text = decodeAttachmentText(bytes)
-      const sourceId = randomUUID()
-      const now = Date.now()
-      const source = { kind: 'portable-import', title: name }
-      await store.putRecord(key, 'sources', {
-        version: 1, sourceId, snapshotId: sourceId, uiId: null, clientThreadId: null,
-        hash, revision: hash, capturedAt: now, storedAt: now, kind: 'import', label: name, source, sourceRef: { ...source },
-        captureScope: { type: 'portable-import', locator: null }, truncated: false,
-        capture: { coverage: { scope: 'portable-import', complete: true, limits: null, description: null, provenance: 'egdesk-portable' } },
-        shape: text === null ? { format: 'unsupported-binary', mime, readable: false } : { readable: true, format: 'text', mime, lineCount: text.split('\n').length, charCount: text.length, byteLength: bytes.length },
-        payloads: { source: { hash, byteLength: bytes.length }, projection: text === null ? null : { hash, byteLength: bytes.length } },
-        transformations: [],
-      }, sourceId)
-      return { id: sourceId }
+      const write = async () => {
+        const hash = await store.blob(key, bytes)
+        if (hash !== sha256) fail('PORTABLE_ENTRY_UNSAFE', 'Attachment hash changed while importing', 400)
+        const text = decodeAttachmentText(bytes)
+        const sourceId = randomUUID()
+        const now = Date.now()
+        const source = { kind: 'portable-import', title: name }
+        await store.putRecord(key, 'sources', {
+          version: 1, sourceId, snapshotId: sourceId, uiId: null, clientThreadId: null,
+          hash, revision: hash, capturedAt: now, storedAt: now, kind: 'import', label: name, source, sourceRef: { ...source },
+          captureScope: { type: 'portable-import', locator: null }, truncated: false,
+          capture: { coverage: { scope: 'portable-import', complete: true, limits: null, description: null, provenance: 'egdesk-portable' } },
+          shape: text === null ? { format: 'unsupported-binary', mime, readable: false } : { readable: true, format: 'text', mime, lineCount: text.split('\n').length, charCount: text.length, byteLength: bytes.length },
+          payloads: { source: { hash, byteLength: bytes.length }, projection: text === null ? null : { hash, byteLength: bytes.length } },
+          transformations: [],
+        }, sourceId)
+        return { id: sourceId }
+      }
+      return typeof store._withRetentionLock === 'function' ? store._withRetentionLock(key, write) : write()
     },
   }
 }
@@ -104,7 +107,7 @@ export function createManagedDraftProvider({ directory, ownerScope = 'egdesk-loc
     async exportList({ draftIds = null } = {}) {
       const drafts = await store()
       const records = draftIds === null ? await drafts.list({ limit: 1000 }) : (await Promise.all(draftIds.map(id => drafts.get(id)))).filter(Boolean)
-      return records.map(record => ({ id: record.id, name: record.name, text: record.text }))
+      return records.map(record => ({ id: record.id, name: typeof record.name === 'string' ? record.name.normalize('NFC') : record.name, text: record.text }))
     },
     async importDraft({ name, text }) {
       const drafts = await store()
