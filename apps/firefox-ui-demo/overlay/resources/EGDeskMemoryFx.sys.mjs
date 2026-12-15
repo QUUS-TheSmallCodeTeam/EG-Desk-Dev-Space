@@ -25,12 +25,21 @@ export const memoryFxId = conversationId => (typeof conversationId === 'string' 
  * - paint(element, id): called by every draw of the button. Starts the mark on the first draw after mark() and continues it (same point
  *   in time, by a negative animation delay) on a button drawn again while it runs. Shown once: after its time the mark is gone.
  */
-export function createMemoryFx({ isOn, setTimer, clearTimer, now = () => Date.now() } = {}) {
+export function createMemoryFx(options = null) {
+  const { isOn, setTimer, clearTimer, now = () => Date.now() } = options && typeof options === 'object' ? options : {};
   const on = () => { try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
+  const readNow = () => {
+    try {
+      const t = typeof now === 'function' ? now() : Date.now();
+      return typeof t === 'number' && Number.isFinite(t) ? t : null;
+    } catch { return null; }
+  };
   const canTime = typeof setTimer === 'function';
   const marks = new Map(); // id → { kind, at, shownAt }
-  const running = new WeakMap(); // element → timer id
+  const running = new WeakMap(); // element → { id, gen }
+  let genSeq = 0;
   const live = (id, t) => {
+    if (t === null) return null;
     const found = marks.get(id);
     if (!found) return null;
     if (found.shownAt === null ? t - found.at > MEMFX_WAIT_MS : t - found.shownAt >= MEMFX_KINDS[found.kind].ms) { marks.delete(id); return null; }
@@ -39,29 +48,47 @@ export function createMemoryFx({ isOn, setTimer, clearTimer, now = () => Date.no
   return {
     mark(id, kind) {
       if (!on() || !id || !Object.hasOwn(MEMFX_KINDS, kind)) return false;
-      marks.delete(id); marks.set(id, { kind, at: now(), shownAt: null });
+      const t = readNow();
+      if (t === null) return false;
+      marks.delete(id); marks.set(id, { kind, at: t, shownAt: null });
       while (marks.size > SEEN_MAX) marks.delete(marks.keys().next().value);
       return true;
     },
-    waiting(id) { return on() && !!id && !!live(id, now()); },
+    waiting(id) { return on() && !!id && !!live(id, readNow()); },
     paint(element, id) {
       if (!on() || !id) return false;
-      const t = now(), found = live(id, t);
+      const t = readNow();
+      const found = live(id, t);
       if (!found || !element?.classList || !canTime) return false; // without a timer the mark could never be taken off again
-      if (found.shownAt === null) found.shownAt = t;
-      const { className, ms } = MEMFX_KINDS[found.kind], elapsed = t - found.shownAt, left = ms - elapsed;
+      const wasUnshown = found.shownAt === null;
+      const shownAt = wasUnshown ? t : found.shownAt;
+      const { className, ms } = MEMFX_KINDS[found.kind];
+      const elapsed = Math.max(0, t - shownAt);
+      const left = Math.max(0, ms - elapsed);
+      const gen = ++genSeq;
       try {
         const earlier = running.get(element);
-        if (earlier !== undefined && typeof clearTimer === 'function') clearTimer(earlier);
+        if (earlier !== undefined && typeof clearTimer === 'function') {
+          try { clearTimer(earlier.id); } catch { /* generation token guards stale timer */ }
+        }
+        const timerId = setTimer(() => {
+          try {
+            if (running.get(element)?.gen !== gen) return;
+            running.delete(element);
+            element.classList.remove(className);
+            element.style?.removeProperty?.('animation-delay');
+          } catch { /* the element is gone */ }
+        }, left);
+        if (wasUnshown) found.shownAt = shownAt;
+        running.set(element, { id: timerId, gen });
         for (const other of Object.values(MEMFX_KINDS)) if (other.className !== className) element.classList.remove(other.className);
         element.classList.add(className);
         if (elapsed > 0) element.style?.setProperty?.('animation-delay', `-${Math.round(elapsed)}ms`);
         else element.style?.removeProperty?.('animation-delay');
-        running.set(element, setTimer(() => {
-          try { running.delete(element); element.classList.remove(className); element.style?.removeProperty?.('animation-delay'); } catch { /* the element is gone */ }
-        }, left));
         return true;
-      } catch { return false; }
+      } catch {
+        return false;
+      }
     },
   };
 }

@@ -10,6 +10,7 @@
 //   node egdesk-dev-board.mjs --port <bridge port> [--apply] [--marionette-port <port>] [--project-root <abs folder>] [--board-id egdesk-dev] [--title '이지데스크 개발']
 //   node egdesk-dev-board.mjs --revert --port <bridge port> [--apply] ...
 // Default is a dry run (reads only). Writes happen only with --apply. The live bridge port (39218) needs --allow-live as well.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -25,6 +26,31 @@ const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/; // the Desk store's own r
 const MAX_TITLE = 80; // serializeAgendaSnapshot's own limit for a new Board
 
 const validPort = value => Number.isInteger(value) && value >= 1024 && value <= 65535;
+const PORT_DECIMAL_RE = /^\d{4,5}$/;
+const MAX_HTTP_BYTES = 10 * 1024 * 1024;
+const MAX_STATE_BYTES = 1024 * 1024;
+const MAX_MARIONETTE_FRAME_BYTES = 16 * 1024 * 1024;
+const hasUnsafePathChars = value => typeof value !== 'string' || !value || /[\u0000-\u001f\u007f]/.test(value);
+const parsePortToken = value => (typeof value === 'string' && PORT_DECIMAL_RE.test(value.trim()) ? Number(value.trim()) : NaN);
+
+function runtimeGuardErrors(options) {
+  const errors = [];
+  if (!options || typeof options !== 'object') return ['실행 옵션이 올바르지 않습니다'];
+  if (!validPort(options.port)) errors.push('--port 는 1024-65535 의 정수여야 합니다');
+  if (options.port === LIVE_BRIDGE_PORT && !options.allowLive) {
+    errors.push(`포트 ${LIVE_BRIDGE_PORT} 는 라이브 브리지입니다. 쓰기 전에 대표님 확인이 필요하며, 확인 뒤에만 --allow-live 를 붙이세요 (읽기 전용 dry-run 도 같습니다)`);
+  }
+  errors.push(...marionetteGuardErrors(options));
+  if (typeof options.boardId !== 'string' || !BOARD_ID.test(options.boardId)) errors.push(`--board-id 는 ${BOARD_ID} 규칙을 따라야 합니다`);
+  else if (options.boardId === SOURCE_BOARD_ID) errors.push(`--board-id 는 ${SOURCE_BOARD_ID} 와 달라야 합니다`);
+  if (options.projectRoot !== null && options.projectRoot !== undefined && (hasUnsafePathChars(options.projectRoot) || !path.isAbsolute(options.projectRoot))) {
+    errors.push('--project-root 는 제어 문자 없는 절대 경로여야 합니다');
+  }
+  if (options.stateFile !== null && options.stateFile !== undefined && hasUnsafePathChars(options.stateFile)) {
+    errors.push('--state-file 경로에 제어 문자를 사용할 수 없습니다');
+  }
+  return errors;
+}
 function marionetteGuardErrors(options) {
   const errors = [];
   if (options.marionettePort === null || options.marionettePort === undefined) return errors;
@@ -62,8 +88,8 @@ export function parseArgs(argv) {
     else if (needValue.has(arg)) {
       const value = argv[++i];
       if (value === undefined || value.startsWith('--')) { out.errors.push(`${arg} 값이 없습니다`); continue; }
-      if (arg === '--port') out.port = Number(value);
-      else if (arg === '--marionette-port') out.marionettePort = Number(value);
+      if (arg === '--port') out.port = parsePortToken(value);
+      else if (arg === '--marionette-port') out.marionettePort = parsePortToken(value);
       else if (arg === '--project-root') out.projectRoot = value;
       else if (arg === '--board-id') out.boardId = value;
       else if (arg === '--title') out.title = value;
@@ -78,7 +104,8 @@ export function parseArgs(argv) {
     if (!BOARD_ID.test(out.boardId)) out.errors.push(`--board-id 는 ${BOARD_ID} 규칙을 따라야 합니다`);
     if (out.boardId === SOURCE_BOARD_ID) out.errors.push(`--board-id 는 ${SOURCE_BOARD_ID} 와 달라야 합니다`);
     if (!out.title.trim() || out.title.trim().length > MAX_TITLE || /[\u0000-\u001f\u007f\u2028\u2029]/.test(out.title)) out.errors.push(`--title 은 한 줄 1-${MAX_TITLE}자여야 합니다`);
-    if (out.projectRoot !== null && !path.isAbsolute(out.projectRoot)) out.errors.push('--project-root 는 절대 경로여야 합니다');
+    if (out.projectRoot !== null && (hasUnsafePathChars(out.projectRoot) || !path.isAbsolute(out.projectRoot))) out.errors.push('--project-root 는 절대 경로여야 합니다');
+    if (out.stateFile !== null && hasUnsafePathChars(out.stateFile)) out.errors.push('--state-file 경로가 올바르지 않습니다');
     if (!Number.isFinite(out.waitSeconds) || out.waitSeconds < 5 || out.waitSeconds > 900) out.errors.push('--wait-seconds 는 5-900 이어야 합니다');
     if (out.port === LIVE_BRIDGE_PORT && !out.allowLive) out.errors.push(`포트 ${LIVE_BRIDGE_PORT} 는 라이브 브리지입니다. 쓰기 전에 대표님 확인이 필요하며, 확인 뒤에만 --allow-live 를 붙이세요 (읽기 전용 dry-run 도 같습니다)`);
   }
@@ -99,12 +126,47 @@ export const USAGE = `사용법:
 되돌리기는 실행 전 기록(state 파일)이 없으면 아무것도 지우지 않고 멈춥니다 (강제 실행 시에만 --force-without-state).`;
 
 // ───────────────────────── bridge HTTP ─────────────────────────
+async function readResponseTextBounded(res, maxBytes = MAX_HTTP_BYTES) {
+  const declared = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`응답 크기가 제한(${maxBytes}B)을 초과했습니다`);
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        total += buf.length;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error(`응답 크기가 제한(${maxBytes}B)을 초과했습니다`);
+        }
+        chunks.push(buf);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  const text = await res.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error(`응답 크기가 제한(${maxBytes}B)을 초과했습니다`);
+  return text;
+}
+
 async function request(port, method, route, body, headers = {}) {
+  if (!validPort(port)) throw new Error(`허용되지 않는 브리지 포트: ${port}`);
+  if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//') || /[\r\n\0]/.test(route)) {
+    throw new Error('허용되지 않는 브리지 경로');
+  }
   const res = await fetch(`http://127.0.0.1:${port}${route}`, {
-    method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+    method, redirect: 'error',
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10000),
   });
-  let json = null; try { json = await res.json(); } catch { /* not JSON */ }
+  const text = await readResponseTextBounded(res, MAX_HTTP_BYTES);
+  let json = null; try { json = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
   return { status: res.status, body: json };
 }
 export const bridgeGet = (port, route) => request(port, 'GET', route);
@@ -146,7 +208,8 @@ export function projectOfBoard(boardBody) { return boardBody?.head?.body?.agenda
 export function deskAgendaBefore(desk) {
   const state = desk?.state || {};
   const projections = state.boardProjections?.projections || {};
-  const selected = projections[state.boardProjections?.activeProjectionId] || null;
+  const activeId = state.boardProjections?.activeProjectionId;
+  const selected = typeof activeId === 'string' && Object.hasOwn(projections, activeId) ? projections[activeId] : null;
   return { activeAgendaId: state.desk?.activeAgendaId ?? null, closed: false, projectionBoardId: selected ? selected.boardId : null };
 }
 export const headBody = board => board?.head?.body || null;
@@ -316,6 +379,7 @@ export async function devBoardWindowRevert(params, env = {}) {
   const doc = win.document;
   const projections = () => api.state.boards.projections;
   const log = [];
+  const escAttr = value => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const board = Object.values(projections()).find(item => item.boardId === params.boardId) || null;
   const restoredTo = new Set();
   for (const entry of params.restore) {
@@ -328,7 +392,7 @@ export async function devBoardWindowRevert(params, env = {}) {
     button.click(); // the View bar's Board control, as a person would press it
     await wait(120);
     const menu = doc.querySelector('.egd-board-menu-view');
-    const wanted = target ? `[data-action="move"][data-projection-id="${target.id}"]` : '[data-action="remove"]';
+    const wanted = target ? `[data-action="move"][data-projection-id="${escAttr(target.id)}"]` : '[data-action="remove"]';
     const item = menu ? menu.querySelector(wanted) : null;
     if (!item) { log.push({ id: entry.id, result: 'menu-item-missing', wanted }); button.click(); continue; }
     item.click();
@@ -336,9 +400,9 @@ export async function devBoardWindowRevert(params, env = {}) {
     if (target) restoredTo.add(target.id);
     log.push({ id: entry.id, result: target ? `moved-to:${entry.boardId}` : 'removed', projectionId: view.dataset.projectionId || null });
   }
-  const savedRestored = [...restoredTo].map(id => ({ projectionId: id, boardId: projections()[id] ? projections()[id].boardId : null, saved: !!api.boards.save(id) }));
+  const savedRestored = [...restoredTo].map(id => ({ projectionId: id, boardId: Object.hasOwn(projections(), id) ? projections()[id].boardId : null, saved: !!api.boards.save(id) }));
   let closed = null, trashed = null;
-  const stillThere = board && projections()[board.id] ? projections()[board.id] : null;
+  const stillThere = board && Object.hasOwn(projections(), board.id) ? projections()[board.id] : null;
   if (stillThere) {
     if (stillThere.members.length === 0) closed = await api.boards.close(stillThere.id, { force: true });
     else log.push({ result: 'board-not-empty', members: stillThere.members.map(member => member.viewId) });
@@ -360,7 +424,7 @@ export async function devBoardWindowRevert(params, env = {}) {
   }
   if (previous && previous.projectionBoardId) {
     const projection = Object.values(projections()).find(item => item.boardId === previous.projectionBoardId) || null;
-    const select = projection ? doc.querySelector(`[data-testid="board-select"][data-projection-id="${projection.id}"]`) : null;
+    const select = projection ? doc.querySelector(`[data-testid="board-select"][data-projection-id="${escAttr(projection.id)}"]`) : null;
     if (select && api.state.boards.activeProjectionId !== projection.id) select.click(); // the Board's own title button, as a person would press it
   }
   if (doc.activeElement && typeof doc.activeElement.blur === 'function') doc.activeElement.blur();
@@ -369,7 +433,7 @@ export async function devBoardWindowRevert(params, env = {}) {
   const after = params.restore.map(entry => {
     const view = doc.getElementById(entry.id);
     const pid = view && view.dataset ? view.dataset.projectionId || null : null;
-    const owner = pid ? projections()[pid] : null;
+    const owner = pid && Object.hasOwn(projections(), pid) ? projections()[pid] : null;
     return { id: entry.id, present: !!view, projectionId: pid, boardId: owner ? owner.boardId : null };
   });
   return { ok: !open && !skippedClosedDelete && after.every(item => item.present), log, savedRestored, closed: closed === undefined ? true : closed, trashed, boardStillOpen: open,
@@ -385,8 +449,18 @@ export function consoleSnippet(fn, params) {
 
 // ───────────────────────── window drivers ─────────────────────────
 class Marionette {
-  constructor(port) { this.port = port; this.socket = null; this.buffer = Buffer.alloc(0); this.nextId = 1; this.pending = new Map(); }
+  constructor(port) { this.port = port; this.socket = null; this.buffer = Buffer.alloc(0); this.nextId = 1; this.pending = new Map(); this.rejectHello = null; }
+  failAll(error, fatal = false) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    if (fatal) err.fatal = true;
+    if (this.rejectHello) { const reject = this.rejectHello; this.rejectHello = null; this.resolveHello = null; reject(err); }
+    for (const entry of this.pending.values()) entry.reject(err);
+    this.pending.clear();
+    this.buffer = Buffer.alloc(0);
+    try { this.socket?.destroy(); } catch { /* closed */ }
+  }
   async connect(timeoutMs = 20000) {
+    if (!validPort(this.port)) throw new Error(`허용되지 않는 Marionette 포트: ${this.port}`);
     const start = Date.now(); let last = null;
     while (Date.now() - start < timeoutMs) {
       try {
@@ -394,39 +468,79 @@ class Marionette {
           const socket = net.createConnection({ host: '127.0.0.1', port: this.port });
           socket.once('error', reject);
           socket.once('connect', () => {
-            this.socket = socket; this.hello = new Promise(r => { this.resolveHello = r; });
+            this.socket = socket;
+            this.hello = new Promise((r, rej) => { this.resolveHello = r; this.rejectHello = rej; });
             socket.on('data', chunk => this.onData(chunk));
-            socket.on('close', () => { for (const entry of this.pending.values()) entry.reject(new Error('Marionette 연결이 닫혔습니다')); this.pending.clear(); });
+            socket.on('error', err => this.failAll(err));
+            socket.on('close', () => this.failAll(new Error('Marionette 연결이 닫혔습니다')));
             resolve();
           });
         });
         await this.hello; return;
-      } catch (error) { last = error; await new Promise(r => setTimeout(r, 300)); }
+      } catch (error) {
+        if (error?.fatal) throw error;
+        last = error;
+        await new Promise(r => setTimeout(r, 300));
+      }
     }
     throw new Error(`Marionette ${this.port} 에 연결하지 못했습니다: ${last?.message || '응답 없음'}`);
   }
   onData(chunk) {
+    if (this.buffer.length + chunk.length > MAX_MARIONETTE_FRAME_BYTES) {
+      this.failAll(new Error('Marionette 프레임 크기가 제한을 초과했습니다'), true);
+      return;
+    }
     this.buffer = Buffer.concat([this.buffer, chunk]);
     for (;;) {
-      const colon = this.buffer.indexOf(0x3a); if (colon === -1) return;
-      const length = Number(this.buffer.subarray(0, colon).toString('utf8'));
-      if (!Number.isFinite(length) || this.buffer.length < colon + 1 + length) return;
-      const message = JSON.parse(this.buffer.subarray(colon + 1, colon + 1 + length).toString('utf8'));
+      const colon = this.buffer.indexOf(0x3a);
+      if (colon === -1) {
+        if (this.buffer.length > 16) this.failAll(new Error('Marionette 프레임 길이가 올바르지 않습니다'), true);
+        return;
+      }
+      const lenStr = this.buffer.subarray(0, colon).toString('utf8');
+      if (!/^\d{1,9}$/.test(lenStr)) {
+        this.failAll(new Error('Marionette 프레임 길이가 올바르지 않습니다'), true);
+        return;
+      }
+      const length = Number(lenStr);
+      if (!Number.isSafeInteger(length) || length < 0 || length > MAX_MARIONETTE_FRAME_BYTES) {
+        this.failAll(new Error('Marionette 프레임 크기가 제한을 초과했습니다'), true);
+        return;
+      }
+      if (this.buffer.length < colon + 1 + length) return;
+      let message;
+      try {
+        message = JSON.parse(this.buffer.subarray(colon + 1, colon + 1 + length).toString('utf8'));
+      } catch {
+        this.failAll(new Error('Marionette JSON 프레임 파싱 실패'), true);
+        return;
+      }
       this.buffer = this.buffer.subarray(colon + 1 + length);
-      if (!Array.isArray(message)) { this.resolveHello?.(message); continue; }
+      if (!Array.isArray(message)) {
+        const resolve = this.resolveHello;
+        this.resolveHello = null;
+        this.rejectHello = null;
+        resolve?.(message);
+        continue;
+      }
       const [, id, error, result] = message; const entry = this.pending.get(id);
       if (entry) { this.pending.delete(id); error ? entry.reject(new Error(JSON.stringify(error))) : entry.resolve(result); }
     }
   }
   send(name, params = {}) {
     const id = this.nextId++; const body = JSON.stringify([0, id, name, params]);
-    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.socket.write(`${Buffer.byteLength(body)}:${body}`); });
+    return new Promise((resolve, reject) => {
+      if (!this.socket || this.socket.destroyed) { reject(new Error('Marionette 연결이 닫혔습니다')); return; }
+      this.pending.set(id, { resolve, reject });
+      this.socket.write(`${Buffer.byteLength(body)}:${body}`);
+    });
   }
   close() { try { this.socket?.end(); } catch { /* closed */ } }
 }
 
 /** Runs `(fn)(params)` inside the window of a Marionette-enabled Firefox (chrome context) and returns its JSON result. */
 export async function marionetteCall(port, fn, params) {
+  if (!validPort(port)) throw new Error(`허용되지 않는 Marionette 포트: ${port}`);
   const client = new Marionette(port);
   await client.connect();
   try {
@@ -442,14 +556,21 @@ export async function marionetteCall(port, fn, params) {
 
 // ───────────────────────── project folder (bridge) ─────────────────────────
 export async function attachProjectFolder(port, { boardId, absolutePath, title }) {
+  if (!validPort(port)) throw new Error(`허용되지 않는 브리지 포트: ${port}`);
+  if (typeof boardId !== 'string' || !BOARD_ID.test(boardId)) throw new Error(`허용되지 않는 boardId: ${boardId}`);
+  if (hasUnsafePathChars(absolutePath) || !path.isAbsolute(absolutePath)) throw new Error('absolutePath 는 제어 문자 없는 절대 경로여야 합니다');
   // The native folder dialog hands the bridge a privileged selection; this CLI stands in for the dialog with the path the operator names.
   const channel = await request(port, 'POST', '/v1/files/picker/channel', {});
   const token = channel.body?.result?.token;
-  if (!token) throw new Error(`picker channel 실패: ${JSON.stringify(channel.body)}`);
+  if (!token) throw new Error(`picker channel 실패 (${channel.status})`);
   const headers = { 'X-EGDesk-Picker-Channel': token };
   const begin = await request(port, 'POST', '/v1/files/picker/begin', { purpose: 'folder' }, headers);
-  const complete = await request(port, 'POST', '/v1/files/picker/complete', { requestId: begin.body?.result?.requestId, absolutePath }, headers);
-  const attached = await request(port, 'POST', '/v1/files/projects/attach', { boardId, selectionId: complete.body?.result?.selectionId, ...(title ? { title } : {}) }, headers);
+  const requestId = begin.body?.result?.requestId;
+  if (!requestId) throw new Error(`picker begin 실패 (${begin.status})`);
+  const complete = await request(port, 'POST', '/v1/files/picker/complete', { requestId, absolutePath }, headers);
+  const selectionId = complete.body?.result?.selectionId;
+  if (!selectionId) throw new Error(`picker complete 실패 (${complete.status})`);
+  const attached = await request(port, 'POST', '/v1/files/projects/attach', { boardId, selectionId, ...(title ? { title } : {}) }, headers);
   if (!attached.body?.ok) throw new Error(`projects/attach 실패 (${attached.status}): ${attached.body?.code || ''} ${attached.body?.error || ''}`);
   return attached.body.result;
 }
@@ -457,7 +578,11 @@ export const openProject = (port, boardId) => request(port, 'POST', '/v1/files/p
 export const detachProject = (port, boardId) => request(port, 'POST', '/v1/files/projects/detach', { boardId }).then(res => res.body);
 
 // ───────────────────────── verification (reads) ─────────────────────────
-const sameSet = (a, b) => a.length === b.length && a.every(item => b.includes(item));
+const sameSet = (a, b) => {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const sa = new Set(a), sb = new Set(b);
+  return sa.size === sb.size && [...sa].every(item => sb.has(item));
+};
 export function checkApplied({ facts, options, projectId = null, expectScripts = null, openedProject = null, sourceOpened = null }) {
   const memberIds = options.memberIds || DEV_CARD_IDS;
   const checks = [];
@@ -510,9 +635,46 @@ export const formatChecks = checks => checks.map(check => `  ${check.ok ? 'PASS'
 
 // ───────────────────────── state file ─────────────────────────
 // The record of what was there before --apply sits next to this script (state/), so the revert run finds it whatever TMPDIR is.
-export function defaultStateFile(options) { return options.stateFile || path.join(path.dirname(fileURLToPath(import.meta.url)), 'state', `${options.port}-${options.boardId}.json`); }
-function writeState(file, state) { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, JSON.stringify(state, null, 2), { mode: 0o600 }); }
-function readState(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
+export function defaultStateFile(options) {
+  if (options?.stateFile) {
+    if (hasUnsafePathChars(options.stateFile)) throw new Error('허용되지 않는 state 파일 경로');
+    return options.stateFile;
+  }
+  if (!validPort(options?.port) || typeof options?.boardId !== 'string' || !BOARD_ID.test(options.boardId)) {
+    throw new Error('올바른 포트와 boardId 가 필요합니다');
+  }
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), 'state', `${options.port}-${options.boardId}.json`);
+}
+function assertSafeRegularOutput(file) {
+  if (hasUnsafePathChars(file)) throw new Error('허용되지 않는 출력 파일 경로');
+  let stat = null;
+  try { stat = fs.lstatSync(file); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  if (stat && (stat.isSymbolicLink() || !stat.isFile())) throw new Error(`심볼릭 링크 또는 비일반 파일에는 쓸 수 없습니다: ${file}`);
+}
+function writeFileSafely(file, content) {
+  assertSafeRegularOutput(file);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.egdesk-${process.pid}-${crypto.randomBytes(8).toString('hex')}.tmp`;
+  let created = false;
+  try {
+    fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 });
+    created = true;
+    assertSafeRegularOutput(file);
+    fs.renameSync(tmp, file);
+    created = false;
+  } finally {
+    if (created) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+  }
+}
+function writeState(file, state) { writeFileSafely(file, JSON.stringify(state, null, 2)); }
+function readState(file) {
+  try {
+    if (hasUnsafePathChars(file)) return null;
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_STATE_BYTES) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { return null; }
+}
 
 // ───────────────────────── runners ─────────────────────────
 async function pollFor(predicate, seconds, intervalMs = 2000) {
@@ -528,8 +690,7 @@ async function pollFor(predicate, seconds, intervalMs = 2000) {
 async function runWindow(options, fn, params, label) {
   if (options.marionettePort) return marionetteCall(options.marionettePort, fn, params);
   const file = path.join(path.dirname(defaultStateFile(options)), `${label}-snippet.js`);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, `${consoleSnippet(fn, params)}\n`, { mode: 0o600 });
+  writeFileSafely(file, `${consoleSnippet(fn, params)}\n`);
   console.log(`\n[dev-board] 창 단계: Browser Console(Ctrl+Shift+J)에 아래 한 줄을 붙여 넣고 Enter. 같은 내용이 ${file} 에도 있습니다.\n`);
   console.log(consoleSnippet(fn, params));
   console.log('\n[dev-board] 붙여 넣은 뒤 브리지에 결과가 나타날 때까지 기다립니다 (최대 %d초).', options.waitSeconds);
@@ -537,8 +698,8 @@ async function runWindow(options, fn, params, label) {
 }
 
 export async function runApply(options, out = console.log) {
-  const marionetteErrors = marionetteGuardErrors(options);
-  if (marionetteErrors.length) { out(`[dev-board] 막힘: ${marionetteErrors.join('; ')}`); return { exitCode: 1 }; }
+  const guardErrors = runtimeGuardErrors(options);
+  if (guardErrors.length) { out(`[dev-board] 막힘: ${guardErrors.join('; ')}`); return { exitCode: 1 }; }
   const memberIds = [...DEV_CARD_IDS];
   const opts = { ...options, memberIds };
   const mode = options.apply ? 'apply' : 'dry-run';
@@ -606,8 +767,8 @@ export async function runApply(options, out = console.log) {
 }
 
 export async function runRevert(options, out = console.log) {
-  const marionetteErrors = marionetteGuardErrors(options);
-  if (marionetteErrors.length) { out(`[dev-board] 막힘: ${marionetteErrors.join('; ')}`); return { exitCode: 1 }; }
+  const guardErrors = runtimeGuardErrors(options);
+  if (guardErrors.length) { out(`[dev-board] 막힘: ${guardErrors.join('; ')}`); return { exitCode: 1 }; }
   const memberIds = [...DEV_CARD_IDS];
   const opts = { ...options, memberIds };
   const stateFile = defaultStateFile(options);
