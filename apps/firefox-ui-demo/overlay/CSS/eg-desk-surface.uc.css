@@ -35379,6 +35379,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     left: max(112px, calc((100vw - min(100vw - 176px, 1100px)) / 2));
   }
 }
+/* Narrow viewports (<= 1080px): keep Board Switcher cleanly clear of open right Contextual HUD (#egd-hud width 356px + right 10px + 12px gutter) without clipping left rail or shrinking width when HUD is closed. */
+@media (max-width: 1080px) {
+  :root.egd-design-virtual:has(#egd-hud:not(.egd-hud-hidden, [hidden])) #egd-agenda-switcher {
+    box-sizing: border-box;
+    max-width: max(240px, calc(100vw - 112px - 366px - 12px));
+  }
+}
 :root.egd-design-virtual:has(#egd-rail-search-results, #egd-agenda-switcher) #egd-desk-minimap {
   display: none;
 }
@@ -37704,11 +37711,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 16px;
   font-weight: 660;
 }
-/* Yield floating canvas design bar whenever Cmd+K search popover, Topbar Resource detail popover, Unified Debug Drawer, or Codex Activity Panel is open (prevents right-edge chrome collision). */
+/* Yield floating canvas design bar whenever Cmd+K search popover, Topbar Resource detail popover, Unified Debug Drawer, Codex Activity Panel, or Right Contextual HUD is open (prevents right-edge chrome collision). */
 :root.egd-design-virtual[data-egd-rail-search-open="true"] #egd-canvas-design-bar,
 :root.egd-design-virtual:has(#egd-resource-detail:not([hidden])) #egd-canvas-design-bar,
 :root.egd-design-virtual:has(#egd-unified-debug-drawer:not([hidden])) #egd-canvas-design-bar,
-:root.egd-design-virtual:has(#egd-codex-activity-panel:not([hidden])) #egd-canvas-design-bar {
+:root.egd-design-virtual:has(#egd-codex-activity-panel:not([hidden])) #egd-canvas-design-bar,
+:root.egd-design-virtual:has(#egd-hud:not(.egd-hud-hidden, [hidden])) #egd-canvas-design-bar {
   display: none;
 }
 /* Ensure modal store checkboxes (e.g. Dark Portable Export) maintain crisp >= 4:1 UI component contrast without touching focus outline tokens. */
@@ -38215,8 +38223,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
-  max-height: 18rem;
-  overflow: auto;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: visible;
   padding-bottom: 10px;
   border: 1px solid color-mix(in srgb, var(--egd-on-surface-variant) 84%, var(--egd-surface-elevated));
   background: var(--egd-window-alt);
@@ -38279,6 +38288,66 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: grid;
   grid-template-columns: 4ch minmax(0, 1fr) 4ch minmax(0, 1fr);
   padding-inline: 4px 8px;
+}
+/* Prevent nested vertical scrollbars inside File Card workspace when diff review or check results sit alongside CodeMirror, and stack narrow File Cards (<= 520px) into a single column so diff/editor panes stay legible. */
+:root.egd-design-virtual .egd-file-card .egdesk-file-workspace:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden])) :is(.egdesk-file-editor-label, .egdesk-file-code-editor) {
+  flex: 0 0 auto;
+  min-height: 0;
+  overflow: visible;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-workspace:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden])) .egdesk-file-code-editor .cm-editor {
+  height: auto;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-workspace:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden])) .egdesk-file-code-editor .cm-scroller {
+  overflow-x: auto;
+  overflow-y: visible;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto clamp(38px, 19%, 112px) auto minmax(0, 1fr) auto auto;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-toolbar {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-tree-panel {
+  grid-column: 1;
+  grid-row: 2;
+  border-right: 0;
+  border-bottom: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-search-results:not(:empty) {
+  grid-column: 1;
+  grid-row: 3;
+  align-self: stretch;
+  max-height: 48px;
+  padding: 3px 8px;
+  border-top: 0;
+  border-bottom: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-search-results:not(:empty) .egdesk-file-search-heading {
+  margin: 0 0 3px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-search-results:not(:empty) .egdesk-file-search-result {
+  min-height: 24px;
+  margin-bottom: 2px;
+  padding: 2px 8px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace {
+  grid-column: 1;
+  grid-row: 4;
+  min-width: 0;
+  padding: 8px 10px;
+  overscroll-behavior: contain;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-status {
+  grid-column: 1;
+  grid-row: 5;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-error {
+  grid-column: 1;
+  grid-row: 6;
 }
 /* Ensure disabled Settings controls (e.g. file-backed '키 변경'), Settings bottom scroll clearance, Agent Peek action chips, and Entity Frame header buttons ('기억'/'접기') maintain crisp >= 3:1 WCAG 1.4.11 boundaries. */
 :root.egd-design-virtual .egd-settings-card .egd-settings-btn:disabled:not(:focus-visible),

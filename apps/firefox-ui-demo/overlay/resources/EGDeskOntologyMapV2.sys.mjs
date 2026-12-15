@@ -7304,7 +7304,15 @@ export function buildOntologyVisualGraphModel(graph, {
     const s = str(text);
     let total = 0;
     for (let i = 0; i < s.length; i += 1) {
-      total += s.charCodeAt(i) >= 0x1100 ? fontSize * 0.92 : fontSize * 0.58;
+      const ch = s[i];
+      const code = s.charCodeAt(i);
+      if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF)) {
+        total += fontSize * 1.02;
+      } else if (/[A-Z0-9%]/.test(ch)) {
+        total += fontSize * 0.78;
+      } else {
+        total += fontSize * 0.62;
+      }
     }
     return total;
   };
@@ -7699,11 +7707,72 @@ export function buildOntologyVisualGraphModel(graph, {
     }
   }
 
-  // Deterministic post-layout circle-repulsion pass across ALL nodes (subject, satellite, resource-machine, resource-quota)
-  // Enforces dist >= rA + rB + 26 (strictly >= rA + rB + 22) and generous vertical sublabel clearance below live resources
+  const M = ONTOLOGY_GRAPH_LAYOUT_METRICS;
+
+  // Matches rendered SVG label background rect geometry in EGDeskSurfaceOntology.mjs
+  // (primary + optional sublabel width + 18px pill padding, exact anchor offsets and vertical bounds).
+  const computeNodeLabelBox = (n) => {
+    const fontSize = n.kind === 'subject'
+      ? M.subjectFontSize
+      : (n.isLiveResource ? M.liveResourceFontSize : M.defaultFontSize);
+    const hasSub = Boolean(n.isLiveResource && n.subLabel);
+    const primaryW = estimateLabelPx(n.shortLabel, fontSize);
+    const subW = hasSub ? estimateLabelPx(n.subLabel, M.subLabelFontSize) : 0;
+    const bgW = Math.ceil(Math.max(primaryW, subW) + 18);
+    const lx = Number.isFinite(n.labelDx) ? n.labelDx : 0;
+    const ly = resolveOntologyGraphLabelY(n);
+    const anchor = n.labelAnchor || 'middle';
+    const bgX = anchor === 'start'
+      ? Math.round(lx - 7)
+      : (anchor === 'end' ? Math.round(lx - bgW + 7) : Math.round(lx - bgW / 2));
+    const bgTop = Math.round(ly - fontSize - 2);
+    const bgBottom = hasSub ? Math.ceil(ly + M.subLabelLineGap + 7) : Math.ceil(ly + 5);
+    const bgH = Math.max(16, bgBottom - bgTop);
+    return {
+      minX: n.x + bgX,
+      maxX: n.x + bgX + bgW,
+      minY: n.y + bgTop,
+      maxY: n.y + bgTop + bgH,
+    };
+  };
+
+  const refreshSatelliteLabels = () => {
+    if (!focusedHub) return;
+    for (const n of nodes) {
+      if (n.kind !== 'fact' && n.kind !== 'part') continue;
+      const vx = n.x - focusedHub.x;
+      const vy = n.y - focusedHub.y;
+      const len = Math.hypot(vx, vy) || 1;
+      const { labelAnchor, labelDx, labelDy } = computeRadialSatLabel(vx / len, vy / len, n.radius);
+      n.labelAnchor = labelAnchor;
+      n.labelDx = labelDx;
+      n.labelDy = labelDy;
+    }
+  };
+
+  // Deterministic post-layout circle + label-AABB + label-dot repulsion pass across ALL nodes
+  // (subject, satellite, resource-machine, resource-quota).
+  // Enforces dist >= rA + rB + 26 (strictly >= rA + rB + 22), vertical sublabel clearance below
+  // live resources, zero label-label AABB overlap (with CJK-accurate width + margin), and zero
+  // label-vs-other-node-dot overlap while staying compact, deterministic, and bounded.
   if (nodes.length > 1) {
     const isSatNode = (n) => n.kind === 'fact' || n.kind === 'part';
-    for (let iter = 0; iter < 48; iter += 1) {
+    const LABEL_GAP_X = 12;
+    const LABEL_GAP_Y = 8;
+    const DOT_LABEL_PAD = 10;
+    const MAX_LABEL_STEP = 26;
+
+    const pairWeights = (a, b) => {
+      if (a.isFocused) return [0, 1];
+      if (b.isFocused) return [1, 0];
+      if (isSatNode(a) && b.kind === 'subject') return [0.25, 0.75];
+      if (isSatNode(b) && a.kind === 'subject') return [0.75, 0.25];
+      if (isSatNode(a) && b.isLiveResource) return [0.2, 0.8];
+      if (isSatNode(b) && a.isLiveResource) return [0.8, 0.2];
+      return [0.5, 0.5];
+    };
+
+    for (let iter = 0; iter < 64; iter += 1) {
       let maxPush = 0;
       for (let i = 0; i < nodes.length; i += 1) {
         const a = nodes[i];
@@ -7716,14 +7785,7 @@ export function buildOntologyVisualGraphModel(graph, {
             ? 36
             : ((a.isLiveResource || b.isLiveResource) ? 34 : 26);
           const minDist = a.radius + b.radius + baseGap;
-          let wa = 0.5;
-          let wb = 0.5;
-          if (a.isFocused) { wa = 0; wb = 1; }
-          else if (b.isFocused) { wa = 1; wb = 0; }
-          else if (isSatNode(a) && b.kind === 'subject') { wa = 0.25; wb = 0.75; }
-          else if (isSatNode(b) && a.kind === 'subject') { wa = 0.75; wb = 0.25; }
-          else if (isSatNode(a) && b.isLiveResource) { wa = 0.2; wb = 0.8; }
-          else if (isSatNode(b) && a.isLiveResource) { wa = 0.8; wb = 0.2; }
+          const [wa, wb] = pairWeights(a, b);
 
           if (dist < minDist) {
             let ux = 0;
@@ -7766,52 +7828,141 @@ export function buildOntologyVisualGraphModel(graph, {
           }
         }
       }
+
+      // Sync outward radial satellite labels before checking label AABB & label-dot collisions
+      refreshSatelliteLabels();
+
+      const labelBoxes = nodes.map(computeNodeLabelBox);
+      for (let i = 0; i < nodes.length; i += 1) {
+        const a = nodes[i];
+        const la = labelBoxes[i];
+        const laMidX = (la.minX + la.maxX) * 0.5;
+        const laMidY = (la.minY + la.maxY) * 0.5;
+        for (let j = i + 1; j < nodes.length; j += 1) {
+          const b = nodes[j];
+          const lb = labelBoxes[j];
+          const lbMidX = (lb.minX + lb.maxX) * 0.5;
+          const lbMidY = (lb.minY + lb.maxY) * 0.5;
+          const [wa, wb] = pairWeights(a, b);
+
+          // 1) Label AABB vs Label AABB separation
+          const lOx = Math.min(la.maxX, lb.maxX) - Math.max(la.minX, lb.minX) + LABEL_GAP_X;
+          const lOy = Math.min(la.maxY, lb.maxY) - Math.max(la.minY, lb.minY) + LABEL_GAP_Y;
+          if (lOx > 0 && lOy > 0) {
+            if (lOy * 1.55 <= lOx) {
+              const step = Math.min(MAX_LABEL_STEP, lOy * 0.65 + 0.5);
+              const dir = Math.abs(lbMidY - laMidY) > 0.5
+                ? (lbMidY >= laMidY ? 1 : -1)
+                : (b.y !== a.y ? (b.y > a.y ? 1 : -1) : ((i + j) % 2 === 0 ? 1 : -1));
+              a.y -= dir * step * wa;
+              b.y += dir * step * wb;
+              la.minY -= dir * step * wa;
+              la.maxY -= dir * step * wa;
+              lb.minY += dir * step * wb;
+              lb.maxY += dir * step * wb;
+              if (step > maxPush) maxPush = step;
+            } else {
+              const step = Math.min(MAX_LABEL_STEP, lOx * 0.65 + 0.5);
+              const dir = Math.abs(lbMidX - laMidX) > 0.5
+                ? (lbMidX >= laMidX ? 1 : -1)
+                : (b.x !== a.x ? (b.x > a.x ? 1 : -1) : ((i + j) % 2 === 0 ? 1 : -1));
+              a.x -= dir * step * wa;
+              b.x += dir * step * wb;
+              la.minX -= dir * step * wa;
+              la.maxX -= dir * step * wa;
+              lb.minX += dir * step * wb;
+              lb.maxX += dir * step * wb;
+              if (step > maxPush) maxPush = step;
+            }
+          }
+
+          // 2) Label AABB of A vs Node dot of B
+          const dotBR = b.radius + DOT_LABEL_PAD;
+          const abOx = Math.min(la.maxX, b.x + dotBR) - Math.max(la.minX, b.x - dotBR);
+          const abOy = Math.min(la.maxY, b.y + dotBR) - Math.max(la.minY, b.y - dotBR);
+          if (abOx > 0 && abOy > 0) {
+            const curLaMidX = (la.minX + la.maxX) * 0.5;
+            const curLaMidY = (la.minY + la.maxY) * 0.5;
+            if (abOy * 1.4 <= abOx) {
+              const step = Math.min(MAX_LABEL_STEP, abOy * 0.7 + 0.5);
+              const dir = b.y < curLaMidY ? -1 : 1;
+              a.y -= dir * step * wa;
+              b.y += dir * step * wb;
+              la.minY -= dir * step * wa;
+              la.maxY -= dir * step * wa;
+              lb.minY += dir * step * wb;
+              lb.maxY += dir * step * wb;
+              if (step > maxPush) maxPush = step;
+            } else {
+              const step = Math.min(MAX_LABEL_STEP, abOx * 0.7 + 0.5);
+              const dir = b.x < curLaMidX ? -1 : 1;
+              a.x -= dir * step * wa;
+              b.x += dir * step * wb;
+              la.minX -= dir * step * wa;
+              la.maxX -= dir * step * wa;
+              lb.minX += dir * step * wb;
+              lb.maxX += dir * step * wb;
+              if (step > maxPush) maxPush = step;
+            }
+          }
+
+          // 3) Label AABB of B vs Node dot of A
+          const dotAR = a.radius + DOT_LABEL_PAD;
+          const baOx = Math.min(lb.maxX, a.x + dotAR) - Math.max(lb.minX, a.x - dotAR);
+          const baOy = Math.min(lb.maxY, a.y + dotAR) - Math.max(lb.minY, a.y - dotAR);
+          if (baOx > 0 && baOy > 0) {
+            const curLbMidX = (lb.minX + lb.maxX) * 0.5;
+            const curLbMidY = (lb.minY + lb.maxY) * 0.5;
+            if (baOy * 1.4 <= baOx) {
+              const step = Math.min(MAX_LABEL_STEP, baOy * 0.7 + 0.5);
+              const dir = a.y < curLbMidY ? -1 : 1;
+              b.y -= dir * step * wb;
+              a.y += dir * step * wa;
+              lb.minY -= dir * step * wb;
+              lb.maxY -= dir * step * wb;
+              la.minY += dir * step * wa;
+              la.maxY += dir * step * wa;
+              if (step > maxPush) maxPush = step;
+            } else {
+              const step = Math.min(MAX_LABEL_STEP, baOx * 0.7 + 0.5);
+              const dir = a.x < curLbMidX ? -1 : 1;
+              b.x -= dir * step * wb;
+              a.x += dir * step * wa;
+              lb.minX -= dir * step * wb;
+              lb.maxX -= dir * step * wb;
+              la.minX += dir * step * wa;
+              la.maxX += dir * step * wa;
+              if (step > maxPush) maxPush = step;
+            }
+          }
+        }
+      }
       if (maxPush < 0.05) break;
     }
   }
 
-  // Refresh satellite outward radial label offsets after repulsion so labels stay strictly outside the hub vector
-  if (focusedHub) {
-    for (const n of nodes) {
-      if (n.kind !== 'fact' && n.kind !== 'part') continue;
-      const vx = n.x - focusedHub.x;
-      const vy = n.y - focusedHub.y;
-      const len = Math.hypot(vx, vy) || 1;
-      const { labelAnchor, labelDx, labelDy } = computeRadialSatLabel(vx / len, vy / len, n.radius);
-      n.labelAnchor = labelAnchor;
-      n.labelDx = labelDx;
-      n.labelDy = labelDy;
-    }
-  }
+  // Final refresh of satellite outward radial label offsets so labels stay strictly outside the hub vector
+  refreshSatelliteLabels();
 
   // Auto-compute constellation bounds & viewBox (before user drag offsets) so all nodes + labels fit cleanly
   let rawMinX = Infinity;
   let rawMaxX = -Infinity;
   let rawMinY = Infinity;
   let rawMaxY = -Infinity;
-  const M = ONTOLOGY_GRAPH_LAYOUT_METRICS;
   for (const n of nodes) {
     const hr = n.radius + M.haloMargin;
     const fontSize = n.kind === 'subject'
       ? M.subjectFontSize
       : (n.isLiveResource ? M.liveResourceFontSize : M.defaultFontSize);
-    const labelW = estimateLabelPx(n.shortLabel, fontSize);
-    const subW = (n.isLiveResource && n.subLabel) ? estimateLabelPx(n.subLabel, M.subLabelFontSize) : 0;
-    const textW = Math.max(labelW, subW);
-    const lx = Number.isFinite(n.labelDx) ? n.labelDx : 0;
+    const lb = computeNodeLabelBox(n);
     const ly = resolveOntologyGraphLabelY(n);
-    const anchor = n.labelAnchor || 'middle';
-    const nMinX = anchor === 'start'
-      ? n.x - hr
-      : (anchor === 'end' ? n.x - Math.max(hr, -lx + textW) : n.x - Math.max(hr, textW * 0.5));
-    const nMaxX = anchor === 'start'
-      ? n.x + Math.max(hr, lx + textW)
-      : (anchor === 'end' ? n.x + hr : n.x + Math.max(hr, textW * 0.5));
     const labelBottomPad = (n.isLiveResource && n.subLabel)
       ? M.subLabelBottomPad
       : Math.ceil(fontSize * 0.72);
-    const nMinY = Math.min(n.y - hr, n.y + ly - fontSize);
-    const nMaxY = Math.max(n.y + hr, n.y + ly + labelBottomPad);
+    const nMinX = Math.min(n.x - hr, lb.minX);
+    const nMaxX = Math.max(n.x + hr, lb.maxX);
+    const nMinY = Math.min(n.y - hr, lb.minY, n.y + ly - fontSize);
+    const nMaxY = Math.max(n.y + hr, lb.maxY, n.y + ly + labelBottomPad);
     if (nMinX < rawMinX) rawMinX = nMinX;
     if (nMaxX > rawMaxX) rawMaxX = nMaxX;
     if (nMinY < rawMinY) rawMinY = nMinY;

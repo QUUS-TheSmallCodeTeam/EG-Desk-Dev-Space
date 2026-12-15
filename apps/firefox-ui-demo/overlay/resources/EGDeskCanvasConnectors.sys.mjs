@@ -484,24 +484,11 @@ export function resolveConnectorPillPlacement(geom, rawPillPos, {
   };
 }
 
-// 임시 이름(승인 대기): P1-1 connector pill occlusion helpers — hides background connector pills
-// covered by a strictly higher-z foreground non-minimized card so they neither bleed visually
-// nor steal clicks (while preserving connect-mode, inline-editing, and unoccluded pills).
+// 임시 이름(승인 대기): P1-1 / Wave 2 P1-3 connector pill occlusion helpers — hides connector pills
+// covered by any visible non-endpoint non-minimized card (since connector SVG paths render behind all
+// cards at z-index 4) so pills neither bleed visually onto a 3rd card nor steal clicks, while
+// preserving connect-mode, inline-editing, endpoint exclusions, and unoccluded pills.
 export const CANVAS_CONNECTOR_OCCLUDED_ATTR = 'data-connector-occluded';
-
-function readConnectorTargetZIndex(target) {
-  if (!target || typeof target !== 'object') return null;
-  if (target.fullscreen === true || target.element?.classList?.contains?.('egd-card-fullscreen')) {
-    return Number.MAX_SAFE_INTEGER;
-  }
-  if (typeof target.zIndex === 'number' && Number.isFinite(target.zIndex)) return target.zIndex;
-  const rawInline = target.element?.style?.zIndex;
-  if (rawInline !== undefined && rawInline !== null && rawInline !== '') {
-    const parsed = Number.parseInt(String(rawInline), 10);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
-}
 
 function readRawTargetRect(rect) {
   if (!rect || typeof rect !== 'object') return null;
@@ -571,18 +558,6 @@ export function isConnectorPillOccluded(pillBox, connector, targets = [], {
 
   const fromKey = endpointKey(connector.from);
   const toKey = endpointKey(connector.to);
-  let fromZ = null;
-  let toZ = null;
-  for (let i = 0; i < targets.length; i += 1) {
-    const t = targets[i];
-    if (!t) continue;
-    const tk = endpointKey(t);
-    if (tk === fromKey) fromZ = readConnectorTargetZIndex(t) ?? (t.kind === 'frame' ? 0 : null);
-    else if (tk === toKey) toZ = readConnectorTargetZIndex(t) ?? (t.kind === 'frame' ? 0 : null);
-  }
-  if (fromZ === null && toZ === null) return false;
-  const endpointMaxZ = Math.max(fromZ ?? -Infinity, toZ ?? -Infinity);
-
   const cx = pillBox.x;
   const cy = pillBox.y;
   const hw = Number.isFinite(pillBox.halfWidth) && pillBox.halfWidth > 0 ? pillBox.halfWidth : 0;
@@ -595,8 +570,6 @@ export function isConnectorPillOccluded(pillBox, connector, targets = [], {
     if (isOccluderCardExcluded(t)) continue;
     const tk = endpointKey(t);
     if (tk === fromKey || tk === toKey) continue;
-    const cardZ = readConnectorTargetZIndex(t);
-    if (cardZ === null || !(cardZ > endpointMaxZ)) continue;
     const r = readRawTargetRect(t.rect);
     if (!r) continue;
     if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
