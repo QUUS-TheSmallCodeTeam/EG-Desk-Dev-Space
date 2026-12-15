@@ -42,7 +42,14 @@ test('WIDGETC-1. flag registration: default off, only "on" turns it on; bridge, 
   // child of a widget card head, which only the flag makes happen.
   const blocks = surfaceCss.match(/\/\* EGD-DESIGN-V9-WIDGETC-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-WIDGETC-END \*\//g) || [];
   assert.equal(blocks.length, 1, 'one WIDGETC block');
-  assert.ok(surfaceCss.includes('/* EGD-DESIGN-V9-WIDGETC-END */\n\n/* ==== EGD-DESIGN-VIRTUAL-END ==== */'), 'before the virtual end, with a blank line');
+  // Round rule (Main, same as egdesk-rail-resize test 1): later lanes append their own V9 blocks after this one, so WIDGETC-END is followed
+  // only by other complete V9 blocks and then the virtual end, with a blank line after this block and before the virtual end.
+  const widgetcEndMark = '/* EGD-DESIGN-V9-WIDGETC-END */', virtualEndMark = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
+  const widgetcEndIdx = surfaceCss.indexOf(widgetcEndMark), virtualEndIdx = surfaceCss.indexOf(virtualEndMark);
+  assert.ok(widgetcEndIdx > 0 && virtualEndIdx > widgetcEndIdx, 'before the virtual end');
+  const widgetcTail = surfaceCss.slice(widgetcEndIdx + widgetcEndMark.length, virtualEndIdx);
+  assert.ok(widgetcTail.startsWith('\n\n') && widgetcTail.endsWith('\n\n'), 'a blank line after the WIDGETC block and before the virtual end');
+  assert.equal(widgetcTail.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'only later V9 blocks sit between WIDGETC-END and EGD-DESIGN-VIRTUAL-END');
   const rules = blocks[0].replace(/\/\*[\s\S]*?\*\//g, '');
   const selectors = [...rules.matchAll(/([^{}]+)\{/g)].map(m => m[1].trim());
   assert.ok(selectors.length >= 1);
