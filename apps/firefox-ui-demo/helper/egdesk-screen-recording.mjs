@@ -342,7 +342,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   reportCheck = () => process.env.EGDESK_RECORDING_REPORT_CHECK === 'on' /* 임시 이름 (round 20261215 H0CWIN F3), default off */, identifyReporter = null,
   platform = process.platform /* 임시 이름 (round 20261215 F3WINGUARD) */, toolExists = p => fsSync.existsSync(p) /* 임시 이름 (round 20261215 F3WINGUARD) */, reportCheckLog = line => console.error(line) /* 임시 이름 (round 20261215 F3WINGUARD) */,
   reportRefusalLog = line => console.error(line) /* 임시 이름 (round 20261215 RECREFLOG) */,
-  dirById = () => process.env.EGDESK_RECORDING_DIR_BY_ID === 'on' /* 임시 이름 (round 20261215 RECPATH): flag and option names */ } = {}) {
+  dirById = () => process.env.EGDESK_RECORDING_DIR_BY_ID === 'on' /* 임시 이름 (round 20261215 RECPATH): flag and option names */,
+  refusalReason = () => process.env.EGDESK_RECORDING_REFUSAL_REASON === 'on' /* 임시 이름(승인 대기) (RECHUD (가)): flag and option names, default off */ } = {}) {
   if (typeof broadcast !== 'function' || !dataDir) throw new TypeError('broadcast and dataDir are required')
   const dir = path.join(dataDir, 'recordings')
   let current = null   // { id, label, state, requestedAt, info, waiters, maxTimer }
@@ -355,6 +356,19 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   // start, so one recording never mixes both shapes. Flag off: every broadcast is the same as before, byte for byte.
   const isDirById = () => { try { return dirById() === true } catch { return false } }
   const withoutDir = (rec, payload) => { if (rec?.dirById !== true) return payload; const { dir: _dir, ...rest } = payload; return rest }
+  // 임시 이름(승인 대기) (RECHUD (가): EGDESK_RECORDING_REFUSAL_REASON, refusalReason, rec.refusalReasonOn, rec.reporterRefusal, reporterRefusal,
+  // REPORTER_REFUSAL_TOKENS, noteReporterRefusal; default off): with the report check on, a refused /report that names the starting recording's
+  // id leaves its first reason on that recording, as a fixed allow-list token (anything else is 'reporter-other'; no pid, path or request body).
+  // It does not fail the recording (the start keeps waiting as before) and is shown only when that recording ends as 'no-window-ack': in the
+  // start reply's recording and in GET's last. Not broadcast. Read once per recording at start. Flag off: no field, every reply byte for byte as before.
+  const isRefusalReasonOn = () => { try { return refusalReason() === true } catch { return false } }
+  const REPORTER_REFUSAL_TOKENS = new Set(['reporter-unknown', 'reporter-ambiguous', 'reporter-not-found', 'reporter-check-failed', 'reporter-not-firefox', 'reporter-unverified', 'reporter-pid-mismatch', 'reporter-locked'])
+  const noteReporterRefusal = (body, reason) => {
+    const rec = current
+    if (!rec || rec.refusalReasonOn !== true || rec.state !== 'starting' || rec.reporterRefusal) return
+    if (!body || typeof body !== 'object' || Array.isArray(body) || body.id !== rec.id) return
+    rec.reporterRefusal = REPORTER_REFUSAL_TOKENS.has(String(reason)) ? String(reason) : 'reporter-other'
+  }
   // H0CWIN F4 (임시 이름): leftovers of a killed bridge are closed once, here, before this service records anything (flag off: nothing is read).
   if (isOn()) { try { failLeftoverSidecars({ dir, ownPid: pid, isAlive: pidAlive }) } catch {} }
   // Round 20261215 R9FIX L10 (임시 이름): temp files of a sidecar write the kill cut short go by the same rule, at the same time (flag off: nothing is read).
@@ -404,7 +418,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   })
   const publicOf = rec => rec && ({ id: rec.id, label: rec.label, state: rec.state, requestedAt: rec.requestedAt, ...(Number.isFinite(rec.startedMs) ? { startedAtMs: Math.trunc(rec.startedMs) } : {}), file: path.join(dir, rec.fileName || `${rec.id}.webm`), source: rec.source, sidecar: path.join(dir, `${rec.id}.json`),
     ...(rec.info ? { window: rec.info } : {}), ...(rec.verification ? { verification: rec.verification } : {}), ...(rec.error ? { error: rec.error } : {}),
-    initiator: rec.initiator ?? 'http', userInitiated: rec.userInitiated === true, ...(rec.mic ? { mic: rec.mic } : {}) })
+    initiator: rec.initiator ?? 'http', userInitiated: rec.userInitiated === true, ...(rec.mic ? { mic: rec.mic } : {}),
+    ...(rec.reporterRefusal && rec.error === 'no-window-ack' ? { reporterRefusal: rec.reporterRefusal } : {}) /* 임시 이름(승인 대기) (RECHUD (가)) */ })
   const command = (rec, name, extra = {}) => broadcast({ type: 'recording.command', v: 1, provider: 'codex', command: name, id: rec.id, ts: now(), ...extra })
   // Lane P6a: emit { type:'recording', state:'started'|'stopped', id, startedAtMs, dir } via emitSessionEvent
   // (wired to broadcast in codex-bridge-server.mjs) so existing recording.command unit tests stay untouched.
@@ -439,6 +454,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const rec = { id, label, source, fileName: source === 'window' ? `${id}.webm` : `${id}.mp4`, state: 'starting', requestedAt: new Date(now()).toISOString(), info: null, waiters: {}, verification: null, error: null,
       initiator: body.initiator === 'user' ? 'user' : (body.initiator ?? 'http'), startNonce: body.initiator === 'user' && typeof body.nonce === 'string' ? body.nonce : null, userInitiated: false }
     if (isDirById()) rec.dirById = true // 임시 이름 (RECPATH)
+    if (isRefusalReasonOn()) rec.refusalReasonOn = true // 임시 이름(승인 대기) (RECHUD (가))
     current = rec
     if (source === DEFAULT_SOURCE) return startWindows(rec, body)
     const options = {}
@@ -683,7 +699,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       try { body = await readJsonBody(req, { maxBytes: SCREEN_RECORDING_HTTP.bodyBytes }) } catch { return reply(400, { status: 'invalid' }) }
     }
     if (sub === '/report') {
-      if (checkOn()) { const refused = await checkReport(req, body); if (refused) { logReportRefusal(refused); return reply(403, { status: 'refused', reason: refused }) } }
+      if (checkOn()) { const refused = await checkReport(req, body); if (refused) { logReportRefusal(refused); noteReporterRefusal(body, refused); return reply(403, { status: 'refused', reason: refused }) } }
       return reply(await report(body) ? 200 : 409, { status: 'ok' })
     }
     if (sub === '/stop') { const r = await stop(); return reply(r.code, r.body) }

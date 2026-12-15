@@ -91,6 +91,8 @@ test('RECREFLOG: an accepted sender is not logged; the F3WINGUARD skip (win32, f
 test('RECREFLOG (static): the refusal log is called only in the refused /report branch, inside the check-on condition', () => {
   const src = readFileSync(path.join(HERE, 'egdesk-screen-recording.mjs'), 'utf8')
   assert.equal(src.match(/logReportRefusal\(/g)?.length, 1, 'one call site')
-  assert.match(src, /if \(checkOn\(\)\) \{ const refused = await checkReport\(req, body\); if \(refused\) \{ logReportRefusal\(refused\); return reply\(403, \{ status: 'refused', reason: refused \}\) \} \}/)
+  // RECHUD (가) (임시 이름(승인 대기): noteReporterRefusal): the same refused branch also notes the reason on the starting recording, right after the log call
+  assert.equal(src.match(/noteReporterRefusal\(/g)?.length, 1, 'one note call site')
+  assert.match(src, /if \(checkOn\(\)\) \{ const refused = await checkReport\(req, body\); if \(refused\) \{ logReportRefusal\(refused\); noteReporterRefusal\(body, refused\); return reply\(403, \{ status: 'refused', reason: refused \}\) \} \}/)
   assert.match(src, /reportRefusalLog = line => console\.error\(line\) \/\* 임시 이름 \(round 20261215 RECREFLOG\) \*\//)
 })

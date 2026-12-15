@@ -394,6 +394,54 @@ test('Desk HUD controller: hidden while flag off; starts/stops recording, ticks 
   hud.destroy();
 });
 
+test('RECHUD (가) Desk HUD controller: no-window-ack with or without reporterRefusal keeps existing reasonNoWindow notice byte-for-byte', async () => {
+  const dom = makeFakeDom();
+  const railRight = dom.makeNode('div');
+  const notices = [];
+  let nextStartBody = null;
+  const hud = createRecordingHudController({
+    window: { CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } }, dispatchEvent: () => true },
+    document: dom,
+    now: () => 1_765_730_000_000,
+    setInterval: () => ({ cleared: false }),
+    clearInterval: () => {},
+    requestUrl: sub => `http://127.0.0.1:39461${sub}`,
+    fetch: async url => {
+      if (url.endsWith('/v1/recording')) return { ok: true, status: 200, json: async () => ({ status: 'idle', dir: '/tmp/fake/recordings' }) };
+      if (url.endsWith('/v1/recording/start')) return { ok: false, status: 504, json: async () => nextStartBody };
+      throw new Error(`unexpected url ${url}`);
+    },
+    notify: msg => notices.push(msg),
+  });
+  const btn = hud.mount(railRight);
+  hud.setEnabled(true);
+  await new Promise(r => setTimeout(r, 0));
+
+  const expectedNotice = RECORDING_HUD_COPY.startFailed(RECORDING_HUD_COPY.reasonNoWindow);
+  const baseRec = { id: 'rec-20261215-noack1', state: 'failed', error: 'no-window-ack', initiator: 'user', userInitiated: false };
+
+  // Flag off: no reporterRefusal field
+  nextStartBody = { status: 'no-window-ack', reason: 'no-window-ack', recording: { ...baseRec } };
+  const offRes = await hud.click();
+  assert.deepEqual(offRes, { ok: false, reason: 'no-window-ack' });
+  assert.equal(btn.getAttribute('data-recording'), 'false');
+  assert.equal(btn.getAttribute('data-phase'), 'idle');
+  assert.equal(notices.at(-1), expectedNotice);
+
+  // Flag on (임시 이름(승인 대기): reporterRefusal): all tokens keep existing reasonNoWindow until owner approves new copy
+  for (const token of ['reporter-not-firefox', 'reporter-check-failed', 'reporter-other']) {
+    nextStartBody = { status: 'no-window-ack', reason: 'no-window-ack', recording: { ...baseRec, reporterRefusal: token } };
+    const onRes = await hud.click();
+    assert.deepEqual(onRes, { ok: false, reason: 'no-window-ack' }, token);
+    assert.equal(btn.getAttribute('data-recording'), 'false', token);
+    assert.equal(btn.getAttribute('data-phase'), 'idle', token);
+    assert.equal(notices.at(-1), expectedNotice, `HUD notice byte-identical for ${token}`);
+    assert.equal(notices.at(-1).includes(token), false, `raw token must not leak into UI notice (${token})`);
+  }
+
+  hud.destroy();
+});
+
 test('Lane P6a CSS block EGD-DESIGN-V9-RECBUTTON sits before VIRTUAL-END, scopes all selectors to :root.egd-design-virtual, and uses tokens only', () => {
   const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
   const beginMarker = '/* EGD-DESIGN-V9-RECBUTTON-BEGIN */';
