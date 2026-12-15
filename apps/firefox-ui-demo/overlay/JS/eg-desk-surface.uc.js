@@ -25775,6 +25775,7 @@
   let canvasAnswerBriefingMod = null;
   let canvasAnswerBriefingFlow = null;
   let canvasAnswerBriefingRaf = 0;
+  let canvasAnswerBriefingAskRaf = 0;
   let canvasAnswerBriefingListenersBound = false;
   let canvasAnswerBriefingKeyListenerBound = false;
   let canvasAnswerBriefingEscapeCleanup = null;
@@ -25812,6 +25813,10 @@
     if (canvasAnswerBriefingRaf) {
       try { window.cancelAnimationFrame?.(canvasAnswerBriefingRaf); } catch {}
       canvasAnswerBriefingRaf = 0;
+    }
+    if (canvasAnswerBriefingAskRaf) {
+      try { window.cancelAnimationFrame?.(canvasAnswerBriefingAskRaf); } catch {}
+      canvasAnswerBriefingAskRaf = 0;
     }
   }
 
@@ -25885,13 +25890,15 @@
 
   function canvasAnswerBriefingOnWheel(ev) {
     if (!canvasAnswerBriefingFlow || (canvasAnswerBriefingFlow.status !== 'gliding' && canvasAnswerBriefingFlow.status !== 'active')) return;
-    if (canvasAnswerBriefingIsUiTarget(ev?.target)) return;
+    const uiTarget = ev?.target?.nodeType === 3 ? ev.target.parentElement : ev?.target;
+    if (canvasAnswerBriefingIsUiTarget(uiTarget)) return;
     canvasAnswerBriefingInterrupt('wheel');
   }
 
   function canvasAnswerBriefingOnPointerDown(ev) {
     if (!canvasAnswerBriefingFlow || (canvasAnswerBriefingFlow.status !== 'gliding' && canvasAnswerBriefingFlow.status !== 'active')) return;
-    if (canvasAnswerBriefingIsUiTarget(ev?.target)) return;
+    const uiTarget = ev?.target?.nodeType === 3 ? ev.target.parentElement : ev?.target;
+    if (canvasAnswerBriefingIsUiTarget(uiTarget)) return;
     canvasAnswerBriefingInterrupt('pointer');
   }
 
@@ -25992,7 +25999,7 @@
           id: 'canvas-answer-briefing',
           kind: 'briefing',
           isOpen: () => Boolean(canvasAnswerBriefingFlow && (canvasAnswerBriefingFlow.status === 'gliding' || canvasAnswerBriefingFlow.status === 'active')),
-          contains: target => canvasAnswerBriefingIsUiTarget(target),
+          contains: target => canvasAnswerBriefingIsUiTarget(target?.nodeType === 3 ? target.parentElement : target),
           dismiss: () => {
             const prevFlow = canvasAnswerBriefingFlow;
             const shouldRestore = canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack: false });
@@ -26087,41 +26094,61 @@
       }
       if ((typeof card._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId === 'number'
             && card._xulBrowser.browsingContext.originAttributes.privateBrowsingId > 0)
+          || card._xulBrowser?.browsingContext?.usePrivateBrowsing === true
+          || card._xulBrowser?.loadContext?.usePrivateBrowsing === true
+          || (typeof card._xulBrowser?.contentPrincipal?.originAttributes?.privateBrowsingId === 'number'
+            && card._xulBrowser.contentPrincipal.originAttributes.privateBrowsingId > 0)
+          || (typeof PrivateBrowsingUtils !== 'undefined' && typeof window !== 'undefined' && PrivateBrowsingUtils?.isWindowPrivate?.(window) === true)
           || (typeof card._browserIdentity?.privateBrowsingId === 'number' && card._browserIdentity.privateBrowsingId > 0)
           || (typeof card.privateBrowsingId === 'number' && card.privateBrowsingId > 0)
           || card.privateBrowsing === true) {
         return true;
       }
       if (card.dataset?.codexRole === 'auth'
+          || card.getAttribute?.('data-codex-role') === 'auth'
           || Boolean(card.id && state?.codex?.authCardEntityId && card.id === state.codex.authCardEntityId)
           || card.authRole === true || card.loginOnly === true) {
         return true;
       }
       if (card._contextUserExcluded === true
           || card.dataset?.egdExcluded === 'true'
+          || card.getAttribute?.('data-egd-excluded') === 'true'
           || card.userExcluded === true
           || card.dataset?.egdLandmarkSensitive === 'true'
+          || card.getAttribute?.('data-egd-landmark-sensitive') === 'true'
           || (typeof zoomLandmarksSensitiveUrls !== 'undefined' && Boolean(card.id && zoomLandmarksSensitiveUrls?.has?.(card.id)))) {
         return true;
       }
       const mod = canvasAnswerBriefingModule();
       const flags = ['private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive', 'dataSensitive',
-        'privateBrowsing', 'authRole', 'loginOnly', 'userExcluded'];
-      for (const item of [card, card._sourceRef, card._browserState, extra]) {
+        'privateBrowsing', 'usePrivateBrowsing', 'authRole', 'loginOnly', 'userExcluded'];
+      for (const item of [card, card._sourceRef, card._browserState, card._browserIdentity, extra]) {
         if (!item || typeof item !== 'object') continue;
         if (flags.some(key => item[key] === true)) return true;
         if (typeof item.privateBrowsingId === 'number' && item.privateBrowsingId > 0) return true;
+        if (typeof item.originAttributes?.privateBrowsingId === 'number' && item.originAttributes.privateBrowsingId > 0) return true;
+        if (typeof item.browserIdentity?.privateBrowsingId === 'number' && item.browserIdentity.privateBrowsingId > 0) return true;
         if (mod?.isBriefingCardPrivateOrSensitive?.(item) === true) return true;
       }
       const mask = typeof zoomLandmarksMaskModule === 'function'
         ? zoomLandmarksMaskModule()
         : (typeof ScreenshotMask !== 'undefined' ? ScreenshotMask : null);
       const neverSuggest = state?.contextSuggestSettings?.value?.neverSuggest || [];
+      let cardUrlField = '';
+      try { cardUrlField = card.querySelector?.('.egd-card-url')?.value || ''; } catch {}
       const urls = [
         card._xulBrowser?.currentURI?.spec,
+        card._xulBrowser?.documentURI?.spec,
         card._xulBrowser?.browsingContext?.currentWindowGlobal?.documentURI?.spec,
         card._browserState?.uri,
+        card._browserState?.url,
         card._sourceRef?.uri,
+        card._sourceRef?.url,
+        card.dataset?.url,
+        card.dataset?.uri,
+        card.url,
+        card.uri,
+        cardUrlField,
         extra?.url,
         extra?.uri,
       ].filter(u => typeof u === 'string' && u.trim());
@@ -26145,10 +26172,30 @@
     const out = [];
     for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
       if (!card?.id || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
+      const isPrivate = canvasAnswerBriefingCardPrivateOrSensitive(card);
+      if (isPrivate) {
+        out.push({
+          id: card.id,
+          kind: canvasAnswerBriefingCardKind(card),
+          url: '',
+          profileId: '',
+          accountId: '',
+          fileView: null,
+          cardEpoch: '',
+          matchesEpoch() { return false; },
+          private: true,
+          title: '',
+          sourceId: '',
+          artifactId: '',
+          path: '',
+          geometry: null,
+        });
+        continue;
+      }
       let geometry = null;
       try {
         const g = typeof persistentEntityGeometry === 'function' ? persistentEntityGeometry(card) : null;
-        if (g && Number.isFinite(g.x) && Number.isFinite(g.y) && g.width > 0 && g.height > 0) {
+        if (g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.width) && Number.isFinite(g.height) && g.width > 0 && g.height > 0) {
           geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
         }
       } catch {}
@@ -26181,7 +26228,7 @@
             return epoch === card._browserControls?.toolBinding?.(roomKey)?.cardEpoch;
           } catch { return false; }
         },
-        private: canvasAnswerBriefingCardPrivateOrSensitive(card),
+        private: false,
         title,
         sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || cardEpoch || '',
         artifactId: card.dataset?.artifactId || '',
@@ -26195,13 +26242,18 @@
   function canvasAnswerBriefingGeometryMap(cards) {
     const map = new Map();
     for (const card of cards || []) {
-      if (card?.id && card.geometry) map.set(card.id, { ...card.geometry });
+      const g = card?.geometry;
+      if (card?.id && card.private !== true && g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.width) && Number.isFinite(g.height) && g.width > 0 && g.height > 0) {
+        map.set(card.id, { x: g.x, y: g.y, width: g.width, height: g.height });
+      }
     }
     return map;
   }
 
   function canvasAnswerBriefingAskStep(step, threadId) {
     if (!canvasAnswerBriefingOn() || !step) return null;
+    const targetNode = step.targetCardId ? document?.getElementById?.(step.targetCardId) : null;
+    if (targetNode && canvasAnswerBriefingCardPrivateOrSensitive(targetNode)) return null;
     const mod = canvasAnswerBriefingModule();
     if (!mod) return null;
     const resolvedThreadId = threadId || canvasAnswerBriefingFlow?.threadId || state.codex?.activeThreadId || '';
@@ -26224,9 +26276,11 @@
         bridge.setDraft(draft.mergedDraft, resolvedThreadId || undefined);
       }
       const focusComposer = () => {
+        canvasAnswerBriefingAskRaf = 0;
+        if (!canvasAnswerBriefingOn()) return;
         try {
           const composer = findComposer();
-          if (!composer) return;
+          if (!composer || composer.isConnected === false) return;
           composer.value = draft.mergedDraft;
           try {
             const EvCtor = typeof Event === 'function' ? Event : null;
@@ -26236,7 +26290,11 @@
           composer.setSelectionRange?.(composer.value.length, composer.value.length);
         } catch {}
       };
-      if (typeof window?.requestAnimationFrame === 'function') window.requestAnimationFrame(focusComposer);
+      if (canvasAnswerBriefingAskRaf) {
+        try { window.cancelAnimationFrame?.(canvasAnswerBriefingAskRaf); } catch {}
+        canvasAnswerBriefingAskRaf = 0;
+      }
+      if (typeof window?.requestAnimationFrame === 'function') canvasAnswerBriefingAskRaf = window.requestAnimationFrame(focusComposer);
       else focusComposer();
     } catch {}
     return draft;
@@ -26280,7 +26338,7 @@
     if (host.style) host.style.zIndex = String(Math.min(2147483647, Math.max(2147480100, maxCardZ + 10)));
     const activeStep = flowState.steps?.[flowState.activeIndex] || null;
     for (const ann of flowState.annotations) {
-      if (ann.kind === 'box' && ann.rect) {
+      if (ann.kind === 'box' && ann.rect && Number.isFinite(ann.rect.x) && Number.isFinite(ann.rect.y) && Number.isFinite(ann.rect.width) && Number.isFinite(ann.rect.height) && ann.rect.width > 0 && ann.rect.height > 0) {
         const box = el('div', {
           class: 'egd-briefing-ann-box',
           'aria-hidden': 'true',
@@ -26296,7 +26354,7 @@
         box.style.width = `${Math.round(ann.rect.width)}px`;
         box.style.height = `${Math.round(ann.rect.height)}px`;
         host.appendChild(box);
-      } else if (ann.kind === 'arrow' && ann.from && ann.to) {
+      } else if (ann.kind === 'arrow' && ann.from && ann.to && Number.isFinite(ann.from.x) && Number.isFinite(ann.from.y) && Number.isFinite(ann.to.x) && Number.isFinite(ann.to.y)) {
         const minX = Math.min(ann.from.x, ann.to.x) - 12;
         const minY = Math.min(ann.from.y, ann.to.y) - 12;
         const w = Math.max(24, Math.abs(ann.to.x - ann.from.x) + 24);
@@ -26331,7 +26389,7 @@
         svg.appendChild(makeSvg('line', { x1: String(Math.round(x1)), y1: String(Math.round(y1)), x2: String(Math.round(x2)), y2: String(Math.round(y2)), stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }));
         svg.appendChild(makeSvg('polygon', { points: `${Math.round(x2)},${Math.round(y2)} ${p1x},${p1y} ${p2x},${p2y}`, fill: 'currentColor' }));
         host.appendChild(svg);
-      } else if (ann.kind === 'label' && ann.at) {
+      } else if (ann.kind === 'label' && ann.at && Number.isFinite(ann.at.x) && Number.isFinite(ann.at.y)) {
         const askBtn = el('button', {
           type: 'button',
           class: 'egd-briefing-ann-ask',
@@ -26462,14 +26520,21 @@
     if (!canvasAnswerBriefingOn() || !extracted?.steps?.length) return null;
     const mod = canvasAnswerBriefingModule();
     if (!mod) return null;
+    const clampedIdx = Math.max(0, Math.min(extracted.steps.length - 1, Number.isInteger(stepIndex) ? stepIndex : 0));
+    const targetCardId = extracted.steps[clampedIdx]?.targetCardId;
+    const targetCardNode = targetCardId ? document?.getElementById?.(targetCardId) : null;
+    if (targetCardNode && canvasAnswerBriefingCardPrivateOrSensitive(targetCardNode)) return null;
     canvasAnswerBriefingCancelGlide();
 
-    const cards = canvasAnswerBriefingCollectCards();
+    const cards = canvasAnswerBriefingCollectCards().filter(c => c && c.private !== true);
     const cardGeometries = canvasAnswerBriefingGeometryMap(cards);
-    const currentCamera = {
-      pan: { x: state.panTarget?.x ?? state.pan?.x ?? 0, y: state.panTarget?.y ?? state.pan?.y ?? 0 },
-      zoom: Number.isFinite(state.zoomTarget) ? state.zoomTarget : (Number.isFinite(state.zoom) ? state.zoom : 1),
-    };
+    const finiteCam = cam => Boolean(cam && Number.isFinite(cam.pan?.x) && Number.isFinite(cam.pan?.y) && Number.isFinite(cam.zoom) && cam.zoom > 0);
+    const panX = Number.isFinite(state.panTarget?.x) ? state.panTarget.x : (Number.isFinite(state.pan?.x) ? state.pan.x : 0);
+    const panY = Number.isFinite(state.panTarget?.y) ? state.panTarget.y : (Number.isFinite(state.pan?.y) ? state.pan.y : 0);
+    const curZoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0
+      ? state.zoomTarget
+      : (Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1);
+    const currentCamera = { pan: { x: panX, y: panY }, zoom: curZoom };
     const safeRect = typeof safeViewportRect === 'function'
       ? safeViewportRect()
       : { left: 120, top: 64, right: (window?.innerWidth || 1280) - 24, bottom: (window?.innerHeight || 760) - 64, width: (window?.innerWidth || 1280) - 144, height: (window?.innerHeight || 760) - 128 };
@@ -26518,7 +26583,7 @@
       canvasAnswerBriefingAnnounce(mod.CANVAS_ANSWER_BRIEFING_COPY.stepAria(activeStep.stepNumber, canvasAnswerBriefingFlow.steps.length, activeStep.label));
     }
 
-    if (transition.targetCamera) {
+    if (finiteCam(transition.targetCamera)) {
       if (reducedMotion || transition.durationMs <= 0 || typeof window?.requestAnimationFrame !== 'function') {
         state.setCanvasViewportTarget?.(transition.targetCamera, { immediate: true });
         if (canvasAnswerBriefingFlow?.status === 'gliding' && typeof mod.tickBriefingGlide === 'function') {
@@ -26531,14 +26596,18 @@
         const tick = ts => {
           canvasAnswerBriefingRaf = 0;
           if (!canvasAnswerBriefingOn() || canvasAnswerBriefingFlow?.status !== 'gliding') return;
-          const stepFrame = mod.tickBriefingGlide(canvasAnswerBriefingFlow, Number.isFinite(ts) ? ts : Date.now());
-          canvasAnswerBriefingFlow = stepFrame.state;
-          if (stepFrame.camera) state.setCanvasViewportTarget?.(stepFrame.camera, { immediate: true });
-          if (!stepFrame.done) {
-            canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);
-          } else {
-            canvasAnswerBriefingSyncRootFlowAttr();
-            canvasAnswerBriefingSyncChipStates();
+          try {
+            const stepFrame = mod.tickBriefingGlide(canvasAnswerBriefingFlow, Number.isFinite(ts) ? ts : Date.now());
+            canvasAnswerBriefingFlow = stepFrame.state;
+            if (finiteCam(stepFrame.camera)) state.setCanvasViewportTarget?.(stepFrame.camera, { immediate: true });
+            if (!stepFrame.done) {
+              canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);
+            } else {
+              canvasAnswerBriefingSyncRootFlowAttr();
+              canvasAnswerBriefingSyncChipStates();
+            }
+          } catch {
+            canvasAnswerBriefingCancelGlide();
           }
         };
         canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);
@@ -26589,7 +26658,7 @@
     canvasAnswerBriefingSyncListeners(false);
     canvasAnswerBriefingSyncRootFlowAttr();
     canvasAnswerBriefingSyncChipStates();
-    if (res.restoreCamera) {
+    if (res.restoreCamera && Number.isFinite(res.restoreCamera.pan?.x) && Number.isFinite(res.restoreCamera.pan?.y) && Number.isFinite(res.restoreCamera.zoom) && res.restoreCamera.zoom > 0) {
       state.setCanvasViewportTarget?.(res.restoreCamera, { immediate: canvasAnswerBriefingReducedMotion() });
     }
     if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
@@ -26609,7 +26678,7 @@
     canvasAnswerBriefingSyncListeners(false);
     canvasAnswerBriefingSyncRootFlowAttr();
     canvasAnswerBriefingSyncChipStates();
-    if (res.restoreCamera) {
+    if (res.restoreCamera && Number.isFinite(res.restoreCamera.pan?.x) && Number.isFinite(res.restoreCamera.pan?.y) && Number.isFinite(res.restoreCamera.zoom) && res.restoreCamera.zoom > 0) {
       state.setCanvasViewportTarget?.(res.restoreCamera, { immediate: canvasAnswerBriefingReducedMotion() });
     }
     if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
@@ -26791,7 +26860,7 @@
     if (!mod) return null;
     const extract = () => {
       let origins;
-      return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(activeThread?.id),
+      return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(activeThread?.id).filter(c => c && c.private !== true),
         captureOrigin(reference) {
           if (reference?.origin === 'live-read') return null;
           origins ??= briefingInputReferences(activeThread, message);
@@ -26914,6 +26983,10 @@
         canvasAnswerBriefingLookObserver = null;
       }
       canvasAnswerBriefingLastLook = null;
+      if (canvasAnswerBriefingUnloadBound && !canvasAnswerBriefingListenersBound) {
+        try { window?.removeEventListener?.('unload', canvasAnswerBriefingTeardown); } catch {}
+        canvasAnswerBriefingUnloadBound = false;
+      }
       return;
     }
     canvasAnswerBriefingLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
@@ -26929,6 +27002,7 @@
       });
       canvasAnswerBriefingLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     } catch {
+      try { canvasAnswerBriefingLookObserver?.disconnect?.(); } catch {}
       canvasAnswerBriefingLookObserver = null;
     }
   }
@@ -26966,6 +27040,10 @@
 
   function canvasAnswerBriefingTeardown() {
     canvasAnswerBriefingCap = false;
+    canvasAnswerBriefingCancelGlide();
+    canvasAnswerBriefingClearLayer();
+    canvasAnswerBriefingSyncListeners(false);
+    canvasAnswerBriefingUnloadBound = false;
     canvasAnswerBriefingSyncLookObserver(false);
     syncCanvasAnswerBriefingActive();
   }
@@ -32922,7 +33000,7 @@
       paint();
       panel.querySelector('[data-testid="chat-choice-option"]')?.focus();
     });
-    const currentScope = () => binding?.input.isConnected ? binding.readScope() : null;
+    const currentScope = () => (shown() && binding?.input?.isConnected) ? binding.readScope() : null;
     const current = item => {
       const scope = currentScope();
       return !!scope && entry === item && !item.controller.signal.aborted
@@ -32933,10 +33011,10 @@
       // Drop both the editable option nodes and all rendered result text.
       panel.replaceChildren(); panel.hidden = true;
     };
-    const matchesListReturn = scope => listEdits?.returning && listEdits.roomId === binding?.input.dataset?.threadId
+    const matchesListReturn = scope => listEdits?.returning && listEdits.roomId === binding?.input?.dataset?.threadId
       && listEdits.key === scope.key && listEdits.question === scope.question;
     const leaveForList = () => {
-      const item = entry, roomId = binding?.input.dataset?.threadId;
+      const item = entry, roomId = binding?.input?.dataset?.threadId;
       if (!roomId || !item?.scope.key || item.phase !== 'edit' || item.reviewed || !current(item)) return reset();
       // Keep just raw options and their guard; the old editor and review authority are discarded.
       const { key, question } = item.scope;
@@ -32956,7 +33034,9 @@
       ? { key: item.scope.editKey, question: item.scope.question, options: [...item.options] } : null;
     const sync = () => {
       let refocus = false;
-      if (entry && !current(entry)) { refocus = ownsFocus(); const kept = rawEditsOf(entry); reset(); savedEdits = kept; }
+      const enabledNow = shown();
+      if (entry && !current(entry)) { refocus = ownsFocus(); const kept = enabledNow ? rawEditsOf(entry) : null; reset(); savedEdits = kept; }
+      if (!enabledNow) { savedEdits = null; listEdits = null; }
       const scope = currentScope();
       // Native resume can briefly leave the same room without a fresh scope.
       if (listEdits?.returning && scope && !matchesListReturn(scope)) listEdits = null;
@@ -33200,8 +33280,8 @@
     return { get trigger() { return shown() ? trigger : null; }, get panel() { return shown() ? panel : null; },
       get questionHint() { return shown() ? questionHint : null; }, sync, reset, leaveForList, selectListRoom,
       attach: next => {
-        if (listEdits && (!listEdits.returning || listEdits.roomId !== next.input.dataset?.threadId)) listEdits = null;
-        binding = next;
+        if (listEdits && (!listEdits.returning || listEdits.roomId !== next?.input?.dataset?.threadId)) listEdits = null;
+        binding = next || null;
       },
       dispose: listRoomId => {
         const continuation = listEdits && listEdits.roomId === listRoomId && !listEdits.returning ? listEdits : null;
@@ -33217,20 +33297,28 @@
   // Timers exist only between a begin and its end; the end, a closed card and a card taken off the page all clear them.
   let longWaitOn = false;
   const LONG_WAIT_AFTER_MS = 10000;
-  function bridgeLongWaitField(bridgeState) { longWaitOn = bridgeState?.capabilities?.longWaitLine === true; return {}; }
-  function longWaitClock(ms) { const total = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
+  const longWaitActiveEntries = new Set();
+  function longWaitEndAll() {
+    for (const entry of [...longWaitActiveEntries]) {
+      try { entry.endAll?.(); } catch {}
+    }
+    longWaitActiveEntries.clear();
+  }
+  function bridgeLongWaitField(bridgeState) { longWaitOn = bridgeState?.capabilities?.longWaitLine === true; if (!longWaitOn) { longWaitEndAll(); if (typeof browserWaitEndAll === 'function') browserWaitEndAll(); } return {}; }
+  function longWaitClock(ms) { const safeMs = Number.isFinite(ms) ? ms : 0; const total = Math.max(0, Math.floor(safeMs / 1000)); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
   function longWaitBegin(card, what, env = {}) {
     try {
-      if (!longWaitOn || !card?.ownerDocument || designVirtualWatch?.isOn?.() !== true) return null;
-      const now = env.now || (() => Date.now());
-      const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms)), clearT = env.clearTimeout || (id => window.clearTimeout(id));
-      const setI = env.setInterval || ((fn, ms) => window.setInterval(fn, ms)), clearI = env.clearInterval || (id => window.clearInterval(id));
-      const entry = card._egdLongWait || (card._egdLongWait = { waits: new Set(), line: null, interval: 0 });
-      const wait = { start: now(), what: String(what || '').trim().slice(0, 120), shown: false, timer: 0 };
+      if (!longWaitOn || !card?.ownerDocument || card.isConnected === false || designVirtualWatch?.isOn?.() !== true) return null;
+      const opts = env && typeof env === 'object' ? env : {};
+      const now = opts.now || (() => Date.now());
+      const setT = opts.setTimeout || ((fn, ms) => window.setTimeout(fn, ms)), clearT = opts.clearTimeout || (id => window.clearTimeout(id));
+      const setI = opts.setInterval || ((fn, ms) => window.setInterval(fn, ms)), clearI = opts.clearInterval || (id => window.clearInterval(id));
+      const entry = card._egdLongWait || (card._egdLongWait = { waits: new Set(), line: null, interval: 0, clearI, endAll: null });
+      const wait = { start: now(), what: String(what || '').trim().slice(0, 120), shown: false, timer: 0, clearT };
       const paint = () => {
         const shown = [...entry.waits].filter(w => w.shown).sort((a, b) => a.start - b.start);
         if (!shown.length) { clear(); return; }
-        if (!card.isConnected) { endAll(); return; }
+        if (!card.isConnected || !longWaitOn || designVirtualWatch?.isOn?.() !== true) { endAll(); return; }
         if (!entry.line) {
           entry.line = card.ownerDocument.createElement('div');
           entry.line.className = 'egd-longwait-line';
@@ -33239,18 +33327,23 @@
           card.appendChild(entry.line);
         }
         entry.line.textContent = shown[0].what ? `${shown[0].what} \u00b7 ${longWaitClock(now() - shown[0].start)}` : longWaitClock(now() - shown[0].start);
-        if (!entry.interval) entry.interval = setI(paint, 1000);
+        if (!entry.interval) { entry.clearI = clearI; entry.interval = setI(paint, 1000); }
       };
       const clear = () => {
-        if (entry.interval) { clearI(entry.interval); entry.interval = 0; }
+        if (entry.interval) { (entry.clearI || clearI)(entry.interval); entry.interval = 0; }
         if (entry.line) { try { entry.line.remove(); } catch {} entry.line = null; }
       };
-      const endAll = () => { for (const w of entry.waits) if (w.timer) clearT(w.timer); entry.waits.clear(); clear(); delete card._egdLongWait; };
+      const endAll = () => {
+        for (const w of entry.waits) if (w.timer) { (w.clearT || clearT)(w.timer); w.timer = 0; }
+        entry.waits.clear(); clear(); longWaitActiveEntries.delete(entry); delete card._egdLongWait;
+      };
+      entry.endAll = endAll;
+      longWaitActiveEntries.add(entry);
       const end = () => {
         if (!entry.waits.has(wait)) return;
-        if (wait.timer) clearT(wait.timer);
+        if (wait.timer) (wait.clearT || clearT)(wait.timer);
         wait.timer = 0; entry.waits.delete(wait);
-        if (!entry.waits.size) { clear(); delete card._egdLongWait; } else paint();
+        if (!entry.waits.size) { clear(); longWaitActiveEntries.delete(entry); delete card._egdLongWait; } else paint();
       };
       wait.timer = setT(() => { wait.timer = 0; wait.shown = true; paint(); }, LONG_WAIT_AFTER_MS);
       entry.waits.add(wait);
@@ -33273,16 +33366,47 @@
   // helpers of the long wait section; the stop button is the reload button in stop mode and stays visible while loading. Flag off or look off: the hold answers false (the old timer ends loading at 8 seconds) and the sync only reads.
   const BROWSER_WAIT_SAFETY_MS = 120000;
   const BROWSER_WAIT_OLD_TIMER_MS = 8000;
+  const browserWaitActiveCards = new Set();
+  let browserWaitUnloadBound = false;
+  function browserWaitOnUnload() {
+    browserWaitUnloadBound = false;
+    browserWaitEndAll();
+    if (typeof longWaitEndAll === 'function') longWaitEndAll();
+  }
+  function browserWaitSyncUnload(active) {
+    if (typeof window?.addEventListener !== 'function') return;
+    if (active && !browserWaitUnloadBound) {
+      window.addEventListener('unload', browserWaitOnUnload, { once: true });
+      browserWaitUnloadBound = true;
+    } else if (!active && browserWaitUnloadBound) {
+      window.removeEventListener?.('unload', browserWaitOnUnload);
+      browserWaitUnloadBound = false;
+    }
+  }
+  function browserWaitEndAll() {
+    for (const c of [...browserWaitActiveCards]) browserWaitEnd(c);
+    browserWaitActiveCards.clear();
+    browserWaitSyncUnload(false);
+  }
   // Called when the old 8 second timer fires. Flag and look on and a wait is running: loading stays, and ONE safety end is armed for the rest of the bound (once per wait; a load that ends clears it).
   function browserWaitHold(card, browserState, syncState, env = {}) {
     try {
       if (!longWaitOn || designVirtualWatch?.isOn?.() !== true) return false;
+      if (card?.isConnected === false) { browserWaitEnd(card); return false; }
       const entry = card?._egdBrowserWait;
       if (!entry) return false;
       if (!entry.safety) {
-        const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
-        entry.clearT = env.clearTimeout || (id => window.clearTimeout(id));
-        entry.safety = setT(() => { entry.safety = 0; browserState.loading = false; syncState({ markDirtyOnLocationChange: false }); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
+        const opts = env && typeof env === 'object' ? env : {};
+        const setT = opts.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
+        entry.clearT = opts.clearTimeout || (id => window.clearTimeout(id));
+        entry.safety = setT(() => {
+          if (card._egdBrowserWait !== entry) return;
+          entry.safety = 0;
+          if (card.isConnected === false || !longWaitOn || designVirtualWatch?.isOn?.() !== true) { browserWaitEnd(card); return; }
+          if (browserState) browserState.loading = false;
+          syncState?.({ markDirtyOnLocationChange: false });
+          if (card._egdBrowserWait === entry) browserWaitEnd(card);
+        }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
       }
       return true;
     } catch { return false; }
@@ -33290,6 +33414,8 @@
   function browserWaitEnd(card) {
     try {
       const entry = card?._egdBrowserWait;
+      browserWaitActiveCards.delete(card);
+      if (!browserWaitActiveCards.size) browserWaitSyncUnload(false);
       if (!entry) return;
       delete card._egdBrowserWait;
       try { if (entry.safety) entry.clearT?.(entry.safety); } catch {}
@@ -33300,12 +33426,17 @@
   // Called from the card chrome sync (every load start, end and stop passes it): loading begins one wait, not loading ends it.
   function browserWaitSync(card, browserState, env) {
     try {
-      if (!longWaitOn || !card) return;
-      if (!browserState?.loading) { browserWaitEnd(card); return; }
+      if (!card) return;
+      if (!longWaitOn || designVirtualWatch?.isOn?.() !== true || card.isConnected === false || !browserState?.loading) {
+        if (card._egdBrowserWait) browserWaitEnd(card);
+        return;
+      }
       if (card._egdBrowserWait) return;
       const end = longWaitBegin(card, browserDisplayHost(browserState.uri || ''), env);
       if (!end) return;
       card._egdBrowserWait = { end };
+      browserWaitActiveCards.add(card);
+      browserWaitSyncUnload(true);
       try { card.setAttribute?.('data-egd-browserwait', 'loading'); } catch {}
     } catch {}
   }
@@ -33683,11 +33814,12 @@
       composerObserver = null;
       const focusState = chatFocusSnapshot(body, document.activeElement);
       body.textContent = '';
-      const threadsList = Array.isArray(codex.threads) ? codex.threads : [];
+      if (!Array.isArray(codex.threads)) codex.threads = [];
+      const threadsList = codex.threads;
       const explicitActiveThread = codex.activeThreadId
         ? getCodexThreadById(codex, codex.activeThreadId)
         : null;
-      const activeThread = explicitActiveThread || (codex.detachedBoardThread === true ? null : (threadsList[0] || null));
+      const activeThread = explicitActiveThread || (codex.detachedBoardThread === true ? null : (codex.threads[0] || null));
       const activeEngine = ChatState.chatThreadReadiness(activeThread, codex);
       if (activeThread && codex.activeThreadId !== activeThread.id && codex.detachedBoardThread !== true) {
         codex.activeThreadId = activeThread.id;
@@ -61359,41 +61491,89 @@
 
   // Native chooser RESULT boundaries. File validation/read/write stay in the
   // shared adapter; the owning chrome window, not the selected web page, owns UI.
-  async function pickNativeTextOpenFile({ accept, signal }) {
+  async function pickNativeTextOpenFile({ accept, signal } = {}) {
     if (signal?.aborted) return { cancelled: true };
     const ownedWindow = window;
+    if (ownedWindow?.closed === true || !ownedWindow?.browsingContext) throw new Error('File selection unavailable');
+    const safeAccept = typeof accept === 'string' && /^\.[a-z0-9][a-z0-9-]{0,15}$/i.test(accept) ? accept : '.md';
     const picker = Cc['@mozilla.org/filepicker;1'].createInstance(Ci.nsIFilePicker);
     picker.init(ownedWindow.browsingContext, '가져올 Agent Markdown 파일', Ci.nsIFilePicker.modeOpen);
-    picker.appendFilter('Markdown', `*${accept}`);
-    return new Promise((resolve, reject) => picker.open(result => {
-      if (signal?.aborted || result === Ci.nsIFilePicker.returnCancel) { resolve({ cancelled: true }); return; }
+    picker.appendFilter('Markdown', `*${safeAccept}`);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (cb, value) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener?.('abort', onAbort);
+        cb(value);
+      };
+      const onAbort = () => done(resolve, { cancelled: true });
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
       try {
-        const chosen = result === Ci.nsIFilePicker.returnOK ? picker.file : null;
-        if (!chosen) throw new Error('File selection unavailable');
-        resolve({ path: String(chosen.path), filename: String(chosen.leafName) });
-      } catch { reject(new Error('File selection unavailable')); }
-    }));
+        picker.open(result => {
+          if (signal?.aborted || result === Ci.nsIFilePicker.returnCancel) { done(resolve, { cancelled: true }); return; }
+          try {
+            const chosen = result === Ci.nsIFilePicker.returnOK ? picker.file : null;
+            if (!chosen || chosen.isSymlink?.() === true || chosen.isDirectory?.() === true || chosen.isSpecial?.() === true) {
+              throw new Error('File selection unavailable');
+            }
+            const filePath = typeof chosen.path === 'string' ? chosen.path : '';
+            const leafName = typeof chosen.leafName === 'string' ? chosen.leafName : '';
+            if (!filePath || !leafName) throw new Error('File selection unavailable');
+            done(resolve, { path: filePath, filename: leafName });
+          } catch { done(reject, new Error('File selection unavailable')); }
+        });
+      } catch { done(reject, new Error('File selection unavailable')); }
+    });
   }
 
-  async function pickNativeTextSaveFile({ fileName, contentType, signal }) {
+  async function pickNativeTextSaveFile({ fileName, contentType, signal } = {}) {
     if (signal?.aborted) return { cancelled: true };
     const ownedWindow = window;
+    if (ownedWindow?.closed === true || !ownedWindow?.browsingContext) throw new Error('File selection unavailable');
+    const safeName = typeof fileName === 'string' ? fileName : '';
+    if (!safeName) throw new Error('File selection unavailable');
+    const safeType = typeof contentType === 'string' ? contentType : '';
     const picker = Cc['@mozilla.org/filepicker;1'].createInstance(Ci.nsIFilePicker);
     picker.init(ownedWindow.browsingContext, '파일로 내보내기', Ci.nsIFilePicker.modeSave);
-    picker.defaultString = fileName;
-    const extension = fileName.split('.').at(-1);
-    picker.defaultExtension = extension;
-    picker.appendFilter(contentType.startsWith('application/json') ? 'JSON Canvas' : extension === 'toml' ? 'Codex TOML' : 'Markdown', `*.${extension}`);
-    return new Promise((resolve, reject) => picker.open(result => {
-      if (signal?.aborted || result === Ci.nsIFilePicker.returnCancel) { resolve({ cancelled: true }); return; }
-      // The picker can offer replacement; this workflow never grants it.
-      if (result === Ci.nsIFilePicker.returnReplace) { reject(Object.assign(new Error('Choose another file name'), { code: 'EEXIST' })); return; }
+    picker.defaultString = safeName;
+    const dotIdx = safeName.lastIndexOf('.');
+    const rawExt = dotIdx > 0 && dotIdx < safeName.length - 1 ? safeName.slice(dotIdx + 1) : '';
+    const extension = /^[a-z0-9][a-z0-9-]{0,15}$/i.test(rawExt) ? rawExt : '';
+    if (extension) {
+      picker.defaultExtension = extension;
+      picker.appendFilter(safeType.startsWith('application/json') ? 'JSON Canvas' : extension === 'toml' ? 'Codex TOML' : 'Markdown', `*.${extension}`);
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (cb, value) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener?.('abort', onAbort);
+        cb(value);
+      };
+      const onAbort = () => done(resolve, { cancelled: true });
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
       try {
-        const chosen = result === Ci.nsIFilePicker.returnOK ? picker.file : null;
-        if (!chosen) throw new Error('File selection unavailable');
-        resolve({ path: String(chosen.path), filename: String(chosen.leafName) });
-      } catch { reject(new Error('File selection unavailable')); }
-    }));
+        picker.open(result => {
+          if (signal?.aborted || result === Ci.nsIFilePicker.returnCancel) { done(resolve, { cancelled: true }); return; }
+          // The picker can offer replacement; this workflow never grants it.
+          if (result === Ci.nsIFilePicker.returnReplace) { done(reject, Object.assign(new Error('Choose another file name'), { code: 'EEXIST' })); return; }
+          try {
+            const chosen = result === Ci.nsIFilePicker.returnOK ? picker.file : null;
+            if (!chosen || chosen.isSymlink?.() === true || chosen.isDirectory?.() === true || chosen.isSpecial?.() === true) {
+              throw new Error('File selection unavailable');
+            }
+            const filePath = typeof chosen.path === 'string' ? chosen.path : '';
+            const leafName = typeof chosen.leafName === 'string' ? chosen.leafName : '';
+            if (!filePath || !leafName) throw new Error('File selection unavailable');
+            done(resolve, { path: filePath, filename: leafName });
+          } catch { done(reject, new Error('File selection unavailable')); }
+        });
+      } catch { done(reject, new Error('File selection unavailable')); }
+    });
   }
 
   function nativeTextFilePickers() {
@@ -61415,15 +61595,22 @@
 
   function createBoardCanvasExportSession(projection, region) {
     const sync = deskStoreSync(), boardId = projection.boardId;
+    const profileKey = typeof reviewProfilePath === 'function' ? reviewProfilePath() : null;
     const storedKey = () => JSON.stringify([sync.status().ready, sync.knownHead(boardId)]);
     const key = storedKey(), files = nativeTextFilePickers();
     let disposed = false, panel = null, pending = null, fileExists = false, generation = 0;
-    const current = () => !disposed && region.isConnected && state.boards.projections[projection.id] === projection
-      && projection.boardId === boardId && key === storedKey();
+    const current = () => !disposed && region.isConnected
+      && typeof projection?.id === 'string' && projection.id !== ''
+      && Object.hasOwn(state.boards?.projections || {}, projection.id)
+      && state.boards.projections[projection.id] === projection
+      && projection.boardId === boardId
+      && (!region.dataset?.boardId || region.dataset.boardId === boardId)
+      && (typeof reviewProfilePath !== 'function' || reviewProfilePath() === profileKey)
+      && key === storedKey();
     const render = view => {
       if (!current()) return;
       const created = !panel;
-      const focusId = panel?.contains(document.activeElement) ? document.activeElement.dataset?.testid : null;
+      const focusId = document.activeElement && panel?.contains?.(document.activeElement) ? document.activeElement.dataset?.testid : null;
       if (!panel) {
         panel = el('section', { class: 'egd-store-panel egd-board-canvas-export', role: 'dialog',
           'aria-label': '저장된 보드 내보내기', data: { testid: 'board-canvas-export', boardId } });
@@ -61452,7 +61639,7 @@
           if (stopped.status === 'idle') render({ status: 'cancelled', message: '내보내기를 취소했습니다. 파일을 쓰지 않았습니다.', notes: [] });
         } }, '중단 요청') : null].filter(Boolean));
       if (created || focusId) {
-        const controls = [...panel.children].flatMap(node => [node, ...node.children]);
+        const controls = [...panel.children].flatMap(node => [node, ...(node.children || [])]);
         (controls.find(node => node.dataset?.testid === focusId) || controls.find(node => node.dataset?.testid === 'board-canvas-close'))?.focus();
       }
     };
@@ -61486,9 +61673,11 @@
         pending = (async () => {
           let hasStoredBoard = Number.isSafeInteger(sync.knownHead(boardId));
           if (!hasStoredBoard) {
-            const latest = await sync.latestBoard(boardId);
+            let latest = null;
+            try { latest = await sync.latestBoard(boardId); }
+            catch { latest = { error: true }; }
             if (!current() || ticket !== generation) return null;
-            if (latest.error || latest.unavailable) { render({ status: 'failed', message: '저장된 보드를 확인하지 못했습니다. 다시 연결한 뒤 내보내세요.', notes: [] }); return null; }
+            if (!latest || latest.error || latest.unavailable) { render({ status: 'failed', message: '저장된 보드를 확인하지 못했습니다. 다시 연결한 뒤 내보내세요.', notes: [] }); return null; }
             hasStoredBoard = Number.isSafeInteger(latest.headRevision);
           }
           if (!current() || ticket !== generation) return null;
@@ -61496,16 +61685,23 @@
         })().finally(() => { if (ticket === generation) pending = null; });
         return pending;
       },
-      dispose() { if (disposed) return; disposed = true; flow.dispose(); panel?.remove(); panel = null;
+      dispose() { if (disposed) return; disposed = true; generation++; pending = null;
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') window.removeEventListener('unload', onUnload);
+        flow.dispose(); panel?.remove(); panel = null;
         if (region._disposeBoardCanvasExport === session.dispose) delete region._disposeBoardCanvasExport; },
     };
+    const onUnload = () => session.dispose();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('unload', onUnload, { once: true });
+    }
     region._disposeBoardCanvasExport = session.dispose;
     return session;
   }
 
   function openBoardCanvasExport(projectionId) {
     const projection = state.boards.projections[projectionId], region = document.getElementById(projectionId);
-    if (!projection || !region?.isConnected || !boardVersionHistoryReady()) return;
+    if (typeof projectionId !== 'string' || !projectionId || !Object.hasOwn(state.boards?.projections || {}, projectionId)) return;
+    if (!projection || !region?.isConnected || (region.dataset?.boardId && region.dataset.boardId !== projection.boardId) || !boardVersionHistoryReady()) return;
     if (boardCanvasExportRef?.projectionId !== projectionId || !boardCanvasExportRef?.current()) {
       boardCanvasExportRef?.dispose();
       boardCanvasExportRef = createBoardCanvasExportSession(projection, region);
@@ -61520,6 +61716,7 @@
   let reviewSupported = false;
   let reviewContextEpoch = 0;
   let reviewFlowRef = null;
+  let reviewFlowUnloadBound = false;
   let reviewStoreRef = null;
   let reviewOpener = null;
   const blockedReviewBoardIds = new Set();
@@ -61530,8 +61727,14 @@
       read: () => servicesRef().prefs.getStringPref(REVIEW_PREF, ''),
       write: (value) => {
         const prefs = servicesRef().prefs;
+        const prev = prefs.getStringPref(REVIEW_PREF, '');
         prefs.setStringPref(REVIEW_PREF, value);
-        prefs.savePrefFile(null);
+        try {
+          prefs.savePrefFile(null);
+        } catch (error) {
+          try { prefs.setStringPref(REVIEW_PREF, prev); } catch {}
+          throw error;
+        }
         return true;
       },
     });
@@ -61539,7 +61742,18 @@
   }
   function forgetReviewBoards(ids, failureMessage = '이 프로필의 검토 연결을 정리하지 못했습니다. 해당 보드에서 검토 기록을 사용하지 않습니다.') {
     if (!ids.length) return true;
-    try { reviewStore().forgetBoards(ids, key => JSON.parse(key)[0]); return true; }
+    try {
+      reviewStore().forgetBoards(ids, key => {
+        if (typeof key !== 'string' || !key) return null;
+        try {
+          const parsed = JSON.parse(key);
+          return Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0] ? parsed[0] : null;
+        } catch {
+          return null;
+        }
+      });
+      return true;
+    }
     catch {
       for (const id of ids) blockedReviewBoardIds.add(id);
       boardNotice(failureMessage);
@@ -61558,7 +61772,7 @@
   }
   function isReviewContextCurrent(old) {
     const now = reviewContext();
-    return !!now && Object.keys(now).every(key => now[key] === old[key]);
+    return !!now && !!old && typeof old === 'object' && Object.keys(now).every(key => Object.hasOwn(old, key) && now[key] === old[key]);
   }
   function invalidateReviewContext() {
     reviewContextEpoch++;
@@ -61567,27 +61781,39 @@
   }
   function reviewBoard(projection) {
     if (!projection || blockedReviewBoardIds.has(projection.boardId) ||
+        typeof projection.id !== 'string' || !projection.id || typeof projection.boardId !== 'string' || !projection.boardId ||
+        !Object.hasOwn(state.boards?.projections || {}, projection.id) ||
         state.boards.projections[projection.id] !== projection || boardCloseInFlight.has(projection.id)) return null;
+    const profile = reviewProfilePath();
+    if (!profile) return null;
     const region = document.getElementById(projection.id);
     if (!region?.isConnected || region.dataset.boardId !== projection.boardId ||
         !region.closest('#egd-canvas-layer')) return null;
     // The metadata identity is not taken from a portable snapshot. Binding to
     // this projection alone would be too weak across closing/reopening Boards.
-    const meta = coerceAgendaStore().meta[projection.boardId];
+    const metaMap = coerceAgendaStore()?.meta;
+    const meta = metaMap && Object.hasOwn(metaMap, projection.boardId) ? metaMap[projection.boardId] : null;
     if (!Number.isSafeInteger(meta?.createdAt) || BoardLifecycle.isBoardTrashed(meta)) return null;
-    return { id: JSON.stringify([projection.boardId, meta.createdAt]), title: projection.title, projection, region };
+    return { id: JSON.stringify([projection.boardId, meta.createdAt]), profile, title: projection.title, projection, region };
   }
   function findReviewBoard(localId) {
     let id;
-    try { [id] = JSON.parse(localId); } catch { return null; }
+    if (typeof localId !== 'string' || !localId) return null;
+    try {
+      const parsed = JSON.parse(localId);
+      if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== 'string' || !parsed[0] || !Number.isSafeInteger(parsed[1])) return null;
+      id = parsed[0];
+    } catch { return null; }
     const matches = boardProjectionsFor(id);
-    if (matches.length !== 1) return null;
+    if (!Array.isArray(matches) || matches.length !== 1) return null;
     const board = reviewBoard(matches[0]);
     return board?.id === localId ? board : null;
   }
   function isReviewBoardCurrent(board) {
     const checked = findReviewBoard(board.id);
-    return !!checked && checked.projection === board.projection && checked.region === board.region;
+    if (!checked || !board || typeof board !== 'object') return false;
+    if (board.profile && checked.profile && board.profile !== checked.profile) return false;
+    return checked.projection === board.projection && checked.region === board.region;
   }
   function reviewFlow() {
     if (!reviewFlowRef) reviewFlowRef = ReviewHandoff.createReviewFlow({
@@ -61598,6 +61824,10 @@
       store: reviewStore(), onState: renderReviewDialog,
       onRequestExported: review => { void state.requestRequesters?.exported(review); },
     });
+    if (reviewFlowRef && !reviewFlowUnloadBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      reviewFlowUnloadBound = true;
+      window.addEventListener('unload', () => { reviewFlowUnloadBound = false; reviewFlowRef?.close?.(); reviewOpener = null; }, { once: true });
+    }
     return reviewFlowRef;
   }
   function openReviewDialog(mode, anchor, projection) {
@@ -61659,14 +61889,17 @@
   let boardAgentAskOpener = null;
   function askBoard(projection) {
     if (projection?.jointAccess) return null;
-    if (!projection || BoardAgentAsk.boardAskLifecycleBusy(projection.boardId) || !coerceAgendaStore().agendas[projection.boardId]) return null;
+    const agendas = coerceAgendaStore()?.agendas;
+    if (!projection || typeof projection.boardId !== 'string' || !projection.boardId || BoardAgentAsk.boardAskLifecycleBusy(projection.boardId)
+        || !agendas || !Object.hasOwn(agendas, projection.boardId) || !agendas[projection.boardId]) return null;
     const board = reviewBoard(projection);
     return board && isReviewBoardCurrent(board) ? { id: projection.boardId, title: board.title, identity: board } : null;
   }
   function isBoardAgentAskCurrent(binding) {
     const { board, context, review } = binding;
-    return !!(boardAgentAskSupported && !BoardAgentAsk.boardAskLifecycleBusy(board.id) && isReviewContextCurrent(context) && isReviewBoardCurrent(board.identity) &&
-      coerceAgendaStore().agendas[board.id] &&
+    const agendas = coerceAgendaStore()?.agendas;
+    return !!(boardAgentAskSupported && board?.id && board.identity && !BoardAgentAsk.boardAskLifecycleBusy(board.id) && isReviewContextCurrent(context) && isReviewBoardCurrent(board.identity) &&
+      agendas && Object.hasOwn(agendas, board.id) && agendas[board.id] &&
       (!review || (state.boards.activeProjectionId === board.identity.projection.id && reviewFlowRef?.view()?.step === 'request-inspected' &&
         reviewFlowRef.view().review === review)));
   }
@@ -61838,9 +62071,14 @@
     }, ...items);
     if (typeof bindDeskMenuKeydown === 'function') bindDeskMenuKeydown(menu, items);
     const onOutside = (ev) => { if (!menu.contains(ev.target) && !anchor.contains(ev.target)) closeDeskMenu(); };
+    const onUnload = () => closeDeskMenu();
     window.addEventListener('mousedown', onOutside, true);
+    window.addEventListener('unload', onUnload, { once: true });
     menu._anchor = anchor;
-    menu._dispose = () => window.removeEventListener('mousedown', onOutside, true);
+    menu._dispose = () => {
+      window.removeEventListener('mousedown', onOutside, true);
+      window.removeEventListener('unload', onUnload);
+    };
     document.documentElement.appendChild(menu);
     anchor.setAttribute('aria-expanded', 'true');
     deskMenu = menu;
@@ -61899,22 +62137,40 @@
   // '다른 파일 선택…': one .egdesk file, read here and sent to the bridge as base64.
   function readPortableFile({ title = '가져올 EG-Desk 파일', maxBytes = PortableState.PORTABLE_MAX_FILE_BYTES, signal } = {}) {
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (cb, value) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener?.('abort', onAbort);
+        cb(value);
+      };
+      const onAbort = () => done(resolve, null);
       try {
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) { done(reject, new Error('invalid maxBytes')); return; }
+        if (signal?.aborted) { done(resolve, null); return; }
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+        if (signal?.aborted) { onAbort(); return; }
         const picker = Cc['@mozilla.org/filepicker;1'].createInstance(Ci.nsIFilePicker);
-        if (signal?.aborted) { resolve(null); return; }
         picker.init(window.browsingContext, title, Ci.nsIFilePicker.modeOpen);
         picker.appendFilter('EG-Desk 파일', `*${PortableState.PORTABLE_EXTENSION}`);
         picker.appendFilters(Ci.nsIFilePicker.filterAll);
         picker.open(async (result) => {
           try {
-            if (signal?.aborted || result !== Ci.nsIFilePicker.returnOK || !picker.file) { resolve(null); return; }
+            if (signal?.aborted || result !== Ci.nsIFilePicker.returnOK || !picker.file) { done(resolve, null); return; }
             const file = picker.file;
-            if (file.fileSize > maxBytes) throw Object.assign(new Error('too large'), { code: 'PORTABLE_FILE_TOO_LARGE' });
+            if (file.isSymlink?.() === true || file.isDirectory?.() === true || file.isSpecial?.() === true) {
+              throw new Error('File selection unavailable');
+            }
+            if (typeof file.fileSize === 'number' && file.fileSize > maxBytes) throw Object.assign(new Error('too large'), { code: 'PORTABLE_FILE_TOO_LARGE' });
             const bytes = await IOUtils.read(file.path, { maxBytes: maxBytes + 1 });
-            resolve({ fileName: file.leafName, bytes });
-          } catch (error) { reject(error); }
+            if (signal?.aborted) { done(resolve, null); return; }
+            if (!bytes || typeof bytes.byteLength !== 'number' || bytes.byteLength > maxBytes) {
+              throw Object.assign(new Error('too large'), { code: 'PORTABLE_FILE_TOO_LARGE' });
+            }
+            done(resolve, { fileName: file.leafName, bytes });
+          } catch (error) { done(reject, error); }
         });
-      } catch (error) { reject(error); }
+      } catch (error) { done(reject, error); }
     });
   }
 
@@ -61953,9 +62209,10 @@
     if (boards.length) {
       const store = coerceAgendaStore();
       for (const board of boards) {
+        if (typeof board?.boardId !== 'string' || !board.boardId || board.boardId === '__proto__' || board.boardId === 'constructor' || board.boardId === 'prototype') continue;
         const latest = await sync.latestBoard(board.boardId);
         if (latest?.body?.agenda?.id !== board.boardId) continue;
-        const meta = store.meta[board.boardId] || {};
+        const meta = Object.hasOwn(store.meta, board.boardId) ? store.meta[board.boardId] : {};
         const name = latest.title || board.title || latest.body.agenda.title || '보드';
         const snapshot = { ...cloneJson(latest.body), savedAt: Date.now() };
         snapshot.agenda = { ...snapshot.agenda, title: name };
@@ -62019,7 +62276,9 @@
     panel.setAttribute('aria-label', content.label);
     panel.setAttribute('aria-busy', String(view.busy));
     panel.replaceChildren(...content.children.filter(Boolean));
-    const target = (focusKey && panel.querySelector(`[data-focus-key="${focusKey}"]:not([disabled])`))
+    const safeFocusKey = typeof focusKey === 'string' && /^[A-Za-z0-9:_-]+$/.test(focusKey);
+    const target = (focusKey && ([...(panel.querySelectorAll?.('[data-focus-key]:not([disabled])') || [])].find(n => n.dataset?.focusKey === focusKey)
+      || (safeFocusKey ? panel.querySelector?.(`[data-focus-key="${focusKey}"]:not([disabled])`) : null)))
       || panel.querySelector('[data-autofocus]:not([disabled])') || panel.querySelector('button:not([disabled])');
     target?.focus();
   }
@@ -62335,7 +62594,12 @@
       earlierRecords ? el('button', { type: 'button', class: 'egd-store-link', data: { focusKey: 'earlier' },
         onclick: () => { closeDeskHistoryPanel(); renderDeskRecoveryNotice(true); } }, '이전 복구 원본 보기') : null,
     ].filter((node) => node != null));
-    if (focusKey) panel.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
+    if (focusKey) {
+      const safeKey = typeof focusKey === 'string' && /^[A-Za-z0-9:_-]+$/.test(focusKey);
+      const hit = [...(panel.querySelectorAll?.('[data-focus-key]') || [])].find(n => n.dataset?.focusKey === focusKey)
+        || (safeKey ? panel.querySelector?.(`[data-focus-key="${focusKey}"]`) : null);
+      hit?.focus();
+    }
   }
 
   async function selectDeskHistoryRow(generation) {
@@ -64260,11 +64524,19 @@
     if (!preziArcPlayerInstance && PreziTour?.createPreziArcPlayer) {
       preziArcPlayerInstance = PreziTour.createPreziArcPlayer({
         setCamera: (camera) => {
+          if (!camera || !Number.isFinite(camera.pan?.x) || !Number.isFinite(camera.pan?.y) || !Number.isFinite(camera.zoom) || !(camera.zoom > 0)) return;
           state.setCanvasViewportTarget?.(camera, { immediate: true, fromPreziArc: true });
         },
         requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
         cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
       });
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const ownedPlayer = preziArcPlayerInstance;
+        window.addEventListener('unload', () => {
+          try { ownedPlayer?.cancel?.(); } catch {}
+          if (preziArcPlayerInstance === ownedPlayer) preziArcPlayerInstance = null;
+        }, { once: true });
+      }
     }
     return preziArcPlayerInstance;
   }
@@ -64293,21 +64565,29 @@
 
   function glideCameraWithPreziArc(targetRect, options = {}) {
     if (!PreziTour?.computeRectFramingCamera || !PreziTour?.planPreziCameraArc) return null;
+    const opts = options && typeof options === 'object' ? options : {};
+    const rx = Number.isFinite(targetRect?.x) ? targetRect.x : (Number.isFinite(targetRect?.left) ? targetRect.left : NaN);
+    const ry = Number.isFinite(targetRect?.y) ? targetRect.y : (Number.isFinite(targetRect?.top) ? targetRect.top : NaN);
+    if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(targetRect?.width) || !Number.isFinite(targetRect?.height) || !(targetRect.width > 0) || !(targetRect.height > 0)) return null;
     const viewport = safeViewportRect();
-    const fromCamera = { pan: { x: state.pan.x, y: state.pan.y }, zoom: state.zoom || 1 };
-    const toCamera = PreziTour.computeRectFramingCamera(targetRect, viewport, options);
-    if (!toCamera) return null;
-    const reduced = prefersReducedMotion() || options.immediate === true;
+    const fromPanX = Number.isFinite(state.pan?.x) ? state.pan.x : 0;
+    const fromPanY = Number.isFinite(state.pan?.y) ? state.pan.y : 0;
+    const fromZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+    const fromCamera = { pan: { x: fromPanX, y: fromPanY }, zoom: fromZoom };
+    const toCamera = PreziTour.computeRectFramingCamera(targetRect, viewport, opts);
+    if (!toCamera || !Number.isFinite(toCamera.pan?.x) || !Number.isFinite(toCamera.pan?.y) || !Number.isFinite(toCamera.zoom) || !(toCamera.zoom > 0)) return null;
+    const reduced = prefersReducedMotion() || opts.immediate === true;
     const arc = PreziTour.planPreziCameraArc({
       fromCamera,
       toCamera,
       viewport,
       reducedMotion: reduced,
-      durationMs: options.durationMs ?? null,
+      durationMs: opts.durationMs ?? null,
     });
     if (!arc) return null;
     const player = typeof ensurePreziArcPlayer === 'function' ? ensurePreziArcPlayer() : null;
     if (reduced || !player) {
+      try { player?.cancel?.(); } catch {}
       state.setCanvasViewportTarget?.(toCamera, { immediate: reduced });
     } else {
       player.play(arc);
@@ -64317,14 +64597,30 @@
 
   function collectOpenCanvasCardsForOntologyMatch() {
     const layer = document.getElementById('egd-canvas-layer');
-    if (!layer) return [];
+    if (!layer || layer.isConnected === false) return [];
     const nodes = Array.from(layer.querySelectorAll('.egd-canvas-card'));
     const cards = [];
     const seen = new Set();
     for (const card of nodes) {
-      if (!card || !card.id || seen.has(card.id) || card.hidden) continue;
+      if (!card || !card.id || seen.has(card.id) || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
       if (card.classList?.contains?.('egd-ontology-card')) continue;
       if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') continue;
+      if (card.dataset?.codexRole === 'auth' || card.getAttribute?.('data-codex-role') === 'auth'
+          || Boolean(state?.codex?.authCardEntityId && card.id === state.codex.authCardEntityId)
+          || card.authRole === true || card.loginOnly === true
+          || card._contextUserExcluded === true || card.dataset?.egdExcluded === 'true' || card.getAttribute?.('data-egd-excluded') === 'true'
+          || card.userExcluded === true || card.opaque === true || card.private === true || card.isPrivate === true || card.sensitive === true
+          || card.privateBrowsing === true || (typeof card.privateBrowsingId === 'number' && card.privateBrowsingId > 0)
+          || (typeof card._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId === 'number' && card._xulBrowser.browsingContext.originAttributes.privateBrowsingId > 0)
+          || card._xulBrowser?.browsingContext?.usePrivateBrowsing === true
+          || card._xulBrowser?.loadContext?.usePrivateBrowsing === true
+          || (typeof card._browserIdentity?.privateBrowsingId === 'number' && card._browserIdentity.privateBrowsingId > 0)
+          || (card.dataset && Object.hasOwn(card.dataset, 'private') && String(card.dataset.private).toLowerCase() !== 'false')
+          || (card.dataset && Object.hasOwn(card.dataset, 'sensitive') && String(card.dataset.sensitive).toLowerCase() !== 'false')
+          || (card.getAttribute?.('data-private') != null && String(card.getAttribute('data-private')).toLowerCase() !== 'false')
+          || (card.getAttribute?.('data-sensitive') != null && String(card.getAttribute('data-sensitive')).toLowerCase() !== 'false')) {
+        continue;
+      }
       seen.add(card.id);
       const cls = String(card.className || '');
       const isBrowser = card.classList?.contains?.('egd-browser-card') || cls.includes('egd-browser-card');
@@ -64362,8 +64658,10 @@
         || '',
       ).trim();
       const url = String(card._browserState?.uri || urlEl?.value || card._sourceRef?.uri || card.dataset?.url || '').trim();
+      let fileViewPath = '';
+      try { fileViewPath = card._fileView?.snapshot?.()?.path || ''; } catch {}
       const filePath = String(
-        card._fileView?.snapshot?.()?.path
+        fileViewPath
         || card._fileRecord?.path
         || card._sourceRef?.path
         || card.dataset?.filePath
@@ -64402,7 +64700,7 @@
         ? openOntologyCardSnapshot()
         : new Set(document.querySelectorAll('.egd-ontology-card')));
     const card = providedCard || spawnOntologyMapCard({ subjectId, selectedConceptId: subjectId });
-    if (!card) return null;
+    if (!card || card.isConnected === false) return null;
     if (!providedCard && options?.skipReveal !== true) {
       if (sideDockInstance?.isPinned?.(card)) {
         transitionFocusForTargetCard(card);
@@ -64439,14 +64737,16 @@
   function getEntityFrameSafeMinLeft() {
     const railEl = document.getElementById('egd-desk-rail');
     const railRect = railEl?.getBoundingClientRect?.();
-    const safeLeftScreen = Math.max(
-      EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET ?? 112,
-      (railRect && railRect.width > 0 && railRect.width <= 200 && railRect.left <= 32)
-        ? Math.ceil(railRect.right + 16)
-        : 0,
-    );
-    const zoom = Math.max(0.05, Number(state.zoom) || 1);
-    const panX = Number(state.pan?.x) || 0;
+    const baseInset = Number.isFinite(EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET) ? EntityFrames.ENTITY_FRAME_SAFE_LEFT_INSET : 112;
+    const railRight = railRect && Number.isFinite(railRect.width) && railRect.width > 0 && railRect.width <= 200
+      && Number.isFinite(railRect.left) && railRect.left <= 32 && Number.isFinite(railRect.right)
+      ? Math.ceil(railRect.right + 16)
+      : 0;
+    const safeLeftScreen = Math.max(baseInset, railRight);
+    const rawZoom = Number(state.zoom);
+    const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.05, rawZoom) : 1;
+    const rawPanX = Number(state.pan?.x);
+    const panX = Number.isFinite(rawPanX) ? rawPanX : 0;
     return Math.round((safeLeftScreen - panX) / zoom);
   }
 
@@ -64454,47 +64754,57 @@
   // full frame (even if folded), so opening it again won't bury the new header.
   function graphFrameOrigin(origin, minX, frames, subjectId, edges) {
     const { width, height } = EntityFrames.ENTITY_FRAME_DEFAULT_EMPTY_SIZE;
-    const obstacles = frames.map(frame => frame.bounds).filter(Boolean);
+    const validRect = r => Boolean(r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0);
+    const safeMinX = Number.isFinite(minX) ? minX : 0;
+    const safeOrigin = {
+      x: Number.isFinite(origin?.x) ? Math.max(safeMinX, origin.x) : safeMinX,
+      y: Number.isFinite(origin?.y) ? origin.y : 0,
+    };
+    const frameList = Array.isArray(frames) ? frames.filter(Boolean) : [];
+    const edgeList = Array.isArray(edges) ? edges.filter(Boolean) : [];
+    const obstacles = frameList.map(frame => frame.bounds).filter(validRect);
     for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
-      if (card.hidden || card.dataset?.sideDockPinned === 'true' || card.classList?.contains('egd-side-dock-card')) continue;
-      obstacles.push(persistentEntityGeometry(card));
+      if (card.isConnected === false || card.hidden || card.dataset?.closeState || card.dataset?.sideDockPinned === 'true' || card.classList?.contains('egd-side-dock-card')) continue;
+      const g = persistentEntityGeometry(card);
+      if (validRect(g)) obstacles.push(g);
     }
     const gap = 88;
     const clear = ({ x, y }) => obstacles.every(r => x >= r.x + r.width + gap || x + width + gap <= r.x
       || y >= r.y + r.height + gap || y + height + gap <= r.y);
     // The map may be centered again between two jumps. Prefer an adjacent
     // slot on the correct side of an actual peer over crossing the map.
-    const peers = new Map(frames.map(frame => [frame.subjectId, frame.bounds]));
-    for (const edge of edges) {
+    const peers = new Map(frameList.filter(frame => validRect(frame.bounds)).map(frame => [frame.subjectId, frame.bounds]));
+    for (const edge of edgeList) {
       const incoming = edge.target === subjectId;
       const peer = peers.get(incoming ? edge.source : edge.target);
       if (!peer) continue;
       const right = peer.x + peer.width + gap;
       const left = peer.x - width - gap;
       for (const x of incoming ? [right, left] : [left, right]) {
-        if (x >= minX && clear({ x, y: peer.y })) return { x, y: peer.y };
+        if (x >= safeMinX && clear({ x, y: peer.y })) return { x, y: peer.y };
       }
     }
-    if (clear(origin)) return origin;
+    if (clear(safeOrigin)) return safeOrigin;
     const candidates = [];
     for (const r of obstacles) {
       const right = r.x + r.width + gap;
       const left = r.x - width - gap;
       const below = r.y + r.height + gap;
       const above = r.y - height - gap;
-      candidates.push({ x: right, y: origin.y }, { x: left, y: origin.y },
-        { x: origin.x, y: below }, { x: origin.x, y: above },
-        { x: right, y: r.y }, { x: left, y: r.y }, { x: Math.max(minX, r.x), y: below });
+      candidates.push({ x: right, y: safeOrigin.y }, { x: left, y: safeOrigin.y },
+        { x: safeOrigin.x, y: below }, { x: safeOrigin.x, y: above },
+        { x: right, y: r.y }, { x: left, y: r.y }, { x: Math.max(safeMinX, r.x), y: below });
     }
-    const distance = p => (p.x - origin.x) ** 2 + (p.y - origin.y) ** 2;
+    const distance = p => (p.x - safeOrigin.x) ** 2 + (p.y - safeOrigin.y) ** 2;
     // The bottom-most obstacle always provides a free row at origin.x.
-    return candidates.filter(p => p.x >= minX).sort((a, b) => distance(a) - distance(b)).find(clear);
+    return candidates.filter(p => p.x >= safeMinX).sort((a, b) => distance(a) - distance(b)).find(clear) || safeOrigin;
   }
 
   function syncGraphFrameLinks(edges, frame = null) {
     if (!entityFramesRuntime || !EntityFrames?.buildConceptLinksFromOntologyGraph) return;
     const { store, controller } = entityFramesRuntime;
-    const related = frame ? edges.filter(e => e.source === frame.subjectId || e.target === frame.subjectId) : edges;
+    const edgeList = Array.isArray(edges) ? edges.filter(Boolean) : [];
+    const related = frame ? edgeList.filter(e => e.source === frame.subjectId || e.target === frame.subjectId) : edgeList;
     const mapped = EntityFrames.buildConceptLinksFromOntologyGraph(store.listFrames(), { edges: related });
     store.setGraphConceptLinks(mapped, frame?.frameId);
     if (!frame) controller.syncFlowEdges();
@@ -64505,6 +64815,8 @@
     if (detail && typeof detail === 'object') {
       if (promotedEntityFrameDetails.has(detail)) return null;
       promotedEntityFrameDetails.add(detail);
+    } else {
+      detail = {};
     }
     const runtime = entityFramesRuntime || installEntityFrames(document.getElementById('egd-canvas-layer'));
     if (!runtime) return null;
@@ -64542,7 +64854,7 @@
     }
     if (!destination && !cardIds.length) {
       const selected = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card.egd-entity-selected'))
-        .filter(card => !card.classList.contains('egd-ontology-card'))
+        .filter(card => card.isConnected !== false && !card.hidden && !card.dataset?.closeState && !card.classList.contains('egd-ontology-card'))
         .map(card => card.id)
         .filter(Boolean);
       cardIds = selected;
@@ -64552,18 +64864,28 @@
       cardIds = cardIds.filter(id => !store.getFrameForCard(id));
       autoMatchedCardIds = autoMatchedCardIds.filter(id => cardIds.includes(id));
     }
-    const vp = safeViewportRect();
-    const zoom = Math.max(0.05, state.zoom || 1);
+    const vp = safeViewportRect() || {};
+    const vpLeft = Number.isFinite(vp.left) ? vp.left : 0;
+    const vpTop = Number.isFinite(vp.top) ? vp.top : 0;
+    const vpWidth = Number.isFinite(vp.width) && vp.width > 0 ? vp.width : 1280;
+    const vpHeight = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : 760;
+    const rawZoom = Number(state.zoom);
+    const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.05, rawZoom) : 1;
+    const panX = Number.isFinite(state.pan?.x) ? state.pan.x : 0;
+    const panY = Number.isFinite(state.pan?.y) ? state.pan.y : 0;
     const safeMinWorldX = getEntityFrameSafeMinLeft();
     const defaultOriginX = Math.max(
       safeMinWorldX,
-      Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom - 160),
+      Math.round(((vpLeft + vpWidth / 2) - panX) / zoom - 160),
     );
-    let origin = detail.origin || {
+    const validDetailOrigin = detail.origin && Number.isFinite(detail.origin.x) && Number.isFinite(detail.origin.y)
+      ? { x: detail.origin.x, y: detail.origin.y }
+      : null;
+    let origin = validDetailOrigin || {
       x: defaultOriginX,
-      y: Math.round(((vp.top + vp.height / 2) - state.pan.y) / zoom - 90),
+      y: Math.round(((vpTop + vpHeight / 2) - panY) / zoom - 90),
     };
-    if (visualPromotion && !detail.origin && !detail.bounds && !cardIds.length && !store.getFrameBySubject(detail.subjectId)) {
+    if (visualPromotion && !validDetailOrigin && !detail.bounds && !cardIds.length && !store.getFrameBySubject(detail.subjectId)) {
       origin = graphFrameOrigin(origin, safeMinWorldX, store.listFrames(), detail.subjectId, detail.subjectEdges);
     }
     // A return jump is navigation, not a second request to regroup selected cards.
@@ -64582,16 +64904,14 @@
     if (visualPromotion && result?.frame) syncGraphFrameLinks(detail.subjectEdges, result.frame);
     controller.syncAll();
     if (result?.frame && typeof refreshBoardRegion === 'function') {
-      const refreshedBoards = new Set();
+      const seen = new Set();
+      const ps = state.boards?.projections;
       for (const cid of result.frame.cardIds || []) {
-        const cardEl = document.getElementById(cid);
-        const pid = cardEl?.dataset?.projectionId;
-        if (!pid || refreshedBoards.has(pid)) continue;
-        const proj = state.boards?.projections?.[pid];
-        if (proj) {
-          refreshedBoards.add(pid);
-          try { refreshBoardRegion(proj); } catch {}
-        }
+        const c = document.getElementById(cid);
+        const pid = c?.isConnected === false ? null : c?.dataset?.projectionId;
+        if (!pid || seen.has(pid) || !ps || !Object.hasOwn(ps, pid)) continue;
+        const proj = ps[pid];
+        if (proj) { seen.add(pid); try { refreshBoardRegion(proj); } catch {} }
       }
     }
     if (result?.frame?.collapsed === true) {
@@ -64608,16 +64928,23 @@
 
   let lastSyncedOntologyGraphRef = null;
   let lastSyncedOntologyFrameCount = -1;
+  let lastSyncedOntologyRuntimeRef = null;
+  let lastSyncedOntologyFrameSig = '';
   function syncEntityFramesFromOntologyGraph(graph, mapV2) {
     if (!entityFramesRuntime?.store || !entityFramesRuntime?.controller) return 0;
+    if (entityFramesRuntime.layer?.isConnected === false) return 0;
     if (!graph || graph.mapV2 !== true) return 0;
     const frames = entityFramesRuntime.store.listFrames();
-    if (!frames.length) {
+    if (!Array.isArray(frames) || !frames.length) {
       lastSyncedOntologyGraphRef = null;
       lastSyncedOntologyFrameCount = 0;
+      lastSyncedOntologyRuntimeRef = null;
+      lastSyncedOntologyFrameSig = '';
       return 0;
     }
-    if (lastSyncedOntologyGraphRef === graph && lastSyncedOntologyFrameCount === frames.length) return 0;
+    const frameSig = frames.map(f => `${f?.frameId || ''}:${f?.subjectId || ''}`).join('|');
+    if (lastSyncedOntologyGraphRef === graph && lastSyncedOntologyRuntimeRef === entityFramesRuntime
+        && lastSyncedOntologyFrameCount === frames.length && lastSyncedOntologyFrameSig === frameSig) return 0;
     const countsById = new Map();
     const countsByLabel = new Map();
     try {
@@ -64639,10 +64966,13 @@
     }
     lastSyncedOntologyGraphRef = graph;
     lastSyncedOntologyFrameCount = frames.length;
+    lastSyncedOntologyRuntimeRef = entityFramesRuntime;
+    lastSyncedOntologyFrameSig = frameSig;
     let updated = 0;
     for (const frame of frames) {
-      const sid = String(frame?.subjectId || '').trim();
-      const lbl = String(frame?.label || '').trim().toLowerCase();
+      if (!frame?.frameId) continue;
+      const sid = String(frame.subjectId || '').trim();
+      const lbl = String(frame.label || '').trim().toLowerCase();
       let nextCount = null;
       if (sid && countsById.has(sid)) nextCount = countsById.get(sid);
       else if (lbl && countsByLabel.has(lbl)) nextCount = countsByLabel.get(lbl);
@@ -64661,7 +64991,7 @@
 
   function installEntityFrames(canvasLayer) {
     if (entityFramesRuntime) return entityFramesRuntime;
-    if (!canvasLayer || !EntityFrames?.createEntityFrameStore || !EntityFrames?.createEntityFrameController) return null;
+    if (!canvasLayer || canvasLayer.isConnected === false || !EntityFrames?.createEntityFrameStore || !EntityFrames?.createEntityFrameController) return null;
 
     let framesLayer = document.getElementById('egd-entity-frames-layer');
     if (!framesLayer) {
@@ -64683,6 +65013,7 @@
     }
 
     let entityFramesPrefFlushTimer = null;
+    let destroyed = false;
     const flushEntityFramesPrefFile = () => {
       if (entityFramesPrefFlushTimer) {
         clearTimeout(entityFramesPrefFlushTimer);
@@ -64701,9 +65032,12 @@
         scheduleDeskSessionSave();
       }
     };
+    const onEntityFramesUnload = () => {
+      try { runtime.destroy(); } catch { flushEntityFramesPrefFile(); }
+    };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', flushEntityFramesPrefFile);
-      window.addEventListener('unload', flushEntityFramesPrefFile);
+      window.addEventListener('unload', onEntityFramesUnload, { once: true });
     }
 
     let batchSyncing = false;
@@ -64725,6 +65059,7 @@
       }
     };
 
+    const validGeom = g => Boolean(g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.width) && Number.isFinite(g.height) && g.width > 0 && g.height > 0);
     const store = EntityFrames.createEntityFrameStore({
       getSafeMinLeft: typeof getEntityFrameSafeMinLeft === 'function' ? getEntityFrameSafeMinLeft : null,
       getCardRect: (cardId) => {
@@ -64743,6 +65078,7 @@
           }
         }
         const g = persistentEntityGeometry(card);
+        if (!validGeom(g)) return null;
         if (
           card.classList?.contains?.('egd-side-dock-card') ||
           card.dataset?.sideDockPinned === 'true' ||
@@ -64753,14 +65089,14 @@
         if (card.classList?.contains?.('egd-card-collapsed')) {
           return {
             ...g,
-            width: card.offsetWidth > 0 ? card.offsetWidth : 96,
-            height: card.offsetHeight > 0 ? card.offsetHeight : 96,
+            width: Number.isFinite(card.offsetWidth) && card.offsetWidth > 0 ? card.offsetWidth : 96,
+            height: Number.isFinite(card.offsetHeight) && card.offsetHeight > 0 ? card.offsetHeight : 96,
           };
         }
         return {
           ...g,
-          width: Math.max(g.width, card.offsetWidth || 0),
-          height: Math.max(g.height, card.offsetHeight || 0),
+          width: Math.max(g.width, Number.isFinite(card.offsetWidth) ? card.offsetWidth : 0),
+          height: Math.max(g.height, Number.isFinite(card.offsetHeight) ? card.offsetHeight : 0),
         };
       },
       setCardPosition: (cardId, nextX, nextY) => {
@@ -64857,10 +65193,13 @@
       );
     };
     const onFramePointerDown = (ev) => {
-      if (ev.button !== 0) return;
+      if (destroyed || ev.button !== 0) return;
+      if (!Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return;
       if (ev.target?.closest?.('button, input, a')) return;
       if (state.canvasConnectors?.isConnectMode?.()) return;
-      const header = ev.target?.closest?.('.egd-entity-frame-header');
+      if (ev.target?.nodeType === 3 && ev.target.parentElement?.closest?.('button, input, a')) return;
+      const targetEl = ev.target && typeof ev.target.closest === 'function' ? ev.target : ev.target?.parentElement;
+      const header = targetEl?.closest?.('.egd-entity-frame-header');
       const frameEl = header?.closest?.('.egd-entity-frame');
       const frameId = frameEl?.getAttribute?.('data-frame-id');
       if (!frameId) return;
@@ -64885,11 +65224,13 @@
       }
     };
     const onFramePointerMove = (ev) => {
-      if (!draggingFrame) return;
+      if (!draggingFrame || destroyed) return;
+      if (!Number.isFinite(ev?.clientX) || !Number.isFinite(ev?.clientY)) return;
       draggingFrame.free = ev.altKey === true;
       draggingFrame.lastClientX = ev.clientX;
       draggingFrame.lastClientY = ev.clientY;
-      controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: state.zoom || 1 });
+      const safeZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+      controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: safeZoom });
       try { state.canvasConnectors?.syncAll?.(); } catch {}
       if (!draggingFrame.moved) {
         const dx = ev.clientX - draggingFrame.startX;
@@ -64931,7 +65272,7 @@
         if (curFrame?.bounds && drag.startBounds) {
           const undoDx = Math.round(drag.startBounds.x - curFrame.bounds.x);
           const undoDy = Math.round(drag.startBounds.y - curFrame.bounds.y);
-          if (undoDx !== 0 || undoDy !== 0) {
+          if (Number.isFinite(undoDx) && Number.isFinite(undoDy) && (undoDx !== 0 || undoDy !== 0)) {
             store.moveFrameWithCards(drag.frameId, undoDx, undoDy);
             controller.syncAll();
           }
@@ -64970,11 +65311,13 @@
       }
     } catch {}
 
-    entityFramesRuntime = {
+    const runtime = {
       store,
       controller,
       layer: framesLayer,
       destroy: () => {
+        if (destroyed) return;
+        destroyed = true;
         if (draggingFrame) {
           state.cardDragToChat?.setChatDropHighlight?.(draggingFrame.chatDropTarget, null);
           state.cardDragToChat?.setDraggedOverChat?.(draggingFrame.frameEl, false);
@@ -64991,12 +65334,15 @@
           window.removeEventListener('pointercancel', onFramePointerUp, true);
           window.removeEventListener('blur', onFramePointerUp);
           window.removeEventListener('pagehide', flushEntityFramesPrefFile);
-          window.removeEventListener('unload', flushEntityFramesPrefFile);
+          window.removeEventListener('unload', onEntityFramesUnload);
           window.removeEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
         }
-        controller.destroy();
+        try { controller.destroy(); } catch {}
+        if (entityFramesRuntime === runtime) entityFramesRuntime = null;
+        if (state.entityFrames?.store === store) state.entityFrames = null;
       },
     };
+    entityFramesRuntime = runtime;
 
     state.entityFrames = {
       store,
@@ -65021,6 +65367,7 @@
         return res;
       },
       findFrameAtPoint: (worldX, worldY, excludeCardId = null) => {
+        if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return null;
         const frames = store.listFrames();
         if (!frames.length) return null;
         return EntityFrames.findEntityFrameAtPoint(frames, worldX, worldY, excludeCardId);
@@ -65041,7 +65388,7 @@
           if (controller.getDropTarget()) controller.setDropHighlight(null);
           return null;
         }
-        if (!card || !cardRect || card.classList?.contains?.('egd-ontology-card') || card.classList?.contains?.('egd-side-dock-card')) {
+        if (!card || !cardRect || !Number.isFinite(cardRect.x) || !Number.isFinite(cardRect.y) || !Number.isFinite(cardRect.width) || !Number.isFinite(cardRect.height) || card.classList?.contains?.('egd-ontology-card') || card.classList?.contains?.('egd-side-dock-card')) {
           controller.setDropHighlight(null);
           return null;
         }
