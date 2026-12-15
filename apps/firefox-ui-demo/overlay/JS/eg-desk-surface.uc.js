@@ -44466,7 +44466,9 @@
         .filter(Boolean);
       if (parts.length > 1) return parts.join(' · ');
     }
-    return String(node.textContent || '').trim();
+    // R11 L1 (round 20261215): no trim here. Both callers trim after their fallback chain, as before FOCUSLABEL, so a title of only
+    // spaces stays truthy and keeps the old fallback order (flag off is again identical to the pre-merge expression).
+    return String(node.textContent || '');
   }
   let cardChromePartialSyncCapEnabled = false; // 임시 이름 (Lane PERFCHROME): EGDESK_CARD_CHROME_PARTIAL_SYNC (default off)
   function cardChromeLayerOn() {
