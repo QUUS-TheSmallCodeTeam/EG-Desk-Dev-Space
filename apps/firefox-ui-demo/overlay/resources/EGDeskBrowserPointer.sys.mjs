@@ -66,7 +66,10 @@ export function observedCenter(bounds, viewport) {
 // Whether the live rect { left, top, width, height } (display space) is where
 // the observation put the element, within the rounding of observed bounds.
 export function liveBoundsMatch(bounds, rect, tolerance = POINTER_BOUNDS_TOLERANCE_PX) {
-  if (!bounds || !rect || !['left', 'top', 'width', 'height'].every(key => finite(rect[key]))) return false
+  if (!bounds || typeof bounds !== 'object' || !rect || typeof rect !== 'object' ||
+      !finite(tolerance) || tolerance < 0 ||
+      !['x', 'y', 'width', 'height'].every(key => finite(bounds[key])) ||
+      !['left', 'top', 'width', 'height'].every(key => finite(rect[key]))) return false
   return Math.abs(rect.left - bounds.x) <= tolerance && Math.abs(rect.top - bounds.y) <= tolerance &&
     Math.abs(rect.width - bounds.width) <= tolerance && Math.abs(rect.height - bounds.height) <= tolerance
 }
@@ -80,6 +83,7 @@ export function frameLocalPoint(point, frameOffsets = []) {
     if (!offset || !finite(offset.x) || !finite(offset.y)) return null
     x -= offset.x
     y -= offset.y
+    if (!finite(x) || !finite(y)) return null
   }
   return { x, y }
 }
@@ -91,7 +95,8 @@ export function frameLocalPoint(point, frameOffsets = []) {
 //   bounds       the observed target bounds (display space, whole px)
 //   liveRect     the target's live rect in display space
 //   frameOffsets same-origin frame content offsets, outermost first
-export function planPointerPress({ observed, live, bounds, liveRect, frameOffsets = [] } = {}) {
+export function planPointerPress(params) {
+  const { observed, live, bounds, liveRect, frameOffsets = [] } = params && typeof params === 'object' ? params : {}
   const mismatch = pointerFrameMismatch(observed, live)
   if (mismatch) return { ok: false, reason: mismatch }
   if (!bounds || !['x', 'y', 'width', 'height'].every(key => finite(bounds[key])) ||
@@ -105,12 +110,15 @@ export function planPointerPress({ observed, live, bounds, liveRect, frameOffset
   const local = frameLocalPoint(display, frameOffsets)
   if (!local) return { ok: false, reason: 'frame-offset-unreadable' }
   const dpr = observed.viewport.devicePixelRatio
-  return { ok: true, displayPoint: { x: round2(display.x), y: round2(display.y) },
-    inputPoint: { x: round2(local.x), y: round2(local.y) },
-    devicePoint: { x: round2(display.x * dpr), y: round2(display.y * dpr) } }
+  const displayPoint = { x: round2(display.x), y: round2(display.y) }
+  const inputPoint = { x: round2(local.x), y: round2(local.y) }
+  const devicePoint = { x: round2(display.x * dpr), y: round2(display.y * dpr) }
+  if (!finite(displayPoint.x) || !finite(displayPoint.y) || !finite(inputPoint.x) || !finite(inputPoint.y) ||
+      !finite(devicePoint.x) || !finite(devicePoint.y)) return { ok: false, reason: 'target-bounds-unreadable' }
+  return { ok: true, displayPoint, inputPoint, devicePoint }
 }
 
 // REA 웹8 (b): whether a multi-step input may start with remainingMs left.
 export function pointerBudgetAllows(remainingMs, minimumMs = POINTER_MIN_REMAINING_MS) {
-  return finite(remainingMs) && remainingMs >= minimumMs
+  return finite(remainingMs) && finite(minimumMs) && remainingMs >= 0 && minimumMs >= 0 && remainingMs >= minimumMs
 }

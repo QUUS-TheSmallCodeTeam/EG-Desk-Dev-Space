@@ -1,5 +1,6 @@
 import { MAX_GATE_ANSWER_CHARS, MAX_GATE_CHOICES } from './egdesk-task-graph.mjs'
 import { MAX_PLAN_INSTRUCTIONS, MAX_PLAN_TASKS } from './egdesk-task-plans.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
 /**
@@ -92,6 +93,7 @@ export const PLAN_TOOL_SPECS = Object.freeze([{
 }])
 
 const respond = (success, value) => ({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
+const ERROR_CODE = /^[A-Z0-9_]{1,64}$/
 
 /** createPlanToolProvider({ plans: () => planService | null, schemaReady? }) */
 export function createPlanToolProvider({ plans, schemaReady = () => true } = {}) {
@@ -100,13 +102,18 @@ export function createPlanToolProvider({ plans, schemaReady = () => true } = {})
   return {
     providerId: PLAN_PROVIDER_ID,
     runtime: null,
-    specs(route) { return schemaReady(route) ? PLAN_TOOL_SPECS : [] },
+    specs(route) {
+      try { return typeof schemaReady === 'function' && schemaReady(route) ? PLAN_TOOL_SPECS : [] }
+      catch { return [] }
+    },
     dispatch(run, event) {
       // The same native call delivered twice proposes once.
-      const key = `${run?.answerId ?? ''}/${event?.callId ?? ''}`
-      if (event?.callId && calls.has(key)) return calls.get(key)
+      const callId = typeof event?.callId === 'string' && event.callId.length > 0 && event.callId.length <= 256 ? event.callId : null
+      const answerId = typeof run?.answerId === 'string' ? run.answerId : ''
+      const key = callId ? JSON.stringify([answerId, callId]) : null
+      if (key && calls.has(key)) return calls.get(key)
       const work = this.propose(run, event)
-      if (event?.callId) {
+      if (key) {
         calls.set(key, work)
         while (calls.size > 256) calls.delete(calls.keys().next().value)
       }
@@ -115,20 +122,28 @@ export function createPlanToolProvider({ plans, schemaReady = () => true } = {})
     async propose(run, event) {
       if (event?.namespace || event?.tool !== PLAN_TOOL_NAME) return respond(false, { error: { code: 'PLAN_TOOL_UNKNOWN' } })
       if (run?.executionPolicy) return respond(false, { error: { code: 'PLAN_FORBIDDEN' } })
-      const service = plans()
-      if (!service) return respond(false, { error: { code: 'PLAN_UNAVAILABLE' } })
+      let service = null
+      try { service = plans() } catch { service = null }
+      if (!service || typeof service.propose !== 'function') return respond(false, { error: { code: 'PLAN_UNAVAILABLE' } })
       let plan
       try {
         plan = await service.propose({ run, args: event.arguments })
       } catch (error) {
-        if (error?.code === 'PLAN_INVALID') return respond(true, { status: 'invalid', code: 'PLAN_INVALID', reason: (extractErrorText(error) || 'PLAN_INVALID').slice(0, 500) })
-        return respond(false, { error: { code: typeof error?.code === 'string' ? error.code : 'PLAN_FAILED' } })
+        if (error?.code === 'PLAN_INVALID') {
+          const reason = publicText(extractErrorText(error), 500) || 'PLAN_INVALID'
+          return respond(true, { status: 'invalid', code: 'PLAN_INVALID', reason })
+        }
+        const code = typeof error?.code === 'string' && ERROR_CODE.test(error.code) ? error.code : 'PLAN_FAILED'
+        return respond(false, { error: { code } })
+      }
+      if (!plan || typeof plan !== 'object' || !Array.isArray(plan.tasks)) {
+        return respond(false, { error: { code: 'PLAN_FAILED' } })
       }
       try {
         this.runtime?.emit?.(run, 'plan.proposed', { planId: plan.planId, graphId: plan.graphId, boardId: plan.boardId, title: plan.title,
           status: plan.status, callId: typeof event.callId === 'string' ? event.callId : null,
           tasks: plan.tasks.map(task => ({ taskId: task.taskId, title: task.title, resumeIn: task.resumeIn, dependsOn: task.dependsOn,
-            gates: task.gates.filter(gate => gate.kind !== 'task').map(gate => ({ gateId: gate.gateId, kind: gate.kind,
+            gates: (Array.isArray(task.gates) ? task.gates : []).filter(gate => gate?.kind !== 'task').map(gate => ({ gateId: gate.gateId, kind: gate.kind,
               ...(gate.response ? { response: structuredClone(gate.response) } : {}) })) })) })
       } catch { /* the plan is saved; the screen also learns of it from SSE task.plan */ }
       return respond(true, {

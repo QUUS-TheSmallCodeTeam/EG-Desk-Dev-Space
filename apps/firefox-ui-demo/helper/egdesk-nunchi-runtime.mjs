@@ -23,10 +23,15 @@ export function nunchiOn(rt) {
 
 const stateOf = rt => (rt.nunchiState ??= new Map())
 const receiptsOf = rt => (rt.nunchiReceipts ??= new WeakMap())
-const linesOf = (rt, thread) => (stateOf(rt).get(thread) ?? []).map(e => e.line)
+const threadOf = context => (context && typeof context === 'object'
+  ? (typeof context.clientThreadId === 'string' && context.clientThreadId ? context.clientThreadId
+    : typeof context.conversationId === 'string' && context.conversationId ? context.conversationId : null)
+  : null)
+const linesOf = (rt, thread) => (typeof thread === 'string' && thread ? (stateOf(rt).get(thread) ?? []).map(e => e.line) : [])
 // What the guidance record holds of this conversation's instructions now: 'candidate' while one of them awaits the person, else 'applied' where the person applied one, else null
 const recordStateOf = (rt, thread) => {
   try {
+    if (typeof thread !== 'string' || !thread) return null
     const store = rt.decisionContext?.nunchi?.store
     const states = (stateOf(rt).get(thread) ?? []).map(e => (e.candidateId ? store?.get?.(e.candidateId)?.status : null)).filter(Boolean)
     return states.includes('candidate') ? 'candidate' : states.includes('applied') ? 'applied' : null
@@ -63,11 +68,23 @@ export const NUNCHI_RECENT = Object.freeze({ max: 20 })
 const recentOf = rt => (rt.nunchiRing ??= [])
 const tagOf = thread => createHash('sha256').update(String(thread ?? '')).digest('hex').slice(0, 8)
 const remember = (rt, entry) => { const list = recentOf(rt); list.push(entry); while (list.length > NUNCHI_RECENT.max) list.shift() }
+const READING_KEYS = Object.freeze(['kind', 'change', 'changeMass', 'mannerMass', 'forceful', 'forceMass', 'about', 'strength', 'direction', 'language', 'inferred'])
+const copyReading = reading => {
+  if (!reading || typeof reading !== 'object') return null
+  const out = {}
+  for (const k of READING_KEYS) {
+    const v = Object.hasOwn(reading, k) ? reading[k] : null
+    out[k] = k === 'inferred' && Array.isArray(v) ? Object.freeze([...v]) : (v ?? null)
+  }
+  return Object.freeze(out)
+}
 /** The closed form of a receipt (what the route returns). */
 const closed = r => ({ at: r.at, conversation: r.conversation, engine: r.engine, position: r.position, started: r.started, reason: r.reason ?? null, status: r.status ?? null, inTime: r.inTime ?? null, late: r.late ?? null, withPrevious: r.withPrevious ?? null, ms: r.ms ?? null,
-  reading: r.reading ? Object.fromEntries(['kind', 'change', 'changeMass', 'mannerMass', 'forceful', 'forceMass', 'about', 'strength', 'direction', 'language', 'inferred'].map(k => [k, r.reading[k] ?? null])) : null,
-  directive: r.directive ?? null, candidate: r.candidate ?? null, lineSent: r.lineSent ?? null })
-export const nunchiRecent = (rt, n = 5) => Object.freeze(recentOf(rt).slice(-Math.max(1, Math.min(NUNCHI_RECENT.max, Number.isSafeInteger(n) ? n : 5))).map(r => Object.freeze(closed(r))))
+  reading: copyReading(r.reading),
+  directive: r.directive && typeof r.directive === 'object' ? Object.freeze({ ...r.directive }) : null,
+  candidate: r.candidate && typeof r.candidate === 'object' ? Object.freeze({ ...r.candidate }) : null,
+  lineSent: r.lineSent ?? null })
+export const nunchiRecent = (rt, n = 5) => (!rt || typeof rt !== 'object' ? Object.freeze([]) : Object.freeze(recentOf(rt).slice(-Math.max(1, Math.min(NUNCHI_RECENT.max, Number.isSafeInteger(n) ? n : 5))).map(r => Object.freeze(closed(r)))))
 
 /**
  * Who the nunchi reads (u3). The person's reaction to what the assistant just did is the person's own message in a conversation with an engine: any conversation of the person's, an Agent DM or a plain
@@ -75,18 +92,19 @@ export const nunchiRecent = (rt, n = 5) => Object.freeze(recentOf(rt).slice(-Mat
  * an Agent DM: in a plain room chat the channel is null, so the judgment never started (real window 11-26 03:30, Claude, EGDESK_UPPER=on EGDESK_NUNCHI=on, mode 사용: no request, no candidate).
  */
 export function nunchiEligible(body, context) {
+  if (!context || typeof context !== 'object') return false
   return !context.stateless && !context.board && body?.boardId == null && context.channelKind !== 'board'
 }
 
 export function beginNunchi(rt, body, context, { bounded = false } = {}) {
   try {
-    if (!nunchiOn(rt)) return null
+    if (!nunchiOn(rt) || !context || typeof context !== 'object') return null
     const cfg = rt.decisionContext.nunchi, setup = rt.decisionContext
-    const thread = typeof context.clientThreadId === 'string' && context.clientThreadId ? context.clientThreadId : typeof context.conversationId === 'string' && context.conversationId ? context.conversationId : null
+    const thread = threadOf(context)
     const clock = cfg.clock && typeof cfg.clock.now === 'function' ? cfg.clock : REAL_CLOCK
     const base = { at: Date.now(), conversation: tagOf(thread), engine: context.engine?.id ?? null, position: null }
     const skip = reason => { remember(rt, { ...base, started: false, reason }); return null }
-    const message = typeof body?.message === 'string' ? body.message : ''
+    const message = typeof body?.message === 'string' ? body.message.normalize('NFC') : ''
     if (bounded) return skip('bounded')
     const eligible = typeof cfg.eligible === 'function' ? cfg.eligible({ body, context }) === true : nunchiEligible(body, context)
     if (!eligible) return skip('not_eligible')
@@ -96,12 +114,21 @@ export function beginNunchi(rt, body, context, { bounded = false } = {}) {
     let previousReply = null
     // the assistant message right before this turn, only where the egress gate allows the conversation's own messages (the answering model holds it too); else judged without it
     try { previousReply = rt.previousReplyFor(context, null, { ignoreFlag: true }) } catch { previousReply = null }
-    const position = rt.turnPosition(context), capMs = position.kind === 'first' ? NUNCHI_CAPS.firstMs : NUNCHI_CAPS.midMs
-    const job = { startedAt: clock.now(), clock, capMs, controller, thread, ref: typeof context.localMessageId === 'string' && context.localMessageId ? `chat-message:${context.localMessageId}` : null,
-      result: null, applied: false, receipt: { ...base, position: position.kind, started: true, status: 'pending', inTime: false, late: false, withPrevious: previousReply !== null, ms: null, reading: null, directive: null, candidate: null, lineSent: null } }
+    const position = rt.turnPosition(context), capMs = position?.kind === 'first' ? NUNCHI_CAPS.firstMs : NUNCHI_CAPS.midMs
+    const startedAt = clock.now()
+    const job = { startedAt, clock, capMs, controller, thread, ref: typeof context.localMessageId === 'string' && context.localMessageId ? `chat-message:${context.localMessageId}` : null,
+      result: null, applied: false, receipt: { ...base, position: position?.kind ?? null, started: true, status: 'pending', inTime: false, late: false, withPrevious: previousReply !== null, ms: null, reading: null, directive: null, candidate: null, lineSent: null } }
     remember(rt, job.receipt)
     job.promise = judgeNunchi({ message, previousReply, client: setup.client, signal: controller.signal, timeoutMs: Math.min(NUNCHI_LIMITS.timeoutMs, capMs) })
-      .then(result => { job.result = result; job.receipt.status = result.status; job.receipt.reason = result.reason ?? null; job.receipt.ms = Math.round(clock.now() - job.startedAt); job.receipt.reading = result.reading ?? null; return result }, () => null)
+      .then(result => {
+        job.result = result
+        job.receipt.status = result.status
+        job.receipt.reason = result.reason ?? null
+        const elapsed = clock.now() - job.startedAt
+        job.receipt.ms = Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed)) : null
+        job.receipt.reading = result.reading ?? null
+        return result
+      }, () => null)
     return job
   } catch { return null }
 }
@@ -112,20 +139,24 @@ export function standingNunchi(rt, context) {
     if (!nunchiOn(rt)) return null
     let standing = []
     try { standing = rt.decisionContext.nunchi.store?.appliedLines?.() ?? [] } catch { standing = [] }
-    return nunchiContextText({ standing, conversation: linesOf(rt, context.clientThreadId), record: recordStateOf(rt, context.clientThreadId) })
+    const thread = threadOf(context)
+    return nunchiContextText({ standing, conversation: linesOf(rt, thread), record: recordStateOf(rt, thread) })
   } catch { return null }
 }
 
 /** The entry text for this turn's engine context, or null. Waits for the judgment only until the turn-memory cap (measured from its start), never longer. Only called with a job. */
 export async function settleNunchi(rt, job, context) {
   try {
+    if (!job || typeof job !== 'object') return standingNunchi(rt, context)
     try { await settleBefore(job.promise, job.startedAt + job.capMs, job.clock) } catch { /* the cap */ }
     const inTime = job.result !== null && job.receipt.ms !== null && job.startedAt + job.receipt.ms < job.startedAt + job.capMs
     job.receipt.inTime = inTime
     if (inTime) applyReading(rt, job)
-    else { job.receipt.late = true; void job.promise.then(() => applyReading(rt, job)) } // the next turn gets it
-    receiptsOf(rt).set(context, job.receipt)
-    context.nunchi = job.receipt
+    else { job.receipt.late = true; void job.promise.then(() => { try { applyReading(rt, job) } catch {} }, () => {}) } // the next turn gets it
+    if (context && typeof context === 'object') {
+      receiptsOf(rt).set(context, job.receipt)
+      context.nunchi = job.receipt
+    }
     const text = standingNunchi(rt, context)
     job.receipt.lineSent = text !== null
     return text
@@ -134,12 +165,13 @@ export async function settleNunchi(rt, job, context) {
 
 /** Links the receipt of a turn's context to its run once the run exists. */
 export function noteNunchi(rt, run, context) {
-  try { const r = receiptsOf(rt).get(context); if (r) receiptsOf(rt).set(run, r) } catch { /* never affects the turn */ }
+  try { const r = context && typeof context === 'object' ? receiptsOf(rt).get(context) : null; if (r && run && typeof run === 'object') receiptsOf(rt).set(run, r) } catch { /* never affects the turn */ }
 }
-export const nunchiReceiptFor = (rt, key) => { try { const r = key && typeof key === 'object' ? receiptsOf(rt).get(key) : null; return r ? Object.freeze({ ...r }) : null } catch { return null } }
+export const nunchiReceiptFor = (rt, key) => { try { const r = rt && typeof rt === 'object' && key && typeof key === 'object' ? receiptsOf(rt).get(key) : null; return r ? Object.freeze({ ...r }) : null } catch { return null } }
 /** The lines this conversation has now (closed text), for inspection and for dropping one. */
-export const conversationGuidance = (rt, thread) => Object.freeze([...(stateOf(rt).get(thread) ?? [])].map(e => Object.freeze({ guidance: e.guidance, line: e.line, ref: e.ref })))
+export const conversationGuidance = (rt, thread) => (!rt || typeof rt !== 'object' || typeof thread !== 'string' || !thread ? Object.freeze([]) : Object.freeze([...(stateOf(rt).get(thread) ?? [])].map(e => Object.freeze({ guidance: e.guidance, line: e.line, ref: e.ref }))))
 export function dropConversationGuidance(rt, thread, guidance) {
+  if (!rt || typeof rt !== 'object' || typeof thread !== 'string' || !thread) return false
   const map = stateOf(rt), list = map.get(thread) ?? [], rest = list.filter(e => e.guidance !== guidance)
   if (rest.length === list.length) return false
   if (rest.length) map.set(thread, rest); else map.delete(thread)

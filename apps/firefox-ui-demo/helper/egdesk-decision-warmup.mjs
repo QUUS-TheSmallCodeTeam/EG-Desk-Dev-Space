@@ -30,18 +30,38 @@ export const WARMUP_RECENT_PERIODS = 50
 export const WARMUP_REASONS = Object.freeze(['composer', 'turn'])
 export const WARMUP_SKIP_CODES = Object.freeze(['disabled', 'mode_off', 'no_key', 'recent_traffic', 'in_flight', 'paused_after_failure', 'bad_reason'])
 
+const MAX_REQUESTS_PER_PERIOD = 1000
+const MAX_KEEP_PERIODS = 500
+const MAX_WARMUP_TIMEOUT_MS = 60_000
+
 /** The flag value: only 'advisory' and 'on' turn anything on. */
 export const warmupMode = value => (value === 'advisory' || value === 'on' ? value : 'off')
-const clampInt = (value, low, high, fallback) => { const n = Number(value); return Number.isSafeInteger(n) && n >= low && n <= high ? n : fallback }
+const clampInt = (value, low, high, fallback) => {
+  if (typeof value === 'string' && !value.trim()) return fallback
+  if (typeof value !== 'string' && typeof value !== 'number') return fallback
+  const n = Number(value)
+  return Number.isSafeInteger(n) && n >= low && n <= high ? n : fallback
+}
+const safeIdle = value => (Number.isFinite(value) && value > 0 ? value : WARMUP_IDLE_MS)
+const safeJoin = value => (Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), WARMUP_MAX_JOIN_MS) : 0)
+const safeTimeout = value => (Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), MAX_WARMUP_TIMEOUT_MS) : WARMUP_TIMEOUT_MS)
+const safeKeep = value => (Number.isSafeInteger(value) && value >= 1 ? Math.min(value, MAX_KEEP_PERIODS) : WARMUP_RECENT_PERIODS)
+const safeClock = fn => () => {
+  try { const v = typeof fn === 'function' ? fn() : Date.now(); return Number.isFinite(v) ? v : Date.now() }
+  catch { return Date.now() }
+}
+
 /** EGDESK_DECISION_WARMUP (mode), EGDESK_DECISION_WARMUP_IDLE_MIN (1..60 minutes, default 5), EGDESK_DECISION_WARMUP_JOIN_MS (0..1500, default 0). */
 export function warmupConfigFromEnv(env = {}) {
-  return { mode: warmupMode(env.EGDESK_DECISION_WARMUP), idleMs: clampInt(env.EGDESK_DECISION_WARMUP_IDLE_MIN, 1, 60, WARMUP_IDLE_MS / 60_000) * 60_000,
-    joinMs: clampInt(env.EGDESK_DECISION_WARMUP_JOIN_MS, 0, WARMUP_MAX_JOIN_MS, 0) }
+  const source = env && typeof env === 'object' ? env : {}
+  return { mode: warmupMode(source.EGDESK_DECISION_WARMUP), idleMs: clampInt(source.EGDESK_DECISION_WARMUP_IDLE_MIN, 1, 60, WARMUP_IDLE_MS / 60_000) * 60_000,
+    joinMs: clampInt(source.EGDESK_DECISION_WARMUP_JOIN_MS, 0, WARMUP_MAX_JOIN_MS, 0) }
 }
 
 const isWarmupBody = body => {
+  if (typeof body !== 'string' || body.length > 1024) return false
   try {
-    const x = JSON.parse(String(body)), fixed = CONTENT_FREE_REQUESTS.warmup
+    const x = JSON.parse(body), fixed = CONTENT_FREE_REQUESTS.warmup
     return x?.input === fixed.input && Array.isArray(x.questions) && x.questions.length === 1 && x.questions[0]?.name === fixed.questions[0].name
   } catch { return false }
 }
@@ -54,24 +74,29 @@ const isWarmupBody = body => {
  * traffic, belongs to the period it starts in.
  */
 export function createDecisionActivity({ now = () => Date.now(), idleMs = WARMUP_IDLE_MS, keep = WARMUP_RECENT_PERIODS } = {}) {
+  const clock = safeClock(now)
+  const boundedIdleMs = safeIdle(idleMs)
+  const boundedKeep = safeKeep(keep)
   let lastEnd = null, open = 0
   const list = []
   function wrap(fetchImpl) {
     if (typeof fetchImpl !== 'function') throw new TypeError('wrap needs a fetch')
     return async (url, init) => {
-      const startedAt = now(), warmup = isWarmupBody(init?.body)
-      if (list.length === 0 || (open === 0 && lastEnd !== null && startedAt - lastEnd >= idleMs)) {
+      const startedAt = clock(), warmup = isWarmupBody(init?.body)
+      if (list.length === 0 || (open === 0 && lastEnd !== null && startedAt - lastEnd >= boundedIdleMs)) {
         list.push({ startedAt, idleBeforeMs: lastEnd === null ? null : startedAt - lastEnd, requests: [] })
-        while (list.length > keep) list.shift()
+        while (list.length > boundedKeep) list.shift()
       }
       const mine = list[list.length - 1]
       open++
       let status = 0
       try { const response = await fetchImpl(url, init); status = Number(response?.status) || 0; return response } finally {
         open--
-        const endedAt = now()
+        const endedAt = clock()
         lastEnd = endedAt
-        mine.requests.push({ kind: warmup ? 'warmup' : 'real', offsetMs: startedAt - mine.startedAt, ms: Math.max(0, endedAt - startedAt), status })
+        if (mine.requests.length < MAX_REQUESTS_PER_PERIOD) {
+          mine.requests.push({ kind: warmup ? 'warmup' : 'real', offsetMs: startedAt - mine.startedAt, ms: Math.max(0, endedAt - startedAt), status })
+        }
       }
     }
   }
@@ -92,35 +117,40 @@ export function createDecisionWarmup({ client, activity, mode = () => 'off', dec
   now = () => Date.now(), idleMs = WARMUP_IDLE_MS, joinMs = 0, timeoutMs = WARMUP_TIMEOUT_MS } = {}) {
   if (!client || typeof client.decide !== 'function') throw new TypeError('client.decide is required')
   if (!activity || typeof activity.lastEndedAt !== 'function') throw new TypeError('activity is required')
+  const clock = safeClock(now)
+  const boundedIdleMs = safeIdle(idleMs)
+  const boundedJoinMs = safeJoin(joinMs)
+  const boundedTimeoutMs = safeTimeout(timeoutMs)
   const gated = createEgressGate({}).guardContentFree(client, 'warmup')
-  const totals = { triggers: 0, sent: 0, wouldWarm: 0, landed: 0, failed: 0, inputTokens: 0, turnMisses: 0, skipped: {}, failures: {}, byReason: {} }
+  const totals = { triggers: 0, sent: 0, wouldWarm: 0, landed: 0, failed: 0, inputTokens: 0, turnMisses: 0,
+    skipped: Object.create(null), failures: Object.create(null), byReason: Object.create(null) }
   let flight = null, pausedUntil = 0
   const skip = why => { totals.skipped[why] = (totals.skipped[why] ?? 0) + 1; return { action: 'skipped', why } }
   async function run() {
     try {
-      const out = await gated.decide({ input: CONTENT_FREE_REQUESTS.warmup.input, questions: CONTENT_FREE_REQUESTS.warmup.questions, timeoutMs })
+      const out = await gated.decide({ input: CONTENT_FREE_REQUESTS.warmup.input, questions: CONTENT_FREE_REQUESTS.warmup.questions, timeoutMs: boundedTimeoutMs })
       totals.landed++
-      if (Number.isFinite(out?.usage?.inputTokens)) totals.inputTokens += out.usage.inputTokens
+      if (Number.isFinite(out?.usage?.inputTokens) && out.usage.inputTokens >= 0) totals.inputTokens += out.usage.inputTokens
     } catch (error) {
       const code = typeof error?.code === 'string' && /^[a-z_]{1,40}$/.test(error.code) ? error.code : 'unreachable'
       totals.failed++; totals.failures[code] = (totals.failures[code] ?? 0) + 1
-      pausedUntil = now() + idleMs
+      pausedUntil = clock() + boundedIdleMs
     } finally { flight = null }
   }
   /** One decision. Never throws, sends at most one request and never waits for it. -> { action: 'sent' | 'would_warm' | 'skipped', why? } */
   function trigger(reason) {
     try {
       totals.triggers++
-      totals.byReason[reason] = (totals.byReason[reason] ?? 0) + 1
       if (!WARMUP_REASONS.includes(reason)) return skip('bad_reason')
+      totals.byReason[reason] = (totals.byReason[reason] ?? 0) + 1
       const flag = mode()
       if (flag !== 'advisory' && flag !== 'on') return skip('disabled')
       const dm = decisionsMode()
       if (dm !== 'advisory' && dm !== 'on') return skip('mode_off')
       if (hasKey() !== true) return skip('no_key')
       if (flight) return skip('in_flight')
-      const t = now(), last = activity.lastEndedAt()
-      if (activity.busy() || (last !== null && t - last < idleMs)) return skip('recent_traffic')
+      const t = clock(), last = activity.lastEndedAt()
+      if (activity.busy() || (last !== null && Number.isFinite(last) && t - last < boundedIdleMs)) return skip('recent_traffic')
       if (t < pausedUntil) return skip('paused_after_failure')
       if (reason === 'turn') totals.turnMisses++
       if (flag === 'advisory') { totals.wouldWarm++; return { action: 'would_warm' } }
@@ -136,10 +166,11 @@ export function createDecisionWarmup({ client, activity, mode = () => 'off', dec
   function beforeTurn() {
     try { trigger('turn') } catch { return null }
     const waiting = flight
-    if (!(joinMs > 0) || !waiting) return null
+    if (!(boundedJoinMs > 0) || !waiting) return null
     return new Promise(resolve => {
-      const timer = setTimeout(resolve, Math.min(joinMs, WARMUP_MAX_JOIN_MS))
-      waiting.then(() => { clearTimeout(timer); resolve() })
+      const timer = setTimeout(resolve, boundedJoinMs)
+      const done = () => { clearTimeout(timer); resolve() }
+      waiting.then(done, done)
     })
   }
   function periods() {
@@ -155,7 +186,7 @@ export function createDecisionWarmup({ client, activity, mode = () => 'off', dec
   }
   function stats() {
     const rows = periods(), withWarm = rows.filter(r => r.warmups > 0)
-    return { mode: mode(), idleMinutes: idleMs / 60_000, joinMs, ...totals, skipped: { ...totals.skipped }, failures: { ...totals.failures }, byReason: { ...totals.byReason },
+    return { mode: mode(), idleMinutes: boundedIdleMs / 60_000, joinMs: boundedJoinMs, ...totals, skipped: { ...totals.skipped }, failures: { ...totals.failures }, byReason: { ...totals.byReason },
       periods: rows.length, periodsWithWarmup: withWarm.length, wastedPeriods: rows.filter(r => r.wasted).length, warmupsPerPeriodMax: rows.reduce((m, r) => Math.max(m, r.warmups), 0),
       inputTokensPerWarmup: totals.landed > 0 ? Math.round(totals.inputTokens / totals.landed) : null, recent: rows.slice(-10) }
   }
