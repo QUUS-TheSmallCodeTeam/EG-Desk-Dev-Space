@@ -116,12 +116,13 @@ export function createHudRoutingHttpHandler({ routing, enabled = () => false, po
   if (!routing) throw new TypeError('routing is required')
   return async (req, res, url) => {
     if (url.pathname !== HUD_ROUTING_PATH) return false
-    const reply = (code, body) => { if (!res.destroyed && !res.writableEnded) sendJson(res, code, body); return true }
+    const writable = () => Boolean(res && !res.destroyed && !res.writableEnded && !res.headersSent)
+    const reply = (code, body) => { if (writable()) sendJson(res, code, body); return true }
+    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     let isOn = false
     try { isOn = enabled() === true } catch { isOn = false }
     if (!isOn) return reply(404, { status: 'off' })
-    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
-    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
+    if (req.method !== 'POST') { if (writable()) res.setHeader?.('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(415, { status: 'refused', reason: 'json-required' })
     let body
     try { body = await readJsonBody(req, { maxBytes: HUD_ROUTING_LIMITS.bodyBytes }) } catch (error) { return reply(error?.httpStatus === 413 ? 413 : 400, { status: 'invalid' }) }

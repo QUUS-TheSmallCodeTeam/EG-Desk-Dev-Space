@@ -2301,8 +2301,10 @@ async function dispatchBridgeRoute(req, res, url) {
         return
       }
       emitAuthLifecycle('failed', { error: message })
-      sendJson(res, 500, {
+      const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 500 && error.httpStatus <= 599 ? error.httpStatus : 500
+      sendJson(res, status, {
         started: false,
+        ...(typeof error?.code === 'string' && error.code ? { code: error.code } : {}),
         message,
       })
     }
@@ -2362,7 +2364,8 @@ async function dispatchBridgeRoute(req, res, url) {
       updateAuthState({ statusText: 'Login cancelled' })
       sendJson(res, 200, result)
     } catch (error) {
-      sendJson(res, 500, { error: publicText(extractErrorText(error), 2000) || 'Codex request failed' })
+      const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
+      sendJson(res, status, { ...(typeof error?.code === 'string' && error.code ? { code: error.code } : {}), error: publicText(extractErrorText(error), 2000) || 'Codex request failed' })
     }
     return
   }
@@ -2375,7 +2378,8 @@ async function dispatchBridgeRoute(req, res, url) {
       await refreshAccountState()
       sendJson(res, 200, authSnapshot())
     } catch (error) {
-      sendJson(res, 500, { error: publicText(extractErrorText(error), 2000) || 'Codex request failed' })
+      const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
+      sendJson(res, status, { ...(typeof error?.code === 'string' && error.code ? { code: error.code } : {}), error: publicText(extractErrorText(error), 2000) || 'Codex request failed' })
     }
     return
   }

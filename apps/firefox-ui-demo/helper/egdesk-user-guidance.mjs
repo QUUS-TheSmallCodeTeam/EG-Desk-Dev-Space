@@ -123,24 +123,25 @@ export function createUserGuidanceHttpHandler({ store, enabled = () => false, po
   if (!store) throw new TypeError('a user guidance store is required')
   return async (req, res, url) => {
     if (url.pathname !== USER_GUIDANCE_PATH && !url.pathname.startsWith(`${USER_GUIDANCE_PATH}/`)) return false
-    const reply = (code, body) => { if (!res.destroyed && !res.writableEnded) send(res, code, body); return true }
+    const writable = () => Boolean(res && !res.destroyed && !res.writableEnded && !res.headersSent)
+    const reply = (code, body) => { if (writable()) send(res, code, body); return true }
+    if (!guard(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     let on = false
     try { on = enabled() === true } catch { on = false }
     if (!on) return reply(404, { status: 'off' })
-    if (!guard(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     // GET /v1/user-guidance/receipts?recent=5 (u3, for checking the feature in the real window): what the nunchi did on the latest turns, closed words and numbers only, never what anybody wrote
     if (url.pathname === `${USER_GUIDANCE_PATH}/receipts`) {
-      if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }
+      if (req.method !== 'GET') { if (writable()) res.setHeader?.('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }
       if (typeof receipts !== 'function') return reply(404, { status: 'off' })
       const asked = Number(url.searchParams.get('recent') ?? 5)
       return reply(200, { status: 'ok', receipts: receipts(Number.isSafeInteger(asked) ? asked : 5) })
     }
     if (url.pathname === USER_GUIDANCE_PATH) {
-      if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }
+      if (req.method !== 'GET') { if (writable()) res.setHeader?.('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }
       return reply(200, { status: 'ok', entries: store.list() })
     }
     const [, , , id, action] = url.pathname.split('/')
-    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
+    if (req.method !== 'POST') { if (writable()) res.setHeader?.('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
     if (!isId(id) || !Object.hasOwn(ACTIONS, action) || url.pathname.split('/').length !== 5) return reply(400, { status: 'invalid' })
     const done = store.setStatus(id, ACTIONS[action], 'user')
     return done.ok ? reply(200, { status: 'ok', entry: done.entry }) : reply(done.reason === 'not_found' ? 404 : 409, { status: 'refused', reason: done.reason })

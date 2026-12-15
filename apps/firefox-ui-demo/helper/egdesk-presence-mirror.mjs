@@ -80,10 +80,10 @@ export function createPresenceMirrorHttpHandler(options = {}) {
     if (url.pathname !== PRESENCE_MIRROR.path) return false
     const writable = () => Boolean(res && !res.destroyed && !res.writableEnded && !res.headersSent)
     const reply = (code, body) => { if (writable()) sendJson(res, code, body); return true }
+    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     let on = false
     try { on = enabled() === true } catch { on = false }
     if (!on) return reply(404, { status: 'off' })
-    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     if (req.method !== 'POST') { if (writable()) res.setHeader?.('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
     const contentType = typeof req.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
     if (!/^application\/json(?:\s*;|$)/i.test(contentType)) return reply(415, { status: 'refused', reason: 'json-required' })
@@ -158,10 +158,10 @@ export function createRunRequesterHttpHandler(options = {}) {
     if (url.pathname !== RUN_REQUESTER.path) return false
     const writable = () => Boolean(res && !res.destroyed && !res.writableEnded && !res.headersSent)
     const reply = (code, body) => { if (writable()) sendJson(res, code, body); return true }
+    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     let on = false
     try { on = enabled() === true } catch { on = false }
     if (!on) return reply(404, { status: 'off' })
-    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     if (req.method !== 'POST') { if (writable()) res.setHeader?.('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
     const contentType = typeof req.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
     if (!/^application\/json(?:\s*;|$)/i.test(contentType)) return reply(415, { status: 'refused', reason: 'json-required' })
@@ -184,10 +184,10 @@ export function createRunRequesterReadHttpHandler(options = {}) {
     if (url.pathname !== RUN_REQUESTER_READ_PATH) return false
     const writable = () => Boolean(res && !res.destroyed && !res.writableEnded && !res.headersSent)
     const reply = (code, body) => { if (writable()) sendJson(res, code, body); return true }
+    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     let on = false
     try { on = enabled() === true } catch { on = false }
     if (!on) return reply(404, { status: 'off' })
-    if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     if (req.method !== 'POST') { if (writable()) res.setHeader?.('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
     const contentType = typeof req.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
     if (!/^application\/json(?:\s*;|$)/i.test(contentType)) return reply(415, { status: 'refused', reason: 'json-required' })
