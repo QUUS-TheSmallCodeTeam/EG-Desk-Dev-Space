@@ -149,8 +149,8 @@ export function portableOmittedNotes(omitted, { verb = '빼고 저장했습니�
     const list = Array.isArray(omitted?.[key]) ? omitted[key] : [];
     const total = Array.isArray(omitted?.[key]) ? list.length : count(omitted?.[key]);
     if (!total) continue;
-    const reasons = {};
-    for (const item of list) if (OMIT_TEXT[item?.reason]) reasons[item.reason] = (reasons[item.reason] || 0) + 1;
+    const reasons = Object.create(null);
+    for (const item of list) if (typeof item?.reason === 'string' && Object.hasOwn(OMIT_TEXT, item.reason)) reasons[item.reason] = (reasons[item.reason] || 0) + 1;
     const detail = Object.entries(reasons).map(([reason, n]) => `${OMIT_TEXT[reason]} ${n}개`).join(', ');
     notes.push(`${label} ${total}개는 ${verb}${detail ? `(${detail})` : ''}.`);
   }
@@ -283,7 +283,7 @@ export function portableErrorText(error, { action = 'import' } = {}) {
       Array.isArray(written.fileDrafts) && written.fileDrafts.length ? `파일 초안 ${written.fileDrafts.length}개` : null].filter(Boolean);
     return `가져오다 멈췄습니다. ${parts.length ? `${parts.join(' · ')}는 이미 들어왔습니다. ` : ''}보드 목록과 복구 기록을 확인해 주세요.`;
   }
-  if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
+  if (code && Object.hasOwn(ERROR_TEXT, code)) return ERROR_TEXT[code];
   if (error?.status === 503 || (code && /_UNAVAILABLE$/.test(code))) return UNAVAILABLE_TEXT;
   if (error?.status === 403) return ERROR_TEXT.PORTABLE_LOOPBACK_REQUIRED;
   if (error?.status === 404 || error?.status === 405) return '지금 연결된 EG-Desk는 내보내기와 가져오기를 지원하지 않습니다.';
@@ -438,6 +438,7 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
     try {
       held = true;
       const ready = await beforeImport({ replacesDesk: state.preview?.replacesDesk === true });
+      if (epoch !== generation) return snapshot();
       if (ready?.ok === false) throw Object.assign(new Error('desk not kept'), { status: -1, code: 'PORTABLE_DESK_NOT_KEPT' });
       const result = await call(portableImportRequest(source, secret), 'import');
       secret = '';

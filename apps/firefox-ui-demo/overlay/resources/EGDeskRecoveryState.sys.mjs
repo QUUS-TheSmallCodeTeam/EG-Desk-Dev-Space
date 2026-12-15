@@ -71,7 +71,7 @@ export function hydrateCompactedDeskSnapshot(snapshot) {
         return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
       }
     }
-    const projection = projections[projId];
+    const projection = Object.hasOwn(projections, projId) ? projections[projId] : null;
     if (!isPlainObject(projection) || !Array.isArray(projection.members)) {
       return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
     }
@@ -105,7 +105,7 @@ export function hydrateCompactedDeskSnapshot(snapshot) {
   }
   // Pass 2: restore source.cards and source.shapes from hydrated members (Tier 1).
   for (const [projId, meta] of compactEntries) {
-    const projection = projections[projId];
+    const projection = Object.hasOwn(projections, projId) ? projections[projId] : null;
     if (Object.hasOwn(meta, 'sourceCards')) {
       if (meta.sourceCards !== 'members') return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
       if (!isPlainObject(projection.source)) return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
@@ -140,8 +140,14 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
     if (typeof raw !== 'string') throw new Error('복구 원본을 읽지 못했습니다.');
     const existing = list().find(record => record.raw === raw);
     if (existing) return existing;
-    let key = `${prefix}${makeId()}`;
-    while (read(key) != null) key = `${prefix}${makeId()}`;
+    const baseId = makeId();
+    let key = `${prefix}${baseId}`;
+    let attempt = 0;
+    while (read(key) != null) {
+      attempt += 1;
+      const nextId = attempt < 8 ? makeId() : `${baseId}-${attempt}`;
+      key = nextId === baseId ? `${prefix}${baseId}-${attempt}` : `${prefix}${nextId}`;
+    }
     const record = { version: 1, raw, reason, savedAt: now() };
     write(key, JSON.stringify(record));
     const verified = get(key);
@@ -167,9 +173,18 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
 // Retry is additive: current entities win; only absent saved view IDs are added.
 export function missingDeskRecoveryViews(snapshot, existingIds) {
   const present = new Set(existingIds);
+  const pick = list => {
+    const out = [];
+    for (const record of Array.isArray(list) ? list : []) {
+      if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id || present.has(record.id)) continue;
+      present.add(record.id);
+      out.push(record);
+    }
+    return out;
+  };
   return {
-    cards: (snapshot.cards || []).filter(record => !present.has(record.id)),
-    shapes: (snapshot.shapes || []).filter(record => !present.has(record.id)),
+    cards: pick(snapshot?.cards),
+    shapes: pick(snapshot?.shapes),
   };
 }
 
@@ -249,8 +264,11 @@ export function deskImportBody({ rawDesk = null, agendaStore = null } = {}) {
   const entries = Object.entries(agendas);
   const accepted = entries
     .filter(([boardId, body]) => DESK_STORE_BOARD_ID.test(boardId) && isPlainObject(body))
-    .map(([boardId, body]) => ({ boardId, title: meta[boardId]?.title, body: storeSafeCopy(body),
-      order: Number(meta[boardId]?.updatedAt || body.savedAt || 0) }))
+    .map(([boardId, body]) => {
+      const entryMeta = Object.hasOwn(meta, boardId) ? meta[boardId] : null;
+      const rawOrder = Number(entryMeta?.updatedAt || body.savedAt || 0);
+      return { boardId, title: entryMeta?.title, body: storeSafeCopy(body), order: Number.isFinite(rawOrder) ? rawOrder : 0 };
+    })
     .filter(board => textBytes(JSON.stringify(board.body)) <= DESK_STORE_LIMITS.boardBodyBytes)
     .sort((a, b) => b.order - a.order)
     .slice(0, DESK_STORE_LIMITS.boards);
@@ -276,7 +294,7 @@ export function deskStoreTime(ts) {
 function cardKindsText(cards) {
   const counts = new Map();
   for (const card of cards) {
-    const label = CARD_KIND_LABELS[card?.type];
+    const label = typeof card?.type === 'string' && Object.hasOwn(CARD_KIND_LABELS, card.type) ? CARD_KIND_LABELS[card.type] : null;
     if (label) counts.set(label, (counts.get(label) || 0) + 1);
   }
   return [...counts].map(([label, n]) => `${label} ${n}`).join(' · ');
@@ -319,7 +337,7 @@ export function deskGenerationRows(page, { formatTime = deskStoreTime } = {}) {
       generation: item.generation,
       current: item.generation === page?.head,
       time: formatTime(item.createdAt),
-      reason: DESK_REASON_LABELS[item.reason] || '저장',
+      reason: typeof item.reason === 'string' && Object.hasOwn(DESK_REASON_LABELS, item.reason) ? DESK_REASON_LABELS[item.reason] : '저장',
       counts: `카드 ${countOf(item.cardCount)}개 · 도형 ${countOf(item.shapeCount)}개`,
       boards: Number.isSafeInteger(item.boardCount) ? `보드 ${countOf(item.boardCount)}개` : '',
       changes: deskGenerationChanges(item, generations[index + 1] || null),
@@ -389,7 +407,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   const noticed = new Set();
   let available = false, lastHandshakeAt = -Infinity, lastLayout = null;
   // A reconnect can report the same Desk generation but owns different pending work.
-  const newConnection = () => ({ boardSaves: new Map() });
+  const newConnection = () => ({ boardSaves: new Map(), deskEpoch: 0 });
   let connection = newConnection();
   // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
   const notice413Option = arguments[0]?.notice413 === true;
@@ -504,7 +522,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (ready() || status.mode === 'connecting') set({ mode: 'offline', lastError: 'BRIDGE_UNREACHABLE' });
   }
 
-  async function sendDesk(state, { reason = 'autosave' } = {}) {
+  async function sendDesk(state, { reason = 'autosave' } = {}, epoch = connection.deskEpoch) {
     if (!ready()) return notReady();
     const owner = connection;
     const safe = storeSafeCopy(state);
@@ -521,12 +539,12 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     }
     // EGD-DESK-AUTOSAVE-413-NOTICE-END
     let response = await call('PUT', '/v1/desk/current', body, { timeoutMs: saveTimeoutMs });
-    if (owner === connection && response.status === 409 && response.body?.code === 'DESK_GENERATION_CONFLICT') {
+    if (owner === connection && epoch === owner.deskEpoch && response.status === 409 && response.body?.code === 'DESK_GENERATION_CONFLICT') {
       // This window owns the Desk; the overwritten generation stays in the journal.
       response = await call('PUT', '/v1/desk/current', { ...body, parentGeneration: response.body.generation ?? null }, { timeoutMs: saveTimeoutMs });
     }
     if (ok(response)) {
-      if (owner !== connection) return { stored: 'both', generation: response.body?.generation ?? body.parentGeneration, unchanged: response.body?.unchanged === true };
+      if (owner !== connection || epoch !== owner.deskEpoch) return { stored: 'both', generation: response.body?.generation ?? body.parentGeneration, unchanged: response.body?.unchanged === true };
       lastLayout = layout;
       // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
       if (notice413Enabled) {
@@ -545,10 +563,10 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     }
     const code = codeOf(response);
     if (response.status === 409) {
-      if (owner === connection) set({ generation: response.body?.generation ?? status.generation, lastError: code });
+      if (owner === connection && epoch === owner.deskEpoch) set({ generation: response.body?.generation ?? status.generation, lastError: code });
       return { stored: 'prefs', conflict: true };
     }
-    if (owner !== connection) return { stored: 'prefs', error: code };
+    if (owner !== connection || epoch !== owner.deskEpoch) return { stored: 'prefs', error: code };
     set({ lastError: code });
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     if (notice413Enabled && response.status === 413) {
@@ -577,21 +595,25 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       if (owner !== connection) return { stored: 'prefs', mode: owner.closed };
     }
     if (!ready()) return notReady();
+    const epoch = owner.deskEpoch;
     if (!owner.inFlight) {
-      owner.inFlight = sendDesk(state, options)
+      owner.inFlight = sendDesk(state, options, epoch)
         .catch(() => ({ stored: 'prefs', error: 'DESK_STATE_UNREADABLE' }))
         .finally(() => { owner.inFlight = null; });
       return owner.inFlight;
     }
     if (owner.queued) {
       owner.queued.state = state;
-      owner.queued.options = options;
+      const keepExplicit = owner.queued.options?.reason === 'explicit' || options?.reason === 'explicit';
+      owner.queued.options = keepExplicit ? { ...options, reason: 'explicit' } : options;
+      owner.queued.epoch = epoch;
       return owner.queued.promise;
     }
-    const next = { state, options };
+    const next = { state, options, epoch };
     next.promise = owner.inFlight.then(() => {
-      owner.queued = null;
+      if (owner.queued === next) owner.queued = null;
       if (owner !== connection) return { stored: 'prefs', mode: owner.closed };
+      if (next.epoch !== owner.deskEpoch) return { stored: 'prefs', skipped: 'stale-epoch' };
       return saveDesk(next.state, next.options);
     });
     owner.queued = next;
@@ -632,6 +654,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     }
     if (!ok(response)) return { error: codeOf(response) };
     if (owner !== connection) return { unavailable: true };
+    owner.deskEpoch += 1;
+    owner.queued = null;
     const current = await call('GET', '/v1/desk/current');
     if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
     const state = hydrateCompactedDeskSnapshot(current.body.state);
@@ -767,6 +791,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       state = hydrateCompactedDeskSnapshot(current.body.state);
       if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
       if (owner !== connection) return { unavailable: true };
+      owner.deskEpoch += 1;
+      owner.queued = null;
       lastLayout = null;
       // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
       lastTooLargeKey = null;

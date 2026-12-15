@@ -324,19 +324,21 @@ export function mergeBoardBodies({ base = null, mine, theirs, prefer = 'mine' } 
     conflicts.push({ ...where, reason, kept, mine: mv ?? null, theirs: tv ?? null })
     return kept === 'mine' ? mv : tv
   }
+  const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined)
+  const setOwn = (target, key, value) => Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
   const keys = [...new Set([...Object.keys(theirs), ...Object.keys(mine), ...Object.keys(b)])]
   const body = {}
   const keptCards = new Set() // cards a conflict kept (e.g. changed on one side, deleted on the other)
   for (const key of keys) {
     if (key === 'savedAt') {
-      const times = [mine.savedAt, theirs.savedAt].filter(Number.isFinite)
-      const value = times.length ? Math.max(...times) : mine.savedAt ?? theirs.savedAt
+      const times = [own(mine, 'savedAt'), own(theirs, 'savedAt')].filter(Number.isFinite)
+      const value = times.length ? Math.max(...times) : own(mine, 'savedAt') ?? own(theirs, 'savedAt')
       if (value !== undefined) body.savedAt = value
       continue
     }
-    if (Object.hasOwn(COLLECTIONS, key) && [b[key], mine[key], theirs[key]].some(Array.isArray)) {
+    if (Object.hasOwn(COLLECTIONS, key) && [own(b, key), own(mine, key), own(theirs, key)].some(Array.isArray)) {
       const kind = COLLECTIONS[key]
-      const bm = idIndex(b[key], 'base', key), mm = idIndex(mine[key], 'mine', key), tm = idIndex(theirs[key], 'theirs', key)
+      const bm = idIndex(own(b, key), 'base', key), mm = idIndex(own(mine, key), 'mine', key), tm = idIndex(own(theirs, key), 'theirs', key)
       const merged = []
       for (const id of new Set([...tm.keys(), ...mm.keys()])) {
         const before = conflicts.length
@@ -344,23 +346,23 @@ export function mergeBoardBodies({ base = null, mine, theirs, prefer = 'mine' } 
         if (value !== undefined) merged.push(value)
         if (kind === 'card' && conflicts.length > before && value !== undefined) keptCards.add(id)
       }
-      body[key] = merged
+      setOwn(body, key, merged)
       continue
     }
-    if (key === 'agenda' && [b.agenda, mine.agenda, theirs.agenda].every(value => value === undefined || plain(value)) && (plain(mine.agenda) || plain(theirs.agenda))) {
-      const ba = b.agenda ?? {}, ma = mine.agenda ?? {}, ta = theirs.agenda ?? {}
+    if (key === 'agenda' && [own(b, 'agenda'), own(mine, 'agenda'), own(theirs, 'agenda')].every(value => value === undefined || plain(value)) && (plain(own(mine, 'agenda')) || plain(own(theirs, 'agenda')))) {
+      const ba = own(b, 'agenda') ?? {}, ma = own(mine, 'agenda') ?? {}, ta = own(theirs, 'agenda') ?? {}
       const agenda = {}
       for (const field of new Set([...Object.keys(ta), ...Object.keys(ma), ...Object.keys(ba)])) {
         const value = field === 'memberCardIds'
-          ? ([ba, ma, ta].some(side => Array.isArray(side.memberCardIds)) ? mergeIdList(ba.memberCardIds, ma.memberCardIds, ta.memberCardIds) : undefined)
-          : merge3(ba[field], ma[field], ta[field], { kind: 'field', path: `agenda.${field}` })
-        if (value !== undefined) agenda[field] = value
+          ? ([ba, ma, ta].some(side => Array.isArray(own(side, 'memberCardIds'))) ? mergeIdList(own(ba, 'memberCardIds'), own(ma, 'memberCardIds'), own(ta, 'memberCardIds')) : undefined)
+          : merge3(own(ba, field), own(ma, field), own(ta, field), { kind: 'field', path: `agenda.${field}` })
+        if (value !== undefined) setOwn(agenda, field, value)
       }
       body.agenda = agenda
       continue
     }
-    const value = merge3(b[key], mine[key], theirs[key], { kind: 'field', path: key })
-    if (value !== undefined) body[key] = value
+    const value = merge3(own(b, key), own(mine, key), own(theirs, key), { kind: 'field', path: key })
+    if (value !== undefined) setOwn(body, key, value)
   }
   // Members follow the merged cards, in card order: a member without a card
   // goes, and a card a conflict kept stays a member.

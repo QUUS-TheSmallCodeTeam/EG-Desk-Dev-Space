@@ -369,7 +369,7 @@ export function boardRegionRect(memberRects, { padding = 24, titleHeight = 36, f
   const pad = Number.isFinite(padding) && padding >= 0 ? padding : 24;
   const titleH = Number.isFinite(titleHeight) && titleHeight >= 0 ? titleHeight : 36;
   const rects = (Array.isArray(memberRects) ? memberRects : []).filter(rect => rect
-    && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite));
+    && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width >= 0 && rect.height >= 0);
   if (!rects.length) {
     const x = Number.isFinite(fallback?.x) ? fallback.x : 40;
     const y = Number.isFinite(fallback?.y) ? fallback.y : 80;
@@ -485,7 +485,7 @@ const worldBox = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].eve
 // proportions, so spots spread to the sides of a wide view as readily as
 // below it instead of stacking in one column.
 export function nearestFreeCanvasSpot({ width, height, target, occupied = [], gap = 24, bounds = null, reach = null } = {}) {
-  if (![width, height, target?.x, target?.y, gap].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  if (![width, height, target?.x, target?.y, gap].every(Number.isFinite) || width <= 0 || height <= 0 || gap < 0) return null;
   if (arguments[0]?.perfBoardScale === true || (arguments[0]?.perfBoardScale !== false && perfBoardScaleActive)) return nearestFreeCanvasSpotSpatial(arguments[0]); // EGDESK_PERF_BOARD_SCALE (default off)
   const limited = !!bounds && [bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isFinite);
   // Whole px inside the bounds. A rect wider or taller than the bounds keeps
@@ -1105,17 +1105,26 @@ export function recoverDeskSnapshot(snapshot, restore) {
   if (typeof snapshot !== 'object' || Array.isArray(snapshot)) {
     return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
   }
-  const hasCorruptGeom = record => {
-    for (const key of ['x', 'y', 'width', 'height']) {
-      const val = record[key];
+  const hasCorruptBox = box => {
+    for (const key of ['x', 'y', 'width', 'height', 'zIndex']) {
+      const val = box[key];
       if (typeof val === 'number' && (!Number.isFinite(val) || ((key === 'width' || key === 'height') && val < 0))) {
         return true;
       }
     }
     return false;
   };
+  const hasCorruptGeom = record => {
+    if (hasCorruptBox(record)) return true;
+    if (record.geometry !== undefined && record.geometry !== null) {
+      if (typeof record.geometry !== 'object' || Array.isArray(record.geometry) || hasCorruptBox(record.geometry)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const validRecord = record => Boolean(
-    record && typeof record === 'object'
+    record && typeof record === 'object' && !Array.isArray(record)
     && typeof record.id === 'string' && record.id.trim().length > 0
     && typeof record.type === 'string' && record.type.trim().length > 0
     && !hasCorruptGeom(record),
@@ -1124,23 +1133,43 @@ export function recoverDeskSnapshot(snapshot, restore) {
       || !snapshot.cards.every(validRecord) || !snapshot.shapes.every(validRecord)) {
     return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
   }
-  if (snapshot.camera !== undefined && snapshot.camera !== null) {
-    const cam = snapshot.camera;
-    const badZoom = cam.zoom !== undefined && !(Number.isFinite(cam.zoom) && cam.zoom > 0);
-    const badPan = cam.pan !== undefined && (
-      !cam.pan || typeof cam.pan !== 'object'
+  const seenIds = new Set();
+  for (const record of [...snapshot.cards, ...snapshot.shapes]) {
+    if (seenIds.has(record.id)) {
+      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+    }
+    seenIds.add(record.id);
+  }
+  const hasCorruptCamera = cam => {
+    if (typeof cam !== 'object' || Array.isArray(cam)) return true;
+    const badZoom = cam.zoom !== undefined && cam.zoom !== null && !(Number.isFinite(cam.zoom) && cam.zoom > 0);
+    const badPan = cam.pan !== undefined && cam.pan !== null && (
+      typeof cam.pan !== 'object' || Array.isArray(cam.pan)
       || (cam.pan.x !== undefined && !Number.isFinite(cam.pan.x))
       || (cam.pan.y !== undefined && !Number.isFinite(cam.pan.y))
     );
-    if (typeof cam !== 'object' || Array.isArray(cam) || badZoom || badPan) {
-      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
-    }
+    return badZoom || badPan;
+  };
+  if (snapshot.camera !== undefined && snapshot.camera !== null && hasCorruptCamera(snapshot.camera)) {
+    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+  }
+  if (snapshot.desk !== undefined && snapshot.desk !== null && hasCorruptCamera(snapshot.desk)) {
+    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
   }
   const projections = snapshot.boardProjections?.projections;
+  const badProjection = projection => !projection || typeof projection !== 'object' || Array.isArray(projection)
+    || !projection.id || !projection.boardId || !projection.source?.agenda?.id
+    || !projection.idMap || typeof projection.idMap !== 'object' || Array.isArray(projection.idMap)
+    || (projection.offset !== undefined && projection.offset !== null && (
+      typeof projection.offset !== 'object' || Array.isArray(projection.offset)
+      || (projection.offset.x !== undefined && !Number.isFinite(projection.offset.x))
+      || (projection.offset.y !== undefined && !Number.isFinite(projection.offset.y))
+    ))
+    || !Array.isArray(projection.members)
+    || projection.members.some(member => !member?.viewId || !member.sourceId
+      || !member.record || typeof member.record !== 'object' || Array.isArray(member.record));
   if (snapshot.boardProjections && (!projections || typeof projections !== 'object' || Array.isArray(projections)
-      || Object.values(projections).some(projection => !projection?.id || !projection.boardId || !projection.source?.agenda?.id
-        || !projection.idMap || !Array.isArray(projection.members)
-        || projection.members.some(member => !member?.viewId || !member.sourceId || !member.record)))) {
+      || Object.values(projections).some(badProjection))) {
     return { restored: false, protected: true, reason: '책상의 보드 구성 기록을 읽을 수 없습니다.' };
   }
   if (snapshot.chat && (!Array.isArray(snapshot.chat.threads)
@@ -1179,7 +1208,9 @@ export function planBoardProjection(snapshot, projectionId) {
   // mapping for the next save, but never invent a target member to mount.
   const absentAnchors = [...new Set(cards.filter(card => card.type === 'memo' && card.runtimeState?.anchor?.kind === 'card')
     .map(card => card.runtimeState.anchor.cardId).filter(id => typeof id === 'string' && id && !Object.hasOwn(idMap, id)))];
-  for (const [index, id] of absentAnchors.entries()) idMap[id] = `${projectionId}-missing-anchor-${index}`;
+  for (const [index, id] of absentAnchors.entries()) {
+    Object.defineProperty(idMap, id, { value: `${projectionId}-missing-anchor-${index}`, enumerable: true, writable: true, configurable: true });
+  }
   const project = boardProjectReference(snapshot.agenda.project);
   return {
     id: projectionId, boardId: snapshot.agenda.id, title: snapshot.agenda.title || '보드',
@@ -1196,16 +1227,18 @@ export function planBoardProjection(snapshot, projectionId) {
 
 // Only explicitly owned members are considered. Unrelated Canvas records cannot leak in.
 export function snapshotBoardProjection(projection, records, now = Date.now()) {
-  const snapshot = copy(projection.source);
+  const snapshot = projection?.source && typeof projection.source === 'object' ? copy(projection.source) : {};
   const recs = records && typeof records === 'object' ? records : {};
   const inverse = Object.fromEntries(Object.entries(projection.idMap || {}).map(([source, view]) => [view, source]));
   snapshot.savedAt = now;
   snapshot.cards = [];
   snapshot.shapes = [];
   for (const member of Array.isArray(projection.members) ? projection.members : []) {
+    if (!member || typeof member !== 'object') continue;
     const rawLive = Object.hasOwn(recs, member.viewId) ? recs[member.viewId] : null;
     const live = rawLive && typeof rawLive === 'object' ? rawLive : null;
-    const record = copy(live || member.record);
+    const fallback = member.record && typeof member.record === 'object' ? member.record : { id: member.sourceId, type: 'missing' };
+    const record = copy(live || fallback);
     // Fallback records already use saved source IDs; only live memo records
     // need the inverse translation. Text, reply IDs and source refs are opaque.
     if (live && record.type === 'memo') record.runtimeState = remapMemberReferences(record.runtimeState, inverse);

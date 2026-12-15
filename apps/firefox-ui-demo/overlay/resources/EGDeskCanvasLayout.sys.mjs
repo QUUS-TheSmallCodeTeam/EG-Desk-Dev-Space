@@ -92,7 +92,7 @@ export function toWorldRect(value) {
   } else if (finite(value.left, value.top, value.right, value.bottom)) {
     rect = { x: value.left, y: value.top, width: value.right - value.left, height: value.bottom - value.top };
   }
-  return rect && rect.width >= 0 && rect.height >= 0 ? rect : null;
+  return rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width >= 0 && rect.height >= 0 ? rect : null;
 }
 
 const toBox = value => {
@@ -110,11 +110,21 @@ const intersectsBox = (rect, box) => rect.x < box.right && right(rect) > box.lef
 const plainRect = rect => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
 
 export function unionRect(rects) {
-  const list = (Array.isArray(rects) ? rects : []).map(toWorldRect).filter(Boolean);
-  if (!list.length) return null;
-  const x = Math.min(...list.map(rect => rect.x));
-  const y = Math.min(...list.map(rect => rect.y));
-  return { x, y, width: Math.max(...list.map(right)) - x, height: Math.max(...list.map(bottom)) - y };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, count = 0;
+  for (const raw of Array.isArray(rects) ? rects : []) {
+    const rect = toWorldRect(raw);
+    if (!rect) continue;
+    const r = right(rect), b = bottom(rect);
+    if (!Number.isFinite(r) || !Number.isFinite(b)) return null;
+    if (rect.x < minX) minX = rect.x;
+    if (rect.y < minY) minY = rect.y;
+    if (r > maxX) maxX = r;
+    if (b > maxY) maxY = b;
+    count += 1;
+  }
+  if (!count) return null;
+  const width = maxX - minX, height = maxY - minY;
+  return Number.isFinite(width) && Number.isFinite(height) ? { x: minX, y: minY, width, height } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -159,7 +169,7 @@ function axisSnap(rect, others, axis, sources, { threshold, grid, gap, enableGri
   const plo = A.plo(rect);
   const phi = plo + A.psize(rect);
   const found = [];
-  if (enableGrid && grid > 0) {
+  if (enableGrid && Number.isFinite(grid) && grid > 0) {
     // Moving snaps its leading edge to the grid; resizing snaps the dragged edge.
     const source = sources.includes('low') ? 'low' : sources.includes('high') ? 'high' : null;
     if (source) {
@@ -326,6 +336,7 @@ const historyItems = (items, field) => (Array.isArray(items) ? items : []).map(i
 
 export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 0.5 } = {}) {
   const max = Number.isInteger(limit) && limit > 0 ? limit : LAYOUT_HISTORY_LIMIT;
+  const tol = Number.isFinite(tolerance) && tolerance >= 0 ? tolerance : 0.5;
   let undos = [];
   let redos = [];
 
@@ -359,7 +370,7 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
     const entry = from.pop();
     if (!entry) return { status: 'empty', label: null, rects: [], staleIds: [], groups: null };
     const read = typeof readRect === 'function' ? readRect : () => null;
-    const staleIds = entry.items.filter(item => !sameRect(toWorldRect(read(item.id)), item[expect], tolerance)).map(item => item.id);
+    const staleIds = entry.items.filter(item => !sameRect(toWorldRect(read(item.id)), item[expect], tol)).map(item => item.id);
     if (staleIds.length) return { status: 'stale', label: entry.label, rects: [], staleIds, groups: null };
     let guarded = true;
     try { guarded = !entry.guard || entry.guard(expect) === true; } catch { guarded = false; }
@@ -413,7 +424,10 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
 // grid-aligned top-left of their current bounds. A block that would cover
 // another View or Board region moves to the closest free spot as a whole.
 
-const snapDown = (value, grid) => Math.floor(value / (grid > 0 ? grid : 1)) * (grid > 0 ? grid : 1);
+const snapDown = (value, grid) => {
+  const step = Number.isFinite(grid) && grid > 0 ? grid : 1;
+  return Math.floor(value / step) * step;
+};
 
 export function arrangeWithoutOverlap({
   items = [], gap = CANVAS_GAP_PX, grid = CANVAS_GRID_PX, wrapWidth = null, aspect = 16 / 9, obstacles = [], start = null, bounds: searchBounds = null,
@@ -506,7 +520,7 @@ export function arrangeInVisibleArea({
   }
   for (const block of blocks) block.rect = unionRect(block.members.map(member => member.rect));
   const bounds = unionRect(blocks.map(block => block.rect));
-  const step = grid > 0 ? grid : 1;
+  const step = Number.isFinite(grid) && grid > 0 ? grid : 1;
   const pad = Number.isFinite(margin) && margin >= 0 ? margin : CANVAS_GAP_PX;
   const box = visible ? toBox(visible) : null;
   let x = snapDown(bounds.x, step);
@@ -634,7 +648,7 @@ export function canvasGroupOf(groups, id) {
 }
 
 export function canvasRootGroup(groups, group) {
-  if (!group) return null;
+  if (!group || !Array.isArray(groups)) return null;
   const seen = new Set();
   while (!seen.has(group.id)) {
     seen.add(group.id);
@@ -646,6 +660,7 @@ export function canvasRootGroup(groups, group) {
 }
 
 export function canvasGroupLeaves(groups, groupId) {
+  if (!Array.isArray(groups)) return [];
   const byId = new Map(groups.map(group => [group.id, group]));
   const seen = new Set(), leaves = new Set();
   const visit = (id, depth) => {
@@ -1158,8 +1173,10 @@ export function addProjectionMember(projections, { projectionId, viewId: id, kin
     const stored = record && typeof record === 'object' ? JSON.parse(JSON.stringify(record)) : { type: 'missing' };
     stored.id = sourceId;
     if (stored.geometry && typeof stored.geometry === 'object') {
-      if (Number.isFinite(stored.geometry.x)) stored.geometry.x -= target.offset?.x || 0;
-      if (Number.isFinite(stored.geometry.y)) stored.geometry.y -= target.offset?.y || 0;
+      const ox = Number.isFinite(target.offset?.x) ? target.offset.x : 0;
+      const oy = Number.isFinite(target.offset?.y) ? target.offset.y : 0;
+      if (Number.isFinite(stored.geometry.x)) stored.geometry.x -= ox;
+      if (Number.isFinite(stored.geometry.y)) stored.geometry.y -= oy;
     }
     member = { sourceId, viewId: key, kind: kind === 'shape' ? 'shape' : 'card', record: stored };
     replaced.set(target.id, { ...target, members: [...target.members, member], idMap: { ...(target.idMap || {}), [sourceId]: key } });

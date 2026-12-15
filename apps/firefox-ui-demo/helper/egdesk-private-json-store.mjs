@@ -45,7 +45,7 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
     } finally { if (fd !== undefined) { try { closeSync(fd) } catch {} } }
   }
   function write(next) {
-    const body = `${JSON.stringify({ version, ...next })}\n`
+    const body = `${JSON.stringify({ ...next, version })}\n`
     if (Buffer.byteLength(body) > maxBytes) throw Object.assign(new Error('too large'), { code: 'TOO_LARGE' })
     const tmp = path.join(dir, `${name}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
     let fd = null

@@ -99,7 +99,8 @@ export function restoreCardTitle(record, { max = RESTORE_CARD_TITLE_MAX } = {}) 
   // A saved title that is itself an address (a page that never got a title) is read as an address.
   const savedIsAddress = /^[a-z][a-z0-9+.-]*:\/\//i.test(saved);
   const rawType = text(record?.type);
-  const typeLabel = CARD_KIND_LABELS[rawType.toLowerCase()] || rawType;
+  const typeKey = rawType.toLowerCase();
+  const typeLabel = (Object.hasOwn(CARD_KIND_LABELS, typeKey) ? CARD_KIND_LABELS[typeKey] : '') || rawType;
   const title = saved && !savedIsAddress ? cut(saved, max) : where.short || (savedIsAddress ? readableAddress(saved, { max }).short : '') || typeLabel || RESTORE_CARD_TEXT.untitled;
   return { title, full: where.full || (savedIsAddress ? readableAddress(saved).full : '') };
 }
@@ -115,7 +116,8 @@ export function restoreCardReasonKey(reason, reasonCode = null) {
     || (reason && typeof reason === 'object' ? resolveReasonCode(reason.reasonCode) : '');
   if (byCode) return byCode;
   const raw = reason && typeof reason === 'object' ? reason.message : reason;
-  const key = RESTORE_CARD_REASONS[text(raw)];
+  const normalized = text(raw);
+  const key = Object.hasOwn(RESTORE_CARD_REASONS, normalized) ? RESTORE_CARD_REASONS[normalized] : '';
   return key || RESTORE_CARD_REASON_CODES.failed;
 }
 

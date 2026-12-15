@@ -12,16 +12,29 @@
 
 const TITLE_LIMIT = 80;
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const cleanTitle = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, TITLE_LIMIT).trim();
+const cleanTitle = value => Array.from(String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim()).slice(0, TITLE_LIMIT).join('').trim();
 const titleOr = (value, fallback = '보드') => cleanTitle(value) || fallback;
-const wholeCount = value => Math.max(0, Math.round(Number(value) || 0));
+const withBoundedSuffix = (base, suffix) => {
+  const sChars = Array.from(suffix);
+  const bChars = Array.from(cleanTitle(base));
+  const keep = Math.max(0, TITLE_LIMIT - sChars.length);
+  const head = bChars.slice(0, keep).join('').trim();
+  return cleanTitle(`${head}${suffix}`);
+};
+const validTime = value => (Number.isFinite(value) && value > 0 ? value : Date.now());
+const wholeCount = value => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+};
+const own = (obj, key) => (isObject(obj) && typeof key === 'string' && Object.hasOwn(obj, key) ? obj[key] : undefined);
+const setOwn = (obj, key, value) => Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
 const snapshotCount = snapshot => (Array.isArray(snapshot?.cards) ? snapshot.cards.length : 0)
   + (Array.isArray(snapshot?.shapes) ? snapshot.shapes.length : 0);
 const boardIds = store => Array.from(new Set([
   ...Object.keys(isObject(store?.meta) ? store.meta : {}),
   ...Object.keys(isObject(store?.agendas) ? store.agendas : {}),
 ].filter(Boolean)));
-const titleIn = (store, id) => titleOr(store?.agendas?.[id]?.agenda?.title || store?.meta?.[id]?.title);
+const titleIn = (store, id) => titleOr(own(store?.agendas, id)?.agenda?.title || own(store?.meta, id)?.title);
 const copyStore = store => ({
   ...(isObject(store) ? store : {}),
   agendas: { ...(isObject(store?.agendas) ? store.agendas : {}) },
@@ -49,9 +62,10 @@ export function trashedBoardEntries(store) {
 }
 
 export function trashBoard(store, boardId, now = Date.now()) {
-  if (!boardId || !boardIds(store).includes(boardId) || isBoardTrashed(store.meta?.[boardId])) return { ok: false, store };
+  if (typeof boardId !== 'string' || !boardId || !boardIds(store).includes(boardId) || isBoardTrashed(own(store?.meta, boardId))) return { ok: false, store };
+  const ts = validTime(now);
   const next = copyStore(store);
-  next.meta[boardId] = { ...(next.meta[boardId] || {}), id: boardId, title: titleIn(store, boardId), deletedAt: now };
+  setOwn(next.meta, boardId, { ...(own(next.meta, boardId) || {}), id: boardId, title: titleIn(store, boardId), deletedAt: ts });
   if (next.activeAgendaId === boardId) next.activeAgendaId = null;
   return { ok: true, store: next, title: titleIn(store, boardId) };
 }
@@ -60,32 +74,36 @@ export function uniqueBoardTitle(title, taken = []) {
   const base = titleOr(title);
   const used = new Set((Array.isArray(taken) ? taken : []).map(cleanTitle));
   if (!used.has(base)) return base;
-  for (let n = 2; ; n += 1) if (!used.has(`${base} ${n}`)) return `${base} ${n}`;
+  for (let n = 2; ; n += 1) {
+    const candidate = withBoundedSuffix(base, ` ${n}`);
+    if (!used.has(candidate)) return candidate;
+  }
 }
 
 // A restored Board comes back closed and saved in the normal list, under its
 // own name unless a live Board took that name meanwhile. Nothing reopens or
 // runs on its own.
 export function restoreBoard(store, boardId, now = Date.now()) {
-  if (!boardId || !isBoardTrashed(store?.meta?.[boardId])) return { ok: false, store };
+  if (typeof boardId !== 'string' || !boardId || !isBoardTrashed(own(store?.meta, boardId))) return { ok: false, store };
+  const ts = validTime(now);
   const original = titleIn(store, boardId);
   const taken = new Set(liveBoardIds(store).map(id => titleIn(store, id)));
   let title = original;
   if (taken.has(title)) {
-    title = `${original} (복구)`;
-    for (let n = 2; taken.has(title); n += 1) title = `${original} (복구 ${n})`;
+    title = withBoundedSuffix(original, ' (복구)');
+    for (let n = 2; taken.has(title); n += 1) title = withBoundedSuffix(original, ` (복구 ${n})`);
   }
   const next = copyStore(store);
-  const { deletedAt: _deletedAt, archivedAt: _archivedAt, ...meta } = next.meta[boardId];
-  next.meta[boardId] = { ...meta, id: boardId, title, closedAt: now, restoredAt: now, updatedAt: Math.max(meta.updatedAt || 0, now) };
-  const snapshot = next.agendas[boardId];
-  if (snapshot?.agenda && snapshot.agenda.title !== title) next.agendas[boardId] = { ...snapshot, agenda: { ...snapshot.agenda, title } };
+  const { deletedAt: _deletedAt, archivedAt: _archivedAt, ...meta } = own(next.meta, boardId);
+  setOwn(next.meta, boardId, { ...meta, id: boardId, title, closedAt: ts, restoredAt: ts, updatedAt: Math.max(meta.updatedAt || 0, ts) });
+  const snapshot = own(next.agendas, boardId);
+  if (snapshot?.agenda && snapshot.agenda.title !== title) setOwn(next.agendas, boardId, { ...snapshot, agenda: { ...snapshot.agenda, title } });
   return { ok: true, store: next, title, renamed: title !== original };
 }
 
 /** Deleting for good is only offered from the trash. */
 export function purgeBoard(store, boardId) {
-  if (!boardId || !isBoardTrashed(store?.meta?.[boardId])) return { ok: false, store };
+  if (typeof boardId !== 'string' || !boardId || !isBoardTrashed(own(store?.meta, boardId))) return { ok: false, store };
   const next = copyStore(store);
   const title = titleIn(store, boardId);
   delete next.agendas[boardId];
@@ -187,16 +205,19 @@ export function boardSaveAsPrompt({ title, viewCount, taken = [] } = {}) {
 }
 
 export function saveBoardAs(store, { snapshot, newId, title, sourceId, now = Date.now() } = {}) {
-  if (!newId || !isObject(snapshot) || boardIds(store).includes(newId)) return { ok: false, store, message: '보드를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+  const failSave = { ok: false, store, message: '보드를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+  if (typeof newId !== 'string' || !newId || newId === '__proto__' || !isObject(snapshot) || boardIds(store).includes(newId)) return failSave;
   const name = boardSaveAsName(title, liveBoardTitles(store));
   if (!name.ok) return { ok: false, store, message: name.message };
-  const saved = JSON.parse(JSON.stringify(snapshot));
-  saved.savedAt = now;
+  let saved;
+  try { saved = JSON.parse(JSON.stringify(snapshot)); } catch { return failSave; }
+  const ts = validTime(now);
+  saved.savedAt = ts;
   saved.agenda = { ...(isObject(saved.agenda) ? saved.agenda : {}), id: newId, title: name.title };
   if (isObject(saved.desk)) saved.desk = { ...saved.desk, activeAgendaId: newId };
   const next = copyStore(store);
-  next.agendas[newId] = saved;
-  next.meta[newId] = { id: newId, title: name.title, createdAt: now, updatedAt: now, lastOpenedAt: null, closedAt: now, duplicatedFrom: sourceId || null };
+  setOwn(next.agendas, newId, saved);
+  setOwn(next.meta, newId, { id: newId, title: name.title, createdAt: ts, updatedAt: ts, lastOpenedAt: null, closedAt: ts, duplicatedFrom: sourceId || null });
   return {
     ok: true, store: next, id: newId, title: name.title, snapshot: saved,
     count: Array.isArray(saved.cards) ? saved.cards.length : 0, shapeCount: Array.isArray(saved.shapes) ? saved.shapes.length : 0,
@@ -238,18 +259,19 @@ export function isBoardArchived(meta) {
 }
 
 export function archiveBoard(store, boardId, now = Date.now()) {
-  const meta = store?.meta?.[boardId];
-  if (!boardId || !boardIds(store).includes(boardId) || isBoardTrashed(meta) || isBoardArchived(meta)) return { ok: false, store };
+  const meta = own(store?.meta, boardId);
+  if (typeof boardId !== 'string' || !boardId || !boardIds(store).includes(boardId) || isBoardTrashed(meta) || isBoardArchived(meta)) return { ok: false, store };
+  const ts = validTime(now);
   const next = copyStore(store);
-  next.meta[boardId] = { ...(next.meta[boardId] || {}), id: boardId, title: titleIn(store, boardId), archivedAt: now };
+  setOwn(next.meta, boardId, { ...(own(next.meta, boardId) || {}), id: boardId, title: titleIn(store, boardId), archivedAt: ts });
   return { ok: true, store: next, title: titleIn(store, boardId) };
 }
 
 export function unarchiveBoard(store, boardId) {
-  if (!boardId || !isBoardArchived(store?.meta?.[boardId])) return { ok: false, store };
+  if (typeof boardId !== 'string' || !boardId || !isBoardArchived(own(store?.meta, boardId))) return { ok: false, store };
   const next = copyStore(store);
-  const { archivedAt: _archivedAt, ...meta } = next.meta[boardId];
-  next.meta[boardId] = meta;
+  const { archivedAt: _archivedAt, ...meta } = own(next.meta, boardId);
+  setOwn(next.meta, boardId, meta);
   return { ok: true, store: next, title: titleIn(store, boardId) };
 }
 
