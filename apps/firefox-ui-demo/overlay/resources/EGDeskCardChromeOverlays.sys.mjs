@@ -267,10 +267,19 @@ function translateViewportOriginOcclusion(occ0, dx, dy, buildClipPath) {
 }
 
 // 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
-export function formatOverlayTranslate3d(x, y) {
+// 임시 이름 (Lane XLATESNAP): dpr 가 유한한 양수이면 x, y 를 장치 픽셀 격자에 맞춰(Math.round(v * dpr) / dpr) 직렬화한다.
+// dpr 를 생략하거나 유한한 양수가 아니면 값을 그대로 쓴다(기존 직렬화와 같다).
+export function formatOverlayTranslate3d(x, y, dpr = null) {
   const nx = Number.isFinite(x) ? x : 0;
   const ny = Number.isFinite(y) ? y : 0;
-  return `translate3d(${nx}px, ${ny}px, 0)`;
+  if (!(Number.isFinite(dpr) && dpr > 0)) return `translate3d(${nx}px, ${ny}px, 0)`;
+  return `translate3d(${Math.round(nx * dpr) / dpr}px, ${Math.round(ny * dpr) / dpr}px, 0)`;
+}
+
+// 임시 이름 (Lane XLATESNAP): 창의 devicePixelRatio. 유한한 양수가 아니면 null(맞추지 않음). Layer 모듈의 readCardChromeDevicePixelRatio 와 같은 값(이 모듈은 Layer 를 import 하지 않는다).
+function readOverlayDevicePixelRatio(win) {
+  const dpr = Number(win?.devicePixelRatio);
+  return Number.isFinite(dpr) && dpr > 0 ? dpr : null;
 }
 
 // 임시 이름 (Lane PERFXLATE): 레이아웃 읽기 없이 레일 대상 카드의 인라인 기하·클래스·시맨틱 단계 서명을 만든다.
@@ -1560,6 +1569,8 @@ export function createCardChromeOverlaysController({
       railOcclusion,
       quickbarOcclusion,
     } = snap;
+    // 임시 이름 (Lane XLATESNAP): 플래그 켜짐에서만 이 창의 devicePixelRatio 를 읽어 링·빠른 작업 막대 translate 값을 장치 픽셀 격자에 맞춘다.
+    const translateSnapDpr = translatePositionEnabled ? readOverlayDevicePixelRatio(win) : null;
 
     // WRITE selection rings (dirty-checked).
     const seenRingIds = new Set();
@@ -1601,7 +1612,7 @@ export function createCardChromeOverlaysController({
         rec.el.setAttribute('data-has-chrome-bar', chromeBarAttr);
       }
       if (translatePositionEnabled) {
-        const ringTransform = formatOverlayTranslate3d(leftNum, topNum);
+        const ringTransform = formatOverlayTranslate3d(leftNum, topNum, translateSnapDpr);
         if (rec.cache.left !== '0px') { rec.cache.left = '0px'; rec.el.style.left = '0px'; }
         if (rec.cache.top !== '0px') { rec.cache.top = '0px'; rec.el.style.top = '0px'; }
         if (rec.cache.transform !== ringTransform) { rec.cache.transform = ringTransform; rec.el.style.transform = ringTransform; }
@@ -1703,7 +1714,7 @@ export function createCardChromeOverlaysController({
       quickbar.setAttribute('data-placement', quickbarPlacement.placement);
     }
     if (translatePositionEnabled) {
-      const qbTransform = formatOverlayTranslate3d(quickbarPlacement.left, quickbarPlacement.top);
+      const qbTransform = formatOverlayTranslate3d(quickbarPlacement.left, quickbarPlacement.top, translateSnapDpr);
       if (quickbarCache.left !== '0px') { quickbarCache.left = '0px'; quickbar.style.left = '0px'; }
       if (quickbarCache.top !== '0px') { quickbarCache.top = '0px'; quickbar.style.top = '0px'; }
       if (quickbarCache.transform !== qbTransform) { quickbarCache.transform = qbTransform; quickbar.style.transform = qbTransform; }
@@ -1815,6 +1826,35 @@ export function createCardChromeOverlaysController({
     scheduleSync();
   };
   win?.addEventListener?.('resize', onResize);
+  // 임시 이름 (Lane XLATESNAP): translate 켜짐에서 창의 devicePixelRatio 가 바뀌면(모니터 이동·OS 배율·확대) 링·빠른 작업 막대 위치를 새 격자에 다시 맞춘다.
+  // matchMedia 의 해상도(dppx) 변화를 구독한다. 구독은 translate 켜짐이고 창이 matchMedia 를 가질 때만 만든다(꺼짐에서는 아무것도 달지 않는다).
+  let dprWatchQuery = null;
+  let dprWatchHandler = null;
+  const disconnectDprWatch = () => {
+    if (dprWatchQuery && dprWatchHandler) {
+      try { dprWatchQuery.removeEventListener?.('change', dprWatchHandler); } catch {}
+    }
+    dprWatchQuery = null;
+    dprWatchHandler = null;
+  };
+  const connectDprWatch = () => {
+    disconnectDprWatch();
+    if (destroyed || !translatePositionEnabled || typeof win?.matchMedia !== 'function') return;
+    const dpr = readOverlayDevicePixelRatio(win);
+    if (dpr === null) return;
+    try {
+      const query = win.matchMedia(`(resolution: ${dpr}dppx)`);
+      if (!query || typeof query.addEventListener !== 'function') return;
+      const handler = () => {
+        connectDprWatch();
+        onResize();
+      };
+      query.addEventListener('change', handler);
+      dprWatchQuery = query;
+      dprWatchHandler = handler;
+    } catch {}
+  };
+  connectDprWatch();
 
   const setEnabled = (next) => {
     const target = Boolean(next);
@@ -1860,6 +1900,7 @@ export function createCardChromeOverlaysController({
     clearCardObservers();
     hideQuickbar();
     win?.removeEventListener?.('resize', onResize);
+    disconnectDprWatch(); // 임시 이름 (Lane XLATESNAP)
     try { onRailHostChange?.(null); } catch {}
     try { host.remove(); } catch {}
   };
@@ -1886,6 +1927,7 @@ export function createCardChromeOverlaysController({
     const target = next === true;
     if (target === translatePositionEnabled) return translatePositionEnabled;
     translatePositionEnabled = target;
+    connectDprWatch(); // 임시 이름 (Lane XLATESNAP)
     if (!translatePositionEnabled) lastRailGeometrySnapshot = null;
     if (enabled && !destroyed) scheduleSync();
     return translatePositionEnabled;
