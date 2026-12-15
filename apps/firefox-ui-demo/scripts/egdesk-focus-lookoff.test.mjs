@@ -577,7 +577,8 @@ test('8. LOOKOFFSPLIT headless Gecko proof (1280x720): Look OFF flag OFF keeps t
   const injected = FocusStage.buildFocusLookOffCss();
   const baselineInjected = injected.split('\n').filter((line) => !/focus-split-secondary|#egd-focus-split-divider/.test(line)).join('\n');
   assert.ok(baselineInjected.length < injected.length && baselineInjected.includes('#egd-focus-capsule') && baselineInjected.includes('.egd-desk-port'), 'baseline fragment keeps the pill/port rules and drops only the split rules');
-  assert.equal(injected.split('\n').length - baselineInjected.split('\n').length, 4, 'exactly four rules were added (right pane, its header, its min size, divider placement)');
+  // was four; the three header row rules for the right pane file card (test 10/11) carry focus-split-secondary and count here too: 4 -> 7 (rules were added, nothing loosened)
+  assert.equal(injected.split('\n').length - baselineInjected.split('\n').length, 7, 'exactly seven rules were added (right pane, its header corner, its min size, header row: identity / board menu + actions / pin, divider placement)');
 
   const result = await gecko.eval(`(async () => {
     const mkStyle = (css) => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return s; };
@@ -983,5 +984,284 @@ test('9. LOOKOFFSPLIT right-pane min size: the rule mirrors Look ON (CSS ~29239)
     assert.equal(onOff.secondary.minWidth, '0px');
     assert.equal(onOff.secondary.minHeight, '0px');
     assert.ok(onOff.secondary.rect.right <= width, `${tag}: Look ON right card inside the window`);
+  }
+});
+
+// 같은 플래그, 후속: 룩 꺼짐 2분할 오른쪽 칸 파일 카드의 머리줄이 칸 밖으로 나가는 것(고정(pin) 단추가 1024 폭 54.2px, 800 폭 68.2px 밖)을 막는 규칙 3개(시험 10·11).
+// 룩 켬이 이미 쓰는 줄이기 값(CSS ~34466·34469 identity, ~34490-34492 pin)만 오른쪽 칸 카드에 옮기고 새 모양은 없다. 파일 제목(identity)은 칸이 약 320px 아래면 0px 인 채로 남는다(한계, 시험은 못 박지 않는다).
+const ROW_PREFIX = `:root:not(.egd-design-virtual)[data-egd-focus-lookoff="1"].egd-card-focus-split ${SPLIT_SEC} .egd-desk-window-titlebar`;
+const ROW_SELECTORS = {
+  identity: `${ROW_PREFIX} > .egd-desk-window-identity`,
+  shrink: `${ROW_PREFIX} > :is(.egd-desk-window-board-menu, .egd-desk-window-actions)`,
+  pin: `${ROW_PREFIX} > .egd-desk-window-pin-side`,
+};
+const ROW_DECLARATIONS = {
+  identity: { flex: '1 1 0%', overflow: 'hidden' },
+  shrink: { 'flex-shrink': '1', overflow: 'hidden' },
+  pin: { flex: '0 0 auto' },
+};
+const LOOK_ON_HEADER_PREFIX = `${LOOK_ON_PREFIX} .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar`;
+
+// 규칙 목록 문자열 -> 위반 목록(빈 목록이 통과). 시험 11 은 같은 함수를 변조본에도 돌려 변조가 잡히는지 본다.
+const rowRuleViolations = (cssText) => {
+  const problems = [];
+  const rules = readCssRules(cssText);
+  const rowRules = rules.filter((r) => r.selectors.some((s) => s.startsWith(`${ROW_PREFIX} >`)));
+  if (rowRules.length !== 3) problems.push(`rule count ${rowRules.length}, expected 3`);
+  for (const [name, selector] of Object.entries(ROW_SELECTORS)) {
+    const hits = rowRules.filter((r) => r.selectors.length === 1 && r.selectors[0] === selector);
+    if (hits.length !== 1) { problems.push(`${name}: ${hits.length} rules for the selector`); continue; }
+    const got = declMap(hits[0]);
+    if (JSON.stringify(Object.entries(got).sort()) !== JSON.stringify(Object.entries(ROW_DECLARATIONS[name]).sort())) problems.push(`${name}: declarations ${JSON.stringify(got)}`);
+  }
+  for (const r of rowRules) for (const s of r.selectors) if (!REQUIRED_PREFIX.test(s)) problems.push(`not scoped to Look OFF + flag: ${s}`);
+  // the row rules never carry a min size: test 9 counts exactly one right pane min rule
+  const minRules = rules.filter((r) => r.selectors.some((s) => s.includes('focus-split-secondary')) && r.declarations.some(([p]) => /^min-(?:width|height)$/.test(p)));
+  if (minRules.length !== 1) problems.push(`right pane min rules ${minRules.length}, expected 1`);
+  return problems;
+};
+
+test('11. LOOKOFF right-pane file header row (node): exactly three Look OFF + flag + right pane rules with the Look ON header values and no min size; the check catches deletion, flex-shrink 0, a loosened scope and a min-width', () => {
+  const css = FocusStage.buildFocusLookOffCss();
+  assert.deepEqual(rowRuleViolations(css), [], 'the three header row rules are present and exact');
+
+  // the lines test 8 counts: right pane revive, header corner, min size, three header row rules, divider placement
+  const counted = css.split('\n').filter((line) => /focus-split-secondary|#egd-focus-split-divider/.test(line));
+  assert.equal(counted.length, 7, 'seven split lines (test 8 pins the same count under Gecko)');
+
+  // the values come from the Look ON header rules (identity ~34466/34469, pin ~34490-34492); board menu + actions only get the shrink room the base rules deny
+  const lookOnRules = readCssRules(surfaceCss);
+  const onDecl = (selector) => Object.assign({}, ...lookOnRules.filter((r) => r.selectors.length === 1 && r.selectors[0] === selector).map(declMap));
+  const onIdentity = onDecl(`${LOOK_ON_HEADER_PREFIX} > .egd-desk-window-identity`);
+  const onPin = onDecl(`${LOOK_ON_HEADER_PREFIX} > .egd-desk-window-pin-side`);
+  assert.equal(onIdentity.flex, ROW_DECLARATIONS.identity.flex, 'identity flex equals the Look ON value');
+  assert.equal(onIdentity.overflow, ROW_DECLARATIONS.identity.overflow, 'identity overflow equals the Look ON value');
+  assert.equal(onPin.flex, ROW_DECLARATIONS.pin.flex, 'pin flex equals the Look ON value');
+  const baseRules = readCssRules(surfaceCss.slice(0, surfaceCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====')));
+  const baseDecl = (selector) => Object.assign({}, ...baseRules.filter((r) => r.selectors.length === 1 && r.selectors[0] === selector).map(declMap));
+  assert.equal(baseDecl('.egd-desk-window-board-menu').flex, '0 0 auto', 'base board menu rule (what the shrink rule overrides)');
+  assert.equal(baseDecl('.egd-desk-window-actions')['flex-shrink'], '0', 'base actions rule (what the shrink rule overrides)');
+  assert.equal(baseDecl('.egd-desk-window-titlebar > .egd-desk-window-identity').flex, '1 1 auto', 'base identity rule (what the identity rule overrides)');
+  assert.equal(surfaceCss.includes('data-egd-focus-lookoff'), false, 'the stylesheet itself is untouched: the rules ride the injected style only');
+
+  // mutations the check must catch (negative controls inside the test, no git history)
+  const dropLine = (needle) => css.split('\n').filter((line) => !line.includes(needle)).join('\n');
+  const mutateLine = (needle, from, to) => {
+    const lines = css.split('\n');
+    const idx = lines.findIndex((line) => line.includes(needle));
+    assert.ok(idx >= 0 && lines[idx].includes(from), `mutation anchor exists: ${needle}`);
+    lines[idx] = lines[idx].replace(from, to);
+    return lines.join('\n');
+  };
+  const IDENT = '> .egd-desk-window-identity {';
+  const SHRINK = ':is(.egd-desk-window-board-menu, .egd-desk-window-actions) {';
+  const PIN = '> .egd-desk-window-pin-side {';
+  const mutations = {
+    'identity rule deleted': dropLine(IDENT),
+    'shrink rule deleted': dropLine(SHRINK),
+    'pin rule deleted': dropLine(PIN),
+    'flex-shrink back to 0': mutateLine(SHRINK, 'flex-shrink: 1', 'flex-shrink: 0'),
+    'overflow hidden removed': mutateLine(SHRINK, ' overflow: hidden;', ''),
+    'right pane scope loosened': mutateLine(PIN, '.egd-card-focus-split-secondary', ''),
+    'Look OFF + flag scope removed': mutateLine(IDENT, ':root:not(.egd-design-virtual)[data-egd-focus-lookoff="1"]', ':root'),
+    'min-width added': mutateLine(IDENT, 'overflow: hidden;', 'overflow: hidden; min-width: 0;'),
+  };
+  for (const [name, mutated] of Object.entries(mutations)) {
+    assert.notDeepEqual(rowRuleViolations(mutated), [], `the check catches: ${name}`);
+  }
+});
+
+// 시험 10 의 장면: 시험 9 와 같은 75% 구분선 끌기 장면(칸 틀은 실제 computeCrispFocusSplitFrames, 비율은 실제 구분선 끌기 처리기)에 오른쪽 칸 파일 카드의 머리줄 DOM 을
+// 실제 클래스·요소 그대로 넣고(점 묶음·그립·identity·보드 메뉴·actions(attach)·pin) 머리줄이 칸 안에 드는지 잰다.
+const FILE_HEADER_PIN_OVERFLOW_WITHOUT_ROWS = { 1280: 0, 1024: 54.2, 800: 68.2 }; // DECVIS2 측정(창 폭별, 세 규칙 없음)
+const fileHeaderScene = (width, rowRulesCss, withoutRowRulesCss) => `(async () => {
+  const W = ${width};
+  for (const n of [...document.querySelectorAll('[data-lookoffsplit-scene]')]) n.remove();
+  const mkStyle = (css) => { const s = document.createElement('style'); s.setAttribute('data-lookoffsplit-scene', '1'); s.textContent = css; document.head.appendChild(s); return s; };
+  mkStyle(${JSON.stringify(surfaceCss)});
+  mkStyle('*, *::before, *::after { transition: none !important; animation: none !important; }');
+  // In real browser.xhtml chrome, an unstyled Look-OFF <html:button> (.egd-desk-window-pin-side) renders 40px wide
+  // (macOS native chrome button), while about:blank content <button> renders 30px wide; mirror the 40px chrome width in Look OFF only.
+  mkStyle(':root:not(.egd-design-virtual) .egd-desk-window-pin-side { padding-inline: 9px; }');
+  document.body.style.margin = '0';
+  const FS = await import(${JSON.stringify(focusStageDataUrl)});
+  const root = document.documentElement;
+  // EGDESK_TYPE_SCALE_INTEGER is default-on in EG-Desk (gives .egd-file-chat-attach its 12px size, matching DECVIS2).
+  root.className = 'egd-type-scale-integer';
+  root.removeAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR);
+  const el = (tag, props = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'style') { if (typeof v === 'string') node.style.cssText = v; else Object.assign(node.style, v); }
+      else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'data') for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = dv;
+      else node.setAttribute(k, v);
+    }
+    for (const c of children) {
+      if (c == null) continue;
+      node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    }
+    return node;
+  };
+  const icon = (cls) => {
+    const n = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    n.setAttribute('class', cls);
+    n.setAttribute('viewBox', '0 0 24 24');
+    n.setAttribute('width', '18');
+    n.setAttribute('height', '18');
+    return n;
+  };
+  const viewport = el('div', { id: 'egd-canvas-viewport', style: 'position:relative; width:' + W + 'px; height:720px; overflow:hidden;' });
+  viewport.setAttribute('data-lookoffsplit-scene', '1');
+  const layer = el('div', { id: 'egd-canvas-layer', style: 'position:absolute; inset:0; transform-origin:0 0; transform:translate(0px, 0px) scale(1);' });
+  viewport.appendChild(layer);
+  document.body.appendChild(viewport);
+  const primary = el('section', { id: 'card-primary', class: 'egd-canvas-card egd-chat-card egd-card-fullscreen egd-card-focus-framed', style: 'left:0px; top:0px; width:100px; height:660px;' },
+    el('div', { class: 'egd-card-header' }, 'chat'),
+    el('div', { class: 'egd-card-body' }));
+  // the right pane file card header as the surface script and the file card build it (same tags, classes, child order)
+  const titlebar = el('div', { class: 'egd-card-topbar egd-desk-window-titlebar' },
+    el('div', { class: 'egd-card-dots-shell' }, el('div', { class: 'egd-card-dots' },
+      el('span', { class: 'egd-card-dot egd-card-dot-close egd-desk-window-control', role: 'button', tabindex: '0' }),
+      el('span', { class: 'egd-card-dot egd-card-dot-min egd-desk-window-control', role: 'button', tabindex: '0' }),
+      el('span', { class: 'egd-card-dot egd-card-dot-max egd-desk-window-control', role: 'button', tabindex: '0' }))),
+    el('span', { class: 'egd-window-grip', 'aria-hidden': 'true' }, icon('egd-ui-icon')),
+    el('div', { class: 'egd-desk-window-identity' }, icon('egd-ui-icon egd-window-kind-icon'), el('strong', { class: 'egd-file-card-title', title: '파일' }, '파일'), el('span', { class: 'egd-file-card-state', role: 'status' }, '준비 중')),
+    el('span', { class: 'egd-desk-window-board', role: 'note', hidden: 'true' }),
+    el('button', { type: 'button', class: 'egd-desk-window-board-menu', 'data-owned': 'none' }, el('span', { class: 'egd-desk-window-board-menu-text' }, '소속 없음'), icon('egd-ui-icon egd-desk-window-board-menu-icon')),
+    el('div', { class: 'egd-desk-window-actions' }, el('button', { type: 'button', class: 'egd-file-chat-attach', disabled: 'true' }, '대화에 첨부')),
+    el('button', { type: 'button', class: 'egd-desk-window-pin-side' }, icon('egd-ui-icon')));
+  const secondary = el('section', { id: 'card-secondary', class: 'egd-canvas-card egd-file-card egd-card-focus-split-secondary', style: 'left:0px; top:0px; width:100px; height:660px;' },
+    el('div', { class: 'egd-card-header egd-desk-window-header' }, titlebar),
+    el('div', { class: 'egd-card-body' }));
+  layer.appendChild(primary);
+  layer.appendChild(secondary);
+  const tools = el('div', { id: 'egd-desk-tools-mock' });
+  tools.setAttribute('data-lookoffsplit-scene', '1');
+  document.body.appendChild(tools);
+  const ratios = [];
+  const controls = FS.createFocusSplitControls({ window, document, el, onRatioChange: (v) => ratios.push(v) });
+  const divider = controls.dividerEl;
+  tools.appendChild(divider);
+  const rd = (v) => Math.round(v * 10) / 10;
+  const rectOf = (n) => { const b = n.getBoundingClientRect(); return { left: rd(b.left), right: rd(b.right), width: rd(b.width) }; };
+  const applyFrames = (ratio) => {
+    const f = FS.computeCrispFocusSplitFrames({ x: 0, y: 0 }, { left: 0, top: 0, width: W, height: 660 }, ratio);
+    primary.style.left = f.primary.x + 'px';
+    primary.style.width = f.primary.width + 'px';
+    secondary.style.left = f.secondary.x + 'px';
+    secondary.style.width = f.secondary.width + 'px';
+    controls.sync({ visible: true, isSplit: true, splitRatio: f.ratio, dividerRect: f.divider, safeRect: { left: 0, width: W } });
+    return f;
+  };
+  const headMetrics = () => {
+    const card = rectOf(secondary);
+    const part = (sel) => rectOf(titlebar.querySelector(':scope > ' + sel));
+    const parts = { identity: part('.egd-desk-window-identity'), board: part('.egd-desk-window-board-menu'), actions: part('.egd-desk-window-actions'), pin: part('.egd-desk-window-pin-side') };
+    return { card, barScrollW: titlebar.scrollWidth, barClientW: titlebar.clientWidth, parts, pinOverflow: Math.max(0, rd(parts.pin.right - card.right)), actionsOverflow: Math.max(0, rd(parts.actions.right - card.right)) };
+  };
+  const snap = (label) => {
+    root.classList.add('egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split');
+    ratios.length = 0;
+    applyFrames(0.5);
+    const d0 = rectOf(divider);
+    const cx = Math.round(d0.left + d0.width / 2);
+    const mk = (type, x) => new MouseEvent(type, { bubbles: true, cancelable: true, view: window, button: 0, clientX: x, clientY: 300 });
+    // the real divider drag handler turns a pointer at the far right edge into the 75% ratio clamp
+    divider.dispatchEvent(mk('mousedown', cx));
+    window.dispatchEvent(mk('mousemove', W));
+    window.dispatchEvent(mk('mouseup', W));
+    const dragRatios = [...ratios];
+    const f = applyFrames(dragRatios.length ? dragRatios[dragRatios.length - 1] : 0.5);
+    const out = { label, vw: window.innerWidth, dragRatios, secondaryW: f.secondary.width, head: headMetrics() };
+    controls.sync({ visible: false });
+    root.classList.remove('egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split');
+    return out;
+  };
+  const out = {};
+  out.flagOff = snap('lookOff-flagOff');
+  // rules present but no flag attribute: nothing may match
+  const inertStyle = mkStyle(${JSON.stringify(rowRulesCss)});
+  out.flagOffRulesPresent = snap('lookOff-flagOff-rulesPresent');
+  inertStyle.remove();
+  // negative control: every current injected rule except the three header row rules, flag attribute on
+  const controlStyle = mkStyle(${JSON.stringify(withoutRowRulesCss)});
+  root.setAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR, '1');
+  out.flagOnWithoutRows = snap('lookOff-flagOn-withoutRowRules');
+  root.removeAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR);
+  controlStyle.remove();
+  FS.syncFocusLookOffStyle(document, true);
+  out.flagOn = snap('lookOff-flagOn');
+  FS.syncFocusLookOffStyle(document, false);
+  out.flagOffAgain = snap('lookOff-flagOff-again');
+  root.classList.add('egd-design-virtual');
+  out.lookOnFlagOff = snap('lookOn-flagOff');
+  FS.syncFocusLookOffStyle(document, true);
+  out.lookOnFlagOn = snap('lookOn-flagOn');
+  FS.syncFocusLookOffStyle(document, false);
+  const lookOnControl = mkStyle(${JSON.stringify(withoutRowRulesCss)});
+  root.setAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR, '1');
+  out.lookOnFlagOnWithoutRows = snap('lookOn-flagOn-withoutRowRules');
+  root.removeAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR);
+  lookOnControl.remove();
+  root.classList.remove('egd-design-virtual');
+  controls.dispose();
+  return JSON.stringify(out);
+})()`;
+
+test('10. LOOKOFF right-pane file card header (headless Gecko): at 1280/1024/800 wide a 75% divider drag keeps the pin button and the header row inside the card; without the three rules it sticks out; flag OFF and Look ON unchanged', async (t) => {
+  const css = FocusStage.buildFocusLookOffCss();
+  assert.deepEqual(rowRuleViolations(css), [], 'the three header row rules are present and exact');
+  const withoutRows = css.split('\n').filter((line) => !line.startsWith(`${ROW_PREFIX} >`)).join('\n');
+  assert.equal(css.split('\n').length - withoutRows.split('\n').length, 3, 'the control drops exactly the three header row rules');
+  assert.ok(withoutRows.includes('min-width: 0; min-height: 0') && withoutRows.includes('#egd-focus-split-divider'), 'the control keeps the other split rules');
+  // the scene source parses even without a browser (the Gecko run is a separate step)
+  for (const width of MIN_SIZE_WIDTHS) {
+    assert.doesNotThrow(() => new Function(`return ${fileHeaderScene(width, css, withoutRows)}`), `${width} wide: scene source parses`);
+  }
+
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'focus-lookoff-file-header-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  const byWidth = {};
+  for (const width of MIN_SIZE_WIDTHS) {
+    await gecko.setViewport(width, 720);
+    byWidth[width] = JSON.parse(await gecko.eval(fileHeaderScene(width, css, withoutRows)));
+  }
+  const strip = ({ label, ...rest }) => rest;
+  for (const width of MIN_SIZE_WIDTHS) {
+    const tag = `${width} wide`;
+    const s = byWidth[width];
+    for (const snapshot of Object.values(s)) {
+      assert.equal(snapshot.vw, width, `${tag}: the viewport really is ${width} wide (${snapshot.label})`);
+      assert.equal(snapshot.dragRatios.at(-1), 0.75, `${tag}: the real divider drag handler clamps to 75% (${snapshot.label})`);
+    }
+    // scene check + negative control: without the three rules the real header row sticks out by the DECVIS2 values (0 / 54.2 / 68.2px)
+    const expected = FILE_HEADER_PIN_OVERFLOW_WITHOUT_ROWS[width];
+    assert.ok(Math.abs(s.flagOnWithoutRows.head.pinOverflow - expected) <= 1.5, `${tag}: without the rules the pin sticks out by about ${expected}px, got ${s.flagOnWithoutRows.head.pinOverflow}`);
+
+    // Look OFF + flag ON with the three rules: pin and row inside the card, parts do not overlap
+    const on = s.flagOn.head;
+    assert.equal(on.pinOverflow, 0, `${tag}: pin inside the card`);
+    assert.ok(on.parts.pin.right <= on.card.right, `${tag}: pin right edge inside the card right edge`);
+    assert.ok(on.barScrollW <= on.barClientW, `${tag}: the header row has no horizontal overflow (${on.barScrollW} <= ${on.barClientW})`);
+    assert.ok(on.parts.board.right <= on.parts.actions.left + 0.5, `${tag}: board menu and actions do not overlap`);
+    assert.ok(on.parts.actions.right <= on.parts.pin.left + 0.5, `${tag}: actions and pin do not overlap`);
+    assert.ok(on.parts.pin.right <= on.card.right && on.parts.actions.right <= on.card.right, `${tag}: every action part is inside the card`);
+
+    // flag OFF: rules present without the attribute change nothing, and an ON/OFF cycle leaves the first values
+    assert.deepEqual(strip(s.flagOffRulesPresent), strip(s.flagOff), `${tag}: flag OFF identical with the rules in the sheet`);
+    assert.deepEqual(strip(s.flagOffAgain), strip(s.flagOff), `${tag}: flag OFF unchanged after an ON/OFF cycle`);
+    // Look ON: the flag and the rules change nothing
+    assert.deepEqual(strip(s.lookOnFlagOn), strip(s.lookOnFlagOff), `${tag}: Look ON identical with the flag ON`);
+    assert.deepEqual(strip(s.lookOnFlagOnWithoutRows), strip(s.lookOnFlagOn), `${tag}: Look ON identical with and without the three rules`);
   }
 });
