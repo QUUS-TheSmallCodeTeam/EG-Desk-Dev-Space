@@ -170,7 +170,7 @@ test('default source: locate gives the Firefox pid -> recorder is started with t
   f.spawned[0].child.stdout.emit('data', 'dows","count":3,"windowIds":[11,12,13]}\n')   // the split line completes: a dialog opened
   const side = sidecarOf(f, start.body.recording.id)
   assert.equal(side.source, 'egdesk-windows-screencapturekit'); assert.equal(side.filter.kind, 'include-windows-of-pid'); assert.equal(side.filter.pid, 4242); assert.equal(side.filter.windowCount, 2)
-  assert.equal(side.mask, 'none'); assert.match(side.maskNote, /not connected/); assert.equal(side.owner.kind, 'bridge-http'); assert.equal(side.state, 'recording')
+  assert.equal(side.mask, 'none'); assert.equal(side.maskNote, 'no mask: a sensitive field of EG-Desk itself is visible'); assert.doesNotMatch(side.maskNote, /not connected/); assert.equal(side.owner.kind, 'bridge-http'); assert.equal(side.state, 'recording')
   const stop = await call(f.service, 'POST', '/v1/recording/stop')
   assert.equal(stop.status, 200); assert.equal(stop.body.status, 'finished'); assert.equal(f.spawned[0].child.stdin.written, 'q\n')
   assert.equal(f.commands.at(-1).on, false)

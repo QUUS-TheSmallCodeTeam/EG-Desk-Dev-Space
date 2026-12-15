@@ -9,10 +9,12 @@ import { PassThrough } from 'node:stream'
 import {
   EGDESK_LEGACY_TOOL_REDACT_ACTIONS,
   EGDESK_LEGACY_TOOL_REDACT_FLAG,
+  EGDESK_SINGLE_TOOL_MCP_FLAG,
   createEgdeskMcpServer,
   isLegacyToolRedactEnabled,
   redactLegacyToolPayload,
 } from './egdesk-mcp-core.mjs'
+import { BRIDGE_COMPOSITION } from './egdesk-real-engine-check.mjs'
 import { createBriefMcpServer } from './egdesk-brief-mcp-core.mjs'
 import { createDeskMcpServer } from './egdesk-desk-mcp-core.mjs'
 import { startBriefStdioMcp } from './egdesk-brief-mcp-stdio.mjs'
@@ -506,4 +508,123 @@ test('R5 frames & connections: unknown current board drops board-marked frames/c
   assert.equal(fallback.frames.length, 2)
   assert.equal(JSON.stringify(fallback).includes(CANARY.kvSecret), false)
   assert.equal(JSON.stringify(fallback).includes(CANARY.email), false)
+})
+
+function makeFailingSourcesBridge({ deskCurrentMode = '503', screenSnapshotMode = '404' } = {}) {
+  const base = makeGraphInspectBridge()
+  const requests = []
+  const handleMode = (mode, okPayload) => {
+    if (mode === 'ok') return new Response(JSON.stringify(okPayload), { status: 200, headers: { 'content-type': 'application/json' } })
+    if (mode === 'null-state') return new Response(JSON.stringify({ ok: true, state: null }), { status: 200, headers: { 'content-type': 'application/json' } })
+    if (mode === '503') return new Response(JSON.stringify({ ok: false, error: 'desk store unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } })
+    if (mode === '500') return new Response(JSON.stringify({ ok: false, error: 'internal error' }), { status: 500, headers: { 'content-type': 'application/json' } })
+    if (mode === '404') return new Response(JSON.stringify({ ok: false, error: 'not found' }), { status: 404, headers: { 'content-type': 'application/json' } })
+    if (mode === 'network') throw new TypeError('fetch failed')
+    throw new Error(`unknown mode: ${mode}`)
+  }
+  const fetchImpl = async (url, init = {}) => {
+    const { pathname } = new URL(url)
+    requests.push(`${init.method || 'GET'} ${pathname}`)
+    if (pathname === '/v1/desk/current') return handleMode(deskCurrentMode, { ok: true, state: base.state })
+    if (pathname === '/v1/screen/snapshot') return handleMode(screenSnapshotMode, { snapshot: { activeBoard: 'LR 합성 보드', windows: [] } })
+    return base.fetchImpl(url, init)
+  }
+  return { fetchImpl, requests, state: base.state }
+}
+
+function assertFailClosedPayload(text, { expectCards = true } = {}) {
+  const payload = JSON.parse(text)
+  assert.deepEqual(leaksIn(text), [], 'no hidden values may leak on source read failure')
+  assert.equal(text.includes(CANARY.normalTitle), false, 'normal memo title must be emptied on source read failure')
+  assert.equal(text.includes(CANARY.normalBrowserTitle), false, 'normal browser title must be emptied on source read failure')
+  assert.equal(text.includes(CANARY.normalHost), false, 'normal browser host must be emptied on source read failure')
+  if (expectCards) {
+    assert.ok(Array.isArray(payload.cards) && payload.cards.length > 0, 'cards list preserved with redacted entries')
+  }
+  if (Array.isArray(payload.cards)) {
+    for (const card of payload.cards) {
+      assert.equal(card.opaque, true, `${card.cardId || card.id} marked opaque`)
+      if (Object.hasOwn(card, 'title')) assert.equal(card.title, '', `${card.cardId || card.id} title emptied`)
+      for (const key of ['host', 'url', 'uri', 'path', 'lastObservedUrl']) {
+        if (Object.hasOwn(card, key)) assert.equal(card[key], null, `${card.cardId || card.id} ${key} nulled`)
+      }
+      if (Object.hasOwn(card, 'visibleText')) assert.deepEqual(card.visibleText, [], `${card.cardId || card.id} visibleText emptied`)
+    }
+  }
+  if (Array.isArray(payload.frames)) {
+    for (const frame of payload.frames) {
+      assert.equal(frame.opaque, true, `${frame.id} frame marked opaque`)
+      for (const key of ['label', 'title', 'name', 'subjectId', 'description']) {
+        if (Object.hasOwn(frame, key)) assert.equal(frame[key], '', `${frame.id} ${key} emptied`)
+      }
+    }
+  }
+  for (const listKey of ['connections', 'connectors']) {
+    if (Array.isArray(payload[listKey])) {
+      for (const conn of payload[listKey]) {
+        assert.equal(conn.opaque, true, `${conn.id} ${listKey} marked opaque`)
+        for (const key of ['label', 'title', 'name', 'subjectId', 'description']) {
+          if (Object.hasOwn(conn, key)) assert.equal(conn[key], '', `${conn.id} ${key} emptied`)
+        }
+      }
+    }
+  }
+}
+
+test('R5-L4 fail-closed: when bridge source read fails under EGDESK_LEGACY_TOOL_REDACT=on, host/url/title are emptied across single tool and old stdio servers (flag off stays byte-identical)', async () => {
+  // 1) 음성 대조(플래그 꺼짐 unset/off): 브리지 출처 읽기 실패와 무관하게 기존 응답과 바이트 동일, 추가 요청 0, 원본 노출 그대로.
+  for (const offEnv of [{}, { [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'off' }]) {
+    const bridge = makeFailingSourcesBridge({ deskCurrentMode: '503', screenSnapshotMode: '404' })
+    const direct = makeFailingSourcesBridge({ deskCurrentMode: '503', screenSnapshotMode: '404' })
+    const core = createEgdeskMcpServer({ baseUrl: BASE, env: offEnv, fetchImpl: bridge.fetchImpl, readFile: () => '' })
+    const call = await guided(core)
+    bridge.requests.length = 0
+    const desk = await call('desk_inspect')
+    const brief = await call('egdesk_canvas_context')
+    const deskDirect = await createDeskMcpServer({ baseUrl: BASE, env: offEnv, fetchImpl: direct.fetchImpl }).callTool('desk_inspect', {})
+    const briefDirect = await createBriefMcpServer({ baseUrl: BASE, env: offEnv, fetchImpl: direct.fetchImpl }).callTool('egdesk_canvas_context', {})
+    assert.equal(JSON.stringify(desk), JSON.stringify(deskDirect))
+    assert.equal(JSON.stringify(brief), JSON.stringify(briefDirect))
+    assert.deepEqual(bridge.requests, ['GET /v1/desk/inspect', 'GET /v1/brief/context'])
+    // 같은 닫힌 검사기를 꺼짐(원본) 응답에 대면 실패한다.
+    assert.throws(() => assertFailClosedPayload(desk.content[0].text))
+    assert.throws(() => assertFailClosedPayload(brief.content[0].text))
+  }
+
+  // 2) 켜짐: 여러 읽기 실패 양상(503, 네트워크 오류, state:null, screen/snapshot 500) 모두 닫힌 쪽으로 host·url·제목 비움.
+  for (const scenario of [
+    { label: 'desk 503 + screen 404', deskCurrentMode: '503', screenSnapshotMode: '404' },
+    { label: 'desk network + screen network', deskCurrentMode: 'network', screenSnapshotMode: 'network' },
+    { label: 'desk null-state + screen 404', deskCurrentMode: 'null-state', screenSnapshotMode: '404' },
+    { label: 'desk ok + screen 500', deskCurrentMode: 'ok', screenSnapshotMode: '500' },
+  ]) {
+    const bridge = makeFailingSourcesBridge(scenario)
+    const core = createEgdeskMcpServer({ baseUrl: BASE, env: { [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'on' }, fetchImpl: bridge.fetchImpl, readFile: () => '' })
+    const call = await guided(core)
+
+    for (const action of ['desk_inspect', 'egdesk_canvas_context', 'egdesk_list_cards']) {
+      const res = await call(action)
+      assert.ok(!res.isError, `${scenario.label} ${action} should succeed with fail-closed redaction`)
+      assertFailClosedPayload(res.content[0].text, {
+        expectCards: action !== 'egdesk_list_cards' || scenario.deskCurrentMode === 'ok',
+      })
+    }
+
+    // 옛 stdio 서버(desk/brief)도 동일하게 닫힌 쪽으로 비운다.
+    for (const [start, tool] of [
+      [startDeskStdioMcp, 'desk_inspect'],
+      [startBriefStdioMcp, 'egdesk_canvas_context'],
+    ]) {
+      const msg = { jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: tool, arguments: {} } }
+      const onLine = await stdioRoundTrip(start, { [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'on' }, makeFailingSourcesBridge(scenario).fetchImpl, msg)
+      assertFailClosedPayload(JSON.parse(onLine).result.content[0].text)
+    }
+  }
+})
+
+test('BRIDGE_COMPOSITION registers EGDESK_SINGLE_TOOL_MCP and EGDESK_LEGACY_TOOL_REDACT in notReproduced.flags', () => {
+  for (const flag of [EGDESK_SINGLE_TOOL_MCP_FLAG, EGDESK_LEGACY_TOOL_REDACT_FLAG]) {
+    assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(flag), `${flag} must be listed in BRIDGE_COMPOSITION.notReproduced.flags`)
+    assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === flag).length, 1, `${flag} must appear exactly once`)
+  }
 })

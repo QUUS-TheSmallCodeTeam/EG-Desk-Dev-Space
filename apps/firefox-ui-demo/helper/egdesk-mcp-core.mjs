@@ -1174,9 +1174,10 @@ const LEGACY_GRAPH_TEXT_KEYS = Object.freeze(['label', 'title', 'name', 'subject
 // 지침과 같은 글자 가림. 기존 응답의 글자를 지침 길이(140자)로 자르지는 않는다.
 const redactLegacyText = text => (typeof text === 'string' && text ? sanitizeGuidanceText(text, text.length + 256) : text)
 
-export function redactLegacyToolPayload(payload, { deskState = null, screenSnapshot = null, roomScoped = false } = {}) { // 임시 이름
+export function redactLegacyToolPayload(payload, { deskState = null, screenSnapshot = null, roomScoped = false, sourceReadFailed = false } = {}) { // 임시 이름
   if (!plainObject(payload)) return payload
   const state = plainObject(deskState) ? deskState : null
+  const failClosed = sourceReadFailed === true // 임시 이름 (R5-L4): 출처 읽기 실패 시 닫힌 쪽으로 host·url·제목을 비운다.
   // 가림 판정은 출처를 합친다(지침과 같은 함수): 데스크 상태·화면 스냅샷에 로그인·사설 표시가 있으면 응답에 그 표시가 없어도 가린다.
   const opaqueCardIds = collectOpaqueCardIds({ screenWindows: screenSnapshot?.windows, deskCards: state?.cards })
 
@@ -1197,7 +1198,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
     if (scoped && roomScope && !roomScope.admits(entry, { cardId, reportVerdict })) return null
     const kind = entry.kind || entry.type || ''
     const policy = extractCardSecurityPolicy(entry)
-    let opaque = entry.opaque === true || opaqueCardIds.has(sanitizeText(cardId, 160)) || isOpaqueCardEntry(entry, kind)
+    let opaque = failClosed || entry.opaque === true || opaqueCardIds.has(sanitizeText(cardId, 160)) || isOpaqueCardEntry(entry, kind)
     let safeHost = null
     if (!opaque && typeof entry.host === 'string' && entry.host.trim()) {
       const checked = sanitizePublicCardHost(entry.host, policy)
@@ -1238,7 +1239,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
     if (key === 'cards' && Number.isSafeInteger(payload.count) && payload.count === payload.cards.length) next.count = kept.length
   }
   // 카드 하나를 읽은 응답(카드 읽기 도구)은 그 카드 자신에 같은 가림을 적용한다(방 범위는 읽기 도구가 이미 판정).
-  if ((typeof payload.cardId === 'string' || typeof payload.id === 'string') && (Object.hasOwn(payload, 'title') || Object.hasOwn(payload, 'visibleText'))) {
+  if ((typeof payload.cardId === 'string' || typeof payload.id === 'string') && (Object.hasOwn(payload, 'title') || Object.hasOwn(payload, 'visibleText') || LEGACY_CARD_URL_KEYS.some(key => Object.hasOwn(payload, key)))) {
     Object.assign(next, redactCard(next, { scoped: false }))
   }
   if (plainObject(payload.board) && typeof payload.board.title === 'string') {
@@ -1285,7 +1286,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
         }
         out.cardIds = filteredCardIds
       }
-      const frameOpaque = frame.opaque === true || isOpaqueCardEntry(frame)
+      const frameOpaque = failClosed || frame.opaque === true || isOpaqueCardEntry(frame)
       if (frameOpaque) {
         for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (Object.hasOwn(out, textKey)) out[textKey] = ''
         out.opaque = true
@@ -1349,7 +1350,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
         }
       }
       const out = { ...conn }
-      const connOpaque = conn.opaque === true || isOpaqueCardEntry(conn)
+      const connOpaque = failClosed || conn.opaque === true || isOpaqueCardEntry(conn)
       if (connOpaque) {
         for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (Object.hasOwn(out, textKey)) out[textKey] = ''
         out.opaque = true
@@ -1392,7 +1393,7 @@ export function redactLegacyToolResult(result, options = {}) { // 임시 이름
 }
 
 // 임시 이름: 기존 서버(단일 도구 라우팅·옛 brief/desk stdio)가 함께 쓰는 가림 단계. desk/brief 응답은 데스크 상태와 화면 스냅샷을 브리지에서 다시 읽어
-// 지침과 같은 출처로 판정한다. 읽지 못하면 응답에 든 표시와 보드만으로 판정한다(카드를 모두 빼지는 않는다).
+// 지침과 같은 출처로 판정한다. 출처 읽기가 실패하면 닫힌 쪽(sourceReadFailed=true)으로 host·url·제목을 비운다(R5-L4).
 export function createLegacyToolRedactor({ // 임시 이름
   origin,
   fetchImpl = fetch,
@@ -1404,16 +1405,18 @@ export function createLegacyToolRedactor({ // 임시 이름
       fetchBridgeJson({ origin, pathname: '/v1/desk/current', fetchImpl, timeoutMs, maxResponseBytes, signal }),
       fetchBridgeJson({ origin, pathname: '/v1/screen/snapshot', fetchImpl, timeoutMs, maxResponseBytes, signal }),
     ])
-    return {
-      deskState: deskCurrentRes.ok && plainObject(deskCurrentRes.data?.state) ? deskCurrentRes.data.state : null,
-      screenSnapshot: screenRes.ok && plainObject(screenRes.data?.snapshot) ? screenRes.data.snapshot : null,
-    }
+    const deskState = deskCurrentRes.ok && plainObject(deskCurrentRes.data?.state) ? deskCurrentRes.data.state : null
+    const screenSnapshot = screenRes.ok && plainObject(screenRes.data?.snapshot) ? screenRes.data.snapshot : null
+    // /v1/screen/snapshot 은 기본 꺼짐(EGDESK_SCREEN_MAP) 또는 스냅샷 미수신 시 404 를 돌려준다.
+    const screenUnavailableExpected = !screenRes.ok && !screenRes.networkError && screenRes.status === 404
+    const sourceReadFailed = !deskState || (!screenSnapshot && !screenUnavailableExpected)
+    return { deskState, screenSnapshot, sourceReadFailed }
   }
-  async function redactResult(toolName, result, { signal = null, deskState = undefined, screenSnapshot = undefined } = {}) {
+  async function redactResult(toolName, result, { signal = null, deskState = undefined, screenSnapshot = undefined, sourceReadFailed = undefined } = {}) {
     if (!EGDESK_LEGACY_TOOL_REDACT_ACTIONS.includes(toolName)) return result
     const sources = deskState === undefined && screenSnapshot === undefined
       ? await readSources(signal)
-      : { deskState: deskState ?? null, screenSnapshot: screenSnapshot ?? null }
+      : { deskState: deskState ?? null, screenSnapshot: screenSnapshot ?? null, sourceReadFailed: sourceReadFailed === true }
     return redactLegacyToolResult(result, { ...sources, roomScoped: LEGACY_ROOM_SCOPED_ACTIONS.has(toolName) })
   }
   // stdio 서버용: tools/call 응답만 가린다(다른 메서드·오류 응답은 그대로).
@@ -1835,6 +1838,7 @@ export function createEgdeskMcpServer({ // 임시 이름
 
   let bridgeDeskCurrent = null
   let bridgeScreenSnapshot = null
+  let bridgeSourceReadFailed = false // 임시 이름 (R5-L4)
   const bridgeBackedCardReader = useCustomActions
     ? null
     : createEgdeskReadOnlyCardReader({
@@ -1931,7 +1935,11 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
 
     bridgeDeskCurrent = deskCurrentRes.ok && plainObject(deskCurrentRes.data) ? deskCurrentRes.data : null
-    if (screenRes.ok && plainObject(screenRes.data?.snapshot)) {
+    const deskOk = deskCurrentRes.ok && plainObject(deskCurrentRes.data?.state)
+    const screenOk = screenRes.ok && plainObject(screenRes.data?.snapshot)
+    const screenUnavailableExpected = !screenRes.ok && !screenRes.networkError && screenRes.status === 404
+    bridgeSourceReadFailed = !deskOk || (!screenOk && !screenUnavailableExpected)
+    if (screenOk) {
       bridgeScreenSnapshot = screenRes.data.snapshot
     } else if (inspectRes.ok && Array.isArray(inspectRes.data?.cards)) {
       const boardTitle = typeof inspectRes.data?.board?.title === 'string' ? inspectRes.data.board.title : ''
@@ -2293,7 +2301,12 @@ export function createEgdeskMcpServer({ // 임시 이름
       if (legacyRedactor) {
         // 카드 읽기 직전에 다시 읽은 데스크 상태·화면 스냅샷으로 판정한다(같은 출처, 추가 요청 없음).
         const res = await callCardAction(actionName, actionArgs, actionEntry, { signal })
-        return legacyRedactor.redactResult(actionName, res, { signal, deskState: bridgeDeskCurrent?.state ?? null, screenSnapshot: bridgeScreenSnapshot ?? null })
+        return legacyRedactor.redactResult(actionName, res, {
+          signal,
+          deskState: bridgeDeskCurrent?.state ?? null,
+          screenSnapshot: bridgeScreenSnapshot ?? null,
+          sourceReadFailed: bridgeSourceReadFailed,
+        })
       }
       return callCardAction(actionName, actionArgs, actionEntry, { signal })
     }

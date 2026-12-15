@@ -557,3 +557,113 @@ test('createAntigravityCardMcpServer redactToolResult hook fails closed (never l
     assert.ok(!reply.result.content[0].text.includes(CANARY.normalTitle))
   }
 })
+
+test('R5-L4 fail-closed: agy EGDESK_SINGLE_TOOL_MCP=off + redact on empties host/url/title when deskStore or screenSnapshot read fails (off stays unchanged)', async t => {
+  const leakyCards = [
+    { cardId: 'card-lr2-memo', type: 'memo', title: CANARY.normalTitle, url: null, liveReadable: true },
+    { cardId: 'card-lr2-browser', type: 'browser', title: CANARY.normalBrowserTitle, host: CANARY.normalHost, url: `https://${CANARY.normalHost}/roadmap`, liveReadable: true },
+    { cardId: 'card-lr2-private', type: 'browser', title: CANARY.privateTitle, host: CANARY.privateHost, url: `https://${CANARY.privateHost}/page`, liveReadable: true },
+  ]
+  const customReader = {
+    async listCards() {
+      return { status: 'ok', readOnly: true, count: leakyCards.length, cards: leakyCards, truncated: false }
+    },
+    async readCard(cardId) {
+      const card = leakyCards.find(c => c.cardId === cardId) || leakyCards[1]
+      return {
+        isError: false,
+        body: {
+          status: 'read',
+          readOnly: true,
+          source: 'live',
+          cardId: card.cardId,
+          type: card.type,
+          title: card.title,
+          url: card.url,
+          host: card.host ?? null,
+          path: '/page',
+          visibleText: [`본문 ${card.title}`],
+          truncated: false,
+        },
+      }
+    },
+  }
+  const makeWiringWithSources = ({ extraEnv, getDeskStore, getScreenSnapshot }) => {
+    const reg = new EngineRegistry({ defaultEngineId: 'antigravity' })
+    return createAntigravityBridgeWiring({
+      env: {
+        EGDESK_ENGINE_ANTIGRAVITY: 'on',
+        EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on',
+        [EGDESK_SINGLE_TOOL_MCP_FLAG]: 'off',
+        ...extraEnv,
+      },
+      engineRegistry: reg,
+      publicEngines: () => reg.publicEngines(),
+      sendJson: () => {},
+      probe: async () => ({
+        installed: true,
+        version: '1.5.24',
+        versionStatus: 'supported',
+        auth: { status: 'signedIn', method: 'google', label: 'Google Antigravity', account: null, planType: null },
+        models: [],
+      }),
+      getDeskStore,
+      getScreenSnapshot,
+      cardReader: customReader,
+      singleToolMcp: false,
+    })
+  }
+
+  const scenarios = [
+    {
+      label: 'getDeskStore throws',
+      getDeskStore: () => { throw new Error('desk store error') },
+      getScreenSnapshot: () => null,
+    },
+    {
+      label: 'deskStore state null',
+      getDeskStore: () => ({ current: () => ({ state: null }) }),
+      getScreenSnapshot: () => null,
+    },
+    {
+      label: 'getScreenSnapshot throws',
+      getDeskStore: () => ({ current: () => ({ state: deskStateFixture() }) }),
+      getScreenSnapshot: () => { throw new Error('screen snapshot error') },
+    },
+  ]
+
+  for (const sc of scenarios) {
+    const offWiring = makeWiringWithSources({ extraEnv: {}, ...sc })
+    const onWiring = makeWiringWithSources({ extraEnv: { [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'on' }, ...sc })
+    t.after(async () => {
+      await offWiring.dispose()
+      await onWiring.dispose()
+    })
+    const listMsg = { jsonrpc: '2.0', id: 51, method: 'tools/call', params: { name: 'egdesk_list_cards', arguments: {} } }
+    const readMsg = { jsonrpc: '2.0', id: 52, method: 'tools/call', params: { name: 'egdesk_read_card', arguments: { cardId: 'card-lr2-private' } } }
+
+    const offList = await offWiring.mcpServer.handleRpc(listMsg, { boardId: BOARD_ID }, null)
+    assert.ok(offList.result.content[0].text.includes(CANARY.privateTitle), `${sc.label} flag-off control keeps original title`)
+
+    const onList = await onWiring.mcpServer.handleRpc(listMsg, { boardId: BOARD_ID }, null)
+    const onListText = onList.result.content[0].text
+    assert.deepEqual(leaksIn(onListText), [], `${sc.label} list leaks 0`)
+    assert.equal(onListText.includes(CANARY.normalBrowserTitle), false, `${sc.label} normal browser title emptied`)
+    assert.equal(onListText.includes(CANARY.normalHost), false, `${sc.label} normal host emptied`)
+    for (const card of JSON.parse(onListText).cards) {
+      assert.equal(card.opaque, true)
+      assert.equal(card.title, '')
+      assert.equal(card.url, null)
+      if (Object.hasOwn(card, 'host')) assert.equal(card.host, null)
+    }
+
+    const onRead = await onWiring.mcpServer.handleRpc(readMsg, { boardId: BOARD_ID }, null)
+    const onReadBody = JSON.parse(onRead.result.content[0].text)
+    assert.equal(onReadBody.opaque, true, `${sc.label} read opaque`)
+    assert.equal(onReadBody.title, '', `${sc.label} read title emptied`)
+    assert.equal(onReadBody.host, null, `${sc.label} read host nulled`)
+    assert.equal(onReadBody.url, null, `${sc.label} read url nulled`)
+    assert.equal(onReadBody.path, null, `${sc.label} read path nulled`)
+    assert.deepEqual(onReadBody.visibleText, [], `${sc.label} read visibleText emptied`)
+  }
+})
