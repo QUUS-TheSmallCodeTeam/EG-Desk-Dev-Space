@@ -2870,6 +2870,7 @@ export function createSpatialBriefController({
     const onBlurCancel = () => finish({ cancelled: true });
     const onTeardownCancel = () => finish({ cancelled: true });
     const onEscapeCancel = keyEv => {
+      if (keyEv?.isComposing || keyEv?.keyCode === 229) return;
       if (keyEv?.key === 'Escape') {
         keyEv.preventDefault?.();
         keyEv.stopPropagation?.();

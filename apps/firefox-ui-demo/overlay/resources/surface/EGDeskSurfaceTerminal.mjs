@@ -503,7 +503,7 @@ export function createTerminalZone(deps) {
       return false;
     }
     closeConfirm.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
       dismissCloseConfirm({ restoreFocus: true });

@@ -50,7 +50,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     el('div', { class: 'egd-codex-input-panel-body' }, status, note, speech, topic, rows, trace, form));
   const alive = () => panel.isConnected && current();
   panel.addEventListener('mousedown', ev => ev.stopPropagation());
-  panel.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(true); } });
+  panel.addEventListener('keydown', ev => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Escape') { ev.stopPropagation(); close(true); } });
   host.appendChild(panel); exit.focus();
   let captures = [], readEpoch = 0, formEpoch = 0;
 

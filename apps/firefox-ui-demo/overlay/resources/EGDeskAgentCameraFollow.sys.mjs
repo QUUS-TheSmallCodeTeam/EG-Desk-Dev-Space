@@ -846,6 +846,7 @@ export function createAgentCameraFollowController({
       onUserInput('pointerdown');
     };
     const onKeyDown = ev => {
+      if (ev?.isComposing || ev?.keyCode === 229) return;
       const cid = resolveCardIdFromEvent(ev);
       if (cid && ev?.key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape'].includes(ev.key)) {
         onHumanCardInteraction({ cardId: cid, reason: 'keydown' });
