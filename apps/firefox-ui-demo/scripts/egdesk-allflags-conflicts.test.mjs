@@ -208,5 +208,7 @@ test('ALLFLAGS 3: EGD-DESIGN-V9-ACTIVEBAR sits after EGD-DESIGN-V9-TOPCLAMP and 
   const topClampIdx = css.indexOf('/* EGD-DESIGN-V9-TOPCLAMP-BEGIN */');
   const activeBarIdx = css.indexOf('/* EGD-DESIGN-V9-ACTIVEBAR-BEGIN */');
   const virtualEndIdx = css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-END ==== */');
-  assert.ok(topClampIdx > 17856 && activeBarIdx > topClampIdx && virtualEndIdx > activeBarIdx);
+  // 임시 이름 (Lane R10FIX, R10 L1(나)): 17856 은 CSS 동결 줄 번호이므로 문자 오프셋이 아니라 줄 번호로 비교한다
+  // (표식이 없을 때 slice(0, -1) 이 통과하지 않도록 topClampIdx >= 0 도 함께 확인).
+  assert.ok(topClampIdx >= 0 && css.slice(0, topClampIdx).split('\n').length > 17856 && activeBarIdx > topClampIdx && virtualEndIdx > activeBarIdx);
 });
