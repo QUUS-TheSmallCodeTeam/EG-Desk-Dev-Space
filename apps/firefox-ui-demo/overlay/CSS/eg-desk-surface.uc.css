@@ -40345,4 +40345,84 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-N6CORNER-END */
 
+/* EGD-DESIGN-V9-DESKWIDETABLE-BEGIN */
+/* 임시 이름 (Lane D5C): DESKWIDETABLE, root class .egd-desk-wide-table-clip, flag EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP (default off). 대표님 결정(결정 14번 넓은 표 C안) 전의 자리 표시이며 새 기능 이름이 아닙니다. */
+/* Wide tables keep intact readable columns (no character-by-character cell collapse) in Desk, Focus view, and Side-Dock: clipped in Desk where native scrollbars are suppressed, horizontally scrollable once opened in Focus view or Side-Dock. */
+/* Overflow cue (Desk only, zero new buttons and zero new UI copy): right-edge fade + accent edge on overflowing wrappers, plus primary tint on the existing Focus-view chrome entry button (.egd-card-chrome-btn-max). */
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-codex-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip :is(.egd-codex-table, .egd-codex-bubble-content table, .egd-codex-bubble-text table) {
+  width: 100%;
+  table-layout: auto;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip :is(.egd-codex-table, .egd-codex-bubble-content table, .egd-codex-bubble-text table) :is(th, td) {
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip :is(.egd-codex-table, .egd-codex-bubble-content table, .egd-codex-bubble-text table) th {
+  white-space: nowrap;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-widget-matrix-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--egd-outline) transparent;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-widget-matrix {
+  width: 100%;
+  table-layout: auto;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-widget-matrix :is(th, td) {
+  overflow-wrap: normal;
+  word-break: keep-all;
+  min-width: 9em;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-widget-matrix thead th {
+  white-space: nowrap;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-widget-matrix-label {
+  width: auto;
+  min-width: 8em;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-vbrief-matrix-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-vbrief-matrix {
+  table-layout: auto;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-vbrief-matrix :is(th, td),
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-file-card .egdesk-file-viewer table :is(th, td) {
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-vbrief-matrix thead th,
+:root.egd-design-virtual.egd-desk-wide-table-clip .egd-file-card .egdesk-file-viewer table th {
+  white-space: nowrap;
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip:not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card) :is(.egd-codex-table-wrap, .egd-widget-matrix-wrap, .egd-vbrief-matrix-wrap, .egdesk-run-result-tail, .egdesk-diff-raw, .egdesk-file-viewer)[data-egd-desk-h-overflow="1"] {
+  border-right: 2px solid var(--egd-primary);
+  mask-image: linear-gradient(to right, var(--egd-on-surface) 0%, var(--egd-on-surface) calc(100% - 28px), transparent calc(100% - 2px), var(--egd-on-surface) calc(100% - 2px), var(--egd-on-surface) 100%);
+}
+:root.egd-design-virtual.egd-desk-wide-table-clip:not(.egd-card-fullscreen-active) #egd-card-chrome-layer .egd-card-chrome-item[data-egd-desk-h-overflow="1"]:not([data-fullscreen="1"]) > .egd-card-chrome-bar .egd-card-chrome-btn-max {
+  background: var(--egd-primary-container);
+  color: var(--egd-primary);
+  box-shadow: inset 0 0 0 1px var(--egd-primary);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual.egd-desk-wide-table-clip:not(.egd-card-fullscreen-active) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-side-dock-card) :is(.egd-codex-table-wrap, .egd-widget-matrix-wrap, .egd-vbrief-matrix-wrap, .egdesk-run-result-tail, .egdesk-diff-raw, .egdesk-file-viewer)[data-egd-desk-h-overflow="1"] {
+    mask-image: none;
+    border-right: 2px solid var(--egd-primary);
+  }
+}
+/* EGD-DESIGN-V9-DESKWIDETABLE-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
