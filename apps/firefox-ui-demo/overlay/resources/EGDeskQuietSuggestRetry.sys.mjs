@@ -206,6 +206,7 @@ export function createQuietSuggestRetryController({
     if (disposed || !threadId || typeof task !== 'function') {
       return Promise.resolve({ status: 'cancelled', seq: 0, attempt: 0 });
     }
+    const cb = callbacks && typeof callbacks === 'object' ? callbacks : {};
     cancelThread(threadId);
     const seq = ++seqCounter;
     const slot = {
@@ -221,8 +222,8 @@ export function createQuietSuggestRetryController({
 
     const isCurrent = () => {
       if (disposed || slot.cancelled || slotsByThread.get(threadId) !== slot) return false;
-      if (typeof callbacks.isCurrent === 'function') {
-        try { return callbacks.isCurrent(seq) === true; } catch { return false; }
+      if (typeof cb.isCurrent === 'function') {
+        try { return cb.isCurrent(seq) === true; } catch { return false; }
       }
       return true;
     };
@@ -239,56 +240,66 @@ export function createQuietSuggestRetryController({
       slot.attempt = attempt;
       const ac = typeof AbortControllerCtor === 'function' ? new AbortControllerCtor() : null;
       slot.abortController = ac;
+      let value;
+      let failed = false;
+      let failureError = null;
       try {
-        const value = await task({ attempt, seq, signal: ac ? ac.signal : undefined });
-        if (slot.abortController === ac) slot.abortController = null;
+        value = await task({ attempt, seq, signal: ac ? ac.signal : undefined });
+      } catch (error) {
+        failed = true;
+        failureError = error;
+      }
+      if (slot.abortController === ac) slot.abortController = null;
+      if (!failed) {
         if (!isCurrent() || ac?.signal?.aborted) {
           clearSlotIfOwner();
           return { status: 'stale', seq, attempt };
         }
         clearSlotIfOwner();
-        if (typeof callbacks.onSuccess === 'function') callbacks.onSuccess(value, { seq, attempt });
+        if (typeof cb.onSuccess === 'function') cb.onSuccess(value, { seq, attempt });
         return { status: 'ok', value, seq, attempt };
-      } catch (error) {
-        if (slot.abortController === ac) slot.abortController = null;
-        const aborted = !isCurrent() || Boolean(ac?.signal?.aborted) || isAbortSuggestError(error);
-        if (aborted) {
-          clearSlotIfOwner();
-          if (typeof callbacks.onAbort === 'function') callbacks.onAbort(error, { seq, attempt });
-          return { status: 'aborted', error, seq, attempt };
-        }
-        if (typeof callbacks.onFatalError === 'function' && callbacks.onFatalError(error, { seq, attempt }) === true) {
-          clearSlotIfOwner();
-          return { status: 'fatal', error, seq, attempt };
-        }
-        if (shouldRetrySuggestError(error, { attempt, maxRetries: effectiveMaxRetries, aborted: false })) {
-          const delayMs = quietSuggestRetryDelayMs(attempt, effectiveDelays);
-          if (typeof callbacks.onRetryScheduled === 'function') {
-            callbacks.onRetryScheduled(error, { seq, attempt, nextAttempt: attempt + 1, delayMs });
-          }
-          if (!isCurrent()) {
-            clearSlotIfOwner();
-            return { status: 'cancelled', seq, attempt: attempt + 1 };
-          }
-          return await new Promise((resolve) => {
-            slot.cancelResolver = () => resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
-            const timerId = scheduleTimeout(() => {
-              if (slot.timerId === timerId) slot.timerId = null;
-              slot.cancelResolver = null;
-              if (!isCurrent()) {
-                clearSlotIfOwner();
-                resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
-                return;
-              }
-              void executeAttempt(attempt + 1).then(resolve);
-            }, delayMs);
-            slot.timerId = timerId;
-          });
-        }
-        clearSlotIfOwner();
-        if (typeof callbacks.onQuietFailure === 'function') callbacks.onQuietFailure(error, { seq, attempt });
-        return { status: 'quiet-failed', error, seq, attempt };
       }
+      const error = failureError;
+      const aborted = !isCurrent() || Boolean(ac?.signal?.aborted) || isAbortSuggestError(error);
+      if (aborted) {
+        clearSlotIfOwner();
+        if (typeof cb.onAbort === 'function') cb.onAbort(error, { seq, attempt });
+        return { status: 'aborted', error, seq, attempt };
+      }
+      if (typeof cb.onFatalError === 'function' && cb.onFatalError(error, { seq, attempt }) === true) {
+        clearSlotIfOwner();
+        return { status: 'fatal', error, seq, attempt };
+      }
+      if (shouldRetrySuggestError(error, { attempt, maxRetries: effectiveMaxRetries, aborted: false })) {
+        const delayMs = quietSuggestRetryDelayMs(attempt, effectiveDelays);
+        if (typeof cb.onRetryScheduled === 'function') {
+          cb.onRetryScheduled(error, { seq, attempt, nextAttempt: attempt + 1, delayMs });
+        }
+        if (!isCurrent()) {
+          clearSlotIfOwner();
+          return { status: 'cancelled', seq, attempt: attempt + 1 };
+        }
+        return await new Promise((resolve, reject) => {
+          let timerId = null;
+          let fired = false;
+          slot.cancelResolver = () => resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
+          timerId = scheduleTimeout(() => {
+            fired = true;
+            if (slot.timerId === timerId) slot.timerId = null;
+            slot.cancelResolver = null;
+            if (!isCurrent()) {
+              clearSlotIfOwner();
+              resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
+              return;
+            }
+            void executeAttempt(attempt + 1).then(resolve, reject);
+          }, delayMs);
+          if (!fired && !slot.cancelled) slot.timerId = timerId;
+        });
+      }
+      clearSlotIfOwner();
+      if (typeof cb.onQuietFailure === 'function') cb.onQuietFailure(error, { seq, attempt });
+      return { status: 'quiet-failed', error, seq, attempt };
     };
 
     return executeAttempt(0);

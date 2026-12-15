@@ -177,10 +177,11 @@ export function mentionQueryAt(text, caret, names = []) {
   const start = source.lastIndexOf('@', end - 1);
   if (start < lineStart) return null;
   if (start > 0 && !BOARD_ADDRESS_START.test(source[start - 1])) return null;
-  if (boardLiteralMasked(source)[start] !== '@') return null;
   const query = source.slice(start + 1, end);
   if ([...query].length > MAX_MENTION_QUERY) return null;
-  if (/\s/u.test(query) && !(names || []).some(name => fold(name).startsWith(fold(query)))) return null;
+  const nameList = Array.isArray(names) ? names : [];
+  if (/\s/u.test(query) && !nameList.some(name => typeof name === 'string' && name && fold(name).startsWith(fold(query)))) return null;
+  if (boardLiteralMasked(source)[start] !== '@') return null;
   return { start, end, query };
 }
 
@@ -194,25 +195,28 @@ export const emptyMention = () => ({ open: false, start: null, end: null, query:
 export function nextMention(prev, { names = [], text = '', caret = 0, selectionEnd = null, active = true, composing = false } = {}) {
   const before = prev || emptyMention();
   if (!active) return { ...before, open: false, items: [] };
+  const nameList = Array.isArray(names) ? names : [];
   const collapsed = selectionEnd == null || selectionEnd === caret;
-  const mention = names.length && collapsed ? mentionQueryAt(text, caret, names) : null;
+  const mention = nameList.length && collapsed ? mentionQueryAt(text, caret, nameList) : null;
   if (!mention) return emptyMention();
   const dismissedStart = before.dismissedStart === mention.start ? before.dismissedStart : null;
-  const matches = mentionMatches(names, mention.query);
+  const matches = mentionMatches(nameList, mention.query);
   const open = dismissedStart === null && matches.length > 0 && (before.open || !composing);
   const sameQuery = before.start === mention.start && before.query === mention.query;
+  const priorIndex = Number.isInteger(before.index) ? before.index : 0;
   return {
     open, ...mention, dismissedStart,
     items: open ? matches.map(name => ({ name, kind: 'agent', label: `@${name}`, hint: AGENT_HINT })) : [],
-    index: sameQuery ? Math.max(0, Math.min(before.index, Math.max(0, matches.length - 1))) : 0,
+    index: sameQuery ? Math.max(0, Math.min(priorIndex, Math.max(0, matches.length - 1))) : 0,
   };
 }
 
 // ↑↓ on an open list; the ends wrap.
 export function moveMention(state, delta) {
-  const count = state?.open ? state.items.length : 0;
-  if (!count) return state;
-  return { ...state, index: (((state.index + delta) % count) + count) % count };
+  const count = state?.open && Array.isArray(state.items) ? state.items.length : 0;
+  if (!count || !Number.isInteger(delta)) return state;
+  const current = Number.isInteger(state.index) ? state.index : 0;
+  return { ...state, index: (((current + delta) % count) + count) % count };
 }
 
 // Escape: this '@' stays closed while it is still being typed.
@@ -221,7 +225,11 @@ export const dismissMention = state => ({ ...(state || emptyMention()), open: fa
 // Choosing a name: '@이름' and one space replace the typed '@…'; the caret lands after the space.
 export function applyMention(text, state, name) {
   const source = typeof text === 'string' ? text : '';
-  if (!state || !Number.isInteger(state.start) || !name) return { text: source, caret: source.length };
+  if (!state || typeof name !== 'string' || !name
+      || !Number.isInteger(state.start) || state.start < 0 || state.start > source.length
+      || !Number.isInteger(state.end) || state.end < state.start || state.end > source.length) {
+    return { text: source, caret: source.length };
+  }
   const head = `${source.slice(0, state.start)}@${name}`, tail = source.slice(state.end);
   return { text: `${head}${/^[^\S\n]/u.test(tail) ? '' : ' '}${tail}`, caret: head.length + 1 };
 }
@@ -253,15 +261,16 @@ export function renderSendScope({ document, model, open = false, onRemove, onAdd
   };
   const details = make('details', 'egd-chat-send-scope');
   details.setAttribute('data-testid', 'chat-send-scope');
-  details.setAttribute('data-count', String(model.sentCount));
-  details.setAttribute('data-changed', String(model.changedCount));
+  details.setAttribute('data-count', String(Number.isFinite(model.sentCount) ? model.sentCount : 0));
+  details.setAttribute('data-changed', String(Number.isFinite(model.changedCount) ? model.changedCount : 0));
   if (open) details.open = true;
   const summary = make('summary', 'egd-chat-send-scope-summary', model.summary);
   details.append(summary);
   if (typeof onToggle === 'function') details.addEventListener('toggle', () => onToggle(details.open === true));
   const list = make('ul', 'egd-chat-send-scope-list');
   list.setAttribute('aria-label', '이번에 볼 자료');
-  for (const item of model.items) {
+  for (const item of Array.isArray(model.items) ? model.items : []) {
+    if (!item || typeof item !== 'object') continue;
     const row = make('li', `egd-chat-send-scope-item egd-chat-send-scope-${item.origin}`);
     row.setAttribute('data-testid', 'chat-send-scope-item');
     row.setAttribute('data-origin', item.origin);

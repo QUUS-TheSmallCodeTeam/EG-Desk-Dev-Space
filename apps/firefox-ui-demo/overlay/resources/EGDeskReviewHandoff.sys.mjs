@@ -104,7 +104,7 @@ export function createReviewStore({ read, write }) {
   return {
     check: () => { load(); },
     issue(boardId, review, at = Date.now()) {
-      if (!pairValid(review) || typeof boardId !== 'string' || !boardId) throw new Error('Invalid correlation');
+      if (!pairValid(review) || typeof boardId !== 'string' || !boardId || !Number.isSafeInteger(at)) throw new Error('Invalid correlation');
       const rows = load();
       if (rows.some(row => row.requestId === review.requestId)) throw new Error('Duplicate issue');
       save([{ boardId, ...pair(review), at, answer: null }, ...rows].slice(0, REVIEW_RECORD_LIMIT));
@@ -150,7 +150,7 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
   let active = null;
   const view = () => active?.view || null;
   function update(session, delta) {
-    if (active !== session) return;
+    if (active !== session || session.view?.step === 'stopped') return;
     session.view = Object.freeze({ ...session.view, ...delta });
     onState(session.view);
   }

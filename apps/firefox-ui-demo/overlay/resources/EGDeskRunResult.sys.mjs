@@ -236,10 +236,12 @@ function detectLinksViaSuffix(line) {
     if (line[suffixEndIndex] === '/') {
       continue
     }
-    const beforeSuffix = line.substring(0, suffix.suffix.index)
+    let chunkStart = suffix.suffix.index
+    while (chunkStart > 0 && !/[\s|<>]/.test(line[chunkStart - 1])) chunkStart--
+    const beforeSuffix = line.substring(chunkStart, suffix.suffix.index)
     const possiblePathMatch = beforeSuffix.match(linkWithSuffixPathCharacters)
     if (possiblePathMatch && possiblePathMatch.index !== undefined && possiblePathMatch.groups?.path) {
-      let linkStartIndex = possiblePathMatch.index
+      let linkStartIndex = chunkStart + possiblePathMatch.index
       let path = possiblePathMatch.groups.path
       // Extract a path prefix if it exists (not part of the path, but part of the underlined
       // section)
@@ -341,19 +343,52 @@ const gitDiffLineRegex = lazyRegExp(() => new RegExp(`^[-+]{3} ${diffFilePrefix}
 // A regex that matches filenames in lines like `diff --git a/foo b/foo` without the prefix.
 const gitDiffTextRegex = lazyRegExp(() => new RegExp(`^${diffFilePrefix}`))
 
+const unixLocalLinkRegex = lazyRegExp(() => new RegExp(unixLocalLinkClause, 'g'))
+const winLocalLinkRegex = lazyRegExp(() => new RegExp(winLocalLinkClause, 'g'))
+const unixPathCharRegex = /[^\0<>?\s!`&*()'":;\\]/
+const winPathCharRegex = /[^\0<>?|\/\s!`&*()'":;]/
+
 function detectPathsNoSuffix(line, os) {
   const results = []
-
-  const regex = new RegExp(os === 'windows' ? winLocalLinkClause : unixLocalLinkClause, 'g')
-  let match
-  while ((match = regex.exec(line)) !== null) {
+  const isWin = os === 'windows'
+  const regex = isWin ? winLocalLinkRegex.value : unixLocalLinkRegex.value
+  const validChar = isWin ? winPathCharRegex : unixPathCharRegex
+  let cursor = 0
+  const len = line.length
+  while (cursor < len) {
+    let sep = -1
+    for (let i = cursor; i < len - 1; i++) {
+      const ch = line[i]
+      if ((ch === '/' || (isWin && ch === '\\')) && validChar.test(line[i + 1])) {
+        sep = i
+        break
+      }
+    }
+    if (sep < 0) break
+    let start = sep
+    while (start > cursor && validChar.test(line[start - 1])) start--
+    if (!isWin) {
+      if (start >= 5 && line.slice(start - 5, start + 2) === 'file://') {
+        start = Math.max(cursor, start - 5)
+      }
+    } else if (start === sep && /^[A-Za-z]:[\\/]/.test(line.slice(sep + 1, sep + 4))) {
+      if (sep >= 3 && line.slice(sep - 3, sep + 1) === '\\\\?\\') start = Math.max(cursor, sep - 3)
+      else if (sep >= 7 && line.slice(sep - 7, sep + 1) === 'file:///') start = Math.max(cursor, sep - 7)
+    } else if (start >= 2 && line[start - 1] === ':' && /[A-Za-z]/.test(line[start - 2])) {
+      start -= 2
+      if (start >= 4 && line.slice(start - 4, start) === '\\\\?\\') start -= 4
+      else if (start >= 8 && line.slice(start - 8, start) === 'file:///') start -= 8
+      if (start < cursor) start = cursor
+    }
+    regex.lastIndex = start
+    const match = regex.exec(line)
+    if (!match || !match[0]) {
+      cursor = sep + 1
+      continue
+    }
     let text = match[0]
     let index = match.index
-    if (!text) {
-      // Something matched but does not comply with the given match index, since this would
-      // most likely a bug the regex itself we simply do nothing here
-      break
-    }
+    cursor = Math.max(sep + 1, index + text.length)
 
     // Adjust the link range to exclude a known Git diff prefix
     if (
@@ -604,8 +639,9 @@ export function classifyCommand(command, { commandActions } = {}) {
     if (!best || KIND_PRIORITY[result.kind] > KIND_PRIORITY[best.kind] || (result.kind === best.kind && !best.runner && result.runner)) best = result
   }
   if ((!best || best.kind === 'other') && Array.isArray(commandActions) && commandActions.length) {
-    const kinds = new Set(commandActions.map(action => ACTION_KINDS[action?.type]).filter(Boolean))
-    if (kinds.size === 1 && commandActions.every(action => ACTION_KINDS[action?.type])) best = { kind: [...kinds][0], runner: null }
+    const actionKind = action => (typeof action?.type === 'string' && Object.hasOwn(ACTION_KINDS, action.type) ? ACTION_KINDS[action.type] : null)
+    const kinds = new Set(commandActions.map(actionKind).filter(Boolean))
+    if (kinds.size === 1 && commandActions.every(action => actionKind(action))) best = { kind: [...kinds][0], runner: null }
   }
   const kind = best?.kind || 'other'
   return { kind, runner: best?.runner || null, label: KIND_LABELS[kind] }
@@ -625,10 +661,12 @@ export function commandDisplay(command) {
 export function detectRunner(text) {
   const out = typeof text === 'string' ? text : ''
   if (/^\s*ℹ tests \d+\s*$/m.test(out) || (/^# tests \d+\s*$/m.test(out) && /^# pass \d+\s*$/m.test(out))) return 'node-test'
-  if (/^Tests:\s+.*\d+ total\s*$/m.test(out)) return 'jest'
-  if (/^\s*Tests\s+.*\(\d+\)\s*$/m.test(out) || /^\s*Test Files\s+.*\(\d+\)\s*$/m.test(out)) return 'vitest'
+  if (/^Tests:[ \t][^\n]*\d+ total[ \t]*$/m.test(out)) return 'jest'
+  if (/^[ \t]*Tests[ \t][^\n]*\(\d+\)[ \t]*$/m.test(out) || /^[ \t]*Test Files[ \t][^\n]*\(\d+\)[ \t]*$/m.test(out)) return 'vitest'
   if (/^test result: (?:ok|FAILED)\. \d+ passed;/m.test(out)) return 'cargo-test'
-  if (/^=+ .*\b(?:passed|failed|error|errors|skipped|no tests ran)\b.* in [\d.]+s(?: \([^)]*\))? =+\s*$/m.test(out)) return 'pytest'
+  for (const match of out.matchAll(/^=+ [^\n]+ in [\d.]+s(?: \([^)]*\))? =+[ \t]*$/gm)) {
+    if (/\b(?:passed|failed|error|errors|skipped|no tests ran)\b/.test(match[0])) return 'pytest'
+  }
   if (/^\s+\d+ passing \(/m.test(out)) return 'mocha'
   if (/^\s+\d+ (?:passed|failed|flaky) \([\d.]+m?s\)\s*$/m.test(out)) return 'playwright'
   if (/^\s*\d+ pass\s*$/m.test(out) && /^Ran \d+ tests? across/m.test(out)) return 'bun-test'
@@ -650,7 +688,7 @@ function countsFromPairs(text, words) {
   const counts = { passed: 0, failed: 0, skipped: 0, todo: 0, total: null }
   let seen = false
   for (const match of text.matchAll(/(\d+) ([a-z]+)/g)) {
-    const field = words[match[2]]
+    const field = Object.hasOwn(words, match[2]) ? words[match[2]] : null
     if (!field) continue
     seen = true
     if (field === 'total') counts.total = Number(match[1])
@@ -771,10 +809,23 @@ function normalizeSlashes(value) {
   return value.replace(/\\/g, '/')
 }
 
-// Lexical join + '.'/'..' folding; never touches the filesystem.
-function joinPath(base, relative) {
-  const windows = isWindowsPath(base)
-  const parts = normalizeSlashes(`${base}/${relative}`).split('/')
+// Lexical '.'/'..' folding for absolute paths; never touches the filesystem.
+function normalizeAbsolutePath(value) {
+  const unc = value.startsWith('\\\\')
+  const windows = isWindowsPath(value)
+  const parts = normalizeSlashes(value).split('/')
+  if (unc) {
+    const clean = parts.filter(Boolean)
+    if (clean.length < 2) return null
+    const [host, share, ...rest] = clean
+    const stack = []
+    for (const part of rest) {
+      if (!part || part === '.') continue
+      if (part === '..') stack.pop()
+      else stack.push(part)
+    }
+    return `\\\\${host}\\${share}${stack.length ? `\\${stack.join('\\')}` : ''}`
+  }
   const prefix = windows ? parts.shift() : ''
   const stack = []
   for (const part of parts) {
@@ -785,10 +836,16 @@ function joinPath(base, relative) {
   return windows ? `${prefix}\\${stack.join('\\')}` : `/${stack.join('/')}`
 }
 
+// Lexical join + '.'/'..' folding; never touches the filesystem.
+function joinPath(base, relative) {
+  return normalizeAbsolutePath(`${base}/${relative}`)
+}
+
 const NON_PROJECT_PATH = /^(?:node:|internal[\\/]|<anonymous>|\[eval|evalmachine)|(?:^|[\\/])node_modules[\\/]|(?:^|[\\/])\.pnpm[\\/]|(?:^|[\\/])site-packages[\\/]|(?:^|[\\/])\.cargo[\\/]registry[\\/]|^\/rustc\//
 
 function sourceLike(path) {
   if (!path || path.length > 1024 || /^\d+$/.test(path)) return false
+  if (/[\u0000-\u001f\u007f]/.test(path)) return false
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return false
   return /[\\/]/.test(path) || /\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(path)
 }
@@ -798,6 +855,7 @@ export function resolveOutputLocation(rawPath, line, column, ctx = {}) {
   if (typeof rawPath !== 'string' || !Number.isInteger(line) || line < 1) return null
   let path = rawPath.trim().replace(/[),:;.]+$/, '')
   if (/^file:\/\//i.test(path)) {
+    if (!/^file:\/\/(?:localhost)?(?=\/)/i.test(path)) return null
     path = path.replace(/^file:\/\/(?:localhost)?/i, '')
     try { path = decodeURIComponent(path) } catch {}
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
@@ -807,11 +865,14 @@ export function resolveOutputLocation(rawPath, line, column, ctx = {}) {
   const cwd = typeof ctx.cwd === 'string' && ctx.cwd ? ctx.cwd : root
   const absolute = path.startsWith('/') || isWindowsPath(path)
   const home = path.startsWith('~')
-  const absolutePath = absolute ? path : cwd && !home ? joinPath(cwd, path) : null
+  const absolutePath = absolute ? normalizeAbsolutePath(path) : cwd && !home ? joinPath(cwd, path) : null
+  if (absolute && !absolutePath) return null
+  if (absolutePath && NON_PROJECT_PATH.test(absolutePath)) return null
   let relativePath = null
   let inProject = !home
   if (root) {
-    const base = normalizeSlashes(root).replace(/\/+$/, '')
+    const normRoot = root.startsWith('/') || isWindowsPath(root) ? (normalizeAbsolutePath(root) || root) : root
+    const base = normalizeSlashes(normRoot).replace(/\/+$/, '')
     const target = absolutePath ? normalizeSlashes(absolutePath) : null
     const caseFold = isWindowsPath(root)
     const same = (a, b) => caseFold ? a.toLowerCase() === b.toLowerCase() : a === b
@@ -860,7 +921,7 @@ export function firstProjectLocation(lines, ctx = {}) {
   if (frame) return frame
   const os = guessOs(ctx)
   for (const line of lines) {
-    const hit = locationsInLine(line, ctx, os).find(location => location.inProject)
+    const hit = locationsInLine(typeof line === 'string' ? line.slice(0, RUN_RESULT_LIMITS.maxLineChars) : '', ctx, os).find(location => location.inProject)
     if (hit) return hit
   }
   return null
@@ -926,7 +987,8 @@ function markerStart(lines, runner) {
 }
 
 function findMarks(lines, runner, start) {
-  for (const pattern of FAILURE_MARKERS[runner] || []) {
+  const patterns = typeof runner === 'string' && Object.hasOwn(FAILURE_MARKERS, runner) ? FAILURE_MARKERS[runner] : []
+  for (const pattern of patterns) {
     const marks = []
     for (let i = start; i < lines.length; i++) {
       const match = lines[i].match(pattern)
@@ -952,7 +1014,7 @@ function errorLineIn(block) {
 }
 
 function markerFailures(lines, runner, ctx) {
-  if (!FAILURE_MARKERS[runner]) return []
+  if (typeof runner !== 'string' || !Object.hasOwn(FAILURE_MARKERS, runner)) return []
   const marks = findMarks(lines, runner, markerStart(lines, runner))
   const seen = new Set()
   const failures = []
@@ -963,7 +1025,7 @@ function markerFailures(lines, runner, ctx) {
     const block = lines.slice(mark.index, end)
     let location = firstProjectLocation(block, ctx)
     let message = mark.inlineMessage ? shortMessage(mark.inlineMessage) : messageAfter(lines, mark.index + 1 + mark.skip, end)
-    const boundary = BEFORE_MARKER_BOUNDARY[runner]
+    const boundary = Object.hasOwn(BEFORE_MARKER_BOUNDARY, runner) ? BEFORE_MARKER_BOUNDARY[runner] : null
     if (boundary) {
       const floor = Math.max(n > 0 ? marks[n - 1].index + 1 : 0, mark.index - RUN_RESULT_LIMITS.failureBlockLines)
       let from = mark.index - 1
@@ -992,6 +1054,7 @@ function markerFailures(lines, runner, ctx) {
 function tscFailures(lines, ctx) {
   const failures = []
   for (const line of lines) {
+    if (typeof line !== 'string') continue
     const match = line.match(/^(.+?)(?:\((\d+),(\d+)\)|:(\d+):(\d+))\s*(?::|-)\s*error\s+(TS\d+)\s*:\s*(.*)$/)
     if (!match) continue
     const row = Number(match[2] || match[4])
@@ -1010,6 +1073,7 @@ function eslintFailures(lines, ctx) {
   const failures = []
   let file = null
   for (const line of lines) {
+    if (typeof line !== 'string' || line.includes('\n')) continue
     const problem = line.match(ESLINT_PROBLEM)
     if (problem && file) {
       if (problem[3] !== 'error') continue
@@ -1051,8 +1115,9 @@ export function extractFailures(lines, runner, ctx = {}) {
 export function durationLabel(ms) {
   if (!Number.isFinite(ms) || ms < 0) return ''
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}초`
-  const minutes = Math.floor(ms / 60000)
-  const seconds = Math.round((ms % 60000) / 1000)
+  const totalSeconds = Math.round(ms / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
   return seconds ? `${minutes}분 ${seconds}초` : `${minutes}분`
 }
 
@@ -1176,7 +1241,9 @@ export function renderRunResultCard({ document, result, onOpenLocation, maxFailu
   if (result.durationLabel) meta.append(el('span', 'egdesk-run-result-duration', result.durationLabel))
   if (Number.isInteger(result.exitCode)) meta.append(el('span', 'egdesk-run-result-exit', `종료 코드 ${result.exitCode}`))
   card.append(meta)
-  const shown = result.failures.slice(0, maxFailures)
+  const failures = Array.isArray(result.failures) ? result.failures : []
+  const limit = Number.isInteger(maxFailures) && maxFailures >= 0 ? maxFailures : 5
+  const shown = failures.slice(0, limit)
   if (shown.length) {
     const list = el('ul', 'egdesk-run-result-failures')
     list.setAttribute('aria-label', '실패 목록')
@@ -1197,7 +1264,7 @@ export function renderRunResultCard({ document, result, onOpenLocation, maxFailu
       list.append(item)
     }
     card.append(list)
-    if (result.failures.length > shown.length) card.append(el('p', 'egdesk-run-result-more', `그 밖에 실패 ${result.failures.length - shown.length}개`))
+    if (failures.length > shown.length) card.append(el('p', 'egdesk-run-result-more', `그 밖에 실패 ${failures.length - shown.length}개`))
   }
   if (result.tail) {
     const details = el('details', 'egdesk-run-result-output')

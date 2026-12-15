@@ -31,28 +31,47 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
   const marks = new Map(); // id → { at, shownAt }
   const entered = new Map(); // receipt id → first draw time (null: first drawn with the look off, never comes in)
   const asked = new Set();
-  const running = new WeakMap(); // element → timer id
+  const running = new WeakMap(); // element → { timer, className, attribute }
   const cap = (store) => { while (store.size > SEEN_MAX) store.delete(store.keys().next().value); };
   function show(element, className, elapsed, total, attribute = null) {
-    if (!element?.classList || !canTime) return false; // without a timer the mark could never be taken off again
-    const left = Math.max(0, total - elapsed);
+    if (!element?.classList || !canTime || !Number.isFinite(elapsed) || !Number.isFinite(total)) return false; // without a timer the mark could never be taken off again
+    const safeElapsed = Math.max(0, elapsed);
+    const left = Math.max(0, total - safeElapsed);
     if (left <= 0) return false;
+    let entry;
     try {
       const earlier = running.get(element);
-      if (earlier !== undefined && typeof clearTimer === 'function') clearTimer(earlier);
+      if (earlier !== undefined) {
+        if (typeof clearTimer === 'function') clearTimer(earlier.timer);
+        if (earlier.className !== className) element.classList.remove(earlier.className);
+        if (earlier.attribute && earlier.attribute !== attribute) element.removeAttribute?.(earlier.attribute);
+      }
       element.classList.add(className);
-      if (elapsed > 0) element.style?.setProperty?.('animation-delay', `-${Math.round(elapsed)}ms`);
+      if (safeElapsed > 0) element.style?.setProperty?.('animation-delay', `-${Math.round(safeElapsed)}ms`);
       else element.style?.removeProperty?.('animation-delay');
-      running.set(element, setTimer(() => {
-        try { running.delete(element); element.classList.remove(className); element.style?.removeProperty?.('animation-delay'); if (attribute) element.removeAttribute?.(attribute); } catch { /* the element is gone */ }
-      }, left));
+      entry = { timer: undefined, className, attribute };
+      running.set(element, entry);
+      entry.timer = setTimer(() => {
+        try {
+          if (running.get(element) !== entry) return;
+          running.delete(element);
+          element.classList.remove(className);
+          element.style?.removeProperty?.('animation-delay');
+          if (attribute) element.removeAttribute?.(attribute);
+        } catch { /* the element is gone */ }
+      }, left);
       return true;
-    } catch { return false; }
+    } catch {
+      if (entry && running.get(element) === entry && entry.timer === undefined) running.delete(element);
+      return false;
+    }
   }
   return {
     mark(id) {
       if (!on() || !id) return false;
-      marks.delete(id); marks.set(id, { at: now(), shownAt: null }); cap(marks);
+      const t = now();
+      if (!Number.isFinite(t)) return false;
+      marks.delete(id); marks.set(id, { at: t, shownAt: null }); cap(marks);
       return true;
     },
     paint(element, id) {
@@ -60,6 +79,7 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
       const found = marks.get(id);
       if (!found) return false;
       const t = now();
+      if (!Number.isFinite(t)) return false;
       if (found.shownAt === null) {
         if (t - found.at > TALKFX_WAIT_MS) { marks.delete(id); return false; }
         if (!element?.classList || !canTime) return false;
@@ -85,10 +105,12 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
     enter(element, id) {
       if (!id) return false;
       const lookOn = on();
-      if (!entered.has(id)) { entered.set(id, lookOn ? now() : null); cap(entered); }
+      const t = lookOn ? now() : null;
+      if (lookOn && !Number.isFinite(t)) return false;
+      if (!entered.has(id)) { entered.set(id, lookOn ? t : null); cap(entered); }
       const since = entered.get(id);
       if (!lookOn || since === null) return false;
-      const elapsed = now() - since;
+      const elapsed = t - since;
       if (elapsed >= TALKFX_IN_MS) return false;
       return show(element, TALKFX_IN_CLASS, elapsed, TALKFX_IN_MS);
     },

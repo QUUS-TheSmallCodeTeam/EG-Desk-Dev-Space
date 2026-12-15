@@ -98,7 +98,7 @@ export function rectCentreWithin(rect, clip) {
 export function memoViewSpot({ size, safe, occupied = [], chat, gap = 12 } = {}) {
   const w = size?.width, h = size?.height;
   const ok = r => r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
-  if (!(w > 0 && h > 0) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite) || !ok(chat) || !(gap >= 0)) return null;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || !(w > 0 && h > 0) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite) || !ok(chat) || !Number.isFinite(gap) || !(gap >= 0)) return null;
   const minX = Math.ceil(safe.left), maxX = Math.floor(safe.right - w), minY = Math.ceil(safe.top), maxY = Math.floor(safe.bottom - h);
   if (maxX < minX || maxY < minY) return null;
   const rects = (Array.isArray(occupied) ? occupied : []).filter(ok);
@@ -130,6 +130,19 @@ export function createMemoByTalkController({ fetch: doFetch, apply = () => {}, i
     });
     try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
   };
+  async function loadReceipts(clientThreadId) {
+    const prior = slots.get(clientThreadId);
+    if (!clientThreadId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+    const slot = { byAnswer: new Map(), failedAt: 0 };
+    slots.set(clientThreadId, slot);
+    try {
+      const response = await doFetch(`${BRIDGE_BASE}/ontology/memo-by-talk-receipts?clientThreadId=${encodeURIComponent(clientThreadId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
+      if (!response.ok) throw new Error('bridge');
+      const found = await response.json();
+      for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && typeof row.memoId === 'string') slot.byAnswer.set(row.answerId, { text: row.text, action: row.action || null, memoId: row.memoId });
+      if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
+    } catch { slot.failedAt = now() || 1; }
+  }
   return {
     entry: key => entries.get(key) || null,
     watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
@@ -140,22 +153,10 @@ export function createMemoByTalkController({ fetch: doFetch, apply = () => {}, i
     receiptFor(clientThreadId, answerId) {
       if (!clientThreadId || !answerId) return null;
       const slot = slots.get(clientThreadId);
-      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(clientThreadId); return slot?.byAnswer.get(answerId) || null; }
+      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void loadReceipts(clientThreadId); return slot?.byAnswer.get(answerId) || null; }
       return slot.byAnswer.get(answerId) || null;
     },
-    async loadReceipts(clientThreadId) {
-      const prior = slots.get(clientThreadId);
-      if (!clientThreadId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
-      const slot = { byAnswer: new Map(), failedAt: 0 };
-      slots.set(clientThreadId, slot);
-      try {
-        const response = await doFetch(`${BRIDGE_BASE}/ontology/memo-by-talk-receipts?clientThreadId=${encodeURIComponent(clientThreadId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
-        if (!response.ok) throw new Error('bridge');
-        const found = await response.json();
-        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && typeof row.memoId === 'string') slot.byAnswer.set(row.answerId, { text: row.text, action: row.action || null, memoId: row.memoId });
-        if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
-      } catch { slot.failedAt = now() || 1; }
-    },
+    loadReceipts,
     async ensure(key, request) {
       const body = request?.body;
       if (!watched.has(key) || entries.has(key) || !body) return;

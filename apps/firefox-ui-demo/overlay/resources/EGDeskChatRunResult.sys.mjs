@@ -39,6 +39,7 @@ function validOutput(output) {
 function safeLocation(location) {
   return location?.inProject === true && typeof location.path === 'string' && location.path.length <= 4096
     && (/^\//.test(location.path) || /^[A-Za-z]:[\\/]/.test(location.path))
+    && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(location.path)
     && !/[\u0000-\u001f\u007f]|\[redacted\]|•••/i.test(location.path)
     && Number.isSafeInteger(location.line) && location.line > 0
     && (location.column == null || Number.isSafeInteger(location.column) && location.column > 0)

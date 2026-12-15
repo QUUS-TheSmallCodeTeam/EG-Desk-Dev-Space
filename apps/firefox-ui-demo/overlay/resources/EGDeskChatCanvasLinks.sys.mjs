@@ -96,8 +96,9 @@ export function chatReturnOrigin({ pan, zoom, threadId = null, scrollTop = null 
  */
 export function chatReturnPlan(origin, { activeThreadId = null, chat = null, safe = null } = {}) {
   if (!origin?.camera) return { camera: null, scrollTop: null };
-  const scrollTop = origin.scrollTop !== null && origin.threadId !== null && origin.threadId === activeThreadId ? origin.scrollTop : null;
+  const scrollTop = Number.isFinite(origin.scrollTop) && origin.scrollTop >= 0 && origin.threadId !== null && origin.threadId === activeThreadId ? origin.scrollTop : null;
   const { pan, zoom } = origin.camera;
+  if (!pan || !Number.isFinite(pan.x) || !Number.isFinite(pan.y) || !Number.isFinite(zoom) || !(zoom > 0)) return { camera: null, scrollTop };
   const box = chat && [chat.x, chat.y, chat.width, chat.height].every(Number.isFinite) && chat.width > 0 && chat.height > 0 ? chat : null;
   const area = safe && [safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite) ? safe : null;
   if (!box || !area) return { camera: null, scrollTop };
