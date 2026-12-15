@@ -15,7 +15,7 @@ import { checkTimeExpression, pastTimeQuestions, planTimeQuestions, planTimeSuff
 // Person-facing words of this flow (round l, L101; not approved yet). The confirmation names the subject only when the graph already has it:
 // a new subject has no name before the engine writes it (the decision model only chooses among options). The two body texts are written into the new concept pages.
 // Round l (Main, copy check): 은/는 by the last Hangul syllable's final consonant; a name ending in digits or Latin letters keeps '은(는)'.
-export const topicParticle = name => { const text = String(name ?? '').trim(); const code = text.charCodeAt(text.length - 1); if (!(code >= 0xac00 && code <= 0xd7a3)) return '은(는)'; return (code - 0xac00) % 28 ? '은' : '는' }
+export const topicParticle = name => { const text = String(name ?? '').normalize('NFC').trim(); const code = text.charCodeAt(text.length - 1); if (!(code >= 0xac00 && code <= 0xd7a3)) return '은(는)'; return (code - 0xac00) % 28 ? '은' : '는' }
 export const MEMBRAIN_CREATE_TEXT = Object.freeze({
   presentNew: '이 대화에서 말한 대상의 지금 상태를 온톨로지에 새로 기록할까요?',
   planNew: '이 대화에서 말한 대상의 계획을 온톨로지에 새로 기록할까요?',
@@ -95,7 +95,7 @@ const labelOfOccurrence = (occurrence, nodes) => compactText(occurrence?.label |
 
 /** The subjects of the graph (one per snapshot subject): { subjectId, label, hasPresent, hasPlan, description }. */
 export function subjectsOfGraph(graph, { detail = false, planOnly = false } = {}) {
-  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node === 'object').map(node => [node.id, node]))
   const out = new Map()
   for (const snapshot of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
     if (!snapshot?.subjectId) continue
@@ -137,11 +137,11 @@ export async function readChangeTime({ message, client, sentAt = Date.now(), thr
   if (!client) return { found: false, plannedTime: null, receipt: { found: false, reason: 'not_configured' } }
   try {
     const timed = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions: planTimeQuestions(), timeoutMs, signal })
-    const read = readPlanTime(timed.answers, { sentAt, thresholds: overrides })
+    const read = readPlanTime(timed?.answers, { sentAt, thresholds: overrides })
     // only a dated answer replaces what the plan had: with no quoted words, an undated record would erase a known time for nothing
     const record = plannedTimeRecord(read, null)
     const plannedTime = record && record.start ? record : null
-    return { found: plannedTime !== null, plannedTime, receipt: { usage: timed.usage, found: plannedTime !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) } }
+    return { found: plannedTime !== null, plannedTime, receipt: { usage: timed?.usage, found: plannedTime !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) } }
   } catch { return { found: false, plannedTime: null, receipt: { found: false, reason: 'unreachable' } } }
 }
 
@@ -150,9 +150,9 @@ export async function readChangeTime({ message, client, sentAt = Date.now(), thr
  * the decision model picks. → { parts: [{ label, description, item: occurrence }] } or null when the subject has no present or no part.
  */
 export function replaceCandidates(graph, subjectId) {
-  const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item.subjectId === subjectId && item.timeSlice === 'present')
+  const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item?.subjectId === subjectId && item.timeSlice === 'present')
   if (!present) return null
-  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node === 'object').map(node => [node.id, node]))
   const occurrences = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === present.snapshotId)
   const parts = []
   for (const occurrence of occurrences) {
@@ -165,8 +165,9 @@ export function replaceCandidates(graph, subjectId) {
 
 /** The part and everything below it (refIds, the part first). */
 export function partWithBelow(occurrences, refId) {
+  const list = Array.isArray(occurrences) ? occurrences : []
   const out = [refId]
-  for (let index = 0; index < out.length; index++) for (const item of occurrences) if (item.parentRef === out[index] && !out.includes(item.refId)) out.push(item.refId)
+  for (let index = 0; index < out.length; index++) for (const item of list) if (item && item.parentRef === out[index] && item.refId != null && !out.includes(item.refId)) out.push(item.refId)
   return out
 }
 
@@ -182,7 +183,7 @@ export async function readReplaced({ graph, subjectId, message, client, threshol
   // L146: the subject is already chosen, so the earlier messages of the person (they only tell WHICH thing a message is about) are NOT sent: the measured input is the Message and the parts alone (a real window with earlier lines did not drop the part the Message named)
   const earlier = []
   // L144 (branch, off unless asked: the flat list measured 100%, the branch list 50%): only the branches are options (names below and aliases in the option text); a branch with parts below is asked once more
-  const nodeMap = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const nodeMap = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node === 'object').map(node => [node.id, node]))
   const labelOf = occurrence => labelOfOccurrence(occurrence, nodeMap)
   const view = branch ? branchView(found.occurrences, nodeMap, labelOf) : null
   const listed = view ? found.parts.filter(part => view.branches.some(entry => entry.occurrence === part.item)).map(part => { const entry = view.branches.find(item => item.occurrence === part.item); return { ...part, description: branchDescription(part.description, { below: entry.below, aliases: view.aliasesOf(part.item), labelOf }) } }) : found.parts
@@ -191,8 +192,8 @@ export async function readReplaced({ graph, subjectId, message, client, threshol
   let result
   try { result = await client.decide({ input, questions: [choiceQuestion('membrain_create_dropped', `The Message says a recorded thing of the person changed. Which listed part does the Message say was replaced by something else, or is gone now? Choose "${REPLACE_NONE}" if the Message only adds something or none of them is replaced.` + (earlier.length ? RECENT_ONLY_THIS : ''), options)], timeoutMs, signal }) }
   catch { return { drop: null, receipt: { state: 'unreachable' } } }
-  const pick = readChoice(result.answers, 'membrain_create_dropped', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
-  const receipt = { usage: result.usage, value: pick.value, confidence: pick.confidence, state: pick.state }
+  const pick = readChoice(result?.answers, 'membrain_create_dropped', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { usage: result?.usage, value: pick.value, confidence: pick.confidence, state: pick.state }
   if (pick.state !== 'accepted') return { drop: null, receipt }
   let part = options.find(option => option.value === pick.value)?.item ?? null
   if (!part) return { drop: null, receipt }
@@ -202,19 +203,19 @@ export async function readReplaced({ graph, subjectId, message, client, threshol
     let again
     try { again = await client.decide({ input: `${input}\nBranch: ${labelOf(part)}`, questions: [choiceQuestion('membrain_create_dropped_inside', INSIDE_QUESTION_DROPPED(labelOf(part)) + (earlier.length ? RECENT_ONLY_THIS : ''), inside)], timeoutMs, signal }) }
     catch { return { drop: null, receipt: { ...receipt, inside: { state: 'unreachable' } } } }
-    const second = readChoice(again.answers, 'membrain_create_dropped_inside', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    const second = readChoice(again?.answers, 'membrain_create_dropped_inside', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.inside = { value: second.value, confidence: second.confidence, state: second.state }
     if (second.state !== 'accepted') return { drop: null, receipt }
     part = inside.find(option => option.value === second.value)?.item ?? null
     if (!part) return { drop: null, receipt }
   }
   const refs = partWithBelow(found.occurrences, part.refId)
-  return { drop: { refId: part.refId, label: labelOfOccurrence(part, new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))), below: refs.length - 1 }, receipt }
+  return { drop: { refId: part.refId, label: labelOfOccurrence(part, nodeMap), below: refs.length - 1 }, receipt }
 }
 
 /** Round l (L117): what a new past state would do to the subject's present: 'links' (the present continues from nothing yet), 'alone' (it already continues from another past), null (no present). */
 export function pastContinuationOf(graph, subjectId) {
-  const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item.subjectId === subjectId && item.timeSlice === 'present')
+  const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item?.subjectId === subjectId && item.timeSlice === 'present')
   if (!present) return null
   return present.continuesFrom == null ? 'links' : 'alone'
 }
@@ -262,14 +263,14 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   let result
   try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
-  const statement = readChoice(result.answers, 'statement', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
-  const receipt = { useCase: 'membrain.create', usage: result.usage, statement: { value: statement.value, confidence: statement.confidence, state: statement.state } }
+  const statement = readChoice(result?.answers, 'statement', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'membrain.create', usage: result?.usage, statement: { value: statement.value, confidence: statement.confidence, state: statement.state } }
   if (statement.state !== 'accepted') return { status: 'uncertain', receipt }
   if (statement.value === 'neither') return { status: 'none', receipt }
   if (!['present', 'plan', ...(past ? ['past'] : [])].includes(statement.value)) return { status: 'uncertain', receipt }
   let chosen = null
   if (subjectOptions) {
-    const pick = readChoice(result.answers, 'subject', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    const pick = readChoice(result?.answers, 'subject', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.subject = { value: pick.value, confidence: pick.confidence, state: pick.state }
     if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
     const option = subjectOptions.find(item => item.value === pick.value)
@@ -288,8 +289,8 @@ export async function planCreate({ graph, message, client, thresholds: overrides
       let asked = null
       try { asked = await client.decide({ input: `${decisionInput(message, [])}\n\nParts now recorded: ${parts.slice(0, 200).map(item => item.label).join(', ')}`, questions: [choiceQuestion('membrain_create_added', SAME_COMPOSITION_TEXT.question, tableOptions({ adds: SAME_COMPOSITION_TEXT.adds, same: SAME_COMPOSITION_TEXT.same }))], timeoutMs, signal }) } catch { receipt.added = { state: 'unreachable' } }
       if (asked) {
-        const read = readChoice(asked.answers, 'membrain_create_added', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
-        receipt.added = { usage: asked.usage, value: read.value, confidence: read.confidence, state: read.state }
+        const read = readChoice(asked?.answers, 'membrain_create_added', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+        receipt.added = { usage: asked?.usage, value: read.value, confidence: read.confidence, state: read.state }
         if (read.state === 'accepted' && read.value === 'same') return { status: 'none', reason: 'no_structure_change', receipt }
       }
     }
@@ -299,8 +300,8 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   if (statement.value === 'past') {
     try {
       const timed = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions: pastTimeQuestions(), timeoutMs, signal })
-      const read = readPlanTime(timed.answers, { sentAt, thresholds: overrides, direction: 'past' })
-      receipt.pastTime = { usage: timed.usage, found: read !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) }
+      const read = readPlanTime(timed?.answers, { sentAt, thresholds: overrides, direction: 'past' })
+      receipt.pastTime = { usage: timed?.usage, found: read !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) }
       if (read) create.pastTime = read
     } catch { receipt.pastTime = { found: false, reason: 'unreachable' } }
   }
@@ -308,8 +309,8 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   if (planTime && statement.value === 'plan') {
     try {
       const timed = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions: planTimeQuestions(), timeoutMs, signal })
-      const read = readPlanTime(timed.answers, { sentAt, thresholds: overrides })
-      receipt.planTime = { usage: timed.usage, found: read !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) }
+      const read = readPlanTime(timed?.answers, { sentAt, thresholds: overrides })
+      receipt.planTime = { usage: timed?.usage, found: read !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) }
       if (read) create.plannedTime = read
     } catch { receipt.planTime = { found: false, reason: 'unreachable' } }
   }
@@ -347,7 +348,7 @@ export function createPrompt({ message, mode, existing = null, pool = [], base =
     ...(withTime ? [`"time_expression": the words of the person that say WHEN the ${mode === 'past' ? 'earlier state was so' : 'plan happens'}, copied exactly from the person\'s words (one line), or null`] : []),
     'Use only what the person said. Do not invent details. Use "use" only when it is clearly the same thing as a listed concept.',
     '', `[person's words]\n${String(message).slice(0, 2000)}`,
-    ...(base ? ['', `[current composition of ${existing.label}]\n${base.parts.join(', ') || '(none)'}`, '', `[current page]\n${String(base.body ?? '').slice(0, 3000)}`] : []),
+    ...(base ? ['', `[current composition of ${existing?.label ?? ''}]\n${(base.parts ?? []).join(', ') || '(none)'}`, '', `[current page]\n${String(base.body ?? '').slice(0, 3000)}`] : []),
     ...(removed.length ? ['', `[parts the person says are gone from the composition, do not list them and do not describe them as present]\n${removed.join(', ')}`] : []),
     '', `[concept list: id | name]\n${pool.map(item => `${item.id} | ${item.label}`).join('\n').slice(0, 6000)}`,
   ].join('\n')
@@ -373,11 +374,11 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
   let subject = null
   if (existing) { if (value.subject !== null) return rejected('name') }
   else {
-    const named = typeof value.subject === 'string' ? value.subject.trim().replace(/^(["'“‘「])(.*)(["'”’」])$/s, '$2').trim() : null
+    const named = typeof value.subject === 'string' ? value.subject.normalize('NFC').trim().replace(/^(["'“‘「])(.*)(["'”’」])$/s, '$2').trim() : null
     if (!isLine(named)) return rejected('name', 'engine_name_rejected')
     const namedKey = normalizeSubjectKey(named)
     if (takenSubjectLabels.some(label => {
-      const s = String(label).trim().toLowerCase()
+      const s = String(label).normalize('NFC').trim().toLowerCase()
       return s === named.toLowerCase() || (namedKey && normalizeSubjectKey(String(label)) === namedKey)
     })) return rejected('name', 'engine_name_rejected')
     subject = named
@@ -388,12 +389,13 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
   const components = []
   for (const [index, item] of value.components.entries()) {
     if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'kind,name,parent,relation,use') return rejected('component_shape')
-    if (!isLine(item.name)) return rejected('name', 'engine_name_rejected')
+    const compName = typeof item.name === 'string' ? item.name.normalize('NFC') : item.name
+    if (!isLine(compName)) return rejected('name', 'engine_name_rejected')
     if (item.use !== null && !(typeof item.use === 'string' && ids.has(item.use))) return rejected('component_use')
     if (item.parent !== null && !(Number.isInteger(item.parent) && item.parent >= 0 && item.parent < index)) return rejected('component_parent')
     if (!RELATIONS.includes(item.relation)) return rejected('relation')
     if (!KINDS.includes(item.kind)) return rejected('kind')
-    components.push({ name: item.name, use: item.use, parent: item.parent, relation: item.relation, kind: item.kind })
+    components.push({ name: compName, use: item.use, parent: item.parent, relation: item.relation, kind: item.kind })
   }
   // Round l (L114): reference links between the parts; each follows containment, no duplicates, closed relation names
   if (!Array.isArray(value.links) || value.links.length > MAX_LINKS) return rejected('links')

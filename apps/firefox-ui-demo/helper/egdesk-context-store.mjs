@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { chatError, publicText, verifyLocalFile } from './codex-chat-values.mjs'
@@ -35,11 +35,18 @@ export const TOOL_OUTPUT_LIMITS = Object.freeze({ maxBytes: 4 * 1024 * 1024, max
 // later (only new conversations receive them) do not invalidate it, but every
 // recorded tool must still exist with the exact same schema, for the same
 // engine and profile.
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
+  return JSON.stringify(value)
+}
+
 function manifestCovers(current, recorded) {
   const { tools: currentTools, ...currentEngine } = current || {}
   const { tools: recordedTools, ...recordedEngine } = recorded || {}
-  if (JSON.stringify(currentEngine) !== JSON.stringify(recordedEngine) || !Array.isArray(currentTools) || !Array.isArray(recordedTools) || !recordedTools.length) return false
-  return recordedTools.every(tool => currentTools.some(entry => entry?.name === tool?.name && entry.schemaHash === tool.schemaHash))
+  if (stableJson(currentEngine) !== stableJson(recordedEngine) || !Array.isArray(currentTools) || !Array.isArray(recordedTools) || !recordedTools.length) return false
+  return recordedTools.every(tool => typeof tool?.name === 'string' && tool.name.length > 0 && typeof tool?.schemaHash === 'string' && tool.schemaHash.length > 0
+      && currentTools.some(entry => entry?.name === tool.name && entry.schemaHash === tool.schemaHash))
     && new Set(recordedTools.map(tool => tool?.name)).size === recordedTools.length
 }
 
@@ -86,6 +93,22 @@ export class ImmutableContextStore {
     this.managedFileView = managedFileView
     if (!Array.isArray(allowedRoots) || !allowedRoots.length || allowedRoots.some(root => typeof root !== 'string' || !path.isAbsolute(root))) fail('INVALID_CONTEXT_ROOTS', 'Context file roots must be configured absolute directories')
     this.allowedRoots = allowedRoots
+    this._retentionLocks = new Map()
+  }
+
+  async _withRetentionLock(ownerKey, fn) {
+    const scope = this.ownerScope(ownerKey)
+    const previous = this._retentionLocks.get(scope) || Promise.resolve()
+    let release
+    const current = new Promise(resolve => { release = resolve })
+    const chained = previous.then(() => current)
+    this._retentionLocks.set(scope, chained)
+    await previous
+    try { return await fn() }
+    finally {
+      release()
+      if (this._retentionLocks.get(scope) === chained) this._retentionLocks.delete(scope)
+    }
   }
 
   ownerScope(ownerKey) {
@@ -102,8 +125,15 @@ export class ImmutableContextStore {
 
   async blob(ownerKey, bytes) {
     const hash = hashContent(bytes)
-    const file = path.join(await this.directory(ownerKey, 'blobs'), hash)
-    try { await writeFile(file, bytes, { flag: 'wx', mode: 0o600 }) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    const dir = await this.directory(ownerKey, 'blobs')
+    const file = path.join(dir, hash)
+    const temp = path.join(dir, `.${hash}.${randomUUID()}.tmp`)
+    try {
+      await writeFile(temp, bytes, { flag: 'wx', mode: 0o600 })
+      try { await link(temp, file) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    } finally {
+      await rm(temp, { force: true })
+    }
     if (hashContent(await readFile(file)) !== hash) fail('SNAPSHOT_CORRUPT', 'Stored capture integrity check failed', 409)
     return hash
   }
@@ -120,7 +150,15 @@ export class ImmutableContextStore {
   async putRecord(ownerKey, kind, record, id = randomUUID()) {
     if (!uuid(id)) fail('INVALID_RECORD_ID', 'Invalid record ID')
     const value = { ...record, id, ownerScope: this.ownerScope(ownerKey) }
-    await writeFile(path.join(await this.directory(ownerKey, kind), `${id}.json`), JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+    const dir = await this.directory(ownerKey, kind)
+    const target = path.join(dir, `${id}.json`)
+    const temp = path.join(dir, `.${id}.${randomUUID()}.tmp`)
+    try {
+      await writeFile(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+      await link(temp, target)
+    } finally {
+      await rm(temp, { force: true })
+    }
     return id
   }
 
@@ -156,10 +194,12 @@ export class ImmutableContextStore {
   // content-addressed blob; the record keeps identity, version and hash only.
   async putOutput(ownerKey, output, markdown) {
     if (typeof markdown !== 'string') fail('INVALID_OUTPUT', 'Output markdown is required')
-    const bytes = Buffer.from(markdown)
-    const hash = await this.blob(ownerKey, bytes)
-    const id = await this.putRecord(ownerKey, 'outputs', { ...copy(output), hash, byteLength: bytes.length })
-    return this.publicOutput(await this.getRecord(ownerKey, 'outputs', id))
+    return this._withRetentionLock(ownerKey, async () => {
+      const bytes = Buffer.from(markdown)
+      const hash = await this.blob(ownerKey, bytes)
+      const id = await this.putRecord(ownerKey, 'outputs', { ...copy(output), hash, byteLength: bytes.length })
+      return this.publicOutput(await this.getRecord(ownerKey, 'outputs', id))
+    })
   }
 
   publicOutput(record) {
@@ -246,13 +286,13 @@ export class ImmutableContextStore {
           try { return await this.managedFileView.resolveCaptureSource({ captureRef, assertActive }) }
           catch (error) {
             const statuses = { INVALID_CAPTURE_REF: 400, CAPTURE_STALE: 409, UNKNOWN_DRAFT: 404, FILE_TOO_LARGE: 413, OWNER_SCOPE_MISMATCH: 403, INVALID_DRAFT: 409, STORE_CLOSED: 503 }
-            if (Object.hasOwn(statuses, error.code)) fail(error.code, 'Managed working-copy capture is unavailable or stale', statuses[error.code])
+            if (Object.hasOwn(statuses, error?.code)) fail(error.code, 'Managed working-copy capture is unavailable or stale', statuses[error.code])
             throw error
           }
         }
         const selected = await resolve(attachment.managedFileView)
         assertActive()
-        const ref = selected.captureRef
+        const ref = selected?.captureRef
         if (!Buffer.isBuffer(selected.bytes) || selected.sha256 !== hashContent(selected.bytes) ||
             !ref || !['fileId', 'draftId', 'head', 'revision'].every(key => ref[key] === attachment.managedFileView?.[key]) ||
             !Number.isSafeInteger(ref.revision) || ref.revision < 0 ||
@@ -407,14 +447,17 @@ export class ImmutableContextStore {
     const bytes = Buffer.byteLength(text)
     if (bytes > limits.maxBytes) fail('CAPTURE_LIMIT', 'This tool result exceeds the spill byte limit; nothing was stored', 413)
     if (publicText(text, Infinity).split('\n').length !== text.split('\n').length) fail('CAPTURE_LIMIT', 'Masking changed the line count of this tool result; nothing was stored', 409)
-    await this.pruneToolOutputs(ownerKey, { limits, incomingBytes: bytes })
-    assertActive()
-    const id = randomUUID()
-    const manifest = await this.capture(ownerKey, run.clientThreadId || run.conversationId, { id, kind: 'tool-output', label: `Tool result: ${tool}`,
-      sourceRef: { resourceId: id }, captureScope: { type: 'tool-output', locator: tool }, content: { text, mime: 'text/plain', truncated: false } }, { assertActive, engine, toolOutput: true })
-    await this.putRecord(ownerKey, 'tool-outputs', { hash: manifest.hash, projectionHash: manifest.payloads.projection.hash, byteLength: bytes, createdAt: this.now(),
-      conversationId: run.conversationId, runId: run.runId, answerId: run.answerId, tool }, manifest.sourceId)
-    return { ...manifest, lines: text.split('\n').length }
+    return this._withRetentionLock(ownerKey, async () => {
+      assertActive()
+      await this._pruneToolOutputsUnlocked(ownerKey, { limits, incomingBytes: bytes })
+      assertActive()
+      const id = randomUUID()
+      const manifest = await this.capture(ownerKey, run.clientThreadId || run.conversationId, { id, kind: 'tool-output', label: `Tool result: ${tool}`,
+        sourceRef: { resourceId: id }, captureScope: { type: 'tool-output', locator: tool }, content: { text, mime: 'text/plain', truncated: false } }, { assertActive, engine, toolOutput: true })
+      await this.putRecord(ownerKey, 'tool-outputs', { hash: manifest.hash, projectionHash: manifest.payloads.projection.hash, byteLength: bytes, createdAt: this.now(),
+        conversationId: run.conversationId, runId: run.runId, answerId: run.answerId, tool }, manifest.sourceId)
+      return { ...manifest, lines: text.split('\n').length }
+    })
   }
 
   /** The binding record of a spilled tool result. Marked so a restore can tell it from the sources the person sent, and tolerate its expiry. */
@@ -428,10 +471,14 @@ export class ImmutableContextStore {
 
   /**
    * Bounded retention for spilled tool results only: older than maxAgeMs, beyond maxCount, or beyond maxTotalBytes → the oldest are removed.
-   * A removed spill loses its source record and its index record; a payload blob is removed only when no remaining source uses the same bytes.
+   * A removed spill loses its source record and its index record; a payload blob is removed only when no remaining source or output uses the same bytes.
    * Returns the removed source ids.
    */
   async pruneToolOutputs(ownerKey, { limits = TOOL_OUTPUT_LIMITS, incomingBytes = 0 } = {}) {
+    return this._withRetentionLock(ownerKey, () => this._pruneToolOutputsUnlocked(ownerKey, { limits, incomingBytes }))
+  }
+
+  async _pruneToolOutputsUnlocked(ownerKey, { limits = TOOL_OUTPUT_LIMITS, incomingBytes = 0 } = {}) {
     const index = (await this.listRecords(ownerKey, 'tool-outputs')).sort((a, b) => a.createdAt - b.createdAt)
     const now = this.now(), victims = []
     let count = index.length + (incomingBytes ? 1 : 0), total = index.reduce((sum, row) => sum + row.byteLength, 0) + incomingBytes
@@ -442,12 +489,21 @@ export class ImmutableContextStore {
     if (!victims.length) return []
     const gone = new Set(victims.map(row => row.id))
     const hashes = new Set(victims.flatMap(row => [row.hash, row.projectionHash]))
-    const stillUsed = new Set((await this.listRecords(ownerKey, 'sources', record => !gone.has(record.id)))
-      .flatMap(record => [record.hash, record.payloads?.source?.hash, record.payloads?.projection?.hash]).filter(hash => hashes.has(hash)))
+    const sourcesDir = await this.directory(ownerKey, 'sources')
+    const toolOutputsDir = await this.directory(ownerKey, 'tool-outputs')
     for (const row of victims) {
-      await rm(path.join(await this.directory(ownerKey, 'sources'), `${row.id}.json`), { force: true })
-      await rm(path.join(await this.directory(ownerKey, 'tool-outputs'), `${row.id}.json`), { force: true })
-      for (const hash of new Set([row.hash, row.projectionHash])) if (/^[\da-f]{64}$/.test(hash) && !stillUsed.has(hash)) await rm(path.join(await this.directory(ownerKey, 'blobs'), hash), { force: true })
+      await rm(path.join(sourcesDir, `${row.id}.json`), { force: true })
+      await rm(path.join(toolOutputsDir, `${row.id}.json`), { force: true })
+    }
+    const stillUsed = new Set([
+      ...(await this.listRecords(ownerKey, 'sources', record => !gone.has(record.id)))
+        .flatMap(record => [record.hash, record.payloads?.source?.hash, record.payloads?.projection?.hash]),
+      ...(await this.listRecords(ownerKey, 'outputs'))
+        .map(record => record.hash),
+    ].filter(hash => hashes.has(hash)))
+    const blobsDir = await this.directory(ownerKey, 'blobs')
+    for (const hash of hashes) {
+      if (/^[\da-f]{64}$/.test(hash) && !stillUsed.has(hash)) await rm(path.join(blobsDir, hash), { force: true })
     }
     return [...gone]
   }

@@ -41,7 +41,11 @@ const isOntologyRef = value => typeof value === 'string' && (value.startsWith('o
 /** Sanitize an evidence identifier so malformed or crafted ids never leak raw text or memrow handles. */
 export function safeOntologyEvidenceFingerprintId(rawId) {
   const s = text(rawId)
-  if (!s || s.startsWith('memrow:')) return `invalid-id:${sha256Hex(String(rawId ?? '')).slice(0, 16)}`
+  if (!s || s.startsWith('memrow:')) {
+    let rawText = ''
+    try { rawText = typeof rawId === 'string' ? rawId : String(rawId ?? '') } catch { rawText = '[unstringifiable]' }
+    return `invalid-id:${sha256Hex(rawText).slice(0, 16)}`
+  }
   return SAFE_EVIDENCE_ID.test(s) ? s : `invalid-id:${sha256Hex(s).slice(0, 16)}`
 }
 
@@ -64,7 +68,10 @@ const scopeVisibleTo = (item, agentId) => !isScopedRecord(item) || (typeof agent
 function fingerprintForCandidate(rawGraph, candidate, agentId) {
   if (!record(rawGraph) || !record(candidate) || typeof candidate.id !== 'string') return null
   const ref = candidate.id
-  const loadedBody = typeof candidate.loadText === 'function' ? candidate.loadText() : null
+  let loadedBody = null
+  if (typeof candidate.loadText === 'function') {
+    try { loadedBody = candidate.loadText() } catch { loadedBody = null }
+  }
   if (ref.startsWith('ontology:')) {
     const nodeId = ref.slice('ontology:'.length)
     const node = (Array.isArray(rawGraph.nodes) ? rawGraph.nodes : []).find(item => record(item) && item.id === nodeId)
@@ -350,31 +357,36 @@ export function buildOntologyEvidenceFingerprintCallRecord({
       if (!seenRejectedIds.has(safeId)) addRejected(safeId, 'forged_candidate')
       continue
     }
-    if (meta.scope?.visibility === 'agent' && (!meta.scope.agentProfileId || meta.scope.agentProfileId !== turnAgent)) {
-      addRejected(meta.id, 'scope_mismatch')
+    if (!record(meta.scope) || (meta.scope.visibility !== 'common' && meta.scope.visibility !== 'agent')) {
+      addRejected(meta.id ?? id, 'malformed_scope')
+      continue
+    }
+    if (meta.scope.visibility === 'agent' && (typeof meta.scope.agentProfileId !== 'string' || !meta.scope.agentProfileId || typeof turnAgent !== 'string' || !turnAgent || meta.scope.agentProfileId !== turnAgent)) {
+      addRejected(meta.id ?? id, 'scope_mismatch')
       continue
     }
     if (!attached) {
-      addRejected(meta.id, mode === 'advisory' ? 'advisory_not_attached' : (reason === 'evidence_unavailable' ? 'revoked_or_unavailable' : 'not_attached'))
+      addRejected(meta.id ?? id, mode === 'advisory' ? 'advisory_not_attached' : (reason === 'evidence_unavailable' ? 'revoked_or_unavailable' : 'not_attached'))
       continue
     }
     if (contextDispatched === false) {
-      addRejected(meta.id, 'not_dispatched')
+      addRejected(meta.id ?? id, 'not_dispatched')
       continue
     }
     if (delivered && !delivered.has(id)) {
-      addRejected(meta.id, 'not_delivered')
+      addRejected(meta.id ?? id, 'not_delivered')
       continue
     }
     seenAllowed.add(id)
+    const safeId = safeOntologyEvidenceFingerprintId(meta.id)
     const scope = {
       visibility: meta.scope.visibility,
-      agentProfileId: meta.scope.agentProfileId ?? null,
-      turnAgentProfileId: turnAgent,
-      channel,
+      agentProfileId: typeof meta.scope.agentProfileId === 'string' && meta.scope.agentProfileId ? meta.scope.agentProfileId : null,
+      turnAgentProfileId: typeof turnAgent === 'string' && turnAgent ? turnAgent : null,
+      channel: typeof channel === 'string' && channel ? channel : 'unknown',
     }
     ontologyEvidence.push({
-      id: meta.id,
+      id: safeId,
       kind: meta.kind,
       revision: meta.revision,
       hash: meta.hash,
@@ -382,7 +394,7 @@ export function buildOntologyEvidenceFingerprintCallRecord({
       scope,
     })
     allowedEvidenceIds.push({
-      id: meta.id,
+      id: safeId,
       kind: meta.kind,
       revision: meta.revision,
       source: meta.source,
@@ -399,27 +411,32 @@ export function buildOntologyEvidenceFingerprintCallRecord({
   }
 }
 
+const boundedToken = (value, max = 128) => {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed && trimmed.length <= max && !/[\r\n\0]/.test(trimmed) ? trimmed : null
+}
+
 /** Sanitize a persisted per-call ontology evidence record into strictly closed identifier/metadata fields, or null. */
 export function sanitizeOntologyEvidenceFingerprintCallRecord(detail) {
   if (!record(detail)) return null
   const hasAny = Object.hasOwn(detail, 'appliedRevision') || Object.hasOwn(detail, 'allowedEvidenceIds') || Object.hasOwn(detail, 'rejectedEvidence')
   if (!hasAny) return null
-  const appliedRevision = typeof detail.appliedRevision === 'string' && detail.appliedRevision.trim() && detail.appliedRevision.length <= 128
-    ? detail.appliedRevision.trim()
-    : null
+  const appliedRevision = boundedToken(detail.appliedRevision, 128)
   const allowedEvidenceIds = Array.isArray(detail.allowedEvidenceIds)
     ? detail.allowedEvidenceIds
-      .filter(e => record(e) && typeof e.id === 'string' && typeof e.kind === 'string' && typeof e.revision === 'string' && typeof e.source === 'string' && record(e.scope))
+      .filter(e => record(e) && typeof e.id === 'string' && typeof e.kind === 'string' && boundedToken(e.revision, 128) !== null && typeof e.source === 'string' && !/[\r\n\0]/.test(e.source) && record(e.scope))
+      .slice(0, MAX_REJECTED_EVIDENCE)
       .map(e => ({
         id: safeOntologyEvidenceFingerprintId(e.id),
         kind: e.kind === 'snapshot' ? 'snapshot' : 'node',
-        revision: e.revision,
-        source: clip(e.source, 300),
+        revision: boundedToken(e.revision, 128),
+        source: clip(e.source.trim(), 300),
         scope: {
           visibility: e.scope.visibility === 'agent' ? 'agent' : 'common',
-          agentProfileId: typeof e.scope.agentProfileId === 'string' ? e.scope.agentProfileId : null,
-          turnAgentProfileId: typeof e.scope.turnAgentProfileId === 'string' ? e.scope.turnAgentProfileId : null,
-          channel: typeof e.scope.channel === 'string' ? e.scope.channel : 'unknown',
+          agentProfileId: boundedToken(e.scope.agentProfileId, 128),
+          turnAgentProfileId: boundedToken(e.scope.turnAgentProfileId, 128),
+          channel: boundedToken(e.scope.channel, 128) ?? 'unknown',
         },
       }))
     : []
