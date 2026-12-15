@@ -299,10 +299,16 @@ test('P1-1: Background connector pill covered by higher-z foreground card is occ
     ctrl.syncPillOcclusion();
     assert.equal(p1.getAttribute('data-connector-occluded'), 'true');
 
-    // 6. Raising endpoint card-qa-file above Settings card (z:40082 > 40081) un-occludes conn-qa-1
+    // 6. Wave 2 P1-3 contract fix: connector SVG paths render behind all cards (z-index: 4), so raising ONE
+    //    endpoint (card-qa-file z:40082 > Settings z:40081) while non-endpoint Settings still physically covers
+    //    the pill MUST keep conn-qa-1 occluded (zero bleed-through onto Settings); moving Settings clear restores it.
     tFile.element.style.zIndex = '40082';
     ctrl.syncPillOcclusion();
-    assert.equal(p1.getAttribute('data-connector-occluded'), null, 'raising endpoint above foreground card restores pill');
+    assert.equal(p1.getAttribute('data-connector-occluded'), 'true', 'raising one endpoint keeps pill occluded while 3rd card still covers it');
+    tSettings.rect = { ...settingsRect, x: 1000 };
+    ctrl.syncPillOcclusion();
+    assert.equal(p1.getAttribute('data-connector-occluded'), null, 'moving 3rd card clear of pill restores pill');
+    tSettings.rect = settingsRect;
     tFile.element.style.zIndex = '40020';
     ctrl.syncPillOcclusion();
     assert.equal(p1.getAttribute('data-connector-occluded'), 'true');

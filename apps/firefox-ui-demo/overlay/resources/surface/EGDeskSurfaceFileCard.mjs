@@ -372,6 +372,39 @@ export function createFileCardZone(deps) {
     const notice = el('div', { class: 'egd-file-card-notice', role: 'status', hidden: true, data: { testid: 'file-card-notice' } });
     const mount = el('div', { class: 'egd-file-card-mount' });
     shell.slots.content.append(notice, mount);
+    // Wave 2 P1-4: track unscaled layout width (<= 520px) on .egd-file-card-mount so narrow File Cards
+    // stack into a single column via class without adding @container at-rules to EGD-DESIGN-VIRTUAL CSS.
+    const FILE_CARD_NARROW_MAX_WIDTH = 520;
+    const syncNarrowLayout = (measuredWidth) => {
+      const rawW = Number.isFinite(measuredWidth) && measuredWidth > 0
+        ? measuredWidth
+        : (mount.clientWidth || mount.offsetWidth || Number.parseFloat(card.style?.width) || placement.width || 0);
+      if (!(rawW > 0)) return;
+      mount.classList?.toggle?.('egd-file-card-narrow', rawW <= FILE_CARD_NARROW_MAX_WIDTH);
+    };
+    syncNarrowLayout();
+    let narrowObserver = null;
+    const disconnectNarrowObserver = () => {
+      try { narrowObserver?.disconnect?.(); } catch {}
+      narrowObserver = null;
+    };
+    const ResizeObserverCtor = typeof ResizeObserver === 'function'
+      ? ResizeObserver
+      : (typeof window !== 'undefined' && typeof window.ResizeObserver === 'function' ? window.ResizeObserver : null);
+    if (ResizeObserverCtor) {
+      try {
+        narrowObserver = new ResizeObserverCtor((entries) => {
+          const entry = entries?.[entries.length - 1];
+          const w = entry?.contentRect?.width || entry?.borderBoxSize?.[0]?.inlineSize || 0;
+          syncNarrowLayout(w);
+        });
+        narrowObserver.observe(mount);
+      } catch {
+        narrowObserver = null;
+      }
+    }
+    shell.onResize?.(() => syncNarrowLayout());
+    shell.registerCleanup?.(disconnectNarrowObserver);
     let rootHandle = options.record?.root || null;
     let view = null;
     let fileService = null;
@@ -747,7 +780,7 @@ export function createFileCardZone(deps) {
       } finally { if (view) { view.element.inert = !!runFile && !originOpened; view.element.setAttribute('aria-busy', 'false'); } }
     })();
     const closeGate = FileCardState.createFileCloseGate({
-      dispose: async () => { await ready; return view ? view.close() : true; },
+      dispose: async () => { disconnectNarrowObserver(); await ready; return view ? view.close() : true; },
       onState: status => {
         if (runFile && status.status === 'closing') openingCancelled = true;
         card.dataset.closeState = status.status;
