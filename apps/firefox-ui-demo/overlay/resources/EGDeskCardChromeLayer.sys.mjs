@@ -784,10 +784,25 @@ export function isSelfRelocationRemovalRecord(record, movedNodes) {
 }
 
 // 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
-export function formatCardChromeTranslate3d(x, y) {
+// 임시 이름 (Lane XLATESNAP): dpr 가 유한한 양수이면 x, y 를 장치 픽셀 격자에 맞춰(Math.round(v * dpr) / dpr) 직렬화한다.
+// dpr 를 생략하거나 유한한 양수가 아니면 값을 그대로 쓴다(기존 직렬화와 같다).
+export function formatCardChromeTranslate3d(x, y, dpr = null) {
   const nx = Number.isFinite(x) ? x : 0;
   const ny = Number.isFinite(y) ? y : 0;
-  return `translate3d(${nx}px, ${ny}px, 0)`;
+  if (!(Number.isFinite(dpr) && dpr > 0)) return `translate3d(${nx}px, ${ny}px, 0)`;
+  return `translate3d(${snapCardChromeValueToDevicePixel(nx, dpr)}px, ${snapCardChromeValueToDevicePixel(ny, dpr)}px, 0)`;
+}
+
+// 임시 이름 (Lane XLATESNAP): CSS px 값을 장치 픽셀 격자에 맞춘다. dpr 가 유한한 양수가 아니면 값을 그대로 돌려준다.
+export function snapCardChromeValueToDevicePixel(value, dpr) {
+  if (!Number.isFinite(value) || !(Number.isFinite(dpr) && dpr > 0)) return value;
+  return Math.round(value * dpr) / dpr;
+}
+
+// 임시 이름 (Lane XLATESNAP): 창의 devicePixelRatio. 유한한 양수가 아니면 null(맞추지 않음).
+export function readCardChromeDevicePixelRatio(win) {
+  const dpr = Number(win?.devicePixelRatio);
+  return Number.isFinite(dpr) && dpr > 0 ? dpr : null;
 }
 
 // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 화면 고정 크롬 유지 플래그 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
@@ -3604,9 +3619,11 @@ export function createCardChromeLayerController({
 
     // Phase 2: WRITE chrome DOM in one pass (dirty-checked).
     // 임시 이름 (Lane PERFXLATE): 플래그 켜짐에서는 left/top 을 0px 로 고정하고 transform: translate3d(x, y, 0) 으로만 이동한다.
+    // 임시 이름 (Lane XLATESNAP): 플래그 켜짐에서만 이 창의 devicePixelRatio 를 읽어 translate 값을 장치 픽셀 격자에 맞춘다(꺼짐에서는 읽지도 쓰지도 않는다).
+    const translateSnapDpr = translatePositionEnabled ? readCardChromeDevicePixelRatio(win) : null;
     const applyItemPosition = (entry, leftNum, topNum) => {
       if (translatePositionEnabled) {
-        const tf = formatCardChromeTranslate3d(leftNum, topNum);
+        const tf = formatCardChromeTranslate3d(leftNum, topNum, translateSnapDpr);
         if (entry.cache.left !== '0px') { entry.cache.left = '0px'; entry.item.style.left = '0px'; }
         if (entry.cache.top !== '0px') { entry.cache.top = '0px'; entry.item.style.top = '0px'; }
         if (entry.cache.transform !== tf) { entry.cache.transform = tf; entry.item.style.transform = tf; }
@@ -3963,6 +3980,34 @@ export function createCardChromeLayerController({
     vpRectCache = null;
     markOccDirty();
     scheduleSync();
+  };
+  // 임시 이름 (Lane XLATESNAP): translate 켜짐에서 창의 devicePixelRatio 가 바뀌면(모니터 이동·OS 배율·확대) 위치를 새 격자에 다시 맞춘다.
+  // matchMedia 의 해상도(dppx) 변화를 구독한다. 구독은 translate 켜짐이고 창이 matchMedia 를 가질 때만 만든다(꺼짐에서는 아무것도 달지 않는다).
+  let dprWatchQuery = null;
+  let dprWatchHandler = null;
+  const disconnectDprWatch = () => {
+    if (dprWatchQuery && dprWatchHandler) {
+      try { dprWatchQuery.removeEventListener?.('change', dprWatchHandler); } catch {}
+    }
+    dprWatchQuery = null;
+    dprWatchHandler = null;
+  };
+  const connectDprWatch = () => {
+    disconnectDprWatch();
+    if (destroyed || !translatePositionEnabled || typeof win?.matchMedia !== 'function') return;
+    const dpr = readCardChromeDevicePixelRatio(win);
+    if (dpr === null) return;
+    try {
+      const query = win.matchMedia(`(resolution: ${dpr}dppx)`);
+      if (!query || typeof query.addEventListener !== 'function') return;
+      const handler = () => {
+        connectDprWatch();
+        onResize();
+      };
+      query.addEventListener('change', handler);
+      dprWatchQuery = query;
+      dprWatchHandler = handler;
+    } catch {}
   };
   const isInitialBrowserFocusActive = () => Boolean(doc.documentElement?.classList?.contains?.('egd-initial-browser-focus'));
   // 임시 이름: 크롬 레이어가 켜져 있을 때 카드 안 옛 창 단추·옛 머리줄 드래그·크기 조절이 눌리지 않게 캡처 단계에서 차단한다.
@@ -4355,6 +4400,7 @@ export function createCardChromeLayerController({
     const target = next === true;
     if (target === translatePositionEnabled) return translatePositionEnabled;
     translatePositionEnabled = target;
+    connectDprWatch(); // 임시 이름 (Lane XLATESNAP)
     applyRootAttr(enabled);
     if (enabled && !destroyed) scheduleSync();
     return translatePositionEnabled;
@@ -4449,12 +4495,14 @@ export function createCardChromeLayerController({
     win?.removeEventListener?.('mouseup', onWindowMouseUp);
     win?.removeEventListener?.('blur', onWindowBlur);
     win?.removeEventListener?.('resize', onResize);
+    disconnectDprWatch(); // 임시 이름 (Lane XLATESNAP)
     applyRootAttr(false);
     syncLookOffFallback(false); // 임시 이름 (Lane LOOKOFFCHROME)
     try { host.remove(); } catch {}
   };
 
   setEnabled(initialEnabled);
+  connectDprWatch(); // 임시 이름 (Lane XLATESNAP): translate 켜짐으로 시작했을 때만 구독이 생긴다.
   // 임시 이름 (Lane P1F-d, R2-H2): 꺼진 채 시작하면(요청 꺼짐 또는 룩 꺼짐) setEnabled 가 바뀐 것이 없어 host 를 건드리지 않으므로 여기서 숨긴다.
   if (!enabled) host.hidden = true;
 

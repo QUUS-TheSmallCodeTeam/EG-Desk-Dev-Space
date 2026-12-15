@@ -996,3 +996,310 @@ test('7. FOCUSTAB offscreen parking uses translate3d when translate flag is ON a
 
   layerCtrl.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------
+// 임시 이름 (Lane XLATESNAP, 2026-12-15): translate 켜짐에서 크롬 항목·선택 링·빠른 작업 막대의 translate 값을
+// 창의 devicePixelRatio 격자(Math.round(v * dpr) / dpr)에 맞추는 시험. 꺼짐은 이전과 값이 같아야 한다(음성 대조).
+// ---------------------------------------------------------------------------------------------
+
+function installMockDevicePixelRatio(win, initial) {
+  let dpr = initial;
+  let reads = 0;
+  const queries = [];
+  Object.defineProperty(win, 'devicePixelRatio', {
+    configurable: true,
+    get() { reads += 1; return dpr; },
+  });
+  win.matchMedia = (text) => {
+    const q = {
+      text,
+      matches: true,
+      listeners: new Set(),
+      addEventListener(type, fn) { if (type === 'change') q.listeners.add(fn); },
+      removeEventListener(type, fn) { if (type === 'change') q.listeners.delete(fn); },
+    };
+    queries.push(q);
+    return q;
+  };
+  return {
+    set(v) { dpr = v; },
+    reads: () => reads,
+    queries,
+    liveListeners: () => queries.reduce((n, q) => n + q.listeners.size, 0),
+    fireChange() {
+      // 순회 중 새 구독(새 DPR 질의)이 늘어나므로 시작 시점의 목록만 돈다.
+      for (const q of [...queries]) for (const fn of [...q.listeners]) fn({ matches: false });
+    },
+  };
+}
+
+function mountSnapStack(env, { translateOn, wired = true }) {
+  // 겹치는 카드 두 장: 뒤 카드는 가림 clip-path 가 걸린다.
+  const cFront = env.addCard({ id: 'card-front', x: 100.3, y: 80.9, width: 420, height: 340, zIndex: 40020, active: true });
+  const cBack = env.addCard({ id: 'card-back', x: 303.7, y: 140.4, width: 400, height: 320, zIndex: 40010, selected: true });
+  const state = { pan: env.camera.pan, zoom: env.camera.zoom, activeEntityId: cFront.id };
+  let overlays = null;
+  const layerCtrl = CardChromeLayer.createCardChromeLayerController({
+    window: env.win,
+    document: env.doc,
+    viewport: env.viewport,
+    layer: env.layer,
+    state,
+    getCamera: () => ({ pan: { x: env.camera.pan.x, y: env.camera.pan.y }, zoom: env.camera.zoom }),
+    initialEnabled: true,
+    initialTranslatePosition: translateOn,
+  });
+  const scrollRail = CardScrollRail.createDeskCardScrollRailController({
+    document: env.doc,
+    window: env.win,
+    layer: env.layer,
+    state,
+    getChromeHost: () => overlays?.getRailHost?.() || null,
+    computeChromeGeometry: (card) => overlays?.computeRailGeometry?.(card) || null,
+    initialTranslatePosition: translateOn,
+  });
+  overlays = CardChromeOverlays.createCardChromeOverlaysController({
+    window: env.win,
+    document: env.doc,
+    viewport: env.viewport,
+    layer: env.layer,
+    chromeLayerHost: layerCtrl.host,
+    state,
+    getCamera: () => ({ pan: { x: env.camera.pan.x, y: env.camera.pan.y }, zoom: env.camera.zoom }),
+    pinToSideDock: () => {},
+    onSyncGeometry: (geom) => scrollRail.syncGeometry(geom),
+    occlusionHelpers: {
+      computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion,
+      collectChromeOccluders: CardChromeLayer.collectChromeOccluders,
+      outset: CardChromeLayer.CARD_CHROME_OCCLUSION_OUTSET_PX,
+      attr: CardChromeLayer.CARD_CHROME_OCCLUDED_ATTR,
+    },
+    initialEnabled: true,
+    initialTranslatePosition: translateOn,
+  });
+  if (wired) {
+    // wired=false: 층과 오버레이가 서로의 동기화를 대신 일으키지 못하게 따로 둔다(각자의 감시자만 시험한다).
+    overlays.setFrameCoordinator(layerCtrl);
+    layerCtrl.setSyncPartner(overlays);
+  }
+  return {
+    cFront,
+    cBack,
+    layerCtrl,
+    overlays,
+    scrollRail,
+    destroy() {
+      overlays.destroy();
+      layerCtrl.destroy();
+      scrollRail.dispose();
+    },
+  };
+}
+
+// 한 장면에서 위치·크기·가림 값을 모은다(꺼짐이면 left/top, 켜짐이면 translate3d 의 x/y).
+function collectSnapSnapshot(stack, translateOn) {
+  const { layerCtrl, overlays, cFront, cBack } = stack;
+  const pos = (el) => {
+    if (translateOn) {
+      assert.equal(el.style.left, '0px');
+      assert.equal(el.style.top, '0px');
+      const parsed = parseTranslate3d(el.style.transform);
+      assert.ok(parsed, `expected translate3d(...), got ${JSON.stringify(el.style.transform)}`);
+      return parsed;
+    }
+    return { x: parseFloat(el.style.left), y: parseFloat(el.style.top) };
+  };
+  const rest = (el) => ({
+    w: el.style.width,
+    h: el.style.height,
+    clip: el.style.clipPath || '',
+    occ: el.getAttribute('data-chrome-occluded'),
+  });
+  const out = {};
+  for (const [name, el] of [
+    ['itemFront', layerCtrl.getItemForCard(cFront.id)],
+    ['itemBack', layerCtrl.getItemForCard(cBack.id)],
+    ['ringFront', overlays.getRingForCard(cFront.id)],
+    ['ringBack', overlays.getRingForCard(cBack.id)],
+  ]) {
+    out[name] = { ...pos(el), ...rest(el) };
+  }
+  out.quickbar = { ...pos(overlays.quickbar), clip: overlays.quickbar.style.clipPath || '' };
+  return out;
+}
+
+const SNAP_POSES = [
+  { zoom: 0.7, panX: 13.37, panY: 22.61 },
+  { zoom: 1.0, panX: 15.5, panY: 22.5 },
+  { zoom: 0.3, panX: -35.4, panY: 44.2 },
+  { zoom: 1.3, panX: 7.77, panY: -9.13 },
+];
+
+async function runSnapScene({ translateOn, dpr, pose }) {
+  const env = createMockEnv({ camera: { pan: { x: pose.panX, y: pose.panY }, zoom: pose.zoom } });
+  const dprMock = dpr === undefined ? null : installMockDevicePixelRatio(env.win, dpr);
+  const stack = mountSnapStack(env, { translateOn });
+  stack.layerCtrl.syncNow();
+  await stack.scrollRail.syncImmediate();
+  const snapshot = collectSnapSnapshot(stack, translateOn);
+  const info = { reads: dprMock ? dprMock.reads() : 0, queries: dprMock ? dprMock.queries.length : 0 };
+  stack.destroy();
+  return { snapshot, info };
+}
+
+test('8. XLATESNAP negative control: Flag OFF values are identical with or without a devicePixelRatio, and devicePixelRatio is never read nor watched', async () => {
+  for (const pose of SNAP_POSES) {
+    const bare = await runSnapScene({ translateOn: false, dpr: undefined, pose });
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const withDpr = await runSnapScene({ translateOn: false, dpr, pose });
+      assert.deepEqual(withDpr.snapshot, bare.snapshot, `Flag OFF must not depend on devicePixelRatio (dpr=${dpr}, zoom=${pose.zoom})`);
+      assert.equal(withDpr.info.reads, 0, `Flag OFF must not read devicePixelRatio (dpr=${dpr})`);
+      assert.equal(withDpr.info.queries, 0, `Flag OFF must not create a matchMedia watcher (dpr=${dpr})`);
+    }
+  }
+  // 분수 위치가 실제로 나왔는지(꺼짐 값이 정수가 아님)도 확인해 시험이 공허하지 않게 한다.
+  const probe = await runSnapScene({ translateOn: false, dpr: 1.5, pose: SNAP_POSES[0] });
+  assert.equal(probe.snapshot.itemFront.x, 83.6);
+  assert.equal(probe.snapshot.itemFront.y, 79.2);
+});
+
+test('9. XLATESNAP Flag ON: fractional positions land on the device pixel grid (Math.round(v * dpr) / dpr) for items, rings, and quickbar at DPR 1/1.25/1.5/2; size and occlusion are unchanged', async () => {
+  let checkedAligned = 0;
+  let sawMovedValue = 0;
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    for (const pose of SNAP_POSES) {
+      const off = (await runSnapScene({ translateOn: false, dpr, pose })).snapshot;
+      const on = (await runSnapScene({ translateOn: true, dpr, pose })).snapshot;
+      for (const name of Object.keys(off)) {
+        const expectedX = Math.round(off[name].x * dpr) / dpr;
+        const expectedY = Math.round(off[name].y * dpr) / dpr;
+        assert.equal(on[name].x, expectedX, `${name}.x at dpr=${dpr} zoom=${pose.zoom}`);
+        assert.equal(on[name].y, expectedY, `${name}.y at dpr=${dpr} zoom=${pose.zoom}`);
+        assert.ok(Math.abs(on[name].x * dpr - Math.round(on[name].x * dpr)) < 1e-9, `${name}.x on grid`);
+        assert.ok(Math.abs(on[name].y * dpr - Math.round(on[name].y * dpr)) < 1e-9, `${name}.y on grid`);
+        assert.ok(Math.abs(on[name].x - off[name].x) <= 0.5 / dpr + 1e-9, `${name}.x moves at most half a device pixel`);
+        assert.ok(Math.abs(on[name].y - off[name].y) <= 0.5 / dpr + 1e-9, `${name}.y moves at most half a device pixel`);
+        checkedAligned += 2;
+        if (on[name].x !== off[name].x || on[name].y !== off[name].y) sawMovedValue += 1;
+        // 크기·가림은 그대로(꺼짐과 같다). 빠른 작업 막대는 폭·높이를 비교 대상에서 뺀다(모의 창에서 측정되지 않음).
+        for (const key of ['w', 'h', 'clip', 'occ']) {
+          if (key in off[name]) assert.equal(on[name][key], off[name][key], `${name}.${key} unchanged at dpr=${dpr} zoom=${pose.zoom}`);
+        }
+      }
+    }
+  }
+  assert.ok(checkedAligned > 100, 'many aligned values checked');
+  assert.ok(sawMovedValue > 0, 'at least one fractional value was actually moved onto the grid (non-vacuous)');
+  // 가림이 실제로 걸린 장면에서 확인한다(비공허).
+  const occScene = (await runSnapScene({ translateOn: true, dpr: 1.5, pose: SNAP_POSES[1] })).snapshot;
+  assert.equal(occScene.itemBack.occ, '1');
+  assert.match(occScene.itemBack.clip, /^polygon\(evenodd, /);
+});
+
+test('10. XLATESNAP re-snaps when devicePixelRatio changes (matchMedia change), and removes its watchers on toggle OFF and destroy', async () => {
+  const env = createMockEnv({ camera: { pan: { x: 13.37, y: 22.61 }, zoom: 0.7 } });
+  const dprMock = installMockDevicePixelRatio(env.win, 1);
+  const stack = mountSnapStack(env, { translateOn: true });
+  stack.layerCtrl.syncNow();
+  await stack.scrollRail.syncImmediate();
+  const itemFront = stack.layerCtrl.getItemForCard(stack.cFront.id);
+  const ringFront = stack.overlays.getRingForCard(stack.cFront.id);
+  assert.equal(parseTranslate3d(itemFront.style.transform).x, Math.round(83.6 * 1) / 1);
+  // 층과 오버레이가 각각 해상도 변화를 구독한다(DPR 1).
+  assert.deepEqual(dprMock.queries.map(q => q.text), ['(resolution: 1dppx)', '(resolution: 1dppx)']);
+  assert.equal(dprMock.liveListeners(), 2);
+
+  dprMock.set(1.5);
+  dprMock.fireChange();
+  env.win.flushRaf();
+  const expectedX = Math.round(83.6 * 1.5) / 1.5;
+  const expectedY = Math.round(79.2 * 1.5) / 1.5;
+  assert.equal(itemFront.style.transform, `translate3d(${expectedX}px, ${expectedY}px, 0)`);
+  assert.equal(ringFront.style.transform, `translate3d(${expectedX}px, ${expectedY}px, 0)`);
+  // 새 DPR 로 다시 구독하고 옛 구독은 지운다(리스너 수 2 유지).
+  assert.equal(dprMock.queries.length, 4);
+  assert.deepEqual(dprMock.queries.slice(2).map(q => q.text), ['(resolution: 1.5dppx)', '(resolution: 1.5dppx)']);
+  assert.equal(dprMock.liveListeners(), 2);
+
+  // 켬 -> 끔: 구독이 없어지고 left/top 으로 복귀, devicePixelRatio 를 더 읽지 않는다.
+  stack.layerCtrl.setTranslatePositionEnabled(false);
+  stack.overlays.setTranslatePositionEnabled(false);
+  stack.scrollRail.setTranslatePositionEnabled(false);
+  env.win.flushRaf();
+  assert.equal(dprMock.liveListeners(), 0);
+  assert.equal(itemFront.style.transform, '');
+  assert.equal(itemFront.style.left, '83.6px');
+  assert.equal(itemFront.style.top, '79.2px');
+  const readsAfterOff = dprMock.reads();
+  stack.layerCtrl.syncNow();
+  env.win.flushRaf();
+  assert.equal(dprMock.reads(), readsAfterOff, 'Flag OFF never reads devicePixelRatio again');
+
+  // 다시 켬 -> 구독이 다시 생기고, destroy 하면 모두 사라진다.
+  stack.layerCtrl.setTranslatePositionEnabled(true);
+  stack.overlays.setTranslatePositionEnabled(true);
+  assert.equal(dprMock.liveListeners(), 2);
+  stack.destroy();
+  assert.equal(dprMock.liveListeners(), 0);
+});
+
+test('10b. XLATESNAP the layer and the overlays each re-snap through their own watcher when only devicePixelRatio changes (not wired to each other, no resize event)', async () => {
+  const env = createMockEnv({ camera: { pan: { x: 13.37, y: 22.61 }, zoom: 0.7 } });
+  const dprMock = installMockDevicePixelRatio(env.win, 1);
+  const stack = mountSnapStack(env, { translateOn: true, wired: false });
+  stack.layerCtrl.syncNow();
+  stack.overlays.syncNow();
+  env.win.flushRaf();
+  const itemFront = stack.layerCtrl.getItemForCard(stack.cFront.id);
+  const ringFront = stack.overlays.getRingForCard(stack.cFront.id);
+  assert.equal(itemFront.style.transform, `translate3d(${Math.round(83.6 * 1) / 1}px, ${Math.round(79.2 * 1) / 1}px, 0)`);
+  assert.equal(ringFront.style.transform, `translate3d(${Math.round(83.6 * 1) / 1}px, ${Math.round(79.2 * 1) / 1}px, 0)`);
+
+  // 해상도 변화 알림만 보낸다(창 resize 이벤트는 보내지 않는다). 각 모듈의 감시자가 스스로 다시 맞춰야 한다.
+  dprMock.set(1.5);
+  dprMock.fireChange();
+  env.win.flushRaf();
+  const expectedX = Math.round(83.6 * 1.5) / 1.5;
+  const expectedY = Math.round(79.2 * 1.5) / 1.5;
+  assert.equal(itemFront.style.transform, `translate3d(${expectedX}px, ${expectedY}px, 0)`, 'layer watcher re-syncs by itself');
+  assert.equal(ringFront.style.transform, `translate3d(${expectedX}px, ${expectedY}px, 0)`, 'overlays watcher re-syncs by itself');
+  stack.destroy();
+  assert.equal(dprMock.liveListeners(), 0);
+});
+
+test('11. XLATESNAP leaves values unsnapped when devicePixelRatio is missing or not a finite positive number; pure formatters agree between Layer and Overlays', () => {
+  assert.equal(CardChromeLayer.formatCardChromeTranslate3d(1.234, 5.678), 'translate3d(1.234px, 5.678px, 0)');
+  assert.equal(CardChromeOverlays.formatOverlayTranslate3d(1.234, 5.678), 'translate3d(1.234px, 5.678px, 0)');
+  for (const bad of [undefined, null, 0, -1, NaN, Infinity, '1.5']) {
+    assert.equal(CardChromeLayer.formatCardChromeTranslate3d(1.234, 5.678, bad), 'translate3d(1.234px, 5.678px, 0)', `layer dpr=${String(bad)}`);
+    assert.equal(CardChromeOverlays.formatOverlayTranslate3d(1.234, 5.678, bad), 'translate3d(1.234px, 5.678px, 0)', `overlay dpr=${String(bad)}`);
+  }
+  assert.equal(CardChromeLayer.formatCardChromeTranslate3d(1.234, 5.678, 2), 'translate3d(1px, 5.5px, 0)');
+  assert.equal(CardChromeLayer.formatCardChromeTranslate3d(1.234, 5.678, 1.5), 'translate3d(1.3333333333333333px, 6px, 0)');
+  assert.equal(CardChromeLayer.formatCardChromeTranslate3d(NaN, Infinity, 1.5), 'translate3d(0px, 0px, 0)');
+  for (const dpr of [1, 1.25, 1.5, 1.75, 2, 3]) {
+    for (const [x, y] of [[0, 0], [83.6, 79.2], [-35.4, 44.2], [1234.5, -9.13], [0.1, 0.9]]) {
+      assert.equal(
+        CardChromeOverlays.formatOverlayTranslate3d(x, y, dpr),
+        CardChromeLayer.formatCardChromeTranslate3d(x, y, dpr),
+        `formatters agree at dpr=${dpr} (${x}, ${y})`,
+      );
+    }
+  }
+  assert.equal(CardChromeLayer.readCardChromeDevicePixelRatio({ devicePixelRatio: 1.5 }), 1.5);
+  assert.equal(CardChromeLayer.readCardChromeDevicePixelRatio({}), null);
+  assert.equal(CardChromeLayer.readCardChromeDevicePixelRatio({ devicePixelRatio: 0 }), null);
+  assert.equal(CardChromeLayer.snapCardChromeValueToDevicePixel(83.6, 1.5), 125 / 1.5);
+  assert.equal(CardChromeLayer.snapCardChromeValueToDevicePixel(83.6, 0), 83.6);
+});
+
+test('12. XLATESNAP Flag ON without a usable devicePixelRatio writes the same unsnapped values as before (mock window without devicePixelRatio)', async () => {
+  for (const pose of SNAP_POSES) {
+    const off = (await runSnapScene({ translateOn: false, dpr: undefined, pose })).snapshot;
+    const on = (await runSnapScene({ translateOn: true, dpr: undefined, pose })).snapshot;
+    for (const name of Object.keys(off)) {
+      assert.equal(on[name].x, off[name].x, `${name}.x parity without dpr (zoom=${pose.zoom})`);
+      assert.equal(on[name].y, off[name].y, `${name}.y parity without dpr (zoom=${pose.zoom})`);
+    }
+  }
+});
