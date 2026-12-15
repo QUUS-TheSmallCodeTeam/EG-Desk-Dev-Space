@@ -686,8 +686,9 @@ export function createDeskCardScrollRailController({
         if (translatePositionEnabled && !hasExplicitCardBox(card)) {
           lastPrecomputedGeom = null;
         }
-        if (!cardEligibleForRail(card)) {
+        if (!cardEligibleForRail(card) || (state?.activeEntityId || null) !== card.id) {
           hide();
+          if ((state?.activeEntityId || null) !== card.id) scheduleSync();
           return;
         }
         if (cameraDeferEnabled) {
@@ -1117,7 +1118,11 @@ export function createDeskCardScrollRailController({
   }
 
   function scheduleSync() {
-    if (disposed || rafId) return;
+    if (disposed) return;
+    if (boundCard && (state?.activeEntityId || null) !== boundCard.id) {
+      hide();
+    }
+    if (rafId) return;
     const schedule = typeof window?.requestAnimationFrame === 'function'
       ? window.requestAnimationFrame.bind(window)
       : (fn) => setSystemTimeout(fn, 0);
@@ -1382,6 +1387,11 @@ export function createDeskCardScrollRailController({
         } else {
           lastPrecomputedGeom = null;
         }
+      }
+      if (boundCard && (state?.activeEntityId || null) !== boundCard.id) {
+        hide();
+        scheduleSync();
+        return;
       }
       if (boundCard && rail.dataset.visible === '1') {
         const prevHeight = rail.style.height;
