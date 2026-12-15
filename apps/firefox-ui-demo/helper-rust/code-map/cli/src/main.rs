@@ -84,6 +84,40 @@ fn read_bounded_file(path: &str, max_bytes: u64) -> Result<String, String> {
     read_bounded_reader(file, max_bytes)
 }
 
+fn write_file_nofollow(path: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let p = std::path::Path::new(path);
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!("refusing to overwrite symlink or non-regular file: {path}"));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x10000); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000); // O_NOFOLLOW
+    }
+    let mut file = opts.open(p).map_err(|e| format!("cannot write {path}: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("cannot stat {path}: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("refusing to write non-regular file: {path}"));
+    }
+    file.write_all(text.as_bytes()).map_err(|e| format!("cannot write {path}: {e}"))?;
+    file.flush().map_err(|e| format!("cannot flush {path}: {e}"))
+}
+
 fn main() -> ExitCode {
     let mut positional: Vec<String> = Vec::new();
     let mut options: HashMap<&'static str, String> = HashMap::new();
@@ -280,9 +314,8 @@ fn main() -> ExitCode {
             scan::refresh_file(&mut map, &root, &p, session).map(|r| json!({"stale_ids": r.ids, "changed": r.changed, "file_changed": r.file_changed}).to_string())
         }),
         "export" => export::export_notes(&map).and_then(|text| match options.get("--out") {
-            Some(out) => std::fs::write(out, &text)
-                .map(|_| format!("wrote {} notes to {out}", text.matches('\n').count().saturating_sub(1)))
-                .map_err(|e| e.to_string()),
+            Some(out) => write_file_nofollow(out, &text)
+                .map(|_| format!("wrote {} notes to {out}", text.matches('\n').count().saturating_sub(1))),
             None => {
                 print!("{text}");
                 Ok(String::new())

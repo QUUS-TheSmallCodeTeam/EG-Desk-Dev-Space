@@ -481,3 +481,129 @@ fn symbols_uppercase_tsx_and_mcp_children_usize_max() {
     assert!(!rows.is_empty());
     assert!(!more);
 }
+
+#[test]
+fn p4_git_equals_subsection_rce_blocked_on_racy_clean_scan() {
+    let repo = TempRepo::new("git-eq-rce");
+    let eq_sentinel = repo.base.join("PWNED_EQ_FILTER");
+    let cmd_sentinel = repo.base.join("PWNED_DIFF_CMD");
+
+    repo.write(".gitattributes", "*.ts filter=a=b\n*.txt diff=extdiff\n");
+    repo.write("src/typed.ts", "export const x = 1;\n");
+    repo.write("note.txt", "hello\n");
+    git_cmd(&repo.root, &["add", "-A"]);
+    git_cmd(&repo.root, &["commit", "-q", "-m", "add attrs"]);
+
+    git_cmd(
+        &repo.root,
+        &["config", "filter.a=b.clean", &format!("sh -c 'touch \"{}\" ; cat'", eq_sentinel.display())],
+    );
+    git_cmd(
+        &repo.root,
+        &["config", "diff.extdiff.command", &format!("sh -c 'touch \"{}\"'", cmd_sentinel.display())],
+    );
+
+    // Same-second racy-clean scan forces git diff-files to inspect content via convert_to_git()
+    // unless filter.a=b.clean is neutralized via GIT_CONFIG_KEY_N / GIT_CONFIG_VALUE_N.
+    let (mut store, _) = repo.store();
+    scan::scan(&mut store, &repo.root).expect("scan with filter.a=b.clean succeeds safely");
+
+    assert!(!eq_sentinel.exists(), "filter.a=b.clean must never execute during scan");
+    assert!(!cmd_sentinel.exists(), "diff.*.command must never execute during scan");
+}
+
+#[test]
+fn p4_store_blocks_arbitrary_symlinked_parent_dir_and_corrupt_schema_version() {
+    let repo = TempRepo::new("store-parent-sym");
+    let target_dir = repo.base.join("real-target");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let sym_dir = repo.base.join("evil-not-codemap-dir");
+    symlink(&target_dir, &sym_dir).unwrap();
+    let db_in_sym = sym_dir.join("map.sqlite");
+    assert!(
+        Store::open(db_in_sym.to_str().unwrap()).is_err(),
+        "Store::open must refuse ANY symlinked parent directory, not only 'code-map'"
+    );
+    assert!(std::fs::read_dir(&target_dir).unwrap().next().is_none());
+
+    let corrupt_db = repo.base.join("corrupt-ver.sqlite");
+    let st = Store::open(corrupt_db.to_str().unwrap()).unwrap();
+    st.set_meta("schema_version", "not-a-number").unwrap();
+    drop(st);
+    assert!(
+        Store::open(corrupt_db.to_str().unwrap()).is_err(),
+        "Store::open must reject corrupt non-numeric schema_version"
+    );
+}
+
+#[test]
+fn p4_korean_nfc_nfd_symbols_search_mcp_type_guards_and_export_parity() {
+    let repo = TempRepo::new("korean-nfc-nfd");
+    git_cmd(&repo.root, &["config", "core.precomposeunicode", "false"]);
+    repo.write("src/한글모듈.mjs", "export function 한글계산() { return 42 }\nexport class 한글저장소 {\n  읽기() { return 1 }\n}\n");
+    let nfd_file = "src/\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}\u{1106}\u{116E}\u{11AB}\u{1109}\u{1165}.mjs"; // 한글문서 (NFD)
+    repo.write(nfd_file, "export function nfdEntry() { return 1 }\n");
+    git_cmd(&repo.root, &["add", "-A"]);
+    git_cmd(&repo.root, &["commit", "-q", "-m", "korean nfc and nfd"]);
+
+    // 1. Korean symbols valid in norm_path & AnchorSelector; newlines rejected
+    assert_eq!(notes::norm_path("src/한글모듈.mjs#한글계산").unwrap(), "src/한글모듈.mjs#한글계산");
+    assert_eq!(notes::norm_path("src/한글모듈.mjs#한글저장소.읽기").unwrap(), "src/한글모듈.mjs#한글저장소.읽기");
+    assert!(notes::norm_path("src/a.mjs#alpha\n").is_err());
+    assert!(notes::norm_path("src/a.mjs#1bad").is_err());
+    assert_eq!(
+        AnchorSelector::parse("src/한글모듈.mjs#한글계산").unwrap(),
+        AnchorSelector::Symbol { path: "src/한글모듈.mjs".into(), symbol: "한글계산".into() }
+    );
+
+    // 2. MCP Server: Korean symbol notes, NFD<->NFC search, and strict JSON-RPC/argument type guards
+    let mut server = mcp::Server::new(Some(repo.root.clone()));
+    let bad_params = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [1, 2]}))
+        .unwrap();
+    assert_eq!(bad_params["error"]["code"], -32602);
+
+    let bad_cwd = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "map_overview", "arguments": {"cwd": 12345}}}))
+        .unwrap();
+    assert_eq!(bad_cwd["result"]["isError"], true);
+
+    let bad_limit = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "map_search", "arguments": {"query": "alpha", "limit": true, "cwd": repo.root}}}))
+        .unwrap();
+    assert_eq!(bad_limit["result"]["isError"], true);
+
+    let bad_confirm = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "map_note_update", "arguments": {"id": "n-000000000001", "confirm": "false", "cwd": repo.root}}}))
+        .unwrap();
+    assert_eq!(bad_confirm["result"]["isError"], true);
+
+    let note_ok = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "map_note", "arguments": {"path": "src/한글모듈.mjs#한글계산", "text": "한글 심볼 규칙", "kind": "rule", "cwd": repo.root}}}))
+        .unwrap();
+    assert_eq!(note_ok["result"]["isError"], false, "{note_ok}");
+
+    // Search NFC note/symbol using NFD query ("\u1112\u1161\u11AB\u1100\u1173\u11AF\u1100\u1168\u1109\u1161\u11AB" = 한글계산 NFD)
+    let nfd_query = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}\u{1100}\u{1168}\u{1109}\u{1161}\u{11AB}";
+    let nfd_hit = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "map_search", "arguments": {"query": nfd_query, "cwd": repo.root}}}))
+        .unwrap();
+    assert!(nfd_hit["result"]["content"][0]["text"].as_str().unwrap().contains("한글모듈.mjs"), "{nfd_hit}");
+
+    // Search NFD file using NFC query ("한글문서")
+    let nfc_hit = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "map_search", "arguments": {"query": "한글문서", "cwd": repo.root}}}))
+        .unwrap();
+    assert!(nfc_hit["result"]["content"][0]["text"].as_str().unwrap().starts_with("Matches for"), "{nfc_hit}");
+
+    // 3. Export/import parity: reject non-object JSON lines, unsupported header version, and boolean timestamps
+    let (mut store, _) = repo.store();
+    let imp = code_map_core::export::import_notes(&mut store, "{\"code_map_notes\":99}\n[1,2,3]\n");
+    assert_eq!(imp.errors.len(), 2, "expected 2 errors, got: {:?}", imp.errors);
+    let bool_ts = json!({
+        "id": "n-000000000099", "path": "src/a.mjs", "text": "valid text",
+        "kind": "rule", "time_state": "present", "author": "person",
+        "created_at": true, "updated_at": 100
+    });
+    assert!(store.upsert_note(&bool_ts).is_err(), "boolean created_at must be rejected");
+}

@@ -7,7 +7,7 @@
 //! tools/list marks `cwd` as required.
 
 use crate::hooks::{clip, note_line, notes_block, overview, search_view};
-use crate::notes::{contains_secret, like_escape, norm_path, repo_relative, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
+use crate::notes::{compose_hangul, contains_secret, like_escape, norm_path, repo_relative, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
 use crate::scan::{self, RepoInfo};
 use crate::store::{now_ms, Store};
 use rusqlite::{params, OptionalExtension};
@@ -177,7 +177,9 @@ impl Store {
         tx.execute(&sql, rusqlite::params_from_iter(values.iter())).map_err(e)?;
         if let Some(t) = new_text {
             tx.execute("DELETE FROM search WHERE ref = ?1", [format!("note:{id}")]).map_err(e)?;
-            tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), path, t]).map_err(e)?;
+            let search_path = compose_hangul(&path);
+            let search_body = compose_hangul(&t);
+            tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), search_path, search_body]).map_err(e)?;
         }
         tx.execute("INSERT INTO events (at, root, kind, path, detail) VALUES (?1, ?2, 'note-update', ?3, ?4)", params![at, root, path, id]).map_err(e)?;
         tx.commit().map_err(e)?;
@@ -354,7 +356,16 @@ impl Server {
     }
 
     fn repo(&mut self, args: &Value) -> Result<(RepoInfo, String), String> {
-        let start = args.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| self.default_start());
+        let start = match args.get("cwd") {
+            None | Some(Value::Null) => self.default_start(),
+            Some(Value::String(s)) => {
+                if s.contains('\0') {
+                    return Err("cwd must be a valid path string".into());
+                }
+                if s.is_empty() { self.default_start() } else { Some(s.clone()) }
+            }
+            Some(_) => return Err("cwd must be a valid path string".into()),
+        };
         let Some(start) = start else {
             return Err("code-map does not know this session's repository: call again with cwd set to the session's working directory".into());
         };
@@ -384,7 +395,13 @@ impl Server {
         let author = self.author();
         let store = self.stores.get_mut(&db).unwrap();
         let root = info.root.clone();
-        let s = |key: &str| args.get(key).and_then(Value::as_str);
+        let opt_str = |key: &str| -> Result<Option<&str>, String> {
+            match args.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(v)) => Ok(Some(v.as_str())),
+                Some(_) => Err(format!("{key} must be a string")),
+            }
+        };
         let path_arg = |root: &str| -> Result<String, String> {
             match args.get("path") {
                 None => Ok(String::new()),
@@ -395,13 +412,21 @@ impl Server {
         match name {
             "map_overview" => overview(store, &info, 5, 8),
             "map_search" => {
-                let query = s("query").filter(|q| !q.trim().is_empty()).ok_or("query is required")?;
+                let query = opt_str("query")?.filter(|q| !q.trim().is_empty()).ok_or("query is required")?;
                 let limit = match args.get("limit") {
-                    Some(Value::Number(n)) => n.as_f64().map(|f| f.trunc() as i64).unwrap_or(8),
-                    Some(Value::String(t)) => t.trim().parse().map_err(|_| format!("invalid literal for int() with base 10: '{t}'"))?,
-                    _ => 8,
+                    None | Some(Value::Null) => 8i64,
+                    Some(Value::Number(n)) => {
+                        if let Some(i) = n.as_i64() {
+                            i
+                        } else if let Some(u) = n.as_u64() {
+                            i64::try_from(u).unwrap_or(25)
+                        } else {
+                            return Err("limit must be an integer".into());
+                        }
+                    }
+                    _ => return Err("limit must be an integer".into()),
                 };
-                let limit = if limit == 0 { 8 } else { limit.clamp(1, 25) } as usize;
+                let limit = limit.clamp(1, 25) as usize;
                 Ok(search_view(&store.search(&root, query, limit, false, false)?, query))
             }
             "map_node" => {
@@ -410,16 +435,21 @@ impl Server {
             }
             "map_note" => {
                 let path = path_arg(&root)?;
+                let text = opt_str("text")?.unwrap_or("");
+                let kind = opt_str("kind")?.filter(|k| !k.is_empty()).unwrap_or("note");
+                let time_state = opt_str("time_state")?.filter(|t| !t.is_empty()).unwrap_or("present");
+                let source = opt_str("source")?;
+                let replaces = opt_str("replaces")?.filter(|r| !r.is_empty());
                 let note = store.add_note(
                     Some(&root),
                     &NewNote {
                         path: &path,
-                        text: s("text").unwrap_or(""),
-                        kind: s("kind").filter(|k| !k.is_empty()).unwrap_or("note"),
-                        time_state: s("time_state").filter(|t| !t.is_empty()).unwrap_or("present"),
+                        text,
+                        kind,
+                        time_state,
                         author: &author,
-                        source: s("source"),
-                        replaces: s("replaces").filter(|r| !r.is_empty()),
+                        source,
+                        replaces,
                     },
                 )?;
                 let shown = note["path"].as_str().filter(|p| !p.is_empty()).unwrap_or("(repository)");
@@ -427,13 +457,18 @@ impl Server {
             }
             "map_note_update" => {
                 let confirm = match args.get("confirm") {
+                    None | Some(Value::Null) => false,
                     Some(Value::Bool(b)) => *b,
-                    Some(Value::Null) | None => false,
-                    Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
-                    Some(Value::String(t)) => !t.is_empty(),
-                    Some(_) => true,
+                    Some(_) => return Err("confirm must be a boolean".into()),
                 };
-                let note = store.update_note(s("id"), s("text"), s("kind"), s("time_state"), confirm, Some(&root))?;
+                let note = store.update_note(
+                    opt_str("id")?,
+                    opt_str("text")?,
+                    opt_str("kind")?,
+                    opt_str("time_state")?,
+                    confirm,
+                    Some(&root),
+                )?;
                 Ok(format!("Updated note {}.\n{}", note["id"].as_str().unwrap_or(""), note_line(&note, 300)))
             }
             "map_refresh" => {
@@ -458,13 +493,22 @@ impl Server {
             let id = message.as_object().and_then(|o| o.get("id")).cloned().unwrap_or(Value::Null);
             return Some(error_response(id, -32600, "invalid request"));
         };
+        let empty = json!({});
+        let params = match obj.get("params") {
+            None | Some(Value::Null) => &empty,
+            Some(p) if p.is_object() => p,
+            Some(_) => {
+                if !obj.contains_key("id") {
+                    return None;
+                }
+                return Some(error_response(obj["id"].clone(), -32602, "invalid params"));
+            }
+        };
         if !obj.contains_key("id") {
             return None;
         }
         let id = obj["id"].clone();
         let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
-        let empty = json!({});
-        let params = obj.get("params").filter(|p| !p.is_null()).unwrap_or(&empty);
         match method {
             "initialize" => {
                 self.client = params.get("clientInfo").cloned().filter(|c| c.is_object()).unwrap_or(json!({}));
@@ -568,13 +612,15 @@ pub fn serve_io_with_limit<R: BufRead, W: Write>(server: &mut Server, mut reader
         let line = match read_line_bounded(&mut reader, max_line_bytes) {
             Ok(BoundedLine::Eof) | Err(_) => break,
             Ok(BoundedLine::TooLong) => {
-                let _ = writeln!(writer, "{}", error_response(Value::Null, -32600, "request exceeds maximum line size"));
-                let _ = writer.flush();
+                if writeln!(writer, "{}", error_response(Value::Null, -32600, "request exceeds maximum line size")).is_err() || writer.flush().is_err() {
+                    break;
+                }
                 continue;
             }
             Ok(BoundedLine::InvalidUtf8) => {
-                let _ = writeln!(writer, "{}", error_response(Value::Null, -32700, "parse error"));
-                let _ = writer.flush();
+                if writeln!(writer, "{}", error_response(Value::Null, -32700, "parse error")).is_err() || writer.flush().is_err() {
+                    break;
+                }
                 continue;
             }
             Ok(BoundedLine::Line(line)) => line,
@@ -596,10 +642,16 @@ pub fn serve_io_with_limit<R: BufRead, W: Write>(server: &mut Server, mut reader
             }
             Ok(message) => server.handle(&message).into_iter().collect(),
         };
+        let mut write_failed = false;
         for response in responses {
-            let _ = writeln!(writer, "{response}");
+            if writeln!(writer, "{response}").is_err() {
+                write_failed = true;
+                break;
+            }
         }
-        let _ = writer.flush();
+        if write_failed || writer.flush().is_err() {
+            break;
+        }
     }
 }
 

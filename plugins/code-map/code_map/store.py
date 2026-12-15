@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import stat
 import time
+import unicodedata
 
 SCHEMA_VERSION = 1
 TIME_STATES = ('past', 'present', 'alt', 'future', 'vision')
@@ -21,7 +22,7 @@ NOTE_KINDS = ('note', 'rule', 'decision', 'todo', 'warning')
 MAX_NOTE_CHARS = 4000
 MAX_QUERY_LIMIT = 500
 NOTE_ID_RE = re.compile(r'^n-[0-9a-f]{12}\Z')
-SYMBOL_RE = re.compile(r'^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\Z')
+SYMBOL_RE = re.compile(r'^(?:[^\W\d]|\$)[\w$]*(?:\.(?:[^\W\d]|\$)[\w$]*)*\Z')
 SECRET_PATTERNS = tuple(re.compile(p) for p in (
     r'AIza[0-9A-Za-z_\-]{30,}',
     r'(?<![A-Za-z0-9])sk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}',
@@ -66,6 +67,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(ref UNINDEXED, root UNINDEX
 
 class StoreError(ValueError):
     """A write the store refuses (bad path, empty text, a secret, an unknown kind)."""
+
+
+def _nfc(text):
+    return unicodedata.normalize('NFC', text) if isinstance(text, str) else text
 
 
 def now_ms():
@@ -263,7 +268,7 @@ class Store:
             self._insert_nodes(root, fresh)
             # A symbol is indexed by its name only: its file row already carries the path (indexing the full path per symbol tripled the file).
             con.executemany('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)',
-                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else n['path'], n['name']) for n in fresh if n['path']])
+                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else _nfc(n['path']), _nfc(n['name'])) for n in fresh if n['path']])
             con.executemany('DELETE FROM edges WHERE root = ? AND src = ? AND dst = ? AND kind = ?', [(root,) + e for e in old_edges - new_edges])
             con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)', [(root,) + e for e in new_edges - old_edges])
             con.execute('INSERT INTO roots (root, head, branch, scanned_at, files, symbols) VALUES (?,?,?,?,?,?) '
@@ -318,7 +323,7 @@ class Store:
             con.executemany('DELETE FROM search WHERE root = ? AND ref = ?', [(root, 'node:' + p) for p in gone])
             self._insert_nodes(root, fresh)
             con.executemany('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)',
-                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else n['path'], n['name']) for n in fresh])
+                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else _nfc(n['path']), _nfc(n['name'])) for n in fresh])
             con.execute("DELETE FROM edges WHERE root = ? AND src = ? AND kind = 'imports'", (root, path))
             con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)', [(root, e['src'], e['dst'], e['kind']) for e in edges])
             con.execute('COMMIT')
@@ -430,7 +435,7 @@ class Store:
                 con.execute('DELETE FROM search WHERE ref = ?', ('note:' + replaces,))
             con.execute('INSERT INTO notes (id, path, text, kind, time_state, author, source, anchor_blob, created_at, updated_at) '
                         'VALUES (?,?,?,?,?,?,?,?,?,?)', (note_id, path, text, kind, time_state, author, source, anchor, at, at))
-            con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', path, text))
+            con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', _nfc(path), _nfc(text)))
             con.execute('INSERT INTO events (at, root, kind, path, detail) VALUES (?,?,?,?,?)',
                         (at, root, 'note', path, note_id + (' replaces ' + replaces if replaces else '')))
             con.execute('COMMIT')
@@ -481,7 +486,7 @@ class Store:
             con.execute('UPDATE notes SET %s WHERE id = ?' % ', '.join(k + ' = ?' for k in changes), tuple(changes.values()) + (note_id,))
             if 'text' in changes:
                 con.execute('DELETE FROM search WHERE ref = ?', ('note:' + note_id,))
-                con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', row['path'], changes['text']))
+                con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', _nfc(row['path']), _nfc(changes['text'])))
             con.execute('INSERT INTO events (at, root, kind, path, detail) VALUES (?,?,?,?,?)',
                         (changes['updated_at'], root, 'note-update', row['path'], note_id))
             con.execute('COMMIT')
@@ -634,7 +639,7 @@ class Store:
 
         ranked = []
         for ref, (path, body, rank) in found.items():
-            hay = (path + ' ' + body).lower()
+            hay = _nfc(path + ' ' + body).lower()
             matched = [t for t in terms if t in hay]
             if not matched:
                 continue
@@ -721,7 +726,7 @@ class Store:
                             'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', values + (note_id,))
             con.execute('DELETE FROM search WHERE ref = ?', ('note:' + note_id,))
             if replaced_by is None:
-                con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', path, text))
+                con.execute('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)', ('note:' + note_id, '', _nfc(path), _nfc(text)))
             con.execute('COMMIT')
         except BaseException:
             if con.in_transaction:
@@ -746,6 +751,7 @@ def query_terms(query, max_terms=12):
     """Words worth searching for: identifiers, path pieces and Korean words, longest first, lower-cased."""
     if not isinstance(query, str):
         return []
+    query = _nfc(query)
     words = re.findall(r'[A-Za-z0-9_$./\-]{2,}|[가-힣]{2,}', query)
     terms = []
     for word in words:

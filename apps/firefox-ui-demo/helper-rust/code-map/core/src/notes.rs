@@ -63,14 +63,83 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
     (out, count)
 }
 
+/// Composes Unicode NFD Hangul Jamo sequences (L+V, L+V+T, LV+T) into NFC syllables
+/// per Unicode Standard §3.12 so macOS NFD filenames/queries match NFC Korean seamlessly.
+pub fn compose_hangul(text: &str) -> String {
+    const S_BASE: u32 = 0xAC00;
+    const L_BASE: u32 = 0x1100;
+    const L_COUNT: u32 = 19;
+    const V_BASE: u32 = 0x1161;
+    const V_COUNT: u32 = 21;
+    const T_BASE: u32 = 0x11A7;
+    const T_COUNT: u32 = 28;
+    const N_COUNT: u32 = V_COUNT * T_COUNT;
+    const S_COUNT: u32 = L_COUNT * N_COUNT;
+
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let code = ch as u32;
+        if (L_BASE..L_BASE + L_COUNT).contains(&code) {
+            if let Some(&next) = chars.peek() {
+                let v_code = next as u32;
+                if (V_BASE..V_BASE + V_COUNT).contains(&v_code) {
+                    chars.next();
+                    let l_idx = code - L_BASE;
+                    let v_idx = v_code - V_BASE;
+                    let mut t_idx = 0u32;
+                    if let Some(&third) = chars.peek() {
+                        let t_code = third as u32;
+                        if (T_BASE + 1..T_BASE + T_COUNT).contains(&t_code) {
+                            chars.next();
+                            t_idx = t_code - T_BASE;
+                        }
+                    }
+                    let syllable = S_BASE + (l_idx * N_COUNT) + (v_idx * T_COUNT) + t_idx;
+                    if let Some(composed) = char::from_u32(syllable) {
+                        out.push(composed);
+                        continue;
+                    }
+                }
+            }
+        } else if (S_BASE..S_BASE + S_COUNT).contains(&code) && (code - S_BASE) % T_COUNT == 0 {
+            if let Some(&next) = chars.peek() {
+                let t_code = next as u32;
+                if (T_BASE + 1..T_BASE + T_COUNT).contains(&t_code) {
+                    chars.next();
+                    if let Some(composed) = char::from_u32(code + (t_code - T_BASE)) {
+                        out.push(composed);
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Validates a symbol fragment (`ident` or `Class.method`), accepting Unicode letters (including Korean) as well as `_` and `$`.
+pub fn valid_symbol_ident(symbol: &str) -> bool {
+    !symbol.is_empty()
+        && symbol.split('.').all(|seg| {
+            let mut chars = seg.chars();
+            match chars.next() {
+                Some(first) if first.is_alphabetic() || first == '_' || first == '$' => {
+                    chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                }
+                _ => false,
+            }
+        })
+}
+
 /// A repository-relative POSIX path, '' for the repository itself; symbols keep '#name'.
 pub fn norm_path(path: &str) -> Result<String, String> {
-    static IDENT: OnceLock<Regex> = OnceLock::new();
     static DRIVE: OnceLock<Regex> = OnceLock::new();
-    let raw = path.trim().replace('\\', "/");
-    if raw.contains('\0') {
-        return Err("path must not contain NUL bytes".into());
+    if path.contains('\0') || path.contains('\n') || path.contains('\r') {
+        return Err("path must not contain NUL or newline characters".into());
     }
+    let raw = path.trim().replace('\\', "/");
     let (file_part, symbol) = match raw.split_once('#') {
         Some((f, s)) => (f.to_string(), Some(s.to_string())),
         None => (raw.clone(), None),
@@ -91,7 +160,7 @@ pub fn norm_path(path: &str) -> Result<String, String> {
     }
     match symbol {
         Some(s) => {
-            if !IDENT.get_or_init(|| Regex::new(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").unwrap()).is_match(&s) {
+            if !valid_symbol_ident(&s) {
                 return Err("symbol after # must be an identifier, or Class.method".into());
             }
             Ok(format!("{file_part}#{s}"))
@@ -173,8 +242,9 @@ pub fn query_terms(query: &str, max_terms: usize) -> Vec<String> {
     let hangul = HANGUL.get_or_init(|| Regex::new(r"^[가-힣]+$").unwrap());
     let request_end = REQUEST_END.get_or_init(|| Regex::new(r"(?:주세요|해줘|줘|해봐|봐줘|할래|하자|하세요|해주라)$").unwrap());
     let particle = PARTICLE.get_or_init(|| Regex::new(r"(으로|에서|에게|까지|부터|이랑|하고|이고|이다|입니다|은|는|이|가|을|를|에|의|도|로|와|과)$").unwrap());
+    let query = compose_hangul(query);
     let mut terms: Vec<String> = Vec::new();
-    for m in words.find_iter(query) {
+    for m in words.find_iter(&query) {
         let mut word = m.as_str().trim_matches(['.', '/', '-']).to_lowercase();
         if word.chars().count() < 2 || STOP_WORDS.contains(&word.as_str()) {
             continue;
@@ -289,7 +359,9 @@ impl Store {
             params![id, path, text, n.kind, n.time_state, author, n.source, anchor, at, at],
         )
         .map_err(e)?;
-        tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), path, text]).map_err(e)?;
+        let search_path = compose_hangul(&path);
+        let search_body = compose_hangul(text);
+        tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), search_path, search_body]).map_err(e)?;
         let detail = match n.replaces {
             Some(old) => format!("{id} replaces {old}"),
             None => id.clone(),
@@ -440,7 +512,7 @@ impl Store {
         let mut ranked: Vec<(i32, f64, f64, String, usize)> = Vec::new();
         for r in &order {
             let (path, body, rank) = &found[r];
-            let hay = format!("{path} {body}").to_lowercase();
+            let hay = compose_hangul(&format!("{path} {body}")).to_lowercase();
             let matched: Vec<&String> = terms.iter().filter(|t| hay.contains(t.as_str())).collect();
             if matched.is_empty() {
                 continue;
@@ -546,8 +618,9 @@ impl Store {
                     params![root, n.path, n.kind, n.name, n.parent, n.blob, n.lang, n.size, n.line, n.end_line, n.tracked as i64],
                 )
                 .map_err(e)?;
-                let indexed = if n.kind == "symbol" { "" } else { n.path.as_str() };
-                tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1,?2,?3,?4)", params![format!("node:{}", n.path), root, indexed, n.name])
+                let indexed = if n.kind == "symbol" { String::new() } else { compose_hangul(&n.path) };
+                let indexed_name = compose_hangul(&n.name);
+                tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1,?2,?3,?4)", params![format!("node:{}", n.path), root, indexed, indexed_name])
                     .map_err(e)?;
             }
         }

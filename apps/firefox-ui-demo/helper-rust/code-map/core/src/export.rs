@@ -2,7 +2,7 @@
 //! notes, same bytes: sorted keys, compact separators), and back; and notes from a WM file map, on request only.
 //! Structure is not exported: the scan rebuilds it from git. The SQLite file stays the source of truth.
 
-use crate::notes::{contains_secret, norm_path, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
+use crate::notes::{compose_hangul, contains_secret, norm_path, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
 use crate::store::Store;
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
@@ -22,7 +22,6 @@ fn int_of(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
         Value::String(s) => s.trim().parse().ok(),
-        Value::Bool(b) => Some(*b as i64),
         _ => None,
     }
 }
@@ -115,7 +114,9 @@ impl Store {
         .map_err(e)?;
         tx.execute("DELETE FROM search WHERE ref = ?1", [format!("note:{id}")]).map_err(e)?;
         if replaced_by.is_none() {
-            tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), path, text]).map_err(e)?;
+            let search_path = compose_hangul(&path);
+            let search_body = compose_hangul(text);
+            tx.execute("INSERT INTO search (ref, root, path, body) VALUES (?1, '', ?2, ?3)", params![format!("note:{id}"), search_path, search_body]).map_err(e)?;
         }
         tx.commit().map_err(e)?;
         Ok(if current_updated.is_some() { "updated" } else { "added" })
@@ -148,7 +149,14 @@ pub fn import_notes(store: &mut Store, text: &str) -> ImportCounts {
             counts.errors.push(format!("line {number}: not JSON"));
             continue;
         };
-        if !row.is_object() || row.get("code_map_notes").is_some() {
+        if !row.is_object() {
+            counts.errors.push(format!("line {number}: expected JSON object"));
+            continue;
+        }
+        if row.get("code_map_notes").is_some() && row.get("id").is_none() {
+            if row.get("code_map_notes").and_then(Value::as_i64) != Some(1) {
+                counts.errors.push(format!("line {number}: unsupported code_map_notes version {}", row["code_map_notes"]));
+            }
             continue;
         }
         match store.upsert_note(&row) {

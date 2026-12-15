@@ -30,8 +30,12 @@ pub struct RepoInfo {
 pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("git")
-        .arg("-C")
+    git_with_config(cwd, args, stdin, &[])
+}
+
+pub fn git_with_config(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>, extra_config: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(cwd)
         .args([
             "-c",
@@ -46,6 +50,23 @@ pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, 
             "diff.external=",
         ])
         .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if !extra_config.is_empty() {
+        let mut count: usize = std::env::var("GIT_CONFIG_COUNT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        for &(key, value) in extra_config {
+            if key.is_empty() || key.contains('\0') || value.contains('\0') {
+                continue;
+            }
+            cmd.env(format!("GIT_CONFIG_KEY_{count}"), key);
+            cmd.env(format!("GIT_CONFIG_VALUE_{count}"), value);
+            count += 1;
+        }
+        cmd.env("GIT_CONFIG_COUNT", count.to_string());
+    }
+    let mut child = cmd
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -280,29 +301,33 @@ pub struct FileEntry {
     pub size: Option<i64>,
 }
 
-fn neutralized_filter_config_args(root: &str) -> Vec<String> {
+/// Disable any configured filter/diff external drivers (including subsections containing '=')
+/// via GIT_CONFIG_KEY_N / GIT_CONFIG_VALUE_N environment overrides.
+fn neutralized_filter_config(root: &str) -> Vec<(String, String)> {
     let Ok(out) = git(
         root,
-        &["config", "--name-only", "--get-regexp", r"^(filter|diff)\..*\.(clean|smudge|process|textconv|required)$"],
+        &[
+            "config",
+            "-z",
+            "--name-only",
+            "--get-regexp",
+            r"^(filter|diff)\..*\.(clean|smudge|process|textconv|command|required)$",
+        ],
         None,
     ) else {
         return Vec::new();
     };
     let mut seen: HashSet<String> = HashSet::new();
-    let mut extra: Vec<String> = Vec::new();
-    for line in String::from_utf8_lossy(&out).lines() {
-        let key = line.trim();
-        if key.is_empty() || key.contains('=') || !seen.insert(key.to_string()) {
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    for raw in out.split(|&b| b == 0) {
+        let key = String::from_utf8_lossy(raw).trim().to_string();
+        if key.is_empty() || !seen.insert(key.clone()) {
             continue;
         }
-        extra.push("-c".to_string());
-        if key.ends_with(".required") {
-            extra.push(format!("{key}=false"));
-        } else {
-            extra.push(format!("{key}="));
-        }
+        let val = if key.ends_with(".required") { "false".to_string() } else { String::new() };
+        overrides.push((key, val));
     }
-    extra
+    overrides
 }
 
 /// Tracked files with their index blob (working blob when changed), plus untracked files git does not ignore.
@@ -320,10 +345,16 @@ pub fn list_files(root: &str) -> Result<Vec<FileEntry>, String> {
         }
         entries.insert(path.to_string(), FileEntry { path: path.to_string(), blob: Some(blob.to_string()), tracked: true, link: mode == "120000", size: None });
     }
-    let filter_overrides = neutralized_filter_config_args(root);
-    let mut diff_args: Vec<&str> = filter_overrides.iter().map(String::as_str).collect();
-    diff_args.extend(["diff-files", "--no-ext-diff", "--no-textconv", "--name-only", "-z"]);
-    let changed: HashSet<String> = split_z(&git(root, &diff_args, None)?).into_iter().collect();
+    let filter_overrides = neutralized_filter_config(root);
+    let override_refs: Vec<(&str, &str)> = filter_overrides.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let changed: HashSet<String> = split_z(&git_with_config(
+        root,
+        &["diff-files", "--no-ext-diff", "--no-textconv", "--name-only", "-z"],
+        None,
+        &override_refs,
+    )?)
+    .into_iter()
+    .collect();
     let untracked = split_z(&git(root, &["ls-files", "-o", "--exclude-standard", "-z"], None)?);
     for path in untracked.into_iter().take(MAX_UNTRACKED) {
         entries.insert(path.clone(), FileEntry { path, blob: None, tracked: false, link: false, size: None });
@@ -504,9 +535,9 @@ fn regex_rules(lang: &str) -> &'static [Regex] {
     static SHELL: OnceLock<Vec<Regex>> = OnceLock::new();
     match lang {
         "go" => GO.get_or_init(|| {
-            vec![Regex::new(r"(?m)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)").unwrap(), Regex::new(r"(?m)^type\s+([A-Za-z_]\w*)").unwrap()]
+            vec![Regex::new(r"(?m)^func\s+(?:\([^)]*\)\s*)?([\p{L}_]\w*)").unwrap(), Regex::new(r"(?m)^type\s+([\p{L}_]\w*)").unwrap()]
         }),
-        "shell" => SHELL.get_or_init(|| vec![Regex::new(r"(?m)^(?:function\s+)?([A-Za-z_][\w]*)\s*\(\)\s*\{").unwrap()]),
+        "shell" => SHELL.get_or_init(|| vec![Regex::new(r"(?m)^(?:function\s+)?([\p{L}_][\w]*)\s*\(\)\s*\{").unwrap()]),
         _ => &[],
     }
 }

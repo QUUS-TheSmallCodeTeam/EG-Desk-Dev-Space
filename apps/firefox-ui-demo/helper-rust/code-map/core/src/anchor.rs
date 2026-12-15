@@ -51,9 +51,8 @@ fn validate_path(raw: &str) -> Result<String, String> {
 }
 
 fn validate_symbol(raw: &str) -> Result<String, String> {
-    static IDENT: OnceLock<Regex> = OnceLock::new();
     let s = raw.trim();
-    if !IDENT.get_or_init(|| Regex::new(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").unwrap()).is_match(s) {
+    if !crate::notes::valid_symbol_ident(s) {
         return Err("symbol after # must be an identifier, or Class.method".into());
     }
     Ok(s.to_string())

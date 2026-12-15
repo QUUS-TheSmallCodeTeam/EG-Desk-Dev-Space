@@ -238,8 +238,8 @@ pub fn read_stream_bounded_line(reader: &mut BufReader<UnixStream>, max: usize, 
             if let Err(err) = reader.get_ref().set_read_timeout(Some(clamped)) {
                 // On macOS, setsockopt(SO_RCVTIMEO) can fail with EINVAL once the peer
                 // closes the socket even while unread bytes remain in the kernel buffer.
-                // After the first timeout is installed, let fill_buf drain buffered bytes.
-                if !timeout_initialized {
+                // Let fill_buf drain buffered bytes / observe clean EOF in that case.
+                if !timeout_initialized && err.raw_os_error() != Some(libc::EINVAL) {
                     return Err(err);
                 }
             } else {

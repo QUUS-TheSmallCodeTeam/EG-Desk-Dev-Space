@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Mutex, RwLock, Semaphore};
 use tokio_tungstenite::accept_hdr_async_with_config;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::http::{header, HeaderValue, StatusCode};
+use tokio_tungstenite::tungstenite::http::{header, HeaderValue, Method, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -95,8 +95,8 @@ struct JsonRpcNotification {
 // ─── PTY Session ────────────────────────────────────────────────────────────
 
 struct PtySession {
-    writer: Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
-    master: Box<dyn portable_pty::MasterPty + Send>,
+    writer: Option<Arc<std::sync::Mutex<Box<dyn Write + Send>>>>,
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
 }
 
@@ -105,27 +105,42 @@ type ClientTx = mpsc::Sender<String>;
 
 fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@' || b == b'/') {
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@' || b == b'/')
+    {
         return false;
     }
     let (name, port) = if let Some(rest) = trimmed.strip_prefix("[::1]") {
-        ("[::1]", rest)
+        if rest.is_empty() {
+            ("[::1]", None)
+        } else if let Some(p) = rest.strip_prefix(':') {
+            ("[::1]", Some(p))
+        } else {
+            return false;
+        }
     } else if let Some((h, p)) = trimmed.split_once(':') {
-        (h, p)
+        (h, Some(p))
     } else {
-        (trimmed, "")
+        (trimmed, None)
     };
-    let port_ok = if let Some(p) = port.strip_prefix(':') {
-        p.parse::<u16>().is_ok_and(|n| n > 0)
-    } else if port.is_empty() {
-        true
-    } else {
-        port.parse::<u16>().is_ok_and(|n| n > 0)
-    };
-    if !port_ok {
-        return false;
+    if let Some(p) = port {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if !p.parse::<u16>().is_ok_and(|n| n > 0) {
+            return false;
+        }
     }
     name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
+}
+
+fn is_allowed_fetch_site(value: &str) -> bool {
+    let v = value.trim();
+    v.eq_ignore_ascii_case("same-origin")
+        || v.eq_ignore_ascii_case("same-site")
+        || v.eq_ignore_ascii_case("none")
 }
 
 fn is_allowed_origin(origin: &str) -> bool {
@@ -150,12 +165,22 @@ fn reject_handshake(status: StatusCode, message: &str) -> ErrorResponse {
     refusal
 }
 
-/// Validates Host / Origin (anti-DNS-rebinding & anti-CSWSH) and requires the
-/// run's shared secret (see auth::authorize_ws) before upgrading.
+/// Validates method/path, Host / Origin / Sec-Fetch-Site (anti-DNS-rebinding &
+/// anti-CSWSH) and requires the run's shared secret (see auth::authorize_ws)
+/// before upgrading.
 #[allow(clippy::result_large_err)]
 fn authorize_handshake(request: &Request, response: Response, expected: &str) -> Result<Response, ErrorResponse> {
+    if request.method() != Method::GET {
+        return Err(reject_handshake(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"));
+    }
+    if request.uri().path() != "/" {
+        return Err(reject_handshake(StatusCode::NOT_FOUND, "not found"));
+    }
     let headers = request.headers();
-    if headers.get_all(header::HOST).iter().count() > 1 || headers.get_all(header::ORIGIN).iter().count() > 1 {
+    if headers.get_all(header::HOST).iter().count() > 1
+        || headers.get_all(header::ORIGIN).iter().count() > 1
+        || headers.get_all("sec-fetch-site").iter().count() > 1
+    {
         return Err(reject_handshake(StatusCode::FORBIDDEN, "forbidden"));
     }
     if let Some(host_hdr) = headers.get(header::HOST) {
@@ -171,6 +196,14 @@ fn authorize_handshake(request: &Request, response: Response, expected: &str) ->
             return Err(reject_handshake(StatusCode::FORBIDDEN, "forbidden"));
         };
         if !is_allowed_origin(origin) {
+            return Err(reject_handshake(StatusCode::FORBIDDEN, "forbidden"));
+        }
+    }
+    if let Some(site_hdr) = headers.get("sec-fetch-site") {
+        let Ok(site) = site_hdr.to_str() else {
+            return Err(reject_handshake(StatusCode::FORBIDDEN, "forbidden"));
+        };
+        if !is_allowed_fetch_site(site) {
             return Err(reject_handshake(StatusCode::FORBIDDEN, "forbidden"));
         }
     }
@@ -243,9 +276,10 @@ fn decode_utf8_stream(incomplete: &mut Vec<u8>, bytes: &[u8]) -> String {
     out
 }
 
-fn validate_pty_dimensions(params: &serde_json::Value) -> Result<(u16, u16), &'static str> {
+fn validate_pty_dimensions_inner(params: &serde_json::Value, require_both: bool) -> Result<(u16, u16), &'static str> {
     let cols = match params.get("cols") {
-        None => 80u16,
+        None if !require_both => 80u16,
+        None => return Err("Missing cols"),
         Some(v) => {
             let Some(n) = v.as_u64() else { return Err("Invalid cols") };
             if !(MIN_PTY_COLS..=MAX_PTY_COLS).contains(&n) {
@@ -255,7 +289,8 @@ fn validate_pty_dimensions(params: &serde_json::Value) -> Result<(u16, u16), &'s
         }
     };
     let rows = match params.get("rows") {
-        None => 24u16,
+        None if !require_both => 24u16,
+        None => return Err("Missing rows"),
         Some(v) => {
             let Some(n) = v.as_u64() else { return Err("Invalid rows") };
             if !(MIN_PTY_ROWS..=MAX_PTY_ROWS).contains(&n) {
@@ -265,6 +300,14 @@ fn validate_pty_dimensions(params: &serde_json::Value) -> Result<(u16, u16), &'s
         }
     };
     Ok((cols, rows))
+}
+
+fn validate_pty_dimensions(params: &serde_json::Value) -> Result<(u16, u16), &'static str> {
+    validate_pty_dimensions_inner(params, false)
+}
+
+fn validate_pty_dimensions_strict(params: &serde_json::Value) -> Result<(u16, u16), &'static str> {
+    validate_pty_dimensions_inner(params, true)
 }
 
 #[cfg(unix)]
@@ -342,9 +385,73 @@ fn validate_cwd(cwd: &str) -> Result<Option<String>, &'static str> {
     Ok(Some(cwd.to_string()))
 }
 
+#[cfg(target_os = "macos")]
+fn kill_macos_session_members(sid: libc::pid_t, self_pid: libc::pid_t) {
+    const PROC_ALL_PIDS: u32 = 1;
+    extern "C" {
+        fn proc_listpids(kind: u32, typeinfo: u32, buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
+    }
+    // SAFETY: proc_listpids(PROC_ALL_PIDS, 0, NULL, 0) returns the required buffer size in bytes.
+    let needed = unsafe { proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return;
+    }
+    let elem_size = std::mem::size_of::<libc::pid_t>();
+    let capacity = (needed as usize / elem_size).saturating_add(64);
+    let mut pids = vec![0 as libc::pid_t; capacity];
+    let Ok(buf_bytes) = libc::c_int::try_from(pids.len().saturating_mul(elem_size)) else {
+        return;
+    };
+    // SAFETY: `pids` is a valid writable buffer of `buf_bytes` bytes.
+    let written = unsafe { proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), buf_bytes) };
+    if written <= 0 {
+        return;
+    }
+    let count = (written as usize / elem_size).min(pids.len());
+    for &pid in &pids[..count] {
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        // SAFETY: getsid/kill are thread-safe POSIX syscalls; `sid` belongs exclusively to this
+        // un-reaped PTY session leader created by setsid(), so it cannot have been recycled.
+        unsafe {
+            if libc::getsid(pid) == sid {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+fn kill_child_and_group(child: &mut Box<dyn portable_pty::Child + Send + Sync>) {
+    #[cfg(unix)]
+    if let Some(pid) = child.process_id() {
+        let self_pid = std::process::id();
+        if pid > 1 && pid != self_pid {
+            if let (Ok(pgid), Ok(self_pid_t)) = (libc::pid_t::try_from(pid), libc::pid_t::try_from(self_pid)) {
+                // SAFETY: portable-pty calls setsid() in the child, so `pgid == pid` is a dedicated
+                // session/process group exclusively owned by this PTY session, and wait() has not
+                // reaped it yet. Kill both the process group and any job-control background children
+                // that moved to another pgid within the same session (sid == pgid).
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                #[cfg(target_os = "macos")]
+                kill_macos_session_members(pgid, self_pid_t);
+                #[cfg(not(target_os = "macos"))]
+                let _ = self_pid_t;
+            }
+        }
+    }
+    let _ = child.kill();
+}
+
 async fn terminate_and_reap(session: Arc<Mutex<PtySession>>) {
     let mut guard = session.lock().await;
-    let _ = guard.child.kill();
+    kill_child_and_group(&mut guard.child);
+    // Close the PTY master & writer BEFORE wait(): on macOS XNU, a killed child closing the PTY
+    // slave can block in tty_drain() if unread output sits in the kernel buffer while master stays open.
+    drop(guard.writer.take());
+    drop(guard.master.take());
     drop(guard);
     let _ = tokio::task::spawn_blocking(move || {
         let mut guard = session.blocking_lock();
@@ -518,6 +625,10 @@ async fn handle_pty_spawn(
     owned_sessions: &mut HashSet<String>,
     tx: &ClientTx,
 ) {
+    if !params.is_object() && !params.is_null() {
+        send_error(tx, id, -32602, "params must be an object").await;
+        return;
+    }
     if sessions.read().await.len() >= MAX_PTY_SESSIONS {
         send_error(tx, id, -32000, "Maximum PTY session limit reached").await;
         return;
@@ -601,7 +712,7 @@ async fn handle_pty_spawn(
     let writer = match pair.master.take_writer() {
         Ok(w) => Arc::new(std::sync::Mutex::new(w)),
         Err(e) => {
-            let _ = child.kill();
+            kill_child_and_group(&mut child);
             let _ = child.wait();
             send_error(tx, id, -32000, &format!("Failed to acquire PTY writer: {}", e)).await;
             return;
@@ -610,7 +721,7 @@ async fn handle_pty_spawn(
     let mut reader = match pair.master.try_clone_reader() {
         Ok(r) => r,
         Err(e) => {
-            let _ = child.kill();
+            kill_child_and_group(&mut child);
             let _ = child.wait();
             send_error(tx, id, -32000, &format!("Failed to acquire PTY reader: {}", e)).await;
             return;
@@ -620,8 +731,8 @@ async fn handle_pty_spawn(
     let pty_id = format!("pty-{}", uuid::Uuid::new_v4().simple());
 
     let session = Arc::new(Mutex::new(PtySession {
-        writer,
-        master: pair.master,
+        writer: Some(writer),
+        master: Some(pair.master),
         child,
     }));
 
@@ -695,8 +806,10 @@ async fn handle_pty_spawn(
         let exit_code = if let Some(session) = removed {
             let mut guard = session.blocking_lock();
             if disconnected {
-                let _ = guard.child.kill();
+                kill_child_and_group(&mut guard.child);
             }
+            drop(guard.writer.take());
+            drop(guard.master.take());
             guard.child.wait().map(|status| status.exit_code()).unwrap_or(0)
         } else {
             0
@@ -732,9 +845,13 @@ async fn handle_pty_write(
     id: serde_json::Value,
     params: serde_json::Value,
     sessions: &Sessions,
-    owned_sessions: &HashSet<String>,
+    owned_sessions: &mut HashSet<String>,
     tx: &ClientTx,
 ) {
+    if !params.is_object() {
+        send_error(tx, id, -32602, "params must be an object").await;
+        return;
+    }
     let pty_id = match params.get("ptyId").and_then(|v| v.as_str()) {
         Some(id_str) => id_str.to_string(),
         None => {
@@ -763,6 +880,8 @@ async fn handle_pty_write(
     let session = match sessions_read.get(&pty_id) {
         Some(s) => s.clone(),
         None => {
+            drop(sessions_read);
+            owned_sessions.remove(&pty_id);
             send_error(tx, id, -32000, "Session not found").await;
             return;
         }
@@ -771,7 +890,15 @@ async fn handle_pty_write(
 
     let writer = {
         let session_lock = session.lock().await;
-        Arc::clone(&session_lock.writer)
+        match session_lock.writer.as_ref() {
+            Some(w) => Arc::clone(w),
+            None => {
+                drop(session_lock);
+                owned_sessions.remove(&pty_id);
+                send_error(tx, id, -32000, "Session not found").await;
+                return;
+            }
+        }
     };
     let write_result = tokio::task::spawn_blocking(move || {
         let mut w = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -805,9 +932,13 @@ async fn handle_pty_resize(
     id: serde_json::Value,
     params: serde_json::Value,
     sessions: &Sessions,
-    owned_sessions: &HashSet<String>,
+    owned_sessions: &mut HashSet<String>,
     tx: &ClientTx,
 ) {
+    if !params.is_object() {
+        send_error(tx, id, -32602, "params must be an object").await;
+        return;
+    }
     let pty_id = match params.get("ptyId").and_then(|v| v.as_str()) {
         Some(id_str) => id_str.to_string(),
         None => {
@@ -820,7 +951,7 @@ async fn handle_pty_resize(
         return;
     }
 
-    let (cols, rows) = match validate_pty_dimensions(&params) {
+    let (cols, rows) = match validate_pty_dimensions_strict(&params) {
         Ok(dims) => dims,
         Err(msg) => {
             send_error(tx, id, -32602, msg).await;
@@ -832,6 +963,8 @@ async fn handle_pty_resize(
     let session = match sessions_read.get(&pty_id) {
         Some(s) => s.clone(),
         None => {
+            drop(sessions_read);
+            owned_sessions.remove(&pty_id);
             send_error(tx, id, -32000, "Session not found").await;
             return;
         }
@@ -839,7 +972,13 @@ async fn handle_pty_resize(
     drop(sessions_read);
 
     let session_lock = session.lock().await;
-    match session_lock.master.resize(PtySize {
+    let Some(master) = session_lock.master.as_ref() else {
+        drop(session_lock);
+        owned_sessions.remove(&pty_id);
+        send_error(tx, id, -32000, "Session not found").await;
+        return;
+    };
+    match master.resize(PtySize {
         rows,
         cols,
         pixel_width: 0,
@@ -869,6 +1008,10 @@ async fn handle_pty_kill(
     owned_sessions: &mut HashSet<String>,
     tx: &ClientTx,
 ) {
+    if !params.is_object() {
+        send_error(tx, id, -32602, "params must be an object").await;
+        return;
+    }
     let pty_id = match params.get("ptyId").and_then(|v| v.as_str()) {
         Some(id_str) => id_str.to_string(),
         None => {
@@ -1003,5 +1146,105 @@ mod tests {
         assert!(validate_cwd("relative/dir").is_err());
         assert!(validate_cwd("/tmp\0bad").is_err());
         assert!(validate_cwd("/nonexistent-egdesk-audit-path-1216").is_err());
+        assert!(validate_pty_dimensions_strict(&serde_json::json!({})).is_err());
+        assert!(validate_pty_dimensions_strict(&serde_json::json!({"cols": 80})).is_err());
+        assert_eq!(validate_pty_dimensions_strict(&serde_json::json!({"cols": 80, "rows": 24})), Ok((80, 24)));
+    }
+
+    #[test]
+    fn websocket_rejects_cross_site_fetch_malformed_hosts_bad_path_and_non_get() {
+        let auth_hdr = format!("Bearer {TOKEN}");
+        for bad_site in ["cross-site", "evil", ""] {
+            let err = handshake(&[("Authorization", &auth_hdr), ("Sec-Fetch-Site", bad_site)]).unwrap_err();
+            assert_eq!(err.status(), StatusCode::FORBIDDEN, "site={bad_site}");
+        }
+        let dup_site = handshake(&[
+            ("Authorization", &auth_hdr),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Site", "cross-site"),
+        ])
+        .unwrap_err();
+        assert_eq!(dup_site.status(), StatusCode::FORBIDDEN);
+        for good_site in ["same-origin", "same-site", "none"] {
+            assert!(handshake(&[("Authorization", &auth_hdr), ("Sec-Fetch-Site", good_site)]).is_ok(), "site={good_site}");
+        }
+        for bad_host in ["[::1]8080", "localhost::8080", "127.0.0.1:+8080", "127.0.0.1:0", "127.0.0.1:"] {
+            let err = handshake(&[("Authorization", &auth_hdr), ("Host", bad_host)]).unwrap_err();
+            assert_eq!(err.status(), StatusCode::FORBIDDEN, "host={bad_host}");
+        }
+        for good_host in ["[::1]:39218", "[::1]", "localhost:8080", "127.0.0.1"] {
+            assert!(handshake(&[("Authorization", &auth_hdr), ("Host", good_host)]).is_ok(), "host={good_host}");
+        }
+        let traversal = Request::builder()
+            .uri("ws://127.0.0.1:1/../../etc/passwd")
+            .header("Authorization", &auth_hdr)
+            .body(())
+            .unwrap();
+        assert_eq!(authorize_handshake(&traversal, Response::new(()), TOKEN).unwrap_err().status(), StatusCode::NOT_FOUND);
+        let post = Request::builder()
+            .method(Method::POST)
+            .uri("ws://127.0.0.1:1/")
+            .header("Authorization", &auth_hdr)
+            .body(())
+            .unwrap();
+        assert_eq!(authorize_handshake(&post, Response::new(()), TOKEN).unwrap_err().status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_child_and_group_reaps_sighup_ignoring_background_pty_descendants() {
+        let dir = std::env::temp_dir().join(format!("egdh-pty-reap-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let pid_file = dir.join("pids.txt");
+        let _ = std::fs::remove_file(&pid_file);
+
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.cwd(&dir);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut writer = pair.master.take_writer().unwrap();
+        let script = format!(
+            "set +H\ntrap \"\" HUP\n(trap \"\" HUP; exec sleep 30) &\nCPID=$!\necho \"$$ $CPID\" > \"{}\"\n",
+            pid_file.display()
+        );
+        writer.write_all(script.as_bytes()).unwrap();
+        writer.flush().unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && !pid_file.exists() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(pid_file.exists(), "shell failed to record child pids");
+        std::thread::sleep(Duration::from_millis(50));
+        let text = std::fs::read_to_string(&pid_file).unwrap();
+        let mut parts = text.split_whitespace().filter_map(|s| s.parse::<libc::pid_t>().ok());
+        let shell_pid = parts.next().unwrap();
+        let bg_pid = parts.next().unwrap();
+
+        kill_child_and_group(&mut child);
+        // Close master & writer before wait() so macOS XNU tty_drain() never stalls child exit.
+        drop(writer);
+        drop(pair.master);
+        let _ = child.wait();
+
+        let reap_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let alive = |p: libc::pid_t| unsafe { libc::kill(p, 0) == 0 };
+        while std::time::Instant::now() < reap_deadline && (alive(shell_pid) || alive(bg_pid)) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let shell_alive = alive(shell_pid);
+        let bg_alive = alive(bg_pid);
+        if bg_alive {
+            unsafe { libc::kill(bg_pid, libc::SIGKILL) };
+        }
+        if shell_alive {
+            unsafe { libc::kill(shell_pid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!shell_alive, "shell pid {shell_pid} survived kill_child_and_group");
+        assert!(!bg_alive, "background child pid {bg_pid} survived kill_child_and_group");
     }
 }
