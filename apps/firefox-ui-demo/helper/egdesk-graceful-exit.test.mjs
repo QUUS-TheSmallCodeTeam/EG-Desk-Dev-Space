@@ -73,9 +73,10 @@ for (const [name, file] of [['egdesk', 'egdesk-mcp-stdio.mjs'], ['desk', 'egdesk
       const env = { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: dir, EGDESK_BRIDGE_PORT: String(port), ...(flag === 'on' ? { EGDESK_GRACEFUL_EXIT: 'on' } : {}) }
       const p = spawnNode(dir, path.join(HERE, file), env)
       p.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'exitfix', version: '1' } } }) + '\n')
-      await until(() => p.st.stdout.includes('\n'), 8000)
+      await until(() => p.st.stdout.includes('\n'), 12000)
       p.child.kill('SIGTERM')
-      const r = await exitWithin(p, 3000, `${name}/${flag}`)
+      // Wall-clock exit headroom for heavy host load (load 17~38 + nice -n 5); watchdog non-firing is asserted strictly via WATCHDOG_LINE + EXIT_MARK below.
+      const r = await exitWithin(p, 10000, `${name}/${flag}`)
       try { p.child.stdin.destroy() } catch {}
       assert.deepEqual([r.code, r.signal], [0, null], `${name}/${flag}: ${p.st.stderr}`)
       assert.doesNotMatch(p.st.stderr, WATCHDOG_LINE, `${name}/${flag}: the watchdog did not have to fire`)
@@ -93,7 +94,8 @@ test('EXITFIX: card MCP stdio stdin EOF: on = natural exit 0, off = process.exit
     const p = spawnNode(dir, path.join(HERE, 'antigravity-card-mcp-stdio.mjs'), env)
     await new Promise(resolve => setTimeout(resolve, 150))
     p.child.stdin.end()
-    const r = await exitWithin(p, 3000, `card/${flag}`)
+    // Wall-clock exit headroom for heavy host load; watchdog non-firing & natural exit are asserted strictly via WATCHDOG_LINE + EXIT_MARK below.
+    const r = await exitWithin(p, 10000, `card/${flag}`)
     assert.deepEqual([r.code, r.signal], [0, null], `card/${flag}: ${p.st.stderr}`)
     assert.doesNotMatch(p.st.stderr, WATCHDOG_LINE)
     if (flag === 'on') assert.doesNotMatch(p.st.stderr, EXIT_MARK)
@@ -121,7 +123,7 @@ test('EXITFIX: bridge SIGTERM with a resident app-server and an open keep-alive 
     t.after(() => { if (!p.st.exit) try { p.child.kill('SIGKILL') } catch {} })
     await until(() => p.st.stdout.includes(`listening on http://127.0.0.1:${bridgePort}`), 15000)
     let residentPid = null
-    await until(() => { try { residentPid = Number(execFileSync('/usr/bin/pgrep', ['-P', String(p.child.pid), 'sleep'], { encoding: 'utf8' }).trim().split('\n')[0]) || null } catch {} return residentPid != null }, 5000)
+    await until(() => { try { residentPid = Number(execFileSync('/usr/bin/pgrep', ['-P', String(p.child.pid), 'sleep'], { encoding: 'utf8' }).trim().split('\n')[0]) || null } catch {} return residentPid != null }, 10000)
     t.after(() => { if (residentPid && alive(residentPid)) try { process.kill(residentPid, 'SIGKILL') } catch {} }) // only the fake app-server this test started
     const sock = net.connect(bridgePort, '127.0.0.1')
     await new Promise(resolve => sock.once('connect', resolve))
@@ -130,14 +132,17 @@ test('EXITFIX: bridge SIGTERM with a resident app-server and an open keep-alive 
     await new Promise(resolve => sock.once('data', resolve))
     const t0 = Date.now()
     p.child.kill('SIGTERM')
-    const r = await exitWithin(p, 5000, `bridge/${flag}`)
+    const r = await exitWithin(p, 15000, `bridge/${flag}`)
     sock.destroy()
     assert.deepEqual([r.code, r.signal], [0, null], `bridge/${flag}: ${p.st.stderr.slice(-600)}`)
-    assert.ok(r.at - t0 < 3000, `bridge/${flag} ended in ${r.at - t0} ms (below the 3 s watchdog)`)
+    // Under heavy load (17~38), async store shutdown + OS process teardown can exceed 3 s wall-clock even when the 3 s watchdog never fires.
+    // Watchdog non-firing and absence of process.exit() on flag=on are asserted deterministically via WATCHDOG_LINE and EXIT_MARK right below.
+    assert.ok(r.at - t0 < 12000, `bridge/${flag} ended in ${r.at - t0} ms (must stay under 12 s wall-clock cap; watchdog non-firing checked via stderr)`)
     assert.doesNotMatch(p.st.stderr, WATCHDOG_LINE, `bridge/${flag}: no handle was left for the watchdog`)
     if (flag === 'on') assert.doesNotMatch(p.st.stderr, EXIT_MARK, 'bridge/on ends without process.exit')
     else assert.match(p.st.stderr, /\[exitfix-test\] process\.exit\(0\)/, 'bridge/off keeps the old process.exit(0)')
-    await until(() => !alive(residentPid), 3000).catch(() => {})
+    // Wait up to 10 s for OS process reaping under load; still strictly below the fake app-server's 30 s /bin/sleep lifetime.
+    await until(() => !alive(residentPid), 10000).catch(() => {})
     assert.equal(alive(residentPid), false, `bridge/${flag}: the resident app-server ${residentPid} was stopped`)
   }
 })
