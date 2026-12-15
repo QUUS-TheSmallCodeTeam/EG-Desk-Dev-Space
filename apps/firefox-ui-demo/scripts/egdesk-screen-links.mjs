@@ -36,7 +36,7 @@ const idents = text => {
 export function importBindings(file, text, resolve) {
   const out = new Map()
   const put = (local, spec, name) => { const f = resolve(file, spec); if (f && local) out.set(local, { file: f, name }) }
-  for (const m of text.matchAll(/import\s*([^'"\n;]*?)\s*from\s*['"]([^'"]+)['"]/g)) {
+  for (const m of text.matchAll(/(?:^|[;\n])[ \t]*import\b([^'"\n;]*?)\bfrom[ \t]*['"]([^'"]+)['"]/g)) {
     const head = m[1].trim(), spec = m[2]
     const ns = /\*\s*as\s+([A-Za-z_$][\w$]*)/.exec(head)
     if (ns) put(ns[1], spec, '*')
@@ -54,15 +54,17 @@ export function importBindings(file, text, resolve) {
 
 export function addScreenLinks({ files, cssFiles = [], fileInfo, read, elements, statementText, limits: over = {} }) {
   const L = { ...LINK_LIMITS, ...over }
-  const fileSet = new Set(files)
+  const fileByNfc = new Map(files.map(f => [f.normalize('NFC'), f]))
   const byBase = new Map()
-  for (const f of files) (byBase.get(path.posix.basename(f)) ?? byBase.set(path.posix.basename(f), []).get(path.posix.basename(f))).push(f)
+  for (const f of files) { const b = path.posix.basename(f).normalize('NFC'); (byBase.get(b) ?? byBase.set(b, []).get(b)).push(f) }
   const resolve = (from, spec) => {
-    if (spec.startsWith('.')) {
-      const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec))
-      return [base, base + '.mjs', base + '.js'].find(c => fileSet.has(c)) ?? null
+    const cleanSpec = String(spec).split(/[?#]/)[0].normalize('NFC')
+    if (cleanSpec.startsWith('.')) {
+      const base = path.posix.normalize(path.posix.join(path.posix.dirname(from.normalize('NFC')), cleanSpec))
+      for (const c of [base, base + '.mjs', base + '.js']) { const hit = fileByNfc.get(c); if (hit) return hit }
+      return null
     }
-    const hit = byBase.get(path.posix.basename(spec))
+    const hit = byBase.get(path.posix.basename(cleanSpec))
     return hit && hit.length === 1 ? hit[0] : null
   }
   const bindings = new Map()
@@ -119,9 +121,9 @@ export function addScreenLinks({ files, cssFiles = [], fileInfo, read, elements,
   }
   const phraseCache = new Map()
   const labelLinks = el => {
-    const label = typeof el.ariaLabel === 'string' ? el.ariaLabel.trim() : ''
+    const label = typeof el.ariaLabel === 'string' ? el.ariaLabel.trim().normalize('NFC') : ''
     if (label.length < L.minToken + 2 || !/\s/.test(label)) return []
-    if (!phraseCache.has(label)) phraseCache.set(label, [...texts].filter(([, t]) => t.includes(label)).map(([f]) => f).sort())
+    if (!phraseCache.has(label)) phraseCache.set(label, [...texts].filter(([, t]) => t.includes(label) || t.normalize('NFC').includes(label)).map(([f]) => f).sort())
     const fs_ = phraseCache.get(label).filter(f => f !== el.file)
     if (!fs_.length || fs_.length > L.tokenGenericFiles) return []
     return fs_.slice(0, L.tokenFiles).map(f => ({ file: f, symbol: label.slice(0, 40), rule: 'token' }))

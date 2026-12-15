@@ -79,17 +79,23 @@ export function decodeQaEvaluationResult(wire) {
   if (typeof wire !== 'string') throw new Error('QA Chrome result must cross BiDi as a JSON string');
   const result = JSON.parse(wire);
   if (result?.qaEvaluation !== 1) throw new Error('Unexpected profile-bound evaluation result');
-  if (!result.ok) throw new Error(`Chrome evaluation failed: ${result.error.message}\n${result.error.stack}`);
+  if (!result.ok) {
+    const message = result.error?.message ?? 'unknown error';
+    const stack = result.error?.stack ?? '';
+    throw new Error(`Chrome evaluation failed: ${message}\n${stack}`);
+  }
   return result.value;
 }
 
 export function contextIdFromList(text) {
-  const match = text.match(/([0-9a-f-]{36})\s*:\s*chrome:\/\/browser\/content\/browser\.xhtml/i);
+  if (typeof text !== 'string') throw new Error('Firefox browser-chrome privileged context not found');
+  const match = text.match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\s*:\s*chrome:\/\/browser\/content\/browser\.xhtml/i);
   if (!match) throw new Error('Firefox browser-chrome privileged context not found');
   return match[1];
 }
 
 export function firstSnapshotUid(text) {
+  if (typeof text !== 'string') throw new Error('MCP snapshot has no native-action UID; no synthetic DOM fallback');
   const match = text.match(/\buid\s*[=:]\s*["']?([^\s"'<>\[\],}]+)/i);
   if (!match) throw new Error('MCP snapshot has no native-action UID; no synthetic DOM fallback');
   return match[1];
@@ -261,6 +267,14 @@ function headlessChromeSnapshotSource(deadlineMs) {
   }`;
 }
 
+const MAX_MCP_BUFFER_BYTES = 32 * 1024 * 1024;
+const MCP_STRIPPED_ENV = /^(?:OPENAI_|ANTHROPIC_|CLAUDE_|CODEX_|AWS_|GITHUB_TOKEN$|GH_TOKEN$|EGDESK_QA_TOKEN$|.*(?:_API_KEY|_SECRET|_TOKEN|_PASSWORD)$)/i;
+
+function pathExistsNoFollow(target) {
+  try { fs.lstatSync(target); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
 // The class keeps returning a path; this small seam permits offline tests of
 // the exact fallback gate without connecting to Firefox or starting MCP.
 export async function captureQaScreenshot({ name, evidenceDir, assertRemoteProfile, screenshotPage,
@@ -272,11 +286,11 @@ export async function captureQaScreenshot({ name, evidenceDir, assertRemoteProfi
     await beforeScreenshotDeadline(assertRemoteProfile, deadlineMs, 30000);
   } else await assertRemoteProfile();
   const canonicalDir = assertQaEvidenceDirectory(evidenceDir);
-  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(name)) {
+  if (typeof name !== 'string' || name.length > 120 || name.includes('..') || !/^[a-z0-9][a-z0-9._-]*$/i.test(name)) {
     throw new Error('Screenshot target must be a named file in a dedicated canonical temp evidence directory');
   }
   const target = path.join(canonicalDir, `${name}.png`);
-  if (fs.existsSync(target)) throw new Error(`Refusing to overwrite screenshot: ${target}`);
+  if (pathExistsNoFollow(target)) throw new Error(`Refusing to overwrite screenshot: ${target}`);
   let route = 'mcp-screenshot-page';
   try {
     await screenshotPage(`${name}.png`, allowHeadlessChromeFallback
@@ -284,7 +298,7 @@ export async function captureQaScreenshot({ name, evidenceDir, assertRemoteProfi
     if (allowHeadlessChromeFallback) remainingScreenshotMs(deadlineMs, 1);
   } catch (error) {
     if (!allowHeadlessChromeFallback || !isUnsupportedBidiScreenshotError(error)) throw error;
-    if (fs.existsSync(target)) throw new Error(`Refusing to overwrite screenshot: ${target}`);
+    if (pathExistsNoFollow(target)) throw new Error(`Refusing to overwrite screenshot: ${target}`);
     const value = await beforeScreenshotDeadline(
       () => evaluateChrome(headlessChromeSnapshotSource(deadlineMs)), deadlineMs, 30000);
     const bytes = decodeChromeSnapshotPng(value);
@@ -298,6 +312,8 @@ export async function captureQaScreenshot({ name, evidenceDir, assertRemoteProfi
 }
 
 export async function waitUntil(read, accept, { timeoutMs = 15000, intervalMs = 150 } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new RangeError('waitUntil timeoutMs must be a finite number >= 0');
+  if (!Number.isFinite(intervalMs) || intervalMs < 1) throw new RangeError('waitUntil intervalMs must be a finite number >= 1');
   const deadline = Date.now() + timeoutMs;
   let last;
   while (Date.now() < deadline) {
@@ -305,7 +321,9 @@ export async function waitUntil(read, accept, { timeoutMs = 15000, intervalMs = 
     if (accept(last)) return last;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  throw new Error(`Timed out waiting for observed state: ${JSON.stringify(last)?.slice(0, 500)}`);
+  let formatted;
+  try { formatted = JSON.stringify(last)?.slice(0, 500); } catch { formatted = String(last).slice(0, 500); }
+  throw new Error(`Timed out waiting for observed state: ${formatted}`);
 }
 
 export class FirefoxMcpChatHarness {
@@ -349,7 +367,10 @@ export class FirefoxMcpChatHarness {
     if (this.#proc) throw new Error('MCP transport already connected');
     assertQaProfile(this.#profile);
     assertQaEvidenceDirectory(this.#evidenceDir);
-    const childEnv = { ...process.env };
+    const childEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!MCP_STRIPPED_ENV.test(key)) childEnv[key] = value;
+    }
     const pathKeys = Object.keys(childEnv).filter(key => key.toUpperCase() === 'PATH');
     const inheritedPath = childEnv[pathKeys[0]] || '';
     for (const key of pathKeys) delete childEnv[key];
@@ -366,24 +387,29 @@ export class FirefoxMcpChatHarness {
     this.#proc.on('error', (error) => this.#rejectPending(error));
     this.#proc.stdin.on('error', (error) => this.#rejectPending(error));
     this.#proc.on('exit', (code, signal) => this.#rejectPending(new Error(`MCP exited ${code ?? signal}`)));
-    await this.#request('initialize', { protocolVersion: '2024-11-05', capabilities: {},
-      clientInfo: { name: 'egdesk-isolated-chat-qa', version: '1.0.0' } });
-    this.#proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-    const tools = await this.#request('tools/list');
-    this.#tools = new Set((tools.tools || []).map((tool) => tool.name));
-    for (const name of ['list_privileged_contexts', 'select_privileged_context', 'evaluate_privileged_script',
-      'take_snapshot', 'clear_snapshot', 'click_by_uid', 'fill_by_uid', 'press_key', 'type_text', 'screenshot_page']) {
-      if (!this.#tools.has(name)) throw new Error(`Cached MCP lacks required tool: ${name}`);
+    try {
+      await this.#request('initialize', { protocolVersion: '2024-11-05', capabilities: {},
+        clientInfo: { name: 'egdesk-isolated-chat-qa', version: '1.0.0' } });
+      this.#proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      const tools = await this.#request('tools/list');
+      this.#tools = new Set((tools.tools || []).map((tool) => tool.name));
+      for (const name of ['list_privileged_contexts', 'select_privileged_context', 'evaluate_privileged_script',
+        'take_snapshot', 'clear_snapshot', 'click_by_uid', 'fill_by_uid', 'press_key', 'type_text', 'screenshot_page']) {
+        if (!this.#tools.has(name)) throw new Error(`Cached MCP lacks required tool: ${name}`);
+      }
+      const contexts = mcpResultText(await this.#call('list_privileged_contexts'));
+      this.#context = contextIdFromList(contexts);
+      await this.#call('select_privileged_context', { contextId: this.#context });
+      await this.assertRemoteProfile();
+      // MCP 0.10.4 restarts its UID counter for each transport while its page-side
+      // registry survives. Clear only that tool-owned cache to prevent collisions
+      // between old element IDs and this connection's newly assigned IDs.
+      await this.#call('clear_snapshot');
+      return this;
+    } catch (error) {
+      try { await this.close(); } catch { /* preserve connect error */ }
+      throw error;
     }
-    const contexts = mcpResultText(await this.#call('list_privileged_contexts'));
-    this.#context = contextIdFromList(contexts);
-    await this.#call('select_privileged_context', { contextId: this.#context });
-    await this.assertRemoteProfile();
-    // MCP 0.10.4 restarts its UID counter for each transport while its page-side
-    // registry survives. Clear only that tool-owned cache to prevent collisions
-    // between old element IDs and this connection's newly assigned IDs.
-    await this.#call('clear_snapshot');
-    return this;
   }
 
   #rejectPending(error) {
@@ -393,6 +419,11 @@ export class FirefoxMcpChatHarness {
 
   #handleOutput(chunk) {
     this.#buffer += String(chunk);
+    if (this.#buffer.length > MAX_MCP_BUFFER_BYTES) {
+      this.#buffer = '';
+      this.#rejectPending(new Error('MCP stdout line exceeded maximum buffer size'));
+      return;
+    }
     let end;
     while ((end = this.#buffer.indexOf('\n')) >= 0) {
       const line = this.#buffer.slice(0, end).trim();
@@ -409,6 +440,7 @@ export class FirefoxMcpChatHarness {
   }
 
   #request(method, params = {}, timeoutMs = 30000) {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new RangeError('MCP request timeoutMs must be a positive finite number');
     if (!this.#proc || !this.#proc.stdin.writable) throw new Error('MCP transport is not writable');
     return new Promise((resolve, reject) => {
       const id = this.#nextId++;
@@ -420,7 +452,13 @@ export class FirefoxMcpChatHarness {
         resolve(value) { clearTimeout(timer); resolve(value); },
         reject(error) { clearTimeout(timer); reject(error); },
       });
-      this.#proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      try {
+        this.#proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      } catch (error) {
+        clearTimeout(timer);
+        this.#pending.delete(id);
+        reject(error);
+      }
     });
   }
 

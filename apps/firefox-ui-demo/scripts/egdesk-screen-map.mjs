@@ -11,15 +11,26 @@ import { fileURLToPath } from 'node:url'
 
 const SKIP_DIRS = new Set(['node_modules', 'vendor', '.git'])
 const posix = p => p.split(path.sep).join('/')
+const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const SAFE_KEY = k => typeof k === 'string' && k !== '__proto__' && k !== 'prototype' && !(k in Object.prototype)
+const incCount = (obj, k) => { if (!SAFE_KEY(k)) return; obj[k] = (Object.hasOwn(obj, k) ? obj[k] : 0) + 1 }
 
-function walk(dir, base, accept, out = []) {
+function walk(dir, base, accept, out = [], realBase = null) {
+  let rootReal = realBase
+  if (rootReal === null) {
+    try { rootReal = fs.realpathSync(base) } catch { return out }
+  }
+  let dirReal
+  try { dirReal = fs.realpathSync(dir) } catch { return out }
+  if (dirReal !== rootReal && !dirReal.startsWith(rootReal + path.sep)) return out
   let entries
   try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return out }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   for (const e of entries) {
+    if (e.isSymbolicLink()) continue
     const full = path.join(dir, e.name)
-    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(full, base, accept, out) }
-    else if (accept(e.name)) out.push(posix(path.relative(base, full)))
+    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(full, base, accept, out, rootReal) }
+    else if (e.isFile() && accept(e.name)) out.push(posix(path.relative(base, full)))
   }
   return out
 }
@@ -253,9 +264,9 @@ const LIT_ONLY = /^(?:'([^'\\\n$]*)'|"([^"\\\n$]*)"|`([^`\\$]*)`)$/
 const litValue = t => { const m = LIT_ONLY.exec(t.trim()); return m ? (m[1] ?? m[2] ?? m[3]) : null }
 // L181: a name whose every assignment inside the enclosing function is a string literal or `cond ? 'a' : 'b'` -> the sorted distinct values; a parameter or anything else -> null
 export function localConstValues(lines, fn, name, upto) {
-  if (!fn) return null
-  if (paramList(lines, fn.start, fn.end).some(t => t === name || new RegExp('[{,\\s]' + name.replace(/\$/g, '\\$') + '\\s*[,}:=]|[{,\\s]' + name.replace(/\$/g, '\\$') + '$').test(t))) return null
-  const n = name.replace(/\$/g, '\\$')
+  if (!fn || typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) return null
+  const n = escRe(name)
+  if (paramList(lines, fn.start, fn.end).some(t => t === name || new RegExp('[{,\\s]' + n + '\\s*[,}:=]|[{,\\s]' + n + '$').test(t))) return null
   const re = new RegExp('(?:^|[^\\w$.])' + n + '\\s*(=(?!=)|[-+*/|&?]=)')
   const values = new Set()
   let any = false
@@ -414,7 +425,7 @@ export function extractTables(text) {
 }
 export function extractImports(text) {
   const out = []
-  const re = /(?:^|\n)\s*(?:import\b[^'"\n]*?from\s*|import\s*|export\b[^'"\n]*?from\s*)['"](\.[^'"]+)['"]/g
+  const re = /^[ \t]*(?:import\b[^'"\n]*?from[ \t]*|import[ \t]*|export\b[^'"\n]*?from[ \t]*)['"](\.[^'"]+)['"]/gm
   let m
   while ((m = re.exec(text))) out.push(m[1])
   return out
@@ -516,8 +527,8 @@ export function extractInjections(file, text, resolveImp, storeSet) {
 }
 
 // ---------- main builder ----------
-const RANK = { direct: 0, arg: 1, callee: 2 }
-const CONF_OF = { inline: 'direct', function: 'direct', ancestor: 'direct', arg: 'arg', 'param-arg': 'arg', callee: 'callee' }
+const RANK = Object.assign(Object.create(null), { direct: 0, arg: 1, callee: 2 })
+const CONF_OF = Object.assign(Object.create(null), { inline: 'direct', function: 'direct', ancestor: 'direct', arg: 'arg', 'param-arg': 'arg', callee: 'callee' })
 const NOT_HANDLER = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'else', 'typeof', 'await', 'async', 'new', 'void', 'delete', 'super', 'this', 'Boolean', 'String', 'Number', 'Array', 'Object', 'Promise', 'Math', 'JSON', 'Date', 'Error', 'Set', 'Map', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'queueMicrotask', 'fetch', 'parseInt', 'parseFloat', 'encodeURIComponent', 'stopPropagation', 'preventDefault'])
 const HANDLER_KEY = /\b(on[a-z]+)\s*:\s*/g
 
@@ -619,10 +630,11 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
     if (t.length) { stores.push({ id: f, file: f }); tableByStore.set(f, t); for (const n of t) tables.push({ id: `${f}#${n}`, name: n, store: f }) }
   }
   const storeSet = new Set(stores.map(s => s.id))
-  const helperSet = new Set(helperFiles)
+  const helperByNfc = new Map(helperFiles.map(f => [f.normalize('NFC'), f]))
   const resolveImp = (from, spec) => {
-    const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec))
-    return [base, base + '.mjs', base + '.js'].find(c => helperSet.has(c)) ?? null
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(from.normalize('NFC')), spec.normalize('NFC')))
+    for (const c of [base, base + '.mjs', base + '.js']) { const hit = helperByNfc.get(c); if (hit) return hit }
+    return null
   }
   const imports = new Map()
   for (const f of helperFiles) imports.set(f, extractImports(read(f)).map(s => resolveImp(f, s)).filter(Boolean).sort())
@@ -702,7 +714,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
     const seen = new Set([sp.name])
     for (const cand of fs_) {
       if (seen.has(cand.name) || cand.end - cand.start > 150 || cand.start === sp.start) continue
-      const n = cand.name.replace(/\$/g, '\\$')
+      const n = escRe(cand.name)
       if (!new RegExp('\\b' + n + '\\s*\\(|[:,(=]\\s*' + n + '\\s*[,)}]').test(body)) continue
       seen.add(cand.name)
       for (const h of hitsIn(file, cand.start, cand.end)) out.push({ ...h, via: 'callee' })
@@ -716,7 +728,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
   }
   const paramOf = (chain, name, lines) => chain.find(sp => {
     const sig = lines.slice(sp.start, Math.min(sp.start + 4, sp.end + 1)).join(' ').split(/\)\s*(?:=>|\{)/)[0]
-    return new RegExp('[(,{\\s]' + name.replace(/\$/g, '\\$') + '\\s*(?:[,)}=:]|$)').test(sig.slice(sig.indexOf('(') + 1)) && sp.name !== name
+    return new RegExp('[(,{\\s]' + escRe(name) + '\\s*(?:[,)}=:]|$)').test(sig.slice(sig.indexOf('(') + 1)) && sp.name !== name
   })
   // handler value text -> { hits, resolved }
   const analyzeHandler = (file, text, a, b, chain) => {
@@ -746,7 +758,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
               if (sub.resolved || sub.hits.length) { if (sub.resolved) resolved = true; hits.push(...sub.hits) }
             }
           }
-          const km = new RegExp('(?:^|[{,\\s])' + name.replace(/\$/g, '\\$') + '\\s*(?::\\s*([\\s\\S]*?))?\\s*(?=,\\s*[A-Za-z_$][\\w$\'"-]*\\s*[:,}]|,?\\s*\\}|$)').exec(call.text)
+          const km = new RegExp('(?:^|[{,\\s])' + escRe(name) + '(?:\\s*:\\s*([\\s\\S]*?))?\\s*(?=,\\s*[A-Za-z_$][\\w$\'"-]*\\s*[:,}]|,?\\s*\\}|$)').exec(call.text)
           if (!km) continue
           const val = km[1] ?? name
           const innerCtx = enclosing(info.spans, site.line, 6)
@@ -805,7 +817,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
     }
     const varName = /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(lines[i])?.[1]
     if (varName && chain[0]) {
-      const v = varName.replace(/\$/g, '\\$')
+      const v = escRe(varName)
       const re = new RegExp('\\b' + v + '\\s*(?:\\?)?\\.(?:addEventListener\\(\\s*[\'"][a-z]+[\'"]\\s*,\\s*|(on[a-z]+)\\s*=\\s*)')
       for (let l = i + 1; l <= Math.min(chain[0].end, i + 200); l++) {
         const m = re.exec(lines[l])
@@ -908,7 +920,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
   // L173: where the map was made (a path relative to the repository, never an absolute one) and a fingerprint of every source file it read,
   // so a reader can tell that a function's recorded place still holds before it quotes the code.
   const sources = {}
-  for (const f of [...uiFiles, ...helperFiles]) sources[f] = { sha1: createHash('sha1').update(read(f)).digest('hex') }
+  for (const f of [...uiFiles, ...helperFiles]) if (SAFE_KEY(f)) sources[f] = { sha1: createHash('sha1').update(read(f)).digest('hex') }
   // L202: element -> other files (handlers, constants, imports, shared class/id strings); off unless asked, so a map without it is byte for byte as before.
   let linkStats = null
   if (fileLinks) {
@@ -1158,15 +1170,17 @@ export function summarize(r, extra = {}) {
   for (const e of calls) { const c = e.confidence ?? (e.via === 'callee' ? 'callee' : 'direct'); if (!bestOf.has(e.from) || RANK[c] < RANK[bestOf.get(e.from)]) bestOf.set(e.from, c) }
   const byConf = { direct: 0, arg: 0, callee: 0 }
   const elByConf = { direct: 0, arg: 0, callee: 0 }
-  for (const e of calls) byConf[e.confidence ?? (e.via === 'callee' ? 'callee' : 'direct')]++
-  for (const c of bestOf.values()) elByConf[c]++
+  for (const e of calls) { const c = e.confidence ?? (e.via === 'callee' ? 'callee' : 'direct'); if (Object.hasOwn(byConf, c)) byConf[c]++ }
+  for (const c of bestOf.values()) if (Object.hasOwn(elByConf, c)) elByConf[c]++
   const storeVia = {}
   const epStoreVia = {}
-  for (const e of r.edges) if (e.type === 'uses-store') storeVia[e.via] = (storeVia[e.via] ?? 0) + 1
+  for (const e of r.edges) if (e.type === 'uses-store') incCount(storeVia, e.via)
   for (const ep of r.endpoints) {
     const vs = (r.edges.filter(e => e.type === 'uses-store' && e.from === ep.file).map(e => e.via))
-    if (vs.length) { const v = ['self', 'import', 'stem', 'inject', 'inject-alias'].find(x => vs.includes(x)); epStoreVia[v] = (epStoreVia[v] ?? 0) + 1 }
+    if (vs.length) { const v = ['self', 'import', 'stem', 'inject', 'inject-alias'].find(x => vs.includes(x)); if (v) incCount(epStoreVia, v) }
   }
+  const msgByConf = {}
+  for (const e of sends) incCount(msgByConf, e.confidence)
   const msgs = r.messages ?? []
   return {
     elements: total,
@@ -1198,7 +1212,7 @@ export function summarize(r, extra = {}) {
     messagesWithSender: msgs.filter(m => m.senders.length).length,
     messageSendsUnresolvedName: extra.unresolvedSends ?? 0,
     elementToMessageEdges: sends.length,
-    elementToMessageEdgesByConfidence: sends.reduce((a, e) => (a[e.confidence] = (a[e.confidence] ?? 0) + 1, a), {}),
+    elementToMessageEdgesByConfidence: msgByConf,
     ...(r.sseEvents ? sseSummary(r) : {}),
   }
 }
@@ -1227,8 +1241,8 @@ function main(argv) {
   let fileLinks = true // CLI: the L202 file links are on too (--no-file-links)
   let eventLinks = true // CLI: the L181 links are on; buildScreenMap() itself stays off unless asked
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--root') root = path.resolve(argv[++i])
-    else if (argv[i] === '--out') out = path.resolve(argv[++i])
+    if (argv[i] === '--root') { if (i + 1 >= argv.length) { console.error('missing value for --root'); process.exitCode = 2; return } root = path.resolve(argv[++i]) }
+    else if (argv[i] === '--out') { if (i + 1 >= argv.length) { console.error('missing value for --out'); process.exitCode = 2; return } out = path.resolve(argv[++i]) }
     else if (argv[i] === '--no-event-links') eventLinks = false
     else if (argv[i] === '--no-file-links') fileLinks = false
     else if (argv[i] === '--no-action-elements') actionElements = false

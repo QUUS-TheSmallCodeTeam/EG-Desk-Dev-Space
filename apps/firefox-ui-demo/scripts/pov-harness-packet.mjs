@@ -75,8 +75,8 @@ const TEXT_LEAK_RULES = Object.freeze([
     tag: 'source_code',
     patterns: [
       /```[\s\S]*?```/g,
-      /\b(?:export\s+(?:default\s+)?(?:const|let|var|function|class)|import\s+[^;\n]+\s+from\s+['"][^'"]+['"])/g,
-      /\b(?:apps|src|browser|components|scripts|packages)\/[\w./-]+\.(?:sys\.mjs|mjs|cjs|js|ts|tsx|jsx|css|scss|html|py|rs|swift|cpp)\b(?::\d+(?::\d+)?)?/g,
+      /\b(?:export[ \t]+(?:default[ \t]+)?(?:const|let|var|function|class)|import(?=[ \t{*'"])[^;\n'"]{1,160}?\bfrom[ \t]*['"][^'"]+['"])/g,
+      /\b(?:apps|src|browser|components|scripts|packages)\/(?:[\w-]{1,80}\/){0,12}[\w-]{1,120}(?:\.[\w-]{1,32}){0,2}\.(?:sys\.mjs|mjs|cjs|js|ts|tsx|jsx|css|scss|html|py|rs|swift|cpp)\b(?::\d+(?::\d+)?)?/g,
       /\b[\w-]+\.(?:sys\.mjs|mjs|cjs|js|ts|tsx|jsx|css|scss)\b(?::\d+(?::\d+)?)?/g,
     ],
   },
@@ -92,8 +92,19 @@ const TEXT_LEAK_RULES = Object.freeze([
     tag: 'implementer_claim',
     patterns: [
       /\bimplementer\s+claim\s*:?[^\n]*/gi,
-      /\b(?:(?:i|we)\s+(?:have\s+)?(?:fixed|patched|resolved)|already\s+fixed|fix(?:ed)?\s+verified|bug\s+is\s+fixed|issue\s+(?:is\s+)?resolved|patch\s+(?:applied|verified|complete)|implementation\s+(?:complete|verified|done)|(?:all|unit)\s+tests?\s+pass(?:ed|ing)?|p0\s*\/\s*p1\s*(?:=|:|is)?\s*0|no\s+regressions?|works\s+as\s+intended|ready\s+to\s+(?:merge|ship)|looks\s+good\s+to\s+me|lgtm)\b/gi,
+      /\b(?:(?:i|we)\s+(?:have\s+)?(?:fixed|patched|resolved)|already\s+fixed|fix(?:ed)?\s+verified|bug\s+is\s+fixed|issue\s+(?:is\s+)?resolved|patch\s+(?:applied|verified|complete)|implementation\s+(?:complete|verified|done)|(?:all|unit)\s+tests?\s+pass(?:ed|ing)?|p0\s*\/\s*p1(?:\s*(?:=|:|is))?\s*0|no\s+regressions?|works\s+as\s+intended|ready\s+to\s+(?:merge|ship)|looks\s+good\s+to\s+me|lgtm)\b/gi,
       /(?:수정\s*완료|구현\s*완료|패치\s*완료|버그\s*수정(?:됨|완료)|해결\s*완료|정상\s*동작\s*확인|검증\s*완료|테스트\s*(?:전부|모두)\s*통과|문제\s*없음\s*확인|P0\s*\/\s*P1\s*0건)/g,
+    ],
+  },
+  {
+    tag: 'secret',
+    patterns: [
+      /-----BEGIN[ \t]+[A-Z0-9 ]{1,40}PRIVATE KEY-----[\s\S]{0,4096}?-----END[ \t]+[A-Z0-9 ]{1,40}PRIVATE KEY-----/g,
+      /\bBearer[ \t]+[A-Za-z0-9._~+/=-]{16,}/gi,
+      /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
+      /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+      /\bAKIA[0-9A-Z]{16}\b/g,
+      /\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|PASSWORD)[ \t]*[=:][ \t]*[^\s'"]+/gi,
     ],
   },
 ]);
@@ -103,8 +114,35 @@ const PLACEHOLDER_OBSERVATION_RE =
 
 const STEP_PREFIX_RE = /^\s*(?:t|step[\s_-]?)(\d+)\b/i;
 
+const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function own(obj, key) {
+  return isPlainObject(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sanitizeArtifactPath(raw, fieldName) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw new TypeError(`${fieldName} must be a non-empty string`);
+  }
+  const trimmed = raw.trim();
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new RangeError(`${fieldName} must not contain control characters`);
+  }
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+    throw new RangeError(`${fieldName} must not contain path traversal segments`);
+  }
+  if (/^(?:file|javascript|data):/i.test(trimmed)) {
+    throw new RangeError(`${fieldName} must not use an unsafe URI scheme`);
+  }
+  return trimmed;
 }
 
 function roundPx(value) {
@@ -117,28 +155,36 @@ function assertFiniteNumber(value, fieldName) {
   }
 }
 
-function stripForbiddenKeysRecursive(value, strippedSet, seen = new WeakSet()) {
+function stripForbiddenKeysRecursive(value, strippedSet, ancestors = new WeakSet()) {
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (seen.has(value)) {
+  if (ancestors.has(value)) {
     throw new TypeError('Circular reference detected in POV packet input');
   }
-  seen.add(value);
+  ancestors.add(value);
 
-  if (Array.isArray(value)) {
-    return value.map((item) => stripForbiddenKeysRecursive(item, strippedSet, seen));
-  }
-
-  const clean = {};
-  for (const [key, val] of Object.entries(value)) {
-    if (FORBIDDEN_KEY_SET.has(key)) {
-      strippedSet.add(key);
-      continue;
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => stripForbiddenKeysRecursive(item, strippedSet, ancestors));
     }
-    clean[key] = stripForbiddenKeysRecursive(val, strippedSet, seen);
+
+    const clean = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (DANGEROUS_PROTO_KEYS.has(key)) {
+        strippedSet.add(key);
+        continue;
+      }
+      if (FORBIDDEN_KEY_SET.has(key)) {
+        strippedSet.add(key);
+        continue;
+      }
+      clean[key] = stripForbiddenKeysRecursive(val, strippedSet, ancestors);
+    }
+    return clean;
+  } finally {
+    ancestors.delete(value);
   }
-  return clean;
 }
 
 function redactLeakedContextInText(text, strippedSet) {
@@ -508,22 +554,20 @@ export function buildPovAuditorPacket(input) {
   if (!isPlainObject(rawArtifact)) {
     throw new TypeError('temporalArtifact must be an object');
   }
-  if (typeof rawArtifact.videoPath !== 'string' || rawArtifact.videoPath.trim().length === 0) {
-    throw new TypeError('temporalArtifact.videoPath must be a non-empty string');
-  }
-  if (
-    !Array.isArray(rawArtifact.keyframes) ||
-    !rawArtifact.keyframes.every((k) => typeof k === 'string' && k.trim().length > 0)
-  ) {
+  const videoPath = sanitizeArtifactPath(rawArtifact.videoPath, 'temporalArtifact.videoPath');
+  if (!Array.isArray(rawArtifact.keyframes)) {
     throw new TypeError('temporalArtifact.keyframes must be an array of non-empty strings');
   }
+  const keyframes = rawArtifact.keyframes.map((k, idx) =>
+    sanitizeArtifactPath(k, `temporalArtifact.keyframes[${idx}]`),
+  );
   if (typeof rawArtifact.keycastOverlayEnabled !== 'boolean') {
     throw new TypeError('temporalArtifact.keycastOverlayEnabled must be a boolean');
   }
 
   const temporalArtifact = {
-    videoPath: rawArtifact.videoPath.trim(),
-    keyframes: rawArtifact.keyframes.map((k) => k.trim()),
+    videoPath,
+    keyframes,
     keycastOverlayEnabled: rawArtifact.keycastOverlayEnabled,
   };
 
@@ -644,10 +688,10 @@ function collectBlockingDefects(packet) {
 
 function hasExplicitBlockingExplanation(verdict, blockingDefects) {
   const rawExplanation =
-    verdict.blockingDefectExplanation ??
-    verdict.blockingExplanation ??
-    verdict.waiverExplanation ??
-    verdict.exceptionExplanation;
+    own(verdict, 'blockingDefectExplanation') ??
+    own(verdict, 'blockingExplanation') ??
+    own(verdict, 'waiverExplanation') ??
+    own(verdict, 'exceptionExplanation');
 
   if (typeof rawExplanation !== 'string') {
     return false;
@@ -668,9 +712,11 @@ function hasExplicitBlockingExplanation(verdict, blockingDefects) {
       }
     }
     if (defect.type === 'blocking_occlusion') {
+      const nameA = typeof defect.a === 'string' ? defect.a.trim().toLowerCase() : '';
+      const nameB = typeof defect.b === 'string' ? defect.b.trim().toLowerCase() : '';
       const addressesPair =
-        lower.includes(String(defect.a).toLowerCase()) ||
-        lower.includes(String(defect.b).toLowerCase()) ||
+        (nameA.length > 0 && lower.includes(nameA)) ||
+        (nameB.length > 0 && lower.includes(nameB)) ||
         /\b(?:overlap|occlusion|occlud|cover|block)\b/i.test(trimmed) ||
         /(?:겹침|가림|차단)/.test(trimmed);
       if (!addressesPair) {
@@ -748,20 +794,20 @@ export function validateBlindAuditorVerdict(verdict, packet = null) {
   }
 
   const readoutContainer =
-    (isPlainObject(parsed.readout) && parsed.readout) ||
-    (isPlainObject(parsed.readouts) && parsed.readouts) ||
-    (isPlainObject(parsed.observations) && parsed.observations) ||
+    (isPlainObject(own(parsed, 'readout')) && own(parsed, 'readout')) ||
+    (isPlainObject(own(parsed, 'readouts')) && own(parsed, 'readouts')) ||
+    (isPlainObject(own(parsed, 'observations')) && own(parsed, 'observations')) ||
     parsed;
 
   const missingFields = [];
   for (const field of REQUIRED_READOUT_FIELDS) {
-    const value = readoutContainer[field] ?? parsed[field];
+    const value = own(readoutContainer, field) ?? own(parsed, field);
     if (!isMeaningfulObservation(value)) {
       missingFields.push(field);
     }
   }
 
-  const rawDecision = parsed.verdict ?? parsed.decision ?? parsed.status;
+  const rawDecision = own(parsed, 'verdict') ?? own(parsed, 'decision') ?? own(parsed, 'status');
   const normalizedDecision =
     typeof rawDecision === 'string' ? rawDecision.trim().toUpperCase() : null;
 
@@ -789,10 +835,10 @@ export function validateBlindAuditorVerdict(verdict, packet = null) {
     };
   }
 
-  const effectivePacket = packet ?? (isPlainObject(parsed.packet) ? parsed.packet : null);
+  const effectivePacket = packet ?? (isPlainObject(own(parsed, 'packet')) ? own(parsed, 'packet') : null);
   const blockingDefects = collectBlockingDefects(effectivePacket);
 
-  if (normalizedDecision === 'PASS' && parsed.contradictsSketchpad === true) {
+  if (normalizedDecision === 'PASS' && own(parsed, 'contradictsSketchpad') === true) {
     return {
       valid: false,
       decision: 'PASS',
