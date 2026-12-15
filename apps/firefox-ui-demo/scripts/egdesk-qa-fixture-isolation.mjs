@@ -143,6 +143,9 @@ const ENDPOINT_RULES = Object.freeze({
     // copy must send them to the fixture port, never to the live bridge on 39218.
     // Three call sites (recorder report, locate, start failure) share this literal.
     "'http://127.0.0.1:39218/v1/recording/report'",
+    // Three-finger trackpad scroll (lane WHEEL3F/WHEELINT, 임시 이름 EGDESK_TRACKPAD_THREE_FINGER_SCROLL, default off): the
+    // window report is POSTed to the bridge. An isolated QA copy must send it to the fixture port, never to the live bridge on 39218.
+    "'http://127.0.0.1:39218/v1/trackpad-three-finger/window'",
   ],
   'resources/surface/EGDeskSurfaceFileCard.mjs': ['`http://127.0.0.1:39218${path}`'],
   'resources/surface/EGDeskSurfaceOntology.mjs': ["'http://127.0.0.1:39218/ontology/graph'"],

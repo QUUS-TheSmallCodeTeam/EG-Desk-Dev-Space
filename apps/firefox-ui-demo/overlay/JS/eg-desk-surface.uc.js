@@ -668,6 +668,38 @@
     scroller.scrollTop = Math.max(0, Math.min(maxScroll, Math.round((Number(scroller.scrollTop) || 0) + toPixels(clientHeight))));
     return true;
   }
+  // 임시 이름 (Lane WHEEL3F, EGDESK_TRACKPAD_THREE_FINGER_SCROLL 기본 꺼짐): 트랙패드 3손가락 드래그 -> 호버 카드(없으면 활성 카드) 스크롤.
+  // 로직은 EGDeskTrackpadThreeFinger.sys.mjs, 여기는 연결만. 꺼짐이면 모듈을 읽지 않고 mousemove 듣기·브리지 요청도 없다.
+  let trackpadThreeFingerModule = null; // 임시 이름
+  let trackpadThreeFingerPostedAt = 0; // 임시 이름
+  function syncTrackpadThreeFingerCap(on) { // 임시 이름
+    if (!on) { try { state.trackpadThreeFinger?.dispose?.(); } catch {} state.trackpadThreeFinger = null; return; }
+    if (!state.trackpadThreeFinger) {
+      try { trackpadThreeFingerModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTrackpadThreeFinger.sys.mjs'); } catch { return; }
+      if (!chromeBarWheelRailModule) { try { chromeBarWheelRailModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollRail.sys.mjs'); } catch {} }
+      const layerModule = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null;
+      state.trackpadThreeFinger = trackpadThreeFingerModule.createThreeFingerScrollController({
+        win: window, doc: document,
+        isDeskMode: () => !state.cardFullscreen?.cardId,
+        getActiveCard: () => (state.activeEntityId ? document.getElementById(state.activeEntityId) : null),
+        driveBrowserScroll: (card, payload) => driveBrowserCardScroll(card, payload),
+        findPrimaryScrollableElement: chromeBarWheelRailModule?.findPrimaryScrollableElement || null,
+        cardFromElement: (el) => layerModule?.resolveCardFromChromeTarget?.(el, document)?.card || el?.closest?.('.egd-canvas-card') || null,
+        // 임시 이름 (레인 WHEELINT): 줄 휠 플래그(EGDESK_WHEEL_BY_INPUT / pref egdesk.wheelByInput)도 켬이면 대상은 줄 휠과 같은 규칙
+        // (WHEELDEV 라우터의 state.pickDeskScrollTargetForThreeFinger → pickWheelScrollTarget). 3손가락만 켬 = WHEEL3F 고르기(pickThreeFingerScrollTarget) 그대로.
+        pickTarget: (args) => (typeof wheelByInputOn === 'function' && wheelByInputOn() && typeof state.pickDeskScrollTargetForThreeFinger === 'function'
+          && typeof trackpadThreeFingerModule?.pickThreeFingerTargetByWheelRule === 'function'
+          ? trackpadThreeFingerModule.pickThreeFingerTargetByWheelRule({ ...args, pickDeskTarget: state.pickDeskScrollTargetForThreeFinger })
+          : trackpadThreeFingerModule.pickThreeFingerScrollTarget(args)),
+      });
+    }
+    if (Date.now() - trackpadThreeFingerPostedAt < 30000) return; // 브리지가 다시 뜨면 다음 상태 동기화에서 다시 알린다(30초에 한 번)
+    trackpadThreeFingerPostedAt = Date.now();
+    try {
+      fetch(bridgeUrl('http://127.0.0.1:39218/v1/trackpad-three-finger/window'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: globalThis.Services?.appinfo?.processID ?? null }) })
+        .then(r => r.json()).then(j => console.info(TAG, 'trackpad three-finger helper', j?.state || j?.reason || j?.status)).catch(() => {});
+    } catch {}
+  }
   function ensureCardScrollActor() {
     if (cardScrollActorReady) return true;
     try {
@@ -37729,6 +37761,7 @@
         try {
           const event = JSON.parse(message.data);
           if (event?.type === 'screen.snapshot.request') { if (typeof postScreenSnapshot === 'function') postScreenSnapshot('request'); return; }
+          if (event?.type === 'trackpad.three-finger') { state.trackpadThreeFinger?.handleBridgeEvent?.(event); return; } // 임시 이름 (Lane WHEEL3F): 플래그 꺼짐이면 브리지가 보내지 않는다
           if (event?.type === 'workflow.event') {
             const pending = surfaceZones.fileCard?.onWorkflowEvent?.(event, fileEventStreamCurrent);
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
@@ -44600,6 +44633,7 @@
       try { state.cardChromeLayer?.setPartialSyncEnabled?.(cardChromePartialSyncCapEnabled); } catch {} // 임시 이름 (Lane PERFCHROME)
       try { if (CanvasConnectors?.syncConnectorPillScreenAttr?.(document, CanvasConnectors.isConnectorPillScreenCapEnabled?.(bridgeState) === true)) state.canvasConnectors?.syncAll?.(); } catch {} // 임시 이름 (Lane P7CHROME-D): EGDESK_CARD_CHROME_PILL (default off)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
+      try { if (typeof syncTrackpadThreeFingerCap === 'function') syncTrackpadThreeFingerCap(bridgeState.capabilities.trackpadThreeFingerScroll === true); } catch {} // 임시 이름 (Lane WHEEL3F)
     }
     return {};
   }
@@ -58104,16 +58138,51 @@
     state.wheelByInputPassed = (ev) => !!ev && typeof ev === 'object' && wheelByInputPassed.has(ev); // Browser 카드 리스너가 캔버스로 돌리지 않게
     let wheelByInputRailModule = null; // 임시 이름
     let wheelByInputBrowserQueue = null; // 임시 이름
+    // WHEELINT (임시 이름, 레인 WHEELINT 2026-12-15): 줄 휠(decideWheelByInput)과 트랙패드 3손가락 드래그(레인 WHEEL3F, 두 플래그 모두 켬일 때)가
+    // 같이 쓰는 '데스크 규칙 범위'와 '대상 고르기' 한 곳. 고르는 규칙은 EGDeskWheelByInput.pickWheelScrollTarget 하나뿐이고 여기는 주입만 모은다.
+    const wheelByInputCardOf = (node) => { // 임시 이름: 카드 본문·머리줄은 closest, 화면 고정 크롬 바는 크롬 층 모듈로 카드를 찾는다
+      const layerModule = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null;
+      return node?.closest?.('.egd-canvas-card') || layerModule?.resolveCardFromChromeTarget?.(node, document)?.card || null;
+    };
+    const wheelByInputScopeOf = (target) => { // 임시 이름. { out: null } = 데스크 규칙 대상, { out: '<이유>' } = 대상 아님(지금 규칙 그대로)
+      if (state.cardFullscreen?.cardId) return { out: 'fullscreen' }; // 5. 집중 보기·최대화·두 칸 = 지금 그대로
+      if (!target || typeof target.closest !== 'function' || !target.closest('#egd-canvas-viewport')) return { out: 'outside' };
+      if (target.closest('.egd-side-dock-stack-item')) return { out: 'side-dock' }; // 사이드 독 스택 = 지금 그대로
+      if (shouldAllowHudScroll(target)) return { out: 'hud' }; // HUD 패널 = 지금 그대로
+      const hoveredCard = wheelByInputCardOf(target);
+      if (hoveredCard && typeof isCardInFocusOrSideDock === 'function' && isCardInFocusOrSideDock(hoveredCard)) return { out: 'side-dock' }; // 사이드 독 카드 = 지금 그대로
+      return { out: null };
+    };
+    // native = false (3손가락): 페이지·터미널이 스스로 받을 휠 이벤트가 없으므로 같은 규칙에 '스스로 스크롤하는 경로 없음'만 알린다
+    // → Browser = 레일 액터 경로(세로만), Terminal = 그 카드의 xterm 스크롤 상자. 줄 휠은 native = true(지금 그대로).
+    const pickDeskWheelScrollTarget = (target, axis, sign, { native = true } = {}) => { // 임시 이름
+      const Mod = typeof wheelByInputMod === 'function' ? wheelByInputMod() : null;
+      if (typeof Mod?.pickWheelScrollTarget !== 'function') return null;
+      if (!wheelByInputRailModule) {
+        try { wheelByInputRailModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollRail.sys.mjs'); } catch {}
+      }
+      const active = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+      return Mod.pickWheelScrollTarget({ target, axis, sign, activeCard: active && active.isConnected !== false ? active : null }, {
+        cardOf: wheelByInputCardOf,
+        isTerminalFrame: native ? (node, card) => !!node && (card?._termBrowser === node || (node.localName === 'iframe' && !!card?.contains?.(node))) : () => false,
+        ...(native ? {} : { isBrowserPage: () => false }),
+        getComputedStyle: typeof window !== 'undefined' && typeof window?.getComputedStyle === 'function' ? window.getComputedStyle.bind(window) : null,
+        findPrimaryScrollableElement: wheelByInputRailModule?.findPrimaryScrollableElement || null,
+        terminalScroller: (card) => { try { return card?._termBrowser?.contentDocument?.querySelector?.('.xterm-viewport') || null; } catch { return null; } },
+      });
+    };
+    // WHEELINT (임시 이름): 두 플래그 모두 켬일 때 3손가락 드래그의 대상(uc.js 의 syncTrackpadThreeFingerCap 이 컨트롤러에 넘긴다).
+    // 줄 휠과 같은 범위·같은 규칙. 집중 보기·최대화·두 칸·사이드 독 = 아무것도 안 함(WHEEL3F 와 같음), 캔버스 밖·HUD·포인터 모름 = 호버 대상 없음 → 활성 카드.
+    state.pickDeskScrollTargetForThreeFinger = (el, axis, sign) => { // 임시 이름
+      const target = el instanceof Element ? el : null;
+      const scope = wheelByInputScopeOf(target);
+      if (scope.out === 'fullscreen' || scope.out === 'side-dock') return null;
+      return pickDeskWheelScrollTarget(scope.out ? null : target, axis, sign, { native: false });
+    };
     const decideWheelByInput = (ev) => { // 임시 이름
       if (!ev || ev.ctrlKey || ev.metaKey) return null; // 1. Ctrl/⌘(핀치 포함) = 지금 줌·팬 경로 그대로
-      if (state.cardFullscreen?.cardId) return null; // 5. 집중 보기·최대화·두 칸 = 지금 그대로
       const target = ev.target instanceof Element ? ev.target : null;
-      if (!target || typeof target.closest !== 'function' || !target.closest('#egd-canvas-viewport')) return null;
-      if (target.closest('.egd-side-dock-stack-item') || shouldAllowHudScroll(target)) return null; // 사이드 독 스택·HUD 패널 = 지금 그대로
-      const layerModule = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null;
-      const cardOf = (node) => node?.closest?.('.egd-canvas-card') || layerModule?.resolveCardFromChromeTarget?.(node, document)?.card || null;
-      const hoveredCard = cardOf(target);
-      if (hoveredCard && typeof isCardInFocusOrSideDock === 'function' && isCardInFocusOrSideDock(hoveredCard)) return null; // 사이드 독 카드 = 지금 그대로
+      if (wheelByInputScopeOf(target).out) return null; // 5. 집중 보기·최대화·두 칸, 캔버스 밖, 사이드 독, HUD 패널 = 지금 그대로 (범위 판정은 WHEELINT 로 따로 뺌, 동작 같음)
       const mode = typeof wheelInputModeOf === 'function' ? wheelInputModeOf(ev) : (Number(ev.deltaMode) || 0);
       if (mode !== 1 && mode !== 2) {
         // 2. 정밀(PIXEL) 휠: 데스크 어디서나 캔버스 이동(빈 캔버스·카드 본문·크롬 바·레일·Browser/Terminal 카드). 페이지 잠금은 그대로.
@@ -58128,17 +58197,7 @@
       if (typeof Mod?.pickWheelScrollTarget !== 'function') return 'consume';
       const { axis, raw } = Mod.wheelScrollAxis(ev);
       if (!raw) return 'consume';
-      if (!wheelByInputRailModule) {
-        try { wheelByInputRailModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollRail.sys.mjs'); } catch {}
-      }
-      const active = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
-      const pick = Mod.pickWheelScrollTarget({ target, axis, sign: raw > 0 ? 1 : -1, activeCard: active && active.isConnected !== false ? active : null }, {
-        cardOf,
-        isTerminalFrame: (node, card) => !!node && (card?._termBrowser === node || (node.localName === 'iframe' && !!card?.contains?.(node))),
-        getComputedStyle: typeof window !== 'undefined' && typeof window?.getComputedStyle === 'function' ? window.getComputedStyle.bind(window) : null,
-        findPrimaryScrollableElement: wheelByInputRailModule?.findPrimaryScrollableElement || null,
-        terminalScroller: (card) => { try { return card?._termBrowser?.contentDocument?.querySelector?.('.xterm-viewport') || null; } catch { return null; } },
-      });
+      const pick = pickDeskWheelScrollTarget(target, axis, raw > 0 ? 1 : -1) || { kind: 'none' }; // 대상 고르기는 3손가락과 같은 한 곳(WHEELINT)
       if (pick.kind === 'browser-native') { wheelByInputPassed.add(ev); return 'pass'; } // 3a. 페이지가 스스로(액터가 줄 휠을 막지 않음)
       if (pick.kind === 'terminal-native') return 'pass'; // 3a. xterm 이 스스로
       if (pick.kind === 'browser-actor') { // 3a/3b. 레일과 같은 액터 경로(EGDeskCardScroll:Scroll), 세로만
