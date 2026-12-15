@@ -41427,4 +41427,28 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-CHROMESUBBARB-END */
 
+/* EGD-DESIGN-V9-CHROMEPILLLAYER-BEGIN */
+/* 임시 이름: EGD-DESIGN-V9-CHROMEPILLLAYER (Lane P7CHROME-E, flag EGDESK_CHROME_LAYER_PILL, default off, root attribute data-egd-chrome-layer-pill="1").
+   Only while the card chrome layer is on too: EGDeskCanvasConnectors mounts #egd-card-chrome-pill-host inside Layer 2 (#egd-card-chrome-layer) only then;
+   with the flag off there is no host and none of this applies. The host sits above the card chrome items and takes the canvas layer's camera
+   transform (written by the module), so the pills and the label edit field moved into it keep their canvas coordinates and their own transforms.
+   It hides in the views that hide the connectors layer, and its connect-mode mark shows the pills' remove buttons as the canvas layer's mark does. */
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-chrome-layer-pill="1"] #egd-card-chrome-pill-host {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  z-index: 60000;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-chrome-layer-pill="1"]:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) #egd-card-chrome-pill-host {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"][data-egd-chrome-layer-pill="1"] #egd-card-chrome-pill-host[data-desk-connect-mode="true"] .egd-conn-remove-btn {
+  display: inline-flex;
+}
+/* EGD-DESIGN-V9-CHROMEPILLLAYER-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
