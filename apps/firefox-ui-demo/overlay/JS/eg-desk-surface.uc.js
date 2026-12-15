@@ -463,6 +463,31 @@
       }
     } catch {}
   }
+  // 임시 이름: egdesk.chromeBarWheel (기본 꺼짐, 레인 BARWHEEL, 결정 11 대안 (나)).
+  // 켜면 카드 전체화면(집중 보기·최대화·Focus 2분할의 두 칸)에서 카드 밖 크롬 바 위 일반 휠이 그 바의 카드 본문을 스크롤한다.
+  // 꺼짐(기본) = 현행 R3FIX(95fa6b7c): 바 위 일반 휠은 무시(무대도 카드도 안 움직임). 추천 기본값은 바꾸지 않는다.
+  const CHROME_BAR_WHEEL_PREF = 'egdesk.chromeBarWheel'; // 임시 이름
+  let chromeBarWheelCacheAt = -Infinity; // 임시 이름
+  let chromeBarWheelCached = false; // 임시 이름
+  function chromeBarWheelToBodyOn() { // 임시 이름
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - chromeBarWheelCacheAt > 1500) {
+      chromeBarWheelCacheAt = now;
+      try {
+        let prefVal = typeof readSurfacePref === 'function' ? readSurfacePref(CHROME_BAR_WHEEL_PREF) : '';
+        if (prefVal && typeof prefVal === 'object' && prefVal.unreadable) {
+          const prefs = typeof servicesRef === 'function' ? servicesRef()?.prefs : null;
+          try { prefVal = prefs?.getStringPref?.(CHROME_BAR_WHEEL_PREF, '') ?? ''; }
+          catch { prefVal = prefs?.getBoolPref?.(CHROME_BAR_WHEEL_PREF, false) === true; } // 불리언 pref 로 켜도 된다
+        }
+        const normalized = typeof prefVal === 'string' ? prefVal.trim().toLowerCase() : prefVal;
+        chromeBarWheelCached = normalized === 'on' || normalized === '1' || normalized === 1 || normalized === 'true' || normalized === true;
+      } catch {
+        chromeBarWheelCached = false;
+      }
+    }
+    return chromeBarWheelCached;
+  }
   // D2 휠 매트릭스 (임시 이름: fullscreenPaneTakesWheel): 카드 전체화면(Focus 포함)에서는 일반 휠이 무대를 끌지 않는다. 휠이 놓인 창은 활성이
   // 아니어도(Focus 2분할의 반대쪽 창, 머리줄) 스스로 스크롤하게 둔다. 에이전트가 잠근 카드와 통일 휠 off 는 이전 동작(무대 팬).
   // Lane SIDEDOCKWHEEL: 임시 플래그 egdesk.sideDockWheel 이 켜진 경우 사이드 독 카드도 같은 규칙을 따른다(기본 꺼짐).
@@ -475,6 +500,64 @@
       && Boolean(card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true');
     if (!inFullscreen && !inSideDock) return false;
     return deskCanvasWheelUnifiedOn();
+  }
+  // 임시 이름 (레인 BARWHEEL): 크롬 바 위 일반 휠을 그 바의 카드 본문 스크롤로 넘긴다. egdesk.chromeBarWheel 이 켜져 있을 때만 라우터가 부른다.
+  // 넘긴 경우만 true(라우터가 기본 동작을 막는다). 아래 경우는 false 를 돌려 라우터의 현행 규칙(R3-M1 무시 등)을 그대로 따른다:
+  // 수정 키가 있는 휠(Ctrl/⌘ 는 라우터 위쪽에서 이미 줌·팬, Shift/Alt 는 손대지 않음), 세로 성분이 없는 가로 휠, 크롬 층 꺼짐,
+  // 바의 카드가 카드 전체화면(집중 보기·최대화·2분할 두 칸)에 없음(데스크·사이드 독), 에이전트가 잠근 카드·통일 휠 꺼짐(fullscreenPaneTakesWheel),
+  // 본문에 스크롤할 곳이 없음(터미널처럼 본문이 프레임 안에 있는 카드 포함).
+  // Browser 카드: D3 페이지 휠 잠금(모든 프레임)은 건드리지 않는다. 카드 전체화면 칸은 이미 잠금이 풀린 칸이고(isCardInFocusOrSideDock),
+  // 데스크 레일과 같은 액터 경로(driveBrowserCardScroll = EGDeskCardScroll:Scroll)로 최상위 문서만 스크롤한다. 레일과 같은 배율(1.35)과 묶어 보내기.
+  let chromeBarWheelRailModule = null; // 임시 이름
+  const chromeBarWheelBrowserPending = new WeakMap(); // 임시 이름
+  function flushChromeBarWheelBrowserDelta(card) { // 임시 이름
+    const slot = chromeBarWheelBrowserPending.get(card);
+    if (!slot || slot.inFlight || !slot.delta) return;
+    const value = slot.delta;
+    slot.delta = 0;
+    slot.inFlight = true;
+    let sent;
+    try { sent = driveBrowserCardScroll(card, { mode: 'by', value }); } catch { sent = null; }
+    Promise.resolve(sent).catch(() => null).then(() => {
+      slot.inFlight = false;
+      if (slot.delta && card?.isConnected !== false) flushChromeBarWheelBrowserDelta(card);
+    });
+  }
+  function forwardChromeBarWheelToCardBody(ev) { // 임시 이름
+    if (!ev || !(ev.target instanceof Element)) return false;
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
+    const dy = Number(ev.deltaY) || 0;
+    if (!dy) return false;
+    if (typeof cardChromeLayerOn !== 'function' || !cardChromeLayerOn()) return false;
+    const layerModule = typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null;
+    const card = layerModule?.resolveCardFromChromeTarget?.(ev.target, document)?.card || null;
+    if (!card || card.isConnected === false) return false;
+    const fs = state.cardFullscreen;
+    if (!fs?.cardId || (card.id !== fs.cardId && card.id !== fs.split?.cardId)) return false;
+    if (typeof fullscreenPaneTakesWheel !== 'function' || !fullscreenPaneTakesWheel(card)) return false;
+    if (!chromeBarWheelRailModule) {
+      try { chromeBarWheelRailModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardScrollRail.sys.mjs'); } catch {}
+    }
+    const stepRatio = Number(chromeBarWheelRailModule?.RAIL_STEP_RATIO) || 0.72;
+    const toPixels = (pageHeight) => (ev.deltaMode === 1 ? dy * 20 : ev.deltaMode === 2 ? dy * Math.max(120, (pageHeight || 360) * stepRatio) : dy);
+    if (card.classList?.contains?.('egd-browser-card')) {
+      if (typeof driveBrowserCardScroll !== 'function') return false;
+      if (typeof isCardInFocusOrSideDock === 'function' && !isCardInFocusOrSideDock(card)) return false; // 잠긴(데스크) 페이지에는 보내지 않는다
+      const slot = chromeBarWheelBrowserPending.get(card) || { delta: 0, inFlight: false };
+      chromeBarWheelBrowserPending.set(card, slot);
+      slot.delta += Math.round(toPixels(0) * 1.35);
+      flushChromeBarWheelBrowserDelta(card);
+      return true;
+    }
+    const findScroller = chromeBarWheelRailModule?.findPrimaryScrollableElement;
+    if (typeof findScroller !== 'function') return false;
+    const styleOf = typeof window !== 'undefined' && typeof window?.getComputedStyle === 'function' ? window.getComputedStyle.bind(window) : null;
+    const scroller = findScroller(card, styleOf);
+    if (!scroller) return false;
+    const clientHeight = Number(scroller.clientHeight) || 0;
+    const maxScroll = Math.max(0, (Number(scroller.scrollHeight) || 0) - clientHeight);
+    scroller.scrollTop = Math.max(0, Math.min(maxScroll, Math.round((Number(scroller.scrollTop) || 0) + toPixels(clientHeight))));
+    return true;
   }
   function ensureCardScrollActor() {
     if (cardScrollActorReady) return true;
@@ -57147,6 +57230,11 @@
       }
       // D2 휠 매트릭스: 카드 전체화면(Focus 2분할 포함)의 창 위에서는 일반 휠이 무대를 끌고 가지 않는다 (docs: 전체화면 휠 = 카드 스크롤).
       if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && fullscreenPaneTakesWheel(ev.target.closest('.egd-canvas-card'))) return false;
+      // BARWHEEL-BEGIN (임시 이름: 레인 BARWHEEL 표식). egdesk.chromeBarWheel 켜짐(기본 꺼짐)일 때만 카드 전체화면 칸의 크롬 바 위 일반 휠을
+      // 그 카드 본문 스크롤로 넘긴다(forwardChromeBarWheelToCardBody). 넘기지 않은 휠과 꺼짐은 바로 아래 R3-M1 현행 규칙 그대로다.
+      if (typeof chromeBarWheelToBodyOn === 'function' && chromeBarWheelToBodyOn() && typeof forwardChromeBarWheelToCardBody === 'function'
+          && forwardChromeBarWheelToCardBody(ev)) return true;
+      // BARWHEEL-END
       // R3-M1: 카드 창 단추·제목 바는 카드 밖 화면 고정 크롬 층에 있다. 그 위의 휠은 바가 가리키는 카드(data-card-id)의 머리줄과 같은 규칙을 따른다.
       // 크롬 층이 꺼져 있으면(능력 꺼짐·룩 꺼짐) 예전처럼 무대 팬. 데스크에서는 카드 위와 같이 무대 팬이다(fullscreenPaneTakesWheel 이 false).
       if (ev.target instanceof Element && typeof fullscreenPaneTakesWheel === 'function' && typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
