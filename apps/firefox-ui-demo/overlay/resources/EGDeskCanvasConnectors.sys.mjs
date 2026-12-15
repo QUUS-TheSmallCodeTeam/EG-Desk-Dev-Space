@@ -63,6 +63,54 @@ export function syncConnectorPillScreenAttr(doc, on) {
   return true;
 }
 
+// 임시 이름 (Lane P7CHROME-E, EGDESK_CHROME_LAYER_PILL, default off) HEAD BEGIN
+// With the card chrome layer on, the connector label pills still sit in Layer 1 (#egd-canvas-layer), under every chrome bar of
+// Layer 2 (#egd-card-chrome-layer): where a bar crosses a pill (at 40% a vertical pill under the next card's bar) the bar takes the click.
+// This flag moves the pills' container (.egd-canvas-connectors-labels) and the label edit field opened from a pill into a host this
+// module mounts inside Layer 2, the way EGDeskCardChromeOverlays mounts #egd-card-chrome-overlays there. The host copies the canvas
+// camera transform, so the pills keep their canvas positions, their CSS and their screen geometry; the lines stay in Layer 1.
+// With the flag off nothing is mounted and the output is the base's.
+export const CHROME_LAYER_PILL_FLAG = 'EGDESK_CHROME_LAYER_PILL';
+export const CHROME_LAYER_PILL_CAPABILITY = 'chromeLayerPill';
+export const CHROME_LAYER_PILL_ROOT_ATTR = 'data-egd-chrome-layer-pill';
+export const CHROME_LAYER_PILL_HOST_ID = 'egd-card-chrome-pill-host';
+// Same values as EGDeskCardChromeLayer CARD_CHROME_LAYER_ID / CARD_CHROME_LAYER_ROOT_ATTR / CARD_CHROME_LAYER_LOOK_CLASS (no import: data-URL harnesses load this module alone).
+export const CHROME_LAYER_PILL_LAYER2_ID = 'egd-card-chrome-layer';
+export const CHROME_LAYER_PILL_LAYER2_ROOT_ATTR = 'data-egd-card-chrome-layer';
+export const CHROME_LAYER_PILL_LOOK_CLASS = 'egd-design-virtual';
+
+export function isChromeLayerPillCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CHROME_LAYER_PILL_CAPABILITY] === true;
+}
+
+// Writes or removes this flag's root attribute; true only when it changed, so the caller redraws once.
+export function syncChromeLayerPillAttr(doc, on) {
+  const root = doc?.documentElement;
+  if (!root || typeof root.getAttribute !== 'function') return false;
+  const had = root.getAttribute(CHROME_LAYER_PILL_ROOT_ATTR) === '1';
+  if (Boolean(on) === had) return false;
+  try {
+    if (on) root.setAttribute(CHROME_LAYER_PILL_ROOT_ATTR, '1');
+    else root.removeAttribute(CHROME_LAYER_PILL_ROOT_ATTR);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+// Layer 2 to put the pills in, or null: only while this flag, the card chrome layer and the look are on and Layer 2 is shown.
+export function resolveChromeLayerPillLayer2(doc) {
+  const root = doc?.documentElement;
+  if (!root || typeof root.getAttribute !== 'function') return null;
+  if (root.getAttribute(CHROME_LAYER_PILL_ROOT_ATTR) !== '1') return null;
+  if (root.getAttribute(CHROME_LAYER_PILL_LAYER2_ROOT_ATTR) !== '1') return null;
+  if (!root.classList?.contains?.(CHROME_LAYER_PILL_LOOK_CLASS)) return null;
+  const layer2 = doc.getElementById?.(CHROME_LAYER_PILL_LAYER2_ID) || null;
+  if (!layer2 || layer2.hidden || layer2.isConnected === false) return null;
+  return layer2;
+}
+// 임시 이름 (Lane P7CHROME-E) HEAD END
+
 function finiteOr(value, fallback) {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
@@ -744,6 +792,7 @@ export function createCanvasConnectorController({
       if (connectMode) canvasLayer.setAttribute('data-desk-connect-mode', 'true');
       else canvasLayer.removeAttribute?.('data-desk-connect-mode');
     }
+    syncPillHostConnectMode(); // 임시 이름 (Lane P7CHROME-E)
     if (!connectMode) {
       cancelPortDrag();
       setConnectSource(null);
@@ -982,6 +1031,90 @@ export function createCanvasConnectorController({
     return true;
   }
 
+  // 임시 이름 (Lane P7CHROME-E) HELPERS BEGIN: the pill host inside Layer 2 (see the module head), mounted, kept and removed only by syncPillLayer.
+  let pillHostEl = null;
+  let pillLayer2El = null;
+  // Layer 2 is overflow: hidden, so focusing a pill button or the label field at the screen edge would scroll it and shift every bar; keep it at 0.
+  const onPillLayer2Scroll = () => {
+    const l2 = pillLayer2El;
+    if (!l2) return;
+    try {
+      if (l2.scrollTop) l2.scrollTop = 0;
+      if (l2.scrollLeft) l2.scrollLeft = 0;
+    } catch {}
+  };
+  // The host takes the canvas layer's own camera transform string (same box: both fill #egd-canvas-viewport, transform-origin 0 0).
+  function syncPillHostCamera() {
+    if (!pillHostEl?.style || !canvasLayer?.style) return false;
+    const t = String(canvasLayer.style.transform || '');
+    if (pillHostEl.style.transform !== t) pillHostEl.style.transform = t;
+    return true;
+  }
+  // Connect mode marks the canvas layer; the host carries the same mark so the pills' remove buttons show as they do in Layer 1.
+  function syncPillHostConnectMode() {
+    if (!pillHostEl) return;
+    if (connectMode) pillHostEl.setAttribute('data-desk-connect-mode', 'true');
+    else pillHostEl.removeAttribute?.('data-desk-connect-mode');
+  }
+  // Puts the pills' container (and an open label edit field) back into the connectors layer in the base order and removes the host.
+  function unmountPillLayer() {
+    if (!pillHostEl) return false;
+    if (layerEl && labelsLayerEl && labelsLayerEl.parentNode === pillHostEl) layerEl.insertBefore(labelsLayerEl, svgEl?.parentNode === layerEl ? svgEl.nextSibling : null);
+    if (layerEl) {
+      for (const form of Array.from(pillHostEl.querySelectorAll?.('.egd-conn-inline-edit') || [])) layerEl.appendChild(form);
+    }
+    try { pillLayer2El?.removeEventListener?.('scroll', onPillLayer2Scroll); } catch {}
+    pillHostEl.remove?.();
+    pillHostEl = null;
+    pillLayer2El = null;
+    return true;
+  }
+  // Called at each redraw and from the surface's camera apply(): follows the flag, the layer and the look, and copies the camera.
+  function syncPillLayer() {
+    if (disposed || !doc || !labelsLayerEl) return false;
+    const layer2 = resolveChromeLayerPillLayer2(doc);
+    if (!layer2) {
+      unmountPillLayer();
+      return false;
+    }
+    if (!pillHostEl) {
+      pillHostEl = doc.createElement('div');
+      pillHostEl.id = CHROME_LAYER_PILL_HOST_ID;
+      pillHostEl.className = 'egd-card-chrome-pill-host';
+      pillHostEl.setAttribute('data-testid', 'card-chrome-pill-host');
+    }
+    if (pillLayer2El !== layer2) {
+      try { pillLayer2El?.removeEventListener?.('scroll', onPillLayer2Scroll); } catch {}
+      pillLayer2El = layer2;
+      try { layer2.addEventListener?.('scroll', onPillLayer2Scroll); } catch {}
+    }
+    if (pillHostEl.parentNode !== layer2) layer2.appendChild(pillHostEl);
+    for (const child of Array.from(pillHostEl.children || [])) {
+      if (child !== labelsLayerEl && child?.classList?.contains?.('egd-canvas-connectors-labels')) child.remove?.(); // a container left from a rebuilt layer
+    }
+    if (labelsLayerEl.parentNode !== pillHostEl) pillHostEl.appendChild(labelsLayerEl);
+    syncPillHostConnectMode();
+    syncPillHostCamera();
+    return true;
+  }
+  // Where the surface puts the label edit field: the host while it is mounted, otherwise null (the base place, the connectors layer).
+  function pillLayerEditHost() {
+    return pillHostEl && pillHostEl.parentNode ? pillHostEl : null;
+  }
+  // A field made in the host copies its pill's data-connector-* marks (tight lift, placement), as it would get them in the connectors layer.
+  function copyPillMarksToEdit(connectorId, pillEl) {
+    if (!pillHostEl || typeof pillHostEl.querySelectorAll !== 'function') return null;
+    const form = Array.from(pillHostEl.querySelectorAll('.egd-conn-inline-edit') || [])
+      .find(node => node?.getAttribute?.('data-connector-id') === connectorId) || null;
+    if (!form) return null;
+    for (const name of pillEl?.getAttributeNames?.() || []) {
+      if (!name.startsWith('data-connector-') || name === 'data-connector-id' || name === 'data-connector-state') continue;
+      form.setAttribute(name, pillEl.getAttribute(name));
+    }
+    return form;
+  }
+  // 임시 이름 (Lane P7CHROME-E) HELPERS END
+
   // 임시 이름 (Lane P7CHROME-D): the label edit field (made by the surface inside onLabelEdit, in this layer) copies where its pill sits,
   // so the flag's CSS keeps the same screen gap under a lifted, centred or dropped pill.
   function markInlineEditPlacement(connectorId, pillEl) {
@@ -1000,6 +1133,7 @@ export function createCanvasConnectorController({
     if (disposed) return 0;
     const host = ensureLayer();
     if (!host || !svgEl || !labelsLayerEl) return 0;
+    syncPillLayer(); // 임시 이름 (Lane P7CHROME-E): no-op unless EGDESK_CHROME_LAYER_PILL is on
 
     // Clear previous edges while preserving rubberPathEl and rubberSnapDotEl.
     const existingSvgChildren = Array.from(svgEl.children || []);
@@ -1220,6 +1354,7 @@ export function createCanvasConnectorController({
         if (typeof onLabelEdit === 'function') {
           onLabelEdit(item);
           if (connectorPillScreenFlagOn(doc?.documentElement)) markInlineEditPlacement(item.id, pillWrap); // 임시 이름 (Lane P7CHROME-D)
+          if (pillHostEl) copyPillMarksToEdit(item.id, pillWrap); // 임시 이름 (Lane P7CHROME-E)
         }
       });
       pillWrap.appendChild(textBtn);
@@ -1250,6 +1385,7 @@ export function createCanvasConnectorController({
     disposed = true;
     cancelPortDrag();
     setConnectMode(false);
+    unmountPillLayer(); // 임시 이름 (Lane P7CHROME-E)
     layerEl?.remove?.();
     layerEl = null;
     svgEl = null;
@@ -1270,6 +1406,8 @@ export function createCanvasConnectorController({
     getConnectSource: () => connectSource,
     handleTargetClickInConnectMode,
     isDragging: () => Boolean(dragState),
+    syncPillLayer, // 임시 이름 (Lane P7CHROME-E)
+    pillLayerEditHost, // 임시 이름 (Lane P7CHROME-E)
     dispose,
   };
 }

@@ -44646,6 +44646,7 @@
       }
       try { state.cardChromeLayer?.setPartialSyncEnabled?.(cardChromePartialSyncCapEnabled); } catch {} // 임시 이름 (Lane PERFCHROME)
       try { if (CanvasConnectors?.syncConnectorPillScreenAttr?.(document, CanvasConnectors.isConnectorPillScreenCapEnabled?.(bridgeState) === true)) state.canvasConnectors?.syncAll?.(); } catch {} // 임시 이름 (Lane P7CHROME-D): EGDESK_CARD_CHROME_PILL (default off)
+      try { if (CanvasConnectors?.syncChromeLayerPillAttr?.(document, CanvasConnectors.isChromeLayerPillCapEnabled?.(bridgeState) === true)) state.canvasConnectors?.syncAll?.(); } catch {} // 임시 이름 (Lane P7CHROME-E): EGDESK_CHROME_LAYER_PILL (default off)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
       try { if (typeof syncTrackpadThreeFingerCap === 'function') syncTrackpadThreeFingerCap(bridgeState.capabilities.trackpadThreeFingerScroll === true); } catch {} // 임시 이름 (Lane WHEEL3F)
     }
@@ -57233,6 +57234,7 @@
       if (!chromeLayerCoordinated) {
         try { (state.cardChromeOverlays?.syncNow || state.cardChromeOverlays?.scheduleSync)?.(); } catch {}
       }
+      try { state.canvasConnectors?.controller?.syncPillLayer?.(); } catch {} // 임시 이름 (Lane P7CHROME-E): EGDESK_CHROME_LAYER_PILL (default off): the Layer 2 pill host takes this frame's camera; also follows the card chrome layer switching on or off (the screen labels watcher calls apply then)
     }
     let frame = 0;
     const animateToTargets = () => {
@@ -63624,7 +63626,7 @@
       });
       input.addEventListener('blur', commit);
       form.appendChild(input);
-      hostLayer.appendChild(form);
+      (controller.pillLayerEditHost?.() || hostLayer).appendChild(form); // 임시 이름 (Lane P7CHROME-E): the Layer 2 pill host while EGDESK_CHROME_LAYER_PILL is on, else the base place
       input.focus();
       input.select();
       inlineEditorEl = form;
