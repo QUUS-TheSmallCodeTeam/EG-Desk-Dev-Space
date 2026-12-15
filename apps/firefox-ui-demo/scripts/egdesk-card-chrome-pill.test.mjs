@@ -328,7 +328,11 @@ test('CSS: block position and spacing, every selector gated on the layer and thi
   assert.ok(css.indexOf(BEGIN) > 17856 * 10, 'the block sits far below the frozen head of the stylesheet');
   assert.ok(css.split('\n').findIndex(l => l === BEGIN) > 17856, 'the block starts after line 17856');
   assert.ok(css.indexOf(BEGIN) > 0 && css.indexOf(END) > css.indexOf(BEGIN));
-  assert.ok(css.endsWith(`${END}\n\n${LOOK_END}\n`) || css.includes(`${END}\n\n${LOOK_END}`), 'one blank line, then the look end');
+  // Round rule (Main, same as the widgetc and rail-resize tests): later lanes append their own V9 blocks after this one (CARDEDGE did), so END is
+  // followed only by other complete V9 blocks and then the look end, with a blank line after this block and before the look end.
+  const pillTail = css.slice(css.indexOf(END) + END.length, css.indexOf(LOOK_END));
+  assert.ok(css.indexOf(LOOK_END) > css.indexOf(END) && pillTail.startsWith('\n\n') && pillTail.endsWith('\n\n'), 'one blank line, then the look end or a later V9 block');
+  assert.equal(pillTail.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'only later V9 blocks sit between this block and the look end');
   assert.match(css.slice(0, css.indexOf(BEGIN)), /-END \*\/\n\n$/, 'one blank line after the block before it');
   assert.match(block, /임시 이름/);
   const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
