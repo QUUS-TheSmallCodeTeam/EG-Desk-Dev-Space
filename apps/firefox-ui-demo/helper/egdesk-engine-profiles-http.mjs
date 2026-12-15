@@ -32,32 +32,43 @@ export function createEngineProfilesHttpHandler({ profiles, busy = () => false, 
       if (url.pathname === ROUTE && req.method === 'GET') { sendJson(res, 200, list(s)); return true }
       if (url.pathname === ROUTE && req.method === 'POST') {
         const body = await readJsonBody(req, { maxBytes: 2048 })
-        const requireRunnable = body.intent === 'add-and-login'
-        if (canAddAndLogin && (!requireRunnable || typeof body.engine !== 'string' || !canAddAndLogin(body.engine))) {
+        const intent = Object.hasOwn(body, 'intent') ? body.intent : undefined
+        const engine = Object.hasOwn(body, 'engine') ? body.engine : undefined
+        const label = Object.hasOwn(body, 'label') ? body.label : undefined
+        const requireRunnable = intent === 'add-and-login'
+        if (canAddAndLogin && (!requireRunnable || typeof engine !== 'string' || !canAddAndLogin(engine))) {
           sendJson(res, 409, { code: 'ENGINE_PROFILE_NOT_YET', error: 'A private login is not supported for this engine' })
           return true
         }
-        const profile = s.add({ engine: body.engine, label: body.label, requireRunnable })
+        const profile = s.add({ engine, label, requireRunnable })
         changed()
         const login = profile.runnable ? s.loginCommand(profile.id) : null
         sendJson(res, 200, { profile, login: login && { line: login.line, env: login.env, engine: login.engine, profileId: login.profileId }, ...list(s) })
         return true
       }
       if (url.pathname === ROUTE && req.method === 'DELETE') {
-        s.remove(url.searchParams.get('id'), { inUse })
+        const ids = url.searchParams.getAll('id')
+        if (ids.length !== 1) {
+          sendJson(res, 400, { code: 'INVALID_ENGINE_PROFILE_QUERY', error: 'Exactly one id parameter is required' })
+          return true
+        }
+        s.remove(ids[0], { inUse })
         changed()
         sendJson(res, 200, list(s))
         return true
       }
       if (url.pathname === `${ROUTE}/active` && req.method === 'POST') {
         const body = await readJsonBody(req, { maxBytes: 1024 })
-        s.setActive(body.engine, body.id, { busy })
+        const engine = Object.hasOwn(body, 'engine') ? body.engine : undefined
+        const id = Object.hasOwn(body, 'id') ? body.id : undefined
+        s.setActive(engine, id, { busy })
         changed()
         sendJson(res, 200, list(s))
         return true
       }
       if (url.pathname === `${ROUTE}/refresh` && req.method === 'POST' && refresh) {
-        const { id } = await readJsonBody(req, { maxBytes: 1024 })
+        const body = await readJsonBody(req, { maxBytes: 1024 })
+        const id = Object.hasOwn(body, 'id') ? body.id : undefined
         const profile = typeof id === 'string' ? s.get(id) : null
         if (!profile?.owned || profile.engine !== 'codex' || !profile.runnable) {
           sendJson(res, 404, { code: 'ENGINE_PROFILE_NOT_FOUND', error: 'Unknown or unavailable Codex profile' })
@@ -67,7 +78,13 @@ export function createEngineProfilesHttpHandler({ profiles, busy = () => false, 
         return true
       }
       if (url.pathname === `${ROUTE}/login-command` && req.method === 'GET') {
-        const login = s.loginCommand(url.searchParams.get('id'), url.searchParams.get('method') ?? undefined)
+        const ids = url.searchParams.getAll('id')
+        const methods = url.searchParams.getAll('method')
+        if (ids.length !== 1 || methods.length > 1) {
+          sendJson(res, 400, { code: 'INVALID_ENGINE_PROFILE_QUERY', error: 'Invalid login-command query parameters' })
+          return true
+        }
+        const login = s.loginCommand(ids[0], methods[0] ?? undefined)
         sendJson(res, 200, { profileId: login.profileId, engine: login.engine, env: login.env, line: login.line })
         return true
       }

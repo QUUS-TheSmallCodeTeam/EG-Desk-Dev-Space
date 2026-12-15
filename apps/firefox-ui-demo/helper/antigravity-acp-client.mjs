@@ -15,6 +15,7 @@
 //                             approval broker); unsupported fs/* and terminal/*
 //                             requests are declined with JSON-RPC -32601.
 import { spawn as nodeSpawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
@@ -68,11 +69,13 @@ export function splitModelAndThoughtLevel(modelId) {
   return { baseModel: modelId.slice(0, match.index), thoughtLevel: match[1] }
 }
 
+const GOOGLE_SECRET_RE = /\b(?:AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{10,})\b|(?<![A-Za-z0-9_/-])1\/\/[0-9A-Za-z_-]{20,}/g
+const redactAcpText = (value, limit) => publicText(String(value ?? '').replace(GOOGLE_SECRET_RE, '[REDACTED]'), limit)
+
 function makeRpcError(error) {
   const rawMessage = extractErrorText(error) || 'ACP request failed'
-  const err = new Error(publicText(rawMessage, 1000))
+  const err = new Error(redactAcpText(rawMessage, 1000) || 'ACP request failed')
   err.code = error?.code ?? 'ACP_ERROR'
-  if (error?.data !== undefined) err.data = error.data
   return err
 }
 
@@ -99,7 +102,9 @@ export function createAcpClient({
   let state = 'idle' // idle | starting | ready | closing | exited
   let nextId = 1
   let stdoutBuffer = ''
+  let stdoutDecoder = null
   let stderrTail = ''
+  let stderrDecoder = null
   let serverInfo = null
   let exitInfo = null
   let closingPromise = null
@@ -204,13 +209,13 @@ export function createAcpClient({
     exitInfo = {
       code: Number.isInteger(code) ? code : null,
       signal: typeof signal === 'string' ? signal : null,
-      stderrTail: publicText(stderrTail.trim(), 1000) || null,
-      ...(fatalError?.code ? { errorCode: fatalError.code, errorMessage: fatalError.message } : {}),
+      stderrTail: redactAcpText(stderrTail.trim(), 1000) || null,
+      ...(fatalError?.code ? { errorCode: fatalError.code, errorMessage: redactAcpText(fatalError.message, 500) } : {}),
     }
     const reason = fatalError
-      ? Object.assign(new Error(publicText(extractErrorText(fatalError), 500) || 'Antigravity ACP frame error'), { ...exitInfo, code: fatalError.code || 'ACP_ERROR' })
+      ? Object.assign(new Error(redactAcpText(extractErrorText(fatalError), 500) || 'Antigravity ACP frame error'), { ...exitInfo, code: fatalError.code || 'ACP_ERROR' })
       : spawnError
-        ? Object.assign(new Error(publicText(extractErrorText(spawnError), 500) || 'Failed to spawn agy acp'), { code: spawnError.code || 'ACP_SPAWN_FAILED' })
+        ? Object.assign(new Error(redactAcpText(extractErrorText(spawnError), 500) || 'Failed to spawn agy acp'), { code: spawnError.code || 'ACP_SPAWN_FAILED' })
         : Object.assign(new Error(`Antigravity ACP process exited${exitInfo.code !== null ? ` (code ${exitInfo.code})` : exitInfo.signal ? ` (${exitInfo.signal})` : ''}`), { ...exitInfo, code: 'ACP_PROCESS_EXITED' })
     for (const waiter of [...closeWaiters]) {
       try { waiter() } catch {}
@@ -238,10 +243,14 @@ export function createAcpClient({
     child.stdin?.on('error', () => {})
     child.stdout?.on('error', () => {})
     child.stderr?.on('error', () => {})
+    stdoutDecoder = new StringDecoder('utf8')
+    stderrDecoder = new StringDecoder('utf8')
     child.stdout?.setEncoding?.('utf8')
     child.stdout?.on('data', chunk => {
       if (state === 'exited') return
-      stdoutBuffer += String(chunk)
+      const piece = typeof chunk === 'string' ? chunk
+        : (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? stdoutDecoder.write(chunk) : String(chunk))
+      stdoutBuffer += piece
       let newline
       while ((newline = stdoutBuffer.indexOf('\n')) !== -1) {
         if (newline > L.maxLineChars) {
@@ -264,7 +273,9 @@ export function createAcpClient({
     })
     child.stderr?.setEncoding?.('utf8')
     child.stderr?.on('data', chunk => {
-      stderrTail = (stderrTail + String(chunk)).slice(-L.maxStderrChars)
+      const piece = typeof chunk === 'string' ? chunk
+        : (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? stderrDecoder.write(chunk) : String(chunk))
+      stderrTail = (stderrTail + piece).slice(-L.maxStderrChars)
     })
     child.on('error', error => settleExit(null, null, error))
     child.on('close', (code, signal) => settleExit(code, signal))

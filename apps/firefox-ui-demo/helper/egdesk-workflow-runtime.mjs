@@ -70,7 +70,7 @@ export async function openWorkflowRuntime({
   let authKey = 'false:'
   let authGeneration = 0
   function observeAuth({ signedIn, accountKey }) {
-    const next = typeof accountKey === 'string' ? accountKey : `${signedIn === true}:`
+    const next = typeof accountKey === 'string' && accountKey.trim() ? accountKey : `${signedIn === true}:`
     if (next === authKey) return
     authKey = next
     authGeneration += 1
@@ -180,8 +180,8 @@ export async function openWorkflowRuntime({
     // graph ID; one coalesced hint tells the screen to refetch /tasks/state.
     let hintTimer = null
     const unsubscribeNative = adapter.subscribe(() => {
-      if (hintTimer) return
-      hintTimer = setTimeout(() => { hintTimer = null; broadcast({ type: 'task.native', v: 1, ts: Date.now() }) }, 50)
+      if (closed || hintTimer) return
+      hintTimer = setTimeout(() => { hintTimer = null; if (!closed) broadcast({ type: 'task.native', v: 1, ts: Date.now() }) }, 50)
       hintTimer.unref?.()
     })
     const unsubscribeJournal = unsubscribeGraph
@@ -352,9 +352,12 @@ function sameThreadChat(chat, { wanted }) {
       if (busy(entry.body.conversationId)) { index += 1; continue }
       waiting.splice(index, 1)
       if (!wanted(entry.body)) { entry.reject(nativeTaskError('TASK_FENCED', 'The task stopped before its conversation was free')); continue }
-      try { entry.resolve(chat.send(entry.body, entry.internal)) } catch (error) { entry.reject(error) }
+      try { entry.resolve(entry.internal === undefined ? chat.send(entry.body) : chat.send(entry.body, entry.internal)) } catch (error) { entry.reject(error) }
     }
-    if (waiting.length && !timer) {
+    if (!waiting.length && timer) {
+      clearTimeout(timer)
+      timer = null
+    } else if (waiting.length && !timer) {
       timer = setTimeout(() => { timer = null; pump() }, 250)
       timer.unref?.()
     }

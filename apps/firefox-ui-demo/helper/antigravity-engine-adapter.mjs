@@ -653,7 +653,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (message?.method !== 'session/update') return
       if (session.replaying) return // suppress historical replay during session/load
       const activeAcpId = session.acpSessionId || session.threadId
-      if (message.params?.sessionId && message.params.sessionId !== activeAcpId) return
+      if (message.params?.sessionId !== undefined && message.params.sessionId !== activeAcpId) return
       for (const event of session.translator.translateUpdate(message.params)) {
         deliver('notification', event)
       }
@@ -661,6 +661,16 @@ export function createAntigravityEngineAdapter(options = {}) {
     proc.onRequest = message => {
       const method = message?.method
       if (method === 'session/request_permission') {
+        const activeAcpId = session.acpSessionId || session.threadId
+        if (session.replaying || (message.params?.sessionId !== undefined && message.params.sessionId !== activeAcpId)) {
+          const reason = session.replaying ? 'replaying' : 'session_mismatch'
+          permissionTelemetry.autoDenied++
+          permissionTelemetry.lastDeniedReason = reason
+          emitLog(`[egdesk-codex-bridge] antigravity permission outcome=auto_denied reason=${reason}`)
+          statusChanged()
+          try { proc.client.respond(message.id, { outcome: { outcome: 'cancelled' } }) } catch {}
+          return
+        }
         const routed = proc.broker.request(message.id, message.params, {
           turnId: session.activeTurn?.turnId ?? null,
           cwd: session.spec.cwd,

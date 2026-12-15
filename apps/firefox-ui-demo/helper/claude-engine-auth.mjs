@@ -64,10 +64,12 @@ const EXTERNAL_PROVIDER_LABELS = Object.freeze({
 const signal = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 120
 const PLAN = /^[A-Za-z][A-Za-z0-9 _.-]{0,39}$/
 
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
 function publicEmail(value) {
   if (typeof value !== 'string') return null
   const email = value.trim()
-  return email.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null
+  return email.length <= 320 && !CONTROL_CHARS.test(email) && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null
 }
 
 function publicPlan(value) {

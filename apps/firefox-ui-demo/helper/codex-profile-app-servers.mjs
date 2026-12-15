@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import { AppServerRpc } from './codex-app-server-rpc.mjs'
 import { normalizeNativeAuth, publicAuthIdentityKey } from './codex-auth-state.mjs'
 import { readCodexModelCatalog } from './codex-model-catalog.mjs'
@@ -166,11 +167,13 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
       child.stderr.on('error', () => close(client))
       // Keep stderr drained without publishing native logs or auth data.
       child.stderr.resume()
-      child.stdout.setEncoding('utf8')
+      child.stdout.setEncoding?.('utf8')
       let buffer = ''
+      const stdoutDecoder = new StringDecoder('utf8')
       child.stdout.on('data', chunk => {
         if (!current(client)) return
-        buffer += chunk
+        buffer += typeof chunk === 'string' ? chunk
+          : (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? stdoutDecoder.write(chunk) : String(chunk))
         let newline
         while ((newline = buffer.indexOf('\n')) !== -1) {
           if (newline > RPC_LINE_LIMIT) { buffer = ''; close(client); return }

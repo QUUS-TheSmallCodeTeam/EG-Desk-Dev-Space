@@ -32,11 +32,11 @@ const errorCode = error => (typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
 const profileError = (code, message, httpStatus = 400) => Object.assign(new Error(message), { code, httpStatus })
 
-/** A label the person typed: trimmed, 1..60 characters, no control characters. */
+/** A label the person typed: NFC-normalized, trimmed, 1..60 characters, no control characters. */
 export function normalizeProfileLabel(value) {
   if (typeof value !== 'string') return null
-  const label = value.replace(/\s+/g, ' ').trim()
-  return label && label.length <= 60 && !/[\u0000-\u001f\u007f]/.test(label) ? label : null
+  const label = value.normalize('NFC').replace(/\s+/g, ' ').trim()
+  return label && Array.from(label).length <= 60 && !/[\u0000-\u001f\u007f]/.test(label) ? label : null
 }
 
 class ContentError extends Error {}
@@ -71,7 +71,7 @@ function parseFile(text) {
 
 function readPrivate(file) {
   let fd
-  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) }
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) }
   catch (error) {
     if (error.code === 'ENOENT') return { missing: true }
     if (error.code === 'ELOOP') throw new ContentError('a symbolic link')
@@ -81,13 +81,14 @@ function readPrivate(file) {
     const info = fstatSync(fd)
     if (!info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info, 0o077)) throw new ContentError('not a private regular file')
     if (info.size > MAX_FILE_BYTES) throw new ContentError('too large')
-    const buffer = Buffer.alloc(info.size)
+    const buffer = Buffer.alloc(Math.min(info.size, MAX_FILE_BYTES) + 1)
     let read = 0
     while (read < buffer.length) {
       const n = readSync(fd, buffer, read, buffer.length - read, read)
       if (n === 0) break
       read += n
     }
+    if (read > MAX_FILE_BYTES) throw new ContentError('too large')
     return { text: buffer.subarray(0, read).toString('utf8') }
   } finally { closeSync(fd) }
 }
@@ -112,10 +113,14 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
   let status = 'unavailable', writable = false, dir = null, file = null, enginesDir = null
   let profiles = [], active = {}
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const targetDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(targetDir)
+    dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, ENGINE_PROFILES_FILE)
     enginesDir = path.join(dir, 'engines')
@@ -142,6 +147,7 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
   }
 
   function write(nextProfiles, nextActive) {
+    assertPrivateDir(dir)
     const body = `${JSON.stringify({ version: ENGINE_PROFILES_VERSION, profiles: nextProfiles, active: nextActive }, null, 2)}\n`
     const tmp = path.join(dir, `${ENGINE_PROFILES_FILE}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
     let fd = null

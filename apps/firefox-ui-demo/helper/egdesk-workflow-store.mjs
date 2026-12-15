@@ -37,7 +37,7 @@ const REQUIRED = ['task_events', 'ledger_meta', 'ledger_rows', 'records', 'store
 export function workflowStoreError(code, message, httpStatus = 500) {
   return Object.assign(new Error(message), { code, httpStatus })
 }
-const fail = (code, message) => { throw workflowStoreError(code, message) }
+const fail = (code, message, httpStatus = 500) => { throw workflowStoreError(code, message, httpStatus) }
 
 function initialize(db) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
@@ -146,12 +146,21 @@ export function readLegacyFile(directory, fileName) {
  * A conflicting writer gets WORKFLOW_STORE_CONFLICT; nothing is written then.
  */
 export function openWorkflowStore({ directory } = {}) {
-  if (typeof directory !== 'string' || !path.isAbsolute(directory) || directory === path.parse(directory).root || directory.includes('\0')) {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory) || directory.includes('\0')) {
     throw new TypeError('A dedicated absolute workflow-store directory is required')
   }
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const stat = lstatSync(directory)
-  const canonicalDir = stat.isDirectory() && !stat.isSymbolicLink() ? realpathSync.native(directory) : null
+  const cleanDir = path.resolve(directory)
+  if (cleanDir === path.parse(cleanDir).root) {
+    throw new TypeError('A dedicated absolute workflow-store directory is required')
+  }
+  let existing = null
+  try { existing = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
+    throw new TypeError('Workflow-store directory must be a real directory, owned by this user and private (0700)')
+  }
+  if (!existing) mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(cleanDir)
+  const canonicalDir = stat.isDirectory() && !stat.isSymbolicLink() ? realpathSync.native(cleanDir) : null
   if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, stat, 0o077)) {
     throw new TypeError('Workflow-store directory must be a real directory, owned by this user and private (0700)')
   }
@@ -221,7 +230,7 @@ export function openWorkflowStore({ directory } = {}) {
     append(expectedCount, list) {
       if (!Number.isSafeInteger(expectedCount) || expectedCount < 0 || !Array.isArray(list)) throw new TypeError('append(expectedCount, events) needs a count and a list')
       return transaction(() => {
-        if (q.lastSeq.get().n !== expectedCount) fail('WORKFLOW_STORE_CONFLICT', 'Task journal changed outside this writer')
+        if (q.lastSeq.get().n !== expectedCount) fail('WORKFLOW_STORE_CONFLICT', 'Task journal changed outside this writer', 409)
         for (const event of list) {
           if (!Number.isSafeInteger(event?.seq) || typeof event.at !== 'string' || typeof event.type !== 'string') throw new TypeError('Each task event needs seq, at and type')
           q.insertEvent.run(event.seq, event.at, event.type, JSON.stringify(event))
@@ -261,7 +270,7 @@ export function openWorkflowStore({ directory } = {}) {
       text(digest, 'digest')
       if (!Array.isArray(changes)) throw new TypeError('changes must be a list')
       return transaction(() => {
-        if ((q.ledgerMeta.get()?.digest ?? null) !== expectedDigest) fail('WORKFLOW_STORE_CONFLICT', 'Native ledger changed outside this writer')
+        if ((q.ledgerMeta.get()?.digest ?? null) !== expectedDigest) fail('WORKFLOW_STORE_CONFLICT', 'Native ledger changed outside this writer', 409)
         for (const change of changes) {
           if (!LEDGER_COLLECTIONS.includes(change?.collection) || !Number.isSafeInteger(change.pos) || change.pos < 0) throw new TypeError('Invalid ledger row change')
           if (change.json === null) q.deleteLedgerRow.run(change.collection, change.pos)
@@ -297,7 +306,7 @@ export function openWorkflowStore({ directory } = {}) {
     replace(kind, key, json) {
       ensureOpen()
       const changes = isProc(kind) ? proc().replace.run(text(json, 'json'), text(key, 'key')).changes : q.replaceRecord.run(text(json, 'json'), kindOf(kind), text(key, 'key')).changes
-      if (changes !== 1) fail('WORKFLOW_STORE_CONFLICT', 'Workflow record is missing')
+      if (changes !== 1) fail('WORKFLOW_STORE_CONFLICT', 'Workflow record is missing', 409)
     },
     remove(kind, key) { ensureOpen(); return (isProc(kind) ? proc().remove.run(text(key, 'key')) : q.removeRecord.run(kindOf(kind), text(key, 'key'))).changes === 1 },
   }

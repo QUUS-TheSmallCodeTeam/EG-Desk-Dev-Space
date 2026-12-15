@@ -70,6 +70,7 @@ const NO_CREDIT_CODES = new Set(['credit_balance_exhausted', 'insufficient_quota
 // Some of these carry type insufficient_quota, so the code is checked before the type.
 const SPEND_LIMIT_CODES = new Set(['organization_spend_limit_exceeded', 'project_spend_limit_exceeded', 'organization_usage_limit_exceeded'])
 const QUESTION_TYPES = new Set(['predicate', 'choice', 'score'])
+const SECRET_LIKE_API_CODE = /^(?:aiza[0-9a-z_-]{12,}|sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|xox[baprs]-[a-z0-9-]{8,}|ya29\.[a-z0-9._-]{8,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+)/i
 
 export class DecisionError extends Error {
   constructor(code, message, { status = null, retryable = false, apiCode = null, dispatched = null, retryAfterMs = null } = {}) {
@@ -80,7 +81,7 @@ export class DecisionError extends Error {
     this.retryable = retryable === true
     // true: fetch was invoked for this error; false: failed before any POST was started; null: not recorded.
     this.dispatched = typeof dispatched === 'boolean' ? dispatched : null
-    this.apiCode = typeof apiCode === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(apiCode) ? apiCode : null
+    this.apiCode = typeof apiCode === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(apiCode) && !SECRET_LIKE_API_CODE.test(apiCode) ? apiCode : null
     // Only when the provider named a retry delay (Gemini RetryInfo): milliseconds until the limit clears. Absent otherwise.
     if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) this.retryAfterMs = Math.round(retryAfterMs)
   }
