@@ -984,9 +984,6 @@ export function createCardChromeOverlaysController({
         enabled: hideQuickbarWhenChromeBar,
         hasChromeBar: activeQuickbarTarget.hasChromeBar,
         screenRect: activeQuickbarTarget.screenRect,
-        density: typeof shared?.chromeBarDensities?.get === 'function'
-          ? shared.chromeBarDensities.get(activeQuickbarTarget.card.id)
-          : null,
         barHeight: barHeightForCard(activeQuickbarTarget.card),
       }),
     );

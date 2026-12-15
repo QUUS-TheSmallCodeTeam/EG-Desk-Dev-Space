@@ -334,6 +334,7 @@ test('1. Flag registration (default off), BRIDGE_COMPOSITION, uc.js wiring, and 
   assert.match(surfaceJs, /setHideQuickbarWhenChromeBar/);
   assert.match(surfaceJs, /initialHideQuickbarWhenChromeBar/);
   assert.doesNotMatch(overlaysSrc, /^\s*import\s+/m, 'EGDeskCardChromeOverlays.sys.mjs keeps zero static imports');
+  assert.doesNotMatch(overlaysSrc, /chromeBarDensities/, 'EGDeskCardChromeOverlays.sys.mjs removes dead shared.chromeBarDensities read (0 write sites)');
 
   // Frozen files & ChromeLayer / CSS untouched in working tree
   for (const rel of [
@@ -695,6 +696,82 @@ test('4. Coordinated CardChromeLayer + CardChromeOverlays + N3OPT-D interaction 
   } finally {
     overlaysCtrl.destroy();
     chromeCtrl.destroy();
+  }
+});
+
+test('4b. Dead-read cleanup: readWithContext never accesses shared.chromeBarDensities and keeps exact fallback parity', () => {
+  const { doc, win, viewport, layer, chromeLayer } = createMockDom();
+  const camera = { pan: { x: 0, y: 0 }, zoom: 1 };
+  const state = { activeEntityId: 'card-probe', zoom: 1, pan: camera.pan, cardFullscreen: null, surface: {} };
+  const probeCard = makeCard(doc, camera, {
+    id: 'card-probe',
+    cls: 'egd-canvas-card egd-chat-card egd-entity-active egd-entity-selected',
+    left: 100,
+    top: 100,
+    width: 472,
+    height: 300,
+    zIndex: 40010,
+    withHeader: true,
+  });
+  layer.appendChild(probeCard);
+
+  const overlays = ChromeOverlays.createCardChromeOverlaysController({
+    window: win,
+    document: doc,
+    viewport,
+    layer,
+    chromeLayerHost: chromeLayer,
+    state,
+    getCamera: () => camera,
+    enterFocusView: () => {},
+    pinToSideDock: () => {},
+    closeCard: () => {},
+    initialEnabled: true,
+  });
+
+  try {
+    const cases = [
+      { enabled: false, width: 472, barHeight: 32, expectHidden: false },
+      { enabled: true, width: 118, barHeight: 32, expectHidden: false },
+      { enabled: true, width: 140, barHeight: 32, expectHidden: false },
+      { enabled: true, width: 150, barHeight: 32, expectHidden: true },
+      { enabled: true, width: 188.8, barHeight: 24, expectHidden: true },
+      { enabled: true, width: 188.8, barHeight: 6, expectHidden: false },
+      { enabled: true, width: 260, barHeight: 32, expectHidden: true },
+      { enabled: true, width: 472, barHeight: 32, expectHidden: true },
+    ];
+    for (const c of cases) {
+      overlays.setHideQuickbarWhenChromeBar(c.enabled);
+      const screenRect = { left: 100, top: 100, width: c.width, height: 220, right: 100 + c.width, bottom: 320 };
+      const shared = {
+        vpRect: { left: 0, top: 0, width: 1280, height: 720 },
+        camera,
+        screenRects: new Map([['card-probe', screenRect]]),
+        directCards: [probeCard],
+        eligibleCardIds: new Set(['card-probe']),
+        chromeBarHeights: new Map([['card-probe', c.barHeight]]),
+      };
+      Object.defineProperty(shared, 'chromeBarDensities', {
+        enumerable: true,
+        get() {
+          throw new Error('dead shared.chromeBarDensities property must not be read');
+        },
+      });
+      const snap = overlays.readWithContext(shared);
+      overlays.writeWithContext(snap);
+      assert.equal(
+        overlays.quickbar.hidden,
+        c.expectHidden,
+        `enabled=${c.enabled} width=${c.width} barHeight=${c.barHeight} -> hidden=${c.expectHidden}`,
+      );
+      assert.equal(
+        overlays.quickbar.getAttribute('data-card-id'),
+        c.expectHidden ? null : 'card-probe',
+        `enabled=${c.enabled} width=${c.width} barHeight=${c.barHeight} data-card-id`,
+      );
+    }
+  } finally {
+    overlays.destroy();
   }
 });
 
