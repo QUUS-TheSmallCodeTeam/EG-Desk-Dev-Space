@@ -163,8 +163,11 @@ class Server:
                                   replaces=args.get('replaces'), root=root)
             return 'Saved note %s on %s.\n%s' % (note['id'], note['path'] or '(repository)', views.note_line(note))
         if name == 'map_note_update':
+            raw_confirm = args.get('confirm')
+            if raw_confirm is not None and not isinstance(raw_confirm, bool):
+                raise ToolError('confirm must be a boolean')
             note = store.update_note(args.get('id'), text=args.get('text'), kind=args.get('kind'), time_state=args.get('time_state'),
-                                     confirm=bool(args.get('confirm')), root=root)
+                                     confirm=bool(raw_confirm), root=root)
             return 'Updated note %s.\n%s' % (note['id'], views.note_line(note))
         if name == 'map_refresh':
             result = scan_mod.scan(store, root)
@@ -295,6 +298,13 @@ def serve(stdin=None, stdout=None, cwd=None, max_line_bytes=MAX_MCP_LINE_BYTES):
                     stdout.write(json.dumps(response, ensure_ascii=False) + '\n')
                 stdout.flush()
             except BrokenPipeError:
+                if stdout is sys.stdout:
+                    try:
+                        devnull = os.open(os.devnull, os.O_WRONLY)
+                        os.dup2(devnull, sys.stdout.fileno())
+                        os.close(devnull)
+                    except OSError:
+                        pass
                 break
     finally:
         server.close()

@@ -25,19 +25,19 @@ JS_EXTS = ('.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts')
 
 SYMBOL_RES = {
     'js': [re.compile(p, re.M) for p in (
-        r'^export\s+(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)',
-        r'^export\s+(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)',
-        r'^export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)',
-        r'^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)',
-        r'^class\s+([A-Za-z_$][\w$]*)',
+        r'^export\s+(?:default\s+)?(?:async\s+)?function\s*\*?\s*((?:[^\W\d]|\$)[\w$]*)',
+        r'^export\s+(?:default\s+)?(?:abstract\s+)?class\s+((?:[^\W\d]|\$)[\w$]*)',
+        r'^export\s+(?:const|let|var)\s+((?:[^\W\d]|\$)[\w$]*)',
+        r'^(?:async\s+)?function\s*\*?\s*((?:[^\W\d]|\$)[\w$]*)',
+        r'^class\s+((?:[^\W\d]|\$)[\w$]*)',
     )],
-    'python': [re.compile(p, re.M) for p in (r'^(?:async\s+)?def\s+([A-Za-z_]\w*)', r'^class\s+([A-Za-z_]\w*)')],
-    'go': [re.compile(p, re.M) for p in (r'^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)', r'^type\s+([A-Za-z_]\w*)')],
-    'rust': [re.compile(p, re.M) for p in (r'^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)',
-                                            r'^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z_]\w*)')],
-    'shell': [re.compile(r'^(?:function\s+)?([A-Za-z_][\w]*)\s*\(\)\s*\{', re.M)],
+    'python': [re.compile(p, re.M) for p in (r'^(?:async\s+)?def\s+([^\W\d]\w*)', r'^class\s+([^\W\d]\w*)')],
+    'go': [re.compile(p, re.M) for p in (r'^func\s+(?:\([^)]*\)\s*)?([^\W\d]\w*)', r'^type\s+([^\W\d]\w*)')],
+    'rust': [re.compile(p, re.M) for p in (r'^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([^\W\d]\w*)',
+                                            r'^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([^\W\d]\w*)')],
+    'shell': [re.compile(r'^(?:function\s+)?([^\W\d][\w]*)\s*\(\)\s*\{', re.M)],
 }
-SYMBOL_RES['ts'] = SYMBOL_RES['js'] + [re.compile(r'^export\s+(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)', re.M)]
+SYMBOL_RES['ts'] = SYMBOL_RES['js'] + [re.compile(r'^export\s+(?:interface|type|enum)\s+((?:[^\W\d]|\$)[\w$]*)', re.M)]
 
 JS_IMPORT_RES = (
     re.compile(r'''(?:^|[^\w$.])(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"\n]+)['"]''', re.M),
@@ -50,13 +50,13 @@ PY_IMPORT_RES = (
 )
 # Round h2: methods of top-level classes become symbols named Class.method (parent: the class symbol).
 CLASS_RES = {
-    'js': re.compile(r'^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)'),
-    'python': re.compile(r'^class\s+([A-Za-z_]\w*)'),
+    'js': re.compile(r'^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+((?:[^\W\d]|\$)[\w$]*)'),
+    'python': re.compile(r'^class\s+([^\W\d]\w*)'),
 }
 CLASS_RES['ts'] = CLASS_RES['js']
-PY_METHOD = re.compile(r'^\s+(?:async\s+)?def\s+([A-Za-z_]\w*)')
-JS_METHOD = re.compile(r'^\s+(?:(?:static|async|public|private|protected|readonly|override|abstract|declare|get|set)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*(?:<[^>()]*>)?\s*\(')
-JS_ARROW_FIELD = re.compile(r'^\s+(?:(?:static|public|private|protected|readonly)\s+)*([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=>]+)?=>')
+PY_METHOD = re.compile(r'^\s+(?:async\s+)?def\s+([^\W\d]\w*)')
+JS_METHOD = re.compile(r'^\s+(?:(?:static|async|public|private|protected|readonly|override|abstract|declare|get|set)\s+)*\*?\s*((?:[^\W\d]|\$)[\w$]*)\s*(?:<[^>()]*>)?\s*\(')
+JS_ARROW_FIELD = re.compile(r'^\s+(?:(?:static|public|private|protected|readonly)\s+)*((?:[^\W\d]|\$)[\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|(?:[^\W\d]|\$)[\w$]*)\s*(?::[^=>]+)?=>')
 JS_NOT_MEMBER = {'if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'else', 'do', 'try', 'with', 'new', 'typeof',
                  'await', 'yield', 'super', 'this', 'throw', 'case', 'delete', 'void', 'in', 'of'}
 TEST_JS = re.compile(r'^(?P<stem>.+)\.(?:test|spec)(?P<ext>\.(?:m?[jt]sx?|cjs|cts|mts))$')

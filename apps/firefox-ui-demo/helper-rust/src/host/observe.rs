@@ -193,12 +193,70 @@ const PHRASES: [&str; 36] = [
 ];
 const WHOLE_WORDS: [&str; 10] = ["pin", "otp", "totp", "cvv", "cvv2", "cvc", "cvc2", "ssn", "mfa", "2fa"];
 
+/// Composes Unicode NFD Hangul Jamo sequences (L+V, L+V+T, LV+T) into NFC syllables
+/// per Unicode Standard §3.12 so macOS NFD accessibility labels/descriptions match
+/// Korean secret phrases reliably.
+fn compose_hangul(text: &str) -> String {
+    const S_BASE: u32 = 0xAC00;
+    const L_BASE: u32 = 0x1100;
+    const L_COUNT: u32 = 19;
+    const V_BASE: u32 = 0x1161;
+    const V_COUNT: u32 = 21;
+    const T_BASE: u32 = 0x11A7;
+    const T_COUNT: u32 = 28;
+    const N_COUNT: u32 = V_COUNT * T_COUNT;
+    const S_COUNT: u32 = L_COUNT * N_COUNT;
+
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let code = ch as u32;
+        if (L_BASE..L_BASE + L_COUNT).contains(&code) {
+            if let Some(&next) = chars.peek() {
+                let v_code = next as u32;
+                if (V_BASE..V_BASE + V_COUNT).contains(&v_code) {
+                    chars.next();
+                    let l_idx = code - L_BASE;
+                    let v_idx = v_code - V_BASE;
+                    let mut t_idx = 0u32;
+                    if let Some(&third) = chars.peek() {
+                        let t_code = third as u32;
+                        if (T_BASE + 1..T_BASE + T_COUNT).contains(&t_code) {
+                            chars.next();
+                            t_idx = t_code - T_BASE;
+                        }
+                    }
+                    let syllable = S_BASE + (l_idx * N_COUNT) + (v_idx * T_COUNT) + t_idx;
+                    if let Some(composed) = char::from_u32(syllable) {
+                        out.push(composed);
+                        continue;
+                    }
+                }
+            }
+        } else if (S_BASE..S_BASE + S_COUNT).contains(&code) && (code - S_BASE) % T_COUNT == 0 {
+            if let Some(&next) = chars.peek() {
+                let t_code = next as u32;
+                if (T_BASE + 1..T_BASE + T_COUNT).contains(&t_code) {
+                    chars.next();
+                    if let Some(composed) = char::from_u32(code + (t_code - T_BASE)) {
+                        out.push(composed);
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Splits camelCase/PascalCase boundaries and turns separators into spaces so
 /// identifiers like `api_key`, `cardNumber`, `userPin`, `smsOtp` match the
 /// same phrase/word list without matching unrelated words like `Pineapple`.
 fn normalize_secret_hint(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + 8);
+    let composed = compose_hangul(text);
+    let chars: Vec<char> = composed.chars().collect();
+    let mut out = String::with_capacity(composed.len() + 8);
     for (idx, &ch) in chars.iter().enumerate() {
         if matches!(ch, '_' | '-' | '.' | '/' | ':' | '\\') || ch.is_whitespace() {
             if !out.ends_with(' ') {
@@ -235,7 +293,7 @@ pub fn names_a_secret(text: &str) -> bool {
 pub fn sensitive_reason(attrs: &NodeAttrs) -> Option<&'static str> {
     let subrole = attrs.subrole.as_deref().unwrap_or("");
     let role = attrs.role.as_deref().unwrap_or("");
-    let description = attrs.role_description.as_deref().unwrap_or("").to_lowercase();
+    let description = compose_hangul(attrs.role_description.as_deref().unwrap_or("")).to_lowercase();
     if subrole == "AXSecureTextField" || role == "AXSecureTextField" || description.contains("secure") || description.contains("보안") {
         return Some("secure_field");
     }
@@ -753,6 +811,19 @@ mod tests {
             ..NodeAttrs::default()
         };
         assert_eq!(sensitive_reason(&ko_secure), Some("secure_field"));
+
+        // macOS NFD decomposed Hangul secret labels and role descriptions must also be masked.
+        let nfd_password = "\u{1107}\u{1175}\u{1106}\u{1175}\u{11AF}\u{1107}\u{1165}\u{11AB}\u{1112}\u{1169}"; // 비밀번호 (NFD)
+        let nfd_otp = "\u{110B}\u{1175}\u{11AB}\u{110C}\u{1173}\u{11BC}\u{110F}\u{1169}\u{1103}\u{1173}"; // 인증코드 (NFD)
+        let nfd_secure_role = "\u{1107}\u{1169}\u{110B}\u{1161}\u{11AB} \u{1110}\u{1166}\u{11A8}\u{1109}\u{1173}\u{1110}\u{1173}"; // 보안 텍스트 (NFD)
+        assert_eq!(sensitive_reason(&by_id(nfd_password)), Some("sensitive_hint"));
+        assert_eq!(sensitive_reason(&by_id(nfd_otp)), Some("sensitive_hint"));
+        let ko_nfd_secure = NodeAttrs {
+            role: Some("AXTextField".into()),
+            role_description: Some(nfd_secure_role.into()),
+            ..NodeAttrs::default()
+        };
+        assert_eq!(sensitive_reason(&ko_nfd_secure), Some("secure_field"));
     }
 
     #[test]

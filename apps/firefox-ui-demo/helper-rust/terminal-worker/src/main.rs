@@ -8,18 +8,22 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 const MAX_INPUT_LINE: usize = 128 * 1024;
 const MAX_WRITE_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_LINE: usize = 64 * 1024;
+#[cfg_attr(not(windows), allow(dead_code))]
 const OUTPUT_READ_BYTES: usize = 8192;
 
 #[derive(Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct ShutdownWatchdog {
     armed: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn enforce_shutdown_deadline(armed: &AtomicBool, done: &AtomicBool, abort: impl FnOnce()) {
     if armed.load(Ordering::Acquire) && !done.load(Ordering::Acquire) { abort(); }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl ShutdownWatchdog {
     fn new() -> Self {
         Self { armed: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicBool::new(false)) }
@@ -38,10 +42,12 @@ impl ShutdownWatchdog {
     fn complete(&self) { self.done.store(true, Ordering::Release); }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn clean_pipe_eof(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::BrokenPipe
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_bool_result(result: i32, last_error: impl FnOnce() -> io::Error) -> io::Result<()> {
     // Win32 BOOL success is nonzero; GetLastError is meaningful only on failure.
     if result != 0 { Ok(()) } else { Err(last_error()) }
@@ -245,10 +251,12 @@ fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
 }
 
 #[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Utf8Carry {
     pending: Vec<u8>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Utf8Carry {
     fn feed(&mut self, input: &[u8]) -> Result<String, &'static str> {
         if input.len() > OUTPUT_READ_BYTES { return Err("OUTPUT_FRAME_LIMIT"); }
@@ -345,6 +353,7 @@ fn resolve_shell(init: &Init, mut exists: impl FnMut(&Path) -> bool) -> Result<S
     Ok(Shell { id: init.shell_id.clone(), executable, args })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn native_environment(init: &Init, shell: &Shell) -> BTreeMap<String, String> {
     let legacy = shell.id == "cmd" || shell.executable.file_name()
         .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("powershell.exe"));

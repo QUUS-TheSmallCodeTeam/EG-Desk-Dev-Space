@@ -123,3 +123,53 @@ fn cli_codex_config_quotes_safely_and_handles_bare_db_and_invalid_limit() {
     let (code, out, err) = repo.run_bytes(&["hook", "UserPromptSubmit"], &huge, &[]);
     assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
 }
+
+#[test]
+fn cli_export_refuses_symlink_overwrite_and_mcp_exits_on_broken_stdout_pipe() {
+    let repo = CliRepo::new("p4-export-pipe");
+    let (code, _, err) = repo.run_bytes(&["scan"], b"", &[]);
+    assert_eq!(code, 0, "{err}");
+
+    // 1) export --out must refuse symlink overwrite without touching target
+    let victim = repo.base.join("export-victim.jsonl");
+    std::fs::write(&victim, "KEEP-ME").unwrap();
+    let sym_out = repo.base.join("out-link.jsonl");
+    std::os::unix::fs::symlink(&victim, &sym_out).unwrap();
+    let (code, _, _) = repo.run_bytes(&["export", "--out", sym_out.to_str().unwrap()], b"", &[]);
+    assert_eq!(code, 1, "export --out must fail on symlink target");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "KEEP-ME");
+
+    // 2) MCP server exits 0 when stdout pipe is closed while stdin stays open
+    let mut child = Command::new(BIN)
+        .args(["mcp"])
+        .current_dir(&repo.root)
+        .env_remove("CODE_MAP_DB")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take()); // close read end of stdout immediately
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+    let _ = stdin.flush();
+    let _ = stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+    let _ = stdin.flush();
+    // Wait up to 3s while keeping `stdin` open!
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let exited = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    drop(stdin);
+    let status = exited.expect("code-map mcp must exit on broken stdout pipe without hanging");
+    assert_eq!(status.code(), Some(0));
+}

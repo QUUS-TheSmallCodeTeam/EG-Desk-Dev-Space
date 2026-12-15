@@ -136,11 +136,9 @@ impl Store {
             let db_path = std::path::Path::new(path);
             reject_symlink_sqlite_files(db_path)?;
             if let Some(folder) = db_path.parent().filter(|f| !f.as_os_str().is_empty()) {
-                if folder.file_name().and_then(|n| n.to_str()) == Some("code-map") {
-                    if let Ok(meta) = std::fs::symlink_metadata(folder) {
-                        if meta.file_type().is_symlink() {
-                            return Err(format!("refusing to use symlinked code-map directory: {}", folder.display()));
-                        }
+                if let Ok(meta) = std::fs::symlink_metadata(folder) {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(format!("refusing to use symlink or non-directory database folder: {}", folder.display()));
                     }
                 }
                 std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -170,10 +168,13 @@ impl Store {
             None => {
                 con.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?1)", [SCHEMA_VERSION.to_string()]).map_err(|e| e.to_string())?;
             }
-            Some(v) if v.parse::<i64>().unwrap_or(0) > SCHEMA_VERSION => {
-                return Err(format!("this map was written by a newer code-map (schema {v})"));
-            }
-            _ => {}
+            Some(v) => match v.parse::<i64>() {
+                Ok(num) if num > SCHEMA_VERSION => {
+                    return Err(format!("this map was written by a newer code-map (schema {v})"));
+                }
+                Ok(_) => {}
+                Err(_) => return Err("corrupt schema_version in map database".into()),
+            },
         }
         Ok(Store { con })
     }
@@ -274,8 +275,9 @@ impl Store {
                 ins.execute(params![root, n.path, n.kind, n.name, n.parent, n.blob, n.lang, n.size, n.line, n.end_line, n.tracked as i64])
                     .map_err(|e| e.to_string())?;
                 // A symbol is indexed by its name only: its file row carries the path.
-                let indexed_path = if n.kind == "symbol" { "" } else { n.path.as_str() };
-                ins_search.execute(params![format!("node:{}", n.path), root, indexed_path, n.name]).map_err(|e| e.to_string())?;
+                let indexed_path = if n.kind == "symbol" { String::new() } else { crate::notes::compose_hangul(&n.path) };
+                let indexed_name = crate::notes::compose_hangul(&n.name);
+                ins_search.execute(params![format!("node:{}", n.path), root, indexed_path, indexed_name]).map_err(|e| e.to_string())?;
                 written += 1;
             }
             let mut del_edge = tx.prepare("DELETE FROM edges WHERE root = ?1 AND src = ?2 AND dst = ?3 AND kind = ?4").map_err(|e| e.to_string())?;
