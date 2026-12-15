@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { classifyCommand } from './egdesk-terminal-command-gate.mjs'
 import { terminalFactRow } from './egdesk-terminal-judge.mjs'
@@ -118,9 +119,39 @@ export function createCommandExecutorProvider({ mode = () => 'off', ledger = nul
       if (!command.trim() || command.length > L.commandChars) return respond(true, { status: 'invalid', code: 'COMMAND_INVALID' })
       let root = null
       try { root = workspaceOf(run) } catch { root = null }
-      if (typeof root !== 'string' || !path.isAbsolute(root)) return respond(true, noFolderBody('COMMAND_NO_FOLDER'))
-      const cwd = path.resolve(root, typeof args.cwd === 'string' && args.cwd ? args.cwd : '.')
-      if (cwd !== root && !cwd.startsWith(`${root}${path.sep}`)) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+      if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return respond(true, noFolderBody('COMMAND_NO_FOLDER'))
+      if (typeof args.cwd === 'string' && args.cwd.includes('\0')) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+      const resolvedRoot = path.resolve(root)
+      const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
+      const cwd = path.resolve(resolvedRoot, typeof args.cwd === 'string' && args.cwd ? args.cwd : '.')
+      if (cwd !== resolvedRoot && !cwd.startsWith(rootPrefix)) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+      let realRoot = null
+      try { realRoot = await fs.realpath(resolvedRoot) } catch (err) {
+        if (err?.code !== 'ENOENT') return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+      }
+      if (realRoot !== null) {
+        const realPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`
+        let probe = cwd
+        for (;;) {
+          try {
+            const realProbe = await fs.realpath(probe)
+            if (realProbe !== realRoot && !realProbe.startsWith(realPrefix)) {
+              return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+            }
+            break
+          } catch (err) {
+            if (err?.code !== 'ENOENT') return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+            try {
+              const lst = await fs.lstat(probe)
+              if (lst.isSymbolicLink()) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+            } catch { /* non-existent segment, walk up */ }
+            if (probe === resolvedRoot) break
+            const parent = path.dirname(probe)
+            if (parent === probe) break
+            probe = parent
+          }
+        }
+      }
       if (!ledger?.check) return respond(false, { error: { code: 'COMMAND_GATE_UNAVAILABLE' } })
       let decision
       try { decision = await ledger.check({ sessionId: run.conversationId, turnId: run.runId, cwd, command }) } catch { decision = null }

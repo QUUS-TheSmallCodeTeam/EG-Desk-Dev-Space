@@ -56,7 +56,12 @@ export const FILE_TOOL_SPECS = Object.freeze([
 const respond = (success, value) => ({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
 const sha256 = data => createHash('sha256').update(data).digest('hex')
 const refused = code => respond(true, { status: 'refused', code })
-const inside = (root, target) => target === root || target.startsWith(`${root}${path.sep}`)
+const inside = (root, target) => target === root || target.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`)
+const CASE_FOLD_SEGMENTS = process.platform === 'darwin' || process.platform === 'win32'
+const hasProtectedSegment = (root, candidate, { write }) => {
+  const segments = path.relative(root, candidate).split(path.sep).map(s => (CASE_FOLD_SEGMENTS ? s.toLowerCase() : s))
+  return segments.some(segment => SECRET_SEGMENTS.has(segment)) || (write && segments.some(segment => PROTECTED_SEGMENTS.has(segment)))
+}
 
 /** Resolve a path for this run: inside the folder, no protected segment, and the real path (symlinks followed) still inside. */
 export async function resolveTarget(root, relative, { write = false } = {}) {
@@ -64,13 +69,32 @@ export async function resolveTarget(root, relative, { write = false } = {}) {
   const realRoot = await fs.realpath(root)
   const target = path.resolve(realRoot, relative)
   if (!inside(realRoot, target)) return { error: 'FILE_OUTSIDE_FOLDER' }
-  const segments = path.relative(realRoot, target).split(path.sep)
-  if (segments.some(segment => SECRET_SEGMENTS.has(segment)) || (write && segments.some(segment => PROTECTED_SEGMENTS.has(segment)))) return { error: 'FILE_PROTECTED' }
-  // the nearest existing ancestor (or the target) must really be inside the folder: a symlinked file or folder cannot lead out
+  if (hasProtectedSegment(realRoot, target, { write })) return { error: 'FILE_PROTECTED' }
+  // the nearest existing ancestor (or the target) must really be inside the folder: a symlinked file or folder cannot lead out or into a protected segment
   let probe = target
+  let resolvedReal = null
   for (;;) {
-    try { const real = await fs.realpath(probe); if (!inside(realRoot, real)) return { error: 'FILE_SYMLINK_ESCAPE' }; break }
+    try {
+      const real = await fs.realpath(probe)
+      if (!inside(realRoot, real)) return { error: 'FILE_SYMLINK_ESCAPE' }
+      resolvedReal = real
+      break
+    }
     catch (error) { if (error?.code !== 'ENOENT' || probe === realRoot) return { error: 'FILE_UNREADABLE' }; probe = path.dirname(probe) }
+  }
+  const unresolvedTail = path.relative(probe, target)
+  const resolvedTarget = unresolvedTail ? path.join(resolvedReal, unresolvedTail) : resolvedReal
+  if (hasProtectedSegment(realRoot, resolvedTarget, { write })) return { error: 'FILE_PROTECTED' }
+  if (write) {
+    // never write through a symlinked leaf OR symlinked ancestor directory, even one that stays inside
+    for (let cur = probe; cur !== realRoot;) {
+      let ancStat = null
+      try { ancStat = await fs.lstat(cur) } catch { return { error: 'FILE_UNREADABLE' } }
+      if (ancStat.isSymbolicLink()) return { error: 'FILE_SYMLINK' }
+      const parent = path.dirname(cur)
+      if (parent === cur) break
+      cur = parent
+    }
   }
   let stat = null
   try { stat = await fs.lstat(target) } catch { stat = null }

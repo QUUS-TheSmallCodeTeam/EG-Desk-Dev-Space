@@ -194,10 +194,12 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
     dropped: { orphanToolResults: 0, duplicateToolResults: 0, deltasWithoutMessage: 0, unmatchedSubagentMessages: 0, evicted: 0, truncatedText: 0, repeatedInit: 0 },
   }
 
+  const FORBIDDEN_COUNTER_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
   const bump = (counter, key) => {
-    const k = counterKey(key)
+    const raw = counterKey(key)
+    const k = FORBIDDEN_COUNTER_KEYS.has(raw) ? 'malformed' : raw
     const slot = Object.hasOwn(counter, k) || Object.keys(counter).length < L.maxCounterKeys ? k : 'other'
-    counter[slot] = (counter[slot] || 0) + 1
+    counter[slot] = (Object.hasOwn(counter, slot) ? counter[slot] : 0) + 1
   }
   // documented: the key is a documented value (or a content block of a documented message).
   const skip = (key, documented = DOCUMENTED.has(key)) => { bump(documented ? stats.ignored : stats.unrecognized, key); return [] }

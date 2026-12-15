@@ -529,6 +529,7 @@ export function createDeskToolsHttpHandler({
         pending.delete(requestId)
         resolve({ ok: false, status: 504, code: 'DESK_RPC_TIMEOUT', error: 'EG-Desk 캔버스 응답 시간이 초과되었습니다.' })
       }, rpcTimeoutMs)
+      timer.unref?.()
       const waiter = { resolve, timer, transportId: null }
       pending.set(requestId, waiter)
       try {

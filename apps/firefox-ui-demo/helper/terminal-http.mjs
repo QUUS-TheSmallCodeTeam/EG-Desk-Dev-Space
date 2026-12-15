@@ -24,7 +24,10 @@ export function createTerminalHttpHandler({ registry, factory, port = 39218, url
   const pendingScopes = new Map()
   const key = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
   return async (req, res, url) => {
-    const route = url?.pathname || new URL(req.url, 'http://127.0.0.1').pathname
+    let route
+    try {
+      route = url?.pathname || new URL(req.url, 'http://127.0.0.1').pathname
+    } catch { return false }
     if (route !== '/terminal/shells' && !POST_FIELDS.has(route)) return false
     if (route === '/terminal/open-url' && !urlOpen) return false // flag off: the route does not exist
     if (!guardBridgeRequest(req, typeof port === 'function' ? port() : port)) {
