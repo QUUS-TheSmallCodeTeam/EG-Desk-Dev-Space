@@ -551,6 +551,8 @@ export function createCardChromeOverlaysController({
   initialHideQuickbarAtZoomOne = false, // 임시 이름 (Lane QBAR, Option B): default off
   initialHideQuickbarWhenChromeBar = false, // 임시 이름 (Lane QBARN2, Option N-2): default off
   initialTranslatePosition = false, // 임시 이름 (Lane PERFXLATE): default off
+  // 임시 이름 (Lane LOOKOFFCHROME): 룩 켜짐 판정. 룩 꺼짐 + 크롬 유지 플래그 켬일 때 선택 링은 유지하고 빠른 작업 막대는 숨긴다. null 이면 룩 게이트 없음(단독 시험용).
+  isLookOn = null,
 } = {}) {
   if (!doc || !viewport || !layer) return null;
   const parentHost = chromeLayerHost || doc.getElementById?.('egd-card-chrome-layer') || null;
@@ -586,6 +588,11 @@ export function createCardChromeOverlaysController({
     host.appendChild(railSlot);
   }
 
+  const quickbarLookAllowed = () => {
+    if (typeof isLookOn !== 'function') return true;
+    try { return isLookOn() === true; } catch { return false; }
+  };
+
   let quickbar = doc.getElementById?.(CARD_CHROME_QUICKBAR_ID) || null;
   if (!quickbar) {
     quickbar = doc.createElement('div');
@@ -596,8 +603,8 @@ export function createCardChromeOverlaysController({
     quickbar.setAttribute('data-testid', 'card-chrome-quickbar');
     quickbar.setAttribute('data-no-window-drag', 'true');
     quickbar.hidden = true;
-    quickbar.addEventListener('pointerdown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
-    quickbar.addEventListener('mousedown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
+    quickbar.addEventListener('pointerdown', (ev) => { if (!enabled || !quickbarLookAllowed()) return; ev.stopPropagation?.(); });
+    quickbar.addEventListener('mousedown', (ev) => { if (!enabled || !quickbarLookAllowed()) return; ev.stopPropagation?.(); });
     host.appendChild(quickbar);
   }
 
@@ -617,10 +624,10 @@ export function createCardChromeOverlaysController({
       btn.setAttribute('data-action', action.id);
       btn.setAttribute('data-tone', action.tone);
       btn.setAttribute('data-no-window-drag', 'true');
-      btn.addEventListener('mousedown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
-      btn.addEventListener('pointerdown', (ev) => { if (!enabled) return; ev.stopPropagation?.(); });
+      btn.addEventListener('mousedown', (ev) => { if (!enabled || !quickbarLookAllowed()) return; ev.stopPropagation?.(); });
+      btn.addEventListener('pointerdown', (ev) => { if (!enabled || !quickbarLookAllowed()) return; ev.stopPropagation?.(); });
       btn.addEventListener('click', (ev) => {
-        if (!enabled || !quickbarCardId) return;
+        if (!enabled || !quickbarLookAllowed() || !quickbarCardId) return;
         ev.stopPropagation?.();
         const liveCard = doc.getElementById?.(quickbarCardId) || null;
         if (!liveCard || liveCard.isConnected === false) return;
@@ -880,7 +887,7 @@ export function createCardChromeOverlaysController({
       activeQuickbarTarget && typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card),
     );
     const showQuickbar = Boolean(
-      activeQuickbarTarget && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
+      activeQuickbarTarget && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
     );
     const fastCamera = Boolean(shared?.fastCamera); // 임시 이름 (Lane SAMEFRAME)
     const vpKey = `${vpRect.left}|${vpRect.top}|${vpW}|${vpH}`;

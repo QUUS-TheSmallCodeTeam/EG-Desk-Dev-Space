@@ -80,6 +80,12 @@ export const CARD_CHROME_ACTIVE_BAR_HEAD_ROOT_ATTR = 'data-egd-active-bar-head';
 export const CARD_CHROME_TRANSLATE_FLAG = 'EGDESK_CARD_CHROME_TRANSLATE';
 export const CARD_CHROME_TRANSLATE_CAPABILITY = 'cardChromeTranslate';
 export const CARD_CHROME_TRANSLATE_ROOT_ATTR = 'data-egd-card-chrome-translate';
+// 임시 이름 (Lane LOOKOFFCHROME, 대표님 결정 16번 대안 (나), 기본 꺼짐): 룩 꺼짐에서도 화면 고정 크롬 층과 선택 링을 유지하고 옛 크롬은 숨기는 플래그.
+export const CARD_CHROME_LOOKOFF_FLAG = 'EGDESK_CARD_CHROME_LOOKOFF';
+export const CARD_CHROME_LOOKOFF_CAPABILITY = 'cardChromeLookOff';
+export const CARD_CHROME_LOOKOFF_ROOT_ATTR = 'data-egd-card-chrome-lookoff';
+export const CARD_CHROME_LOOKOFF_STYLE_ID = 'egd-card-chrome-lookoff-style';
+const CARD_CHROME_XHTML_NS = 'http://www.w3.org/1999/xhtml';
 // 임시 이름 (Lane R6CACHE): 빠른 카메라 동기화(fastCamera) 종료 뒤 CSS 전용 기하 변화(물리 플래그 transform·focus-stage 테두리 등)를 1회 실측하는 안전망 지연(ms).
 export const CARD_CHROME_CAMERA_SETTLE_MS = 200;
 // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 결정 25번 대안 (나) · 추가 29 대안.
@@ -177,9 +183,119 @@ export function isCardChromeLookOn(doc) {
   }
 }
 
-// 임시 이름 (Lane P1F-d, R2-H2): 크롬 층의 실제 켜짐 = 브리지 능력(capEnabled) && 룩 켜짐.
-export function resolveCardChromeLayerActive({ capEnabled = true, lookOn = true } = {}) {
-  return Boolean(capEnabled) && Boolean(lookOn);
+// 임시 이름 (Lane P1F-d, R2-H2 / Lane LOOKOFFCHROME): 크롬 층의 실제 켜짐 = 브리지 능력(capEnabled) && (룩 켜짐 || keepInLookOff).
+// keepInLookOff(기본 false) 가 꺼져 있으면 기존(capEnabled && lookOn)과 완전히 같다.
+export function resolveCardChromeLayerActive({ capEnabled = true, lookOn = true, keepInLookOff = false } = {}) {
+  return Boolean(capEnabled) && (Boolean(lookOn) || keepInLookOff === true);
+}
+
+// 임시 이름 (Lane LOOKOFFCHROME, 기본 꺼짐): 룩 꺼짐에서 화면 고정 크롬 층·선택 링 유지 시 주입하는 토큰 전용 스타일.
+// :root.egd-design-virtual 이 없는 룩 꺼짐에서만 맞도록 :root:not(.egd-design-virtual)[data-egd-card-chrome-layer="1"][data-egd-card-chrome-lookoff="1"] 로 한정한다.
+// 룩 켜짐 전용(--egdv-*) 토큰과 색 리터럴, outline:none 을 쓰지 않고 기본 :root 의 기존 --egd-* 토큰만 사용한다.
+export function buildCardChromeLookOffCss() {
+  const P = `:root:not(.${CARD_CHROME_LAYER_LOOK_CLASS})[${CARD_CHROME_LAYER_ROOT_ATTR}="1"][${CARD_CHROME_LOOKOFF_ROOT_ATTR}="1"]`;
+  return [
+    `${P} #egd-card-chrome-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }`,
+    `${P} #egd-card-chrome-layer[hidden] { display: none; }`,
+    `${P} .egd-card-chrome-item { position: absolute; pointer-events: none; box-sizing: border-box; }`,
+    `${P} .egd-card-chrome-item[hidden] { display: none; }`,
+    `${P} .egd-card-chrome-bar { position: absolute; left: 0; bottom: 100%; width: 100%; height: 32px; min-height: 32px; max-height: 32px; z-index: 2; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px; background: var(--egd-surface-elevated); color: var(--egd-on-surface); border: 1px solid var(--egd-outline); border-bottom: none; border-radius: var(--egd-radius-md) var(--egd-radius-md) 0 0; font-family: var(--egd-font); font-size: var(--egd-text-base); font-weight: 600; line-height: 1.2; pointer-events: auto; user-select: none; cursor: default; }`,
+    `${P} .egd-card-chrome-item[data-active="1"] > .egd-card-chrome-bar { background: var(--egd-surface-elevated); border-color: var(--egd-outline); }`,
+    `${P} .egd-card-chrome-item[data-selected="1"] > .egd-card-chrome-bar { border-color: var(--egd-primary); }`,
+    `${P} .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar, ${P} .egd-card-chrome-item[data-chrome-density="tight"] > .egd-card-chrome-bar { gap: 4px; padding: 0 4px 0 6px; }`,
+    `${P} .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar > .egd-card-chrome-kind-icon, ${P} .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar > .egd-card-chrome-actions > :is(.egd-card-chrome-btn-pin, .egd-card-chrome-btn-sidepanel, .egd-card-chrome-btn-min) { display: none; }`,
+    `${P} .egd-card-chrome-item[data-chrome-density="tight"] > .egd-card-chrome-bar > .egd-card-chrome-kind-icon, ${P} .egd-card-chrome-item[data-chrome-density="tight"] > .egd-card-chrome-bar > .egd-card-chrome-actions > :is(.egd-card-chrome-btn-max, .egd-card-chrome-btn-pin, .egd-card-chrome-btn-sidepanel, .egd-card-chrome-btn-min) { display: none; }`,
+    `${P} .egd-card-chrome-item[data-narrow="1"] > .egd-card-chrome-bar { width: auto; min-width: 32px; max-width: max(32px, 100%); padding: 0 6px; justify-content: center; border-bottom: 1px solid var(--egd-outline); border-radius: var(--egd-radius-sm); margin-bottom: 2px; }`,
+    `${P} .egd-card-chrome-item[data-narrow="1"] > .egd-card-chrome-bar > :is(.egd-card-chrome-kind-icon, .egd-card-chrome-title, .egd-card-chrome-actions) { display: none; }`,
+    `${P} .egd-card-chrome-grip { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 22px; flex: 0 0 auto; color: var(--egd-on-surface-variant); border-radius: var(--egd-radius-xs); cursor: grab; }`,
+    `${P} .egd-card-chrome-grip:active { cursor: grabbing; }`,
+    `${P} .egd-card-chrome-grip:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    `${P} .egd-card-chrome-kind-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: 0 0 auto; color: var(--egd-on-surface-variant); cursor: default; }`,
+    `${P} .egd-card-chrome-title { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--egd-text-base); font-weight: 600; color: var(--egd-on-surface); cursor: grab; }`,
+    `${P} .egd-card-chrome-title:active { cursor: grabbing; }`,
+    `${P} .egd-card-chrome-actions { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }`,
+    `${P} .egd-card-chrome-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; min-width: 22px; min-height: 22px; padding: 0; border: none; border-radius: var(--egd-radius-xs); background: transparent; color: var(--egd-on-surface-variant); cursor: pointer; }`,
+    `${P} .egd-card-chrome-btn[hidden] { display: none; }`,
+    `${P} .egd-card-chrome-btn:hover { background: var(--egd-hover); color: var(--egd-on-surface); }`,
+    `${P} .egd-card-chrome-btn:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    `${P} .egd-card-chrome-btn-close:hover { background: var(--egd-danger-bg); color: var(--egd-danger-ink); }`,
+    `${P} .egd-card-chrome-bar *|*.egd-ui-icon { width: 13px; height: 13px; }`,
+    `${P} .egd-card-chrome-resize { position: absolute; pointer-events: auto; z-index: 1; }`,
+    `${P} .egd-card-chrome-resize[hidden] { display: none; }`,
+    `${P} .egd-card-chrome-resize-n { top: -40px; left: 8px; right: 8px; height: 8px; cursor: ns-resize; }`,
+    `${P} .egd-card-chrome-resize-e { top: -28px; right: -8px; bottom: 8px; width: 8px; cursor: ew-resize; }`,
+    `${P} .egd-card-chrome-resize-s { left: 8px; right: 8px; bottom: -8px; height: 8px; cursor: ns-resize; }`,
+    `${P} .egd-card-chrome-resize-w { top: -28px; left: -8px; bottom: 8px; width: 8px; cursor: ew-resize; }`,
+    `${P} .egd-card-chrome-resize-nw { top: -42px; left: -10px; width: 12px; height: 12px; cursor: nwse-resize; }`,
+    `${P} .egd-card-chrome-resize-ne { top: -42px; right: -10px; width: 12px; height: 12px; cursor: nesw-resize; }`,
+    `${P} .egd-card-chrome-resize-se { right: -10px; bottom: -10px; width: 14px; height: 14px; cursor: nwse-resize; }`,
+    `${P} .egd-card-chrome-resize-sw { left: -10px; bottom: -10px; width: 14px; height: 14px; cursor: nesw-resize; }`,
+    `${P} .egd-card-chrome-item:is([data-active="1"], :hover) > .egd-card-chrome-resize-se::after { content: ""; position: absolute; right: 10px; bottom: 10px; width: 8px; height: 8px; border-right: 2px solid var(--egd-outline); border-bottom: 2px solid var(--egd-outline); border-bottom-right-radius: 2px; pointer-events: none; }`,
+    `${P}.egd-initial-browser-focus #egd-card-chrome-layer { display: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-chat-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-chat-card-head > .egd-chat-card-header { display: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-titlebar { display: none; pointer-events: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) :is(.egd-card-dots-shell, .egd-card-dot, .egd-desk-window-pin-side, [data-testid="chat-move-to-panel"]) { display: none; pointer-events: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > :is(.egd-card-header, .egd-chat-card-head, .egd-chat-card-header), ${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar, ${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox, ${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-memo-card:not(.egd-card-collapsed, .egd-side-dock-card) .egd-memo-anchor { cursor: default; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header:not(:has(> .egd-desk-window-toolbar)) { min-height: 0; padding: 0; border-bottom: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > :is(.egd-card-header, .egd-chat-card-body) { border-top-left-radius: 0; border-top-right-radius: 0; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-resize-hit { display: none; pointer-events: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer .egd-canvas-card .egd-zoom-out-controls { display: none; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card, .egd-widget-chromeless):has(> .egd-card-header, > .egd-chat-card-head) { border-top-left-radius: 0; border-top-right-radius: 0; }`,
+    `${P} #egd-card-chrome-overlays { position: absolute; inset: 0; pointer-events: none; }`,
+    `${P} #egd-card-chrome-overlays[hidden] { display: none; }`,
+    `${P} #egd-card-chrome-rings, ${P} #egd-card-chrome-rail-slot { position: absolute; inset: 0; pointer-events: none; }`,
+    `${P} #egd-card-chrome-quickbar { display: none; }`,
+    `${P} .egd-card-chrome-ring { position: absolute; box-sizing: border-box; pointer-events: none; border: 2px solid var(--egd-primary); border-radius: var(--egd-radius-md); }`,
+    `${P} .egd-card-chrome-ring[data-has-chrome-bar="1"] { border-top-left-radius: 0; border-top-right-radius: 0; }`,
+    `${P} .egd-card-chrome-ring[data-ring-state="selected"] { border-color: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-outline)); }`,
+    `${P} .egd-card-chrome-ring[data-ring-state="active"] { border-color: var(--egd-primary); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:is(.egd-entity-active, .egd-entity-selected):not(.egd-card-fullscreen, .egd-side-dock-card, .egd-card-collapsed, .egd-card-dragging, [data-egd-task-working="true"], .egd-talkfx-pulse, [data-agent-follow-target="true"]) { border-color: var(--egd-outline); outline-color: transparent; box-shadow: var(--egd-card-shadow); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen, .egd-side-dock-card, .egd-card-collapsed, .egd-card-dragging, [data-egd-task-working="true"], .egd-talkfx-pulse, [data-agent-follow-target="true"]) { box-shadow: var(--egd-card-shadow-active); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card.egd-entity-active:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card:is(.egd-entity-active, .egd-entity-selected) > .egd-semantic-proxy { border-color: var(--egd-outline); outline-color: transparent; box-shadow: var(--egd-card-shadow); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header { border-bottom-width: 1px; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar { height: 32px; min-height: 32px; padding-inline: 8px; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar :is(.egd-card-nav-btn, .egd-card-menu) { width: 26px; height: 26px; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar :is(.egd-card-nav-btn, .egd-card-menu) *|*.egd-ui-icon { width: 15px; height: 15px; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox { height: 25px; padding-inline: 7px; border-radius: 5px; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-url { font-size: var(--egd-text-base); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox-icon { font-size: var(--egd-text-base); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox-icon *|*.egd-ui-icon { width: 13px; height: 13px; }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-security { font-size: var(--egd-text-2xs); }`,
+    `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-progress { flex-basis: 2px; }`,
+    `${P} .egd-card-chrome-bar > .egd-desk-window-board { flex: 0 999 auto; min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--egd-font); font-size: var(--egd-text-sm); font-weight: 500; color: var(--egd-on-surface-variant); text-align: right; cursor: default; }`,
+    `${P} .egd-card-chrome-bar > .egd-desk-window-board-menu { flex: 0 0 auto; height: 22px; min-height: 22px; max-height: 22px; max-width: 120px; padding: 0 6px; gap: 2px; border: none; border-radius: var(--egd-radius-xs); background: transparent; color: var(--egd-on-surface-variant); font-family: var(--egd-font); font-size: var(--egd-text-sm); font-weight: 500; line-height: 1; opacity: 1; cursor: pointer; }`,
+    `${P} .egd-card-chrome-bar > .egd-desk-window-board-menu:is(:hover, [aria-expanded="true"]) { background: var(--egd-hover); color: var(--egd-on-surface); }`,
+    `${P} .egd-card-chrome-bar > .egd-desk-window-board-menu:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
+    `${P} .egd-card-chrome-bar > .egd-desk-window-board-menu *|*.egd-ui-icon { width: 12px; height: 12px; }`,
+    `${P} .egd-card-chrome-bar > :is(.egd-desk-window-board, .egd-desk-window-board-menu)[hidden], ${P} .egd-card-chrome-item[data-chrome-density="compact"] > .egd-card-chrome-bar > .egd-desk-window-board, ${P} .egd-card-chrome-item:is([data-chrome-density="tight"], [data-narrow="1"]) > .egd-card-chrome-bar > :is(.egd-desk-window-board, .egd-desk-window-board-menu) { display: none; }`,
+    `${P} .egd-ontology-card > .egd-card-header > .egd-ontology-header-lens { display: block; margin: 0; padding: 4px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; text-align: left; border-bottom: 1px solid var(--egd-outline); cursor: default; }`,
+    `${P} .egd-card-chrome-item:is([data-chrome-density="tight"], [data-narrow="1"]) > .egd-card-chrome-bar > .egd-card-chrome-actions > .egd-card-chrome-btn-edit-title { display: none; }`,
+    `${P} .egd-card-chrome-bar > .egd-widget-title-input { flex: 1 1 auto; min-width: 0; width: auto; height: 22px; margin: 0; box-sizing: border-box; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-resize-nw { top: -44px; left: -12px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-resize-ne { top: -44px; right: -12px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar { left: 50%; transform: translateX(-50%); width: 48px; min-width: 28px; max-width: 56%; height: 6px; min-height: 6px; max-height: 6px; padding: 0; gap: 0; margin-bottom: 0; justify-content: center; border-bottom: none; border-radius: var(--egd-radius-xs) var(--egd-radius-xs) 0 0; background: var(--egd-surface-elevated); border-color: var(--egd-outline); }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > :is(.egd-card-chrome-kind-icon, .egd-card-chrome-title, .egd-widget-title-input, .egd-desk-window-board, .egd-desk-window-board-menu, .egd-card-chrome-actions) { display: none; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-grip { width: 100%; height: 6px; border-radius: var(--egd-radius-xs) var(--egd-radius-xs) 0 0; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-grip *|*.egd-ui-icon { display: none; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-grip::after { content: ""; width: 20px; height: 2px; border-radius: var(--egd-radius-xs); background: var(--egd-outline); }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar { width: 100%; min-width: 104px; max-width: max(104px, 100%); height: 24px; min-height: 24px; max-height: 24px; gap: 4px; padding: 0 4px 0 6px; margin-bottom: 0; justify-content: flex-start; border-bottom: none; border-radius: var(--egd-radius-sm) var(--egd-radius-sm) 0 0; font-size: var(--egd-text-sm); }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > :is(.egd-card-chrome-kind-icon, .egd-desk-window-board, .egd-desk-window-board-menu) { display: none; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-card-chrome-title { display: block; font-size: var(--egd-text-sm); line-height: 1.15; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-widget-title-input { height: 20px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-card-chrome-grip { width: 16px; height: 18px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar > .egd-card-chrome-actions { display: inline-flex; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"][data-narrow="1"] > .egd-card-chrome-bar > .egd-card-chrome-actions > :is(.egd-card-chrome-btn-max, .egd-card-chrome-btn-pin, .egd-card-chrome-btn-sidepanel, .egd-card-chrome-btn-min) { display: none; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar .egd-card-chrome-btn { width: 20px; height: 20px; min-width: 20px; min-height: 20px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-bar *|*.egd-ui-icon { width: 12px; height: 12px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-n { top: -32px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-e, ${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-w { top: -20px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-nw { top: -36px; left: -12px; }`,
+    `${P}[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="compact"] > .egd-card-chrome-resize-ne { top: -36px; right: -12px; }`,
+    `${P}[data-egd-chrome-corner-outset="1"] .egd-card-chrome-resize-nw { top: -44px; left: -12px; }`,
+    `${P}[data-egd-chrome-corner-outset="1"] .egd-card-chrome-resize-ne { top: -44px; right: -12px; }`,
+    `@media (prefers-contrast: more), (forced-colors: active) { ${P} .egd-card-chrome-ring { border-color: var(--egd-card-selection); } }`,
+  ].join('\n');
 }
 
 function occlusionRound(value) {
@@ -610,6 +726,11 @@ export function formatCardChromeTranslate3d(x, y) {
   const nx = Number.isFinite(x) ? x : 0;
   const ny = Number.isFinite(y) ? y : 0;
   return `translate3d(${nx}px, ${ny}px, 0)`;
+}
+
+// 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 화면 고정 크롬 유지 플래그 기본 꺼짐 능력 판정(명시적 true 일 때만 켜짐).
+export function isCardChromeLookOffCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CARD_CHROME_LOOKOFF_CAPABILITY] === true;
 }
 
 // 임시 이름 (Lane N3OPT-D): Phase 1 읽기 단계용 순수 모드 판정(40% 이하 비활성 6px 띠 / 활성·선택·호버 24px 바 / 40% 초과 32px 바).
@@ -1305,11 +1426,15 @@ export function createCardChromeLayerController({
   initialActiveBarHead = false,
   // 임시 이름 (Lane PERFXLATE): 크롬 항목 위치를 left/top 대신 transform: translate3d 로 이동(기본 꺼짐)
   initialTranslatePosition = false,
-  // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && 룩 켜짐'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
+  // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐에서도 화면 고정 크롬 층과 선택 링을 유지하는 플래그(기본 꺼짐)
+  initialKeepInLookOff = false,
+  // 임시 이름 (Lane P1F-d, R2-H2): 룩 켜짐 판정. 주면 실제 켜짐이 '요청(setEnabled) && (룩 켜짐 || keepInLookOff)'이 되고, 루트 class 가 바뀔 때마다 다시 판정한다.
   // 안 주면(null) 예전처럼 요청만 본다(모듈 단독 시험용).
   isLookOn = null,
   // 임시 이름 (Lane P1F-d, R2-H2): 실제 켜짐이 바뀐 뒤 불린다(active: boolean). 화면 스크립트가 P1F-b 오버레이·레일을 같이 따라가게 할 때 쓴다.
   onActiveChange = null,
+  // 임시 이름 (Lane LOOKOFFCHROME): 층이 켜진 채로 룩만 전환될 때(keepInLookOff=true) 오버레이·레일 동기화용 콜백.
+  onLookChange = null,
   // 임시 이름 (Lane N4FIX2): 위젯 제목 편집 단추(A안) 플래그의 처음 값. 기본 꺼짐.
   initialWidgetTitleEditButton = false,
   // 임시 이름 (Lane R6CACHE): fastCamera 정지 후 1회 비-fast 재측정 안전망 지연(ms).
@@ -1347,6 +1472,10 @@ export function createCardChromeLayerController({
   let topClampEnabled = initialTopClamp === true; // 임시 이름 (Lane TOPCLAMP): 기본 꺼짐
   let activeBarHead = initialActiveBarHead === true; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐
   let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): 기본 꺼짐
+  let keepInLookOff = initialKeepInLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME): 기본 꺼짐
+  let lookOffFallbackActive = false; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 크롬 스타일 주입 여부
+  let lookOffStyleEl = null; // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 전용 <style> 노드
+  let lastLookOn = null; // 임시 이름 (Lane LOOKOFFCHROME): 직전 룩 상태 추적
   let hoveredCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 호버 카드 ID
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
@@ -3350,13 +3479,68 @@ export function createCardChromeLayerController({
     try { return isLookOn() === true; } catch { return false; }
   };
 
-  // 임시 이름 (Lane P1F-d, R2-H2): 실제 켜짐 = 요청 && 룩 켜짐. 룩이 꺼지면 층·루트 속성을 거두고 원래 카드 크롬으로 돌아간다.
+  // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 + 플래그 켬 + 층 활성일 때만 루트 속성과 토큰 전용 <style> 을 붙이고, 그 외(플래그 끔·룩 켬·파괴)에는 흔적 없이 거둔다.
+  const syncLookOffFallback = (wantActive) => {
+    const next = Boolean(wantActive);
+    if (next === lookOffFallbackActive) return false;
+    lookOffFallbackActive = next;
+    const root = doc.documentElement;
+    if (next) {
+      try { if (root?.dataset) root.dataset.egdCardChromeLookoff = '1'; } catch {}
+      try { root?.setAttribute?.(CARD_CHROME_LOOKOFF_ROOT_ATTR, '1'); } catch {}
+      let styleNode = lookOffStyleEl || doc.getElementById?.(CARD_CHROME_LOOKOFF_STYLE_ID) || null;
+      if (!styleNode) {
+        try {
+          styleNode = typeof doc.createElementNS === 'function'
+            ? doc.createElementNS(CARD_CHROME_XHTML_NS, 'style')
+            : doc.createElement('style');
+        } catch {
+          try { styleNode = doc.createElement('style'); } catch { styleNode = null; }
+        }
+        if (styleNode) {
+          styleNode.id = CARD_CHROME_LOOKOFF_STYLE_ID;
+          styleNode.setAttribute?.('data-testid', 'card-chrome-lookoff-style');
+          styleNode.textContent = buildCardChromeLookOffCss();
+          const mountTarget = doc.head || root;
+          try { mountTarget?.appendChild?.(styleNode); } catch {}
+        }
+      }
+      lookOffStyleEl = styleNode;
+    } else {
+      try {
+        if (root?.dataset && 'egdCardChromeLookoff' in root.dataset) {
+          delete root.dataset.egdCardChromeLookoff;
+        }
+      } catch {}
+      try { root?.removeAttribute?.(CARD_CHROME_LOOKOFF_ROOT_ATTR); } catch {}
+      if (lookOffStyleEl) {
+        try { lookOffStyleEl.remove?.(); } catch {}
+        lookOffStyleEl = null;
+      }
+    }
+    return true;
+  };
+
+  // 임시 이름 (Lane P1F-d, R2-H2 / Lane LOOKOFFCHROME): 실제 켜짐 = 요청 && (룩 켜짐 || keepInLookOff).
+  // keepInLookOff 가 꺼져 있으면 룩이 꺼질 때 층·루트 속성을 거두고 원래 카드 크롬으로 돌아간다.
   const applyEffectiveEnabled = () => {
     if (destroyed) return enabled;
-    const target = resolveCardChromeLayerActive({ capEnabled: requested, lookOn: lookOn() });
-    if (target === enabled) return enabled;
+    const currentLookOn = lookOn();
+    const lookChanged = lastLookOn !== null && lastLookOn !== currentLookOn;
+    lastLookOn = currentLookOn;
+    const target = resolveCardChromeLayerActive({ capEnabled: requested, lookOn: currentLookOn, keepInLookOff });
+    const wantLookOffFallback = Boolean(target && keepInLookOff && !currentLookOn);
+    if (target === enabled) {
+      const fallbackChanged = syncLookOffFallback(wantLookOffFallback);
+      if (enabled && (fallbackChanged || lookChanged)) {
+        scheduleSync();
+        try { onLookChange?.(currentLookOn); } catch {}
+      }
+      return enabled;
+    }
     enabled = target;
     applyRootAttr(enabled);
+    syncLookOffFallback(wantLookOffFallback);
     if (!enabled) {
       endActivePointerOp(false);
       cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
@@ -3385,6 +3569,15 @@ export function createCardChromeLayerController({
   const setEnabled = (next) => {
     requested = Boolean(next);
     return applyEffectiveEnabled();
+  };
+
+  // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 화면 고정 크롬 유지 플래그 동적 전환(기본 꺼짐).
+  const setKeepInLookOff = (next) => {
+    const target = next === true;
+    if (target === keepInLookOff) return keepInLookOff;
+    keepInLookOff = target;
+    applyEffectiveEnabled();
+    return keepInLookOff;
   };
 
   // 임시 이름 (Lane FOCUSTAB): 플래그 동적 전환(기본 꺼짐; 꺼지면 즉시 기존 동작으로 복원).
@@ -3520,6 +3713,7 @@ export function createCardChromeLayerController({
     win?.removeEventListener?.('blur', onWindowBlur);
     win?.removeEventListener?.('resize', onResize);
     applyRootAttr(false);
+    syncLookOffFallback(false); // 임시 이름 (Lane LOOKOFFCHROME)
     try { host.remove(); } catch {}
   };
 
@@ -3587,6 +3781,9 @@ export function createCardChromeLayerController({
     setActiveBarHead, // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나))
     isTranslatePositionEnabled: () => translatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
     setTranslatePositionEnabled, // 임시 이름 (Lane PERFXLATE)
+    isKeepInLookOff: () => keepInLookOff, // 임시 이름 (Lane LOOKOFFCHROME)
+    setKeepInLookOff, // 임시 이름 (Lane LOOKOFFCHROME)
+    isLookOffFallbackActive: () => lookOffFallbackActive, // 임시 이름 (Lane LOOKOFFCHROME)
     setSyncPartner: (partner) => { syncPartner = partner || null; }, // 임시 이름: Lane PERF
     scheduleSync,
     scheduleCameraSync, // 임시 이름: Lane PERF
