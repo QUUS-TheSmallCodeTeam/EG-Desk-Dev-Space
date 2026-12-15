@@ -12,20 +12,52 @@ export function option(name, fallback = null) {
   return process.argv[index + 1];
 }
 
-export const selectorForId = (id) => `[id=${JSON.stringify(id)}]`;
-export const attributeSelector = (name, value) => `[${name}=${JSON.stringify(value)}]`;
-export const chrome = (harness, fn, arg = null) =>
-  harness.evaluateChrome(`async () => await (${fn.toString()})(${JSON.stringify(arg)})`);
+const ATTR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const HTTP_METHOD_RE = /^[A-Z]{1,16}$/;
+const MAX_SSE_BUFFER_BYTES = 4 * 1024 * 1024;
+
+export const selectorForId = (id) => {
+  if (typeof id !== 'string' || !id.length) throw new TypeError('selectorForId requires a non-empty string');
+  return `[id=${JSON.stringify(id)}]`;
+};
+export const attributeSelector = (name, value) => {
+  if (typeof name !== 'string' || !ATTR_NAME_RE.test(name)) throw new TypeError(`Invalid CSS attribute name: ${String(name)}`);
+  if (typeof value !== 'string') throw new TypeError('attributeSelector value must be a string');
+  return `[${name}=${JSON.stringify(value)}]`;
+};
+export const chrome = (harness, fn, arg = null) => {
+  if (typeof fn !== 'function') throw new TypeError('chrome helper requires a function');
+  return harness.evaluateChrome(`async () => await (${fn.toString()})(${JSON.stringify(arg)})`);
+};
 
 export async function loopbackJson(route, { method = 'GET', body, token, includeHttpStatus = false, env = process.env } = {}) {
-  if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//')) throw new Error('Expected local bridge route');
+  if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//')
+      || route.split(/[?#]/)[0].split('/').includes('..')) throw new Error('Expected local bridge route');
+  if (typeof method !== 'string' || !HTTP_METHOD_RE.test(method)) throw new TypeError('Invalid HTTP method');
+  const hasBody = body !== undefined;
   const response = await fetch(qaBridgeUrl(route, env), {
     method, redirect: 'error', signal: AbortSignal.timeout(10000),
-    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { 'X-EGDESK-QA-Token': token } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+    headers: { ...(hasBody ? { 'Content-Type': 'application/json' } : {}), ...(token ? { 'X-EGDESK-QA-Token': token } : {}) },
+    ...(hasBody ? { body: JSON.stringify(body) } : {}),
   });
-  const value = await response.json();
-  if (!response.ok) throw new Error(`${route.split('?')[0]} failed (${response.status}): ${value.code || value.error?.code || value.error || 'request failed'}`);
+  let value = null;
+  if (typeof response.text === 'function') {
+    const text = await response.text();
+    if (text) {
+      try { value = JSON.parse(text); }
+      catch (error) {
+        if (!response.ok) throw new Error(`${route.split('?')[0]} failed (${response.status}): ${text.trim().slice(0, 200) || 'request failed'}`);
+        throw error;
+      }
+    }
+  } else {
+    try { value = await response.json(); }
+    catch (error) {
+      if (!response.ok) throw new Error(`${route.split('?')[0]} failed (${response.status}): request failed`);
+      throw error;
+    }
+  }
+  if (!response.ok) throw new Error(`${route.split('?')[0]} failed (${response.status}): ${value?.code || value?.error?.code || value?.error || 'request failed'}`);
   return includeHttpStatus ? { httpStatus: response.status, body: value } : value;
 }
 
@@ -82,7 +114,8 @@ export async function runUiFlow(kind, callback) {
     catch (error) { result.automatedAssertionsPassed = false; result.cleanupError = error.message; process.exitCode = 1; }
     if (harness?.evidenceDir) {
       result.evidenceFile = path.join(harness.evidenceDir, 'result.json');
-      fs.writeFileSync(result.evidenceFile, `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      try { fs.writeFileSync(result.evidenceFile, `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx', mode: 0o600 }); }
+      catch (error) { result.automatedAssertionsPassed = false; result.evidenceError = error.message; process.exitCode = 1; }
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
   }
@@ -103,7 +136,10 @@ export async function chatIdentity(harness) {
 export async function observeChatEvents(clientThreadId, { env = process.env } = {}) {
   const controller = new AbortController();
   const response = await fetch(qaBridgeUrl('/events?chatProtocol=2', env), { signal: controller.signal, redirect: 'error' });
-  if (!response.ok || !response.body) throw new Error(`Chat event observation failed (${response.status})`);
+  if (!response.ok || !response.body) {
+    try { await response.body?.cancel?.(); } catch {}
+    throw new Error(`Chat event observation failed (${response.status})`);
+  }
   const events = [];
   let failure = null;
   const reading = (async () => {
@@ -114,7 +150,11 @@ export async function observeChatEvents(clientThreadId, { env = process.env } = 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
+        if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+          failure = new Error('Chat event stream exceeded maximum buffer size');
+          break;
+        }
         let end;
         while ((end = buffer.indexOf('\n\n')) >= 0) {
           const frame = buffer.slice(0, end);

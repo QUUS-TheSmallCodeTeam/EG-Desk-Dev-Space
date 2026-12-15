@@ -11,8 +11,10 @@ echo.
 
 REM --- paths ---
 set "REPO_ROOT=%~dp0.."
-set "OVERLAY_DIR=%REPO_ROOT%\overlay"
-set "TMP_CLONE=%TEMP%\egdesk-fx-autoconfig"
+set "OVERLAY_DIR=!REPO_ROOT!\overlay"
+if not defined TEMP goto :err_notemp
+if not exist "!TEMP!\" goto :err_notemp
+set "TMP_CLONE=!TEMP!\egdesk-fx-autoconfig-!RANDOM!-!RANDOM!"
 
 REM --- fx-autoconfig pin (RT-01/02) ---
 REM Fetch one fixed commit and check the 8 copied files by SHA-256 before any
@@ -21,9 +23,22 @@ REM install.sh and FX_AUTOCONFIG_PIN in scripts\verify-clean-profile-boot.mjs
 REM (verify-clean-profile-boot.test.mjs compares all three).
 REM EGDESK_FX_AUTOCONFIG_URL may point at a mirror; commit and hashes still apply.
 set "FXAC_URL=https://github.com/MrOtherGuy/fx-autoconfig.git"
-if defined EGDESK_FX_AUTOCONFIG_URL set "FXAC_URL=%EGDESK_FX_AUTOCONFIG_URL%"
+if defined EGDESK_FX_AUTOCONFIG_URL set "FXAC_URL=!EGDESK_FX_AUTOCONFIG_URL!"
 set "FXAC_COMMIT=dfdab5684faffc112b76ccb1d8cab7f75da0102c"
 
+REM Validate FXAC_URL with delayed expansion (no shell metacharacters, https:// or file:// only)
+set "FXAC_CHECK=!FXAC_URL:"=EGDESK_BADQ!"
+if not "!FXAC_CHECK:EGDESK_BADQ=!"=="!FXAC_CHECK!" goto :err_badurl
+if not "!FXAC_CHECK!"=="!FXAC_CHECK:&=!" goto :err_badurl
+if not "!FXAC_CHECK!"=="!FXAC_CHECK:|=!" goto :err_badurl
+if not "!FXAC_CHECK!"=="!FXAC_CHECK:>=!" goto :err_badurl
+if not "!FXAC_CHECK!"=="!FXAC_CHECK:<=!" goto :err_badurl
+set "FXAC_SCHEME_OK="
+if /i "!FXAC_CHECK:~0,8!"=="https://" set "FXAC_SCHEME_OK=1"
+if /i "!FXAC_CHECK:~0,7!"=="file://" set "FXAC_SCHEME_OK=1"
+if not defined FXAC_SCHEME_OK goto :err_badurl
+
+if not "%~2"=="" goto :err_usage
 if /i "%~1"=="--check-loader" goto :check_loader_only
 if not "%~1"=="" goto :err_usage
 
@@ -39,13 +54,14 @@ if not defined FF_INSTALL goto :err_noffinstall
 echo [info] Firefox install: !FF_INSTALL!
 
 REM --- detect profile ---
-set "FF_PROFILES=%APPDATA%\Mozilla\Firefox\Profiles"
-if not exist "%FF_PROFILES%" goto :err_noprofilesdir
+if not defined APPDATA goto :err_noprofilesdir
+set "FF_PROFILES=!APPDATA!\Mozilla\Firefox\Profiles"
+if not exist "!FF_PROFILES!" goto :err_noprofilesdir
 
 set "FF_PROFILE="
-for /d %%D in ("%FF_PROFILES%\*.default-release") do set "FF_PROFILE=%%D"
+for /d %%D in ("!FF_PROFILES!\*.default-release") do set "FF_PROFILE=%%D"
 if not defined FF_PROFILE (
-  for /d %%D in ("%FF_PROFILES%\*.default") do set "FF_PROFILE=%%D"
+  for /d %%D in ("!FF_PROFILES!\*.default") do set "FF_PROFILE=%%D"
 )
 if not defined FF_PROFILE goto :err_noprofile
 echo [info] Firefox profile: !FF_PROFILE!
@@ -60,23 +76,28 @@ if errorlevel 1 goto :err_integrity
 
 REM --- copy bootstrap to Firefox install dir ---
 echo [step] Installing bootstrap into Firefox install dir ...
-copy /y "%TMP_CLONE%\program\config.js" "!FF_INSTALL!\" >nul
+copy /y "!TMP_CLONE!\program\config.js" "!FF_INSTALL!\" >nul
 if errorlevel 1 goto :err_copy
 if not exist "!FF_INSTALL!\defaults\pref" mkdir "!FF_INSTALL!\defaults\pref"
-copy /y "%TMP_CLONE%\program\defaults\pref\config-prefs.js" "!FF_INSTALL!\defaults\pref\" >nul
+copy /y "!TMP_CLONE!\program\defaults\pref\config-prefs.js" "!FF_INSTALL!\defaults\pref\" >nul
+if errorlevel 1 goto :err_copy
 
 REM --- copy loader + overlay to profile chrome ---
 echo [step] Installing loader into profile chrome ...
 if not exist "!FF_PROFILE!\chrome" mkdir "!FF_PROFILE!\chrome"
-xcopy /e /i /y "%TMP_CLONE%\profile\chrome\utils" "!FF_PROFILE!\chrome\utils" >nul
+xcopy /e /i /y "!TMP_CLONE!\profile\chrome\utils" "!FF_PROFILE!\chrome\utils" >nul
+if errorlevel 1 goto :err_copy
 if not exist "!FF_PROFILE!\chrome\JS" mkdir "!FF_PROFILE!\chrome\JS"
 if not exist "!FF_PROFILE!\chrome\CSS" mkdir "!FF_PROFILE!\chrome\CSS"
 if not exist "!FF_PROFILE!\chrome\resources" mkdir "!FF_PROFILE!\chrome\resources"
 
 echo [step] Copying EG-Desk overlay ...
-copy /y "%OVERLAY_DIR%\JS\*.uc.js" "!FF_PROFILE!\chrome\JS\" >nul
-copy /y "%OVERLAY_DIR%\CSS\*.uc.css" "!FF_PROFILE!\chrome\CSS\" >nul
-xcopy /e /i /y "%OVERLAY_DIR%\resources" "!FF_PROFILE!\chrome\resources" >nul
+copy /y "!OVERLAY_DIR!\JS\*.uc.js" "!FF_PROFILE!\chrome\JS\" >nul
+if errorlevel 1 goto :err_copy
+copy /y "!OVERLAY_DIR!\CSS\*.uc.css" "!FF_PROFILE!\chrome\CSS\" >nul
+if errorlevel 1 goto :err_copy
+xcopy /e /i /y "!OVERLAY_DIR!\resources" "!FF_PROFILE!\chrome\resources" >nul
+if errorlevel 1 goto :err_copy
 
 REM --- build userChrome.css ---
 set "USERCHROME=!FF_PROFILE!\chrome\userChrome.css"
@@ -85,7 +106,7 @@ for %%F in ("!FF_PROFILE!\chrome\CSS\*.uc.css") do (
   echo @import url("CSS/%%~nxF"); >> "!USERCHROME!"
 )
 
-if exist "%TMP_CLONE%" rmdir /s /q "%TMP_CLONE%" >nul 2>&1
+call :cleanup_tmp_clone
 
 echo.
 echo === Install complete ===
@@ -111,7 +132,7 @@ if errorlevel 2 goto :err_integrity
 if errorlevel 1 goto :err_clone
 call :verify_pinned_loader
 if errorlevel 1 goto :err_integrity
-if exist "%TMP_CLONE%" rmdir /s /q "%TMP_CLONE%" >nul 2>&1
+call :cleanup_tmp_clone
 echo [ok] Loader check only. Firefox install folder and profiles were not changed.
 endlocal
 exit /b 0
@@ -120,29 +141,39 @@ REM ==============================================================
 REM  Subroutines
 REM ==============================================================
 
+:cleanup_tmp_clone
+if not defined TEMP exit /b 0
+if not defined TMP_CLONE exit /b 0
+if /i "!TMP_CLONE!"=="!TEMP!" exit /b 0
+if exist "!TMP_CLONE!" rmdir /s /q "!TMP_CLONE!" >nul 2>&1
+exit /b 0
+
 REM Fetch exactly FXAC_COMMIT. core.autocrlf=false keeps repository bytes so the
 REM SHA-256 values do not depend on the user's Git for Windows line-ending setting.
 REM exit /b 1 = fetch failed, 2 = HEAD is not the pinned commit, 3 = no git.
 :fetch_pinned_loader
 where git >nul 2>&1
 if errorlevel 1 exit /b 3
-if exist "%TMP_CLONE%" rmdir /s /q "%TMP_CLONE%"
-git -c init.defaultBranch=main init -q "%TMP_CLONE%" >nul 2>&1
-if errorlevel 1 exit /b 1
-git -C "%TMP_CLONE%" config core.autocrlf false
-git -C "%TMP_CLONE%" remote add origin "%FXAC_URL%"
-echo [step] Fetching MrOtherGuy/fx-autoconfig at %FXAC_COMMIT:~0,7% ...
+if exist "!TMP_CLONE!" exit /b 1
 set "GIT_TERMINAL_PROMPT=0"
-git -C "%TMP_CLONE%" fetch -q --depth=1 origin %FXAC_COMMIT% >nul 2>&1
+set "GIT_ALLOW_PROTOCOL=https:file"
+git -c init.defaultBranch=main -c core.hooksPath=NUL -c core.fsmonitor=false -c core.symlinks=false init -q "!TMP_CLONE!" >nul 2>&1
+if errorlevel 1 exit /b 1
+git -C "!TMP_CLONE!" config core.autocrlf false
+if errorlevel 1 exit /b 1
+git -C "!TMP_CLONE!" remote add origin -- "!FXAC_URL!"
+if errorlevel 1 exit /b 1
+echo [step] Fetching MrOtherGuy/fx-autoconfig at %FXAC_COMMIT:~0,7% ...
+git -C "!TMP_CLONE!" -c protocol.ext.allow=never -c core.hooksPath=NUL -c core.fsmonitor=false -c core.symlinks=false fetch -q --depth=1 origin %FXAC_COMMIT% >nul 2>&1
 if not errorlevel 1 goto :fetch_checkout
 echo [info] Commit fetch not available; fetching full history ...
-git -C "%TMP_CLONE%" fetch -q origin >nul 2>&1
+git -C "!TMP_CLONE!" -c protocol.ext.allow=never -c core.hooksPath=NUL -c core.fsmonitor=false -c core.symlinks=false fetch -q origin >nul 2>&1
 if errorlevel 1 exit /b 1
 :fetch_checkout
-git -C "%TMP_CLONE%" -c advice.detachedHead=false checkout -q %FXAC_COMMIT% >nul 2>&1
+git -C "!TMP_CLONE!" -c advice.detachedHead=false -c core.hooksPath=NUL -c core.fsmonitor=false -c core.symlinks=false checkout -q %FXAC_COMMIT% >nul 2>&1
 if errorlevel 1 exit /b 2
 set "FXAC_ACTUAL="
-for /f "delims=" %%C in ('git -C "%TMP_CLONE%" rev-parse HEAD') do set "FXAC_ACTUAL=%%C"
+for /f "delims=" %%C in ('git -C "!TMP_CLONE!" rev-parse HEAD') do set "FXAC_ACTUAL=%%C"
 if /i not "!FXAC_ACTUAL!"=="%FXAC_COMMIT%" exit /b 2
 exit /b 0
 
@@ -163,9 +194,10 @@ call :verify_sha256 "profile\chrome\utils\uc_api.sys.mjs" dc7547aecbaac67da94b54
 if errorlevel 1 exit /b 1
 call :verify_sha256 "profile\chrome\utils\utils.sys.mjs" 3fb7c9799864ee01428722939f324acea1e6065cb63a9298e7bbc59e5adbd96a
 if errorlevel 1 exit /b 1
-REM The utils folder is copied whole, so it must hold only the 6 checked files.
+REM The utils folder is copied whole, so it must hold only the 6 checked files (no hidden files or subdirectories).
 set "FXAC_COUNT=0"
-for %%F in ("%TMP_CLONE%\profile\chrome\utils\*") do set /a FXAC_COUNT+=1
+for /f "delims=" %%F in ('dir /b /a "!TMP_CLONE!\profile\chrome\utils" 2^>nul') do set /a FXAC_COUNT+=1
+for /d %%D in ("!TMP_CLONE!\profile\chrome\utils\*") do set /a FXAC_COUNT+=100
 if not "!FXAC_COUNT!"=="6" (
   echo [ERROR] Loader utils folder does not hold exactly the 6 pinned files.
   exit /b 1
@@ -176,20 +208,25 @@ exit /b 0
 REM %1 = path inside the fetched repository, %2 = expected lowercase SHA-256.
 REM certutil prints a heading line, then the hash (spaced on older Windows).
 :verify_sha256
-set "FXAC_FILE=%TMP_CLONE%\%~1"
-if not exist "%FXAC_FILE%" (
-  echo [ERROR] Pinned loader file missing: %~1
+set "FXAC_REL=%~1"
+set "FXAC_FILE=!TMP_CLONE!\!FXAC_REL!"
+if exist "!FXAC_FILE!\" (
+  echo [ERROR] Pinned loader entry is a directory, not a file: !FXAC_REL!
+  exit /b 1
+)
+if not exist "!FXAC_FILE!" (
+  echo [ERROR] Pinned loader file missing: !FXAC_REL!
   exit /b 1
 )
 set "FXAC_HASH="
-for /f "skip=1 delims=" %%H in ('certutil -hashfile "%FXAC_FILE%" SHA256') do if not defined FXAC_HASH set "FXAC_HASH=%%H"
+for /f "skip=1 delims=" %%H in ('certutil -hashfile "!FXAC_FILE!" SHA256') do if not defined FXAC_HASH set "FXAC_HASH=%%H"
 if not defined FXAC_HASH (
-  echo [ERROR] Could not hash %~1 with certutil.
+  echo [ERROR] Could not hash !FXAC_REL! with certutil.
   exit /b 1
 )
 set "FXAC_HASH=!FXAC_HASH: =!"
 if /i not "!FXAC_HASH!"=="%~2" (
-  echo [ERROR] SHA-256 differs from the pin: %~1
+  echo [ERROR] SHA-256 differs from the pin: !FXAC_REL!
   echo         got      !FXAC_HASH!
   echo         expected %~2
   exit /b 1
@@ -201,7 +238,7 @@ REM  Errors
 REM ==============================================================
 
 :err_usage
-echo [ERROR] Unknown option: %~1
+echo [ERROR] Unknown or invalid option.
 echo Usage:
 echo   install.bat                 install EG-Desk overlay and the pinned fx-autoconfig loader
 echo   install.bat --check-loader  fetch and verify the loader only; Firefox is not changed
@@ -219,7 +256,7 @@ endlocal
 exit /b 2
 
 :err_noprofilesdir
-echo [ERROR] Profiles dir not found: %FF_PROFILES%
+echo [ERROR] Profiles dir not found: !FF_PROFILES!
 endlocal
 exit /b 3
 
@@ -235,16 +272,28 @@ exit /b 5
 
 :err_clone
 echo [ERROR] fx-autoconfig fetch failed. Check network or !FXAC_URL!.
+call :cleanup_tmp_clone
 endlocal
 exit /b 6
 
 :err_copy
-echo [ERROR] Failed to copy bootstrap files (permission issue?).
+echo [ERROR] Failed to copy bootstrap or overlay files (permission issue?).
+call :cleanup_tmp_clone
 endlocal
 exit /b 7
 
 :err_integrity
 echo [ERROR] fx-autoconfig is not the pinned commit %FXAC_COMMIT% or a file hash differs. Nothing was copied.
-if exist "%TMP_CLONE%" rmdir /s /q "%TMP_CLONE%" >nul 2>&1
+call :cleanup_tmp_clone
 endlocal
 exit /b 8
+
+:err_notemp
+echo [ERROR] TEMP environment variable is missing or does not point to an existing directory.
+endlocal
+exit /b 10
+
+:err_badurl
+echo [ERROR] EGDESK_FX_AUTOCONFIG_URL must be a safe https:// or file:// URL without shell metacharacters.
+endlocal
+exit /b 11

@@ -32,9 +32,10 @@ const CALLS_PER_TURN_LIMIT = 48 // egdesk-decision-call-log.mjs DECISION_CALL_LI
 export const SITE_WAIT_MS = 1500 // a request_site longer than this waited for the person's click on the card (an allowed site answers in tens of ms)
 
 const WORD = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/
 const word = value => (typeof value === 'string' && WORD.test(value) ? value : null)
 const num = value => (typeof value === 'number' && Number.isFinite(value) ? value : null)
-const id = value => (typeof value === 'string' && value && value.length <= 200 ? value : null)
+const id = value => (typeof value === 'string' && ID_RE.test(value) ? value : null)
 const obj = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
 // Activities that are a tool or command running (the conversation model waits while they run). Everything else is not subtracted.
 export const TOOL_KINDS = Object.freeze(['dynamicToolCall', 'commandExecution', 'mcpToolCall', 'fileChange', 'webSearch', 'imageView'])
@@ -270,16 +271,18 @@ function buildTurn({ requestId, events, run, live, index, thread }) {
     const start = from ?? b.ts // completion only: do not invent a duration
     if (from === null) missingStart = true
     const callMs = total(clip(browserCallTime, start, b.ts))
-    steps.push({ owner: owner?.id, step: b.reflexStep, start, end: b.ts, ms: b.ts - start, callMs, actionMs: b.ts - start - callMs, label: browserLabel(b), timed: from !== null })
+    steps.push({ owner: owner?.id, step: b.reflexStep, start, end: b.ts, ms: b.ts - start, callMs, actionMs: Math.max(0, b.ts - start - callMs), label: browserLabel(b), timed: from !== null })
     previous.set(key, b)
   }
   const entryRows = events.filter(e => e.entryStep).map(e => e.entryStep)
   const entryActions = entryRows.filter(s => s.op !== 'end')
   for (const s of entryActions.filter(s => s.by === 'decision')) {
-    const start = s.completedAt - (s.durationMs ?? 0), callMs = total(clip(browserCallTime, start, s.completedAt))
+    if (!Number.isFinite(s.completedAt)) continue
+    const dur = Number.isFinite(s.durationMs) ? Math.max(0, s.durationMs) : null
+    const start = s.completedAt - (dur ?? 0), callMs = total(clip(browserCallTime, start, s.completedAt))
     const unsplit = callMs === 0 // no overlapping call row: the recorded total is known but its breakdown is not
-    steps.push({ owner: s.callId, step: s.seq, start, end: s.completedAt, ms: s.durationMs ?? 0, callMs,
-      actionMs: unsplit ? 0 : s.durationMs - callMs, unsplitMs: unsplit ? s.durationMs : null, label: s.op + ' · ' + s.status, timed: s.durationMs !== null, entry: true })
+    steps.push({ owner: s.callId, step: s.seq, start, end: s.completedAt, ms: dur ?? 0, callMs,
+      actionMs: unsplit || dur === null ? 0 : Math.max(0, dur - callMs), unsplitMs: unsplit ? dur : null, label: s.op + ' · ' + s.status, timed: dur !== null, entry: true })
   }
   if (missingStart) notes.push('일부 단계의 호출 시작 불명: 시각만 표시하고 단계 시간 합계에서 제외')
 
@@ -308,7 +311,7 @@ function buildTurn({ requestId, events, run, live, index, thread }) {
   const decisionUnion = union(callsBefore.map(c => [c.start, Math.min(c.end, end)]))
   const whoDecided = t => t.decidedBy?.path === 'action' ? '결정 모델' : t.browser.some(b => b.reflexStep !== null) ? '결정 모델(맡김)' : t.decidedBy?.path === 'engine' ? '대화 모델' : '대화 모델'
   const browserCount = browserEvents.filter(b => b.event.startsWith('browser.tool.'))
-  const pageTimes = browserEvents.filter(b => b.event.startsWith('browser.tool.') && b.action && b.action !== 'wait' && b.action !== 'request_site' && b.event !== 'browser.tool.failed').map(b => b.ts).concat(entryActions.filter(s => s.ok || s.code === 'POSTCONDITION_UNVERIFIED').map(s => s.completedAt))
+  const pageTimes = browserEvents.filter(b => b.event.startsWith('browser.tool.') && b.action && b.action !== 'wait' && b.action !== 'request_site' && b.event !== 'browser.tool.failed').map(b => b.ts).concat(entryActions.filter(s => s.ok || s.code === 'POSTCONDITION_UNVERIFIED').map(s => s.completedAt)).filter(Number.isFinite)
   const firstPageAction = pageTimes.length ? Math.min(...pageTimes) : null
   const touchedBrowser = entryRows.length > 0 || browserEvents.length > 0 || tools.some(t => browserTool(t.tool)) || events.some(e => e.event === 'browser.bound')
 
@@ -367,8 +370,8 @@ function buildTurn({ requestId, events, run, live, index, thread }) {
 
 // ---------------------------------------------------------------- text output
 
-const sec = ms => (ms === null || ms === undefined ? '-' : (ms / 1000).toFixed(1))
-const kst = ts => new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(ts)) + `.${String(Math.floor(ts % 1000)).padStart(3, '0')}`
+const sec = ms => (!Number.isFinite(ms) ? '-' : (ms / 1000).toFixed(1))
+const kst = ts => (!Number.isFinite(ts) ? '-' : new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(ts)) + `.${String(((Math.floor(ts) % 1000) + 1000) % 1000).padStart(3, '0')}`)
 const pad = (v, n) => String(v).padStart(n)
 // display width: Hangul and other wide characters take two columns, so the 누가 column lines up in a terminal
 const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/
@@ -420,10 +423,17 @@ export function renderTable(turns) {
 /** "HH:MM" today in KST, an ISO time (no zone = KST), or epoch ms -> epoch ms; null for nothing. */
 export function parseWhen(value, now = Date.now()) {
   if (value === null || value === undefined || value === '') return null
+  if (!Number.isFinite(now)) throw new Error('reference timestamp must be finite')
   if (/^\d{10,13}$/.test(value)) return Number(value)
   const kstDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now))
   const hm = /^(\d{1,2}):(\d{2})$/.exec(value)
-  if (hm) return Date.parse(`${kstDay}T${hm[1].padStart(2, '0')}:${hm[2]}:00+09:00`)
+  if (hm) {
+    const h = Number(hm[1]), m = Number(hm[2])
+    if (h > 23 || m > 59) throw new Error(`cannot read the time ${JSON.stringify(value)} (HH:MM KST or ISO)`)
+    const parsedClock = Date.parse(`${kstDay}T${hm[1].padStart(2, '0')}:${hm[2]}:00+09:00`)
+    if (!Number.isFinite(parsedClock)) throw new Error(`cannot read the time ${JSON.stringify(value)} (HH:MM KST or ISO)`)
+    return parsedClock
+  }
   const parsed = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value}+09:00`)
   if (!Number.isFinite(parsed)) throw new Error(`cannot read the time ${JSON.stringify(value)} (HH:MM KST or ISO)`)
   return parsed
@@ -432,7 +442,7 @@ export function parseWhen(value, now = Date.now()) {
 /** Anchor undated bounds to the same KST day. A lone start means its latest occurrence;
  * for an overnight pair, the end is anchored first (a dated start instead anchors the end). */
 export function parseRange(sinceValue, untilValue, now = Date.now()) {
-  const clock = v => /^\d{1,2}:\d{2}$/.test(v), day = 86400000
+  const clock = v => typeof v === 'string' && /^\d{1,2}:\d{2}$/.test(v), day = 86400000
   let since = parseWhen(sinceValue, now), until = parseWhen(untilValue, now)
   if (clock(sinceValue) && clock(untilValue) && since > until && now >= since) {
     until += day // currently in the late-night half of this overnight window
@@ -455,15 +465,27 @@ export function selectTurns(turns, { since = null, until = null, browser = false
   return out
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+function normalizeLoopbackBridge(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('bridge URL must be a loopback http(s) URL')
+  let parsed
+  try { parsed = new URL(raw) } catch { throw new Error('bridge URL must be a valid loopback http(s) URL') }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || parsed.search || parsed.hash || !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`bridge URL must target loopback only: ${raw}`)
+  }
+  return parsed.href.replace(/\/+$/, '')
+}
+
 async function getJson(fetchImpl, url) {
-  const response = await fetchImpl(url, { method: 'GET' })
+  const response = await fetchImpl(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000) })
   if (!response.ok) { const error = new Error(`GET ${new URL(url).pathname} -> ${response.status}`); error.status = response.status; throw error }
   return response.json()
 }
 
 /** The closed data of the bridge's conversations (updated since `since` when given, or the named ones) and its decision-call log. */
 export async function collectFromBridge({ bridge = DEFAULT_BRIDGE, threads = [], since = null, fetchImpl = globalThis.fetch } = {}) {
-  const base = bridge.replace(/\/+$/, '')
+  const base = normalizeLoopbackBridge(bridge)
   const listed = []
   let cursor = null
   for (let page = 0; page < 20; page++) {
@@ -508,7 +530,16 @@ export function mergeLiveTurns(...lists) {
 }
 
 export const CALLS_FORMAT = 'egdesk-decision-calls-v1'
-const readCallsFile = file => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j?.format === CALLS_FORMAT ? j.turns ?? [] : [] } catch { return [] } }
+const readCallsFile = file => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j?.format === CALLS_FORMAT ? reduceLiveCalls({ turns: j.turns }) : [] } catch { return [] } }
+
+function assertNotSymlinkTarget(file) {
+  try {
+    const info = fs.lstatSync(file)
+    if (info.isSymbolicLink() || info.isDirectory()) throw new Error(`refusing to write to symlink or directory: ${file}`)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
 
 /**
  * The call log lives in the bridge's memory and is gone after a restart, and a turn without a decision-context row (a browserBounded
@@ -516,12 +547,17 @@ const readCallsFile = file => { try { const j = JSON.parse(fs.readFileSync(file,
  * and merges the closed rows into `file` (0600), for `forMinutes`. Prints counts only.
  */
 export async function watchCalls({ bridge = DEFAULT_BRIDGE, file, everyS = 5, forMinutes = 240, fetchImpl = globalThis.fetch, print = line => console.log(line), sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now } = {}) {
+  const base = normalizeLoopbackBridge(bridge)
+  if (!Number.isFinite(everyS) || everyS <= 0) throw new RangeError('--every must be a positive finite number')
+  if (!Number.isFinite(forMinutes) || forMinutes < 0) throw new RangeError('--for must be a non-negative finite number')
+  assertNotSymlinkTarget(file)
   const end = now() + forMinutes * 60_000
   let kept = readCallsFile(file), lastCount = -1
   for (;;) {
     try {
-      const live = reduceLiveCalls(await getJson(fetchImpl, `${bridge.replace(/\/+$/, '')}/chat/decision-calls?limit=64`))
+      const live = reduceLiveCalls(await getJson(fetchImpl, `${base}/chat/decision-calls?limit=64`))
       kept = mergeLiveTurns(kept, live)
+      assertNotSymlinkTarget(file)
       fs.writeFileSync(file, JSON.stringify({ format: CALLS_FORMAT, savedAt: now(), turns: kept }), { mode: 0o600 })
       const count = kept.reduce((n, t) => n + t.calls.length, 0)
       if (count !== lastCount) { print(`결정 호출 기록 보관: 턴 ${kept.length}개, 호출 ${count}개`); lastCount = count }
@@ -538,12 +574,12 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], next = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v }
     if (a === '--thread') out.threads.push(next())
-    else if (a === '--bridge') out.bridge = next()
+    else if (a === '--bridge') out.bridge = normalizeLoopbackBridge(next())
     else if (a === '--since') out.since = next()
     else if (a === '--until') out.until = next()
     else if (a === '--browser') out.browser = true
     else if (a === '--engine') out.engine = next()
-    else if (a === '--last') out.last = Number(next())
+    else if (a === '--last') { out.last = Number(next()); if (!Number.isSafeInteger(out.last) || out.last < 1) throw new Error('--last needs a positive integer') }
     else if (a === '--json') out.json = next()
     else if (a === '--save') out.save = next()
     else if (a === '--from') out.from = next()
@@ -553,8 +589,8 @@ function parseArgs(argv) {
     else if (a === '--idle') out.idle = true
     else if (a === '--calls') out.calls.push(next())
     else if (a === '--watch-calls') out.watch = next()
-    else if (a === '--every') out.every = Number(next())
-    else if (a === '--for') out.forMinutes = Number(next())
+    else if (a === '--every') { out.every = Number(next()); if (!Number.isFinite(out.every) || out.every <= 0) throw new Error('--every needs a positive number') }
+    else if (a === '--for') { out.forMinutes = Number(next()); if (!Number.isFinite(out.forMinutes) || out.forMinutes < 0) throw new Error('--for needs a non-negative number') }
     else if (a === '--help' || a === '-h') out.help = true
     else throw new Error(`unknown argument ${a}`)
   }

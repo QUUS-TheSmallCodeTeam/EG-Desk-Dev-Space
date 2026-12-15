@@ -74,6 +74,29 @@ function defaultFirefoxBin(env, platform, home, exists) {
   return '/usr/bin/firefox';
 }
 
+function validateLoaderUrl(url, { strictScheme = false } = {}) {
+  if (typeof url !== 'string' || !url.trim() || /[\x00-\x1f\x7f]/.test(url)) {
+    throw new UsageError('--fx-autoconfig-url must be a valid URL without control characters');
+  }
+  if (url.startsWith('-') || url.includes('::') || /^(?:ext|fd|ssh):/i.test(url)) {
+    throw new UsageError('--fx-autoconfig-url uses a disallowed option or git remote helper');
+  }
+  if (strictScheme) {
+    let parsed;
+    try { parsed = new URL(url); } catch { throw new UsageError('--fx-autoconfig-url must be an https:// or file:// URL'); }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
+      throw new UsageError('--fx-autoconfig-url must use https:// or file://');
+    }
+  }
+  return url;
+}
+
+function parseStrictInt(raw, fallback, label) {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) throw new UsageError(`${label} must be a decimal integer`);
+  return Number(raw);
+}
+
 export function parseCli(argv, { env = process.env, platform = process.platform, home = os.homedir(),
   exists = fs.existsSync } = {}) {
   const flags = { '--headless': 'headless', '--fetch-pinned-loader': 'fetchPinnedLoader',
@@ -82,13 +105,13 @@ export function parseCli(argv, { env = process.env, platform = process.platform,
   const valued = { '--firefox-bin': 'firefoxBin', '--loader-source': 'loaderSource',
     '--fx-autoconfig-url': 'fxAutoconfigUrl', '--marionette-port': 'marionettePort',
     '--remote-agent-port': 'remoteAgentPort', '--timeout-ms': 'timeoutMs' };
-  const raw = {};
+  const raw = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
-    if (flags[key]) {
+    if (Object.hasOwn(flags, key)) {
       if (raw[flags[key]]) throw new UsageError(`Duplicate ${key}\n${USAGE}`);
       raw[flags[key]] = true;
-    } else if (valued[key]) {
+    } else if (Object.hasOwn(valued, key)) {
       const value = argv[++i];
       if (!value || value.startsWith('--') || raw[valued[key]] !== undefined) throw new UsageError(`Missing or duplicate ${key}\n${USAGE}`);
       raw[valued[key]] = value;
@@ -99,18 +122,18 @@ export function parseCli(argv, { env = process.env, platform = process.platform,
   if (raw.fetchPinnedLoader && raw.loaderSource) throw new UsageError(`Choose --loader-source or --fetch-pinned-loader, not both\n${USAGE}`);
   if (!raw.fetchPinnedLoader && !loaderSource) throw new UsageError(`A loader is required: --loader-source DIR or --fetch-pinned-loader\n${USAGE}`);
   if (!raw.fetchPinnedLoader && !path.isAbsolute(loaderSource)) throw new UsageError('--loader-source must be absolute');
-  const marionettePort = Number(raw.marionettePort ?? 2829);
+  const marionettePort = parseStrictInt(raw.marionettePort, 2829, '--marionette-port');
   if (![2828, 2829].includes(marionettePort)) throw new UsageError('--marionette-port must be 2828 or 2829 (the QA harness accepts only these)');
-  const remoteAgentPort = Number(raw.remoteAgentPort ?? 6001);
+  const remoteAgentPort = parseStrictInt(raw.remoteAgentPort, 6001, '--remote-agent-port');
   if (!Number.isInteger(remoteAgentPort) || remoteAgentPort < 1024 || remoteAgentPort > 65535
       || [marionettePort, BRIDGE_PORT, APP_SERVER_PORT].includes(remoteAgentPort)) {
     throw new UsageError('--remote-agent-port must be 1024-65535 and differ from Marionette, 39218 and 39219');
   }
-  const timeoutMs = Number(raw.timeoutMs ?? 240000);
+  const timeoutMs = parseStrictInt(raw.timeoutMs, 240000, '--timeout-ms');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 30000 || timeoutMs > 1800000) throw new UsageError('--timeout-ms must be 30000-1800000');
   const firefoxBin = raw.firefoxBin || defaultFirefoxBin(env, platform, home, exists);
   if (!path.isAbsolute(firefoxBin)) throw new UsageError('--firefox-bin must be absolute');
-  const url = raw.fxAutoconfigUrl || env.EGDESK_FX_AUTOCONFIG_URL || FX_AUTOCONFIG_PIN.repository;
+  const url = validateLoaderUrl(raw.fxAutoconfigUrl || env.EGDESK_FX_AUTOCONFIG_URL || FX_AUTOCONFIG_PIN.repository, { strictScheme: true });
   return {
     firefoxBin, headless: !!raw.headless, marionettePort, remoteAgentPort, timeoutMs,
     loader: raw.fetchPinnedLoader ? { kind: 'fetch', url } : { kind: 'source', path: loaderSource },
@@ -186,18 +209,40 @@ export function sha256File(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function regularFileHash(file) {
+function regularFileHash(file, rootDir = null) {
   try {
+    if (rootDir) {
+      const rootReal = fs.realpathSync.native(rootDir);
+      let cur = file;
+      const chain = [];
+      while (cur !== rootDir && cur !== path.dirname(cur)) {
+        chain.push(cur);
+        cur = path.dirname(cur);
+      }
+      if (cur !== rootDir) return null;
+      for (const entry of chain) {
+        const st = fs.lstatSync(entry);
+        if (st.isSymbolicLink()) return null;
+        if (entry === file ? !st.isFile() : !st.isDirectory()) return null;
+      }
+      const realFile = fs.realpathSync.native(file);
+      if (!realFile.startsWith(rootReal + path.sep)) return null;
+      return sha256File(file);
+    }
     const info = fs.lstatSync(file);
     return info.isFile() && !info.isSymbolicLink() ? sha256File(file) : null;
   } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
 export function inspectLoaderDirectory(dir, pin = FX_AUTOCONFIG_PIN) {
+  const dirInfo = fs.lstatSync(dir);
+  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) {
+    throw new Error('Loader directory must be a real directory, not a symlink');
+  }
   const entries = fs.readdirSync(dir).sort();
   const files = {}, mismatches = [];
   for (const name of LOADER_UTILITY_FILES) {
-    files[name] = regularFileHash(path.join(dir, name));
+    files[name] = regularFileHash(path.join(dir, name), dir);
     if (files[name] !== pin.sha256[`profile/chrome/utils/${name}`]) mismatches.push(name);
   }
   const extra = entries.filter(name => !LOADER_UTILITY_FILES.includes(name));
@@ -222,7 +267,8 @@ export function inspectFirefoxInstall(executable, platform = process.platform, p
   let version = null;
   try { version = fs.readFileSync(paths.applicationIni, 'utf8').match(/^Version=(.+)$/m)?.[1]?.trim() || null; }
   catch { version = null; }
-  const configJs = regularFileHash(paths.configJs), configPrefs = regularFileHash(paths.configPrefs);
+  const configJs = regularFileHash(paths.configJs, paths.resources);
+  const configPrefs = regularFileHash(paths.configPrefs, paths.resources);
   const mismatches = [];
   if (configJs !== pin.sha256['program/config.js']) mismatches.push('config.js');
   if (configPrefs !== pin.sha256['program/defaults/pref/config-prefs.js']) mismatches.push('config-prefs.js');
@@ -240,9 +286,16 @@ function gitSubcommand(args) {
 }
 
 function runGit(args, { cwd } = {}) {
+  const hardenedArgs = [
+    '-c', 'protocol.ext.allow=never',
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.symlinks=false',
+    ...args,
+  ];
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, windowsHide: true, timeout: 120000, maxBuffer: 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
+    execFile('git', hardenedArgs, { cwd, windowsHide: true, timeout: 120000, maxBuffer: 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'https:file' } }, (error, stdout, stderr) => {
       if (error) reject(Object.assign(new Error(`git ${gitSubcommand(args)} failed: ${String(stderr || error.message).trim().slice(0, 300)}`), { cause: error }));
       else resolve({ stdout: String(stdout) });
     });
@@ -253,23 +306,46 @@ function runGit(args, { cwd } = {}) {
 // only when the server refuses that, then verify commit and every pinned file.
 export async function fetchPinnedLoader({ url = FX_AUTOCONFIG_PIN.repository, dest, pin = FX_AUTOCONFIG_PIN, git = runGit }) {
   if (!path.isAbsolute(dest || '')) throw new Error('Pinned loader destination must be absolute');
-  fs.mkdirSync(dest, { recursive: false, mode: 0o700 });
-  await git(['-c', 'init.defaultBranch=main', 'init', '-q', dest]);
-  await git(['config', 'core.autocrlf', 'false'], { cwd: dest });
-  await git(['remote', 'add', 'origin', url], { cwd: dest });
-  let route = 'shallow';
-  try { await git(['fetch', '-q', '--depth=1', 'origin', pin.commit], { cwd: dest }); }
-  catch { route = 'full'; await git(['fetch', '-q', 'origin'], { cwd: dest }); }
-  await git(['-c', 'advice.detachedHead=false', 'checkout', '-q', pin.commit], { cwd: dest });
-  const head = (await git(['rev-parse', 'HEAD'], { cwd: dest })).stdout.trim();
-  if (head !== pin.commit) throw new Error(`fx-autoconfig HEAD ${head} is not the pinned ${pin.commit}`);
-  const mismatches = Object.entries(pin.sha256).filter(([rel, hash]) => regularFileHash(path.join(dest, ...rel.split('/'))) !== hash).map(([rel]) => rel);
-  const loaderSource = path.join(dest, 'profile', 'chrome', 'utils');
-  const extra = fs.readdirSync(loaderSource).filter(name => !LOADER_UTILITY_FILES.includes(name));
-  if (mismatches.length || extra.length) {
-    throw new Error(`fx-autoconfig files differ from the pin: ${[...mismatches, ...extra.map(name => `extra:${name}`)].join(', ')}`);
+  validateLoaderUrl(url, { strictScheme: false });
+  if (typeof pin?.commit !== 'string' || !/^[0-9a-f]{40}$/.test(pin.commit)) {
+    throw new Error('Pinned loader commit must be a 40-character lowercase hex SHA-1');
   }
-  return { dest, url, commit: head, route, loaderSource };
+  for (const rel of Object.keys(pin.sha256 || {})) {
+    const parts = rel.split('/');
+    if (!rel || path.isAbsolute(rel) || parts.some(p => !p || p === '.' || p === '..')) {
+      throw new Error(`Invalid pinned loader relative path: ${rel}`);
+    }
+  }
+  fs.mkdirSync(dest, { recursive: false, mode: 0o700 });
+  try {
+    await git(['-c', 'init.defaultBranch=main', 'init', '-q', dest]);
+    await git(['config', 'core.autocrlf', 'false'], { cwd: dest });
+    await git(['remote', 'add', 'origin', url], { cwd: dest });
+    let route = 'shallow';
+    try { await git(['fetch', '-q', '--depth=1', 'origin', pin.commit], { cwd: dest }); }
+    catch { route = 'full'; await git(['fetch', '-q', 'origin'], { cwd: dest }); }
+    await git(['-c', 'advice.detachedHead=false', 'checkout', '-q', pin.commit], { cwd: dest });
+    const head = (await git(['rev-parse', 'HEAD'], { cwd: dest })).stdout.trim();
+    if (head !== pin.commit) throw new Error(`fx-autoconfig HEAD ${head} is not the pinned ${pin.commit}`);
+    const mismatches = Object.entries(pin.sha256).filter(([rel, hash]) => regularFileHash(path.join(dest, ...rel.split('/')), dest) !== hash).map(([rel]) => rel);
+    const loaderSource = path.join(dest, 'profile', 'chrome', 'utils');
+    let extra = [];
+    try {
+      const st = fs.lstatSync(loaderSource);
+      if (!st.isDirectory() || st.isSymbolicLink()) mismatches.push('profile/chrome/utils');
+      else extra = fs.readdirSync(loaderSource).filter(name => !LOADER_UTILITY_FILES.includes(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') mismatches.push('profile/chrome/utils');
+      else throw error;
+    }
+    if (mismatches.length || extra.length) {
+      throw new Error(`fx-autoconfig files differ from the pin: ${[...mismatches, ...extra.map(name => `extra:${name}`)].join(', ')}`);
+    }
+    return { dest, url, commit: head, route, loaderSource };
+  } catch (error) {
+    try { fs.rmSync(dest, { recursive: true, force: true }); } catch { /* preserve original error */ }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------- process helpers
@@ -293,8 +369,10 @@ export function trackProcess(name, child, limit = 256 * 1024) {
 // has attached these listeners synchronously.
 function waitForSpawn(child) {
   return new Promise((resolve, reject) => {
-    child.once('spawn', resolve);
-    child.once('error', reject);
+    const onSpawn = () => { child.off('error', onError); resolve(); };
+    const onError = (error) => { child.off('spawn', onSpawn); reject(error); };
+    child.once('spawn', onSpawn);
+    child.once('error', onError);
   });
 }
 

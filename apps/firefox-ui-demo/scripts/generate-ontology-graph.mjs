@@ -26,10 +26,16 @@ async function walkMarkdownFiles(dir) {
   return files.sort((a, b) => a.localeCompare(b));
 }
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeKey(key) {
+  return typeof key === 'string' && !UNSAFE_KEYS.has(key);
+}
+
 function parseScalar(value) {
   const trimmed = String(value || '').trim();
   if (!trimmed) return '';
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+  if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
     return trimmed.slice(1, -1);
   }
   if (trimmed === 'true') return true;
@@ -52,7 +58,13 @@ function parseIndentedObject(lines, startIndex) {
 
     const keyMatch = line.match(/^ {2}([A-Za-z0-9_.-]+):\s*(.*)$/);
     if (keyMatch) {
-      currentKey = keyMatch[1];
+      const key = keyMatch[1];
+      if (!isSafeKey(key)) {
+        currentKey = null;
+        i += 1;
+        continue;
+      }
+      currentKey = key;
       const inline = keyMatch[2].trim();
       result[currentKey] = inline ? parseScalar(inline) : [];
       i += 1;
@@ -60,8 +72,10 @@ function parseIndentedObject(lines, startIndex) {
     }
 
     const itemMatch = line.match(/^ {4}-\s*(.*)$/);
-    if (itemMatch && currentKey) {
-      if (!Array.isArray(result[currentKey])) result[currentKey] = [result[currentKey]].filter(Boolean);
+    if (itemMatch && currentKey && isSafeKey(currentKey)) {
+      if (!Object.hasOwn(result, currentKey) || !Array.isArray(result[currentKey])) {
+        result[currentKey] = Object.hasOwn(result, currentKey) ? [result[currentKey]].filter(Boolean) : [];
+      }
       result[currentKey].push(parseScalar(itemMatch[1]));
     }
     i += 1;
@@ -107,7 +121,7 @@ function parseRelationEdges(rawFrontmatter) {
     }
 
     const fieldMatch = line.match(/^ {4}([A-Za-z0-9_.-]+):\s*(.+)$/);
-    if (fieldMatch && current) {
+    if (fieldMatch && current && isSafeKey(fieldMatch[1])) {
       current[fieldMatch[1]] = parseScalar(fieldMatch[2]);
     }
   }
@@ -142,7 +156,7 @@ function parseRecordList(rawFrontmatter, key, firstField) {
     }
 
     const fieldMatch = line.match(/^ {4}([A-Za-z0-9_.-]+):\s*(.+)$/);
-    if (fieldMatch && current) current[fieldMatch[1]] = parseScalar(fieldMatch[2]);
+    if (fieldMatch && current && isSafeKey(fieldMatch[1])) current[fieldMatch[1]] = parseScalar(fieldMatch[2]);
   }
   if (current) records.push(current);
   return records;
@@ -193,7 +207,7 @@ function parseViewCells(rawFrontmatter) {
     }
 
     const fieldMatch = line.match(/^ {4}([A-Za-z0-9_.-]+):\s*(.+)$/);
-    if (fieldMatch && current) {
+    if (fieldMatch && current && isSafeKey(fieldMatch[1])) {
       current[fieldMatch[1]] = parseScalar(fieldMatch[2]);
     }
   }
@@ -213,11 +227,13 @@ function parseViewCells(rawFrontmatter) {
 }
 
 function parseFrontmatter(markdown) {
-  if (!markdown.startsWith('---\n')) return { data: {}, body: markdown };
-  const end = markdown.indexOf('\n---', 4);
-  if (end === -1) return { data: {}, body: markdown };
-  const raw = markdown.slice(4, end);
-  const body = markdown.slice(end + 4).replace(/^\n/, '');
+  const open = /^---\r?\n/.exec(markdown);
+  if (!open) return { data: {}, body: markdown };
+  const rest = markdown.slice(open[0].length);
+  const close = /\r?\n---(?=\r?\n|$)/.exec(rest);
+  if (!close) return { data: {}, body: markdown };
+  const raw = rest.slice(0, close.index);
+  const body = rest.slice(close.index + close[0].length).replace(/^\r?\n/, '');
   const lines = raw.split(/\r?\n/);
   const data = {};
   let i = 0;
@@ -231,14 +247,14 @@ function parseFrontmatter(markdown) {
     const key = match[1];
     const inline = match[2].trim();
     if (inline) {
-      data[key] = parseScalar(inline);
+      if (isSafeKey(key)) data[key] = parseScalar(inline);
       i += 1;
     } else {
       const nextIndented = lines.slice(i + 1).find((candidate) => candidate.trim());
       const nested = nextIndented?.match(/^ {2}-\s+/)
         ? parseIndentedList(lines, i + 1)
         : parseIndentedObject(lines, i + 1);
-      data[key] = nested.value;
+      if (isSafeKey(key)) data[key] = nested.value;
       i = nested.nextIndex;
     }
   }
@@ -250,14 +266,14 @@ function parseFrontmatter(markdown) {
 }
 
 export function titleFromBody(body, fallback) {
-  const heading = body.match(/^#\s+(.+)$/m);
+  const heading = body.match(/^#[ \t]+(.+)$/m);
   if (heading) return heading[1].trim();
   return fallback;
 }
 
 function extractWikiLinks(body) {
   const links = [];
-  const regex = /\[\[([^\]\|#]+)(?:[|#][^\]]*)?\]\]/g;
+  const regex = /\[\[([^\]\[|#\n]+)(?:[|#][^\]\n]*)?\]\]/g;
   let match;
   while ((match = regex.exec(body)) !== null) {
     links.push(match[1].trim());
@@ -315,8 +331,24 @@ function normalizeMetadataList(value) {
 function normalizeAbbreviations(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => isSafeKey(key))
     .map(([key, raw]) => [String(key), normalizeMetadataList(raw)])
     .filter(([, entries]) => entries.length));
+}
+
+function validateOntologyRelativePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || /[\x00-\x1f\x7f]/.test(rawPath)) {
+    throw new Error('Invalid ontologyRelativePath');
+  }
+  if (path.isAbsolute(rawPath) || /^[\\/]|^[A-Za-z]:/.test(rawPath)) {
+    throw new Error(`ontologyRelativePath must be relative: ${rawPath}`);
+  }
+  const posixRel = rawPath.split(/[\\/]/).join('/').normalize('NFC');
+  const segments = posixRel.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+    throw new Error(`ontologyRelativePath escapes ontology root: ${rawPath}`);
+  }
+  return posixRel;
 }
 
 // Pure: markdown entries [{ ontologyRelativePath, markdown }] (sorted by caller) -> graph.
@@ -327,10 +359,11 @@ export function buildGraphFromMarkdown(entries, { extraSnapshotStatuses = [] } =
   const sourceParts = [];
 
   for (const { ontologyRelativePath, markdown } of entries) {
+    const normRel = validateOntologyRelativePath(ontologyRelativePath);
     sourceParts.push(markdown);
     const { data, body } = parseFrontmatter(markdown);
-    const relativePath = path.posix.join('ontology', ontologyRelativePath.split(path.sep).join('/'));
-    const id = data.id || ontologyRelativePath.replace(/\.md$/, '').replace(/[\\/]/g, '.');
+    const relativePath = path.posix.join('ontology', normRel);
+    const id = (data.id ? String(data.id) : normRel.replace(/\.md$/, '').replace(/[\\/]/g, '.')).normalize('NFC');
     const node = {
       id,
       // Optional `label:` frontmatter (only written by the operational-store export when a label drifted from the body heading, e.g. a cancelled plan).
@@ -341,7 +374,7 @@ export function buildGraphFromMarkdown(entries, { extraSnapshotStatuses = [] } =
       aliases: normalizeMetadataList(data.aliases),
       abbreviations: normalizeAbbreviations(data.abbreviations),
       path: relativePath,
-      ontologyPath: ontologyRelativePath,
+      ontologyPath: normRel,
       relations: data.relations || {},
       relationEdges: data.relation_edges || [],
       viewCells: data.view_cells || [],
@@ -357,9 +390,9 @@ export function buildGraphFromMarkdown(entries, { extraSnapshotStatuses = [] } =
       body: body.trim(),
     };
     nodes.push(node);
-    pathToId.set(ontologyRelativePath, id);
-    pathToId.set(ontologyRelativePath.replace(/\.md$/, ''), id);
-    pathToId.set(path.basename(ontologyRelativePath), id);
+    pathToId.set(normRel, id);
+    pathToId.set(normRel.replace(/\.md$/, ''), id);
+    pathToId.set(path.posix.basename(normRel), id);
   }
 
   const nodesById = new Map(nodes.map((node) => [node.id, node]));
@@ -378,7 +411,8 @@ export function buildGraphFromMarkdown(entries, { extraSnapshotStatuses = [] } =
       }
     }
     for (const wikiTarget of node.wikiLinks || []) {
-      const resolved = pathToId.get(wikiTarget) || pathToId.get(wikiTarget.replace(/^ontology\//, '')) || wikiTarget;
+      const normTarget = wikiTarget.normalize('NFC');
+      const resolved = pathToId.get(normTarget) || pathToId.get(normTarget.replace(/^ontology\//, '')) || normTarget;
       edges.push({
         id: `${node.id}:wiki:${resolved}`,
         source: node.id,
