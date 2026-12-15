@@ -47,3 +47,32 @@ export function assertPatchedSqliteRuntime() {
   }
   return runtime;
 }
+
+const WAL_RETRY_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function isSqliteBusyError(error) {
+  return error?.errcode === 5 || error?.errcode === 6
+    || (error?.code === 'ERR_SQLITE_ERROR' && /database (?:table )?is locked/i.test(error?.message || ''));
+}
+
+// SQLite can bypass busy_timeout and immediately throw SQLITE_BUSY during a
+// concurrent DELETE -> WAL lock upgrade when multiple OS processes cold-open
+// the same database simultaneously. Check the current mode first (read-only)
+// and retry transient SQLITE_BUSY/SQLITE_LOCKED errors with jittered backoff.
+export function enableSqliteWalMode(db, { maxAttempts = 25, baseDelayMs = 8 } = {}) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const current = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase();
+      if (current === 'wal') return 'wal';
+      const next = String(db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode ?? '').toLowerCase();
+      if (next === 'wal') return 'wal';
+    } catch (error) {
+      if (!isSqliteBusyError(error) || attempt === maxAttempts - 1) throw error;
+    }
+    if (attempt < maxAttempts - 1) {
+      const delay = Math.min(80, baseDelayMs * (attempt + 1)) + Math.floor(Math.random() * 6);
+      Atomics.wait(WAL_RETRY_BUFFER, 0, 0, delay);
+    }
+  }
+  return String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase();
+}

@@ -1,5 +1,6 @@
 // A separate collaboration authority. Never reads the local Desk, Agent, or browser store.
 import { DatabaseSync } from 'node:sqlite';
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs';
 import {teamAppTypes,appLabels,nextAppStates,isAppState,isAppRef} from '../overlay/resources/EGDeskJointMiniappSchema.sys.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 export class JointError extends Error {
@@ -63,24 +64,46 @@ CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY,card TEXT NOT NULL,src TE
 CREATE TABLE IF NOT EXISTS ops(actor TEXT NOT NULL,request TEXT NOT NULL,signature TEXT NOT NULL,PRIMARY KEY(actor,request));
 CREATE INDEX IF NOT EXISTS invites_dst ON invites(dst,state);CREATE INDEX IF NOT EXISTS seat_person ON seats(person);CREATE INDEX IF NOT EXISTS card_board ON cards(board);CREATE INDEX IF NOT EXISTS grants_person ON grants(person);`;
 export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
-  const db = new DatabaseSync(path);
-  db.exec(schema);
-  // An earlier local MVP can keep its data. Old, unbound single-card offers fail closed.
-  if (
-    !db
-      .prepare('PRAGMA table_info(invites)')
-      .all()
-      .some((c) => c.name === 'cardRev')
-  )
-    db.exec('ALTER TABLE invites ADD COLUMN cardRev INTEGER');
-  if (
-    !db
-      .prepare('PRAGMA table_info(cards)')
-      .all()
-      .some((c) => c.name === 'layoutRev')
-  )
-    db.exec('ALTER TABLE cards ADD COLUMN layoutRev INTEGER NOT NULL DEFAULT 0');
-  db.prepare('INSERT OR IGNORE INTO identity VALUES (1,?)').run(uid());
+  let db
+  try {
+    db = new DatabaseSync(path);
+    db.exec('PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON;');
+    if (path !== ':memory:') {
+      enableSqliteWalMode(db);
+      db.exec('PRAGMA synchronous=FULL;');
+    }
+    if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') {
+      throw new JointError(500, 'store-corrupt');
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(schema);
+      // An earlier local MVP can keep its data. Old, unbound single-card offers fail closed.
+      if (
+        !db
+          .prepare('PRAGMA table_info(invites)')
+          .all()
+          .some((c) => c.name === 'cardRev')
+      )
+        db.exec('ALTER TABLE invites ADD COLUMN cardRev INTEGER');
+      if (
+        !db
+          .prepare('PRAGMA table_info(cards)')
+          .all()
+          .some((c) => c.name === 'layoutRev')
+      )
+        db.exec('ALTER TABLE cards ADD COLUMN layoutRev INTEGER NOT NULL DEFAULT 0');
+      db.prepare('INSERT OR IGNORE INTO identity VALUES (1,?)').run(uid());
+      db.exec('COMMIT');
+    } catch (error) {
+      try { if (db.isTransaction) db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw error;
+    }
+  } catch (error) {
+    try { db?.close(); } catch { /* preserve original error */ }
+    if (error instanceof JointError) throw error;
+    throw new JointError(500, 'store-corrupt');
+  }
   const one = (sql, ...v) => db.prepare(sql).get(...v),
     all = (sql, ...v) => db.prepare(sql).all(...v),
     run = (sql, ...v) => db.prepare(sql).run(...v);
@@ -203,7 +226,7 @@ export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
       db.exec('COMMIT');
       return v;
     } catch (e) {
-      db.exec('ROLLBACK');
+      try { if (db.isTransaction) db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw e;
     }
   }

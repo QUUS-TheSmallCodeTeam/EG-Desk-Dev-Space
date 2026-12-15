@@ -2,7 +2,8 @@
 // <dataDir>/briefs/visual-briefs.json. Never stores secrets or unvalidated HTML;
 // every persisted entry passes through validateVisualBrief().
 
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import {
   VISUAL_BRIEF_CHECK_STATUSES,
@@ -32,16 +33,51 @@ export function createVisualBriefStore({
   /** Ordered newest-first list of normalized Visual Brief objects. */
   let items = []
   let seq = 0
+  let unsupportedVersion = false
 
   const safeTs = value => (Number.isSafeInteger(value) && value > 0 ? value : 0)
   const nextMonotonicTs = brief => Math.max(now(), Math.max(safeTs(brief?.updatedAt), safeTs(brief?.createdAt)) + 1)
 
-  function loadFromDisk() {
+  function quarantineCorruptFile() {
     if (!filePath) return
     try {
-      const raw = readFileSync(filePath, 'utf8')
-      const parsed = JSON.parse(raw)
-      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.briefs)) return
+      const st = lstatSync(filePath)
+      if (!st.isFile() && !st.isSymbolicLink()) return
+      const stamp = safeTs(now()) || Date.now()
+      const aside = `${filePath}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`
+      renameSync(filePath, aside)
+    } catch {}
+  }
+
+  function loadFromDisk() {
+    if (!filePath) return
+    let raw
+    try {
+      const fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+      try { raw = readFileSync(fd, 'utf8') } finally { closeSync(fd) }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return
+      if (error?.code === 'ELOOP') quarantineCorruptFile()
+      return
+    }
+    try {
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        quarantineCorruptFile()
+        return
+      }
+      if (Object.hasOwn(parsed, '__proto__') || Object.hasOwn(parsed, 'constructor') || Object.hasOwn(parsed, 'prototype')) {
+        quarantineCorruptFile()
+        return
+      }
+      if (Number.isSafeInteger(parsed.version) && parsed.version > 2) {
+        unsupportedVersion = true
+        return
+      }
+      if (!Array.isArray(parsed.briefs)) {
+        quarantineCorruptFile()
+        return
+      }
       const loaded = []
       const seen = new Set()
       for (const candidate of parsed.briefs.slice(0, cap)) {
@@ -54,20 +90,29 @@ export function createVisualBriefStore({
       items = loaded
       seq = Number.isSafeInteger(parsed.seq) && parsed.seq >= 0 ? parsed.seq : loaded.length
     } catch {
-      // Missing or corrupted file starts cleanly empty; never crash bridge boot.
+      // Corrupted file is set aside and store starts cleanly empty; never crash bridge boot.
+      quarantineCorruptFile()
     }
   }
 
   function persistToDisk() {
-    if (!filePath) return
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
+    if (!filePath || unsupportedVersion) return
+    const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+    let fd = null
     try {
       const dir = path.dirname(filePath)
-      mkdirSync(dir, { recursive: true })
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
       const payload = JSON.stringify({ version: 2, seq, briefs: items }, null, 2)
-      writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 })
+      const bytes = Buffer.from(payload, 'utf8')
+      fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600)
+      let written = 0
+      while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written)
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = null
       renameSync(tmp, filePath)
     } catch {
+      if (fd !== null) { try { closeSync(fd) } catch {} }
       try {
         // Best-effort cleanup if write or rename failed.
         unlinkSync(tmp)

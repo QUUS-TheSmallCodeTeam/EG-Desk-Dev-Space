@@ -3,8 +3,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs';
-import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs';
+import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs';
+import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs';
 import { planSeedImport } from './egdesk-ontology-seed-plan.mjs';
 import { findNearDuplicateSubjects, normalizeSubjectKey } from './egdesk-ontology-lint.mjs';
 
@@ -251,7 +251,10 @@ function safePath(dbPath) {
       return stat;
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   };
-  for (const target of [filename, `${filename}-wal`, `${filename}-shm`]) check(target);
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: true })) fail('INVALID_STORE_SCOPE', 'Ontology files must be private, unlinked regular files');
+  }
+  check(filename);
   let created = false;
   try {
     closeSync(openSync(filename, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600));
@@ -448,7 +451,7 @@ export class OntologyStore {
       this.#db.exec('COMMIT');
       const result = fastOpen === true ? this.quickIntegrity() : this.integrity(); // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
       if (!result.ok) fail('ONTOLOGY_STORE_CORRUPT', `Ontology store was not reset: ${result.issues.join('; ')}`, 500);
-      if (this.dbPath !== ':memory:' && this.#db.prepare('PRAGMA journal_mode=WAL').get().journal_mode !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500);
+      if (this.dbPath !== ':memory:' && enableSqliteWalMode(this.#db) !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500);
       this.#db.exec('PRAGMA synchronous=FULL;');
     } catch (cause) {
       try { this.#db?.exec('ROLLBACK'); } catch { /* no transaction, preserve original error */ }

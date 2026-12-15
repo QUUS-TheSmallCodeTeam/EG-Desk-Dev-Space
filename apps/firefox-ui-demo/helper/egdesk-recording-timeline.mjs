@@ -75,10 +75,21 @@ const FILE_SAVE_ROUTES = new Map([
   ['/v1/files/save-as', 'saveAs'],
 ])
 
+function safeSlice(text, max) {
+  if (text.length <= max) return text
+  let end = max
+  if (end > 0 && end < text.length) {
+    const hi = text.charCodeAt(end - 1)
+    const lo = text.charCodeAt(end)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end -= 1
+  }
+  return text.slice(0, end)
+}
+
 function safeShortString(value, max = 120) {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
-  return trimmed ? trimmed.slice(0, max) : null
+  return trimmed ? safeSlice(trimmed, max) : null
 }
 
 function safeFilePathMeta(raw) {
@@ -100,11 +111,11 @@ function extractActivity(details) {
 function extractCardId(obj) {
   if (!obj || typeof obj !== 'object') return null
   for (const key of ['cardId', 'browserCardId', 'terminalCardId', 'fileCardId']) {
-    if (typeof obj[key] === 'string' && obj[key].trim()) return obj[key].trim().slice(0, 120)
+    if (typeof obj[key] === 'string' && obj[key].trim()) return safeSlice(obj[key].trim(), 120)
   }
   if (obj.detail && typeof obj.detail === 'object') {
     for (const key of ['cardId', 'browserCardId']) {
-      if (typeof obj.detail[key] === 'string' && obj.detail[key].trim()) return obj.detail[key].trim().slice(0, 120)
+      if (typeof obj.detail[key] === 'string' && obj.detail[key].trim()) return safeSlice(obj.detail[key].trim(), 120)
     }
   }
   return null

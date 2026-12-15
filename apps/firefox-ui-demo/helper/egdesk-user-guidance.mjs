@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { standingLine } from './egdesk-nunchi.mjs'
 
@@ -29,24 +29,75 @@ export function createUserGuidanceStore({ dataDir, now = Date.now, log = () => {
   if (typeof dataDir !== 'string' || !dataDir) throw new TypeError('a data directory is required')
   const file = path.join(dataDir, GUIDANCE_FILE)
   let entries = null
+  let unsupportedVersion = false
+  const isPlainObj = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+  const validSource = s => isPlainObj(s) && typeof s.ref === 'string' && typeof s.thread === 'string' && typeof s.at === 'string'
+  const validHistory = h => isPlainObj(h) && GUIDANCE_STATUSES.includes(h.status) && typeof h.at === 'string' && typeof h.by === 'string'
+  const validEntry = e => isPlainObj(e) && isId(e.id) && GUIDANCE_KINDS.includes(e.guidance) && GUIDANCE_STATUSES.includes(e.status)
+    && Array.isArray(e.sources) && e.sources.every(validSource)
+    && Array.isArray(e.history) && e.history.every(validHistory)
+  const quarantine = () => {
+    try {
+      const st = lstatSync(file)
+      if (!st.isFile() && !st.isSymbolicLink()) return
+      const stamp = Number.isSafeInteger(now()) && now() >= 0 ? now() : Date.now()
+      renameSync(file, `${file}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`)
+    } catch {}
+  }
   const load = () => {
     if (entries) return entries
     entries = []
+    let text
     try {
-      if (existsSync(file)) {
-        const raw = JSON.parse(readFileSync(file, 'utf8'))
-        if (raw?.version === 1 && Array.isArray(raw.entries)) entries = raw.entries.filter(e => isId(e?.id) && GUIDANCE_KINDS.includes(e.guidance) && GUIDANCE_STATUSES.includes(e.status) && Array.isArray(e.sources) && Array.isArray(e.history)).slice(-GUIDANCE_LIMITS.entries)
+      const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+      try { text = readFileSync(fd, 'utf8') } finally { closeSync(fd) }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return entries
+      if (error?.code === 'ELOOP') quarantine()
+      log('user guidance store unreadable: starting empty')
+      return entries
+    }
+    try {
+      const raw = JSON.parse(text.replace(/^\uFEFF/, ''))
+      if (!isPlainObj(raw) || Object.hasOwn(raw, '__proto__')) {
+        quarantine()
+        log('user guidance store unreadable: starting empty')
+        return entries
       }
-    } catch { entries = []; log('user guidance store unreadable: starting empty') }
+      if (Number.isSafeInteger(raw.version) && raw.version > 1) {
+        unsupportedVersion = true
+        log('user guidance store is from a newer version: left untouched')
+        return entries
+      }
+      if (raw.version !== 1 || !Array.isArray(raw.entries)) {
+        quarantine()
+        log('user guidance store unreadable: starting empty')
+        return entries
+      }
+      entries = raw.entries.filter(validEntry).slice(-GUIDANCE_LIMITS.entries)
+    } catch {
+      quarantine()
+      entries = []
+      log('user guidance store unreadable: starting empty')
+    }
     return entries
   }
   const save = (nextEntries = entries) => {
+    if (unsupportedVersion) throw Object.assign(new Error('user guidance store version unsupported'), { code: 'UNSUPPORTED_VERSION' })
     mkdirSync(dataDir, { recursive: true, mode: 0o700 })
     const tmp = `${file}.${randomUUID()}.tmp`
+    let fd = null
     try {
-      writeFileSync(tmp, JSON.stringify({ version: 1, entries: nextEntries }, null, 1), { mode: 0o600, flag: 'wx' })
+      const bytes = Buffer.from(JSON.stringify({ version: 1, entries: nextEntries }, null, 1), 'utf8')
+      fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600)
+      let written = 0
+      while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written)
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = null
       renameSync(tmp, file); chmodSync(file, 0o600)
     } catch (error) {
+      if (fd !== null) { try { closeSync(fd) } catch {} }
       try { unlinkSync(tmp) } catch {}
       throw error
     }

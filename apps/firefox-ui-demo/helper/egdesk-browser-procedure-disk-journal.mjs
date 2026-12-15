@@ -9,6 +9,7 @@
 import { chmodSync, closeSync, constants, lstatSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { fieldDisplaySafe } from './egdesk-browser-reflex.mjs'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 export const JOURNAL_RETENTION_DAYS = 14
 const MAX_RETENTION_DAYS = 365
@@ -72,11 +73,13 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
   try {
     db = new DatabaseSync(filename)
     db.exec('PRAGMA busy_timeout = 5000')
-    db.exec('PRAGMA journal_mode = WAL')
+    enableSqliteWalMode(db)
     for (const sidecar of sidecars) {
       if (assertRegularUnlinked(sidecar, false)) { try { chmodSync(sidecar, 0o600) } catch { /* best-effort tighten */ } }
     }
-    if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Journal database failed integrity check')
+    if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') {
+      throw Object.assign(new Error('Journal database failed integrity check; it was not reset'), { code: 'PROCEDURE_JOURNAL_CORRUPT' })
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS act_journal (
       id INTEGER PRIMARY KEY AUTOINCREMENT, client_thread_id TEXT NOT NULL, card_id TEXT NOT NULL, run_id TEXT NOT NULL,
       at INTEGER NOT NULL, entry TEXT NOT NULL)`)
@@ -86,7 +89,8 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
     db.exec('CREATE INDEX IF NOT EXISTS act_journal_at ON act_journal (at)')
   } catch (error) {
     try { db?.close() } catch { /* preserve original error */ }
-    throw error
+    if (error instanceof TypeError || error?.code === 'PROCEDURE_JOURNAL_CORRUPT') throw error
+    throw Object.assign(new Error('Journal database could not be opened; it was not reset', { cause: error }), { code: 'PROCEDURE_JOURNAL_CORRUPT' })
   }
   const q = {
     insert: db.prepare('INSERT INTO act_journal (client_thread_id, card_id, run_id, at, entry) VALUES (?, ?, ?, ?, ?)'),

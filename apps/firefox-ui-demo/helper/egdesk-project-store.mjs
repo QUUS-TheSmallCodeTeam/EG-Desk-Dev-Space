@@ -25,6 +25,7 @@ import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { normalizeFolderIdentity, projectReconnectState } from './egdesk-project-identity.mjs'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 // The dev/ino reconnect decision lives in egdesk-project-identity.mjs (pure);
 // re-exported so existing callers keep one import.
@@ -138,24 +139,36 @@ function parseStoredRecord(payload) {
 }
 
 function initializeProjects(db) {
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;')
+  db.exec('PRAGMA busy_timeout=5000;')
+  if (enableSqliteWalMode(db) !== 'wal') fail('PROJECT_STORE_CORRUPT', 'Project store is damaged; nothing was reset', 500)
+  db.exec('PRAGMA synchronous=FULL;')
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('PROJECT_STORE_CORRUPT', 'Project store is damaged; nothing was reset', 500)
-  const version = db.prepare('PRAGMA user_version').get().user_version
-  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
   const columns = (table, expected) => {
     const actual = db.prepare(`PRAGMA table_info(${table})`).all()
     return actual.length === expected.length && expected.every(([name, type, pk], index) => actual[index].name === name && actual[index].type === type && actual[index].pk === pk)
   }
   const baseValid = () => columns('projects', [['id', 'TEXT', 1], ['payload', 'TEXT', 0]]) && columns('bindings', [['scope', 'TEXT', 1], ['key', 'TEXT', 2], ['projectId', 'TEXT', 0], ['boardId', 'TEXT', 0]])
-  if (version === 1) {
+  const requireV1 = () => {
     if (!baseValid() || !columns('room_project_inheritance', [['roomId', 'TEXT', 1], ['boardId', 'TEXT', 0]])) fail('PROJECT_STORE_CORRUPT', 'Project schema is incomplete; nothing was reset', 500)
+  }
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version === 1) {
+    requireV1()
     return
   }
   if (version !== 0) fail('UNSUPPORTED_PROJECT_STORE_VERSION', 'Project schema is unsupported; nothing was reset', 500)
-  // Version 0 is either a new database or the original exact two-table store.
-  if (tables.size && (tables.size !== 2 || !tables.has('projects') || !tables.has('bindings') || !baseValid())) fail('PROJECT_STORE_CORRUPT', 'Project schema is incomplete; nothing was reset', 500)
   db.exec('BEGIN IMMEDIATE')
   try {
+    const currentVersion = db.prepare('PRAGMA user_version').get().user_version
+    if (currentVersion === 1) {
+      db.exec('COMMIT')
+      requireV1()
+      return
+    }
+    if (currentVersion !== 0) fail('UNSUPPORTED_PROJECT_STORE_VERSION', 'Project schema is unsupported; nothing was reset', 500)
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
+    // Version 0 is either a new database or the original exact two-table store.
+    if (tables.size && (tables.size !== 2 || !tables.has('projects') || !tables.has('bindings') || !baseValid())) fail('PROJECT_STORE_CORRUPT', 'Project schema is incomplete; nothing was reset', 500)
     if (!tables.size) db.exec("CREATE TABLE projects (id TEXT PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE bindings (scope TEXT NOT NULL CHECK (scope IN ('board','room')), key TEXT NOT NULL, projectId TEXT NOT NULL, boardId TEXT, PRIMARY KEY (scope, key));")
     db.exec('CREATE TABLE room_project_inheritance (roomId TEXT PRIMARY KEY, boardId TEXT NOT NULL); PRAGMA user_version=1;')
     db.exec('COMMIT')
@@ -180,7 +193,7 @@ export async function openEGDeskProjectStore(options = {}) {
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const candidate = `${databasePath}${suffix}`
     const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
-    if (existing && (!existing.isFile() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
+    if (existing && (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1)) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
   }
   const created = await fs.open(databasePath, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   await created.close()

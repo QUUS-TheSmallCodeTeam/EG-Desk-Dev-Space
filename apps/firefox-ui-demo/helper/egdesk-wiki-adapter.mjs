@@ -420,9 +420,30 @@ function agentWikiError(code, message) {
   return Object.assign(new Error(message), { code })
 }
 
+const AGENT_WIKI_WAL_WAIT = new Int32Array(new SharedArrayBuffer(4))
+
+function enableAgentWikiWal(db) {
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    try {
+      const current = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+      if (current === 'wal') return 'wal'
+      const next = String(db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode ?? '').toLowerCase()
+      if (next === 'wal') return 'wal'
+    } catch (error) {
+      const busy = error?.errcode === 5 || error?.errcode === 6
+        || (error?.code === 'ERR_SQLITE_ERROR' && /database (?:table )?is locked/i.test(error?.message || ''))
+      if (!busy || attempt === 24) throw error
+    }
+    if (attempt < 24) {
+      Atomics.wait(AGENT_WIKI_WAL_WAIT, 0, 0, Math.min(80, 8 * (attempt + 1)) + Math.floor(Math.random() * 6))
+    }
+  }
+  return String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
+}
+
 function initializeAgentWikiDb(db) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
-  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') {
+  if (enableAgentWikiWal(db) !== 'wal') {
     throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'WAL journal mode could not be enabled')
   }
   db.exec('PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=200; PRAGMA journal_size_limit=4194304;')
@@ -432,91 +453,117 @@ function initializeAgentWikiDb(db) {
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') {
     throw agentWikiError('AGENT_WIKI_CORRUPT', 'Agent wiki database failed integrity check; it was not reset')
   }
-  const version = db.prepare('PRAGMA user_version').get().user_version
-  if (version === AGENT_WIKI_SCHEMA_VERSION) {
+  const upgradeExistingV1 = () => {
     const found = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name))
     if (AGENT_WIKI_REQUIRED_TABLES.some(name => !found.has(name))) {
       throw agentWikiError('AGENT_WIKI_CORRUPT', 'Agent wiki schema is incomplete; it was not reset')
     }
-    if (!found.has('agent_wiki_events')) {
-      db.exec(`BEGIN IMMEDIATE;${AGENT_WIKI_EVENTS_DDL}
-        COMMIT;`)
-    }
-    if (!found.has('agent_wiki_org_shares')) {
-      db.exec(`BEGIN IMMEDIATE;${AGENT_WIKI_ORG_SHARES_DDL}
-        COMMIT;`)
-    }
     const pageCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_pages)').all().map(c => c.name))
-    const eventCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_events)').all().map(c => c.name))
-    const migrations = []
-    if (!pageCols.has('summary')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN summary TEXT;')
-    if (!pageCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN board_id TEXT;')
-    if (!pageCols.has('source_ref')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN source_ref TEXT;')
-    if (!pageCols.has('superseded_by')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN superseded_by TEXT;')
-    if (!pageCols.has('superseded_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN superseded_at TEXT;')
-    if (!pageCols.has('correction_reason')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN correction_reason TEXT;')
-    if (!pageCols.has('corrected_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN corrected_at TEXT;')
-    if (!pageCols.has('corrected_by')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN corrected_by TEXT;')
-    if (!pageCols.has('expires_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN expires_at TEXT;')
-    if (!eventCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN board_id TEXT;')
-    if (!eventCols.has('expires_at')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN expires_at TEXT;')
-    if (migrations.length > 0) {
-      db.exec(`BEGIN IMMEDIATE;
-        ${migrations.join('\n        ')}
+    const eventCols = found.has('agent_wiki_events')
+      ? new Set(db.prepare('PRAGMA table_info(agent_wiki_events)').all().map(c => c.name))
+      : null
+    const needsTables = !found.has('agent_wiki_events') || !found.has('agent_wiki_org_shares')
+    const needsPageCols = ['summary', 'board_id', 'source_ref', 'superseded_by', 'superseded_at', 'correction_reason', 'corrected_at', 'corrected_by', 'expires_at'].some(c => !pageCols.has(c))
+    const needsEventCols = eventCols !== null && (!eventCols.has('board_id') || !eventCols.has('expires_at'))
+    if (!needsTables && !needsPageCols && !needsEventCols) return
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const lockedFound = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name))
+      if (!lockedFound.has('agent_wiki_events')) db.exec(AGENT_WIKI_EVENTS_DDL)
+      if (!lockedFound.has('agent_wiki_org_shares')) db.exec(AGENT_WIKI_ORG_SHARES_DDL)
+      const lockedPageCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_pages)').all().map(c => c.name))
+      const lockedEventCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_events)').all().map(c => c.name))
+      const migrations = []
+      if (!lockedPageCols.has('summary')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN summary TEXT;')
+      if (!lockedPageCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN board_id TEXT;')
+      if (!lockedPageCols.has('source_ref')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN source_ref TEXT;')
+      if (!lockedPageCols.has('superseded_by')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN superseded_by TEXT;')
+      if (!lockedPageCols.has('superseded_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN superseded_at TEXT;')
+      if (!lockedPageCols.has('correction_reason')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN correction_reason TEXT;')
+      if (!lockedPageCols.has('corrected_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN corrected_at TEXT;')
+      if (!lockedPageCols.has('corrected_by')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN corrected_by TEXT;')
+      if (!lockedPageCols.has('expires_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN expires_at TEXT;')
+      if (!lockedEventCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN board_id TEXT;')
+      if (!lockedEventCols.has('expires_at')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN expires_at TEXT;')
+      if (migrations.length > 0) {
+        db.exec(`${migrations.join('\n        ')}
         CREATE INDEX IF NOT EXISTS agent_wiki_pages_agent_board ON agent_wiki_pages (agent_id, board_id, updated_at, id);
         CREATE INDEX IF NOT EXISTS agent_wiki_pages_agent_superseded ON agent_wiki_pages (agent_id, superseded_by);
         CREATE INDEX IF NOT EXISTS agent_wiki_pages_agent_expires ON agent_wiki_pages (agent_id, expires_at, id);
         CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_board ON agent_wiki_events (agent_id, board_id, occurred_at, event_id);
-        CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_expires ON agent_wiki_events (agent_id, expires_at, event_id);
-        COMMIT;`)
+        CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_expires ON agent_wiki_events (agent_id, expires_at, event_id);`)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      try { db.exec('ROLLBACK') } catch { /* preserve original error */ }
+      throw error
     }
+  }
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version === AGENT_WIKI_SCHEMA_VERSION) {
+    upgradeExistingV1()
     return
   }
-  if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+  if (version !== 0) {
     throw agentWikiError('AGENT_WIKI_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
   }
-  db.exec(`BEGIN IMMEDIATE;
-    CREATE TABLE agent_wiki_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE agent_wiki_pages (
-      agent_id TEXT NOT NULL,
-      id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      summary TEXT,
-      body TEXT NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('entity','topic','event','decision','todo','answer','note')),
-      status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('plan','done','superseded','unknown')),
-      time_slice TEXT NOT NULL DEFAULT 'unknown' CHECK (time_slice IN ('past','present','planned','hypothetical','unknown')),
-      time_at TEXT,
-      state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','archived')),
-      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
-      scope TEXT NOT NULL,
-      board_id TEXT,
-      source_ref TEXT,
-      ownership TEXT NOT NULL DEFAULT 'personal' CHECK (ownership = 'personal'),
-      provenance_json TEXT NOT NULL,
-      links_json TEXT NOT NULL DEFAULT '[]',
-      superseded_by TEXT,
-      superseded_at TEXT,
-      correction_reason TEXT,
-      corrected_at TEXT,
-      corrected_by TEXT,
-      expires_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (agent_id, id)
-    );
-    CREATE INDEX agent_wiki_pages_agent_title ON agent_wiki_pages (agent_id, title);
-    CREATE INDEX agent_wiki_pages_agent_state ON agent_wiki_pages (agent_id, state, updated_at);
-    CREATE INDEX agent_wiki_pages_agent_board ON agent_wiki_pages (agent_id, board_id, updated_at, id);
-    CREATE INDEX agent_wiki_pages_agent_superseded ON agent_wiki_pages (agent_id, superseded_by);
-    CREATE INDEX agent_wiki_pages_agent_expires ON agent_wiki_pages (agent_id, expires_at, id);${AGENT_WIKI_EVENTS_DDL}${AGENT_WIKI_ORG_SHARES_DDL}
-    INSERT INTO agent_wiki_meta (key, value) VALUES ('contract', 'agent-wiki-w0-minimal');
-    INSERT INTO agent_wiki_meta (key, value) VALUES ('schema_version', '${AGENT_WIKI_SCHEMA_VERSION}');
-    PRAGMA user_version=${AGENT_WIKI_SCHEMA_VERSION};
-    COMMIT;`)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const currentVersion = db.prepare('PRAGMA user_version').get().user_version
+    if (currentVersion === AGENT_WIKI_SCHEMA_VERSION) {
+      db.exec('COMMIT')
+      upgradeExistingV1()
+      return
+    }
+    if (currentVersion !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+      throw agentWikiError('AGENT_WIKI_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
+    }
+    db.exec(`
+      CREATE TABLE agent_wiki_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE agent_wiki_pages (
+        agent_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT,
+        body TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('entity','topic','event','decision','todo','answer','note')),
+        status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('plan','done','superseded','unknown')),
+        time_slice TEXT NOT NULL DEFAULT 'unknown' CHECK (time_slice IN ('past','present','planned','hypothetical','unknown')),
+        time_at TEXT,
+        state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','archived')),
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        scope TEXT NOT NULL,
+        board_id TEXT,
+        source_ref TEXT,
+        ownership TEXT NOT NULL DEFAULT 'personal' CHECK (ownership = 'personal'),
+        provenance_json TEXT NOT NULL,
+        links_json TEXT NOT NULL DEFAULT '[]',
+        superseded_by TEXT,
+        superseded_at TEXT,
+        correction_reason TEXT,
+        corrected_at TEXT,
+        corrected_by TEXT,
+        expires_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, id)
+      );
+      CREATE INDEX agent_wiki_pages_agent_title ON agent_wiki_pages (agent_id, title);
+      CREATE INDEX agent_wiki_pages_agent_state ON agent_wiki_pages (agent_id, state, updated_at);
+      CREATE INDEX agent_wiki_pages_agent_board ON agent_wiki_pages (agent_id, board_id, updated_at, id);
+      CREATE INDEX agent_wiki_pages_agent_superseded ON agent_wiki_pages (agent_id, superseded_by);
+      CREATE INDEX agent_wiki_pages_agent_expires ON agent_wiki_pages (agent_id, expires_at, id);${AGENT_WIKI_EVENTS_DDL}${AGENT_WIKI_ORG_SHARES_DDL}
+      INSERT INTO agent_wiki_meta (key, value) VALUES ('contract', 'agent-wiki-w0-minimal');
+      INSERT INTO agent_wiki_meta (key, value) VALUES ('schema_version', '${AGENT_WIKI_SCHEMA_VERSION}');
+      PRAGMA user_version=${AGENT_WIKI_SCHEMA_VERSION};`)
+    db.exec('COMMIT')
+  } catch (error) {
+    try { db.exec('ROLLBACK') } catch { /* preserve original error */ }
+    throw error
+  }
 }
 
 function hydrateAgentWikiRow(row) {
@@ -829,14 +876,20 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
-  for (const suffix of ['-wal', '-shm']) {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
     const sidecar = `${filename}${suffix}`
-    try {
-      if (!isPrivateFileAt(sidecar, lstatSync(sidecar))) {
-        throw agentWikiError('AGENT_WIKI_INVALID_PATH', `Agent wiki ${suffix.slice(1).toUpperCase()} sidecar must be a private, unlinked regular file`)
+    let ok = false
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let sidecarInfo
+      try { sidecarInfo = lstatSync(sidecar) } catch (error) {
+        if (error.code === 'ENOENT') { ok = true; break }
+        throw error
       }
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error
+      if (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink() || sidecarInfo.nlink !== 1) break
+      if (isPrivateFileAt(sidecar, sidecarInfo)) { ok = true; break }
+    }
+    if (!ok) {
+      throw agentWikiError('AGENT_WIKI_INVALID_PATH', `Agent wiki ${suffix.slice(1).toUpperCase()} sidecar must be a private, unlinked regular file`)
     }
   }
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))

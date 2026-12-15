@@ -166,6 +166,7 @@ export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING
   const result = { by: 'bridge', at: new Date().toISOString(), ok: false }
   let sidecar, bytes
   try { sidecar = JSON.parse(await readFile(sidecarPath, 'utf8')) } catch { return { ...result, error: 'sidecar-unreadable' } }
+  if (!sidecar || typeof sidecar !== 'object' || Array.isArray(sidecar)) return { ...result, error: 'sidecar-unreadable' }
   // Parts written by the recorder tool (round d L45): each segment is its own MP4 with its own hash, duration and loss record.
   if (Array.isArray(sidecar.segments) && sidecar.segments.length && sidecar.segments.every(x => x && typeof x.file === 'string')) return verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile, access })
   const file = path.join(dir, typeof sidecar.file === 'string' ? path.basename(sidecar.file) : `${id}.webm`)

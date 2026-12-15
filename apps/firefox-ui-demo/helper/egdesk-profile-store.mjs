@@ -5,7 +5,8 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { crc32, inflateSync } from 'node:zlib'
 import { DEFAULT_ENGINE_PROFILE_IDS, PROFILE_ENGINES } from './egdesk-engine-profiles.mjs'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 // Local Agent Profile store. A profile has a stable ID and an append-only
 // chain of revisions; Runs bind to {profileId, revision, hash}. Public body
@@ -768,7 +769,7 @@ function requireSchema(db, version) {
 
 function initialize(db) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
-  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500)
+  if (enableSqliteWalMode(db) !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500)
   db.exec('PRAGMA synchronous=FULL;')
   if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) fail('STORE_OPEN_FAILED', 'FULL durability could not be enabled', 500)
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('STORE_CORRUPT', 'Profile database failed integrity check; database was not reset', 500)
@@ -817,9 +818,11 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonical, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink')
   const filename = path.join(canonical, `profiles-${owner}.sqlite`)
   const privateDatabase = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
-  try {
-    if (!privateDatabase(lstatSync(filename))) fail('INVALID_STORE_SCOPE', 'Profile database must be a private, unlinked regular file')
-  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: suffix !== '' })) {
+      fail('INVALID_STORE_SCOPE', 'Profile database must be a private, unlinked regular file')
+    }
+  }
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
   if (!privateDatabase(lstatSync(filename))) fail('INVALID_STORE_SCOPE', 'Profile database must be a private, unlinked regular file')
   let db
