@@ -428,6 +428,18 @@ test('the Esc top-only flag (EGDESK_ESC_TOP_ONLY) is listed once in notReproduce
   assert.ok(overlay.includes("'egdesk.escTopOnly'"), 'the pref egdesk.escTopOnly is read by eg-desk-surface.uc.js')
 })
 
+// Round 20261215 R11 낮음 15:14 (임시 이름): the marquee shape follow and left drag pan flags are read by the overlay itself in
+// EGDeskCanvasMarquee.sys.mjs (env or pref), like EGDESK_ESC_TOP_ONLY above, so each is listed once in notReproduced.flags and that module still reads it.
+test('the marquee shape follow and left drag pan flags are listed once in notReproduced.flags and are read by EGDeskCanvasMarquee.sys.mjs', () => {
+  const marquee = fs.readFileSync(path.join(app, 'overlay', 'resources', 'EGDeskCanvasMarquee.sys.mjs'), 'utf8')
+  for (const [flag, pref] of [['EGDESK_MARQUEE_SHAPE_FOLLOW', 'egdesk.marqueeShapeFollow'], ['EGDESK_LEFT_DRAG_PAN', 'egdesk.leftDragPan']]) {
+    assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === flag).length, 1, `${flag} must be listed exactly once`)
+    assert.equal(BRIDGE_COMPOSITION.flags.includes(flag), false, `${flag} is not reproduced by the real-engine check`)
+    assert.ok(marquee.includes(`'${flag}'`), `${flag} is read by EGDeskCanvasMarquee.sys.mjs`)
+    assert.ok(marquee.includes(`'${pref}'`), `the pref ${pref} is read by EGDeskCanvasMarquee.sys.mjs`)
+  }
+})
+
 test('a turn that does not finish in time is interrupted once and ends the conversation; nothing is retried', async t => {
   const script = { set: 'real-engine-slow-v1', conversations: [{ id: 'slow', turns: [{ say: 'slow', expect: { turnStatus: 'completed' } }, { say: 'never sent' }] }] }
   const w = world(t, { turns: [{ steps: [{ delayMs: 500 }], final: 'late' }] })
