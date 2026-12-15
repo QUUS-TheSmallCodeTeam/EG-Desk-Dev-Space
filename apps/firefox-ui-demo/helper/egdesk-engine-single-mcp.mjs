@@ -78,6 +78,8 @@ function buildScopedUnavailableContext({ origin, board = null, visibleCards = []
  * to `innerHandleRpc(rpc, sessionContext, sessionNonce)` so `boardId`/`roomScope`/
  * opaque URL/private browsing restrictions stay byte-for-byte intact.
  */
+const MAX_ANTIGRAVITY_RPC_SESSIONS = 256
+
 export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
   port = null,
   env = process.env,
@@ -87,14 +89,25 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
   const sessions = new Map() // nonceKey -> Promise<core>
   let innerSeq = 0
 
+  function sessionKeyFor(sessionContext, sessionNonce) {
+    if (typeof sessionNonce === 'string' && sessionNonce.length > 0) return sessionNonce
+    const ctx = isPlainObject(sessionContext) ? sessionContext : null
+    const rs = ctx?.roomScope
+    const rsKey = typeof rs === 'string'
+      ? rs
+      : (isPlainObject(rs) ? [rs.boardId ?? null, rs.board ?? null, rs.activeBoardOnly === true] : null)
+    return `__direct__:${JSON.stringify([ctx?.boardId ?? null, rsKey, ctx?.clientThreadId ?? null, ctx?.threadId ?? null])}`
+  }
+
   async function buildSessionCore(sessionContext, sessionNonce, innerHandleRpc) {
     const listReply = await innerHandleRpc(
       { jsonrpc: JSONRPC, id: `ag-list-${++innerSeq}`, method: 'tools/list', params: {} },
       sessionContext,
       sessionNonce,
     )
-    const innerTools = Array.isArray(listReply?.result?.tools) ? listReply.result.tools : []
-    const hasListCards = innerTools.some(t => t?.name === 'egdesk_list_cards')
+    const innerTools = (Array.isArray(listReply?.result?.tools) ? listReply.result.tools : [])
+      .filter(t => isPlainObject(t) && typeof t.name === 'string' && t.name.length > 0)
+    const hasListCards = innerTools.some(t => t.name === 'egdesk_list_cards')
 
     const customActions = innerTools.map(tool => ({
       action: tool.name,
@@ -172,9 +185,10 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
           if (typeof text === 'string') parsed = JSON.parse(text)
         } catch { parsed = null }
 
-        const rawCards = Array.isArray(parsed?.cards) ? parsed.cards : []
+        const cardsOk = !cardsReply?.error && cardsReply?.result?.isError !== true && Array.isArray(parsed?.cards)
+        const rawCards = cardsOk ? parsed.cards.filter(c => isPlainObject(c) && typeof c.cardId === 'string' && c.cardId.length > 0) : []
         const visibleCards = rawCards.map(c => {
-          const isOpaque = c?.opaque === true
+          const isOpaque = c.opaque === true
           return {
             cardId: c.cardId,
             kind: c.type || 'card',
@@ -197,23 +211,30 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
           origin,
           board,
           visibleCards,
-          visibleCardsRead: true,
+          visibleCardsRead: cardsOk,
           selectedCards,
-          selectedCardsRead: true,
+          selectedCardsRead: cardsOk,
         })
       },
     })
   }
 
   function getOrCreateSessionCore(sessionContext, sessionNonce, innerHandleRpc) {
-    const key = sessionNonce ?? '__direct__'
+    const key = sessionKeyFor(sessionContext, sessionNonce)
     const existing = sessions.get(key)
-    if (existing) return existing
+    if (existing) {
+      sessions.delete(key)
+      sessions.set(key, existing)
+      return existing
+    }
     const pending = buildSessionCore(sessionContext, sessionNonce, innerHandleRpc).catch(err => {
       if (sessions.get(key) === pending) sessions.delete(key)
       throw err
     })
     sessions.set(key, pending)
+    while (sessions.size > MAX_ANTIGRAVITY_RPC_SESSIONS) {
+      sessions.delete(sessions.keys().next().value)
+    }
     return pending
   }
 
@@ -225,7 +246,7 @@ export function createAntigravitySingleToolRpcWrapper({ // 임시 이름
     if (id === undefined) {
       return innerHandleRpc(message, sessionContext, sessionNonce)
     }
-    const key = sessionNonce ?? '__direct__'
+    const key = sessionKeyFor(sessionContext, sessionNonce)
     const core = await getOrCreateSessionCore(sessionContext, sessionNonce, innerHandleRpc)
     return core.handleMessage(message, { sessionId: key })
   }
@@ -498,6 +519,7 @@ export function createCodexSingleToolController({ // 임시 이름
         sessionId: threadId,
         callContext: capture,
       })
+      if (threads.get(threadId) !== entry) return
 
       if (capture.delegated) {
         deliverNext(
@@ -527,13 +549,18 @@ export function createCodexSingleToolController({ // 임시 이름
       if (profileId === undefined) respond(message.id, payload)
       else respond(message.id, payload, undefined, profileId)
     })().catch(error => {
+      if (threads.get(threadId) !== entry) return
       const errText = JSON.stringify({
         ok: false,
         error: { code: 'SINGLE_TOOL_DISPATCH_ERROR', message: extractErrorText(error) || 'Single-tool dispatch failed' },
       })
       const payload = { success: false, contentItems: [{ type: 'inputText', text: errText }] }
-      if (profileId === undefined) respond(message.id, payload)
-      else respond(message.id, payload, undefined, profileId)
+      try {
+        if (profileId === undefined) respond(message.id, payload)
+        else respond(message.id, payload, undefined, profileId)
+      } catch {
+        // Transport already closed; avoid unhandled rejection.
+      }
     })
 
     return true

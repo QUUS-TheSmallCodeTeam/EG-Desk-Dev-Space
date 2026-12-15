@@ -437,7 +437,10 @@ function splitTable(wording) {
   if (wording === 'v2') wording = SPLIT_WORDING_CHOICE
   else if (wording === 'v4') wording = SPLIT_WORDING_CHOICE_V4
   if (!wording || typeof wording !== 'object') return split
-  const pickKey = (axis, key) => (VERSIONS[wording[key]] ?? split)[axis][key]
+  const pickKey = (axis, key) => {
+    const versionName = Object.hasOwn(wording, key) ? wording[key] : undefined
+    return (Object.hasOwn(VERSIONS, versionName) ? VERSIONS[versionName] : split)[axis][key]
+  }
   return Object.fromEntries(Object.entries(split).map(([axis, group]) => [axis, Object.fromEntries(Object.keys(group).map(key => [key, pickKey(axis, key)]))]))
 }
 const splitName = (key, i) => `speechs_${key}_${i}`
@@ -472,7 +475,7 @@ function splitVerdict(answers, name) {
 
 /** Code combination of the split predicates (rules above). Exported for the study's offline replay. */
 export function splitLabels(verdicts) {
-  const v = key => verdicts[key] ?? 'unknown'
+  const v = key => (record(verdicts) && Object.hasOwn(verdicts, key) ? verdicts[key] : undefined) ?? 'unknown'
   const src = SPEECH_SPLIT_KEYS.source.map(key => [split.source[key][0], v(key)])
   const source = src.some(([, x]) => x === 'unknown') ? 'unknown' : (yes => (yes.length === 0 ? 'unspecified' : yes.length === 1 ? yes[0][0] : 'unknown'))(src.filter(([, x]) => x === 'yes'))
   const dirs = ['before', 'now', 'ongoing', 'after']

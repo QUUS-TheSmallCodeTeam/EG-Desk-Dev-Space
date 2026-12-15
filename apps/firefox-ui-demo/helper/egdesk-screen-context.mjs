@@ -15,7 +15,7 @@
 // no longer where the map says (the file's fingerprint differs) shows the location only. The excerpt rides in the packet for the engine; it is never part of a decision request.
 // Egress: the person's message (run_text, plus up to 3 earlier human messages as context when passed) and code/screen LABELS of the map. No database row value is ever sent to the model: recent rows are read only to write the packet afterwards.
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { maskSecrets } from './egdesk-briefing-ledger-materials.mjs'
@@ -98,6 +98,7 @@ function indexOf(map) {
   const callsByElement = new Map(), storesByModule = new Map(), servedBy = new Map()
   const push = (m, k, v) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]) }
   for (const edge of Array.isArray(map.edges) ? map.edges : []) {
+    if (!edge || typeof edge !== 'object') continue
     if (edge.type === 'calls') push(callsByElement, edge.from, edge)
     else if (edge.type === 'uses-store') push(storesByModule, edge.from, edge.to)
     else if (edge.type === 'has-table') push(tablesByStore, edge.from, edge.to)
@@ -123,7 +124,7 @@ const elementLabel = el => compactText(el.ariaLabel, 60) || compactText(el.title
 const elementDescription = (el, control = null) => compactText(`${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}${el.testid ? `, testid ${el.testid}` : ''}${el.text && !el.ariaLabel ? `, text "${compactText(el.text, 40)}"` : ''}${control ? `, on the screen now in window ${control.windowId || '(outside windows)'}${control.rect ? ` at ${control.rect.x},${control.rect.y}` : ''}` : ''}`, 200)
 
 const visibleTestids = snapshot => new Set((Array.isArray(snapshot?.testids) ? snapshot.testids : []).map(t => str(t?.testid)).filter(Boolean))
-const normLabel = value => str(value).replace(/\s+/g, ' ').trim().toLowerCase()
+const normLabel = value => str(value).normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
 // The snapshot's labelled controls (L174), by normalized label; each has { label, kind, windowId, rect }.
 const snapshotControls = snapshot => (Array.isArray(snapshot?.controls) ? snapshot.controls : []).filter(c => c && normLabel(c.label))
 const controlLabels = snapshot => new Set(snapshotControls(snapshot).map(c => normLabel(c.label)))
@@ -132,7 +133,7 @@ const linkLabel = el => normLabel(el.ariaLabel) || normLabel(el.title)
 const isShown = (el, testids, labels) => (!!el.testid && testids.has(el.testid)) || (!!linkLabel(el) && labels.has(linkLabel(el)))
 
 // Words of the message and of labels, only to put candidates in an order (a search, not a judgment): equal words, one a prefix of the other (a Korean ending), or a shared 3-letter start.
-const wordsOf = text => [...new Set(String(text ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 2))]
+const wordsOf = text => [...new Set(String(text ?? '').normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 2))]
 const wordsMatch = (a, b) => a === b || ((a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 2) || (a.length >= 3 && b.length >= 3 && a.slice(0, 3) === b.slice(0, 3))
 const overlapOf = (messageWords, labelWords) => messageWords.reduce((n, w) => n + (labelWords.some(l => wordsMatch(w, l)) ? 1 : 0), 0)
 const elementWords = el => wordsOf([el.ariaLabel, el.title, el.text].filter(Boolean).join(' '))
@@ -503,10 +504,14 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
 // ---- source excerpts (L173) -------------------------------------------------------------------------------------------------------------------------
 /** Where the map's files live now: EGDESK_SCREEN_MAP_ROOT (the repository root) joined with the map's recorded relative root; without it the folder holding the map file is taken as the repository root. null: no usable root. */
 export function resolveSourceRoot(map, mapFile, env = process.env) {
-  const rel = typeof map?.root?.rel === 'string' && !path.isAbsolute(map.root.rel) && !map.root.rel.split(/[\\/]/).includes('..') ? map.root.rel : null
+  const rel = typeof map?.root?.rel === 'string' && !map.root.rel.includes('\0') && !path.isAbsolute(map.root.rel) && !map.root.rel.split(/[\\/]/).includes('..') ? map.root.rel : null
   if (rel === null) return null
   const base = typeof env?.EGDESK_SCREEN_MAP_ROOT === 'string' && env.EGDESK_SCREEN_MAP_ROOT ? env.EGDESK_SCREEN_MAP_ROOT : typeof mapFile === 'string' && mapFile ? path.dirname(path.resolve(mapFile)) : null
-  return base ? path.resolve(base, rel) : null
+  if (!base || base.includes('\0')) return null
+  const resolvedBase = path.resolve(base)
+  const resolved = path.resolve(resolvedBase, rel)
+  const diff = path.relative(resolvedBase, resolved)
+  return diff === '' || (!diff.startsWith('..') && !path.isAbsolute(diff)) ? resolved : null
 }
 
 const DEF_RES = [
@@ -545,11 +550,26 @@ export function findFunctionSpan(lines, symbol, hint) {
  */
 export function excerptOf(entry, { map, source, limits = SCREEN_CONTEXT_LIMITS } = {}) {
   try {
-    if (!source?.root || typeof entry?.file !== 'string' || !entry.file || path.isAbsolute(entry.file) || entry.file.split(/[\\/]/).includes('..')) return { reason: 'location' }
+    if (!source?.root || typeof source.root !== 'string' || source.root.includes('\0') || typeof entry?.file !== 'string' || !entry.file || entry.file.includes('\0') || path.isAbsolute(entry.file) || entry.file.split(/[\\/]/).includes('..')) return { reason: 'location' }
+    const resolvedRoot = path.resolve(source.root)
+    const targetPath = path.resolve(resolvedRoot, entry.file)
+    const lexicalRel = path.relative(resolvedRoot, targetPath)
+    if (!lexicalRel || lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) return { reason: 'location' }
+    let readPath = path.join(source.root, entry.file)
+    if (!source.read) {
+      let realRoot, realTarget
+      try {
+        realRoot = realpathSync(resolvedRoot)
+        realTarget = realpathSync(targetPath)
+      } catch { return { reason: 'location' } }
+      const realRel = path.relative(realRoot, realTarget)
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return { reason: 'location' }
+      readPath = realTarget
+    }
     const read = source.read ?? readFileSync
     let text
-    try { text = String(read(path.join(source.root, entry.file), 'utf8')) } catch { return { reason: 'location' } }
-    const print = map?.sources?.[entry.file]?.sha1
+    try { text = String(read(readPath, 'utf8')) } catch { return { reason: 'location' } }
+    const print = map?.sources && Object.hasOwn(map.sources, entry.file) ? map.sources[entry.file]?.sha1 : undefined
     if (typeof print === 'string' && print !== createHash('sha1').update(text).digest('hex')) return { reason: 'changed' }
     const lines = text.split('\n')
     const span = findFunctionSpan(lines, entry.symbol, entry.line)
@@ -621,8 +641,9 @@ export function screenContextPacket({ chosen, snapshot, db, index, limits = SCRE
   const listed = new Set(chosen.code.map(c => `${c.file}#${c.symbol}`))
   chosen.elements.forEach((f, i) => {
     for (const h of (Array.isArray(f.el.handlers) ? f.el.handlers : []).slice(0, limits.handlers)) {
+      if (!h?.file || !h?.symbol) continue
       const key = `${h.file}#${h.symbol}`
-      if (!h?.file || !h?.symbol || listed.has(key)) continue
+      if (listed.has(key)) continue
       listed.add(key)
       codeRows.push({ entry: { file: h.file, symbol: h.symbol, line: h.line, kind: 'handler' }, text: `- ${key}${h.line ? ` (line ${h.line})` : ''} for #${i}: ${SCREEN_EXCERPT_NOTES.handlerOf} of the element` })
     }
@@ -638,9 +659,10 @@ export function screenContextPacket({ chosen, snapshot, db, index, limits = SCRE
       if (d.kind === 'table') {
         const hit = tableFacts(d, db, index, limits)
         if (hit) {
-          const cols = hit.table.columns.slice(0, limits.columns).map(c => `${c.name}${c.primaryKey ? '*' : ''} ${c.type || ''}`.trim()).join(', ')
+          const tableCols = Array.isArray(hit.table.columns) ? hit.table.columns : []
+          const cols = tableCols.slice(0, limits.columns).map(c => `${c.name}${c.primaryKey ? '*' : ''} ${c.type || ''}`.trim()).join(', ')
           const ids = pkRecentIds(hit.table, limits)
-          lines.push(`- table ${hit.table.name} (store ${hit.store.name}): ${hit.table.rows ?? '?'} rows; columns ${cols}${hit.table.columns.length > limits.columns ? ', ...' : ''}${ids.length ? `; latest ids ${ids.join(', ')}` : ''}`)
+          lines.push(`- table ${hit.table.name} (store ${hit.store.name}): ${hit.table.rows ?? '?'} rows; columns ${cols}${tableCols.length > limits.columns ? ', ...' : ''}${ids.length ? `; latest ids ${ids.join(', ')}` : ''}`)
         } else lines.push(`- ${d.label} (no live database description available)`)
       } else lines.push(`- ${d.label}${d.module && d.kind === 'endpoint' ? ` (served by ${d.module})` : ''}`)
     }

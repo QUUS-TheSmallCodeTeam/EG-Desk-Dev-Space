@@ -27,7 +27,7 @@ const plain = (t, max) => typeof t === 'string' && t.length > 0 && t.length <= m
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const exactKeys = (v, keys, optional = []) => isObj(v) && keys.every(k => Object.hasOwn(v, k)) && Object.keys(v).every(k => keys.includes(k) || optional.includes(k))
 const DATE = /^\d{4}-\d{2}-\d{2}$/
-const norm = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+const norm = s => String(s ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim()
 const right = r => r.x + r.width, bottom = r => r.y + r.height, area = r => r.width * r.height
 const overlapArea = (a, b) => Math.max(0, Math.min(right(a), right(b)) - Math.max(a.x, b.x)) * Math.max(0, Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y))
 const finiteRect = r => !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0
@@ -63,9 +63,10 @@ export function normalizeMaterials(rows) {
 // Nothing else is guessed: two materials with neither are not offered as a comparison, so the Decision model is never asked whether they are versions.
 const VERSION_MARK = /(?:(?<![A-Za-z])v\s?(\d{1,3})(?![\dA-Za-z])|(?<!\d)(\d{1,3})\s?차(?![가-힣])|버전\s?(\d{1,3})(?!\d))/i
 export function versionOf(title) {
-  const m = VERSION_MARK.exec(String(title ?? ''))
+  const text = String(title ?? '').normalize('NFC')
+  const m = VERSION_MARK.exec(text)
   if (!m) return null
-  const base = norm(String(title).replace(VERSION_MARK, ' '))
+  const base = norm(text.replace(VERSION_MARK, ' '))
   return base ? { base, n: Number(m[1] ?? m[2] ?? m[3]) } : null
 }
 function withTitleVersions(mats) {
@@ -83,7 +84,7 @@ function withJudgedVersions(mats, pairs) {
   for (const [a, b] of Array.isArray(pairs) ? pairs : []) {
     const x = mats.find(m => m.alias === a), y = mats.find(m => m.alias === b)
     if (!x || !y) continue
-    const later = (x.at ?? '9999') > (y.at ?? '9999') || ((x.at ?? '9999') === (y.at ?? '9999') && x.alias > y.alias) ? [x, y] : [y, x]
+    const later = (x.at ?? '9999') > (y.at ?? '9999') || ((x.at ?? '9999') === (y.at ?? '9999') && Number(x.alias.slice(1)) > Number(y.alias.slice(1))) ? [x, y] : [y, x]
     if (!later[0].links.some(l => l.to === later[1].alias && VERSION_LINKS.has(l.type))) later[0].links.push({ type: 'supersedes', to: later[1].alias, derived: 'judged' })
   }
   return mats
@@ -687,7 +688,7 @@ function shownOf(item, slots, cut) {
 }
 /** A date written as a heading: 11/06, 11.6, 2026-11-06, 11월 6일. -> { month, day } or null. */
 export function dateIn(text) {
-  const t = String(text ?? '').trim()
+  const t = String(text ?? '').normalize('NFC').trim()
   let m = /^(?:\d{4}-)?(\d{1,2})[-/.](\d{1,2})$/.exec(t) ?? /^(\d{1,2})\s?월\s?(\d{1,2})\s?일$/.exec(t)
   if (!m) return null
   const month = Number(m[1]), day = Number(m[2])
@@ -695,9 +696,9 @@ export function dateIn(text) {
 }
 /** Does the material record that date (its own date, or the same month and day written in its text)? */
 export function dateMatches(date, material) {
-  if (!material) return false
+  if (!material || !Number.isInteger(date?.month) || !Number.isInteger(date?.day)) return false
   if (material.at) { const [, mm, dd] = material.at.split('-').map(Number); if (mm === date.month && dd === date.day) return true }
-  return new RegExp(`(?<!\\d)${date.month}\\s?월\\s?${date.day}\\s?일|(?<!\\d)0?${date.month}[/.]0?${date.day}(?!\\d)`).test(material.text)
+  return new RegExp(`(?<!\\d)${date.month}\\s?월\\s?${date.day}\\s?일|(?<!\\d)0?${date.month}[/.]0?${date.day}(?!\\d)`).test(String(material.text ?? '').normalize('NFC'))
 }
 export const rejectedWord = q => (q.kind === 'step' ? `${q.part} explanation` : `${q.part} ${q.side ? `row ${q.row} ${q.side}` : `line ${q.row}`}`)
 
@@ -723,11 +724,28 @@ export function answerUnits(answer) { return taggedUnits(answer).map(u => u.text
 // with the commit and no date, and the coverage check asked the board for both halves.
 // a table cell that carries no value (an empty marker), not a statement
 const NO_VALUE_CELL = /^(?:[-–—]+|없음|해당\s?없음|기록\s?없음|n\/a|none)$/i
+function stripMarkdownLinks(text) {
+  let out = '', last = 0, i = 0
+  while ((i = text.indexOf('[', i)) !== -1) {
+    const closeBracket = text.indexOf(']', i + 1)
+    if (closeBracket === -1) break
+    if (text[closeBracket + 1] === '(') {
+      const closeParen = text.indexOf(')', closeBracket + 2)
+      if (closeParen === -1) break
+      out += text.slice(last, i) + text.slice(i + 1, closeBracket)
+      last = closeParen + 1
+      i = last
+    } else {
+      i = closeBracket + 1
+    }
+  }
+  return last === 0 ? text : out + text.slice(last)
+}
 function taggedUnits(answer) {
   // Cycle 42 (check-25br): the answer was cut at answerMax (1200) BEFORE its facts were split, and a real answer is a table whose rows each start with a link to an absolute path: 4,488
   // characters, the fourth row cut in the middle ("| 11-24 15:29 | int/c5 = ...", "| 258개 파일 5930") and eight rows never seen. The link targets go first (they are not facts), then the
   // facts-sized limit; the answer quoted to the judge is still the answerMax one.
-  const raw = String(answer ?? '').normalize('NFC').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').slice(0, SKELETON_LIMITS.factsAnswerMax)
+  const raw = stripMarkdownLinks(String(answer ?? '').normalize('NFC')).slice(0, SKELETON_LIMITS.factsAnswerMax)
   if (!/\n/.test(raw)) return [{ text: raw, row: false, structured: false }]
   const out = [], lines = raw.split(/\n/)
   for (let i = 0; i < lines.length; i++) {
@@ -741,9 +759,9 @@ function taggedUnits(answer) {
       if (/^\|[\s:|-]+\|$/.test((lines[i + 1] ?? '').trim())) continue // header row (the next line is the separator)
       // Cycle 35 (check-9: the coverage check refused the row "11-24 · 검색 화면 착수 · 기록 없음 · 기록 없음" because no board can show that a commit and a test count were never recorded, and it
       // cites the 11-24 note by its date, so it blocked): a cell that only says "no value" states nothing and is left out of the row's fact.
-      l = l.replace(/^\||\|$/g, '').split('|').map(c => c.replace(/\*\*|__|`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').trim()).filter(c => c && !NO_VALUE_CELL.test(c)).join(' · '); row = true
+      l = l.replace(/^\||\|$/g, '').split('|').map(c => stripMarkdownLinks(c.replace(/\*\*|__|`/g, '')).trim()).filter(c => c && !NO_VALUE_CELL.test(c)).join(' · '); row = true
     }
-    l = l.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '').replace(/\*\*|__|`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').trim()
+    l = stripMarkdownLinks(l.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '').replace(/\*\*|__|`/g, '')).trim()
     if (l) out.push({ text: l, row, structured: row || listItem })
   }
   return out
@@ -755,8 +773,9 @@ function taggedUnits(answer) {
 // "높이고", "보이고": the common ones are listed): the cut must leave at least two characters.
 const IY_VERB = /(?:높|줄|먹|붙|보|쌓|깎|섞|속|녹|끓|맡|넓|좁|죽|굽|묶|엮|갚|밝|낮|맞|웃|울|비|씻|꾸미|바꾸|드러내)$/
 export function trimCopular(clause) {
-  const m = /^(.*\S)(이고|이며|이지만|이면서)$/.exec(String(clause ?? '').trim())
-  return m && m[1].length >= 2 && !IY_VERB.test(m[1]) ? m[1] : String(clause ?? '').trim()
+  const s = String(clause ?? '').normalize('NFC').trim()
+  const m = /^(.*\S)(이고|이며|이지만|이면서)$/.exec(s)
+  return m && m[1].length >= 2 && !IY_VERB.test(m[1]) ? m[1] : s
 }
 function factUnits(answer) {
   const anchored = t => { const a = factAnchors(t); return a.dates.length + a.versions.length + a.amounts.length > 0 }
@@ -777,7 +796,7 @@ const AMOUNT = /\d{1,3}(?:,\d{3})+|\d+(?=\s?(?:원|개|%|명|건|대|일간))/g
 export const amountIn = (text, amount) => new RegExp(`(?<![\\d,.])${String(amount).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\d]|,\\d)`).test(String(text))
 /** What a fact can be told apart by: its dates, version marks and amounts (code-readable anchors). */
 export function factAnchors(text) {
-  const t = String(text ?? '')
+  const t = String(text ?? '').normalize('NFC')
   const dates = [...t.matchAll(DATE_ANY)].map(m => ({ month: Number(m[1] ?? m[3]), day: Number(m[2] ?? m[4]) })).filter(d => d.month >= 1 && d.month <= 12 && d.day >= 1 && d.day <= 31)
   const versions = [...t.matchAll(new RegExp(VERSION_MARK.source, 'gi'))].map(m => Number(m[1] ?? m[2] ?? m[3]))
   const amounts = [...t.replace(DATE_ANY, ' ').matchAll(AMOUNT)].map(m => m[0])
@@ -1102,8 +1121,16 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
   } else {
     const keptMats = scene.materials.filter(m => kept.has(m.alias))
     const factCap = SKELETON_LIMITS.maxFacts * SKELETON_LIMITS.factRequests
-    const split = said ? answerFacts(answer) : { facts: keptMats.slice(0, factCap).map(m => clean(m.text.split(/(?<=[.!?。])\s+/)[0], SKELETON_LIMITS.factMax)).filter(Boolean), cut: Math.max(0, keptMats.length - factCap) }
-    const facts = split.facts.map((text, i) => ({ id: `F${i + 1}`, text, cites: said ? factCites(text, keptMats) : [keptMats[i].alias], p: null }))
+    const split = said
+      ? answerFacts(answer)
+      : {
+          facts: keptMats.slice(0, factCap).map(m => ({ text: clean(m.text.split(/(?<=[.!?。])\s+/)[0], SKELETON_LIMITS.factMax), alias: m.alias })).filter(x => x.text),
+          cut: Math.max(0, keptMats.length - factCap),
+        }
+    const facts = split.facts.map((item, i) => {
+      const text = said ? item : item.text
+      return { id: `F${i + 1}`, text, cites: said ? factCites(text, keptMats) : [item.alias], p: null }
+    })
     Object.assign(coverage, { from: said ? 'answer' : 'materials', facts, cut: split.cut, missing: [], unshowable: [] })
     // Cycle 36: a fact with no code anchor (cites null) also gets the question "does it restate something the materials say?" in the same request (first ask only). Decided NO
     // (a sentence about the answer itself) = no board can show it: recorded as unshowable, not missing. Yes or undecided = it is enforced as before.

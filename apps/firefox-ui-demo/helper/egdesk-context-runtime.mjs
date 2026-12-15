@@ -92,7 +92,7 @@ function trackedSource(capture, now) {
     return entry
   }
   if (capture.kind !== 'file') return null
-  if (typeof ref.path === 'string' && path.isAbsolute(ref.path)) entry.path = ref.path
+  if (typeof ref.path === 'string' && path.isAbsolute(ref.path)) entry.path = path.resolve(ref.path)
   const location = ref.location
   if (plainObject(location) && typeof location.rootId === 'string' && typeof location.relativePath === 'string') entry.location = { rootId: location.rootId, relativePath: location.relativePath }
   return entry.path || entry.location ? entry : null
@@ -385,11 +385,12 @@ export class ContextRuntime {
     if (event.topic === 'file.changed') {
       if (typeof payload.rootId !== 'string' || !payload.rootId || !relativeRootPath(payload.relativePath)) return 0
       const root = this.rootPathOf(payload.rootId)
-      const absolute = root ? path.join(root, ...payload.relativePath.split('/')) : null
+      const relNfc = payload.relativePath.normalize('NFC')
+      const absolute = root ? path.join(root, ...payload.relativePath.split('/')).normalize('NFC') : null
       reason = 'fileChanged'
       matches = entry => entry.kind === 'file' && (
-        (entry.location && entry.location.rootId === payload.rootId && entry.location.relativePath === payload.relativePath) ||
-        (absolute !== null && entry.path === absolute))
+        (entry.location && entry.location.rootId === payload.rootId && entry.location.relativePath.normalize('NFC') === relNfc) ||
+        (absolute !== null && typeof entry.path === 'string' && entry.path.normalize('NFC') === absolute))
     } else if (event.topic === 'browser.navigated') {
       if (typeof payload.cardId !== 'string') return 0
       reason = 'navigated'
@@ -528,7 +529,13 @@ export class ContextRuntime {
   }
 
   assertSameAuthority(ownerKey, epoch) {
-    if (this.getOwnerKey() !== ownerKey || this.runtime?.epoch !== epoch) reject('ACCOUNT_CHANGED', 'Account or connection changed during the request')
+    if (typeof this.getOwnerKey === 'function') {
+      if (this.getOwnerKey() !== ownerKey || this.runtime?.epoch !== epoch) reject('ACCOUNT_CHANGED', 'Account or connection changed during the request')
+      return
+    }
+    let current
+    try { current = this.authority() } catch { reject('ACCOUNT_CHANGED', 'Account or connection changed during the request') }
+    if (this.owner(current) !== ownerKey || current.epoch !== epoch) reject('ACCOUNT_CHANGED', 'Account or connection changed during the request')
   }
 
   owner(authority = this.authority()) {
@@ -602,10 +609,12 @@ export class ContextRuntime {
   }
 
   async prepare(body, selectedAuthority, readerConfiguration) {
+    if (!plainObject(body)) reject('INVALID_CONTEXT', 'Context payload must be an object', 400)
     if (['ownerKey', 'epoch', 'authority'].some(key => Object.hasOwn(body, key))) reject('INVALID_CONTEXT_ROUTE', 'Context authority must be resolved by the server', 400)
     const choice = body.contextResolution === undefined ? null : validateResolverChoice(body.contextResolution)
     const ids = body.contextSnapshotIds ?? []
     if (!Array.isArray(ids) || ids.length > 16 || ids.some(id => typeof id !== 'string')) reject('INVALID_CONTEXT', 'contextSnapshotIds must contain at most 16 immutable source IDs', 400)
+    if (body.contextCapabilities !== undefined && body.contextCapabilities !== null && !plainObject(body.contextCapabilities)) reject('INVALID_CONTEXT', 'Invalid per-action context capabilities', 400)
     const caps = body.contextCapabilities || {}
     if (Object.keys(caps).some(key => !['read', 'reader', 'publishBriefing'].includes(key)) || Object.values(caps).some(value => typeof value !== 'boolean')) reject('INVALID_CONTEXT', 'Invalid per-action context capabilities', 400)
     const needsTools = ids.length || body.attachments?.length || caps.publishBriefing || caps.read || caps.reader
@@ -848,7 +857,7 @@ export class ContextRuntime {
   canSpill(run) {
     try {
       const binding = this.assertBound(run, 'read')
-      return run.status === 'inProgress' && (binding.spills?.length || 0) < MAX_SPILLS_PER_RUN
+      return run.status === 'inProgress' && ((binding.spills?.length || 0) + (binding.pendingSpills || 0)) < MAX_SPILLS_PER_RUN
     } catch { return false }
   }
 
@@ -859,15 +868,21 @@ export class ContextRuntime {
    */
   async spillToolOutput(run, { text, tool } = {}) {
     const binding = this.assertBound(run, 'read')
-    if ((binding.spills?.length || 0) >= MAX_SPILLS_PER_RUN) reject('SPILL_LIMIT', `At most ${MAX_SPILLS_PER_RUN} tool results can be spilled per answer`, 409)
     const assertActive = () => { if (run.status !== 'inProgress' || this.bindings.get(this.bindingKey(run)) !== binding) reject('READ_CANCELLED', 'Run ended or context binding changed; nothing was spilled'); this.assertBound(run, 'read') }
-    const capture = await this.store.captureToolOutput(binding.ownerKey, run, { text, tool, engine: engineOf(binding.authority) }, { assertActive })
     assertActive()
-    await this.store.bindToolOutput(binding.ownerKey, run, capture.sourceId, binding.capabilities, binding.readerConfiguration, engineOf(binding.authority))
-    assertActive()
-    binding.sourceIds.push(capture.sourceId)
-    ;(binding.spills ||= []).push(capture)
-    return { id: capture.sourceId, lines: capture.lines }
+    if (((binding.spills?.length || 0) + (binding.pendingSpills || 0)) >= MAX_SPILLS_PER_RUN) reject('SPILL_LIMIT', `At most ${MAX_SPILLS_PER_RUN} tool results can be spilled per answer`, 409)
+    binding.pendingSpills = (binding.pendingSpills || 0) + 1
+    try {
+      const capture = await this.store.captureToolOutput(binding.ownerKey, run, { text, tool, engine: engineOf(binding.authority) }, { assertActive })
+      assertActive()
+      await this.store.bindToolOutput(binding.ownerKey, run, capture.sourceId, binding.capabilities, binding.readerConfiguration, engineOf(binding.authority))
+      assertActive()
+      binding.sourceIds.push(capture.sourceId)
+      ;(binding.spills ||= []).push(capture)
+      return { id: capture.sourceId, lines: capture.lines }
+    } finally {
+      binding.pendingSpills = Math.max(0, (binding.pendingSpills || 0) - 1)
+    }
   }
 
   // Cycle 9: a result card the user kept from this conversation's published output becomes a bound, immutable source, exactly like a file artifact pinned by
@@ -961,9 +976,17 @@ export class ContextRuntime {
       return { annotationSetId: target.annotationSetId }
     }
     if (regions && plainObject(target) && Object.hasOwn(target, 'canvasRect')) return this.briefingRegion(target)
-    if (!target || typeof target !== 'object' || Object.keys(target).some(key => !TARGET_KEYS.includes(key))) reject('INVALID_BRIEFING_TARGET', 'Briefing targets must use validated IDs, not paths or URLs', 400)
-    if (target.range != null && Object.hasOwn(target.range, 'endLine') && !Number.isInteger(target.range.endLine)) {
-      reject('INVALID_BRIEFING_TARGET', 'A supplied briefing endLine must be an integer', 400)
+    if (!plainObject(target) || Object.keys(target).some(key => !TARGET_KEYS.includes(key))) reject('INVALID_BRIEFING_TARGET', 'Briefing targets must use validated IDs, not paths or URLs', 400)
+    if (target.range !== undefined && target.range !== null) {
+      if (!plainObject(target.range) || Object.keys(target.range).some(key => !['startLine', 'endLine'].includes(key))) {
+        reject('INVALID_BRIEFING_TARGET', 'A supplied briefing range must be an object with startLine/endLine only', 400)
+      }
+      if (Object.hasOwn(target.range, 'startLine') && !Number.isInteger(target.range.startLine)) {
+        reject('INVALID_BRIEFING_TARGET', 'A supplied briefing startLine must be an integer', 400)
+      }
+      if (Object.hasOwn(target.range, 'endLine') && !Number.isInteger(target.range.endLine)) {
+        reject('INVALID_BRIEFING_TARGET', 'A supplied briefing endLine must be an integer', 400)
+      }
     }
     let sourceId = target.sourceId
     if (target.artifactId) sourceId = (await this.pinOutput(run, target.artifactId, assertActive)).sourceId
@@ -1061,22 +1084,24 @@ export class ContextRuntime {
 
   async readOutput(id, authority = null) {
     // L1 c24: the room's own authority (the HTTP route resolves it from the request's routing hints); without one, the default's, as before
-    const ownerKey = authority ? this.owner(authority) : this.owner(), epoch = this.runtime?.epoch
+    const resolved = authority || this.authority()
+    const ownerKey = this.owner(resolved)
     const value = await this.store.readOutput(ownerKey, id)
-    if (authority) this.assertAuthority(authority); else this.assertSameAuthority(ownerKey, epoch)
+    this.assertAuthority(resolved)
     // Round k (L84): a Claude room reads only the results of its own conversation (Codex keeps reading by account, as before).
-    if (authority?.engineId === 'claude' && (!authority.conversationId || (value?.output ?? value)?.conversationId !== authority.conversationId)) reject('CONTEXT_THREAD_MISMATCH', 'This result belongs to another conversation', 403)
+    if (resolved.engineId === 'claude' && (!resolved.conversationId || (value?.output ?? value)?.conversationId !== resolved.conversationId)) reject('CONTEXT_THREAD_MISMATCH', 'This result belongs to another conversation', 403)
     return value
   }
 
   async listOutputVersions({ conversationId, outputKey } = {}, authority = null) {
     if (typeof conversationId !== 'string' || !conversationId || conversationId.length > 512) reject('INVALID_OUTPUT_QUERY', 'conversationId is required', 400)
-    if (authority?.engineId === 'claude' && conversationId !== authority.conversationId) reject('CONTEXT_THREAD_MISMATCH', 'Results of another conversation are not listed', 403)
+    const resolved = authority || this.authority()
+    if (resolved.engineId === 'claude' && conversationId !== resolved.conversationId) reject('CONTEXT_THREAD_MISMATCH', 'Results of another conversation are not listed', 403)
     if (outputKey !== undefined && (typeof outputKey !== 'string' || !OUTPUT_KEY_PATTERN.test(outputKey))) reject('INVALID_OUTPUT_QUERY', 'Invalid outputKey', 400)
-    const ownerKey = authority ? this.owner(authority) : this.owner(), epoch = this.runtime?.epoch
+    const ownerKey = this.owner(resolved)
     const outputs = (await this.store.listOutputs(ownerKey, record => record.conversationId === conversationId && (outputKey === undefined || record.outputKey === outputKey)))
       .sort((a, b) => a.createdAt - b.createdAt || a.version - b.version).slice(-OUTPUT_LIST_LIMIT)
-    if (authority) this.assertAuthority(authority); else this.assertSameAuthority(ownerKey, epoch)
+    this.assertAuthority(resolved)
     return { outputs }
   }
 
@@ -1388,12 +1413,26 @@ export class ContextRuntime {
     // L1 c24: a lost profile connection ends THAT profile's reader (when the flag gave it one), not the shared reader of the default account
     for (const engineId of ['codex', 'claude']) if (!options.engineId || options.engineId === engineId) this.readerForEngine(engineId, options.engineProfileId ? { engineProfileId: options.engineProfileId } : null)?.disconnect?.({ ...options, engineId })
   }
+  scopeAuthorityFor(value) {
+    if (value?.authority) return value.authority
+    const key = value?.ownerKey
+    if (typeof key !== 'string') return null
+    const saved = this.scopeAuthorities.get(key)
+    if (saved) return saved
+    if (key.startsWith('egdesk-context:claude:')) {
+      try {
+        const [engineProfileId, ownerKey] = JSON.parse(key.slice('egdesk-context:claude:'.length))
+        return { engineId: 'claude', ...(engineProfileId ? { engineProfileId } : {}), ownerKey }
+      } catch { return { engineId: 'claude' } }
+    }
+    return { engineId: 'codex', ownerKey: key }
+  }
   // Account change: suggestions and source-change records of the old account go too.
   reset(options = {}) {
     this.disconnect(options)
     for (const [key, binding] of this.bindings) if (this.matchesScope(binding.authority, options)) this.bindings.delete(key)
     for (const map of [this.resolutions, this.pendingSources, this.trackedSources, this.smartRead.sessions]) {
-      for (const [key, value] of map) if (this.matchesScope(this.scopeAuthorities.get(value.ownerKey), options)) map.delete(key)
+      for (const [key, value] of map) if (this.matchesScope(this.scopeAuthorityFor(value), options)) map.delete(key)
     }
     for (const [key, authority] of this.scopeAuthorities) if (this.matchesScope(authority, options)) this.scopeAuthorities.delete(key)
     if (!options.engineId && !options.ownerKey && !options.engineProfileId) { this.calls.clear(); this.activeCalls.clear() }

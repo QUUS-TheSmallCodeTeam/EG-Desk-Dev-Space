@@ -34,6 +34,7 @@ const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
  * (no wait, no extra field), so a run without failures is byte for byte what it was. After the last retry the failure is thrown as it came; lastFailureRateLimited tells the caller it was a rate limit.
  */
 export function retryingClient(inner, { rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  if (rpm !== Infinity && (!Number.isFinite(rpm) || rpm <= 0)) throw new RangeError('rpm must be a positive number or Infinity')
   const sentAt = []
   const self = {
     retries: 0, lastFailureRateLimited: false,
@@ -84,7 +85,7 @@ export function parseVariants(text) {
 
 /** The same request with every choice question's options in the variant's order. Predicates and scores are untouched. */
 export function permuteRequest(request, variant) {
-  const order = COMPARE_VARIANTS[variant]
+  const order = Object.hasOwn(COMPARE_VARIANTS, variant) ? COMPARE_VARIANTS[variant] : null
   if (!order) throw new RangeError(`unknown order variant: ${variant}`)
   if (!record(request) || !Array.isArray(request.questions)) return request
   return { ...request, questions: request.questions.map(q => (q?.type === 'choice' && Array.isArray(q.choices) ? { ...q, choices: order(q.choices) } : q)) }
@@ -315,7 +316,8 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   }
   const base = { scenario: scenario.id, variant, provider: provider.name }
   const records = []
-  const order = COMPARE_VARIANTS[variant]
+  const order = Object.hasOwn(COMPARE_VARIANTS, variant) ? COMPARE_VARIANTS[variant] : null
+  if (!order) throw new RangeError(`unknown order variant: ${variant}`)
   if (task === 'transition') {
     const recent = provider.recent?.length ? { recent: provider.recent } : {}
     const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph, { rich: provider.richSummary === true })), client, thresholds, timeoutMs, ...recent, ...(provider.planQuestion === true ? { planQuestion: true } : {}), ...(provider.partialStep === true ? { partialStep: true } : {}) })
@@ -446,7 +448,10 @@ export function computeMetrics(run) {
     const ok = mine.filter(r => !r.error)
     const expectful = ok.filter(r => r.correct !== null)
     const errorCodes = {}
-    for (const r of mine.filter(x => x.error)) errorCodes[r.error] = (errorCodes[r.error] ?? 0) + 1
+    for (const r of mine.filter(x => x.error)) {
+      const prev = Object.hasOwn(errorCodes, r.error) ? errorCodes[r.error] : 0
+      Object.defineProperty(errorCodes, r.error, { value: prev + 1, enumerable: true, writable: true, configurable: true })
+    }
     // order invariance: per (scenario, task) the answers of all non-error variants are identical
     const groups = [...by(ok, r => `${r.scenario}|${r.task}`).entries()].filter(([, rows]) => new Set(rows.map(r => r.variant)).size >= 2)
     const invariant = groups.filter(([, rows]) => new Set(rows.map(r => r.outcome)).size === 1)
@@ -544,8 +549,14 @@ export function formatScenarioTable(run) {
 
 /** Throws when any secret value appears in the text about to be printed or written. Secrets shorter than 8 characters are ignored. */
 export function assertNoSecrets(text, secrets) {
-  const body = typeof text === 'string' ? text : JSON.stringify(text)
-  for (const secret of secrets) if (typeof secret === 'string' && secret.length >= 8 && body.includes(secret)) throw new Error('refusing to output: a credential value appears in the result')
+  const body = typeof text === 'string' ? text : (JSON.stringify(text) ?? '')
+  for (const secret of Array.isArray(secrets) ? secrets : []) {
+    if (typeof secret !== 'string' || secret.length < 8) continue
+    const escaped = JSON.stringify(secret).slice(1, -1)
+    if (body.includes(secret) || (escaped !== secret && body.includes(escaped))) {
+      throw new Error('refusing to output: a credential value appears in the result')
+    }
+  }
   return body
 }
 
@@ -576,7 +587,8 @@ export function dryAnswerClient(scenario, log) {
         const f = scenario.expect?.fact
         const labelWanted = f?.label ? wantedIn(f.label, q.choices) : undefined
         const cr = scenario.expect?.create
-        const wanted = { statement: cr?.statement ?? 'neither', subject: (cr?.subject ? wantedIn(cr.subject, q.choices) ?? namesOf(cr.subject)[0] : undefined) ?? CREATE_NONE, membrain_fact_kind: f?.status?.includes('fact') ? (f.changed && q.choices.some(x => x.value === 'changed') ? 'changed' : 'fact') : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, plan_part_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, membrain_create_dropped: (scenario.expect?.dropped?.label ? wantedIn(scenario.expect.dropped.label, q.choices) ?? namesOf(scenario.expect.dropped.label)[0] : undefined) ?? '빠지는 것 없음', membrain_create_dropped_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
+        const wantedMap = { statement: cr?.statement ?? 'neither', subject: (cr?.subject ? wantedIn(cr.subject, q.choices) ?? namesOf(cr.subject)[0] : undefined) ?? CREATE_NONE, membrain_fact_kind: f?.status?.includes('fact') ? (f.changed && q.choices.some(x => x.value === 'changed') ? 'changed' : 'fact') : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, plan_part_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, membrain_create_dropped: (scenario.expect?.dropped?.label ? wantedIn(scenario.expect.dropped.label, q.choices) ?? namesOf(scenario.expect.dropped.label)[0] : undefined) ?? '빠지는 것 없음', membrain_create_dropped_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }
+        const wanted = Object.hasOwn(wantedMap, q.name) ? wantedMap[q.name] : undefined
         answers[q.name] = choiceOf(q, wanted)
       }
       return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
@@ -652,7 +664,11 @@ export function scoreScreenCase(result, expected = {}) {
   if (picked && !nothingExpected) {
     const root = label => lower(label.replace(/^screen area: /, '').replace(/ \(visible now\)$/, ''))
     const viaCode = areaNames.some((label, i) => label.startsWith('screen area: ') && symbols.some(sym => { const name = sym.replace(/[^\w$].*$/, ''); return name.length > 2 && (areaRoots[i] || root(label)) === name }))
-    const viaWindow = picked.area.some((a, i) => (a.type === 'window' || a.type === 'panel' || areaNames[i].startsWith('visible ')) && expEls.some(e => e.includes(areaNames[i].replace(/^visible (window|panel): /, '').replace(/^(panel|.* window)( "|$)/, '').replace(/ \(.*$/, '').replace(/"/g, ''))))
+    const viaWindow = picked.area.some((a, i) => {
+      if (!(a.type === 'window' || a.type === 'panel' || areaNames[i].startsWith('visible '))) return false
+      const name = areaNames[i].replace(/^visible (window|panel): /, '').replace(/^(panel|.* window)( "|$)/, '').replace(/ \(.*$/, '').replace(/"/g, '').trim()
+      return Boolean(name) && expEls.some(e => e.includes(name))
+    })
     const viaElement = picked.elements.some(el => expEls.some(e => (el.testid && e.includes(lower(el.testid))) || (el.label && el.label.length > 3 && e.includes(lower(el.label)))))
     areaHit = viaCode || viaWindow || viaElement
   }
@@ -684,7 +700,7 @@ export function scoreScreenCase(result, expected = {}) {
 /** L174: how many choices each step offered: { area, element, code_data } (element and code_data: the largest question of the step). null when the step did not run. */
 export function optionCounts(steps) {
   const out = { area: null, element: null, code_data: null }
-  for (const s of Array.isArray(steps) ? steps : []) if (s?.step in out) out[s.step] = Array.isArray(s.options) ? Math.max(0, ...s.options) : Number.isFinite(s.options) ? s.options : null
+  for (const s of Array.isArray(steps) ? steps : []) if (Object.hasOwn(out, s?.step)) out[s.step] = Array.isArray(s.options) ? Math.max(0, ...s.options) : Number.isFinite(s.options) ? s.options : null
   return out
 }
 const meanOf = values => { const v = values.filter(Number.isFinite); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 1000) / 1000 : null }
@@ -704,6 +720,7 @@ export async function runScreenEval({ providers, cases, map, snapshot = null, db
   for (const c of cases) {
     if (used + (twoStep ? SCREEN_MAX_CALLS_PER_CASE_TWO_STEP : SCREEN_MAX_CALLS_PER_CASE) * ready.length > maxCalls) { skippedCases.push(c.id); continue }
     for (const provider of ready) {
+      provider.guarded.lastFailureRateLimited = false
       const counting = { async decide(request) { used++; return provider.guarded.decide(request) } }
       const result = await planScreenContext({ message: c.text, snapshot, map, db, client: counting, thresholds: provider.thresholds, timeoutMs, ...(budgetMs ? { budgetMs } : {}), ...(clock ? { clock } : {}), ...(twoStep ? { twoStep: true } : {}), ...(areaCode ? { areaCode: true } : {}) })
       const error = result.reason && result.status !== 'none' ? result.reason : null
@@ -723,7 +740,10 @@ export function metricsScreen(run) {
     const mine = run.records.filter(r => r.provider === p.name)
     const ok = mine.filter(r => !r.error)
     const status = {}
-    for (const r of mine) status[r.status] = (status[r.status] ?? 0) + 1
+    for (const r of mine) {
+      const prev = Object.hasOwn(status, r.status) ? status[r.status] : 0
+      Object.defineProperty(status, r.status, { value: prev + 1, enumerable: true, writable: true, configurable: true })
+    }
     out[p.name] = {
       cases: mine.length, answered: ok.length, status,
       ...(mine.some(r => r.notJudged) ? { notJudged: mine.filter(r => r.notJudged).length } : {}),

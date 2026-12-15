@@ -18,6 +18,14 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
 const CPU_TIME_KEYS = ['user', 'nice', 'sys', 'idle', 'irq']
 
 const percent = (part, whole) => Math.round(part / whole * 1_000) / 10
+const safeIsoTimestamp = ms => {
+  if (Number.isFinite(ms) && Math.abs(ms) <= 8.64e15) {
+    const d = new Date(ms)
+    if (!Number.isNaN(d.getTime())) return d.toISOString()
+  }
+  return new Date().toISOString()
+}
+const VALID_INTERFACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/
 const emptyCpu = status => ({ status, percent: null, basis: 'all-logical-cores', intervalMs: null })
 const emptyMemory = status => ({ status, usedBytes: null, totalBytes: null, percent: null, basis: 'total-minus-os-free' })
 const emptyDisk = status => ({ status, usedBytes: null, totalBytes: null, percent: null, target: 'profile-volume', basis: 'volume-blocks-minus-free-blocks' })
@@ -65,11 +73,12 @@ function diskSnapshot(stats) {
 // Only the default route's link-layer row is used. Protocol rows repeat the
 // same counters, and neither addresses nor the route gateway leave this module.
 export function parseMacDefaultInterface(output) {
-  return /^[ \t]*interface:[ \t]*([a-zA-Z0-9_.-]+)[ \t]*$/m.exec(output)?.[1] ?? null
+  if (typeof output !== 'string') return null
+  return /^[ \t]*interface:[ \t]*([a-zA-Z0-9][a-zA-Z0-9_.-]*)[ \t]*$/m.exec(output)?.[1] ?? null
 }
 
 export function parseMacNetworkCounters(output, interfaceName) {
-  if (typeof output !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(interfaceName || '')) return null
+  if (typeof output !== 'string' || !VALID_INTERFACE_RE.test(interfaceName || '')) return null
   for (const line of output.split(/\r?\n/)) {
     const fields = line.trim().split(/\s+/)
     if (fields[0] !== interfaceName || !/^<Link#\d+>$/.test(fields[2] || '') || fields.length < 10) continue
@@ -143,7 +152,7 @@ export function parseLinuxDefaultInterface(output) {
   let best = null
   for (const line of output.split(/\r?\n/)) {
     const fields = line.trim().split(/\s+/)
-    if (fields.length < 8 || !/^[a-zA-Z0-9_.-]+$/.test(fields[0]) || fields[1] !== '00000000' || fields[7] !== '00000000' || !/^[0-9a-f]+$/i.test(fields[3]) || !/^\d+$/.test(fields[6])) continue
+    if (fields.length < 8 || !VALID_INTERFACE_RE.test(fields[0]) || fields[1] !== '00000000' || fields[7] !== '00000000' || !/^[0-9a-f]+$/i.test(fields[3]) || !/^\d+$/.test(fields[6])) continue
     const flags = parseInt(fields[3], 16), metric = Number(fields[6])
     if ((flags & 1) && Number.isSafeInteger(metric) && (!best || metric < best.metric)) best = { interface: fields[0], metric }
   }
@@ -151,7 +160,7 @@ export function parseLinuxDefaultInterface(output) {
 }
 
 export function parseLinuxNetworkCounters(output, interfaceName) {
-  if (typeof output !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(interfaceName || '')) return null
+  if (typeof output !== 'string' || !VALID_INTERFACE_RE.test(interfaceName || '')) return null
   for (const line of output.split(/\r?\n/)) {
     const separator = line.lastIndexOf(':')
     if (separator < 0 || line.slice(0, separator).trim() !== interfaceName) continue
@@ -216,6 +225,17 @@ const asList = value => value == null ? [] : Array.isArray(value) ? value : [val
 const parseJson = text => { try { return JSON.parse(text) } catch { return undefined } }
 const countText = value => typeof value === 'string' && /^\d{1,20}$/.test(value) ? BigInt(value) : null
 
+const parseMetric = value => {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : NaN
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!/^\d+$/.test(trimmed)) return NaN
+    const n = Number(trimmed)
+    return Number.isSafeInteger(n) && n >= 0 ? n : NaN
+  }
+  return NaN
+}
+
 // The lowest route+interface metric wins, like the route the system would use.
 export function parseWindowsNetworkCounters(output) {
   if (typeof output !== 'string') return null
@@ -223,7 +243,7 @@ export function parseWindowsNetworkCounters(output) {
   if (!data || typeof data !== 'object') return null
   let best = null
   for (const route of asList(data.routes)) {
-    const alias = route?.InterfaceAlias, metric = Number(route?.Metric)
+    const alias = route?.InterfaceAlias, metric = parseMetric(route?.Metric)
     if (typeof alias !== 'string' || !alias || !Number.isSafeInteger(metric) || metric < 0) continue
     if (!best || metric < best.metric) best = { alias, metric }
   }
@@ -278,8 +298,8 @@ export function createSystemResourceMonitor({
   readTotalMemory = () => os.totalmem(),
   readFreeMemory = () => os.freemem(),
   readDisk = path => statfs(path, { bigint: true }),
-  readNetwork = DEFAULT_NETWORK_READERS[platform] ?? readLinuxNetworkCounters,
-  readDiskIo = DEFAULT_DISK_IO_READERS[platform] ?? readLinuxDiskCounters,
+  readNetwork = Object.hasOwn(DEFAULT_NETWORK_READERS, platform) ? DEFAULT_NETWORK_READERS[platform] : readLinuxNetworkCounters,
+  readDiskIo = Object.hasOwn(DEFAULT_DISK_IO_READERS, platform) ? DEFAULT_DISK_IO_READERS[platform] : readLinuxDiskCounters,
   now = () => Date.now(),
   monotonicNow = () => performance.now(),
   minIntervalMs = SAMPLE_INTERVAL_MS,
@@ -323,6 +343,7 @@ export function createSystemResourceMonitor({
           resolve(value)
         }
         const timer = setTimeout(() => { controller.abort(); finish(null) }, counterTimeoutMs)
+        timer.unref?.()
         Promise.resolve().then(() => closed ? null : reader({ signal: controller.signal })).then(
           counters => {
             pending = false
@@ -350,11 +371,12 @@ export function createSystemResourceMonitor({
         if (finished) return // A result arriving after timeout never changes a sample.
         finished = true
         clearTimeout(timer)
-        if (value.status === 'ok') value = { ...value, sampledAt: new Date(now()).toISOString() }
+        if (value.status === 'ok') value = { ...value, sampledAt: safeIsoTimestamp(now()) }
         if (value.status === 'ok' && !closed) { cachedDisk = value; cachedDiskAt = monotonicNow() }
         resolve(value)
       }
       const timer = setTimeout(() => finish(emptyDisk('unavailable')), diskTimeoutMs)
+      timer.unref?.()
       Promise.resolve().then(() => closed ? null : readDisk(profilePath)).then(
         stats => { pendingDiskReads--; if (!finished) finish(stats === null ? emptyDisk('unavailable') : diskSnapshot(stats)) },
         () => { pendingDiskReads--; finish(emptyDisk('unavailable')) },
@@ -413,7 +435,7 @@ export function createSystemResourceMonitor({
       const disk = await diskPromise
       const network = cachedNetwork ?? emptyNetwork('warming')
       const diskIo = cachedDiskIo ?? emptyDiskIo('warming')
-      return { version: 1, sampledAt: new Date(now()).toISOString(), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
+      return { version: 1, sampledAt: safeIsoTimestamp(now()), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
     }
     // EGDESK_IDLE_QUIET_POLLING-END
     const networkPromise = countersSupported ? sampleNetwork() : Promise.resolve(null)
@@ -425,7 +447,7 @@ export function createSystemResourceMonitor({
       try {
         const counters = networkReading?.counters
         const at = networkReading?.at
-        if (counters && typeof counters.interface === 'string' && typeof counters.rxBytes === 'bigint' && typeof counters.txBytes === 'bigint' && counters.rxBytes >= 0n && counters.txBytes >= 0n) {
+        if (counters && Number.isFinite(at) && typeof counters.interface === 'string' && typeof counters.rxBytes === 'bigint' && typeof counters.txBytes === 'bigint' && counters.rxBytes >= 0n && counters.txBytes >= 0n) {
           network = emptyNetwork('warming', counters.interface)
           if (previousNetwork && previousNetwork.interface === counters.interface) {
             const intervalMs = at - previousNetwork.at
@@ -442,7 +464,7 @@ export function createSystemResourceMonitor({
               }
             }
           }
-          previousNetwork = { ...counters, at }
+          if (!closed) previousNetwork = { ...counters, at }
         } else previousNetwork = null
       } catch { previousNetwork = null }
     }
@@ -482,13 +504,13 @@ export function createSystemResourceMonitor({
               }
             }
           }
-          previousDiskIo = { devices: current, at }
+          if (!closed) previousDiskIo = { devices: current, at }
         } else previousDiskIo = null
       } catch { previousDiskIo = null }
     }
 
-    if (idleQuietPolling === true && countersSupported) { cachedNetwork = network; cachedDiskIo = diskIo; cachedCountersAt = networkReading?.at ?? diskIoReading?.at ?? monotonicNow() } // EGDESK_IDLE_QUIET_POLLING (default on)
-    return { version: 1, sampledAt: new Date(now()).toISOString(), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
+    if (!closed && idleQuietPolling === true && countersSupported) { cachedNetwork = network; cachedDiskIo = diskIo; cachedCountersAt = networkReading?.at ?? diskIoReading?.at ?? monotonicNow() } // EGDESK_IDLE_QUIET_POLLING (default on)
+    return { version: 1, sampledAt: safeIsoTimestamp(now()), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
   }
 
   return {
