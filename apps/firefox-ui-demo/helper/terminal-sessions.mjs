@@ -6,6 +6,7 @@ const MAX_EXPIRE_KILL_RETRIES = 12
 
 // Return the byte prefix length of `buf` that ends on a complete UTF-8 codepoint boundary.
 // Leaves at most 1..3 trailing incomplete multi-byte bytes in the active buffer until the next chunk arrives.
+// RFC 3629 invalid lead bytes (0x80..0xC1, 0xF5..0xFF) and invalid 2nd bytes flush immediately rather than stalling.
 function utf8CompletePrefixLength(buf) {
   const len = buf.length
   if (!len) return 0
@@ -14,8 +15,16 @@ function utf8CompletePrefixLength(buf) {
   while (i > floor && (buf[i] & 0xc0) === 0x80) i--
   const lead = buf[i]
   if ((lead & 0x80) === 0) return len
-  const expected = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 1
-  return len - i < expected ? i : len
+  const expected = lead >= 0xc2 && lead <= 0xdf ? 2
+    : lead >= 0xe0 && lead <= 0xef ? 3
+    : lead >= 0xf0 && lead <= 0xf4 ? 4 : 1
+  if (len - i >= expected) return len
+  if (len - i >= 2) {
+    const b1 = buf[i + 1]
+    if ((lead === 0xe0 && b1 < 0xa0) || (lead === 0xed && b1 > 0x9f)
+      || (lead === 0xf0 && b1 < 0x90) || (lead === 0xf4 && b1 > 0x8f)) return len
+  }
+  return i
 }
 
 const metadata = entry => ({

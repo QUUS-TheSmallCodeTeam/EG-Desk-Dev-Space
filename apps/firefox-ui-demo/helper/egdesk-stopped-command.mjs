@@ -3,6 +3,7 @@
 // (Main's check-7w: "whether it completed or was cut off cannot be confirmed"). The runtime keeps this one fact per conversation and gives it to the NEXT turn once, as EG-Desk
 // context (the way the posted-answer note is), and to the draft check as known evidence, so a plain statement of it is supported. Facts only; no instruction to the model.
 import { publicText, safeSlice } from './codex-chat-values.mjs'
+import { redactStructuredSecrets } from './egdesk-terminal-judge.mjs'
 
 export const STOPPED_COMMAND_KEY = 'egdesk_stopped_command'
 export const STOPPED_COMMAND_LIMITS = Object.freeze({ commandChars: 300, outputChars: 800 })
@@ -17,14 +18,17 @@ const safeSuffix = (text, n) => {
   }
   return text.slice(start)
 }
-const clip = (v, n) => safeSlice(publicText(String(v ?? '').normalize('NFC').replace(/[\r\n]+/g, ' ').replace(CMD_CONTROL_OR_BIDI, '').replace(/`+/g, "'").trim(), Infinity), n)
+const clip = (v, n) => safeSlice(publicText(redactStructuredSecrets(String(v ?? '')).normalize('NFC').replace(/[\r\n]+/g, ' ').replace(CMD_CONTROL_OR_BIDI, '').replace(/`+/g, "'").trim(), Infinity), n)
 const tailOf = (v, n) => {
   if (typeof v !== 'string' || !v) return ''
-  const cleaned = v.replace(/\r/g, '').replace(OUT_CONTROL_OR_BIDI, '').normalize('NFC').replace(/\s+$/, '')
+  const maxRaw = Math.max(n * 8, 16384)
+  const rawTruncated = v.length > maxRaw
+  const rawSlice = rawTruncated ? safeSuffix(v, maxRaw) : v
+  const cleaned = redactStructuredSecrets(rawSlice).replace(/\r/g, '').replace(OUT_CONTROL_OR_BIDI, '').normalize('NFC').trimEnd()
   if (!cleaned) return ''
   const windowSize = Math.max(n * 4, 4096)
-  const truncatedStart = cleaned.length > windowSize
-  const sample = truncatedStart ? safeSuffix(cleaned, windowSize) : cleaned
+  const truncatedStart = rawTruncated || cleaned.length > windowSize
+  const sample = cleaned.length > windowSize ? safeSuffix(cleaned, windowSize) : cleaned
   const masked = publicText(sample, Infinity)
   if (masked.length > n) return `…${safeSuffix(masked, n)}`
   return truncatedStart ? `…${masked}` : masked

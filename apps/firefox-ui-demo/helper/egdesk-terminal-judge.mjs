@@ -25,16 +25,110 @@ export const TERMINAL_STATE_NAMES = Object.freeze(Object.keys(TERMINAL_STATES))
 export const TERMINAL_JUDGE_TIMEOUT_MS = 1500
 export const TERMINAL_JUDGE_LIMITS = Object.freeze({ tailLines: 30, tailChars: 2400, lineChars: 200, blocks: 12, blockChars: 700, picked: 4, pickedChars: 4000, quietMs: 1500, maxQuietMs: 30_000 })
 
-const PASSWORD_PROMPT = /(?:password|passphrase|passcode|pin|token|secret)[^\n]{0,160}[:?]\s*$/i
-const SECRET = [/\b(?:sk|pk|ghp|gho|github_pat|xox[abprs]|AKIA|AIza)[A-Za-z0-9_\-]{10,}/g, /\bBearer\s+[A-Za-z0-9._\-~+/=]{8,}/gi,
-  /\b(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+/gi, /\b[A-Za-z0-9+/_\-]{40,}={0,2}/g]
+const PASSWORD_PROMPT = /(?:password|passphrase|passcode|pin|token|secret|비밀번호|패스워드|암호|인증번호|보안코드)[^\n]{0,160}[:?]$/i
+const PEM_FULL = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g
+const PEM_TAIL = /(?:^|\n)(?:[A-Za-z0-9+/=]{16,80}\n){1,80}-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----/g
+const STRUCTURED_SECRETS = [
+  /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{1,24}:\/\/[^\s/@:]{1,128}:[^\s/@]{1,256}@/gi,
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{10,}/g,
+  /\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza)[A-Za-z0-9_\-]{10,}/g,
+  /\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{5,}/g,
+  /\bBearer[ \t]{1,8}[A-Za-z0-9._\-~+/=]{8,}/gi,
+  /(^|[\s([{"',;])(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|비밀번호|패스워드|암호)[ \t]{0,8}[=:][ \t]{0,8}(?:"[^"\n]{1,512}"|'[^'\n]{1,512}'|[^\s"'`,;]{1,512})/gi,
+]
+const GENERIC_LONG_TOKEN = /\b[A-Za-z0-9+/_\-]{40,}={0,2}/g
 
-function redactLine(line, lineChars) {
+function normalizeNfcFast(text) {
+  return /[^\x00-\x7f]/.test(text) ? text.normalize('NFC') : text
+}
+
+function redactLines(lines, { lineCap = Infinity, includeGenericLong = false } = {}) {
+  const work = lines.map(line => (Number.isFinite(lineCap) && line.length > lineCap ? line.slice(0, lineCap) : line))
+  // Cross-line soft-wrap stitching: detect structured secrets split across 80/200-column wraps
+  // BEFORE per-line masking can consume one half and expose the remainder.
+  let i = 0
+  while (i < work.length) {
+    let end = i
+    while (end + 1 < work.length && work[end].length > 0 && !/\s$/.test(work[end]) && work[end + 1].length > 0 && !/^\s/.test(work[end + 1])) {
+      end++
+    }
+    if (end > i) {
+      const spans = []
+      let stitched = ''
+      for (let k = i; k <= end; k++) {
+        const start = stitched.length
+        stitched += work[k]
+        spans.push({ k, start, end: stitched.length })
+        if (stitched.length >= 32768) break
+      }
+      const masks = new Map()
+      for (const pattern of STRUCTURED_SECRETS) {
+        pattern.lastIndex = 0
+        let m
+        while ((m = pattern.exec(stitched)) !== null) {
+          const leadOffset = typeof m[1] === 'string' ? m[1].length : 0
+          const mStart = m.index + leadOffset
+          const mEnd = m.index + m[0].length
+          if (mEnd <= mStart) { if (pattern.lastIndex === m.index) pattern.lastIndex++; continue }
+          const firstSpan = spans.findIndex(sp => mStart < sp.end)
+          const lastSpan = spans.findIndex(sp => mEnd <= sp.end)
+          const lastIdx = lastSpan < 0 ? spans.length - 1 : lastSpan
+          if (firstSpan >= 0 && lastIdx > firstSpan) {
+            for (let s = firstSpan; s <= lastIdx; s++) {
+              const sp = spans[s]
+              const ls = Math.max(0, mStart - sp.start)
+              const le = Math.min(sp.end - sp.start, mEnd - sp.start)
+              if (le > ls) {
+                let list = masks.get(sp.k)
+                if (!list) { list = []; masks.set(sp.k, list) }
+                list.push([ls, le])
+              }
+            }
+          }
+        }
+      }
+      for (const [k, intervals] of masks) {
+        intervals.sort((a, b) => a[0] - b[0])
+        const merged = []
+        for (const iv of intervals) {
+          if (!merged.length || iv[0] > merged[merged.length - 1][1]) merged.push([...iv])
+          else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], iv[1])
+        }
+        let out = '', pos = 0
+        const src = work[k]
+        for (const [s, e] of merged) { out += src.slice(pos, s) + '[redacted]'; pos = e }
+        work[k] = out + src.slice(pos)
+      }
+    }
+    i = end + 1
+  }
+  for (let idx = 0; idx < work.length; idx++) {
+    let out = work[idx]
+    for (const pattern of STRUCTURED_SECRETS) {
+      pattern.lastIndex = 0
+      out = out.replace(pattern, (_match, lead) => (typeof lead === 'string' ? lead + '[redacted]' : '[redacted]'))
+    }
+    if (includeGenericLong) {
+      GENERIC_LONG_TOKEN.lastIndex = 0
+      out = out.replace(GENERIC_LONG_TOKEN, '[redacted]')
+    }
+    work[idx] = out
+  }
+  return work
+}
+
+/** Linear-time, wrap-aware, PEM/URI/AWS/GitHub/JWT/Korean-NFC-NFD structured secret redaction (preserves benign text lengths). */
+export function redactStructuredSecrets(text) {
+  if (typeof text !== 'string' || !text) return ''
+  const clean = normalizeNfcFast(stripAnsi(text).replace(/\r\n/g, '\n'))
+    .replace(PEM_FULL, '[redacted]')
+    .replace(PEM_TAIL, '\n[redacted]')
+  return redactLines(clean.split('\n'), { includeGenericLong: false }).join('\n')
+}
+
+function capLines(lines, lineChars) {
   const cap = Number.isFinite(lineChars) && lineChars > 0 ? Math.floor(lineChars) : TERMINAL_JUDGE_LIMITS.lineChars
-  // Mask secrets before slicing to cap so a secret straddling the line limit is never clipped below the detector length.
-  let out = line.length > cap + 4096 ? line.slice(0, cap + 4096) : line
-  for (const pattern of SECRET) out = out.replace(pattern, '[redacted]')
-  return out.length > cap ? out.slice(0, cap) + '…' : out
+  return lines.map(out => (out.length > cap ? out.slice(0, cap) + '…' : out))
 }
 
 /** The states that are possible for this process now. Decided from process facts only. */
@@ -47,10 +141,20 @@ export function enumerateStateOptions({ alive, exitCode = null, failed = false }
 
 /** Bounded, ANSI-free, secret-masked tail. This is the only terminal text a judge request may carry. */
 export function redactTail(text, limits = TERMINAL_JUDGE_LIMITS) {
-  const lines = stripAnsi(String(text ?? '')).replace(/\r(?!\n)/g, '\n').split('\n').map(line => line.replace(/\s+$/, ''))
+  const cap = Number.isFinite(limits?.lineChars) && limits.lineChars > 0 ? Math.floor(limits.lineChars) : TERMINAL_JUDGE_LIMITS.lineChars
+  const tailLines = Number.isFinite(limits?.tailLines) && limits.tailLines > 0 ? Math.floor(limits.tailLines) : TERMINAL_JUDGE_LIMITS.tailLines
+  const tailChars = Number.isFinite(limits?.tailChars) && limits.tailChars > 0 ? Math.floor(limits.tailChars) : TERMINAL_JUDGE_LIMITS.tailChars
+  const raw = String(text ?? '')
+  const bounded = raw.length > 131_072 ? raw.slice(-131_072) : raw
+  const clean = normalizeNfcFast(stripAnsi(bounded).replace(/\r(?!\n)/g, '\n'))
+    .replace(PEM_FULL, '[redacted]')
+    .replace(PEM_TAIL, '\n[redacted]')
+  const lines = clean.split('\n').map(line => line.trimEnd())
   while (lines.length && !lines.at(-1)) lines.pop()
-  const out = lines.slice(-limits.tailLines).map(line => redactLine(line, limits.lineChars)).join('\n')
-  return out.length > limits.tailChars ? out.slice(-limits.tailChars) : out
+  const recent = lines.slice(-tailLines)
+  const masked = capLines(redactLines(recent, { lineCap: cap + 4096, includeGenericLong: true }), cap)
+  const out = masked.join('\n')
+  return out.length > tailChars ? out.slice(-tailChars) : out
 }
 
 /** What the system does for each state. `key`/`input` are instructions for the runtime, never text from the model. */
@@ -90,7 +194,9 @@ export async function judgeTerminalState({ tail = '', alive, exitCode = null, fa
   const base = fallbackState({ alive, exitCode, failed, quietMs: safeQuietMs }, limits)
   const text = redactTail(tail, limits)
   // Rule first: a secret prompt is never sent to a model.
-  const lastLine = stripAnsi(String(tail ?? '')).replace(/\r(?!\n)/g, '\n').trimEnd().split('\n').at(-1) || ''
+  const rawTail = String(tail ?? '')
+  const promptSample = rawTail.length > 4096 ? rawTail.slice(-4096) : rawTail
+  const lastLine = normalizeNfcFast(stripAnsi(promptSample).replace(/\r(?!\n)/g, '\n').trimEnd().split('\n').at(-1) || '').trimEnd()
   if (alive && PASSWORD_PROMPT.test(lastLine.slice(-512))) return { state: 'waiting_password', source: 'rule', requests: 0 }
   if (options.length === 1) return { state: options[0], source: 'runtime', requests: 0 }
   // Silence has not lasted long enough to say anything yet; a still-running process with no output is just running.
@@ -140,13 +246,20 @@ const PASSING_PROGRESS = /^(?:ok \d+\b|✔ |✓ |PASS\b|\[\d+\/\d+\] |\s*\d{1,3}
 export const runtimeReadable = text => !FAILURE_WORDS.test(text) && text.split('\n').filter(line => line.trim()).every(line => SCRIPT_HEADER.test(line) || PASSING_PROGRESS.test(line))
 /** The head of a block: a failure is at the top of its block, so the first lines are kept (never the last), bounded and secret-masked. */
 function blockHead(text, limits) {
-  const lines = text.split('\n')
-  const out = lines.slice(0, BLOCK_LINES).map(line => redactLine(line, limits.lineChars)).join('\n')
-  const cut = out.length > limits.blockChars
-  return (cut ? out.slice(0, limits.blockChars) : out) + (cut || lines.length > BLOCK_LINES ? '\n…' : '')
+  const cap = Number.isFinite(limits?.lineChars) && limits.lineChars > 0 ? Math.floor(limits.lineChars) : TERMINAL_JUDGE_LIMITS.lineChars
+  const blockChars = Number.isFinite(limits?.blockChars) && limits.blockChars > 0 ? Math.floor(limits.blockChars) : TERMINAL_JUDGE_LIMITS.blockChars
+  const clean = normalizeNfcFast(text).replace(PEM_FULL, '[redacted]').replace(PEM_TAIL, '\n[redacted]')
+  const lines = clean.split('\n')
+  const masked = capLines(redactLines(lines.slice(0, BLOCK_LINES), { lineCap: cap + 4096, includeGenericLong: true }), cap)
+  const out = masked.join('\n')
+  const cut = out.length > blockChars
+  return (cut ? out.slice(0, blockChars) : out) + (cut || lines.length > BLOCK_LINES ? '\n…' : '')
 }
 export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
-  const lines = stripAnsi(String(output ?? '')).replace(/\r\n?/g, '\n').split('\n')
+  const cleaned = normalizeNfcFast(stripAnsi(String(output ?? '')).replace(/\r\n?/g, '\n'))
+    .replace(PEM_FULL, '[redacted]')
+    .replace(PEM_TAIL, '\n[redacted]')
+  const lines = cleaned.split('\n')
   const blocks = []
   let current = []
   const flush = () => { const text = current.join('\n').trim(); if (text) blocks.push(text); current = [] }

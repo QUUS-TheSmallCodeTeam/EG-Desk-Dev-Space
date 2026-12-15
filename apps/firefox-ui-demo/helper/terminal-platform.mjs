@@ -167,11 +167,13 @@ export function terminalEnvironment(env = process.env, platform = process.platfo
   return result
 }
 
+const DEFAULT_LOAD_PTY = () => import('node-pty')
+
 // Injected native modules/process factories make shell/HTTP tests independent
 // of Codex, app-server, global ports, a browser, and real terminal processes.
 export function createTerminalSessionFactory({ registry, platform = process.platform,
   env = process.env, release = os.release(), cwd = os.homedir(), exists = isFile,
-  loadPty = () => import('node-pty'), spawnPipe = spawnChild,
+  loadPty = DEFAULT_LOAD_PTY, spawnPipe = spawnChild,
   startWindowsProcess = createWindowsPtyProcess, windowsPowerShellInitialization = null,
   newId = () => 'term-' + randomBytes(6).toString('hex'), warn = console.warn, openUrl = null } = {}) {
   if (!registry || typeof registry.register !== 'function') throw new TypeError('A terminal registry is required')
@@ -221,6 +223,16 @@ export function createTerminalSessionFactory({ registry, platform = process.plat
         nativeProcess = pty.spawn(choice.executable, choice.args, {
           name: 'xterm-256color', ...size, cwd, env: environment,
         })
+        if (loadPty === DEFAULT_LOAD_PTY && typeof nativeProcess?.kill === 'function') {
+          const origKill = nativeProcess.kill.bind(nativeProcess)
+          nativeProcess.kill = (signal = 'SIGHUP') => {
+            const pid = nativeProcess.pid
+            if (Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid) {
+              try { process.kill(-pid, signal) } catch { /* group already gone or not a group leader */ }
+            }
+            return origKill(signal)
+          }
+        }
       } catch (error) {
         usePty = false
         reason = 'PTY_UNAVAILABLE'
@@ -231,8 +243,18 @@ export function createTerminalSessionFactory({ registry, platform = process.plat
         if (privateZdotdir) pipeEnv.ZDOTDIR = privateZdotdir
         else delete pipeEnv.ZDOTDIR
         nativeProcess = spawnPipe(choice.executable, choice.args, { cwd, shell: false,
-          env: pipeEnv,
+          env: pipeEnv, detached: true,
           stdio: ['pipe', 'pipe', 'pipe'] })
+        if (spawnPipe === spawnChild && typeof nativeProcess?.kill === 'function') {
+          const origKill = nativeProcess.kill.bind(nativeProcess)
+          nativeProcess.kill = (signal = 'SIGTERM') => {
+            const pid = nativeProcess.pid
+            if (Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid) {
+              try { process.kill(-pid, signal); return true } catch { /* group gone; fall back to direct child */ }
+            }
+            return origKill(signal)
+          }
+        }
       }
       try {
         return registry.register({ id: sessionId, process: nativeProcess, usePty,

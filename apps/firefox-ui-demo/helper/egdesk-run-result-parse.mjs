@@ -22,7 +22,7 @@ export const RUN_RESULT_PARSE_LIMITS = Object.freeze({
 
 export const RUN_RESULT_RUNNERS = Object.freeze(['node-test', 'jest', 'vitest', 'cargo-test'])
 
-const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g
+const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b\r\n]*(?:\u0007|\u001b\\|(?=[\r\n])|$)|\u009d[^\u0007\u009c\r\n]*(?:\u0007|\u009c|(?=[\r\n])|$)|\u001b[PX^_][^\u0007\u001b]*(?:\u001b\\|\u0007|$)|[\u0090\u0098\u009e\u009f][^\u009c]*(?:\u009c|$)|\u001b[@-Z\\-_]/g
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/g
 
 export function stripAnsi(text) {

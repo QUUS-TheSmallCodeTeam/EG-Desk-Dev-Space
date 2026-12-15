@@ -47,7 +47,7 @@ export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
 /** Kill a command's whole process group (it was spawned detached, so its pid is the group id); the child alone as a fallback. */
 export function processGroupKill(kill = (pid, signal) => process.kill(pid, signal)) {
   return (child, signal) => {
-    if (Number.isSafeInteger(child?.pid) && child.pid > 1) { try { kill(-child.pid, signal); return } catch { /* the group is gone or not ours */ } }
+    if (Number.isSafeInteger(child?.pid) && child.pid > 1 && child.pid !== process.pid) { try { kill(-child.pid, signal); return } catch { /* the group is gone or not ours */ } }
     try { child?.kill?.(signal) } catch { /* already gone */ }
   }
 }

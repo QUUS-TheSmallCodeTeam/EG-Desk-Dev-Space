@@ -9,6 +9,7 @@
 // Enter, so it holds one command's output; node --test prints its failing
 // tests after the summary line, so a detected run is read out at the next
 // /terminal/read (or at the next Enter), not at the summary line itself.
+import { StringDecoder } from 'node:string_decoder'
 import { runSummaryEnd, stripAnsi, summarizeCommandOutput } from './egdesk-run-result-parse.mjs'
 
 export const TERMINAL_RUN_WATCH_LIMITS = Object.freeze({
@@ -47,7 +48,7 @@ export function createTerminalRunWatch(options = {}) {
   function session(id) {
     let entry = sessions.get(id)
     if (!entry) {
-      entry = { window: '', detected: null, input: '', command: null, pending: [], seq: 0 }
+      entry = { window: '', detected: null, input: '', command: null, pending: [], seq: 0, decoder: new StringDecoder('utf8') }
       sessions.set(id, entry)
       while (sessions.size > max.maxSessions) sessions.delete(sessions.keys().next().value)
     }
@@ -99,10 +100,16 @@ export function createTerminalRunWatch(options = {}) {
 
   // PTY output for the session; detects a complete runner summary.
   function observeOutput(id, chunk) {
-    if (closed || !validId(id)) return
-    const text = stripAnsi(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : typeof chunk === 'string' ? chunk : '')
-    if (!text) return
+    if (closed || !validId(id) || !chunk) return
+    const isBytes = Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)
+    if (isBytes && chunk.byteLength === 0) return
+    if (!isBytes && typeof chunk !== 'string') return
     const entry = session(id)
+    const decoded = Buffer.isBuffer(chunk) ? entry.decoder.write(chunk)
+      : isBytes ? entry.decoder.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+      : chunk
+    const text = stripAnsi(decoded)
+    if (!text) return
     entry.window += text
     if (entry.window.length > max.windowChars) {
       const cut = entry.window.length - max.windowChars
