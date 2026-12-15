@@ -2200,6 +2200,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_SCROLL_RAIL_CAMERA_DEFER === 'on' ? { scrollRailCameraDefer: true } : {}),
         // Lane PERFCHROME (임시 이름: EGDESK_CARD_CHROME_PARTIAL_SYNC, default off): off-screen card chrome bars are hidden by a temporary marker and inline visibility instead of the hidden attribute (no frame rebuild), a chrome-bar drag re-measures only the dragged card and cards whose geometry signature changed, and card class or semantic-level changes keep the fast camera path while re-measuring only that card.
         ...(process.env.EGDESK_CARD_CHROME_PARTIAL_SYNC === 'on' ? { cardChromePartialSync: true } : {}),
+        // Lane P7CHROME-C (임시 이름: EGDESK_CARD_EDGE_SCREEN_PX, default off): with the virtual look on, the canvas card bottom corner radius (and the talk pulse factor) keeps its 100% screen size at every camera zoom; card edge and shadows stay as they are (paint only, screen only).
+        ...(process.env.EGDESK_CARD_EDGE_SCREEN_PX === 'on' ? { cardEdgeScreenPx: true } : {}),
         // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on; opt out with =off/0/false/no/disabled): Focus View and Maximize frame the card by camera zoom and pan (Lane P2); off returns to the 1x crisp focus stage of before P2 (screen only).
         ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],

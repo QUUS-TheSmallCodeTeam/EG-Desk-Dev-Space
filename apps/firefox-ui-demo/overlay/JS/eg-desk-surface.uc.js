@@ -8884,6 +8884,21 @@
     } catch {}
     return {};
   }
+  // 임시 이름 (Lane P7CHROME-C): EGDESK_CARD_EDGE_SCREEN_PX / capability cardEdgeScreenPx / data-egd-card-edge-screen (default off).
+  // While the capability is listed the root carries data-egd-card-edge-screen="1"; the EGD-DESIGN-V9-CARDEDGE CSS block (look on only)
+  // then keeps the card bottom corner radius (and the talk pulse factor) at its 100% screen size from the existing --egd-camera-zoom.
+  // Not listed: nothing is written; the attribute is removed only when it is present. Declared as a function so boot order cannot reach it early.
+  function bridgeCardEdgeScreenField(bridgeState) { // 임시 이름 (Lane P7CHROME-C)
+    try {
+      const root = document.documentElement;
+      if (bridgeState?.capabilities?.cardEdgeScreenPx === true) {
+        if (root.getAttribute('data-egd-card-edge-screen') !== '1') root.setAttribute('data-egd-card-edge-screen', '1');
+      } else if (root.hasAttribute('data-egd-card-edge-screen')) {
+        root.removeAttribute('data-egd-card-edge-screen');
+      }
+    } catch {}
+    return {};
+  }
 
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
@@ -37505,6 +37520,7 @@
           ...bridgeStructHeaderOneField(bridgeState),
           ...bridgeDeskCodeWrapField(bridgeState), // 임시 이름 (Lane D5A): EGDESK_DESIGN_DESK_CODE_WRAP (default off)
           ...bridgeDeskWideTableClipField(bridgeState), // 임시 이름 (Lane D5C): EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP (default off)
+          ...(typeof bridgeCardEdgeScreenField === 'function' ? bridgeCardEdgeScreenField(bridgeState) : {}), // 임시 이름 (Lane P7CHROME-C): EGDESK_CARD_EDGE_SCREEN_PX (default off)
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
@@ -40331,6 +40347,7 @@
           ...bridgeStructHeaderOneField(bridgeState),
           ...bridgeDeskCodeWrapField(bridgeState), // 임시 이름 (Lane D5A): EGDESK_DESIGN_DESK_CODE_WRAP (default off)
           ...bridgeDeskWideTableClipField(bridgeState), // 임시 이름 (Lane D5C): EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP (default off)
+          ...(typeof bridgeCardEdgeScreenField === 'function' ? bridgeCardEdgeScreenField(bridgeState) : {}), // 임시 이름 (Lane P7CHROME-C): EGDESK_CARD_EDGE_SCREEN_PX (default off)
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           ...(typeof bridgeScreenRecordingField === 'function' ? bridgeScreenRecordingField(bridgeState) : {}), // Lane P6a: EGDESK_SCREEN_RECORDING (default off)
