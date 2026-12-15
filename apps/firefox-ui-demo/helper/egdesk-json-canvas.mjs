@@ -186,7 +186,7 @@ export function boardToJsonCanvas(body, { title, includeAttachments = false, inc
     const node = { id: unique(recordId), x: rect.x, y: rect.y, width: rect.width, height: rect.height }
     if (kind === 'card') {
       const state = plain(record.runtimeState) ? record.runtimeState : {}
-      const label = `${CARD_LABELS[record.type] || '카드'} 카드`
+      const label = `${Object.hasOwn(CARD_LABELS, record.type) ? CARD_LABELS[record.type] : '카드'} 카드`
       const url = record.type === 'browser' ? httpUrl(state.uri ?? record.sourceRef?.uri) : null
       if (url) Object.assign(node, { type: 'link', url })
       else if (record.type === 'result') {

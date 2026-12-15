@@ -376,7 +376,7 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
 // The runtime asks these functions instead of knowing the page tools; the Browser provider checks again for every action it is asked to do.
 export const PAGE_BROWSER_EQUIVALENT = Object.freeze({ [PAGE_TOOL_NAMES.read]: 'egdesk_browser_observe', [PAGE_TOOL_NAMES.press]: 'egdesk_browser_click', [PAGE_TOOL_NAMES.type]: 'egdesk_browser_fill', [PAGE_TOOL_NAMES.open]: 'egdesk_browser_open_card' })
 // a1: the browser task tool acts on its Card (opens links, types, runs read-only searches): it needs what egdesk_browser_navigate needs (an interact grant, an Agent ceiling that allows interaction)
-export const pageToolBrowserEquivalent = name => PAGE_BROWSER_EQUIVALENT[name] ?? (name === BROWSER_TASK_TOOL_NAME || PROCEDURE_TOOL_NAME_LIST.includes(name) ? 'egdesk_browser_navigate' : null)
+export const pageToolBrowserEquivalent = name => (Object.hasOwn(PAGE_BROWSER_EQUIVALENT, name) ? PAGE_BROWSER_EQUIVALENT[name] : null) ?? (name === BROWSER_TASK_TOOL_NAME || PROCEDURE_TOOL_NAME_LIST.includes(name) ? 'egdesk_browser_navigate' : null)
 /** { tool: <the Browser tool it needs>, cardId } for a page tool call (the Card it names, else the first interact Card, else the first Card), null for any other tool. */
 export function pageToolGate(run, event) {
   if (event?.namespace) return null

@@ -195,6 +195,10 @@ export const DESK_MCP_TOOLS = Object.freeze([
   }),
 ])
 
+const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const jsonRpcId = value =>
+  (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : undefined
+
 function okResult(id, result) {
   return { jsonrpc: '2.0', id, result }
 }
@@ -220,10 +224,16 @@ export function createDeskMcpServer({
   const origin = resolveDeskBridgeBaseUrl({ baseUrl, port, env })
   const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DESK_DEFAULT_FETCH_TIMEOUT_MS
 
-  async function bridgeFetch(path, { method = 'GET', body = null } = {}) {
+  async function bridgeFetch(path, { method = 'GET', body = null, signal = null } = {}) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error('Bridge request timed out')), effectiveTimeoutMs)
     timer.unref?.()
+    const onAbort = () => controller.abort(signal?.reason || new Error('Bridge request aborted'))
+    if (signal?.aborted) {
+      onAbort()
+    } else {
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+    }
     try {
       const res = await fetchImpl(`${origin}${path}`, {
         method,
@@ -241,33 +251,34 @@ export function createDeskMcpServer({
       return { status: res.status, ok: res.ok, data }
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener?.('abort', onAbort)
     }
   }
 
-  async function callTool(name, args = {}) {
+  async function callTool(name, args = {}, { signal = null } = {}) {
     try {
       if (name === 'desk_inspect') {
-        const res = await bridgeFetch('/v1/desk/inspect')
+        const res = await bridgeFetch('/v1/desk/inspect', { signal })
         return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
       }
       if (name === 'desk_arrange') {
-        const res = await bridgeFetch('/v1/desk/arrange', { method: 'POST', body: args })
+        const res = await bridgeFetch('/v1/desk/arrange', { method: 'POST', body: args, signal })
         return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
       }
       if (name === 'desk_connect') {
-        const res = await bridgeFetch('/v1/desk/connect', { method: 'POST', body: args })
+        const res = await bridgeFetch('/v1/desk/connect', { method: 'POST', body: args, signal })
         return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
       }
       if (name === 'desk_annotate') {
-        const res = await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: args })
+        const res = await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: args, signal })
         return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
       }
       if (name === 'desk_choreograph') {
-        const res = await bridgeFetch('/v1/desk/choreograph', { method: 'POST', body: args })
+        const res = await bridgeFetch('/v1/desk/choreograph', { method: 'POST', body: args, signal })
         return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
       }
       if (name === 'desk_resource_posture') {
-        const res = await bridgeFetch('/v1/resource-utilization')
+        const res = await bridgeFetch('/v1/resource-utilization', { signal })
         return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
       }
       return toolContent({ ok: false, error: `Unknown tool: ${name}` }, { isError: true })
@@ -276,13 +287,15 @@ export function createDeskMcpServer({
     }
   }
 
-  async function handleMessage(msg) {
-    if (!msg || typeof msg !== 'object') return null
-    const { id, method, params } = msg
-    const hasId = id !== undefined && id !== null
+  async function handleMessage(msg, { signal = null } = {}) {
+    if (!plainObject(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      return errResult(jsonRpcId(msg?.id) ?? null, -32600, 'Invalid JSON-RPC 2.0 request')
+    }
+    const id = jsonRpcId(msg.id)
+    if (id === undefined) return null
+    const { method, params } = msg
 
     if (method === 'initialize') {
-      if (!hasId) return null
       return okResult(id, {
         protocolVersion: DESK_MCP_PROTOCOL_VERSION,
         capabilities: { tools: {} },
@@ -293,20 +306,23 @@ export function createDeskMcpServer({
       return null
     }
     if (method === 'ping') {
-      return hasId ? okResult(id, {}) : null
+      return okResult(id, {})
     }
     if (method === 'tools/list') {
-      if (!hasId) return null
       return okResult(id, { tools: DESK_MCP_TOOLS })
     }
     if (method === 'tools/call') {
-      if (!hasId) return null
-      const toolName = typeof params?.name === 'string' ? params.name : ''
-      const toolArgs = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {}
-      const result = await callTool(toolName, toolArgs)
+      const paramsObj = plainObject(params) ? params : null
+      if (!paramsObj || typeof paramsObj.name !== 'string' || !paramsObj.name) {
+        return errResult(id, -32602, 'tools/call requires params.name')
+      }
+      if (paramsObj.arguments !== undefined && !plainObject(paramsObj.arguments)) {
+        return errResult(id, -32602, 'params.arguments must be an object')
+      }
+      const result = await callTool(paramsObj.name, paramsObj.arguments || {}, { signal })
       return okResult(id, result)
     }
-    return hasId ? errResult(id, -32601, `Method not found: ${method}`) : null
+    return errResult(id, -32601, `Method not found: ${method.slice(0, 64)}`)
   }
 
   return {

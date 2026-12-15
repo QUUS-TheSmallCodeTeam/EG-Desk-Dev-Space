@@ -179,7 +179,7 @@ const fieldKey = t => `${t?.role ?? ''}|${t?.tag ?? ''}|${(t?.label ?? '').toLow
  * entries: the acts of ONE run, oldest first (see the act journal). Failed acts (ok === false) are dropped; a field filled several times keeps its last value.
  */
 export function draftFromJournal(entries, { now = Date.now(), name = null, source = null } = {}) {
-  const acts = (Array.isArray(entries) ? entries : []).filter(entry => record(entry) && entry.ok !== false && OP_OF_TOOL[entry.tool])
+  const acts = (Array.isArray(entries) ? entries : []).filter(entry => record(entry) && entry.ok !== false && Object.hasOwn(OP_OF_TOOL, entry.tool))
   const steps = []
   const params = []
   const paramName = base => {

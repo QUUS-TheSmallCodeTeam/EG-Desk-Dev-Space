@@ -72,9 +72,9 @@ export function browserStepFor(event, { clientThreadId } = {}) {
   if (event.op === 'activity' && ['start', 'stop'].includes(event.phase) && ID.test(event.cardId ?? ''))
     return { clientThreadId, taskId, seq, cardId: event.cardId, op: 'activity', phase: event.phase }
   const status = typeof event.status === 'string' && WORD.test(event.status) ? event.status : null, code = typeof event.code === 'string' && WORD.test(event.code) ? event.code : null
-  let op = SCREEN_OP[event.op] ?? null, reason = null
+  let op = Object.hasOwn(SCREEN_OP, event.op) ? SCREEN_OP[event.op] : null, reason = null
   if (event.op === 'end') {
-    const handoff = HANDOFF_OF[code] ?? HANDOFF_OF[status] ?? null
+    const handoff = (code && Object.hasOwn(HANDOFF_OF, code) ? HANDOFF_OF[code] : null) ?? (status && Object.hasOwn(HANDOFF_OF, status) ? HANDOFF_OF[status] : null)
     op = status === 'done' ? 'done' : handoff ? 'handoff' : 'blocked'
     reason = op === 'handoff' ? handoff : null
   }

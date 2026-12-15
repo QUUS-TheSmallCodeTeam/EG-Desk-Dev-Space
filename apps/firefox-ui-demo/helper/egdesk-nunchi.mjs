@@ -171,7 +171,7 @@ const FORCE = Object.freeze(['clear', 'strong'])
 const lineOf = (guidance, value, scope) => {
   const tail = scope === 'durable' ? 'in every conversation' : 'for the rest of this conversation'
   switch (guidance) {
-    case 'language': return value && LANGUAGE_NAMES[value] ? `Reply in ${LANGUAGE_NAMES[value]} ${tail}, as the person asked.` : `Reply in the language the person asked for ${scope === 'durable' ? 'earlier' : 'in their last message'}, ${tail}.`
+    case 'language': return value && Object.hasOwn(LANGUAGE_NAMES, value) ? `Reply in ${LANGUAGE_NAMES[value]} ${tail}, as the person asked.` : `Reply in the language the person asked for ${scope === 'durable' ? 'earlier' : 'in their last message'}, ${tail}.`
     case 'length': return value === 'more' ? `Give fuller replies with more detail ${tail}, as the person asked.` : `Keep replies short ${tail}, as the person asked.`
     case 'format': return `Follow the format the person asked for ${scope === 'durable' ? 'earlier' : 'in their last message'}, ${tail}.`
     case 'repeated_question': return `Do not repeat a confirmation question that was already asked or answered; go ahead on what was agreed ${scope === 'durable' ? 'in every conversation' : 'in this conversation'}.`

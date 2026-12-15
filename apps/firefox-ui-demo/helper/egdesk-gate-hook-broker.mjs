@@ -193,7 +193,9 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
 export function createGateHookHandler({ broker, token }) {
   const expected = Buffer.from(String(token ?? ''))
   return async (req, res) => {
-    if (!req.url || new URL(req.url, 'http://127.0.0.1').pathname !== '/egdesk/gate-hook/check') return null
+    let pathname
+    try { pathname = req.url ? new URL(req.url, 'http://127.0.0.1').pathname : null } catch { return null }
+    if (pathname !== '/egdesk/gate-hook/check') return null
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
     const remote = req.socket?.remoteAddress
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return send(403, { error: 'loopback only' })

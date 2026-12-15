@@ -48,9 +48,16 @@ const reply = body => ({ success: true, contentItems: [{ type: 'inputText', text
 const fail = (code, detail) => reply({ status: 'cannot_proceed', code, ...(detail ? { detail } : {}) })
 const strings = (value, max) => Array.isArray(value) && value.length <= PROCEDURE_LIMITS.steps && value.every(item => typeof item === 'string' && item && item.length <= max)
 
+const ALLOWED_PROCEDURE_ARGS = Object.freeze(Object.assign(Object.create(null), {
+  [PROCEDURE_TOOL_NAMES.list]: [],
+  [PROCEDURE_TOOL_NAMES.run]: ['procedureId', 'cardId', 'values', 'fromStep', 'confirmed'],
+  [PROCEDURE_TOOL_NAMES.save]: ['name', 'cardId'],
+  [PROCEDURE_TOOL_NAMES.update]: ['procedureId', 'name', 'removeSteps', 'setDefaults', 'setConfirm'],
+}))
+
 export function validateProcedureArgs(tool, args) {
   if (!record(args)) return 'arguments must be an object'
-  const allowed = { [PROCEDURE_TOOL_NAMES.list]: [], [PROCEDURE_TOOL_NAMES.run]: ['procedureId', 'cardId', 'values', 'fromStep', 'confirmed'], [PROCEDURE_TOOL_NAMES.save]: ['name', 'cardId'], [PROCEDURE_TOOL_NAMES.update]: ['procedureId', 'name', 'removeSteps', 'setDefaults', 'setConfirm'] }[tool]
+  const allowed = typeof tool === 'string' && Object.hasOwn(ALLOWED_PROCEDURE_ARGS, tool) ? ALLOWED_PROCEDURE_ARGS[tool] : null
   if (!allowed) return 'unknown tool'
   if (Object.keys(args).some(key => !allowed.includes(key))) return 'unknown argument'
   if ([PROCEDURE_TOOL_NAMES.run, PROCEDURE_TOOL_NAMES.update].includes(tool) && (typeof args.procedureId !== 'string' || !args.procedureId || args.procedureId.length > PROCEDURE_LIMITS.id)) return 'procedureId is required'
@@ -82,7 +89,7 @@ export function applyProcedureEdit(procedure, args) {
   if (args.removeSteps?.length) next.steps = next.steps.filter(step => !args.removeSteps.includes(step.id))
   if (!next.steps.length) return { error: 'no_steps_left' }
   for (const [name, text] of Object.entries(args.setDefaults ?? {})) next.params.find(item => item.name === name).default = text
-  for (const [id, kind] of Object.entries(args.setConfirm ?? {})) { const step = next.steps.find(item => item.id === id); if (kind === null) delete step.confirm; else step.confirm = kind }
+  for (const [id, kind] of Object.entries(args.setConfirm ?? {})) { const step = next.steps.find(item => item.id === id); if (!step) continue; if (kind === null) delete step.confirm; else step.confirm = kind }
   const used = new Set(next.steps.map(step => step.value?.param).filter(Boolean))
   next.params = next.params.filter(param => used.has(param.name))
   return { procedure: next }

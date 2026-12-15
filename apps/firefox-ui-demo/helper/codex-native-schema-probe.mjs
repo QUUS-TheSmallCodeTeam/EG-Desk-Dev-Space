@@ -82,10 +82,7 @@ export function fingerprintNativeExecutable(executable) {
 // omits experimental additionalContext is NOT a weaker peer delivery path.
 export function verifyBoardPeerSchema(params, response) {
   if (params?.title !== 'TurnSteerParams' || response?.title !== 'TurnSteerResponse') return false
-  const resolve = s => {
-    const name = s?.$ref?.match(/^#\/definitions\/([A-Za-z0-9_]+)$/)?.[1]
-    return name ? params.definitions?.[name] : s
-  }
+  const resolve = s => resolveDefinitionRef(params, s)
   const shape = s => resolve(s?.allOf?.length === 1 ? s.allOf[0] : s)
   const hasType = (s, type) => s?.type === type || Array.isArray(s?.type) && s.type.includes(type)
   const p = params.properties || {}, map = p.additionalContext?.anyOf?.find(x => hasType(x, 'object')) || p.additionalContext
@@ -237,7 +234,7 @@ export function verifyThreadDeleteSchema(request, params, response) {
 export function verifyTurnSteerSchema(request, params, response) {
   const listed = (request?.oneOf ?? request?.anyOf ?? []).some(item => item?.properties?.method?.enum?.length === 1 && item.properties.method.enum[0] === 'turn/steer')
   const p = params?.properties ?? {}
-  const resolve = s => { const name = s?.$ref?.match(/^#\/definitions\/([A-Za-z0-9_]+)$/)?.[1]; return name ? params.definitions?.[name] : s }
+  const resolve = s => resolveDefinitionRef(params, s)
   const hasType = (s, type) => s?.type === type || (Array.isArray(s?.type) && s.type.includes(type))
   const text = resolve(p.input?.items)?.oneOf?.find(x => x.properties?.type?.enum?.length === 1 && x.properties.type.enum[0] === 'text')
   return Boolean(listed && params?.title === 'TurnSteerParams' && params.type === 'object' && requires(params, 'threadId', 'input', 'expectedTurnId')

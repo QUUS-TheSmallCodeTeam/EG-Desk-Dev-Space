@@ -23,7 +23,7 @@ export const SETTLED_HEAD = '[recording settled before your reply]'
 export const SETTLED_LIMITS = Object.freeze({ conflictTimeoutMs: 1500, excerptChars: 400 })
 export const CONTRADICTION_LIMITS = Object.freeze({ maxPages: 4, maxPairs: 6, timeoutMs: 1500, excerptChars: 300 })
 const SHORT = Object.freeze({ done: 'done (carried out or settled)', plan: 'planned (not done yet)', superseded: 'outdated (the person gave a detail that replaces it)', unknown: 'not decided', reported_by_other: 'reported by someone else' })
-const RECORD_STATUS = status => SHORT[status] ?? SHORT.unknown
+const RECORD_STATUS = status => (Object.hasOwn(SHORT, status) ? SHORT[status] : SHORT.unknown)
 
 const RULES = [
   'System judge. A stored record and a person\'s new message are shown. Judge only what the record says and what the message says, not whether either is true.',

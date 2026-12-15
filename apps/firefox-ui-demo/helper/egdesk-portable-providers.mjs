@@ -14,12 +14,13 @@ import { decodeAttachmentText, isSafeEntryName } from './egdesk-portable-extras.
 //   only reach an original through the existing reconnect + save-original
 //   checks (D-X1).
 const fail = (code, message, httpStatus = 503) => { throw Object.assign(new Error(message), { code, httpStatus }) }
-const EXT = { 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json', 'text/csv': '.csv', 'text/tab-separated-values': '.tsv', 'text/html': '.html', 'image/png': '.png', 'image/jpeg': '.jpg', 'application/pdf': '.pdf' }
+const EXT = Object.freeze(Object.assign(Object.create(null), { 'text/plain': '.txt', 'text/markdown': '.md', 'application/json': '.json', 'text/csv': '.csv', 'text/tab-separated-values': '.tsv', 'text/html': '.html', 'image/png': '.png', 'image/jpeg': '.jpg', 'application/pdf': '.pdf' }))
 
 /** A plain, unique file name from a capture label; never a path. */
 export function attachmentFileName(label, mime, taken) {
   const base = String(label ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s~]+/, '').trim().slice(0, 80) || 'capture'
-  const ext = path.extname(base) ? '' : (EXT[String(mime).split(';')[0]] ?? '')
+  const mimeType = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : ''
+  const ext = path.extname(base) ? '' : (Object.hasOwn(EXT, mimeType) ? EXT[mimeType] : '')
   for (let index = 1; ; index++) {
     const name = index === 1 ? `${base}${ext}` : `${base} (${index})${ext}`
     if (!taken.has(name) && isSafeEntryName(name)) { taken.add(name); return name }
