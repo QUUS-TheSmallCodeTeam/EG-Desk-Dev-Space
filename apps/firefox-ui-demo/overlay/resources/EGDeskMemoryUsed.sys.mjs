@@ -29,7 +29,8 @@ export const memoryUsedName = count => `${MEMORY_USED_LABEL} ${count}`;
 
 // One fact per conversation: the newest finished answer and how many rows it received (null until its one read answered).
 // A newer answer replaces the older one, so an older answer never keeps the mark.
-export function createMemoryUsed({ max = 200 } = {}) {
+export function createMemoryUsed(options = null) {
+  const cap = Number.isSafeInteger(options?.max) && options.max > 0 ? options.max : 200;
   const facts = new Map();
   const held = (conversationId, answerId) => {
     const fact = facts.get(conversationId);
@@ -41,7 +42,7 @@ export function createMemoryUsed({ max = 200 } = {}) {
       if (typeof conversationId !== 'string' || !conversationId || typeof answerId !== 'string' || !answerId) return false;
       if (held(conversationId, answerId)) return false;
       facts.delete(conversationId);
-      if (facts.size >= max) facts.delete(facts.keys().next().value);
+      while (facts.size >= cap) facts.delete(facts.keys().next().value);
       facts.set(conversationId, { answerId, count: null });
       return true;
     },
@@ -69,8 +70,10 @@ export function factIdsOfRun(run) {
   const ids = [];
   (row?.detail.items || []).forEach(item => {
     const id = typeof item?.id === 'string' ? item.id : '';
-    if (!id.startsWith(FACT_ID_PREFIX) || id.length === FACT_ID_PREFIX.length || typeof item.source !== 'string' || !item.source.startsWith(FACT_SOURCE_PREFIX)) return;
-    const factId = id.slice(FACT_ID_PREFIX.length);
+    const source = typeof item?.source === 'string' ? item.source : '';
+    if (!id.startsWith(FACT_ID_PREFIX) || !source.startsWith(FACT_SOURCE_PREFIX) || source.includes('..')) return;
+    const factId = id.slice(FACT_ID_PREFIX.length).trim();
+    if (!factId) return;
     if (!ids.includes(factId) && ids.length < FACT_ID_MAX) ids.push(factId);
   });
   return ids;

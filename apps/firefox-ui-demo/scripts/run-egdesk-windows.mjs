@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Normal Windows launcher for the existing dedicated EG-Desk profile.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -20,8 +21,18 @@ const bridgeEntry = path.join(appRoot, 'helper', 'codex-bridge-server.mjs');
 const MANAGED = '// EG-Desk normal Windows launch preferences.';
 export const SUPERVISE_BRIDGE_FLAG = '--supervise-bridge';
 const info = target => { try { return fs.lstatSync(target); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
-const within = (root, target) => target === root || target.startsWith(root + path.sep);
-const samePath = (a, b) => typeof a === 'string' && typeof b === 'string'
+const hasBadPathChars = value => typeof value !== 'string' || !value || /[\r\n\0]/.test(value);
+const within = (root, target) => {
+  if (hasBadPathChars(root) || hasBadPathChars(target)) return false;
+  const normRoot = path.resolve(root);
+  const normTarget = path.resolve(target);
+  const rel = path.relative(
+    process.platform === 'win32' ? normRoot.toLowerCase() : normRoot,
+    process.platform === 'win32' ? normTarget.toLowerCase() : normTarget,
+  );
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+};
+const samePath = (a, b) => !hasBadPathChars(a) && !hasBadPathChars(b)
   && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 export const shouldRelaunchWithPinnedNode = (current, pinned) => !samePath(current, pinned);
 
@@ -64,9 +75,13 @@ export function mergeNormalPreferences(original) {
 
 const retiredBoardDraftVariable = /^EGDESK_BOARD_AGENT_DRAFT_(API_KEY|MODEL)$/i;
 
-export function normalChildEnvironment(env, { dataDir, codex, root, profile }) {
-  if (typeof profile !== 'string' || !path.isAbsolute(profile)) throw new Error('A validated absolute Firefox profile is required');
-  const clean = Object.fromEntries(Object.entries(env).filter(([key]) =>
+export function normalChildEnvironment(env, { dataDir, codex, root, profile } = {}) {
+  if (hasBadPathChars(profile) || !path.isAbsolute(profile)) throw new Error('A validated absolute Firefox profile is required');
+  if (hasBadPathChars(dataDir) || hasBadPathChars(codex) || hasBadPathChars(root)) {
+    throw new Error('Validated launcher paths are required for the child environment');
+  }
+  const sourceEnv = env && typeof env === 'object' ? env : {};
+  const clean = Object.fromEntries(Object.entries(sourceEnv).filter(([key]) =>
     !retiredBoardDraftVariable.test(key) && !/^(?:EGDESK_QA_|EGDESK_BROWSER_FIXTURE_QA(?:_|$)|MOZ_REMOTE_ALLOW_SYSTEM_ACCESS$|MOZ_MARIONETTE$|EGDESK_MARIONETTE_PORT$|EGDESK_FIREFOX_PROFILE$|EGDESK_ONTOLOGY_PROFILE_PATH$|EGDESK_DATA_DIR$|EGDESK_CONTEXT_ROOTS$|EGDESK_CODEX_BIN$|EGDESK_CODEX_MODEL$|EGDESK_CODEX_EFFORT$|EGDESK_CODEX_DISABLE_MEMORIES$)/i.test(key)));
   return { ...clean, EGDESK_DATA_DIR: dataDir, EGDESK_CONTEXT_ROOTS: root, EGDESK_FIREFOX_PROFILE: profile,
     EGDESK_CODEX_BIN: codex, EGDESK_CODEX_DISABLE_MEMORIES: '1' };
@@ -78,14 +93,17 @@ export function persistentProfilePath(env = process.env) {
 }
 
 export function requestedNormalProfile(args, expected = persistentProfilePath()) {
+  if (!Array.isArray(args) || hasBadPathChars(expected)) {
+    throw new Error('Use no arguments or --profile with the exact dedicated egdesk-windows-poc path');
+  }
   if (args.length === 0) return expected;
-  if (args.length === 2 && args[0] === '--profile' && args[1] === expected) return expected;
+  if (args.length === 2 && args[0] === '--profile' && typeof args[1] === 'string' && !hasBadPathChars(args[1]) && args[1] === expected) return expected;
   throw new Error('Use no arguments or --profile with the exact dedicated egdesk-windows-poc path');
 }
 
 export function assertPersistentProfile(profile, { expected = persistentProfilePath(),
   temporaryRoot = os.tmpdir(), fileSystem = fs } = {}) {
-  if (typeof profile !== 'string' || !path.isAbsolute(profile) || /[\r\n\0]/.test(profile)
+  if (hasBadPathChars(profile) || !path.isAbsolute(profile)
       || path.resolve(profile) !== profile || profile !== expected) {
     throw new Error('Only the existing dedicated egdesk-windows-poc profile may be launched');
   }
@@ -98,11 +116,19 @@ export function assertPersistentProfile(profile, { expected = persistentProfileP
 }
 
 export function safeDestination(target, root) {
+  if (hasBadPathChars(target) || hasBadPathChars(root)
+      || !path.isAbsolute(target) || !path.isAbsolute(root)
+      || path.resolve(target) !== target || path.resolve(root) !== root) {
+    throw new Error('Managed destination escaped its dedicated directory');
+  }
   if (!within(root, target) || target === root) throw new Error('Managed destination escaped its dedicated directory');
-  for (let current = target; current !== root; current = path.dirname(current)) {
+  for (let current = target; current !== root; ) {
     const stat = info(current);
     if (stat && (stat.isSymbolicLink() || fs.realpathSync.native(current) !== current
         || (stat.isFile() && stat.nlink !== 1))) throw new Error('Linked managed destination refused: ' + current);
+    const next = path.dirname(current);
+    if (next === current) throw new Error('Managed destination escaped its dedicated directory');
+    current = next;
   }
   return info(target);
 }
@@ -137,13 +163,20 @@ export function profileIsRunning(profile, probe = windowsLockProbe) {
 function writeManaged(target, content, root) {
   const stat = safeDestination(target, root);
   if (stat && !stat.isFile()) throw new Error('Managed file is not a regular file');
-  const temporary = target + '.egdesk-' + process.pid + '-' + Date.now() + '.tmp';
+  const temporary = target + '.egdesk-' + process.pid + '-' + crypto.randomBytes(8).toString('hex') + '.tmp';
   safeDestination(temporary, root);
+  let created = false;
   try {
     fs.writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
+    created = true;
     safeDestination(target, root);
     fs.renameSync(temporary, target);
-  } finally { if (info(temporary)) fs.unlinkSync(temporary); }
+    created = false;
+  } finally {
+    if (created && info(temporary)) {
+      try { fs.unlinkSync(temporary); } catch {}
+    }
+  }
 }
 
 export const BRIDGE_BUILD_MARKER = 'egdesk-bridge-build.json';
@@ -244,13 +277,50 @@ export function assertHealthyBridge(health, state, expectedOntologyProfileId, ex
   return true;
 }
 
-export function validateBridgeReceipt(receipt, identity, { root, dataDir, node, profile, entry = bridgeEntry }) {
-  return receipt?.kind === 'egdesk-normal-windows-bridge-v2' && Number.isInteger(receipt.pid)
-    && identity?.pid === receipt.pid && typeof receipt.startTime === 'string'
+function splitCommandLineTokens(commandLine) {
+  if (hasBadPathChars(commandLine)) return null;
+  const tokens = [];
+  let i = 0;
+  const len = commandLine.length;
+  while (i < len) {
+    while (i < len && (commandLine[i] === ' ' || commandLine[i] === '\t')) i += 1;
+    if (i >= len) break;
+    let token = '';
+    if (commandLine[i] === '"') {
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (commandLine[i] === '"') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        token += commandLine[i++];
+      }
+      if (!closed) return null;
+      if (i < len && commandLine[i] !== ' ' && commandLine[i] !== '\t') return null;
+    } else {
+      while (i < len && commandLine[i] !== ' ' && commandLine[i] !== '\t') {
+        if (commandLine[i] === '"') return null;
+        token += commandLine[i++];
+      }
+    }
+    tokens.push(token);
+  }
+  return tokens;
+}
+
+export function validateBridgeReceipt(receipt, identity, { root, dataDir, node, profile, entry = bridgeEntry } = {}) {
+  const tokens = splitCommandLineTokens(identity?.commandLine);
+  return receipt?.kind === 'egdesk-normal-windows-bridge-v2'
+    && Number.isSafeInteger(receipt.pid) && receipt.pid >= 1
+    && identity?.pid === receipt.pid
+    && typeof receipt.startTime === 'string' && receipt.startTime.trim().length > 0
     && identity.startTime === receipt.startTime && samePath(receipt.repoRoot, root)
     && samePath(receipt.dataDir, dataDir) && samePath(receipt.node, node) && samePath(receipt.firefoxProfile, profile)
-    && samePath(identity.executable, node) && typeof identity.commandLine === 'string'
-    && identity.commandLine.toLowerCase().includes(entry.toLowerCase());
+    && samePath(identity.executable, node)
+    && Array.isArray(tokens) && tokens.length === 2
+    && samePath(tokens[0], node) && samePath(tokens[1], entry);
 }
 
 function windowsProcessIdentity(pid = null) {
@@ -263,12 +333,43 @@ function windowsProcessIdentity(pid = null) {
   return JSON.parse(powershell(script, pid == null ? {} : { EGDESK_NORMAL_PID: String(pid) }));
 }
 
-export async function readBridge({ expectedOntologyProfileId, ontologyToken, expectedBuildHash }, { fetchImpl = fetch } = {}) {
+async function readBoundedText(response, limit = 1024 * 1024) {
+  const declared = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > limit) throw new Error('Bridge metadata exceeded its bound');
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        total += buf.length;
+        if (total > limit) {
+          try { await reader.cancel(); } catch {}
+          throw new Error('Bridge metadata exceeded its bound');
+        }
+        chunks.push(buf);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > limit) throw new Error('Bridge metadata exceeded its bound');
+  return text;
+}
+
+export async function readBridge({ expectedOntologyProfileId, ontologyToken, expectedBuildHash } = {}, { fetchImpl = fetch } = {}) {
+  if (!/^[a-f0-9]{64}$/.test(expectedOntologyProfileId || '') || !/^[a-f0-9]{64}$/.test(ontologyToken || '')) {
+    throw new Error('Expected ontology profile binding is required');
+  }
   const get = async (route, headers = {}) => {
     const response = await fetchImpl('http://127.0.0.1:39218' + route,
       { redirect: 'error', signal: AbortSignal.timeout(1800), headers });
-    const text = await response.text();
-    if (text.length > 1024 * 1024) throw new Error('Bridge metadata exceeded its bound');
+    const text = await readBoundedText(response, 1024 * 1024);
     let body;
     try { body = JSON.parse(text); } catch { throw new Error('Bridge metadata is invalid'); }
     if (!response.ok && !(route === '/ontology/health' && response.status === 503
@@ -300,6 +401,9 @@ export async function waitForHealthyBridge({ binding, expectedBuildHash, verifyO
   if (!/^[a-f0-9]{64}$/.test(expectedBuildHash || '') || typeof verifyOwner !== 'function') {
     throw new Error('Expected bridge build and owner verification are required');
   }
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new Error('Bridge startup timeout must be a finite non-negative number');
+  }
   const deadline = now() + timeoutMs;
   let lastError;
   do {
@@ -311,7 +415,7 @@ export async function waitForHealthyBridge({ binding, expectedBuildHash, verifyO
       return result;
     } catch (error) { lastError = error; }
     if (now() >= deadline) break;
-    await pause(Math.min(600, deadline - now()));
+    await pause(Math.max(0, Math.min(600, deadline - now())));
   } while (now() < deadline);
   throw new Error('EG-Desk bridge did not become ready within ' + timeoutMs + 'ms: ' + (lastError?.message || 'offline'));
 }
@@ -343,6 +447,9 @@ function resolveInstalledCodex(env) {
 }
 
 export function ensureStorage(directory) {
+  if (hasBadPathChars(directory) || !path.isAbsolute(directory) || path.resolve(directory) !== directory) {
+    throw new Error('Linked or unsafe persistent launcher storage refused');
+  }
   for (let target = directory; target !== path.dirname(target); target = path.dirname(target)) {
     const stat = info(target);
     if (stat && (stat.isSymbolicLink() || !stat.isDirectory() || fs.realpathSync.native(target) !== target)) {
@@ -391,7 +498,10 @@ const appendEvent = logPath => (event, message = '') => fs.appendFileSync(logPat
 // clears the count; more than maxRestarts failures in a row stops trying.
 // stop() ends the loop without signalling the running bridge or anything else.
 export function superviseBridge({ start, maxRestarts = 8, stableMs = 60000, now = Date.now,
-  pause = ms => new Promise(resolve => setTimeout(resolve, ms)), delay = backoffDelayMs, log = () => {} }) {
+  pause = ms => new Promise(resolve => setTimeout(resolve, ms)), delay = backoffDelayMs, log = () => {} } = {}) {
+  if (typeof start !== 'function') throw new Error('Bridge supervisor requires a start function');
+  const limit = Number.isInteger(maxRestarts) && maxRestarts >= 0 ? maxRestarts : 8;
+  const stable = typeof stableMs === 'number' && Number.isFinite(stableMs) && stableMs > 0 ? stableMs : 60000;
   let stopping = false, stopped;
   const stopRequest = new Promise(resolve => { stopped = resolve; });
   const done = (async () => {
@@ -402,11 +512,13 @@ export function superviseBridge({ start, maxRestarts = 8, stableMs = 60000, now 
       try { code = await start(); } catch { code = null; }
       if (stopping) return { status: 'stopped', code, failures };
       if (code === 0) return { status: 'exited', code, failures };
-      if (now() - startedAt >= stableMs) failures = 0;
+      if (now() - startedAt >= stable) failures = 0;
       failures += 1;
-      if (failures > maxRestarts) return { status: 'gave-up', code, failures };
-      const wait = delay(failures);
-      log('bridge-restart', 'exit ' + code + '; restart ' + failures + '/' + maxRestarts + ' in ' + wait + 'ms');
+      if (failures > limit) return { status: 'gave-up', code, failures };
+      let rawWait;
+      try { rawWait = delay(failures); } catch { rawWait = 1000; }
+      const wait = typeof rawWait === 'number' && Number.isFinite(rawWait) && rawWait >= 0 ? rawWait : 1000;
+      log('bridge-restart', 'exit ' + code + '; restart ' + failures + '/' + limit + ' in ' + wait + 'ms');
       await Promise.race([pause(wait), stopRequest]);
       if (stopping) return { status: 'stopped', code, failures };
     }

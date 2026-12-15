@@ -1260,14 +1260,60 @@ export function snapshotBoardProjection(projection, records, now = Date.now()) {
 // Firefox shows "can't connect" and the AUTHORIZATION CODE sits in the address bar, the history and the saved session. None of that may be kept.
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const CREDENTIAL_PARAMS = ['code', 'state', 'access_token', 'id_token', 'token', 'refresh_token'];
+const MAX_URL_UNWRAP_DEPTH = 4;
+const VIEW_SOURCE_PREFIX_RE = /^view-source:/i;
+const ERROR_PAGE_PATH_RE = /^(?:neterror|certerror|blocked)$/i;
 // the AI providers' sign-in domains (the same list as helper/egdesk-auth-opaque.mjs AUTH_OPAQUE_HOSTS; a test keeps them equal)
 export const SIGNIN_HOSTS = Object.freeze(['claude.ai', 'claude.com', 'anthropic.com', 'auth.openai.com', 'auth0.openai.com', 'platform.openai.com', 'chatgpt.com']);
+
+function rawUrlString(value) {
+  if (typeof value === 'string') return value;
+  try {
+    if (value && typeof value === 'object' && Object.prototype.toString.call(value) === '[object URL]' && typeof value.href === 'string') {
+      return value.href;
+    }
+  } catch { return null; }
+  return null;
+}
+
+// Aligned with RFC 1035 / BRA-08 / BUP-01 / egdesk-auth-opaque.mjs: reject empty DNS labels
+// (e.g. `claude.ai..`, `auth.openai.com..`, `victim..com`, `.claude.ai`, `sub..claude.ai`, fullwidth `。`).
+function hasEmptyDomainLabel(hostname) {
+  if (typeof hostname !== 'string' || !hostname) return true;
+  if (hostname.startsWith('[')) return false;
+  const stripped = hostname.replace(/\.$/, '');
+  return !stripped || stripped.split('.').some(label => !label);
+}
+
+function normalizedWebHost(url) {
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return '';
+  const rawHost = url.hostname.toLowerCase();
+  if (!rawHost || hasEmptyDomainLabel(rawHost)) return '';
+  return rawHost.replace(/\.$/, '');
+}
+
+function matchesWrappedUrl(value, matcher, depth = 0) {
+  const raw = rawUrlString(value);
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (depth > MAX_URL_UNWRAP_DEPTH) return true;
+  if (matcher(trimmed)) return true;
+  if (VIEW_SOURCE_PREFIX_RE.test(trimmed)) {
+    return matchesWrappedUrl(trimmed.replace(VIEW_SOURCE_PREFIX_RE, ''), matcher, depth + 1);
+  }
+  const original = errorPageOriginalUrl(trimmed);
+  return original ? matchesWrappedUrl(original, matcher, depth + 1) : false;
+}
 
 /** true for a loopback http(s) address whose query or fragment carries an authorization code, state or token. */
 export function loopbackCredentialUrl(value) {
   try {
-    const url = new URL(String(value));
-    if (!['http:', 'https:'].includes(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return false;
+    const raw = rawUrlString(value);
+    if (!raw) return false;
+    const url = new URL(raw);
+    const host = normalizedWebHost(url);
+    if (!host || !LOOPBACK_HOSTS.has(host)) return false;
     const names = [...url.searchParams.keys(), ...new URLSearchParams(url.hash.replace(/^#/, '')).keys()].map(name => name.toLowerCase());
     return CREDENTIAL_PARAMS.some(name => names.includes(name));
   } catch { return false; }
@@ -1275,38 +1321,45 @@ export function loopbackCredentialUrl(value) {
 /** Firefox's error page for a failed load keeps the original address in its u= parameter (about:neterror?e=connectionFailure&u=http%3A//localhost...): that address, or null. */
 export function errorPageOriginalUrl(value) {
   try {
-    const url = new URL(String(value));
-    if (url.protocol !== 'about:' || !/^(neterror|certerror|blocked)$/.test(url.pathname)) return null;
+    const raw = rawUrlString(value);
+    if (!raw) return null;
+    const url = new URL(raw);
+    if (url.protocol !== 'about:' || !ERROR_PAGE_PATH_RE.test(url.pathname)) return null;
     return url.searchParams.get('u');
   } catch { return null; }
 }
-/** the address, or the address an error page stands for, carries a credential to a loopback callback */
-export const credentialBearingUrl = value => loopbackCredentialUrl(value) || loopbackCredentialUrl(errorPageOriginalUrl(value));
+/** the address, or the address an error page / view-source wrapper stands for, carries a credential to a loopback callback */
+export const credentialBearingUrl = value => matchesWrappedUrl(value, loopbackCredentialUrl);
 /** an AI provider's sign-in or authorization page (host and subdomains, an /oauth/ path) */
 export function signinPageUrl(value) {
   try {
-    const url = new URL(String(value));
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const raw = rawUrlString(value);
+    if (!raw) return false;
+    const url = new URL(raw);
+    const host = normalizedWebHost(url);
+    if (!host) return false;
     return SIGNIN_HOSTS.some(h => host === h || host.endsWith(`.${h}`)) && /\/(oauth|login|log-in|signin|sign-in|authorize)\b/i.test(url.pathname);
   } catch { return false; }
 }
 /** u1: the sign-in page of Claude (not OpenAI's): the login card whose success is read from the Claude engine's state. */
 export function claudeSigninPageUrl(value) {
   try {
-    if (!signinPageUrl(value)) return false;
-    const host = new URL(String(value)).hostname.toLowerCase().replace(/\.$/, '');
-    return ['claude.ai', 'claude.com', 'anthropic.com'].some(h => host === h || host.endsWith(`.${h}`));
+    const raw = rawUrlString(value);
+    if (!raw || !signinPageUrl(raw)) return false;
+    const host = normalizedWebHost(new URL(raw));
+    return !!host && ['claude.ai', 'claude.com', 'anthropic.com'].some(h => host === h || host.endsWith(`.${h}`));
   } catch { return false; }
 }
 /** What a restored Browser Card may load: never a sign-in page left from an earlier login (guard on) and never an address carrying a loopback credential: those restore blank. */
-export function restorableBrowserUri(uri, { guard = false } = {}) {
+export function restorableBrowserUri(uri, options = null) {
+  const guard = options?.guard === true;
   if (credentialBearingUrl(uri)) return 'about:blank';
-  if (guard && signinPageUrl(uri)) return 'about:blank';
+  if (guard && matchesWrappedUrl(uri, signinPageUrl)) return 'about:blank';
   return uri;
 }
 /** A saved Browser Card record without such an address (blank instead), the same record object when nothing needed changing. */
-export function scrubBrowserRecord(record, { guard = false } = {}) {
+export function scrubBrowserRecord(record, options = null) {
+  const guard = options?.guard === true;
   if (!record || record.type !== 'browser') return record;
   const bad = value => typeof value === 'string' && restorableBrowserUri(value, { guard }) !== value;
   const runtime = record.runtimeState, source = record.sourceRef;

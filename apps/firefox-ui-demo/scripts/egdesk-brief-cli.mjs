@@ -13,7 +13,8 @@
 //   egdesk-brief-cli.mjs health [--port 39218]
 //   egdesk-brief-cli.mjs setup [--agent claude-code|antigravity|all]
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveBriefBridgeOrigin } from '../helper/egdesk-brief-mcp-core.mjs'
@@ -28,6 +29,100 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const MCP_STDIO_PATH = path.resolve(HERE, '..', 'helper', 'egdesk-brief-mcp-stdio.mjs')
 const CANONICAL_SKILL_PATH = path.resolve(HERE, '..', 'docs', 'skills', 'egdesk-visual-brief', 'SKILL.md')
 const DEFAULT_TIMEOUT_MS = 5000
+const MAX_BODY_BYTES = 10 * 1024 * 1024
+const FORBIDDEN_FLAG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const PORT_DECIMAL_RE = /^\d{4,5}$/
+const SECRET_PATTERNS = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\b(Authorization\s*:\s*)[^\r\n]+/gi,
+  /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g,
+]
+
+const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
+
+export function redactCliSecrets(value) {
+  let text = typeof value === 'string' ? value : String(value ?? '')
+  for (const re of SECRET_PATTERNS) {
+    text = text.replace(re, (match, prefix) => {
+      if (/^Authorization\s*:/i.test(match)) return `${prefix}[REDACTED]`
+      if (/^(Bearer|Basic)\s+/i.test(match)) return `${prefix} [REDACTED]`
+      return '[REDACTED]'
+    })
+  }
+  return text
+}
+
+function parsePortValue(raw) {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : NaN
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!PORT_DECIMAL_RE.test(trimmed)) return NaN
+    const n = Number(trimmed)
+    return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : NaN
+  }
+  return NaN
+}
+
+function isValidBriefId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 200 && id !== '.' && id !== '..' && !/[\u0000-\u001f\u007f/\\]/.test(id)
+}
+
+function hasUnsafePathChars(raw) {
+  return typeof raw !== 'string' || !raw.trim() || /[\0\r\n]/.test(raw)
+}
+
+function assertSafeOutputPath(outPath) {
+  let stat = null
+  try { stat = lstatSync(outPath) } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (stat && (stat.isSymbolicLink() || !stat.isFile())) {
+    throw new Error(`Refusing symlink or non-regular output path: ${outPath}`)
+  }
+  return stat
+}
+
+function writeFileAtomically(outPath, content) {
+  assertSafeOutputPath(outPath)
+  const dir = path.dirname(outPath)
+  mkdirSync(dir, { recursive: true })
+  const tmpPath = `${outPath}.egdesk-${process.pid}-${randomBytes(8).toString('hex')}.tmp`
+  let created = false
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    created = true
+    assertSafeOutputPath(outPath)
+    renameSync(tmpPath, outPath)
+    created = false
+  } finally {
+    if (created) {
+      try { unlinkSync(tmpPath) } catch {}
+    }
+  }
+}
+
+function shellDoubleQuote(value, label) {
+  if (typeof value !== 'string' || !value || /[\0\r\n]/.test(value)) {
+    throw new Error(`Invalid ${label}: control characters or NUL bytes are not allowed`)
+  }
+  return `"${value.replace(/[\\"$`]/g, '\\$&')}"`
+}
+
+function formatBridgeError(res) {
+  const err = res?.data?.error
+  if (typeof err === 'string' && err.trim() && err.trim() !== '[object Object]') return redactCliSecrets(err.trim())
+  if (err && typeof err === 'object') {
+    const msg = typeof err.message === 'string' && err.message.trim() && err.message.trim() !== '[object Object]' ? err.message.trim() : ''
+    const code = typeof err.code === 'string' && err.code.trim() ? err.code.trim() : ''
+    if (msg) return redactCliSecrets(msg)
+    if (code) return redactCliSecrets(code)
+  }
+  return `HTTP ${res?.status ?? 'error'}`
+}
 
 export function parseCliArgs(argv = []) {
   const args = Array.isArray(argv) ? argv : []
@@ -37,17 +132,21 @@ export function parseCliArgs(argv = []) {
   const start = args[0] && !args[0].startsWith('-') ? 1 : 0
   for (let i = start; i < args.length; i++) {
     const tok = args[i]
+    if (typeof tok !== 'string') continue
     if (!tok.startsWith('--')) {
       positional.push(tok)
       continue
     }
     const eq = tok.indexOf('=')
     if (eq > 2) {
-      flags[tok.slice(2, eq)] = tok.slice(eq + 1)
+      const key = tok.slice(2, eq)
+      if (!key || FORBIDDEN_FLAG_KEYS.has(key)) continue
+      flags[key] = tok.slice(eq + 1)
     } else {
       const key = tok.slice(2)
+      if (!key || FORBIDDEN_FLAG_KEYS.has(key)) continue
       const next = args[i + 1]
-      if (next !== undefined && !next.startsWith('--') && !['stdin', 'md-stdin', 'pin', 'dry-run', 'json', 'help', 'skill', 'install', 'apply'].includes(key)) {
+      if (next !== undefined && typeof next === 'string' && !next.startsWith('--') && !['stdin', 'md-stdin', 'pin', 'dry-run', 'json', 'help', 'skill', 'install', 'apply'].includes(key)) {
         flags[key] = next
         i++
       } else {
@@ -58,22 +157,61 @@ export function parseCliArgs(argv = []) {
   return { command, positional, flags }
 }
 
-async function readStreamText(stream) {
+async function readStreamText(stream, maxBytes = MAX_BODY_BYTES) {
   const chunks = []
+  let total = 0
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total > maxBytes) throw new Error(`Input exceeded ${maxBytes} byte limit`)
+    chunks.push(buf)
   }
   return Buffer.concat(chunks).toString('utf8')
 }
 
+async function readResponseTextBounded(res, maxBytes = MAX_BODY_BYTES) {
+  const declared = Number(res.headers?.get?.('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`Bridge response exceeded ${maxBytes} byte limit`)
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const buf = Buffer.from(value)
+        total += buf.length
+        if (total > maxBytes) {
+          try { await reader.cancel() } catch {}
+          throw new Error(`Bridge response exceeded ${maxBytes} byte limit`)
+        }
+        chunks.push(buf)
+      }
+    } finally {
+      try { reader.releaseLock() } catch {}
+    }
+    return Buffer.concat(chunks).toString('utf8')
+  }
+  const text = await res.text()
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error(`Bridge response exceeded ${maxBytes} byte limit`)
+  }
+  return text
+}
+
 async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const safeTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS
   const res = await fetchImpl(url, {
     method,
+    redirect: 'error',
     headers: body !== null ? { 'Content-Type': 'application/json' } : {},
     body: body !== null ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: AbortSignal.timeout(safeTimeout),
   })
-  const text = await res.text()
+  const text = await readResponseTextBounded(res, MAX_BODY_BYTES)
   let data = null
   if (text) {
     try { data = JSON.parse(text) } catch { data = null }
@@ -114,28 +252,36 @@ export function buildInstallPlan({
       content: `${buildSkillMarkdown()}\n`,
     }
   }
+  const validatedPort = parsePortValue(port)
+  if (port !== null && port !== undefined && !Number.isInteger(validatedPort)) {
+    throw new Error('Invalid port for install plan (expected integer 1024..65535)')
+  }
   const normalizedAgent = agent === 'claude' || agent === 'claude-code' ? 'claude-code' : 'antigravity'
   const entry = {
     command: nodePath,
     args: [mcpScriptPath],
     env: {
       EGDESK_BRIEF_AGENT: normalizedAgent,
-      ...(port ? { EGDESK_BRIDGE_PORT: String(port) } : {}),
+      ...(validatedPort ? { EGDESK_BRIDGE_PORT: String(validatedPort) } : {}),
     },
   }
   let base = {}
   if (typeof existingText === 'string' && existingText.trim()) {
+    let parsed
     try {
-      const parsed = JSON.parse(existingText)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed
+      parsed = JSON.parse(existingText)
     } catch {
       throw new Error('Existing target JSON file could not be parsed; aborting safe merge')
     }
+    if (!isPlainObject(parsed)) {
+      throw new Error('Existing target JSON file must be a JSON object; aborting safe merge')
+    }
+    base = parsed
   }
   const merged = {
     ...base,
     mcpServers: {
-      ...(base.mcpServers && typeof base.mcpServers === 'object' && !Array.isArray(base.mcpServers) ? base.mcpServers : {}),
+      ...(isPlainObject(base.mcpServers) ? base.mcpServers : {}),
       'egdesk-brief': entry,
     },
   }
@@ -146,10 +292,14 @@ export function buildInstallPlan({
 }
 
 export function buildSetupInstructions({ agent = 'all', nodePath = process.execPath, mcpScriptPath = MCP_STDIO_PATH, port = null, includeSkill = false } = {}) {
-  const portEnvClaude = port ? ` -e EGDESK_BRIDGE_PORT=${port}` : ''
-  const envAgy = port ? { EGDESK_BRIEF_AGENT: 'antigravity', EGDESK_BRIDGE_PORT: String(port) } : { EGDESK_BRIEF_AGENT: 'antigravity' }
+  const validatedPort = parsePortValue(port)
+  if (port !== null && port !== undefined && !Number.isInteger(validatedPort)) {
+    throw new Error('Invalid port for setup instructions (expected integer 1024..65535)')
+  }
+  const portEnvClaude = validatedPort ? ` -e EGDESK_BRIDGE_PORT=${validatedPort}` : ''
+  const envAgy = validatedPort ? { EGDESK_BRIEF_AGENT: 'antigravity', EGDESK_BRIDGE_PORT: String(validatedPort) } : { EGDESK_BRIEF_AGENT: 'antigravity' }
 
-  const claudeCmd = `claude mcp add egdesk-brief -e EGDESK_BRIEF_AGENT=claude-code${portEnvClaude} -- ${JSON.stringify(nodePath)} ${JSON.stringify(mcpScriptPath)}`
+  const claudeCmd = `claude mcp add egdesk-brief -e EGDESK_BRIEF_AGENT=claude-code${portEnvClaude} -- ${shellDoubleQuote(nodePath, 'nodePath')} ${shellDoubleQuote(mcpScriptPath, 'mcpScriptPath')}`
   const agyConfig = {
     mcpServers: {
       'egdesk-brief': {
@@ -172,7 +322,7 @@ export function buildSetupInstructions({ agent = 'all', nodePath = process.execP
           'egdesk-brief': {
             command: nodePath,
             args: [mcpScriptPath],
-            env: { EGDESK_BRIEF_AGENT: 'claude-code', ...(port ? { EGDESK_BRIDGE_PORT: String(port) } : {}) },
+            env: { EGDESK_BRIEF_AGENT: 'claude-code', ...(validatedPort ? { EGDESK_BRIDGE_PORT: String(validatedPort) } : {}) },
           },
         },
       }, null, 2),
@@ -200,10 +350,20 @@ export async function runBriefCli(argv = process.argv.slice(2), {
   stderr = process.stderr,
   env = process.env,
   fetchImpl = fetch,
-  readFile = p => readFileSync(p, 'utf8'),
+  readFile = null,
 } = {}) {
+  const safeReadFile = typeof readFile === 'function'
+    ? readFile
+    : p => {
+      if (hasUnsafePathChars(p)) throw new Error('Invalid file path')
+      const resolved = path.resolve(p)
+      const stat = lstatSync(resolved)
+      if (!stat.isFile()) throw new Error('Input path must be a regular file')
+      if (stat.size > MAX_BODY_BYTES) throw new Error(`Input file exceeded ${MAX_BODY_BYTES} byte limit`)
+      return readFileSync(resolved, 'utf8')
+    }
   const writeOut = text => stdout.write(`${text}\n`)
-  const writeErr = text => stderr.write(`${text}\n`)
+  const writeErr = text => stderr.write(`${redactCliSecrets(text)}\n`)
   const { command, positional, flags } = parseCliArgs(argv)
 
   if (command === 'help' || flags.help) {
@@ -228,8 +388,8 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     return 0
   }
 
-  const parsedPort = flags.port !== undefined ? Number(flags.port) : null
-  if (flags.port !== undefined && (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535)) {
+  const parsedPort = flags.port !== undefined ? parsePortValue(flags.port) : null
+  if (flags.port !== undefined && !Number.isInteger(parsedPort)) {
     writeErr(`Invalid --port: ${flags.port} (expected integer 1024..65535)`)
     return 1
   }
@@ -237,15 +397,33 @@ export async function runBriefCli(argv = process.argv.slice(2), {
   if (command === 'setup') {
     const agent = typeof flags.agent === 'string' ? flags.agent.toLowerCase() : 'all'
     if (flags.install === true) {
-      const outPath = typeof flags.out === 'string' && flags.out.trim() ? path.resolve(flags.out.trim()) : null
+      if (flags.out !== undefined && (typeof flags.out !== 'string' || hasUnsafePathChars(flags.out))) {
+        writeErr('Invalid --out path (empty, NUL, or control characters are not allowed).')
+        return 1
+      }
+      const outPath = typeof flags.out === 'string' ? path.resolve(flags.out.trim()) : null
       const apply = flags.apply === true
       if (apply && !outPath) {
         writeErr('Safety guard: setup --install --apply requires an explicit --out <path> (never auto-mutates ~/.claude or ~/.gemini).')
         return 1
       }
       let existingText = null
-      if (outPath && existsSync(outPath)) {
-        try { existingText = readFile(outPath) } catch {}
+      if (outPath) {
+        let outStat = null
+        try {
+          outStat = assertSafeOutputPath(outPath)
+        } catch (error) {
+          writeErr(error.message)
+          return 1
+        }
+        if (outStat) {
+          try {
+            existingText = safeReadFile(outPath)
+          } catch (error) {
+            writeErr(`Existing target file could not be read; aborting safe merge: ${error.message}`)
+            return 1
+          }
+        }
       }
       let plan
       try {
@@ -267,8 +445,12 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         }
         return 0
       }
-      mkdirSync(path.dirname(outPath), { recursive: true })
-      writeFileSync(outPath, plan.content, 'utf8')
+      try {
+        writeFileAtomically(outPath, plan.content)
+      } catch (error) {
+        writeErr(`Failed to write config: ${error.message}`)
+        return 1
+      }
       if (flags.json) {
         writeOut(JSON.stringify({ ok: true, dryRun: false, written: outPath, format: plan.format }, null, 2))
       } else {
@@ -276,8 +458,13 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       }
       return 0
     }
-    writeOut(buildSetupInstructions({ agent, port: parsedPort, includeSkill: flags.skill === true }))
-    return 0
+    try {
+      writeOut(buildSetupInstructions({ agent, port: parsedPort, includeSkill: flags.skill === true }))
+      return 0
+    } catch (error) {
+      writeErr(error.message)
+      return 1
+    }
   }
 
   if (command === 'templates') {
@@ -322,11 +509,12 @@ export async function runBriefCli(argv = process.argv.slice(2), {
   }
 
   if (command === 'list') {
-    const limit = flags.limit ? Number(flags.limit) : 10
+    const rawLimit = typeof flags.limit === 'string' && /^\d+$/.test(flags.limit.trim()) ? Number(flags.limit.trim()) : 10
+    const safeLimit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 10
     try {
-      const res = await fetchJson(`${origin}/v1/brief/list?limit=${Number.isInteger(limit) && limit > 0 ? limit : 10}`, { fetchImpl })
+      const res = await fetchJson(`${origin}/v1/brief/list?limit=${safeLimit}`, { fetchImpl })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         return 2
       }
       if (flags.json) {
@@ -352,11 +540,15 @@ export async function runBriefCli(argv = process.argv.slice(2), {
 
   if (command === 'get') {
     const id = positional[0] || (typeof flags.id === 'string' ? flags.id : '')
+    if (id && !isValidBriefId(id)) {
+      writeErr(`Invalid brief ID '${id}'`)
+      return 1
+    }
     const endpoint = id ? `/v1/brief/${encodeURIComponent(id)}` : '/v1/brief/latest'
     try {
       const res = await fetchJson(`${origin}${endpoint}`, { fetchImpl })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         return 2
       }
       if (flags.json) {
@@ -404,7 +596,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     try {
       const res = await fetchJson(`${origin}/v1/brief/latest`, { fetchImpl })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         return 2
       }
       writeOut(JSON.stringify(res.data, null, 2))
@@ -419,7 +611,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     try {
       const res = await fetchJson(`${origin}/v1/brief/context`, { fetchImpl })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         return 2
       }
       if (flags.json) {
@@ -445,10 +637,14 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       writeErr('Usage: egdesk-brief-cli.mjs dismiss <briefId>')
       return 1
     }
+    if (!isValidBriefId(id)) {
+      writeErr(`Invalid brief ID '${id}'`)
+      return 1
+    }
     try {
       const res = await fetchJson(`${origin}/v1/brief/${encodeURIComponent(id)}`, { method: 'DELETE', fetchImpl })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         return 2
       }
       writeOut(JSON.stringify(res.data, null, 2))
@@ -465,20 +661,40 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       writeErr('Usage: egdesk-brief-cli.mjs update <briefId> [--file <patch.json> | --stdin | --markdown <file.md> | --md-stdin | --title "..."]')
       return 1
     }
+    if (!isValidBriefId(id)) {
+      writeErr(`Invalid brief ID '${id}'`)
+      return 1
+    }
     let patch = {}
     if (typeof flags.file === 'string') {
-      try { patch = JSON.parse(readFile(flags.file)) } catch (error) {
+      if (hasUnsafePathChars(flags.file)) {
+        writeErr('Invalid --file path')
+        return 1
+      }
+      try {
+        const parsed = JSON.parse(safeReadFile(flags.file))
+        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
+        patch = parsed
+      } catch (error) {
         writeErr(`Failed to read JSON file '${flags.file}': ${error.message}`)
         return 1
       }
     } else if (flags.stdin) {
-      try { patch = JSON.parse(await readStreamText(stdin)) } catch (error) {
+      try {
+        const parsed = JSON.parse(await readStreamText(stdin))
+        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
+        patch = parsed
+      } catch (error) {
         writeErr(`Failed to parse JSON from stdin: ${error.message}`)
         return 1
       }
     } else if (typeof flags.markdown === 'string' || flags['md-stdin']) {
+      if (typeof flags.markdown === 'string' && hasUnsafePathChars(flags.markdown)) {
+        writeErr('Invalid --markdown path')
+        return 1
+      }
       try {
-        patch.markdown = flags['md-stdin'] ? await readStreamText(stdin) : readFile(flags.markdown)
+        patch.markdown = flags['md-stdin'] ? await readStreamText(stdin) : safeReadFile(flags.markdown)
       } catch (error) {
         writeErr(`Failed to read markdown input: ${error.message}`)
         return 1
@@ -500,7 +716,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         fetchImpl,
       })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         return 2
       }
       if (flags.json) {
@@ -519,8 +735,14 @@ export async function runBriefCli(argv = process.argv.slice(2), {
   if (command === 'present') {
     let rawPayload = null
     if (typeof flags.file === 'string') {
+      if (hasUnsafePathChars(flags.file)) {
+        writeErr('Invalid --file path')
+        return 1
+      }
       try {
-        rawPayload = JSON.parse(readFile(flags.file))
+        const parsed = JSON.parse(safeReadFile(flags.file))
+        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
+        rawPayload = parsed
       } catch (error) {
         writeErr(`Failed to read JSON file '${flags.file}': ${error.message}`)
         return 1
@@ -528,15 +750,21 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     } else if (flags.stdin) {
       try {
         const text = await readStreamText(stdin)
-        rawPayload = JSON.parse(text)
+        const parsed = JSON.parse(text)
+        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
+        rawPayload = parsed
       } catch (error) {
         writeErr(`Failed to parse JSON from stdin: ${error.message}`)
         return 1
       }
     } else if (typeof flags.markdown === 'string' || flags['md-stdin']) {
+      if (typeof flags.markdown === 'string' && hasUnsafePathChars(flags.markdown)) {
+        writeErr('Invalid --markdown path')
+        return 1
+      }
       let mdText = ''
       try {
-        mdText = flags['md-stdin'] ? await readStreamText(stdin) : readFile(flags.markdown)
+        mdText = flags['md-stdin'] ? await readStreamText(stdin) : safeReadFile(flags.markdown)
       } catch (error) {
         writeErr(`Failed to read markdown input: ${error.message}`)
         return 1
@@ -584,7 +812,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     if (typeof flags.subtitle === 'string') rawPayload.subtitle = flags.subtitle
     if (typeof flags.layout === 'string') rawPayload.layout = flags.layout
     if (typeof flags.source === 'string') {
-      rawPayload.source = { ...(typeof rawPayload.source === 'object' ? rawPayload.source : {}), agent: flags.source }
+      rawPayload.source = { ...(isPlainObject(rawPayload.source) ? rawPayload.source : {}), agent: flags.source }
     }
     if (flags.pin) rawPayload.displayMode = 'side-dock'
 
@@ -606,7 +834,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         fetchImpl,
       })
       if (!res.ok) {
-        writeErr(res.data?.error || `HTTP ${res.status}`)
+        writeErr(formatBridgeError(res))
         if (Array.isArray(res.data?.errors)) {
           for (const e of res.data.errors) writeErr(`  - ${e}`)
         }
@@ -631,5 +859,10 @@ export async function runBriefCli(argv = process.argv.slice(2), {
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
 if (isMain) {
-  runBriefCli().then(code => { process.exitCode = code })
+  runBriefCli()
+    .then(code => { process.exitCode = code })
+    .catch(error => {
+      process.stderr.write(`${redactCliSecrets(error?.message || String(error))}\n`)
+      process.exitCode = 1
+    })
 }

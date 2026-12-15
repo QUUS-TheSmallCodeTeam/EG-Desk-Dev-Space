@@ -31,7 +31,13 @@ export function applyUnsavedDot(mark, want) {
     const has = mark.getAttribute(UNSAVED_DOT_ATTR) === UNSAVED_DOT_BAR;
     if (want === true) {
       const words = String(mark.textContent || '').trim();
-      if (!words) return false;
+      if (!words) {
+        if (has) {
+          mark.removeAttribute(UNSAVED_DOT_ATTR);
+          mark.removeAttribute('title');
+        }
+        return false;
+      }
       if (!has) mark.setAttribute(UNSAVED_DOT_ATTR, UNSAVED_DOT_BAR);
       if (mark.getAttribute('title') !== words) mark.setAttribute('title', words);
       return true;
