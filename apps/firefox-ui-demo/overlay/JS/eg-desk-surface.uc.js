@@ -57498,6 +57498,16 @@
     const newGroupId = () => 'egd-group-' + servicesRef().uuid.generateUUID().toString().replace(/[{}]/g, '');
     const selectedCards = () => Array.from(document.querySelectorAll('.egd-canvas-card.egd-entity-selected'))
       .filter(card => card.isConnected && card.id && !isCardFullscreen(card));
+    // 임시 이름 (Lane MARQUEESHAPE, EGDESK_MARQUEE_SHAPE_FOLLOW / egdesk.marqueeShapeFollow, default off; 결정 '추가 28' 대안):
+    // the flag read and the shapes a dragged card would carry. Used only by the shape ride block after the undo/redo keys.
+    const marqueeShapeFollowOn = () => !!canvasMarquee?.isMarqueeShapeFollowEnabled?.({
+      env: globalThis.Services?.env,
+      prefs: globalThis.Services?.prefs,
+      readPref: typeof readSurfacePref === 'function' ? readSurfacePref : null,
+    });
+    const followShapesFor = card => (marqueeShapeFollowOn() && typeof canvasMarquee?.resolveFollowShapes === 'function' // 임시 이름
+      ? canvasMarquee.resolveFollowShapes(card, Array.from(document.querySelectorAll('.egd-canvas-shape.egd-entity-selected')), { layer })
+      : []);
     // The View bar (a card's title row) takes focus after a placement change so
     // ⌘/Ctrl+Z reaches the layout history and not the page or terminal inside.
     const focusViewBar = card => {
@@ -58011,6 +58021,7 @@
               try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
             }
           }
+          if (typeof keepRiddenLabelsAutoSized === 'function') keepRiddenLabelsAutoSized(result.rects); // 임시 이름 (Lane MARQUEESHAPE, default off)
           state.entityFrames?.syncAll?.();
           state.canvasConnectors?.syncAll?.();
         }
@@ -58043,6 +58054,101 @@
       if (!(ev.shiftKey ? redoLayout() : undoLayout())) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
+    }, true);
+
+    // --- 임시 이름 (Lane MARQUEESHAPE, EGDESK_MARQUEE_SHAPE_FOLLOW / egdesk.marqueeShapeFollow, default off; 결정 '추가 28' 대안) ---
+    // Canvas shapes selected together with a selected card (the marquee picks both) ride along when that card is dragged.
+    // The press below joins them to the move gesture above: they keep the card's own delta while it moves (snap and edge
+    // pan included), the move stays one undo step for the card, its mates and the shapes, and Esc during that move puts
+    // all of them back with nothing recorded. When OFF, or when no selected shape is there, the press returns before it
+    // touches the gesture, so the move, its undo step and Esc are the base ones.
+    let shapeRide = null; // 임시 이름: { g, shapes: [{ node, start }] }
+    const shapeRideObserver = new MutationObserver(() => syncShapeRide()); // 임시 이름
+    const syncShapeRide = ({ final = false } = {}) => { // 임시 이름
+      const ride = shapeRide;
+      if (!ride || (!final && gesture !== ride.g) || !ride.g.card.isConnected) return;
+      const now = rectOf(ride.g.card);
+      if (!now) return;
+      const dx = now.x - ride.g.start.x;
+      const dy = now.y - ride.g.start.y;
+      for (const item of ride.shapes) {
+        if (item.node.isConnected) applyPersistentEntityGeometry(item.node, { x: item.start.x + dx, y: item.start.y + dy });
+      }
+      shapeRideObserver.takeRecords?.();
+    };
+    const endShapeRide = () => { // 임시 이름
+      shapeRide = null;
+      shapeRideObserver.disconnect();
+    };
+    // A text label sizes to its text: after an undo/redo step put back its place only (runHistoryStep calls this).
+    const keepRiddenLabelsAutoSized = rects => { // 임시 이름
+      if (!marqueeShapeFollowOn()) return;
+      for (const item of rects || []) {
+        const node = document.getElementById(item.id);
+        if (!node?.isConnected || !node.classList?.contains?.('egd-canvas-shape-label')) continue;
+        node.style.width = '';
+        node.style.height = '';
+      }
+    };
+    window.addEventListener('pointerdown', () => {
+      const g = gesture;
+      if (shapeRide && shapeRide.g !== g) endShapeRide();
+      if (!g || g.mode !== 'move' || g.shapeRide !== undefined) return;
+      g.shapeRide = null; // 임시 이름: looked at once per gesture
+      const shapes = followShapesFor(g.card).map(node => ({ node, start: rectOf(node) })).filter(item => item.start);
+      if (!shapes.length) return;
+      const step = history.startGesture('move', [{ id: g.card.id, rect: g.start },
+        ...g.members.map(member => ({ id: member.node.id, rect: member.start })), ...shapes.map(item => ({ id: item.node.id, rect: item.start }))]);
+      g.step.cancel();
+      const ride = { g, shapes };
+      g.shapeRide = ride;
+      g.step = {
+        commit(after = []) {
+          syncShapeRide({ final: true });
+          const live = shapes.filter(item => item.node.isConnected);
+          const recorded = step.commit([...after, ...live.map(item => ({ id: item.node.id, rect: rectOf(item.node) }))]);
+          if (recorded) for (const item of live) markAgendaDirty('move-shape', item.node);
+          if (shapeRide === ride) endShapeRide();
+          return recorded;
+        },
+        cancel() {
+          step.cancel();
+          if (shapeRide === ride) endShapeRide();
+        },
+      };
+      shapeRide = ride;
+      shapeRideObserver.observe(g.card, { attributes: true, attributeFilter: ['style'] });
+    }, true);
+    // The card's own press focus clears other selection marks; the shapes it carries stay marked, like its card mates.
+    window.addEventListener('mousedown', ev => {
+      const ride = shapeRide;
+      if (!ride || gesture !== ride.g || ev.button !== 0 || cardOf(ev.target) !== ride.g.card) return;
+      for (const item of ride.shapes) if (item.node.isConnected) item.node.classList.add('egd-entity-selected');
+    });
+    window.addEventListener('keydown', ev => {
+      const ride = shapeRide;
+      if (!ride || gesture !== ride.g) return;
+      const isCancel = canvasMarquee?.isMarqueeCancelKey
+        ? canvasMarquee.isMarqueeCancelKey(ev)
+        : (ev.key === 'Escape' && ev.isComposing !== true && ev.keyCode !== 229 && ev.which !== 229);
+      if (!isCancel) return;
+      const g = ride.g;
+      gestureObserver.takeRecords?.();
+      gesture = null;
+      gestureObserver.disconnect();
+      endShapeRide();
+      try { g.card._egdCancelDrag?.(); } catch {}
+      for (const item of [{ node: g.card, start: g.start }, ...g.members, ...ride.shapes]) {
+        if (item.node?.isConnected && item.start) applyPersistentEntityGeometry(item.node, { x: item.start.x, y: item.start.y });
+      }
+      g.step.cancel();
+      fadeGuides();
+      scheduleGroupFrames();
+      try { state.entityFrames?.syncAll?.(); } catch {}
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+      ev.preventDefault();
+      ev.stopPropagation();
     }, true);
 
     // --- [선택 N개 겹침 없이 정리] ---
