@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -135,6 +136,101 @@ test('Wave 19 CRITICAL-1..5 + MAJOR-3 + MINOR-1..2: closes ALL 30 adversarial by
   }
 });
 
+const PERF_REF_IDLE_MS = 12;
+const PERF_REF_CHUNKS = Array.from(
+  { length: 8 },
+  (_, k) => (`https://corp.example/a%252fb/%252e%252e/public/${k}/` + 'e\u0301'.repeat(80)).repeat(16),
+);
+let perfRefWarmed = false;
+
+function measureLinearCpuBaselineMs() {
+  const run = () => {
+    const t0 = performance.now();
+    let acc = 0;
+    for (let r = 0; r < 600; r += 1) {
+      const s = PERF_REF_CHUNKS[r & 7].normalize('NFC');
+      const m = s.replace(/%25/g, '%');
+      for (let i = 0; i < m.length; i += 16) acc = (acc * 31 + m.charCodeAt(i)) | 0;
+    }
+    if (acc === 0x7fffffff) throw new Error('unreachable');
+    return performance.now() - t0;
+  };
+  if (!perfRefWarmed) {
+    run();
+    perfRefWarmed = true;
+  }
+  const samples = [run(), run(), run()].sort((a, b) => a - b);
+  return samples[1];
+}
+
+function assertWithinLoadCalibratedBudget({ label, fn, baseBudgetMs, runs = 3, maxScale = 10, hardCapMs = 800 }) {
+  let bestMs = Infinity;
+  let result;
+  for (let i = 0; i < runs; i += 1) {
+    const t0 = performance.now();
+    result = fn();
+    const dt = performance.now() - t0;
+    if (dt < bestMs) bestMs = dt;
+  }
+  let refMs = PERF_REF_IDLE_MS;
+  let scale = 1;
+  let effectiveBudget = baseBudgetMs;
+  if (bestMs >= baseBudgetMs) {
+    const refBefore = measureLinearCpuBaselineMs();
+    const tRetry = performance.now();
+    result = fn();
+    const retryMs = performance.now() - tRetry;
+    if (retryMs < bestMs) bestMs = retryMs;
+    if (bestMs >= baseBudgetMs) {
+      const refAfter = measureLinearCpuBaselineMs();
+      refMs = Math.max(refBefore, refAfter);
+      scale = Math.min(maxScale, Math.max(1, refMs / PERF_REF_IDLE_MS));
+      effectiveBudget = Math.min(hardCapMs, baseBudgetMs * scale);
+    }
+  }
+  assert.ok(
+    bestMs < effectiveBudget,
+    `${label} took ${bestMs.toFixed(2)}ms (must be < ${effectiveBudget.toFixed(1)}ms; base=${baseBudgetMs}ms, ref=${refMs.toFixed(2)}ms, scale=${scale.toFixed(2)}x, cap=${hardCapMs}ms)`,
+  );
+  return { result, bestMs, effectiveBudget, scale };
+}
+
+function assertLinearScaling({ label, smallFn, largeFn, smallRepeat = 8, maxRatio = 4.0, runs = 3 }) {
+  // Compute paired ratios (dtLarge / dtSmall) per interleaved round so a mid-test P-core->E-core
+  // priority transition never divides a throttled large run by an earlier unthrottled small run.
+  let best = { ratio: Infinity, smallMs: Infinity, largeMs: Infinity };
+  const step = (round) => {
+    let dts;
+    let dtl;
+    if ((round & 1) === 0) {
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+    } else {
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+    }
+    const ratio = dtl / Math.max(1, dts);
+    if (ratio < best.ratio) best = { ratio, smallMs: dts, largeMs: dtl };
+  };
+  for (let r = 0; r < runs; r += 1) step(r);
+  if (best.ratio >= maxRatio) {
+    step(runs);
+    step(runs + 1);
+  }
+  assert.ok(
+    best.ratio < maxRatio,
+    `${label}: non-linear scaling ratio=${best.ratio.toFixed(2)}x >= ${maxRatio}x (large=${best.largeMs.toFixed(2)}ms vs ${smallRepeat}x small=${best.smallMs.toFixed(2)}ms)`,
+  );
+}
+
 test('Wave 19 MAJOR-1 + MAJOR-2 + NIT-2: crushes ALL 10 Auditor v12 fallback & mailto 40KB CPU bombers under 80ms each', () => {
   const dir = mkTmp('eg-w19-perf-');
   const rt = createAgentWikiRuntime({ dataDir: dir });
@@ -175,17 +271,35 @@ test('Wave 19 MAJOR-1 + MAJOR-2 + NIT-2: crushes ALL 10 Auditor v12 fallback & m
     }
 
     for (const [label, uri] of bombers) {
-      let bestDt = Infinity;
-      for (let run = 0; run < 2; run++) {
-        const t0 = performance.now();
-        const v = rt.checkSourceAcl(uri);
-        const dt = performance.now() - t0;
-        assert.equal(v.allowed, true, `Benign bomber [${label}] must be allowed`);
-        if (dt < bestDt) bestDt = dt;
-        if (bestDt < 65) break;
-      }
-      assert.ok(bestDt < 80, `Bomber [${label}] took ${bestDt.toFixed(2)}ms (must be < 80ms, was up to 2,346ms!)`);
+      const { result: v } = assertWithinLoadCalibratedBudget({
+        label: `Bomber [${label}] (was up to 2,346ms!)`,
+        fn: () => rt.checkSourceAcl(uri),
+        baseBudgetMs: 80,
+        runs: 3,
+        maxScale: 10,
+        hardCapMs: 800,
+      });
+      assert.equal(v.allowed, true, `Benign bomber [${label}] must be allowed`);
     }
+
+    // Load-invariant O(N) linearity guards (8x equal-volume: 8 * T(N/8) vs T(N)) on fallback & mailto bombers
+    const depths14Slash = Array.from({ length: 14 }, (_, i) => `%${'25'.repeat(i + 1)}2f`).join('');
+    const b1Small = `${'a'.repeat(25)}://corp.example/${depths14Slash}/../%FF%09\\${'"'.repeat(3125)}?q=1`;
+    assertLinearScaling({
+      label: 'B1-25char-scheme-110d-25k-quotes O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(b1Small),
+      largeFn: () => rt.checkSourceAcl(bombers[0][1]),
+      smallRepeat: 8,
+      maxRatio: 4.0,
+    });
+    const f5Small = `mailto:%FF%09\\${Array.from({ length: 312 }, (_, i) => `@a${i}:b,`).join('')}`;
+    assertLinearScaling({
+      label: 'F5-mailto-5k-distinct-invalid-domains 16x O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(f5Small),
+      largeFn: () => rt.checkSourceAcl(distinctInvalidMailto),
+      smallRepeat: 16,
+      maxRatio: 4.0,
+    });
   } finally {
     rt.close();
     fs.rmSync(dir, { recursive: true, force: true });

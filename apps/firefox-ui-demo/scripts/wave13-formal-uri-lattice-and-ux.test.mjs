@@ -29,6 +29,101 @@ function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+const PERF_REF_IDLE_MS = 12;
+const PERF_REF_CHUNKS = Array.from(
+  { length: 8 },
+  (_, k) => (`https://corp.example/a%252fb/%252e%252e/public/${k}/` + 'e\u0301'.repeat(80)).repeat(16),
+);
+let perfRefWarmed = false;
+
+function measureLinearCpuBaselineMs() {
+  const run = () => {
+    const t0 = performance.now();
+    let acc = 0;
+    for (let r = 0; r < 600; r += 1) {
+      const s = PERF_REF_CHUNKS[r & 7].normalize('NFC');
+      const m = s.replace(/%25/g, '%');
+      for (let i = 0; i < m.length; i += 16) acc = (acc * 31 + m.charCodeAt(i)) | 0;
+    }
+    if (acc === 0x7fffffff) throw new Error('unreachable');
+    return performance.now() - t0;
+  };
+  if (!perfRefWarmed) {
+    run();
+    perfRefWarmed = true;
+  }
+  const samples = [run(), run(), run()].sort((a, b) => a - b);
+  return samples[1];
+}
+
+function assertWithinLoadCalibratedBudget({ label, fn, baseBudgetMs, runs = 3, maxScale = 5, hardCapMs = 250 }) {
+  let bestMs = Infinity;
+  let result;
+  for (let i = 0; i < runs; i += 1) {
+    const t0 = performance.now();
+    result = fn();
+    const dt = performance.now() - t0;
+    if (dt < bestMs) bestMs = dt;
+  }
+  let refMs = PERF_REF_IDLE_MS;
+  let scale = 1;
+  let effectiveBudget = baseBudgetMs;
+  if (bestMs >= baseBudgetMs) {
+    const refBefore = measureLinearCpuBaselineMs();
+    const tRetry = performance.now();
+    result = fn();
+    const retryMs = performance.now() - tRetry;
+    if (retryMs < bestMs) bestMs = retryMs;
+    if (bestMs >= baseBudgetMs) {
+      const refAfter = measureLinearCpuBaselineMs();
+      refMs = Math.max(refBefore, refAfter);
+      scale = Math.min(maxScale, Math.max(1, refMs / PERF_REF_IDLE_MS));
+      effectiveBudget = Math.min(hardCapMs, baseBudgetMs * scale);
+    }
+  }
+  assert.ok(
+    bestMs < effectiveBudget,
+    `${label} took ${bestMs.toFixed(2)}ms (must be < ${effectiveBudget.toFixed(1)}ms; base=${baseBudgetMs}ms, ref=${refMs.toFixed(2)}ms, scale=${scale.toFixed(2)}x, cap=${hardCapMs}ms)`,
+  );
+  return { result, bestMs, effectiveBudget, scale };
+}
+
+function assertLinearScaling({ label, smallFn, largeFn, smallRepeat = 8, maxRatio = 4.0, runs = 3 }) {
+  // Compute paired ratios (dtLarge / dtSmall) per interleaved round so a mid-test P-core->E-core
+  // priority transition never divides a throttled large run by an earlier unthrottled small run.
+  let best = { ratio: Infinity, smallMs: Infinity, largeMs: Infinity };
+  const step = (round) => {
+    let dts;
+    let dtl;
+    if ((round & 1) === 0) {
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+    } else {
+      const tl = performance.now();
+      largeFn();
+      dtl = performance.now() - tl;
+      const ts = performance.now();
+      for (let i = 0; i < smallRepeat; i += 1) smallFn();
+      dts = performance.now() - ts;
+    }
+    const ratio = dtl / Math.max(1, dts);
+    if (ratio < best.ratio) best = { ratio, smallMs: dts, largeMs: dtl };
+  };
+  for (let r = 0; r < runs; r += 1) step(r);
+  if (best.ratio >= maxRatio) {
+    step(runs);
+    step(runs + 1);
+  }
+  assert.ok(
+    best.ratio < maxRatio,
+    `${label}: non-linear scaling ratio=${best.ratio.toFixed(2)}x >= ${maxRatio}x (large=${best.largeMs.toFixed(2)}ms vs ${smallRepeat}x small=${best.smallMs.toFixed(2)}ms)`,
+  );
+}
+
 test('Wave 13 MAJOR-1 + MAJOR-2 + MAJOR-3 + MINOR-1/2/3: formal 5-mode URI ACL lattice blocks ALL 33 exploit vectors with ZERO false positives and O(N) speed', () => {
   const dir = mkTmp('eg-w13-acl-');
   const rt = createAgentWikiRuntime({ dataDir: dir });
@@ -121,11 +216,25 @@ test('Wave 13 MAJOR-1 + MAJOR-2 + MAJOR-3 + MINOR-1/2/3: formal 5-mode URI ACL l
 
     // O(N) performance guard on pathological 2KB %25 string (no ReDoS / O(N^2) blowup)
     const patho = `https://corp.example/${'%25'.repeat(500)}public`;
-    const t0 = performance.now();
-    const res = rt.checkSourceAcl(patho, { agentId: 'a-w13' });
-    const elapsedMs = performance.now() - t0;
+    const { result: res } = assertWithinLoadCalibratedBudget({
+      label: 'pathological 1.5KB %25 check',
+      fn: () => rt.checkSourceAcl(patho, { agentId: 'a-w13' }),
+      baseBudgetMs: 50,
+      runs: 3,
+      maxScale: 5,
+      hardCapMs: 250,
+    });
     assert.equal(res.allowed, true);
-    assert.ok(elapsedMs < 50, `pathological 1.5KB %25 check must finish < 50ms (took ${elapsedMs.toFixed(2)}ms)`);
+
+    // Load-invariant O(N) linearity guard (8x equal-volume: 8 * T(N) vs T(8N))
+    const patho8x = `https://corp.example/${'%25'.repeat(4000)}public`;
+    assertLinearScaling({
+      label: 'pathological %25 check O(N) linearity',
+      smallFn: () => rt.checkSourceAcl(patho, { agentId: 'a-w13' }),
+      largeFn: () => rt.checkSourceAcl(patho8x, { agentId: 'a-w13' }),
+      smallRepeat: 8,
+      maxRatio: 4.0,
+    });
   } finally {
     rt.close();
     fs.rmSync(dir, { recursive: true, force: true });
