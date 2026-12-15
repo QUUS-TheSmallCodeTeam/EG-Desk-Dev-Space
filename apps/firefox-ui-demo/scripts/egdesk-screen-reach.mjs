@@ -81,8 +81,8 @@ export function measure({ cases, map }) {
 
 function main(argv) {
   const o = { json: false }
-  for (let i = 0; i < argv.length; i++) { if (argv[i] === '--eval') o.eval = argv[++i]; else if (argv[i] === '--map') o.map = argv[++i]; else if (argv[i] === '--json') o.json = true; else { console.error(`unknown argument: ${argv[i]}`); process.exit(2) } }
-  if (!o.eval || !o.map) { console.error('usage: egdesk-screen-reach.mjs --eval <jsonl> --map <json> [--json]'); process.exit(2) }
+  for (let i = 0; i < argv.length; i++) { if (argv[i] === '--eval') o.eval = argv[++i]; else if (argv[i] === '--map') o.map = argv[++i]; else if (argv[i] === '--json') o.json = true; else { console.error(`unknown argument: ${argv[i]}`); process.exitCode = 2; return } }
+  if (!o.eval || !o.map) { console.error('usage: egdesk-screen-reach.mjs --eval <jsonl> --map <json> [--json]'); process.exitCode = 2; return }
   const cases = fs.readFileSync(path.resolve(o.eval), 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l))
   const map = JSON.parse(fs.readFileSync(path.resolve(o.map), 'utf8'))
   const r = measure({ cases, map })

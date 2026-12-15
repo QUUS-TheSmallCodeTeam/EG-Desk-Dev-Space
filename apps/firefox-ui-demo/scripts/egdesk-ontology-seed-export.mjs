@@ -162,15 +162,15 @@ async function main(argv) {
   const arg = name => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : undefined; };
   const source = arg('--db') ?? arg('--graph');
   const out = arg('--out');
-  if (!source || !out) { console.error('usage: egdesk-ontology-seed-export.mjs (--db <ontology.sqlite> | --graph <graph.json>) --out <new-or-empty-dir>'); process.exit(2); }
-  if (arg('--db') && !existsSync(path.resolve(arg('--db')))) { console.error('database not found (the CLI never creates one)'); process.exit(2); }
+  if (!source || !out) { console.error('usage: egdesk-ontology-seed-export.mjs (--db <ontology.sqlite> | --graph <graph.json>) --out <new-or-empty-dir>'); process.exitCode = 2; return; }
+  if (arg('--db') && !existsSync(path.resolve(arg('--db')))) { console.error('database not found (the CLI never creates one)'); process.exitCode = 2; return; }
   const graph = await loadGraph(source);
   const exported = exportGraphToSeed(graph);
   const { report } = await writeSeedExport(exported, out);
   console.log(JSON.stringify({ out: path.resolve(out), ...report }, null, 2));
-  process.exit(exported.check.ok ? 0 : 1);
+  process.exitCode = exported.check.ok ? 0 : 1;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).catch(error => { console.error(`${error.code ?? 'ERROR'}: ${error.message}`); process.exit(2); });
+  main(process.argv.slice(2)).catch(error => { console.error(`${error.code ?? 'ERROR'}: ${error.message}`); process.exitCode = 2; });
 }

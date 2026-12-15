@@ -3,6 +3,7 @@ import { stallConfigFromEnv } from './egdesk-engine-stall.mjs'
 import { registerConversationForgetters } from './egdesk-conversation-forgetters.mjs'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
+import { writeSync } from 'node:fs' // round 20261215 EXITFIX: graceful-exit watchdog log (flag on only)
 import { fingerprintNativeExecutable } from './codex-native-schema-probe.mjs'
 import { createCodexProfileAppServers } from './codex-profile-app-servers.mjs'
 import { AppServerRpc } from './codex-app-server-rpc.mjs'
@@ -2384,9 +2385,11 @@ bridgeServer.on('error', (error) => {
   if (error?.code === 'EADDRINUSE') {
     // 이미 다른 브리지가 떠 있음 — 자동 기동(런처)과의 이중 실행은 정상 시나리오
     console.error(`[egdesk-codex-bridge] port ${BRIDGE_PORT} already in use — another bridge is running. Exiting.`)
+    if (gracefulExitOn()) { void shutdownWithExitCode(0); return } // 임시 이름 (EXITFIX): flag on only; off = the process.exit below, as before
     process.exit(0)
   }
   console.error('[egdesk-codex-bridge] server error:', error)
+  if (gracefulExitOn()) { void shutdownWithExitCode(1); return } // 임시 이름 (EXITFIX): flag on only
   process.exit(1)
 })
 
@@ -2406,6 +2409,45 @@ bridgeServer.listen(BRIDGE_PORT, '127.0.0.1', () => {
 })
 
 let shuttingDown = false
+// Round 20261215 EXITFIX (임시 이름: EGDESK_GRACEFUL_EXIT, gracefulExitOn, shutdownWithExitCode, closeOwnedHandlesForExit,
+// finishGracefulShutdown, armGracefulExitWatchdog, GRACEFUL_EXIT_WATCHDOG_MS, GRACEFUL_RECORDING_DRAIN_MS; default off, only 'on' turns it on).
+// On: shutdown() also closes the handles only the 'exit' handler closed before (resident app-server, profile servers, rpc,
+// socket, terminal watch), waits (capped) for a recording finish still writing its sidecar, then sets process.exitCode and lets
+// the event loop empty (no process.exit() on the normal path; Node 24.22.1 can deadlock inside process.exit). An unref'd
+// watchdog calls process.exit only if something still holds the loop after GRACEFUL_EXIT_WATCHDOG_MS, and logs what it was.
+// Off: every step and the final process.exit(0) are the same as before.
+const gracefulExitOn = () => process.env.EGDESK_GRACEFUL_EXIT === 'on'
+const GRACEFUL_EXIT_WATCHDOG_MS = 3000
+const GRACEFUL_RECORDING_DRAIN_MS = 2000
+let shutdownExitCode = 0
+function shutdownWithExitCode(code) {
+  shutdownExitCode = code
+  return shutdown()
+}
+function closeOwnedHandlesForExit() {
+  try { workflow?.files.close() } catch {}
+  try { codexProfileServers.killAll() } catch {}
+  try { rpc?.close() } catch {}
+  try { appServerSocket?.close() } catch {}
+  try { appServerProcess?.kill() } catch {}
+  try { terminalRegistry.requestStopAll() } catch {}
+  try { terminalStateWatch.close() } catch {}
+  try { bridgeServer.closeAllConnections?.() } catch {}
+}
+function finishGracefulShutdown() {
+  closeOwnedHandlesForExit()
+  process.exitCode = shutdownExitCode
+  armGracefulExitWatchdog()
+}
+function armGracefulExitWatchdog() {
+  const timer = setTimeout(() => {
+    let active = []
+    try { active = process.getActiveResourcesInfo() } catch {}
+    try { writeSync(2, `[egdesk-codex-bridge] graceful exit: event loop still busy after ${GRACEFUL_EXIT_WATCHDOG_MS}ms; active=${JSON.stringify(active)}\n`) } catch {}
+    process.exit(process.exitCode ?? 0)
+  }, GRACEFUL_EXIT_WATCHDOG_MS)
+  timer.unref?.()
+}
 async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
@@ -2413,6 +2455,7 @@ async function shutdown() {
   if (typeof loginPollTimer !== 'undefined' && loginPollTimer) { clearInterval(loginPollTimer); loginPollTimer = null }
   if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   try { await screenRecording.closing() } catch {} // a running recording is told to stop and finish its file; round 20261215 P6S-a: awaited (capped) so the 'stopped' event and the sidecar end go out before the connections close
+  if (gracefulExitOn()) { try { await screenRecording.drain?.({ capMs: GRACEFUL_RECORDING_DRAIN_MS }) } catch {} } // 임시 이름 (EXITFIX, R8B L1): a finish closing() stopped waiting for
   try { await recordingTimeline?.closing?.() } catch {}
   boardAgentAsk.close()
   try { terminalRegistry.requestStopAll() } catch {}
@@ -2450,6 +2493,7 @@ async function shutdown() {
   catch { console.error('[egdesk-codex-bridge] local Desk store did not close cleanly') }
   try { ontologyStore?.close() }
   catch { console.error('[egdesk-codex-bridge] ontology store did not close cleanly') }
+  if (gracefulExitOn()) return finishGracefulShutdown() // 임시 이름 (EXITFIX): flag on only; off = the process.exit(0) below, as before
   process.exit(0)
 }
 process.on('SIGINT', shutdown)

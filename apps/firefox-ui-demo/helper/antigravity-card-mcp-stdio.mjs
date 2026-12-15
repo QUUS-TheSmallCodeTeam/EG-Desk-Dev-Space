@@ -7,6 +7,7 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
 
 const HEADER_NAME = 'X-EGDesk-Mcp-Nonce'
 export const MAX_LINE_BYTES = 256 * 1024
@@ -237,7 +238,8 @@ async function runCli() {
   const nonce = process.env.EGDESK_CARD_MCP_NONCE || ''
   if (!isLoopbackMcpUrl(url) || !nonce) {
     process.stderr.write('EG-Desk card MCP stdio bridge requires loopback EGDESK_CARD_MCP_URL and EGDESK_CARD_MCP_NONCE\n')
-    process.exit(2)
+    process.exitCode = 2 // round 20261215 EXITFIX: no forced exit while the ESM entry is still evaluating (Node 24.22.1); nothing else is open yet
+    return
   }
   const eofController = new AbortController()
   const forward = createHttpMcpForwarder({
@@ -252,6 +254,7 @@ async function runCli() {
     exiting = true
     if (!eofController.signal.aborted) eofController.abort(new Error('stdio closed'))
     bridge.close()
+    if (gracefulExitOn()) { void bridge.drained().finally(() => endStdioProcessGracefully({ code: 0, label: 'antigravity-card-mcp-stdio' })); return } // EGDESK_GRACEFUL_EXIT=on only; off = the line below, as before
     void bridge.drained().finally(() => process.exit(0))
   }
   const bridge = attachStdioMcpBridge({

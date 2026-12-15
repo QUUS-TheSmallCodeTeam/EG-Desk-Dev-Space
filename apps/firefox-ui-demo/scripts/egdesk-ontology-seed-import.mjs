@@ -145,14 +145,14 @@ async function main(argv) {
     else if (arg === '--apply') options.apply = true;
     else if (arg === '--allow-remove') options.allowRemove = true;
     else if (arg === '--json') options.json = true;
-    else { console.error(SEED_IMPORT_TEXT.usage); process.exit(2); }
+    else { console.error(SEED_IMPORT_TEXT.usage); process.exitCode = 2; return; }
   }
   const { exitCode, lines, result } = await runSeedImport(options);
   if (options.json) console.log(JSON.stringify({ ...result, messages: lines }, null, 2));
   else for (const line of lines) console[exitCode === 2 || exitCode === 3 ? 'error' : 'log'](line);
-  process.exit(exitCode);
+  process.exitCode = exitCode;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).catch(error => { console.error(`${error.code ?? 'ERROR'}: ${error.message}`); process.exit(2); });
+  main(process.argv.slice(2)).catch(error => { console.error(`${error.code ?? 'ERROR'}: ${error.message}`); process.exitCode = 2; });
 }
