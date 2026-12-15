@@ -79,6 +79,9 @@ export const CARD_CHROME_QUICKBAR_GAP_PX = 8;
 export const CARD_CHROME_TOPBAR_SAFE_Y_PX = 56;
 export const CARD_CHROME_BOTTOM_SAFE_MARGIN_PX = 12;
 export const CARD_CHROME_OFFSCREEN_MARGIN_PX = 64;
+// 임시 이름(승인 대기): W5-05 — 카드가 뷰포트 밖으로 대부분 벗어나면 빠른 작업 막대를 숨기기 위한 최소 가시 교차 기준(px).
+export const CARD_CHROME_QUICKBAR_MIN_VISIBLE_WIDTH_PX = 48;
+export const CARD_CHROME_QUICKBAR_MIN_VISIBLE_HEIGHT_PX = 24;
 
 // 임시 이름 (Lane R6CACHE): #egd-dock 의 위치·크기·표시에 영향을 주는 :root class 목록.
 // 무관한 루트 class(예: 드래그 활성·물리 플래그 등) 토글로 불필요한 Dock 재측정이 생기지 않도록 영향 범위만 추린다.
@@ -501,6 +504,22 @@ export function computeScrollRailScreenGeometry(card, viewportRect = { left: 0, 
   };
 }
 
+// 임시 이름(승인 대기): W5-05 — 활성 카드의 뷰포트 내 가시 교차 영역이 최소 기준 미만이면 빠른 작업 막대를 숨긴다.
+export function isCardVisibleEnoughForQuickbar(screenRect, viewportWidth, viewportHeight, {
+  minVisibleWidth = CARD_CHROME_QUICKBAR_MIN_VISIBLE_WIDTH_PX,
+  minVisibleHeight = CARD_CHROME_QUICKBAR_MIN_VISIBLE_HEIGHT_PX,
+} = {}) {
+  if (!screenRect || !(screenRect.width > 0) || !(screenRect.height > 0)) return false;
+  const vpW = parseNum(viewportWidth, 0);
+  const vpH = parseNum(viewportHeight, 0);
+  if (!(vpW > 0) || !(vpH > 0)) return false;
+  const visW = Math.min(vpW, screenRect.right) - Math.max(0, screenRect.left);
+  const visH = Math.min(vpH, screenRect.bottom) - Math.max(0, screenRect.top);
+  const reqW = Math.min(minVisibleWidth, screenRect.width);
+  const reqH = Math.min(minVisibleHeight, screenRect.height);
+  return visW >= reqW && visH >= reqH;
+}
+
 // 임시 이름: compute screen-fixed position for the active card's quick-action bar.
 export function computeQuickbarPlacement(cardRect, {
   viewportWidth = 1280,
@@ -513,6 +532,7 @@ export function computeQuickbarPlacement(cardRect, {
   topSafeY = CARD_CHROME_TOPBAR_SAFE_Y_PX,
   bottomSafeMargin = CARD_CHROME_BOTTOM_SAFE_MARGIN_PX,
   dockRect = null,
+  topNoticeRect = null,
 } = {}) {
   if (!cardRect || cardRect.width <= 0 || cardRect.height <= 0) return null;
   const vpW = Math.max(1, parseNum(viewportWidth, 1280));
@@ -527,18 +547,20 @@ export function computeQuickbarPlacement(cardRect, {
   const clampX = (x) => Math.round(Math.max(8, Math.min(Math.max(8, vpW - w - 8), x)));
   const centeredLeft = clampX(centerX - w / 2);
 
-  const overlapsDock = (x, y) => {
-    if (!dockRect || !(dockRect.width > 0 && dockRect.height > 0)) return false;
-    const pad = 4;
-    return x < dockRect.right + pad
-      && x + w > dockRect.left - pad
-      && y < dockRect.bottom + pad
-      && y + h > dockRect.top - pad;
+  const overlapsBox = (box, x, y, pad = 4) => {
+    if (!box || !(box.width > 0 && box.height > 0)) return false;
+    return x < box.right + pad
+      && x + w > box.left - pad
+      && y < box.bottom + pad
+      && y + h > box.top - pad;
   };
+  const overlapsDock = (x, y) => overlapsBox(dockRect, x, y, 4);
 
   const anchorTop = hasChromeBar ? (cardRect.top - chromeBarHeight) : cardRect.top;
   const aboveY = Math.round(anchorTop - gap - h);
-  if (aboveY >= topSafeY && aboveY + h <= safeBottom && !overlapsDock(centeredLeft, aboveY)) {
+  if (aboveY >= topSafeY && aboveY + h <= safeBottom
+    && !overlapsDock(centeredLeft, aboveY)
+    && !overlapsBox(topNoticeRect, centeredLeft, aboveY, 4)) {
     return { left: centeredLeft, top: aboveY, placement: 'above' };
   }
 
@@ -559,7 +581,13 @@ export function computeQuickbarPlacement(cardRect, {
     }
   }
 
-  const pinnedY = Math.round(Math.max(topSafeY, Math.min(safeBottom - h, topSafeY)));
+  let pinnedY = Math.round(Math.max(topSafeY, Math.min(safeBottom - h, topSafeY)));
+  if (overlapsBox(topNoticeRect, centeredLeft, pinnedY, 4)) {
+    const belowNoticeY = Math.round(Math.min(safeBottom - h, Math.ceil(topNoticeRect.bottom + 6)));
+    if (belowNoticeY >= pinnedY && !overlapsDock(centeredLeft, belowNoticeY)) {
+      pinnedY = belowNoticeY;
+    }
+  }
   return { left: centeredLeft, top: pinnedY, placement: 'pinned-top' };
 }
 
@@ -787,6 +815,7 @@ export function createCardChromeOverlaysController({
   const quickbarCache = {};
   const railSlotCache = {}; // 임시 이름 (Lane P1FE): 스크롤 레일 자리 가림 clip-path·z-index 캐시
   let dockRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached dock rect for zero-read camera frames
+  let topNoticeRectCache = null; // 임시 이름(승인 대기): W5-05 cached top-notice rect for zero-read camera frames
   let quickbarSizeCache = null; // 임시 이름 (Lane SAMEFRAME): cached quickbar dimensions for zero-read camera frames
   // 임시 이름 (Lane OVERLAYOCC): 단추 구성(2단추/3단추)별 마지막 실측 크기 캐시 및 레이아웃별 최초 실측 후속 rAF 1회 제한
   const lastQuickbarSizeByLayout = { '2': null, '3': null };
@@ -930,12 +959,11 @@ export function createCardChromeOverlaysController({
     }
   };
 
-  const readDockRect = (vpRect) => {
-    const dock = doc.getElementById?.('egd-dock');
-    if (!dock || dock.hidden || dock.classList?.contains?.('egd-hud-hidden')) return null;
-    if (typeof dock.getBoundingClientRect !== 'function') return null;
+  const readElementViewportRect = (node, vpRect) => {
+    if (!node || node.hidden || node.classList?.contains?.('egd-hud-hidden')) return null;
+    if (typeof node.getBoundingClientRect !== 'function') return null;
     try {
-      const r = dock.getBoundingClientRect();
+      const r = node.getBoundingClientRect();
       if (r && r.width > 0 && r.height > 0) {
         return {
           left: r.left - vpRect.left,
@@ -949,6 +977,8 @@ export function createCardChromeOverlaysController({
     } catch {}
     return null;
   };
+
+  const readDockRect = (vpRect) => readElementViewportRect(doc.getElementById?.('egd-dock'), vpRect);
 
   // Phase 1 (READ-ONLY): reads viewport, card rects (reusing shared Layer 2 measurements & occluders when available),
   // dock rect, quickbar size, and precomputes scroll-rail geometry, quickbar placement, and P1FE occlusion holes before ANY DOM write occurs.
@@ -1023,12 +1053,16 @@ export function createCardChromeOverlaysController({
     const activeIsFullscreen = Boolean(
       activeQuickbarTarget && typeof isCardFullscreen === 'function' && isCardFullscreen(activeQuickbarTarget.card),
     );
+    const activeVisibleForQuickbar = Boolean(
+      activeQuickbarTarget && isCardVisibleEnoughForQuickbar(activeQuickbarTarget.screenRect, vpW, vpH),
+    );
     const showQuickbar = Boolean(
-      activeQuickbarTarget && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
+      activeQuickbarTarget && activeVisibleForQuickbar && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
     );
     const fastCamera = Boolean(shared?.fastCamera); // 임시 이름 (Lane SAMEFRAME)
     const vpKey = `${vpRect.left}|${vpRect.top}|${vpW}|${vpH}`;
     let dockRect = null;
+    let topNoticeRect = null;
     if (showQuickbar) {
       const dockNode = doc.getElementById?.('egd-dock') || null;
       const dockSig = computeDockGeometrySignature(dockNode, doc); // 임시 이름 (Lane R6CACHE)
@@ -1040,6 +1074,21 @@ export function createCardChromeOverlaysController({
       } else {
         dockRect = readDockRect(vpRect);
         dockRectCache = { node: dockNode, sig: dockSig, vpKey, rect: dockRect };
+      }
+      const noticeNode = doc.getElementById?.('egd-first-entry-notice') || null;
+      if (noticeNode && !noticeNode.hidden && !noticeNode.classList?.contains?.('egd-hud-hidden')) {
+        const noticeSig = computeDockGeometrySignature(noticeNode, doc);
+        if (fastCamera && topNoticeRectCache
+          && topNoticeRectCache.node === noticeNode
+          && topNoticeRectCache.sig === noticeSig
+          && topNoticeRectCache.vpKey === vpKey) {
+          topNoticeRect = topNoticeRectCache.rect;
+        } else {
+          topNoticeRect = readElementViewportRect(noticeNode, vpRect);
+          topNoticeRectCache = { node: noticeNode, sig: noticeSig, vpKey, rect: topNoticeRect };
+        }
+      } else {
+        topNoticeRectCache = null;
       }
     }
     const quickbarCanSideDock = Boolean(
@@ -1100,6 +1149,7 @@ export function createCardChromeOverlaysController({
         barHeight: measuredBarH,
         topSafeY: quickbarTopSafeY,
         dockRect,
+        topNoticeRect,
       })
       : null;
 
