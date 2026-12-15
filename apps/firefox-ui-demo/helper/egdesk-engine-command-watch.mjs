@@ -45,9 +45,16 @@ const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 
  *   readOutput(runKey, itemId): { head, tail, omittedBytes } | null — the run's retained command output (already redacted)
  *   egressFor(runKey): the run's shared egress gate, or null (then no text is sent)
  */
-export function createEngineCommandWatch({ flag = () => 'off', decision = null, readOutput = () => null, egressFor = () => null,
-  setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), monotonicNow = () => performance.now(), limits = {} } = {}) {
-  const max = { ...ENGINE_COMMAND_WATCH_LIMITS, ...limits }
+export function createEngineCommandWatch(options = {}) {
+  const { flag = () => 'off', decision = null, readOutput = () => null, egressFor = () => null,
+    setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), monotonicNow = () => performance.now(), limits = {} } =
+    options && typeof options === 'object' ? options : {}
+  const rawLimits = limits && typeof limits === 'object' ? limits : {}
+  const max = {}
+  for (const [k, def] of Object.entries(ENGINE_COMMAND_WATCH_LIMITS)) {
+    const v = Object.hasOwn(rawLimits, k) ? rawLimits[k] : def
+    max[k] = typeof v === 'number' && Number.isFinite(v) && v >= 1 ? Math.floor(v) : def
+  }
   const runs = new Map() // runKey -> { engine, commands: Map(itemId -> command), done, failed, requests }
   const trail = []
   const jobs = new Set()
@@ -73,7 +80,7 @@ export function createEngineCommandWatch({ flag = () => 'off', decision = null, 
   const commandOf = (run, itemId) => {
     let command = run.commands.get(itemId)
     if (!command) {
-      command = { itemId, startedAt: monotonicNow(), lastOutputAt: null, done: null, judged: null, judgedKey: null, judgments: 0, timer: null, busy: false, rev: 0 }
+      command = { itemId, startedAt: monotonicNow(), lastOutputAt: null, done: null, judged: null, judgedKey: null, judgments: 0, timer: null, busy: false, pendingExit: false, rev: 0 }
       run.commands.set(itemId, command)
       while (run.commands.size > max.commandsPerRun) { const [oldest, old] = run.commands.entries().next().value; disarm(old); run.commands.delete(oldest) }
     }
@@ -116,6 +123,7 @@ export function createEngineCommandWatch({ flag = () => 'off', decision = null, 
     if (command.judgedKey === key) return command.judged
     if (alive && command.judgments >= max.judgmentsPerCommand) return command.judged
     command.busy = true
+    const stillTracked = () => runs.get(runKey) === run && run.commands.get(itemId) === command
     try {
       const exitCode = command.done?.exitCode ?? null, failed = command.done?.failed === true
       const errorExit = failed || (Number.isInteger(exitCode) && exitCode !== 0)
@@ -127,21 +135,25 @@ export function createEngineCommandWatch({ flag = () => 'off', decision = null, 
       if (!alive && (!output || (!errorExit && !FAILURE_MARK.test(output)))) judged = { state: errorExit ? 'completed_error' : 'completed_ok', source: 'runtime', requests: 0 }
       else judged = await judgeTerminalState({ tail, alive, exitCode, failed, quietMs, mode, client: decision?.client ?? null, egress, egressKind: 'command_output',
         timeoutMs: max.deadlineMs, limits: { tailLines: 30, tailChars: 2400, lineChars: 200, quietMs: max.quietMs, maxQuietMs: max.longSilenceMs }, calibration: { record: raw => { captured = raw } } })
-      run.requests += judged.requests
+      const judgedReqs = Number.isFinite(judged?.requests) && judged.requests > 0 ? judged.requests : 0
+      run.requests += judgedReqs
+      if (!stillTracked() || (alive && command.done !== null)) return null
       const state = judged.shadow ?? judged.state
       const would = wouldOf(stateResponse(state, { agentOwned: false })) // nothing can be typed into an engine's command
-      const settled = judged.requests > 0 || judged.source === 'rule' || !alive
+      const settled = judgedReqs > 0 || judged.source === 'rule' || !alive
       let blocks = null
       // The error hand-off, recorded only: which runtime-enumerated blocks of the output would be highlighted.
       if (settled && would === 'repair' && output) {
         const all = enumerateLogBlocks(output)
         const picked = await pickRelevantBlocks({ blocks: all, mode: run.requests >= max.requestsPerRun ? 'off' : mode, client: decision?.client ?? null, egress, egressKind: 'command_output', timeoutMs: max.deadlineMs })
-        run.requests += picked.requests
+        const pickedReqs = Number.isFinite(picked?.requests) && picked.requests > 0 ? picked.requests : 0
+        run.requests += pickedReqs
+        if (!stillTracked() || (alive && command.done !== null)) return null
         const ids = (Array.isArray(picked.shadow) && picked.shadow.length ? picked.shadow : picked.blocks.map(block => block.id))
-        blocks = { enumerated: all.length, picked: ids, source: Array.isArray(picked.shadow) && picked.shadow.length ? 'decision' : 'runtime', requests: picked.requests }
+        blocks = { enumerated: all.length, picked: ids, source: Array.isArray(picked.shadow) && picked.shadow.length ? 'decision' : 'runtime', requests: pickedReqs }
       }
       const result = Object.freeze({ runKey, itemId, at, check: reason, engine: run.engine, state, source: judged.source, would, acted: false,
-        requests: judged.requests + (blocks?.requests ?? 0), ...(judged.fallback ? { fallback: judged.fallback } : {}),
+        requests: judgedReqs + (blocks?.requests ?? 0), ...(judged.fallback ? { fallback: judged.fallback } : {}),
         ...(blocks ? { blocks: Object.freeze({ enumerated: blocks.enumerated, picked: Object.freeze([...blocks.picked]), source: blocks.source }) } : {}) })
       command.judged = result
       if (settled) {
@@ -159,7 +171,13 @@ export function createEngineCommandWatch({ flag = () => 'off', decision = null, 
         } catch { /* recording never changes behaviour */ }
       }
       return result
-    } catch { return null } finally { command.busy = false }
+    } catch { return null } finally {
+      command.busy = false
+      if (command.pendingExit && stillTracked()) {
+        command.pendingExit = false
+        launch(runKey, itemId, 'exit')
+      }
+    }
   }
   function launch(runKey, itemId, reason) {
     const job = check(runKey, itemId, reason).catch(() => null)
@@ -196,7 +214,8 @@ export function createEngineCommandWatch({ flag = () => 'off', decision = null, 
         command.rev++
         run.done++
         if (command.done.failed) run.failed++
-        launch(runKey, itemId, 'exit')
+        if (command.busy) command.pendingExit = true
+        else launch(runKey, itemId, 'exit')
       } catch { /* ignore */ }
     },
     /** A heartbeat beat: check the commands of this run that are still running. */
@@ -220,8 +239,11 @@ export function createEngineCommandWatch({ flag = () => 'off', decision = null, 
       const current = running.at(-1) ?? null
       const judged = current ? current.judged && current.judgedKey ? current.judged : null : run.last
       const lastDone = [...run.commands.values()].filter(command => command.done).at(-1) ?? null
+      const runningMs = current && Number.isFinite(now) && Number.isFinite(current.startedAt) ? Math.max(0, now - current.startedAt) : null
+      const quietBase = current ? (current.lastOutputAt ?? current.startedAt) : null
+      const quietMs = current && Number.isFinite(now) && Number.isFinite(quietBase) ? Math.max(0, now - quietBase) : null
       return Object.freeze({ ...terminalFactRow({ kind: 'engine', running: Boolean(current), state: judged?.state ?? null, source: judged?.source ?? null, would: judged?.would ?? null,
-        runningMs: current ? now - current.startedAt : null, quietMs: current ? now - (current.lastOutputAt ?? current.startedAt) : null, exitCode: current ? null : lastDone?.done.exitCode ?? null }),
+        runningMs, quietMs, exitCode: current ? null : lastDone?.done.exitCode ?? null }),
         commandsRunning: running.length, commandsDone: run.done, commandsFailed: run.failed })
     },
     forget(runKey) { drop(runKey) },

@@ -38,8 +38,9 @@ const errorCode = error => (typeof error?.code === 'string' && error.code) || er
 const defaultLog = message => { try { process.stderr.write(`[egdesk-decision] ${message}\n`) } catch {} }
 
 function readPrivateFile(file) {
+  if (typeof file !== 'string' || file.includes('\0')) throw new CredentialContentError('invalid path')
   let fd
-  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) }
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)) }
   catch (error) {
     if (error.code === 'ENOENT') return { missing: true }
     if (error.code === 'ELOOP') throw new CredentialContentError('a symbolic link')
@@ -49,14 +50,15 @@ function readPrivateFile(file) {
     const info = fstatSync(fd)
     if (!info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info, 0o077)) throw new CredentialContentError('not a private regular file')
     if (info.size > MAX_DECISION_CREDENTIAL_BYTES) throw new CredentialContentError('too large')
-    const buffer = Buffer.alloc(info.size)
+    const buffer = Buffer.alloc(Math.min(info.size, MAX_DECISION_CREDENTIAL_BYTES) + 1)
     let read = 0
     while (read < buffer.length) {
       const count = readSync(fd, buffer, read, buffer.length - read, read)
       if (count === 0) break
       read += count
     }
-    return { text: buffer.subarray(0, read).toString('utf8') }
+    if (read > MAX_DECISION_CREDENTIAL_BYTES) throw new CredentialContentError('too large')
+    return { text: buffer.subarray(0, read).toString('utf8'), mtimeMs: info.mtimeMs }
   } finally { closeSync(fd) }
 }
 
@@ -89,7 +91,7 @@ function readKeyFileLine(keyFile) {
     const read = readPrivateFile(keyFile)
     if (read.missing) return null
     const m = /^\s*(?:GEMINI_API_KEY|GOOGLE_API_KEY)=(\S+)\s*$/m.exec(read.text)
-    return m && validDecisionApiKey(m[1]) ? { apiKey: m[1], savedAt: Math.floor(lstatSync(keyFile).mtimeMs) } : null
+    return m && validDecisionApiKey(m[1]) ? { apiKey: m[1], savedAt: Number.isFinite(read.mtimeMs) ? Math.floor(read.mtimeMs) : null } : null
   } catch { return null }
 }
 
@@ -99,18 +101,28 @@ const CREDENTIAL_FILES = Object.freeze({
   gemini_paid: GEMINI_PAID_DECISION_CREDENTIAL_FILE,
 })
 
-export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = Date.now, provider = 'openai', keyFile = null, keyFileName = null, keyFilePriority = false, existingStore = null } = {}) {
-  if (!Object.hasOwn(CREDENTIAL_FILES, provider)) throw new TypeError('provider must be openai, gemini or gemini_paid')
+export function openDecisionCredentialStore(options = {}) {
+  const { dataDir, log = defaultLog, now = Date.now, provider = 'openai', keyFile: rawKeyFile = null, keyFileName = null, keyFilePriority = false, existingStore = null } =
+    record(options) ? options : {}
+  let keyFile = rawKeyFile
+  if (typeof provider !== 'string' || !Object.hasOwn(CREDENTIAL_FILES, provider)) throw new TypeError('provider must be openai, gemini or gemini_paid')
   if (existingStore && provider === 'gemini') return existingStore
   const DECISION_CREDENTIAL_FILE = CREDENTIAL_FILES[provider]
   const say = message => { try { log(message) } catch {} }
+  const safeNow = () => {
+    try { const value = now(); return Number.isSafeInteger(value) && value >= 0 ? value : Date.now() } catch { return Date.now() }
+  }
   let status = 'unavailable', writable = false, dir = null, file = null
   let apiKey = null, savedAt = null, source = null // source: 'saved' (the store's own file) | 'file' (the Gemini key file) | null
   try {
-    if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dataDir)
-    dir = realpathSync.native(dataDir)
+    if (typeof dataDir !== 'string' || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
+    const targetDir = path.resolve(dataDir)
+    let existing = null
+    try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(targetDir)
+    dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, DECISION_CREDENTIAL_FILE)
   } catch (error) {
@@ -133,7 +145,7 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
       }
     } catch (error) {
       if (error instanceof CredentialContentError) {
-        const aside = `${DECISION_CREDENTIAL_FILE}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
+        const aside = `${DECISION_CREDENTIAL_FILE}.corrupt-${safeNow()}-${randomBytes(4).toString('hex')}`
         try {
           renameSync(file, path.join(dir, aside))
           status = 'recovered'; writable = true
@@ -151,9 +163,9 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
 
   // keyFileName: default key file inside the canonical (realpath) store dir, so a dataDir spelled with different case still passes the canonical-path check.
   // Free/legacy Gemini only ('gemini'); 'gemini_paid' never reads or overwrites any free keyFile.
-  if (provider === 'gemini' && keyFile === null && dir && typeof keyFileName === 'string' && /^[A-Za-z0-9._-]+$/.test(keyFileName)) keyFile = path.join(dir, keyFileName)
+  if (provider === 'gemini' && keyFile === null && dir && typeof keyFileName === 'string' && keyFileName !== '.' && keyFileName !== '..' && /^[A-Za-z0-9._-]+$/.test(keyFileName)) keyFile = path.join(dir, keyFileName)
   // keyFilePriority (round l, L121, flag EGDESK_DECISION_PROVIDER_UI): a valid key file wins over a saved key and is never overwritten or removed; save() and clear() then refuse (source 'file').
-  if ((apiKey === null || keyFilePriority === true) && provider === 'gemini' && typeof keyFile === 'string' && path.isAbsolute(keyFile)) {
+  if ((apiKey === null || keyFilePriority === true) && provider === 'gemini' && typeof keyFile === 'string' && !keyFile.includes('\0') && path.isAbsolute(keyFile)) {
     const fromFile = readKeyFileLine(keyFile)
     if (fromFile) { ({ apiKey, savedAt } = fromFile); status = 'configured'; source = 'file' }
   }
@@ -188,7 +200,7 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
     save(value) {
       if (!validDecisionApiKey(value)) throw new TypeError('Not a plausible decision model API key')
       if (!writable || !file || (keyFilePriority === true && source === 'file')) return false
-      const next = { apiKey: value, savedAt: now() }
+      const next = { apiKey: value, savedAt: safeNow() }
       try { write(next) }
       catch (error) {
         say(`${DECISION_CREDENTIAL_FILE} could not be saved (${errorCode(error)})`)
@@ -198,7 +210,7 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
       return true
     },
     clear() {
-      if (!file || (keyFilePriority === true && source === 'file')) return false
+      if (!writable || !file || (keyFilePriority === true && source === 'file')) return false
       try { unlinkSync(file) }
       catch (error) {
         if (error.code !== 'ENOENT') { say(`${DECISION_CREDENTIAL_FILE} could not be removed (${errorCode(error)})`); return false }
@@ -215,8 +227,9 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
  * Delegates every read/write to paidStore or freeStore based on getTier() ('free' → freeStore, else paidStore).
  * Fail-closed privacy invariant: never falls back from paid to free or from free to paid when the active slot is empty.
  */
-export function createGeminiTierCredentialStore({ paidStore, freeStore, getTier } = {}) {
-  if (!paidStore || !freeStore || typeof getTier !== 'function') {
+export function createGeminiTierCredentialStore(options = {}) {
+  const { paidStore, freeStore, getTier } = record(options) ? options : {}
+  if (!record(paidStore) || !record(freeStore) || typeof getTier !== 'function') {
     throw new TypeError('paidStore, freeStore and getTier are required')
   }
   const active = () => (getTier() === 'free' ? freeStore : paidStore)

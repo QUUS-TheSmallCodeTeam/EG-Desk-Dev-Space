@@ -117,7 +117,10 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
 
 // General DM quoted-time original event candidates (provisional flag EGDESK_DM_QUOTED_EVENT, default off).
 // QuotedEvent permission boundary: same permitted general DM only; never Board; never searches or mixes other rooms; separates plan / report / execution.
-export function dmQuotedEventCandidates({ dmId = null, allowed = false, events = [], records = [], isBoard = false, maxEvents = 24, maxRecordsPerKind = 8 } = {}) {
+export function dmQuotedEventCandidates(quotedEventOptions = {}) {
+  const { dmId = null, allowed = false, events = [], records = [], isBoard = false, maxEvents = 24, maxRecordsPerKind = 8 } = record(quotedEventOptions) ? quotedEventOptions : {}
+  const quotedEventMaxEvents = typeof maxEvents === 'number' && Number.isFinite(maxEvents) ? Math.min(240, Math.max(0, Math.floor(maxEvents))) : 24
+  const quotedEventMaxRecords = typeof maxRecordsPerKind === 'number' && Number.isFinite(maxRecordsPerKind) ? Math.min(240, Math.max(0, Math.floor(maxRecordsPerKind))) : 8
   const quotedEventDmId = !isBoard && typeof dmId === 'string' && text(dmId) && dmId.length <= 512 && !dmId.includes('\0') ? text(dmId) : null
   const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && (typeof allowed === 'function' ? allowed() === true : allowed === true) } catch { return false } }
   if (!quotedEventAllowed()) return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] }
@@ -126,7 +129,7 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
   for (const rawQuotedEvent of Array.isArray(events) ? events : []) {
     if (!record(rawQuotedEvent)) continue
     const quotedEventId = text(rawQuotedEvent.id)
-    if (!quotedEventId || quotedEventId.length > 200 || quotedEventById.has(quotedEventId) || quotedEventOut.length >= Math.max(0, maxEvents)) continue
+    if (!quotedEventId || quotedEventId.length > 200 || quotedEventId.includes('\0') || quotedEventById.has(quotedEventId) || quotedEventOut.length >= quotedEventMaxEvents) continue
     if (text(rawQuotedEvent.dmId) !== quotedEventDmId) continue
     const quotedEventMayRead = quotedEventCombineGuards(quotedEventGuardOf(rawQuotedEvent.mayRead), quotedEventGuardOf(rawQuotedEvent.allowed))
     if (quotedEventMayRead && !quotedEventMayRead()) continue
@@ -156,8 +159,8 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
     const quotedEventKind = text(rawQuotedEventRec.recordKind) || text(rawQuotedEventRec.kind) || defaultQuotedEventKind
     if (!QUOTED_EVENT_RECORD_KINDS.includes(quotedEventKind)) return
     const quotedEventRecId = text(rawQuotedEventRec.id)
-    if (!quotedEventRecId || quotedEventRecId.length > 200 || quotedEventTarget.seen[quotedEventKind].has(quotedEventRecId)) return
-    if (quotedEventTarget.entry.records[quotedEventKind].length >= Math.max(0, maxRecordsPerKind)) return
+    if (!quotedEventRecId || quotedEventRecId.length > 200 || quotedEventRecId.includes('\0') || quotedEventTarget.seen[quotedEventKind].has(quotedEventRecId)) return
+    if (quotedEventTarget.entry.records[quotedEventKind].length >= quotedEventMaxRecords) return
     const quotedEventRecTimeMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
     if (quotedEventKind === 'execution') {
       if (rawQuotedEventRec.isCurrentState === true || (rawQuotedEventRec.timeSlice === 'present' && rawQuotedEventRec.historicalInterval !== true)) return
@@ -177,20 +180,21 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
     const quotedEventId = text(rawQuotedEvent.id)
     if (!quotedEventById.has(quotedEventId)) continue
     if (Array.isArray(rawQuotedEvent.records)) { for (const r of rawQuotedEvent.records) addQuotedEventRecord(r, quotedEventId) }
-    else if (record(rawQuotedEvent.records)) { for (const k of QUOTED_EVENT_RECORD_KINDS) { for (const r of Array.isArray(rawQuotedEvent.records[k]) ? rawQuotedEvent.records[k] : []) addQuotedEventRecord(r, quotedEventId, k) } }
+    else if (record(rawQuotedEvent.records)) { for (const k of QUOTED_EVENT_RECORD_KINDS) { if (!Object.hasOwn(rawQuotedEvent.records, k)) continue; for (const r of Array.isArray(rawQuotedEvent.records[k]) ? rawQuotedEvent.records[k] : []) addQuotedEventRecord(r, quotedEventId, k) } }
   }
   for (const rawQuotedEventRec of Array.isArray(records) ? records : []) addQuotedEventRecord(rawQuotedEventRec)
   return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: quotedEventOut }
 }
 
-export async function collectQuotedEventsForDm({ dmId, isBoard, quotedEventSource }) {
+export async function collectQuotedEventsForDm(quotedEventOptions = {}) {
+  const { dmId, isBoard, quotedEventSource } = record(quotedEventOptions) ? quotedEventOptions : {}
   const quotedEventDmId = !isBoard && typeof dmId === 'string' && text(dmId) && dmId.length <= 512 && !dmId.includes('\0') ? text(dmId) : null
   const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && record(quotedEventSource) && (typeof quotedEventSource.allowed === 'function' ? quotedEventSource.allowed() === true : quotedEventSource.allowed === true) } catch { return false } }
   if (!quotedEventAllowed()) return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] }
   try {
     const quotedEventEvents = typeof quotedEventSource.listEvents === 'function' ? await quotedEventSource.listEvents(quotedEventDmId) : Array.isArray(quotedEventSource.events) ? quotedEventSource.events : []
     const quotedEventRecords = typeof quotedEventSource.listRecords === 'function' ? await quotedEventSource.listRecords(quotedEventDmId) : Array.isArray(quotedEventSource.records) ? quotedEventSource.records : []
-    return dmQuotedEventCandidates({ dmId: quotedEventDmId, allowed: quotedEventSource.allowed, events: quotedEventEvents, records: quotedEventRecords, isBoard })
+    return dmQuotedEventCandidates({ dmId: quotedEventDmId, allowed: quotedEventAllowed, events: quotedEventEvents, records: quotedEventRecords, isBoard })
   } catch { return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] } }
 }
 

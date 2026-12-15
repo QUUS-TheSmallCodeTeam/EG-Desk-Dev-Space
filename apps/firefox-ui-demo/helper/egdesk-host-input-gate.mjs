@@ -62,7 +62,9 @@ export function isEmergencyStopChord(event) {
  * now is a monotonic clock in ms. Every call that changes the gate returns
  * status(); onChange receives it too.
  */
-export function createHostInputGate({ now = () => performance.now(), heartbeatTimeoutMs = 1500, onChange = () => {} } = {}) {
+export function createHostInputGate(options = {}) {
+  const { now = () => performance.now(), heartbeatTimeoutMs = 1500, onChange = () => {} } =
+    options && typeof options === 'object' ? options : {}
   if (!Number.isFinite(heartbeatTimeoutMs) || heartbeatTimeoutMs <= 0) throw new TypeError('heartbeatTimeoutMs must be > 0')
   let state = 'closed', reason = 'initial', epoch = 0
   let lastBeatAt = null, lastSeq = null, leaseState = null
@@ -89,10 +91,11 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
     state = 'closed'
     reason = why
     epoch += 1
-    closedAt = clock()
+    const t = clock()
+    closedAt = Number.isFinite(t) ? t : null
     if (by) stoppedBy = by
     notify()
-    return snapshot()
+    return snapshot(t)
   }
 
   function beatFresh(t) {
@@ -102,20 +105,30 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
   // Re-check time and heartbeat; closes when the watchdog went quiet.
   function refresh(t = clock()) {
     if (state !== 'open') return false
+    if (!Number.isFinite(t)) { close('error'); return true }
     if (lastBeatAt === null) { close('heartbeat-missing'); return true }
     if (!beatFresh(t)) { close('heartbeat-stale'); return true }
     return false
   }
 
   /** A watchdog heartbeat. seq, when given, must grow; alive false is a lost watchdog. */
-  function heartbeat({ seq = null, alive = true } = {}) {
+  function heartbeat(input = {}) {
+    let seq = null, alive = true
+    try {
+      if (!input || typeof input !== 'object') { lastBeatAt = null; return close('error') }
+      if (input.seq !== undefined) seq = input.seq
+      if (input.alive !== undefined) alive = input.alive
+    } catch {
+      lastBeatAt = null
+      return close('error')
+    }
     if (alive !== true) {
       lastBeatAt = null
       if (state === 'open') return close('heartbeat-missing')
       return snapshot()
     }
-    if (seq !== null) {
-      if (!Number.isSafeInteger(seq) || (lastSeq !== null && seq <= lastSeq)) {
+    if (seq !== null || lastSeq !== null) {
+      if (!Number.isSafeInteger(seq) || seq < 0 || (lastSeq !== null && seq <= lastSeq)) {
         lastBeatAt = null
         return close('heartbeat-replay')
       }
@@ -134,7 +147,11 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
 
   /** The lease's status(); a state outside ready/user/ai/unavailable closes the gate. */
   function noteLeaseStatus(status) {
-    const next = status && typeof status === 'object' ? status.state : undefined
+    let next
+    try { next = status && typeof status === 'object' ? status.state : undefined } catch {
+      leaseState = null
+      return close('error')
+    }
     if (!KNOWN_LEASE_STATES.has(next)) {
       leaseState = null
       return close('unknown-state')
@@ -143,11 +160,21 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
     return snapshot()
   }
 
-  function stop({ by = 'screen' } = {}) { return close('stop-request', typeof by === 'string' ? by.slice(0, 32) : 'screen') }
+  function stop(input = {}) {
+    let by = 'screen'
+    try {
+      if (input && typeof input === 'object' && typeof input.by === 'string') by = input.by.slice(0, 32)
+    } catch { by = 'screen' }
+    return close('stop-request', by)
+  }
 
   /** The chord, already matched or as a key event (isEmergencyStopChord). */
   function emergencyStop(event = null) {
-    if (event !== null && !isEmergencyStopChord(event)) return { stopped: false, status: snapshot() }
+    let matched = false
+    try { matched = event === null || isEmergencyStopChord(event) } catch {
+      return { stopped: true, status: close('error', 'chord') }
+    }
+    if (!matched) return { stopped: false, status: snapshot() }
     return { stopped: true, status: close('emergency-stop', 'chord') }
   }
 
@@ -156,9 +183,13 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
    * stop is refused), a fresh heartbeat and a known lease state. Opening
    * raises the epoch; tickets are { epoch } from this result.
    */
-  function open({ epoch: asked } = {}) {
+  function open(input = {}) {
     const t = clock()
     refresh(t)
+    let asked
+    try { asked = input && typeof input === 'object' && Object.hasOwn(input, 'epoch') ? input.epoch : undefined } catch {
+      return { ok: false, code: HOST_GATE_CODES.CLOSED, status: close('error') }
+    }
     if (!Number.isSafeInteger(asked) || asked !== epoch) return { ok: false, code: HOST_GATE_CODES.STALE_EPOCH, status: snapshot(t) }
     if (!beatFresh(t)) return { ok: false, code: HOST_GATE_CODES.NO_HEARTBEAT, status: snapshot(t) }
     if (!KNOWN_LEASE_STATES.has(leaseState)) return { ok: false, code: HOST_GATE_CODES.UNKNOWN_STATE, status: snapshot(t) }
@@ -175,7 +206,7 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
     try {
       refresh()
       if (state !== 'open') return { ok: false, code: HOST_GATE_CODES.CLOSED, reason }
-      const asked = ticket && typeof ticket === 'object' ? ticket.epoch : ticket
+      const asked = ticket && typeof ticket === 'object' ? (Object.hasOwn(ticket, 'epoch') ? ticket.epoch : undefined) : ticket
       if (!Number.isSafeInteger(asked) || asked !== epoch) return { ok: false, code: HOST_GATE_CODES.STALE_EPOCH, reason: null }
       return { ok: true, code: null, reason: null }
     } catch {
@@ -195,5 +226,5 @@ export function createHostInputGate({ now = () => performance.now(), heartbeatTi
     return snapshot()
   }
 
-  return { heartbeat, noteLeaseStatus, stop, emergencyStop, open, check, allows, isOpen, status }
+  return Object.freeze({ heartbeat, noteLeaseStatus, stop, emergencyStop, open, check, allows, isOpen, status })
 }

@@ -19,14 +19,15 @@ export const REVIEW_MAX_BUNDLE_BYTES = 256 * 1024
 export const REVIEW_TEXT_BYTES = Object.freeze({ recipient: 256, question: 2048, excerpt: 8192, expectedReply: 2048, answer: 8192 })
 const UUID_V4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const SHA256 = /^[a-f0-9]{64}$/
-const ASK_CODE = /egask1-[a-f0-9]{32}/
+const ASK_CODE = /^egask1-[a-f0-9]{32}$/
+const ASK_CODE_ANY = /egask1-[a-f0-9]{32}/i
 const requestKeys = ['recipient', 'question', 'excerpt', 'expectedReply']
 const correlationKeys = ['requestId', 'requestDigest']
 const fail = (code, message, httpStatus = 400) => { throw Object.assign(new Error(message), { code, httpStatus }) }
 const invalid = () => fail('PORTABLE_REVIEW_INPUT', 'Invalid review fields, text, or correlation values')
 const invalidFile = () => fail('PORTABLE_REVIEW_FILE_INVALID', 'The file is damaged or is not an EG-Desk review handoff')
 const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
-  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+  Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 const cancelled = signal => { if (signal?.aborted) fail('PORTABLE_REVIEW_CANCELLED', 'The review operation was cancelled', 409) }
 
 function text(value, key) {
@@ -35,7 +36,7 @@ function text(value, key) {
   if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.replace(/[\t\n]/g, ''))) invalid()
   value = value.trim()
   if ((!value && key !== 'excerpt') || Buffer.byteLength(value) > REVIEW_TEXT_BYTES[key] || (key === 'recipient' && /[\t\n\u2028\u2029]/u.test(value))) invalid()
-  if (ASK_CODE.test(value) || secretReason('review.txt', value)) fail('PORTABLE_REVIEW_SECRET_LIKE', `Remove apparent credentials from the review ${key}`)
+  if (ASK_CODE_ANY.test(value) || secretReason('review.txt', value)) fail('PORTABLE_REVIEW_SECRET_LIKE', `Remove apparent credentials from the review ${key}`)
   return value
 }
 
@@ -46,7 +47,7 @@ function reviewValue(source, onDisk, requestNonce) {
     const disclosed = Object.fromEntries(requestKeys.map(key => [key, text(source[key], key)]))
     if (hasAskCode) {
       const { askCode } = source
-      if (typeof askCode !== 'string' || askCode.length !== 39 || !ASK_CODE.test(askCode)) invalid()
+      if (typeof askCode !== 'string' || !ASK_CODE.test(askCode)) invalid()
       disclosed.askCode = askCode
     }
     const requestId = onDisk ? source.requestId : randomUUID()
@@ -103,7 +104,9 @@ async function readReview(codec, bytes, encrypted, signal) {
   return archive.review
 }
 
-export function createPortableReviewService({ location = () => portableExportLocation(), home = os.homedir(), dependencies } = {}) {
+export function createPortableReviewService(options = {}) {
+  const { location = () => portableExportLocation(), home = os.homedir(), dependencies } =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {}
   let loading
   let active = false
   const load = () => {
@@ -131,13 +134,15 @@ export function createPortableReviewService({ location = () => portableExportLoc
         return Boolean(location().directory && codec?.encode && codec?.read && envelope?.encrypt && envelope?.decrypt && envelope?.isEncryptedPrefix)
       } catch { return false }
     },
-    exportReview(input = {}, { signal } = {}) {
+    exportReview(input = {}, options = {}) {
+      const signal = options && typeof options === 'object' ? options.signal : undefined
       return exclusive(async () => {
         if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
-        const requestNonce = input.review?.kind === 'request' ? randomBytes(32).toString('hex') : undefined
-        const review = reviewValue(input.review, false, requestNonce)
+        const rawReview = Object.hasOwn(input, 'review') ? input.review : undefined
+        const requestNonce = rawReview?.kind === 'request' ? randomBytes(32).toString('hex') : undefined
+        const review = reviewValue(rawReview, false, requestNonce)
         let secret = null
-        if ('passphrase' in input) {
+        if (Object.hasOwn(input, 'passphrase')) {
           const passphrase = input.passphrase
           if (typeof passphrase !== 'string' || passphrase.length === 0) {
             fail('PORTABLE_HTTP_INPUT', 'passphrase must be non-empty text, or omitted for an unencrypted review')
@@ -171,8 +176,13 @@ export function createPortableReviewService({ location = () => portableExportLoc
         }
       }, signal)
     },
-    inspectReview({ fileRef, bundle, passphrase } = {}, { signal } = {}) {
+    inspectReview(input = {}, options = {}) {
+      const signal = options && typeof options === 'object' ? options.signal : undefined
       return exclusive(async () => {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
+        const fileRef = Object.hasOwn(input, 'fileRef') ? input.fileRef : undefined
+        const bundle = Object.hasOwn(input, 'bundle') ? input.bundle : undefined
+        const passphrase = Object.hasOwn(input, 'passphrase') ? input.passphrase : undefined
         const secret = checkedPassphrase(passphrase)
         if (secret !== null && secret.length > MAX_PASSPHRASE_CHARS) invalid()
         if ((fileRef === undefined) === (bundle === undefined) || (fileRef !== undefined && !exact(fileRef, ['exportFile']))) invalid()

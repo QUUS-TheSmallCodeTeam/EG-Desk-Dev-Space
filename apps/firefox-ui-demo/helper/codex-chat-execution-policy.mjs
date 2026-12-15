@@ -3,14 +3,20 @@ import { chatError } from './codex-chat-values.mjs'
 export const READ_ONLY_QA = 'readOnlyQa'
 export const BROWSER_BOUNDED = 'browserBounded'
 export const FIXTURE_BROWSER_QA = 'fixtureBrowserQa'
+const BOUNDED_MODES = Object.freeze([READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA])
 
 export function requestedExecutionPolicy(value) {
   if (value === undefined) return null
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).length !== 1 || ![READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA].includes(value.mode)) {
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+      Reflect.ownKeys(value).length !== 1 || !Object.hasOwn(value, 'mode')) {
     throw chatError('INVALID_EXECUTION_POLICY', 'Use an explicitly supported bounded execution mode', 400)
   }
-  return value.mode
+  const desc = Object.getOwnPropertyDescriptor(value, 'mode')
+  if (!desc || !('value' in desc) || !BOUNDED_MODES.includes(desc.value)) {
+    throw chatError('INVALID_EXECUTION_POLICY', 'Use an explicitly supported bounded execution mode', 400)
+  }
+  return desc.value
 }
 
 // detail: 'toolsAndAuthOnly' skips resources (the inherited-MCP list); QA
@@ -67,11 +73,16 @@ export async function readNativeDirectMcpDeclarations(request, cwd = null) {
         !layer.name || typeof layer.name.type !== 'string') {
       throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native MCP configuration layer has an unknown shape', 502)
     }
-    if (layer.disabledReason != null) continue
+    if (layer.disabledReason != null) {
+      if (typeof layer.disabledReason !== 'string' || !layer.disabledReason.trim()) {
+        throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native MCP configuration layer has an unknown shape', 502)
+      }
+      continue
+    }
     if (!layer.config || typeof layer.config !== 'object' || Array.isArray(layer.config)) {
       throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native MCP configuration layer has an unknown shape', 502)
     }
-    const entries = layer.config.mcp_servers
+    const entries = Object.hasOwn(layer.config, 'mcp_servers') ? layer.config.mcp_servers : null
     if (entries == null) continue
     if (typeof entries !== 'object' || Array.isArray(entries)) {
       throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native MCP declarations have an unknown shape', 502)
@@ -106,7 +117,7 @@ export function disabledNativeMcpConfig(servers, directIds) {
       throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native MCP origin has an unknown shape', 502)
     }
     if (server.pluginId) plugins[server.pluginId] = { enabled: false }
-    else if (directIds.has(server.name)) mcp_servers[server.name] = { enabled: false }
+    if (directIds.has(server.name)) mcp_servers[server.name] = { enabled: false }
   }
   return { mcp_servers, plugins }
 }
@@ -139,18 +150,19 @@ export function qaThreadOverrides(servers, directIds) {
 const FEATURE_LIST_ABSENT = /unknown variant|method not found|unknown field `?threadId/i
 export async function readNativeThreadFeatures(request, threadId) {
   const unreadable = () => chatError('NATIVE_FEATURES_UNVERIFIED', 'Native thread features could not be read', 502)
+  if (typeof threadId !== 'string' || !threadId) throw unreadable()
   const features = new Map(), seen = new Set()
   let cursor = null
   for (let page = 0; page < 8; page++) {
     let result
     try { result = await request('experimentalFeature/list', { limit: 100, threadId, ...(cursor ? { cursor } : {}) }) }
     catch (error) {
-      if (page === 0 && [-32600, -32601].includes(error?.code) && FEATURE_LIST_ABSENT.test(String(error?.message || ''))) return null
+      if (page === 0 && [-32600, -32601].includes(error?.code) && typeof error?.message === 'string' && FEATURE_LIST_ABSENT.test(error.message)) return null
       throw unreadable()
     }
     if (!Array.isArray(result?.data)) throw unreadable()
     for (const feature of result.data) {
-      if (!feature || typeof feature !== 'object' || typeof feature.name !== 'string' || features.has(feature.name)) throw unreadable()
+      if (!feature || typeof feature !== 'object' || Array.isArray(feature) || typeof feature.name !== 'string' || !feature.name || features.has(feature.name)) throw unreadable()
       features.set(feature.name, feature.enabled)
     }
     if (result.nextCursor == null) return features
@@ -162,7 +174,10 @@ export async function readNativeThreadFeatures(request, threadId) {
 }
 
 /** Names the thread does not report as exactly false; a missing name counts. */
-export const featuresNotOff = (features, names) => names.filter(name => features.get(name) !== false)
+export const featuresNotOff = (features, names) => {
+  const list = Array.isArray(names) ? names : []
+  return features instanceof Map ? list.filter(name => features.get(name) !== false) : [...list]
+}
 
 export async function loadQaThreadOverrides(request, { threadId = null, cwd = null } = {}) {
   const directIds = await readNativeDirectMcpServerIds(request, cwd)
@@ -171,6 +186,9 @@ export async function loadQaThreadOverrides(request, { threadId = null, cwd = nu
 }
 
 export function verifyQaNativeThread(result, mode = READ_ONLY_QA) {
+  if (!BOUNDED_MODES.includes(mode)) {
+    throw chatError('INVALID_EXECUTION_POLICY', 'Use an explicitly supported bounded execution mode', 400)
+  }
   if (result?.sandbox?.type !== 'readOnly' || result.sandbox.networkAccess !== false || result.approvalPolicy !== 'never') {
     throw chatError('QA_POLICY_UNVERIFIED', 'Native thread did not confirm read-only, offline, never-approval policy; no turn was started', 502)
   }
@@ -189,9 +207,13 @@ export function verifyQaNativeThread(result, mode = READ_ONLY_QA) {
 // shellOff: the run's Agent ceiling has terminal 'none', so the thread was
 // started or resumed with shell_tool false; that switch must read off as
 // well, and the receipt adds nativeShellTool ('off' | 'unchecked').
-export async function verifyQaMcpIsolation(request, threadId, receipt, { shellOff = false } = {}) {
+export async function verifyQaMcpIsolation(request, threadId, receipt, options = {}) {
+  const { shellOff = false } = options && typeof options === 'object' ? options : {}
+  if (typeof threadId !== 'string' || !threadId) {
+    throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native thread id is unavailable; no turn was started', 502)
+  }
   const servers = await listNativeMcpServers(request, threadId)
-  if (servers.some(server => Object.keys(server.tools).length || server.resources.length || server.resourceTemplates.length || server.toolsError != null)) {
+  if (servers.some(server => Reflect.ownKeys(server.tools).length || server.resources.length || server.resourceTemplates.length || server.toolsError != null)) {
     throw chatError('QA_TOOL_ISOLATION_UNVERIFIED', 'Native thread still exposes external MCP capabilities; no turn was started', 502)
   }
   let features

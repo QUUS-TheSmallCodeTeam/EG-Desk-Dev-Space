@@ -1,3 +1,4 @@
+import { types } from 'node:util'
 import { DecisionError } from './egdesk-decision-client.mjs'
 
 // One rule for everything that leaves for the Decision model: it is a model like the others, so it follows the SAME
@@ -48,13 +49,55 @@ export const CONTENT_FREE_REQUESTS = Object.freeze({
     governedBy: 'No data: a fixed message that names no person, run, page or text (the same shape as the key check). Sent only after a long idle, only when the Decisions mode is not off and a key is saved (egdesk-decision-warmup.mjs)',
   }),
 })
-const sameContentFree = (name, request) => {
-  const fixed = Object.hasOwn(CONTENT_FREE_REQUESTS, name) ? CONTENT_FREE_REQUESTS[name] : null
-  if (!fixed || !request || typeof request !== 'object') return false
-  const extra = Object.keys(request).filter(key => !['input', 'questions', 'timeoutMs', 'signal'].includes(key))
-  return extra.length === 0 && request.input === fixed.input && JSON.stringify(request.questions) === JSON.stringify(fixed.questions)
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  !types.isProxy(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+const ownDataValue = (object, key) => {
+  const desc = Object.getOwnPropertyDescriptor(object, key)
+  return desc && 'value' in desc ? desc.value : undefined
 }
-const DATA_CLASSES = Object.freeze(['terminal', 'browser', 'canvas', 'run', 'memory', 'speech', 'topic', 'board', 'thread', 'files', 'screen'])
+const samePlainQuestion = (actual, expected) => {
+  if (!isPlainObject(actual)) return false
+  const expectedKeys = Object.keys(expected)
+  if (Reflect.ownKeys(actual).length !== expectedKeys.length) return false
+  return expectedKeys.every(key => {
+    const desc = Object.getOwnPropertyDescriptor(actual, key)
+    return Boolean(desc && 'value' in desc && desc.value === expected[key])
+  })
+}
+function sanitizeContentFreeRequest(name, request) {
+  if (typeof name !== 'string' || !Object.hasOwn(CONTENT_FREE_REQUESTS, name)) return null
+  const fixed = CONTENT_FREE_REQUESTS[name]
+  if (!isPlainObject(request)) return null
+  const keys = Reflect.ownKeys(request)
+  if (!keys.every(key => typeof key === 'string' && ['input', 'questions', 'timeoutMs', 'signal'].includes(key))) return null
+  const input = ownDataValue(request, 'input')
+  const questions = ownDataValue(request, 'questions')
+  if (input !== fixed.input || !Array.isArray(questions) || types.isProxy(questions) ||
+      Object.getPrototypeOf(questions) !== Array.prototype ||
+      questions.length !== fixed.questions.length ||
+      Reflect.ownKeys(questions).length !== fixed.questions.length + 1) return null
+  for (let i = 0; i < fixed.questions.length; i++) {
+    const desc = Object.getOwnPropertyDescriptor(questions, i)
+    if (!desc || !('value' in desc) || !samePlainQuestion(desc.value, fixed.questions[i])) return null
+  }
+  const clean = { input: fixed.input, questions: fixed.questions }
+  if (Object.hasOwn(request, 'timeoutMs')) {
+    const timeoutMs = ownDataValue(request, 'timeoutMs')
+    if (timeoutMs !== undefined) {
+      if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return null
+      clean.timeoutMs = timeoutMs
+    }
+  }
+  if (Object.hasOwn(request, 'signal')) {
+    const signal = ownDataValue(request, 'signal')
+    if (signal !== undefined) {
+      if (!(signal instanceof AbortSignal)) return null
+      clean.signal = signal
+    }
+  }
+  return clean
+}
+const DATA_CLASSES = Object.freeze(['terminal', 'browser', 'canvas', 'run', 'memory', 'speech', 'topic', 'board', 'thread', 'files'])
 // Evidence kinds a draft-check catalog may carry, and the data class that already lets a model see them.
 // Items of the decision context packet were already admitted for this run's answering model, so they count as the run's own data.
 // run_state: what the run is doing now, from the runtime's own facts (the heartbeat's material a message was composed from).
@@ -72,14 +115,16 @@ const EVIDENCE_CLASS = Object.freeze({ source: 'run', document: 'run', conversat
  *   boardExcerptsToModel: this Board ask sends the owner-approved excerpts to a model (the drafting model of a confirmed draft run)
  *   threadReply: the answering model holds the previous assistant message in its own live native thread (mid-session, not compacted)
  */
-export function modelDataPermissions({ toolCeiling = null, browserGranted = false, canvasMaySend = false, memoryScope = null, speechConsent = false, topicConsent = false, runActive = false, boardExcerptsToModel = false, workspaceRead = false, threadReply = false } = {}) {
-  const ceiling = toolCeiling && typeof toolCeiling === 'object' ? toolCeiling : null
+export function modelDataPermissions(options = {}) {
+  const { toolCeiling = null, browserGranted = false, canvasMaySend = false, memoryScope = null, speechConsent = false, topicConsent = false, runActive = false, boardExcerptsToModel = false, workspaceRead = false, threadReply = false } =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+  const ceiling = toolCeiling && typeof toolCeiling === 'object' && !Array.isArray(toolCeiling) ? toolCeiling : null
   return Object.freeze({
     terminal: ceiling ? ceiling.terminal !== 'none' : true,
     browser: browserGranted === true && (ceiling ? ceiling.browser !== 'none' : true),
     canvas: canvasMaySend === true,
     run: runActive === true,
-    memory: memoryScope !== null && typeof memoryScope === 'object',
+    memory: memoryScope !== null && typeof memoryScope === 'object' && !Array.isArray(memoryScope),
     speech: speechConsent === true,
     topic: topicConsent === true,
     board: boardExcerptsToModel === true,
@@ -90,10 +135,17 @@ export function modelDataPermissions({ toolCeiling = null, browserGranted = fals
 
 /** The gate for one run's permissions. Anything not in the table, or whose class is false, is refused. */
 export function createEgressGate(permissions) {
-  const perms = permissions && typeof permissions === 'object' ? permissions : {}
+  const perms = Object.create(null)
+  if (permissions && typeof permissions === 'object' && !Array.isArray(permissions)) {
+    for (const name of DATA_CLASSES) {
+      const desc = Object.getOwnPropertyDescriptor(permissions, name)
+      perms[name] = Boolean(desc && 'value' in desc && desc.value === true)
+    }
+  }
+  Object.freeze(perms)
   const allows = kind => {
-    const entry = Object.hasOwn(EGRESS_KINDS, kind) ? EGRESS_KINDS[kind] : null
-    if (!entry) return false
+    if (typeof kind !== 'string' || !Object.hasOwn(EGRESS_KINDS, kind)) return false
+    const entry = EGRESS_KINDS[kind]
     // A kind may need more than one class (all of them).
     const classes = Array.isArray(entry.data) ? entry.data : [entry.data]
     return classes.length > 0 && classes.every(name => DATA_CLASSES.includes(name) && perms[name] === true)
@@ -104,22 +156,39 @@ export function createEgressGate(permissions) {
     require(kind) { if (!allows(kind)) throw refuse() },
     /** A client whose decide() refuses before any key lookup or request when a declared kind is not allowed. */
     guardClient(client, kinds) {
-      const list = Array.isArray(kinds) ? kinds : [kinds]
+      const list = Array.isArray(kinds) ? [...kinds] : [kinds]
       return Object.freeze({ ...(client && typeof client === 'object' ? client : {}),
-        async decide(request) { for (const kind of list) if (!allows(kind)) throw refuse(); return client.decide(request) } })
+        async decide(request) {
+          if (list.length === 0) throw refuse()
+          for (const kind of list) if (!allows(kind)) throw refuse()
+          return client.decide(request)
+        } })
     },
     /** A client whose decide() sends only the fixed content-free request registered under `name` (CONTENT_FREE_REQUESTS); anything else is refused before any key lookup. */
     guardContentFree(client, name) {
       return Object.freeze({ ...(client && typeof client === 'object' ? client : {}),
-        async decide(request) { if (!sameContentFree(name, request)) throw refuse(); return client.decide(request) } })
+        async decide(request) {
+          const clean = sanitizeContentFreeRequest(name, request)
+          if (!clean) throw refuse()
+          return client.decide(clean)
+        } })
     },
     /** Evidence items for a draft-check catalog: keep an item only when the class its kind belongs to is allowed; opaque references stay. */
     filterEvidence(items) {
-      return (Array.isArray(items) ? items : []).filter(item => item?.opaque === true || (Object.hasOwn(EVIDENCE_CLASS, item?.kind) && perms[EVIDENCE_CLASS[item.kind]] === true))
+      return (Array.isArray(items) ? items : []).filter(item =>
+        item !== null && typeof item === 'object' &&
+        (item.opaque === true || (typeof item.kind === 'string' && Object.hasOwn(EVIDENCE_CLASS, item.kind) && perms[EVIDENCE_CLASS[item.kind]] === true)))
     },
     /** A memory scope that can only narrow: the original rule AND the memory class. */
     memoryScope(scope) {
-      return { allows: page => perms.memory === true && (typeof scope?.allows === 'function' ? scope.allows(page) === true : Array.isArray(scope?.allowedScopes) && scope.allowedScopes.includes(page?.scope)) }
+      return {
+        allows: page => {
+          if (perms.memory !== true) return false
+          try {
+            return typeof scope?.allows === 'function' ? scope.allows(page) === true : Array.isArray(scope?.allowedScopes) && scope.allowedScopes.includes(page?.scope)
+          } catch { return false }
+        },
+      }
     },
   })
 }
