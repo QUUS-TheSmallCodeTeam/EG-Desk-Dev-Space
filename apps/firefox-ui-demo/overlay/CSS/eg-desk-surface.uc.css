@@ -40330,4 +40330,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-RAILRESIZE-END */
 
+/* EGD-DESIGN-V9-N6CORNER-BEGIN */
+/* 임시 이름 (Lane N6CORNER, EGDESK_CHROME_CORNER_HANDLE_OUTSET / data-egd-chrome-corner-outset="1", default off):
+   N-6 크롬 모서리 크기 조절 손잡이(NW/NE) 외곽 이동(top: -44px; left/right: -12px)을 저배율 손잡이 띠 플래그(N3OPT-D)와
+   분리해 단독으로 켤 수 있게 한다. 32px 크롬 바 외곽 상단 모서리와의 2x2px 교차를 0x0으로 제거하며, N3OPT-D가 함께 켜진
+   저배율 24px 콤팩트 바([data-chrome-low-zoom="compact"])에서는 N3OPTD 규칙의 명시도(0,6,0 > 0,4,0)가 우선한다. */
+:root.egd-design-virtual[data-egd-chrome-corner-outset="1"] .egd-card-chrome-resize-nw {
+  top: -44px;
+  left: -12px;
+}
+:root.egd-design-virtual[data-egd-chrome-corner-outset="1"] .egd-card-chrome-resize-ne {
+  top: -44px;
+  right: -12px;
+}
+/* EGD-DESIGN-V9-N6CORNER-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
