@@ -7503,9 +7503,10 @@
     outlineCard: null,
     unloadBound: false,
     motionObserver: null,
-    smoothInFlight: false, // temporary name (Lane FOCUSEXIT)
-    needsResetFlush: false, // temporary name (Lane FOCUSEXIT)
-    lastVars: null, // temporary name (Lane FOCUSEXIT)
+    // 임시 이름 (Lane FOCUSEXIT): smoothInFlight, needsResetFlush, lastVars (이 V9 블록은 코드 줄 끝 주석에 한글을 두지 않는다: egdesk-desk-reveal-transition 규칙)
+    smoothInFlight: false,
+    needsResetFlush: false,
+    lastVars: null,
   };
   function deskRevealTransitionOn() {
     return deskReveal.enabled === true && !!DeskReveal;
@@ -7515,7 +7516,8 @@
     deskReveal.lastVars = null;
     for (const prop of DESK_REVEAL_STYLE_PROPS) root.style.removeProperty(prop);
   }
-  function deskRevealFinishSmoothTransition({ flush = false } = {}) { // temporary name (Lane FOCUSEXIT)
+  // 임시 이름 (Lane FOCUSEXIT): deskRevealFinishSmoothTransition
+  function deskRevealFinishSmoothTransition({ flush = false } = {}) {
     if (!deskReveal.smoothInFlight) return;
     deskReveal.smoothInFlight = false;
     state._focusStageTransitionInFlight = false;
@@ -7605,7 +7607,7 @@
     const cl = document.documentElement?.classList;
     if (!cl) return;
     cl.add(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
-    // temporary name (Lane FOCUSEXIT): double-rAF already guarantees a painted frame, so skip forced offsetHeight reflow when flag is on.
+    // 임시 이름 (Lane FOCUSEXIT): double-rAF already guarantees a painted frame, so skip forced offsetHeight reflow when flag is on.
     if (!(typeof focusExitSmoothOn === 'function' && focusExitSmoothOn())) {
       try { void document.documentElement.offsetHeight; } catch {}
     }
@@ -7662,6 +7664,13 @@
     const root = document.documentElement;
     if (DeskReveal && root?.classList?.contains(DeskReveal.DESK_REVEALING_CLASS)) root.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
     deskRevealClearStyleVars(root);
+    // 임시 이름 (Lane R10FIX, R10 L4(가)): 도중 취소로 끝나면 이연된 ambient 동기화를 다시 예약한다. 플래그 끔이면 state 를 읽지 않고,
+    // 전환이 아직 진행 중이면(정상 커밋 경로·FocusStage 애니메이터) settle/cancel 쪽 scheduleFocusExitPostSync 가 처리하도록 둔다.
+    if (typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()
+        && state._focusExitAmbientPending && !state._focusStageTransitionInFlight) {
+      state._focusExitAmbientPending = false;
+      if (typeof ambientChromeScheduleSync === 'function') { try { ambientChromeScheduleSync(); } catch {} }
+    }
   }
   function deskRevealInFocusContext() {
     return !!state.surface?.initialBrowserFocus || state.cardFullscreen?.mode === 'focus';
@@ -7818,7 +7827,7 @@
     const smooth = typeof focusExitSmoothOn === 'function' && focusExitSmoothOn();
     const isInitial = !!(state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
     const preferred = !isInitial && fullscreen?.previousCamera ? fullscreen.previousCamera : null;
-    // temporary name (Lane FOCUSEXIT): skip hidden chrome gBCR reads when returning directly to previousCamera.
+    // 임시 이름 (Lane FOCUSEXIT): skip hidden chrome gBCR reads when returning directly to previousCamera.
     if (smooth && fullscreen?._cameraFocusZoom !== false && !isInitial && preferred && Number.isFinite(preferred.zoom) && preferred.zoom > 0) {
       if (typeof CameraFocus !== 'undefined' && typeof CameraFocus?.computeZoomExitTargetCamera === 'function') {
         return CameraFocus.computeZoomExitTargetCamera({ isInitial, previousCamera: preferred, fallbackCamera: null });
@@ -7964,6 +7973,11 @@
           deskReveal.exiting = false;
           document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
           deskRevealClearStyleVars();
+          // 임시 이름 (Lane R10FIX, R10 L4(가)): 집중 보기로 돌아온 끝에서 활주 중 이연된 ambient 동기화를 남기지 않는다(이 분기는 플래그 켬에서만 옴).
+          if (state._focusExitAmbientPending) {
+            state._focusExitAmbientPending = false;
+            if (typeof ambientChromeScheduleSync === 'function') { try { ambientChromeScheduleSync(); } catch {} }
+          }
           return;
         }
         return;
@@ -16065,7 +16079,7 @@
     // 임시 이름 (Lane ESCCOMBO): egdesk.escClearSelection 켜짐일 때 드래그 중이거나
     // 보이는 스토리라인 HUD가 열려 있으면 최하위 선택 해제 층은 양보한다(위에서 하나만 원칙, 꺼짐은 무영향).
     if (state.dragSnap?.isDragging?.() === true || state.entityFrames?.isDragging?.() === true || state.canvasPlacementDragActive?.() === true) return false;
-    if (isStorylineHudOpenForEsc()) return false;
+    if (typeof isStorylineHudOpenForEsc === 'function' && isStorylineHudOpenForEsc()) return false; // 임시 이름 (Lane R10FIX, R10 L2): 단독 추출 시 방어
     if (state.activeEntityId) return true;
     try {
       return !!document.querySelector?.('.egd-entity-active, .egd-entity-selected');
@@ -21802,7 +21816,8 @@
   }
   function ambientChromeOnSelectionChange() {
     if (!ambientDeskChromeOn()) return;
-    if (state._focusExitDeferSyncLayout && typeof focusExitSmoothOn === 'function' && focusExitSmoothOn()) {
+    // 임시 이름 (Lane R10FIX, R10 L5): ambientChromeScheduleSync 와 같이 플래그를 먼저 보아 꺼짐이면 state 를 읽지 않는다.
+    if (typeof focusExitSmoothOn === 'function' && focusExitSmoothOn() && typeof state !== 'undefined' && state?._focusExitDeferSyncLayout) {
       state._focusExitAmbientPending = true;
       ambientChromeScheduleSync();
       return;
@@ -45139,7 +45154,8 @@
   function focusStageAnimateExit(toCamera, options = {}) {
     const animator = ensureFocusStageAnimator();
     const fromCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: Number(state.zoom) || 1 };
-    animator.animate(fromCamera, toCamera, { immediate: options?.immediate === true });
+    // 임시 이름 (Lane R10FIX, R10 M1): 애니메이션 시작 여부를 돌려준다. false(줄인 움직임·같은 자리 등)면 onTransitionState 가 오지 않는다.
+    return animator.animate(fromCamera, toCamera, { immediate: options?.immediate === true });
   }
 
   function syncCardFullscreenLayout({ reframe = false } = {}) {
@@ -45372,8 +45388,10 @@
     if (smoothExit) {
       try { syncAllBrowserCardWheelLocks(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       state._focusExitPostSyncPending = true;
-      if (willAnimateStageExit) {
-        focusStageAnimateExit(fullscreen.previousCamera, options);
+      // 임시 이름 (Lane R10FIX, R10 M1): 애니메이터가 시작하지 않으면(false) settle/cancel 이 오지 않으므로 바로 이연 동기화를 예약한다.
+      const stageExitAnimated = willAnimateStageExit && focusStageAnimateExit(fullscreen.previousCamera, options) === true; // 임시 이름
+      if (stageExitAnimated) {
+        // settle/cancel 의 onTransitionState 가 scheduleFocusExitPostSync() 를 부른다.
       } else if (typeof scheduleFocusExitPostSync === 'function') {
         scheduleFocusExitPostSync();
       } else {

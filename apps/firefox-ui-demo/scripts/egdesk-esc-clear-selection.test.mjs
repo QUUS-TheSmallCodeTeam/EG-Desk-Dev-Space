@@ -1495,3 +1495,19 @@ test('8. ESCSELM1 follow-up: spatialStoryline hasHigherOverlay ignores selection
     on.storyline.dispose();
   }
 });
+
+// 임시 이름 (Lane R10FIX): R10 검토 L2. hasCanvasSelectionForEsc 만 단독으로 잘라 써도(isStorylineHudOpenForEsc 없이)
+// ReferenceError 없이 기존 판정을 돌려줘야 한다.
+test('R10 L2: hasCanvasSelectionForEsc guards isStorylineHudOpenForEsc with typeof when extracted alone', () => {
+  const slice = sliceBetween(surfaceSource, '  function hasCanvasSelectionForEsc() {', '\n  }\n') + '\n  }\n';
+  assert.doesNotMatch(slice, /function isStorylineHudOpenForEsc/, 'slice holds only hasCanvasSelectionForEsc');
+  const state = { surface: {}, activeEntityId: null };
+  const document = { querySelector: () => null };
+  const fn = new Function('state', 'document', `${slice}\nreturn hasCanvasSelectionForEsc;`)(state, document);
+  assert.doesNotThrow(() => fn());
+  assert.equal(fn(), false, 'no selection -> false');
+  state.activeEntityId = 'card-1';
+  assert.equal(fn(), true, 'active entity -> true');
+  state.dragSnap = { isDragging: () => true };
+  assert.equal(fn(), false, 'dragging still yields');
+});

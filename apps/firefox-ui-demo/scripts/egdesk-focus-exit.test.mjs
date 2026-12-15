@@ -89,6 +89,7 @@ function createFocusExitHarness({
   focusZoom = 1.25,
   focusPan = { x: 240, y: 120 },
   ambientOn = true,
+  reducedMotion = false, // 임시 이름 (Lane R10FIX): focusReducedMotionNow 가 읽는 data-egd-motion="reduce" 를 흉내 낸다.
 } = {}) {
   let now = 1000;
   let rafSeq = 0;
@@ -120,7 +121,7 @@ function createFocusExitHarness({
   const rootAttrs = new Map();
   const rootEl = {
     classList: makeClassList(rootClasses),
-    dataset: {},
+    dataset: reducedMotion ? { egdMotion: 'reduce' } : {},
     style: {
       setProperty(k, v) {
         if (k.startsWith('--egd-reveal-')) metrics.revealVarWrites++;
@@ -337,7 +338,8 @@ function createFocusExitHarness({
   const AMBIENT_CHROME_OVERLAP_ATTR = 'data-egd-ambient-overlap';
   const AMBIENT_CHROME_REST_ATTR = 'data-egd-ambient-rest';
   const ambientDeskChromeOn = () => ambientOn;
-  const ambientChromeSyncSurfaceAttrs = () => {};
+  // 임시 이름 (Lane R10FIX): ambientChromeSyncState 는 호출마다 정확히 한 번 ambientChromeSyncSurfaceAttrs 를 부르므로 그 횟수로 센다.
+  const ambientChromeSyncSurfaceAttrs = () => { metrics.ambientSyncStateCalls++; };
   const ambientChromeCardWorkingNow = () => !state.cardFullscreen && Boolean(state.activeEntityId);
   const ambientChromeRectsOverlap = (a, b, pad = 0) => (
     a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad
@@ -612,4 +614,114 @@ test('FOCUSEXIT 5. flag OFF vs flag ON produce identical final screen state (car
       }
     }
   }
+});
+
+// 임시 이름 (Lane R10FIX): R10 검토 M1 회귀 시험. 플래그 켬 + 비-Desk-Reveal 종료에서 FocusStage 애니메이터가
+// 줄인 움직임(reducedMotion) 또는 같은 자리(samePose)로 애니메이션 없이 false 를 돌려줄 때도 이연 동기화가 한 번 실행되어야 한다.
+test('FOCUSEXIT 6 (R10 M1). flag ON non-Desk-Reveal exit with reduced motion or same pose still flushes the deferred post-sync once', () => {
+  const cases = [
+    { name: 'reducedMotion', opts: { reducedMotion: true, initialZoom: 0.4 } },
+    { name: 'samePose', opts: { initialZoom: 1.25, initialPan: { x: 240, y: 120 } } },
+  ];
+  for (const { name, opts } of cases) {
+    const on = createFocusExitHarness({ smooth: true, deskRevealOn: false, ...opts });
+    assert.equal(on.api.focusExitSmoothOn(), true);
+    assert.equal(on.api.exitCardFullscreen(), true, `${name}: exit succeeds`);
+    assert.ok(!on.state._focusStageTransitionInFlight, `${name}: animator never started (no settle/cancel callback will come)`);
+    assert.equal(on.metrics.entityFramesSyncAllCalls, 0, `${name}: entityFrames.syncAll deferred to the next frame`);
+    assert.equal(on.metrics.canvasConnectorsSyncAllCalls, 0, `${name}: canvasConnectors.syncAll deferred to the next frame`);
+    // setActiveEntity 가 꺼짐·켬 모두 cardScrollRail.sync 를 직접 부르므로, 이연 동기화 몸은 '흐리기 전 + 1' 로 본다.
+    const railBeforeFlush = on.metrics.scrollRailSyncCalls;
+    on.drainAll();
+    assert.equal(on.metrics.entityFramesSyncAllCalls, 1, `${name}: entityFrames.syncAll runs once`);
+    assert.equal(on.metrics.canvasConnectorsSyncAllCalls, 1, `${name}: canvasConnectors.syncAll runs once`);
+    assert.equal(on.metrics.scrollRailSyncCalls, railBeforeFlush + 1, `${name}: deferred cardScrollRail.sync runs once`);
+    assert.ok(on.metrics.ambientSyncStateCalls >= 1, `${name}: ambientChromeSyncState runs after exit`);
+    assert.equal(on.state._focusExitPostSyncPending, false, `${name}: post-sync pending cleared`);
+    assert.equal(on.state._focusExitAmbientPending, false, `${name}: ambient pending cleared`);
+    assert.equal(on.state._focusExitPostSyncRaf, 0, `${name}: no post-sync frame left behind`);
+    assert.equal(on.state.zoom, opts.initialZoom, `${name}: camera returned to previousCamera`);
+
+    // 음성 대조: 플래그 끔 경로는 그대로(동기 호출 1회씩) 이고 최종 화면이 켬과 같다.
+    const off = createFocusExitHarness({ smooth: false, deskRevealOn: false, ...opts });
+    assert.equal(off.api.exitCardFullscreen(), true);
+    assert.equal(off.metrics.entityFramesSyncAllCalls, 1, `${name}: flag OFF syncs entity frames synchronously`);
+    assert.equal(off.metrics.canvasConnectorsSyncAllCalls, 1, `${name}: flag OFF syncs connectors synchronously`);
+    assert.equal(off.metrics.scrollRailSyncCalls, on.metrics.scrollRailSyncCalls, `${name}: flag OFF syncs scroll rail synchronously, same total as flag ON`);
+    assert.equal(off.state._focusExitPostSyncPending, undefined, `${name}: flag OFF never marks post-sync pending`);
+    off.drainAll();
+    assert.deepEqual(on.snapshotFinal(), off.snapshotFinal(), `${name}: flag ON final screen equals flag OFF`);
+  }
+});
+
+// 임시 이름 (Lane R10FIX): R10 검토 L4(가). Desk Reveal 활주 도중 취소(deskRevealResetState)와 returnToFocus 끝에서
+// 이연된 _focusExitAmbientPending 이 남지 않고 ambient 동기화가 다시 예약되어야 한다.
+test('FOCUSEXIT 7 (R10 L4 a). flag ON Desk Reveal mid-cancel and returnToFocus flush the deferred ambient sync', () => {
+  const aborted = createFocusExitHarness({ smooth: true, deskRevealOn: true, initialZoom: 0.4 });
+  aborted.api.exitCardFullscreen();
+  aborted.stepRaf(0);
+  aborted.stepRaf(40);
+  assert.equal(aborted.state._focusStageTransitionInFlight, true, 'precondition: glide in flight');
+  assert.equal(aborted.state._focusExitAmbientPending, true, 'precondition: ambient sync deferred during glide');
+  const beforeCancel = aborted.metrics.ambientSyncStateCalls;
+  aborted.api.deskRevealResetState();
+  assert.equal(aborted.state._focusStageTransitionInFlight, false);
+  assert.equal(aborted.state._focusExitAmbientPending, false, 'mid-cancel clears the deferred ambient flag');
+  aborted.drainAll();
+  assert.ok(aborted.metrics.ambientSyncStateCalls > beforeCancel, 'mid-cancel re-schedules ambientChromeSyncState');
+
+  const back = createFocusExitHarness({ smooth: true, deskRevealOn: true, initialZoom: 0.4 });
+  back.state.pan = { x: 180, y: 90 };
+  back.state.zoom = 0.8;
+  assert.equal(back.api.deskRevealAnimateTo({ pan: { x: 240, y: 120 }, zoom: 1.25 }, { commitOnDone: false, returnToFocus: true }), true);
+  back.stepRaf(0);
+  back.stepRaf(40);
+  assert.equal(back.state._focusStageTransitionInFlight, true, 'precondition: returnToFocus glide in flight');
+  assert.equal(back.state._focusExitAmbientPending, true, 'precondition: ambient sync deferred during returnToFocus glide');
+  const beforeReturn = back.metrics.ambientSyncStateCalls;
+  back.drainAll();
+  assert.equal(back.state._focusStageTransitionInFlight, false);
+  assert.equal(back.state._focusExitAmbientPending, false, 'returnToFocus end clears the deferred ambient flag');
+  assert.ok(back.metrics.ambientSyncStateCalls > beforeReturn, 'returnToFocus end runs ambientChromeSyncState');
+  assert.equal(back.state.zoom, 1.25, 'returned to focus camera');
+  assert.ok(back.state.cardFullscreen, 'returnToFocus keeps focus view');
+
+  // 음성 대조: 플래그 끔이면 ambient 이연 표시 자체가 세워지지 않는다(기존과 동일).
+  const offBack = createFocusExitHarness({ smooth: false, deskRevealOn: true, initialZoom: 0.4 });
+  offBack.state.pan = { x: 180, y: 90 };
+  offBack.state.zoom = 0.8;
+  offBack.api.deskRevealAnimateTo({ pan: { x: 240, y: 120 }, zoom: 1.25 }, { commitOnDone: false, returnToFocus: true });
+  offBack.drainAll();
+  assert.equal(offBack.state._focusExitAmbientPending, undefined, 'flag OFF never marks ambient pending');
+  assert.equal(offBack.state.zoom, 1.25);
+});
+
+// 임시 이름 (Lane R10FIX): R10 검토 L5. ambientChromeOnSelectionChange 를 state 바인딩 없이 잘라 써도
+// 플래그 끔이면 state 를 읽지 않아야 한다(w5pub 의 ambientChromeScheduleSync 와 같은 단락 순서).
+test('FOCUSEXIT 8 (R10 L5). ambientChromeOnSelectionChange does not read state while the flag is OFF', () => {
+  let syncCalls = 0;
+  let scheduleCalls = 0;
+  const make = (smoothOn, withState) => new Function(
+    'ambientDeskChromeOn', 'focusExitSmoothOn', 'ambientChromeSyncState', 'ambientChromeScheduleSync',
+    ...(withState ? ['state'] : []),
+    `${extractFunction(surfaceJs, 'ambientChromeOnSelectionChange')}\nreturn ambientChromeOnSelectionChange;`,
+  )(
+    () => true, () => smoothOn, () => { syncCalls++; }, () => { scheduleCalls++; },
+    ...(withState ? [withState] : []),
+  );
+  const offNoState = make(false, null);
+  assert.doesNotThrow(() => offNoState(), 'flag OFF must not touch state');
+  assert.equal(syncCalls, 1, 'flag OFF syncs immediately');
+  assert.equal(scheduleCalls, 0);
+
+  const st = { _focusExitDeferSyncLayout: true };
+  make(true, st)();
+  assert.equal(st._focusExitAmbientPending, true, 'flag ON + deferred layout marks ambient pending');
+  assert.equal(scheduleCalls, 1, 'flag ON + deferred layout schedules');
+  assert.equal(syncCalls, 1, 'flag ON + deferred layout does not sync synchronously');
+
+  const st2 = { _focusExitDeferSyncLayout: false };
+  make(true, st2)();
+  assert.equal(st2._focusExitAmbientPending, undefined);
+  assert.equal(syncCalls, 2, 'flag ON without deferred layout syncs immediately');
 });
