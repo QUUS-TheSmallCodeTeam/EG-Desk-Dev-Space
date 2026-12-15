@@ -9230,11 +9230,26 @@
       ? state.cardFullscreen.rect
       : null;
     const savedRect = fullscreenRect || entity?._sideDockSnapshot || null;
+    // 임시 이름 (Lane EDGEDOTS): JS 인자 즉시 평가로 style.* 가 이미 있는데도 offsetLeft/Top/Width/Height
+    // 4회를 매 호출마다 읽던 스파이크 제거(perfCameraBatch=false 레거시 계약은 보존).
+    if (typeof cameraBatchEnabled !== 'undefined' && cameraBatchEnabled === false) {
+      return {
+        x: Math.round(parsePxNumber(savedRect?.left ?? entity.style.left, entity.offsetLeft || 0)),
+        y: Math.round(parsePxNumber(savedRect?.top ?? entity.style.top, entity.offsetTop || 0)),
+        width: Math.round(Math.max(12, parsePxNumber(savedRect?.width ?? entity.style.width, entity.offsetWidth || 12))),
+        height: Math.round(Math.max(12, parsePxNumber(savedRect?.height ?? entity.style.height, entity.offsetHeight || 12))),
+        zIndex: Math.round(parsePxNumber(savedRect?.zIndex ?? entity.style.zIndex, 0)),
+      };
+    }
+    const lx = parsePxNumber(savedRect?.left ?? entity.style.left, NaN);
+    const ly = parsePxNumber(savedRect?.top ?? entity.style.top, NaN);
+    const lw = parsePxNumber(savedRect?.width ?? entity.style.width, NaN);
+    const lh = parsePxNumber(savedRect?.height ?? entity.style.height, NaN);
     return {
-      x: Math.round(parsePxNumber(savedRect?.left ?? entity.style.left, entity.offsetLeft || 0)),
-      y: Math.round(parsePxNumber(savedRect?.top ?? entity.style.top, entity.offsetTop || 0)),
-      width: Math.round(Math.max(12, parsePxNumber(savedRect?.width ?? entity.style.width, entity.offsetWidth || 12))),
-      height: Math.round(Math.max(12, parsePxNumber(savedRect?.height ?? entity.style.height, entity.offsetHeight || 12))),
+      x: Math.round(Number.isFinite(lx) ? lx : (entity.offsetLeft || 0)),
+      y: Math.round(Number.isFinite(ly) ? ly : (entity.offsetTop || 0)),
+      width: Math.round(Math.max(12, Number.isFinite(lw) ? lw : (entity.offsetWidth || 12))),
+      height: Math.round(Math.max(12, Number.isFinite(lh) ? lh : (entity.offsetHeight || 12))),
       zIndex: Math.round(parsePxNumber(savedRect?.zIndex ?? entity.style.zIndex, 0)),
     };
   }
@@ -16198,11 +16213,16 @@
 
   function minimapDeskBounds() {
     const viewport = viewportWorldRect();
-    const entities = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape'))
-      .filter(minimapTargetAvailable)
-      .map((entity) => ({ entity, rect: entityWorldRect(entity) }))
-      .filter((item) => item.rect);
-    const regions = boardRegionWorldRects();
+    const cachedTargets = state._minimapGlideCache || null; // 임시 이름 (Lane EDGEDOTS)
+    const entities = cachedTargets
+      ? cachedTargets.entities.filter((item) => item?.entity?.isConnected)
+      : Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape'))
+        .filter(minimapTargetAvailable)
+        .map((entity) => ({ entity, rect: entityWorldRect(entity) }))
+        .filter((item) => item.rect);
+    const regions = cachedTargets
+      ? cachedTargets.regions
+      : boardRegionWorldRects();
     let left = viewport.left;
     let top = viewport.top;
     let right = viewport.right;
@@ -16267,14 +16287,23 @@
     const map = panel.querySelector('.egd-minimap-map');
     if (!map) return null;
     const dimensions = minimapDimensionsForBounds(modelBase);
-    panel.style.width = dimensions.panelWidth + 'px';
-    map.style.height = dimensions.mapHeight + 'px';
-    map.dataset.zoom = String(Math.round(dimensions.zoom * 100));
-    map.dataset.spread = String(Math.round(modelBase.spreadRatio * 10) / 10);
-    panel.dataset.sparsity = String(Math.round(modelBase.sparsity * 100));
+    // 임시 이름 (Lane EDGEDOTS): 값이 같을 때 DOM 스타일·속성 재쓰기를 건너뛰어 직후 map.clientWidth/Height 강제 레이아웃 방지.
+    const nextPanelWidth = dimensions.panelWidth + 'px';
+    const nextMapHeight = dimensions.mapHeight + 'px';
+    const sizeChanged = panel.style.width !== nextPanelWidth || map.style.height !== nextMapHeight;
+    if (panel.style.width !== nextPanelWidth) panel.style.width = nextPanelWidth;
+    if (map.style.height !== nextMapHeight) map.style.height = nextMapHeight;
+    panel._minimapSizingChanged = sizeChanged;
+    const nextZoom = String(Math.round(dimensions.zoom * 100));
+    if (map.dataset.zoom !== nextZoom) map.dataset.zoom = nextZoom;
+    const nextSpread = String(Math.round(modelBase.spreadRatio * 10) / 10);
+    if (map.dataset.spread !== nextSpread) map.dataset.spread = nextSpread;
+    const nextSparsity = String(Math.round(modelBase.sparsity * 100));
+    if (panel.dataset.sparsity !== nextSparsity) panel.dataset.sparsity = nextSparsity;
     const caption = panel.querySelector('.egd-minimap-caption');
     if (caption) {
-      caption.textContent = SurfaceState.deskMinimapCaption(dimensions.zoom, modelBase.entities.length);
+      const nextCaption = SurfaceState.deskMinimapCaption(dimensions.zoom, modelBase.entities.length);
+      if (caption.textContent !== nextCaption) caption.textContent = nextCaption;
     }
     return dimensions;
   }
@@ -16283,8 +16312,16 @@
     const modelBase = minimapDeskBounds();
     const panel = map?.closest?.('#egd-desk-minimap');
     const dimensions = applyMinimapDynamicSizing(panel, modelBase);
-    const mapWidth = Math.max(1, map?.clientWidth || 1);
-    const mapHeight = Math.max(1, map?.clientHeight || 1);
+    const cachedSize = state._minimapGlideCache && !panel?._minimapSizingChanged ? map?._egdeskMinimapClientSize : null; // 임시 이름 (Lane EDGEDOTS)
+    const canReuseSize = Boolean(
+      cachedSize && cachedSize.winW === window.innerWidth && cachedSize.winH === window.innerHeight
+      && cachedSize.mapWidth > 1 && cachedSize.mapHeight > 1,
+    );
+    const mapWidth = canReuseSize ? cachedSize.mapWidth : Math.max(1, map?.clientWidth || 1);
+    const mapHeight = canReuseSize ? cachedSize.mapHeight : Math.max(1, map?.clientHeight || 1);
+    if (map && !canReuseSize) {
+      map._egdeskMinimapClientSize = { mapWidth, mapHeight, winW: window.innerWidth, winH: window.innerHeight };
+    }
     const scale = Math.min(mapWidth / modelBase.bounds.width, mapHeight / modelBase.bounds.height);
     const offsetX = (mapWidth - modelBase.bounds.width * scale) / 2;
     const offsetY = (mapHeight - modelBase.bounds.height * scale) / 2;
@@ -16509,13 +16546,30 @@
     const map = panel?.querySelector('.egd-minimap-map');
     if (!map) return null;
     const model = minimapWorldModel(map);
-    const signature = JSON.stringify([model.bounds, model.viewport, model.mapWidth, model.mapHeight,
-      state.boards.activeProjectionId, state.activeEntityId, state.zoomTarget || state.zoom || 1,
+    const worldSignature = JSON.stringify([model.bounds, model.mapWidth, model.mapHeight,
+      state.boards.activeProjectionId, state.activeEntityId, state.cardFullscreen?.cardId || null,
       model.regions, model.entities.map(({ entity, rect }) => [entity.id, rect, entity.style.zIndex,
         entity.dataset.projectionId, minimapEntityTitle(entity)])]);
+    const signature = JSON.stringify([worldSignature, model.viewport, state.zoomTarget || state.zoom || 1]);
     map._egdeskMinimapModel = model;
     if (map._egdeskMinimapSignature === signature) return model;
     map._egdeskMinimapSignature = signature;
+    // 임시 이름 (Lane EDGEDOTS): 세계 경계·카드·보드 서명이 같고 뷰포트 위치/배율만 바뀌면
+    // 마커 전체를 비우고 다시 만들지 않고 뷰포트 상자만 갱신(DOM 노드·속성 동일).
+    if (map._egdeskMinimapWorldSignature === worldSignature) {
+      const viewportMarker = map.querySelector?.('.egd-minimap-viewport');
+      if (viewportMarker) {
+        const nextStyle = worldRectToMinimapStyle(model.viewport, model, { minSize: 8 });
+        if (viewportMarker.style.left !== nextStyle.left) viewportMarker.style.left = nextStyle.left;
+        if (viewportMarker.style.top !== nextStyle.top) viewportMarker.style.top = nextStyle.top;
+        if (viewportMarker.style.width !== nextStyle.width) viewportMarker.style.width = nextStyle.width;
+        if (viewportMarker.style.height !== nextStyle.height) viewportMarker.style.height = nextStyle.height;
+        const nextTitle = `현재 화면 · ${Math.round((state.zoomTarget || state.zoom || 1) * 100)}%`;
+        if (viewportMarker.title !== nextTitle) viewportMarker.title = nextTitle;
+        return model;
+      }
+    }
+    map._egdeskMinimapWorldSignature = worldSignature;
     const active = document.activeElement;
     const focusedBoardId = map.contains?.(active) && active?.dataset?.testid === 'minimap-board-go'
       ? active.dataset.projectionId : null;
@@ -16858,7 +16912,29 @@
     const panel = document.getElementById('egd-desk-minimap');
     if (!panel) return;
     try {
+      // 임시 이름 (Lane EDGEDOTS): 카메라 활주(animateToTargets 미정지) 중에는 이전 전체 스캔의 엔티티·보드 목록을
+      // 재사용해 프레임당 getComputedStyle+getClientRects 120회와 검색 목록 24행 재구축을 미루고, 정지 프레임에서 정확히 맞춘다.
+      const layerChildCount = document.getElementById?.('egd-canvas-layer')?.children?.length ?? -1;
+      const canUseGlideCache = Boolean(
+        state._minimapGlideMoving === true
+        && panel._minimapGlideTargets
+        && panel._minimapGlideTargets.layerChildCount === layerChildCount
+        && !state.codex?.briefingSession
+        && !panel.querySelector?.('.egd-minimap-stack'),
+      );
+      if (canUseGlideCache) {
+        state._minimapGlideCache = panel._minimapGlideTargets; // 임시 이름 (Lane EDGEDOTS)
+        try {
+          renderDeskMinimapWorld(panel);
+        } finally {
+          state._minimapGlideCache = null;
+        }
+        return;
+      }
       const model = renderDeskMinimapWorld(panel);
+      if (model) {
+        panel._minimapGlideTargets = { entities: model.entities, regions: model.regions, layerChildCount };
+      }
       buildDeskMinimapEntityRows(panel, model);
       panel._renderBriefingMinimap?.(model);
       if (typeof renderMinimapBriefingSearchLabels === 'function') renderMinimapBriefingSearchLabels(panel, model);
@@ -30190,6 +30266,7 @@
   let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
   let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false, cameraBatchZoomRailPending = false;
   let cameraBatchSettleTimer = 0, cameraBatchLastTickAt = -Infinity, cameraBatchUnloadBound = false;
+  let cameraBatchEdgeChrome = null; // 임시 이름 (Lane EDGEDOTS): 활주 중 고정 크롬(safe/dock) 사각형 재사용 캐시
   const CAMERA_BATCH_STALL_MS = 140;
   function cameraBatchClearSettleTimer() {
     if (cameraBatchSettleTimer && typeof window?.clearTimeout === 'function') {
@@ -30291,6 +30368,7 @@
     for (const button of cameraBatchHiddenClusters) button.hidden = false;
     cameraBatchHiddenClusters.clear();
     cameraBatchLastDots = -Infinity;
+    cameraBatchEdgeChrome = null; // 임시 이름 (Lane EDGEDOTS)
     if (cameraBatchAmbientPending) {
       cameraBatchAmbientPending = false;
       ambientChromeScheduleSync();
@@ -46039,10 +46117,11 @@
       const roots = full ? memoCards() : Array.from(moved).filter(root => root.isConnected && root._memoRecord);
       all = false;
       moved.clear();
+      const sharedCandidates = full ? memoAnchorCandidates() : null; // 임시 이름 (Lane EDGEDOTS): 루프 전 1회 수집
       for (const root of roots) {
         // A memo the user is dragging keeps its place; only its line follows.
         if (!full) syncMemoTether(root);
-        else { if (!root._memoDragging) syncMemoCardPosition(root); syncMemoLinkUi(root); }
+        else { if (!root._memoDragging) syncMemoCardPosition(root, sharedCandidates); syncMemoLinkUi(root); }
       }
       // A line whose memo left the Canvas without its own close goes with it.
       if (full) for (const line of layer.querySelectorAll('.egd-memo-tether')) if (!line._memoRoot?.isConnected) line.remove();
@@ -46076,7 +46155,7 @@
 
   // Place the memo where its anchor says: on its card when that card is on the
   // Canvas, else at its last point. Updates the anchor badge.
-  function syncMemoCardPosition(root) {
+  function syncMemoCardPosition(root, precomputedCandidates = null) {
     // Display-only: never reuse this title in memoTargetLabel/Agent context.
     function memoBadgeTargetLabel(memo) {
       if (memo?.anchor?.kind !== 'card') return '';
@@ -46095,7 +46174,7 @@
     }
     const memo = root?._memoRecord;
     if (!memo || !root.isConnected) return;
-    let cards = memoAnchorCandidates();
+    let cards = Array.isArray(precomputedCandidates) ? precomputedCandidates : memoAnchorCandidates();
     if (root._memoAnchorProjectionId) {
       const projection = state.boards.projections[root._memoAnchorProjectionId];
       const owned = new Set((projection?.members || []).map(member => member.viewId));
@@ -55940,12 +56019,19 @@
     state.focusFileDockIfCompact = focusFileDockIfCompact;
     const layerObserver = new MutationObserver(() => { syncEntries(); request(); });
     layerObserver.observe(layer, { childList: true });
-    const ancestorVisibilityObserver = new MutationObserver(() => {
+    const ancestorVisibilityObserver = new MutationObserver((records) => {
+      // 임시 이름 (Lane EDGEDOTS): perfZoomComposite 의 egd-camera-moving 토글은 transition 만 바꾸고
+      // 카드 display/visibility 를 바꾸지 않으므로 60장 전체 visibilityDirty 재스캔을 유발하지 않는다.
+      if (Array.isArray(records) && records.length > 0 && records.every(r =>
+        r.target === viewport && r.attributeName === 'class' && typeof r.oldValue === 'string'
+        && r.oldValue.replace(/\begd-camera-moving\b/g, '').trim().replace(/\s+/g, ' ')
+          === String(viewport.className || '').replace(/\begd-camera-moving\b/g, '').trim().replace(/\s+/g, ' ')
+      )) return;
       for (const entry of entries.values()) entry.visibilityDirty = true;
       request();
     });
     for (const node of [document.documentElement, viewport, layer]) {
-      ancestorVisibilityObserver.observe(node, { attributes: true, attributeFilter: ['class', 'hidden'] });
+      ancestorVisibilityObserver.observe(node, { attributes: true, attributeFilter: ['class', 'hidden'], attributeOldValue: node === viewport });
     }
     coarsePointer?.addEventListener?.('change', request);
     const readingResizeObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(request) : null;
@@ -55965,10 +56051,13 @@
         delete entry.proxy.dataset.briefingExposure;
       }
       entry.briefingIdentity = identity?.identity ? identity : null;
-      if (entry.briefingIdentity) entry.proxy.dataset.briefingActive = 'true';
-      else {
-        delete entry.proxy.dataset.briefingActive; delete entry.proxy.dataset.briefingMode;
-        entry.proxy.removeAttribute('tabindex');
+      // 임시 이름 (Lane EDGEDOTS): 실제 값이 바뀔 때만 DOM 속성 쓰기(60장 루프 안 authorVisible 강제 레이아웃 59회 제거).
+      if (entry.briefingIdentity) {
+        if (entry.proxy.dataset.briefingActive !== 'true') entry.proxy.dataset.briefingActive = 'true';
+      } else {
+        if ('briefingActive' in entry.proxy.dataset) delete entry.proxy.dataset.briefingActive;
+        if ('briefingMode' in entry.proxy.dataset) delete entry.proxy.dataset.briefingMode;
+        if (entry.proxy.hasAttribute?.('tabindex')) entry.proxy.removeAttribute('tabindex');
       }
       const number = identity?.identity ? identity.number : null;
       if (entry.briefingNumber === number) return;
@@ -56010,6 +56099,10 @@
           }
         }
       } catch { briefingMarkers.clear(); currentBriefingTargets = []; }
+      // 임시 이름 (Lane EDGEDOTS): 읽기·쓰기 분리 — 루프 DOM 쓰기 전에 dirty visibility 만 1회 일괄 읽기.
+      for (const entry of entries.values()) {
+        if (entry.card.isConnected) authorVisible(entry);
+      }
       for (const entry of entries.values()) {
         const { card, proxy } = entry;
         if (!card.isConnected) continue;
@@ -56089,7 +56182,8 @@
         const sourceText = entry.kind === 'browser' && card._browserState?.uri
           ? browserDisplayHost(card._browserState.uri) : '';
         if (entry.source.textContent !== sourceText) entry.source.textContent = sourceText;
-        entry.source.hidden = !sourceText || sourceText === title;
+        const sourceHidden = !sourceText || sourceText === title;
+        if (entry.source.hidden !== sourceHidden) entry.source.hidden = sourceHidden;
         const identity = marker?.identity ? `근거 ${marker.number} · ${marker.identity}`
           : title + (sourceText && sourceText !== title ? ` · ${sourceText}` : '');
         const partial = (entry.briefingReading || entry.briefingReadingRequest) && proxy.dataset.briefingExposure === 'partial'
@@ -56383,8 +56477,9 @@
       } // CAMERA_BATCH_END
       // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
       if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default on)
+      state._minimapGlideMoving = !settled; // 임시 이름 (Lane EDGEDOTS)
       apply();
-      } finally { if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
+      } finally { state._minimapGlideMoving = false; if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
     };
     const scheduleAnimate = () => {
@@ -56567,9 +56662,26 @@
       if (visible) {
         const cards = Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
           .filter(card => card.isConnected && card.id && !card.hidden && !card.dataset.closeState);
-        const safe = safeViewportRect({ margin: 12 });
+        const batchMovingNow = typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving;
+        const batchEnabledNow = typeof cameraBatchEnabled !== 'undefined' && cameraBatchEnabled;
+        // 임시 이름 (Lane EDGEDOTS): 활주 중(cameraBatchMoving)에는 고정 크롬(safe/dock)을 1회만 읽어 재사용.
+        let safe;
+        let cachedDockRect = undefined;
+        if (batchMovingNow && typeof cameraBatchEdgeChrome !== 'undefined' && cameraBatchEdgeChrome
+            && cameraBatchEdgeChrome.winW === window.innerWidth && cameraBatchEdgeChrome.winH === window.innerHeight) {
+          safe = cameraBatchEdgeChrome.safe;
+          cachedDockRect = cameraBatchEdgeChrome.dockRect;
+        } else {
+          safe = safeViewportRect({ margin: 12 });
+          if (batchMovingNow && typeof cameraBatchEdgeChrome !== 'undefined') {
+            let dockRect = null;
+            try { dockRect = document.getElementById('egd-dock')?.getBoundingClientRect() || null; } catch {}
+            cameraBatchEdgeChrome = { safe, dockRect, winW: window.innerWidth, winH: window.innerHeight };
+            cachedDockRect = dockRect;
+          }
+        }
         const box = { x: safe.left, y: safe.top, width: safe.width, height: safe.height };
-        const batchRects = typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving ? cameraBatchEdgeRects(cards) : null; // EGDESK_PERF_CAMERA_BATCH
+        const batchRects = batchMovingNow ? cameraBatchEdgeRects(cards) : null; // EGDESK_PERF_CAMERA_BATCH
         const points = CanvasLayout.edgeIndicators(cards.map(card => ({ id: card.id, rect: batchRects?.world.get(card) ?? persistentEntityGeometry(card) })),
           { viewport: box, pan: state.pan, zoom: state.zoom, inset: 6, limit: ViewportExtras.EDGE_DOT_TARGET_LIMIT });
         const titles = new Map(points.map(point => [point.id, minimapEntityTitle(document.getElementById(point.id))]));
@@ -56580,9 +56692,41 @@
         // c35: the bottom-side dots sit beside the dock, not on top of the card above it
         // u1: and no dot sits on a View (the dots of the other sides did, and a bottom dot beside a dock a View reaches)
         const avoidBatchCards = () => { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight }, cards: batchRects.screen }); }; // EGDESK_PERF_CAMERA_BATCH
-        const avoidCards = batchRects ? avoidBatchCards : () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
-          cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } };
-        try { const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
+        const avoidKnownCards = () => {
+          // 임시 이름 (Lane EDGEDOTS): 이미 아는 카드 사각형(크롬 층 캐시 -> 월드 투영 -> 최후만 gBCR)을 재사용해 60장 일괄 gBCR 스파이크 제거.
+          if (!dots.length) return;
+          try {
+            const winW = window.innerWidth, winH = window.innerHeight;
+            const knownFn = state.cardChromeLayer?.getKnownClientRect;
+            const screenBoxes = [];
+            for (const card of cards) {
+              let r = typeof knownFn === 'function' ? knownFn(card) : null;
+              if (!r) {
+                const lx = parsePxNumber(card.style?.left, NaN), ly = parsePxNumber(card.style?.top, NaN);
+                const lw = parsePxNumber(card.style?.width, NaN), lh = parsePxNumber(card.style?.height, NaN);
+                if (Number.isFinite(lx) && Number.isFinite(ly) && Number.isFinite(lw) && Number.isFinite(lh)) {
+                  const left = state.pan.x + lx * state.zoom, top = state.pan.y + ly * state.zoom;
+                  const cap = parsePxNumber(card.style?.maxHeight, NaN);
+                  const effH = Number.isFinite(cap) ? Math.min(cap, lh) : lh;
+                  r = { left, top, right: left + lw * state.zoom, bottom: top + effH * state.zoom };
+                } else {
+                  const raw = card.getBoundingClientRect();
+                  r = { left: raw.left, top: raw.top, right: raw.right, bottom: raw.bottom };
+                }
+              }
+              if (r && r.right > 0 && r.bottom > 0 && r.left < winW && r.top < winH) screenBoxes.push(r);
+            }
+            dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: winW, height: winH }, cards: screenBoxes });
+          } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); }
+        };
+        const avoidCards = batchRects ? avoidBatchCards : (batchEnabledNow ? avoidKnownCards : () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
+          cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } });
+        if (!batchEnabledNow || dots.some(dot => dot.side === 'bottom')) {
+          try {
+            const dockRect = cachedDockRect !== undefined ? cachedDockRect : document.getElementById('egd-dock')?.getBoundingClientRect();
+            if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } });
+          } catch {}
+        }
         avoidCards();
         if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (batchRects) dots = cameraBatchOnsiteDots(dots, safe, batchRects.screen, edgeDotNodes); // EGDESK_PERF_CAMERA_BATCH
@@ -56616,8 +56760,10 @@
           node.title = dot.label;
           node.setAttribute('aria-label', dot.label);
         }
-        node.style.left = `${Math.round(dot.x)}px`;
-        node.style.top = `${Math.round(dot.y)}px`;
+        const nextLeft = `${Math.round(dot.x)}px`;
+        const nextTop = `${Math.round(dot.y)}px`;
+        if (node.style.left !== nextLeft) node.style.left = nextLeft;
+        if (node.style.top !== nextTop) node.style.top = nextTop;
       }
       if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     };

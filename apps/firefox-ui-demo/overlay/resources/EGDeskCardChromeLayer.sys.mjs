@@ -3092,6 +3092,33 @@ export function createCardChromeLayerController({
   // 임시 이름 (Lane P1F-d, R2-H2): 꺼진 채 시작하면(요청 꺼짐 또는 룩 꺼짐) setEnabled 가 바뀐 것이 없어 host 를 건드리지 않으므로 여기서 숨긴다.
   if (!enabled) host.hidden = true;
 
+  // 임시 이름 (Lane EDGEDOTS): 이미 실측·캐시된 카드 월드 사각형과 현재 카메라로 client 좌표를 계산(gBCR·강제 레이아웃 0).
+  const getKnownClientRect = (card) => {
+    if (!enabled || destroyed || !card || !vpRectCache) return null;
+    const curWinW = win?.innerWidth || 1280;
+    const curWinH = win?.innerHeight || 720;
+    if (vpRectCache.winW !== curWinW || vpRectCache.winH !== curWinH) return null;
+    const cached = worldRectCache.get(card);
+    if (!cached) return null;
+    const camera = readCamera();
+    if (!camera || !(camera.zoom > 0)) return null;
+    const parsedTransform = parseLayerCameraTransform(String(layer.style?.transform || ''));
+    if (
+      !parsedTransform
+      || Math.abs(parsedTransform.panX - camera.pan.x) >= 0.01
+      || Math.abs(parsedTransform.panY - camera.pan.y) >= 0.01
+      || (camera.zoom >= 0.05
+        ? Math.abs(parsedTransform.zoom - camera.zoom) >= 0.0005
+        : Math.abs(parsedTransform.zoom - camera.zoom) > camera.zoom * 0.001)
+    ) return null;
+    if (cached.zoom0 < 0.25 && camera.zoom > cached.zoom0 * 2) return null;
+    if (cached.sig !== cardGeometrySignature(card)) return null;
+    const proj = projectWorldRectToScreen(cached, camera);
+    const left = vpRectCache.left + proj.left;
+    const top = vpRectCache.top + proj.top;
+    return { left, top, right: left + proj.width, bottom: top + proj.height };
+  };
+
   return {
     host,
     isEnabled: () => enabled,
@@ -3121,6 +3148,7 @@ export function createCardChromeLayerController({
     scheduleCameraSync, // 임시 이름: Lane PERF
     syncCameraNow, // 임시 이름 (Lane SAMEFRAME)
     isCameraSynced, // 임시 이름 (Lane SAMEFRAME)
+    getKnownClientRect, // 임시 이름 (Lane EDGEDOTS)
     syncNow: () => flushSync(true),
     getItemForCard: (cardId) => entries.get(cardId)?.item || null,
     getEntryCount: () => entries.size,
