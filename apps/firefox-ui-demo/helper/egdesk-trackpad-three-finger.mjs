@@ -180,17 +180,18 @@ export function createTrackpadThreeFingerService({
 
   async function handle(req, res, url) {
     if (url.pathname !== TRACKPAD_THREE_FINGER_HTTP.base && !url.pathname.startsWith(`${TRACKPAD_THREE_FINGER_HTTP.base}/`)) return false
-    const reply = (code, body) => { if (!res.destroyed && !res.writableEnded) sendJson(res, code, body); return true }
-    if (!isOn()) return reply(404, { status: 'off' })
+    const writable = () => Boolean(res && !res.destroyed && !res.writableEnded && !res.headersSent)
+    const reply = (code, body) => { if (writable()) sendJson(res, code, body); return true }
     if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
+    if (!isOn()) return reply(404, { status: 'off' })
     const sub = url.pathname.slice(TRACKPAD_THREE_FINGER_HTTP.base.length)
     if (sub === '' || sub === '/') {
-      if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }
+      if (req.method !== 'GET') { if (writable()) res.setHeader?.('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }
       await loadSettings()
       return reply(200, snapshot())
     }
     if (sub !== '/window') return reply(404, { status: 'unknown' })
-    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
+    if (req.method !== 'POST') { if (writable()) res.setHeader?.('Allow', 'POST'); return reply(405, { status: 'refused', reason: 'post-required' }) }
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type'] || '')) return reply(415, { status: 'refused', reason: 'json-required' })
     let body
     try { body = await readJsonBody(req, { maxBytes: TRACKPAD_THREE_FINGER_HTTP.bodyBytes }) } catch { return reply(400, { status: 'invalid' }) }

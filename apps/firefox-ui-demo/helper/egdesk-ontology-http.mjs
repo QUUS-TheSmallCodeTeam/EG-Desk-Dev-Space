@@ -355,7 +355,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (settingsTalk && typeof settingsTalk.receipts === 'function' && req.method === 'GET' && url.pathname === '/ontology/chat-settings-receipts' && /^\?conversationId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_CHAT_SETTINGS_BY_TALK: the receipts of effort changes made by talk in one conversation, so each line is drawn again under its own answer after a redraw or restart.
-    send(200, { status: 'ok', receipts: settingsTalk.receipts(url.searchParams.get('conversationId') || '') })
+    try { send(200, { status: 'ok', receipts: settingsTalk.receipts(url.searchParams.get('conversationId') || '') }) }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   } else if (boardBindTalk && req.method === 'POST' && url.pathname === '/ontology/board-bind-intent' && !url.search) {
     // Flag EGDESK_BOARD_BIND_BY_TALK: one decision question about the person's message; the screen saves the Board through the Board members route. Absent flag: this path is an unknown route.
     try {
@@ -364,7 +365,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (boardBindTalk && req.method === 'GET' && url.pathname === '/ontology/board-bind-receipts' && /^\?clientThreadId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_BOARD_BIND_BY_TALK: the receipts of Board changes made by talk in one Board Thread, so each line is drawn again under its own answer after a redraw or restart.
-    send(200, { status: 'ok', receipts: boardBindTalk.receipts(url.searchParams.get('clientThreadId') || '') })
+    try { send(200, { status: 'ok', receipts: boardBindTalk.receipts(url.searchParams.get('clientThreadId') || '') }) }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   } else if (runProjectTalk && req.method === 'POST' && (url.pathname === '/ontology/run-project-pick' || url.pathname === '/ontology/run-project-receipt') && !url.search) {
     // Flag EGDESK_RUN_PROJECT_BY_TALK: before a send, one decision question about the person's message (pick); after it, the receipt of that pick under its turn. Absent flag: unknown routes.
     try {
@@ -373,7 +375,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (runProjectTalk && req.method === 'GET' && url.pathname === '/ontology/run-project-receipts' && /^\?conversationId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_RUN_PROJECT_BY_TALK: the receipts of one conversation, so each line is drawn again under its own answer after a redraw or restart.
-    send(200, { status: 'ok', receipts: runProjectTalk.receipts(url.searchParams.get('conversationId') || '') })
+    try { send(200, { status: 'ok', receipts: runProjectTalk.receipts(url.searchParams.get('conversationId') || '') }) }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   } else if (boardMembershipTalk && req.method === 'POST' && url.pathname === '/ontology/board-membership-intent' && !url.search) {
     // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK: one decision request about the person's message; the screen changes the card's Board through the View bar menu's path. Absent flag: this path is an unknown route.
     try {
@@ -382,7 +385,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (boardMembershipTalk && req.method === 'GET' && url.pathname === '/ontology/board-membership-receipts' && /^\?clientThreadId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK: the receipts of card Board changes made by talk in one conversation, so each line is drawn again under its own answer after a redraw or restart.
-    send(200, { status: 'ok', receipts: boardMembershipTalk.receipts(url.searchParams.get('clientThreadId') || '') })
+    try { send(200, { status: 'ok', receipts: boardMembershipTalk.receipts(url.searchParams.get('clientThreadId') || '') }) }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   } else if (showTalk && req.method === 'POST' && url.pathname === '/ontology/show-card-intent' && !url.search) {
     // Flag EGDESK_SHOW_BY_TALK: one decision request about the person's message; the screen brings the card into view and rings it. Absent flag: this path is an unknown route.
     try {
@@ -412,7 +416,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (memoTalk && req.method === 'GET' && url.pathname === '/ontology/memo-by-talk-receipts' && /^\?clientThreadId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_MEMO_BY_TALK: the receipts of memos made by talk in one conversation, so each line is drawn again under its own answer after a redraw or restart.
-    send(200, { status: 'ok', receipts: memoTalk.receipts(url.searchParams.get('clientThreadId') || '') })
+    try { send(200, { status: 'ok', receipts: memoTalk.receipts(url.searchParams.get('clientThreadId') || '') }) }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   } else if (talkUndoLayout && req.method === 'POST' && url.pathname === '/ontology/talk-undo-layout-intent' && !url.search) {
     // Flag EGDESK_TALK_UNDO_LAYOUT: one decision question about the person's message; the screen runs undoLayout/redoLayout on its shared layout history. Absent flag: this path is an unknown route.
     try {

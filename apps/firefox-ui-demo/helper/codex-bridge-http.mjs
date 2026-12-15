@@ -148,6 +148,12 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
           const result = await chat.chatChoice(body, { signal: controller.signal })
           if (!closed()) sendJson(res, 200, result)
         } catch (error) {
+          // Breaking out of readJsonBody on BODY_TOO_LARGE destroys the unread IncomingMessage
+          // and fires req 'aborted' even though the response socket is still open waiting for 413.
+          if (error?.code === 'BODY_TOO_LARGE') {
+            if (!res.destroyed && !res.writableEnded && !res.headersSent) sendJson(res, 413, { code: 'BODY_TOO_LARGE' })
+            return true
+          }
           if (closed()) return true
           const code = ['CHAT_CHOICE_INVALID', 'CHAT_CHOICE_SCOPE', 'CHAT_CHOICE_DUPLICATE', 'BODY_TOO_LARGE', 'CONTENT_TYPE', 'INVALID_JSON'].includes(error?.code) ? error.code : null
           if (code) sendJson(res, errorStatus(error?.httpStatus, 400), { code })
