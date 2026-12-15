@@ -3,8 +3,8 @@
 //! never modifying `map.sqlite`, `ontology.sqlite`, exports, or the repository worktree.
 
 use crate::anchor::{AnchorCheck, AnchorSelector, AnchorStatus, AnchorTarget, CodeAnchor, ResolvedAnchor};
-use crate::scan::{basename, git, lang_of, parsed_lang, repo_id, symbols_in, MAX_PARSE_BYTES};
-use crate::store::{Edge, EXTRACTOR};
+use crate::scan::{basename, git, is_hex_oid, lang_of, parsed_lang, repo_id, symbols_in, MAX_PARSE_BYTES};
+use crate::store::{reject_symlink_sqlite_files, Edge, EXTRACTOR};
 use crate::symbols::span_hash;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{BTreeMap, HashMap};
@@ -123,11 +123,17 @@ fn canonical(root: &str) -> String {
 }
 
 fn safe_hex_component(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-' || (b >= b'a' && b <= b'z'))
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn open_sqlite(path: &Path) -> Result<Connection, String> {
-    if let Some(parent) = path.parent() {
+    reject_symlink_sqlite_files(path)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(meta) = std::fs::symlink_metadata(parent) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refusing to use symlinked cache directory: {}", parent.display()));
+            }
+        }
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let con = Connection::open(path).map_err(|e| e.to_string())?;
@@ -145,9 +151,12 @@ fn remove_sqlite_files(path: &Path) {
 }
 
 fn resolve_commit_oid(root: &str, rev: &str) -> Result<String, String> {
+    if rev.is_empty() || rev.contains('\0') {
+        return Err("invalid commit revision".into());
+    }
     let out = git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")], None)?;
     let oid = std::str::from_utf8(&out).map_err(|e| e.to_string())?.trim().to_string();
-    if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_hex_oid(&oid) {
         return Err(format!("invalid commit oid for rev {rev}"));
     }
     Ok(oid)
@@ -275,6 +284,7 @@ impl CommitCache {
 
     fn write_persisted_ref(&self, identity: &RepoIdentity, rev: &str, commit_oid: &str) -> Result<(), String> {
         let Some(path) = self.refs_file_path(identity) else { return Ok(()) };
+        reject_symlink_sqlite_files(&path)?;
         let mut con = match open_sqlite(&path) {
             Ok(c) => c,
             Err(_) => {
@@ -315,23 +325,25 @@ impl CommitCache {
         Ok((commit_oid, invalidated))
     }
 
-    fn try_load_snapshot_from_disk(&mut self, identity: &RepoIdentity, commit_oid: &str) -> Option<CommitSnapshot> {
-        let path = self.commit_file_path(identity, commit_oid)?;
+    fn try_load_snapshot_from_disk(&mut self, identity: &RepoIdentity, commit_oid: &str) -> Result<Option<CommitSnapshot>, String> {
+        let Some(path) = self.commit_file_path(identity, commit_oid) else { return Ok(None) };
+        reject_symlink_sqlite_files(&path)?;
         if !path.exists() {
-            return None;
+            return Ok(None);
         }
         match load_snapshot_sqlite(&path, identity, commit_oid) {
-            Ok(Some(snap)) => Some(snap),
+            Ok(Some(snap)) => Ok(Some(snap)),
             Ok(None) | Err(_) => {
                 remove_sqlite_files(&path);
                 self.stats.invalidations += 1;
-                None
+                Ok(None)
             }
         }
     }
 
     fn persist_snapshot_tree(&self, identity: &RepoIdentity, snap: &CommitSnapshot) -> Result<(), String> {
         let Some(path) = self.commit_file_path(identity, &snap.commit) else { return Ok(()) };
+        reject_symlink_sqlite_files(&path)?;
         remove_sqlite_files(&path);
         let mut con = open_sqlite(&path)?;
         con.execute_batch(COMMIT_CACHE_SCHEMA).map_err(|e| e.to_string())?;
@@ -430,7 +442,7 @@ impl CommitCache {
         if self.snapshots.contains_key(&key) {
             return Ok(true);
         }
-        if let Some(snap) = self.try_load_snapshot_from_disk(identity, commit_oid) {
+        if let Some(snap) = self.try_load_snapshot_from_disk(identity, commit_oid)? {
             self.snapshots.insert(key, snap);
             return Ok(true);
         }
@@ -449,6 +461,9 @@ impl CommitCache {
                 continue;
             }
             let blob = cols.next().ok_or("missing blob id")?;
+            if !is_hex_oid(blob) {
+                return Err("invalid blob id".into());
+            }
             let size: usize = cols.next().ok_or("missing blob size")?.parse().map_err(|_| "invalid blob size")?;
             let lang = lang_of(path);
             let parseable = lang.map(parsed_lang).unwrap_or(false) && size as u64 <= MAX_PARSE_BYTES && mode != "120000";
@@ -498,6 +513,9 @@ impl CommitCache {
         let (is_binary, line_count, syms) = if file.mode == "120000" || file.size as u64 > MAX_PARSE_BYTES {
             (false, None, vec![])
         } else {
+            if !is_hex_oid(&file.blob) {
+                return Err("invalid cached blob oid".into());
+            }
             let data = git(&identity.canonical_root, &["cat-file", "blob", &file.blob], None)?;
             self.stats.git_blob_reads += 1;
             parse_blob_bytes(&data, &file)
@@ -529,6 +547,9 @@ impl CommitCache {
         start_line: usize,
         end_line: usize,
     ) -> Result<(Option<String>, bool), String> {
+        if start_line == 0 || end_line < start_line {
+            return Err(format!("invalid 1-based line range: {start_line}..={end_line}"));
+        }
         let key = (identity.bucket_key.clone(), commit_oid.to_string());
         let file = {
             let Some(snap) = self.snapshots.get(&key) else {
@@ -552,6 +573,9 @@ impl CommitCache {
                 let _ = self.ensure_file_inspected(identity, commit_oid, path)?;
             }
             return Ok((None, false));
+        }
+        if !is_hex_oid(&file.blob) {
+            return Err("invalid cached blob oid".into());
         }
         let data = git(&identity.canonical_root, &["cat-file", "blob", &file.blob], None)?;
         self.stats.git_blob_reads += 1;
@@ -596,7 +620,10 @@ impl CommitCache {
                     continue;
                 }
                 let Some(ref lang) = f.lang else { continue };
-                let is_tsx = f.path.ends_with(".tsx");
+                if !is_hex_oid(&f.blob) || f.size as u64 > MAX_PARSE_BYTES {
+                    return Err("invalid cached file entry".into());
+                }
+                let is_tsx = f.path.to_ascii_lowercase().ends_with(".tsx");
                 let bkey = (f.blob.clone(), lang.clone(), is_tsx);
                 jobs.entry(bkey)
                     .or_insert_with(|| (f.blob.clone(), f.size, lang.clone(), is_tsx, Vec::new()))
@@ -1002,19 +1029,24 @@ impl CommitCache {
         });
         self.refs.retain(|(r, _), _| r != &identity.canonical_root);
         if let Some(dir) = self.repo_cache_dir(&identity) {
-            if dir.exists() {
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.extension().and_then(|e| e.to_str()) == Some("sqlite") {
-                            if p.file_name().and_then(|n| n.to_str()) != Some("refs.sqlite") {
-                                count = count.max(1);
+            if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("refusing to remove symlinked cache directory: {}", dir.display()));
+                }
+                if meta.file_type().is_dir() {
+                    if let Ok(entries) = std::fs::read_dir(&dir) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if p.extension().and_then(|e| e.to_str()) == Some("sqlite") {
+                                if p.file_name().and_then(|n| n.to_str()) != Some("refs.sqlite") {
+                                    count = count.max(1);
+                                }
+                                remove_sqlite_files(&p);
                             }
-                            remove_sqlite_files(&p);
                         }
                     }
+                    let _ = std::fs::remove_dir_all(&dir);
                 }
-                let _ = std::fs::remove_dir_all(&dir);
             }
         }
         if count > 0 {
@@ -1059,21 +1091,38 @@ fn load_snapshot_sqlite(path: &Path, identity: &RepoIdentity, commit_oid: &str) 
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
-                Ok(CachedFile {
-                    path: r.get(0)?,
-                    blob: r.get(1)?,
-                    mode: r.get(2)?,
-                    size: r.get::<_, i64>(3)? as usize,
-                    lang: r.get(4)?,
-                    parseable: r.get::<_, i64>(5)? != 0,
-                    inspected: r.get::<_, i64>(6)? != 0,
-                    is_binary: r.get::<_, i64>(7)? != 0,
-                    line_count: r.get::<_, Option<i64>>(8)?.map(|n| n as usize),
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                    r.get::<_, i64>(6)? != 0,
+                    r.get::<_, i64>(7)? != 0,
+                    r.get::<_, Option<i64>>(8)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
         for row in rows {
-            let f = row.map_err(|e| e.to_string())?;
+            let (path, blob, mode, raw_size, lang, parseable, inspected, is_binary, raw_line_count) = row.map_err(|e| e.to_string())?;
+            if !is_hex_oid(&blob) {
+                return Ok(None);
+            }
+            let Ok(size) = usize::try_from(raw_size) else {
+                return Ok(None);
+            };
+            if parseable && size as u64 > MAX_PARSE_BYTES {
+                return Ok(None);
+            }
+            let line_count = match raw_line_count {
+                Some(n) => match usize::try_from(n) {
+                    Ok(v) => Some(v),
+                    Err(_) => return Ok(None),
+                },
+                None => None,
+            };
+            let f = CachedFile { path, blob, mode, size, lang, parseable, inspected, is_binary, line_count };
             files.insert(f.path.clone(), f);
         }
     }
@@ -1086,19 +1135,23 @@ fn load_snapshot_sqlite(path: &Path, identity: &RepoIdentity, commit_oid: &str) 
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    CachedSymbol {
-                        name: r.get(1)?,
-                        parent: r.get(2)?,
-                        start_line: r.get::<_, i64>(3)? as usize,
-                        end_line: r.get::<_, i64>(4)? as usize,
-                        symbol_hash: r.get(5)?,
-                    },
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         for row in rows {
-            let (p, s) = row.map_err(|e| e.to_string())?;
-            symbols.entry(p).or_default().push(s);
+            let (p, name, parent, raw_start, raw_end, symbol_hash) = row.map_err(|e| e.to_string())?;
+            let (Ok(start_line), Ok(end_line)) = (usize::try_from(raw_start), usize::try_from(raw_end)) else {
+                return Ok(None);
+            };
+            if start_line == 0 || end_line < start_line {
+                return Ok(None);
+            }
+            symbols.entry(p).or_default().push(CachedSymbol { name, parent, start_line, end_line, symbol_hash });
         }
     }
     let mut line_spans = BTreeMap::new();
@@ -1110,14 +1163,20 @@ fn load_snapshot_sqlite(path: &Path, identity: &RepoIdentity, commit_oid: &str) 
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as usize,
-                    r.get::<_, i64>(2)? as usize,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
                     r.get::<_, String>(3)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         for row in rows {
-            let (p, s, e, h) = row.map_err(|e| e.to_string())?;
+            let (p, raw_s, raw_e, h) = row.map_err(|e| e.to_string())?;
+            let (Ok(s), Ok(e)) = (usize::try_from(raw_s), usize::try_from(raw_e)) else {
+                return Ok(None);
+            };
+            if s == 0 || e < s {
+                return Ok(None);
+            }
             line_spans.insert((p, s, e), h);
         }
     }

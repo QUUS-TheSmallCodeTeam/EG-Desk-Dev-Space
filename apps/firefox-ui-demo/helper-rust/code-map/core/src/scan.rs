@@ -33,6 +33,18 @@ pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, 
     let mut child = Command::new("git")
         .arg("-C")
         .arg(cwd)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+        ])
         .args(args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -84,6 +96,112 @@ pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, 
         return Err(msg);
     }
     Ok(out)
+}
+
+pub(crate) fn is_hex_oid(s: &str) -> bool {
+    s.len() >= 40 && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// POSIX-accurate realpath with non-existent tail preservation and symlink-loop protection.
+/// Resolves components left-to-right so `symlink/..` resolves against the symlink target, not lexically.
+pub(crate) fn resolve_path_preserving_tail(path: &str) -> Option<String> {
+    if path.is_empty() || path.contains('\0') || !path.starts_with('/') {
+        return None;
+    }
+    let mut queue: std::collections::VecDeque<String> = path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(str::to_string)
+        .collect();
+    let mut resolved: Vec<String> = Vec::new();
+    let mut hops = 0usize;
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    while let Some(comp) = queue.pop_front() {
+        if comp == ".." {
+            resolved.pop();
+            continue;
+        }
+        let mut candidate = std::path::PathBuf::from("/");
+        for seg in &resolved {
+            candidate.push(seg);
+        }
+        candidate.push(&comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+            if meta.file_type().is_symlink() {
+                hops += 1;
+                if hops > MAX_SYMLINK_HOPS {
+                    return None;
+                }
+                let target = std::fs::read_link(&candidate).ok()?;
+                let target_str = target.to_string_lossy();
+                if target_str.contains('\0') {
+                    return None;
+                }
+                if target.is_absolute() {
+                    resolved.clear();
+                }
+                let target_comps: Vec<String> = target_str
+                    .split('/')
+                    .filter(|s| !s.is_empty() && *s != ".")
+                    .map(str::to_string)
+                    .collect();
+                for seg in target_comps.into_iter().rev() {
+                    queue.push_front(seg);
+                }
+                continue;
+            }
+        }
+        resolved.push(comp);
+    }
+    Some(format!("/{}", resolved.join("/")))
+}
+
+/// Verify `rel` is a normalized relative path pointing to a regular (non-symlink) file strictly inside `root`.
+pub(crate) fn safe_repo_file_path(root: &str, rel: &str) -> Option<std::path::PathBuf> {
+    if rel.is_empty() || rel.contains('\0') {
+        return None;
+    }
+    let rel_path = std::path::Path::new(rel);
+    if !rel_path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let full = canon_root.join(rel_path);
+    let lmeta = std::fs::symlink_metadata(&full).ok()?;
+    if !lmeta.file_type().is_file() {
+        return None;
+    }
+    let canon_full = std::fs::canonicalize(&full).ok()?;
+    if canon_full == canon_root || !canon_full.starts_with(&canon_root) {
+        return None;
+    }
+    Some(canon_full)
+}
+
+fn c_quote_git_path(path: &str) -> String {
+    let needs_quote = path.starts_with('"')
+        || path.bytes().any(|b| matches!(b, b'"' | b'\\' | b'\n' | b'\r' | b'\t') || b < 0x20 || b == 0x7f);
+    if !needs_quote {
+        return path.to_string();
+    }
+    let mut out = String::with_capacity(path.len() + 4);
+    out.push('"');
+    for ch in path.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\{:03o}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn real(path: &str) -> String {
@@ -162,6 +280,31 @@ pub struct FileEntry {
     pub size: Option<i64>,
 }
 
+fn neutralized_filter_config_args(root: &str) -> Vec<String> {
+    let Ok(out) = git(
+        root,
+        &["config", "--name-only", "--get-regexp", r"^(filter|diff)\..*\.(clean|smudge|process|textconv|required)$"],
+        None,
+    ) else {
+        return Vec::new();
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut extra: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&out).lines() {
+        let key = line.trim();
+        if key.is_empty() || key.contains('=') || !seen.insert(key.to_string()) {
+            continue;
+        }
+        extra.push("-c".to_string());
+        if key.ends_with(".required") {
+            extra.push(format!("{key}=false"));
+        } else {
+            extra.push(format!("{key}="));
+        }
+    }
+    extra
+}
+
 /// Tracked files with their index blob (working blob when changed), plus untracked files git does not ignore.
 pub fn list_files(root: &str) -> Result<Vec<FileEntry>, String> {
     let mut entries: BTreeMap<String, FileEntry> = BTreeMap::new();
@@ -177,13 +320,17 @@ pub fn list_files(root: &str) -> Result<Vec<FileEntry>, String> {
         }
         entries.insert(path.to_string(), FileEntry { path: path.to_string(), blob: Some(blob.to_string()), tracked: true, link: mode == "120000", size: None });
     }
-    let changed: HashSet<String> = split_z(&git(root, &["diff", "--name-only", "-z"], None)?).into_iter().collect();
+    let filter_overrides = neutralized_filter_config_args(root);
+    let mut diff_args: Vec<&str> = filter_overrides.iter().map(String::as_str).collect();
+    diff_args.extend(["diff-files", "--no-ext-diff", "--no-textconv", "--name-only", "-z"]);
+    let changed: HashSet<String> = split_z(&git(root, &diff_args, None)?).into_iter().collect();
     let untracked = split_z(&git(root, &["ls-files", "-o", "--exclude-standard", "-z"], None)?);
     for path in untracked.into_iter().take(MAX_UNTRACKED) {
         entries.insert(path.clone(), FileEntry { path, blob: None, tracked: false, link: false, size: None });
     }
     let mut rehash: Vec<String> = Vec::new();
     let mut drop_paths = Vec::new();
+    let canon_root = std::fs::canonicalize(root).ok();
     for (path, entry) in entries.iter_mut() {
         let full = format!("{root}/{path}");
         let lmeta = std::fs::symlink_metadata(&full);
@@ -191,13 +338,26 @@ pub fn list_files(root: &str) -> Result<Vec<FileEntry>, String> {
             drop_paths.push(path.clone());
             continue;
         };
-        let is_dir = std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
-        if is_dir && !lmeta.file_type().is_symlink() {
+        let ftype = lmeta.file_type();
+        if ftype.is_symlink() {
+            entry.link = true;
+            entry.size = i64::try_from(lmeta.len()).ok();
+            continue;
+        }
+        if !ftype.is_file() {
             drop_paths.push(path.clone());
             continue;
         }
-        entry.size = Some(lmeta.len() as i64);
-        if (changed.contains(path) || !entry.tracked) && !entry.link {
+        entry.size = i64::try_from(lmeta.len()).ok();
+        if changed.contains(path) || !entry.tracked {
+            let inside_root = match (&canon_root, std::fs::canonicalize(&full)) {
+                (Some(cr), Ok(cf)) => cf != *cr && cf.starts_with(cr),
+                _ => false,
+            };
+            if !inside_root {
+                entry.link = true;
+                continue;
+            }
             rehash.push(path.clone());
         }
     }
@@ -205,11 +365,18 @@ pub fn list_files(root: &str) -> Result<Vec<FileEntry>, String> {
         entries.remove(&path);
     }
     if !rehash.is_empty() {
-        let mut input = rehash.join("\n");
-        input.push('\n');
-        let out = git(root, &["hash-object", "--stdin-paths"], Some(input.into_bytes()))?;
+        let mut input = String::new();
+        for p in &rehash {
+            input.push_str(&c_quote_git_path(p));
+            input.push('\n');
+        }
+        let out = git(root, &["hash-object", "--no-filters", "--stdin-paths"], Some(input.into_bytes()))?;
         let text = String::from_utf8_lossy(&out).into_owned();
-        for (path, blob) in rehash.iter().zip(text.split_whitespace()) {
+        let blobs: Vec<&str> = text.split_whitespace().collect();
+        if blobs.len() != rehash.len() {
+            return Err(format!("git hash-object returned {} hashes for {} paths", blobs.len(), rehash.len()));
+        }
+        for (path, blob) in rehash.iter().zip(blobs) {
             if let Some(entry) = entries.get_mut(path) {
                 entry.blob = Some(blob.to_string());
             }
@@ -314,12 +481,16 @@ pub(crate) fn parsed_lang(lang: &str) -> bool {
 
 pub fn read_text(root: &str, path: &str, size: Option<i64>) -> Option<String> {
     let size = size?;
-    if size as u64 > MAX_PARSE_BYTES {
+    if size < 0 || size as u64 > MAX_PARSE_BYTES {
         return None;
     }
-    let file = std::fs::File::open(format!("{root}/{path}")).ok()?;
+    let safe_path = safe_repo_file_path(root, path)?;
+    let file = std::fs::File::open(safe_path).ok()?;
     let mut data = Vec::new();
     file.take(MAX_PARSE_BYTES + 1).read_to_end(&mut data).ok()?;
+    if data.len() as u64 > MAX_PARSE_BYTES {
+        return None;
+    }
     if data[..data.len().min(8192)].contains(&0) {
         return None;
     }
@@ -559,17 +730,21 @@ pub struct Refreshed {
 /// After an edit: re-read one file, swap in its nodes, and mark stale only the notes whose own lines changed. Notes on
 /// the file itself go stale on any change; notes on a symbol go stale when its fingerprint changed or it is gone.
 pub fn refresh_file(store: &mut Store, root: &str, rel: &str, session: Option<&str>) -> Result<Refreshed, String> {
+    let rel = crate::notes::norm_path(rel)?;
+    if rel.is_empty() || rel.contains('#') {
+        return Err("refresh path must be a repository-relative file path".into());
+    }
+    let rel = rel.as_str();
     let old = store.file_nodes(root, rel)?;
-    let full = format!("{root}/{rel}");
     let mut nodes: Vec<NodeRow> = Vec::new();
     let mut edges: Vec<Edge> = Vec::new();
     let old_file = old.get(rel);
-    let meta = std::fs::symlink_metadata(&full).ok().filter(|m| m.is_file());
-    let file_changed = match meta {
+    let safe_meta = safe_repo_file_path(root, rel).and_then(|p| std::fs::symlink_metadata(p).ok().filter(|m| m.file_type().is_file()));
+    let file_changed = match safe_meta {
         Some(meta) => {
-            let blob = git(root, &["hash-object", "--", rel], None).ok().map(trimmed).filter(|s| !s.is_empty());
+            let blob = git(root, &["hash-object", "--no-filters", "--", rel], None).ok().map(trimmed).filter(|s| !s.is_empty());
             let lang = lang_of(rel);
-            let size = meta.len() as i64;
+            let size = i64::try_from(meta.len()).ok();
             let tracked = old_file.map(|f| f.tracked).unwrap_or(false);
             nodes.push(NodeRow {
                 path: rel.to_string(),
@@ -578,13 +753,13 @@ pub fn refresh_file(store: &mut Store, root: &str, rel: &str, session: Option<&s
                 parent: dirname(rel).to_string(),
                 blob: blob.clone(),
                 lang: lang.map(str::to_string),
-                size: Some(size),
+                size,
                 line: None,
                 end_line: None,
                 tracked,
             });
             if let Some(lang) = lang.filter(|l| parsed_lang(l)) {
-                if let Some(text) = read_text(root, rel, Some(size)) {
+                if let Some(text) = read_text(root, rel, size) {
                     nodes.extend(symbol_nodes(rel, lang, tracked, &text));
                     let mut names = store.file_paths(root)?;
                     names.insert(rel.to_string());

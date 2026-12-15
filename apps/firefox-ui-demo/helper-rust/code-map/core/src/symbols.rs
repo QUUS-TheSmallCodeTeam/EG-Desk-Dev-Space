@@ -12,6 +12,7 @@ use tree_sitter::{Language, Node, Parser};
 pub const MAX_SYMBOLS_PER_FILE: usize = 1000;
 /// A declaration that starts this far into its line sits in minified or generated code (names like `$o`): no symbol.
 pub const MAX_START_COLUMN: usize = 200;
+const MAX_AST_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
@@ -28,7 +29,7 @@ pub struct Symbol {
 fn language_for(lang: &str, path: &str) -> Option<Language> {
     match lang {
         "js" => Some(tree_sitter_javascript::LANGUAGE.into()),
-        "ts" if path.ends_with(".tsx") => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
+        "ts" if path.to_ascii_lowercase().ends_with(".tsx") => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
         "ts" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
         "python" => Some(tree_sitter_python::LANGUAGE.into()),
         "rust" => Some(tree_sitter_rust::LANGUAGE.into()),
@@ -93,13 +94,16 @@ impl<'s> Out<'s> {
     }
 
     /// A top-level declaration (exported says whether it sat inside an export statement).
-    fn top(&mut self, node: Node, exported: bool) {
+    fn top(&mut self, node: Node, exported: bool, depth: usize) {
+        if depth >= MAX_AST_DEPTH {
+            return;
+        }
         match (self.lang, node.kind()) {
             ("js" | "ts", "export_statement") => {
                 let mut handled = false;
                 for field in ["declaration", "value"] {
                     if let Some(inner) = node.child_by_field_name(field) {
-                        self.top(inner, true);
+                        self.top(inner, true, depth + 1);
                         handled = true;
                     }
                 }
@@ -107,7 +111,7 @@ impl<'s> Out<'s> {
                     let mut cursor = node.walk();
                     let kids: Vec<Node> = node.named_children(&mut cursor).collect();
                     for kid in kids {
-                        self.top(kid, true);
+                        self.top(kid, true, depth + 1);
                     }
                 }
             }
@@ -152,7 +156,7 @@ impl<'s> Out<'s> {
                 let mut cursor = node.walk();
                 let kids: Vec<Node> = node.named_children(&mut cursor).collect();
                 for kid in kids {
-                    self.top(kid, exported);
+                    self.top(kid, exported, depth + 1);
                 }
             }
             ("ts", "interface_declaration" | "type_alias_declaration" | "enum_declaration") if exported => {
@@ -162,7 +166,7 @@ impl<'s> Out<'s> {
             }
             ("python", "decorated_definition") => {
                 if let Some(inner) = node.child_by_field_name("definition") {
-                    self.top(inner, exported);
+                    self.top(inner, exported, depth + 1);
                 }
             }
             ("python", "function_definition") => {
@@ -270,7 +274,7 @@ pub fn extract(source: &str, lang: &str, path: &str) -> Option<Vec<Symbol>> {
     let mut cursor = root.walk();
     let tops: Vec<Node> = root.named_children(&mut cursor).collect();
     for node in tops {
-        out.top(node, false);
+        out.top(node, false, 0);
     }
     let mut found = out.found;
     // A Rust impl can be for a type defined in another file: then its methods hang off the file, not a missing node.

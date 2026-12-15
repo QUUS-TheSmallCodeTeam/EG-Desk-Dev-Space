@@ -10,14 +10,20 @@ use crate::hooks::{clip, note_line, notes_block, overview, search_view};
 use crate::notes::{contains_secret, like_escape, norm_path, repo_relative, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
 use crate::scan::{self, RepoInfo};
 use crate::store::{now_ms, Store};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, Read, Write};
 
 pub const SERVER_VERSION: &str = "0.1.0";
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const RESULT_CHARS: usize = 12000;
+/// Maximum bytes accepted for a single newline-delimited JSON-RPC request line over stdio.
+pub const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum number of messages accepted in a single JSON-RPC batch array.
+pub const MAX_MCP_BATCH_LEN: usize = 64;
+const MAX_OPEN_STORES: usize = 16;
+const MAX_PLUGIN_MANIFEST_BYTES: u64 = 64 * 1024;
 
 fn tool_list() -> Value {
     let cwd = json!({"type": "string", "description": "A folder inside the repository (default: the session folder)."});
@@ -69,8 +75,9 @@ impl Store {
                  ORDER BY CASE kind WHEN 'folder' THEN 0 WHEN 'file' THEN 1 ELSE 2 END, COALESCE(line, 0), path LIMIT ?3",
             )
             .map_err(e)?;
+        let sql_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let mut rows: Vec<(String, String, String, i64)> = stmt
-            .query_map(params![root, path, (limit + 1) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0))))
+            .query_map(params![root, path, sql_limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0))))
             .map_err(e)?
             .flatten()
             .collect();
@@ -102,11 +109,6 @@ impl Store {
         root: Option<&str>,
     ) -> Result<Value, String> {
         let Some(id) = id else { return Err("no note None".into()) };
-        let Some(note) = self.get_note(id) else { return Err(format!("no note {id}")) };
-        if let Some(by) = note["replaced_by"].as_str() {
-            return Err(format!("note {id} was replaced by {by}"));
-        }
-        let path = note["path"].as_str().unwrap_or("").to_string();
         let mut sets: Vec<(&str, rusqlite::types::Value)> = Vec::new();
         let mut new_text = None;
         if let Some(t) = text {
@@ -131,19 +133,47 @@ impl Store {
         }
         if confirm {
             sets.push(("stale", 0i64.into()));
-            if let Some(anchor) = root.and_then(|r| self.anchor_of(r, &path)) {
-                sets.push(("anchor_blob", anchor.into()));
-            }
+        }
+        let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+        let row: Option<(String, Option<String>)> = tx
+            .query_row("SELECT path, replaced_by FROM notes WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(e)?;
+        let Some((path, replaced_by)) = row else { return Err(format!("no note {id}")) };
+        if let Some(by) = replaced_by {
+            return Err(format!("note {id} was replaced by {by}"));
         }
         if sets.is_empty() {
-            return Ok(note);
+            drop(tx);
+            return self.get_note(id).ok_or_else(|| "note vanished".to_string());
+        }
+        if confirm {
+            let anchor: Option<String> = root.and_then(|r| {
+                tx.query_row("SELECT kind, blob FROM nodes WHERE root = ?1 AND path = ?2", [r, path.as_str()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|(k, b)| {
+                    if path.contains('#') {
+                        if k == "symbol" { b } else { None }
+                    } else if k == "file" {
+                        b
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(anchor) = anchor {
+                sets.push(("anchor_blob", anchor.into()));
+            }
         }
         let at = now_ms();
         sets.push(("updated_at", at.into()));
         let sql = format!("UPDATE notes SET {} WHERE id = ?", sets.iter().map(|(k, _)| format!("{k} = ?")).collect::<Vec<_>>().join(", "));
         let mut values: Vec<rusqlite::types::Value> = sets.into_iter().map(|(_, v)| v).collect();
         values.push(id.to_string().into());
-        let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
         tx.execute(&sql, rusqlite::params_from_iter(values.iter())).map_err(e)?;
         if let Some(t) = new_text {
             tx.execute("DELETE FROM search WHERE ref = ?1", [format!("note:{id}")]).map_err(e)?;
@@ -169,7 +199,7 @@ pub fn node_view(store: &Store, root: &str, path: &str) -> Result<String, String
                 bits.push(lang.clone());
             }
             if let Some(blob) = n.blob.as_ref().filter(|b| !b.is_empty()) {
-                bits.push(format!("blob {}", &blob[..blob.len().min(7)]));
+                bits.push(format!("blob {}", blob.chars().take(7).collect::<String>()));
             }
             if let Some(size) = n.size {
                 bits.push(format!("{size} bytes"));
@@ -242,6 +272,7 @@ pub struct Server {
     plugin_root: Option<String>,
     client: Value,
     stores: HashMap<String, Store>,
+    store_order: VecDeque<String>,
 }
 
 fn real(path: &str) -> String {
@@ -251,11 +282,17 @@ fn real(path: &str) -> String {
 /// A folder with a .codex-plugin or .claude-plugin manifest whose name is code-map.
 pub fn is_code_map_plugin_folder(folder: &str) -> bool {
     [".codex-plugin", ".claude-plugin"].iter().any(|dir| {
-        std::fs::read_to_string(format!("{folder}/{dir}/plugin.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .map(|manifest| manifest["name"] == "code-map")
-            .unwrap_or(false)
+        let manifest_path = format!("{folder}/{dir}/plugin.json");
+        let Ok(meta) = std::fs::symlink_metadata(&manifest_path) else { return false };
+        if !meta.file_type().is_file() || meta.len() > MAX_PLUGIN_MANIFEST_BYTES {
+            return false;
+        }
+        let Ok(file) = std::fs::File::open(&manifest_path) else { return false };
+        let mut buf = Vec::new();
+        if file.take(MAX_PLUGIN_MANIFEST_BYTES + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > MAX_PLUGIN_MANIFEST_BYTES {
+            return false;
+        }
+        serde_json::from_slice::<Value>(&buf).ok().map(|manifest| manifest["name"] == "code-map").unwrap_or(false)
     })
 }
 
@@ -270,7 +307,7 @@ impl Server {
         let plugin_root = env_nonempty("CODE_MAP_PLUGIN_ROOT").map(|p| real(&p)).or_else(|| {
             std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(|bin| bin.parent()).map(|p| real(&p.to_string_lossy())))
         });
-        Server { cwd, plugin_root, client: json!({}), stores: HashMap::new() }
+        Server { cwd, plugin_root, client: json!({}), stores: HashMap::new(), store_order: VecDeque::new() }
     }
 
     fn author(&self) -> String {
@@ -324,7 +361,13 @@ impl Server {
         let info = scan::repo_info(&start).map_err(|_| format!("{start} is not inside a git repository"))?;
         let path = scan::db_path(&info);
         if !self.stores.contains_key(&path) {
+            if self.stores.len() >= MAX_OPEN_STORES {
+                if let Some(evicted) = self.store_order.pop_front() {
+                    self.stores.remove(&evicted);
+                }
+            }
             self.stores.insert(path.clone(), Store::open(&path)?);
+            self.store_order.push_back(path.clone());
         }
         let store = self.stores.get_mut(&path).unwrap();
         if store.root_info(&info.root).is_none() {
@@ -463,27 +506,109 @@ fn error_response(id: Value, code: i64, text: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}})
 }
 
-/// Serve newline-delimited JSON-RPC on stdin/stdout until stdin closes.
-pub fn serve(cwd: Option<String>) {
-    let mut server = Server::new(cwd);
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLong,
+    InvalidUtf8,
+}
+
+fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<BoundedLine> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut too_long = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if available.is_empty() {
+            if buf.is_empty() && !too_long {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if !too_long {
+                if buf.len().saturating_add(take) > max_bytes {
+                    too_long = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(&available[..take]);
+                }
+            }
+            reader.consume(take);
+            break;
+        } else {
+            let len = available.len();
+            if !too_long {
+                if buf.len().saturating_add(len) > max_bytes {
+                    too_long = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(available);
+                }
+            }
+            reader.consume(len);
+        }
+    }
+    if too_long {
+        return Ok(BoundedLine::TooLong);
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => Ok(BoundedLine::Line(s)),
+        Err(_) => Ok(BoundedLine::InvalidUtf8),
+    }
+}
+
+/// Serve newline-delimited JSON-RPC over an arbitrary buffered reader/writer with explicit line-size limit.
+pub fn serve_io_with_limit<R: BufRead, W: Write>(server: &mut Server, mut reader: R, mut writer: W, max_line_bytes: usize) {
+    loop {
+        let line = match read_line_bounded(&mut reader, max_line_bytes) {
+            Ok(BoundedLine::Eof) | Err(_) => break,
+            Ok(BoundedLine::TooLong) => {
+                let _ = writeln!(writer, "{}", error_response(Value::Null, -32600, "request exceeds maximum line size"));
+                let _ = writer.flush();
+                continue;
+            }
+            Ok(BoundedLine::InvalidUtf8) => {
+                let _ = writeln!(writer, "{}", error_response(Value::Null, -32700, "parse error"));
+                let _ = writer.flush();
+                continue;
+            }
+            Ok(BoundedLine::Line(line)) => line,
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
         let responses: Vec<Value> = match serde_json::from_str::<Value>(line) {
             Err(_) => vec![error_response(Value::Null, -32700, "parse error")],
-            Ok(Value::Array(batch)) => batch.iter().filter_map(|m| server.handle(m)).collect(),
+            Ok(Value::Array(batch)) => {
+                if batch.is_empty() {
+                    vec![error_response(Value::Null, -32600, "invalid request")]
+                } else if batch.len() > MAX_MCP_BATCH_LEN {
+                    vec![error_response(Value::Null, -32600, "batch exceeds maximum size")]
+                } else {
+                    batch.iter().filter_map(|m| server.handle(m)).collect()
+                }
+            }
             Ok(message) => server.handle(&message).into_iter().collect(),
         };
         for response in responses {
-            let _ = writeln!(stdout, "{response}");
+            let _ = writeln!(writer, "{response}");
         }
-        let _ = stdout.flush();
+        let _ = writer.flush();
     }
+}
+
+/// Serve newline-delimited JSON-RPC on stdin/stdout until stdin closes.
+pub fn serve(cwd: Option<String>) {
+    let mut server = Server::new(cwd);
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    serve_io_with_limit(&mut server, stdin.lock(), stdout, MAX_MCP_LINE_BYTES);
 }
 
 #[cfg(test)]
@@ -512,12 +637,30 @@ mod tests {
         std::fs::write(base.join(".codex-plugin/plugin.json"), r#"{"name": "code-map", "version": "0.1.0"}"#).unwrap();
         let folder = real(&base.to_string_lossy());
         assert!(is_code_map_plugin_folder(&folder));
-        let server = Server { cwd: folder.clone(), plugin_root: Some("/nowhere".into()), client: json!({}), stores: HashMap::new() };
+        let server = Server { cwd: folder.clone(), plugin_root: Some("/nowhere".into()), client: json!({}), stores: HashMap::new(), store_order: VecDeque::new() };
         if std::env::var("CODE_MAP_ROOT").is_err() && std::env::var("CLAUDE_PROJECT_DIR").is_err() {
             assert!(server.default_start().is_none(), "cwd must be required in the plugin folder");
         }
         std::fs::write(base.join(".codex-plugin/plugin.json"), r#"{"name": "other-plugin"}"#).unwrap();
         assert!(!is_code_map_plugin_folder(&folder));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn serve_io_rejects_oversized_line_invalid_utf8_and_recovers_framing() {
+        let mut server = Server::new(Some("/".into()));
+        let mut input = Vec::new();
+        input.extend_from_slice(&vec![b'a'; 200]);
+        input.push(b'\n');
+        input.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n");
+        let mut output = Vec::new();
+        serve_io_with_limit(&mut server, std::io::Cursor::new(input), &mut output, 128);
+        let text = String::from_utf8(output).unwrap();
+        let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["error"]["code"], -32600);
+        assert_eq!(replies[1]["error"]["code"], -32700);
+        assert_eq!(replies[2], json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
     }
 }

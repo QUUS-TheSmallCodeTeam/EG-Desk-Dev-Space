@@ -51,7 +51,15 @@ pub fn when(ms: i64) -> String {
 
 pub fn note_line(note: &Value, text_chars: usize) -> String {
     let text = note["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = if text.chars().count() > text_chars { format!("{}…", take_chars(&text, text_chars - 1)) } else { text };
+    let text = if text.chars().count() > text_chars {
+        if text_chars == 0 {
+            String::new()
+        } else {
+            format!("{}…", take_chars(&text, text_chars - 1))
+        }
+    } else {
+        text
+    };
     let stale = note["stale"].as_i64().unwrap_or(0) != 0;
     let flags = format!("{}, {}{}", note["kind"].as_str().unwrap_or(""), note["time_state"].as_str().unwrap_or(""), if stale { ", stale" } else { "" });
     let path = note["path"].as_str().filter(|p| !p.is_empty()).unwrap_or("(repository)");
@@ -80,7 +88,7 @@ pub fn clip(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
     }
-    format!("{}\n… (cut; map_node or map_search show the rest)", take_chars(text, limit - 40).trim_end())
+    format!("{}\n… (cut; map_node or map_search show the rest)", take_chars(text, limit.saturating_sub(40)).trim_end())
 }
 
 pub fn search_view(results: &[Value], query: &str) -> String {
@@ -162,7 +170,8 @@ impl Store {
 
     fn notes_where(&self, sql: &str, limit: usize) -> Result<Vec<Value>, String> {
         let mut stmt = self.con.prepare(sql).map_err(e)?;
-        let ids: Vec<String> = stmt.query_map([limit as i64], |r| r.get::<_, String>(0)).map_err(e)?.flatten().collect();
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let ids: Vec<String> = stmt.query_map([sql_limit], |r| r.get::<_, String>(0)).map_err(e)?.flatten().collect();
         Ok(ids.iter().filter_map(|id| self.get_note(id)).collect())
     }
 
@@ -275,8 +284,10 @@ pub fn touched_lines(text: &str, payload: &Value, rel: &str) -> Vec<usize> {
 
 /// Symbol paths (innermost: a method rather than its class) that contain the lines this edit is about to change.
 pub fn touched_symbols(store: &Store, root: &str, rel: &str, payload: &Value) -> Vec<String> {
-    let Ok(meta) = std::fs::metadata(format!("{root}/{rel}")) else { return vec![] };
-    let Some(text) = read_text(root, rel, Some(meta.len() as i64)) else { return vec![] };
+    let Some(safe_path) = scan::safe_repo_file_path(root, rel) else { return vec![] };
+    let Ok(meta) = std::fs::symlink_metadata(&safe_path) else { return vec![] };
+    let Ok(size) = i64::try_from(meta.len()) else { return vec![] };
+    let Some(text) = read_text(root, rel, Some(size)) else { return vec![] };
     let lines = touched_lines(&text, payload, rel);
     if lines.is_empty() {
         return vec![];
@@ -310,41 +321,6 @@ fn patch_paths(command: &str) -> Vec<String> {
     r.captures_iter(command).map(|c| c[1].trim().to_string()).collect()
 }
 
-fn lexical_normalize(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for comp in path.split('/') {
-        match comp {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            c => parts.push(c),
-        }
-    }
-    format!("/{}", parts.join("/"))
-}
-
-/// Like Python's os.path.realpath: resolve symlinks of the part that exists, keep the rest (a file about to be written).
-fn realpath(path: &str) -> String {
-    let normal = lexical_normalize(path);
-    let mut existing = std::path::PathBuf::from(&normal);
-    let mut tail: Vec<String> = Vec::new();
-    while std::fs::symlink_metadata(&existing).is_err() {
-        match existing.file_name() {
-            Some(name) => tail.push(name.to_string_lossy().into_owned()),
-            None => break,
-        }
-        if !existing.pop() {
-            break;
-        }
-    }
-    let mut base = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for name in tail.iter().rev() {
-        base.push(name);
-    }
-    base.to_string_lossy().into_owned()
-}
-
 pub fn target_paths(payload: &Value, root: &str) -> Vec<String> {
     let tool = str_field(payload, "tool_name").unwrap_or("");
     let data = payload.get("tool_input");
@@ -365,12 +341,21 @@ pub fn target_paths(payload: &Value, root: &str) -> Vec<String> {
         Some(Value::String(s)) if tool == "apply_patch" => raw.extend(patch_paths(s)),
         _ => {}
     }
-    let base = str_field(payload, "cwd").filter(|c| !c.is_empty()).unwrap_or(root).to_string();
+    let canon_root = std::fs::canonicalize(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| root.to_string());
+    let base = str_field(payload, "cwd")
+        .filter(|c| !c.is_empty() && !c.contains('\0') && c.starts_with('/'))
+        .unwrap_or(&canon_root);
+    let root_prefix = if canon_root == "/" { "/".to_string() } else { format!("{canon_root}/") };
     let mut out: Vec<String> = Vec::new();
     for item in raw {
+        if item.contains('\0') {
+            continue;
+        }
         let joined = if item.starts_with('/') { item.clone() } else { format!("{base}/{item}") };
-        let full = realpath(&joined);
-        let Some(rel) = full.strip_prefix(&format!("{root}/")).map(str::to_string) else { continue };
+        let Some(full) = scan::resolve_path_preserving_tail(&joined) else { continue };
+        let Some(rel) = full.strip_prefix(&root_prefix).map(str::to_string) else { continue };
         if rel.is_empty() || rel == "." {
             continue;
         }
@@ -527,15 +512,46 @@ pub fn handle(event: &str, payload: &Value) -> Result<Option<String>, String> {
     }
 }
 
+fn open_append_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to append to symlink or non-regular file"));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x10000); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000); // O_NOFOLLOW
+    }
+    opts.open(path)
+}
+
 fn log_error(payload: Option<&Value>, error: &str) {
     let cwd = payload.and_then(|p| str_field(p, "cwd")).unwrap_or("").to_string();
     if let Ok(info) = scan::repo_info(&cwd) {
         let db = scan::db_path(&info);
         // Only next to an existing map: a repository that never used code-map gets no code-map folder from a hook.
-        if let Some(folder) = std::path::Path::new(&db).parent().filter(|f| f.is_dir()) {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("hook-errors.log")) {
-                let _ = writeln!(f, "{} {}", now_ms(), take_chars(error, 500));
+        if let Some(folder) = std::path::Path::new(&db).parent() {
+            let folder_ok = std::fs::symlink_metadata(folder)
+                .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if folder_ok {
+                use std::io::Write;
+                if let Ok(mut f) = open_append_nofollow(&folder.join("hook-errors.log")) {
+                    let _ = writeln!(f, "{} {}", now_ms(), take_chars(error, 500));
+                }
             }
         }
     }

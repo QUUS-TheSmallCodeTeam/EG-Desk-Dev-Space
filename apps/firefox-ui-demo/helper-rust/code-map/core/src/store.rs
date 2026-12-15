@@ -111,10 +111,40 @@ fn row_to_node(r: &rusqlite::Row) -> rusqlite::Result<NodeRow> {
     })
 }
 
+pub(crate) fn reject_symlink_sqlite_files(path: &std::path::Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!("refusing to open symlink or non-regular database file: {}", path.display()));
+        }
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut s = path.as_os_str().to_os_string();
+        s.push(suffix);
+        let sidecar = std::path::PathBuf::from(s);
+        if let Ok(meta) = std::fs::symlink_metadata(&sidecar) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!("refusing to open symlink or non-regular sqlite sidecar: {}", sidecar.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &str) -> Result<Store, String> {
-        if let Some(folder) = std::path::Path::new(path).parent() {
-            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        if path != ":memory:" {
+            let db_path = std::path::Path::new(path);
+            reject_symlink_sqlite_files(db_path)?;
+            if let Some(folder) = db_path.parent().filter(|f| !f.as_os_str().is_empty()) {
+                if folder.file_name().and_then(|n| n.to_str()) == Some("code-map") {
+                    if let Ok(meta) = std::fs::symlink_metadata(folder) {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!("refusing to use symlinked code-map directory: {}", folder.display()));
+                        }
+                    }
+                }
+                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+            }
         }
         let con = Connection::open(path).map_err(|e| e.to_string())?;
         con.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
@@ -208,25 +238,25 @@ impl Store {
         reanchor: &HashSet<String>,
     ) -> Result<Applied, String> {
         let at = now_ms();
-        let mut before: HashMap<String, NodeRow> = HashMap::new();
-        {
-            let mut stmt = self.con.prepare("SELECT * FROM nodes WHERE root = ?1").map_err(|e| e.to_string())?;
-            for node in stmt.query_map([root], row_to_node).map_err(|e| e.to_string())?.flatten() {
-                before.insert(node.path.clone(), node);
-            }
-        }
         let after: HashMap<&str, &NodeRow> = nodes.iter().map(|n| (n.path.as_str(), n)).collect();
-        let gone: Vec<&String> = before.keys().filter(|p| after.get(p.as_str()).map(|n| *n != &before[*p]).unwrap_or(true)).collect();
-        let fresh: Vec<&NodeRow> = nodes.iter().filter(|n| before.get(&n.path).map(|b| b != *n).unwrap_or(true)).collect();
-        let old_edges: HashSet<Edge> = {
-            let mut stmt = self.con.prepare("SELECT src, dst, kind FROM edges WHERE root = ?1").map_err(|e| e.to_string())?;
-            let rows = stmt.query_map([root], |r| Ok(Edge { src: r.get(0)?, dst: r.get(1)?, kind: r.get(2)? })).map_err(|e| e.to_string())?;
-            rows.flatten().collect()
-        };
         let new_edges: HashSet<Edge> = edges.iter().cloned().collect();
         let files = nodes.iter().filter(|n| n.kind == "file").count() as i64;
         let symbols = nodes.iter().filter(|n| n.kind == "symbol").count() as i64;
         let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let mut before: HashMap<String, NodeRow> = HashMap::new();
+        {
+            let mut stmt = tx.prepare("SELECT * FROM nodes WHERE root = ?1").map_err(|e| e.to_string())?;
+            for node in stmt.query_map([root], row_to_node).map_err(|e| e.to_string())?.flatten() {
+                before.insert(node.path.clone(), node);
+            }
+        }
+        let gone: Vec<&String> = before.keys().filter(|p| after.get(p.as_str()).map(|n| *n != &before[*p]).unwrap_or(true)).collect();
+        let fresh: Vec<&NodeRow> = nodes.iter().filter(|n| before.get(&n.path).map(|b| b != *n).unwrap_or(true)).collect();
+        let old_edges: HashSet<Edge> = {
+            let mut stmt = tx.prepare("SELECT src, dst, kind FROM edges WHERE root = ?1").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([root], |r| Ok(Edge { src: r.get(0)?, dst: r.get(1)?, kind: r.get(2)? })).map_err(|e| e.to_string())?;
+            rows.flatten().collect()
+        };
         let mut written = 0;
         {
             let mut del_node = tx.prepare("DELETE FROM nodes WHERE root = ?1 AND path = ?2").map_err(|e| e.to_string())?;

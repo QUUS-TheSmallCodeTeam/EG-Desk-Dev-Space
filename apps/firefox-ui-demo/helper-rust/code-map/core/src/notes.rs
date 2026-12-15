@@ -68,6 +68,9 @@ pub fn norm_path(path: &str) -> Result<String, String> {
     static IDENT: OnceLock<Regex> = OnceLock::new();
     static DRIVE: OnceLock<Regex> = OnceLock::new();
     let raw = path.trim().replace('\\', "/");
+    if raw.contains('\0') {
+        return Err("path must not contain NUL bytes".into());
+    }
     let (file_part, symbol) = match raw.split_once('#') {
         Some((f, s)) => (f.to_string(), Some(s.to_string())),
         None => (raw.clone(), None),
@@ -99,6 +102,9 @@ pub fn norm_path(path: &str) -> Result<String, String> {
 
 /// An absolute path inside the repository becomes repository-relative (agents often pass absolute paths).
 pub fn repo_relative(path: &str, root: &str) -> Result<String, String> {
+    if path.contains('\0') {
+        return Err("path must not contain NUL bytes".into());
+    }
     let (file_part, symbol) = match path.split_once('#') {
         Some((f, s)) => (f, Some(s)),
         None => (path, None),
@@ -106,10 +112,15 @@ pub fn repo_relative(path: &str, root: &str) -> Result<String, String> {
     if !std::path::Path::new(file_part).is_absolute() {
         return Ok(path.to_string());
     }
-    let real = std::fs::canonicalize(file_part).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| file_part.to_string());
-    let rel = if real == root {
+    let canon_root = std::fs::canonicalize(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| root.to_string());
+    let real = crate::scan::resolve_path_preserving_tail(file_part)
+        .ok_or_else(|| format!("{file_part} is outside the repository"))?;
+    let root_prefix = if canon_root == "/" { "/".to_string() } else { format!("{canon_root}/") };
+    let rel = if real == canon_root {
         String::new()
-    } else if let Some(rest) = real.strip_prefix(&format!("{root}/")) {
+    } else if let Some(rest) = real.strip_prefix(&root_prefix) {
         rest.to_string()
     } else {
         return Err(format!("{file_part} is outside the repository"));
@@ -290,15 +301,33 @@ impl Store {
 
     /// Confirm a note still holds after its code changed: clears stale and re-anchors to the current fingerprint.
     pub fn confirm_note(&mut self, root: Option<&str>, id: &str) -> Result<Value, String> {
-        let row: Option<(String, Option<String>)> =
-            self.con.query_row("SELECT path, replaced_by FROM notes WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(e)?;
+        let at = now_ms();
+        let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+        let row: Option<(String, Option<String>)> = tx
+            .query_row("SELECT path, replaced_by FROM notes WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(e)?;
         let Some((path, replaced_by)) = row else { return Err(format!("no note {id}")) };
         if let Some(by) = replaced_by {
             return Err(format!("note {id} was replaced by {by}"));
         }
-        let at = now_ms();
-        let anchor = root.and_then(|r| self.anchor_of(r, &path));
-        let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+        let anchor: Option<String> = root.and_then(|r| {
+            tx.query_row("SELECT kind, blob FROM nodes WHERE root = ?1 AND path = ?2", [r, path.as_str()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|(k, b)| {
+                if path.contains('#') {
+                    if k == "symbol" { b } else { None }
+                } else if k == "file" {
+                    b
+                } else {
+                    None
+                }
+            })
+        });
         match anchor {
             Some(a) => tx.execute("UPDATE notes SET stale = 0, anchor_blob = ?1, updated_at = ?2 WHERE id = ?3", params![a, at, id]),
             None => tx.execute("UPDATE notes SET stale = 0, updated_at = ?1 WHERE id = ?2", params![at, id]),
@@ -444,8 +473,10 @@ impl Store {
                         out.push(json!({"type": "note", "path": note["path"], "hits": hits, "note": note}));
                     }
                 }
-            } else if let Some(node) = self.node(root, &r[5..]) {
-                out.push(json!({"type": node.kind, "path": node.path, "hits": hits, "line": node.line}));
+            } else if let Some(node_path) = r.strip_prefix("node:") {
+                if let Some(node) = self.node(root, node_path) {
+                    out.push(json!({"type": node.kind, "path": node.path, "hits": hits, "line": node.line}));
+                }
             }
         }
         Ok(out)
@@ -480,9 +511,28 @@ impl Store {
 
     /// Swap in one file's nodes (the file and its symbols) and its imports, after an edit.
     pub fn replace_file_structure(&mut self, root: &str, path: &str, nodes: &[NodeRow], edges: &[Edge]) -> Result<(), String> {
-        let before = self.file_nodes(root, path)?;
         let after: HashMap<&str, &NodeRow> = nodes.iter().map(|n| (n.path.as_str(), n)).collect();
         let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+        let before: HashMap<String, NodeRow> = {
+            let mut stmt = tx.prepare("SELECT * FROM nodes WHERE root = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')").map_err(e)?;
+            let rows = stmt
+                .query_map(params![root, path, like_escape(path) + "#%"], |r| {
+                    Ok(NodeRow {
+                        path: r.get("path")?,
+                        kind: r.get("kind")?,
+                        name: r.get("name")?,
+                        parent: r.get("parent")?,
+                        blob: r.get("blob")?,
+                        lang: r.get("lang")?,
+                        size: r.get("size")?,
+                        line: r.get("line")?,
+                        end_line: r.get("end_line")?,
+                        tracked: r.get::<_, i64>("tracked")? != 0,
+                    })
+                })
+                .map_err(e)?;
+            rows.flatten().map(|n| (n.path.clone(), n)).collect()
+        };
         for (p, old) in &before {
             if after.get(p.as_str()).map(|n| *n != old).unwrap_or(true) {
                 tx.execute("DELETE FROM nodes WHERE root = ?1 AND path = ?2", params![root, p]).map_err(e)?;
@@ -510,14 +560,16 @@ impl Store {
 
     /// Mark the live notes on exactly these paths stale (a refreshed file: the file itself and the symbols that changed).
     pub fn mark_paths_stale(&mut self, root: &str, paths: &[String], session: Option<&str>, file_path: Option<&str>) -> Result<Vec<String>, String> {
-        let mut ids = Vec::new();
-        for p in paths {
-            let mut stmt = self.con.prepare("SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND path = ?1").map_err(e)?;
-            ids.extend(stmt.query_map([p], |r| r.get::<_, String>(0)).map_err(e)?.flatten());
-        }
         let changed: String = paths.iter().filter_map(|p| p.split_once('#').map(|(_, s)| s)).collect::<Vec<_>>().join(",").chars().take(300).collect();
         let at = now_ms();
         let tx = self.con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+        let mut ids = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND path = ?1").map_err(e)?;
+            for p in paths {
+                ids.extend(stmt.query_map([p], |r| r.get::<_, String>(0)).map_err(e)?.flatten());
+            }
+        }
         for id in &ids {
             tx.execute("UPDATE notes SET stale = 1 WHERE id = ?1", [id]).map_err(e)?;
         }

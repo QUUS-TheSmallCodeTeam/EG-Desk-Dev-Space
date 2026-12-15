@@ -1,5 +1,5 @@
 //! On-demand lookup between immutable commit trees. The mutable index, checkout, notes and export are not involved.
-use super::{basename, git, lang_of, parsed_lang, symbols_in, Edge, MAX_PARSE_BYTES};
+use super::{basename, git, is_hex_oid, lang_of, parsed_lang, symbols_in, Edge, MAX_PARSE_BYTES};
 use std::collections::{BTreeMap, HashMap};
 
 struct File {
@@ -11,8 +11,14 @@ struct File {
 }
 
 fn tree(root: &str, rev: &str) -> Result<Vec<File>, String> {
+    if rev.is_empty() || rev.contains('\0') {
+        return Err("invalid commit revision".into());
+    }
     let oid = git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")], None)?;
     let oid = std::str::from_utf8(&oid).map_err(|e| e.to_string())?.trim();
+    if !is_hex_oid(oid) {
+        return Err(format!("invalid commit oid for rev {rev}"));
+    }
     let data = git(root, &["ls-tree", "-rzl", "--full-tree", oid], None)?;
     let mut files = Vec::new();
     for row in data.split(|&b| b == 0).filter(|s| !s.is_empty()) {
@@ -27,6 +33,9 @@ fn tree(root: &str, rev: &str) -> Result<Vec<File>, String> {
             continue;
         }
         let oid = cols.next().ok_or("missing blob id")?;
+        if !is_hex_oid(oid) {
+            return Err("invalid blob id".into());
+        }
         let size: usize = cols.next().ok_or("missing blob size")?.parse().map_err(|_| "invalid blob size")?;
         let grammar = lang_of(path).filter(|l| parsed_lang(l) && size as u64 <= MAX_PARSE_BYTES && mode != Some("120000"));
         files.push(File {
@@ -59,7 +68,7 @@ fn symbols<'a, 'b>(index: &'a Index<'b>, f: &'b File) -> &'a [(String, String)] 
 }
 
 fn key(f: &File) -> Key<'_> {
-    (&f.oid, f.grammar, f.path.ends_with(".tsx"))
+    (&f.oid, f.grammar, f.path.to_ascii_lowercase().ends_with(".tsx"))
 }
 
 // Read each distinct blob/grammar once across both revisions, with bounded cat-file batches.
