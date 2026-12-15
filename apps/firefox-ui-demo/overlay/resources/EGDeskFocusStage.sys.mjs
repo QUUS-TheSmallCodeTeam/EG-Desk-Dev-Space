@@ -261,16 +261,18 @@ export function focusBestElementInCard(card) {
  */
 export function interpolateFocusCamera(fromCamera, toCamera, t) {
   const u = easeOutCubic(t);
-  const fromZoom = Math.max(0.001, Number(fromCamera?.zoom) || 1);
-  const toZoom = Math.max(0.001, Number(toCamera?.zoom) || 1);
+  const safeZoom = value => { const n = Number(value); return Number.isFinite(n) && n > 0 ? Math.max(0.001, n) : 1; };
+  const safePan = value => { const n = Number(value); return Number.isFinite(n) ? n : 0; };
+  const fromZoom = safeZoom(fromCamera?.zoom);
+  const toZoom = safeZoom(toCamera?.zoom);
   const zoom = fromZoom * Math.pow(toZoom / fromZoom, u);
   const s = Math.abs(toZoom - fromZoom) > 1e-6
     ? (zoom - fromZoom) / (toZoom - fromZoom)
     : u;
-  const fromX = Number(fromCamera?.pan?.x) || 0;
-  const fromY = Number(fromCamera?.pan?.y) || 0;
-  const toX = Number(toCamera?.pan?.x) || 0;
-  const toY = Number(toCamera?.pan?.y) || 0;
+  const fromX = safePan(fromCamera?.pan?.x);
+  const fromY = safePan(fromCamera?.pan?.y);
+  const toX = safePan(toCamera?.pan?.x);
+  const toY = safePan(toCamera?.pan?.y);
   return {
     pan: {
       x: fromX + (toX - fromX) * s,
@@ -336,7 +338,7 @@ export function createFocusAnimator({
       ? startOnFirstFrame() === true
       : startOnFirstFrame === true;
     let startTime = null;
-    const total = Math.max(16, rawDuration || FOCUS_TRANSITION_MS);
+    const total = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(16, rawDuration) : FOCUS_TRANSITION_MS;
     const maxSameClockDrift = Math.max(total * 2, 1000);
     active = true;
     doc?.documentElement?.classList?.add?.(FOCUS_TRANSITION_CLASS);
@@ -390,7 +392,8 @@ export function createFocusAnimator({
  */
 export function syncFocusMenuActiveItem(items, index, { focus = true } = {}) {
   if (!Array.isArray(items) || !items.length) return -1;
-  const clamped = ((index % items.length) + items.length) % items.length;
+  const safeIndex = Number.isFinite(index) ? Math.trunc(index) : 0;
+  const clamped = ((safeIndex % items.length) + items.length) % items.length;
   for (let i = 0; i < items.length; i++) {
     const node = items[i];
     if (!node) continue;
@@ -503,7 +506,8 @@ export function createFocusCardSwitcher({
   };
 
   function renderItems() {
-    const cards = Array.isArray(listCards?.()) ? listCards() : [];
+    const rawCards = listCards?.();
+    const cards = Array.isArray(rawCards) ? rawCards : [];
     renderedEntries = cards;
     if (!cards.length) {
       activeIdx = 0;
@@ -733,6 +737,7 @@ export function createFocusSplitControls({
     if (dividerEl.dataset) delete dividerEl.dataset.resizing;
     win?.removeEventListener?.('mousemove', onDragMove, true);
     win?.removeEventListener?.('mouseup', stopDrag, true);
+    win?.removeEventListener?.('blur', stopDrag);
   };
 
   const dividerEl = el('div', {
@@ -751,10 +756,12 @@ export function createFocusSplitControls({
       if (ev.button !== 0 || !splitActive) return;
       ev.preventDefault();
       ev.stopPropagation();
+      stopDrag();
       dragState = { startX: ev.clientX };
       if (dividerEl.dataset) dividerEl.dataset.resizing = 'true';
       win?.addEventListener?.('mousemove', onDragMove, true);
       win?.addEventListener?.('mouseup', stopDrag, true);
+      win?.addEventListener?.('blur', stopDrag);
     },
     ondblclick: (ev) => {
       ev.preventDefault();
@@ -784,7 +791,8 @@ export function createFocusSplitControls({
 
   function openMenu() {
     if (disposed || buttonEl.hidden || splitActive) return false;
-    const candidates = Array.isArray(listCandidates?.()) ? listCandidates() : [];
+    const rawCandidates = listCandidates?.();
+    const candidates = Array.isArray(rawCandidates) ? rawCandidates : [];
     renderedCandidates = candidates;
     let items = [];
     if (!candidates.length) {

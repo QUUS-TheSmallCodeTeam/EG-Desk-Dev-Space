@@ -45,6 +45,7 @@ export function boardAgents(thread, { selfName = SELF_NAME } = {}) {
 
 /** Ordered, normalized roster identity. It is an observation, not authority. */
 export function boardRosterIdentity(members) {
+  if (!Array.isArray(members)) return [];
   const keys = new Set();
   return members.flatMap(member => {
     const kind = member?.kind;
@@ -62,8 +63,134 @@ export function boardRosterIdentity(members) {
 
 const HANDLE = /@(?:[\p{L}\p{N}_]|-+[\p{L}\p{N}_])[\p{L}\p{N}\p{M}_-]*(?:\.[\p{L}\p{N}\p{M}_-]+)*/uy;
 const RESERVED = /@(all|everyone)(?![\p{L}\p{N}\p{M}_-])/iuy;
-const INLINE_LITERALS = /<[^<>\n]*>|"(?:[^"\\\r\n]|\\[^\r\n])*"@[\p{L}\p{N}_.-]+|\[[^\[\]\n]*\]\(https?:\/\/[^)\n]*\)|(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"'`]+/giu;
-const BOARD_SPANS = new RegExp(INLINE_LITERALS.source + '|\\[[^\\[\\]\\n]{0,200}\\]\\((agent:\\/\\/[^)\\n]*)\\)', 'giu');
+const QUOTED_AT_DOMAIN = /[\p{L}\p{N}_.-]+/uy;
+const URL_BODY = /[^\s<>"'`]+/uy;
+const isAsciiAlpha = code => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+const isSchemeChar = code => isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+const startsWithCI = (value, offset, lowerLiteral) => {
+  if (offset + lowerLiteral.length > value.length) return false;
+  for (let i = 0; i < lowerLiteral.length; i++) {
+    let ch = value.charCodeAt(offset + i);
+    if (ch >= 65 && ch <= 90) ch += 32;
+    if (ch !== lowerLiteral.charCodeAt(i)) return false;
+  }
+  return true;
+};
+// Single-pass linear O(N) replacement for INLINE_LITERALS / BOARD_SPANS:
+// matches <...>, "..."@domain, [...](https?://...), scheme://... / www....,
+// and (when includeAgentLinks) [...]{0,200}(agent://...) without backtracking.
+function scanBoardLiterals(source, { includeAgentLinks = false } = {}, onMatch = null) {
+  const len = source.length;
+  let out = '';
+  let last = 0;
+  let quoteFailUntil = -1;
+  let schemeFailEnd = -1;
+  let parenSearchPos = -1;
+  let parenFoundPos = -1;
+  let parenLineEnd = -1;
+  const findCloseParenOnLine = pos => {
+    if (pos < parenLineEnd && parenFoundPos >= pos) return parenFoundPos;
+    if (pos < parenLineEnd && parenFoundPos === -1 && pos >= parenSearchPos) return -1;
+    parenSearchPos = pos;
+    for (let k = pos; k < len; k++) {
+      const ch = source.charCodeAt(k);
+      if (ch === 41) {
+        parenFoundPos = k;
+        if (parenLineEnd <= k) parenLineEnd = len;
+        return k;
+      }
+      if (ch === 10) {
+        parenFoundPos = -1;
+        parenLineEnd = k;
+        return -1;
+      }
+    }
+    parenFoundPos = -1;
+    parenLineEnd = len;
+    return -1;
+  };
+  let i = 0;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    let end = -1;
+    let agentUrl = null;
+    if (ch === 60) { // '<'
+      for (let k = i + 1; k < len; k++) {
+        const c = source.charCodeAt(k);
+        if (c === 62) { end = k + 1; break; }
+        if (c === 60 || c === 10) break;
+      }
+    } else if (ch === 34 && i >= quoteFailUntil) { // '"'
+      let k = i + 1;
+      while (k < len) {
+        const c = source.charCodeAt(k);
+        if (c === 92) { // '\\'
+          if (k + 1 < len) {
+            const next = source.charCodeAt(k + 1);
+            if (next !== 10 && next !== 13) { k += 2; continue; }
+          }
+          quoteFailUntil = k;
+          break;
+        }
+        if (c === 34) { // '"'
+          if (k + 1 < len && source.charCodeAt(k + 1) === 64) {
+            QUOTED_AT_DOMAIN.lastIndex = k + 2;
+            const domain = QUOTED_AT_DOMAIN.exec(source);
+            if (domain) { end = k + 2 + domain[0].length; break; }
+          }
+          quoteFailUntil = k;
+          break;
+        }
+        if (c === 10 || c === 13) { quoteFailUntil = k; break; }
+        k++;
+      }
+      if (k >= len && end === -1) quoteFailUntil = len;
+    } else if (ch === 91) { // '['
+      let j = i + 1;
+      while (j < len) {
+        const c = source.charCodeAt(j);
+        if (c === 93 || c === 91 || c === 10) break;
+        j++;
+      }
+      if (j < len && source.charCodeAt(j) === 93 && j + 1 < len && source.charCodeAt(j + 1) === 40) {
+        if (startsWithCI(source, j + 2, 'http://') || startsWithCI(source, j + 2, 'https://')) {
+          const close = findCloseParenOnLine(j + 2);
+          if (close !== -1) end = close + 1;
+        } else if (includeAgentLinks && (j - i - 1) <= 200 && startsWithCI(source, j + 2, 'agent://')) {
+          const close = findCloseParenOnLine(j + 2);
+          if (close !== -1) { end = close + 1; agentUrl = source.slice(j + 2, close); }
+        }
+      }
+    } else if (isAsciiAlpha(ch)) {
+      if (i >= schemeFailEnd) {
+        let k = i + 1;
+        while (k < len && isSchemeChar(source.charCodeAt(k))) k++;
+        if (k + 2 < len && source.charCodeAt(k) === 58 && source.charCodeAt(k + 1) === 47 && source.charCodeAt(k + 2) === 47) {
+          URL_BODY.lastIndex = k + 3;
+          const body = URL_BODY.exec(source);
+          if (body) end = k + 3 + body[0].length;
+          else schemeFailEnd = k;
+        } else {
+          schemeFailEnd = k;
+        }
+      }
+      if (end === -1 && (ch === 119 || ch === 87) && startsWithCI(source, i, 'www.')) {
+        URL_BODY.lastIndex = i + 4;
+        const body = URL_BODY.exec(source);
+        if (body) end = i + 4 + body[0].length;
+      }
+    }
+    if (end !== -1) {
+      if (onMatch) onMatch(source.slice(i, end), agentUrl, i);
+      out += source.slice(last, i) + mask(end - i);
+      last = end;
+      i = end;
+    } else {
+      i++;
+    }
+  }
+  return last === 0 ? source : out + source.slice(last);
+}
 const escaped = (value, index) => {
   let start = index;
   while (start > 0 && value[start - 1] === '\\') start--;
@@ -74,7 +201,8 @@ const mask = length => '\0'.repeat(length);
 // Deliberately smaller than a Markdown parser: line fences (even unclosed)
 // and equal-length backtick spans. Masking preserves offsets and cannot make
 // a name span quoted code or add a boundary where none existed in the source.
-function boardCodeMasked(value) {
+function boardCodeMasked(raw) {
+  const value = typeof raw === 'string' ? raw : '';
   const maskInline = span => {
     const runs = [...span.matchAll(/`+/gu)];
     const nextAt = new Map(), closes = [];
@@ -108,7 +236,7 @@ function boardCodeMasked(value) {
   return result + maskInline(value.slice(start));
 }
 
-export const boardLiteralMasked = value => boardCodeMasked(value).replace(INLINE_LITERALS, literal => mask(literal.length));
+export const boardLiteralMasked = value => scanBoardLiterals(boardCodeMasked(value));
 
 /** Both the composer and helper classify addresses; neither rewrites message text. */
 export function boardAddresses(message, members) {
@@ -120,15 +248,13 @@ export function boardAddresses(message, members) {
     const key = agent.profileId ? 'agent:' + agent.profileId : 'name:' + agent.name;
     if (!found.has(key) || found.get(key).index > index) found.set(key, { agent, index });
   };
-  const masked = boardCodeMasked(value)
-    .replace(BOARD_SPANS, (link, url, index) => {
-      if (!url) return mask(link.length);
-      if (link.includes('\0') || escaped(value, index)) return mask(link.length);
-      const id = url.slice('agent://'.length).split(/[/?#]/)[0];
-      const agent = /^[^\s]+$/u.test(url) && agents.find(candidate => candidate.profileId === id);
-      if (agent) note(agent, index); else invalid = true;
-      return mask(link.length);
-    });
+  const masked = scanBoardLiterals(boardCodeMasked(value), { includeAgentLinks: true }, (link, url, index) => {
+    if (!url) return;
+    if (link.includes('\0') || escaped(value, index)) return;
+    const id = url.slice('agent://'.length).split(/[/?#]/)[0];
+    const agent = /^[^\s]+$/u.test(url) && agents.find(candidate => candidate.profileId === id);
+    if (agent) note(agent, index); else invalid = true;
+  });
   const before = at => at === 0 || BOARD_ADDRESS_START.test(value[at - 1]);
   const after = at => (at === value.length || AFTER_MENTION.test(value[at])) && !(value[at] === '.' && /[\p{L}\p{N}\p{M}_-]/u.test(value.slice(at + 1, at + 3)));
   const names = [...new Set(agents.map(agent => agent.name).filter(name => name && !name.includes('@')))].sort((a, b) => b.length - a.length);
@@ -169,7 +295,7 @@ export function boardStoreMembers(thread, { selfName = SELF_NAME } = {}) {
     const clean = label(name);
     if (!clean) continue;
     const self = name === selfName;
-    const role = ROLES.includes(roles[name]) ? roles[name] : self ? 'owner' : 'member';
+    const role = own(roles, name) && ROLES.includes(roles[name]) ? roles[name] : self ? 'owner' : 'member';
     const profileId = !self && own(links, name) && isProfileId(links[name]?.profileId) ? links[name].profileId : null;
     const alias = own(thread.boardRosterAliases, name) ? thread.boardRosterAliases[name] : null;
     const storedLabel = alias?.profileId === profileId && own(alias, 'label') ? label(alias.label) || null : clean;
@@ -268,6 +394,7 @@ const hasInput = value => value != null && (!Array.isArray(value) || value.lengt
 /** An empty suggestion response is only a room-scoped acknowledgement. */
 export const boardEmptyResolution = value => value != null && typeof value.resolutionId === 'string' && Array.isArray(value.chosen) && value.chosen.length === 0;
 export function boardHasScopedResources(input) {
+  if (!input || typeof input !== 'object') return false;
   return ['contextSnapshotIds', 'expectedContextScope', 'attachments', 'selectedSources', 'selectedResources', 'acceptedContextResources']
     .some(key => hasInput(input[key])) || (hasInput(input.contextResolution) && !boardEmptyResolution(input.contextResolution));
 }
@@ -627,7 +754,32 @@ export function cleanDuplicateBoardThreadTitle(title) {
   if (!clean) return clean;
   // Collapse duplicated trailing "Board Board" / "보드 보드" / "Board 보드" (with optional "대화")
   // into a single D2 "보드" without touching valid single-word titles like "물류 Board 대화".
-  return clean.replace(/(?:\s+(?:board|보드)){2,}(\s+대화)?$/iu, (_, suffix) => ` 보드${suffix || ''}`);
+  // Scan right-to-left in O(N) so repeated " board" tokens before a non-matching tail never backtrack.
+  const isWs = ch => /\s/u.test(ch);
+  let end = clean.length;
+  let suffix = '';
+  if (clean.endsWith('대화')) {
+    let wsStart = clean.length - 2;
+    while (wsStart > 0 && isWs(clean[wsStart - 1])) wsStart--;
+    if (wsStart < clean.length - 2) {
+      suffix = clean.slice(wsStart);
+      end = wsStart;
+    }
+  }
+  let count = 0;
+  let cut = end;
+  while (cut > 0) {
+    let wordStart = -1;
+    if (cut >= 5 && clean.slice(cut - 5, cut).toLowerCase() === 'board') wordStart = cut - 5;
+    else if (cut >= 2 && clean.slice(cut - 2, cut) === '보드') wordStart = cut - 2;
+    if (wordStart <= 0) break;
+    let wsStart = wordStart;
+    while (wsStart > 0 && isWs(clean[wsStart - 1])) wsStart--;
+    if (wsStart === wordStart) break;
+    count++;
+    cut = wsStart;
+  }
+  return count >= 2 ? `${clean.slice(0, cut)} 보드${suffix}` : clean;
 }
 
 export const BOARD_BIND_TEXT = Object.freeze({
@@ -671,8 +823,9 @@ export function boardForNewThread({ on = false, cardBoardId = null, workingBoard
 export function boardThreadForBoard(threads, boardId, on = true) {
   const id = boardIdText(boardId);
   if (!on || !id) return null;
+  const rank = value => { const t = timeOf(value); return Number.isFinite(t) ? t : 0; };
   return (Array.isArray(threads) ? threads : []).filter(thread => boundBoardId(thread) === id)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] ?? null;
+    .sort((a, b) => rank(b.updatedAt) - rank(a.updatedAt))[0] ?? null;
 }
 
 /** The chip in a Board Thread's head: { label, title, bound }, or null for a DM or while the flag is off. */
@@ -680,7 +833,7 @@ export function boardBindChip(thread, boardTitles, on = true) {
   if (on !== true || !isBoardRoom(thread)) return null;
   const id = boundBoardId(thread);
   if (!id) return { label: BOARD_BIND_TEXT.chipNone, title: BOARD_BIND_TEXT.chipTitleNone, bound: false, boardId: null };
-  const title = text(boardTitles?.[id]);
+  const title = own(boardTitles, id) ? text(boardTitles[id]) : '';
   return { label: title || BOARD_BIND_TEXT.chipUnknown, title: BOARD_BIND_TEXT.chipTitleBound(title || BOARD_BIND_TEXT.chipUnknown), bound: true, boardId: id };
 }
 
@@ -692,7 +845,7 @@ export const boardBindTalkEnabled = bridgeState => bridgeState?.capabilities?.bo
 /** The connected Board's name as plain words in a Board Thread's head: { title, boardId }, or null (no Board, a Board without a saved name, a DM). */
 export function boardBindHeadName(thread, boardTitles, on = true) {
   const id = on === true ? boundBoardId(thread) : null;
-  const title = id ? text(boardTitles?.[id]) : '';
+  const title = id && own(boardTitles, id) ? text(boardTitles[id]) : '';
   return title ? { title, boardId: id } : null;
 }
 
@@ -709,7 +862,7 @@ export function boardBindTalkRequest({ run, thread, clientThreadId, boardTitles 
 /** The Board's name beside a Board Thread in the chat list, or null. */
 export function boardListLabel(thread, boardTitles, on = true) {
   const id = boundBoardId(thread, on);
-  const title = id ? text(boardTitles?.[id]) : '';
+  const title = id && own(boardTitles, id) ? text(boardTitles[id]) : '';
   return title ? BOARD_BIND_TEXT.listBoard(title) : null;
 }
 

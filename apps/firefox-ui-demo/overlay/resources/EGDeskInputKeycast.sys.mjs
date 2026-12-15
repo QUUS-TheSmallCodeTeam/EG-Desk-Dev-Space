@@ -146,8 +146,8 @@ function classifyKeycastPath(target, visited) {
         getAttr(node, 'autocomplete'),
         // Only the exact usage-search prompt is non-secret. Keep every other
         // marker (including a token name/id or an auth ancestor) authoritative.
-        ...['aria-label', 'placeholder'].map(attr => getAttr(node, attr)).filter(text => text.trim() !== '토큰 사용량 검색'),
-      ].join(' ');
+        ...['aria-label', 'placeholder'].map(attr => getAttr(node, attr)).filter(text => text.normalize('NFC').trim() !== '토큰 사용량 검색'),
+      ].join(' ').normalize('NFC');
       if (SENSITIVE_ATTR_RE.test(hint)) return true;
     }
     return false;
@@ -254,6 +254,7 @@ export function createKeycastStateMachine({
   pointerLingerMs = 800,
   now = Date.now,
 } = {}) {
+  const chipCap = Number.isFinite(maxChips) ? Math.max(0, Math.floor(maxChips)) : 2;
   const heldModifiers = new Set();
   let spaceHeld = false;
   let activeDragChipId = null;
@@ -310,7 +311,7 @@ export function createKeycastStateMachine({
       expiresAt: held ? Infinity : nowMs + lingerMs,
     };
     chips.push(chip);
-    while (chips.length > maxChips) {
+    while (chips.length > chipCap) {
       chips.shift();
     }
     return chip;

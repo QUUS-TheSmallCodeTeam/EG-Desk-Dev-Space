@@ -60,6 +60,7 @@ export function createAnnotationZone(deps) {
       if (!entry.restored && !entry.receivedUri) entry.receivedUri = annotationBrowserUri(found);
       return found;
     }
+    entry.card = null;
     return null;
   }
 
@@ -517,7 +518,8 @@ export function createAnnotationZone(deps) {
     return entry ? annotationPublic(entry) : null;
   }
 
-  function listAnnotationSets({ cardId = null, includeDismissed = false } = {}) {
+  function listAnnotationSets(options = {}) {
+    const { cardId = null, includeDismissed = false } = options && typeof options === 'object' ? options : {};
     const list = [];
     for (const entry of annotationEntries.values()) {
       const view = annotationPublic(entry);
@@ -569,13 +571,14 @@ export function createAnnotationZone(deps) {
   }
 
   function revealAnnotationSet(setId, options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
     const target = annotationTarget(setId);
     if (!target) return false;
     const entry = annotationEntries.get(setId);
     if (annotationIsHidden(entry, target.card)) annotationSetHidden(entry, false);
     if (target.card) {
       focusCanvasCard(target.card);
-      revealOpenCanvasCard(target.card, { opener: options.opener || null, kind: 'annotation' });
+      revealOpenCanvasCard(target.card, { opener: opts.opener || null, kind: 'annotation' });
     }
     emphasizeAnnotationSet(setId, true);
     if (typeof setTimeout === 'function') {

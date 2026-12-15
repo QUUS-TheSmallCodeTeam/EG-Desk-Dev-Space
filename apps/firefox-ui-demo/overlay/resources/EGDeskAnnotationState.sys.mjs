@@ -195,8 +195,9 @@ export function rectFromViewportBounds(bounds, viewport) {
   const left = Math.max(0, bounds.x), top = Math.max(0, bounds.y);
   const right = Math.min(viewport.width, bounds.x + bounds.width), bottom = Math.min(viewport.height, bounds.y + bounds.height);
   if (right <= left || bottom <= top) return null;
-  return { x: round4(left / viewport.width), y: round4(top / viewport.height),
-    w: round4((right - left) / viewport.width), h: round4((bottom - top) / viewport.height) };
+  const w = round4((right - left) / viewport.width), h = round4((bottom - top) / viewport.height);
+  if (w <= 0 || h <= 0) return null;
+  return { x: round4(left / viewport.width), y: round4(top / viewport.height), w, h };
 }
 
 // Whether marks computed on an earlier observation still describe the card.
@@ -224,7 +225,11 @@ export const annotationStale = (set, current) => annotationFreshness(set, curren
 // content-area ratios. Display only; it never changes the stored geometry.
 export function annotationScrollOffset(set, current) {
   const source = set?.source;
-  if (!source?.scroll || !source.viewport || !finite(current?.scroll?.x) || !finite(current?.scroll?.y)) return { x: 0, y: 0 };
+  if (!source?.scroll || !source.viewport
+      || !finite(source.scroll.x) || !finite(source.scroll.y)
+      || !finite(source.viewport.width) || source.viewport.width <= 0
+      || !finite(source.viewport.height) || source.viewport.height <= 0
+      || !finite(current?.scroll?.x) || !finite(current?.scroll?.y)) return { x: 0, y: 0 };
   if (annotationFreshness(set, current).stale) return { x: 0, y: 0 };
   return { x: round4((source.scroll.x - current.scroll.x) / source.viewport.width),
     y: round4((source.scroll.y - current.scroll.y) / source.viewport.height) };
@@ -248,16 +253,19 @@ export function projectItem(item, contentRect, { space = 'card', offset = { x: 0
   for (const key of ['label', 'note', 'purpose', 'confidence']) if (item[key] !== undefined) projected[key] = item[key];
   let box;
   if (RECT_TYPES.has(item.type)) {
+    if (!item.rect || !finite(item.rect.x) || !finite(item.rect.y) || !finite(item.rect.w) || !finite(item.rect.h) || item.rect.w <= 0 || item.rect.h <= 0) return null;
     const origin = point(item.rect);
     projected.rect = { ...origin, width: round1(canvas ? item.rect.w : item.rect.w * contentRect.width),
       height: round1(canvas ? item.rect.h : item.rect.h * contentRect.height) };
     box = projected.rect;
   } else if (LINE_TYPES.has(item.type)) {
+    if (!item.from || !item.to || !finite(item.from.x) || !finite(item.from.y) || !finite(item.to.x) || !finite(item.to.y)) return null;
     const from = point(item.from), to = point(item.to);
     projected.line = { x1: from.x, y1: from.y, x2: to.x, y2: to.y };
     box = { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y),
       width: Math.max(Math.abs(to.x - from.x), 0.1), height: Math.max(Math.abs(to.y - from.y), 0.1) };
   } else {
+    if (!item.at || !finite(item.at.x) || !finite(item.at.y)) return null;
     projected.point = point(item.at);
     box = { ...projected.point, width: 0.1, height: 0.1 };
   }
@@ -349,9 +357,10 @@ export function editAnnotationItem(set, itemId, patch = {}, { by = 'user', now =
 
 export function annotationCounts(set) {
   const counts = { total: 0, proposed: 0, accepted: 0, edited: 0, dismissed: 0 };
-  for (const item of set?.items || []) {
+  for (const item of Array.isArray(set?.items) ? set.items : []) {
+    if (!item || typeof item !== 'object') continue;
     counts.total += 1;
-    if (Object.hasOwn(counts, item.status)) counts[item.status] += 1;
+    if (ANNOTATION_STATUSES.includes(item.status)) counts[item.status] += 1;
   }
   return counts;
 }

@@ -16,7 +16,12 @@ const freeze = value => {
 export function boardCanvasFilename(title) {
   let base = (typeof title === 'string' ? title : '').normalize('NFC')
     .replace(/[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '-')
-    .replace(/\s+/g, ' ').trim().replace(/(?:\.canvas)+$/i, '').replace(/^[. ]+|[. ]+$/g, '')
+    .replace(/\s+/g, ' ').trim()
+  while (base.length >= 7 && base.slice(-7).toLowerCase() === '.canvas') base = base.slice(0, -7)
+  let start = 0, end = base.length
+  while (start < end && (base[start] === '.' || base[start] === ' ')) start++
+  while (end > start && (base[end - 1] === '.' || base[end - 1] === ' ')) end--
+  base = base.slice(start, end)
   const encoder = new TextEncoder()
   let bytes = 0, bounded = ''
   for (const char of Array.from(base).slice(0, 80)) {
