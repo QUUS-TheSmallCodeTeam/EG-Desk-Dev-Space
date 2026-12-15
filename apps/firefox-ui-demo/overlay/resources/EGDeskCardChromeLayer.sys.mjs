@@ -2395,7 +2395,7 @@ export function createCardChromeLayerController({
     };
   };
 
-  // 임시 이름 (Lane BACKBARDIM): 가려진 구멍이 크롬 바 띠와 겹칠 때만 흐림 복제 바를 동기화하고, 아니면 즉시 제거한다.
+  // 임시 이름 (Lane BACKBARDIM + NB-DIMCLONE + DIMCLONE): 가려진 구멍이 크롬 바 띠와 겹칠 때만 흐림 복제 바를 동기화하고, 아니면 즉시 제거한다.
   const syncDimEntry = (entry, {
     leftPx,
     topPx,
@@ -2413,8 +2413,18 @@ export function createCardChromeLayerController({
     narrowAttr,
     densityAttr,
     hybridMode,
+    effectiveSubbarHeight = 0, // 임시 이름 (Lane NB-DIMCLONE): 보이는 둘째 줄 높이(px). 숨김·SUBBAR 꺼짐이면 0
   }) => {
-    if (!occludedBarDim || suppressInFocus || !occlusion?.occluded || !holesIntersectChromeBar(occlusion.holes, effectiveBarHeight, barTopOffset)) {
+    // 임시 이름 (Lane DIMCLONE): 룩 꺼짐(!lookOn())에서는 BACKBARDIM CSS(:root.egd-design-virtual)가 적용되지 않으므로 스타일 없는 (0,0) 흐림 복제를 만들거나 유지하지 않는다.
+    if (!occludedBarDim || !lookOn() || suppressInFocus || !occlusion?.occluded) {
+      if (entry.dim) removeDimEntry(entry);
+      return;
+    }
+    // 임시 이름 (Lane NB-DIMCLONE): 상단 고정이 아니고 둘째 줄이 보이면 원래 바는 그 높이만큼 위(CSS bottom: calc(100% + Npx))라 판정도 그 줄을 본다.
+    // 고정이면 barTopOffset 그대로, 둘째 줄 0 이면 null 그대로라 지금과 같다.
+    const dimSubbarLift = (!topClamped && Number.isFinite(effectiveSubbarHeight) && effectiveSubbarHeight > 0) ? effectiveSubbarHeight : 0;
+    const dimBarTopOffset = dimSubbarLift > 0 ? -((Number.isFinite(effectiveBarHeight) ? effectiveBarHeight : CARD_CHROME_BAR_HEIGHT_PX) + dimSubbarLift) : barTopOffset;
+    if (!holesIntersectChromeBar(occlusion.holes, effectiveBarHeight, dimBarTopOffset)) {
       if (entry.dim) removeDimEntry(entry);
       return;
     }
@@ -2433,7 +2443,7 @@ export function createCardChromeLayerController({
     if (dim.cache.height !== heightPx) { dim.cache.height = heightPx; dim.item.style.height = heightPx; }
     if (dim.cache.zIndex !== zStr) { dim.cache.zIndex = zStr; dim.item.style.zIndex = zStr; }
     const nextDimBarTop = topClamped ? barTopPx : '';
-    const nextDimBarBottom = topClamped ? 'auto' : '';
+    const nextDimBarBottom = topClamped ? 'auto' : (dimSubbarLift > 0 ? `calc(100% + ${dimSubbarLift}px)` : ''); // 임시 이름 (Lane NB-DIMCLONE): 원래 바 CSS(uc.css SUBBAR 규칙)와 같은 식
     if (dim.cache.barTop !== nextDimBarTop) { dim.cache.barTop = nextDimBarTop; dim.bar.style.top = nextDimBarTop; }
     if (dim.cache.barBottom !== nextDimBarBottom) { dim.cache.barBottom = nextDimBarBottom; dim.bar.style.bottom = nextDimBarBottom; }
     if (topClamped) {
@@ -4192,6 +4202,7 @@ export function createCardChromeLayerController({
           narrowAttr,
           densityAttr,
           hybridMode: m.hybridMode,
+          effectiveSubbarHeight: m.subbarState?.visible ? m.subbarState.height : 0, // 임시 이름 (Lane NB-DIMCLONE)
         });
       }
       if (focusTabPolicyEnabled) {
@@ -4590,6 +4601,10 @@ export function createCardChromeLayerController({
     if (target === enabled) {
       const fallbackChanged = syncLookOffFallback(wantLookOffFallback);
       if (enabled && (fallbackChanged || lookChanged)) {
+        // 임시 이름 (Lane DIMCLONE): 룩이 꺼지는 순간 rAF 전에도 스타일 없는 흐림 복제가 남지 않도록 즉시 제거한다.
+        if (!currentLookOn && occludedBarDim) {
+          for (const entry of entries.values()) removeDimEntry(entry);
+        }
         prevOccSnapshot = null;
         markOccDirty();
         occCacheEpoch += 1;
