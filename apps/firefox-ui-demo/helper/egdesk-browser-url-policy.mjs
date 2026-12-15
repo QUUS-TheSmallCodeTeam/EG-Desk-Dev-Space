@@ -74,12 +74,21 @@ const IPV6 = /^\[[0-9a-f:.]+\]$/
 
 function record(value) { return !!value && typeof value === 'object' && !Array.isArray(value) }
 
+function hasEmptyDomainLabel(hostname) {
+  if (typeof hostname !== 'string' || !hostname) return true
+  if (hostname.startsWith('[')) return false
+  const host = hostname.replace(/\.$/, '')
+  return !host || host.split('.').some(label => !label)
+}
+
 // Same rule as egdesk-browser-tool-runtime.mjs hostSite: the registrable domain from a
 // short suffix list; null for IP, single-label or listed-suffix hosts (exact origin then).
 export function defaultSiteForHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/\.+$/, '')
+  if (typeof hostname !== 'string') return null
+  const host = hostname.toLowerCase().replace(/\.$/, '')
   if (!host || host.includes(':') || host.startsWith('[') || IPV4.test(host) || !host.includes('.')) return null
   const labels = host.split('.')
+  if (labels.some(label => !label)) return null
   const keep = MULTI_LABEL_SUFFIXES.has(labels.slice(-2).join('.')) ? 3 : 2
   return labels.length >= keep ? labels.slice(-keep).join('.') : null
 }
@@ -101,6 +110,7 @@ function parseWebUrl(value) {
     return { error: DANGEROUS_SCHEMES.has(url.protocol) ? 'dangerous-scheme' : 'scheme-not-web' }
   }
   if (url.username || url.password) return { error: 'credentials-in-url' }
+  if (hasEmptyDomainLabel(url.hostname)) return { error: 'invalid-url' }
   return { url }
 }
 
@@ -108,22 +118,22 @@ function webUrlOrNull(value) {
   if (typeof value !== 'string' || !value) return null
   try {
     const url = new URL(value)
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !hasEmptyDomainLabel(url.hostname) ? url : null
   } catch { return null }
 }
 
-function canonicalHost(hostname) { return String(hostname || '').toLowerCase().replace(/\.+$/, '') }
+function canonicalHost(hostname) { return typeof hostname === 'string' ? hostname.toLowerCase().replace(/\.$/, '') : '' }
 
 // Domain-only pattern: an exact host, or '*.' and a base of two or more labels.
 // IP and single-label hosts (localhost) are exact only. An allow '*.' may not sit on a
 // listed public or shared-hosting suffix ('*.co.kr', '*.github.io'); a block one may.
 function normalizeHostPattern(raw, kind) {
   if (typeof raw !== 'string') return null
-  let text = raw.trim().toLowerCase().replace(/\.+$/, '')
+  let text = raw.trim().toLowerCase().replace(/\.$/, '')
   if (!text || text.length > NAVIGATION_POLICY_LIMITS.pattern) return null
   let wildcard = false
   if (text.startsWith('*.')) { wildcard = true; text = text.slice(2) }
-  if (!text || text.includes('*')) return null
+  if (!text || text.includes('*') || text.startsWith('.') || text.endsWith('.') || text.includes('..')) return null
   if (IPV6.test(text)) {
     if (wildcard) return null
     try { return new URL(`http://${text}/`).hostname } catch { return null }
@@ -132,7 +142,7 @@ function normalizeHostPattern(raw, kind) {
   if (!/^[\p{L}\p{N}\p{M}.-]+$/u.test(text)) return null
   let host
   try { host = canonicalHost(new URL(`http://${text}/`).hostname) } catch { return null }
-  if (!host || host.length > NAVIGATION_POLICY_LIMITS.pattern) return null
+  if (!host || host.length > NAVIGATION_POLICY_LIMITS.pattern || hasEmptyDomainLabel(host)) return null
   const labels = host.split('.')
   if (IPV4.test(host)) return wildcard ? null : host
   if (labels.some(label => !DOMAIN_LABEL.test(label))) return null
@@ -144,7 +154,7 @@ function normalizeHostPattern(raw, kind) {
 
 function matchingRule(host, rules) {
   for (const rule of rules) {
-    if (rule.startsWith('*.') ? host.endsWith(rule.slice(1)) : host === rule) return rule
+    if (rule.startsWith('*.') ? (host.length > rule.length - 1 && host.endsWith(rule.slice(1))) : host === rule) return rule
   }
   return null
 }

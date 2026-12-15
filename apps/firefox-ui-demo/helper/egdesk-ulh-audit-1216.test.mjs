@@ -220,7 +220,9 @@ test('browser-url-policy: formResultLanded rejects non-http opaque origins; site
   assert.deepEqual(sitePatternsFromInput('file:80'), { ok: false, reason: 'dangerous-scheme' })
   assert.equal(sitePatternsFromInput('localhost:3000').ok, true)
   assert.equal(sitePatternsFromInput('example.com', null).ok, true)
-  assert.equal(defaultSiteForHost('sub.example.com..'), 'example.com')
+  // BRA-08 / http-svc-audit-1216 alignment: single trailing root dot is valid; empty DNS label ('..') returns null.
+  assert.equal(defaultSiteForHost('sub.example.com.'), 'example.com')
+  assert.equal(defaultSiteForHost('sub.example.com..'), null)
 })
 
 // ---- 5. egdesk-terminal-git-facts.mjs ----

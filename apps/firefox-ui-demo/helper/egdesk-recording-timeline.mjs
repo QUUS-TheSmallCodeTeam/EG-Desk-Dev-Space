@@ -50,9 +50,17 @@ export {
 
 const INGEST_BODY_LIMIT = 256 * 1024
 const INGEST_MAX_EVENTS = 200
+const MAX_INGEST_FUTURE_SKEW_MS = 60_000
 /** 임시 이름 (Lane TLFIX): short bridge reordering window (ms) so chrome 250ms batches and immediate bridge events flush in monotonic wallMs order. */
 export const DEFAULT_REORDER_WINDOW_MS = 400
 const MAX_REORDER_BUFFER = 2000
+
+function normalizedSafeDir(dir) {
+  if (!isSafeAbsoluteDir(dir)) return null
+  if (dir.split(/[\\/]/).includes('..')) return null
+  if (dir === '/' || /^[A-Za-z]:[\\/]$/.test(dir)) return dir
+  return dir.replace(/[\\/]+$/, '') || '/'
+}
 
 const FILE_OPEN_ROUTES = new Map([
   ['/v1/files/read', 'readFile'],
@@ -111,7 +119,9 @@ function extractCardId(obj) {
 // an empty file, a file whose first line is not this recording's recording.start, symlinks/hard links, names not made by start().
 const TIMELINE_SUFFIX = '.timeline.jsonl'
 const NO_FOLLOW_APPEND = fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0)
+const NO_FOLLOW_OPEN_APPEND = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0)
 const LEFTOVER_TAIL_BYTES = 64 * 1024 // 임시 이름 (H0CWIN F4): a closed log is recognised from its tail only; only an open one is read whole
+const LEFTOVER_MAX_BYTES = 64 * 1024 * 1024
 
 function readTimelineTail(filePath, size) {
   const start = Math.max(0, size - LEFTOVER_TAIL_BYTES)
@@ -128,6 +138,53 @@ function readTimelineTail(filePath, size) {
   }
 }
 
+function scanLeftoverTimeline(filePath, expectedStat) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+  try {
+    const fst = fs.fstatSync(fd)
+    if (!fst.isFile() || fst.nlink !== 1 || fst.dev !== expectedStat.dev || fst.ino !== expectedStat.ino || fst.size === 0 || fst.size > LEFTOVER_MAX_BYTES) {
+      return null
+    }
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, fst.size))
+    let offset = 0
+    let firstLine = null
+    let firstPrefix = ''
+    let newlineCount = 0
+    let lastByte = 0
+    let tailBuf = Buffer.alloc(0)
+    while (offset < fst.size) {
+      const n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, fst.size - offset), offset)
+      if (n <= 0) break
+      const slice = chunk.subarray(0, n)
+      if (firstLine === null && firstPrefix.length < LEFTOVER_TAIL_BYTES) {
+        const nl = slice.indexOf(0x0a)
+        if (nl !== -1) {
+          firstLine = firstPrefix + slice.subarray(0, nl).toString('utf8')
+        } else {
+          firstPrefix += slice.toString('utf8')
+        }
+      }
+      for (let i = 0; i < n; i++) if (slice[i] === 0x0a) newlineCount += 1
+      lastByte = slice[n - 1]
+      const copy = Buffer.from(slice)
+      const combined = tailBuf.length ? Buffer.concat([tailBuf, copy]) : copy
+      tailBuf = combined.length > LEFTOVER_TAIL_BYTES ? combined.subarray(combined.length - LEFTOVER_TAIL_BYTES) : combined
+      offset += n
+    }
+    if (offset === 0 || firstLine === null) return null
+    const endsWithNewline = lastByte === 0x0a
+    const lineCount = endsWithNewline ? newlineCount : newlineCount + 1
+    const tailText = tailBuf.toString('utf8')
+    const tailLines = tailText.split('\n')
+    if (tailLines.at(-1) === '') tailLines.pop()
+    const tailCut = offset > tailBuf.length && tailLines.length > 0
+    const usableTail = tailCut ? tailLines.slice(1) : tailLines
+    return { firstLine, lineCount, endsWithNewline, tailLines: usableTail }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 function parseTimelineLine(line) {
   try {
     const value = JSON.parse(line)
@@ -138,31 +195,38 @@ function parseTimelineLine(line) {
 }
 
 /** 임시 이름 (H0CWIN F4): closes leftover step logs in `dir`; returns the recording ids it closed. */
-export function closeLeftoverTimelines({ dir, reason = 'bridge-closing', ownPid = process.pid, isAlive = isPidAlive, now = Date.now } = {}) {
+export function closeLeftoverTimelines(options = {}) {
   const closed = []
-  if (!isSafeAbsoluteDir(dir)) return closed
+  const opts = options && typeof options === 'object' ? options : {}
+  const { dir, reason = 'bridge-closing', ownPid = process.pid, isAlive = isPidAlive, now = Date.now } = opts
+  const cleanDir = normalizedSafeDir(dir)
+  if (!cleanDir) return closed
   let names = []
-  try { names = fs.readdirSync(dir) } catch { return closed }
+  try {
+    const dirSt = fs.lstatSync(cleanDir)
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return closed
+    names = fs.readdirSync(cleanDir)
+  } catch { return closed }
   for (const name of names) {
     const id = name.endsWith(TIMELINE_SUFFIX) ? name.slice(0, -TIMELINE_SUFFIX.length) : ''
     if (!RECORDING_ID.test(id)) continue
-    const filePath = path.join(dir, name)
+    const filePath = path.join(cleanDir, name)
     try {
       const st = fs.lstatSync(filePath)
-      if (!st.isFile() || st.nlink !== 1 || st.size === 0) continue
+      if (!st.isFile() || st.nlink !== 1 || st.size === 0 || st.size > LEFTOVER_MAX_BYTES) continue
       const tailLine = readTimelineTail(filePath, st.size)
       if (tailLine !== null && parseTimelineLine(tailLine)?.kind === 'recording.stop') continue
-      if (!readLeftoverSidecar(dir, id, { ownPid, isAlive })) continue
-      const text = fs.readFileSync(filePath, 'utf8')
-      const firstEnd = text.indexOf('\n')
-      const start = firstEnd > 0 ? parseTimelineLine(text.slice(0, firstEnd)) : null
+      if (!readLeftoverSidecar(cleanDir, id, { ownPid, isAlive })) continue
+      const scanned = scanLeftoverTimeline(filePath, st)
+      if (!scanned) continue
+      const start = scanned.firstLine ? parseTimelineLine(scanned.firstLine) : null
       if (!start || start.kind !== 'recording.start' || start.source !== 'desk' || start.data?.recordingId !== id) continue
-      const lines = text.split('\n')
-      if (lines.at(-1) === '') lines.pop()
-      if (parseTimelineLine(lines.at(-1))?.kind === 'recording.stop') continue
+      if (parseTimelineLine(scanned.tailLines.at(-1))?.kind === 'recording.stop') continue
       const startedAtMs = parseFiniteInt(start.data?.startedAtMs) ?? parseFiniteInt(start.wallMs)
       let lastWallMs = null
-      for (let i = lines.length - 1; i >= 0 && lastWallMs === null; i--) lastWallMs = parseFiniteInt(parseTimelineLine(lines[i])?.wallMs)
+      for (let i = scanned.tailLines.length - 1; i >= 0 && lastWallMs === null; i--) {
+        lastWallMs = parseFiniteInt(parseTimelineLine(scanned.tailLines[i])?.wallMs)
+      }
       const wallMs = Math.max(lastWallMs ?? startedAtMs ?? now(), startedAtMs ?? -Infinity)
       const entry = buildTimelineEntry({
         startedAtMs: startedAtMs ?? wallMs,
@@ -170,11 +234,13 @@ export function closeLeftoverTimelines({ dir, reason = 'bridge-closing', ownPid 
         source: 'desk',
         cardId: null,
         kind: 'recording.stop',
-        data: { recordingId: id, reason: safeShortString(reason, 64) || 'stopped', lines: lines.length + 1 },
+        data: { recordingId: id, reason: safeShortString(reason, 64) || 'stopped', lines: scanned.lineCount + 1 },
       })
       const fd = fs.openSync(filePath, NO_FOLLOW_APPEND)
       try {
-        fs.writeSync(fd, (text.endsWith('\n') ? '' : '\n') + formatTimelineJsonlLine(entry))
+        const wst = fs.fstatSync(fd)
+        if (!wst.isFile() || wst.nlink !== 1 || wst.dev !== st.dev || wst.ino !== st.ino) continue
+        fs.writeSync(fd, (scanned.endsWithNewline ? '' : '\n') + formatTimelineJsonlLine(entry))
       } finally {
         fs.closeSync(fd)
       }
@@ -215,20 +281,21 @@ function closeWriteStream(stream) {
  *   now?: () => number
  *   onAgentStepStart?: ({ stepId, cardId, tool, runId }) => void
  */
-export function createRecordingTimelineService({
-  env = process.env,
-  enabled = () => isRecordingTimelineEnabled(env),
-  includeConsoleText = () => isRecordingTimelineConsoleTextEnabled(env),
-  port = 39218,
-  now = Date.now,
-  onAgentStepStart = null,
-  reorderWindowMs = DEFAULT_REORDER_WINDOW_MS,
-  setTimeout: setTimer = setTimeout,
-  clearTimeout: clearTimer = clearTimeout,
-  recordingsDir = null, // 임시 이름 (H0CWIN F4)
-  isPidAlive: pidAlive = isPidAlive, // 임시 이름 (H0CWIN F4)
-  recordingDirOf = null, // 임시 이름 (round 20261215 RECPATH): id -> folder of that recording, asked when a 'started' event has no dir
-} = {}) {
+export function createRecordingTimelineService(options = {}) {
+  const {
+    env = process.env,
+    enabled = () => isRecordingTimelineEnabled(env),
+    includeConsoleText = () => isRecordingTimelineConsoleTextEnabled(env),
+    port = 39218,
+    now = Date.now,
+    onAgentStepStart = null,
+    reorderWindowMs = DEFAULT_REORDER_WINDOW_MS,
+    setTimeout: setTimer = setTimeout,
+    clearTimeout: clearTimer = clearTimeout,
+    recordingsDir = null, // 임시 이름 (H0CWIN F4)
+    isPidAlive: pidAlive = isPidAlive, // 임시 이름 (H0CWIN F4)
+    recordingDirOf = null, // 임시 이름 (round 20261215 RECPATH): id -> folder of that recording, asked when a 'started' event has no dir
+  } = options && typeof options === 'object' ? options : {}
   const windowMs = Number.isFinite(reorderWindowMs) && reorderWindowMs >= 0 ? Math.round(reorderWindowMs) : DEFAULT_REORDER_WINDOW_MS
   let session = null // { id, dir, filePath, startedAtMs, stream, closed, closePromise, agentStepSeq, activitySteps, lineCount, buffer, entrySeq, reorderTimer, lastFlushedWallMs }
   let lastFinished = null
@@ -353,33 +420,46 @@ export function createRecordingTimelineService({
 
   function openSession(ev) {
     if (!isOn()) return { ok: false, reason: 'disabled' }
-    if (!isSafeRecordingId(ev.id) || !isSafeAbsoluteDir(ev.dir)) {
+    const cleanDir = normalizedSafeDir(ev.dir)
+    if (!isSafeRecordingId(ev.id) || !cleanDir) {
       return { ok: false, reason: 'invalid-session' }
     }
     if (session && !session.closed && session.id === ev.id) {
       return { ok: true, id: session.id, filePath: session.filePath, deduplicated: true }
     }
+
+    try {
+      fs.mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+      const dirSt = fs.lstatSync(cleanDir)
+      if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return { ok: false, reason: 'dir-unwritable' }
+    } catch {
+      return { ok: false, reason: 'dir-unwritable' }
+    }
+    const filePath = path.join(cleanDir, `${ev.id}.timeline.jsonl`)
+    let fd = null
+    let stream
+    try {
+      fd = fs.openSync(filePath, NO_FOLLOW_OPEN_APPEND, 0o600)
+      const fst = fs.fstatSync(fd)
+      if (!fst.isFile() || fst.nlink !== 1) {
+        fs.closeSync(fd)
+        return { ok: false, reason: 'file-unwritable' }
+      }
+      stream = fs.createWriteStream(null, { fd, encoding: 'utf8', autoClose: true })
+      fd = null
+      stream.on('error', () => {})
+    } catch {
+      if (fd !== null) { try { fs.closeSync(fd) } catch {} }
+      return { ok: false, reason: 'file-unwritable' }
+    }
+
     if (session && !session.closed) {
       void closeSession(session.id, 'replaced')
     }
 
-    try {
-      fs.mkdirSync(ev.dir, { recursive: true })
-    } catch {
-      return { ok: false, reason: 'dir-unwritable' }
-    }
-    const filePath = path.join(ev.dir, `${ev.id}.timeline.jsonl`)
-    let stream
-    try {
-      stream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf8' })
-      stream.on('error', () => {})
-    } catch {
-      return { ok: false, reason: 'file-unwritable' }
-    }
-
     const s = {
       id: ev.id,
-      dir: ev.dir,
+      dir: cleanDir,
       filePath,
       startedAtMs: ev.startedAtMs,
       stream,
@@ -463,17 +543,24 @@ export function createRecordingTimelineService({
    * Records terminal output as metadata only: byte count and newline count of the chunk.
    * The text itself is never written (no opt-in text path exists in this round).
    */
-  function onTerminalOutput(sessionId, chunk, { cardId = null, wallMs = now() } = {}) {
+  function onTerminalOutput(sessionId, chunk, options = {}) {
     if (!isActive()) return false
-    const isBuf = Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
-    const bytes = isBuf ? chunk.byteLength : Buffer.byteLength(String(chunk ?? ''), 'utf8')
-    if (!bytes) return false
+    const { cardId = null, wallMs = now() } = options && typeof options === 'object' ? options : {}
+    const isBuf = Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)
+    let bytes = 0
     let lines = 0
     if (isBuf) {
-      for (let i = 0; i < chunk.length; i++) if (chunk[i] === 0x0a) lines += 1
-    } else {
+      const view = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+      bytes = view.byteLength
+      if (!bytes) return false
+      for (let i = 0; i < view.length; i++) if (view[i] === 0x0a) lines += 1
+    } else if (typeof chunk === 'string' || typeof chunk === 'number' || typeof chunk === 'boolean' || typeof chunk === 'bigint') {
       const str = String(chunk)
+      bytes = Buffer.byteLength(str, 'utf8')
+      if (!bytes) return false
       for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) === 0x0a) lines += 1
+    } else {
+      return false
     }
     return writeLine(session, {
       wallMs,
@@ -488,8 +575,9 @@ export function createRecordingTimelineService({
     })
   }
 
-  function onTerminalExit(receipt, { cardId = null, wallMs = now() } = {}) {
+  function onTerminalExit(receipt, options = {}) {
     if (!isActive() || !receipt || typeof receipt !== 'object') return false
+    const { cardId = null, wallMs = now() } = options && typeof options === 'object' ? options : {}
     const sid = safeShortString(receipt.sessionId, 120)
     return writeLine(session, {
       wallMs,
@@ -588,7 +676,7 @@ export function createRecordingTimelineService({
     }
 
     if (event.type !== 'chat.event') return false
-    const evName = String(event.event || '')
+    const evName = typeof event.event === 'string' ? event.event : ''
     const runId = safeShortString(event.runId, 120)
     const details = event.details && typeof event.details === 'object' ? event.details : {}
 
@@ -744,22 +832,23 @@ export function createRecordingTimelineService({
   /**
    * Records file card open/save metadata (NEVER file contents).
    */
-  function onFileOperation({
-    operation,
-    kind = null,
-    ok = true,
-    status = 200,
-    cardId = null,
-    fileId = null,
-    draftId = null,
-    rootId = null,
-    name = null,
-    filePath = null,
-    savedRevision = null,
-    bytes = null,
-    wallMs = now(),
-  } = {}) {
+  function onFileOperation(input = {}) {
     if (!isActive()) return false
+    const {
+      operation,
+      kind = null,
+      ok = true,
+      status = 200,
+      cardId = null,
+      fileId = null,
+      draftId = null,
+      rootId = null,
+      name = null,
+      filePath = null,
+      savedRevision = null,
+      bytes = null,
+      wallMs = now(),
+    } = input && typeof input === 'object' ? input : {}
     const resolvedKind = kind || (
       ['saveDraft', 'saveOriginal', 'saveAs'].includes(operation) ? 'file.save' : 'file.open'
     )
@@ -809,18 +898,19 @@ export function createRecordingTimelineService({
    * Never enables or starts recording independently.
    */
   async function handleHttp(req, res, url) {
-    if (url.pathname !== RECORDING_TIMELINE_INGEST_PATH) return false
+    if (url?.pathname !== RECORDING_TIMELINE_INGEST_PATH) return false
     const reply = (code, body) => {
-      if (!res.destroyed && !res.writableEnded) sendJson(res, code, body)
+      if (res && !res.destroyed && !res.writableEnded && !res.headersSent) sendJson(res, code, body)
       return true
     }
     if (!isOn()) return reply(404, { status: 'off' })
     if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
     if (req.method !== 'POST') {
-      res.setHeader('Allow', 'POST')
+      if (res && !res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader('Allow', 'POST')
       return reply(405, { status: 'refused', reason: 'post-required' })
     }
-    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+    const contentType = typeof req?.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
+    if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
       return reply(415, { status: 'refused', reason: 'json-required' })
     }
     let body
@@ -840,9 +930,14 @@ export function createRecordingTimelineService({
     for (const item of events) {
       if (!item || typeof item !== 'object') continue
       // Bridge owns recording.start / recording.stop bookends when bridge is the single writer
-      if (item.source === 'desk' && (item.kind === 'recording.start' || item.kind === 'recording.stop')) continue
+      const normKind = typeof item.kind === 'string' ? item.kind.trim().slice(0, 80) : ''
+      if (item.source === 'desk' && (normKind === 'recording.start' || normKind === 'recording.stop')) continue
+      const parsedWallMs = parseFiniteInt(item.wallMs)
+      const nowMs = now()
+      const maxWallMs = Math.max(nowMs, session.lastFlushedWallMs) + MAX_INGEST_FUTURE_SKEW_MS
+      const safeWallMs = parsedWallMs !== null && parsedWallMs <= maxWallMs ? parsedWallMs : nowMs
       if (writeLine(session, {
-        wallMs: item.wallMs,
+        wallMs: safeWallMs,
         source: item.source,
         cardId: item.cardId,
         stepId: item.stepId,

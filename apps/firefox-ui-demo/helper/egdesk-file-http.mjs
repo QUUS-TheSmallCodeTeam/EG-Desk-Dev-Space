@@ -82,32 +82,43 @@ const scopedOwner = ownerScope => {
   return ownerScope
 }
 
+function normalizePickerDirectoryPath(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 4096 || raw.includes('\0') || !path.isAbsolute(raw)) return null
+  if (raw === '/' || /^[A-Za-z]:[\\/]$/.test(raw)) return raw
+  const stripped = raw.replace(/[\\/]+$/, '')
+  return stripped || '/'
+}
+
 function responseError(cause) {
-  const code = cause?.code || 'FILE_SERVICE_ERROR'
+  const code = typeof cause?.code === 'string' && cause.code ? cause.code : 'FILE_SERVICE_ERROR'
+  const explicitStatus = Number.isInteger(cause?.httpStatus) && cause.httpStatus >= 400 && cause.httpStatus <= 599 ? cause.httpStatus : null
   const conflicts = new Set(['DRAFT_CONFLICT', 'BUFFER_CONFLICT', 'TARGET_EXISTS', 'ROOT_CHANGED', 'RESOURCE_CHANGED', 'DRAFT_EXISTS', 'SOURCE_RECONNECT_CONFLICT', 'SOURCE_CHANGED', 'SOURCE_RECONNECT_REQUIRED', 'ORIGINAL_HARD_LINKED', 'PROJECT_RECONNECT_REQUIRED'])
   const missing = new Set(['UNKNOWN_ROOT', 'UNKNOWN_RESOURCE', 'UNKNOWN_DRAFT', 'UNKNOWN_CHANGE', 'RESOURCE_UNAVAILABLE', 'ROOT_UNAVAILABLE', 'UNKNOWN_PROJECT'])
   const unavailable = new Set(['SAVE_AS_UNAVAILABLE', 'SOURCE_MUTATION_UNAVAILABLE'])
   const large = new Set(['FILE_TOO_LARGE', 'DIRECTORY_TOO_LARGE', 'BODY_TOO_LARGE'])
   const saveFailures = new Set(['SAVE_AS_INCOMPLETE', 'SAVE_AS_UNCERTAIN', 'SAVE_AS_FAILED', 'SAVE_UNCERTAIN', 'SAVE_FAILED'])
   const gitFailures = { GIT_UNAVAILABLE: 503, GIT_TIMEOUT: 504, GIT_FAILED: 500 }
-  const known = cause instanceof FileSurfaceError || cause?.httpStatus || conflicts.has(code) || missing.has(code) || large.has(code)
-  const status = cause?.httpStatus || (conflicts.has(code) ? 409 : missing.has(code) ? 404 : large.has(code) ? 413 : unavailable.has(code) ? 503 : saveFailures.has(code) ? 500 : code === 'UNSUPPORTED_EDIT' ? 415 : Object.hasOwn(gitFailures, code) && cause instanceof FileSurfaceError ? gitFailures[code] : cause instanceof FileSurfaceError ? 400 : 500)
+  const known = cause instanceof FileSurfaceError || explicitStatus !== null || conflicts.has(code) || missing.has(code) || large.has(code)
+  const status = explicitStatus || (conflicts.has(code) ? 409 : missing.has(code) ? 404 : large.has(code) ? 413 : unavailable.has(code) ? 503 : saveFailures.has(code) ? 500 : code === 'UNSUPPORTED_EDIT' ? 415 : Object.hasOwn(gitFailures, code) && cause instanceof FileSurfaceError ? gitFailures[code] : cause instanceof FileSurfaceError ? 400 : 500)
   return { status, body: { ok: false, code: known ? code : 'FILE_SERVICE_ERROR', error: known ? (extractErrorText(cause) || 'The file operation could not be completed') : 'The file operation could not be completed', ...(cause instanceof FileSurfaceError ? { details: cause.details } : {}) } }
 }
 
 /** Route-specific bounded JSON reader; invoke this before the bridge's 64 KiB reader. */
 export async function readEGDeskFileBody(req, operation) {
   const maximum = TEXT_OPERATIONS.has(operation) ? TEXT_BODY_BYTES : SMALL_BODY_BYTES
+  const rawContentType = req?.headers?.['content-type']
+  const isJsonContentType = typeof rawContentType === 'string' && /^application\/json(?:\s*;|$)/i.test(rawContentType)
   const chunks = []
   let size = 0
   for await (const part of req) {
     const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part)
     size += chunk.length
     if (size > maximum) throw error('BODY_TOO_LARGE', 'File request exceeds its bounded size limit', 413)
+    if (size > 0 && !isJsonContentType) throw error('CONTENT_TYPE', 'Expected application/json', 415)
     chunks.push(chunk)
   }
   if (!size) return {}
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type'] || '')) throw error('CONTENT_TYPE', 'Expected application/json', 415)
+  if (!isJsonContentType) throw error('CONTENT_TYPE', 'Expected application/json', 415)
   try { return JSON.parse(Buffer.concat(chunks, size).toString('utf8')) }
   catch { throw error('INVALID_JSON', 'Expected a JSON object') }
 }
@@ -118,9 +129,9 @@ function checkedBody(operation, body) {
   for (const key of Object.keys(body)) if (!allowed.has(key)) throw error('UNEXPECTED_FIELD', `Field is not allowed: ${key}`)
   if (Buffer.byteLength(JSON.stringify(body)) > (TEXT_OPERATIONS.has(operation) ? TEXT_BODY_BYTES : SMALL_BODY_BYTES)) throw error('BODY_TOO_LARGE', 'File request exceeds its bounded size limit', 413)
   for (const key of ['requestId', 'selectionId', 'rootId', 'directoryId', 'fileId', 'draftId', 'expectedHead', 'operationId', 'changeId', 'boardId', 'roomId', 'projectId', 'expectedSha256', 'expectedSourceHash']) {
-    if (Object.hasOwn(body, key) && (typeof body[key] !== 'string' || !body[key] || body[key].length > 512)) throw error('INVALID_ID', `Invalid ${key}`)
+    if (Object.hasOwn(body, key) && (typeof body[key] !== 'string' || !body[key] || body[key].length > 512 || body[key].includes('\0'))) throw error('INVALID_ID', `Invalid ${key}`)
   }
-  if (Object.hasOwn(body, 'path') && (typeof body.path !== 'string' || !body.path || body.path.length > 4096)) throw error('INVALID_PATH', 'Invalid path')
+  if (Object.hasOwn(body, 'path') && (typeof body.path !== 'string' || !body.path || body.path.length > 4096 || body.path.includes('\0'))) throw error('INVALID_PATH', 'Invalid path')
   if (Object.hasOwn(body, 'title') && body.title != null && (typeof body.title !== 'string' || body.title.length > PROJECT_LIMITS.maxTitleChars)) throw error('INVALID_PROJECT_REQUEST', 'Invalid project title')
   if (Object.hasOwn(body, 'scripts') && (!Array.isArray(body.scripts) || body.scripts.length > PROJECT_LIMITS.maxScripts)) throw error('INVALID_PROJECT_SCRIPT', 'Invalid project commands')
   if (operation === 'readRoomProjectDefault' || operation === 'saveRoomProjectDefault') {
@@ -206,9 +217,9 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
   async function consumeSelection(selectionId, owner, request, context) {
     if (!selectionId) throw error('SELECTION_REQUIRED', 'A privileged selection ID is required')
     const grant = pickerSelections.get(selectionId)
-    pickerSelections.delete(selectionId)
     if (grant?.owner === owner) {
       if (requirePickerChannel(request, owner) !== grant.channel) throw error('PICKER_CHANNEL_EXPIRED', 'Native selection belongs to another channel', 403)
+      pickerSelections.delete(selectionId)
       return grant.absolutePath
     }
     if (typeof resolveRootSelection === 'function') return resolveRootSelection({ selectionId, ownerScope: owner, context })
@@ -252,7 +263,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     let selected
     try { selected = projects.store.effective({ roomId }) }
     catch (cause) {
-      if (cause.code !== 'PROJECT_INHERITANCE_UNAVAILABLE') throw cause
+      if (cause?.code !== 'PROJECT_INHERITANCE_UNAVAILABLE') throw cause
       return { roomId, inheritance, override: null, project: null, source: 'board', status: 'unavailable', reason: cause.code }
     }
     const connection = selected.project ? await connectProject(service, projects, selected.project) : null
@@ -375,20 +386,22 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       if (operation === 'beginPicker' || operation === 'completePicker') {
         const channel = requirePickerChannel(request, owner)
         if (operation === 'beginPicker') {
-          if (!['folder', 'save-as-directory'].includes(body.purpose || 'folder')) throw error('INVALID_PICKER_PURPOSE', 'Unsupported native picker purpose')
+          const purpose = body.purpose === undefined ? 'folder' : body.purpose
+          if (!['folder', 'save-as-directory'].includes(purpose)) throw error('INVALID_PICKER_PURPOSE', 'Unsupported native picker purpose')
           if (pickerRequests.size + pickerSelections.size >= 64) throw error('PICKER_LIMIT', 'Too many pending native selections', 429)
           const requestId = randomUUID()
           const expiresAt = now() + 120_000
-          pickerRequests.set(requestId, { owner, channel, expiresAt, purpose: body.purpose || 'folder' })
+          pickerRequests.set(requestId, { owner, channel, expiresAt, purpose })
           return { status: 200, body: { ok: true, result: { requestId, expiresAt } } }
         }
         const grant = pickerRequests.get(body.requestId)
-        pickerRequests.delete(body.requestId)
         if (!grant || grant.owner !== owner || grant.channel !== channel) throw error('PICKER_GRANT_EXPIRED', 'Native picker request is expired or already consumed', 409)
+        pickerRequests.delete(body.requestId)
         if (body.cancelled === true) return { status: 200, body: { ok: true, result: { cancelled: true } } }
-        if (typeof body.absolutePath !== 'string' || body.absolutePath.length > 4096 || !path.isAbsolute(body.absolutePath)) throw error('INVALID_PICKER_PATH', 'Native picker must return an absolute directory path')
+        const cleanPath = normalizePickerDirectoryPath(body.absolutePath)
+        if (!cleanPath) throw error('INVALID_PICKER_PATH', 'Native picker must return an absolute directory path')
         const selectionId = randomUUID()
-        pickerSelections.set(selectionId, { ...grant, absolutePath: body.absolutePath })
+        pickerSelections.set(selectionId, { ...grant, absolutePath: cleanPath })
         return { status: 200, body: { ok: true, result: { selectionId, expiresAt: grant.expiresAt } } }
       }
       if (PROJECT_OPERATIONS.has(operation)) return { status: 200, body: { ok: true, result: await projectOperation(operation, body, { owner, request, context }) } }
@@ -412,7 +425,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     try {
       boundOwner(ownerScope)
       const operation = OPERATIONS.get(pathname)
-      const parsed = body === undefined && operation && req.method === 'POST' ? await readEGDeskFileBody(req, operation) : body || {}
+      const parsed = body === undefined && operation && req.method === 'POST' ? await readEGDeskFileBody(req, operation) : (body === undefined ? {} : body)
       response = await dispatch({ method: req.method, pathname, body: parsed, ownerScope, context, request: req })
     } catch (cause) { response = responseError(cause) }
     sendJson(res, response.status, response.body)
@@ -422,8 +435,10 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
   async function registerAuthorizedRoot({ ownerScope, absolutePath }) {
     // Backend-only convenience for a native picker callback. Never pass an
     // unverified renderer body path to this method.
+    const cleanPath = normalizePickerDirectoryPath(absolutePath)
+    if (!cleanPath) throw error('INVALID_PICKER_PATH', 'Native picker must return an absolute directory path')
     const { service } = await entryForOwner(boundOwner(ownerScope))
-    return service.registerRoot(absolutePath)
+    return service.registerRoot(cleanPath)
   }
 
   async function resolveCaptureSource({ ownerScope, captureRef, assertActive = () => {} } = {}) {
@@ -514,6 +529,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
   // connection first. Its handle may differ, but the original dev/ino may not.
   async function resolveRunProjectOrigin({ ownerScope, origin, assertActive = () => {} } = {}) {
     const owner = boundOwner(ownerScope)
+    if (typeof assertActive !== 'function') throw error('INVALID_ORIGIN_GUARD', 'Origin guard must be a function')
     assertActive()
     const p = origin?.project
     if (!p || p.fileOwnerScope !== owner) throw error('PROJECT_ORIGIN_SCOPE_MISMATCH', 'Run origin belongs to another local file owner', 403)

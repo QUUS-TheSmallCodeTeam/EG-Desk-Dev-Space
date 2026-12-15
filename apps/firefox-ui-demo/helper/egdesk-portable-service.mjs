@@ -33,11 +33,12 @@ export const PORTABLE_LIMITS = Object.freeze({
 export const MIN_PASSPHRASE_CHARS = 8
 export const MAX_PASSPHRASE_CHARS = 1024
 export function portableExportPassphrase(passphrase) {
-  const secret = typeof passphrase === 'string' && passphrase.length ? passphrase : null
-  if (secret !== null && (Array.from(secret).length < MIN_PASSPHRASE_CHARS || secret.length > MAX_PASSPHRASE_CHARS)) {
+  if (passphrase === undefined || passphrase === null || passphrase === '') return null
+  if (typeof passphrase !== 'string') fail('PORTABLE_HTTP_INPUT', 'passphrase must be text')
+  if (Array.from(passphrase).length < MIN_PASSPHRASE_CHARS || passphrase.length > MAX_PASSPHRASE_CHARS) {
     fail('PORTABLE_PASSPHRASE_TOO_SHORT', `A passphrase needs ${MIN_PASSPHRASE_CHARS}–${MAX_PASSPHRASE_CHARS} characters`)
   }
-  return secret
+  return passphrase
 }
 const MAX_CHAT_IMPORT_BYTES = 64 * 1024 * 1024
 const MAX_CHAT_TITLE = 1000
@@ -65,7 +66,13 @@ const CHAT_NULLS = new Set([...ACCOUNT_KEYS, ...LOCAL_KEYS, ...NATIVE_KEYS])
 const keyName = key => key.toLowerCase().replace(/[_-]/g, '')
 const isLocalBrowserUri = value => {
   if (typeof value !== 'string') return false
-  try { return new URL(value).protocol === 'file:' } catch { return /^file:/i.test(value.trim()) }
+  let current = value.trim()
+  for (let depth = 0; depth < 4; depth++) {
+    const wrapped = /^(?:blob|view-source|jar):/i.exec(current)
+    if (!wrapped) break
+    current = current.slice(wrapped[0].length).trim()
+  }
+  try { return new URL(current).protocol === 'file:' } catch { return /^file:/i.test(current) }
 }
 
 function fail(code, message, httpStatus = 400, extra = {}) {
@@ -169,13 +176,21 @@ function manifestTitle(text, fallback) {
   return cleaned && !MACHINE_PATH.test(cleaned) ? cleaned : fallback
 }
 function slugOf(text) {
-  return Array.from(String(text ?? '').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')).slice(0, 40).join('').replace(/-+$/, '')
+  if (typeof text !== 'string') return ''
+  return Array.from(text.normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')).slice(0, 40).join('').replace(/-+$/, '')
 }
-export function exportFileName({ scope, title, at }) {
-  const date = new Date(at)
+export function exportFileName({ scope, title, at } = {}) {
+  const candidate = (typeof at === 'number' || typeof at === 'string' || at instanceof Date) ? new Date(at) : new Date(NaN)
+  const date = Number.isFinite(candidate.getTime()) ? candidate : new Date(0)
   const pad = number => String(number).padStart(2, '0')
   const stamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
   return ['EG-Desk', scope === 'desk' ? 'Desk' : 'Board', scope === 'board' ? slugOf(title) : '', stamp].filter(Boolean).join('-') + '.egdesk'
+}
+
+function normalizedExportDir(directory) {
+  if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory)) return null
+  if (directory === '/' || /^[A-Za-z]:[\\/]$/.test(directory)) return directory
+  return directory.replace(/[\\/]+$/, '') || '/'
 }
 
 /**
@@ -183,15 +198,21 @@ export function exportFileName({ scope, title, at }) {
  * ~/Downloads/EG-Desk when ~/Downloads exists, else <app data>/exports.
  * Reads only; the folder is created on the first export.
  */
-export function portableExportLocation({ env = process.env, home = os.homedir(), appDataDir } = {}) {
-  if (env.EGDESK_EXPORT_DIR) {
-    if (!path.isAbsolute(env.EGDESK_EXPORT_DIR)) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'EGDESK_EXPORT_DIR must be an absolute path', 500)
-    return { directory: env.EGDESK_EXPORT_DIR, folder: 'custom' }
+export function portableExportLocation(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : (opts.env === undefined ? process.env : {})
+  const home = typeof opts.home === 'string' && !opts.home.includes('\0') ? opts.home : os.homedir()
+  const appDataDir = opts.appDataDir
+  if (env.EGDESK_EXPORT_DIR !== undefined && env.EGDESK_EXPORT_DIR !== '') {
+    const clean = normalizedExportDir(env.EGDESK_EXPORT_DIR)
+    if (!clean) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'EGDESK_EXPORT_DIR must be an absolute path', 500)
+    return { directory: clean, folder: 'custom' }
   }
   try {
     if (statSync(path.join(home, 'Downloads')).isDirectory()) return { directory: path.join(home, 'Downloads', 'EG-Desk'), folder: 'downloads' }
   } catch { /* No Downloads folder: use app data. */ }
-  if (typeof appDataDir === 'string' && path.isAbsolute(appDataDir)) return { directory: path.join(appDataDir, 'exports'), folder: 'app-data' }
+  const cleanAppData = normalizedExportDir(appDataDir)
+  if (cleanAppData) return { directory: path.join(cleanAppData, 'exports'), folder: 'app-data' }
   fail('PORTABLE_EXPORT_FOLDER_UNAVAILABLE', 'No export folder is available', 503)
 }
 /** "~/Downloads/EG-Desk/x.egdesk" for a path inside home, else null (the full path is never sent). */
@@ -201,8 +222,10 @@ export function homeRelativePath(target, home = os.homedir()) {
   return `~/${relative.split(path.sep).join('/')}`
 }
 export async function ensureExportDirectory(directory) {
-  await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
-  const info = await fsp.lstat(directory)
+  const cleanDir = normalizedExportDir(directory)
+  if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'The export folder must be an absolute path', 500)
+  await fsp.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  const info = await fsp.lstat(cleanDir)
   if (!info.isDirectory() || info.isSymbolicLink()) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
 }
 
@@ -214,18 +237,37 @@ export async function ensureExportDirectory(directory) {
  * given), so staging is as protected as the published file.
  */
 export async function createExportSink(directory, fileName) {
-  const tempPath = path.join(directory, `.egdesk-${randomUUID()}.part`)
+  const cleanDir = normalizedExportDir(directory)
+  if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'The export folder must be an absolute path', 500)
+  if (typeof fileName !== 'string' || !EXPORT_FILE.test(fileName) || fileName.includes('..')) {
+    fail('PORTABLE_HTTP_INPUT', 'Export file name must be a plain .egdesk file name')
+  }
+  const tempPath = path.join(cleanDir, `.egdesk-${randomUUID()}.part`)
   const handle = await fsp.open(tempPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600)
-  const writable = handle.createWriteStream({ flush: true })
+  let writable
+  try {
+    writable = handle.createWriteStream({ flush: true })
+  } catch (error) {
+    await handle.close().catch(() => {})
+    await fsp.rm(tempPath, { force: true }).catch(() => {})
+    throw error
+  }
   const closed = new Promise(resolve => writable.once('close', resolve))
   let settled = false
   return {
     atomicPublish: true, stagingProtection: 'encrypted', writable,
     async publish() {
+      if (settled) fail('PORTABLE_EXPORT_FAILED', 'Export sink is already settled', 500)
       await closed
-      const published = await publishCreateOnly(tempPath, directory, fileName)
-      settled = true
-      return { fileName: published }
+      try {
+        const published = await publishCreateOnly(tempPath, cleanDir, fileName)
+        settled = true
+        return { fileName: published }
+      } catch (error) {
+        settled = true
+        await fsp.rm(tempPath, { force: true }).catch(() => {})
+        throw error
+      }
     },
     async abort() {
       if (settled) return
@@ -254,8 +296,13 @@ async function publishCreateOnly(tempPath, directory, fileName) {
   }
   fail('PORTABLE_EXPORT_NAME_TAKEN', 'Too many exported files share this name', 409)
 }
-export async function portableSourceBytes({ fileRef, bundle }, location, maxBytes) {
-  if (fileRef !== undefined) return readExportFile(location().directory, fileRef.exportFile, maxBytes)
+export async function portableSourceBytes(input, location, maxBytes) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('PORTABLE_HTTP_INPUT', 'Expected an import source object')
+  const { fileRef, bundle } = input
+  if (fileRef !== undefined) {
+    if (!plain(fileRef)) fail('PORTABLE_HTTP_INPUT', 'fileRef must be an object with exportFile')
+    return readExportFile(location().directory, fileRef.exportFile, maxBytes)
+  }
   if (typeof bundle !== 'string') fail('PORTABLE_HTTP_INPUT', 'bundle must be base64 file bytes')
   if (bundle.length > Math.ceil(maxBytes / 3) * 4 || bundle.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(bundle)) {
     if (bundle.length > Math.ceil(maxBytes / 3) * 4) fail('PORTABLE_FILE_TOO_LARGE', `The file exceeds ${maxBytes} bytes`, 413)
@@ -269,10 +316,13 @@ export async function portableSourceBytes({ fileRef, bundle }, location, maxByte
 
 async function readExportFile(directory, name, maxBytes) {
   if (typeof name !== 'string' || !EXPORT_FILE.test(name) || name.includes('..')) fail('PORTABLE_HTTP_INPUT', 'fileRef.exportFile must be a .egdesk file name from the export folder')
+  const cleanDir = normalizedExportDir(directory)
+  if (!cleanDir) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
   let handle
   try {
-    if (!(await fsp.lstat(directory)).isDirectory()) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
-    handle = await fsp.open(path.join(directory, name), constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0))
+    const dirInfo = await fsp.lstat(cleanDir)
+    if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
+    handle = await fsp.open(path.join(cleanDir, name), constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0))
   }
   catch (error) {
     if (['ENOENT', 'ELOOP', 'ENOTDIR', 'EISDIR'].includes(error.code)) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
@@ -375,7 +425,8 @@ function exportDeskState(state, includeChats, counts) {
 
 async function collectExport({ desk, chat, profiles, attachments, fileDrafts, scope, boardId, include, limits, now }) {
   const counts = { privateFields: 0, identifiers: 0, maskedTexts: 0 }
-  const exportedAt = now()
+  const rawNow = now()
+  const exportedAt = typeof rawNow === 'number' && Number.isFinite(rawNow) && rawNow >= 0 && rawNow <= Number.MAX_SAFE_INTEGER ? Math.floor(rawNow) : Date.now()
   const model = { scope, exportedAt, include, desk: null, board: null, boards: [], chats: [], profiles: [], attachments: [], fileDrafts: [], extras: null }
   let threadIds = null, rootTitle = 'Desk', bytes = 0
   const encoded = []
@@ -613,7 +664,7 @@ function parseBundleContent(manifest, objects) {
     } else damaged('UNSUPPORTED_CONTENT')
   }
   matchExtrasManifest(extras, model.attachments, model.fileDrafts, damaged)
-  if (hasPrivateKey(model.desk) || hasPrivateKey(model.board?.body) || model.boards.some(item => hasPrivateKey(item.body)) || model.chats.some(item => hasPrivateKey(item.runs))) {
+  if (hasPrivateKey(model.desk) || hasPrivateKey(model.board?.body) || model.boards.some(item => hasPrivateKey(item.body)) || model.chats.some(item => hasPrivateKey(item.runs)) || model.profiles.some(item => hasPrivateKey(item.body))) {
     fail('PORTABLE_PRIVATE_FIELD', 'The file contains a private field (password, token, key); nothing was imported')
   }
   return model
@@ -790,6 +841,10 @@ export function createPortableService({ desk, chat, profiles, attachments = null
   const stores = () => ({ desk: resolve(desk), chat: resolve(chat), profiles: resolve(profiles), attachments: resolve(attachments), fileDrafts: resolve(fileDrafts) })
 
   async function openBundle(input, { apply }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) fail('PORTABLE_HTTP_INPUT', 'Expected an import request object')
+    if (input.passphrase !== undefined && input.passphrase !== null && typeof input.passphrase !== 'string') {
+      fail('PORTABLE_HTTP_INPUT', 'passphrase must be text')
+    }
     const source = await portableSourceBytes(input, location, limits.maxBundleBytes)
     const deps = await loadDependencies()
     const encrypted = deps.envelope.isEncryptedPrefix(source)
@@ -829,7 +884,12 @@ export function createPortableService({ desk, chat, profiles, attachments = null
 
   return {
     limits,
-    async exportBundle({ scope, boardId, include = {}, passphrase } = {}) {
+    async exportBundle(input = {}) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) fail('PORTABLE_HTTP_INPUT', 'Expected an export request object')
+      const { scope, boardId, include = {}, passphrase } = input
+      if (scope !== 'desk' && scope !== 'board') fail('PORTABLE_HTTP_INPUT', 'scope must be desk or board')
+      if (scope === 'board' && (typeof boardId !== 'string' || !boardId)) fail('PORTABLE_HTTP_INPUT', 'boardId is required for a Board export')
+      if (!include || typeof include !== 'object' || Array.isArray(include)) fail('PORTABLE_HTTP_INPUT', 'include must be an object')
       // D-R3: attachments and File drafts stay out unless explicitly true.
       const chosen = { chats: include.chats === true, profiles: include.profiles === true, attachments: include.attachments === true, fileDrafts: include.fileDrafts === true }
       const secret = portableExportPassphrase(passphrase)
@@ -864,18 +924,28 @@ export function createPortableService({ desk, chat, profiles, attachments = null
     importBundle(input) { return exclusive(() => openBundle(input, { apply: true })) },
     async listExports() {
       const where = location()
-      let entries = []
-      try { entries = await fsp.readdir(where.directory, { withFileTypes: true }) }
+      const cleanDir = normalizedExportDir(where.directory)
+      if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
+      let dirInfo = null
+      try { dirInfo = await fsp.lstat(cleanDir) }
       catch (error) { if (error.code !== 'ENOENT') throw error }
+      if (dirInfo && (!dirInfo.isDirectory() || dirInfo.isSymbolicLink())) {
+        fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
+      }
+      let entries = []
+      if (dirInfo) {
+        try { entries = await fsp.readdir(cleanDir, { withFileTypes: true }) }
+        catch (error) { if (error.code !== 'ENOENT') throw error }
+      }
       const files = []
       for (const entry of entries) {
-        if (!entry.isFile() || !EXPORT_FILE.test(entry.name) || REVIEW_EXPORT_FILE.test(entry.name)) continue
-        const info = await fsp.lstat(path.join(where.directory, entry.name)).catch(() => null)
+        if (!entry.isFile() || !EXPORT_FILE.test(entry.name) || entry.name.includes('..') || REVIEW_EXPORT_FILE.test(entry.name)) continue
+        const info = await fsp.lstat(path.join(cleanDir, entry.name)).catch(() => null)
         if (!info?.isFile()) continue
         files.push({ fileName: entry.name, bytes: info.size, modifiedAt: Math.floor(info.mtimeMs), fileRef: { exportFile: entry.name } })
       }
       files.sort((a, b) => b.modifiedAt - a.modifiedAt || a.fileName.localeCompare(b.fileName))
-      return { folder: where.folder, displayPath: homeRelativePath(where.directory, home), files: files.slice(0, 100) }
+      return { folder: where.folder, displayPath: homeRelativePath(cleanDir, home), files: files.slice(0, 100) }
     },
   }
 }

@@ -6,10 +6,27 @@ import { ACCESS_FAILURE_KINDS, accessCause, accessFailureScope, publicAccessFail
 import { BOARD_MEMBERS_PATH, readBoardMembers, writeBoardMembers } from './egdesk-board-members.mjs'
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 
+function allowedBridgeOrigins(port) {
+  return ['chrome://browser', 'chrome://userchrome', `http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`]
+}
+
+function hostLoopbackPort(host) {
+  if (typeof host !== 'string') return null
+  const match = /^(?:127\.0\.0\.1|localhost|\[::1\]):([1-9]\d{0,4})$/.exec(host)
+  if (!match) return null
+  const num = Number(match[1])
+  return num >= 1 && num <= 65535 ? num : null
+}
+
+function errorStatus(value, fallback = 500) {
+  return Number.isInteger(value) && value >= 400 && value <= 599 ? value : fallback
+}
+
 // Verified Firefox chrome and local CLI callers can omit Origin.
 // Ordinary web origins must match this loopback service; never echo arbitrary origins.
 export function guardBridgeRequest(req, port = configuredBridgePort()) {
-  if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) return false
+  if (!req || typeof req !== 'object' || !req.headers || typeof req.headers !== 'object') return false
+  if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.startsWith('/\\') || /[\u0000-\u001f\u007f]/.test(req.url)) return false
   const local = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
   if (req.socket?.remoteAddress && !local.has(req.socket.remoteAddress)) return false
   if (![ `127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}` ].includes(req.headers.host)) return false
@@ -18,11 +35,17 @@ export function guardBridgeRequest(req, port = configuredBridgePort()) {
   // must identify a trusted initiation context; omission remains valid for CLI.
   if (Object.hasOwn(req.headers, 'sec-fetch-site') && !['none', 'same-origin'].includes(fetchSite)) return false
   const origin = req.headers.origin
-  return origin === undefined || ['chrome://browser', 'chrome://userchrome', `http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`].includes(origin)
+  return origin === undefined || allowedBridgeOrigins(port).includes(origin)
 }
 
-export function setBridgeCors(req, res) {
-  if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin)
+export function setBridgeCors(req, res, port) {
+  if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return
+  const headers = req && typeof req === 'object' && req.headers && typeof req.headers === 'object' ? req.headers : null
+  const origin = headers?.origin
+  const effectivePort = port ?? hostLoopbackPort(headers?.host) ?? configuredBridgePort()
+  if (typeof origin === 'string' && allowedBridgeOrigins(effectivePort).includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+  }
   res.setHeader('Vary', 'Origin')
 }
 
@@ -36,11 +59,12 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
     chunks.push(buf)
   }
   if (!size) return {}
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+  const contentType = typeof req?.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
+  if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
     throw chatError('CONTENT_TYPE', 'Expected application/json', 415)
   }
   try {
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    const body = JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error()
     return body
   } catch { throw chatError('INVALID_JSON', 'Expected a JSON object') }
@@ -48,7 +72,7 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
 
 export function sendJson(res, statusCode, data) {
   if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return false
-  const body = JSON.stringify(data)
+  const body = JSON.stringify(data) ?? 'null'
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
@@ -126,7 +150,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
         } catch (error) {
           if (closed()) return true
           const code = ['CHAT_CHOICE_INVALID', 'CHAT_CHOICE_SCOPE', 'CHAT_CHOICE_DUPLICATE', 'BODY_TOO_LARGE', 'CONTENT_TYPE', 'INVALID_JSON'].includes(error?.code) ? error.code : null
-          if (code) sendJson(res, error.httpStatus || 400, { code })
+          if (code) sendJson(res, errorStatus(error?.httpStatus, 400), { code })
           else sendJson(res, 200, { status: 'manual' })
         } finally {
           req.removeListener?.('aborted', cancel)
@@ -163,8 +187,8 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
           sendJson(res, result.alreadyImported ? 200 : 201, result)
         }
       } catch (error) {
-        sendJson(res, error?.httpStatus || 500, {
-          code: typeof error?.code === 'string' ? error.code : 'CHAT_HISTORY_ERROR',
+        sendJson(res, errorStatus(error?.httpStatus, 500), {
+          code: typeof error?.code === 'string' && error.code ? error.code : 'CHAT_HISTORY_ERROR',
           error: publicText(extractErrorText(error), 2000) || 'Chat history request failed',
         })
       }
@@ -195,7 +219,10 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
         }
         sendJson(res, 200, await chat.runProjectOrigin(query))
       } catch (cause) {
-        sendJson(res, cause.httpStatus || 500, { code: cause.code || 'RUN_ORIGIN_ERROR', error: 'Run project origin could not be verified' })
+        sendJson(res, errorStatus(cause?.httpStatus, 500), {
+          code: typeof cause?.code === 'string' && cause.code ? cause.code : 'RUN_ORIGIN_ERROR',
+          error: 'Run project origin could not be verified',
+        })
       }
       return true
     }
@@ -215,7 +242,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
         const query = { conversationId: id('conversationId'), runId: id('runId'), itemId: id('itemId', url.pathname === '/chat/command-output') }
         sendJson(res, 200, url.pathname === '/chat/run-changes' ? chat.runChanges(query) : chat.commandOutput(query))
       } catch (error) {
-        sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'RUN_OUTPUT_ERROR', error: publicText(extractErrorText(error), 2000) || 'Run output request failed' })
+        sendJson(res, errorStatus(error?.httpStatus, 500), { code: typeof error?.code === 'string' && error.code ? error.code : 'RUN_OUTPUT_ERROR', error: publicText(extractErrorText(error), 2000) || 'Run output request failed' })
       }
       return true
     }
@@ -234,7 +261,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
           sendJson(res, 200, readBoardMembers(chat, url.searchParams.get('clientThreadId')))
         } else sendJson(res, 200, writeBoardMembers(chat, await readJsonBody(req, { maxBytes: 65536 })))
       } catch (error) {
-        sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'BOARD_MEMBERS_ERROR', error: publicText(extractErrorText(error), 2000) || 'Board members request failed' })
+        sendJson(res, errorStatus(error?.httpStatus, 500), { code: typeof error?.code === 'string' && error.code ? error.code : 'BOARD_MEMBERS_ERROR', error: publicText(extractErrorText(error), 2000) || 'Board members request failed' })
       }
       return true
     }
@@ -267,7 +294,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
       // A new branch is created (201); a retried one answers with it (200).
       sendJson(res, SENDS.has(url.pathname) || url.pathname === '/chat/subagent/reassign' ? 202 : url.pathname === '/chat/fork' && !result?.duplicate ? 201 : 200, result)
     } catch (error) {
-      sendJson(res, error?.httpStatus || 500, {
+      sendJson(res, errorStatus(error?.httpStatus, 500), {
         accepted: false,
         conversationId: typeof error?.conversationId === 'string' ? error.conversationId : (typeof body.conversationId === 'string' ? body.conversationId : ''),
         requestId: typeof error?.requestId === 'string' ? error.requestId : (typeof body.requestId === 'string' ? body.requestId : null),
@@ -280,7 +307,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
           if (typeof error?.[key] === 'string') fields[key] = error[key]
           return fields
         }, {})),
-        code: typeof error?.code === 'string' ? error.code : 'CHAT_ERROR',
+        code: typeof error?.code === 'string' && error.code ? error.code : 'CHAT_ERROR',
         error: publicText(extractErrorText(error), 2000) || 'Chat request failed',
       })
     } finally { preparation?.release() }
@@ -313,7 +340,7 @@ export function createComputerControlHttpHandler(chat, { port = 39218 } = {}) {
       if (Object.keys(body).length !== 1 || !Object.hasOwn(body, 'policy')) throw chatError('INVALID_COMPUTER_CONTROL_POLICY', "Send exactly {policy: 'inherit' | 'off'}", 400)
       sendJson(res, 200, chat.setComputerControlPolicy(body.policy))
     } catch (error) {
-      sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'SETTINGS_ERROR', error: publicText(extractErrorText(error), 2000) || 'Settings request failed' })
+      sendJson(res, errorStatus(error?.httpStatus, 500), { code: typeof error?.code === 'string' && error.code ? error.code : 'SETTINGS_ERROR', error: publicText(extractErrorText(error), 2000) || 'Settings request failed' })
     }
     return true
   }
@@ -498,7 +525,13 @@ function safeBrowserHost(uri) {
   try {
     const parsed = new URL(uri)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-    return parsed.hostname || null
+    const host = parsed.hostname
+    if (!host) return null
+    if (!host.startsWith('[')) {
+      const stripped = host.replace(/\.$/, '')
+      if (!stripped || stripped.split('.').some(label => !label)) return null
+    }
+    return host
   } catch {
     return null
   }
@@ -518,7 +551,8 @@ function firstNonEmptyText(candidates, maxLen = 140) {
  * Never exposes memo/file/chat body text, secrets, credentials, URL paths/queries,
  * or auth-opaque hostnames.
  */
-export function extractVisualBriefCanvasContext({ screenSnapshot = null, deskCurrent = null } = {}) {
+export function extractVisualBriefCanvasContext(input = {}) {
+  const { screenSnapshot = null, deskCurrent = null } = input && typeof input === 'object' ? input : {}
   if (screenSnapshot && typeof screenSnapshot === 'object' && Array.isArray(screenSnapshot.windows) && screenSnapshot.windows.length > 0) {
     return {
       board: {
