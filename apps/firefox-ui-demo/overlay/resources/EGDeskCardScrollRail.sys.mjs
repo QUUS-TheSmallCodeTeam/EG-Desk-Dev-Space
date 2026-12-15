@@ -26,6 +26,83 @@ export const RAIL_TOP_INSET = 0;
 export const RAIL_BOTTOM_INSET = 0;
 export const RAIL_STEP_RATIO = 0.72;
 
+// 임시 이름 (Lane PERFRAIL, 기본 꺼짐): 카메라 이동 중 레일 스크롤 메트릭 재측정을 멈추고
+// 마지막 값을 화면 투영으로만 옮긴 뒤 정착 후 한 번만 다시 잰다.
+export const SCROLL_RAIL_CAMERA_DEFER_FLAG = 'EGDESK_SCROLL_RAIL_CAMERA_DEFER';
+export const SCROLL_RAIL_CAMERA_DEFER_CAPABILITY = 'scrollRailCameraDefer';
+const RAIL_SCREEN_WIDTH_PX = 18;
+const RAIL_SCREEN_MIN_HEIGHT_PX = 80;
+const RAIL_SCREEN_TOPBAR_SAFE_Y_PX = 56;
+const RAIL_SCREEN_BOTTOM_SAFE_MARGIN_PX = 12;
+const RAIL_DEFAULT_TRACK_OVERHEAD_PX = 68;
+
+// 임시 이름 (Lane PERFRAIL): 브리지 capability 에서 레일 카메라 지연 재측정 플래그를 읽는다(기본 꺼짐).
+export function isScrollRailCameraDeferCapEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[SCROLL_RAIL_CAMERA_DEFER_CAPABILITY] === true;
+}
+
+// 임시 이름 (Lane PERFRAIL): 캐시된 카드 월드 사각형과 현재 카메라(pan, zoom)만으로
+// Layer 2 화면 고정 스크롤 레일의 화면 좌표를 DOM 읽기 없이 투영한다.
+export function projectRailScreenGeometryFromWorld(
+  worldRect,
+  camera = { pan: { x: 0, y: 0 }, zoom: 1 },
+  viewportSize = { width: 1280, height: 720 },
+  {
+    offsetX = RAIL_OFFSET_X,
+    minHeight = RAIL_SCREEN_MIN_HEIGHT_PX,
+    topSafeY = RAIL_SCREEN_TOPBAR_SAFE_Y_PX,
+    bottomSafeMargin = RAIL_SCREEN_BOTTOM_SAFE_MARGIN_PX,
+    width = RAIL_SCREEN_WIDTH_PX,
+  } = {},
+) {
+  if (!worldRect) return null;
+  const wl = Number(worldRect.left);
+  const wt = Number(worldRect.top);
+  const ww = Number(worldRect.width);
+  const wh = Number(worldRect.height);
+  if (!Number.isFinite(wl) || !Number.isFinite(wt) || !(ww > 4) || !(wh > 4)) return null;
+  const zoom = Math.max(0.01, Number(camera?.zoom) || 1);
+  const panX = Number.isFinite(Number(camera?.pan?.x)) ? Number(camera.pan.x) : 0;
+  const panY = Number.isFinite(Number(camera?.pan?.y)) ? Number(camera.pan.y) : 0;
+  const ox = Number.isFinite(Number(worldRect.originOffsetX)) ? Number(worldRect.originOffsetX) : 0;
+  const oy = Number.isFinite(Number(worldRect.originOffsetY)) ? Number(worldRect.originOffsetY) : 0;
+  const rectLeft = ox + panX + wl * zoom;
+  const rectTop = oy + panY + wt * zoom;
+  const rectWidth = ww * zoom;
+  const rectHeight = wh * zoom;
+  if (!(rectWidth > 4) || !(rectHeight > 4)) return null;
+  const rectRight = rectLeft + rectWidth;
+  const rectBottom = rectTop + rectHeight;
+
+  const vpH = Number.isFinite(Number(viewportSize?.height)) ? Number(viewportSize.height) : 0;
+  let top = Math.round(rectTop);
+  let height = Math.round(rectHeight);
+  if (vpH > 0) {
+    const safeBottom = Math.max(topSafeY + minHeight, vpH - bottomSafeMargin);
+    const visTop = Math.max(topSafeY, rectTop);
+    const visBottom = Math.min(safeBottom, rectBottom);
+    const visHeight = visBottom - visTop;
+    if ((rectTop < topSafeY || rectBottom > safeBottom) && visHeight >= minHeight) {
+      top = Math.round(visTop);
+      height = Math.round(visHeight);
+    }
+  }
+  if (height < minHeight) {
+    top = Math.round(rectTop + (rectHeight - minHeight) / 2);
+    height = minHeight;
+  }
+  const zIndex = Number.isFinite(Number(worldRect.zIndex))
+    ? Math.max(40050, Number(worldRect.zIndex))
+    : 40050;
+  return {
+    left: Math.ceil(rectRight + offsetX - 1e-6),
+    top,
+    height,
+    width,
+    zIndex,
+  };
+}
+
 // 임시 이름 (Lane PERFXLATE): 화면 좌표(px)를 translate3d 문자열로 직렬화한다.
 export function formatRailTranslate3d(x, y) {
   const nx = Number.isFinite(x) ? x : 0;
@@ -161,6 +238,10 @@ export function createDeskCardScrollRailController({
   isLookOn = null,
   // 임시 이름 (Lane PERFXLATE, 기본 꺼짐): Layer 2 화면 고정 스크롤 레일을 translate3d 로 이동하고 syncNow 에서 직전 계산 위치를 재사용한다.
   initialTranslatePosition = false,
+  // 임시 이름 (Lane PERFRAIL, 기본 꺼짐): 카메라 이동 중(cameraBatchMoving 등) 스크롤 메트릭 재측정을 멈추고
+  // 마지막 값을 화면 투영으로만 옮긴 뒤 정착 후 1회 재측정한다.
+  initialCameraDefer = false,
+  isCameraMoving = null,
 } = {}) {
   if (!document || !layer) return null;
 
@@ -233,6 +314,266 @@ export function createDeskCardScrollRailController({
   const posCache = {}; // 임시 이름: Lane PERF dirty-check cache for rail style writes
   let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): 기본 꺼짐
   let lastPrecomputedGeom = null; // 임시 이름 (Lane PERFXLATE): syncGeometry/computeChromeGeometry 직전 화면 좌표 재사용 캐시
+  let cameraDeferEnabled = initialCameraDefer === true; // 임시 이름 (Lane PERFRAIL): 기본 꺼짐
+  let wasCameraMoving = false; // 임시 이름 (Lane PERFRAIL)
+  let deferredDuringCameraMove = false; // 임시 이름 (Lane PERFRAIL)
+  let cameraSettlePending = false; // 임시 이름 (Lane PERFRAIL)
+  let immediateRemeasureNeeded = false; // 임시 이름 (Lane PERFRAIL)
+  let cachedMetricsCard = null; // 임시 이름 (Lane PERFRAIL)
+  let cachedMetricsValid = false; // 임시 이름 (Lane PERFRAIL)
+  let cachedWorldGeom = null; // 임시 이름 (Lane PERFRAIL): Layer 1 레일 월드 기하 캐시
+  let cachedScreenAnchor = null; // 임시 이름 (Lane PERFRAIL): Layer 2 화면 투영용 월드 기준 캐시
+  let lastTrackOverhead = RAIL_DEFAULT_TRACK_OVERHEAD_PX; // 임시 이름 (Lane PERFRAIL): rail height - track.clientHeight 캐시
+  let boundResizeObserver = null; // 임시 이름 (Lane PERFRAIL)
+  let lastObservedCardSize = null; // 임시 이름 (Lane PERFRAIL)
+  let lastObservedScrollerSize = null; // 임시 이름 (Lane PERFRAIL)
+  let observedCardBoxSig = ''; // 임시 이름 (Lane PERFRAIL)
+  let cameraSettleTimer = 0; // 임시 이름 (Lane PERFRAIL): 휠/활주 완전 정착 대기 타이머
+
+  const clearCameraSettleTimer = () => {
+    if (cameraSettleTimer && typeof window?.clearTimeout === 'function') {
+      try { window.clearTimeout(cameraSettleTimer); } catch {}
+    }
+    cameraSettleTimer = 0;
+  };
+
+  const readCardBoxSig = (card) => {
+    if (!card) return '';
+    const s = card.style || {};
+    return `${s.left || ''}|${s.top || ''}|${s.width || ''}|${s.height || ''}|${s.maxWidth || ''}|${s.maxHeight || ''}|${s.minWidth || ''}|${s.minHeight || ''}|${s.zIndex || ''}|${s.transform || ''}|${s.display || ''}|${card.hidden ? '1' : '0'}`;
+  };
+
+  const readRailCamera = () => {
+    const px = Number(state?.pan?.x);
+    const py = Number(state?.pan?.y);
+    const z = Number(state?.zoom || state?.zoomTarget || 1);
+    return {
+      pan: { x: Number.isFinite(px) ? px : 0, y: Number.isFinite(py) ? py : 0 },
+      zoom: Number.isFinite(z) && z > 0 ? z : 1,
+    };
+  };
+
+  const readExplicitCardWorldBox = (card) => {
+    if (!card) return null;
+    const left = parseFloat(card.style?.left);
+    const top = parseFloat(card.style?.top);
+    const width = parseFloat(card.style?.width);
+    const rawHeight = parseFloat(card.style?.height);
+    const maxH = parseFloat(card.style?.maxHeight);
+    const height = Number.isFinite(rawHeight) && Number.isFinite(maxH) && maxH > 0
+      ? Math.min(rawHeight, maxH)
+      : rawHeight;
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !(width > 4) || !(height > 4)) return null;
+    const zIndex = Math.max(40050, (parseInt(card.style?.zIndex, 10) || 40000) + 2);
+    return { left, top, width, height, zIndex };
+  };
+
+  const invalidateCardMetrics = (reason = 'mutation') => {
+    if (!cameraDeferEnabled) return;
+    immediateRemeasureNeeded = true;
+    cachedMetricsValid = false;
+    if (reason === 'size' || reason === 'resize' || reason === 'card' || reason === 'host' || reason === 'look' || reason === 'flag') {
+      cachedWorldGeom = null;
+      cachedScreenAnchor = null;
+      lastPrecomputedGeom = null;
+    }
+  };
+
+  const isCameraCurrentlyMoving = () => {
+    if (!cameraDeferEnabled || typeof isCameraMoving !== 'function') return false;
+    let moving = false;
+    try { moving = isCameraMoving() === true; } catch { moving = false; }
+    if (moving) {
+      wasCameraMoving = true;
+      clearCameraSettleTimer();
+    } else if (wasCameraMoving) {
+      wasCameraMoving = false;
+      if (deferredDuringCameraMove || (boundCard && rail.dataset.visible === '1')) {
+        deferredDuringCameraMove = false;
+        cameraSettlePending = true;
+        scheduleSync();
+      }
+    }
+    return moving;
+  };
+
+  const isCameraOverlayMutationTarget = (node, card) => {
+    let cur = node;
+    while (cur && cur !== card) {
+      const cl = cur.classList;
+      if (
+        cl?.contains?.('egd-zoom-out-controls')
+        || cl?.contains?.('egd-semantic-proxy')
+        || cl?.contains?.('egd-card-resize-hit')
+      ) {
+        return true;
+      }
+      cur = cur.parentElement || cur.parentNode;
+    }
+    return false;
+  };
+
+  const classifyCardMutations = (mutations, card) => {
+    if (!Array.isArray(mutations) || mutations.length === 0) {
+      return { eligibilityChanged: true, sizeChanged: true, contentChanged: true };
+    }
+    let eligibilityChanged = false;
+    let sizeChanged = false;
+    let contentChanged = false;
+    for (const m of mutations) {
+      if (!m) continue;
+      if (m.target === card) {
+        if (m.type === 'attributes') {
+          if (m.attributeName === 'hidden' || m.attributeName === 'data-egd-card-lease') {
+            eligibilityChanged = true;
+          } else if (m.attributeName === 'class') {
+            // ResizeObserver 가 실제 크기 변화를 즉시 감지하므로 비구조적 class 토글(호버/배경 등)은
+            // 카메라 이동 중 불필요한 재측정을 유발하지 않는다(ResizeObserver 미지원 환경만 보수적 무효화).
+            if (!boundResizeObserver) {
+              eligibilityChanged = true;
+              sizeChanged = true;
+            }
+          } else if (m.attributeName === 'style') {
+            const nextSig = readCardBoxSig(card);
+            if (nextSig !== observedCardBoxSig) {
+              observedCardBoxSig = nextSig;
+              sizeChanged = true;
+            }
+          }
+        } else if (m.type === 'childList') {
+          const touched = [...(m.addedNodes || []), ...(m.removedNodes || [])];
+          if (touched.length === 0 || touched.some((n) => !isCameraOverlayMutationTarget(n, card))) {
+            contentChanged = true;
+          }
+        } else if (m.type === 'characterData') {
+          contentChanged = true;
+        }
+      } else {
+        if (isCameraOverlayMutationTarget(m.target, card)) continue;
+        contentChanged = true;
+      }
+    }
+    return { eligibilityChanged, sizeChanged, contentChanged };
+  };
+
+  const saveScreenAnchor = (card, screenGeom, allowDomSizeFallback = false) => {
+    if (!cameraDeferEnabled || !card || !card.id) return;
+    const boxSig = readCardBoxSig(card);
+    let box = readExplicitCardWorldBox(card);
+    if (!box && allowDomSizeFallback) {
+      const left = parseFloat(card.style?.left);
+      const top = parseFloat(card.style?.top);
+      const width = card.offsetWidth || parseFloat(card.style?.width) || 0;
+      const height = card.offsetHeight || parseFloat(card.style?.height) || 0;
+      if (Number.isFinite(left) && Number.isFinite(top) && width > 4 && height > 4) {
+        const zIndex = Math.max(40050, (parseInt(card.style?.zIndex, 10) || 40000) + 2);
+        box = { left, top, width, height, zIndex };
+      }
+    }
+    if (!box) return;
+    let originOffsetX = 0;
+    let originOffsetY = 0;
+    if (screenGeom && Number.isFinite(Number(screenGeom.left))) {
+      const cam = readRailCamera();
+      const predictedLeft = Math.ceil(cam.pan.x + (box.left + box.width) * cam.zoom + RAIL_OFFSET_X - 1e-6);
+      const dx = Number(screenGeom.left) - predictedLeft;
+      if (Number.isFinite(dx) && Math.abs(dx) >= 1.5) originOffsetX = dx;
+      const vpH = window?.innerHeight || 0;
+      const rawTop = cam.pan.y + box.top * cam.zoom;
+      const rawH = box.height * cam.zoom;
+      const safeBottom = vpH > 0 ? Math.max(RAIL_SCREEN_TOPBAR_SAFE_Y_PX + RAIL_SCREEN_MIN_HEIGHT_PX, vpH - RAIL_SCREEN_BOTTOM_SAFE_MARGIN_PX) : Infinity;
+      const unclipped = rawTop >= RAIL_SCREEN_TOPBAR_SAFE_Y_PX && (rawTop + rawH) <= safeBottom && rawH >= RAIL_SCREEN_MIN_HEIGHT_PX;
+      if (unclipped && Number.isFinite(Number(screenGeom.top))) {
+        const dy = Number(screenGeom.top) - Math.round(rawTop);
+        if (Number.isFinite(dy) && Math.abs(dy) >= 1.5) originOffsetY = dy;
+      }
+    }
+    cachedScreenAnchor = {
+      card,
+      cardId: card.id,
+      left: box.left,
+      top: box.top,
+      width: box.width,
+      height: box.height,
+      zIndex: screenGeom?.zIndex ?? box.zIndex,
+      originOffsetX,
+      originOffsetY,
+      boxSig,
+    };
+  };
+
+  const projectCachedScreenGeom = (card) => {
+    if (!cameraDeferEnabled || !cachedScreenAnchor || !card || !card.id) return null;
+    if (cachedScreenAnchor.card !== card || cachedScreenAnchor.cardId !== card.id) return null;
+    if (cachedScreenAnchor.boxSig !== readCardBoxSig(card)) return null;
+    return projectRailScreenGeometryFromWorld(
+      cachedScreenAnchor,
+      readRailCamera(),
+      { width: window?.innerWidth || 0, height: window?.innerHeight || 0 },
+    );
+  };
+
+  const canReuseCachedWorldGeom = (card) => {
+    if (!cameraDeferEnabled || !cachedWorldGeom || !card || !card.id) return false;
+    return cachedWorldGeom.card === card
+      && cachedWorldGeom.cardId === card.id
+      && cachedWorldGeom.boxSig === readCardBoxSig(card);
+  };
+
+  const detachResizeObserver = () => {
+    if (boundResizeObserver) {
+      try { boundResizeObserver.disconnect(); } catch {}
+      boundResizeObserver = null;
+    }
+    lastObservedCardSize = null;
+    lastObservedScrollerSize = null;
+  };
+
+  const observeScrollerResize = (scroller) => {
+    if (!cameraDeferEnabled || !boundResizeObserver || !scroller || scroller === boundCard) return;
+    lastObservedScrollerSize = null;
+    try { boundResizeObserver.observe(scroller); } catch {}
+  };
+
+  const attachResizeObserver = (card) => {
+    detachResizeObserver();
+    if (!cameraDeferEnabled || !card) return;
+    const RO = window?.ResizeObserver || globalThis.ResizeObserver;
+    if (typeof RO !== 'function') return;
+    try {
+      boundResizeObserver = new RO((entries) => {
+        if (!cameraDeferEnabled || disposed || !boundCard || boundCard !== card) return;
+        let resized = false;
+        for (const entry of entries || []) {
+          const rect = entry?.contentRect;
+          if (!rect) continue;
+          const w = Number(rect.width) || 0;
+          const h = Number(rect.height) || 0;
+          if (entry.target === card) {
+            if (lastObservedCardSize && (Math.abs(w - lastObservedCardSize.w) > 0.5 || Math.abs(h - lastObservedCardSize.h) > 0.5)) {
+              resized = true;
+            }
+            lastObservedCardSize = { w, h };
+          } else if (boundScroller && entry.target === boundScroller) {
+            if (lastObservedScrollerSize && (Math.abs(w - lastObservedScrollerSize.w) > 0.5 || Math.abs(h - lastObservedScrollerSize.h) > 0.5)) {
+              resized = true;
+            }
+            lastObservedScrollerSize = { w, h };
+          }
+        }
+        if (resized) {
+          invalidateCardMetrics('resize');
+          scheduleSync();
+        }
+      });
+      boundResizeObserver.observe(card);
+      if (boundScroller && boundScroller !== card) {
+        boundResizeObserver.observe(boundScroller);
+      }
+    } catch {
+      boundResizeObserver = null;
+    }
+  };
 
   const readRailCameraKey = () => {
     const px = Number(state?.pan?.x);
@@ -310,6 +651,7 @@ export function createDeskCardScrollRailController({
     const picked = findScrollableAncestorInCard(boundCard, ev?.target);
     if (picked && picked !== preferredPaneScroller) {
       preferredPaneScroller = picked;
+      invalidateCardMetrics('pane');
       scheduleSync();
     }
   };
@@ -319,24 +661,28 @@ export function createDeskCardScrollRailController({
       try { boundCardObserver.disconnect(); } catch {}
       boundCardObserver = null;
     }
+    detachResizeObserver();
     if (boundCardPaneListenerCard) {
       try { boundCardPaneListenerCard.removeEventListener('mousedown', onBoundCardPaneInteract, true); } catch {}
       boundCardPaneListenerCard = null;
     }
     preferredPaneScroller = null;
+    observedCardBoxSig = '';
   };
 
   const attachCardObserver = (card) => {
     detachCardObserver();
     if (!card) return;
+    observedCardBoxSig = readCardBoxSig(card);
     try {
       card.addEventListener('mousedown', onBoundCardPaneInteract, true);
       boundCardPaneListenerCard = card;
     } catch {}
+    if (cameraDeferEnabled) attachResizeObserver(card);
     const MO = window?.MutationObserver || globalThis.MutationObserver;
     if (typeof MO !== 'function') return;
     try {
-      boundCardObserver = new MO(() => {
+      boundCardObserver = new MO((mutations) => {
         if (translatePositionEnabled && !hasExplicitCardBox(card)) {
           lastPrecomputedGeom = null;
         }
@@ -344,15 +690,36 @@ export function createDeskCardScrollRailController({
           hide();
           return;
         }
+        if (cameraDeferEnabled) {
+          const info = classifyCardMutations(mutations, card);
+          if (!info.eligibilityChanged && !info.sizeChanged && !info.contentChanged) {
+            if (isCameraCurrentlyMoving()) {
+              deferredDuringCameraMove = true;
+              return;
+            }
+            if (rail.dataset.visible === '1' && cachedMetricsValid && cachedMetricsCard === card) {
+              return;
+            }
+          }
+          if (info.sizeChanged) {
+            invalidateCardMetrics('size');
+          } else if (info.contentChanged || info.eligibilityChanged) {
+            invalidateCardMetrics('content');
+          }
+          scheduleSync();
+          return;
+        }
         if (rail.dataset.visible === '1') applyPosition(card);
         scheduleSync();
       });
-      boundCardObserver.observe(card, {
+      const obsOpts = {
         attributes: true,
         attributeFilter: ['style', 'class', 'hidden', 'data-egd-card-lease'],
         childList: true,
         subtree: true,
-      });
+      };
+      if (cameraDeferEnabled) obsOpts.characterData = true;
+      boundCardObserver.observe(card, obsOpts);
     } catch {
       boundCardObserver = null;
     }
@@ -367,12 +734,22 @@ export function createDeskCardScrollRailController({
     if (chromeHost && chromeHost.isConnected !== false) {
       if (rail.parentNode !== chromeHost) {
         try { chromeHost.appendChild(rail); } catch {}
+        if (cameraDeferEnabled) {
+          cachedWorldGeom = null;
+          cachedScreenAnchor = null;
+          lastPrecomputedGeom = null;
+        }
       }
       if (rail.dataset.chromeFixed !== '1') rail.dataset.chromeFixed = '1';
       return chromeHost;
     }
     if (rail.parentNode !== layer) {
       try { layer.appendChild(rail); } catch {}
+      if (cameraDeferEnabled) {
+        cachedWorldGeom = null;
+        cachedScreenAnchor = null;
+        lastPrecomputedGeom = null;
+      }
     }
     if ('chromeFixed' in rail.dataset) delete rail.dataset.chromeFixed;
     return null;
@@ -395,13 +772,18 @@ export function createDeskCardScrollRailController({
   const onNativeScrollerScroll = () => {
     if (dragging) return;
     if (!boundCard || !boundScroller) return;
+    const sh = boundScroller.scrollHeight || 0;
+    const ch = boundScroller.clientHeight || 0;
+    const maxScroll = Math.max(0, sh - ch);
+    cachedMetricsCard = boundCard;
+    cachedMetricsValid = true;
     applyMetricsToDom({
       scrollTop: boundScroller.scrollTop || 0,
-      scrollHeight: boundScroller.scrollHeight || 0,
-      clientHeight: boundScroller.clientHeight || 0,
-      maxScroll: Math.max(0, (boundScroller.scrollHeight || 0) - (boundScroller.clientHeight || 0)),
-      scrollable: ((boundScroller.scrollHeight || 0) - (boundScroller.clientHeight || 0)) > SCROLL_OVERFLOW_EPSILON,
-    });
+      scrollHeight: sh,
+      clientHeight: ch,
+      maxScroll,
+      scrollable: maxScroll > SCROLL_OVERFLOW_EPSILON,
+    }, { skipTrackDomRead: cameraDeferEnabled && isCameraCurrentlyMoving() });
   };
 
   function detachScrollerListener() {
@@ -429,26 +811,51 @@ export function createDeskCardScrollRailController({
     }
   }
 
-  function applyPosition(card, precomputedScreenGeom = undefined) {
+  function applyPosition(card, precomputedScreenGeom = undefined, { fromApply = false } = {}) {
     const chromeHost = ensureRailHost();
+    const movingNow = cameraDeferEnabled ? isCameraCurrentlyMoving() : false;
+    const deferReadNow = cameraDeferEnabled && ((movingNow || cameraSettlePending) && !immediateRemeasureNeeded || fromApply);
     if (chromeHost && typeof computeChromeGeometry === 'function') {
       const hasPrecomputedSlot = precomputedScreenGeom !== undefined;
       let screenGeom = null;
       if (precomputedScreenGeom && precomputedScreenGeom.cardId === card?.id) {
         screenGeom = precomputedScreenGeom;
         savePrecomputedGeom(card, screenGeom);
+        if (cameraDeferEnabled) {
+          saveScreenAnchor(card, screenGeom, !deferReadNow);
+          if (movingNow) deferredDuringCameraMove = true;
+        }
       } else if (hasPrecomputedSlot) {
         if (translatePositionEnabled) lastPrecomputedGeom = null;
-        // 임시 이름 (Lane R4LOWFIX, R4-L7): Phase 2 쓰기 패스(onSyncGeometry)에서 미리 계산한 레일 기하가 없거나
-        // 다른 카드의 값이면 쓰기 직후 레이아웃 읽기(강제 리플로우)를 하지 않고 다음 읽기 프레임으로 미룬다.
-        scheduleSync();
-        return false;
+        if (deferReadNow) {
+          screenGeom = projectCachedScreenGeom(card);
+          if (screenGeom) {
+            if (movingNow) deferredDuringCameraMove = true;
+          } else {
+            scheduleSync();
+            return false;
+          }
+        } else {
+          // 임시 이름 (Lane R4LOWFIX, R4-L7): Phase 2 쓰기 패스(onSyncGeometry)에서 미리 계산한 레일 기하가 없거나
+          // 다른 카드의 값이면 쓰기 직후 레이아웃 읽기(강제 리플로우)를 하지 않고 다음 읽기 프레임으로 미룬다.
+          scheduleSync();
+          return false;
+        }
       } else {
-        // 임시 이름 (Lane PERFXLATE): syncNow·관찰자 경로는 직전 Phase 1(syncGeometry) 계산 좌표를 우선 재사용해 반복 getBoundingClientRect 를 피한다.
-        screenGeom = reusePrecomputedGeom(card);
+        if (deferReadNow) {
+          screenGeom = projectCachedScreenGeom(card);
+          if (screenGeom && movingNow) deferredDuringCameraMove = true;
+        }
+        if (!screenGeom) {
+          // 임시 이름 (Lane PERFXLATE): syncNow·관찰자 경로는 직전 Phase 1(syncGeometry) 계산 좌표를 우선 재사용해 반복 getBoundingClientRect 를 피한다.
+          screenGeom = reusePrecomputedGeom(card);
+        }
         if (!screenGeom) {
           screenGeom = computeChromeGeometry(card);
-          if (screenGeom) savePrecomputedGeom(card, screenGeom);
+          if (screenGeom) {
+            savePrecomputedGeom(card, screenGeom);
+            if (cameraDeferEnabled) saveScreenAnchor(card, screenGeom, !deferReadNow);
+          }
         }
       }
       if (!screenGeom) {
@@ -475,7 +882,33 @@ export function createDeskCardScrollRailController({
       }
       return true;
     }
-    const geom = computeRailWorldGeometry(card);
+    let geom = null;
+    if (deferReadNow && canReuseCachedWorldGeom(card)) {
+      geom = cachedWorldGeom;
+      if (movingNow) deferredDuringCameraMove = true;
+    } else if (deferReadNow) {
+      const explicitBox = readExplicitCardWorldBox(card);
+      if (explicitBox) {
+        geom = {
+          left: Math.round(explicitBox.left + explicitBox.width + RAIL_OFFSET_X),
+          top: Math.round(explicitBox.top + RAIL_TOP_INSET),
+          height: Math.max(80, Math.round(explicitBox.height - RAIL_TOP_INSET - RAIL_BOTTOM_INSET)),
+          zIndex: explicitBox.zIndex,
+        };
+        if (movingNow) deferredDuringCameraMove = true;
+      }
+    }
+    if (!geom) {
+      geom = computeRailWorldGeometry(card);
+      if (cameraDeferEnabled && geom && card?.id) {
+        cachedWorldGeom = {
+          ...geom,
+          card,
+          cardId: card.id,
+          boxSig: readCardBoxSig(card),
+        };
+      }
+    }
     if (!geom) {
       hide();
       return false;
@@ -496,18 +929,22 @@ export function createDeskCardScrollRailController({
     return true;
   }
 
-  function applyMetricsToDom(metrics) {
-    lastMetrics = metrics || { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
-    if (!boundCard || !lastMetrics.scrollable) {
-      rail.dataset.visible = '0';
-      syncRailHidden();
-      return;
+  function applyThumbFromLastMetrics({ skipTrackDomRead = false } = {}) {
+    const railH = parseFloat(rail.style.height) || 200;
+    let trackH = 0;
+    if (!skipTrackDomRead) {
+      const measured = track.clientHeight || 0;
+      if (measured > 0) {
+        trackH = measured;
+        if (cameraDeferEnabled && railH > measured) {
+          lastTrackOverhead = Math.max(0, Math.min(120, railH - measured));
+        }
+      }
     }
-    if (!applyPosition(boundCard)) return;
-    rail.dataset.cardId = boundCard.id || '';
-    rail.dataset.visible = '1';
-    syncRailHidden();
-    const trackH = track.clientHeight || Math.max(60, (parseFloat(rail.style.height) || 200) - 68);
+    if (!(trackH > 0)) {
+      const overhead = cameraDeferEnabled ? lastTrackOverhead : RAIL_DEFAULT_TRACK_OVERHEAD_PX;
+      trackH = Math.max(60, railH - overhead);
+    }
     const computed = computeRailThumbMetrics({
       scrollTop: lastMetrics.scrollTop,
       scrollHeight: lastMetrics.scrollHeight,
@@ -525,6 +962,20 @@ export function createDeskCardScrollRailController({
     track.setAttribute('aria-valuenow', String(pct));
     btnUp.disabled = computed.ratio <= 0.001;
     btnDown.disabled = computed.ratio >= 0.999;
+  }
+
+  function applyMetricsToDom(metrics, { skipTrackDomRead = false } = {}) {
+    lastMetrics = metrics || { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
+    if (!boundCard || !lastMetrics.scrollable) {
+      rail.dataset.visible = '0';
+      syncRailHidden();
+      return;
+    }
+    if (!applyPosition(boundCard)) return;
+    rail.dataset.cardId = boundCard.id || '';
+    rail.dataset.visible = '1';
+    syncRailHidden();
+    applyThumbFromLastMetrics({ skipTrackDomRead });
   }
 
   async function driveScroll(mode, value) {
@@ -572,15 +1023,53 @@ export function createDeskCardScrollRailController({
     const card = activeId ? document.getElementById(activeId) : null;
     if (!cardEligibleForRail(card)) {
       boundCard = null;
+      cachedMetricsCard = null;
+      cachedMetricsValid = false;
+      cachedWorldGeom = null;
+      cachedScreenAnchor = null;
       detachCardObserver();
       hide();
       stopBrowserPoll();
       return;
     }
-    if (boundCard !== card) {
+    const cardChanged = boundCard !== card;
+    if (cardChanged) {
       detachScrollerListener();
       boundCard = card;
+      cachedMetricsCard = null;
+      cachedMetricsValid = false;
+      cachedWorldGeom = null;
+      cachedScreenAnchor = null;
+      immediateRemeasureNeeded = true;
       attachCardObserver(card);
+    }
+    const movingNow = cameraDeferEnabled ? isCameraCurrentlyMoving() : false;
+    if (
+      cameraDeferEnabled
+      && movingNow
+      && !immediateRemeasureNeeded
+      && cachedMetricsValid
+      && cachedMetricsCard === card
+      && !cardChanged
+    ) {
+      deferredDuringCameraMove = true;
+      if (lastMetrics.scrollable) {
+        if (applyPosition(card)) {
+          rail.dataset.cardId = card.id || '';
+          rail.dataset.visible = '1';
+          syncRailHidden();
+          applyThumbFromLastMetrics({ skipTrackDomRead: true });
+        }
+      }
+      return;
+    }
+    immediateRemeasureNeeded = false;
+    if (cameraDeferEnabled && !movingNow) {
+      clearCameraSettleTimer();
+      cameraSettlePending = false;
+      deferredDuringCameraMove = false;
+      cachedWorldGeom = null;
+      cachedScreenAnchor = null;
     }
     if (isBrowserCard(card)) {
       detachScrollerListener();
@@ -592,13 +1081,18 @@ export function createDeskCardScrollRailController({
       let metrics = null;
       try { metrics = await queryBrowserScroll(card); } catch { metrics = null; }
       if (seq !== syncSeq || boundCard !== card || !cardEligibleForRail(card)) return;
-      applyMetricsToDom(metrics);
+      cachedMetricsCard = card;
+      cachedMetricsValid = true;
+      applyMetricsToDom(metrics, { skipTrackDomRead: cameraDeferEnabled && movingNow });
       return;
     }
     stopBrowserPoll();
     const scroller = findPrimaryScrollableElement(card, window?.getComputedStyle?.bind(window), preferredPaneScroller);
     if (!scroller) {
       detachScrollerListener();
+      cachedMetricsCard = card;
+      cachedMetricsValid = true;
+      lastMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
       hide();
       return;
     }
@@ -606,15 +1100,20 @@ export function createDeskCardScrollRailController({
       detachScrollerListener();
       boundScroller = scroller;
       try { scroller.addEventListener('scroll', onNativeScrollerScroll, { passive: true }); } catch {}
+      observeScrollerResize(scroller);
     }
-    const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0));
+    const sh = scroller.scrollHeight || 0;
+    const ch = scroller.clientHeight || 0;
+    const maxScroll = Math.max(0, sh - ch);
+    cachedMetricsCard = card;
+    cachedMetricsValid = true;
     applyMetricsToDom({
       scrollTop: scroller.scrollTop || 0,
-      scrollHeight: scroller.scrollHeight || 0,
-      clientHeight: scroller.clientHeight || 0,
+      scrollHeight: sh,
+      clientHeight: ch,
       maxScroll,
       scrollable: maxScroll > SCROLL_OVERFLOW_EPSILON,
-    });
+    }, { skipTrackDomRead: cameraDeferEnabled && movingNow });
   }
 
   function scheduleSync() {
@@ -632,6 +1131,10 @@ export function createDeskCardScrollRailController({
     if (pollTimer || typeof window?.setInterval !== 'function') return;
     pollTimer = window.setInterval(() => {
       if (dragging || !boundCard || !isBrowserCard(boundCard)) return;
+      if (cameraDeferEnabled && isCameraCurrentlyMoving() && !immediateRemeasureNeeded) {
+        deferredDuringCameraMove = true;
+        return;
+      }
       syncNow();
     }, 650);
   }
@@ -790,12 +1293,41 @@ export function createDeskCardScrollRailController({
   const MO = window?.MutationObserver || globalThis.MutationObserver;
   if (typeof isLookOn === 'function' && typeof MO === 'function' && document.documentElement) {
     try {
-      lookObserver = new MO(() => { syncRailHidden(); scheduleSync(); });
+      lookObserver = new MO(() => {
+        invalidateCardMetrics('look');
+        syncRailHidden();
+        scheduleSync();
+      });
       lookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     } catch {
       lookObserver = null;
     }
   }
+
+  const onCameraSettled = () => {
+    if (!cameraDeferEnabled || disposed) return;
+    const hadMove = wasCameraMoving || deferredDuringCameraMove;
+    if (!hadMove) return;
+    if (typeof isCameraMoving === 'function') {
+      let stillMoving = false;
+      try { stillMoving = isCameraMoving() === true; } catch { stillMoving = false; }
+      if (stillMoving) {
+        // 휠 세션이나 rAF 활주가 아직 남아 있으면 완전 정착 뒤 1회만 다시 잰다.
+        clearCameraSettleTimer();
+        const setT = typeof window?.setTimeout === 'function' ? window.setTimeout.bind(window) : setSystemTimeout;
+        cameraSettleTimer = setT(() => {
+          cameraSettleTimer = 0;
+          onCameraSettled();
+        }, 160);
+        return;
+      }
+    }
+    clearCameraSettleTimer();
+    wasCameraMoving = false;
+    deferredDuringCameraMove = false;
+    cameraSettlePending = true;
+    scheduleSync();
+  };
 
   return {
     element: rail,
@@ -812,6 +1344,33 @@ export function createDeskCardScrollRailController({
       }
       return translatePositionEnabled;
     },
+    isCameraDeferEnabled: () => cameraDeferEnabled, // 임시 이름 (Lane PERFRAIL)
+    setCameraDeferEnabled: (next) => { // 임시 이름 (Lane PERFRAIL)
+      const target = next === true;
+      if (target === cameraDeferEnabled) return cameraDeferEnabled;
+      cameraDeferEnabled = target;
+      clearCameraSettleTimer();
+      wasCameraMoving = false;
+      deferredDuringCameraMove = false;
+      cameraSettlePending = false;
+      immediateRemeasureNeeded = false;
+      cachedMetricsCard = null;
+      cachedMetricsValid = false;
+      cachedWorldGeom = null;
+      cachedScreenAnchor = null;
+      if (!disposed && boundCard) {
+        attachCardObserver(boundCard);
+        if (rail.dataset.visible === '1') scheduleSync();
+      } else {
+        detachResizeObserver();
+      }
+      return cameraDeferEnabled;
+    },
+    onCameraSettled, // 임시 이름 (Lane PERFRAIL)
+    invalidateMetrics: (reason = 'external') => { // 임시 이름 (Lane PERFRAIL)
+      invalidateCardMetrics(reason);
+      if (!disposed && boundCard) scheduleSync();
+    },
     syncGeometry: (precomputedScreenGeom) => {
       ensureRailHost();
       if (translatePositionEnabled) {
@@ -824,12 +1383,23 @@ export function createDeskCardScrollRailController({
           lastPrecomputedGeom = null;
         }
       }
-      if (boundCard && rail.dataset.visible === '1') applyPosition(boundCard, precomputedScreenGeom);
+      if (boundCard && rail.dataset.visible === '1') {
+        const prevHeight = rail.style.height;
+        const ok = applyPosition(boundCard, precomputedScreenGeom, { fromApply: true });
+        if (ok && cameraDeferEnabled && lastMetrics.scrollable && rail.style.height !== prevHeight) {
+          applyThumbFromLastMetrics({ skipTrackDomRead: true });
+        }
+      }
     },
     hide,
     dispose: () => {
       disposed = true;
+      clearCameraSettleTimer();
       lastPrecomputedGeom = null; // 임시 이름 (Lane PERFXLATE)
+      cachedWorldGeom = null; // 임시 이름 (Lane PERFRAIL)
+      cachedScreenAnchor = null; // 임시 이름 (Lane PERFRAIL)
+      cachedMetricsCard = null; // 임시 이름 (Lane PERFRAIL)
+      cachedMetricsValid = false; // 임시 이름 (Lane PERFRAIL)
       if (rafId && typeof window?.cancelAnimationFrame === 'function') {
         try { window.cancelAnimationFrame(rafId); } catch {}
         rafId = 0;
