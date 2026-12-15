@@ -28,12 +28,81 @@ export const QA_STAGE1_MODULES = Object.freeze([
   'resources/surface/EGDeskSurfaceAnnotation.mjs',
 ]);
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+
 function refuse(reason) {
   throw new Error(`Refusing EG-Desk QA profile: ${reason}`);
 }
 
+function hasForbiddenKey(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 32) return true;
+  if (Array.isArray(value)) return value.some(item => hasForbiddenKey(item, depth + 1));
+  return Object.keys(value).some(key => FORBIDDEN_KEYS.has(key) || hasForbiddenKey(value[key], depth + 1));
+}
+
 function isAncestor(candidate, target) {
   return candidate === target || target.startsWith(`${candidate}${path.sep}`);
+}
+
+function normalizeForPlatform(p) {
+  return (process.platform === 'win32' || process.platform === 'darwin') ? p.toLowerCase() : p;
+}
+
+function resolveHomeDirs() {
+  const raw = [];
+  try { raw.push(os.homedir()); } catch {}
+  try { raw.push(os.userInfo().homedir); } catch {}
+  const resolved = [];
+  for (const home of raw) {
+    if (typeof home !== 'string' || !path.isAbsolute(home)) continue;
+    try { resolved.push(fs.realpathSync.native(home)); }
+    catch { resolved.push(path.resolve(home)); }
+  }
+  return [...new Set(resolved)];
+}
+
+function isLiveUserAppDataPath(canonical) {
+  const normTarget = normalizeForPlatform(canonical);
+  for (const home of resolveHomeDirs()) {
+    const protectedDirs = [
+      path.join(home, 'Library', 'Application Support', 'eg-desk'),
+      path.join(home, 'Library', 'Application Support', 'Firefox'),
+      path.join(home, '.mozilla', 'firefox'),
+      path.join(home, 'AppData', 'Roaming', 'Mozilla', 'Firefox'),
+      path.join(home, 'AppData', 'Roaming', 'eg-desk'),
+      path.join(home, 'AppData', 'Local', 'eg-desk'),
+    ];
+    for (const dir of protectedDirs) {
+      let resolvedDir = path.resolve(dir);
+      try { resolvedDir = fs.realpathSync.native(dir); } catch {}
+      if (isAncestor(normalizeForPlatform(resolvedDir), normTarget)) return true;
+    }
+  }
+  return false;
+}
+
+function lstatOrNull(file) {
+  try { return fs.lstatSync(file); }
+  catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+}
+
+function readRegularNoFollow(file, { maxBytes = null, requireSingleLink = true } = {}) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || (requireSingleLink && stat.nlink !== 1)) {
+      throw new Error('Refused non-regular or hard-linked file during read');
+    }
+    if (maxBytes !== null && stat.size > maxBytes) {
+      throw new Error('File exceeds maximum allowed size');
+    }
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function canonicalTempRoot() {
@@ -49,20 +118,28 @@ export function qaProfileSourceFingerprints(profilePath) {
     'resources/EGDeskInputContext.sys.mjs', 'resources/EGDeskBriefingState.sys.mjs',
     'resources/EGDeskBrowserAgentRuntimeParent.sys.mjs', 'resources/EGDeskBrowserAgentRuntimeChild.sys.mjs',
     ...QA_STAGE1_MODULES];
+  const readVerifiedProfileFile = (file) => {
+    const info = lstatOrNull(file);
+    if (!info) return null;
+    if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1
+        || fs.realpathSync.native(file) !== file || !isOwnedAndPrivate(file, info)) {
+      throw new Error('Profile source fingerprint refused a noncanonical, linked or unowned file');
+    }
+    return readRegularNoFollow(file);
+  };
   const surfaceFile = path.join(profile, 'chrome', names[0]);
-  if (fs.existsSync(surfaceFile) && (fs.realpathSync.native(surfaceFile) !== surfaceFile
-      || !fs.lstatSync(surfaceFile).isFile())) throw new Error('Profile source fingerprint refused a noncanonical file');
-  const surface = fs.existsSync(surfaceFile) ? fs.readFileSync(surfaceFile, 'utf8') : '';
+  const surfaceBytes = readVerifiedProfileFile(surfaceFile);
+  const surface = surfaceBytes ? surfaceBytes.toString('utf8') : '';
   return Object.fromEntries(names.map(name => {
     const file = path.join(profile, 'chrome', name);
-    if (!fs.existsSync(file)) {
+    const bytes = readVerifiedProfileFile(file);
+    if (bytes === null) {
       if (QA_STAGE1_MODULES.includes(name) && surface.includes(path.basename(name))) {
         throw new Error(`Declared QA profile module is missing: ${name}`);
       }
       return [name, null];
     }
-    if (fs.realpathSync.native(file) !== file || !fs.lstatSync(file).isFile()) throw new Error('Profile source fingerprint refused a noncanonical file');
-    return [name, createHash('sha256').update(fs.readFileSync(file)).digest('hex')];
+    return [name, createHash('sha256').update(bytes).digest('hex')];
   }));
 }
 
@@ -89,7 +166,7 @@ export function deskRecoveryFixture(kind) {
 // This is intentionally stricter than the production profile guard: QA must
 // never attach to its grandfathered real-user profile.
 export function assertQaProfile(profilePath) {
-  if (typeof profilePath !== 'string' || !path.isAbsolute(profilePath) || /[\r\n]/.test(profilePath)) {
+  if (typeof profilePath !== 'string' || !path.isAbsolute(profilePath) || /[\r\n\0]/.test(profilePath)) {
     refuse('an absolute profile path is required');
   }
   if (path.resolve(profilePath) !== profilePath) refuse('path must be normalized');
@@ -103,15 +180,17 @@ export function assertQaProfile(profilePath) {
   if (!path.basename(canonical).startsWith(QA_PROFILE_PREFIX) || path.dirname(canonical) !== canonicalTempRoot()) {
     refuse('profile must be a direct egdesk-chat-test-* child of the canonical temp directory');
   }
-  const homes = [os.homedir(), os.userInfo().homedir].map(home => fs.realpathSync.native(home));
-  if (canonical === path.parse(canonical).root || homes.some(home => isAncestor(canonical, home))) {
-    refuse('root, home, or an ancestor of home is not a QA profile');
+  const homes = resolveHomeDirs();
+  if (canonical === path.parse(canonical).root || homes.some(home => isAncestor(canonical, home))
+      || isLiveUserAppDataPath(canonical)) {
+    refuse('root, home, an ancestor of home, or live user app-data is not a QA profile');
   }
   const markerPath = path.join(canonical, QA_MARKER_NAME);
   const markerInfo = fs.lstatSync(markerPath);
   if (!markerInfo.isFile() || markerInfo.isSymbolicLink() ||
+      markerInfo.size !== QA_MARKER_BYTES.length ||
       !isOwnedAndPrivate(markerPath, markerInfo) ||
-      !fs.readFileSync(markerPath).equals(QA_MARKER_BYTES)) {
+      !readRegularNoFollow(markerPath, { maxBytes: QA_MARKER_BYTES.length }).equals(QA_MARKER_BYTES)) {
     refuse('marker must be a user-owned regular file with the exact V1 bytes');
   }
   // These in-process checks are stricter than validate-firefox-profile.mjs:
@@ -122,22 +201,32 @@ export function assertQaProfile(profilePath) {
 
 export function bootstrapQaProfile({ loaderSource, deskRecovery = null } = {}) {
   const recovery = deskRecovery ? deskRecoveryFixture(deskRecovery) : null;
-  if (typeof loaderSource !== 'string' || !path.isAbsolute(loaderSource)) {
+  if (typeof loaderSource !== 'string' || !path.isAbsolute(loaderSource) || /[\r\n\0]/.test(loaderSource)) {
     refuse('an explicit dedicated loader source is required (absolute directory); personal profiles are not searched');
   }
+  if (loaderSource.length > 1 && /[\\/]$/.test(loaderSource)) {
+    refuse('loader source must not have a trailing separator');
+  }
+  const rawSourceInfo = fs.lstatSync(loaderSource);
+  if (!rawSourceInfo.isDirectory() || rawSourceInfo.isSymbolicLink()) refuse('loader source must be a real directory');
   const source = fs.realpathSync.native(loaderSource);
   const sourceInfo = fs.lstatSync(source);
   if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink()) refuse('loader source must be a real directory');
+  if (isLiveUserAppDataPath(source)) {
+    refuse('loader source must not reside inside a personal Firefox or EG-Desk profile directory');
+  }
   const sourceEntries = fs.readdirSync(source).sort();
   if (sourceEntries.join('\n') !== [...LOADER_FILES].sort().join('\n')) {
     refuse('loader source must contain exactly the allowlisted loader utilities');
   }
+  const loaderBytes = new Map();
   for (const filename of LOADER_FILES) {
     const item = path.join(source, filename);
     const info = fs.lstatSync(item);
     if (!info.isFile() || info.isSymbolicLink() || fs.realpathSync.native(item) !== item) {
       refuse(`loader utility is not a regular canonical file: ${filename}`);
     }
+    loaderBytes.set(filename, readRegularNoFollow(item, { requireSingleLink: false }));
   }
 
   // mkdtemp can return a /var path on macOS while its canonical path begins
@@ -152,8 +241,7 @@ export function bootstrapQaProfile({ loaderSource, deskRecovery = null } = {}) {
     fs.mkdirSync(utilities, { mode: 0o700 });
     for (const filename of LOADER_FILES) {
       const destination = path.join(utilities, filename);
-      fs.copyFileSync(path.join(source, filename), destination, fs.constants.COPYFILE_EXCL);
-      fs.chmodSync(destination, 0o600);
+      fs.writeFileSync(destination, loaderBytes.get(filename), { flag: 'wx', mode: 0o600 });
     }
     const fixtureRoot = path.join(profile, QA_FIXTURE_DIRECTORY);
     fs.mkdirSync(fixtureRoot, { mode: 0o700 });
@@ -202,17 +290,27 @@ export function assertQaFixtureManifest(profilePath) {
       refuse('fixture manifest and artifact must be canonical user-owned regular files');
     }
   }
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  let manifest;
+  try {
+    manifest = JSON.parse(readRegularNoFollow(manifestPath, { maxBytes: MAX_MANIFEST_BYTES }).toString('utf8'));
+  } catch {
+    refuse('fixture manifest is not valid JSON');
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || hasForbiddenKey(manifest)) {
+    refuse('fixture manifest must be a clean JSON object');
+  }
   if (manifest.kind !== 'egdesk-chat-qa-fixture-v1' || manifest.profile !== profile ||
       manifest.artifactPath !== artifactPath) {
     refuse('fixture manifest is not bound to this QA profile and artifact');
   }
-  if (manifest.deskRecovery && JSON.stringify(manifest.deskRecovery) !==
-      JSON.stringify(deskRecoveryFixture(manifest.deskRecovery.kind))) {
-    refuse('Desk recovery fixture is not the known bootstrap fixture');
+  if (Object.hasOwn(manifest, 'deskRecovery') && manifest.deskRecovery !== null) {
+    if (!manifest.deskRecovery || typeof manifest.deskRecovery !== 'object' || Array.isArray(manifest.deskRecovery) ||
+        JSON.stringify(manifest.deskRecovery) !== JSON.stringify(deskRecoveryFixture(manifest.deskRecovery.kind))) {
+      refuse('Desk recovery fixture is not the known bootstrap fixture');
+    }
   }
   let realTurnCwd = null;
-  if (manifest.realTurnCwd) {
+  if (Object.hasOwn(manifest, 'realTurnCwd') && manifest.realTurnCwd !== null) {
     realTurnCwd = path.join(root, QA_REAL_TURN_DIRECTORY);
     const info = fs.lstatSync(realTurnCwd);
     if (manifest.realTurnCwd !== realTurnCwd || !info.isDirectory() || info.isSymbolicLink() ||
@@ -221,7 +319,7 @@ export function assertQaFixtureManifest(profilePath) {
     }
   }
   let backendDataDir = null;
-  if (manifest.backendDataDir) {
+  if (Object.hasOwn(manifest, 'backendDataDir') && manifest.backendDataDir !== null) {
     backendDataDir = path.join(root, QA_BACKEND_DATA_DIRECTORY);
     const info = fs.lstatSync(backendDataDir);
     if (manifest.backendDataDir !== backendDataDir || !info.isDirectory() || info.isSymbolicLink()

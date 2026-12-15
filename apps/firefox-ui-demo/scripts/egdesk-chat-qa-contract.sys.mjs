@@ -6,6 +6,18 @@ import { isOwnedAndPrivate } from './egdesk-qa-platform.mjs';
 
 const TERMINAL = new Set(['completed', 'interrupted', 'failed']);
 const PERSONA_FIELDS = ['agentProfile', 'systemPrompt', 'toolMode'];
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasForbiddenKey(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 32) return true;
+  if (Array.isArray(value)) return value.some(item => hasForbiddenKey(item, depth + 1));
+  return Object.keys(value).some(key => FORBIDDEN_KEYS.has(key) || hasForbiddenKey(value[key], depth + 1));
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
 
 export function recoveryMarkerMatches(sourceRef, marker) {
   // Browser source normalization preserves schema scope/URI, not arbitrary IDs.
@@ -15,9 +27,10 @@ export function recoveryMarkerMatches(sourceRef, marker) {
 
 export function assertPlainRenderedMessage(nativeRaw, uiRaw, visibleInnerText) {
   if (typeof nativeRaw !== 'string' || uiRaw !== nativeRaw) throw new Error('UI raw message differs from the exact transport message');
+  if (typeof visibleInnerText !== 'string') throw new Error('Rendered plain-text fixture must be a string');
   // Only line-ending convention and terminal layout breaks are normalized.
   // Internal lines, spaces, punctuation, order and marker characters remain exact.
-  const visibleLines = text => String(text).replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  const visibleLines = text => text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
   if (visibleLines(visibleInnerText) !== visibleLines(nativeRaw)) {
     throw new Error('Rendered plain-text fixture differs from the full native message');
   }
@@ -25,8 +38,9 @@ export function assertPlainRenderedMessage(nativeRaw, uiRaw, visibleInnerText) {
 }
 
 export function assertFreshAccountRoom(previous, current) {
-  if (!current?.localThreadId || current.localThreadId === previous.localThreadId ||
-      !current.wireClientThreadId || current.wireClientThreadId === previous.wireClientThreadId ||
+  if (!isNonEmptyString(previous?.localThreadId) || !isNonEmptyString(previous?.wireClientThreadId) ||
+      !isNonEmptyString(current?.localThreadId) || current.localThreadId === previous.localThreadId ||
+      !isNonEmptyString(current?.wireClientThreadId) || current.wireClientThreadId === previous.wireClientThreadId ||
       current.conversationId || current.messageCount !== 0 || current.bindingHeld || current.profileEnabled === true) {
     throw new Error('Explicit new account room must have a fresh empty local/wire identity and no retained native binding');
   }
@@ -45,24 +59,30 @@ export function assertOrdinarySend(body) {
 }
 
 function assertReferencedArtifactAtRoot(artifact, root, expectedPath = null) {
+  const validVerifiedAt = isNonEmptyString(artifact?.verifiedAt)
+    || (typeof artifact?.verifiedAt === 'number' && Number.isFinite(artifact.verifiedAt) && artifact.verifiedAt > 0);
   if (!artifact || artifact.type !== 'file' || artifact.status !== 'available' ||
-      artifact.relation !== 'referenced' || typeof artifact.id !== 'string' ||
-      typeof artifact.sourceItemId !== 'string' || !artifact.sourceItemId ||
-      typeof artifact.conversationId !== 'string' || typeof artifact.runId !== 'string' ||
+      artifact.relation !== 'referenced' || !isNonEmptyString(artifact.id) ||
+      !isNonEmptyString(artifact.sourceItemId) ||
+      !isNonEmptyString(artifact.conversationId) || !isNonEmptyString(artifact.runId) ||
       artifact.answerId !== `${artifact.conversationId}/${artifact.runId}` ||
-      !artifact.verifiedAt || typeof artifact.target?.path !== 'string' ||
-      !path.isAbsolute(artifact.target.path)) {
+      !validVerifiedAt || typeof artifact.target?.path !== 'string' ||
+      artifact.target.path.includes('\0') || !path.isAbsolute(artifact.target.path)) {
     throw new Error('artifact is not an explicit, verified file reference');
   }
-  if (!root || !path.isAbsolute(root)) throw new Error('artifact verification needs an absolute test root');
+  if (typeof root !== 'string' || !root || root.includes('\0') || !path.isAbsolute(root)) {
+    throw new Error('artifact verification needs an absolute test root');
+  }
   if (expectedPath && artifact.target.path !== expectedPath) throw new Error('artifact is not the manifest-bound QA file');
   const canonicalRoot = fs.realpathSync.native(root);
   const file = fs.realpathSync.native(artifact.target.path);
   if (file !== artifact.target.path || !file.startsWith(`${canonicalRoot}${path.sep}`)) {
     throw new Error('artifact escapes the dedicated test root or uses a symlink');
   }
-  const info = fs.statSync(file);
-  if (!info.isFile() || !isOwnedAndPrivate(file, info)) throw new Error('artifact is not a user-owned regular file');
+  const info = fs.lstatSync(file);
+  if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info)) {
+    throw new Error('artifact is not a user-owned regular file');
+  }
   return file;
 }
 
@@ -78,9 +98,9 @@ export function assertRealTurnArtifact(profile, artifact) {
 }
 
 export function assertNativeTerminalExit(receipt, sessionId) {
-  if (receipt?.sessionId !== sessionId || receipt.status !== 'EXITED' || receipt.exited !== true ||
+  if (!isNonEmptyString(sessionId) || receipt?.sessionId !== sessionId || receipt.status !== 'EXITED' || receipt.exited !== true ||
       receipt.exitConfirmed !== true || receipt.error || !['pty.onExit', 'process.exit'].includes(receipt.exitSource) ||
-      !Number.isFinite(receipt.exitedAt)) {
+      !Number.isFinite(receipt.exitedAt) || receipt.exitedAt <= 0) {
     throw new Error('Terminal closure needs a native exit receipt; acknowledgements and unknown sessions are insufficient');
   }
   return true;
@@ -89,6 +109,12 @@ export function assertNativeTerminalExit(receipt, sessionId) {
 function requiredText(value, name) {
   if (typeof value !== 'string' || !value) throw new Error(`${name} is required`);
   return value;
+}
+
+function requiredSafeKey(value, name) {
+  const key = requiredText(value, name);
+  if (FORBIDDEN_KEYS.has(key)) throw new Error(`forbidden ${name}: ${key}`);
+  return key;
 }
 
 export class ChatProtocolProbe {
@@ -137,7 +163,8 @@ export class ChatProtocolProbe {
     run.clientThreadId ||= clientThreadId;
     if (requestId) this.#requests.set(requestId, runId);
     const event = requiredText(envelope.event, 'event');
-    const details = envelope.details || {};
+    const details = envelope.details && typeof envelope.details === 'object' ? envelope.details : {};
+    if (hasForbiddenKey(details)) throw new Error('event details contain forbidden prototype key');
     const messageId = details.messageId || envelope.itemId;
     const activityId = details.id || envelope.itemId;
     switch (event) {
@@ -155,26 +182,32 @@ export class ChatProtocolProbe {
         run.error = details.error || { code: 'RUNTIME_LOST' };
         break;
       case 'message.started':
-        requiredText(messageId, 'messageId');
+        requiredSafeKey(messageId, 'messageId');
         run.messages[messageId] = { status: 'streaming', text: '' };
         break;
       case 'message.delta':
-        requiredText(messageId, 'messageId');
-        run.messages[messageId] ||= { status: 'streaming', text: '' };
+        requiredSafeKey(messageId, 'messageId');
+        if (!Object.hasOwn(run.messages, messageId)) {
+          run.messages[messageId] = { status: 'streaming', text: '' };
+        }
         run.messages[messageId].text += String(details.delta || '');
         break;
       case 'message.completed':
-        requiredText(messageId, 'messageId');
-        run.messages[messageId] ||= { status: 'streaming', text: '' };
+        requiredSafeKey(messageId, 'messageId');
+        if (!Object.hasOwn(run.messages, messageId)) {
+          run.messages[messageId] = { status: 'streaming', text: '' };
+        }
         if (typeof details.text === 'string') run.messages[messageId].text = details.text;
         run.messages[messageId].status = 'completed';
         break;
       case 'activity.started':
       case 'activity.updated':
-      case 'activity.completed':
-        requiredText(activityId, 'activity id');
-        run.activities[activityId] = { ...run.activities[activityId], ...details };
+      case 'activity.completed': {
+        requiredSafeKey(activityId, 'activity id');
+        const prev = Object.hasOwn(run.activities, activityId) ? run.activities[activityId] : {};
+        run.activities[activityId] = { ...prev, ...structuredClone(details) };
         break;
+      }
       case 'approval.required':
         {
           const approval = details.approval || details;
@@ -190,7 +223,7 @@ export class ChatProtocolProbe {
       case 'artifact.available':
         // Only an explicit structured event may add an artifact. Never parse
         // paths out of answer prose, command text, or activity detail.
-        if (details.artifact) run.artifacts.push(details.artifact);
+        if (details.artifact) run.artifacts.push(structuredClone(details.artifact));
         break;
       case 'plan.updated':
       case 'summary.delta':
@@ -204,16 +237,21 @@ export class ChatProtocolProbe {
   markApprovalReply(response) {
     const run = this.#runs.get(response?.runId);
     if (response?.accepted !== true || response.status !== 'replySent' || !run ||
-        run.conversationId !== response.conversationId) throw new Error('Approval reply does not match this run');
+        run.conversationId !== response.conversationId || !isNonEmptyString(response.approvalId)) {
+      throw new Error('Approval reply does not match this run');
+    }
     const approval = run.pendingApprovals.find((item) => item.approvalId === response.approvalId);
     if (!approval || approval.status !== 'pending') throw new Error('STALE_APPROVAL');
     approval.status = 'replySent';
     return structuredClone(run);
   }
 
-  linkPost({ accepted, conversationId, requestId, runId, answerId }, { clientThreadId } = {}) {
+  linkPost({ accepted, conversationId, requestId, runId, answerId } = {}, { clientThreadId } = {}) {
     if (accepted !== true) throw new Error('POST was not accepted');
-    const linkedRunId = this.#requests.get(requestId) || runId;
+    requiredText(conversationId, 'conversationId');
+    requiredText(runId, 'runId');
+    requiredText(answerId, 'answerId');
+    const linkedRunId = (requestId && this.#requests.get(requestId)) || runId;
     if (linkedRunId !== runId) throw new Error('POST does not match early SSE request');
     const run = this.#runs.get(runId);
     if (!run || run.conversationId !== conversationId || run.answerId !== answerId ||

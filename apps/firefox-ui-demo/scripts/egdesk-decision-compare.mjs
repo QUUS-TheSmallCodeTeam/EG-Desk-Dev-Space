@@ -44,8 +44,70 @@ const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemin
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
 const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change', '--live-change-conv', '--live-screen', '--screen-two-step', '--screen-code-area'])
 const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--rpm', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out', '--screen-eval', '--screen-map', '--snapshot', '--db'])
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)$/i
 
 class Usage extends Error {}
+
+function hasForbiddenKey(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false
+  if (depth > 32) return true
+  if (Array.isArray(value)) return value.some(item => hasForbiddenKey(item, depth + 1))
+  return Object.keys(value).some(key => FORBIDDEN_KEYS.has(key) || hasForbiddenKey(value[key], depth + 1))
+}
+
+function assertCleanJson(value, label) {
+  if (hasForbiddenKey(value)) throw new Error(`${label} contains a forbidden prototype key`)
+  return value
+}
+
+function readRegularNoFollowText(file) {
+  if (typeof file !== 'string' || !file || file.includes('\0')) throw new Error('invalid file path')
+  const stat = fs.lstatSync(file)
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`refusing symlink or non-regular file: ${file}`)
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+  try {
+    const fstat = fs.fstatSync(fd)
+    if (!fstat.isFile()) throw new Error(`refusing non-regular file: ${file}`)
+    return fs.readFileSync(fd, 'utf8')
+  } finally { fs.closeSync(fd) }
+}
+
+function writeRegularNoFollowText(file, text) {
+  if (typeof file !== 'string' || !file || file.includes('\0')) throw new Error('invalid output path')
+  try {
+    const stat = fs.lstatSync(file)
+    if (stat.isSymbolicLink() || stat.isDirectory()) throw new Error(`refusing to overwrite symlink or directory: ${file}`)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+  const fd = fs.openSync(file, flags, 0o600)
+  try {
+    const fstat = fs.fstatSync(fd)
+    if (!fstat.isFile()) throw new Error(`refusing non-regular output target: ${file}`)
+    fs.writeFileSync(fd, text, 'utf8')
+  } finally { fs.closeSync(fd) }
+}
+
+function collectEnvSecrets(env) {
+  const found = new Set()
+  if (!env || typeof env !== 'object') return []
+  for (const vars of Object.values(KEY_ENV)) {
+    for (const key of vars) {
+      const val = typeof env[key] === 'string' ? env[key].trim() : ''
+      if (val.length >= 8) found.add(val)
+    }
+  }
+  for (const [key, raw] of Object.entries(env)) {
+    if (!SECRET_ENV_NAME.test(key) || typeof raw !== 'string') continue
+    const val = raw.trim()
+    if (val.length >= 8) found.add(val)
+  }
+  return [...found]
+}
+
+const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 export function parseArgs(argv) {
   const opts = { dry: false, json: false, keyFiles: {}, providerModules: [], thresholdTexts: [] }
@@ -54,15 +116,21 @@ export function parseArgs(argv) {
     if (FLAGS.has(a)) { opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = true; continue }
     if (!VALUE_OPTIONS.has(a)) throw new Usage(`unknown option ${a}`)
     const v = argv[++i]
-    if (v === undefined || v.startsWith('--')) throw new Usage(`${a} needs a value`)
-    if (a === '--key-file') { const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v); if (!m) throw new Usage('--key-file needs <provider>=<path>'); opts.keyFiles[m[1]] = m[2] }
+    if (typeof v !== 'string' || !v.trim() || v.startsWith('--') || v.includes('\0')) throw new Usage(`${a} needs a value`)
+    if (a === '--key-file') {
+      const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v)
+      if (!m || FORBIDDEN_KEYS.has(m[1]) || !m[2].trim()) throw new Usage('--key-file needs <provider>=<path>')
+      opts.keyFiles[m[1]] = m[2]
+    }
     else if (a === '--threshold') opts.thresholdTexts.push(v)
     else if (a === '--provider-module') opts.providerModules.push(v)
     else opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v
   }
   const int = (name, fallback, min) => {
     if (opts[name] === undefined) return fallback
-    const n = Number(opts[name])
+    const raw = String(opts[name])
+    if (!/^(?:0|[1-9]\d*)$/.test(raw)) throw new Usage(`--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)} must be an integer >= ${min}`)
+    const n = Number(raw)
     if (!Number.isSafeInteger(n) || n < min) throw new Usage(`--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)} must be an integer >= ${min}`)
     return n
   }
@@ -74,72 +142,109 @@ export function parseArgs(argv) {
   try { opts.comboList = opts.combos === undefined ? null : parseCombos(opts.combos) } catch (e) { throw new Usage(e.message) }
   try { opts.thresholdMap = opts.thresholdTexts.length ? parseThresholdOption(opts.thresholdTexts) : null } catch (e) { throw new Usage(e.message) }
   opts.providerNames = String(opts.providers ?? 'openai,gemini').split(',').map(s => s.trim()).filter(Boolean)
-  opts.onlyList = opts.only ? opts.only.split(',').map(s => s.trim()).filter(Boolean) : null
+  if (opts.providerNames.some(name => FORBIDDEN_KEYS.has(name))) throw new Usage('forbidden provider name')
+  opts.onlyList = opts.only !== undefined ? opts.only.split(',').map(s => s.trim()).filter(Boolean) : null
+  if (opts.only !== undefined && !opts.onlyList.length) throw new Usage('--only needs at least one scenario id')
   return opts
 }
 
 /** The key of a provider and where it came from (a word, never the value): env, key file, or the data dir's credential file. */
-export function readProviderKey(name, { env = process.env, keyFiles = {}, dataDir = null, readFile = file => fs.readFileSync(file, 'utf8') } = {}) {
-  for (const variable of KEY_ENV[name] ?? []) { const v = String(env?.[variable] ?? '').trim(); if (validDecisionApiKey(v)) return { key: v, source: `env ${variable}` } }
+export function readProviderKey(name, { env = process.env, keyFiles = {}, dataDir = null, readFile } = {}) {
+  if (typeof name !== 'string' || !name || FORBIDDEN_KEYS.has(name)) return null
+  const reader = typeof readFile === 'function' ? readFile : readRegularNoFollowText
+  const envVars = Object.hasOwn(KEY_ENV, name) ? KEY_ENV[name] : []
+  for (const variable of envVars) { const v = String(env?.[variable] ?? '').trim(); if (validDecisionApiKey(v)) return { key: v, source: `env ${variable}` } }
   const fromText = text => {
-    try { const j = JSON.parse(text); if (j && typeof j === 'object' && validDecisionApiKey(j.apiKey)) return j.apiKey } catch {}
+    try { const j = JSON.parse(text); if (j && typeof j === 'object' && !Array.isArray(j) && Object.hasOwn(j, 'apiKey') && validDecisionApiKey(j.apiKey)) return j.apiKey } catch {}
     const m = /^\s*(?:export\s+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN)=['"]?(\S+?)['"]?\s*$/m.exec(text)
     return m && validDecisionApiKey(m[1]) ? m[1] : null
   }
-  const tryFile = (file, label) => { try { const k = fromText(readFile(file)); return k ? { key: k, source: label } : null } catch { return null } }
-  if (keyFiles[name]) { const hit = tryFile(path.resolve(keyFiles[name]), 'key file'); if (hit) return hit }
-  if (dataDir && CREDENTIAL_FILES[name]) { const hit = tryFile(path.join(path.resolve(dataDir), CREDENTIAL_FILES[name]), 'data dir credential file'); if (hit) return hit }
+  const tryFile = (file, label) => { try { const k = fromText(reader(file)); return k ? { key: k, source: label } : null } catch { return null } }
+  if (keyFiles && typeof keyFiles === 'object' && Object.hasOwn(keyFiles, name) && typeof keyFiles[name] === 'string' && keyFiles[name]) {
+    const hit = tryFile(path.resolve(keyFiles[name]), 'key file')
+    if (hit) return hit
+  }
+  if (typeof dataDir === 'string' && dataDir && !dataDir.includes('\0') && Object.hasOwn(CREDENTIAL_FILES, name)) {
+    const resolvedDir = path.resolve(dataDir)
+    if (typeof readFile !== 'function') {
+      try {
+        const dirStat = fs.lstatSync(resolvedDir)
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null
+      } catch { return null }
+    }
+    const hit = tryFile(path.join(resolvedDir, CREDENTIAL_FILES[name]), 'data dir credential file')
+    if (hit) return hit
+  }
   return null
 }
 
-export async function buildProviders(opts, { env = process.env, fetchImpl = globalThis.fetch, readFile, importModule = file => import(pathToFileURL(path.resolve(file)).href) } = {}) {
-  const thresholds = opts.thresholds ? JSON.parse(fs.readFileSync(path.resolve(opts.thresholds), 'utf8')) : Object.fromEntries(Object.keys(PROVIDER_SETTINGS).map(name => [name, providerThresholds(name)]))
-  const providers = [], skipped = [], secrets = []
-  const readKey = name => { const found = readProviderKey(name, { env, keyFiles: opts.keyFiles, dataDir: opts.dataDir, readFile }); if (found) secrets.push(found.key); return found }
+export async function buildProviders(opts, { env = process.env, fetchImpl = globalThis.fetch, readFile, importModule } = {}) {
+  const reader = typeof readFile === 'function' ? readFile : readRegularNoFollowText
+  const loader = typeof importModule === 'function' ? importModule : file => {
+    const resolved = path.resolve(file)
+    const stat = fs.lstatSync(resolved)
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`refusing symlink or non-regular provider module: ${file}`)
+    return import(pathToFileURL(resolved).href)
+  }
+  const thresholds = opts.thresholds
+    ? assertCleanJson(JSON.parse(reader(path.resolve(opts.thresholds))), '--thresholds')
+    : Object.fromEntries(Object.keys(PROVIDER_SETTINGS).map(name => [name, providerThresholds(name)]))
+  if (!thresholds || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
+    throw new Error('--thresholds must hold a JSON object')
+  }
+  const providers = [], skipped = [], secrets = collectEnvSecrets(env)
+  const addSecret = value => { if (typeof value === 'string' && value.length >= 8 && !secrets.includes(value)) secrets.push(value) }
+  const readKey = name => { const found = readProviderKey(name, { env, keyFiles: opts.keyFiles, dataDir: opts.dataDir, readFile }); if (found) addSecret(found.key); return found }
   for (const name of opts.providerNames) {
     if (!Object.hasOwn(DECISION_PROVIDERS, name)) { skipped.push({ name, reason: 'not a built-in provider (use --provider-module)' }); continue }
     const found = readKey(name)
     if (!found) { skipped.push({ name, reason: 'no key found' }); continue }
-    providers.push(assertCompareProvider({ name, keySource: found.source, thresholds: thresholds[name],
+    providers.push(assertCompareProvider({ name, keySource: found.source, thresholds: Object.hasOwn(thresholds, name) ? thresholds[name] : undefined,
       client: createDecisionClient({ getApiKey: () => found.key, provider: name, fetchImpl, timeoutMs: opts.timeoutMs }) }))
   }
   for (const file of opts.providerModules) {
-    const mod = await importModule(file)
+    const mod = await loader(file)
     const made = typeof mod.createCompareProvider === 'function' ? await mod.createCompareProvider({ env, readKey: n => readKey(n)?.key ?? null, fetchImpl }) : null
     if (!made) { skipped.push({ name: path.basename(file), reason: 'module made no provider (key or address missing)' }); continue }
-    providers.push(assertCompareProvider({ ...made, thresholds: made.thresholds ?? thresholds[made.name] }))
+    if (FORBIDDEN_KEYS.has(made.name)) throw new Error('provider module returned forbidden provider name')
+    providers.push(assertCompareProvider({ ...made, thresholds: made.thresholds ?? (Object.hasOwn(thresholds, made.name) ? thresholds[made.name] : undefined) }))
   }
   return { providers, skipped, secrets }
 }
 
 /** The inputs of --live-screen: cases (jsonl, --only filters ids), the static map, an optional snapshot (a body or its .snapshot) and database description. Throws a plain Error naming the file. */
-export function loadScreenInputs(opts, { read = file => fs.readFileSync(file, 'utf8') } = {}) {
-  const json = (file, what) => { try { return JSON.parse(read(path.resolve(file))) } catch { throw new Error(`${what} is not readable JSON (${file})`) } }
+export function loadScreenInputs(opts, { read = readRegularNoFollowText } = {}) {
+  const json = (file, what) => {
+    try { return assertCleanJson(JSON.parse(read(path.resolve(file))), what) }
+    catch { throw new Error(`${what} is not readable JSON (${file})`) }
+  }
   let cases
-  try { cases = read(path.resolve(opts.screenEval)).split('\n').filter(l => l.trim()).map(l => JSON.parse(l)) } catch { throw new Error(`--screen-eval is not readable JSON lines (${opts.screenEval})`) }
-  cases = cases.filter(c => c && typeof c.id === 'string' && typeof c.text === 'string' && (!opts.onlyList || opts.onlyList.includes(c.id)))
+  try { cases = read(path.resolve(opts.screenEval)).split('\n').filter(l => l.trim()).map(l => assertCleanJson(JSON.parse(l), '--screen-eval')) }
+  catch { throw new Error(`--screen-eval is not readable JSON lines (${opts.screenEval})`) }
+  cases = cases.filter(c => c && typeof c === 'object' && !Array.isArray(c) && typeof c.id === 'string' && typeof c.text === 'string' && (!opts.onlyList || opts.onlyList.includes(c.id)))
   if (!cases.length) throw new Error('no usable case (each line needs id and text)')
   const map = json(opts.screenMap, '--screen-map')
-  if (!Array.isArray(map.elements)) throw new Error('--screen-map has no elements (use scripts/egdesk-screen-map.mjs --out)')
+  if (!map || typeof map !== 'object' || Array.isArray(map) || !Array.isArray(map.elements)) throw new Error('--screen-map has no elements (use scripts/egdesk-screen-map.mjs --out)')
   const snap = opts.snapshot ? json(opts.snapshot, '--snapshot') : null
   const db = opts.db ? json(opts.db, '--db') : null
   return { cases, map, snapshot: snap?.snapshot ?? snap, db }
 }
 
 export async function runScreenTask({ opts, screen, env, fetchImpl, readFile, importModule, print, printError }) {
-  const emit = (value, secrets) => { const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets); if (opts.out) fs.writeFileSync(path.resolve(opts.out), `${text}\n`); return text }
+  const envSecrets = collectEnvSecrets(env)
+  const emit = (value, secrets) => { const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets); if (opts.out) writeRegularNoFollowText(path.resolve(opts.out), `${text}\n`); return text }
   if (opts.dry) {
     const result = await dryScreenEval({ ...screen, ...(opts.screenTwoStep ? { twoStep: true } : {}), ...(opts.screenCodeArea ? { areaCode: true } : {}) })
-    const text = emit(result, [])
+    const text = emit(result, envSecrets)
     if (opts.json) print(text)
-    else { print(`dry: nothing was sent. ${result.cases} cases, ${result.requests} requests built (one per step); expected ${result.estimate.expected} calls per provider, worst case ${result.estimate.max}; cap ${opts.maxCalls}`)
-      for (const c of result.byCase) print(`  ${c.case}: ${c.status}; choices offered per step: area ${c.options.area ?? '-'}, element ${c.options.element ?? '-'}, code/data ${c.options.code_data ?? '-'}`) }
+    else { print(assertNoSecrets(`dry: nothing was sent. ${result.cases} cases, ${result.requests} requests built (one per step); expected ${result.estimate.expected} calls per provider, worst case ${result.estimate.max}; cap ${opts.maxCalls}`, envSecrets))
+      for (const c of result.byCase) print(assertNoSecrets(`  ${c.case}: ${c.status}; choices offered per step: area ${c.options.area ?? '-'}, element ${c.options.element ?? '-'}, code/data ${c.options.code_data ?? '-'}`, envSecrets)) }
     return 0
   }
   const built = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
-  for (const s of built.skipped) printError(`skipped ${s.name}: ${s.reason}`)
+  for (const s of built.skipped) printError(assertNoSecrets(`skipped ${s.name}: ${s.reason}`, built.secrets))
   if (!built.providers.length) { printError('no usable provider: nothing was sent'); return 3 }
-  printError(`sending: ${built.providers.map(p => p.name).join(', ')}; ${screen.cases.length} cases, worst case ${screen.cases.length * (opts.screenTwoStep ? 4 : 3) * built.providers.length} calls, cap ${opts.maxCalls}`)
+  printError(assertNoSecrets(`sending: ${built.providers.map(p => p.name).join(', ')}; ${screen.cases.length} cases, worst case ${screen.cases.length * (opts.screenTwoStep ? 4 : 3) * built.providers.length} calls, cap ${opts.maxCalls}`, built.secrets))
   const run = await runScreenEval({ providers: built.providers, cases: screen.cases, map: screen.map, snapshot: screen.snapshot, db: screen.db, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, ...(opts.screenTwoStep ? { twoStep: true } : {}), ...(opts.screenCodeArea ? { areaCode: true } : {}), ...(opts.rpm ? { rpm: opts.rpm } : {}) })
   const metrics = metricsScreen(run)
   const text = emit({ metrics, skipped: built.skipped, run }, built.secrets)
@@ -155,25 +260,30 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     printError(`${error.message}\nusage: egdesk-decision-compare.mjs [--dry] [--providers openai,gemini] [--max-calls 200] [--variants orig,rev,rot] [--only ids] [--out file] (see the header of this file)`)
     return 2
   }
+  const reader = typeof readFile === 'function' ? readFile : readRegularNoFollowText
   let screen = null
   if (opts.liveScreen) {
     if (!opts.screenEval || !opts.screenMap) { printError('--live-screen needs --screen-eval <jsonl> and --screen-map <json>'); return 2 }
-    try { screen = loadScreenInputs(opts) } catch (error) { printError(`--live-screen: ${error.message}`); return 2 }
+    try { screen = loadScreenInputs(opts, { read: reader }) } catch (error) { printError(`--live-screen: ${error.message}`); return 2 }
   }
-  const graph = JSON.parse(fs.readFileSync(opts.graph ? path.resolve(opts.graph) : SEED_GRAPH, 'utf8'))
-  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial || opts.liveChange || opts.liveChangeConv ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : []), ...(opts.liveDropped ? LIVE_DROPPED_SCENARIOS : []), ...(opts.livePartial ? LIVE_PARTIAL_SCENARIOS : []), ...(opts.liveChange ? LIVE_CHANGE_SCENARIOS : []), ...(opts.liveChangeConv ? LIVE_CHANGE_CONV_SCENARIOS : [])] : COMPARE_SCENARIOS
-  const recent = opts.recent ? JSON.parse(fs.readFileSync(path.resolve(opts.recent), 'utf8')) : (opts.live || opts.liveCreate || opts.livePartial) && opts.comboList ? [...LIVE_RECENT] : []
+  const graph = opts.graph
+    ? assertCleanJson(JSON.parse(reader(path.resolve(opts.graph))), '--graph')
+    : JSON.parse(fs.readFileSync(SEED_GRAPH, 'utf8'))
+  const scenarios = opts.scenarios ? assertCleanJson(JSON.parse(reader(path.resolve(opts.scenarios))), '--scenarios') : opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial || opts.liveChange || opts.liveChangeConv ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : []), ...(opts.liveDropped ? LIVE_DROPPED_SCENARIOS : []), ...(opts.livePartial ? LIVE_PARTIAL_SCENARIOS : []), ...(opts.liveChange ? LIVE_CHANGE_SCENARIOS : []), ...(opts.liveChangeConv ? LIVE_CHANGE_CONV_SCENARIOS : [])] : COMPARE_SCENARIOS
+  if (!Array.isArray(scenarios)) { printError('--scenarios file must hold a JSON array'); return 2 }
+  const recent = opts.recent ? assertCleanJson(JSON.parse(reader(path.resolve(opts.recent))), '--recent') : (opts.live || opts.liveCreate || opts.livePartial) && opts.comboList ? [...LIVE_RECENT] : []
   if (!Array.isArray(recent)) { printError('--recent file must hold a JSON array of strings'); return 2 }
   if (screen) return runScreenTask({ opts, screen, env, fetchImpl, readFile, importModule, print, printError })
   const common = { graph, scenarios, variants: opts.variantList, only: opts.onlyList }
+  const envSecrets = collectEnvSecrets(env)
   const emit = (value, secrets) => {
     const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets)
-    if (opts.out) fs.writeFileSync(path.resolve(opts.out), `${text}\n`)
+    if (opts.out) writeRegularNoFollowText(path.resolve(opts.out), `${text}\n`)
     return text
   }
   if (opts.dry) {
     const result = await dryRun({ ...common, providerNames: opts.providerNames, combos: opts.comboList, recent, thresholdColumns: Math.max(1, ...[...(opts.thresholdMap?.values() ?? [])].map(v => v.length)) })
-    const text = emit(result, [])
+    const text = emit(result, envSecrets)
     const e = result.estimate
     if (opts.json) print(text)
     else {
@@ -181,7 +291,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
       print(`estimate for ${opts.providerNames.length} provider(s): expected ${e.total.expected} calls, worst case ${e.total.max}; cap ${opts.maxCalls}${e.total.max > opts.maxCalls ? ' (worst case passes the cap: a group is skipped rather than sent over it)' : ''}`)
       // L147: the create subject question as sent, once per combination (first create group of each): the option list and descriptions
       const seen = new Set()
-      for (const g of result.byGroup) if (g.subjectQuestion?.length && !seen.has(g.combo ?? '')) { seen.add(g.combo ?? ''); for (const q of g.subjectQuestion) { print(`[${g.combo ?? 'default'}] subject question: ${q.question}`); for (const o of q.options) print(`  - ${o.value}: ${o.description ?? ''}`) } }
+      for (const g of result.byGroup) if (g.subjectQuestion?.length && !seen.has(g.combo ?? '')) { seen.add(g.combo ?? ''); for (const q of g.subjectQuestion) { print(assertNoSecrets(`[${g.combo ?? 'default'}] subject question: ${q.question}`, envSecrets)); for (const o of q.options) print(assertNoSecrets(`  - ${o.value}: ${o.description ?? ''}`, envSecrets)) } }
     }
     return 0
   }
@@ -190,13 +300,13 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   const barProviders = expandThresholds(built.providers, opts.thresholdMap)
   const providers = opts.comboList ? expandCombos(barProviders, { combos: opts.comboList, recent })
     : recent.length ? barProviders.map(p => ({ ...p, recent })) : barProviders // --recent alone: every provider sends the earlier messages
-  for (const s of skipped) printError(`skipped ${s.name}: ${s.reason}`)
+  for (const s of skipped) printError(assertNoSecrets(`skipped ${s.name}: ${s.reason}`, secrets))
   if (!providers.length) { printError('no usable provider: nothing was sent'); return 3 }
   if (providers.length < 2 && !opts.comboList) printError('only one provider: agreement between providers cannot be computed')
   // columns that differ only by bar share answers: expected counts the providers without the bar columns; the worst case counts every column
-  const baseCount = opts.thresholdMap ? new Set(providers.map(p => p.name.replace(new RegExp(`@(\\d\\.\\d\\d|${Object.keys(PROVIDER_SETTINGS).join('|')})`), ''))).size : providers.length
+  const baseCount = opts.thresholdMap ? new Set(providers.map(p => p.name.replace(new RegExp(`@(\\d\\.\\d\\d|${Object.keys(PROVIDER_SETTINGS).map(escapeRegex).join('|')})`), ''))).size : providers.length
   const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: baseCount, columns: providers.length, only: opts.onlyList })
-  printError(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`)
+  printError(assertNoSecrets(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`, secrets))
   const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs, ...(opts.rpm ? { rpm: opts.rpm } : {}) })
   const metrics = computeMetrics(run)
   const keySources = Object.fromEntries(providers.map(p => [p.name, p.keySource ?? 'provider module']))

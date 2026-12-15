@@ -12,12 +12,12 @@ export const SEMANTIC_SCOPE = '대상별 시점 배정(현재·계획·과거·�
 // (continues_as, reconfigured_as, replaced_by, migrates_to) are history links, already judged by the continues_from chain.
 export const COMPOSITION_EDGE_RELATIONS = Object.freeze(['implemented_by', 'refers_to']);
 export const SEMANTIC_OUT_OF_SCOPE = '본문 요지(문서 글의 뜻)는 판정하지 않음. 본문이 달라진 문서는 bodyChanged로만 알림';
-export const VERDICT_TEXT = {
+export const VERDICT_TEXT = Object.freeze({
   bothPass: '구조 통과, 의미 통과(범위: 시점 배정·상태·사슬·개념 동일성; 본문 요지 제외)',
   structureOnly: '구조 통과, 의미 미확인',
   structureFail: '구조 불통과',
   semanticFail: '의미 불통과',
-};
+});
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 const norm = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
@@ -26,12 +26,38 @@ const sorted = values => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const body = text => String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => line.replace(/\s+$/, '')).join('\n').trim();
 
 // Key-order independent JSON.
-export function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+function stableJsonInner(value, seen) {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) throw new TypeError('Circular reference in stableJson');
+    seen.add(value);
+    try { return `[${value.map(item => stableJsonInner(item, seen)).join(',')}]`; }
+    finally { seen.delete(value); }
+  }
   if (value && typeof value === 'object') {
-    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+    if (seen.has(value)) throw new TypeError('Circular reference in stableJson');
+    seen.add(value);
+    try {
+      return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${stableJsonInner(value[key], seen)}`).join(',')}}`;
+    } finally { seen.delete(value); }
   }
   return JSON.stringify(value) ?? 'null';
+}
+
+export function stableJson(value) {
+  return stableJsonInner(value, new Set());
+}
+
+function setOwnProp(target, key, value) {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function assertGraphShape(graph, side) {
+  if (!graph || typeof graph !== 'object'
+      || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)
+      || !Array.isArray(graph.snapshots) || !Array.isArray(graph.occurrences)
+      || !Array.isArray(graph.referenceEdges)) {
+    throw new TypeError(`Graph ${side} must have nodes, edges, snapshots, occurrences, and referenceEdges arrays`);
+  }
 }
 
 const occurrenceCanon = item => ({
@@ -44,12 +70,12 @@ export function documentCanon(node) {
   const relations = {};
   for (const key of Object.keys(node.relations || {}).sort()) {
     const targets = list(node.relations[key]);
-    if (targets.length) relations[key] = sorted(targets);
+    if (targets.length) setOwnProp(relations, key, sorted(targets));
   }
   const abbreviations = {};
   for (const key of Object.keys(node.abbreviations || {}).sort()) {
     const values = list(node.abbreviations[key]);
-    if (values.length) abbreviations[key] = sorted(values);
+    if (values.length) setOwnProp(abbreviations, key, sorted(values));
   }
   return {
     id: node.id, label: node.label ?? '', type: node.type ?? '', layer: node.layer ?? '', summary: node.summary ?? '',
@@ -68,7 +94,19 @@ export const documentHash = node => sha256(stableJson(documentCanon(node))).slic
 
 const edgeKey = edge => stableJson({ id: edge.id, source: edge.source, target: edge.target, relation: edge.relation, kind: edge.kind ?? null, declaredBy: edge.declaredBy ?? null, note: edge.note ?? null });
 
+function duplicatesOf(items) {
+  const seen = new Set(), dups = new Set();
+  for (const item of items) {
+    if (seen.has(item)) dups.add(item);
+    else seen.add(item);
+  }
+  return sorted([...dups]);
+}
+
 function setDiff(label, left, right, out, limit = 20) {
+  const dupA = duplicatesOf(left), dupB = duplicatesOf(right);
+  if (dupA.length) out.push({ kind: `${label}.duplicateA`, count: dupA.length, sample: dupA.slice(0, limit) });
+  if (dupB.length) out.push({ kind: `${label}.duplicateB`, count: dupB.length, sample: dupB.slice(0, limit) });
   const l = new Set(left), r = new Set(right);
   const onlyA = sorted([...l].filter(item => !r.has(item))), onlyB = sorted([...r].filter(item => !l.has(item)));
   if (onlyA.length) out.push({ kind: `${label}.onlyA`, count: onlyA.length, sample: onlyA.slice(0, limit) });
@@ -76,6 +114,8 @@ function setDiff(label, left, right, out, limit = 20) {
 }
 
 export function compareStructure(a, b) {
+  assertGraphShape(a, 'A');
+  assertGraphShape(b, 'B');
   const diffs = [];
   setDiff('node', a.nodes.map(n => n.id), b.nodes.map(n => n.id), diffs);
   setDiff('edge', a.edges.map(edgeKey), b.edges.map(edgeKey), diffs);
@@ -121,14 +161,24 @@ function conceptClasses(a, b) {
 }
 
 function snapshotModel(graph, side, classes, subjectMap) {
-  const bySnapshot = new Map(graph.snapshots.map(s => [s.snapshotId, s]));
-  const occByRef = new Map();
-  for (const snapshot of graph.snapshots) occByRef.set(snapshot.snapshotId, new Map(snapshot.occurrences.map(o => [o.refId, o])));
-  const occByRefAll = new Map(graph.occurrences.map(o => [o.refId, o]));
   const anomalies = [], dangling = [];
+  const bySnapshot = new Map();
+  const occByRef = new Map();
+  for (const snapshot of graph.snapshots) {
+    if (bySnapshot.has(snapshot.snapshotId)) {
+      anomalies.push(`${side}:${snapshot.snapshotId} duplicate snapshotId`);
+    } else {
+      bySnapshot.set(snapshot.snapshotId, snapshot);
+    }
+    const occList = Array.isArray(snapshot.occurrences) ? snapshot.occurrences : [];
+    occByRef.set(snapshot.snapshotId, new Map(occList.map(o => [o.refId, o])));
+  }
+  const occByRefAll = new Map(graph.occurrences.map(o => [o.refId, o]));
   const subjects = new Map();
   for (const snapshot of graph.snapshots) {
-    const subject = side === 'A' ? (subjectMap[snapshot.subjectId] ?? snapshot.subjectId) : snapshot.subjectId;
+    const subject = side === 'A' && subjectMap && typeof subjectMap === 'object' && Object.hasOwn(subjectMap, snapshot.subjectId)
+      ? subjectMap[snapshot.subjectId]
+      : snapshot.subjectId;
     const assignment = timeAssignment(snapshot.timeSlice, snapshot.status);
     if (assignment.startsWith('비정상')) anomalies.push(`${side}:${snapshot.snapshotId} ${assignment}`);
     const chain = [];
@@ -143,9 +193,13 @@ function snapshotModel(graph, side, classes, subjectMap) {
       cursor = next.continuesFrom;
     }
     const occSig = [];
-    for (const occurrence of snapshot.occurrences) {
+    const occList = Array.isArray(snapshot.occurrences) ? snapshot.occurrences : [];
+    for (const occurrence of occList) {
       if (!classes.known(side, occurrence.conceptId)) dangling.push(`${side}:${snapshot.snapshotId}/${occurrence.refId} concept ${occurrence.conceptId}`);
       const parent = occurrence.parentRef ? occByRef.get(snapshot.snapshotId).get(occurrence.parentRef) : null;
+      if (occurrence.parentRef && !parent) {
+        dangling.push(`${side}:${snapshot.snapshotId}/${occurrence.refId} parentRef ${occurrence.parentRef}`);
+      }
       occSig.push(stableJson({ concept: classes.of(side, occurrence.conceptId), layer: occurrence.layer, relation: occurrence.relation ?? 'contains', parent: parent ? classes.of(side, parent.conceptId) : null }));
     }
     const refSig = [];
@@ -164,6 +218,8 @@ function snapshotModel(graph, side, classes, subjectMap) {
 }
 
 export function compareSemantics(a, b, { subjectMap = {} } = {}) {
+  assertGraphShape(a, 'A');
+  assertGraphShape(b, 'B');
   const classes = conceptClasses(a, b);
   const A = snapshotModel(a, 'A', classes, subjectMap), B = snapshotModel(b, 'B', classes, {});
   const diffs = [], bodyChanged = [];
