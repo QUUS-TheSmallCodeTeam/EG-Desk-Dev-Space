@@ -10,7 +10,7 @@
 //   ontology graph (public synthetic pages), the canvas (plain card records), presence rows.
 // Nothing here touches the network, Firefox or a Codex binary.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, chmodSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, chmodSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import vm from 'node:vm'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
@@ -80,14 +80,14 @@ const stateSentence = m => sentencesOf(m.text).find(x => (m.status === 'plan' ? 
 const commonPrefix = titles => { const words = titles.map(t => t.split(' ')); const out = []; for (let i = 0; words.every(w => w[i] !== undefined && w[i] === words[0][i]); i++) out.push(words[0][i]); return out.join(' ') }
 export function fillFromGuide(prompt) {
   const guide = JSON.parse(/Design guide \(decided; do not change it\):\n(.*)\n\nMaterials:/s.exec(prompt)[1]), mats = JSON.parse(/Materials:\n(.*)\n\nRules:/s.exec(prompt)[1])
-  const M = Object.fromEntries(mats.map(m => [m.alias, m]))
+  const M = new Map(mats.map(m => [m.alias, m]))
   const only = /Fill only these items again: ([^\n]*?)\.\n/.exec(prompt)?.[1]?.split(/,\s*/) ?? null
   const rejected = (/previous data not supported by the material they cite: ([^\n]*?)\. Write them again/.exec(prompt)?.[1] ?? '').split(/;\s*/).filter(Boolean)
   const unfillable = []
   const items = {}
   for (const item of guide.items) {
     if (only && !only.includes(item.id)) continue
-    const mine = item.materials.map(alias => M[alias]).filter(Boolean)
+    const mine = item.materials.map(alias => M.get(alias)).filter(Boolean)
     const drop = rejected.filter(part => part.startsWith(`${item.id} `)).map(part => part.slice(item.id.length + 1))
     const slots = {}, slotOf = name => item.slots.find(slot => slot.name === name)
     let text = ''
@@ -98,7 +98,7 @@ export function fillFromGuide(prompt) {
         : mine.map(m => ({ label: clip(dayOf(m.at) ?? m.title, field('label')?.max ?? 24), text: fitSentence(sentencesOf(m.text), field('text')?.max ?? 90), from: m.alias }))
       // c38: a rejected line is dropped where the card may have fewer lines; a sequence card has one line for EVERY material (spec.min), so there the line is written again, shorter
       const kept = lines.filter((_, i) => !drop.includes(`line ${i + 1}`))
-      lines = (kept.length >= (spec.min ?? 1) ? kept : lines.map((x, i) => (drop.includes(`line ${i + 1}`) ? { ...x, text: fitSentence(sentencesOf(M[x.from].text).slice(0, 1), Math.min(40, field('text')?.max ?? 90)) } : x))).slice(0, spec.max ?? 6)
+      lines = (kept.length >= (spec.min ?? 1) ? kept : lines.map((x, i) => (drop.includes(`line ${i + 1}`) ? { ...x, text: fitSentence(sentencesOf(M.get(x.from)?.text).slice(0, 1), Math.min(40, field('text')?.max ?? 90)) } : x))).slice(0, spec.max ?? 6)
       if (lines.length < (spec.min ?? 1)) unfillable.push({ item: item.id, slot: 'lines', reason: 'the materials do not say it' })
       else slots.lines = lines
       // The explanation says only what the lines show: their dates for a sequence, the open line itself otherwise.
@@ -125,7 +125,7 @@ export function fillFromGuide(prompt) {
     if (slotOf('title')) slots.title = clip(mine.length === 1 ? mine[0].title : commonPrefix(mine.map(m => m.title)) || mine[0]?.title || '', slotOf('title').max ?? 40)
     if (drop.includes('explanation')) text = slots.lines?.[0]?.text ?? slots.rows?.map(row => `${row.aspect}: ${row.left} → ${row.right}`).join(' / ') ?? text
     if (!text.trim()) text = fitSentence(sentencesOf(mine[0]?.text), 240) // never an empty explanation: the first sentence of its material
-    items[item.id] = { text: clip(text, 240), fallback: clip(`${mine[0]?.title ?? ''} 카드를 열어 보세요.`, 400), slots }
+    Object.defineProperty(items, item.id, { value: { text: clip(text, 240), fallback: clip(`${mine[0]?.title ?? ''} 카드를 열어 보세요.`, 400), slots }, enumerable: true, writable: true, configurable: true })
   }
   const title = commonPrefix(mats.map(m => m.title)) || mats[0]?.title || ''
   return '```json\n' + JSON.stringify({ title: clip(`${title} 정리`.trim(), guide.titleMax ?? 120), items, ...(unfillable.length ? { unfillable } : {}) }) + '\n```'
@@ -264,10 +264,22 @@ export function scriptedDecisions({ policy = {} } = {}) {
  *   selection's packet). The flag goes through turnMemoryFlagsFromEnv exactly as in codex-bridge-server.mjs; default off like the bridge.
  */
 export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = false, transport: decisionTransport = null, settleLimitMs = 60_000, budgets = 'single', threadDelete = false, graph = GRAPH } = {}) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'egd-all-on-')); chmodSync(dir, 0o700)
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'egd-all-on-')))
+  let store = null, chat = null, cleanedUp = false
+  const timers = []
+  const cleanup = () => {
+    if (cleanedUp) return
+    cleanedUp = true
+    timers.length = 0
+    try { chat?.setConnection?.(false) } catch {}
+    try { store?.close?.() } catch {}
+    try { rmSync(dir, { recursive: true, force: true }) } catch {}
+  }
+  t?.after?.(cleanup)
+  try {
+  chmodSync(dir, 0o700)
   const cwd = path.join(dir, 'workspace'); mkdirSync(cwd)
-  const store = openChatStore({ dataDir: path.join(dir, 'chat'), ownerScope: 'synthetic-all-on' })
-  t.after(() => { try { store.close() } catch {} rmSync(dir, { recursive: true, force: true }) })
+  store = openChatStore({ dataDir: path.join(dir, 'chat'), ownerScope: 'synthetic-all-on' })
   const settingsDir = path.join(dir, 'settings')
   const settings = openBridgeSettings({ dataDir: settingsDir, log() {} })
   const calibrationLog = openCalibrationLog({ dataDir: settingsDir, log() {} })
@@ -277,7 +289,7 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     : { ...(onePacket === true ? { EGDESK_TURN_MEMORY_ONE_PACKET: 'on' } : {}) }
   let clock = Date.parse("2026-11-25T01:00:00Z"), step = 'setup'
   const appServer = { turns: null, cursor: null, list: null, fail: false, listCalls: [] }
-  const timers = [], events = [], native = [], decisions = [], forkPrompts = [], acts = [], steers = [], replies = [], anomalies = []
+  const events = [], native = [], decisions = [], forkPrompts = [], acts = [], steers = [], replies = [], anomalies = []
   const scripted = scriptedDecisions({ policy })
   const state = { cur: { url: `${PORTAL}/invoices`, documentId: 'doc1', revision: 1 }, docSeq: 1, threads: 0, forks: 0, turns: 0, turnsOf: new Map(), thread: DM, lastOf: new Map(), sends: 0, mode: on === true ? 'on' : 'off', fill: fillFromGuide, wording: {} }
   Object.defineProperty(state, 'last', { get: () => state.lastOf.get(state.thread) ?? null })
@@ -302,12 +314,22 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     decisions.push(row)
     inflight++
     const started = performance.now()
-    const net = (async () => { try { return await (decisionTransport ?? scriptedTransport)({ body, wire, row }) } catch (error) { return { error: error?.code ?? error?.name ?? 'transport_failed' } } })()
+    const net = (async () => { try { const res = await (decisionTransport ?? scriptedTransport)({ body, wire, row }); return res && typeof res === 'object' ? res : { error: 'transport_empty' } } catch (error) { return { error: error?.code ?? error?.name ?? 'transport_failed' } } })()
       .then(out => { Object.assign(row, { elapsedMs: Math.round(performance.now() - started), ...(out.error ? { error: out.error } : { status: out.status, answers: out.json?.answers ?? null, usage: out.json?.usage ?? null }) }); return out })
       .finally(() => { inflight--; notifyInflight() })
     const signal = init.signal, ABANDONED = Symbol('abandoned')
-    const gaveUp = signal ? new Promise(resolve => (signal.aborted ? resolve(ABANDONED) : signal.addEventListener('abort', () => resolve(ABANDONED), { once: true }))) : new Promise(() => {})
-    const first = await Promise.race([net, gaveUp])
+    let onAbort = null
+    const gaveUp = signal ? new Promise(resolve => {
+      if (signal.aborted) { resolve(ABANDONED); return }
+      onAbort = () => resolve(ABANDONED)
+      signal.addEventListener('abort', onAbort, { once: true })
+    }) : new Promise(() => {})
+    let first
+    try {
+      first = await Promise.race([net, gaveUp])
+    } finally {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    }
     if (first === ABANDONED) { row.abandoned = true; throw Object.assign(new Error('aborted'), { name: 'AbortError' }) }
     if (first.error) throw Object.assign(new Error('the Decisions transport failed'), { name: 'TypeError' })
     return { ok: first.status === 200, status: first.status, headers: { get: () => null }, text: async () => JSON.stringify(first.json ?? {}) }
@@ -363,7 +385,6 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     collect: async ({ body, context }) => (await collectDecisionCandidates({ body, clientThreadId: context.clientThreadId, excludeMessageId: context.localMessageId, chatStore: store, deskStore: null,
       ontologyStore: { readGraph: async () => graph } })).candidates,
   }
-  let chat = null
   const notify = (method, params) => chat.handleNotification({ method, params })
   // The scripted subjective engine on a PRIVATE fork: it words one short message, or fills the briefing guide it was handed.
   const forkText = prompt => {
@@ -408,6 +429,8 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
           try {
             if (text != null) await notify('item/completed', { threadId: params.threadId, turnId, item: { id: 'f1', type: 'agentMessage', phase: 'final_answer', text } })
             await notify('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: text == null ? 'failed' : 'completed', items: [] } })
+          } catch (error) {
+            anomalies.push({ kind: 'fork_notify_error', step, error: String(error?.message || error) })
           } finally { pending-- }
         })
         return { turn: { id: turnId, status: 'inProgress', items: [] } }
@@ -416,7 +439,7 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
       if (method === 'turn/interrupt') return {}
       // Codex 0.171 app-server: thread/delete { threadId } -> {}, then the thread/deleted notification. Only when the world's schema has it.
       if (method === 'thread/delete' && threadDelete === true && state.failThreadDelete === true) throw Object.assign(new Error('thread not found'), { code: -32600 })
-      if (method === 'thread/delete' && threadDelete === true) { state.deletedThreads = [...(state.deletedThreads ?? []), params.threadId]; pending++; setImmediate(() => { Promise.resolve(notify('thread/deleted', { threadId: params.threadId })).finally(() => { pending-- }) }); return {} }
+      if (method === 'thread/delete' && threadDelete === true) { state.deletedThreads = [...(state.deletedThreads ?? []), params.threadId]; pending++; setImmediate(() => { Promise.resolve().then(() => notify('thread/deleted', { threadId: params.threadId })).catch(error => { anomalies.push({ kind: 'delete_notify_error', step, error: String(error?.message || error) }) }).finally(() => { pending-- }) }); return {} }
       throw new Error(`Unexpected native method: ${method}`)
     },
     ...(decisionContext ? { decisionContext } : {}),
@@ -439,9 +462,11 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     fetchImpl: async (endpoint, init) => { const out = await provider(endpoint, init, 'briefing'); return new Response(await out.text(), { status: out.status, headers: { 'content-type': 'application/json' } }) },
     briefing: briefingDeps({ chat, contexts, enabled: ENV.EGDESK_BRIEFING_FLOW === 'on', order: 'skeleton' }) })
   const http = async (method, p, body) => {
+    assert.ok(typeof p === 'string' && p.startsWith('/'), 'in-memory http route must start with /')
     const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { url: p, method, socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:39218', origin: 'chrome://browser', 'content-type': 'application/json' } })
     const res = Object.assign(new EventEmitter(), { setHeader() {}, writeHead(s) { this.status = s }, end(j) { this.body = j ? JSON.parse(j) : null; this.writableEnded = true } })
     const url = new URL(p, 'http://127.0.0.1:39218')
+    assert.equal(url.origin, 'http://127.0.0.1:39218', 'in-memory http route must remain on loopback')
     assert.equal(await placementHttp(req, res, url) || await board(req, res, url) || await chatHttp(req, res, url), true, p)
     return { status: res.status, body: res.body }
   }
@@ -461,6 +486,7 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
       resolve()
     }
     const timer = setTimeout(finish, rem)
+    timer.unref?.()
     inflightWaiters.push(finish)
   })
   const settle = async () => {
@@ -484,6 +510,7 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     events, native, decisions, forkPrompts, acts, steers, replies, anomalies, state, ENV, appServer,
     step(name) { step = name }, at: () => clock,
     async advance(ms) {
+      if (!Number.isFinite(ms) || ms < 0) throw new RangeError('advance(ms) requires a finite non-negative number')
       const end = clock + ms
       for (;;) { timers.sort((a, b) => a.at - b.at); const next = timers[0]; if (!next || next.at > end) break; timers.shift(); clock = next.at; next.fn(); await settle() }
       clock = end; await settle()
@@ -517,7 +544,13 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     runs: () => (state.last ? chat.snapshot(state.last.conversationId).runs : []),
     // Per-step ledgers.
     decisionsIn: name => decisions.filter(d => d.step === name),
-    byFeature: name => decisions.filter(d => d.step === name).reduce((m, d) => (m[d.feature] = (m[d.feature] || 0) + 1, m), {}),
+    byFeature: name => {
+      const counts = new Map()
+      for (const d of decisions) if (d.step === name) counts.set(d.feature, (counts.get(d.feature) || 0) + 1)
+      const out = {}
+      for (const [k, v] of counts) Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true })
+      return out
+    },
     subjectiveTurnsIn: name => ({ main: native.filter(c => c.step === name && c.method === 'turn/start' && !String(c.params.threadId).startsWith('fork-')).length,
       fork: native.filter(c => c.step === name && c.method === 'turn/start' && String(c.params.threadId).startsWith('fork-')).length, steer: native.filter(c => c.step === name && c.method === 'turn/steer').length }),
     interruptsIn: name => native.filter(c => c.step === name && c.method === 'turn/interrupt').length,
@@ -525,6 +558,10 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     eventsIn: name => events.filter(e => e.step === name).map(e => e.event),
   }
   return w
+  } catch (error) {
+    cleanup()
+    throw error
+  }
 }
 
 // ---- screen side: the production reducer (EGDeskChatState) and the Surface's run projection, in a vm --------------------------------

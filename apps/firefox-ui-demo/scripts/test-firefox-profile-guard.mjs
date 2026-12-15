@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { validateFirefoxProfile } from './validate-firefox-profile.mjs';
 
 const scripts = fileURLToPath(new URL('.', import.meta.url));
 const validator = path.join(scripts, 'validate-firefox-profile.mjs');
@@ -30,8 +31,19 @@ function mark(profile, content = 'EGDESK_DEDICATED_FIREFOX_PROFILE_V1\n') {
 
 function run(command, args, env = {}) {
   const environment = { ...process.env };
-  delete environment.EGDESK_FIREFOX_MARIONETTE_PORT;
-  delete environment.EGDESK_FIREFOX_REMOTE_AGENT_PORT;
+  for (const key of [
+    'EGDESK_FIREFOX_MARIONETTE_PORT',
+    'EGDESK_FIREFOX_REMOTE_AGENT_PORT',
+    'EGDESK_FIREFOX_PROFILE',
+    'EGDESK_FIREFOX_MODE',
+    'EGDESK_FIREFOX_BIN',
+    'EGDESK_BRIDGE_PORT',
+    'EGDESK_ALLOW_FIREFOX_AUTO_UPDATE',
+  ]) {
+    delete environment[key];
+  }
+  const nodeBinDir = path.dirname(process.execPath);
+  environment.PATH = environment.PATH ? `${nodeBinDir}${path.delimiter}${environment.PATH}` : nodeBinDir;
   return spawnSync(command, args, {
     encoding: 'utf8',
     env: { ...environment, ...env },
@@ -230,13 +242,20 @@ function launchWithFakeBridge(root, env) {
     'exit 97',
     '',
   ].join('\n'), { mode: 0o700 });
+  fs.writeFileSync(path.join(bin, 'defaults'), [
+    '#!/bin/sh',
+    'echo "unexpected host defaults call: $*" >&2',
+    'exit 98',
+    '',
+  ].join('\n'), { mode: 0o700 });
   const argsFile = path.join(root, 'firefox-args');
   fs.rmSync(argsFile, { force: true });
   const firefox = path.join(root, 'fake-firefox');
   fs.writeFileSync(firefox, `#!/bin/sh\nprintf '%s\\n' "$@" > ${quote(argsFile)}\n`, { mode: 0o700 });
   const result = run('/bin/bash', [launcher, '--normal', 'about:blank'], {
-    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    PATH: `${bin}${path.delimiter}${process.env.PATH || ''}`,
     EGDESK_FIREFOX_BIN: firefox,
+    EGDESK_ALLOW_FIREFOX_AUTO_UPDATE: '1',
     ...env,
   });
   const args = fs.existsSync(argsFile) ? fs.readFileSync(argsFile, 'utf8').split('\n') : [];
@@ -343,4 +362,55 @@ test('launcher does not follow a linked local profile folder and leaves a refuse
   assert.match(result.stderr, /Unsafe Firefox profile|ENOENT/);
   assert.equal(fs.readFileSync(ownCache, 'utf8'), 'old compiled modules');
   assert.equal(fs.readFileSync(localCache, 'utf8'), 'old compiled modules');
+});
+
+test('validator refuses trailing-slash symlinks, APFS case mismatches, tilde/relative paths, NUL/control bytes, writable modes, and symlinked user.js', t => {
+  const root = fixture(t);
+  const profile = makeProfile(root, 'MixedCaseProfile');
+  mark(profile);
+  const alias = path.join(root, 'profile-trailing-link');
+  fs.symlinkSync(profile, alias);
+
+  assert.throws(() => validateFirefoxProfile(`${alias}${path.sep}`), /Unsafe Firefox profile/);
+  for (const bad of [
+    '~/Library/Application Support/Firefox/Profiles/egtc3irr.egdesk.default-release',
+    './MixedCaseProfile',
+    '../MixedCaseProfile',
+    'MixedCaseProfile',
+    `${profile}\0`,
+    `${profile}\n`,
+    `${profile}\r`,
+    path.parse(profile).root,
+  ]) {
+    assert.throws(() => validateFirefoxProfile(bad), /Unsafe Firefox profile/, `expected rejection for ${JSON.stringify(bad)}`);
+  }
+
+  // On case-insensitive filesystems (macOS APFS), mismatched casing must not bypass canonical path enforcement.
+  const altCase = path.join(root, 'mixedcaseprofile');
+  if (fs.existsSync(altCase)) {
+    assert.throws(() => validateFirefoxProfile(altCase), /Unsafe Firefox profile/);
+  }
+
+  // Group/world-writable profile directory or marker file must be refused.
+  const writableDir = makeProfile(root, 'world-writable');
+  mark(writableDir);
+  fs.chmodSync(writableDir, 0o777);
+  t.after(() => { try { fs.chmodSync(writableDir, 0o700); } catch {} });
+  assert.throws(() => validateFirefoxProfile(writableDir), /Unsafe Firefox profile/);
+
+  const writableMarkerProfile = makeProfile(root, 'writable-marker');
+  mark(writableMarkerProfile);
+  fs.chmodSync(path.join(writableMarkerProfile, marker), 0o666);
+  assert.throws(() => validateFirefoxProfile(writableMarkerProfile), /Unsafe Firefox profile/);
+
+  // Direct writer must refuse a symlinked user.js without mutating its target.
+  const target = path.join(root, 'outside-user.js');
+  fs.writeFileSync(target, '// untouched target\n', { mode: 0o600 });
+  fs.symlinkSync(target, path.join(profile, 'user.js'));
+  const writerResult = run('/bin/bash', [writer], {
+    EGDESK_FIREFOX_PROFILE: profile,
+    EGDESK_FIREFOX_MODE: 'automation',
+  });
+  assert.notEqual(writerResult.status, 0);
+  assert.equal(fs.readFileSync(target, 'utf8'), '// untouched target\n');
 });
