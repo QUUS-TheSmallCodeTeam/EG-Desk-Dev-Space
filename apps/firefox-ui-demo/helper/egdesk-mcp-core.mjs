@@ -1024,6 +1024,7 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
   let droppedForUnknownRoom = 0
   // 같은 id 의 데스크 상태 기록은 카드가 어느 보드 것인지의 기준이다: 보고서가 다른 보드 이름을 달아 줘도 기록이 다른 보드라면 뺀다.
   const deskCardsById = new Map()
+  // 임시 이름 (Lane ONGOINGROOM): deskCardIdByThreadId
   const deskCardIdByThreadId = new Map()
   if (Array.isArray(deskState?.cards)) {
     for (const record of deskState.cards) {
@@ -1042,6 +1043,7 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
       }
     }
   }
+  // 임시 이름 (Lane ONGOINGROOM): collectBoardHint
   const collectBoardHint = (value, out) => {
     if (typeof value === 'string') {
       const trimmed = value.trim()
@@ -1052,6 +1054,7 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
       for (const item of value) collectBoardHint(item, out)
     }
   }
+  // 임시 이름 (Lane ONGOINGROOM): extraBoardHints
   const extraBoardHints = rawItem => {
     if (!plainObject(rawItem)) return null
     const hints = []
@@ -1077,6 +1080,7 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
     collectBoardHint(rawItem.binding?.boardId, hints)
     return hints.length > 0 ? hints : null
   }
+  // 임시 이름 (Lane ONGOINGROOM): resolveWorkCardId
   const resolveWorkCardId = rawItem => {
     if (!plainObject(rawItem)) return null
     for (const cid of [rawItem.cardId, rawItem.targetCardId]) {
@@ -1129,6 +1133,7 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
       return reportVerdict !== 'no'
     },
     // 진행 중 작업(스레드·태스크)을 카드와 같은 방 범위 판정으로 거른다.
+    // 임시 이름 (Lane ONGOINGROOM): admitsWork
     admitsWork(rawItem, { reportVerdict = 'unknown' } = {}) {
       if (!plainObject(rawItem)) return false
       const cardId = resolveWorkCardId(rawItem)
@@ -1161,6 +1166,7 @@ export const EGDESK_LEGACY_TOOL_REDACT_ACTIONS = Object.freeze(['desk_inspect', 
 const LEGACY_ROOM_SCOPED_ACTIONS = new Set(['desk_inspect', 'egdesk_canvas_context'])
 const LEGACY_CARD_LIST_KEYS = Object.freeze(['cards', 'windows', 'visibleCards', 'selectedCards'])
 const LEGACY_CARD_URL_KEYS = Object.freeze(['host', 'url', 'uri', 'path', 'lastObservedUrl'])
+// 임시 이름 (Lane ONGOINGROOM): LEGACY_CONNECTION_LIST_KEYS, LEGACY_ENDPOINT_OBJECT_KEYS, LEGACY_ENDPOINT_CARD_ID_KEYS, LEGACY_ENDPOINT_FRAME_ID_KEYS, LEGACY_GRAPH_TEXT_KEYS
 const LEGACY_CONNECTION_LIST_KEYS = Object.freeze(['connections', 'connectors'])
 const LEGACY_ENDPOINT_OBJECT_KEYS = Object.freeze(['from', 'to', 'source', 'target'])
 const LEGACY_ENDPOINT_CARD_ID_KEYS = Object.freeze([
@@ -1246,6 +1252,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
   if (plainObject(payload.board) && typeof payload.board.title === 'string') {
     next.board = { ...payload.board, title: redactLegacyText(payload.board.title) }
   }
+  // 임시 이름 (Lane ONGOINGROOM): admitsCardId
   const admitsCardId = rawId => {
     if (typeof rawId !== 'string' || !rawId.trim()) return true
     const id = rawId.trim()
@@ -1254,6 +1261,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
     return roomScope.admits({}, { cardId: id, reportVerdict })
   }
   // desk_inspect 의 frames·connections(및 실응답의 connectors)도 같은 가림과 방 범위를 적용한다.
+  // 임시 이름 (Lane ONGOINGROOM): droppedFrameIds, noteDroppedFrame
   const droppedFrameIds = new Set()
   const noteDroppedFrame = frame => {
     for (const fid of [frame?.id, frame?.frameId]) {
@@ -1298,6 +1306,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
     }
     next.frames = keptFrames
   }
+  // 임시 이름 (Lane ONGOINGROOM): admitsEndpoint
   const admitsEndpoint = (raw, { kindHint = 'card' } = {}) => {
     if (!roomScope) return true
     if (typeof raw === 'string') {
@@ -1680,6 +1689,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   }
 
   // 4) Ongoing work (카드와 같은 방 범위 createGuidanceRoomScope + 글자 가림 sanitizeGuidanceText 적용)
+  // 임시 이름 (Lane ONGOINGROOM): droppedBeforeOngoing, stateVerdict, isOpaqueWork
   const droppedBeforeOngoing = roomScope.droppedForUnknownRoom()
   const stateVerdict = roomScope.reportVerdict(stateData?.board)
   const isOpaqueWork = rawItem => {
@@ -1751,6 +1761,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   if (!ongoingWorkRead) {
     unavailable.push({ field: 'ongoingWork', reason: '진행 중 작업 상태를 제공하는 브리지 응답을 읽지 못했습니다.' })
   }
+  // 임시 이름 (Lane ONGOINGROOM): droppedOngoingForUnknownRoom
   const droppedOngoingForUnknownRoom = roomScope.droppedForUnknownRoom() - droppedBeforeOngoing
   if (droppedOngoingForUnknownRoom > 0) {
     unavailable.push({
