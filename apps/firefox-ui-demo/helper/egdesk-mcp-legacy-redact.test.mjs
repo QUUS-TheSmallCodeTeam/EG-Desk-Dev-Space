@@ -628,3 +628,83 @@ test('BRIDGE_COMPOSITION registers EGDESK_SINGLE_TOOL_MCP and EGDESK_LEGACY_TOOL
     assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === flag).length, 1, `${flag} must appear exactly once`)
   }
 })
+
+// Round 20261215 R9FIX M1 (임시 이름: makeExternalCardFetch and the case labels below). R9 review M1: with EGDESK_LEGACY_TOOL_REDACT on, the card
+// actions of the external card MCP forwarder (EGDESK_CARD_MCP_URL + NONCE) and of an injected cardServer/cardReader were judged on a desk
+// snapshot that path never reads (sourceReadFailed stayed false), so a 503 bridge let card titles and hosts out. Now they fail closed like R5-L4.
+const CARD_MCP_PORT = 39902
+function makeExternalCardFetch(bridge, server) {
+  const cardCalls = []
+  const fetchImpl = async (url, init = {}) => {
+    if (new URL(url).port === String(CARD_MCP_PORT)) {
+      const message = JSON.parse(init.body)
+      cardCalls.push(message.params?.name)
+      const reply = await server.handleRpc(message, { boardId: BOARD_ID }, null)
+      return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return bridge.fetchImpl(url, init)
+  }
+  return { fetchImpl, cardCalls }
+}
+
+test('R9FIX M1: external card forwarder and injected cardServer/cardReader fail closed on a 503 bridge under EGDESK_LEGACY_TOOL_REDACT=on (flag off stays byte-identical, engine path unchanged)', async () => {
+  const state = deskStateFixture()
+  const makeReader = () => createEgdeskReadOnlyCardReader({ getDeskStore: () => ({ current: () => ({ state }) }) })
+  const cases = [
+    { label: 'injected cardReader', make: env => { const bridge = makeFailingSourcesBridge(); return { bridge, fetchImpl: bridge.fetchImpl, opts: { cardReader: makeReader() }, env, ctx: {} } } },
+    { label: 'injected cardServer', make: env => { const bridge = makeFailingSourcesBridge(); return { bridge, fetchImpl: bridge.fetchImpl, opts: { cardServer: createAntigravityCardMcpServer({ cardReader: makeReader() }) }, env, ctx: {} } } },
+    { label: 'external card MCP forwarder', make: env => {
+      const bridge = makeFailingSourcesBridge()
+      const ext = makeExternalCardFetch(bridge, createAntigravityCardMcpServer({ cardReader: makeReader() }))
+      return { bridge, fetchImpl: ext.fetchImpl, ext, opts: {}, env: { ...env, EGDESK_CARD_MCP_URL: `http://127.0.0.1:${CARD_MCP_PORT}/mcp`, EGDESK_CARD_MCP_NONCE: 'r9fix-m1-nonce' }, ctx: { boardId: BOARD_ID } }
+    } },
+  ]
+  for (const { label, make } of cases) {
+    // 1) 음성 대조(꺼짐 unset/off): 같은 카드 서버의 직접 응답과 바이트 동일, 브리지 출처 요청 0, 닫힌 검사기는 이 응답에서 실패한다.
+    for (const offEnv of [{}, { [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'off' }]) {
+      const w = make(offEnv)
+      const core = createEgdeskMcpServer({ baseUrl: BASE, env: w.env, fetchImpl: w.fetchImpl, readFile: () => '', ...w.opts })
+      const call = await guided(core)
+      w.bridge.requests.length = 0
+      const list = await call('egdesk_list_cards')
+      const direct = await createAntigravityCardMcpServer({ cardReader: makeReader() }).handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'egdesk_list_cards', arguments: {} } }, w.ctx, null)
+      assert.equal(JSON.stringify(list), JSON.stringify(direct.result), `${label} off: byte-identical to the card server reply`)
+      assert.deepEqual(w.bridge.requests, [], `${label} off: no bridge source read`)
+      if (w.ext) assert.deepEqual(w.ext.cardCalls, ['egdesk_list_cards'], `${label} off: the call went through the forwarder`)
+      assert.ok(list.content[0].text.includes(CANARY.normalTitle), `${label} off: the normal title is there (what fail-closed must hide)`)
+      assert.throws(() => assertFailClosedPayload(list.content[0].text))
+    }
+
+    // 2) 켜짐 + 브리지 /v1/desk/current 503: 카드 제목·host·url 을 비운다(닫힌 쪽). 출처는 가림이 직접 읽는다(요청 2개).
+    const w = make({ [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'on' })
+    const core = createEgdeskMcpServer({ baseUrl: BASE, env: w.env, fetchImpl: w.fetchImpl, readFile: () => '', ...w.opts })
+    const call = await guided(core)
+    w.bridge.requests.length = 0
+    const list = await call('egdesk_list_cards')
+    assert.ok(!list.isError, `${label} on: succeeds with fail-closed redaction`)
+    assertFailClosedPayload(list.content[0].text)
+    assert.deepEqual(w.bridge.requests.slice().sort(), ['GET /v1/desk/current', 'GET /v1/screen/snapshot'], `${label} on: the redactor read the sources itself`)
+    if (w.ext) assert.deepEqual(w.ext.cardCalls, ['egdesk_list_cards'])
+    const read = await call('egdesk_read_card', { cardId: 'card-lr-browser' })
+    const readText = read.content[0].text
+    assert.equal(readText.includes(CANARY.normalBrowserTitle), false, `${label} on: read_card title emptied on source read failure`)
+    assert.equal(readText.includes(CANARY.normalHost), false, `${label} on: read_card host emptied on source read failure`)
+
+    // 3) 켜짐 + 출처를 읽을 수 있으면 지금처럼 일반 카드 제목은 보이고 숨길 값만 가린다(빈 응답으로 통과하지 않음).
+    const okBridge = makeFailingSourcesBridge({ deskCurrentMode: 'ok', screenSnapshotMode: '404' })
+    const okFetch = w.ext ? makeExternalCardFetch(okBridge, createAntigravityCardMcpServer({ cardReader: makeReader() })).fetchImpl : okBridge.fetchImpl
+    const okOpts = w.ext ? {} : (w.opts.cardReader ? { cardReader: makeReader() } : { cardServer: createAntigravityCardMcpServer({ cardReader: makeReader() }) })
+    const okCall = await guided(createEgdeskMcpServer({ baseUrl: BASE, env: w.env, fetchImpl: okFetch, readFile: () => '', ...okOpts }))
+    assertNoLegacyLeaks((await okCall('egdesk_list_cards')).content[0].text, { expectHost: false })
+  }
+
+  // 4) 엔진 경로(customActions)는 그대로: 켜짐에서도 브리지를 읽지 않고(503 이어도) 응답 안의 표시로만 가린다.
+  const engineFetches = []
+  const wrapper = createAntigravitySingleToolRpcWrapper({ port: 39901, env: { [EGDESK_LEGACY_TOOL_REDACT_FLAG]: 'on' }, fetchImpl: async url => { engineFetches.push(String(url)); return makeFailingSourcesBridge().fetchImpl(url) }, readFile: () => '' })
+  const engine = createAntigravityCardMcpServer({ cardReader: makeReader(), rpcWrapper: wrapper.rpcWrapper })
+  const ecall = (id, args) => engine.handleRpc({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'egdesk', arguments: args } }, { boardId: BOARD_ID }, 'nonce-r9fix')
+  const token = JSON.parse((await ecall(1, {})).result.content[0].text).sessionToken
+  const elist = await ecall(2, { action: 'egdesk_list_cards', args: {}, sessionToken: token })
+  assertNoLegacyLeaks(elist.result.content[0].text, { expectHost: false })
+  assert.equal(engineFetches.filter(u => /\/v1\/(desk\/current|screen\/snapshot)/.test(u)).length, 0, 'engine path reads no bridge source')
+})
