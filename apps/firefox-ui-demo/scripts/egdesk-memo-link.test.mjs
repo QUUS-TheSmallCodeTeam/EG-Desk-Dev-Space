@@ -205,6 +205,9 @@ test('memo sync is quiet: repeating it with nothing changed rewrites no text, so
 test('memo follow: a moved window re-places its memos, a moved memo only re-aims its line, and a memo being dragged is not pulled back', () => {
   let observed = null;
   const frames = [], calls = [], removed = [];
+  // Lane EDGEDOTS (55437155): a full pass collects the anchor candidates once and hands them to every memo.
+  const anchors = [];
+  let collected = 0;
   const has = names => ({ contains: name => names.includes(name) });
   const layer = { id: 'egd-canvas-layer', lines: [], querySelectorAll() { return this.lines; } };
   const memoRoot = { id: 'memo', parentNode: layer, isConnected: true, _memoRecord: {}, classList: has(['egd-canvas-card', 'egd-memo-card']) };
@@ -214,7 +217,8 @@ test('memo follow: a moved window re-places its memos, a moved memo only re-aims
     document: { getElementById: id => id === layer.id ? layer : null, querySelectorAll: () => [] }, MemoState: Memo,
     MutationObserver: class { constructor(callback) { observed = callback; } observe() {} },
     requestAnimationFrame: callback => { frames.push(callback); return frames.length; }, window: { setInterval() {} },
-    memoCards: () => [memoRoot], syncMemoCardPosition: root => calls.push(`position:${root.id}`),
+    memoCards: () => [memoRoot], memoAnchorCandidates: () => { collected += 1; return anchors; },
+    syncMemoCardPosition: (root, shared) => calls.push(shared === anchors ? `position:${root.id}` : `position:${root.id}:own-candidates`),
     syncMemoLinkUi: root => calls.push(`link:${root.id}`), syncMemoTether: root => calls.push(`tether:${root.id}`),
   };
   Function(...Object.keys(scope), `let memoAnchorObserver = null;\n${surfaceFunction('ensureMemoAnchorObserver')}\nreturn ensureMemoAnchorObserver;`)(...Object.values(scope))();
@@ -240,6 +244,8 @@ test('memo follow: a moved window re-places its memos, a moved memo only re-aims
   layer.lines = [line, { _memoRoot: { isConnected: false }, remove() { removed.push('orphan'); } }];
   observed([{ type: 'childList', target: layer }]);
   assert.deepEqual([frame(), removed], [['position:memo', 'link:memo'], ['orphan']]);
+  // Three full passes above (window moved, drag, line cleanup); the memo-only move collected nothing.
+  assert.equal(collected, 3, 'anchor candidates are collected once per full pass and never for a memo-only move');
 });
 
 test('memo open: Dock [메모] opens beside the selected window in a free spot and stays attached to it', () => {
