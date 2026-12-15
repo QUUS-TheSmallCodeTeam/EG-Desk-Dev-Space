@@ -30490,6 +30490,7 @@
       cameraBatchZoomRailPending = false;
       if (typeof zoomRailCardClearanceSync === 'function') zoomRailCardClearanceSync();
     }
+    try { if (typeof state !== 'undefined') state?.cardScrollRail?.onCameraSettled?.(); } catch {} // 임시 이름 (Lane PERFRAIL)
   }
   // Follow LOD hysteresis without committing interim access or thumbnail changes.
   // Projections stay in their last committed mode until the exact render.
@@ -43966,6 +43967,7 @@
   let cardChromeTopClampCapEnabled = false; // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
   let cardChromeActiveBarHeadCapEnabled = false; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): EGDESK_CARD_CHROME_ACTIVE_BAR_HEAD (default off)
   let cardChromeTranslateCapEnabled = false; // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+  let scrollRailCameraDeferCapEnabled = false; // 임시 이름 (Lane PERFRAIL): EGDESK_SCROLL_RAIL_CAMERA_DEFER (default off)
   let cardChromeLookOffCapEnabled = false; // 임시 이름 (Lane LOOKOFFCHROME): EGDESK_CARD_CHROME_LOOKOFF (default off)
   let cardChromeSubbarCapEnabled = false; // 임시 이름 (Lane P7CHROME-A): EGDESK_CARD_CHROME_SUBBAR (default off)
   function cardChromeLayerOn() {
@@ -44072,6 +44074,9 @@
       cardChromeTranslateCapEnabled = typeof cardChromeLayerModule?.isCardChromeTranslateCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeTranslateCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeTranslate === true; // 임시 이름 (Lane PERFXLATE)
+      scrollRailCameraDeferCapEnabled = typeof chromeBarWheelRailModule?.isScrollRailCameraDeferCapEnabled === 'function'
+        ? chromeBarWheelRailModule.isScrollRailCameraDeferCapEnabled(bridgeState)
+        : bridgeState.capabilities.scrollRailCameraDefer === true; // 임시 이름 (Lane PERFRAIL)
       cardChromeLookOffCapEnabled = typeof cardChromeLayerModule?.isCardChromeLookOffCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeLookOffCapEnabled(bridgeState)
         : bridgeState.capabilities.cardChromeLookOff === true; // 임시 이름 (Lane LOOKOFFCHROME)
@@ -44098,6 +44103,7 @@
       try { state.cardChromeLayer?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
       try { state.cardChromeOverlays?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
       try { state.cardScrollRail?.setTranslatePositionEnabled?.(cardChromeTranslateCapEnabled); } catch {} // 임시 이름 (Lane PERFXLATE)
+      try { state.cardScrollRail?.setCameraDeferEnabled?.(scrollRailCameraDeferCapEnabled); } catch {} // 임시 이름 (Lane PERFRAIL)
       try { state.cardChromeLayer?.setCardChromeSubbar?.(cardChromeSubbarCapEnabled); } catch {} // 임시 이름 (Lane P7CHROME-A)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
@@ -56628,6 +56634,9 @@
         state.pan.y = state.panTarget.y;
         state.zoom = state.zoomTarget;
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
+        if (typeof cameraBatchMoving === 'undefined' || !cameraBatchMoving) {
+          try { state.cardScrollRail?.onCameraSettled?.(); } catch {} // 임시 이름 (Lane PERFRAIL)
+        }
       }
       try { // EGDESK_PERF_CAMERA_BATCH
       if (typeof cameraBatchTick === 'function' && (cameraBatchEnabled || cameraBatchMoving)) { // CAMERA_BATCH_BEGIN
@@ -56680,6 +56689,9 @@
         if (options?.settleBoardZoom === true) state.zoom = state.zoomTarget;
         apply();
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
+        if (typeof cameraBatchMoving === 'undefined' || !cameraBatchMoving) {
+          try { state.cardScrollRail?.onCameraSettled?.(); } catch {} // 임시 이름 (Lane PERFRAIL)
+        }
         return;
       }
       scheduleAnimate();
@@ -56985,6 +56997,12 @@
           computeChromeGeometry: (card) => state.cardChromeOverlays?.computeRailGeometry?.(card) || null, // 임시 이름: Lane P1F-b
           isLookOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // 임시 이름: Lane P1F-d (R2-M2): every rail rule is under the look; with it off the rail stays hidden
           initialTranslatePosition: typeof cardChromeTranslateCapEnabled !== 'undefined' ? cardChromeTranslateCapEnabled : false, // 임시 이름 (Lane PERFXLATE): EGDESK_CARD_CHROME_TRANSLATE (default off)
+          initialCameraDefer: typeof scrollRailCameraDeferCapEnabled !== 'undefined' ? scrollRailCameraDeferCapEnabled : false, // 임시 이름 (Lane PERFRAIL): EGDESK_SCROLL_RAIL_CAMERA_DEFER (default off)
+          isCameraMoving: () => (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving === true)
+            || Boolean(state._minimapGlideMoving)
+            || Boolean(frame)
+            || (wheelSession.owner === 'canvas'
+              && (wheelSession.nativeActive || (performance.now() - wheelSession.lastTs) <= WHEEL_SESSION_IDLE_MS)), // 임시 이름 (Lane PERFRAIL)
         });
       }
     } catch (err) {
