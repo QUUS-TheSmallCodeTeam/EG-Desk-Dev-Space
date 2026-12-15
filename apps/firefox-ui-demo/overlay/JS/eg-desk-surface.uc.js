@@ -30524,6 +30524,16 @@
   let cameraBatchSettleTimer = 0, cameraBatchLastTickAt = -Infinity, cameraBatchUnloadBound = false;
   let cameraBatchEdgeChrome = null; // 임시 이름 (Lane EDGEDOTS): 활주 중 고정 크롬(safe/dock) 사각형 재사용 캐시
   const CAMERA_BATCH_STALL_MS = 140;
+  // 임시 이름 (Lane PERFBATCH): EGDESK_PERF_SETTLE_DEFER (capability perfSettleDefer, default off). With the flag on, the stall timer
+  // does not force the exact settle render while the next glide frame is still scheduled and the window is visible: a frame that
+  // only came late (busy main thread) must not trigger a full settle, which would make the following frame late again. The timer
+  // waits up to CAMERA_BATCH_STALL_DEFER_MAX more periods, then settles as before. Off: the timer settles at once, as before.
+  // The same flag lets a slow frame snap to the target only after the target stopped moving (no new input since the previous
+  // batch frame); small steady input near the target would otherwise snap and render exactly on every slow frame.
+  let perfSettleDeferEnabled = false; // 임시 이름 (Lane PERFBATCH)
+  let cameraBatchStallDeferrals = 0; // 임시 이름 (Lane PERFBATCH)
+  let cameraBatchLastTarget = null; // 임시 이름 (Lane PERFBATCH): camera target seen by the previous batch frame (flag on only)
+  const CAMERA_BATCH_STALL_DEFER_MAX = 3; // 임시 이름 (Lane PERFBATCH)
   function cameraBatchClearSettleTimer() {
     if (cameraBatchSettleTimer && typeof window?.clearTimeout === 'function') {
       try { window.clearTimeout(cameraBatchSettleTimer); } catch { /* ignore */ }
@@ -30553,6 +30563,7 @@
   }
   function bridgeCameraBatchField(bridgeState) {
     cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
+    perfSettleDeferEnabled = bridgeState?.capabilities?.perfSettleDefer === true; // 임시 이름 (Lane PERFBATCH): EGDESK_PERF_SETTLE_DEFER (default off)
     cameraBatchSyncUnloadListener(cameraBatchEnabled);
     if (!cameraBatchEnabled) {
       if (cameraBatchMoving) cameraBatchEnd();
@@ -30625,6 +30636,7 @@
     cameraBatchHiddenClusters.clear();
     cameraBatchLastDots = -Infinity;
     cameraBatchEdgeChrome = null; // 임시 이름 (Lane EDGEDOTS)
+    cameraBatchLastTarget = null; // 임시 이름 (Lane PERFBATCH)
     if (cameraBatchAmbientPending) {
       cameraBatchAmbientPending = false;
       ambientChromeScheduleSync();
@@ -30695,14 +30707,17 @@
       for (const paint of controls) paint();
     };
   }
-  function cameraBatchTick(settled, renderDots, onStallSettle) {
+  function cameraBatchTick(settled, renderDots, onStallSettle, isFramePending) { // isFramePending: 임시 이름 (Lane PERFBATCH), read only with EGDESK_PERF_SETTLE_DEFER on
     const now = performance.now();
     const dt = now - cameraBatchLastTickAt;
     const nearTargetSlowFrame = !settled && cameraBatchEnabled && dt >= 60 && dt < Infinity
       && state?.panTarget && state?.pan && Number.isFinite(state?.zoomTarget) && Number.isFinite(state?.zoom)
       && Math.abs(state.zoomTarget - state.zoom) < Math.max(0.01, state.zoomTarget * 0.04)
       && Math.abs(state.panTarget.x - state.pan.x) < 12
-      && Math.abs(state.panTarget.y - state.pan.y) < 12;
+      && Math.abs(state.panTarget.y - state.pan.y) < 12
+      // 임시 이름 (Lane PERFBATCH): EGDESK_PERF_SETTLE_DEFER (default off): while input still moves the target, keep gliding in batch mode.
+      && (!perfSettleDeferEnabled || (cameraBatchLastTarget !== null && cameraBatchLastTarget.x === state.panTarget.x
+        && cameraBatchLastTarget.y === state.panTarget.y && cameraBatchLastTarget.zoom === state.zoomTarget));
     if (nearTargetSlowFrame) {
       state.pan.x = state.panTarget.x;
       state.pan.y = state.panTarget.y;
@@ -30719,13 +30734,24 @@
     cameraBatchMoving = true;
     cameraBatchInsideTick = true;
     cameraBatchLastTickAt = now;
+    if (perfSettleDeferEnabled) cameraBatchLastTarget = { x: state.panTarget?.x, y: state.panTarget?.y, zoom: state.zoomTarget }; // 임시 이름 (Lane PERFBATCH)
     cameraBatchClearSettleTimer();
+    cameraBatchStallDeferrals = 0; // 임시 이름 (Lane PERFBATCH): a frame that arrived starts a new wait
     if (typeof onStallSettle === 'function' && typeof window?.setTimeout === 'function') {
-      cameraBatchSettleTimer = window.setTimeout(() => {
+      const onStallTimer = () => {
         cameraBatchSettleTimer = 0;
         if (!cameraBatchMoving) return;
+        // 임시 이름 (Lane PERFBATCH): EGDESK_PERF_SETTLE_DEFER (default off). A glide frame is still scheduled in a visible window:
+        // the frame is late, not stopped. Wait another period (bounded) instead of the full settle render.
+        if (perfSettleDeferEnabled && cameraBatchStallDeferrals < CAMERA_BATCH_STALL_DEFER_MAX && !document.hidden
+            && typeof isFramePending === 'function' && isFramePending() === true) {
+          cameraBatchStallDeferrals += 1;
+          cameraBatchSettleTimer = window.setTimeout(onStallTimer, CAMERA_BATCH_STALL_MS);
+          return;
+        }
         onStallSettle();
-      }, CAMERA_BATCH_STALL_MS);
+      };
+      cameraBatchSettleTimer = window.setTimeout(onStallTimer, CAMERA_BATCH_STALL_MS);
     }
     const paint = cameraBatchPrepare?.();
     if (now - cameraBatchLastDots >= 80) {
@@ -56920,7 +56946,7 @@
           if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
           if (typeof cameraBatchEnd === 'function' && cameraBatchMoving) cameraBatchEnd();
           apply(); // settle fallback
-        });
+        }, () => frame !== 0); // 임시 이름 (Lane PERFBATCH): is the next glide frame still scheduled (read only with EGDESK_PERF_SETTLE_DEFER on)
         if (batchForceSettled) {
           if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
           apply(); // settle snap

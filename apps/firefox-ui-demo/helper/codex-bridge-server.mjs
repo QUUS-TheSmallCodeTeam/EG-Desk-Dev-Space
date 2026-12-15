@@ -2134,6 +2134,8 @@ async function dispatchBridgeRoute(req, res, url) {
         // Idle quiet polling (EGDESK_IDLE_QUIET_POLLING, default on): reduces idle resource polling and external netstat/ioreg forks, skips closed resource detail popup DOM updates, filters roving MutationObserver rAF triggers, and adds exponential backoff with dormant sleep to EventSource(39217).
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_DRAWER_REUSE) ? { perfDrawerReuse: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_CAMERA_BATCH) ? { perfCameraBatch: true } : {}),
+        // Lane PERFBATCH (임시 이름: EGDESK_PERF_SETTLE_DEFER, default off): a late camera glide frame no longer forces the exact settle render mid-gesture: the camera batch stall timer waits (at most 3 more 140 ms periods) while the next frame is still scheduled in a visible window, and a slow frame snaps to the target only after input stopped moving it; the settled pose and look are unchanged (screen only).
+        ...(process.env.EGDESK_PERF_SETTLE_DEFER === 'on' ? { perfSettleDefer: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { idleQuietPolling: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE) ? { deskAutosaveNotice: true } : {}),
         // Round w-E7b (EGDESK_PERF_BOARD_SCALE, Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
