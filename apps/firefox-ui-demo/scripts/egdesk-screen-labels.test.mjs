@@ -205,7 +205,9 @@ test('Focus view gadget: the base syncViewportAgendaRail keeps its two moves and
   const baseJs = gitFile('overlay/JS/eg-desk-surface.uc.js');
   if (!baseJs) return;
   const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); return src.slice(from, src.indexOf('\n  }\n', from)); };
-  const minus = fn(js, 'syncViewportAgendaRail').replace(/\n    \/\/ Lane P1F-c[^\n]*\n    const gadgetInHud[^\n]*\n    if \(gadgetInHud\) \{\n      \/\/ held by the HUD host[^\n]*\n    \} else if \(gadget && focusedBrowserToolbar\) \{/, '\n    if (gadget && focusedBrowserToolbar) {');
+  const minus = fn(js, 'syncViewportAgendaRail').replace(/\n    \/\/ Lane P1F-c[^\n]*\n    const gadgetInHud[^\n]*\n    if \(gadgetInHud\) \{\n      \/\/ held by the HUD host[^\n]*\n    \} else if \(gadget && focusedBrowserToolbar\) \{/, '\n    if (gadget && focusedBrowserToolbar) {')
+    // Lane P7CHROME-A (f9272a55) connection line: with its sub-bar layer on, the focused Browser toolbar can sit in the shell slot, so the lookup falls back to it. Only this exact line maps back to the base line.
+    .replace("\n      ? (fullscreenCard.querySelector('.egd-desk-window-toolbar') || fullscreenCard._deskWindowShell?.slots?.toolbar || null) : null;\n", "\n      ? fullscreenCard.querySelector('.egd-desk-window-toolbar') : null;\n");
   assert.equal(minus, fn(baseJs, 'syncViewportAgendaRail'), 'outside the connection lines the function is the base');
 });
 
