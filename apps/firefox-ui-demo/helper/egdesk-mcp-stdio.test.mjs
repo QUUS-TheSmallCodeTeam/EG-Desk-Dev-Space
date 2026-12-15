@@ -245,9 +245,12 @@ async function openUnifiedStdioTransport(port) {
   let inProc = null
   let inputStream = null
 
+  const childEnv = { ...process.env, EGDESK_BRIDGE_PORT: String(port), EGDESK_AGENT: 'antigravity' }
+  delete childEnv.EGDESK_BRIEF_PORT
+
   try {
     child = spawn(process.execPath, [mcpScript], {
-      env: { ...process.env, EGDESK_BRIDGE_PORT: String(port), EGDESK_AGENT: 'antigravity' },
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     child.stdout.on('data', handleChunk)
@@ -261,7 +264,7 @@ async function openUnifiedStdioTransport(port) {
         input: stdin,
         output: stdout,
         port,
-        env: { ...process.env, EGDESK_AGENT: 'antigravity' },
+        env: childEnv,
       })
       inputStream = stdin
     } else {

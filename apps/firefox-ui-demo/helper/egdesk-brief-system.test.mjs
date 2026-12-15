@@ -1135,9 +1135,11 @@ test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> presen
   let child = null
 
   try {
+    const childEnv = { ...process.env, EGDESK_BRIDGE_PORT: String(srv.port), EGDESK_BRIEF_AGENT: 'antigravity' }
+    delete childEnv.EGDESK_BRIEF_PORT
     try {
       child = spawn(process.execPath, [mcpScript], {
-        env: { ...process.env, EGDESK_BRIDGE_PORT: String(srv.port), EGDESK_BRIEF_AGENT: 'antigravity' },
+        env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
       })
     } catch (error) {

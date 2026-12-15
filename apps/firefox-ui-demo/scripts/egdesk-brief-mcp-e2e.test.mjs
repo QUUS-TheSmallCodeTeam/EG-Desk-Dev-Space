@@ -113,9 +113,12 @@ async function openMcpTransport(port) {
   let inProc = null
   let inputStream = null
 
+  const childEnv = { ...process.env, EGDESK_BRIDGE_PORT: String(port), EGDESK_BRIEF_AGENT: 'claude-code' }
+  delete childEnv.EGDESK_BRIEF_PORT
+
   try {
     child = spawn(process.execPath, [mcpScript], {
-      env: { ...process.env, EGDESK_BRIDGE_PORT: String(port), EGDESK_BRIEF_AGENT: 'claude-code' },
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     child.stdout.on('data', handleChunk)
@@ -130,7 +133,7 @@ async function openMcpTransport(port) {
         input: stdin,
         output: stdout,
         port,
-        env: { ...process.env, EGDESK_BRIEF_AGENT: 'claude-code' },
+        env: childEnv,
       })
       inputStream = stdin
     } else {
