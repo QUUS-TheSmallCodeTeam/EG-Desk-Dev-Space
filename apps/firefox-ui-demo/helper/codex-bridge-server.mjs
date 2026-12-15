@@ -156,6 +156,8 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
+// 임시 이름 (Lane GRIP50, EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD, 미설정 시 생략 -> 기본 0.405 불변): 0.05~0.99 범위의 소수만 허용. Same rule as overlay/resources/EGDeskCardChromeLayer.sys.mjs parseLowZoomHybridThresholdFlag.
+const parseLowZoomGripHybridThreshold = value => typeof value === 'string' && /^0?\.\d+$/.test(value.trim()) && Number(value.trim()) >= 0.05 && Number(value.trim()) <= 0.99 ? Number(value.trim()) : null
 // D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, Z-DESIGN-V4, Z-FLAG-W1, Z-FLAG-W2, and Z-FLAG-W3 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
@@ -2155,6 +2157,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID === 'on' ? { lowZoomGripHybrid: true } : {}),
         // Lane N6CORNER (임시 이름: EGDESK_CHROME_CORNER_HANDLE_OUTSET, default off): moves Layer 2 card chrome NW/NE resize corner handles outward (top: -44px; left/right: -12px) independently of EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID to remove the 2x2px chrome bar corner overlap.
         ...(process.env.EGDESK_CHROME_CORNER_HANDLE_OUTSET === 'on' ? { chromeCornerHandleOutset: true } : {}),
+        // Lane GRIP50 (임시 이름: EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD, unset -> default 0.405 unchanged): selectable zoom threshold (e.g. 0.505 for <= 50%) for low-zoom grip hybrid.
+        ...(parseLowZoomGripHybridThreshold(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD) ? { lowZoomGripHybridThreshold: parseLowZoomGripHybridThreshold(process.env.EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD) } : {}),
         // Lane QBAR (임시 이름: EGDESK_QUICKBAR_HIDE_AT_1X, default off): hides Layer 2 quick-action bar at zoom >= 1x while keeping zoom < 1x quickbar, selection rings, and scroll rail unchanged.
         ...(process.env.EGDESK_QUICKBAR_HIDE_AT_1X === 'on' ? { quickbarHideAtZoomOne: true } : {}),
         // Lane N4FIX2 (임시 이름: EGDESK_WIDGET_TITLE_EDIT_BUTTON, default off): owner decision ② option A, a pencil button in the widget card chrome bar opens the existing widget title editor in the bar title place
