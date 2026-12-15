@@ -1471,6 +1471,43 @@ export function restoreWidgetTitleEditInput(entry) {
   try { parent.insertBefore(input, next && next.parentNode === parent ? next : null); } catch {}
 }
 
+// 임시 이름 (Lane WIDGETC, 대표님 결정 17 C안): 위젯 카드의 예전 이름 상자(옛 제목 줄 안의 .egd-desk-window-identity: 종류 아이콘·종류 표·제목)를
+// 카드 머리 안, 숨긴 옛 제목 줄 바로 뒤(카드 본문 위쪽 줄, 층 1 이라 줌을 따라 작아진다)로 옮겨 다시 보이게 한다. 기본 꺼짐(브리지 능력
+// widgetTitleNameBox, 환경 변수 EGDESK_WIDGET_TITLE_NAME_BOX=on 일 때만 켜짐). 새 요소·새 문구 없이 같은 요소를 옮기기만 하므로 그 제목의
+// 더블클릭은 기존 편집기를 그 자리에서 연다(Enter 저장·Esc 취소·바깥을 누르면 저장, 기존 그대로). 저장된 제목은 카드 머리 관찰자를 거쳐
+// 크롬 바 제목에도 보인다. 크롬 바 제목 더블클릭 = 집중 보기는 그대로. A안(연필 단추)과 같이 켜면 둘 다 동작한다: 연필은 바 제목 자리에서,
+// 이름 상자 제목 더블클릭은 이름 상자 자리에서 같은 편집기를 연다(편집기는 한 번에 하나). 꺼져 있으면 아무것도 옮기지 않는다(지금과 바이트 동일).
+export const CARD_CHROME_WIDGET_NAME_BOX_FLAG = 'EGDESK_WIDGET_TITLE_NAME_BOX'; // 임시 이름 (Lane WIDGETC)
+export const CARD_CHROME_WIDGET_NAME_BOX_CAPABILITY = 'widgetTitleNameBox'; // 임시 이름 (Lane WIDGETC)
+export function isWidgetTitleNameBoxCapEnabled(bridgeState) { // 임시 이름 (Lane WIDGETC)
+  return bridgeState?.capabilities?.[CARD_CHROME_WIDGET_NAME_BOX_CAPABILITY] === true;
+}
+// 임시 이름 (Lane WIDGETC): 옮길 이름 상자 = 창 껍데기 카드의 옛 제목 줄(직계 자식)에 있는 이름 상자.
+export function findWidgetNameBox(card) {
+  const found = findLegacyTitleRow(card);
+  if (!found || found.shell !== 'window') return null;
+  const node = childElementsOf(found.row).find(n => n?.classList?.contains?.('egd-desk-window-identity')) || null;
+  return node ? { node, head: found.head, row: found.row } : null;
+}
+// 임시 이름 (Lane WIDGETC): 옮겨 둔 이름 상자를 옛 제목 줄의 원래 자리로 되돌린다. 원래 앞 형제(옮기지 않는 손잡이)를 먼저 보고, 없으면 원래 다음 형제,
+// 둘 다 없으면 줄 끝. 보드 이름표·보드 메뉴는 N4FIX 가 따로 옮기고 되돌리므로, 어느 쪽이 먼저 되돌려도 원래 순서가 된다.
+// 다른 코드가 이름 상자를 머리 밖으로 옮겨 갔으면 우리 것이 아니므로 되돌리지 않고 잊는다.
+export function restoreWidgetNameBox(entry) {
+  const rec = entry?.nameBox;
+  if (!rec) return false;
+  entry.nameBox = null;
+  const { node, head, row, prev, next } = rec;
+  if (!node || !row || typeof row.insertBefore !== 'function' || node.parentNode !== head) return false;
+  try {
+    if (prev && prev.parentNode === row) row.insertBefore(node, prev.nextSibling || null);
+    else if (next && next.parentNode === row) row.insertBefore(node, next);
+    else row.insertBefore(node, null);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // 임시 이름 (Lane N4FIX): 크롬 항목 표. 항목이 표에서 빠지거나(카드 제거·크롬 대상 아님·층 꺼짐) 새 항목으로 바뀌면
 // 그 항목이 옮겨 둔 기존 요소를 되돌린다. 동기화 본문을 고치지 않으려고 표의 set/delete/clear 에서 처리한다.
 class CardChromeEntryMap extends Map {
@@ -1539,6 +1576,8 @@ export function createCardChromeLayerController({
   onLookChange = null,
   // 임시 이름 (Lane N4FIX2): 위젯 제목 편집 단추(A안) 플래그의 처음 값. 기본 꺼짐.
   initialWidgetTitleEditButton = false,
+  // 임시 이름 (Lane WIDGETC): 위젯 이름 상자 본문 위쪽 줄(C안) 플래그의 처음 값. 기본 꺼짐.
+  initialWidgetTitleNameBox = false,
   // 임시 이름 (Lane R6CACHE): fastCamera 정지 후 1회 비-fast 재측정 안전망 지연(ms).
   cameraSettleMs = CARD_CHROME_CAMERA_SETTLE_MS,
 } = {}) {
@@ -1609,8 +1648,8 @@ export function createCardChromeLayerController({
     entry.dim = null;
     try { dim.item.remove(); } catch {}
   };
-  // cardId -> entry. 임시 이름 (Lane N4FIX + P7CHROME-A): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소와 2차 바를 되돌리는 표.
-  const entries = new CardChromeEntryMap((entry) => { removeDimEntry(entry); restoreSubbarRelocation(entry); restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2, BACKBARDIM): 편집 입력 칸·흐림 복제 바도 정리
+  // cardId -> entry. 임시 이름 (Lane N4FIX + P7CHROME-A + WIDGETC): 항목이 빠질 때 옮겨 둔 옛 제목 줄 요소, 이름 상자, 2차 바를 되돌리는 표.
+  const entries = new CardChromeEntryMap((entry) => { removeDimEntry(entry); restoreSubbarRelocation(entry); restoreWidgetNameBox(entry); restoreWidgetTitleEditInput(entry); restoreSavedRelocatedTabIndex(entry); restoreRelocatedNodes(entry?.relocations); }); // 임시 이름 (Lane N4FIX2, BACKBARDIM, WIDGETC): 이름 상자·편집 입력 칸·흐림 복제 바도 정리
   const headerCache = new WeakMap(); // card -> cached header element
   const paintedCache = new WeakMap(); // 임시 이름: Lane PERF cached isOccluderPainted per card
   const worldRectCache = new WeakMap(); // 임시 이름 (Lane SAMEFRAME): card -> { left, top, width, height, sig, zoom0 }
@@ -2383,6 +2422,40 @@ export function createCardChromeLayerController({
     } catch { /* ignore in mock DOMs */ }
   };
 
+  // 임시 이름 (Lane WIDGETC): C안 플래그 상태와 이름 상자 옮김. 옛 제목 줄이 실제로 숨겨지는 동안(층 켜짐, 첫 브라우저 집중 아님, 층의 직계 카드),
+  // 접히지 않은 위젯 카드에서만 옮긴다(접힌 카드는 CSS 가 옛 제목 줄을 숨기지 않는다). 아니면 되돌린다.
+  let widgetTitleNameBoxOn = initialWidgetTitleNameBox === true;
+  const syncWidgetNameBox = (entry, card) => {
+    try {
+      const want = widgetTitleNameBoxOn
+        && entry.kind === 'widget'
+        && legacyTitleRowHidden(card)
+        && !card?.classList?.contains?.('egd-card-collapsed');
+      const rec = entry.nameBox;
+      if (rec && (!want || rec.node?.parentNode !== rec.head)) restoreWidgetNameBox(entry);
+      if (!want || entry.nameBox) return;
+      const found = findWidgetNameBox(card);
+      if (!found) return;
+      entry.nameBox = {
+        node: found.node,
+        head: found.head,
+        row: found.row,
+        prev: found.node.previousSibling || null,
+        next: found.node.nextSibling || null,
+      };
+      found.head.insertBefore(found.node, found.row.nextSibling || null);
+    } catch { /* ignore in mock DOMs */ }
+  };
+  // 임시 이름 (Lane WIDGETC): 옮겨 둔 이름 상자 안(제목·종류 표·편집 입력 칸)이면 참. 카드 본문 위쪽 줄이 된 것이라 옛 줄 차단에서 뺀다.
+  const isRelocatedWidgetNameBoxTarget = (target) => {
+    if (!widgetTitleNameBoxOn) return false;
+    const box = target?.closest?.('.egd-desk-window-identity');
+    if (!box) return false;
+    const card = box.closest?.('.egd-canvas-card');
+    const entry = card?.id ? entries.get(card.id) : null;
+    return Boolean(entry?.nameBox && entry.nameBox.node === box && box.parentNode === entry.nameBox.head);
+  };
+
   const syncEntryMetadata = (entry, card) => {
     const title = extractCardTitle(card, entry.kind);
     if (entry.cache.title !== title) {
@@ -2413,6 +2486,7 @@ export function createCardChromeLayerController({
       }
     }
     syncLegacyTitleRowRelocations(entry, card); // 임시 이름 (Lane N4FIX)
+    syncWidgetNameBox(entry, card); // 임시 이름 (Lane WIDGETC)
     syncWidgetTitleEditButton(entry, card); // 임시 이름 (Lane N4FIX2)
   };
 
@@ -3733,6 +3807,7 @@ export function createCardChromeLayerController({
   };
   const guardLegacyDragEvent = (ev) => {
     if (!enabled || internalActionDispatch || isInitialBrowserFocusActive()) return;
+    if (isRelocatedWidgetNameBoxTarget(ev.target)) return; // 임시 이름 (Lane WIDGETC): 옮긴 이름 상자의 제목 더블클릭(기존 편집기)·입력 칸 누름은 막지 않는다
     if (!isLegacyCardControlTarget(ev.target) && !isLegacyCardDragOrDblClickTarget(ev.target)) return;
     ev.preventDefault?.();
     ev.stopImmediatePropagation?.();
@@ -4243,6 +4318,16 @@ export function createCardChromeLayerController({
       return widgetTitleEditButtonOn;
     },
     isWidgetTitleEditButtonOn: () => widgetTitleEditButtonOn, // 임시 이름 (Lane N4FIX2)
+    // 임시 이름 (Lane WIDGETC): C안 플래그. 화면 스크립트가 브리지 능력이 바뀔 때 부른다.
+    setWidgetTitleNameBox: (next) => {
+      const on = next === true;
+      if (on === widgetTitleNameBoxOn) return widgetTitleNameBoxOn;
+      widgetTitleNameBoxOn = on;
+      for (const entry of entries.values()) syncWidgetNameBox(entry, doc.getElementById?.(entry.cardId) || entry.card);
+      scheduleSync();
+      return widgetTitleNameBoxOn;
+    },
+    isWidgetTitleNameBoxOn: () => widgetTitleNameBoxOn, // 임시 이름 (Lane WIDGETC)
     isFocusTabPolicyEnabled: () => focusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
     setFocusTabPolicyEnabled, // 임시 이름 (Lane FOCUSTAB)
     isLowZoomGripHybrid: () => lowZoomGripHybrid, // 임시 이름 (Lane N3OPT-D)
