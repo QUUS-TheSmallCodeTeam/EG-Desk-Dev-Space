@@ -15203,7 +15203,7 @@
     if (!entity || !entity.isConnected) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15212,7 +15212,7 @@
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
-    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+    try { syncBrowserCardWheelLock(entity); state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -23385,6 +23385,11 @@
       const seenHeads = new Set();
       const labelTargets = [];
       const labelInput = [];
+      const w6BoardLabelScale = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(zoom)) || SurfaceState.boardRegionLabelScale(zoom);
+      const w6TargetScale = Number.isFinite(w6BoardLabelScale?.scale) && w6BoardLabelScale.scale > 0 ? w6BoardLabelScale.scale : 1;
+      const w6EffScale = w6TargetScale * zoom;
+      const w6RawAppliedScale = layer?.style?.getPropertyValue?.('--egd-board-label-scale');
+      const w6AppliedScale = w6RawAppliedScale ? Number.parseFloat(w6RawAppliedScale) : NaN;
       for (const region of regions) {
         const head = region.querySelector?.('.egd-board-region-head');
         if (!head || region.hidden || head.hidden) continue;
@@ -23395,14 +23400,29 @@
           zoomLandmarksResetHead(head);
           continue;
         }
+        const ow = Number(head.offsetWidth) || 0;
+        const oh = Number(head.offsetHeight) || 0;
+        let headW = hRect.width;
+        let headH = hRect.height;
+        if (ow > 0 && oh > 0) {
+          headW = ow * w6EffScale;
+          headH = oh * w6EffScale;
+        } else if (Number.isFinite(w6AppliedScale) && w6AppliedScale > 0 && Math.abs(w6AppliedScale - w6TargetScale) > 0.001) {
+          const ratio = w6TargetScale / w6AppliedScale;
+          headW = hRect.width * ratio;
+          headH = hRect.height * ratio;
+        }
+        const hBottom = Number.isFinite(hRect.bottom) ? hRect.bottom : (hRect.top + hRect.height);
         const activeQuiet = head.dataset?.egdFocusQuietLabelOffset === 'true' && head._egdFocusQuietLabelOffset
           ? head._egdFocusQuietLabelOffset : null;
         const prev = activeQuiet || head._egdLandmarkLabelOffset || { tx: 0, ty: 0 };
+        const origin0X = hRect.left - (Number(prev.tx) || 0) * zoom;
+        const origin0Y = hBottom - (Number(prev.ty) || 0) * zoom;
         const natural = {
-          x: hRect.left - (Number(prev.tx) || 0) * zoom,
-          y: hRect.top - (Number(prev.ty) || 0) * zoom,
-          width: hRect.width,
-          height: hRect.height,
+          x: origin0X,
+          y: origin0Y - headH,
+          width: headW,
+          height: headH,
         };
         const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
         labelTargets.push({ head, natural });
@@ -29075,30 +29095,66 @@
     }
     return out;
   }
+  function focusViewQuietChromeHeadScreenSize(head, hRect, targetScale, zoom, layer) {
+    const safeTarget = Number.isFinite(targetScale) && targetScale > 0 ? targetScale : 1;
+    const effScale = Number.isFinite(zoom) && zoom > 0 ? safeTarget * zoom : 1;
+    const ow = Number(head?.offsetWidth) || 0;
+    const oh = Number(head?.offsetHeight) || 0;
+    if (ow > 0 && oh > 0) {
+      return { width: ow * effScale, height: oh * effScale };
+    }
+    const rawApplied = layer?.style?.getPropertyValue?.('--egd-board-label-scale');
+    const appliedScale = rawApplied ? Number.parseFloat(rawApplied) : NaN;
+    if (Number.isFinite(appliedScale) && appliedScale > 0 && Math.abs(appliedScale - safeTarget) > 0.001) {
+      const ratio = safeTarget / appliedScale;
+      return { width: hRect.width * ratio, height: hRect.height * ratio };
+    }
+    return { width: hRect.width, height: hRect.height };
+  }
+  function focusViewQuietChromeUnionRects(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    const r = Math.max(a.x + a.width, b.x + b.width);
+    const bt = Math.max(a.y + a.height, b.y + b.height);
+    return { id: a.id || b.id, x, y, width: r - x, height: bt - y };
+  }
   function focusViewQuietChromeEntryScreenRect(entry, zoom) {
     if (!entry?.card || entry.card.hidden || entry.card.dataset?.closeState || entry.card.isConnected === false) return null;
+    const cardBox = entry.rect && Number.isFinite(entry.rect.x) && Number.isFinite(entry.rect.y) && entry.rect.width > 0 && entry.rect.height > 0
+      ? { id: entry.card.id || 'card', x: entry.rect.x, y: entry.rect.y, width: entry.rect.width, height: entry.rect.height }
+      : null;
     if ((entry.level === 'outline' || entry.level === 'marker') && entry.proxy && !entry.proxy.hidden) {
+      let proxyBox = null;
       const parts = typeof entry.proxy._egdSemanticPlacement === 'string'
         ? entry.proxy._egdSemanticPlacement.split(',').map(Number)
         : null;
       if (parts && parts.length >= 4 && parts.every(Number.isFinite) && entry.rect && parts[2] > 0 && parts[3] > 0) {
-        return {
+        proxyBox = {
           id: entry.card.id || 'card',
           x: entry.rect.x + parts[0] * zoom,
           y: entry.rect.y + parts[1] * zoom,
           width: parts[2],
           height: parts[3],
         };
-      }
-      if (entry.level === 'marker' && entry.rect) {
+      } else if (entry.level === 'marker' && entry.rect) {
         const cx = entry.rect.x + entry.rect.width / 2;
         const cy = entry.rect.y + entry.rect.height / 2;
-        return { id: entry.card.id || 'marker', x: cx - 18, y: cy - 18, width: 36, height: 36 };
+        proxyBox = { id: entry.card.id || 'marker', x: cx - 18, y: cy - 18, width: 36, height: 36 };
+      }
+      if (typeof entry.proxy.getBoundingClientRect === 'function') {
+        const pr = entry.proxy.getBoundingClientRect();
+        if (pr && pr.width > 0 && pr.height > 0 && Number.isFinite(pr.left) && Number.isFinite(pr.top)) {
+          const domBox = { id: entry.card.id || 'card', x: pr.left, y: pr.top, width: pr.width, height: pr.height };
+          proxyBox = focusViewQuietChromeUnionRects(proxyBox, domBox);
+        }
+      }
+      if (proxyBox) {
+        return entry.level === 'outline' ? focusViewQuietChromeUnionRects(proxyBox, cardBox) : proxyBox;
       }
     }
-    if (entry.rect && Number.isFinite(entry.rect.x) && Number.isFinite(entry.rect.y) && entry.rect.width > 0 && entry.rect.height > 0) {
-      return { id: entry.card.id || 'card', x: entry.rect.x, y: entry.rect.y, width: entry.rect.width, height: entry.rect.height };
-    }
+    if (cardBox) return cardBox;
     const r = entry.card.getBoundingClientRect?.();
     if (r && r.width > 0 && r.height > 0) {
       return { id: entry.card.id || 'card', x: r.left, y: r.top, width: r.width, height: r.height };
@@ -29200,33 +29256,44 @@
           focusViewQuietChromeResetHead(head);
           continue;
         }
+        const headSize = focusViewQuietChromeHeadScreenSize(head, hRect, labelScale.scale, zoom, layer);
+        const hBottom = Number.isFinite(hRect.bottom) ? hRect.bottom : (hRect.top + hRect.height);
         const activeQuiet = head.dataset?.egdFocusQuietLabelOffset === 'true' && head._egdFocusQuietLabelOffset
           ? head._egdFocusQuietLabelOffset : null;
         const activeW6 = head.dataset?.egdLandmarkLabelOffset === 'true' && head._egdLandmarkLabelOffset
           ? head._egdLandmarkLabelOffset : null;
         const applied = activeQuiet || activeW6 || { tx: 0, ty: 0 };
-        const hasRegionAnchor = activeQuiet
+        const hasBottomAnchor = activeQuiet
+          && Number.isFinite(activeQuiet.anchorDx)
+          && Number.isFinite(activeQuiet.anchorBottomDy);
+        const hasLegacyAnchor = !hasBottomAnchor
+          && activeQuiet
           && Number.isFinite(activeQuiet.anchorDx)
           && Number.isFinite(activeQuiet.anchorDy);
-        const naturalX = hasRegionAnchor
+        const origin0X = (hasBottomAnchor || hasLegacyAnchor)
           ? rRect.left + activeQuiet.anchorDx
           : hRect.left - (Number(applied.tx) || 0) * zoom;
-        const naturalY = hasRegionAnchor
-          ? rRect.top + activeQuiet.anchorDy
-          : hRect.top - (Number(applied.ty) || 0) * zoom;
-        const anchorDx = hasRegionAnchor ? activeQuiet.anchorDx : (naturalX - rRect.left);
-        const anchorDy = hasRegionAnchor ? activeQuiet.anchorDy : (naturalY - rRect.top);
+        const origin0Y = hasBottomAnchor
+          ? rRect.top + activeQuiet.anchorBottomDy
+          : hasLegacyAnchor
+            ? rRect.top + activeQuiet.anchorDy + headSize.height
+            : hBottom - (Number(applied.ty) || 0) * zoom;
+        const naturalX = origin0X;
+        const naturalY = origin0Y - headSize.height;
+        const anchorDx = (hasBottomAnchor || hasLegacyAnchor) ? activeQuiet.anchorDx : (origin0X - rRect.left);
+        const anchorBottomDy = hasBottomAnchor ? activeQuiet.anchorBottomDy : (origin0Y - rRect.top);
+        const anchorDy = naturalY - rRect.top;
         const naturalWidth = activeQuiet && Number.isFinite(activeQuiet.naturalWidth) && activeQuiet.naturalWidth > 0
-          ? Math.max(hRect.width, activeQuiet.naturalWidth)
-          : hRect.width;
+          ? Math.max(headSize.width, activeQuiet.naturalWidth)
+          : headSize.width;
         const naturalHeight = activeQuiet && Number.isFinite(activeQuiet.naturalHeight) && activeQuiet.naturalHeight > 0
-          ? Math.max(hRect.height, activeQuiet.naturalHeight)
-          : hRect.height;
+          ? Math.max(headSize.height, activeQuiet.naturalHeight)
+          : headSize.height;
         const natural = {
           x: naturalX,
           y: naturalY,
-          width: hRect.width,
-          height: hRect.height,
+          width: headSize.width,
+          height: headSize.height,
         };
         const existingPlacement = !activeQuiet && activeW6 ? {
           x: natural.x + (Number(activeW6.tx) || 0) * zoom,
@@ -29235,10 +29302,10 @@
           height: natural.height,
         } : null;
         const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
-        const unoffsetRect = activeQuiet && (naturalWidth > hRect.width + 1 || naturalHeight > hRect.height + 1)
+        const unoffsetRect = activeQuiet && (naturalWidth > headSize.width + 1 || naturalHeight > headSize.height + 1)
           ? { x: naturalX, y: naturalY, width: naturalWidth, height: naturalHeight }
           : null;
-        targets.push({ head, natural, anchorDx, anchorDy, naturalWidth, naturalHeight, activeQuiet });
+        targets.push({ head, natural, origin0X, origin0Y, regionTop: rRect.top, anchorDx, anchorDy, anchorBottomDy, naturalWidth, naturalHeight, activeQuiet });
         input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement, unoffsetRect });
       }
       for (const head of [...focusQuietTrackedHeads]) {
@@ -29285,15 +29352,21 @@
               dy,
               anchorDx: target.anchorDx,
               anchorDy: target.anchorDy,
+              anchorBottomDy: target.anchorBottomDy,
               naturalWidth: target.naturalWidth,
               naturalHeight: target.naturalHeight,
             };
             focusQuietTrackedHeads.add(head);
             if (!wasOffset) {
               const after = head.getBoundingClientRect?.();
-              if (after && after.width > 0 && after.height > 0
-                  && (Math.abs(after.width - target.natural.width) > 1 || Math.abs(after.height - target.natural.height) > 1)) {
-                target.natural = { ...target.natural, width: after.width, height: after.height };
+              const afterSize = after && after.width > 0 && after.height > 0
+                ? focusViewQuietChromeHeadScreenSize(head, after, labelScale.scale, zoom, layer)
+                : null;
+              if (afterSize
+                  && (Math.abs(afterSize.width - target.natural.width) > 1 || Math.abs(afterSize.height - target.natural.height) > 1)) {
+                const nextY = target.origin0Y - afterSize.height;
+                target.natural = { x: target.natural.x, y: nextY, width: afterSize.width, height: afterSize.height };
+                target.anchorDy = nextY - target.regionTop;
                 input[i] = {
                   ...input[i],
                   rect: target.natural,
@@ -30908,6 +30981,7 @@
         menuOpen: menuOpenNow,
         fullscreen,
         focusMode: briefingMode,
+        config: { minVisibleLeftPx: 4 },
       });
       zoomRailClearanceLastState = result;
       if (result.yielded) {
@@ -46326,6 +46400,7 @@
     if (state.activeEntityId === card.id) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
     setActiveEntity(card);
     if (!isCardFullscreen(card)) card.style.zIndex = String(++cardZ);
+    try { state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
     if (typeof ambientChromeOnCardFocus === 'function') ambientChromeOnCardFocus(card, options); // EGDESK_AMBIENT_DESK_CHROME (default off)
   }
 
@@ -58008,6 +58083,7 @@
               try { state.cardScrollRail?.syncGeometry?.(); } catch {}
             }
             try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+            try { state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
           },
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
@@ -64036,6 +64112,7 @@
       if (!inlineEditorEl) return;
       inlineEditorEl.remove();
       inlineEditorEl = null;
+      try { controller?.syncPillOcclusion?.(); } catch {}
     };
 
     const openInlineLabelEditor = (connector) => {
@@ -64113,6 +64190,7 @@
       input.focus();
       input.select();
       inlineEditorEl = form;
+      try { controller?.syncPillOcclusion?.(); } catch {}
     };
 
     const syncMemoTethers = () => {
@@ -64128,6 +64206,7 @@
       store,
       getTargetRect,
       listTargets,
+      getZoom: () => state.zoom,
       clientToWorld: (clientX, clientY) => {
         const viewport = document.getElementById('egd-canvas-viewport');
         const box = viewport?.getBoundingClientRect?.() || { left: 0, top: 0 };
@@ -64198,6 +64277,7 @@
         syncMemoTethers();
         return count;
       },
+      syncPillOcclusion: () => controller.syncPillOcclusion?.() || 0,
       add: (spec) => {
         const res = store.addConnector(spec);
         if (res.ok) {
@@ -64235,6 +64315,8 @@
           controller.syncAll();
           syncMemoTethers();
           persistConnectors();
+        } else {
+          controller.syncPillOcclusion?.();
         }
         return removed;
       },
