@@ -2177,6 +2177,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR === 'on' ? { quickbarHideWhenChromeBar: true } : {}),
         // Lane N4FIX2 (임시 이름: EGDESK_WIDGET_TITLE_EDIT_BUTTON, default off): owner decision ② option A, a pencil button in the widget card chrome bar opens the existing widget title editor in the bar title place
         ...(process.env.EGDESK_WIDGET_TITLE_EDIT_BUTTON === 'on' ? { widgetTitleEditButton: true } : {}),
+        // Lane WIDGETC (임시 이름: EGDESK_WIDGET_TITLE_NAME_BOX, default off): owner decision 17 option C, the widget's old name box (kind icon, kind badge, title) shown again as the card content's top line, where its existing double click opens the existing widget title editor
+        ...(process.env.EGDESK_WIDGET_TITLE_NAME_BOX === 'on' ? { widgetTitleNameBox: true } : {}),
         // Lane FOCUSTAB (임시 이름: EGDESK_CHROME_FOCUS_TAB, default off): excludes non-focused card chrome Tab stops during focus/2-split views without blocking pointer input, and keeps off-screen desk card chrome bars in Tab order while revealing focused off-screen cards.
         ...(process.env.EGDESK_CHROME_FOCUS_TAB === 'on' ? { chromeFocusTab: true } : {}),
         // Lane TOPCLAMP (임시 이름: EGDESK_CARD_CHROME_TOP_CLAMP, default off): decision 25 option (나) + extra 29 alternative; clamps the card chrome bar inside the viewport/split top edge when the card top rises above it, and hides the bar when the card is fully off-screen.

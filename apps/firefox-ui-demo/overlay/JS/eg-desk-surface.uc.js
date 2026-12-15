@@ -44196,6 +44196,7 @@
   let quickbarHideAtZoomOneCapEnabled = false; // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X (default off)
   let quickbarHideWhenChromeBarCapEnabled = false; // 임시 이름 (Lane QBARN2): EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR (default off)
   let widgetTitleEditButtonCapEnabled = false; // 임시 이름 (Lane N4FIX2): EGDESK_WIDGET_TITLE_EDIT_BUTTON (default off)
+  let widgetTitleNameBoxCapEnabled = false; // 임시 이름 (Lane WIDGETC): EGDESK_WIDGET_TITLE_NAME_BOX (default off)
   let cardChromeFocusTabCapEnabled = false; // 임시 이름 (Lane FOCUSTAB): EGDESK_CHROME_FOCUS_TAB (default off)
   let lowZoomGripHybridCapEnabled = false; // 임시 이름 (Lane N3OPT-D): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID (default off)
   let chromeCornerHandleOutsetCapEnabled = false; // 임시 이름 (Lane N6CORNER): EGDESK_CHROME_CORNER_HANDLE_OUTSET (default off)
@@ -44287,6 +44288,10 @@
       widgetTitleEditButtonCapEnabled = typeof cardChromeLayerModule?.isWidgetTitleEditButtonCapEnabled === 'function'
         ? cardChromeLayerModule.isWidgetTitleEditButtonCapEnabled(bridgeState)
         : bridgeState.capabilities.widgetTitleEditButton === true;
+      // 임시 이름 (Lane WIDGETC): 위젯 이름 상자를 본문 위쪽 줄로(대표님 결정 17 C안) 플래그.
+      widgetTitleNameBoxCapEnabled = typeof cardChromeLayerModule?.isWidgetTitleNameBoxCapEnabled === 'function'
+        ? cardChromeLayerModule.isWidgetTitleNameBoxCapEnabled(bridgeState)
+        : bridgeState.capabilities.widgetTitleNameBox === true;
       cardChromeFocusTabCapEnabled = typeof cardChromeLayerModule?.isCardChromeFocusTabCapEnabled === 'function'
         ? cardChromeLayerModule.isCardChromeFocusTabCapEnabled(bridgeState)
         : bridgeState.capabilities.chromeFocusTab === true;
@@ -44331,6 +44336,7 @@
       try { state.cardChromeOverlays?.setHideQuickbarAtZoomOne?.(quickbarHideAtZoomOneCapEnabled); } catch {}
       try { state.cardChromeOverlays?.setHideQuickbarWhenChromeBar?.(quickbarHideWhenChromeBarCapEnabled); } catch {} // 임시 이름 (Lane QBARN2)
       try { state.cardChromeLayer?.setWidgetTitleEditButton?.(widgetTitleEditButtonCapEnabled); } catch {} // 임시 이름 (Lane N4FIX2)
+      try { state.cardChromeLayer?.setWidgetTitleNameBox?.(widgetTitleNameBoxCapEnabled); } catch {} // 임시 이름 (Lane WIDGETC)
       try { state.cardChromeLayer?.setFocusTabPolicyEnabled?.(cardChromeFocusTabCapEnabled); } catch {} // 임시 이름 (Lane FOCUSTAB)
       try { state.cardChromeLayer?.setLowZoomGripHybrid?.(lowZoomGripHybridCapEnabled); } catch {} // 임시 이름 (Lane N3OPT-D)
       try { state.cardChromeLayer?.setCornerHandleOutset?.(chromeCornerHandleOutsetCapEnabled); } catch {} // 임시 이름 (Lane N6CORNER)
@@ -57318,6 +57324,7 @@
           createIcon: deskIcon,
           initialEnabled: typeof cardChromeLayerCapEnabled !== 'undefined' ? cardChromeLayerCapEnabled : true,
           initialWidgetTitleEditButton: typeof widgetTitleEditButtonCapEnabled !== 'undefined' ? widgetTitleEditButtonCapEnabled : false, // 임시 이름 (Lane N4FIX2): EGDESK_WIDGET_TITLE_EDIT_BUTTON (default off)
+          initialWidgetTitleNameBox: typeof widgetTitleNameBoxCapEnabled !== 'undefined' ? widgetTitleNameBoxCapEnabled : false, // 임시 이름 (Lane WIDGETC): EGDESK_WIDGET_TITLE_NAME_BOX (default off)
           initialFocusTabPolicyEnabled: typeof cardChromeFocusTabCapEnabled !== 'undefined' ? cardChromeFocusTabCapEnabled : false, // 임시 이름 (Lane FOCUSTAB)
           initialLowZoomGripHybrid: typeof lowZoomGripHybridCapEnabled !== 'undefined' ? lowZoomGripHybridCapEnabled : false, // 임시 이름 (Lane N3OPT-D): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID (default off)
           initialCornerHandleOutset: typeof chromeCornerHandleOutsetCapEnabled !== 'undefined' ? chromeCornerHandleOutsetCapEnabled : false, // 임시 이름 (Lane N6CORNER): EGDESK_CHROME_CORNER_HANDLE_OUTSET (default off)
