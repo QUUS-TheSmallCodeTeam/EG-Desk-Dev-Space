@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { classifyCommand } from './egdesk-terminal-command-gate.mjs'
-import { terminalFactRow } from './egdesk-terminal-judge.mjs'
+import { redactStructuredSecrets, terminalFactRow } from './egdesk-terminal-judge.mjs'
 import { judgeHealth, judgeWorktree } from './egdesk-run-conditions.mjs'
 import { noFolderBody } from './egdesk-no-folder.mjs'
 
@@ -73,10 +73,17 @@ export function createCommandExecutorProvider({ mode = () => 'off', ledger = nul
   const on = () => { try { return mode() === 'on' } catch { return false } }
   const facts = (run, row) => { try { onFacts(run, row) } catch { /* facts are advisory */ } }
   const calls = new Map()
-  const running = new Map() // run key -> Set of AbortController: commands that are running now (c25: the person stopping the run stops them)
+  const running = new Map() // run key -> Set of AbortController: commands that are running now or awaiting pre-spawn checks (c25)
+  const cancelledRuns = new Set() // bounded set of cancelled non-empty run keys (handles cancel-before-spawn & mid-realpath/ledger races)
   const runKey = run => String(run?.answerId ?? run?.runId ?? '')
   const stopPending = new Map() // clientThreadId (or conversation id) -> Set of promises: commands that were told to stop and have not been recorded yet (c27)
   const roomKey = run => String(run?.clientThreadId ?? run?.conversationId ?? '')
+  const rememberCancelled = key => {
+    if (!key) return
+    if (cancelledRuns.has(key)) cancelledRuns.delete(key)
+    cancelledRuns.add(key)
+    while (cancelledRuns.size > 512) cancelledRuns.delete(cancelledRuns.keys().next().value)
+  }
   return {
     providerId: COMMAND_EXECUTOR_PROVIDER_ID,
     runtime: null,
@@ -93,11 +100,14 @@ export function createCommandExecutorProvider({ mode = () => 'off', ledger = nul
      * running gets an abort signal: the runner sends SIGTERM to the process group, then SIGKILL after its grace period, exactly as for the time limit.
      */
     cancelRun(run) {
-      const set = running.get(runKey(run))
+      const key = runKey(run)
+      rememberCancelled(key)
+      const set = running.get(key)
       if (!set) return
       const room = roomKey(run)
       for (const controller of [...set]) {
-        if (controller.settled && room) {
+        if (controller.settled && room && !controller.stopTracked) {
+          controller.stopTracked = true
           const pending = stopPending.get(room) ?? new Set(); stopPending.set(room, pending)
           const tracked = controller.settled.then(() => { pending.delete(tracked); if (pending.size === 0 && stopPending.get(room) === pending) stopPending.delete(room) })
           pending.add(tracked)
@@ -125,87 +135,106 @@ export function createCommandExecutorProvider({ mode = () => 'off', ledger = nul
       const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
       const cwd = path.resolve(resolvedRoot, typeof args.cwd === 'string' && args.cwd ? args.cwd : '.')
       if (cwd !== resolvedRoot && !cwd.startsWith(rootPrefix)) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
-      let realRoot = null
-      try { realRoot = await fs.realpath(resolvedRoot) } catch (err) {
-        if (err?.code !== 'ENOENT') return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+      const key = runKey(run)
+      const isCancelled = ctrl => Boolean(ctrl?.signal?.aborted || run?.stopRequested === true || (key && cancelledRuns.has(key)))
+      if (isCancelled(null)) {
+        facts(run, terminalFactRow({ kind: 'engine', running: false, started: false }))
+        return respond(true, { status: 'stopped', stopped: true, executed: false })
       }
-      if (realRoot !== null) {
-        const realPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`
-        let probe = cwd
-        for (;;) {
-          try {
-            const realProbe = await fs.realpath(probe)
-            if (realProbe !== realRoot && !realProbe.startsWith(realPrefix)) {
-              return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
-            }
-            break
-          } catch (err) {
-            if (err?.code !== 'ENOENT') return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
-            try {
-              const lst = await fs.lstat(probe)
-              if (lst.isSymbolicLink()) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
-            } catch { /* non-existent segment, walk up */ }
-            if (probe === resolvedRoot) break
-            const parent = path.dirname(probe)
-            if (parent === probe) break
-            probe = parent
-          }
-        }
-      }
-      if (!ledger?.check) return respond(false, { error: { code: 'COMMAND_GATE_UNAVAILABLE' } })
-      let decision
-      try { decision = await ledger.check({ sessionId: run.conversationId, turnId: run.runId, cwd, command }) } catch { decision = null }
-      if (decision?.decision === 'deny') {
-        let gate = null
-        try { gate = JSON.parse(decision.note).egdesk_command_gate } catch { gate = { status: 'needs_person' } }
-        facts(run, terminalFactRow({ kind: 'engine', running: false, started: false, asking: gate.status === 'needs_person' }))
-        return respond(true, { ...gate, executed: false })
-      }
-      if (!decision || (decision.decision !== 'allow' && decision.decision !== 'none')) return respond(false, { error: { code: 'COMMAND_GATE_UNAVAILABLE' } })
-      if (typeof runner !== 'function') return respond(false, { error: { code: 'COMMAND_RUNNER_UNAVAILABLE' } })
-      // the person stopped the run while the command waited for the gate: nothing is started
-      if (run?.stopRequested === true) { facts(run, terminalFactRow({ kind: 'engine', running: false, started: false })); return respond(true, { status: 'stopped', stopped: true, executed: false }) }
-      const timeoutMs = Number.isSafeInteger(args.timeoutMs) && args.timeoutMs > 0 ? Math.min(args.timeoutMs, L.maxTimeoutMs) : L.timeoutMs
-      facts(run, terminalFactRow({ kind: 'engine', running: true, runningMs: 0 }))
-      let result, output = null
-      try { output = outputFor(run) } catch { output = null }
-      // the runner enforces the hard limit itself (SIGTERM, then SIGKILL); a soft notice only updates the facts
-      const controller = new AbortController(), key = runKey(run)
-      controller.settled = new Promise(resolve => { controller.markSettled = resolve }) // resolved when this command's record has been handed to onConditions
+      const controller = new AbortController()
+      controller.settled = new Promise(resolve => { controller.markSettled = resolve }) // resolved when this command finishes or settles its record
       if (!running.has(key)) running.set(key, new Set())
       running.get(key).add(controller)
-      try { result = await runner({ command, cwd, timeoutMs, signal: controller.signal, itemId: `egdesk-cmd:${event.callId ?? ''}`, output, approved: decision.decision === 'allow',
-        onFacts: row => { if (row?.softNotice) facts(run, terminalFactRow({ kind: 'engine', running: true, runningMs: row.runningMs })) } }) }
-      catch { facts(run, terminalFactRow({ kind: 'engine', running: false })); controller.markSettled(); return respond(false, { error: { code: 'COMMAND_RUN_FAILED' } }) }
-      finally { const set = running.get(key); set?.delete(controller); if (set && set.size === 0) running.delete(key) }
-      const stopped = result?.aborted === true || (controller.signal.aborted && result?.exitCode === null && result?.timedOut !== true)
-      const exitCode = Number.isSafeInteger(result?.exitCode) ? result.exitCode : null
-      const tailText = [result?.stdout, result?.stderr].filter(t => typeof t === 'string' && t).join('\n')
-      const askRun = typeof ask === 'function' ? request => ask(run, request) : null
-      let health = null, worktree = null
-      // a stopped command is never judged by its output: whatever it printed before it was stopped says nothing about whether it worked
-      if (stopped) health = { health: 'unknown', reasons: ['stopped'], summary: null }
-      else try { health = await judgeHealth({ exitCode: result?.timedOut ? null : exitCode, output: tailText, command, ask: askRun }) } catch { health = null }
-      if (typeof gitStatus === 'function') {
-        let porcelain = null
-        try { porcelain = await gitStatus(cwd) } catch { porcelain = null }
-        try { worktree = await judgeWorktree({ porcelain: typeof porcelain === 'string' ? porcelain : null, output: tailText, command, ask: askRun }) } catch { worktree = null }
+      const untrack = () => {
+        const set = running.get(key)
+        set?.delete(controller)
+        if (set && set.size === 0) running.delete(key)
       }
-      try { onConditions(run, { exitCode, durationMs: Number.isFinite(result?.durationMs) ? result.durationMs : null, health, worktree, command: command.slice(0, 300), ...(stopped ? { stopped: true, signal: typeof result?.signal === 'string' ? result.signal : null, outputTail: tailText.slice(-1000) } : {}) }) } catch { /* facts are advisory */ }
-      controller.markSettled()
-      // the c10 row keeps runningMs only while running; the ended row adds how long it ran (an extra field, the row shape is unchanged)
-      facts(run, { ...terminalFactRow({ kind: 'engine', running: false, exitCode }), ...(Number.isFinite(result?.durationMs) ? { durationMs: result.durationMs } : {}), ...(stopped ? { stopped: true } : {}) })
-      const out = tail(result?.stdout, L.outputChars), err = tail(result?.stderr, Math.floor(L.outputChars / 3))
-      const conditions = {
-        ...(health ? { health: health.health, healthReasons: health.reasons } : {}),
-        ...(health?.summary ? { tests: { runner: health.summary.runner, passed: health.summary.passed, failed: health.summary.failed, total: health.summary.total, line: health.summary.line } } : {}),
-        ...(worktree ? { worktree: { state: worktree.state, ...(Number.isSafeInteger(worktree.conflicts) ? { conflicts: worktree.conflicts, uncommitted: worktree.uncommitted, untracked: worktree.untracked, ...(Array.isArray(worktree.files) ? { files: worktree.files } : {}) } : {}) } } : {}),
+      try {
+        let realRoot = null
+        try { realRoot = await fs.realpath(resolvedRoot) } catch (err) {
+          if (err?.code !== 'ENOENT') return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+        }
+        if (realRoot !== null) {
+          const realPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`
+          let probe = cwd
+          for (;;) {
+            try {
+              const realProbe = await fs.realpath(probe)
+              if (realProbe !== realRoot && !realProbe.startsWith(realPrefix)) {
+                return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+              }
+              break
+            } catch (err) {
+              if (err?.code !== 'ENOENT') return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+              try {
+                const lst = await fs.lstat(probe)
+                if (lst.isSymbolicLink()) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+              } catch { /* non-existent segment, walk up */ }
+              if (probe === resolvedRoot) break
+              const parent = path.dirname(probe)
+              if (parent === probe) break
+              probe = parent
+            }
+          }
+        }
+        if (isCancelled(controller)) { facts(run, terminalFactRow({ kind: 'engine', running: false, started: false })); return respond(true, { status: 'stopped', stopped: true, executed: false }) }
+        if (!ledger?.check) return respond(false, { error: { code: 'COMMAND_GATE_UNAVAILABLE' } })
+        let decision
+        try { decision = await ledger.check({ sessionId: run.conversationId, turnId: run.runId, cwd, command }) } catch { decision = null }
+        if (decision?.decision === 'deny') {
+          let gate = null
+          try { gate = JSON.parse(decision.note).egdesk_command_gate } catch { gate = { status: 'needs_person' } }
+          facts(run, terminalFactRow({ kind: 'engine', running: false, started: false, asking: gate.status === 'needs_person' }))
+          return respond(true, { ...gate, executed: false })
+        }
+        if (!decision || (decision.decision !== 'allow' && decision.decision !== 'none')) return respond(false, { error: { code: 'COMMAND_GATE_UNAVAILABLE' } })
+        if (typeof runner !== 'function') return respond(false, { error: { code: 'COMMAND_RUNNER_UNAVAILABLE' } })
+        // the person stopped the run while the command waited for realpath or the gate: nothing is started
+        if (isCancelled(controller)) { facts(run, terminalFactRow({ kind: 'engine', running: false, started: false })); return respond(true, { status: 'stopped', stopped: true, executed: false }) }
+        const timeoutMs = Number.isSafeInteger(args.timeoutMs) && args.timeoutMs > 0 ? Math.min(args.timeoutMs, L.maxTimeoutMs) : L.timeoutMs
+        facts(run, terminalFactRow({ kind: 'engine', running: true, runningMs: 0 }))
+        let result, output = null
+        try { output = outputFor(run) } catch { output = null }
+        // the runner enforces the hard limit itself (SIGTERM, then SIGKILL); a soft notice only updates the facts
+        try { result = await runner({ command, cwd, timeoutMs, signal: controller.signal, itemId: `egdesk-cmd:${event.callId ?? ''}`, output, approved: decision.decision === 'allow',
+          onFacts: row => { if (row?.softNotice) facts(run, terminalFactRow({ kind: 'engine', running: true, runningMs: row.runningMs })) } }) }
+        catch { facts(run, terminalFactRow({ kind: 'engine', running: false })); return respond(false, { error: { code: 'COMMAND_RUN_FAILED' } }) }
+        finally { untrack() }
+        const stopped = result?.aborted === true || (controller.signal.aborted && result?.exitCode === null && result?.timedOut !== true)
+        const exitCode = Number.isSafeInteger(result?.exitCode) ? result.exitCode : null
+        const tailText = [result?.stdout, result?.stderr].filter(t => typeof t === 'string' && t).join('\n')
+        const safeCommand = redactStructuredSecrets(command)
+        const safeTailText = redactStructuredSecrets(tailText)
+        const askRun = typeof ask === 'function' ? request => ask(run, request) : null
+        let health = null, worktree = null
+        // a stopped command is never judged by its output: whatever it printed before it was stopped says nothing about whether it worked
+        if (stopped) health = { health: 'unknown', reasons: ['stopped'], summary: null }
+        else try { health = await judgeHealth({ exitCode: result?.timedOut ? null : exitCode, output: safeTailText, command: safeCommand, ask: askRun }) } catch { health = null }
+        if (typeof gitStatus === 'function') {
+          let porcelain = null
+          try { porcelain = await gitStatus(cwd) } catch { porcelain = null }
+          try { worktree = await judgeWorktree({ porcelain: typeof porcelain === 'string' ? porcelain : null, output: safeTailText, command: safeCommand, ask: askRun }) } catch { worktree = null }
+        }
+        try { onConditions(run, { exitCode, durationMs: Number.isFinite(result?.durationMs) ? result.durationMs : null, health, worktree, command: safeCommand.slice(0, 300), ...(stopped ? { stopped: true, signal: typeof result?.signal === 'string' ? result.signal : null, outputTail: safeTailText.slice(-1000) } : {}) }) } catch { /* facts are advisory */ }
+        controller.markSettled()
+        // the c10 row keeps runningMs only while running; the ended row adds how long it ran (an extra field, the row shape is unchanged)
+        facts(run, { ...terminalFactRow({ kind: 'engine', running: false, exitCode }), ...(Number.isFinite(result?.durationMs) ? { durationMs: result.durationMs } : {}), ...(stopped ? { stopped: true } : {}) })
+        const out = tail(result?.stdout, L.outputChars), err = tail(result?.stderr, Math.floor(L.outputChars / 3))
+        const conditions = {
+          ...(health ? { health: health.health, healthReasons: health.reasons } : {}),
+          ...(health?.summary ? { tests: { runner: health.summary.runner, passed: health.summary.passed, failed: health.summary.failed, total: health.summary.total, line: health.summary.line } } : {}),
+          ...(worktree ? { worktree: { state: worktree.state, ...(Number.isSafeInteger(worktree.conflicts) ? { conflicts: worktree.conflicts, uncommitted: worktree.uncommitted, untracked: worktree.untracked, ...(Array.isArray(worktree.files) ? { files: worktree.files } : {}) } : {}) } } : {}),
+        }
+        if (stopped) return respond(true, { status: 'stopped', stopped: true, executed: true, approvedOnce: decision.decision === 'allow', exitCode, signal: typeof result?.signal === 'string' ? result.signal : null, ...conditions,
+          ...(Number.isFinite(result?.durationMs) ? { durationMs: result.durationMs } : {}), stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated })
+        return respond(true, { status: 'ran', approvedOnce: decision.decision === 'allow', exitCode, timedOut: result?.timedOut === true, ...conditions,
+          ...(Number.isFinite(result?.durationMs) ? { durationMs: result.durationMs } : {}),
+          stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated })
+      } finally {
+        untrack()
+        controller.markSettled()
       }
-      if (stopped) return respond(true, { status: 'stopped', stopped: true, executed: true, approvedOnce: decision.decision === 'allow', exitCode, signal: typeof result?.signal === 'string' ? result.signal : null, ...conditions,
-        ...(Number.isFinite(result?.durationMs) ? { durationMs: result.durationMs } : {}), stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated })
-      return respond(true, { status: 'ran', approvedOnce: decision.decision === 'allow', exitCode, timedOut: result?.timedOut === true, ...conditions,
-        ...(Number.isFinite(result?.durationMs) ? { durationMs: result.durationMs } : {}),
-        stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated })
     },
   }
 }

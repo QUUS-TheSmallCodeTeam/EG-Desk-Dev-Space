@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
 import { enumerateLogBlocks, judgeTerminalState, pickRelevantBlocks, stateResponse, terminalFactRow } from './egdesk-terminal-judge.mjs'
 
 // Terminal state judge, wired next to the run watch (egdesk-terminal-run-watch.mjs).
@@ -44,6 +45,15 @@ const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 
  *   sendKey(sessionId, key): writes one key to the session (used only for the flag-'on' pager effect)
  */
 const boundInt = (value, fallback, min = 1, max = 1_000_000) => Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback
+const safeSuffix = (text, maxChars) => {
+  if (text.length <= maxChars) return text
+  let start = text.length - maxChars
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1), lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start++
+  }
+  return text.slice(start)
+}
 
 export function createTerminalStateWatch({ runWatch, flag = () => 'off', decision = null, egressFor = () => null, isAgentOwned = () => false,
   sendKey = null, now = Date.now, limits = {} } = {}) {
@@ -66,7 +76,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
   const session = id => {
     let entry = sessions.get(id)
     if (!entry) {
-      entry = { tail: '', startedAt: now(), lastOutputAt: null, lastInputAt: null, exit: null, judged: null, judgedKey: null, judgments: 0, busy: false, rev: 0, pendingExit: false, forgotten: false }
+      entry = { tail: '', startedAt: now(), lastOutputAt: null, lastInputAt: null, exit: null, judged: null, judgedKey: null, judgments: 0, busy: false, rev: 0, pendingExit: false, forgotten: false, decoder: new StringDecoder('utf8') }
       sessions.set(id, entry)
       while (sessions.size > max.maxSessions) sessions.delete(sessions.keys().next().value)
     }
@@ -208,14 +218,17 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     observeOutput(id, chunk) {
       const out = runWatch.observeOutput?.(id, chunk)
       try {
-        if (!closed && flagNow() !== 'off' && validId(id)) {
-          const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8')
-            : ArrayBuffer.isView(chunk) ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
-            : typeof chunk === 'string' ? chunk : ''
-          if (text) {
+        if (!closed && flagNow() !== 'off' && validId(id) && chunk) {
+          const isBytes = Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)
+          if ((isBytes && chunk.byteLength > 0) || (typeof chunk === 'string' && chunk.length > 0)) {
             const entry = session(id)
-            entry.tail = (entry.tail + text).slice(-max.tailChars)
-            entry.lastOutputAt = now(); entry.rev++
+            const text = Buffer.isBuffer(chunk) ? entry.decoder.write(chunk)
+              : isBytes ? entry.decoder.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+              : chunk
+            if (text) {
+              entry.tail = safeSuffix(entry.tail + text, max.tailChars)
+              entry.lastOutputAt = now(); entry.rev++
+            }
           }
         }
       } catch { /* ignore */ }

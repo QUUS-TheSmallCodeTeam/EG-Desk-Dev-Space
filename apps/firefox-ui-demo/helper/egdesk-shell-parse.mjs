@@ -59,25 +59,100 @@ function readBacktick(text, start, inDoubleQuote) {
 }
 
 function readBalanced(text, start) {
-  let depth = 1, quote = null
+  let depth = 1, quote = null, braceDepth = 0, innerQuote = null
+  const caseStack = []
+  let curWord = '', atCmdStart = true
+  const finishWord = () => {
+    if (!curWord) return
+    if (curWord === 'case' && atCmdStart) caseStack.push({ awaitingIn: true, inPat: false, patParen: false })
+    else if (curWord === 'in' && caseStack.length && caseStack[caseStack.length - 1].awaitingIn) {
+      caseStack[caseStack.length - 1].awaitingIn = false
+      caseStack[caseStack.length - 1].inPat = true
+    } else if (curWord === 'esac' && caseStack.length) {
+      caseStack.pop()
+      atCmdStart = true
+    } else if (['if', 'then', 'else', 'elif', 'do', '{', '!'].includes(curWord)) {
+      atCmdStart = true
+    } else {
+      atCmdStart = false
+    }
+    curWord = ''
+  }
   for (let j = start; j < text.length; j++) {
     const c = text[j]
     if (quote) {
-      if (c === '\\' && (quote === '"' || quote === "$'")) { j++; continue }
+      if (quote === '"') {
+        if (innerQuote) {
+          if (c === '\\' && innerQuote === '"') { j++; continue }
+          if (c === '$' && text[j + 1] === '(' && innerQuote === '"') { const r = readBalanced(text, j + 2); j = r.end - 1; continue }
+          if (c === '`' && innerQuote === '"') { const r = readBacktick(text, j + 1, true); j = r.end - 1; continue }
+          if (c === innerQuote) innerQuote = null
+          continue
+        }
+        if (c === '\\') { j++; continue }
+        if (c === '$' && text[j + 1] === '(') { const r = readBalanced(text, j + 2); j = r.end - 1; continue }
+        if (c === '`') { const r = readBacktick(text, j + 1, true); j = r.end - 1; continue }
+        if (c === '$' && text[j + 1] === '{') { braceDepth++; j++; continue }
+        if (braceDepth > 0) {
+          if (c === '"' || c === "'") { innerQuote = c; continue }
+          if (c === '}') { braceDepth--; continue }
+          continue
+        }
+        if (c === '"') quote = null
+        continue
+      }
+      if (c === '\\' && quote === "$'") { j++; continue }
       if (c === (quote === "$'" ? "'" : quote)) quote = null
       continue
     }
-    if (c === '$' && text[j + 1] === "'") { quote = "$'"; j++; continue }
-    if (c === "'" || c === '"') { quote = c; continue }
-    if (c === '\\') { j++; continue }
+    if (c === '$' && text[j + 1] === "'") { finishWord(); quote = "$'"; j++; continue }
+    if (c === '$' && text[j + 1] === '"') { finishWord(); quote = '"'; j++; continue }
+    if (c === "'" || c === '"') { finishWord(); quote = c; continue }
+    if (c === '\\') { curWord += text[j + 1] ?? ''; j++; continue }
     if (c === '#' && (j === start || /[\s;&|()<>]/.test(text[j - 1]))) {
+      finishWord()
       const nl = text.indexOf('\n', j)
       if (nl < 0) return { inner: text.slice(start), end: text.length }
+      atCmdStart = true
       j = nl; continue
     }
-    if (c === '`') { const r = readBacktick(text, j + 1, false); j = r.end - 1; continue }
-    if (c === '(') depth++
-    else if (c === ')' && --depth === 0) return { inner: text.slice(start, j), end: j + 1 }
+    if (c === '`') { finishWord(); const r = readBacktick(text, j + 1, false); j = r.end - 1; continue }
+    if (c === '$' && text[j + 1] === '(') { finishWord(); const r = readBalanced(text, j + 2); j = r.end - 1; continue }
+    if (c === ';' && (text[j + 1] === ';' || text[j + 1] === '&')) {
+      finishWord()
+      if (caseStack.length) {
+        caseStack[caseStack.length - 1].inPat = true
+        caseStack[caseStack.length - 1].patParen = false
+      }
+      atCmdStart = true
+      j++; continue
+    }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') {
+      finishWord()
+      if (!(c === '|' && caseStack.length && caseStack[caseStack.length - 1].inPat)) atCmdStart = true
+      continue
+    }
+    if (c === ' ' || c === '\t' || c === '\r') { finishWord(); continue }
+    if (c === '(') {
+      finishWord()
+      if (caseStack.length && caseStack[caseStack.length - 1].inPat && !caseStack[caseStack.length - 1].patParen) {
+        caseStack[caseStack.length - 1].patParen = true
+      } else {
+        depth++
+        atCmdStart = true
+      }
+      continue
+    }
+    if (c === ')') {
+      finishWord()
+      if (caseStack.length && caseStack[caseStack.length - 1].inPat) {
+        caseStack[caseStack.length - 1].inPat = false
+        caseStack[caseStack.length - 1].patParen = false
+        atCmdStart = true
+      } else if (--depth === 0) return { inner: text.slice(start, j), end: j + 1 }
+      continue
+    }
+    curWord += c
   }
   return { inner: text.slice(start), end: text.length }
 }
@@ -113,23 +188,43 @@ export function lexShell(input) {
     if (c === '\\') { if (text[i + 1] === '\n') { i += 2; continue } start(); word.quoted = true; word.v += text[i + 1] ?? ''; i += 2; continue }
     if (c === "'") { start(); word.quoted = true; const j = text.indexOf("'", i + 1), stop = j < 0 ? text.length : j; word.v += text.slice(i + 1, stop); i = stop + 1; continue }
     if (c === '$' && text[i + 1] === "'") { start(); word.quoted = true; const r = readAnsiC(text, i + 2); word.v += r.value; i = r.end; continue }
-    if (c === '"') {
-      start(); word.quoted = true; i++
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === '\\' && i + 1 < text.length) {
+    if (c === '"' || (c === '$' && text[i + 1] === '"')) {
+      start(); word.quoted = true; i += c === '$' ? 2 : 1
+      let braceDepth = 0, innerQuote = null
+      while (i < text.length) {
+        const ch = text[i]
+        if (innerQuote) {
+          if (ch === '\\' && innerQuote === '"' && i + 1 < text.length) {
+            if (text[i + 1] === '\n') { i += 2; continue }
+            word.v += text[i + 1]; i += 2; continue
+          }
+          if (ch === '$' && text[i + 1] === '(' && innerQuote === '"') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
+          if (ch === '`' && innerQuote === '"') { const r = readBacktick(text, i + 1, true); substitute(r.inner, '`…`'); i = r.end; continue }
+          if (ch === innerQuote) { innerQuote = null; word.v += ch; i++; continue }
+          word.v += ch; i++; continue
+        }
+        if (braceDepth === 0 && ch === '"') break
+        if (ch === '\\' && i + 1 < text.length) {
           if (text[i + 1] === '\n') { i += 2; continue }
           word.v += text[i + 1]; i += 2; continue
         }
-        if (text[i] === '$' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
-        if (text[i] === '`') { const r = readBacktick(text, i + 1, true); substitute(r.inner, '`…`'); i = r.end; continue }
-        if (text[i] === '$' && /[A-Za-z_{@*#?!$0-9]/.test(text[i + 1] ?? '')) word.dyn = true
-        word.v += text[i]; i++
+        if (ch === '$' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
+        if (ch === '`') { const r = readBacktick(text, i + 1, true); substitute(r.inner, '`…`'); i = r.end; continue }
+        if (ch === '$' && text[i + 1] === '{') { word.dyn = true; braceDepth++; word.v += '${'; i += 2; continue }
+        if (braceDepth > 0) {
+          if (ch === '"' || ch === "'") { innerQuote = ch; word.v += ch; i++; continue }
+          if (ch === '}') { braceDepth--; word.v += '}'; i++; continue }
+        }
+        if (ch === '$' && /[A-Za-z_{@*#?!$0-9]/.test(text[i + 1] ?? '')) word.dyn = true
+        word.v += ch; i++
       }
-      i++; continue
+      if (i < text.length && text[i] === '"') i++
+      continue
     }
     if (c === '$' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
     if (c === '`') { const r = readBacktick(text, i + 1, false); substitute(r.inner, '`…`'); i = r.end; continue }
     if ((c === '<' || c === '>') && text[i + 1] === '(') { end(); const r = readBalanced(text, i + 2); tokens.push({ t: 'w', v: `${c}(…)`, dyn: true, subs: [r.inner], proc: true }); i = r.end; continue }
+    if (!word && c === '=' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); tokens.push({ t: 'w', v: '=(…)', dyn: true, subs: [r.inner], proc: true }); i = r.end; continue }
     if (c === '$') { start(); if (/[A-Za-z_{@*#?!$0-9]/.test(text[i + 1] ?? '')) word.dyn = true; word.v += c; i++; continue }
     if (c === '\n') {
       end(); tokens.push({ t: 'op', v: '\n' }); i++
@@ -181,7 +276,7 @@ export function lexShell(input) {
       }
       tokens.push({ t: 'op', v: 'redir', fd, op }); continue
     }
-    if (two === '&&' || two === '||' || two === '|&' || two === ';;') { end(); tokens.push({ t: 'op', v: two === '|&' ? '|' : two === ';;' ? ';' : two }); i += 2; continue }
+    if (two === '&&' || two === '||' || two === '|&' || two === ';;') { end(); tokens.push({ t: 'op', v: two === '|&' ? '|' : two }); i += 2; continue }
     if (c === ';' || c === '&' || c === '|') { end(); tokens.push({ t: 'op', v: c }); i++; continue }
     if (c === '(' && !word) { parens++; tokens.push({ t: 'op', v: c }); i++; continue }
     if (c === ')' && (parens > 0 || !word)) { end(); if (parens > 0) parens--; tokens.push({ t: 'op', v: c }); i++; continue }
@@ -200,7 +295,14 @@ export function parseShell(text) {
   const tokens = lexShell(text)
   const out = []
   let cur = null, pipeFrom = null, pendingRedirect = null, pendingString = false, pendingDoc = 0
+  const caseStack = []
   const fresh = () => ({ words: [], redirects: [], stdin: [], heredoc: false, pipedFrom: null })
+  const pushSubsOnly = subs => {
+    if (!subs?.length) return
+    const hidden = fresh()
+    hidden.words.push({ v: '', dyn: true, subs, hidden: true })
+    out.push(hidden)
+  }
   const finish = (piped = false) => {
     pendingRedirect = null
     pendingString = false
@@ -223,6 +325,26 @@ export function parseShell(text) {
       }
       continue
     }
+    const topCase = caseStack.length ? caseStack[caseStack.length - 1] : null
+    if (topCase && topCase.stage !== 'body') {
+      if (topCase.stage === 'word') {
+        if (token.t === 'w') {
+          if (token.subs?.length) pushSubsOnly(token.subs)
+          if (token.v === 'in' && !token.dyn) topCase.stage = 'pat'
+        }
+        continue
+      }
+      if (topCase.stage === 'pat') {
+        if (token.t === 'op') {
+          if (token.v === ')') topCase.stage = 'body'
+          continue
+        }
+        if (token.subs?.length) pushSubsOnly(token.subs)
+        if (token.v === 'esac' && !token.dyn) { caseStack.pop(); continue }
+        if (token.v.endsWith(')')) topCase.stage = 'body'
+        continue
+      }
+    }
     if (token.t === 'op') {
       if (token.v === 'redir') { pendingRedirect = { fd: token.fd ?? null, op: token.op }; continue }
       if (token.v === 'dup') { cur ??= fresh(); (cur.dups ??= []).push({ fd: token.fd ?? null, op: token.op, target: token.target }); continue }
@@ -231,9 +353,18 @@ export function parseShell(text) {
       const docs = pendingDoc; pendingDoc = 0
       if (cur && docs) cur.heredocOpen = docs
       if (token.v === '|') { finish(true); continue }
+      if (token.v === ';;') { finish(); if (topCase) topCase.stage = 'pat'; continue }
       if (token.v === '(') { finish(); out.push({ scope: 'open' }); continue }
       if (token.v === ')') { finish(); out.push({ scope: 'close' }); continue }
       finish(); continue
+    }
+    if (!cur?.words.length && !pendingRedirect && !pendingString && token.v === 'case' && !token.dyn) {
+      caseStack.push({ stage: 'word' })
+      continue
+    }
+    if (!cur?.words.length && !pendingRedirect && !pendingString && token.v === 'esac' && !token.dyn && topCase) {
+      caseStack.pop()
+      continue
     }
     cur ??= fresh()
     if (pendingRedirect) {

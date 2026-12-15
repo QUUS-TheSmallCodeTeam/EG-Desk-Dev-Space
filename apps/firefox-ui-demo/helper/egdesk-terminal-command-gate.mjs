@@ -54,12 +54,90 @@ const CONTAINERS = new Set(['docker', 'podman', 'nerdctl'])
 const DB_CLIS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'duckdb', 'sqlcmd', 'clickhouse-client', 'cockroach', 'redis-cli', 'mongosh', 'mongo'])
 const DISK_TOOLS = new Set(['wipefs', 'mke2fs', 'gdisk', 'cfdisk'])
 const DISKUTIL_VERBS = new Set(['erasedisk', 'erasevolume', 'reformat', 'partitiondisk', 'zerodisk', 'randomdisk', 'secureerase', 'splitpartition', 'mergepartitions', 'deletecontainer', 'deletevolume'])
+const AWK_TOOLS = new Set(['awk', 'gawk', 'nawk', 'mawk'])
+const SED_TOOLS = new Set(['sed', 'gsed'])
+const SAFE_DEV_REDIRECT = /^\/dev\/(?:null|stdout|stderr|tty|zero|fd\/\d+)$/
+const WRITE_REDIR_OPS = new Set(['>', '>>', '>|', '&>', '&>>', '<>'])
+const RAW_HOSTILE_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/
+const CMD_HOMOGLYPH_OR_INVISIBLE = /[\u200b-\u200f\u2060\ufeff\u00ad\uff01-\uff5e\u0400-\u04ff\u0370-\u03ff]/
+const SAFE_GIT_PAGERS = new Set(['', 'cat', 'less', 'more', 'head', 'tail', 'delta', 'true'])
+
+function sedHasExec(script) {
+  const s = safeText(script)
+  let i = 0
+  while (i < s.length) {
+    while (i < s.length && /[\s;:]/.test(s[i])) i++
+    if (i >= s.length) break
+    if (s[i] === '#') { const nl = s.indexOf('\n', i); if (nl < 0) break; i = nl + 1; continue }
+    // Skip optional sed addresses (line numbers, $, /regex/, comma range)
+    while (i < s.length) {
+      if (s[i] === '/' || (s[i] === '\\' && i + 1 < s.length)) {
+        const delim = s[i] === '\\' ? s[++i] : '/'
+        i++
+        while (i < s.length && s[i] !== delim) { if (s[i] === '\\' && i + 1 < s.length) i += 2; else i++ }
+        if (i < s.length) i++
+      } else if (/[\d$,!+\-~ \t]/.test(s[i])) {
+        i++
+      } else break
+    }
+    if (i >= s.length) break
+    const cmd = s[i]
+    if (cmd === 'e') {
+      const next = s[i + 1]
+      if (next === undefined || /[\s;\n]/.test(next)) return true
+    }
+    if (cmd === 's' && i + 1 < s.length && !/[\s;\n]/.test(s[i + 1])) {
+      const delim = s[i + 1]
+      i += 2
+      let fields = 0
+      while (i < s.length && fields < 2) {
+        if (s[i] === '\\' && i + 1 < s.length) { i += 2; continue }
+        if (s[i] === delim) fields++
+        i++
+      }
+      if (fields === 2) {
+        let flags = ''
+        while (i < s.length && /[A-Za-z0-9]/.test(s[i])) { flags += s[i]; i++ }
+        if (flags.includes('e')) return true
+        continue
+      }
+    }
+    while (i < s.length && s[i] !== ';' && s[i] !== '\n') {
+      if (s[i] === '\\' && i + 1 < s.length) i += 2
+      else i++
+    }
+  }
+  return false
+}
+
+function interpreterHasInlineCode(cmd, args) {
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i].v
+    if (v === '--') break
+    if (!v.startsWith('-')) break
+    if (cmd === 'python' || cmd === 'python3') {
+      if (v === '-c' || (v.startsWith('-c') && v.length > 2) || /^-[A-Za-z]*c/.test(v)) return true
+    } else if (cmd === 'node') {
+      if (v === '-e' || v === '--eval' || v.startsWith('--eval=') || v === '-p' || v === '--print' || v.startsWith('--print=')) return true
+    } else if (cmd === 'perl') {
+      if (v === '-e' || v === '-E' || /^-[A-Za-z]*[eE]/.test(v)) return true
+    } else if (cmd === 'ruby') {
+      if (v === '-e' || /^-[A-Za-z]*e/.test(v)) return true
+    } else if (cmd === 'php') {
+      if (v === '-r' || /^-[A-Za-z]*r/.test(v)) return true
+    } else if (cmd === 'pwsh' || cmd === 'powershell') {
+      const lower = v.toLowerCase()
+      if (lower === '-c' || lower === '-command' || lower === '-encodedcommand' || lower === '-enc' || lower === '-ec') return true
+    }
+  }
+  return false
+}
 
 /** Strip leading assignments and pure wrappers (sudo, env, nohup, time, nice, timeout, xargs, npx …). */
 function unwrap(words) {
-  let rest = [...words], privileged = false, chdir = null, dynamicArgs = false, nonExec = false, broke = false, splitTruncated = false
+  let rest = words.filter(w => !w.hidden), privileged = false, chdir = null, dynamicArgs = false, nonExec = false, broke = false, splitTruncated = false
   for (let guard = 0; guard < 9 && rest.length; guard++) {
-    while (rest.length && ASSIGN.test(rest[0].v) && !rest[0].dyn) rest.shift()
+    while (rest.length && ASSIGN.test(rest[0].v)) rest.shift()
     if (!rest.length) { broke = true; break }
     const cmd = path.posix.basename(rest[0]?.v ?? '').toLowerCase()
     const skipOptions = withValue => { // drops options of a wrapper; returns false when the wrapper's own value is missing
@@ -75,12 +153,18 @@ function unwrap(words) {
     if (cmd === 'env') {
       rest.shift()
       while (rest.length && (rest[0].v.startsWith('-') || ASSIGN.test(rest[0].v))) {
-        const option = rest.shift().v
+        const token = rest.shift()
+        const option = token.v
+        if (option === '--') break
         if (option === '-u' || option === '--unset') rest.shift()
         else if (option === '-C' || option === '--chdir') chdir = rest.shift() ?? null
-        else if (option.startsWith('--chdir=')) chdir = { v: option.slice(8), dyn: false }
-        else if (option === '-S' || option === '--split-string') {
-          const inner = rest.shift()
+        else if (option.startsWith('--chdir=')) chdir = { v: option.slice(8), dyn: token.dyn }
+        else if (option.startsWith('-C') && option.length > 2) chdir = { v: option.slice(2), dyn: token.dyn }
+        else if (option === '-S' || option === '--split-string' || option.startsWith('--split-string=') || /^-[A-Za-z]*S/.test(option)) {
+          let inner
+          if (option.startsWith('--split-string=')) inner = { v: option.slice(15), dyn: token.dyn }
+          else if (/^-[A-Za-z]*S.+/.test(option)) inner = { v: option.slice(option.indexOf('S') + 1), dyn: token.dyn }
+          else inner = rest.shift()
           if (inner?.dyn) splitTruncated = true
           const split = inner ? splitWords(inner) : { words: [], truncated: false }
           if (split.truncated) splitTruncated = true
@@ -89,7 +173,14 @@ function unwrap(words) {
       }
       continue
     }
-    if (['nohup', 'builtin', 'caffeinate', 'chronic', 'unbuffer'].includes(cmd)) { skipOptions(new Set(['-t', '-w'])); continue }
+    if (['nohup', 'builtin', 'caffeinate', 'chronic', 'unbuffer', 'noglob', 'nocorrect', 'coproc', 'setsid', 'rlwrap'].includes(cmd)) { skipOptions(new Set(['-t', '-w'])); continue }
+    if (cmd === 'arch') { skipOptions(new Set(['-e', '-d'])); continue }
+    if (cmd === 'xcrun') {
+      const readOnlyXcrun = rest.slice(1).some(a => ['--find', '-f', '--show-sdk-path', '--show-sdk-version', '--show-sdk-build-version', '--show-sdk-platform-path', '--show-sdk-platform-version', '--version', '--help', '-h'].includes(a.v))
+      if (readOnlyXcrun) { nonExec = true; broke = true; break }
+      skipOptions(new Set(['--sdk', '--toolchain']))
+      continue
+    }
     if (cmd === 'time') { skipOptions(new Set(['-f', '-o'])); continue }
     if (cmd === 'command') { if (rest[1] && /^-[vV]$/.test(rest[1].v)) { nonExec = true; broke = true; break } skipOptions(new Set()); continue }
     if (cmd === 'exec') { skipOptions(new Set(['-a'])); continue }
@@ -97,7 +188,7 @@ function unwrap(words) {
     if (cmd === 'ionice') { skipOptions(new Set(['-c', '-n', '-p', '-P', '-u'])); continue }
     if (cmd === 'stdbuf') { skipOptions(new Set(['-i', '-o', '-e'])); continue }
     if (cmd === 'timeout') { skipOptions(new Set(['-s', '-k', '--signal', '--kill-after'])); if (rest.length) rest.shift(); continue } // the duration
-    if (cmd === 'xargs') { skipOptions(new Set(['-n', '-I', '-L', '-P', '-d', '-a', '-s', '-E', '-i', '--max-args', '--max-procs'])); dynamicArgs = true; continue }
+    if (cmd === 'xargs') { skipOptions(new Set(['-n', '-I', '-J', '-L', '-P', '-R', '-S', '-d', '-a', '-s', '-E', '-i', '--max-args', '--max-procs'])); dynamicArgs = true; continue }
     if (['npx', 'pnpx', 'bunx'].includes(cmd)) { skipOptions(new Set(['-p', '--package', '-c', '--call'])); continue }
     if ((cmd === 'pnpm' || cmd === 'yarn') && ['dlx', 'exec'].includes(rest[1]?.v)) { rest.splice(0, 2); continue }
     if (cmd === 'npm' && rest[1]?.v === 'exec') { rest.splice(0, 2); while (rest.length && rest[0].v.startsWith('-')) { if (rest.shift().v === '--') break } continue }
@@ -106,7 +197,7 @@ function unwrap(words) {
   }
   const wrapperOverflow = splitTruncated || (!broke && rest.length > 0)
   const cmd = rest[0] ? path.posix.basename(rest[0].v).toLowerCase() : ''
-  return { cmd, raw: rest[0]?.v ?? '', args: rest.slice(1), privileged, chdir, dynamicArgs, nonExec, wrapperOverflow }
+  return { cmd, raw: rest[0]?.v ?? '', cmdDyn: Boolean(rest[0]?.dyn), args: rest.slice(1), privileged, chdir, dynamicArgs, nonExec, wrapperOverflow }
 }
 function splitWords(word) {
   const raw = safeText(word?.v)
@@ -145,6 +236,7 @@ export function classifyCommand(command, options) {
   const projectRoot = rootKnown ? cwd : null
   const text = safeText(command)
   if (text.length > SHELL_PARSE_LIMITS.chars) { reasons.add('unresolved_target'); return { destructive: true, floor: [...reasons], targets, paths: [], effects: ['too_long'] } }
+  const hasHostileControl = RAW_HOSTILE_CONTROL.test(text)
   const downloaded = new Set() // files written by a downloader earlier in the line
   const insideProject = abs => projectRoot !== null && (abs === projectRoot || abs.startsWith(projectRoot + '/'))
 
@@ -161,12 +253,26 @@ export function classifyCommand(command, options) {
       if (entry.scope === 'close') { here = scopes.pop() ?? here; continue }
       for (const word of [...entry.words, ...entry.redirects]) for (const inner of word.subs ?? []) walk(inner, here, depth + 1) // substitutions run too
       const unwrapped = unwrap(entry.words)
+      const callHere = unwrapped.chdir ? moveTo(here, unwrapped.chdir) : here
+      for (const r of entry.redirects) {
+        if (!WRITE_REDIR_OPS.has(r.op)) continue
+        if (r.dyn) { destructive = true; effects.add('overwrites'); reasons.add('unresolved_target'); continue }
+        if (SAFE_DEV_REDIRECT.test(r.target)) continue
+        if (r.target.startsWith('/dev/')) { destructive = true; effects.add('overwrites'); reasons.add('protected_target'); continue }
+        const abs = resolve(callHere, { v: r.target, dyn: false })
+        if (abs === null) { destructive = true; effects.add('overwrites'); reasons.add('unresolved_target'); continue }
+        if (!insideProject(abs)) {
+          destructive = true; effects.add('overwrites'); reasons.add('outside_cwd')
+          if (abs === '/' || abs === home || path.posix.dirname(abs) === '/' || /^\/(?:etc|usr|bin|sbin|System|Library|boot|proc|sys)(?:\/|$)/.test(abs)) reasons.add('protected_target')
+        }
+      }
       if (unwrapped.privileged) reasons.add('privileged')
       if (unwrapped.wrapperOverflow) { destructive = true; reasons.add('unresolved_target') }
+      if (unwrapped.cmdDyn || (unwrapped.raw && CMD_HOMOGLYPH_OR_INVISIBLE.test(unwrapped.raw))) { destructive = true; reasons.add('unresolved_target') }
       if (unwrapped.nonExec || !unwrapped.cmd) { ran[idx] = unwrapped; continue }
-      if (unwrapped.chdir) here = moveTo(here, unwrapped.chdir)
       const upstream = entry.pipedFrom !== null ? pipelineOf(entries, entry, ran) : []
-      here = one(unwrapped, entry, here, upstream, depth)
+      const nextHere = one(unwrapped, entry, callHere, upstream, depth)
+      here = unwrapped.chdir ? here : nextHere
       ran[idx] = unwrapped
     }
   }
@@ -209,30 +315,71 @@ export function classifyCommand(command, options) {
     // ---- shells, eval, source: their text runs too; a download fed to them is a remote script
     const fedByDownload = upstream.some(({ call: up }) => up && DOWNLOADERS.has(up.cmd))
     const subsHaveDownload = words => words.some(word => (word.subs ?? []).some(inner => parseShell(inner).some(item => !item.scope && DOWNLOADERS.has(unwrap(item.words).cmd))))
+    const allSubs = [...args, ...entry.redirects]
     if (INTERPRETERS.has(cmd) && values[0] === '-m' && values[1] === 'twine' && values[2] === 'upload') { destructive = true; effects.add('outbound'); reasons.add('publishes'); return here }
     if (SHELLS.has(cmd) || INTERPRETERS.has(cmd)) {
-      const flagIndex = args.findIndex(a => /^-[A-Za-z]*c[A-Za-z]*$/.test(a.v) && (SHELLS.has(cmd) || a.v === '-c' || a.v === '-e'))
+      const flagIndex = SHELLS.has(cmd) ? args.findIndex(a => /^-[A-Za-z]*c[A-Za-z]*$/.test(a.v)) : -1
       if (flagIndex >= 0 && SHELLS.has(cmd)) {
         const script = args[flagIndex + 1]
-        if (script) { if (subsHaveDownload([script])) reasons.add('remote_script'); if (!script.dyn || script.subs?.length) walk(script.v.replace(/\$\(…\)|`…`/g, ''), here, depth + 1); if (script.dyn && !script.subs?.length) { reasons.add('unresolved_target') } }
+        if (script) {
+          const hasDownloadSub = subsHaveDownload([script, ...entry.redirects])
+          if (hasDownloadSub) reasons.add('remote_script')
+          if ((script.dyn || call.dynamicArgs) && !hasDownloadSub) { destructive = true; reasons.add('unresolved_target') }
+          walk(script.v.replace(/\$\(…\)|`…`/g, ''), here, depth + 1)
+        } else {
+          destructive = true; reasons.add('unresolved_target')
+        }
         return here
       }
       const operands = args.filter(a => !a.v.startsWith('-') || a.v === '-')
       const readsStdin = !operands.length || operands[0].v === '-' || has(values, '-s') || hasShort(values, 's')
+      const hasDownloadSub = subsHaveDownload(allSubs)
       if (readsStdin && fedByDownload) reasons.add('remote_script')
-      if (subsHaveDownload(args)) reasons.add('remote_script')
+      if (hasDownloadSub) reasons.add('remote_script')
       if (operands[0] && downloaded.has(path.posix.basename(operands[0].v))) reasons.add('remote_script')
-      if (readsStdin && SHELLS.has(cmd) && entry.stdin.length) for (const body of entry.stdin) walk(body, here, depth + 1)
+      for (const r of entry.redirects) {
+        if (r.op !== '<' && r.op !== '<>') continue
+        if (!r.dyn && downloaded.has(path.posix.basename(r.target))) reasons.add('remote_script')
+        else if (!SAFE_DEV_REDIRECT.test(r.target) && !subsHaveDownload([r])) { destructive = true; reasons.add('unresolved_target') }
+      }
+      if (INTERPRETERS.has(cmd)) {
+        if ((interpreterHasInlineCode(cmd, args) || (readsStdin && (upstream.length > 0 || entry.stdin.length > 0))) && !(readsStdin && fedByDownload) && !hasDownloadSub) {
+          destructive = true; reasons.add('unresolved_target')
+        }
+        return here
+      }
+      if (readsStdin && entry.stdin.length) for (const body of entry.stdin) walk(body, here, depth + 1)
+      if (readsStdin && upstream.length > 0 && !fedByDownload) {
+        const up = upstream[0]
+        if (upstream.length === 1 && up?.call && (up.call.cmd === 'echo' || up.call.cmd === 'printf') && !up.call.args.some(a => a.dyn)) {
+          walk(up.call.args.map(a => a.v).join(' '), here, depth + 1)
+        } else if (upstream.length === 1 && up?.call?.cmd === 'cat' && up.entry?.stdin?.length && !up.call.args.some(a => !a.v.startsWith('-'))) {
+          for (const body of up.entry.stdin) walk(body, here, depth + 1)
+        } else {
+          destructive = true; reasons.add('unresolved_target')
+        }
+      }
       return here
     }
-    if (cmd === 'eval') { if (subsHaveDownload(args)) reasons.add('remote_script'); walk(values.join(' '), here, depth + 1); return here }
+    if (cmd === 'eval') {
+      if (subsHaveDownload(allSubs)) reasons.add('remote_script')
+      if (args.some(a => a.dyn)) { destructive = true; reasons.add('unresolved_target') }
+      walk(values.join(' '), here, depth + 1)
+      return here
+    }
     if (cmd === 'source' || cmd === '.') {
-      if (subsHaveDownload(args) || fedByDownload || (args[0] && downloaded.has(path.posix.basename(args[0].v)))) reasons.add('remote_script')
+      if (subsHaveDownload(allSubs) || fedByDownload || (args[0] && downloaded.has(path.posix.basename(args[0].v)))) reasons.add('remote_script')
       return here
     }
-    if (call.raw.startsWith('./') && downloaded.has(path.posix.basename(call.raw))) reasons.add('remote_script')
+    if ((call.raw.startsWith('./') || call.raw.includes('/')) && downloaded.has(path.posix.basename(call.raw))) reasons.add('remote_script')
     if (DOWNLOADERS.has(cmd)) {
-      for (let i = 0; i < args.length; i++) if (['-o', '--output', '-O', '--output-document'].includes(args[i].v) && args[i + 1]) downloaded.add(path.posix.basename(args[i + 1].v))
+      for (let i = 0; i < args.length; i++) {
+        const v = args[i].v
+        if (['-o', '--output', '-O', '--output-document'].includes(v) && args[i + 1]) downloaded.add(path.posix.basename(args[i + 1].v))
+        else if (v.startsWith('--output=')) downloaded.add(path.posix.basename(v.slice(9)))
+        else if (v.startsWith('--output-document=')) downloaded.add(path.posix.basename(v.slice(18)))
+        else if (/^-[oO].+/.test(v) && (cmd === 'curl' ? v.startsWith('-o') : v.startsWith('-O'))) downloaded.add(path.posix.basename(v.slice(2)))
+      }
       for (const r of entry.redirects) if (!r.dyn) downloaded.add(path.posix.basename(r.target))
       // a file saved under its remote name (curl -O / --remote-name, wget without -O) is the URL's last path segment
       const remoteName = (cmd === 'curl' && (has(values, '--remote-name', '--remote-name-all') || values.some(v => !v.startsWith('--') && shortFlags(v).has('O')))) ||
@@ -271,22 +418,86 @@ export function classifyCommand(command, options) {
         if (!inside) reasons.add('outside_cwd')
         const info = globbed ? { exists: true, trackedFiles: 0, ignored: false, glob: true } : inspect(abs)
         if ((info?.trackedFiles ?? 0) > 0) reasons.add('tracked_files')
+        if (info?.outsideCwd === true) reasons.add('outside_cwd')
         targets.push({ path: inside ? path.posix.relative(projectRoot, abs) || '.' : '(outside cwd)', exists: info?.exists !== false, kind: info?.kind ?? null,
-          trackedFiles: Math.min(info?.trackedFiles ?? 0, 9999), ignored: info?.ignored === true, glob: globbed, insideCwd: inside, ...(info?.unknown === true ? { gitUnknown: true } : {}) })
+          trackedFiles: Math.min(info?.trackedFiles ?? 0, 9999), ignored: info?.ignored === true, glob: globbed, insideCwd: inside && info?.outsideCwd !== true, ...(info?.unknown === true ? { gitUnknown: true } : {}) })
         if (inside) absolute.push(abs)
       }
       if (call.dynamicArgs && !rmTargets.length) reasons.add('unresolved_target')
       return here
     }
-    if (cmd === 'find' && (has(values, '-delete') || args.some((a, i) => a.v === '-exec' || a.v === '-execdir' ? ['rm', 'shred', 'unlink'].includes(path.posix.basename(args[i + 1]?.v ?? '')) : false))) {
-      destructive = true; effects.add('deletes')
+    if (cmd === 'find') {
       const start = args.find(a => !a.v.startsWith('-'))
       const abs = start ? resolve(here, start) : here.known ? here.cwd : null
-      reasons.add(abs !== null && !insideProject(abs) ? 'outside_cwd' : 'unresolved_target')
+      const findOutside = abs !== null && !insideProject(abs)
+      if (has(values, '-delete')) {
+        destructive = true; effects.add('deletes')
+        reasons.add(findOutside ? 'outside_cwd' : 'unresolved_target')
+      }
+      for (let i = 0; i < args.length; i++) {
+        if (!['-exec', '-execdir', '-ok', '-okdir'].includes(args[i].v)) continue
+        const subWords = []
+        let j = i + 1
+        while (j < args.length && args[j].v !== ';' && args[j].v !== '+') {
+          const w = args[j]
+          subWords.push(w.v.includes('{}') ? { ...w, dyn: true } : w)
+          j++
+        }
+        i = j
+        if (!subWords.length) { destructive = true; reasons.add('unresolved_target'); continue }
+        const subUnwrapped = unwrap(subWords)
+        if (subUnwrapped.privileged) reasons.add('privileged')
+        if (subUnwrapped.wrapperOverflow || subUnwrapped.cmdDyn || (subUnwrapped.raw && CMD_HOMOGLYPH_OR_INVISIBLE.test(subUnwrapped.raw))) {
+          destructive = true; reasons.add('unresolved_target')
+        }
+        if (subUnwrapped.cmd && !subUnwrapped.nonExec) {
+          const subHere = subUnwrapped.chdir ? moveTo(abs !== null ? { cwd: abs, known: true } : here, subUnwrapped.chdir) : (abs !== null ? { cwd: abs, known: true } : here)
+          const beforeDestructive = destructive
+          one({ ...subUnwrapped, dynamicArgs: subUnwrapped.dynamicArgs || subWords.some(w => w.dyn) }, { words: subWords, redirects: [], stdin: [], heredoc: false, pipedFrom: null }, subHere, [], depth + 1)
+          if (findOutside && (destructive || !beforeDestructive && reasons.size > 0)) reasons.add('outside_cwd')
+        }
+      }
+      return here
+    }
+    if (AWK_TOOLS.has(cmd)) {
+      const scripts = []
+      let hasFile = false, firstPos = null
+      for (let i = 0; i < args.length; i++) {
+        const v = args[i].v
+        if (v === '--') { if (args[i + 1] && firstPos === null) firstPos = args[i + 1].v; break }
+        if (v === '-f' || v === '--file') { hasFile = true; i++; continue }
+        if (v.startsWith('-f') || v.startsWith('--file=')) { hasFile = true; continue }
+        if (v === '-e' || v === '--source') { if (args[i + 1]) scripts.push(args[i + 1].v); i++; continue }
+        if (v.startsWith('--source=')) { scripts.push(v.slice(9)); continue }
+        if (v === '-F' || v === '-v' || v === '--field-separator' || v === '--assign') { i++; continue }
+        if (v.startsWith('-')) continue
+        if (firstPos === null) firstPos = v
+      }
+      if (!hasFile && !scripts.length && firstPos !== null) scripts.push(firstPos)
+      if (scripts.some(s => /\bsystem\s*\(|\|\s*getline\b|\|&|\b(?:print|printf)\b[^;\n]*\|/.test(s))) {
+        destructive = true; reasons.add('unresolved_target')
+      }
+      return here
+    }
+    if (SED_TOOLS.has(cmd)) {
+      const scripts = []
+      let hasScriptFlag = false, firstPos = null
+      for (let i = 0; i < args.length; i++) {
+        const v = args[i].v
+        if (v === '--') { if (args[i + 1] && firstPos === null) firstPos = args[i + 1].v; break }
+        if (v === '-e' || v === '--expression') { hasScriptFlag = true; if (args[i + 1]) scripts.push(args[i + 1].v); i++; continue }
+        if (v.startsWith('--expression=')) { hasScriptFlag = true; scripts.push(v.slice(13)); continue }
+        if (v === '-f' || v === '--file') { hasScriptFlag = true; i++; continue }
+        if (v.startsWith('--file=')) { hasScriptFlag = true; continue }
+        if (v.startsWith('-')) continue
+        if (firstPos === null) firstPos = v
+      }
+      if (!hasScriptFlag && firstPos !== null) scripts.push(firstPos)
+      if (scripts.some(sedHasExec)) { destructive = true; reasons.add('unresolved_target') }
       return here
     }
     // ---- git
-    if (cmd === 'git') { gitCall(args, here); return here }
+    if (cmd === 'git') { gitCall(args, here, depth); return here }
     // ---- package registries: a published version can never be replaced (npm, PyPI, crates.io, Maven Central)
     const sub = args.find(a => !isFlag(a.v))?.v
     const dryRun = has(values, '--dry-run', '-n') && cmd !== 'docker'
@@ -338,13 +549,64 @@ export function classifyCommand(command, options) {
   }
   const remoteSpec = args => args.some(a => !a.v.startsWith('-') && /^(?:[^/\s]+@)?[A-Za-z0-9.-]+:(?!\/\/)/.test(a.v) && !/^[A-Za-z]:\\/.test(a.v))
 
-  function gitCall(args, here) {
+  function checkGitConfig(kv, here, depth) {
+    const raw = safeText(kv)
+    const eq = raw.indexOf('=')
+    const cfgKey = (eq >= 0 ? raw.slice(0, eq) : raw).trim().toLowerCase()
+    const cfgVal = eq >= 0 ? raw.slice(eq + 1).trim() : ''
+    if (!cfgKey) return
+    const disabled = cfgVal === '' || cfgVal === 'false' || cfgVal === '0'
+    if (cfgKey === 'core.fsmonitor' || cfgKey === 'core.sshcommand' || cfgKey === 'core.hookspath' || cfgKey === 'core.askpass' ||
+        cfgKey === 'diff.external' || cfgKey === 'core.editor' || cfgKey === 'sequence.editor' || cfgKey === 'gpg.program' ||
+        cfgKey === 'uploadpack.packobjectshook' ||
+        /^(?:merge|diff)\..*\.(?:driver|textconv)$|^filter\..*\.(?:clean|smudge|process)$|^gpg\..*\.program$|^remote\..*\.(?:uploadpack|receivepack)$/.test(cfgKey)) {
+      if (!disabled) {
+        destructive = true; reasons.add('unresolved_target')
+        if (cfgVal) walk(cfgVal.startsWith('!') ? cfgVal.slice(1) : cfgVal, here, depth + 1)
+      }
+      return
+    }
+    if (cfgKey === 'protocol.ext.allow' && cfgVal.toLowerCase() === 'always') {
+      destructive = true; reasons.add('unresolved_target')
+      return
+    }
+    if (cfgKey === 'credential.helper') {
+      const base = cfgVal.toLowerCase().split(/\s+/)[0]
+      if (cfgVal.startsWith('!') || (cfgVal && !['cache', 'store', 'osxkeychain', 'manager', 'manager-core', 'libsecret', 'wincred', 'netrc'].includes(base))) {
+        destructive = true; reasons.add('unresolved_target')
+        if (cfgVal.startsWith('!')) walk(cfgVal.slice(1), here, depth + 1)
+      }
+      return
+    }
+    if (cfgKey.startsWith('alias.') && cfgVal.startsWith('!')) {
+      destructive = true; reasons.add('unresolved_target')
+      walk(cfgVal.slice(1), here, depth + 1)
+      return
+    }
+    if (cfgKey === 'core.pager') {
+      const pagerHead = cfgVal.toLowerCase().split(/\s+/)[0]
+      const hasMeta = /[;&|`$<>()]/.test(cfgVal)
+      if (hasMeta || !SAFE_GIT_PAGERS.has(pagerHead)) {
+        destructive = true; reasons.add('unresolved_target')
+        if (cfgVal) walk(cfgVal, here, depth + 1)
+      }
+    }
+  }
+
+  function gitCall(args, here, depth = 0) {
     let i = 0, dir = null
     while (i < args.length) {
       const v = args[i].v
       if (v === '-C') { dir = args[i + 1] ?? null; i += 2; continue }
       if (v.startsWith('-C') && v.length > 2) { dir = { v: v.slice(2), dyn: args[i].dyn }; i++; continue }
-      if (['-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].includes(v)) { i += 2; continue }
+      if (v === '-c') { checkGitConfig(args[i + 1]?.v ?? '', here, depth); i += 2; continue }
+      if (v.startsWith('-c') && v.length > 2) { checkGitConfig(v.slice(2), here, depth); i++; continue }
+      if (v === '--exec-path' || v.startsWith('--exec-path=') || v === '--config-env' || v.startsWith('--config-env=')) {
+        destructive = true; reasons.add('unresolved_target')
+        i += v.includes('=') ? 1 : 2
+        continue
+      }
+      if (['--git-dir', '--work-tree', '--namespace'].includes(v)) { i += 2; continue }
       if (v.startsWith('-')) { i++; continue }
       break
     }
@@ -431,6 +693,7 @@ export function classifyCommand(command, options) {
   }
 
   walk(text, { cwd: rootKnown ? cwd : null, known: rootKnown }, 0)
+  if (hasHostileControl && reasons.size === 0) { destructive = true; reasons.add('unresolved_target') }
   return { destructive, floor: [...reasons], targets, paths: [...new Set(absolute)], effects: [...effects].sort() }
 }
 

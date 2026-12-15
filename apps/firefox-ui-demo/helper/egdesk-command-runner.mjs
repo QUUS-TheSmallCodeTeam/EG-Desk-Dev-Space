@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder'
 import { suffixBytes, prefixBytes } from './codex-run-outputs.mjs'
 
 // The runner of EG-Desk's own command tool (c18; used by egdesk-command-executor.mjs). Implemented against a process-spawn interface
@@ -63,12 +64,18 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
   clearTimer = handle => clearTimeout(handle), limits = {} } = {}) {
   if (typeof spawn !== 'function') throw new TypeError('createCommandRunner needs a spawn function')
   const L = { ...COMMAND_RUNNER_LIMITS, ...limits }
+  const safeMs = (value, fallback) => (Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), 2_147_483_647) : fallback)
   const kill = (child, sig) => {
-    try { if (typeof killGroup === 'function') { killGroup(child, sig); return } } catch { /* fall back */ }
-    try { child.kill(sig) } catch { /* already gone */ }
+    const pid = child?.pid
+    const validGroupPid = Number.isSafeInteger(pid) && pid > 1
+    try { if (validGroupPid && typeof killGroup === 'function') { killGroup(child, sig); return } } catch { /* fall back */ }
+    try { child?.kill?.(sig) } catch { /* already gone */ }
   }
   return function run({ command, cwd, timeoutMs = L.timeoutMs, signal = null, itemId = null, output = null, onFacts = () => {}, approved = false } = {}) {
     const childEnv = commandEnvironment(env, { approved })
+    const hardMs = safeMs(timeoutMs, safeMs(L.timeoutMs, COMMAND_RUNNER_LIMITS.timeoutMs))
+    const softMs = Math.min(safeMs(L.softNoticeMs, COMMAND_RUNNER_LIMITS.softNoticeMs), hardMs)
+    const graceMs = safeMs(L.killGraceMs, COMMAND_RUNNER_LIMITS.killGraceMs)
     return new Promise((resolve, reject) => {
       const began = now()
       const facts = row => { try { onFacts(row) } catch { /* advisory */ } }
@@ -76,42 +83,56 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
       let child
       try { child = spawn('/bin/sh', ['-c', command], { cwd, env: { ...childEnv }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }) }
       catch (error) { reject(error); return }
-      const out = { head: '', tail: '', total: 0, headClosed: false }, err = { head: '', tail: '', total: 0, headClosed: false }
-      let timedOut = false, aborted = false, softNotice = false, done = false, softTimer = null, hardTimer = null, graceTimer = null
+      const out = { head: '', tail: '', total: 0, headClosed: false, decoder: new StringDecoder('utf8') }
+      const err = { head: '', tail: '', total: 0, headClosed: false, decoder: new StringDecoder('utf8') }
+      let timedOut = false, aborted = false, softNotice = false, done = false, signalled = false, softTimer = null, hardTimer = null, graceTimer = null
+      const signalStop = () => {
+        if (signalled) return
+        signalled = true
+        kill(child, 'SIGTERM')
+        graceTimer ??= setTimer(() => { if (!done) kill(child, 'SIGKILL') }, graceMs)
+      }
       softTimer = setTimer(() => {
         if (done || aborted || timedOut) return
         softNotice = true
         facts({ running: true, runningMs: Math.round(now() - began), softNotice: true })
-      }, Math.min(L.softNoticeMs, timeoutMs))
+      }, softMs)
       hardTimer = setTimer(() => {
         if (done || aborted) return
         timedOut = true
         if (softTimer) { clearTimer(softTimer); softTimer = null }
-        kill(child, 'SIGTERM')
-        graceTimer ??= setTimer(() => { if (!done) kill(child, 'SIGKILL') }, L.killGraceMs)
-      }, timeoutMs)
+        signalStop()
+      }, hardMs)
       const onAbort = () => {
         if (done || aborted) return
         aborted = true
         if (softTimer) { clearTimer(softTimer); softTimer = null }
         if (hardTimer) { clearTimer(hardTimer); hardTimer = null }
-        kill(child, 'SIGTERM')
-        graceTimer ??= setTimer(() => { if (!done) kill(child, 'SIGKILL') }, L.killGraceMs)
+        signalStop()
       }
       signal?.addEventListener?.('abort', onAbort, { once: true })
       const sink = (state, chunk) => {
-        const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+        const text = typeof chunk === 'string' ? chunk
+          : Buffer.isBuffer(chunk) ? state.decoder.write(chunk)
+          : state.decoder.write(Buffer.from(chunk))
+        if (!text) return
         keep(state, text, L)
         try { output?.append?.(itemId, text) } catch { /* the screen view is advisory */ }
       }
       child.stdout?.on?.('data', chunk => sink(out, chunk))
+      child.stdout?.on?.('error', () => {})
       child.stderr?.on?.('data', chunk => sink(err, chunk))
+      child.stderr?.on?.('error', () => {})
       facts({ running: true, runningMs: 0 })
       const finish = (exitCode, sig) => {
         if (done) return
         done = true
         for (const timer of [softTimer, hardTimer, graceTimer]) if (timer) clearTimer(timer)
         signal?.removeEventListener?.('abort', onAbort)
+        const outRem = out.decoder.end()
+        if (outRem) { keep(out, outRem, L); try { output?.append?.(itemId, outRem) } catch {} }
+        const errRem = err.decoder.end()
+        if (errRem) { keep(err, errRem, L); try { output?.append?.(itemId, errRem) } catch {} }
         try { output?.complete?.(itemId) } catch { /* advisory */ }
         const durationMs = Math.round(now() - began)
         facts({ running: false, runningMs: durationMs, exitCode: Number.isSafeInteger(exitCode) ? exitCode : null })
