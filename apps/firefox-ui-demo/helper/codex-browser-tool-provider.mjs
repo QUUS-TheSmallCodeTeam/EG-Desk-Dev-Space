@@ -142,8 +142,10 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
         for (const source of interacting) {
           let selectedUrl
           try { selectedUrl = new URL(source.sourceRef?.uri) } catch {}
+          const hostStripped = selectedUrl?.hostname && !selectedUrl.hostname.startsWith('[') ? selectedUrl.hostname.replace(/\.$/, '') : selectedUrl?.hostname || ''
+          const badHost = !hostStripped || (!hostStripped.startsWith('[') && hostStripped.split('.').some(label => !label))
           if (!selectedUrl || !['http:', 'https:'].includes(selectedUrl.protocol)
-            || selectedUrl.username || selectedUrl.password) {
+            || selectedUrl.username || selectedUrl.password || badHost) {
             throw chatError('INVALID_BROWSER_SELECTION', 'This run requires selected HTTP(S) Browser Cards', 400)
           }
         }

@@ -34,7 +34,9 @@ export function jointHttp(store, options = {}) {
       const host = typeof headers.host === 'string' ? headers.host : '';
       if (expectedAuthority ? host.toLowerCase() !== expectedAuthority : !isLoopbackHost(host))
         throw new JointError(403, 'origin');
-      if (Object.hasOwn(headers, 'origin') && headers.origin !== undefined && !['null', 'chrome://browser'].includes(headers.origin))
+      if (Object.hasOwn(headers, 'sec-fetch-site') && !['none', 'same-origin'].includes(headers['sec-fetch-site']))
+        throw new JointError(403, 'origin');
+      if (Object.hasOwn(headers, 'origin') && headers.origin !== undefined && !['chrome://browser', 'chrome://userchrome'].includes(headers.origin))
         throw new JointError(403, 'origin');
       const auth = typeof headers.authorization === 'string' ? headers.authorization.match(/^Bearer (jb1\.[A-Za-z0-9_-]{43})$/)?.[1] : undefined;
       const actor = store.authentic(auth);

@@ -423,6 +423,20 @@ function exportDeskState(state, includeChats, counts) {
   return value
 }
 
+function isExportableBoard(desk, board) {
+  if (!board || typeof board !== 'object' || typeof board.boardId !== 'string' || !board.boardId) return false
+  if (board.lifecycle && board.lifecycle !== 'active') return false
+  if (typeof desk?.boardAgentAskLifecycle === 'function') {
+    try {
+      const life = desk.boardAgentAskLifecycle(board.boardId, 'get')
+      if (life && typeof life === 'object' && life.lifecycle && life.lifecycle !== 'active') return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
 async function collectExport({ desk, chat, profiles, attachments, fileDrafts, scope, boardId, include, limits, now }) {
   const counts = { privateFields: 0, identifiers: 0, maskedTexts: 0 }
   const rawNow = now()
@@ -436,21 +450,22 @@ async function collectExport({ desk, chat, profiles, attachments, fileDrafts, sc
     if (bytes > limits.maxContentBytes) fail('PORTABLE_EXPORT_TOO_LARGE', `The export exceeds ${limits.maxContentBytes} bytes; nothing was written`, 413)
     encoded.push({ type, title, json })
   }
+  let exportableBoards = []
   if (scope === 'board') {
     const found = desk.board(boardId)
-    if (!found) fail('BOARD_NOT_FOUND', 'Board does not exist', 404)
+    if (!found || !isExportableBoard(desk, found)) fail('BOARD_NOT_FOUND', 'Board does not exist', 404)
     model.board = { boardId: found.boardId, title: found.title, body: sanitizeTree(found.head.body, { nulls: DESK_NULLS, maskText: false }, counts) }
     threadIds = chatThreadIdsIn(found.head.body)
     rootTitle = found.title
   } else {
     const current = desk.current()
-    const boards = desk.listBoards().boards
-    if (current.state === null && !boards.length) fail('PORTABLE_NOTHING_TO_EXPORT', 'There is no Desk or saved Board to export', 409)
+    exportableBoards = desk.listBoards().boards.filter(item => isExportableBoard(desk, item))
+    if (current.state === null && !exportableBoards.length) fail('PORTABLE_NOTHING_TO_EXPORT', 'There is no Desk or saved Board to export', 409)
     model.desk = current.state === null ? null : exportDeskState(current.state, include.chats, counts)
   }
   // Opt-in extras (D-R3: off unless asked). Read before the root so its
   // manifest can list what was included and what was left out.
-  const boardIds = scope === 'board' ? new Set([boardId]) : new Set(desk.listBoards().boards.map(item => item.boardId))
+  const boardIds = scope === 'board' ? new Set([boardId]) : new Set(exportableBoards.map(item => item.boardId))
   const extras = (include.attachments || include.fileDrafts)
     ? await collectPortableExtras({ attachments, fileDrafts, include, scope, boardIds,
       threadIds: scope === 'board' ? threadIds : null, draftIds: scope === 'board' ? draftIdsIn(model.board.body) : null })
@@ -462,9 +477,9 @@ async function collectExport({ desk, chat, profiles, attachments, fileDrafts, sc
     : { kind: KIND.root, v: 1, scope, exportedAt, include, extras: extras.manifest, desk: { state: model.desk } }
   add('root', rootTitle, rootPayload)
   if (scope === 'desk') {
-    for (const summary of desk.listBoards().boards) {
+    for (const summary of exportableBoards) {
       const found = desk.board(summary.boardId)
-      if (!found) continue
+      if (!found || !isExportableBoard(desk, found)) continue
       const payload = { kind: KIND.board, v: 1, boardId: found.boardId, title: found.title, body: sanitizeTree(found.head.body, { nulls: DESK_NULLS, maskText: false }, counts) }
       model.boards.push(payload)
       add('board', found.title, payload)

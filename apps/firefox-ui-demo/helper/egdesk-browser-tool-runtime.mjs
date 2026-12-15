@@ -1,5 +1,6 @@
 import { requestedSiteEvidence } from './egdesk-browser-authority.mjs'
 import { createHash, randomUUID } from 'node:crypto'
+import { publicText } from './codex-chat-values.mjs'
 import { CURRENT_ACTION_GATE_POLICY, actionGate, classifyAction } from './egdesk-browser-action-classifier.mjs'
 import { AUTH_OPAQUE_HOSTS, authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { createActJournal } from './egdesk-browser-procedure-journal.mjs'
@@ -185,9 +186,15 @@ function short(value, max = 512) { return typeof value === 'string' && value.len
 function sameTarget(left, right) {
   return ['ref', 'role', 'label', 'href', 'value', 'tag'].every(key => left?.[key] === right?.[key])
 }
+function hasEmptyDomainLabel(hostname) {
+  if (typeof hostname !== 'string' || !hostname) return true
+  if (hostname.startsWith('[')) return false
+  const host = hostname.replace(/\.$/, '')
+  return !host || host.split('.').some(label => !label)
+}
 function safeUrl(value) {
   if (!short(value, 2048) || /[\u0000-\u0020\u007f]/.test(value)) return false
-  try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password }
+  try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !hasEmptyDomainLabel(url.hostname) }
   catch { return false }
 }
 function sameUrl(left, right) {
@@ -219,6 +226,7 @@ export function sameSiteNavigation(fromUrl, toUrl) {
   try { from = new URL(fromUrl); to = new URL(toUrl) } catch { return false }
   if (![from, to].every(url => ['http:', 'https:'].includes(url.protocol))) return false
   if (from.username || from.password || to.username || to.password) return false
+  if (hasEmptyDomainLabel(from.hostname) || hasEmptyDomainLabel(to.hostname)) return false
   if (from.protocol === 'https:' && to.protocol === 'http:') return false
   const fromSite = hostSite(from.hostname)
   const toSite = hostSite(to.hostname)
@@ -392,7 +400,48 @@ function clickHadNoEffect(observed, after, observation) {
 }
 const POINTER_API_ROUTES = new Set(['synthesizeMouseEvent', 'sendMouseEvent', 'sendMouseEventToWindow'])
 // The tools the action classifier gates, as for click (D-B3 policy hook).
-const GATED_TOOLS = new Set(['egdesk_browser_click', 'egdesk_browser_pointer_click', 'egdesk_browser_type'])
+const GATED_TOOLS = new Set(['egdesk_browser_click', 'egdesk_browser_pointer_click', 'egdesk_browser_type', 'egdesk_browser_press'])
+const JOURNAL_INVISIBLE_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+const JOURNAL_SENSITIVE_LABEL = /password|passcode|비밀\s*번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|verification\s*code|security\s*code|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|계좌\s*번호|api[_ -]?key|access[_ -]?token|secret/i
+const isSensitiveJournalLabel = label => {
+  const norm = String(label ?? '').normalize('NFKC').replace(JOURNAL_INVISIBLE_RE, '')
+  return JOURNAL_SENSITIVE_LABEL.test(norm) || norm.trim() === 'Sensitive field'
+}
+const hasSecretJournalText = value => typeof value === 'string' && value.length > 0 && (value.includes('[REDACTED') || publicText(value, value.length + 64) !== value)
+function safeDecodeHrefWords(href) {
+  try {
+    const url = new URL(href)
+    let raw = `${url.pathname} ${url.search}`
+    for (let pass = 0; pass < 2; pass++) {
+      const next = raw.replace(/(?:%[0-9a-f]{2})+/gi, chunk => { try { return decodeURIComponent(chunk) } catch { return chunk } })
+      if (next === raw) break
+      raw = next
+    }
+    return raw.replace(/[/\-_.+=&?%]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+  } catch { return '' }
+}
+const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'search', 'email', 'number', 'password'])
+function classifyGatedToolAction(tool, original, args, pageUrl) {
+  const isEnterKey = args?.key === 'Enter'
+  const role = String(original?.role ?? '').toLowerCase()
+  const tag = String(original?.tag ?? '').toLowerCase()
+  const enterMode = (tool === 'egdesk_browser_type' && isEnterKey) ||
+    (tool === 'egdesk_browser_press' && isEnterKey && (TEXT_ENTRY_ROLES.has(role) || tag === 'textarea' || tag === 'input'))
+  const form = record(original?.nav?.form) ? original.nav.form : undefined
+  const baseJudged = classifyAction({ mode: enterMode ? 'enter' : 'activate',
+    label: original.label, role: original.role, tag: original.tag, url: pageUrl, ...(form !== undefined ? { form } : {}) })
+  if (baseJudged.category !== 'none' || enterMode) return baseJudged
+  if (tag === 'a' && typeof original.href === 'string' && original.href) {
+    const byDestConsent = classifyAction({ mode: 'activate', label: original.label, role: original.role, tag: original.tag, url: original.href })
+    if (byDestConsent.category !== 'none') return byDestConsent
+    const words = safeDecodeHrefWords(original.href)
+    if (words) {
+      const byHref = classifyAction({ mode: 'activate', label: words, role: 'link', tag: 'a', url: pageUrl, href: true })
+      if (byHref.category !== 'none') return byHref
+    }
+  }
+  return baseJudged
+}
 function validSnapshot(snapshot, cardId) {
   return record(snapshot) && snapshot.cardId === cardId &&
     short(snapshot.documentId, 160) && Number.isSafeInteger(snapshot.revision) &&
@@ -403,7 +452,9 @@ function validSnapshot(snapshot, cardId) {
 // 임시 이름: a failed observe/wait reply may carry the top-level address the parent saw (http(s) only); it is an address, never page content.
 function arrivalOf(response) {
   const url = response?.status === 'rejected' && record(response.topLocation) ? response.topLocation.url : null
-  return typeof url === 'string' && url.length <= 2048 && /^https?:\/\//.test(url) ? { url } : null
+  if (typeof url !== 'string' || url.length > 2048 || !/^https?:\/\//.test(url)) return null
+  if (authOpaqueOn() && isAuthOpaqueUrl(url)) return null
+  return { url }
 }
 function observationFrom(response, cardId) {
   const snapshot = response?.snapshot
@@ -496,9 +547,14 @@ function rejectNavigation(decision) {
     { code: 'BROWSER_NAVIGATE_OUT_OF_SCOPE', navigation: { reason: decision.reason, ...(decision.host ? { host: decision.host } : {}) } })
 }
 function cardSummary(binding) {
-  return [...binding.cards.values()].map(card => ({ cardId: card.cardId, permission: card.permission,
-    url: card.observation?.snapshot?.url ?? card.ui?.url ?? null, openedByAgent: card.openedByAgent === true,
-    ...(card.openedFrom ? { openedFrom: card.openedFrom } : {}) }))
+  const opaqueOn = authOpaqueOn()
+  return [...binding.cards.values()].map(card => {
+    const rawUrl = card.observation?.snapshot?.url ?? card.ui?.url ?? null
+    const url = opaqueOn && isAuthOpaqueUrl(rawUrl) ? null : rawUrl
+    return { cardId: card.cardId, permission: card.permission,
+      url, openedByAgent: card.openedByAgent === true,
+      ...(card.openedFrom ? { openedFrom: card.openedFrom } : {}) }
+  })
 }
 
 export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = () => getOwnerKey(), timeoutMs = 15000, now = Date.now, clock = sameClock,
@@ -876,13 +932,24 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     try {
       if (before && JOURNAL_OK.has(result?.status)) {
         const args = event.arguments
-        const targetSafe = before.displaySafe === true && args.expectedTarget?.role !== 'password' && before.facts?.sensitiveRegion !== true
-        const hasText = ['egdesk_browser_fill', 'egdesk_browser_select'].includes(event.tool) && typeof args.text === 'string' && targetSafe
+        if (authOpaqueOn() && (isAuthOpaqueUrl(before.pageUrl) || isAuthOpaqueUrl(args.url) || isAuthOpaqueUrl(result.after?.url))) return result
+        const targetSafe = before.displaySafe === true
+          && !isSensitiveJournalLabel(args.expectedTarget?.label)
+          && String(args.expectedTarget?.role ?? '').trim().toLowerCase() !== 'password'
+          && String(before.facts?.type ?? '').trim().toLowerCase() !== 'password'
+          && before.facts?.sensitiveRegion !== true
+        const textSecret = hasSecretJournalText(args.text)
+        const valueSafe = targetSafe && !textSecret
+        const hasText = ['egdesk_browser_fill', 'egdesk_browser_select'].includes(event.tool) && typeof args.text === 'string' && valueSafe
         const expectedTarget = args.expectedTarget
-          ? (targetSafe || !Object.hasOwn(args.expectedTarget, 'value') ? args.expectedTarget : { ...args.expectedTarget, value: '' })
+          ? (valueSafe && !hasSecretJournalText(args.expectedTarget.value) || !Object.hasOwn(args.expectedTarget, 'value')
+            ? args.expectedTarget : { ...args.expectedTarget, value: '' })
           : null
+        const postcondValueSafe = typeof args.postcondition?.value === 'string'
+          && !hasSecretJournalText(args.postcondition.value)
+          && (args.postcondition.kind !== 'target-value' || valueSafe)
         const postcond = args.postcondition && args.postcondition.kind
-          ? { kind: args.postcondition.kind, ...(typeof args.postcondition.value === 'string' && (args.postcondition.kind !== 'target-value' || targetSafe) ? { value: args.postcondition.value } : {}) }
+          ? { kind: args.postcondition.kind, ...(postcondValueSafe ? { value: args.postcondition.value } : {}) }
           : null
         procedureJournal.record(run.clientThreadId, args.cardId, { at: now(), runId: run.runId ?? run.answerId, tool: event.tool, expectedTarget,
           ...(hasText ? { text: args.text } : {}), ...(args.url ? { url: args.url } : {}), ...(args.key ? { key: args.key } : {}),
@@ -963,9 +1030,8 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
           (tool !== 'egdesk_browser_scroll' && original.disabled)) reject('BROWSER_TARGET_STALE', 'Target precondition does not match the observed element')
       // Same classifier gate for click and the trusted routes; the default
       // policy allows every class (today's grant covers guarded actions).
-      if (GATED_TOOLS.has(tool)) {
-        const judged = classifyAction({ mode: tool === 'egdesk_browser_type' && args.key === 'Enter' ? 'enter' : 'activate',
-          label: original.label, role: original.role, tag: original.tag, url: observed.snapshot.url })
+      if (GATED_TOOLS.has(tool) && (tool !== 'egdesk_browser_press' || ACTIVATION_KEYS.has(args.key))) {
+        const judged = classifyGatedToolAction(tool, original, args, observed.snapshot.url)
         const gate = actionGate(judged, actionGatePolicy)
         if (gate !== 'allow') {
           throw Object.assign(new Error('This action is the person\'s step or needs their confirmation; nothing was sent'),
@@ -1144,6 +1210,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
           dispatched: dispatchPhase === 'dispatched' ? true : 'unknown', ...(dialog ? { dialog } : {}) })
     }
     const after = response.receipt.after
+    if (after?.url) rejectIfOpaqueUrl(after.url, card)
     const dispatchReceipt = response.receipt.dispatchReceipt
     // Display markers and dispatch are separate from effect: only the actor's
     // reported route plus a current-document readback can confirm a result.

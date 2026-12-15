@@ -18,6 +18,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { publicText } from './codex-chat-values.mjs'
+import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { maskSecrets } from './egdesk-briefing-ledger-materials.mjs'
 import { DecisionError } from './egdesk-decision-client.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, uniqueOptions } from './egdesk-decision-questions.mjs'
@@ -84,6 +86,9 @@ export function loadScreenMapFile(file, { read = readFileSync, stat = statSync }
 }
 
 const str = value => (typeof value === 'string' ? value : '')
+const redactText = value => (typeof value === 'string' ? publicText(maskSecrets(value), Infinity) : '')
+const isSensitiveWindow = w => !w || typeof w !== 'object' || w.sensitive === true || w.opaque === true || (authOpaqueOn() && (isAuthOpaqueUrl(w.url) || isAuthOpaqueUrl(w.uri)))
+const safeWindowsOf = snapshot => (Array.isArray(snapshot?.windows) ? snapshot.windows : []).filter(w => !isSensitiveWindow(w))
 const skipped = reason => ({ status: 'skipped', reason, picked: null, extraContext: {}, steps: [], receipt: null })
 const failureCode = error => (error instanceof DecisionError ? error.code : 'unreachable')
 
@@ -125,8 +130,12 @@ const elementDescription = (el, control = null) => compactText(`${el.file}:${el.
 
 const visibleTestids = snapshot => new Set((Array.isArray(snapshot?.testids) ? snapshot.testids : []).map(t => str(t?.testid)).filter(Boolean))
 const normLabel = value => str(value).normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
+const droppedWindowIds = snapshot => new Set((Array.isArray(snapshot?.windows) ? snapshot.windows : []).filter(w => w && typeof w === 'object' && isSensitiveWindow(w) && typeof w.id === 'string' && w.id).map(w => w.id))
 // The snapshot's labelled controls (L174), by normalized label; each has { label, kind, windowId, rect }.
-const snapshotControls = snapshot => (Array.isArray(snapshot?.controls) ? snapshot.controls : []).filter(c => c && normLabel(c.label))
+const snapshotControls = snapshot => {
+  const blocked = droppedWindowIds(snapshot)
+  return (Array.isArray(snapshot?.controls) ? snapshot.controls : []).filter(c => c && normLabel(c.label) && !(typeof c.windowId === 'string' && blocked.has(c.windowId)))
+}
 const controlLabels = snapshot => new Set(snapshotControls(snapshot).map(c => normLabel(c.label)))
 // The visible label a map element answers to when linked with a snapshot control (aria-label or title: what the snapshot reads).
 const linkLabel = el => normLabel(el.ariaLabel) || normLabel(el.title)
@@ -162,10 +171,12 @@ function areaOptions({ snapshot, index, limits, messageWords = [] }) {
   const testids = visibleTestids(snapshot), labels = controlLabels(snapshot)
   const entries = [{ label: SCREEN_NONE.area, description: 'The message does not point at anything on the screen.', item: null }]
   const room = () => limits.areaOptions - entries.length
-  for (const w of (Array.isArray(snapshot?.windows) ? snapshot.windows : []).slice(0, limits.windows)) {
+  for (const w of safeWindowsOf(snapshot).slice(0, limits.windows)) {
     if (room() <= 0) break
-    entries.push({ label: SCREEN_AREA_NAMES.window(str(w.kind), w.title ? compactText(w.title, 50) : '', w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''),
-      description: w.board ? `on Board "${compactText(w.board, 50)}"` : undefined, item: { type: 'window', window: w } })
+    const title = w.title ? compactText(redactText(w.title), 50) : ''
+    const board = w.board ? compactText(redactText(w.board), 50) : ''
+    entries.push({ label: SCREEN_AREA_NAMES.window(str(w.kind), title, w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''),
+      description: board ? `on Board "${board}"` : undefined, item: { type: 'window', window: w } })
   }
   for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
     if (room() <= 0) break
@@ -220,10 +231,12 @@ function fileLabelsOf(rows, messageWords, limits) {
 function fileOptions({ snapshot, index, limits, messageWords = [] }) {
   const entries = [{ label: SCREEN_NONE.file, description: 'The message does not point at anything on the screen.', item: null }]
   const room = () => limits.fileOptions - entries.length
-  for (const w of (Array.isArray(snapshot?.windows) ? snapshot.windows : []).slice(0, limits.windows)) {
+  for (const w of safeWindowsOf(snapshot).slice(0, limits.windows)) {
     if (room() <= 0) break
-    entries.push({ label: SCREEN_AREA_NAMES.window(str(w.kind), w.title ? compactText(w.title, 50) : '', w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''),
-      description: w.board ? `on Board "${compactText(w.board, 50)}"` : undefined, item: { type: 'window', window: w } })
+    const title = w.title ? compactText(redactText(w.title), 50) : ''
+    const board = w.board ? compactText(redactText(w.board), 50) : ''
+    entries.push({ label: SCREEN_AREA_NAMES.window(str(w.kind), title, w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''),
+      description: board ? `on Board "${board}"` : undefined, item: { type: 'window', window: w } })
   }
   for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
     if (room() <= 0) break
@@ -344,8 +357,10 @@ function descend(answers, name, options, noneValue, thresholds, maxBranches = SC
 }
 
 async function ask({ client, message, recent, questions, timeoutMs, signal }) {
+  const safeMessage = redactText(message)
+  const safeRecent = Array.isArray(recent) ? recent.map(r => (typeof r === 'string' ? redactText(r) : r)) : []
   return client.decide({
-    input: [{ role: 'developer', content: SCREEN_RULES }, { role: 'user', content: decisionInput(message, recent) }],
+    input: [{ role: 'developer', content: SCREEN_RULES }, { role: 'user', content: decisionInput(safeMessage, safeRecent) }],
     questions, timeoutMs, signal,
   })
 }
@@ -390,7 +405,7 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
   }
 
   // 1 area
-  const messageWords = wordsOf(message)
+  const messageWords = wordsOf(redactText(message))
   if (twoStep !== true) {
   const areaChoices = areaOptions({ snapshot, index, limits, messageWords })
   const noneArea = areaChoices[0].value
@@ -623,9 +638,9 @@ function pkRecentIds(table, limits) {
 export function screenContextPacket({ chosen, snapshot, db, index, limits = SCREEN_CONTEXT_LIMITS, snapshotAgeMs = null, map = null, source = null }) {
   const lines = [SCREEN_PACKET_HEADER]
   const visible = visibleTestids(snapshot), labels = controlLabels(snapshot)
-  const windowsOf = snapshot && Array.isArray(snapshot.windows) ? snapshot.windows : []
+  const windowsOf = safeWindowsOf(snapshot)
   lines.push('', '[screen part]')
-  for (const a of chosen.area) lines.push(`- ${a.label}${a.type === 'window' && a.window ? ` (window id ${str(a.window.id)}${a.window.focused ? ', focused' : ''})` : ''}`)
+  for (const a of chosen.area) lines.push(`- ${redactText(a.label)}${a.type === 'window' && a.window && !isSensitiveWindow(a.window) ? ` (window id ${str(a.window.id)}${a.window.focused ? ', focused' : ''})` : ''}`)
   if (snapshot) lines.push(`- latest screen snapshot: ${windowsOf.length} windows, ${Array.isArray(snapshot.panels) ? snapshot.panels.length : 0} panels${snapshotAgeMs !== null ? `, ${Math.round(snapshotAgeMs / 1000)} s old` : ''}`)
   else lines.push('- no screen snapshot yet: the state of the elements below is unknown')
   if (chosen.elements.length) {

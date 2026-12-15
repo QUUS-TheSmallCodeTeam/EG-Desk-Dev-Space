@@ -29,6 +29,21 @@ export function createActJournal(options) {
       const runId = list[list.length - 1].runId
       return list.filter(entry => entry.runId === runId).map(entry => structuredClone(entry))
     },
+    forgetThread(clientThreadId) {
+      if (typeof clientThreadId !== 'string' || !clientThreadId) return 0
+      let removed = 0
+      for (const key of [...keys.keys()]) {
+        try {
+          const [thread] = JSON.parse(key)
+          if (thread === clientThreadId) {
+            const list = keys.get(key)
+            removed += Array.isArray(list) ? list.length : 1
+            keys.delete(key)
+          }
+        } catch { /* ignore */ }
+      }
+      return removed
+    },
     size: () => keys.size,
     clear: () => keys.clear(),
   }

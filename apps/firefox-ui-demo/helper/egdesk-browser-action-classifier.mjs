@@ -158,12 +158,24 @@ function term(pattern, label) {
   return match ? match[0].toLowerCase().replace(/\s+/g, ' ').trim() : undefined
 }
 
+function safeDecodePath(pathname) {
+  let current = pathname
+  for (let pass = 0; pass < 2; pass++) {
+    const next = current.replace(/(?:%[0-9a-f]{2})+/gi, chunk => {
+      try { return decodeURIComponent(chunk) } catch { return chunk }
+    })
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
 function onConsentPage(url) {
   if (typeof url !== 'string' || !url) return false
   try {
     const pathname = new URL(url).pathname
     if (CONSENT_PATH.test(pathname)) return true
-    try { return CONSENT_PATH.test(decodeURIComponent(pathname)) } catch { return false }
+    return CONSENT_PATH.test(safeDecodePath(pathname))
   } catch { return false }
 }
 

@@ -634,6 +634,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     for (const key of ['fps', 'scale', 'timesliceMs', 'maxMs']) if (body[key] !== undefined) options[key] = body[key]
     command(rec, 'start', withoutDir(rec, { label, dir, owner: { kind: 'bridge-http', label }, bridgePid: pid, ...options }))
     const ack = await waitFor(rec, 'started', startAckMs)
+    if (rec.state !== 'starting' && rec.state !== 'recording') return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
     if (!ack) { rec.state = 'failed'; rec.error = 'no-window-ack'; last = rec; command(rec, 'stop', { reason: 'start-timeout' }); return { code: 504, body: { status: 'no-window-ack', recording: publicOf(rec) } } }
     if (ack.state === 'failed') { rec.state = 'failed'; rec.error = ack.reason; last = rec; return { code: 422, body: { status: 'refused', reason: ack.reason, recording: publicOf(rec) } } }
     // Safety net behind the window's own maxMs: if the window never stops, ask once more.
@@ -673,7 +674,13 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       throw error
     }
   }
-  const writeSidecar = (rec, extra) => writeSidecarAtomic(path.join(dir, `${rec.id}.json`), JSON.stringify(sidecarOf(rec, extra), null, 1))
+  const writeSidecar = (rec, extra) => {
+    const snap = JSON.stringify(sidecarOf(rec, extra), null, 1)
+    const run = () => writeSidecarAtomic(path.join(dir, `${rec.id}.json`), snap)
+    const next = (rec.sidecarChain || Promise.resolve()).then(run, run)
+    rec.sidecarChain = next.catch(() => {})
+    return next
+  }
   const logFilter = rec => { (rec.filterLog ||= []).push({ atMs: now() - rec.startedMs, windows: rec.windowIds?.length ?? 0, windowIds: rec.windowIds ?? [], maskRev: rec.maskRev ?? 0 }); if (rec.filterLog.length > 200) rec.filterLog.splice(1, 1) }
 
   /** One JSON line of the recorder's stdout. */
@@ -697,6 +704,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const fail = (code, status, reason) => { rec.state = 'failed'; rec.error = reason; last = rec; command(rec, 'indicator', { on: false }); return { code, body: { status, reason, recording: publicOf(rec) } } }
     command(rec, 'locate')
     const where = await waitFor(rec, 'located', startAckMs)
+    if (rec.state !== 'starting' || current !== rec) { if (rec.stopping) await rec.stopping; return { code: 200, body: { status: rec.state, recording: publicOf(rec) } } }
     if (!where) return fail(504, 'no-window-ack', 'no-window-ack')
     if (where.failed) return fail(422, 'refused', where.failed)
     // The process id comes from the Desk window itself (Services.appinfo.processID): never from the request, so no other app can be named.
@@ -731,6 +739,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     rec.exited = new Promise(resolve => proc.once('exit', (code, signal) => { rec.exit = { code, signal }; resolve(rec.exit); rec.waiters.recorder?.({ exited: true }); if (rec.state === 'recording') { rec.stopReason ||= 'recorder-exited'; stopWindows(rec) } }))
     proc.once('error', () => { rec.exit ||= { code: null, signal: 'spawn-error' }; rec.waiters.recorder?.({ exited: true }) })
     const early = await waitFor(rec, 'recorder', startupMs)
+    if (rec.state !== 'starting' || current !== rec) {
+      if (rec.stopping) await rec.stopping
+      return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
+    }
     if (!early?.started) {
       if (alive(proc)) { try { proc.kill('SIGKILL') } catch {} }
       const reason = rec.recorderError || (early?.exited ? 'capture-failed' : 'capture-timeout')
@@ -742,6 +754,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     command(rec, 'indicator', { on: true, display: rec.recorderInfo?.display ?? null, fps: rec.fps, scale })  // the text-free red dot is in the picture, so nothing records unseen; display/fps start the window mask producer
     emitSession(rec, 'started')
     await writeSidecar(rec).catch(() => {})
+    if (rec.state !== 'recording' || current !== rec) {
+      if (rec.stopping) await rec.stopping
+      return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
+    }
     rec.maxTimer = setTimer(() => { if (rec.state === 'recording') { rec.stopReason = 'max-length'; stopWindows(rec) } }, rec.maxMs + SCREEN_RECORDING_HTTP.graceMs)
     rec.maxTimer?.unref?.()
     return { code: 200, body: { status: 'recording', recording: publicOf(rec) } }
@@ -838,7 +854,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   async function report(body) {
     const rec = current
     if (!rec || !body || typeof body !== 'object' || body.id !== rec.id) return false
-    if (body.state === 'started') { rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.userInitiated = confirmUserStart(rec, body.userNonce); rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true }
+    if (body.state === 'started') {
+      if (rec.state !== 'starting') return false
+      rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.userInitiated = confirmUserStart(rec, body.userNonce); rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true
+    }
     if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask, userNonce: typeof body.userNonce === 'string' ? body.userNonce : null }); return true }
     if (body.state === 'mask') return setMask(body.boxes, { fallback: body.fallback === true, reason: body.reason })
     if (body.state === 'failed') { const reason = (extractErrorText(body.reason) || 'failed').slice(0, 60); rec.waiters.started?.({ state: 'failed', reason }); rec.waiters.located?.({ failed: reason }); return true }
@@ -858,8 +877,8 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   async function handle(req, res, url) {
     if (url.pathname !== SCREEN_RECORDING_HTTP.base && !url.pathname.startsWith(`${SCREEN_RECORDING_HTTP.base}/`)) return false
     const reply = (code, body) => { if (!res.destroyed && !res.writableEnded) sendJson(res, code, body); return true }
-    if (!isOn()) return reply(404, { status: 'off' })
     if (!guardBridgeRequest(req, port)) return reply(403, { status: 'refused', reason: 'loopback-required' })
+    if (!isOn()) return reply(404, { status: 'off' })
     const sub = url.pathname.slice(SCREEN_RECORDING_HTTP.base.length)
     if (sub === '' || sub === '/') {
       if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return reply(405, { status: 'refused', reason: 'get-required' }) }

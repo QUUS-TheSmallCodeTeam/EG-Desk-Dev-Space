@@ -122,6 +122,10 @@ export function ceilingApprovalRefusal(ceiling, { kind, network = false, session
  */
 export function ceilingBrowserSelection(ceiling, sources) {
   if (!ceiling || ceiling.browser === 'interact' || !Array.isArray(sources)) return { sources, downgraded: false }
+  if (ceiling.browser === 'none') {
+    const kept = sources.filter(source => source?.kind !== 'browser' && source?.browserToolSelection == null)
+    return { sources: kept, downgraded: kept.length !== sources.length }
+  }
   let downgraded = false
   const narrowed = sources.map(source => {
     if (source?.browserToolPermission !== 'interact') return source
