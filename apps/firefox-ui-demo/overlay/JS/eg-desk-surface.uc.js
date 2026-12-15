@@ -43950,8 +43950,15 @@
   let chromeCornerHandleOutsetCapEnabled = false; // 임시 이름 (Lane N6CORNER): EGDESK_CHROME_CORNER_HANDLE_OUTSET (default off)
   let lowZoomGripHybridThresholdCap = null; // 임시 이름 (Lane GRIP50): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD (미설정 시 null -> 기본 0.405 불변)
   let chromeOccludedBarDimCapEnabled = false; // 임시 이름 (Lane BACKBARDIM): EGDESK_CHROME_OCCLUDED_BAR_DIM (default off)
+  let cardChromeTopClampCapEnabled = false; // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
   function cardChromeLayerOn() {
     return Boolean(state.cardChromeLayer?.isEnabled?.());
+  }
+  function cardChromeTopClampOn() { // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐)
+    if (typeof state?.cardChromeLayer?.isTopClampEnabled === 'function') {
+      return Boolean(state.cardChromeLayer.isTopClampEnabled());
+    }
+    return Boolean(cardChromeTopClampCapEnabled);
   }
   // 임시 이름 (Lane R6LOWTEST, R6 L3·L4): 레거시 크기 조절 두 곳(desk window·settings 카드)의 시작 사각형 계산을 한 함수로 합친다.
   // cardChromeLayerModule 이 있으면 measureResizeStartCssSize·measureResizeStartCssOrigin 을 재사용하고, 없으면 같은 공식으로 계산한다.
@@ -44038,6 +44045,10 @@
       chromeOccludedBarDimCapEnabled = typeof cardChromeLayerModule?.isChromeOccludedBarDimCapEnabled === 'function'
         ? cardChromeLayerModule.isChromeOccludedBarDimCapEnabled(bridgeState)
         : bridgeState.capabilities.chromeOccludedBarDim === true; // 임시 이름 (Lane BACKBARDIM)
+      const prevTopClampCapEnabled = cardChromeTopClampCapEnabled;
+      cardChromeTopClampCapEnabled = typeof cardChromeLayerModule?.isCardChromeTopClampCapEnabled === 'function'
+        ? cardChromeLayerModule.isCardChromeTopClampCapEnabled(bridgeState)
+        : bridgeState.capabilities.cardChromeTopClamp === true; // 임시 이름 (Lane TOPCLAMP)
       try { state.cardChromeLayer?.setEnabled?.(cardChromeLayerCapEnabled); } catch {}
       // Lane P1F-d (임시 이름, R2-H2): the overlays follow the layer's real state (capability && look), not the capability alone.
       try { state.cardChromeOverlays?.setEnabled?.(cardChromeLayerOn()); } catch {}
@@ -44049,6 +44060,10 @@
       try { state.cardChromeLayer?.setCornerHandleOutset?.(chromeCornerHandleOutsetCapEnabled); } catch {} // 임시 이름 (Lane N6CORNER)
       try { state.cardChromeLayer?.setLowZoomGripHybridThreshold?.(lowZoomGripHybridThresholdCap); } catch {} // 임시 이름 (Lane GRIP50)
       try { state.cardChromeLayer?.setOccludedBarDim?.(chromeOccludedBarDimCapEnabled); } catch {} // 임시 이름 (Lane BACKBARDIM)
+      try { state.cardChromeLayer?.setTopClampEnabled?.(cardChromeTopClampCapEnabled); } catch {} // 임시 이름 (Lane TOPCLAMP)
+      if (prevTopClampCapEnabled !== cardChromeTopClampCapEnabled && state.cardFullscreen?.split && typeof syncCardFullscreenLayout === 'function') {
+        try { syncCardFullscreenLayout({ reframe: true }); } catch {}
+      }
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
@@ -44643,9 +44658,10 @@
       const splitCardHasChrome = (targetCard) => Boolean(targetCard)
         && targetCard.dataset?.chromeless !== 'true'
         && !targetCard.classList?.contains?.('egd-widget-chromeless');
-      // 임시 이름 (Lane SPLITBAR): 크롬 레이어가 켜진 2분할 집중 보기에서도 단일 집중 보기와 같은 원리로
-      // 바 높이(32px)만큼 위 여백을 남겨 두 칸의 크롬 바가 화면 안에 보이고 창 단추를 누를 수 있게 한다.
+      // 임시 이름 (Lane SPLITBAR + Lane TOPCLAMP): 기본(플래그 꺼짐)은 위 여백 32px(결정 25번 (가))을 남겨 두 칸의 크롬 바가 카드 바깥에 보이게 하고,
+      // 상단 고정 플래그(EGDESK_CARD_CHROME_TOP_CLAMP, 기본 꺼짐)가 켜지면 위 여백을 0으로 두고 카드 윗변 안쪽에 바를 붙인다(결정 25번 대안 (나)).
       const splitChromeClearance = (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()
+        && !(typeof cardChromeTopClampOn === 'function' && cardChromeTopClampOn())
         && !state.surface.initialBrowserFocus
         && (splitCardHasChrome(card) || splitCardHasChrome(secondCard)))
         ? (typeof CameraFocus?.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX === 'number' ? CameraFocus.CAMERA_FOCUS_CHROME_BAR_HEIGHT_PX : 32)
@@ -56959,6 +56975,7 @@
           initialCornerHandleOutset: typeof chromeCornerHandleOutsetCapEnabled !== 'undefined' ? chromeCornerHandleOutsetCapEnabled : false, // 임시 이름 (Lane N6CORNER): EGDESK_CHROME_CORNER_HANDLE_OUTSET (default off)
           initialLowZoomGripHybridThreshold: typeof lowZoomGripHybridThresholdCap !== 'undefined' ? lowZoomGripHybridThresholdCap : null, // 임시 이름 (Lane GRIP50): EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD (unset -> 0.405)
           initialOccludedBarDim: typeof chromeOccludedBarDimCapEnabled !== 'undefined' ? chromeOccludedBarDimCapEnabled : false, // 임시 이름 (Lane BACKBARDIM): EGDESK_CHROME_OCCLUDED_BAR_DIM (default off)
+          initialTopClamp: typeof cardChromeTopClampCapEnabled !== 'undefined' ? cardChromeTopClampCapEnabled : false, // 임시 이름 (Lane TOPCLAMP): EGDESK_CARD_CHROME_TOP_CLAMP (default off)
           // Lane P1F-d (임시 이름, R2-H2): every layer rule is under the look, so the layer is on only while the capability AND the look are on; the module follows root class changes.
           isLookOn: () => chromeLayerModule.isCardChromeLookOn?.(document) === true,
           onActiveChange: (active) => {

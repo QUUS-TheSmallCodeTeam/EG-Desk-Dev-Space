@@ -158,6 +158,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_QUICKBAR_HIDE_AT_1X', // Lane QBAR (임시 이름): hides Layer 2 quick-action bar at zoom >= 1x via capability quickbarHideAtZoomOne (screen only, default off)
            'EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR', // Lane QBARN2 (임시 이름): hides Layer 2 quick-action bar when the active card shows a full/compact chrome bar (P7 reaudit N-2) via capability quickbarHideWhenChromeBar (screen only, default off)
            'EGDESK_CHROME_FOCUS_TAB', // Lane FOCUSTAB (임시 이름): excludes non-focused card chrome Tab stops in focus/2-split views and keeps off-screen desk chrome bars in Tab order with camera reveal via capability chromeFocusTab (screen only, default off)
+           'EGDESK_CARD_CHROME_TOP_CLAMP', // Lane TOPCLAMP (임시 이름): decision 25 option (나) + extra 29 alternative; clamps chrome bar inside top viewport/split edge when card top rises above it and hides off-screen cards via capability cardChromeTopClamp (screen only, default off)
            'EGDESK_CAMERA_FOCUS_ZOOM', // Lane P2F (임시 이름): Focus View and Maximize frame the card by camera zoom and pan; off returns to the 1x crisp focus stage of before P2 (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
