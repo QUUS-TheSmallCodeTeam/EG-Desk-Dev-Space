@@ -343,6 +343,10 @@ export function createWikiAdapter({ writes = null } = {}) {
 // and no automatic import or promotion of upper-mode DM pages/assets.
 
 export const AGENT_WIKI_SCHEMA_VERSION = 1
+const MAX_EPOCH_MS = 8.64e15
+const isValidEpochMs = ms => typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= MAX_EPOCH_MS
+const safeIso = ms => (isValidEpochMs(ms) ? new Date(ms).toISOString() : null)
+const nfc = value => (typeof value === 'string' ? value.normalize('NFC') : '')
 export const AGENT_WIKI_EVENT_KINDS = Object.freeze(['file', 'page', 'command', 'utterance', 'procedure', 'task', 'seed', 'board', 'card', 'note'])
 const AGENT_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
 const ORG_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
@@ -519,8 +523,16 @@ function hydrateAgentWikiRow(row) {
   if (!row) return null
   let provenance = { kind: 'agent_note' }
   let links = []
-  try { provenance = JSON.parse(row.provenance_json) } catch { /* keep default */ }
-  try { links = JSON.parse(row.links_json) } catch { /* keep empty */ }
+  try {
+    const parsedProv = JSON.parse(row.provenance_json)
+    if (record(parsedProv)) provenance = parsedProv
+  } catch { /* keep default */ }
+  try {
+    const parsedLinks = JSON.parse(row.links_json)
+    if (Array.isArray(parsedLinks)) {
+      links = parsedLinks.filter(l => record(l) && typeof l.type === 'string' && typeof l.to === 'string')
+    }
+  } catch { /* keep empty */ }
   return {
     agentId: row.agent_id,
     id: row.id,
@@ -554,9 +566,20 @@ function hydrateAgentWikiEventRow(row) {
   let payload = {}
   let pageLinks = []
   let provenance = { kind: 'agent_note' }
-  try { payload = JSON.parse(row.payload_json) } catch { /* keep empty */ }
-  try { pageLinks = JSON.parse(row.page_links_json) } catch { /* keep empty */ }
-  try { provenance = JSON.parse(row.provenance_json) } catch { /* keep default */ }
+  try {
+    const parsedPayload = JSON.parse(row.payload_json)
+    if (record(parsedPayload)) payload = parsedPayload
+  } catch { /* keep empty */ }
+  try {
+    const parsedLinks = JSON.parse(row.page_links_json)
+    if (Array.isArray(parsedLinks)) {
+      pageLinks = parsedLinks.filter(l => record(l) && typeof l.type === 'string' && typeof l.to === 'string')
+    }
+  } catch { /* keep empty */ }
+  try {
+    const parsedProv = JSON.parse(row.provenance_json)
+    if (record(parsedProv)) provenance = parsedProv
+  } catch { /* keep default */ }
   return {
     agentId: row.agent_id,
     eventId: row.event_id,
@@ -724,7 +747,7 @@ function normalizeOptionalSourceRef(value, label = 'sourceRef') {
 
 function normalizeOptionalIsoTimestamp(value, label) {
   if (value === undefined || value === null) return null
-  if (typeof value === 'string' && ISO_DATE_RE.test(value) && !Number.isNaN(Date.parse(value))) {
+  if (typeof value === 'string' && !EVENT_CONTROL_RE.test(value) && ISO_DATE_RE.test(value) && !Number.isNaN(Date.parse(value))) {
     return value
   }
   throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} must be an ISO timestamp`)
@@ -734,10 +757,11 @@ function resolveNowMs(nowOverride, defaultNow) {
   const source = nowOverride === undefined || nowOverride === null
     ? (typeof defaultNow === 'function' ? defaultNow() : Date.now())
     : (typeof nowOverride === 'function' ? nowOverride() : nowOverride)
-  if (typeof source === 'number' && Number.isFinite(source)) return source
-  if (source instanceof Date && Number.isFinite(source.getTime())) return source.getTime()
-  if (typeof source === 'string' && ISO_DATE_RE.test(source) && !Number.isNaN(Date.parse(source))) {
-    return Date.parse(source)
+  if (isValidEpochMs(source)) return source
+  if (source instanceof Date && isValidEpochMs(source.getTime())) return source.getTime()
+  if (typeof source === 'string' && !EVENT_CONTROL_RE.test(source) && ISO_DATE_RE.test(source) && !Number.isNaN(Date.parse(source))) {
+    const parsed = Date.parse(source)
+    if (isValidEpochMs(parsed)) return parsed
   }
   throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'now must be a finite epoch ms, Date, ISO timestamp, or clock function')
 }
@@ -796,13 +820,24 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user')
   }
   const filename = path.join(canonicalDir, baseName)
-  const isPrivateFile = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
+  const isPrivateFileAt = (targetPath, info) => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(targetPath, info, 0o077)
+  const isPrivateFile = info => isPrivateFileAt(filename, info)
   try {
     if (!isPrivateFile(lstatSync(filename))) {
       throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki database must be a private, unlinked regular file')
     }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
+  }
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${filename}${suffix}`
+    try {
+      if (!isPrivateFileAt(sidecar, lstatSync(sidecar))) {
+        throw agentWikiError('AGENT_WIKI_INVALID_PATH', `Agent wiki ${suffix.slice(1).toUpperCase()} sidecar must be a private, unlinked regular file`)
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
   }
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
   if (!isPrivateFile(lstatSync(filename))) {
@@ -840,7 +875,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         provenance_json = excluded.provenance_json,
         links_json = excluded.links_json,
         expires_at = excluded.expires_at,
-        updated_at = excluded.updated_at`),
+        updated_at = excluded.updated_at
+      WHERE agent_wiki_pages.status != 'superseded'
+        AND (agent_wiki_pages.superseded_by IS NULL OR agent_wiki_pages.superseded_by = '')`),
     insertPage: db.prepare(`INSERT INTO agent_wiki_pages
       (agent_id, id, title, summary, body, kind, status, time_slice, time_at, state, revision, scope, board_id, source_ref, ownership, provenance_json, links_json, superseded_by, superseded_at, correction_reason, corrected_at, corrected_by, expires_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'personal', ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`),
@@ -918,7 +955,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   const ensureOpen = () => {
     if (closed) throw agentWikiError('AGENT_WIKI_CLOSED', 'Agent wiki store is closed')
   }
-  const nowIso = () => iso(typeof now === 'function' ? now() : Date.now()) ?? new Date().toISOString()
+  const nowIso = () => safeIso(typeof now === 'function' ? now() : Date.now()) ?? new Date().toISOString()
 
   function requestForensicCheckpoint() {
     markCheckpoint.run()
@@ -1042,10 +1079,13 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     if (!title || !body) {
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page title and body are required')
     }
+    if (title.includes('\0') || body.includes('\0')) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page title and body must not contain NUL bytes')
+    }
     let summary = null
     if (raw.summary !== undefined && raw.summary !== null) {
       const trimmedSummary = typeof raw.summary === 'string' ? raw.summary.trim() : ''
-      if (!trimmedSummary) {
+      if (!trimmedSummary || trimmedSummary.includes('\0')) {
         throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page summary must be non-empty when provided')
       }
       summary = clip(trimmedSummary, AGENT_WIKI_MAX_SUMMARY)
@@ -1072,12 +1112,18 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     if (!TIME_SLICES.includes(slice)) {
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Unsupported time slice')
     }
-    const timeAt = typeof raw.time?.at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.time.at) && !Number.isNaN(Date.parse(raw.time.at))
+    const timeAt = typeof raw.time?.at === 'string' && !EVENT_CONTROL_RE.test(raw.time.at) && /^\d{4}-\d{2}-\d{2}/.test(raw.time.at) && !Number.isNaN(Date.parse(raw.time.at))
       ? raw.time.at
       : null
     const expiresAt = normalizeOptionalIsoTimestamp(raw.expiresAt, 'Page expiresAt')
     const provenance = normalizeWikiProvenance(raw.provenance)
-    const links = (Array.isArray(raw.links) ? raw.links : [])
+    const rawLinksList = Array.isArray(raw.links) ? raw.links : []
+    for (const l of rawLinksList) {
+      if (record(l) && typeof l.to === 'string' && UPPER_ID_RE.test(l.to.trim())) {
+        throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode page IDs cannot be linked to Agent wiki pages')
+      }
+    }
+    const links = rawLinksList
       .filter(l => record(l) && Object.hasOwn(LINK_TYPES, l.type) && typeof l.to === 'string' && SAFE_ID.test(l.to) && l.to !== id)
       .slice(0, 32)
       .map(l => ({ type: l.type, to: l.to }))
@@ -1108,7 +1154,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       throw agentWikiError('AGENT_WIKI_ALREADY_SUPERSEDED', 'Superseded page history cannot be overwritten; supersede the latest page instead')
     }
     const ts = nowIso()
-    q.upsert.run(
+    const upsertRes = q.upsert.run(
       agentId,
       clean.id,
       clean.title,
@@ -1128,6 +1174,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       ts,
       ts,
     )
+    if (Number(upsertRes.changes) === 0) {
+      throw agentWikiError('AGENT_WIKI_ALREADY_SUPERSEDED', 'Superseded page history cannot be overwritten; supersede the latest page instead')
+    }
     runForensicWalCheckpoint() // Single-page UPSERT autocommits outside transaction().
     return hydrateAgentWikiRow(q.get.get(agentId, clean.id))
   }
@@ -1180,7 +1229,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
 
     const targetId = targetPageId.trim()
-    const tsOverride = options.now !== undefined && options.now !== null ? iso(resolveNowMs(options.now, now)) : null
+    const tsOverride = options.now !== undefined && options.now !== null ? safeIso(resolveNowMs(options.now, now)) : null
     const result = transaction(() => {
       const prevRow = q.get.get(agentId, targetId)
       if (!prevRow) {
@@ -1283,14 +1332,21 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   function listPages({ state = 'active', includeArchived = false, title = null } = {}) {
     ensureOpen()
-    if (typeof title === 'string') {
-      const rows = includeArchived ? q.byTitleAll.all(agentId, title) : q.byTitleActive.all(agentId, title)
-      return rows.map(hydrateAgentWikiRow)
+    let rows
+    if (includeArchived) {
+      rows = q.listAll.all(agentId)
+    } else if (state === 'active') {
+      rows = q.listActive.all(agentId)
+    } else if (AGENT_WIKI_STATES.has(state)) {
+      rows = q.listByState.all(agentId, state)
+    } else {
+      return []
     }
-    if (includeArchived) return q.listAll.all(agentId).map(hydrateAgentWikiRow)
-    if (state === 'active') return q.listActive.all(agentId).map(hydrateAgentWikiRow)
-    if (AGENT_WIKI_STATES.has(state)) return q.listByState.all(agentId, state).map(hydrateAgentWikiRow)
-    return []
+    if (typeof title === 'string') {
+      const normTitle = nfc(title)
+      rows = rows.filter(r => nfc(r.title) === normTitle)
+    }
+    return rows.map(hydrateAgentWikiRow)
   }
 
   function findByTitle(title, { includeArchived = false } = {}) {
@@ -1303,7 +1359,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     ensureOpen()
     let pages = listPages({ includeArchived, ...(typeof title === 'string' ? { title: title.trim() } : {}) })
     if (typeof text === 'string' && text.length > 0) {
-      pages = pages.filter(p => p.title.includes(text) || p.body.includes(text))
+      const normText = nfc(text)
+      pages = pages.filter(p => nfc(p.title).includes(normText) || nfc(p.body).includes(normText))
     }
     return { agentId, count: pages.length, pages }
   }
@@ -1331,15 +1388,15 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     })
 
     const title = typeof raw.title === 'string' ? raw.title.trim() : ''
-    if (!title) {
+    if (!title || title.includes('\0')) {
       throw agentWikiError('AGENT_WIKI_EMPTY_EVENT', 'Event title must be non-empty')
     }
     const hasSummaryArg = raw.summary !== undefined && raw.summary !== null
     const hasBodyArg = raw.body !== undefined && raw.body !== null
-    if (hasSummaryArg && (typeof raw.summary !== 'string' || !raw.summary.trim())) {
+    if (hasSummaryArg && (typeof raw.summary !== 'string' || !raw.summary.trim() || raw.summary.includes('\0'))) {
       throw agentWikiError('AGENT_WIKI_EMPTY_EVENT', 'Event summary must be non-empty when provided')
     }
-    if (hasBodyArg && (typeof raw.body !== 'string' || !raw.body.trim())) {
+    if (hasBodyArg && (typeof raw.body !== 'string' || !raw.body.trim() || raw.body.includes('\0'))) {
       throw agentWikiError('AGENT_WIKI_EMPTY_EVENT', 'Event body must be non-empty when provided')
     }
     const rawSummary = hasSummaryArg ? raw.summary.trim() : ''
@@ -1393,7 +1450,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     let occurredAt
     if (raw.occurredAt === undefined) {
       occurredAt = nowIso()
-    } else if (typeof raw.occurredAt === 'string' && ISO_DATE_RE.test(raw.occurredAt) && !Number.isNaN(Date.parse(raw.occurredAt))) {
+    } else if (typeof raw.occurredAt === 'string' && !EVENT_CONTROL_RE.test(raw.occurredAt) && ISO_DATE_RE.test(raw.occurredAt) && !Number.isNaN(Date.parse(raw.occurredAt))) {
       occurredAt = raw.occurredAt
     } else {
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Event occurredAt must be an ISO timestamp')
@@ -1519,12 +1576,13 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     ensureOpen()
     let events = listEvents({ kind, sourceRef, pageId })
     if (typeof text === 'string' && text.length > 0) {
+      const normText = nfc(text)
       events = events.filter(e => (
-        e.title.includes(text)
-        || e.summary.includes(text)
-        || e.body.includes(text)
-        || (typeof e.sourceRef === 'string' && e.sourceRef.includes(text))
-        || JSON.stringify(e.payload).includes(text)
+        nfc(e.title).includes(normText)
+        || nfc(e.summary).includes(normText)
+        || nfc(e.body).includes(normText)
+        || (typeof e.sourceRef === 'string' && nfc(e.sourceRef).includes(normText))
+        || nfc(JSON.stringify(e.payload)).includes(normText)
       ))
     }
     return { agentId, count: events.length, events }
@@ -1730,7 +1788,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'expireOverdue agentId does not match the explicit store agentId')
     }
     const nowMs = resolveNowMs(options.now, now)
-    const checkedAt = iso(nowMs)
+    const checkedAt = safeIso(nowMs)
     return transaction(() => {
       const archivedPageIds = []
       for (const row of q.listActive.all(agentId)) {
@@ -1763,7 +1821,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
     const includeArchived = options.includeArchived === true
     const nowMs = resolveNowMs(options.now, now)
-    const checkedAt = iso(nowMs)
+    const checkedAt = safeIso(nowMs)
 
     // Strictly read-only: only SELECT queries for this agentId; never mutates DB rows.
     const allPages = q.listAll.all(agentId).map(hydrateAgentWikiRow)
@@ -1973,7 +2031,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     ensureOpen()
     const target = parseEntryTarget(request, 'inspectWikiEntry')
     const nowMs = resolveNowMs(request.now, now)
-    const checkedAt = iso(nowMs)
+    const checkedAt = safeIso(nowMs)
 
     if (target.itemType === 'page') {
       const row = q.get.get(agentId, target.id)
@@ -2126,7 +2184,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   function forgetWikiEntry(request, beforeCommit) {
     ensureOpen()
     const target = parseEntryTarget(request, 'forgetWikiEntry')
-    const tsOverride = request.now !== undefined && request.now !== null ? iso(resolveNowMs(request.now, now)) : null
+    const tsOverride = request.now !== undefined && request.now !== null ? safeIso(resolveNowMs(request.now, now)) : null
 
     const wasNested = txDepth > 0
     const result = transaction(() => {
@@ -2266,7 +2324,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
 
     const nowMs = resolveNowMs(request.now, now)
-    const ts = iso(nowMs)
+    const ts = safeIso(nowMs)
 
     return transaction(() => {
       if (target.itemType === 'page') {
@@ -2327,7 +2385,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'revokeOrgShare ownerAgentId does not match the explicit store agentId')
     }
     const orgId = normalizeOrgId(request.orgId, 'orgId')
-    const ts = iso(resolveNowMs(request.now, now))
+    const ts = safeIso(resolveNowMs(request.now, now))
 
     return transaction(() => {
       const res = q.deleteOrgShare.run(orgId, agentId, target.itemType, target.id)
@@ -2345,8 +2403,16 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   function getOrgShareFlags(orgId, items) {
     ensureOpen()
     const org = normalizeOrgId(orgId)
+    if (!Array.isArray(items)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'getOrgShareFlags items must be an array')
+    }
     if (!items.length) return []
-    const keys = items.map(({ itemType, id }) => [itemType, id])
+    const keys = items.map(entry => {
+      if (!record(entry) || typeof entry.itemType !== 'string' || typeof entry.id !== 'string') {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Each getOrgShareFlags entry must include string itemType and id')
+      }
+      return [entry.itemType, entry.id]
+    })
     const flags = new Array(keys.length).fill(false)
     for (const { position } of q.orgSharePositions.all(JSON.stringify(keys), org, agentId)) flags[position] = true
     return flags

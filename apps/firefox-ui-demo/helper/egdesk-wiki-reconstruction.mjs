@@ -52,7 +52,10 @@ const REVISION = /^[A-Za-z0-9._-]{1,40}$/
  * permission and revision checks). They are never offered to the judge.
  */
 export const READING_LIMIT = 8
-const iso = value => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : null)
+const MAX_EPOCH_MS = 8.64e15
+const MAX_TIMER_MS = 0x7fffffff
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const iso = value => (typeof value === 'string' && !CONTROL_CHAR_RE.test(value) && !Number.isNaN(Date.parse(value)) ? value : null)
 function normalizePage(raw, maxBody) {
   const ok = record(raw) && typeof raw.id === 'string' && ID.test(raw.id) && typeof raw.title === 'string' && raw.title.trim() &&
     typeof raw.body === 'string' && raw.body.trim() && REVISION.test(String(raw.revision ?? '')) &&
@@ -166,8 +169,11 @@ export function buildWiki(input, { maxPages = 400, maxLinks = 16, maxBody = 2000
     patch(id, patch) {
       const page = pages.get(id)
       if (!page || !record(patch)) return false
-      if (patch.status !== undefined) { if (!STATUS_KEYS.includes(patch.status)) return false; page.status = patch.status }
-      if (patch.revision !== undefined) { if (!REVISION.test(String(patch.revision))) return false; page.revision = String(patch.revision) }
+      if (patch.status !== undefined && !STATUS_KEYS.includes(patch.status)) return false
+      if (patch.revision !== undefined && !REVISION.test(String(patch.revision))) return false
+      if (patch.statusReadings !== undefined && !Array.isArray(patch.statusReadings)) return false
+      if (patch.status !== undefined) page.status = patch.status
+      if (patch.revision !== undefined) page.revision = String(patch.revision)
       if (patch.statusReadings !== undefined) page.statusReadings = patch.statusReadings.filter(r => record(r) && STATUS_KEYS.includes(r.status)).slice(-READING_LIMIT)
       return true
     } }
@@ -200,18 +206,23 @@ export function settleBefore(promise, deadlineAt, clock = REAL_CLOCK) {
   return new Promise((resolve, reject) => {
     let done = false, timer = null
     const finish = (settle, value) => { if (done) return; done = true; if (timer !== null) clock.clearTimer(timer); settle(value) }
+    if (typeof deadlineAt !== 'number' || Number.isNaN(deadlineAt)) {
+      Promise.resolve(promise).catch(() => {})
+      finish(reject, deadlinePassed())
+      return
+    }
     const arm = () => {
-      if (done) return
+      if (done || deadlineAt === Infinity) return
       const left = deadlineAt - clock.now()
-      if (left <= 0) finish(reject, deadlinePassed())
-      else timer = clock.setTimer(arm, Math.max(1, Math.ceil(left)))
+      if (!Number.isFinite(left) || left <= 0) finish(reject, deadlinePassed())
+      else timer = clock.setTimer(arm, Math.min(MAX_TIMER_MS, Math.max(1, Math.ceil(left))))
     }
     Promise.resolve(promise).then(value => (clock.now() < deadlineAt ? finish(resolve, value) : finish(reject, deadlinePassed())), error => finish(reject, error))
     arm()
   })
 }
 /** settleBefore with a span from now. */
-export const settleBy = (promise, ms, clock = REAL_CLOCK) => settleBefore(promise, clock.now() + Math.max(0, ms), clock)
+export const settleBy = (promise, ms, clock = REAL_CLOCK) => settleBefore(promise, typeof ms === 'number' && !Number.isNaN(ms) ? clock.now() + Math.max(0, ms) : NaN, clock)
 export const stableAlias = index => `P${index + 1}`
 
 /** The body line of a page whose content the answering model already receives in the same packet (see renderMemoryPacket). */
@@ -259,7 +270,7 @@ export function pageBlock(alias, page, chars, extra = '') {
   const text = page.body.length > chars ? `${page.body.slice(0, chars).trimEnd()} […]` : page.body
   return `${alias} | time=${page.time.slice}${page.time.at ? `@${page.time.at.slice(0, 10)}` : ''} | provenance=${page.provenance.kind}${page.provenance.by ? `:${page.provenance.by}` : ''} | rev=${page.revision}${extra} | ${page.title}\n${text}`
 }
-export const clockLine = asked => (Number.isSafeInteger(asked) ? `Question clock: ${new Date(asked).toISOString()} (UTC offset minutes ${-new Date(asked).getTimezoneOffset()}). Page times are as recorded; judge, do not compute dates.` : 'Question clock: unknown.')
+export const clockLine = asked => (Number.isSafeInteger(asked) && Math.abs(asked) <= MAX_EPOCH_MS ? `Question clock: ${new Date(asked).toISOString()} (UTC offset minutes ${-new Date(asked).getTimezoneOffset()}). Page times are as recorded; judge, do not compute dates.` : 'Question clock: unknown.')
 export const JUDGE_RULES = [
   'You are a system judge that reconstructs memory for another model. Judge only from the page contents shown and the message.',
   // "decide, verify or do" (2026-11-24) is kept, but tied to the matter of the message. Without that tie the real model read a design note on
@@ -318,9 +329,9 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
   const receipts = { mode, calls: 0, rounds: [], withheld: 0, unscanned: [], skippedDelivered: [], uncertain: [], truncated: [] }
   const usage = { inputTokens: 0 }
   const allows = page => allowsPage(page, scope)
-  const have = delivered?.usable === true ? delivered.pages ?? {} : {}
+  const have = delivered?.usable === true && record(delivered.pages) ? delivered.pages : {}
   const keyOf = page => page.contentKey ?? sha256Hex(page.body)
-  const sameAsDelivered = page => have[page.id]?.revision === page.revision && have[page.id]?.hash === keyOf(page)
+  const sameAsDelivered = page => Object.hasOwn(have, page.id) && have[page.id]?.revision === page.revision && have[page.id]?.hash === keyOf(page)
   const readable = [], alreadyDelivered = []
   for (const page of wiki.pages.values()) {
     if (!allows(page)) { receipts.withheld++; continue }
@@ -439,6 +450,7 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
       { role: 'user', content: `${clockLine(askedAt)}\nState: round=expand depth=${depth}; picked=[${pickedBlocks.map(b => b.a).join(',')}]\nMessage:\n${message}` }]
     let result
     try { result = await decide(questions, input) } catch (error) { failure = error?.code ?? 'unreachable'; partial = true; break }
+    if (!result || typeof result !== 'object') { failure = 'unreachable'; partial = true; break }
     for (const b of pickedBlocks) {
       classified.add(b.id)
       const read = readChoice(result.answers, `st_${b.a}`, { minConfidence: 0.75, minMargin: 0.2 })
