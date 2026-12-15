@@ -12,6 +12,8 @@
 //      구분선 바탕·선·손잡이·가리킴 색은 넣지 않음
 //   8. (Lane LOOKOFFSPLIT) 헤드리스 Gecko 증명(1280x720, 실제 분할 컨트롤이 만든 구분선): 룩 꺼짐 + 플래그 끔은 오른쪽 칸이 숨겨지고 구분선이 화면 아래인 지금 결함 그대로,
 //      이전 주입 규칙만 켠 대조도 같은 결함, 플래그 켬은 오른쪽 칸이 칸 크기대로 보이고 구분선이 두 칸 사이에서 눌리고 끌리며 겹침 0, 룩 켬은 플래그와 무관하게 같은 값
+//   9. (Lane LOOKOFFSPLIT, 후속) 오른쪽 칸 카드 최소 크기 규칙: 룩 켬 CSS 29239행(min-width/min-height 0)의 오른쪽 칸 가지와 같은 값·같은 선택자 모양이고 왼쪽 칸은 건드리지 않음,
+//      헤드리스 Gecko 1280·1024·800 폭에서 실제 구분선 끌기 처리기로 75% 까지 끌면 오른쪽 카드가 칸 안에 들어오고(이 규칙만 빼면 넘침), 플래그 끈과 룩 켬은 같은 값
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -575,7 +577,7 @@ test('8. LOOKOFFSPLIT headless Gecko proof (1280x720): Look OFF flag OFF keeps t
   const injected = FocusStage.buildFocusLookOffCss();
   const baselineInjected = injected.split('\n').filter((line) => !/focus-split-secondary|#egd-focus-split-divider/.test(line)).join('\n');
   assert.ok(baselineInjected.length < injected.length && baselineInjected.includes('#egd-focus-capsule') && baselineInjected.includes('.egd-desk-port'), 'baseline fragment keeps the pill/port rules and drops only the split rules');
-  assert.equal(injected.split('\n').length - baselineInjected.split('\n').length, 3, 'exactly three rules were added (right pane, its header, divider placement)');
+  assert.equal(injected.split('\n').length - baselineInjected.split('\n').length, 4, 'exactly four rules were added (right pane, its header, its min size, divider placement)');
 
   const result = await gecko.eval(`(async () => {
     const mkStyle = (css) => { const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return s; };
@@ -774,4 +776,212 @@ test('8. LOOKOFFSPLIT headless Gecko proof (1280x720): Look OFF flag OFF keeps t
   assert.equal(res.onOff.divider.zIndex, '100075');
   assert.notEqual(res.onOff.divider.beforeContent, 'none', 'Look ON paints the 1px line');
   assert.notEqual(res.onOff.divider.afterContent, 'none', 'Look ON paints the handle');
+});
+
+// 임시 이름 (Lane LOOKOFFSPLIT, 후속): 오른쪽 칸 카드의 최소 크기 규칙. 룩 켬 CSS 29239행의 오른쪽 칸 가지와 같은 값·같은 선택자 모양(접두만 룩 꺼짐 + 플래그).
+const MIN_SIZE_ON_SELECTOR = `${LOOK_ON_PREFIX}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer :is(.egd-canvas-card.egd-card-focus-framed, ${SPLIT_SEC})`;
+const MIN_SIZE_BRANCH_SELECTOR = `${LOOK_ON_PREFIX}.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer ${SPLIT_SEC}`;
+const MIN_SIZE_WIDTHS = [1280, 1024, 800];
+
+// 창 너비마다 한 장면: 시험 8 과 같은 DOM 이지만 칸 틀은 실제 computeCrispFocusSplitFrames, 비율은 실제 구분선 끌기 처리기가 정한다.
+const minSizeScene = (width, withoutMinSizeCss) => `(async () => {
+  const W = ${width};
+  for (const n of [...document.querySelectorAll('[data-lookoffsplit-scene]')]) n.remove();
+  const mkStyle = (css) => { const s = document.createElement('style'); s.setAttribute('data-lookoffsplit-scene', '1'); s.textContent = css; document.head.appendChild(s); return s; };
+  mkStyle(${JSON.stringify(surfaceCss)});
+  mkStyle('*, *::before, *::after { transition: none !important; animation: none !important; }');
+  document.body.style.margin = '0';
+  const FS = await import(${JSON.stringify(focusStageDataUrl)});
+  const root = document.documentElement;
+  root.className = '';
+  root.removeAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR);
+  const el = (tag, props = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'style') { if (typeof v === 'string') node.style.cssText = v; else Object.assign(node.style, v); }
+      else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'data') for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = dv;
+      else node.setAttribute(k, v);
+    }
+    for (const c of children) {
+      if (c == null) continue;
+      node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    }
+    return node;
+  };
+  const viewport = el('div', { id: 'egd-canvas-viewport', style: 'position:relative; width:' + W + 'px; height:720px; overflow:hidden;' });
+  viewport.setAttribute('data-lookoffsplit-scene', '1');
+  const layer = el('div', { id: 'egd-canvas-layer', style: 'position:absolute; inset:0; transform-origin:0 0; transform:translate(0px, 0px) scale(1);' });
+  viewport.appendChild(layer);
+  document.body.appendChild(viewport);
+  // only left/width are changed after this (by the real frame math); top/height stay as in test 8
+  const mkCard = (id, cls, label) => {
+    const card = el('section', { id, class: cls, style: 'left:0px; top:0px; width:100px; height:660px;' },
+      el('div', { class: 'egd-card-header' }, label),
+      el('div', { class: 'egd-card-body' }, el('textarea', { style: 'width:100%; height:100%; box-sizing:border-box;' })));
+    layer.appendChild(card);
+    return card;
+  };
+  const primary = mkCard('card-primary', 'egd-canvas-card egd-chat-card egd-card-fullscreen egd-card-focus-framed', 'chat');
+  const secondary = mkCard('card-secondary', 'egd-canvas-card egd-browser-card egd-card-focus-split-secondary', 'browser');
+  const tools = el('div', { id: 'egd-desk-tools-mock' });
+  tools.setAttribute('data-lookoffsplit-scene', '1');
+  document.body.appendChild(tools);
+  const ratios = [];
+  const controls = FS.createFocusSplitControls({ window, document, el, onRatioChange: (v) => ratios.push(v) });
+  const divider = controls.dividerEl;
+  tools.appendChild(divider);
+  const r = (node) => { const b = node.getBoundingClientRect(); return { left: Math.round(b.left * 10) / 10, top: Math.round(b.top * 10) / 10, right: Math.round(b.right * 10) / 10, bottom: Math.round(b.bottom * 10) / 10, width: Math.round(b.width * 10) / 10, height: Math.round(b.height * 10) / 10 }; };
+  const applyFrames = (ratio) => {
+    const f = FS.computeCrispFocusSplitFrames({ x: 0, y: 0 }, { left: 0, top: 0, width: W, height: 660 }, ratio);
+    primary.style.left = f.primary.x + 'px';
+    primary.style.width = f.primary.width + 'px';
+    secondary.style.left = f.secondary.x + 'px';
+    secondary.style.width = f.secondary.width + 'px';
+    controls.sync({ visible: true, isSplit: true, splitRatio: f.ratio, dividerRect: f.divider, safeRect: { left: 0, width: W } });
+    return f;
+  };
+  const cardInfo = (card) => {
+    const cs = getComputedStyle(card);
+    const b = r(card);
+    return { rect: b, visibility: cs.visibility, boxSizing: cs.boxSizing, borderTopWidth: cs.borderTopWidth, minWidth: cs.minWidth, minHeight: cs.minHeight, overflowRight: Math.max(0, Math.round((b.right - W) * 10) / 10) };
+  };
+  const snap = (label) => {
+    root.classList.add('egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split');
+    ratios.length = 0;
+    applyFrames(0.5);
+    const d0 = r(divider);
+    const cx = Math.round(d0.left + d0.width / 2);
+    const mk = (type, x) => new MouseEvent(type, { bubbles: true, cancelable: true, view: window, button: 0, clientX: x, clientY: 300 });
+    // the real divider drag handler turns a pointer at the far right edge into the 75% ratio clamp
+    divider.dispatchEvent(mk('mousedown', cx));
+    window.dispatchEvent(mk('mousemove', W));
+    window.dispatchEvent(mk('mouseup', W));
+    const dragRatios = [...ratios];
+    const f = applyFrames(dragRatios.length ? dragRatios[dragRatios.length - 1] : 0.5);
+    const out = {
+      label, vw: window.innerWidth, dragRatios,
+      frames: { primaryW: f.primary.width, secondaryX: f.secondary.x, secondaryW: f.secondary.width, dividerLeft: f.divider.left, dividerW: f.divider.width },
+      primary: cardInfo(primary), secondary: cardInfo(secondary), divider: r(divider),
+    };
+    controls.sync({ visible: false });
+    root.classList.remove('egd-card-fullscreen-active', 'egd-card-focus-active', 'egd-card-focus-split');
+    return out;
+  };
+  const out = {};
+  out.offOff = snap('lookOff-flagOff');
+  // negative control: every current injected rule except the new min-size rule, flag attribute on
+  const controlStyle = mkStyle(${JSON.stringify(withoutMinSizeCss)});
+  root.setAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR, '1');
+  out.offWithoutMinSize = snap('lookOff-flagOn-withoutMinSizeRule');
+  root.removeAttribute(FS.FOCUS_LOOKOFF_ROOT_ATTR);
+  controlStyle.remove();
+  FS.syncFocusLookOffStyle(document, true);
+  out.offOn = snap('lookOff-flagOn');
+  FS.syncFocusLookOffStyle(document, false);
+  out.offOffAgain = snap('lookOff-flagOff-again');
+  root.classList.add('egd-design-virtual');
+  out.onOff = snap('lookOn-flagOff');
+  FS.syncFocusLookOffStyle(document, true);
+  out.onOn = snap('lookOn-flagOn');
+  FS.syncFocusLookOffStyle(document, false);
+  root.classList.remove('egd-design-virtual');
+  controls.dispose();
+  return JSON.stringify(out);
+})()`;
+
+test('9. LOOKOFFSPLIT right-pane min size: the rule mirrors Look ON (CSS ~29239) for the right pane only; at 1280/1024/800 wide a 75% divider drag keeps the right card inside its pane (headless Gecko); flag OFF and Look ON unchanged', async (t) => {
+  const css = FocusStage.buildFocusLookOffCss();
+  const rules = readCssRules(css);
+  const surfaceRules = readCssRules(surfaceCss);
+
+  // CSS: the right-pane branch of the Look ON min-size rule (CSS ~29239), nothing else
+  const onMin = surfaceRules.find((r) => r.selectors.length === 1 && r.selectors[0] === MIN_SIZE_ON_SELECTOR);
+  assert.ok(onMin, 'Look ON min-size rule (reference) exists');
+  assert.deepEqual(declMap(onMin), { 'min-width': '0', 'min-height': '0' });
+  const offMinRules = rules.filter((r) => r.selectors.some((s) => s.includes('focus-split-secondary')) && r.declarations.some(([p]) => /^min-(?:width|height)$/.test(p)));
+  assert.equal(offMinRules.length, 1, 'exactly one min-size rule for the right pane');
+  const offMin = offMinRules[0];
+  assert.deepEqual(offMin.selectors, [withLookOffPrefix(MIN_SIZE_BRANCH_SELECTOR)], 'the right-pane branch of the Look ON selector, only the prefix differs');
+  assert.ok(REQUIRED_PREFIX.test(offMin.selectors[0]), 'scoped to Look OFF + flag');
+  assert.deepEqual(declMap(offMin), declMap(onMin), 'same declarations as the Look ON rule');
+  assert.equal(offMin.selectors[0].includes('egd-card-focus-framed'), false, 'left pane is not touched');
+  // why only the right pane: the left pane card is the fullscreen card (base rule CSS ~1935 already has 0); the right pane card only has the card default (CSS ~1737)
+  const baseCardRule = surfaceRules.find((r) => r.selectors.length === 1 && r.selectors[0] === '.egd-canvas-card' && r.declarations.some(([p]) => p === 'min-width'));
+  assert.ok(baseCardRule, 'base card rule exists');
+  assert.deepEqual([declMap(baseCardRule)['min-width'], declMap(baseCardRule)['min-height']], ['320px', '250px']);
+  const fullscreenCardRule = surfaceRules.find((r) => r.selectors.length === 1 && r.selectors[0] === '.egd-canvas-card.egd-card-fullscreen' && r.declarations.some(([p]) => p === 'min-width'));
+  assert.ok(fullscreenCardRule, 'fullscreen card rule exists');
+  assert.deepEqual([declMap(fullscreenCardRule)['min-width'], declMap(fullscreenCardRule)['min-height']], ['0', '0']);
+  // the min size stays a separate rule like in Look ON: the revive rule keeps exactly the six Look ON properties (test 7)
+  const reviveRule = rules.find((r) => r.selectors.some((s) => s.endsWith(`#egd-canvas-layer ${SPLIT_SEC}`)) && r.declarations.some(([p]) => p === 'visibility'));
+  assert.ok(reviveRule, 'right-pane revive rule exists');
+  assert.deepEqual(Object.keys(declMap(reviveRule)).sort(), ['border', 'border-radius', 'box-shadow', 'opacity', 'pointer-events', 'visibility']);
+  assert.equal(surfaceCss.includes('data-egd-focus-lookoff'), false, 'the stylesheet itself is untouched: the rule rides the injected style only');
+
+  // negative control inside the test (no git history): the current injected list minus the min-size rule
+  const withoutMinSize = css.split('\n').filter((line) => !(line.includes('focus-split-secondary') && /min-width: 0; min-height: 0/.test(line))).join('\n');
+  assert.equal(css.split('\n').length - withoutMinSize.split('\n').length, 1, 'the control drops exactly the min-size rule');
+  assert.ok(withoutMinSize.includes('visibility: visible; opacity: 1') && withoutMinSize.includes('#egd-focus-split-divider'), 'the control keeps the other split rules');
+
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'focus-lookoffsplit-min-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  const byWidth = {};
+  for (const width of MIN_SIZE_WIDTHS) {
+    await gecko.setViewport(width, 720);
+    byWidth[width] = JSON.parse(await gecko.eval(minSizeScene(width, withoutMinSize)));
+  }
+  const strip = ({ label, ...rest }) => rest;
+  for (const width of MIN_SIZE_WIDTHS) {
+    const tag = `${width} wide`;
+    const { offOff, offWithoutMinSize, offOn, offOffAgain, onOff, onOn } = byWidth[width];
+    for (const s of [offOff, offWithoutMinSize, offOn, offOffAgain, onOff, onOn]) {
+      assert.equal(s.vw, width, `${tag}: the viewport really is ${width} wide (${s.label})`);
+      assert.equal(s.dragRatios.at(-1), 0.75, `${tag}: the real divider drag handler clamps to 75% (${s.label})`);
+    }
+    const paneW = offOn.frames.secondaryW;
+    assert.ok(paneW < 320, `${tag}: at 75% the right pane (${paneW}px) is narrower than the card default min-width, so the scenario can overflow`);
+
+    // negative control A: Look OFF + flag OFF keeps today's min size (card default)
+    assert.equal(offOff.secondary.minWidth, '320px');
+    assert.equal(offOff.secondary.minHeight, '250px');
+    // negative control B: flag ON with every current rule except the new one: the card is visible but sticks out of its pane by the missing width
+    assert.equal(offWithoutMinSize.secondary.visibility, 'visible');
+    assert.equal(offWithoutMinSize.secondary.minWidth, '320px');
+    assert.equal(offWithoutMinSize.secondary.minHeight, '250px');
+    assert.equal(offWithoutMinSize.secondary.rect.width, 320);
+    assert.ok(offWithoutMinSize.secondary.overflowRight > 0, `${tag}: without the rule the card sticks out of the window`);
+    assert.equal(offWithoutMinSize.secondary.overflowRight, 320 - paneW, `${tag}: it sticks out by exactly the missing width`);
+
+    // Look OFF + flag ON: the right card sits exactly in its pane, from the divider to the window edge
+    const sec = offOn.secondary;
+    assert.equal(sec.visibility, 'visible');
+    assert.equal(sec.minWidth, '0px');
+    assert.equal(sec.minHeight, '0px');
+    assert.equal(sec.borderTopWidth, '0px');
+    assert.equal(sec.rect.left, offOn.frames.secondaryX);
+    assert.equal(sec.rect.width, paneW, `${tag}: card width equals its pane`);
+    assert.equal(sec.rect.right, width, `${tag}: right edge on the window edge`);
+    assert.equal(sec.overflowRight, 0);
+    assert.ok(offOn.divider.right <= sec.rect.left, `${tag}: divider stays left of the right pane`);
+    assert.deepEqual(offOn.primary, offWithoutMinSize.primary, `${tag}: the left pane is not touched by the rule`);
+    assert.equal(offOn.primary.minWidth, '0px', 'left pane already had min size 0');
+
+    // flag OFF again: exactly the first flag OFF values
+    assert.deepEqual(strip(offOffAgain), strip(offOff), `${tag}: flag OFF unchanged after an ON/OFF cycle`);
+    // Look ON: the flag changes nothing, Look ON keeps its own min size 0 and fits too
+    assert.deepEqual(strip(onOn), strip(onOff), `${tag}: Look ON identical with the flag ON`);
+    assert.equal(onOff.secondary.minWidth, '0px');
+    assert.equal(onOff.secondary.minHeight, '0px');
+    assert.ok(onOff.secondary.rect.right <= width, `${tag}: Look ON right card inside the window`);
+  }
 });
