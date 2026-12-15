@@ -102,6 +102,7 @@ export const RECORDING_DIR_LOOKUP_MS = 3000;
  * AbortSignal.timeout(): this module runs in Firefox's system scope, which is not a window, and there AbortSignal.timeout() throws.
  */
 export function createRecordingDirFill({ requestUrl = sub => sub, fetch: fetchFn = globalThis.fetch, setTimeout: setTimer, clearTimeout: clearTimer, timeoutMs = RECORDING_DIR_LOOKUP_MS } = {}) {
+  const waitMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : RECORDING_DIR_LOOKUP_MS;
   const startTimer = typeof setTimer === 'function' ? setTimer : (typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null);
   const stopTimer = typeof clearTimer === 'function' ? clearTimer : (typeof globalThis.clearTimeout === 'function' ? globalThis.clearTimeout.bind(globalThis) : null);
   let known = null; // { id, dir }: the folder the bridge gave for the latest recording
@@ -115,7 +116,7 @@ export function createRecordingDirFill({ requestUrl = sub => sub, fetch: fetchFn
     let timer = null;
     try {
       const answer = Promise.resolve(fetchFn(requestUrl('/v1/recording'), { method: 'GET' })).then(res => (res?.ok ? res.json() : null));
-      const body = startTimer ? await Promise.race([answer, new Promise(resolve => { timer = startTimer(() => resolve(null), timeoutMs); })]) : await answer;
+      const body = startTimer ? await Promise.race([answer, new Promise(resolve => { timer = startTimer(() => resolve(null), waitMs); })]) : await answer;
       if (asked !== generation || typeof body?.dir !== 'string' || !body.dir || (body.recording?.id !== id && body.last?.id !== id)) return '';
       known = { id, dir: body.dir };
       return body.dir;
@@ -173,9 +174,13 @@ export function createRecordingHudController(deps = {}) {
   const win = deps.window;
   const doc = deps.document;
   const now = deps.now || (() => Date.now());
-  const setInt = deps.setInterval || (win ? win.setInterval.bind(win) : setInterval);
-  const clearInt = deps.clearInterval || (win ? win.clearInterval.bind(win) : clearInterval);
-  const fetchFn = deps.fetch || (win ? win.fetch.bind(win) : globalThis.fetch);
+  const setInt = deps.setInterval
+    || (typeof win?.setInterval === 'function' ? win.setInterval.bind(win) : null)
+    || (typeof globalThis.setInterval === 'function' ? globalThis.setInterval.bind(globalThis) : (() => null));
+  const clearInt = deps.clearInterval
+    || (typeof win?.clearInterval === 'function' ? win.clearInterval.bind(win) : null)
+    || (typeof globalThis.clearInterval === 'function' ? globalThis.clearInterval.bind(globalThis) : (() => {}));
+  const fetchFn = deps.fetch || (typeof win?.fetch === 'function' ? win.fetch.bind(win) : globalThis.fetch);
   const requestUrl = deps.requestUrl || (sub => sub);
   const notify = deps.notify || (() => {});
 
@@ -193,10 +198,18 @@ export function createRecordingHudController(deps = {}) {
   };
 
   let enabled = false;
+  let destroyed = false;
+  let opGen = 0;
   let phase = 'idle'; // 'idle' | 'starting' | 'recording' | 'stopping'
   let active = null; // { id, startedAtMs, dir, file? }
   let timer = null;
   let notifiedStopId = null;
+  const stoppedIds = new Set();
+  const rememberStoppedId = (id) => {
+    if (typeof id !== 'string' || !id) return;
+    stoppedIds.add(id);
+    while (stoppedIds.size > 16) stoppedIds.delete(stoppedIds.values().next().value);
+  };
   // 임시 이름 (round 20261215 P6S-a): 브리지 연결이 끊긴 뒤 다음 setEnabled(true) 에서 브리지 상태를 다시 읽는다
   let resyncOnEnable = false;
   let button = null;
@@ -306,7 +319,7 @@ export function createRecordingHudController(deps = {}) {
   }
 
   function mount(target) {
-    if (!target) return null;
+    if (destroyed || !target) return null;
     const btn = ensureButton();
     mountedTarget = target;
     if (btn.parentNode !== target) {
@@ -324,12 +337,13 @@ export function createRecordingHudController(deps = {}) {
   }
 
   async function syncFromBridge() {
-    if (!enabled || typeof fetchFn !== 'function') return;
+    if (destroyed || !enabled || typeof fetchFn !== 'function') return;
+    const gen = opGen;
     try {
       const res = await fetchFn(requestUrl('/v1/recording'), { method: 'GET' });
       if (!res?.ok) return;
       const body = await res.json();
-      if (!enabled) return;
+      if (destroyed || !enabled || gen !== opGen) return;
       if (body?.status === 'recording' && body?.recording?.id) {
         const parsedMs = Number.isFinite(body.recording.startedAtMs)
           ? body.recording.startedAtMs
@@ -353,10 +367,14 @@ export function createRecordingHudController(deps = {}) {
   }
 
   function setEnabled(on) {
+    if (destroyed) return false;
     const next = on === true;
     const changed = next !== enabled;
     enabled = next;
     if (!enabled) {
+      opGen += 1;
+      userStartPending = false;
+      pendingNonce = null;
       stopTimer();
       phase = 'idle';
       active = null;
@@ -372,9 +390,11 @@ export function createRecordingHudController(deps = {}) {
   // 임시 이름 (round 20261215 P6S-a): 브리지 연결이 끊기면(이벤트 스트림 닫힘) 정지 이벤트를 놓칠 수 있으므로 녹화 표시와 시계를
   // 정지 상태로 되돌리고, 이 창의 다른 수신자(카메라·단계 기록)에게 'stopped' 를 알린다. 다시 연결되면 브리지 상태를 한 번 다시 읽는다.
   function onBridgeDisconnected() {
+    if (destroyed) return null;
     resyncOnEnable = true;
     if (phase !== 'recording' || !active) return null;
     const prev = active;
+    rememberStoppedId(prev.id);
     stopTimer();
     active = null;
     phase = 'idle';
@@ -388,12 +408,14 @@ export function createRecordingHudController(deps = {}) {
   }
 
   function onSessionEvent(event) {
+    if (destroyed) return null;
     const normalized = normalizeRecordingSessionEvent(event);
     if (!normalized) {
       // 'started' / 'stopped' 밖의 값(recording, failed, error, cancelled, idle, finished, 알 수 없는 값)은 정지로 처리한다.
       if (event?.type === 'recording' && event.state !== 'started' && active
         && (typeof event.id !== 'string' || !event.id || event.id === active.id)) {
         const stopped = { type: 'recording', state: 'stopped', id: active.id, startedAtMs: Math.trunc(active.startedAtMs), dir: active.dir || '' };
+        rememberStoppedId(active.id);
         stopTimer();
         active = null;
         phase = 'idle';
@@ -424,6 +446,7 @@ export function createRecordingHudController(deps = {}) {
     }
     if (detail.state === 'stopped') {
       const savedLoc = (active?.id === detail.id && active.file) ? active.file : detail.dir;
+      rememberStoppedId(detail.id);
       stopTimer();
       active = null;
       phase = 'idle';
@@ -446,10 +469,12 @@ export function createRecordingHudController(deps = {}) {
   }
 
   async function click() {
+    if (destroyed) return { ok: false, reason: 'destroyed' };
     if (!enabled) return { ok: false, reason: 'off' };
     if (phase === 'starting' || phase === 'stopping') return { ok: false, reason: 'busy' };
 
     if (phase === 'idle') {
+      opGen += 1;
       phase = 'starting';
       userStartPending = true;
       let nonce = null;
@@ -467,7 +492,20 @@ export function createRecordingHudController(deps = {}) {
         try { body = await res.json(); } catch {}
         userStartPending = false;
         pendingNonce = null;
+        if (destroyed || !enabled) {
+          stopTimer();
+          active = null;
+          phase = 'idle';
+          return { ok: false, reason: destroyed ? 'destroyed' : 'off' };
+        }
         if (res?.ok && body?.recording?.id) {
+          if (stoppedIds.has(body.recording.id) || notifiedStopId === body.recording.id) {
+            stopTimer();
+            active = null;
+            phase = 'idle';
+            render();
+            return { ok: false, reason: 'already-stopped', recording: body.recording };
+          }
           rememberUserStart(body.recording.id);
           const parsedMs = Number.isFinite(body.recording.startedAtMs)
             ? body.recording.startedAtMs
@@ -500,6 +538,12 @@ export function createRecordingHudController(deps = {}) {
       } catch {
         userStartPending = false;
         pendingNonce = null;
+        if (destroyed || !enabled) {
+          stopTimer();
+          active = null;
+          phase = 'idle';
+          return { ok: false, reason: destroyed ? 'destroyed' : 'off' };
+        }
         phase = 'idle';
         active = null;
         render();
@@ -510,6 +554,7 @@ export function createRecordingHudController(deps = {}) {
 
     // phase === 'recording': stop recording and notify save location.
     const prev = active;
+    opGen += 1;
     phase = 'stopping';
     render();
     try {
@@ -519,10 +564,14 @@ export function createRecordingHudController(deps = {}) {
       stopTimer();
       active = null;
       phase = 'idle';
+      if (destroyed) return { ok: false, reason: 'destroyed' };
       render();
       const stoppedId = body?.recording?.id || prev?.id || null;
       const saveLoc = body?.recording?.file || prev?.file || prev?.dir || '';
-      if (stoppedId) notifiedStopId = stoppedId;
+      if (stoppedId) {
+        notifiedStopId = stoppedId;
+        rememberStoppedId(stoppedId);
+      }
       if (res?.ok && body?.status === 'finished') {
         if (saveLoc) try { notify(RECORDING_HUD_COPY.savedAt(saveLoc)); } catch {}
         return { ok: true, state: 'stopped', recording: body.recording, location: saveLoc };
@@ -534,6 +583,7 @@ export function createRecordingHudController(deps = {}) {
       stopTimer();
       active = null;
       phase = 'idle';
+      if (destroyed) return { ok: false, reason: 'destroyed' };
       render();
       try { notify(RECORDING_HUD_COPY.stoppedWithError(RECORDING_HUD_COPY.reasonNetwork, prev?.dir || '')); } catch {}
       return { ok: false, reason: 'network-error' };
@@ -541,6 +591,9 @@ export function createRecordingHudController(deps = {}) {
   }
 
   function destroy() {
+    destroyed = true;
+    enabled = false;
+    opGen += 1;
     stopTimer();
     if (button && button.parentNode) {
       try { button.remove(); } catch {}
@@ -554,6 +607,7 @@ export function createRecordingHudController(deps = {}) {
     userStartPending = false;
     pendingNonce = null;
     userStartedIds.clear();
+    stoppedIds.clear();
   }
 
   const status = () => ({

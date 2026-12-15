@@ -73,6 +73,7 @@ export function maskRegionInViewport(rect, viewport, marginPx = SCREENSHOT_DEFAU
 
 function validRegion(region) {
   if (!record(region) || !record(region.rect)) return false;
+  if (typeof region.kind !== "string" || !Object.hasOwn(MASK_REGION_KINDS, region.kind)) return false;
   const reasons = MASK_REGION_KINDS[region.kind];
   if (!reasons || !reasons.includes(region.reason)) return false;
   const { left, top, width, height } = region.rect;
@@ -202,7 +203,7 @@ export function scaleMasks(masks, capture, output) {
   const sx = output.width / capture.width, sy = output.height / capture.height;
   const scaled = [];
   for (const mask of masks) {
-    if (!record(mask) || ![mask.x, mask.y, mask.width, mask.height].every(finite)) return null;
+    if (!record(mask) || ![mask.x, mask.y, mask.width, mask.height].every(finite) || mask.width <= 0 || mask.height <= 0) return null;
     const x0 = Math.max(0, Math.floor(mask.x * sx) - 1), y0 = Math.max(0, Math.floor(mask.y * sy) - 1);
     const x1 = Math.min(output.width, Math.ceil((mask.x + mask.width) * sx) + 1);
     const y1 = Math.min(output.height, Math.ceil((mask.y + mask.height) * sy) + 1);
