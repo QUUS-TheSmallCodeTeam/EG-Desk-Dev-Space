@@ -2087,6 +2087,30 @@ export function createCardChromeLayerController({
     if (activeDrag || activeResize) endActivePointerOp(true);
   };
 
+  // 임시 이름(승인 대기) (Lane NB-RESIZECANCEL): 크롬 층 취소 래퍼를 끌기 시작과 리사이즈 시작이 함께 쓴다. 전에는 끌기 시작에서만
+  // 설치해서, 끌기를 한 번도 안 한 카드는 리사이즈 도중 _egdCancelDrag 가 와도 activeResize·_egdLayerChromeResizeActive 가 남고
+  // 다음 mouseup 이 그 리사이즈를 저장했다. 래퍼 내용은 그대로이고 카드마다 한 번만 설치한다.
+  const armChromeCancel = (card, ev) => {
+    const prevCancel = card._egdCancelDrag;
+    if (!('_egdLayerChromeOrigCancel' in card)) {
+      card._egdLayerChromeOrigCancel = typeof prevCancel === 'function' ? prevCancel : null;
+      card._egdCancelDrag = () => {
+        if (activeDrag && activeDrag.card === card) {
+          activeDrag = null;
+          // Lane ESCIME: 취소된 드래그는 놓기 때 endActivePointerOp 가 표식을 지우지 못하므로 여기서 지운다(읽는 곳 없는 내부 표식).
+          delete card._egdLayerChromeDragActive;
+        }
+        if (activeResize && activeResize.card === card) {
+          activeResize = null;
+          delete card._egdLayerChromeResizeActive; // 임시 이름 (Lane MEMODRAG)
+        }
+        try { card._egdOnChromeDragCancel?.(); } catch {} // 임시 이름 (Lane MEMODRAG)
+        try { card._egdLayerChromeOrigCancel?.(); } catch {}
+      };
+    }
+    ev.preventDefault?.();
+  };
+
   const startDragForCard = (card, ev) => {
     if (!enabled || !card?.isConnected) return;
     if (ev.button !== 0) return;
@@ -2123,24 +2147,7 @@ export function createCardChromeLayerController({
         try { card._egdLayerChromeOrigAddDelta?.(dx, dy); } catch {}
       };
     }
-    const prevCancel = card._egdCancelDrag;
-    if (!('_egdLayerChromeOrigCancel' in card)) {
-      card._egdLayerChromeOrigCancel = typeof prevCancel === 'function' ? prevCancel : null;
-      card._egdCancelDrag = () => {
-        if (activeDrag && activeDrag.card === card) {
-          activeDrag = null;
-          // Lane ESCIME: 취소된 드래그는 놓기 때 endActivePointerOp 가 표식을 지우지 못하므로 여기서 지운다(읽는 곳 없는 내부 표식).
-          delete card._egdLayerChromeDragActive;
-        }
-        if (activeResize && activeResize.card === card) {
-          activeResize = null;
-          delete card._egdLayerChromeResizeActive; // 임시 이름 (Lane MEMODRAG)
-        }
-        try { card._egdOnChromeDragCancel?.(); } catch {} // 임시 이름 (Lane MEMODRAG)
-        try { card._egdLayerChromeOrigCancel?.(); } catch {}
-      };
-    }
-    ev.preventDefault?.();
+    armChromeCancel(card, ev); // 임시 이름(승인 대기) (Lane NB-RESIZECANCEL)
   };
 
   const startResizeForCard = (card, edges, ev) => {
@@ -2176,7 +2183,7 @@ export function createCardChromeLayerController({
       },
     };
     card._egdLayerChromeResizeActive = true;
-    ev.preventDefault?.();
+    armChromeCancel(card, ev); // 임시 이름(승인 대기) (Lane NB-RESIZECANCEL): 끌기를 안 한 카드도 취소 래퍼를 갖게
     ev.stopPropagation?.();
   };
 
