@@ -285,10 +285,10 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
     if (live && briefingFlows.has(flowKey)) return { status: 'skipped', reason: 'already' }
     // The same model that wrote the answer, on a private fork (egdesk-briefing-engine.mjs); null when it is switched off or that engine cannot fork.
     const engine = !live ? null : typeof briefing.engineFor === 'function' ? briefing.engineFor(answerRun, { report: body.report }) : briefing.engine
-    const claimed = live && briefing.prefill === 'on' ? prefills.claim(`${ids.conversationId}/${ids.answerId}`) : null // c45: what a prefill already asked of the engine for this answer
-    if (claimed) await claimed.idle() // its Decision requests (a few seconds at the start of the turn) are over before this flow asks its own
     if (live && typeof engine !== 'function') return { status: 'skipped', reason: 'no-engine' }
     if (live) { briefingFlows.add(flowKey); if (briefingFlows.size > 200) briefingFlows.delete(briefingFlows.values().next().value) }
+    const claimed = live && briefing.prefill === 'on' ? prefills.claim(`${ids.conversationId}/${ids.answerId}`) : null // c45: what a prefill already asked of the engine for this answer
+    if (claimed) await claimed.idle() // its Decision requests (a few seconds at the start of the turn) are over before this flow asks its own
     const sink = { destroyed: false, writableEnded: false, once() {}, off() {} }
     const route = judge => ({ prepare: async dto => prepareJudge(judge, dto).body, run: ticket => run(ticket, sink), cancel: async ticket => { discard(ticket) } })
     const list = observeCandidates(body.candidates)
@@ -318,7 +318,7 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
         if (typeof drafted?.markdown !== 'string' || !drafted.markdown.trim() || typeof briefing.publishOutput !== 'function') throw new Error('component')
         drafts.push({ component, markdown: drafted.markdown })
       }
-      const created = {}, used = new Set(), replaced = new Set()
+      const created = Object.create(null), used = new Set(), replaced = new Set()
       for (const { component, markdown } of drafts) {
         // Cycle 22: the same part of the same matter continues its earlier output (next version, same outputKey); anything else is a new output as before.
         const earlier = continuedBriefingOutput(briefingBindings, component, answerRun.conversationId, used)
@@ -362,28 +362,31 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
       if (typeof engine !== 'function') return { status: 'skipped', reason: 'no-engine' }
       const entry = prefills.begin(key)
       if (!entry) return { status: 'skipped', reason: 'already' }
-      // the board the chrome showed: given with the call when the caller has it, else the last one this conversation's briefing saw (none yet = an empty board; the request after the answer
-      // is then different when the board has cards, which is a miss, never a different board)
-      const last = lastViews.get(answerRun.conversationId) ?? { list: [], viewport: null }
-      const view = Array.isArray(candidates) ? { list: observeCandidates(candidates), viewport: given ?? last.viewport } : given ? { list: last.list, viewport: given } : last, vp = view.viewport
-      const viewport = vp && [vp.x, vp.y, vp.width, vp.height].every(Number.isFinite) && vp.width > 0 && vp.height > 0 ? { x: vp.x, y: vp.y, width: vp.width, height: vp.height } : null
-      const gate = createEgressGate(modelDataPermissions({ canvasMaySend: view.list.some(c => c.maySend === true), runActive: true, memoryScope: { attachedThisTurn: materials.length } }))
-      const sink = { destroyed: false, writableEnded: false, once() {}, off() {} }
-      // one Decision request at a time in this handler: wait (bounded) for a request in flight rather than be answered 'manual'
-      const route = judge => ({ prepare: async dto => prepareJudge(judge, dto).body, cancel: async ticket => { discard(ticket) },
-        run: async ticket => { for (let i = 0; i < 60 && active; i++) await new Promise(resolve => setTimeout(resolve, 50)); entry.judging(1); try { return await run(ticket, sink) } finally { entry.judging(-1) } } })
-      const fill = want => entry.speculate(engine, want)
-      fill.lastFailure = () => (typeof engine.lastFailure === 'function' ? engine.lastFailure() : null)
       let out
-      try { out = await runSkeletonFlow({ request: text, answer: '', materials, candidates: view.list, egress: gate, viewport, currentAnswerId: answerRun.answerId, judge: route(JUDGES['/decision/briefing-skeleton']), fill,
-        observeOnly: false, bindings: briefingBindings, fillCheck: briefing.fillCheck, coverageCheck: briefing.coverage, layers: briefing.layers === 'on', prefill: true, allow: async () => true }) } finally { entry.judgesFinished() }
+      try {
+        // the board the chrome showed: given with the call when the caller has it, else the last one this conversation's briefing saw (none yet = an empty board; the request after the answer
+        // is then different when the board has cards, which is a miss, never a different board)
+        const last = lastViews.get(answerRun.conversationId) ?? { list: [], viewport: null }
+        const view = Array.isArray(candidates) ? { list: observeCandidates(candidates), viewport: given ?? last.viewport } : given ? { list: last.list, viewport: given } : last, vp = view.viewport
+        const viewport = vp && [vp.x, vp.y, vp.width, vp.height].every(Number.isFinite) && vp.width > 0 && vp.height > 0 ? { x: vp.x, y: vp.y, width: vp.width, height: vp.height } : null
+        const gate = createEgressGate(modelDataPermissions({ canvasMaySend: view.list.some(c => c.maySend === true), runActive: true, memoryScope: { attachedThisTurn: materials.length } }))
+        const sink = { destroyed: false, writableEnded: false, once() {}, off() {} }
+        // one Decision request at a time in this handler: wait (bounded) for a request in flight rather than be answered 'manual'
+        const route = judge => ({ prepare: async dto => prepareJudge(judge, dto).body, cancel: async ticket => { discard(ticket) },
+          run: async ticket => { for (let i = 0; i < 60 && active; i++) await new Promise(resolve => setTimeout(resolve, 50)); entry.judging(1); try { return await run(ticket, sink) } finally { entry.judging(-1) } } })
+        const fill = want => entry.speculate(engine, want)
+        fill.lastFailure = () => (typeof engine.lastFailure === 'function' ? engine.lastFailure() : null)
+        out = await runSkeletonFlow({ request: text, answer: '', materials, candidates: view.list, egress: gate, viewport, currentAnswerId: answerRun.answerId, judge: route(JUDGES['/decision/briefing-skeleton']), fill,
+          observeOnly: false, bindings: briefingBindings, fillCheck: briefing.fillCheck, coverageCheck: briefing.coverage, layers: briefing.layers === 'on', prefill: true, allow: async () => true })
+      } finally { entry.judgesFinished() }
       return { status: 'prefilled', outcome: out.status, ...(out.reason ? { reason: out.reason } : {}), ...entry.counts }
     } catch { return { status: 'skipped', reason: 'unavailable' } }
   }
   async function observeRoute(req, res) {
-    const reply = (code, body) => { if (!res.destroyed && !res.writableEnded) sendJson(res, code, body); return true }
+    const canWrite = () => !res.destroyed && !res.writableEnded && !res.headersSent
+    const reply = (code, body) => { if (canWrite()) sendJson(res, code, body); return true }
     if (!guardBridgeRequest(req, port)) return reply(403, { status: 'manual', reason: 'loopback-required' })
-    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return reply(405, { status: 'manual', reason: 'post-required' }) }
+    if (req.method !== 'POST') { if (canWrite()) res.setHeader('Allow', 'POST'); return reply(405, { status: 'manual', reason: 'post-required' }) }
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(415, { status: 'manual', reason: 'json-required' })
     let body
     try { body = await readJsonBody(req, { maxBytes: OBSERVE_MAX_BODY_BYTES }) } catch (error) { return reply(error?.httpStatus === 413 ? 413 : 400, { status: 'manual', reason: 'invalid-request' }) }
@@ -396,10 +399,11 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
     const action = ACTIONS.get(url.pathname) ?? route?.action
     if (!action) return false
     const isCheck = !!route
-    const reply = (code, body) => { if (!res.destroyed && !res.writableEnded) sendJson(res, code, body); return true }
+    const canWrite = () => !res.destroyed && !res.writableEnded && !res.headersSent
+    const reply = (code, body) => { if (canWrite()) sendJson(res, code, body); return true }
     if (!guardBridgeRequest(req, port)) return reply(403, { status: 'manual', reason: 'loopback-required' })
     if (req.method !== 'POST') {
-      res.setHeader('Allow', 'POST')
+      if (canWrite()) res.setHeader('Allow', 'POST')
       return reply(405, { status: 'manual', reason: 'post-required' })
     }
     // Reject bodyless/simple requests before reading; query parameters are not a DTO.

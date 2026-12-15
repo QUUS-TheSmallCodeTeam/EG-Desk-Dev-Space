@@ -54,7 +54,7 @@ function withAgents(body, agents) {
   return { ...body, agenda: { ...body.agenda, agents } };
 }
 function refuse(body, reason) { return { changed: false, body, reason }; }
-const hasAgenda = body => !!body && typeof body === 'object' && !!body.agenda && typeof body.agenda === 'object' && !Array.isArray(body.agenda);
+const hasAgenda = body => !!body && typeof body === 'object' && !Array.isArray(body) && !!body.agenda && typeof body.agenda === 'object' && !Array.isArray(body.agenda);
 
 export function addAgent(body, profileId, scope = DEFAULT_SCOPE) {
   if (!hasAgenda(body) || !isProfileId(profileId) || !isScope(scope)) return refuse(body, 'invalid');
@@ -122,7 +122,7 @@ export function resolveBoardLeadAgent(board) {
     : (typeof board.agenda?.leadAgentId === 'string' && board.agenda.leadAgentId.trim()
       ? board.agenda.leadAgentId.trim()
       : null);
-  const list = agentsOf(board.source || board);
+  const list = board.source && typeof board.source === 'object' && board.source.agenda ? agentsOf(board.source) : agentsOf(board);
   if (explicit) {
     const matched = list.find(item => item.profileId === explicit);
     return { profileId: explicit, scope: matched?.scope || DEFAULT_SCOPE };

@@ -356,9 +356,10 @@ export function shouldLaunchIntoBrowserFocus({
   ) {
     return true;
   }
-  if (!deskSession && !legacyStore && (!lifecycle || lifecycle.mode === 'desk')) return true;
+  const hasLiveCards = Array.isArray(liveCards) && liveCards.filter(Boolean).length > 0;
+  if (!hasLiveCards && !deskSession && !legacyStore && (!lifecycle || lifecycle.mode === 'desk')) return true;
   if (isDeskSessionEmpty(deskSession, legacyStore, liveCards)) return true;
-  if (!hasNonEmptyLegacyStore(legacyStore) && isUntouchedStartBrowserOnly(deskSession, startUri)) return true;
+  if (!hasLiveCards && !hasNonEmptyLegacyStore(legacyStore) && isUntouchedStartBrowserOnly(deskSession, startUri)) return true;
   return false;
 }
 
@@ -431,8 +432,9 @@ export function buildFirstDeskRevealPlan({
   const cardH = Number.isFinite(Number(browserCard?.height)) && Number(browserCard.height) >= 240 && Number(browserCard.height) < vh
     ? Math.round(Number(browserCard.height))
     : defaultH;
-  const cardX = Number.isFinite(Number(browserCard?.x)) ? Math.round(Number(browserCard.x)) : 120;
-  const cardY = Number.isFinite(Number(browserCard?.y)) ? Math.round(Number(browserCard.y)) : 80;
+  const finiteCoord = (val) => val != null && val !== '' && typeof val !== 'boolean' && Number.isFinite(Number(val));
+  const cardX = finiteCoord(browserCard?.x) ? Math.round(Number(browserCard.x)) : 120;
+  const cardY = finiteCoord(browserCard?.y) ? Math.round(Number(browserCard.y)) : 80;
 
   const fitScale = Math.min(1, workWidth / Math.max(1, cardW), workHeight / Math.max(1, cardH));
   const zoom = Math.round(Math.max(0.75, fitScale) * 1000) / 1000;

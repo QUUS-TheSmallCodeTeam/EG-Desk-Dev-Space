@@ -125,10 +125,16 @@ const lower = value => String(value).toLowerCase().normalize('NFC')
 export function collectTerms({ draft, userText = '', evidence = [], internalVocabulary = [] } = {}) {
   const text = String(draft ?? ''), seen = new Map()
   for (const pattern of TERM_PATTERNS) {
-    for (const m of text.matchAll(pattern)) seen.set(lower(m[1] ?? m[0]), (m[1] ?? m[0]).trim())
+    for (const m of text.matchAll(pattern)) {
+      const cleaned = (m[1] ?? m[0]).trim()
+      if (cleaned.length >= 2) seen.set(lower(cleaned), cleaned)
+    }
   }
-  for (const word of internalVocabulary) if (typeof word === 'string' && word.length >= 2 && lower(text).includes(lower(word))) seen.set(lower(word), word)
-  const said = lower(userText), evidenceText = lower(evidence.map(item => item.text).join('\n'))
+  for (const word of Array.isArray(internalVocabulary) ? internalVocabulary : []) {
+    if (typeof word === 'string' && word.trim().length >= 2 && lower(text).includes(lower(word))) seen.set(lower(word), word)
+  }
+  const said = lower(userText ?? '')
+  const evidenceText = lower((Array.isArray(evidence) ? evidence : []).map(item => (item && typeof item.text === 'string' && item.opaque !== true ? item.text : '')).join('\n'))
   return [...seen.values()].slice(0, DRAFT_CHECK_LIMITS.terms * 4).map(term => ({
     term, exposure: said.includes(lower(term)) ? 'user_said' : evidenceText.includes(lower(term)) ? 'in_evidence' : 'internal_only',
   }))
@@ -329,9 +335,12 @@ function certainPart(draft, spans, flaggedIdx) {
 
 // The sentences a post without any revision would keep: everything the findings did not flag.
 function trimmed(state) {
-  const flagged = new Set(state.findings.flatMap(f => (f.span === undefined ? [] : [state.claimSpans[f.span].index])))
-  // An internal term is not a sentence-level finding: cut the sentences that contain it.
-  for (const f of state.findings) if (f.kind === 'internal_term') for (const s of state.claimSpans) if (lower(s.text).includes(lower(f.term))) flagged.add(s.index)
+  const flagged = new Set(state.findings.flatMap(f => (f.span === undefined || !state.claimSpans[f.span] ? [] : [state.claimSpans[f.span].index])))
+  // An internal term is not a sentence-level finding: cut every span (including questions and claims past the cap) that contains it.
+  for (const f of state.findings) if (f.kind === 'internal_term' && typeof f.term === 'string' && f.term) {
+    const needle = lower(f.term)
+    for (let i = 0; i < state.spans.length; i++) if (lower(state.spans[i].text).includes(needle)) flagged.add(i)
+  }
   return certainPart(null, state.spans, flagged)
 }
 
@@ -419,7 +428,8 @@ export async function checkDraft({ draft, evidence = [], userText = '', internal
   let calls = 0
   const attempt = async (text, timeoutMs, recheck = false) => {
     if (budget && budget.canSpend() !== true) throw new DecisionError('budget_exceeded', 'budget')
-    const spent = now() - started
+    const rawSpent = now() - started
+    const spent = Number.isFinite(rawSpent) ? Math.max(0, rawSpent) : 0
     if (spent >= DRAFT_CHECK_LIMITS.holdMs) throw new DecisionError('timeout', 'hold limit')
     const result = await judge({ draft: text, evidence: proof, evidenceIncomplete, userText, internalVocabulary, client, thresholds, timeoutMs: Math.max(1, Math.min(timeoutMs, DRAFT_CHECK_LIMITS.holdMs - spent)), signal, design: asked, concreteOnly: recheck || concreteOnly === true })
     if (result.called) calls++

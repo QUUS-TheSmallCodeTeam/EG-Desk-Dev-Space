@@ -144,7 +144,7 @@ function normalizeContext(raw) {
 }
 
 function normalizeQuestion(provider, raw, maxOptions) {
-  if (raw === null || typeof raw !== 'object' || !NAME.test(String(raw.name)) || typeof raw.instructions !== 'string' || !PROMPT.test(raw.instructions)) return null
+  if (raw === null || typeof raw !== 'object' || typeof raw.name !== 'string' || !NAME.test(raw.name) || typeof raw.instructions !== 'string' || !PROMPT.test(raw.instructions)) return null
   if (raw.type === 'predicate') {
     let quote = null
     if (raw.quote !== undefined && raw.quote !== null) {
@@ -174,19 +174,20 @@ function normalizeQuestion(provider, raw, maxOptions) {
 
 export function createHeartbeat({ key = null, monotonicNow = () => performance.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle),
   limits = HEARTBEAT_LIMITS, onStop = null } = {}) {
-  const beatMs = Number.isSafeInteger(limits.beatMs) && limits.beatMs >= 100 ? limits.beatMs : HEARTBEAT_LIMITS.beatMs
-  const maxBeats = Number.isSafeInteger(limits.maxBeats) && limits.maxBeats > 0 ? limits.maxBeats : HEARTBEAT_LIMITS.maxBeats
+  const cfg = limits && typeof limits === 'object' ? limits : HEARTBEAT_LIMITS
+  const beatMs = Number.isSafeInteger(cfg.beatMs) && cfg.beatMs >= 100 ? cfg.beatMs : HEARTBEAT_LIMITS.beatMs
+  const maxBeats = Number.isSafeInteger(cfg.maxBeats) && cfg.maxBeats > 0 ? cfg.maxBeats : HEARTBEAT_LIMITS.maxBeats
   let state = 'idle', stopReason = null
   let base = 0, resumedAt = 0, beats = 0, timer = null, engineEvents = 0, lastEngineKind = null
   const marks = { user: 0, posted: null, engine: 0 }
   const providers = new Map(), listeners = new Set()
   let source = null
   // Judged rounds (see the contract in the header).
-  let judge = null, onRound = null, asks = 0, lastAskAt = -Infinity, noneStreak = 0, roundBusy = false, roundCap = null
+  let judge = null, onRound = null, asks = 0, lastAskAt = -Infinity, noneStreak = 0, roundBusy = false, roundCap = null, roundSeq = 0, activeRound = 0
   // Session tempo: where the beat grid starts, since when the session is idle, and what keeps an idle session alive.
   let tempo = 'active', gridAt = 0, idleSince = null, windowBeats = 0, keepAlive = null, lastNudgeAt = -Infinity, solicitedWaiting = false
   const offered = new Set()
-  const lim = name => (Number.isSafeInteger(limits[name]) && limits[name] > 0 ? limits[name] : HEARTBEAT_LIMITS[name])
+  const lim = name => (Number.isSafeInteger(cfg[name]) && cfg[name] > 0 ? cfg[name] : HEARTBEAT_LIMITS[name])
 
   // The internal time counter: milliseconds this heartbeat has been running, excluding pauses. Never goes backwards.
   const internalMs = () => (state === 'running' ? base + Math.max(0, monotonicNow() - resumedAt) : base)
@@ -287,17 +288,29 @@ export function createHeartbeat({ key = null, monotonicNow = () => performance.n
     if (!solicited && !fresh && beat.internalMs - lastAskAt < lim('askGapMs') * 2 ** Math.min(noneStreak, 3)) return
     for (const q of questions) for (const o of q.options) offered.add(key(q, o))
     if (!solicited) { asks++; lastAskAt = beat.internalMs }
+    const roundId = ++roundSeq
+    activeRound = roundId
     roundBusy = true
     const asked = monotonicNow()
     // A solicited nudge that met this round in flight takes the next beat as soon as the round ends (not the next grid beat).
-    const done = () => { if (roundCap != null) { clearTimer(roundCap); roundCap = null } roundBusy = false; if (solicitedWaiting) { solicitedWaiting = false; schedule(lim('nudgeMs')) } }
-    roundCap = setTimer(() => { roundCap = null; roundBusy = false; if (solicitedWaiting) { solicitedWaiting = false; schedule(lim('nudgeMs')) } }, lim('roundMs')); roundCap?.unref?.()
+    const done = () => {
+      if (activeRound !== roundId) return
+      if (roundCap != null) { clearTimer(roundCap); roundCap = null }
+      activeRound = 0; roundBusy = false
+      if (solicitedWaiting) { solicitedWaiting = false; schedule(lim('nudgeMs')) }
+    }
+    roundCap = setTimer(() => {
+      if (activeRound !== roundId) return
+      roundCap = null; activeRound = 0; roundBusy = false
+      if (solicitedWaiting) { solicitedWaiting = false; schedule(lim('nudgeMs')) }
+    }, lim('roundMs')); roundCap?.unref?.()
     void (async () => {
       let answers = null, failure = null
       try { answers = await judge({ beat, questions, contexts: Object.freeze(contexts) }) } catch (error) { failure = typeof error?.code === 'string' && LABEL.test(error.code) ? error.code : 'unreachable' }
+      if (activeRound !== roundId || state === 'stopped') return
       const decisionMs = Math.max(0, monotonicNow() - asked)
       const verdicts = questions.map(q => {
-        const row = answers && typeof answers === 'object' ? answers[q.wire] : null
+        const row = answers && typeof answers === 'object' && Object.hasOwn(answers, q.wire) ? answers[q.wire] : null
         const value = row && q.options.some(o => o.value === row.value) ? row.value : q.none
         const accepted = Boolean(row) && row.accepted === true && value === row.value
         const num = name => (Number.isFinite(row?.[name]) ? row[name] : null)
@@ -316,6 +329,7 @@ export function createHeartbeat({ key = null, monotonicNow = () => performance.n
           } catch { /* a provider never breaks the round */ }
         }))
       }
+      if (activeRound !== roundId || state === 'stopped') return
       try { onRound?.({ beat, decisionMs, failure, outcomes, questions: verdicts.map(v => ({ provider: v.question.provider, name: v.question.name, type: v.question.type ?? 'choice', options: v.question.options.length, none: v.question.none, verdict: v.verdict })) }) } catch { /* ignore */ }
     })().catch(() => {}).finally(done)
   }
@@ -392,6 +406,7 @@ export function createHeartbeat({ key = null, monotonicNow = () => performance.n
       base = internalMs(); state = 'stopped'; stopReason = HEARTBEAT_STOP_REASONS.includes(reason) ? reason : 'run_end'
       if (timer != null) { clearTimer(timer); timer = null }
       if (roundCap != null) { clearTimer(roundCap); roundCap = null }
+      activeRound = 0; roundBusy = false; solicitedWaiting = false
       providers.clear(); listeners.clear(); source = null; judge = null; onRound = null; keepAlive = null
       try { onStop?.(api) } catch { /* ignore */ }
       return true
@@ -413,13 +428,13 @@ export function createHeartbeat({ key = null, monotonicNow = () => performance.n
         : provider && typeof provider === 'object' ? { facts: typeof provider.facts === 'function' ? provider.facts.bind(provider) : null,
           propose: typeof provider.propose === 'function' ? provider.propose.bind(provider) : null, onVerdict: typeof provider.onVerdict === 'function' ? provider.onVerdict.bind(provider) : null,
           acknowledge: typeof provider.acknowledge === 'function' ? provider.acknowledge.bind(provider) : null } : null
-      if (state === 'stopped' || !NAME.test(String(name)) || !entry || (!entry.facts && !entry.propose)) return () => {}
-      if (!providers.has(name) && providers.size >= (limits.maxProviders ?? HEARTBEAT_LIMITS.maxProviders)) return () => {}
+      if (state === 'stopped' || typeof name !== 'string' || !NAME.test(name) || !entry || (!entry.facts && !entry.propose)) return () => {}
+      if (!providers.has(name) && providers.size >= lim('maxProviders')) return () => {}
       providers.set(name, entry)
       return () => { if (providers.get(name) === entry) providers.delete(name) }
     },
     subscribe(listener) {
-      if (state === 'stopped' || typeof listener !== 'function' || listeners.size >= (limits.maxListeners ?? HEARTBEAT_LIMITS.maxListeners)) return () => {}
+      if (state === 'stopped' || typeof listener !== 'function' || listeners.size >= lim('maxListeners')) return () => {}
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
@@ -435,13 +450,14 @@ export function createHeartbeat({ key = null, monotonicNow = () => performance.n
  * message any more, and onGone() runs once. arrived() on every new stream, left(remaining) on every closed one.
  */
 export function createWindowWatch({ graceMs = 10_000, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), onGone } = {}) {
+  const delay = Number.isFinite(graceMs) && graceMs > 0 ? Math.min(2_147_483_647, Math.floor(graceMs)) : 10_000
   let timer = null
   const cancel = () => { if (timer != null) { clearTimer(timer); timer = null } }
   return Object.freeze({
     arrived() { cancel() },
     left(remaining) {
       if (remaining > 0 || timer != null) return
-      timer = setTimer(() => { timer = null; try { onGone?.() } catch { /* never affects the bridge */ } }, graceMs)
+      timer = setTimer(() => { timer = null; try { onGone?.() } catch { /* never affects the bridge */ } }, delay)
       timer?.unref?.()
     },
     get waiting() { return timer != null },
@@ -450,12 +466,14 @@ export function createWindowWatch({ graceMs = 10_000, setTimer = (fn, ms) => set
 }
 
 export function createHeartbeats({ monotonicNow, setTimer, clearTimer, limits = HEARTBEAT_LIMITS } = {}) {
+  const cfg = limits && typeof limits === 'object' ? limits : HEARTBEAT_LIMITS
+  const maxLive = Number.isSafeInteger(cfg.maxLive) && cfg.maxLive > 0 ? cfg.maxLive : HEARTBEAT_LIMITS.maxLive
   const live = new Map()
   return Object.freeze({
     open(key) {
       if (typeof key !== 'string' || !key) return null
       live.get(key)?.stop('superseded')
-      if (live.size >= (limits.maxLive ?? HEARTBEAT_LIMITS.maxLive)) {
+      if (live.size >= maxLive) {
         // Full: a session that only idles gives way to one that is about to work (the one idle the longest). Working sessions never do.
         let oldest = null
         for (const hb of live.values()) { const idleMs = hb.tempo === 'idle' ? hb.facts().idleMs : null; if (idleMs !== null && (!oldest || idleMs > oldest.idleMs)) oldest = { hb, idleMs } }

@@ -90,7 +90,10 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const nonEmptyText = value => typeof value === 'string' && value.trim().length > 0
 const probability = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
 // Choice values are typed: the string 'true' and the boolean true are different options.
-const choiceKey = value => `${typeof value}:${String(value)}`
+// Only booleans and strings are valid choice values; non-primitives return null without calling String().
+const choiceKey = value => (typeof value === 'boolean' || typeof value === 'string') ? `${typeof value}:${value}` : null
+const MAX_TIMEOUT_MS = 2_147_483_647
+const safeTimeoutMs = (value, fallback) => Number.isFinite(value) ? Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(value))) : fallback
 
 /**
  * classifyDecisionFailure(status, body) → { code, retryable, apiCode }
@@ -254,8 +257,19 @@ async function readBody(response, signal) {
   const body = response.body
   if (typeof body?.getReader !== 'function') {
     // Legacy text-only adapters have already materialized the string before
-    // we can check it. This still bounds parsing by its actual UTF-8 size.
-    text = await response.text()
+    // we can check it. Still honor timeout/abort signals and bound UTF-8 size.
+    signal.throwIfAborted()
+    let onAbort
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason ?? new Error('aborted'))
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      text = await Promise.race([Promise.resolve().then(() => response.text()), aborted])
+      signal.throwIfAborted()
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
     if (Buffer.byteLength(text, 'utf8') > RESPONSE_MAX_BYTES) throw oversizedResponse()
   } else {
     // Count the bytes actually delivered by fetch (after content decoding),
@@ -292,7 +306,7 @@ async function readBody(response, signal) {
     } finally {
       signal.removeEventListener('abort', cancel)
       if (!complete) cancel()
-      reader.releaseLock()
+      try { reader.releaseLock() } catch {}
     }
     // Treat bad encoding like malformed JSON: never accept replacement
     // characters as provider data, but preserve a non-2xx HTTP classification.
@@ -317,8 +331,9 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
   if (!Object.hasOwn(DECISION_PROVIDERS, provider)) throw new TypeError('provider must be openai or gemini')
   const gemini = provider === 'gemini'
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function')
+  const defaultTimeoutMs = safeTimeoutMs(timeoutMs, DEFAULT_DECISION_TIMEOUT_MS)
 
-  async function post(apiKey, { input, questions, promptCacheKey = null, safetyIdentifier = null }, { timeoutMs: limit = timeoutMs, signal, authorizeDispatch, onDispatch, strictChoiceResponse = false } = {}) {
+  async function post(apiKey, { input, questions, promptCacheKey = null, safetyIdentifier = null }, { timeoutMs: limit = defaultTimeoutMs, signal, authorizeDispatch, onDispatch, strictChoiceResponse = false } = {}) {
     validateDecisionRequest({ input, questions, promptCacheKey, safetyIdentifier })
     if (strictChoiceResponse === true && (questions.length !== 1 || questions[0].type !== 'choice')) {
       throw new DecisionError('invalid_request', 'A reviewed selection needs exactly one choice question')
@@ -334,7 +349,7 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
     const wire = JSON.stringify(body)
     const controller = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; controller.abort() }, Math.max(1, limit))
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, safeTimeoutMs(limit, defaultTimeoutMs))
     const onAbort = () => controller.abort()
     signal?.addEventListener?.('abort', onAbort, { once: true })
     const started = clock()
@@ -406,20 +421,22 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
   return Object.freeze({
     model, provider, endpoint,
     async decide(request = {}) {
+      const req = record(request) ? request : {}
       const apiKey = await getApiKey()
       if (!nonEmptyText(apiKey)) throw new DecisionError('not_configured', 'No decision model API key is saved')
       // Choose at most a narrower request after the key lookup, before serialization.
       // The policy callback is synchronous and never receives the credential.
-      const dispatch = request.beforeDispatch ? request.beforeDispatch() : request
+      const dispatch = req.beforeDispatch ? req.beforeDispatch() : req
       if (!dispatch) throw new DecisionError('aborted', 'The decision request was cancelled before dispatch')
-      return post(apiKey, dispatch, request)
+      return post(apiKey, dispatch, req)
     },
     async verifyKey(apiKey, options = {}) {
       if (!nonEmptyText(apiKey)) return { status: 'invalid_key', retryable: false }
+      const opts = record(options) ? options : {}
       try {
         const { answers } = await post(apiKey, { input: 'EG-Desk key check',
           questions: [{ type: 'predicate', name: 'key_check', instructions: 'Is the input a key check message?' }] },
-        { timeoutMs: options.timeoutMs ?? 5000, signal: options.signal })
+        { timeoutMs: opts.timeoutMs ?? 5000, signal: opts.signal })
         const check = answers.key_check
         // Only normalized predicates have a finite probability in [0, 1].
         if (check?.type !== 'predicate') return { status: 'bad_response', retryable: false }
@@ -466,8 +483,17 @@ export function createDecisionBudget({ monthlyInputTokenCap = null, now = Date.n
   if (monthlyInputTokenCap !== null && !(Number.isSafeInteger(monthlyInputTokenCap) && monthlyInputTokenCap > 0)) {
     throw new TypeError('monthlyInputTokenCap must be a positive integer or null')
   }
-  const monthOf = time => { const date = new Date(time); return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}` }
-  let month = record(initial) && typeof initial.month === 'string' ? initial.month : monthOf(now())
+  const VALID_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
+  const monthOf = time => {
+    if (!Number.isFinite(time)) return null
+    const date = new Date(time)
+    const year = date.getUTCFullYear()
+    if (!Number.isFinite(year)) return null
+    return `${String(year).padStart(4, '0')}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
+  }
+  let month = record(initial) && typeof initial.month === 'string' && VALID_MONTH.test(initial.month)
+    ? initial.month
+    : (monthOf(now()) ?? monthOf(Date.now()))
   let inputTokens = record(initial) ? count(initial.inputTokens) : 0
   let estimatedInputTokens = record(initial) ? count(initial.estimatedInputTokens) : 0
   let unmeteredRequests = record(initial) ? count(initial.unmeteredRequests) : 0
@@ -476,7 +502,7 @@ export function createDecisionBudget({ monthlyInputTokenCap = null, now = Date.n
   const changed = () => { if (typeof onChange === 'function') { try { onChange(shape()) } catch {} } }
   // Forward only: a later month resets the tally; a clock that reads an earlier month than
   // the stored one (clock set back, wrong time at boot) keeps the stored tally and month.
-  const roll = () => { const current = monthOf(now()); if (current > month) { month = current; inputTokens = 0; estimatedInputTokens = 0; unmeteredRequests = 0; return true } return false }
+  const roll = () => { const current = monthOf(now()); if (current !== null && current > month) { month = current; inputTokens = 0; estimatedInputTokens = 0; unmeteredRequests = 0; return true } return false }
   return Object.freeze({
     canSpend() { roll(); return monthlyInputTokenCap === null || inputTokens + estimatedInputTokens < monthlyInputTokenCap },
     record(usage) { const rolled = roll(); const spent = count(usage?.inputTokens); inputTokens += spent; if (rolled || spent > 0) changed() },
