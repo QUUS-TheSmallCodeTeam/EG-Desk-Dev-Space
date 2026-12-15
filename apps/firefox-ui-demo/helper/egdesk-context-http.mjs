@@ -8,16 +8,31 @@ const RESOLVE_MAX_BYTES = 64 * 1024
 const COMMENT_MAX_BYTES = 16 * 1024
 const SUGGEST_SETTINGS_MAX_BYTES = 128 * 1024
 const ROUTING_KEYS = ['engineId', 'engineProfileId', 'clientThreadId', 'conversationId']
+const FORBIDDEN_ROUTE_KEYS = ['ownerKey', 'epoch', 'authority']
+const UUID_RE = '[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}'
+const OUTPUT_PATH_RE = new RegExp(`^/context/outputs/(${UUID_RE})$`, 'i')
+const BRIEFING_COMMENTS_PATH_RE = new RegExp(`^/context/briefings/(${UUID_RE})/comments$`, 'i')
+const BRIEFING_COMMENT_PATH_RE = new RegExp(`^/context/briefing-comments/(${UUID_RE})$`, 'i')
+const BRIEFING_COMMENT_CHANGE_PATH_RE = new RegExp(`^/context/briefing-comments/(${UUID_RE})/(edit|delete)$`, 'i')
+const RECORD_PATH_RE = new RegExp(`^/context/(captures|packets|briefings)/(${UUID_RE})$`, 'i')
 
 function routing(value = {}) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || ['ownerKey', 'epoch', 'authority'].some(key => Object.hasOwn(value, key))) throw Object.assign(new Error('Only engine and conversation routing hints are accepted; account authority is server-derived'), { code: 'INVALID_CONTEXT_ROUTE', httpStatus: 400 })
+  if (!value || typeof value !== 'object' || Array.isArray(value) || FORBIDDEN_ROUTE_KEYS.some(key => Object.hasOwn(value, key))) throw Object.assign(new Error('Only engine and conversation routing hints are accepted; account authority is server-derived'), { code: 'INVALID_CONTEXT_ROUTE', httpStatus: 400 })
   const hints = {}
-  for (const key of ROUTING_KEYS) if (value[key] !== undefined) {
-    if (typeof value[key] !== 'string' || !value[key] || value[key].length > 512) throw Object.assign(new Error(`Invalid ${key}`), { code: 'INVALID_CONTEXT_ROUTE', httpStatus: 400 })
+  for (const key of ROUTING_KEYS) if (Object.hasOwn(value, key) && value[key] !== undefined) {
+    if (typeof value[key] !== 'string' || !value[key] || value[key].length > 512 || value[key].includes('\0')) throw Object.assign(new Error(`Invalid ${key}`), { code: 'INVALID_CONTEXT_ROUTE', httpStatus: 400 })
     hints[key] = value[key]
   }
   if (hints.engineId && !['codex', 'claude'].includes(hints.engineId)) throw Object.assign(new Error('Selected attachments are unsupported for this engine'), { code: 'CONTEXT_ENGINE_UNSUPPORTED', httpStatus: 409 })
   return hints
+}
+
+function queryRouting(searchParams) {
+  for (const key of ROUTING_KEYS) {
+    const values = searchParams.getAll(key)
+    if (values.length > 1 && new Set(values).size > 1) throw Object.assign(new Error(`Conflicting ${key}`), { code: 'INVALID_CONTEXT_ROUTE', httpStatus: 400 })
+  }
+  return routing(Object.fromEntries(searchParams))
 }
 
 /**
@@ -33,7 +48,8 @@ function routing(value = {}) {
  * POST /context/briefing-comments/:id/delete {revision} -> {deleted: {id, briefingId, stepId, seq, deleted, deletedAt}}
  * plus captures, outputs and briefing comments below.
  */
-export function createContextHttpHandler(context, ensureAuth, { port = 39218 } = {}) {
+export function createContextHttpHandler(context, ensureAuth, options = {}) {
+  const { port = 39218 } = options && typeof options === 'object' ? options : {}
   return async (req, res, url) => {
     if (!url.pathname.startsWith('/context/')) return false
     try {
@@ -70,7 +86,10 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         sendJson(res, 201, await context.capture(body, context.authority(hints)))
         return true
       }
-      const hints = routing(Object.fromEntries(url.searchParams))
+      // CHAT-05: rewrite or delete one saved comment. Check loopback/Origin BEFORE auth so untrusted cross-origin callers never trigger auth side effects.
+      const changePre = url.pathname.match(BRIEFING_COMMENT_CHANGE_PATH_RE)
+      if (changePre && !guardBridgeRequest(req, port)) { sendJson(res, 403, { error: 'Trusted loopback origin is required', code: 'CONTEXT_LOOPBACK_REQUIRED' }); return true }
+      const hints = queryRouting(url.searchParams)
       await ensureAuth(hints)
       const authority = context.authority(hints)
       if (url.pathname === '/context/capabilities') {
@@ -94,14 +113,14 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         sendJson(res, 200, await context.listOutputVersions({ conversationId: url.searchParams.get('conversationId') ?? undefined, outputKey }, authority))
         return true
       }
-      const output = url.pathname.match(/^\/context\/outputs\/([\da-f-]{36})$/i)
+      const output = url.pathname.match(OUTPUT_PATH_RE)
       if (output) {
         if (req.method !== 'GET') { sendJson(res, 405, { error: 'Use GET for a published result', code: 'METHOD_NOT_ALLOWED' }); return true }
         sendJson(res, 200, await context.readOutput(output[1], authority))
         return true
       }
       // CHAT-05: step comments kept as records (list, add, resolve).
-      const comments = url.pathname.match(/^\/context\/briefings\/([\da-f-]{36})\/comments$/i)
+      const comments = url.pathname.match(BRIEFING_COMMENTS_PATH_RE)
       if (comments) {
         if (!['GET', 'POST'].includes(req.method)) { sendJson(res, 405, { error: 'Use GET or POST for briefing comments', code: 'METHOD_NOT_ALLOWED' }); return true }
         const result = req.method === 'GET'
@@ -111,7 +130,7 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         sendJson(res, req.method === 'GET' ? 200 : 201, result)
         return true
       }
-      const comment = url.pathname.match(/^\/context\/briefing-comments\/([\da-f-]{36})$/i)
+      const comment = url.pathname.match(BRIEFING_COMMENT_PATH_RE)
       if (comment) {
         if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST to change a comment state', code: 'METHOD_NOT_ALLOWED' }); return true }
         const result = await context.resolveBriefingComment(comment[1], await readJsonBody(req, { maxBytes: COMMENT_MAX_BYTES }), authority)
@@ -121,9 +140,8 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
       }
       // CHAT-05: rewrite or delete one saved comment. Loopback/Origin guarded
       // like other person-owned settings; body names the revision it saw.
-      const change = url.pathname.match(/^\/context\/briefing-comments\/([\da-f-]{36})\/(edit|delete)$/i)
+      const change = changePre
       if (change) {
-        if (!guardBridgeRequest(req, port)) { sendJson(res, 403, { error: 'Trusted loopback origin is required', code: 'CONTEXT_LOOPBACK_REQUIRED' }); return true }
         if (req.method !== 'POST') { sendJson(res, 405, { error: `Use POST to ${change[2].toLowerCase()} a comment`, code: 'METHOD_NOT_ALLOWED' }); return true }
         const body = await readJsonBody(req, { maxBytes: COMMENT_MAX_BYTES })
         const result = change[2].toLowerCase() === 'edit'
@@ -133,7 +151,7 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         sendJson(res, 200, result)
         return true
       }
-      const match = url.pathname.match(/^\/context\/(captures|packets|briefings)\/([\da-f-]{36})$/i)
+      const match = url.pathname.match(RECORD_PATH_RE)
       if (req.method !== 'GET' || !match) { sendJson(res, 404, { error: 'Unknown context endpoint' }); return true }
       const owner = context.owner(authority)
       if (match[1] === 'captures') {
@@ -154,7 +172,7 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
           await context.validateCaptures(authority, [capture], hints)
           if (!authority.conversationId || record.binding?.conversationId !== authority.conversationId) throw Object.assign(new Error('Read receipt belongs to another conversation'), { code: 'CONTEXT_THREAD_MISMATCH', httpStatus: 403 })
         }
-        if (match[1] === 'packets' && hashContent(record.deliveryText) !== record.deliveryHash) throw Object.assign(new Error('Packet integrity check failed'), { code: 'PACKET_CORRUPT', httpStatus: 409 })
+        if (match[1] === 'packets' && (typeof record.deliveryText !== 'string' || typeof record.deliveryHash !== 'string' || hashContent(record.deliveryText) !== record.deliveryHash)) throw Object.assign(new Error('Packet integrity check failed'), { code: 'PACKET_CORRUPT', httpStatus: 409 })
         const receipts = match[1] === 'packets' ? await context.store.listRecords(owner, 'deliveries', receipt => receipt.packetId === match[2]) : []
         // CTX-03: the run's resolver record answers '왜 이것이 붙었나' (null when
         // the run used explicit attachments only). CTX-04: staleSources lists
@@ -166,7 +184,11 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         context.assertAuthority(authority)
         sendJson(res, 200, match[1] === 'packets' ? { ...record, deliveryStatus: receipts.length ? 'sent-to-app-server' : 'prepared', resolver, staleSources } : record)
       }
-    } catch (error) { sendJson(res, error?.httpStatus || 500, { error: publicText(extractErrorText(error), 2000) || 'CONTEXT_ERROR', code: error?.code || 'CONTEXT_ERROR' }) }
+    } catch (error) {
+      const statusCode = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
+      const code = typeof error?.code === 'string' && error.code ? error.code : 'CONTEXT_ERROR'
+      sendJson(res, statusCode, { error: publicText(extractErrorText(error), 2000) || 'CONTEXT_ERROR', code })
+    }
     return true
   }
 }

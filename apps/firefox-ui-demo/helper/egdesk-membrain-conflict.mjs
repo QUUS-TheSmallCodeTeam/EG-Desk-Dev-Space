@@ -31,11 +31,24 @@ export const CONFLICT_TARGET_QUESTION = 'Multiple earlier recorded values are li
 export const CONFLICT_TARGET_ALL_DESC = 'The Message replaces or conflicts with ALL of the listed earlier values.'
 export const CONFLICT_TARGET_NONE_DESC = 'None of the listed earlier values is about the same property as the Message.'
 
+const safeString = value => (typeof value === 'string' ? value : '')
+const safeDatePrefix = value => {
+  if (typeof value !== 'string') return ''
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 10)
+  return clean ? `(${clean}) ` : ''
+}
+const safeReadChoice = (answers, name, opts) => {
+  const ans = answers && typeof answers === 'object' && Object.hasOwn(answers, name) ? answers[name] : null
+  if (ans?.type !== 'choice' || !Array.isArray(ans.probabilities)) return { state: 'unknown', value: null, confidence: null, margin: null, ranked: [] }
+  return readChoice({ [name]: ans }, name, opts)
+}
+
 export function conflictTargetOptions(priors) {
+  const items = Array.isArray(priors) ? priors : []
   return [
-    ...priors.map((item, index) => ({
+    ...items.map((item, index) => ({
       value: `${CONFLICT_TARGET_PRIOR_PREFIX}${index + 1}`,
-      description: `The Message replaces or conflicts ONLY with earlier value #${index + 1} (${compactText(item.value, CONFLICT_VALUE_CHARS)}), while the other listed earlier value(s) state separate properties that still stand.`,
+      description: `The Message replaces or conflicts ONLY with earlier value #${index + 1} (${compactText(safeString(item?.value), CONFLICT_VALUE_CHARS)}), while the other listed earlier value(s) state separate properties that still stand.`,
     })),
     { value: CONFLICT_TARGET_ALL, description: CONFLICT_TARGET_ALL_DESC },
     { value: CONFLICT_TARGET_NONE, description: CONFLICT_TARGET_NONE_DESC },
@@ -52,7 +65,7 @@ function resolveConflictTarget(priors, targetRead) {
 }
 
 const conflictTokens = text => {
-  const clean = String(text ?? '').normalize('NFKC').toLowerCase()
+  const clean = safeString(text).normalize('NFKC').toLowerCase()
   const raw = clean.match(/[a-z0-9가-힣]{2,}/g) || []
   const out = new Set()
   for (const tok of raw) {
@@ -69,8 +82,9 @@ const conflictTokens = text => {
  * (the person confirmed it, an import, or no change-log row) counts as confirmed by the person: it is never replaced.
  * When more than CONFLICT_MAX_PRIORS active facts exist and message is provided, selects the most lexically relevant priors (tie-broken by recency) while preserving oldest-first order.
  */
-export function priorFacts(graph, aboutId, scope = null, { message = '' } = {}) {
-  if (!graph || typeof aboutId !== 'string' || !aboutId) return []
+export function priorFacts(graph, aboutId, scope = null, options = {}) {
+  const { message = '' } = options && typeof options === 'object' ? options : {}
+  if (!graph || typeof graph !== 'object' || typeof aboutId !== 'string' || !aboutId) return []
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
   const rowByNodeId = new Map()
   for (const row of log) {
@@ -79,11 +93,26 @@ export function priorFacts(graph, aboutId, scope = null, { message = '' } = {}) 
       if (item?.collection === 'nodes' && typeof item.key === 'string' && !rowByNodeId.has(item.key)) rowByNodeId.set(item.key, row)
     }
   }
-  const sameScope = node => (scope ? node.scope?.agentProfileId === scope.profileId || node.scope?.agentProfileId === scope.agentProfileId : node.scope == null)
-  const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
+  const scopeId = scope && typeof scope === 'object'
+    ? (typeof scope.agentProfileId === 'string' && scope.agentProfileId ? scope.agentProfileId
+      : typeof scope.profileId === 'string' && scope.profileId ? scope.profileId : null)
+    : null
+  const sameScope = node => {
+    if (scope != null) {
+      if (!scopeId) return false
+      return typeof node.scope?.agentProfileId === 'string' && node.scope.agentProfileId === scopeId
+    }
+    return node.scope == null
+  }
+  const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true
+    || (typeof node?.decisionOwner === 'string' && ['person', 'human', 'user'].includes(node.decisionOwner.trim().toLowerCase()))
   const out = []
+  const seenIds = new Set()
   for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
-    if (node?.type !== 'fact' || node.about !== aboutId || node.supersededBy || node.prohibited === true || node.forbidden === true || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
+    if (!node || typeof node !== 'object' || node.type !== 'fact' || typeof node.id !== 'string' || !node.id.trim() || node.id === aboutId || seenIds.has(node.id)) continue
+    const superseded = typeof node.supersededBy === 'string' && Boolean(node.supersededBy.trim()) && node.supersededBy !== node.id
+    if (node.about !== aboutId || superseded || node.prohibited === true || node.forbidden === true || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
+    seenIds.add(node.id)
     const row = rowByNodeId.get(node.id)
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
     out.push({ id: node.id, value: node.value.trim(), at: row?.at ?? null, source: row ? { changeId: row.changeId, at: row.at ?? null, auto } : { changeId: null, at: null, auto: false }, confirmedByPerson: !auto })
@@ -110,8 +139,9 @@ export function priorFacts(graph, aboutId, scope = null, { message = '' } = {}) 
 
 /** The decision model reads the new statement and the earlier values with their dates (context for the judgment, never to record). */
 export function conflictInput(message, priors) {
-  const lines = priors.map((item, index) => `${index + 1}. ${item.at ? `(${String(item.at).slice(0, 10)}) ` : ''}${compactText(item.value, CONFLICT_VALUE_CHARS)}`)
-  return `Message:\n${String(message || '').trim()}\n\nEarlier recorded value(s) of the same thing, oldest first:\n${lines.join('\n')}`
+  const items = Array.isArray(priors) ? priors : []
+  const lines = items.map((item, index) => `${index + 1}. ${safeDatePrefix(item?.at)}${compactText(safeString(item?.value), CONFLICT_VALUE_CHARS)}`)
+  return `Message:\n${safeString(message).trim()}\n\nEarlier recorded value(s) of the same thing, oldest first:\n${lines.join('\n')}`
 }
 
 /**
@@ -123,9 +153,10 @@ export function conflictInput(message, priors) {
  * an unresolved target never bulk-supersedes ('replace' becomes 'conflict'), 'none' becomes 'add' with [], and person-confirmed checks run only on the matched prior(s).
  * An answer under the bar means it cannot be decided: 'conflict'. A missing or failed answer is not a judgment: 'add' (the record is written as it is without the flag).
  */
-export async function planConflict({ graph, aboutId, scope = null, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function planConflict(options = {}) {
+  const { graph, aboutId, scope = null, message, client, thresholds: overrides, timeoutMs, signal } = options && typeof options === 'object' ? options : {}
   const priors = priorFacts(graph, aboutId, scope, { message })
-  if (!priors.length || !client) return { mode: CONFLICT_ADD, priors: [] }
+  if (!priors.length || typeof client?.decide !== 'function') return { mode: CONFLICT_ADD, priors: [] }
   const thresholds = decisionThresholds(overrides)
   const questions = [choiceQuestion('membrain_fact_conflict', CONFLICT_QUESTION, tableOptions(CONFLICT_OPTIONS))]
   if (priors.length > 1) {
@@ -134,9 +165,9 @@ export async function planConflict({ graph, aboutId, scope = null, message, clie
   let result
   try { result = await client.decide({ input: conflictInput(message, priors), questions, timeoutMs, signal }) }
   catch { return { mode: CONFLICT_ADD, priors: [], receipt: { useCase: 'membrain.conflict', state: 'unreachable' } } }
-  const read = readChoice(result?.answers, 'membrain_fact_conflict', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const read = safeReadChoice(result?.answers, 'membrain_fact_conflict', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const targetRead = priors.length > 1
-    ? readChoice(result?.answers, 'membrain_fact_conflict_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    ? safeReadChoice(result?.answers, 'membrain_fact_conflict_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     : null
   const receipt = {
     useCase: 'membrain.conflict',
@@ -166,7 +197,8 @@ export async function planConflict({ graph, aboutId, scope = null, message, clie
 /** The receipt line of a finished record, or null when the row has no conflict mark. */
 export function conflictReceiptText(row, summary) {
   const mode = row?.provenance?.conflict
-  if (mode === CONFLICT_REPLACE) return MEMBRAIN_CONFLICT_TEXT.replaced(summary)
-  if (mode === CONFLICT_CONFLICT) return MEMBRAIN_CONFLICT_TEXT.conflict(summary)
+  const clean = safeString(summary)
+  if (mode === CONFLICT_REPLACE) return MEMBRAIN_CONFLICT_TEXT.replaced(clean)
+  if (mode === CONFLICT_CONFLICT) return MEMBRAIN_CONFLICT_TEXT.conflict(clean)
   return null
 }

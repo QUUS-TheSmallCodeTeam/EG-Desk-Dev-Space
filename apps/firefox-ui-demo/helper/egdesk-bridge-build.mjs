@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { readFile as readFileAsync } from 'node:fs/promises' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { open as openAsync, readFile as readFileAsync, realpath as realpathAsync } from 'node:fs/promises' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,7 +21,40 @@ const MODULE_REFERENCE = [
   /\bnew URL\(\s*['"](\.{1,2}\/[^'"\n]+\.m?js)['"]\s*,\s*import\.meta\.url\s*\)/g,
 ]
 
+const OPEN_LOCAL_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)
+
+function isWithinRoot(name) {
+  return Boolean(name) && name !== '..' && !name.startsWith('../') && !path.isAbsolute(name) && !name.includes('\0')
+}
+
+function readLocalFileSync(file, realRoot) {
+  const fd = openSync(file, OPEN_LOCAL_FLAGS)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ELOOP' })
+    const realFile = realpathSync(file)
+    if (!realFile.startsWith(realRoot + path.sep)) throw Object.assign(new Error('symlink escapes helper root'), { code: 'ELOOP' })
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function readLocalFileAsync(file, realRoot) {
+  const fh = await openAsync(file, OPEN_LOCAL_FLAGS)
+  try {
+    const stat = await fh.stat()
+    if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ELOOP' })
+    const realFile = await realpathAsync(file)
+    if (!realFile.startsWith(realRoot + path.sep)) throw Object.assign(new Error('symlink escapes helper root'), { code: 'ELOOP' })
+    return await fh.readFile('utf8')
+  } finally {
+    await fh.close()
+  }
+}
+
 export function localModuleReferences(source) {
+  if (typeof source !== 'string') return []
   const found = new Set()
   for (const pattern of MODULE_REFERENCE) for (const match of source.matchAll(pattern)) found.add(match[1])
   return [...found]
@@ -30,14 +63,26 @@ export function localModuleReferences(source) {
 // The helper modules the entry loads: its relative import graph, limited to
 // the entry's directory. Packages and Node builtins are not helper source.
 // Line endings are normalized so one checkout hashes the same on every OS.
-export function bridgeSourceFiles({ entry = BRIDGE_ENTRY, readFile = readFileSync } = {}) {
-  const root = path.dirname(entry)
+export function bridgeSourceFiles(options = {}) {
+  const { entry = BRIDGE_ENTRY, readFile = readFileSync } = options && typeof options === 'object' ? options : {}
+  if (typeof entry !== 'string' || !entry || entry.includes('\0')) return []
+  const resolvedEntry = path.resolve(entry)
+  const root = path.dirname(resolvedEntry)
+  let realRoot = null
+  if (readFile === readFileSync) {
+    try { realRoot = realpathSync(root) } catch (error) {
+      if (error?.code === 'ENOENT') return []
+      throw error
+    }
+  }
   const files = new Map()
+  const seen = new Set()
   const visit = file => {
     const name = path.relative(root, file).split(path.sep).join('/')
-    if (files.has(name) || name.startsWith('../') || path.isAbsolute(name)) return
+    if (seen.has(name) || !isWithinRoot(name)) return
+    seen.add(name)
     let text
-    try { text = readFile(file, 'utf8') } catch (error) {
+    try { text = readFile === readFileSync ? readLocalFileSync(file, realRoot) : readFile(file, 'utf8') } catch (error) {
       if (error?.code === 'ENOENT') return
       throw error
     }
@@ -45,7 +90,7 @@ export function bridgeSourceFiles({ entry = BRIDGE_ENTRY, readFile = readFileSyn
     files.set(name, text)
     for (const specifier of localModuleReferences(text)) visit(path.resolve(path.dirname(file), specifier))
   }
-  visit(path.resolve(entry))
+  visit(resolvedEntry)
   return [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, text]) => ({ name, text }))
 }
 
@@ -61,14 +106,15 @@ export function computeBridgeBuildHash(options = {}) {
 
 // Read once when the bridge starts. A failed read leaves buildHash null and
 // keeps the bridge running; it never reports a mismatch it cannot know.
-export function startBridgeBuild({ now = Date.now, compute = computeBridgeBuildHash } = {}) {
+export function startBridgeBuild(options = {}) {
+  const { now = Date.now, compute = computeBridgeBuildHash } = options && typeof options === 'object' ? options : {}
   if (process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on' && compute === computeBridgeBuildHash) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
     return createDeferredBridgeBuild({ now })
   }
   let buildHash = null
   try {
     const value = compute()
-    if (BUILD_HASH.test(value)) buildHash = value
+    if (typeof value === 'string' && BUILD_HASH.test(value)) buildHash = value
   } catch {}
   return Object.freeze({ buildHash, startedAt: now() })
 }
@@ -76,8 +122,18 @@ export function startBridgeBuild({ now = Date.now, compute = computeBridgeBuildH
 // EGDESK_PERF_FAST_BRIDGE_BOOT-BEGIN
 const deferredBridgeBuilds = new WeakMap()
 
-export async function bridgeSourceFilesAsync({ entry = BRIDGE_ENTRY, readFile = readFileAsync, concurrency = 16 } = {}) {
-  const root = path.dirname(entry)
+export async function bridgeSourceFilesAsync(options = {}) {
+  const { entry = BRIDGE_ENTRY, readFile = readFileAsync, concurrency = 16 } = options && typeof options === 'object' ? options : {}
+  if (typeof entry !== 'string' || !entry || entry.includes('\0')) return []
+  const resolvedEntry = path.resolve(entry)
+  const root = path.dirname(resolvedEntry)
+  let realRoot = null
+  if (readFile === readFileAsync) {
+    try { realRoot = await realpathAsync(root) } catch (error) {
+      if (error?.code === 'ENOENT') return []
+      throw error
+    }
+  }
   const files = new Map()
   const seen = new Set()
   const queue = []
@@ -86,11 +142,11 @@ export async function bridgeSourceFilesAsync({ entry = BRIDGE_ENTRY, readFile = 
   const limit = Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 16
   const enqueue = file => {
     const name = path.relative(root, file).split(path.sep).join('/')
-    if (seen.has(name) || name.startsWith('../') || path.isAbsolute(name)) return
+    if (seen.has(name) || !isWithinRoot(name)) return
     seen.add(name)
     queue.push({ file, name })
   }
-  enqueue(path.resolve(entry))
+  enqueue(resolvedEntry)
   await new Promise((resolve, reject) => {
     const pump = () => {
       if (firstError) {
@@ -104,7 +160,7 @@ export async function bridgeSourceFilesAsync({ entry = BRIDGE_ENTRY, readFile = 
       while (!firstError && active < limit && queue.length > 0) {
         const { file, name } = queue.shift()
         active += 1
-        Promise.resolve().then(() => readFile(file, 'utf8')).then(raw => {
+        Promise.resolve().then(() => (readFile === readFileAsync ? readLocalFileAsync(file, realRoot) : readFile(file, 'utf8'))).then(raw => {
           const text = String(raw).replace(/\r\n/g, '\n')
           files.set(name, text)
           for (const specifier of localModuleReferences(text)) enqueue(path.resolve(path.dirname(file), specifier))
@@ -131,7 +187,8 @@ export async function computeBridgeBuildHashAsync(options = {}) {
   return hash.digest('hex')
 }
 
-export function createDeferredBridgeBuild({ now = Date.now, compute = computeBridgeBuildHashAsync } = {}) {
+export function createDeferredBridgeBuild(options = {}) {
+  const { now = Date.now, compute = computeBridgeBuildHashAsync } = options && typeof options === 'object' ? options : {}
   const startedAt = now()
   let buildHash = null
   let pending = null
@@ -142,7 +199,7 @@ export function createDeferredBridgeBuild({ now = Date.now, compute = computeBri
   const start = () => {
     if (!pending) {
       pending = Promise.resolve().then(() => compute()).then(value => {
-        if (BUILD_HASH.test(value)) buildHash = value
+        if (typeof value === 'string' && BUILD_HASH.test(value)) buildHash = value
         return build
       }, () => build)
     }
@@ -166,7 +223,8 @@ export function waitForBridgeBuild(build) {
 // overlayBuild query when a header cannot be sent. Anything else counts as
 // not sent.
 export function expectedOverlayBuild(headers = {}, searchParams = null) {
-  const raw = headers?.[OVERLAY_BUILD_HEADER] ?? searchParams?.get?.(OVERLAY_BUILD_QUERY) ?? null
+  const fromHeader = headers && typeof headers === 'object' && Object.hasOwn(headers, OVERLAY_BUILD_HEADER) ? headers[OVERLAY_BUILD_HEADER] : null
+  const raw = fromHeader ?? searchParams?.get?.(OVERLAY_BUILD_QUERY) ?? null
   if (typeof raw !== 'string') return null
   const value = raw.trim().toLowerCase()
   return BUILD_HASH.test(value) ? value : null

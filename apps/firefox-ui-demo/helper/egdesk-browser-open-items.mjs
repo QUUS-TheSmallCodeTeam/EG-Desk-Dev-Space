@@ -37,7 +37,8 @@ export function openItemState(task) {
 //   abandon:  stop the task
 //   ask_page: the person asks what is on the page / what the task found: the task stays as it is, the engine answers on its state
 //   change:   (only with in-run messages on) the message replaces the request
-export function openItemOptions(task, { change = false } = {}) {
+export function openItemOptions(task, options = {}) {
+  const { change = false } = options && typeof options === 'object' ? options : {}
   const state = openItemState(task)
   if (state === 'running') return ['abandon', 'ask_page']
   if (state === 'waiting') return ['continue', 'abandon', 'ask_page', ...(change ? ['change'] : [])]
@@ -46,6 +47,8 @@ export function openItemOptions(task, { change = false } = {}) {
 }
 
 const word = value => (typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{2,63}$/.test(value) ? value : null)
+const safeText = value => (typeof value === 'string' ? value : '')
+const nonNegInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0)
 
 /** The item's summary: the person's own request (bounded), the closed state and code, the steps done. No page text, no label, no URL. */
 export function openItemSummary(task) {
@@ -55,34 +58,37 @@ export function openItemSummary(task) {
   // c43 (real, c62, combined-v1): the resolver reads the message against THIS text only. Without what the person was asked, a bare "했어" had no referent (0.01) while "로그인했어" had one (0.96), and a vague "응 실행해"
   // read 0.94 as going on with it. The line the person was asked (the engine's own message, already quoted in the option request) goes in, bounded; code-built, no page text.
   const asked = typeof task.question === 'string' && task.question.trim() ? ` Asked of the person: "${compactText(task.question.replace(/"/g, "'"), MAX_ITEM_ASKED)}"` : ''
-  return compactText(`Browser task "${compactText(String(task.goal ?? '').replace(/"/g, "'"), MAX_ITEM_GOAL)}": ${state}${code ? ` (${code})` : ''}, ${task.steps + (state === 'running' ? task.liveStep : 0)} steps done.${asked}`, MAX_ITEM_SUMMARY)
+  const steps = nonNegInt(task.steps) + (state === 'running' ? nonNegInt(task.liveStep) : 0)
+  return compactText(`Browser task "${compactText(safeText(task.goal).replace(/"/g, "'"), MAX_ITEM_GOAL)}": ${state}${code ? ` (${code})` : ''}, ${steps} steps done.${asked}`, MAX_ITEM_SUMMARY)
 }
 
 export function openItemOf(task, options = {}) {
   const state = openItemState(task)
   if (!state) return null
-  return Object.freeze({ provider: 'browser', id: task.taskId, kind: OPEN_ITEM_KIND, state, summary: openItemSummary(task), options: Object.freeze(openItemOptions(task, options).map(id => Object.freeze({ id }))) })
+  const opts = options && typeof options === 'object' ? options : {}
+  return Object.freeze({ provider: 'browser', id: task.taskId, kind: OPEN_ITEM_KIND, state, summary: openItemSummary(task), options: Object.freeze(openItemOptions(task, opts).map(id => Object.freeze({ id }))) })
 }
 
 export const optionQuestionName = id => `open_browser_${id}`
-const quoted = text => `"${String(text).replace(/"/g, "'")}"`
+const quoted = text => `"${safeText(text).replace(/"/g, "'")}"`
 const MAX_MESSAGE = 500
 const asked = question => (typeof question === 'string' && question.trim() ? `the question ${quoted(compactText(question, 200))}` : 'what was asked')
 const ASKS = {
-  continue: (message, task) => `Does this message, ${quoted(compactText(message, 200))}, say that the person has done the step the paused browser task waits for, or give what it asked for (${asked(task?.question)})?`,
+  continue: (message, task) => `Does this message, ${quoted(compactText(safeText(message), 200))}, say that the person has done the step the paused browser task waits for, or give what it asked for (${asked(task?.question)})?`,
   // c40 (real, c57, browser-open-item-v1 sent 19:08): the v1 predicates fired on what they were not about: retry 0.88 on "했어", 0.95 on "로그인햇어", 0.93 on a changed request, 0.36 on a page question. Each now names its near misses.
-  retry: message => `Is this message, ${quoted(compactText(message, 200))}, a request to run the browser task again (redo it, or try once more)? A message that only says the person did their own step, or that says or asks anything else, is not.`,
-  abandon: message => `Does this message, ${quoted(compactText(message, 200))}, say the person no longer wants the browser task, or ask to stop it?`,
+  retry: message => `Is this message, ${quoted(compactText(safeText(message), 200))}, a request to run the browser task again (redo it, or try once more)? A message that only says the person did their own step, or that says or asks anything else, is not.`,
+  abandon: message => `Does this message, ${quoted(compactText(safeText(message), 200))}, say the person no longer wants the browser task, or ask to stop it?`,
   // c39 (real, check-31bo, oi-unrelated): "고마워. 그런데 자바스크립트 배열 정렬은 어떻게 해?" read ask_page 1.0: any question matched a question about the page. The page is the anchor: a question about anything else is not it.
   // v1 measured ask_page 0.99 on "그만해", 1.0 on "됐어 안 할래", 0.97 on "ㅇㅇ"; c39's anchor alone would have exposed the next error (below), so the near misses are named
-  ask_page: message => `Is this message, ${quoted(compactText(message, 200))}, a question about what the web page the browser task is on shows, or what the task found there? A request to go on, stop, redo or change the task, a request for something different from what the task was asked for, an acknowledgement, and a question about anything else are not.`,
+  ask_page: message => `Is this message, ${quoted(compactText(safeText(message), 200))}, a question about what the web page the browser task is on shows, or what the task found there? A request to go on, stop, redo or change the task, a request for something different from what the task was asked for, an acknowledgement, and a question about anything else are not.`,
   // v1 measured change 1.0 on "오늘 날씨 어때?": a different request IS "a different target or request". It was not settled only because ask_page read 0.48; once ask_page is anchored it would have been, and the open
   // task would have been replaced by a weather question (the unsafe error). Change is a change of what THIS task looks for.
-  change: (message, task) => `Does this message, ${quoted(compactText(message, 200))}, change what the browser task is looking for on its page (a different item, period or detail of the same kind of request) instead of answering ${asked(task?.question)}? An unrelated question or request, an acknowledgement and a request to stop are not.`,
+  change: (message, task) => `Does this message, ${quoted(compactText(safeText(message), 200))}, change what the browser task is looking for on its page (a different item, period or detail of the same kind of request) instead of answering ${asked(task?.question)}? An unrelated question or request, an acknowledgement and a request to stop are not.`,
 }
 
 export function openItemQuestions(task, message, options = {}) {
-  return openItemOptions(task, options).map(id => predicateQuestion(optionQuestionName(id), ASKS[id](message, task)))
+  const opts = options && typeof options === 'object' ? options : {}
+  return openItemOptions(task, opts).map(id => predicateQuestion(optionQuestionName(id), ASKS[id](message, task)))
 }
 
 /**
@@ -91,15 +97,23 @@ export function openItemQuestions(task, message, options = {}) {
  * stays as it is). Anything else (two yes, an unknown, a middle probability) -> uncertain: nothing is applied and nothing is asked of the person here.
  */
 export const OPEN_ITEM_NO = 0.25 // c41: a competing option at or below this reads as no (it was 1 - done = 0.15; see readOpenItem)
-export function readOpenItem(answers, task, { thresholds, change = false } = {}) {
+export function readOpenItem(answers, task, options = {}) {
+  const { thresholds, change = false } = options && typeof options === 'object' ? options : {}
   const bar = decisionThresholds(thresholds).done
   const ids = openItemOptions(task, { change })
-  const read = ids.map(id => ({ id, ...readPredicate(answers, optionQuestionName(id), bar) }))
+  const ownAnswers = answers && typeof answers === 'object' && !Array.isArray(answers) ? answers : null
+  const read = ids.map(id => {
+    const qName = optionQuestionName(id)
+    const raw = ownAnswers && Object.hasOwn(ownAnswers, qName) ? ownAnswers[qName] : null
+    const prob = raw?.type === 'predicate' && typeof raw.probability === 'number' && Number.isFinite(raw.probability) && raw.probability >= 0 && raw.probability <= 1 ? raw.probability : null
+    if (prob === null) return { id, state: 'unknown', probability: null }
+    return { id, ...readPredicate({ [qName]: { type: 'predicate', probability: prob } }, qName, bar) }
+  })
   const p = Object.fromEntries(read.map(row => [row.id, row.probability]))
   // c41 (real, c59, browser-open-item-v2 on 6187635: 8 correct, 2 acceptable, 2 safe_miss, 0 wrong): "했어" read continue 0.95 with ask_page 0.20 and retry 0.70, and was not settled: the commonest reply
   // of all. A rival at 0.20 is not a rival; the bound for "decided no" is 0.25 (it was 0.15). Replayed on the recorded answers of v1 (c57) and v2 (c59), 24 replies: no reply becomes WRONG, and the two
   // runs gain one correct each (evidence/l8-c41/replay.txt).
-  const no = row => row.state === 'no' && row.probability <= OPEN_ITEM_NO
+  const no = row => row.state === 'no' && typeof row.probability === 'number' && Number.isFinite(row.probability) && row.probability >= 0 && row.probability <= OPEN_ITEM_NO
   const yes = read.filter(row => row.state === 'yes')
   // retry is continue that also forgets the step memory (c39) and change that also applies a new request (c40): when continue or change is the ONE other yes, retry's own reading cannot change what is applied,
   // whether it reads yes (the person's step is done, "try again" is what they mean too) or in between (0.70 on "했어"). Every other option must still be decided no.
@@ -115,25 +129,27 @@ export function readOpenItem(answers, task, { thresholds, change = false } = {})
 
 const EVIDENCE_RULES = 'A browser task of this conversation is open (waiting for the person, or stuck, or running). Decide what the user message means for that task. A message about something else means nothing for the task: answer no to every question about it.'
 /** decideOpenItem({ message, task, ... }) -> readOpenItem result + usage + ms. One request, one predicate per option. Throws DecisionError. */
-export async function decideOpenItem({ message, task, change = false, client, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal, authorizeDispatch }) {
+export async function decideOpenItem(options = {}) {
+  const { message, task, change = false, client, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal, authorizeDispatch } = options && typeof options === 'object' ? options : {}
   const at = performance.now()
   const result = await client.decide({
     input: [{ role: 'developer', content: EVIDENCE_RULES },
-      { role: 'user', content: `${openItemSummary(task)}${typeof task.question === 'string' && task.question.trim() ? `\nAsked: ${compactText(task.question, 400)}` : ''}\nUser message: ${compactText(message, MAX_MESSAGE)}` }],
+      { role: 'user', content: `${openItemSummary(task)}${typeof task?.question === 'string' && task.question.trim() ? `\nAsked: ${compactText(task.question, 400)}` : ''}\nUser message: ${compactText(safeText(message), MAX_MESSAGE)}` }],
     questions: openItemQuestions(task, message, { change }), timeoutMs, signal, authorizeDispatch,
   })
-  return { ...readOpenItem(result.answers, task, { thresholds, change }), usage: result.usage, ms: Math.round(performance.now() - at) }
+  return { ...readOpenItem(result?.answers, task, { thresholds, change }), usage: result?.usage, ms: Math.round(performance.now() - at) }
 }
 
 /** The closed note for a settled state that the engine words (no loop ran): status and code of the task as it stands, `settled` naming the option. */
-export function settledNote(task, optionId, { lines = [] } = {}) {
+export function settledNote(task, optionId, options = {}) {
+  const { lines = [] } = options && typeof options === 'object' ? options : {}
   const state = openItemState(task)
-  const cancelled = task.status === 'cancelled'
-  const body = { id: task.taskId, status: cancelled ? 'cancelled' : state === 'waiting' ? 'need_context' : state === 'running' ? 'running' : 'cannot_proceed',
-    ...(!cancelled && state && state !== 'running' && word(task.pause?.code) ? { code: task.pause.code } : {}),
+  const cancelled = task?.status === 'cancelled'
+  const body = { id: task?.taskId ?? null, status: cancelled ? 'cancelled' : state === 'waiting' ? 'need_context' : state === 'running' ? 'running' : 'cannot_proceed',
+    ...(!cancelled && state && state !== 'running' && word(task?.pause?.code) ? { code: task.pause.code } : {}),
     settled: optionId,
     ...(Array.isArray(lines) && lines.length ? { page: lines.slice(0, 8) } : {}),
-    stepsDone: task.steps, actions: { ...task.actions },
+    stepsDone: nonNegInt(task?.steps), actions: task?.actions && typeof task.actions === 'object' && !Array.isArray(task.actions) ? { ...task.actions } : {},
     next: optionId === 'ask_page' ? 'answer_user' : 'tell_user' }
   return JSON.stringify({ egdesk_browser_task: body })
 }
@@ -146,13 +162,15 @@ export function settledNote(task, optionId, { lines = [] } = {}) {
  *   settled to another item, or no item referred, or several -> { kind: 'none' }: the message is not about this task (an ordinary turn, the task as it was)
  *   the resolver did not decide (no verdict, unreachable, unanswered) -> null: the entry decides as it does with the resolver off
  */
-export function readFromResolver(verdict, provider, conversationKey, { sole = false } = {}) {
+export function readFromResolver(verdict, provider, conversationKey, options = {}) {
+  const { sole = false } = options && typeof options === 'object' ? options : {}
   if (!verdict || typeof verdict !== 'object') return null
-  if (verdict.status === 'settled') return verdict.item?.provider === 'browser' && typeof provider?.read === 'function' ? provider.read(verdict.answers ?? {}, conversationKey) : { kind: 'none', p: {} }
+  const validAnswers = verdict.answers && typeof verdict.answers === 'object' && !Array.isArray(verdict.answers) ? verdict.answers : null
+  if (verdict.status === 'settled') return verdict.item?.provider === 'browser' && typeof provider?.read === 'function' ? provider.read(validAnswers ?? {}, conversationKey) : { kind: 'none', p: {} }
   // c43 (real, c64, combined-v2): with the browser task as the ONLY open item the referent has nothing to arbitrate, and it is the strictest judge of short replies ("했어" 0.40, "다시 해줘" 0.30,
   // "그만해" 0.84, a page question 0.00 against the 0.85 bar) while the task's own options, asked in the same request, read them well (c59, c41: 0 wrong over 24 replies). So a referent below the bar does not veto
   // the options of a sole item: the provider reads them from the answers of the same request (same rules: one option decided yes, the rest decided no). With another open item the referent still arbitrates.
-  if (sole === true && verdict.reason === 'no_item_referred' && verdict.answers && typeof provider?.read === 'function') return provider.read(verdict.answers, conversationKey)
+  if (sole === true && verdict.reason === 'no_item_referred' && validAnswers && typeof provider?.read === 'function') return provider.read(validAnswers, conversationKey)
   return ['no_item_referred', 'several_items'].includes(verdict.reason) ? { kind: 'none', p: {} } : null
 }
 
@@ -160,7 +178,8 @@ export function readFromResolver(verdict, provider, conversationKey, { sole = fa
  * createBrowserOpenItems({ store, entry, change? }) -> the provider the registry consults. `entry` is createDirectBrowserEntry()'s object (its settle()).
  * items() is synchronous and read-only. A conversation has at most one live browser task, so one item.
  */
-export function createBrowserOpenItems({ store, entry, change = () => false }) {
+export function createBrowserOpenItems(options = {}) {
+  const { store, entry, change = () => false } = options && typeof options === 'object' ? options : {}
   if (!store || typeof store.active !== 'function' || !entry || typeof entry.settle !== 'function') throw new TypeError('createBrowserOpenItems needs the task store and the entry')
   return Object.freeze({
     id: 'browser',
@@ -180,7 +199,8 @@ export function createBrowserOpenItems({ store, entry, change = () => false }) {
     },
     async apply(ctx) {
       const out = await entry.settle(ctx)
-      return { handled: out.handled === true, ...(typeof out.note === 'string' ? { note: out.note } : {}), settled: ctx.optionId, reason: out.reason ?? null, status: out.status ?? null, resumed: out.resumed === true }
+      const res = out && typeof out === 'object' ? out : {}
+      return { handled: res.handled === true, ...(typeof res.note === 'string' ? { note: res.note } : {}), settled: ctx?.optionId ?? null, reason: res.reason ?? null, status: res.status ?? null, resumed: res.resumed === true }
     },
   })
 }

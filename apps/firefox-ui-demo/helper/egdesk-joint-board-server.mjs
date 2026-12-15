@@ -8,12 +8,19 @@ import { pathToFileURL } from 'node:url';
 import { createJointStore, JointError } from './egdesk-joint-board-store.mjs';
 import { createJointPresence, PRESENCE_LIMITS } from './egdesk-joint-presence.mjs';
 const routeBase = '/v1/joint';
+function isLoopbackHost(host) {
+  const m = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?$/i.exec(host);
+  return Boolean(m && (m[1] === undefined || Number(m[1]) <= 65535));
+}
 // presence: an optional in-memory hub (egdesk-joint-presence.mjs). Without one the route does not exist.
-export function jointHttp(store, { tlsAuthority = null, presence = null } = {}) {
+export function jointHttp(store, options = {}) {
+  const { tlsAuthority = null, presence = null } = options && typeof options === 'object' ? options : {};
+  const expectedAuthority = typeof tlsAuthority === 'string' && tlsAuthority ? tlsAuthority.toLowerCase() : null;
   return async (req, res) => {
     const send = (status, value) => {
-      if (!res.writableEnded) {
-        res.writeHead(status, {
+      if (res && !res.destroyed && !res.writableEnded && !res.headersSent) {
+        const code = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 500;
+        res.writeHead(code, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
@@ -23,30 +30,29 @@ export function jointHttp(store, { tlsAuthority = null, presence = null } = {}) 
       }
     };
     try {
-      const host = req.headers.host || '';
-      if (
-        tlsAuthority
-          ? host.toLowerCase() !== tlsAuthority
-          : !/^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?$/.test(host)
-      )
+      const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {};
+      const host = typeof headers.host === 'string' ? headers.host : '';
+      if (expectedAuthority ? host.toLowerCase() !== expectedAuthority : !isLoopbackHost(host))
         throw new JointError(403, 'origin');
-      if (req.headers.origin && !['null', 'chrome://browser'].includes(req.headers.origin))
+      if (Object.hasOwn(headers, 'origin') && headers.origin !== undefined && !['null', 'chrome://browser'].includes(headers.origin))
         throw new JointError(403, 'origin');
-      const auth = req.headers.authorization?.match(/^Bearer (jb1\.[A-Za-z0-9_-]{43})$/)?.[1];
+      const auth = typeof headers.authorization === 'string' ? headers.authorization.match(/^Bearer (jb1\.[A-Za-z0-9_-]{43})$/)?.[1] : undefined;
       const actor = store.authentic(auth);
       if (!actor) throw new JointError(401, 'authentication');
       if (req.url === routeBase + '/view' && req.method === 'GET') return send(200, store.view(actor));
       // Ephemeral presence is its own route: it can never be mistaken for, or replayed as, a ledger action.
       const signal = !!presence && req.url === routeBase + '/presence';
       if ((req.url !== routeBase + '/action' && !signal) || req.method !== 'POST') throw new JointError(404, 'unavailable');
-      if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      const contentType = typeof headers['content-type'] === 'string' ? headers['content-type'] : '';
+      if (!/^application\/json(?:;|$)/i.test(contentType))
         throw new JointError(415, 'json-required');
       const chunks = [];
       let n = 0;
       for await (const b of req) {
-        n += b.length;
+        const buf = Buffer.isBuffer(b) ? b : Buffer.from(b);
+        n += buf.length;
         if (n > (signal ? PRESENCE_LIMITS.bodyBytes : 30000)) throw new JointError(413, 'too-large');
-        chunks.push(b);
+        chunks.push(buf);
       }
       let data;
       try {
@@ -56,24 +62,36 @@ export function jointHttp(store, { tlsAuthority = null, presence = null } = {}) 
       }
       if (store.authentic(auth) !== actor) throw new JointError(401, 'authentication');
       if (signal) return send(200, presence.exchange(actor, data));
-      if(data?.action==='appStep'){const controller=new AbortController();const lost=()=>{if(!res.writableEnded)controller.abort();};res.once('close',lost);try{return send(200,await store.stepApp(actor,data,{current:()=>!res.destroyed&&store.authentic(auth)===actor,signal:controller.signal}));}finally{res.off('close',lost);}}
+      if (data !== null && typeof data === 'object' && !Array.isArray(data) && Object.hasOwn(data, 'action') && data.action === 'appStep') {
+        const controller = new AbortController();
+        const lost = () => { if (!res.writableEnded) controller.abort(); };
+        if (res.destroyed) controller.abort();
+        else res.once?.('close', lost);
+        try {
+          return send(200, await store.stepApp(actor, data, { current: () => !res.destroyed && store.authentic(auth) === actor, signal: controller.signal }));
+        } finally {
+          res.off?.('close', lost);
+        }
+      }
       return send(200, store.mutate(actor, data));
     } catch (e) {
-      return send(e instanceof JointError ? e.status : 500, {
-        error: e instanceof JointError ? e.code : 'operation-failed',
+      const status = e instanceof JointError && Number.isInteger(e.status) && e.status >= 400 && e.status <= 599 ? e.status : 500;
+      return send(status, {
+        error: e instanceof JointError && typeof e.code === 'string' && e.code ? e.code : 'operation-failed',
       });
     }
   };
 }
 const presenceFor = (store) => (typeof store.presenceAccess === 'function' ? createJointPresence({ access: store.presenceAccess }) : null);
 // The loopback service carries the presence route (members still publish nothing until they opt in).
-export function startJointServer(store, port = 47631, { presence = true } = {}) {
+export function startJointServer(store, port = 47631, options = {}) {
+  const { presence = true } = options && typeof options === 'object' ? options : {};
   const h = http.createServer({ requestTimeout: 10000, headersTimeout: 8000 }, jointHttp(store, { presence: presence ? presenceFor(store) : null }));
   h.maxHeadersCount = 32;
   h.keepAliveTimeout = 1800;
   return new Promise((resolve, reject) => {
     h.once('error', reject);
-    h.listen(port, '127.0.0.1', () => resolve(h));
+    h.listen(port, '127.0.0.1', () => { h.off('error', reject); resolve(h); });
   });
 }
 // Opt-in self-hosting: a public origin never serves plain HTTP. No HTTP service account issuance.
@@ -98,24 +116,25 @@ export function startJointTlsServer(store, { origin, bind, cert, key, presence =
   h.keepAliveTimeout = 1800;
   return new Promise((resolve, reject) => {
     h.once('error', reject);
-    h.listen(Number(u.port || 443), bind, () => resolve(h));
+    h.listen(Number(u.port || 443), bind, () => { h.off('error', reject); resolve(h); });
   });
 }
 async function main(argv) {
   process.umask(0o077);
   const [cmd, dir, ...args] = argv;
-  if (!['serve', 'serve-tls', 'issue', 'rotate'].includes(cmd) || !path.isAbsolute(dir || ''))
+  if (!['serve', 'serve-tls', 'issue', 'rotate'].includes(cmd) || typeof dir !== 'string' || dir.includes('\0') || !path.isAbsolute(dir))
     throw Error(
       'usage: serve ABS_DATA_DIR [PORT] | serve-tls ABS_DATA_DIR HTTPS_ORIGIN BIND_IP CERT_CHAIN_PEM KEY_PEM | issue/rotate ABS_DATA_DIR ACCOUNT DISPLAY_NAME ABS_NEW_KEY_FILE',
     );
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const resolvedDir = path.resolve(dir);
+  fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
   if (
-    fs.lstatSync(dir).isSymbolicLink() ||
-    !fs.statSync(dir).isDirectory() ||
-    (process.platform !== 'win32' && fs.statSync(dir).mode & 0o077)
+    fs.lstatSync(resolvedDir).isSymbolicLink() ||
+    !fs.statSync(resolvedDir).isDirectory() ||
+    (process.platform !== 'win32' && fs.statSync(resolvedDir).mode & 0o077)
   )
     throw Error('use a private data directory (mode 0700)');
-  const file = path.join(dir, 'joint.sqlite');
+  const file = path.join(resolvedDir, 'joint.sqlite');
   if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) throw Error('database must be a regular file');
   let teamApps=null;const descriptor=process.env.EGDESK_TEAM_APPS_DESCRIPTOR;if(descriptor&&['serve','serve-tls'].includes(cmd)){const {loadTeamApps}=await import('./egdesk-joint-miniapp-runner.mjs');teamApps=await loadTeamApps(descriptor);await teamApps.verify();}
   const store = createJointStore(file,{teamApps});
