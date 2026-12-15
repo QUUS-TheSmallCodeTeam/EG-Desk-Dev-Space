@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { MAX_TEXT, publicText, validateChatCwd } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
@@ -19,8 +20,10 @@ function validRecord(value) {
 function validSource(value) {
   return plainObject(value) &&
     Object.keys(value).every(key => ['boardId', 'owner', 'message', 'cwd'].includes(key)) &&
-    typeof value.boardId === 'string' && typeof value.owner === 'string' && typeof value.message === 'string' &&
-    (value.cwd === undefined || typeof value.cwd === 'string')
+    typeof value.boardId === 'string' && value.boardId.length > 0 &&
+    typeof value.owner === 'string' && value.owner.length > 0 &&
+    typeof value.message === 'string' &&
+    (value.cwd === undefined || (typeof value.cwd === 'string' && path.isAbsolute(value.cwd) && !value.cwd.includes('\0')))
 }
 function validAnswer(value) {
   const keys = ['graphId', 'taskId', 'gateId', 'boardId', 'owner', 'text']
@@ -145,6 +148,9 @@ export async function openTaskSourceRegistry({ directory = null, store = null, l
     if (expectedOwner !== undefined && owner !== expectedOwner) {
       throw nativeTaskError('TASK_AUTHORITY', 'Task account or delegation no longer matches', 403)
     }
+    if (maxSources < 1 || message.length > maxTotalChars) {
+      throw nativeTaskError('TASK_SOURCE_INPUT', 'Task source exceeds configured storage bounds', 400)
+    }
     const dropped = []
     let chars = totalChars
     for (const [sourceRef, record] of sources) {
@@ -250,8 +256,8 @@ export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, so
       let expectedOwner
       if (before) {
         const current = sourceScope(body.boardId)
-        const changed = (a, b) => a.key && (a.key !== b.key || a.generation !== b.generation)
-        const stale = before.slot !== current.slot || changed(before, current) || (!before.slot && changed(initial, before))
+        const changed = (a, b) => Boolean(a?.key && (a.key !== b?.key || a.generation !== b?.generation))
+        const stale = !current || before.slot !== current.slot || changed(before, current) || (!before.slot && changed(initial, before))
         expectedOwner = stale ? null : current.key
       }
       sendJson(res, 201, await sources.register(body, expectedOwner))

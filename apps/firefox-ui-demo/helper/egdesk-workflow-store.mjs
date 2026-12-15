@@ -91,8 +91,28 @@ function initialize(db) {
  */
 export function readLegacyFile(directory, fileName) {
   if (typeof directory !== 'string' || !path.isAbsolute(directory)) return null
-  try { return readFileSync(path.join(directory, fileName), 'utf8') }
+  if (directory.includes('\0')) throw new TypeError('Legacy workflow directory must not contain NUL bytes')
+  if (typeof fileName !== 'string' || !fileName || fileName.includes('\0') || fileName.includes('/') || fileName.includes('\\') || fileName === '.' || fileName === '..') {
+    throw new TypeError('Legacy workflow filename must be a single path segment')
+  }
+  const filePath = path.join(directory, fileName)
+  let stat
+  try { stat = lstatSync(filePath) }
   catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new TypeError('Legacy workflow file must be a regular file')
+  }
+  let fd
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+    return readFileSync(fd, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    if (error.code === 'ELOOP') throw new TypeError('Legacy workflow file must not be a symbolic link')
+    throw error
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd) } catch {} }
+  }
 }
 
 /**
@@ -150,15 +170,25 @@ export function openWorkflowStore({ directory } = {}) {
   }
   let closed = false
   let depth = 0
+  let procedureQ = null
   const ensureOpen = () => { if (closed) fail('WORKFLOW_STORE_CLOSED', 'Workflow store is closed') }
   function transaction(action) {
     ensureOpen()
     if (depth > 0) return action()
     db.exec('BEGIN IMMEDIATE')
     depth += 1
-    try { const result = action(); db.exec('COMMIT'); return result }
-    catch (error) { try { db.exec('ROLLBACK') } catch { /* Keep the original failure. */ } throw error }
-    finally { depth -= 1 }
+    try {
+      const result = action()
+      if (result && typeof result.then === 'function') {
+        throw new TypeError('Workflow store transaction must be synchronous')
+      }
+      db.exec('COMMIT')
+      return result
+    } catch (error) {
+      procedureQ = null
+      try { db.exec('ROLLBACK') } catch { /* Keep the original failure. */ }
+      throw error
+    } finally { depth -= 1 }
   }
   const kindOf = kind => { if (!RECORD_KINDS.includes(kind)) throw new TypeError('Unknown workflow record kind'); return kind }
   const text = (value, name) => { if (typeof value !== 'string' || !value) throw new TypeError(`${name} must be nonempty text`); return value }
@@ -183,18 +213,26 @@ export function openWorkflowStore({ directory } = {}) {
   const ledger = {
     read() {
       ensureOpen()
-      const meta = q.ledgerMeta.get()
-      const rows = Object.fromEntries(LEDGER_COLLECTIONS.map(name => [name, []]))
-      for (const row of q.ledgerRows.all()) {
-        const list = rows[row.collection]
-        if (!list || row.pos !== list.length) fail('WORKFLOW_STORE_CORRUPT', 'Native ledger rows are not contiguous')
-        list.push(row.row_json)
+      const readAll = () => {
+        const meta = q.ledgerMeta.get()
+        const rows = Object.fromEntries(LEDGER_COLLECTIONS.map(name => [name, []]))
+        for (const row of q.ledgerRows.all()) {
+          const list = Object.hasOwn(rows, row.collection) ? rows[row.collection] : null
+          if (!list || row.pos !== list.length) fail('WORKFLOW_STORE_CORRUPT', 'Native ledger rows are not contiguous')
+          list.push(row.row_json)
+        }
+        if (!meta) {
+          if (LEDGER_COLLECTIONS.some(name => rows[name].length)) fail('WORKFLOW_STORE_CORRUPT', 'Native ledger rows exist without a revision')
+          return null
+        }
+        return { revision: meta.revision, digest: meta.digest, rows }
       }
-      if (!meta) {
-        if (LEDGER_COLLECTIONS.some(name => rows[name].length)) fail('WORKFLOW_STORE_CORRUPT', 'Native ledger rows exist without a revision')
-        return null
-      }
-      return { revision: meta.revision, digest: meta.digest, rows }
+      if (depth > 0) return readAll()
+      db.exec('BEGIN DEFERRED')
+      depth += 1
+      try { const result = readAll(); db.exec('COMMIT'); return result }
+      catch (error) { try { db.exec('ROLLBACK') } catch {} throw error }
+      finally { depth -= 1 }
     },
     /** Writes only the changed rows and the new revision when the stored digest is still expectedDigest (null = empty). */
     write({ expectedDigest = null, revision, digest, changes = [] } = {}) {
@@ -217,7 +255,6 @@ export function openWorkflowStore({ directory } = {}) {
     db.exec('CREATE TABLE IF NOT EXISTS procedure_records (record_key TEXT PRIMARY KEY, ord INTEGER NOT NULL, record_json TEXT NOT NULL)')
     db.exec('CREATE INDEX IF NOT EXISTS procedure_records_order ON procedure_records (ord)')
   }
-  let procedureQ = null
   const proc = () => {
     if (!procedureQ) {
       procedureTable()
@@ -264,7 +301,11 @@ export function openWorkflowStore({ directory } = {}) {
       const name = markerName(part)
       return transaction(() => {
         const existing = q.meta.get(name)
-        if (existing) return { imported: false, marker: JSON.parse(existing.value) }
+        if (existing) {
+          let marker
+          try { marker = JSON.parse(existing.value) } catch { fail('WORKFLOW_STORE_CORRUPT', 'Legacy import marker is unreadable') }
+          return { imported: false, marker }
+        }
         const fact = fn()
         const marker = { ...(fact && typeof fact === 'object' && !Array.isArray(fact) ? fact : {}), at: new Date().toISOString() }
         q.putMeta.run(name, JSON.stringify(marker))

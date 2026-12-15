@@ -49,24 +49,35 @@ function isLoopbackGateHookUrl(raw) {
   }
 }
 
-export async function runGateHook({ stdin, env = {}, fetchImpl = globalThis.fetch, home = env.HOME, timeoutMs = GATE_HOOK_TIMEOUT_MS }) {
+function validHookEnv(env) {
+  const url = env?.[GATE_HOOK_ENV.url], token = env?.[GATE_HOOK_ENV.token]
+  if (!isLoopbackGateHookUrl(url) || typeof token !== 'string' || token.length < 16) return null
+  return { url, token }
+}
+
+export async function runGateHook({ stdin, env = {}, fetchImpl = globalThis.fetch, home = env?.HOME, timeoutMs = GATE_HOOK_TIMEOUT_MS }) {
   let input
   try { input = JSON.parse(stdin) } catch { return silent() }
   if (input?.hook_event_name !== 'PreToolUse' || input?.tool_name !== 'Bash') return silent()
-  const url = env[GATE_HOOK_ENV.url], token = env[GATE_HOOK_ENV.token]
-  if (!isLoopbackGateHookUrl(url) || typeof token !== 'string' || token.length < 16) return silent()
+  const hook = validHookEnv(env)
+  if (!hook) return silent()
   const command = hookCommandText(input)
-  const cwd = typeof input.cwd === 'string' ? input.cwd : null
-  if (!command || !cwd) return silent()
+  if (!command) return silent()
+  const cwd = typeof input.cwd === 'string' && input.cwd.startsWith('/') && !input.cwd.includes('\0') ? input.cwd : null
   const floor = classifyCommand(command, { cwd, home }).floor
+  if (!cwd) return floor.length ? deny(gateNote({ status: 'gate_unavailable', reasons: floor, next: 'tell_user_and_stop' })) : silent()
+  const ms = Number.isFinite(timeoutMs) && timeoutMs >= 1 ? Math.min(Math.floor(timeoutMs), 60_000) : GATE_HOOK_TIMEOUT_MS
   let answer = null
   try {
-    const response = await fetchImpl(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ session_id: input.session_id ?? null, turn_id: input.turn_id ?? null, cwd, command }), signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetchImpl(hook.url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', authorization: `Bearer ${hook.token}` },
+      body: JSON.stringify({ session_id: input.session_id ?? null, turn_id: input.turn_id ?? null, cwd, command }), signal: AbortSignal.timeout(ms) })
     if (response.ok) answer = await response.json()
   } catch { answer = null }
   const decision = answer?.decision
-  if (decision === 'deny' && typeof answer.note === 'string') return deny(answer.note.slice(0, 2000))
+  if (decision === 'deny') {
+    const note = typeof answer.note === 'string' && answer.note ? answer.note.slice(0, 2000) : gateNote({ status: 'stop_asking', reasons: floor, next: 'tell_user_and_stop' })
+    return deny(note)
+  }
   if (decision === 'allow' || decision === 'none') return silent()
   // no usable answer from the bridge
   return floor.length ? deny(gateNote({ status: 'gate_unavailable', reasons: floor, next: 'tell_user_and_stop' })) : silent()
@@ -75,9 +86,16 @@ export async function runGateHook({ stdin, env = {}, fetchImpl = globalThis.fetc
 /** The script's whole body, on a process-like object (stdin: async iterable of chunks; stdout.write; exitCode), so it is testable in-process. */
 export async function gateHookMain(proc, { fetchImpl = globalThis.fetch } = {}) {
   const chunks = []
-  let size = 0
-  for await (const chunk of proc.stdin) { size += chunk.length; if (size > 1024 * 1024) break; chunks.push(Buffer.from(chunk)) }
-  const out = await runGateHook({ stdin: Buffer.concat(chunks).toString('utf8'), env: proc.env, fetchImpl })
+  let size = 0, overflow = false
+  for await (const chunk of proc.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > 1024 * 1024) { overflow = true; break }
+    chunks.push(buf)
+  }
+  const out = overflow
+    ? (validHookEnv(proc.env) ? deny(gateNote({ status: 'gate_unavailable', reasons: ['unresolved_target'], next: 'tell_user_and_stop' })) : silent())
+    : await runGateHook({ stdin: Buffer.concat(chunks).toString('utf8'), env: proc.env, fetchImpl })
   if (out.stdout) proc.stdout.write(out.stdout)
   proc.exitCode = out.exitCode
 }

@@ -47,7 +47,7 @@ const DESTRUCTIVE_VALUES = new Set([
 
 const EXTERNAL_SEND_VALUES = new Set([
   'external_send',
-  'externalSend',
+  'externalsend',
   'publish',
   'send_external',
 ]);
@@ -69,6 +69,8 @@ const SAFETY_GATE_KINDS = new Set([
   'safety',
   'confirm',
 ]);
+
+const normEnum = value => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
 // Standard FIPS 180-4 SHA-256 over UTF-8 bytes, pure JS and synchronous.
 const SHA256_K = new Uint32Array([
@@ -168,12 +170,15 @@ export function sha256Hex(input) {
 export function planSingleApprovalEnabled(source = null) {
   if (!source || typeof source !== 'object') return false;
   if (source.capabilities && typeof source.capabilities === 'object') {
-    return source.capabilities[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
+    return Object.hasOwn(source.capabilities, PLAN_SINGLE_APPROVAL_CAPABILITY)
+      && source.capabilities[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
   }
   if (source.env && typeof source.env === 'object') {
-    return source.env[PLAN_SINGLE_APPROVAL_FLAG] === 'on';
+    return Object.hasOwn(source.env, PLAN_SINGLE_APPROVAL_FLAG)
+      && source.env[PLAN_SINGLE_APPROVAL_FLAG] === 'on';
   }
-  return source[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
+  return Object.hasOwn(source, PLAN_SINGLE_APPROVAL_CAPABILITY)
+    && source[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
 }
 
 export function planVersionOf(plan) {
@@ -185,6 +190,20 @@ export function planVersionOf(plan) {
   return null;
 }
 
+function canonicalGateResponse(response) {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  return {
+    kind: typeof response.kind === 'string' ? response.kind : null,
+    maxLength: Number.isSafeInteger(response.maxLength) ? response.maxLength : null,
+    options: Array.isArray(response.options)
+      ? response.options.map(option => (option && typeof option === 'object' ? {
+          id: typeof option.id === 'string' ? option.id : null,
+          label: typeof option.label === 'string' ? option.label : null,
+        } : null)).filter(Boolean)
+      : [],
+  };
+}
+
 function canonicalGate(gate) {
   if (!gate || typeof gate !== 'object') return null;
   return {
@@ -192,9 +211,13 @@ function canonicalGate(gate) {
     kind: typeof gate.kind === 'string' ? gate.kind : null,
     origin: typeof gate.origin === 'string' ? gate.origin : null,
     pathPrefix: typeof gate.pathPrefix === 'string' ? gate.pathPrefix : null,
+    cardId: typeof gate.cardId === 'string' ? gate.cardId : null,
     root: typeof gate.root === 'string' ? gate.root : null,
     relativeGlob: typeof gate.relativeGlob === 'string' ? gate.relativeGlob : null,
+    sessionId: typeof gate.sessionId === 'string' ? gate.sessionId : null,
+    exitCode: Number.isSafeInteger(gate.exitCode) ? gate.exitCode : null,
     label: typeof gate.label === 'string' ? gate.label : null,
+    response: canonicalGateResponse(gate.response),
     timeoutMs: Number.isSafeInteger(gate.timeoutMs) ? gate.timeoutMs : null,
     expiresAt: typeof gate.expiresAt === 'string' ? gate.expiresAt : null,
     prohibited: gate.prohibited === true,
@@ -204,6 +227,7 @@ function canonicalGate(gate) {
     externalSend: gate.externalSend === true,
     payment: gate.payment === true,
     highRisk: gate.highRisk === true,
+    safety: canonicalSafetyFields(gate),
   };
 }
 
@@ -243,32 +267,48 @@ function stepsListOf(plan) {
   return [];
 }
 
+function canonicalStep(step, instructionsMap) {
+  const taskId = typeof step?.taskId === 'string' ? step.taskId : null;
+  const stepInstructions = typeof step?.instructions === 'string'
+    ? step.instructions
+    : (taskId && instructionsMap && Object.hasOwn(instructionsMap, taskId) && typeof instructionsMap[taskId] === 'string'
+      ? instructionsMap[taskId]
+      : null);
+  return {
+    taskId,
+    title: typeof step?.title === 'string' ? step.title : '',
+    resumeIn: step?.resumeIn === 'newThread' ? 'newThread' : 'sameThread',
+    dependsOn: Array.isArray(step?.dependsOn) ? step.dependsOn.filter(id => typeof id === 'string') : [],
+    instructions: stepInstructions,
+    gates: Array.isArray(step?.gates) ? step.gates.map(canonicalGate).filter(Boolean) : [],
+    safetyGates: Array.isArray(step?.safetyGates) ? step.safetyGates.map(canonicalGate).filter(Boolean) : [],
+    safety: canonicalSafetyFields(step),
+  };
+}
+
 export function computePlanFingerprint(plan) {
   if (!plan || typeof plan !== 'object' || typeof plan.planId !== 'string' || !PLAN_ID_RE.test(plan.planId)) {
     return null;
   }
   const instructionsMap = plan.instructions && typeof plan.instructions === 'object' ? plan.instructions : null;
-  const steps = stepsListOf(plan).map(step => {
-    const taskId = typeof step?.taskId === 'string' ? step.taskId : null;
-    const stepInstructions = typeof step?.instructions === 'string'
-      ? step.instructions
-      : (taskId && instructionsMap && typeof instructionsMap[taskId] === 'string' ? instructionsMap[taskId] : null);
-    return {
-      taskId,
-      title: typeof step?.title === 'string' ? step.title : '',
-      resumeIn: step?.resumeIn === 'newThread' ? 'newThread' : 'sameThread',
-      dependsOn: Array.isArray(step?.dependsOn) ? step.dependsOn.filter(id => typeof id === 'string') : [],
-      instructions: stepInstructions,
-      gates: Array.isArray(step?.gates) ? step.gates.map(canonicalGate).filter(Boolean) : [],
-      safety: canonicalSafetyFields(step),
-    };
-  });
+  const steps = stepsListOf(plan).map(step => canonicalStep(step, instructionsMap));
+  const extraTasks = Array.isArray(plan.steps) && Array.isArray(plan.tasks)
+    ? plan.tasks.map(step => canonicalStep(step, instructionsMap))
+    : null;
   const canonical = {
     planId: plan.planId,
     title: typeof plan.title === 'string' ? plan.title : '',
+    owner: typeof plan.owner === 'string' ? plan.owner : null,
+    cwd: typeof plan.cwd === 'string' ? plan.cwd : null,
     graphId: typeof plan.graphId === 'string' ? plan.graphId : (typeof plan.scope?.graphId === 'string' ? plan.scope.graphId : null),
     boardId: typeof plan.boardId === 'string' ? plan.boardId : null,
     version: planVersionOf(plan),
+    origin: plan.origin && typeof plan.origin === 'object' ? {
+      conversationId: typeof plan.origin.conversationId === 'string' ? plan.origin.conversationId : null,
+      clientThreadId: typeof plan.origin.clientThreadId === 'string' ? plan.origin.clientThreadId : null,
+      runId: typeof plan.origin.runId === 'string' ? plan.origin.runId : null,
+      engineId: typeof plan.origin.engineId === 'string' ? plan.origin.engineId : null,
+    } : null,
     scope: plan.scope && typeof plan.scope === 'object' ? {
       graphId: typeof plan.scope.graphId === 'string' ? plan.scope.graphId : null,
       requestId: typeof plan.scope.requestId === 'string' ? plan.scope.requestId : null,
@@ -277,6 +317,7 @@ export function computePlanFingerprint(plan) {
       requestedBy: typeof plan.scope.requestedBy === 'string' ? plan.scope.requestedBy : null,
     } : null,
     steps,
+    ...(extraTasks ? { extraTasks } : {}),
     safetyGates: Array.isArray(plan.safetyGates) ? plan.safetyGates.map(canonicalGate).filter(Boolean) : [],
     safety: canonicalSafetyFields(plan),
   };
@@ -285,20 +326,33 @@ export function computePlanFingerprint(plan) {
 
 function collectNodesToInspect(plan, context) {
   const nodes = [];
-  if (context && typeof context === 'object') nodes.push(context);
+  if (context && typeof context === 'object') {
+    nodes.push(context);
+    if (Array.isArray(context.gates)) {
+      for (const gate of context.gates) if (gate && typeof gate === 'object') nodes.push(gate);
+    }
+    if (Array.isArray(context.safetyGates)) {
+      for (const gate of context.safetyGates) if (gate && typeof gate === 'object') nodes.push(gate);
+    }
+  }
   if (plan && typeof plan === 'object') {
     nodes.push(plan);
     if (Array.isArray(plan.safetyGates)) {
       for (const gate of plan.safetyGates) if (gate && typeof gate === 'object') nodes.push(gate);
     }
-    for (const step of stepsListOf(plan)) {
-      if (!step || typeof step !== 'object') continue;
-      nodes.push(step);
-      if (Array.isArray(step.gates)) {
-        for (const gate of step.gates) if (gate && typeof gate === 'object') nodes.push(gate);
-      }
-      if (Array.isArray(step.safetyGates)) {
-        for (const gate of step.safetyGates) if (gate && typeof gate === 'object') nodes.push(gate);
+    const lists = [];
+    if (Array.isArray(plan.steps)) lists.push(plan.steps);
+    if (Array.isArray(plan.tasks)) lists.push(plan.tasks);
+    for (const list of lists) {
+      for (const step of list) {
+        if (!step || typeof step !== 'object') continue;
+        nodes.push(step);
+        if (Array.isArray(step.gates)) {
+          for (const gate of step.gates) if (gate && typeof gate === 'object') nodes.push(gate);
+        }
+        if (Array.isArray(step.safetyGates)) {
+          for (const gate of step.safetyGates) if (gate && typeof gate === 'object') nodes.push(gate);
+        }
       }
     }
   }
@@ -307,60 +361,68 @@ function collectNodesToInspect(plan, context) {
 
 function isProhibitedNode(node) {
   if (node.prohibited === true || node.forbidden === true || node.p4Blocked === true) return true;
-  if (typeof node.policy === 'string' && PROHIBITED_VALUES.has(node.policy)) return true;
-  if (typeof node.prohibitionPolicy === 'string' && PROHIBITED_VALUES.has(node.prohibitionPolicy)) return true;
-  if (typeof node.blockedBy === 'string' && PROHIBITED_VALUES.has(node.blockedBy)) return true;
-  if (typeof node.kind === 'string' && (node.kind === 'prohibition' || node.kind === 'p4')) return true;
+  if (PROHIBITED_VALUES.has(normEnum(node.policy))) return true;
+  if (PROHIBITED_VALUES.has(normEnum(node.prohibitionPolicy))) return true;
+  if (PROHIBITED_VALUES.has(normEnum(node.blockedBy))) return true;
+  const kind = normEnum(node.kind);
+  if (kind === 'prohibition' || kind === 'p4') return true;
   return false;
 }
 
 function isPermissionDeniedNode(node) {
   if (node.permissionDenied === true || node.authRequired === true || node.signedOut === true || node.authorityDenied === true) return true;
-  if (typeof node.permission === 'string' && PERMISSION_DENIED_VALUES.has(node.permission)) return true;
-  if (typeof node.blockedBy === 'string' && PERMISSION_DENIED_VALUES.has(node.blockedBy)) return true;
-  if (typeof node.kind === 'string' && (node.kind === 'permission_denied' || node.kind === 'permissionDenied')) return true;
+  if (PERMISSION_DENIED_VALUES.has(normEnum(node.permission))) return true;
+  if (PERMISSION_DENIED_VALUES.has(normEnum(node.blockedBy))) return true;
+  const kind = normEnum(node.kind);
+  if (kind === 'permission_denied' || kind === 'permissiondenied') return true;
   return false;
 }
 
 function confirmReasonForNode(node) {
+  const risk = normEnum(node.risk);
+  const riskLevel = normEnum(node.riskLevel);
+  const effect = normEnum(node.effect);
+  const actionClass = normEnum(node.actionClass);
+  const consequence = normEnum(node.consequence);
+  const kind = normEnum(node.kind);
   if (
     node.destructive === true
     || node.irreversible === true
-    || (typeof node.risk === 'string' && DESTRUCTIVE_VALUES.has(node.risk))
-    || (typeof node.riskLevel === 'string' && DESTRUCTIVE_VALUES.has(node.riskLevel))
-    || (typeof node.effect === 'string' && DESTRUCTIVE_VALUES.has(node.effect))
-    || (typeof node.actionClass === 'string' && DESTRUCTIVE_VALUES.has(node.actionClass))
-    || (typeof node.consequence === 'string' && DESTRUCTIVE_VALUES.has(node.consequence))
-    || (typeof node.kind === 'string' && DESTRUCTIVE_VALUES.has(node.kind))
+    || DESTRUCTIVE_VALUES.has(risk)
+    || DESTRUCTIVE_VALUES.has(riskLevel)
+    || DESTRUCTIVE_VALUES.has(effect)
+    || DESTRUCTIVE_VALUES.has(actionClass)
+    || DESTRUCTIVE_VALUES.has(consequence)
+    || DESTRUCTIVE_VALUES.has(kind)
   ) {
     return 'destructive';
   }
   if (
     node.externalSend === true
-    || (typeof node.risk === 'string' && EXTERNAL_SEND_VALUES.has(node.risk))
-    || (typeof node.riskLevel === 'string' && EXTERNAL_SEND_VALUES.has(node.riskLevel))
-    || (typeof node.effect === 'string' && EXTERNAL_SEND_VALUES.has(node.effect))
-    || (typeof node.actionClass === 'string' && EXTERNAL_SEND_VALUES.has(node.actionClass))
-    || (typeof node.consequence === 'string' && EXTERNAL_SEND_VALUES.has(node.consequence))
-    || (typeof node.kind === 'string' && EXTERNAL_SEND_VALUES.has(node.kind))
+    || EXTERNAL_SEND_VALUES.has(risk)
+    || EXTERNAL_SEND_VALUES.has(riskLevel)
+    || EXTERNAL_SEND_VALUES.has(effect)
+    || EXTERNAL_SEND_VALUES.has(actionClass)
+    || EXTERNAL_SEND_VALUES.has(consequence)
+    || EXTERNAL_SEND_VALUES.has(kind)
   ) {
     return 'external_send';
   }
   if (
     node.payment === true
-    || (typeof node.risk === 'string' && PAYMENT_VALUES.has(node.risk))
-    || (typeof node.riskLevel === 'string' && PAYMENT_VALUES.has(node.riskLevel))
-    || (typeof node.effect === 'string' && PAYMENT_VALUES.has(node.effect))
-    || (typeof node.actionClass === 'string' && PAYMENT_VALUES.has(node.actionClass))
-    || (typeof node.consequence === 'string' && PAYMENT_VALUES.has(node.consequence))
-    || (typeof node.kind === 'string' && PAYMENT_VALUES.has(node.kind))
+    || PAYMENT_VALUES.has(risk)
+    || PAYMENT_VALUES.has(riskLevel)
+    || PAYMENT_VALUES.has(effect)
+    || PAYMENT_VALUES.has(actionClass)
+    || PAYMENT_VALUES.has(consequence)
+    || PAYMENT_VALUES.has(kind)
   ) {
     return 'payment';
   }
   if (
     node.highRisk === true
-    || (typeof node.risk === 'string' && HIGH_RISK_VALUES.has(node.risk))
-    || (typeof node.riskLevel === 'string' && HIGH_RISK_VALUES.has(node.riskLevel))
+    || HIGH_RISK_VALUES.has(risk)
+    || HIGH_RISK_VALUES.has(riskLevel)
   ) {
     return 'high_risk';
   }
@@ -368,7 +430,7 @@ function confirmReasonForNode(node) {
     node.requiresExplicitConfirm === true
     || node.requireConfirm === true
     || node.approvalRequired === true
-    || (typeof node.kind === 'string' && SAFETY_GATE_KINDS.has(node.kind))
+    || SAFETY_GATE_KINDS.has(kind)
   ) {
     return 'safety_gate';
   }
@@ -385,7 +447,7 @@ export function evaluatePlanSafetyGuards(plan, context = {}) {
       message: PLAN_SINGLE_APPROVAL_COPY.revoked,
     };
   }
-  if (typeof plan.status === 'string' && plan.status !== 'proposed') {
+  if (plan.status !== undefined && plan.status !== 'proposed') {
     return {
       safeForSingleApproval: false,
       blocked: true,
@@ -438,18 +500,32 @@ export function evaluatePlanSafetyGuards(plan, context = {}) {
   };
 }
 
-export function createPlanApprovalRegistry({ now = () => Date.now() } = {}) {
+export function createPlanApprovalRegistry(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const timestamp = () => {
+    const ts = Number(nowFn());
+    return Number.isFinite(ts) ? ts : Date.now();
+  };
+  const MAX_TOKENS = 512;
+  const MAX_REVOKED = 2048;
   const tokens = new Map();
   const revoked = new Map();
+  const setBounded = (map, key, value, max) => {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > max) map.delete(map.keys().next().value);
+  };
 
   function revoke(planId, reason = 'cancelled') {
     if (typeof planId !== 'string' || !planId) return false;
     tokens.delete(planId);
-    revoked.set(planId, { reason: typeof reason === 'string' ? reason : 'cancelled', revokedAt: now() });
+    setBounded(revoked, planId, { reason: typeof reason === 'string' ? reason : 'cancelled', revokedAt: timestamp() }, MAX_REVOKED);
     return true;
   }
 
-  function recordExplicitApproval(plan, { context = {} } = {}) {
+  function recordExplicitApproval(plan, optionsArg = {}) {
+    const { context = {} } = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
     const guard = evaluatePlanSafetyGuards(plan, context);
     if (guard.blocked) {
       if (typeof plan?.planId === 'string' && plan.planId) tokens.delete(plan.planId);
@@ -491,10 +567,10 @@ export function createPlanApprovalRegistry({ now = () => Date.now() } = {}) {
       planId: plan.planId,
       fingerprint,
       version: planVersionOf(plan),
-      approvedAt: now(),
+      approvedAt: timestamp(),
     };
     revoked.delete(plan.planId);
-    tokens.set(plan.planId, token);
+    setBounded(tokens, plan.planId, token, MAX_TOKENS);
     return {
       ok: true,
       approved: true,
@@ -506,7 +582,8 @@ export function createPlanApprovalRegistry({ now = () => Date.now() } = {}) {
     };
   }
 
-  function canProceedWithoutSecondConfirm(plan, { enabled = false, context = {} } = {}) {
+  function canProceedWithoutSecondConfirm(plan, optionsArg = {}) {
+    const { enabled = false, context = {} } = optionsArg && typeof optionsArg === 'object' ? optionsArg : {};
     if (enabled !== true) {
       return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
     }

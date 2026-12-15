@@ -162,7 +162,7 @@ function normalizeResponse(input) {
     object(input, 'choice response', ['kind', 'options']);
     assert(Array.isArray(input.options) && input.options.length >= 2 && input.options.length <= MAX_GATE_CHOICES,
       'E_TASK_INPUT', `a choice response lists 2-${MAX_GATE_CHOICES} options`);
-    const options = input.options.map((option) => {
+    const options = Array.from(input.options, (option) => {
       object(option, 'choice option', ['id', 'label']);
       assert(typeof option.id === 'string' && OPTION_ID.test(option.id),
         'E_TASK_INPUT', 'option id must be 1-64 letters, digits, ".", "_" or "-", starting with a letter or digit');
@@ -287,17 +287,17 @@ function normalizeGraph(input) {
   const requestedBy = id(input.requestedBy, 'requestedBy');
   assert(Array.isArray(input.tasks) && input.tasks.length > 0 && input.tasks.length <= 256,
     'E_TASK_INPUT', 'graph must contain 1–256 tasks');
-  const tasks = input.tasks.map((task) => {
+  const tasks = Array.from(input.tasks, (task) => {
     object(task, 'task', ['taskId', 'ownerId', 'sourceRef', 'dependsOn', 'approvalRequired', 'gates']);
     assert(Array.isArray(task.dependsOn) && task.dependsOn.length <= 256,
       'E_TASK_INPUT', 'dependsOn must be an array');
     assert(task.approvalRequired === undefined || typeof task.approvalRequired === 'boolean',
       'E_TASK_INPUT', 'approvalRequired must be boolean');
-    const dependsOn = task.dependsOn.map((dependency) => id(dependency, 'dependency ID')).sort();
+    const dependsOn = Array.from(task.dependsOn, (dependency) => id(dependency, 'dependency ID')).sort();
     assert(new Set(dependsOn).size === dependsOn.length, 'E_TASK_INPUT', 'duplicate dependency');
     assert(task.gates === undefined || (Array.isArray(task.gates) && task.gates.length <= MAX_GATES),
       'E_TASK_INPUT', `gates must be an array of at most ${MAX_GATES}`);
-    const gates = (task.gates ?? []).map(normalizeGate).sort((a, b) => a.gateId.localeCompare(b.gateId));
+    const gates = Array.from(task.gates ?? [], normalizeGate).sort((a, b) => a.gateId.localeCompare(b.gateId));
     assert(new Set(gates.map((gate) => gate.gateId)).size === gates.length, 'E_TASK_INPUT', 'duplicate gate ID');
     return {
       taskId: id(task.taskId, 'taskId'),
@@ -366,7 +366,7 @@ function normalizeReceipt(input, expected, outcome) {
   'E_TASK_RECEIPT', 'receipt binding mismatch');
   assert(Array.isArray(input.evidenceRefs) && input.evidenceRefs.length <= 32,
     'E_TASK_RECEIPT', 'evidenceRefs must be a bounded array');
-  const evidenceRefs = input.evidenceRefs.map((ref) => id(ref, 'evidenceRef'));
+  const evidenceRefs = Array.from(input.evidenceRefs, (ref) => id(ref, 'evidenceRef'));
   assert(new Set(evidenceRefs).size === evidenceRefs.length,
     'E_TASK_RECEIPT', 'duplicate evidence reference');
   return { receiptId, outcome, binding: clone(expected), evidenceRefs };
@@ -427,7 +427,7 @@ function applyEvent({ graphs, requestKeys, receiptIds, retryIds }, event, index)
       graph.cancelRequested = true;
       break;
     case 'graph-resumed':
-      assert(graph.activated, 'E_TASK_JOURNAL', 'inactive graph cannot resume');
+      assert(graph.activated && !graph.cancelRequested, 'E_TASK_JOURNAL', 'inactive or cancelled graph cannot resume');
       break;
     case 'task-approval-requested':
       assert(taskStatus(graph, task) === 'approval-required' && !task.approvalRequested,
@@ -640,7 +640,7 @@ function visibleGates(graph, task) {
       ...(evidence?.answer ? { answer: evidence.answer.choice !== undefined
         ? { kind: 'choice', choice: evidence.answer.choice } : { kind: 'text' } } : {}),
       // expiresAt: when this wait runs out; null while its clock has not started.
-      ...(timed ? { expiresAt: deadline === null ? null : new Date(deadline).toISOString() } : {}),
+      ...(timed ? { expiresAt: Number.isFinite(deadline) ? new Date(deadline).toISOString() : null } : {}),
       ...(expiredAt ? { expiredAt } : {}) };
   });
   const approval = task.spec.approvalRequired ? [{ gateId: 'approval', kind: 'approval',
@@ -777,33 +777,42 @@ class TaskGraphRuntime {
     return due;
   }
 
-  #armExpiry() {
+  #armExpiry(minDelayMs = 0) {
     if (this.#expiryTimer) clearTimeout(this.#expiryTimer);
     this.#expiryTimer = null;
     if (this.#closed || this.#expiring) return;
-    const next = Math.min(...this.#expiryCandidates().map((entry) => entry.deadline));
+    let next = Infinity;
+    for (const entry of this.#expiryCandidates()) {
+      if (Number.isFinite(entry.deadline) && entry.deadline < next) next = entry.deadline;
+    }
     if (!Number.isFinite(next)) return;
     this.#expiryTimer = setTimeout(() => {
       this.#expiryTimer = null;
       void this.#expireDue();
-    }, Math.min(Math.max(0, next - Date.now()), 2 ** 31 - 1));
+    }, Math.min(Math.max(minDelayMs, next - Date.now()), 2 ** 31 - 1));
     this.#expiryTimer.unref?.();
   }
 
   async #expireDue() {
     if (this.#closed || this.#expiring) return;
     this.#expiring = true;
+    let storageFailed = false;
+    let storeClosed = false;
     try {
       const now = Date.now();
       for (const entry of this.#expiryCandidates()) {
-        if (entry.deadline > now) continue;
+        if (!Number.isFinite(entry.deadline) || entry.deadline > now) continue;
         try {
           await this.#append({ type: 'task-gate-expired', graphId: entry.graphId, taskId: entry.taskId, gateId: entry.gateId });
-        } catch { /* satisfied, started or cancelled meanwhile: nothing expires */ }
+        } catch (cause) {
+          if (cause?.code === 'WORKFLOW_STORE_CLOSED') { storeClosed = true; break; }
+          if (cause?.code !== 'E_TASK_JOURNAL') { storageFailed = true; break; }
+          /* E_TASK_JOURNAL: satisfied, started or cancelled meanwhile: nothing expires */
+        }
       }
     } finally {
       this.#expiring = false;
-      this.#armExpiry();
+      if (!storeClosed) this.#armExpiry(storageFailed ? 5000 : 0);
     }
   }
 
@@ -879,11 +888,15 @@ class TaskGraphRuntime {
   async activateGraph(scope) {
     const graph = this.#scope(scope);
     if (!graph.activated) {
+      assert(!graph.cancelRequested, 'E_TASK_STATE', 'cancelled graph cannot activate');
       try {
         await this.#append({ type: 'graph-activated', graphId: graph.spec.graphId });
       } catch (cause) {
-        if (cause.code !== 'E_TASK_JOURNAL' ||
-            !this.#projection.graphs.get(graph.spec.graphId)?.activated) throw cause;
+        const live = this.#projection.graphs.get(graph.spec.graphId);
+        if (cause.code === 'E_TASK_JOURNAL' && live?.cancelRequested) {
+          throw error('E_TASK_STATE', 'cancelled graph cannot activate');
+        }
+        if (cause.code !== 'E_TASK_JOURNAL' || !live?.activated) throw cause;
       }
     }
     await this.#schedule();
@@ -895,6 +908,7 @@ class TaskGraphRuntime {
     assert(graph.activated, 'E_TASK_STATE', 'graph is not active');
     assert([...graph.tasks.values()].every((task) => task.state !== 'running'),
       'E_TASK_RECONCILE', 'running attempts require native reconciliation before resume');
+    assert(!graph.cancelRequested, 'E_TASK_STATE', 'cancelled graph cannot resume');
     if (this.#recoveryHolds.has(graph.spec.graphId)) {
       await this.#append({ type: 'graph-resumed', graphId: graph.spec.graphId });
       this.#recoveryHolds.delete(graph.spec.graphId);
@@ -947,14 +961,30 @@ class TaskGraphRuntime {
         await this.#append({ type: 'task-late-outcome', graphId: graph.spec.graphId,
           taskId: task.spec.taskId, receipt });
       } else {
-        assert(current.state === 'running', 'E_TASK_STATE', 'task attempt is already terminal');
+        assert(current.state === 'running' && current.attempts.at(-1)?.attemptId === attempt.attemptId,
+          'E_TASK_STATE', 'task attempt is already terminal');
         await this.#append({ type: 'task-outcome-recorded', graphId: graph.spec.graphId,
           taskId: task.spec.taskId, receipt });
       }
     } catch (cause) {
-      if (cause.code !== 'E_TASK_JOURNAL' ||
-          JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
-        throw cause;
+      if (cause.code !== 'E_TASK_JOURNAL') throw cause;
+      if (JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
+        const latest = this.#projection.graphs.get(graph.spec.graphId)?.tasks.get(task.spec.taskId);
+        if (latest?.state === 'cancelled' && latest.attempts.at(-1)?.attemptId === attempt.attemptId) {
+          try {
+            await this.#append({ type: 'task-late-outcome', graphId: graph.spec.graphId,
+              taskId: task.spec.taskId, receipt });
+          } catch (lateCause) {
+            if (lateCause.code !== 'E_TASK_JOURNAL' ||
+                JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
+              throw lateCause;
+            }
+          }
+        } else if (latest && latest.state !== 'running') {
+          throw error('E_TASK_STATE', 'task attempt is already terminal');
+        } else {
+          throw cause;
+        }
       }
     }
     await this.#schedule();
@@ -973,14 +1003,21 @@ class TaskGraphRuntime {
         'E_TASK_IDEMPOTENCY', 'receipt ID collision');
       return this.getGraph(graph.spec.graphId);
     }
-    assert(taskStatus(graph, task) === 'approval-required' && task.approvalRequested,
-      'E_TASK_STATE', 'task is not awaiting approval');
+    const currentGraph = this.#projection.graphs.get(graph.spec.graphId);
+    const currentTask = currentGraph?.tasks.get(task.spec.taskId);
+    assert(currentGraph && currentTask && taskStatus(currentGraph, currentTask) === 'approval-required' &&
+      currentTask.approvalRequested, 'E_TASK_STATE', 'task is not awaiting approval');
     try {
       await this.#append({ type: 'task-approval-resolved', graphId: graph.spec.graphId,
         taskId: task.spec.taskId, receipt });
     } catch (cause) {
-      if (cause.code !== 'E_TASK_JOURNAL' ||
-          JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
+      if (cause.code !== 'E_TASK_JOURNAL') throw cause;
+      if (JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
+        const latestGraph = this.#projection.graphs.get(graph.spec.graphId);
+        const latestTask = latestGraph?.tasks.get(task.spec.taskId);
+        if (!latestGraph || !latestTask || taskStatus(latestGraph, latestTask) !== 'approval-required') {
+          throw error('E_TASK_STATE', 'task is not awaiting approval');
+        }
         throw cause;
       }
     }
@@ -1001,14 +1038,22 @@ class TaskGraphRuntime {
         'E_TASK_IDEMPOTENCY', 'receipt ID collision');
       return this.getGraph(graph.spec.graphId);
     }
-    assert(graph.cancelRequested && task.state === 'running',
-      'E_TASK_STATE', 'task is not awaiting native interruption');
+    const currentGraph = this.#projection.graphs.get(graph.spec.graphId);
+    const currentTask = currentGraph?.tasks.get(task.spec.taskId);
+    assert(currentGraph && currentTask && currentGraph.cancelRequested && currentTask.state === 'running' &&
+      currentTask.attempts.at(-1)?.attemptId === attempt.attemptId,
+    'E_TASK_STATE', 'task is not awaiting native interruption');
     try {
       await this.#append({ type: 'task-cancelled', graphId: graph.spec.graphId,
         taskId: task.spec.taskId, receipt });
     } catch (cause) {
-      if (cause.code !== 'E_TASK_JOURNAL' ||
-          JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
+      if (cause.code !== 'E_TASK_JOURNAL') throw cause;
+      if (JSON.stringify(this.#projection.receiptIds.get(receipt.receiptId)) !== JSON.stringify(receipt)) {
+        const latestGraph = this.#projection.graphs.get(graph.spec.graphId);
+        const latestTask = latestGraph?.tasks.get(task.spec.taskId);
+        if (!latestGraph || !latestTask || !latestGraph.cancelRequested || latestTask.state !== 'running') {
+          throw error('E_TASK_STATE', 'task is not awaiting native interruption');
+        }
         throw cause;
       }
     }
@@ -1242,8 +1287,8 @@ class TaskGraphRuntime {
   #launchExecute(graph, task, attemptId) {
     const context = this.#context(graph, task, attemptId);
     const current = this.#projection.graphs.get(graph.spec.graphId);
-    this.#pendingDispatch.delete(attemptId);
     if (this.#closed || current.cancelRequested) return;
+    this.#pendingDispatch.delete(attemptId);
     let nativeResult;
     try {
       nativeResult = this.#execute(context);

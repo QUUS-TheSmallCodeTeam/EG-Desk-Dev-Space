@@ -9,8 +9,9 @@ export function nativeTaskError(code, message, httpStatus = 409) {
 }
 
 export function stableJSON(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJSON).join(',')}]`;
+  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined ? 'null' : stableJSON(item))).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.keys(value).sort()
+    .filter((key) => value[key] !== undefined)
     .map((key) => `${JSON.stringify(key)}:${stableJSON(value[key])}`).join(',')}}`;
   return JSON.stringify(value);
 }
@@ -54,6 +55,7 @@ function proof(value) {
   shape(value, ['kind', 'native', 'requestId', 'status', 'stopConfirmed', 'streamId', 'seq']);
   refs(value.native, ['conversationId', 'runId', 'answerId']);
   if (!['run.started', 'run.completed', 'resume-snapshot'].includes(value.kind) ||
+      (value.requestId !== null && (typeof value.requestId !== 'string' || value.requestId.length > 2048 || /[\u0000-\u001f]/.test(value.requestId))) ||
       ![null, 'inProgress', 'completed', 'failed', 'interrupted'].includes(value.status) ||
       typeof value.stopConfirmed !== 'boolean' || typeof value.streamId !== 'string' ||
       !Number.isSafeInteger(value.seq) || value.seq < 0) {
@@ -64,7 +66,7 @@ function proof(value) {
 function authority(value, generation = true) {
   shape(value, ['ownerKey', 'delegationKey', ...(generation ? ['generation'] : [])]);
   if (typeof value.ownerKey !== 'string' || typeof value.delegationKey !== 'string' ||
-      (generation && !['string', 'number'].includes(typeof value.generation))) {
+      (generation && typeof value.generation !== 'string' && !Number.isSafeInteger(value.generation))) {
     throw nativeTaskError('NATIVE_LEDGER_CORRUPT', 'Invalid task authority reference');
   }
 }
@@ -86,7 +88,9 @@ function validate(state) {
     }
     for (const task of graph.tasks) {
       shape(task, ['taskId', 'ownerId', 'sourceRef', 'dependsOn', 'approvalRequired']);
-      if (!Array.isArray(task.dependsOn) || task.dependsOn.some((id) => typeof id !== 'string')) {
+      if (typeof task.taskId !== 'string' || typeof task.ownerId !== 'string' ||
+          typeof task.sourceRef !== 'string' || typeof task.approvalRequired !== 'boolean' ||
+          !Array.isArray(task.dependsOn) || task.dependsOn.some((id) => typeof id !== 'string')) {
         throw nativeTaskError('NATIVE_LEDGER_CORRUPT', 'Invalid task dependencies');
       }
     }
@@ -96,6 +100,11 @@ function validate(state) {
       'phase', 'native', 'observed', 'interruptRequested', 'interruptSent', 'receipt', 'proof', 'authority']);
     refs(attempt.binding, BINDING);
     authority(attempt.authority);
+    if (typeof attempt.key !== 'string' || typeof attempt.boardId !== 'string' ||
+        typeof attempt.requestId !== 'string' || typeof attempt.clientThreadId !== 'string' ||
+        typeof attempt.inputHash !== 'string') {
+      throw nativeTaskError('NATIVE_LEDGER_CORRUPT', 'Invalid native attempt');
+    }
     if (attempt.native !== null) refs(attempt.native, ['conversationId', 'runId', 'answerId']);
     if (attempt.candidateConversationId !== null &&
         (typeof attempt.candidateConversationId !== 'string' || !attempt.candidateConversationId ||
@@ -115,7 +124,8 @@ function validate(state) {
     shape(approval, ['approvalId', 'boardId', 'binding', 'status', 'receipt', 'authority']);
     refs(approval.binding, BINDING);
     authority(approval.authority);
-    if (!['pending', 'approved', 'rejected', 'cancelled'].includes(approval.status)) {
+    if (typeof approval.approvalId !== 'string' || typeof approval.boardId !== 'string' ||
+        !['pending', 'approved', 'rejected', 'cancelled'].includes(approval.status)) {
       throw nativeTaskError('NATIVE_LEDGER_CORRUPT', 'Invalid task preapproval');
     }
     receipt(approval.receipt);

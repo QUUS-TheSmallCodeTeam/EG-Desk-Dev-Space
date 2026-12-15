@@ -20,12 +20,13 @@ function conflict(message) {
 }
 
 function checkSequence(events, offset = 0) {
-  events.forEach((event, index) => {
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
     if (!event || typeof event !== 'object' || Array.isArray(event) || event.seq !== offset + index + 1 ||
         typeof event.at !== 'string' || typeof event.type !== 'string') {
       throw corrupt('Task journal events are out of sequence');
     }
-  });
+  }
 }
 
 // The JSON journal written before RT-07, checked exactly as it was read then.

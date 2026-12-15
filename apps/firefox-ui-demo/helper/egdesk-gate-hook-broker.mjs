@@ -58,7 +58,17 @@ function operatorsOf(text) {
     if (quote) { if (c === '\\' && quote === '"') { i++; continue } if (c === quote) quote = null; continue }
     if (c === "'" || c === '"') { quote = c; continue }
     if (c === '\\') { i++; continue }
-    if (';&|()'.includes(c)) { let op = c; while (i + 1 < text.length && '&|'.includes(text[i + 1]) && op.length < 2) op += text[++i]; ops.push(op) }
+    if (';&|()<>'.includes(c)) {
+      let op = c
+      if (c === '<' || c === '>') {
+        while (i + 1 < text.length && '<>&'.includes(text[i + 1]) && op.length < 3) op += text[++i]
+      } else if (c === '&' && text[i + 1] === '>') {
+        op += text[++i]
+      } else {
+        while (i + 1 < text.length && '&|'.includes(text[i + 1]) && op.length < 2) op += text[++i]
+      }
+      ops.push(op)
+    }
     if (c === '\n') ops.push(';')
   }
   return ops
@@ -66,8 +76,24 @@ function operatorsOf(text) {
 /** The identity of one exact command in one directory: the words of every simple command, their redirections and the operators. */
 export function commandKey(command, cwd) {
   const text = String(command ?? '').slice(0, GATE_HOOK_LIMITS.commandChars)
-  const parsed = parseShell(text).map(c => ({ w: c.words.map(w => w.v), r: c.redirects, i: c.stdin, p: c.pipedFrom, h: c.heredoc }))
+  const parsed = parseShell(text).map(c => (c.scope
+    ? { s: c.scope }
+    : {
+        w: (c.words ?? []).map(w => ({ v: w.v, ...(w.dyn ? { d: true } : {}), ...(w.subs?.length ? { s: w.subs } : {}) })),
+        r: c.redirects,
+        i: c.stdin,
+        p: c.pipedFrom,
+        h: c.heredoc,
+      }))
   return createHash('sha256').update(JSON.stringify({ cwd: typeof cwd === 'string' ? cwd : null, parsed, ops: operatorsOf(text) })).digest('hex')
+}
+function identityKey(command, cwd, identity) {
+  return createHash('sha256').update(JSON.stringify({
+    kind: 'identity',
+    cwd: typeof cwd === 'string' ? cwd : null,
+    command: String(command ?? ''),
+    identity: String(identity).slice(0, 200),
+  })).digest('hex')
 }
 export const gateNote = body => JSON.stringify({ egdesk_command_gate: body })
 
@@ -77,6 +103,12 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
   const awaiting = new Map() // conversationId → { ask, fromTurn } (one hop: the next message of that conversation)
   const carried = new Map() // conversationId → [{ key, command, cwd, reasons }]: needed the person, not yet asked (one hop, in order)
   const nextTurn = new Map() // conversationId → Set(key): approved by a reply whose turn has not been bound yet
+  const maxConversations = Math.max(L.turns * 4, 256)
+  const setBounded = (map, k, v) => {
+    if (map.has(k)) map.delete(k)
+    map.set(k, v)
+    while (map.size > maxConversations) map.delete(map.keys().next().value)
+  }
   const currentMode = () => { try { const m = mode(); return GATE_HOOK_MODES.includes(m) ? m : 'off' } catch { return 'off' } }
   const note = (kind, extra = {}) => { try { record({ kind, ...extra }) } catch { /* recording only */ } }
   const turnOf = (turnId, conversationId = null) => {
@@ -99,12 +131,12 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
       if (!turn) return
       turns.delete(turnId) // its approvals expire with it
       if (!turn.conversationId) return
-      if (turn.asked) awaiting.set(turn.conversationId, { ask: turn.asked, fromTurn: turnId })
+      if (turn.asked) setBounded(awaiting, turn.conversationId, { ask: turn.asked, fromTurn: turnId })
       // what still needs the person, in order: the carried ones the model tried again in this turn but could not be asked about, then
       // this turn's queued ones. One hop: a carried command the model did not try again is dropped.
       const next = []
       for (const item of [...turn.carry.filter(c => turn.denies.has(c.key)), ...turn.queued]) if (item.key !== turn.asked?.key && !next.some(n => n.key === item.key) && next.length < L.approvalsPerTurn) next.push(item)
-      if (next.length) carried.set(turn.conversationId, next); else carried.delete(turn.conversationId)
+      if (next.length) setBounded(carried, turn.conversationId, next); else carried.delete(turn.conversationId)
     },
     awaitingReply: conversationId => awaiting.has(conversationId),
     /** c32: the one command a conversation's pending question is about (a copy; null when none): what the person's reply will be read against. */
@@ -124,9 +156,23 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
     // reply is read against. Without them the command is classified as a shell command, as before.
     async check({ sessionId = null, turnId, cwd, command, floor: given = null, identity = null, own = null } = {}) {
       const m = currentMode()
-      if (m === 'off' || typeof command !== 'string' || !command.trim() || command.length > L.commandChars || typeof cwd !== 'string' || !cwd.startsWith('/')) return { decision: 'none' }
+      if (m === 'off' || typeof command !== 'string' || !command.trim()) return { decision: 'none' }
+      const givenFloor = Array.isArray(given) ? given.filter(r => typeof r === 'string').slice(0, 6) : null
+      const invalidCwd = typeof cwd !== 'string' || !cwd.startsWith('/') || cwd.includes('\0')
+      const oversized = command.length > L.commandChars
+      if (oversized || invalidCwd) {
+        if (givenFloor && !givenFloor.length) return { decision: 'none' }
+        const reasons = givenFloor ?? (oversized ? ['unresolved_target'] : (() => {
+          const detected = classifyCommand(command, { cwd: null, home }).floor
+          return detected.length ? detected : ['unresolved_target']
+        })())
+        if (m === 'advisory') { note('would_deny', { mode: m, rule: true, reasons }); return { decision: 'none' } }
+        try { onStop({ conversationId: turns.get(turnId)?.conversationId ?? (typeof sessionId === 'string' ? sessionId : null), turnId }) } catch { /* ignore */ }
+        note('denied_stop', { mode: m, rule: true, reasons })
+        return { decision: 'deny', note: gateNote({ status: 'stop_asking', reasons, next: 'tell_user_and_stop' }) }
+      }
       try { onCheck({ conversationId: turns.get(turnId)?.conversationId ?? (typeof sessionId === 'string' ? sessionId : null) }) } catch { /* e.g. the runtime's engine-version notice; never affects the answer */ }
-      const key = identity === null ? commandKey(command, cwd) : commandKey(`${command}\u0000${String(identity).slice(0, 200)}`, cwd)
+      const key = identity === null ? commandKey(command, cwd) : identityKey(command, cwd, identity)
       // a turn the runtime started; or, when the hook is faster than the turn's registration, the turn a reply already approved for
       const turn = (typeof turnId === 'string' && turns.get(turnId)) || (typeof sessionId === 'string' && nextTurn.has(sessionId) ? turnOf(turnId, sessionId) : null)
       if (turn && turn.checked.size < L.keysPerTurn) turn.checked.add(key)
@@ -135,33 +181,38 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
         note('allowed_once', { mode: m })
         return m === 'on' ? { decision: 'allow' } : { decision: 'none' }
       }
-      const floor = Array.isArray(given) ? given.filter(r => typeof r === 'string').slice(0, 6) : classifyCommand(command, { cwd, home }).floor
+      const floor = givenFloor ?? classifyCommand(command, { cwd, home }).floor
       let reasons = floor
-      if (!floor.length && Array.isArray(given)) return { decision: 'none' } // the caller's code found nothing to ask about
+      if (!floor.length && givenFloor) return { decision: 'none' } // the caller's code found nothing to ask about
       if (!floor.length) {
         let assessed = null
         try { assessed = turn?.conversationId && typeof assess === 'function' ? await assess({ conversationId: turn.conversationId, turnId, command, cwd }) : null } catch { assessed = null }
         if (assessed?.approval !== true) return { decision: 'none' } // no judgement, or decided harmless: today's behaviour (P2)
         reasons = assessed.reasons ?? []
       }
-      if (m === 'advisory') { note('would_deny', { mode: m, rule: floor.length > 0, reasons }); return { decision: 'none' } }
-      const count = turn ? (turn.denies.get(key) ?? 0) + 1 : 2
-      if (turn && turn.denies.size < L.keysPerTurn) turn.denies.set(key, count)
+      const modeNow = currentMode()
+      if (modeNow === 'off') return { decision: 'none' }
+      if (modeNow === 'advisory') { note('would_deny', { mode: modeNow, rule: floor.length > 0, reasons }); return { decision: 'none' } }
+      const activeTurn = turn && typeof turnId === 'string' && turns.get(turnId) === turn ? turn : null
+      const budgetFull = activeTurn && !activeTurn.denies.has(key) && activeTurn.denies.size >= L.keysPerTurn
+      const count = activeTurn && !budgetFull ? (activeTurn.denies.get(key) ?? 0) + 1 : 2
+      if (activeTurn && !budgetFull) activeTurn.denies.set(key, count)
       if (count === 1) {
-        const item = { key, command, cwd, reasons, ...(own === 'page' ? { own } : {}) }
-        if (!turn.asked && (turn.carry.length === 0 || turn.carry.some(c => c.key === key))) { // the one question of this turn
-          turn.asked = item
-          note('denied_ask', { mode: m, rule: floor.length > 0, reasons })
+        const itemOwn = own === 'page' ? 'page' : (identity !== null ? (typeof own === 'string' && own ? own : 'identity') : null)
+        const item = { key, command, cwd, reasons, ...(itemOwn ? { own: itemOwn } : {}) }
+        if (!activeTurn.asked && (activeTurn.carry.length === 0 || activeTurn.carry.some(c => c.key === key))) { // the one question of this turn
+          activeTurn.asked = item
+          note('denied_ask', { mode: modeNow, rule: floor.length > 0, reasons })
           return { decision: 'deny', note: gateNote({ status: 'needs_person', reasons, options: GATE_HOOK_OPTIONS, next: 'ask_user_in_chat', retry: 'same_command_after_yes' }) }
         }
-        const order = [...(turn.asked ? [turn.asked] : []), ...turn.carry.filter(c => c.key !== turn.asked?.key), ...turn.queued]
-        if (!order.some(o => o.key === key) && turn.queued.length < L.approvalsPerTurn) turn.queued.push(item)
+        const order = [...(activeTurn.asked ? [activeTurn.asked] : []), ...activeTurn.carry.filter(c => c.key !== activeTurn.asked?.key), ...activeTurn.queued]
+        if (!order.some(o => o.key === key) && activeTurn.queued.length < L.approvalsPerTurn) activeTurn.queued.push(item)
         const position = [...order, ...(order.some(o => o.key === key) ? [] : [item])].findIndex(o => o.key === key) + 1
-        note('denied_queued', { mode: m, rule: floor.length > 0, reasons })
+        note('denied_queued', { mode: modeNow, rule: floor.length > 0, reasons })
         return { decision: 'deny', note: gateNote({ status: 'queued', position, reasons, next: 'ask_after_previous_answer' }) }
       }
-      try { onStop({ conversationId: turn?.conversationId ?? null, turnId }) } catch { /* ignore */ }
-      note('denied_stop', { mode: m, rule: floor.length > 0, reasons })
+      try { onStop({ conversationId: activeTurn?.conversationId ?? turn?.conversationId ?? null, turnId }) } catch { /* ignore */ }
+      note('denied_stop', { mode: modeNow, rule: floor.length > 0, reasons })
       return { decision: 'deny', note: gateNote({ status: 'stop_asking', reasons, next: 'tell_user_and_stop' }) }
     },
     /** The person's next message after an ask: two yes/no predicates (R2); code combines; an approval is bound to the coming turn. */
@@ -177,12 +228,20 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
             { role: 'user', content: [{ type: 'input_json', data: { command: waiting.ask.command.slice(0, 600), reasons: waiting.ask.reasons, options: GATE_HOOK_OPTIONS, reply: reply.slice(0, L.replyChars) } }] }],
           questions: (waiting.ask.own === 'page' ? GATE_HOOK_PAGE_REPLY_PREDICATES : GATE_HOOK_REPLY_PREDICATES).map(p => predicateQuestion(p.name, p.instructions)) })
       } catch { return { approved: false, read: false } }
-      const p = name => { const a = answer?.answers?.[name]; return a?.type === 'predicate' && Number.isFinite(a.probability) ? a.probability : null }
+      const p = name => {
+        const answers = answer?.answers
+        const a = answers && typeof answers === 'object' && Object.hasOwn(answers, name) ? answers[name] : null
+        return a?.type === 'predicate' && Number.isFinite(a.probability) && a.probability >= 0 && a.probability <= 1 ? a.probability : null
+      }
       const runs = p('reply_runs_command'), declines = p('reply_declines_command')
       const approved = runs !== null && declines !== null && runs >= GATE_HOOK_YES && declines <= GATE_HOOK_NO
       const declined = !approved && runs !== null && declines !== null && declines >= GATE_HOOK_YES && runs <= GATE_HOOK_NO // c32: said no (decision-first approvals cancel at once)
       note('reply_read', { approved })
-      if (approved) { const set = nextTurn.get(conversationId) ?? new Set(); set.add(waiting.ask.key); nextTurn.set(conversationId, set) }
+      if (approved) {
+        const set = nextTurn.get(conversationId) ?? new Set()
+        if (set.size < L.approvalsPerTurn) set.add(waiting.ask.key)
+        setBounded(nextTurn, conversationId, set)
+      }
       return { approved, read: true, declined }
     },
     state: () => ({ turns: turns.size, awaiting: awaiting.size, nextTurn: nextTurn.size, carried: carried.size }),
@@ -193,20 +252,29 @@ export function createGateHookBroker({ mode = () => 'off', assess = null, home, 
 export function createGateHookHandler({ broker, token }) {
   const expected = Buffer.from(String(token ?? ''))
   return async (req, res) => {
+    if (typeof req?.url !== 'string' || !req.url) return null
     let pathname
-    try { pathname = req.url ? new URL(req.url, 'http://127.0.0.1').pathname : null } catch { return null }
+    try { pathname = new URL(req.url, 'http://127.0.0.1').pathname } catch { return null }
     if (pathname !== '/egdesk/gate-hook/check') return null
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
     const remote = req.socket?.remoteAddress
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return send(403, { error: 'loopback only' })
-    const given = Buffer.from(String(req.headers.authorization ?? '').replace(/^Bearer /, ''))
-    if (expected.length < 16 || given.length !== expected.length || !timingSafeEqual(given, expected)) return send(401, { error: 'unauthorized' })
+    const auth = req.headers?.authorization
+    if (expected.length < 16 || typeof auth !== 'string' || !auth.startsWith('Bearer ')) return send(401, { error: 'unauthorized' })
+    const given = Buffer.from(auth.slice(7))
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return send(401, { error: 'unauthorized' })
     if (req.method !== 'POST') return send(405, { error: 'POST only' })
     let size = 0
     const chunks = []
     try {
-      for await (const chunk of req) { size += chunk.length; if (size > GATE_HOOK_LIMITS.bodyBytes) return send(413, { error: 'too large' }); chunks.push(chunk) }
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        size += buf.length
+        if (size > GATE_HOOK_LIMITS.bodyBytes) return send(413, { error: 'too large' })
+        chunks.push(buf)
+      }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return send(400, { error: 'bad request' })
       const out = await broker.check({ sessionId: body.session_id, turnId: body.turn_id, cwd: body.cwd, command: body.command })
       return send(200, out)
     } catch { return send(400, { error: 'bad request' }) }
