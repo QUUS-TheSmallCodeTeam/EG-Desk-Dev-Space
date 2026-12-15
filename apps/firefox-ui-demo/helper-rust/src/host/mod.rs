@@ -231,11 +231,18 @@ pub(crate) fn launch(
         return Err(2);
     };
 
-    let (listener, identity) = server::bind_socket(&args.socket).map_err(|error| {
-        eprintln!("host-observe: bind failed: {error}");
-        7
-    })?;
-    remember_socket(identity.clone());
+    let (listener, identity) = {
+        let mut slot = bound_socket().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if parent_gone.load(Ordering::SeqCst) {
+            return Err(0);
+        }
+        let (listener, identity) = server::bind_socket(&args.socket).map_err(|error| {
+            eprintln!("host-observe: bind failed: {error}");
+            7
+        })?;
+        *slot = Some(identity.clone());
+        (listener, identity)
+    };
     let ready = serde_json::json!({
         "v": protocol::PROTOCOL_VERSION, "type": "ready", "pid": std::process::id(),
         "socket": identity.path().to_string_lossy(),
@@ -274,13 +281,6 @@ pub(crate) fn launch(
 }
 
 #[cfg(unix)]
-fn remember_socket(identity: server::SocketIdentity) {
-    if let Ok(mut slot) = bound_socket().lock() {
-        *slot = Some(identity);
-    }
-}
-
-#[cfg(unix)]
 fn bound_socket() -> &'static Mutex<Option<server::SocketIdentity>> {
     static SOCKET: std::sync::OnceLock<Mutex<Option<server::SocketIdentity>>> = std::sync::OnceLock::new();
     SOCKET.get_or_init(|| Mutex::new(None))
@@ -292,8 +292,8 @@ fn finish(identity: Option<&server::SocketIdentity>, reason: server::ExitReason)
     if let Some(identity) = identity {
         identity.remove();
     }
-    if let Ok(slot) = bound_socket().lock() {
-        if let Some(identity) = slot.as_ref() {
+    if let Ok(mut slot) = bound_socket().lock() {
+        if let Some(identity) = slot.take() {
             identity.remove();
         }
     }

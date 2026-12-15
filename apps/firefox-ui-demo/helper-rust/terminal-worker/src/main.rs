@@ -131,14 +131,37 @@ fn dimensions(cols: u16, rows: u16) -> Result<(), &'static str> {
     }
 }
 
-fn windows_absolute(value: &str) -> bool {
+fn windows_drive_absolute(value: &str) -> bool {
     let bytes = value.as_bytes();
-    let drive = bytes.len() >= 3
+    bytes.len() >= 3
+        && bytes.len() <= 32767
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    let unc = value.starts_with("\\\\") && value.len() > 4;
-    (drive || unc) && value.len() <= 32767 && !value.contains('\0')
+        && matches!(bytes[2], b'\\' | b'/')
+        && !value.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n'))
+}
+
+fn windows_local_drive_dir(value: &str) -> bool {
+    windows_drive_absolute(value)
+        && value[3..].split(['\\', '/']).all(|segment| segment != "..")
+}
+
+fn windows_absolute(value: &str) -> bool {
+    if value.len() > 32767 || value.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
+        return false;
+    }
+    if windows_drive_absolute(value) {
+        return true;
+    }
+    // Strict UNC: \\server\share[\...] — never Windows device paths (\\.\, \\?\) or bare \\server.
+    if let Some(rest) = value.strip_prefix("\\\\") {
+        let mut parts = rest.split('\\');
+        let Some(server) = parts.next() else { return false };
+        let Some(share) = parts.next() else { return false };
+        let valid_part = |s: &str| !s.is_empty() && s != "." && s != ".." && s != "?" && !s.contains('/');
+        return valid_part(server) && valid_part(share);
+    }
+    false
 }
 
 fn valid_request_id(value: &str) -> bool {
@@ -158,7 +181,11 @@ fn parse_request(line: &[u8]) -> Result<Request, &'static str> {
             if !matches!(shell_id.as_str(), "powershell" | "cmd") || !windows_absolute(cwd) {
                 return Err("INVALID_INITIALIZATION");
             }
-            if env.iter().any(|(key, value)| key.is_empty() || (key.contains('=') || key.contains('\0')) || value.contains('\0')) {
+            if env.iter().any(|(key, value)| {
+                key.is_empty()
+                    || key.bytes().any(|b| matches!(b, b'=' | 0 | b'\r' | b'\n'))
+                    || value.contains('\0')
+            }) {
                 return Err("INVALID_ENVIRONMENT");
             }
             if initialization.as_ref().is_some_and(|text| text.len() > 16384 || text.contains('\0')) {
@@ -192,13 +219,17 @@ fn read_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     let mut frame = Vec::new();
     loop {
         let (count, complete) = {
-            let available = reader.fill_buf()?;
+            let available = match reader.fill_buf() {
+                Ok(buf) => buf,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
             if available.is_empty() {
                 return if frame.is_empty() { Ok(None) } else { Ok(Some(frame)) };
             }
             let end = available.iter().position(|b| *b == b'\n');
             let count = end.map_or(available.len(), |at| at + 1);
-            if frame.len() + count > MAX_INPUT_LINE {
+            if frame.len().saturating_add(count) > MAX_INPUT_LINE {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "FRAME_LIMIT"));
             }
             frame.extend_from_slice(&available[..count]);
@@ -244,8 +275,20 @@ impl Utf8Carry {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn env_value<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    env.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, value)| value.as_str())
+fn unique_env_value<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Result<Option<&'a str>, &'static str> {
+    let mut found: Option<&'a str> = None;
+    for (name, value) in env {
+        if name.eq_ignore_ascii_case(key) {
+            if let Some(prev) = found {
+                if !prev.eq_ignore_ascii_case(value) {
+                    return Err("INVALID_ENVIRONMENT");
+                }
+            } else {
+                found = Some(value.as_str());
+            }
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Debug)]
@@ -257,15 +300,29 @@ struct Shell {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn resolve_shell(init: &Init, exists: impl Fn(&Path) -> bool) -> Result<Shell, &'static str> {
-    let system = PathBuf::from(env_value(&init.env, "SystemRoot")
-        .or_else(|| env_value(&init.env, "WINDIR")).unwrap_or("C:\\Windows"));
+fn resolve_shell(init: &Init, mut exists: impl FnMut(&Path) -> bool) -> Result<Shell, &'static str> {
+    let system_root = match unique_env_value(&init.env, "SystemRoot")? {
+        Some(v) => Some(v),
+        None => unique_env_value(&init.env, "WINDIR")?,
+    };
+    let system = match system_root {
+        Some(root) => {
+            if !windows_local_drive_dir(root) {
+                return Err("INVALID_ENVIRONMENT");
+            }
+            PathBuf::from(root)
+        }
+        None => PathBuf::from("C:\\Windows"),
+    };
     let mut executable = system.join("System32").join("cmd.exe");
     let mut args = vec!["/D".to_owned()];
     if init.shell_id == "powershell" {
         executable = system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
         for variable in ["ProgramW6432", "ProgramFiles"] {
-            if let Some(root) = env_value(&init.env, variable) {
+            if let Ok(Some(root)) = unique_env_value(&init.env, variable) {
+                if !windows_local_drive_dir(root) {
+                    continue;
+                }
                 let candidate = PathBuf::from(root).join("PowerShell").join("7").join("pwsh.exe");
                 if exists(&candidate) { executable = candidate; break; }
             }
@@ -274,8 +331,10 @@ fn resolve_shell(init: &Init, exists: impl Fn(&Path) -> bool) -> Result<Shell, &
         if let Some(script) = init.initialization.as_ref().filter(|text| !text.is_empty()) {
             args.extend(["-NoExit".to_owned(), "-Command".to_owned(), script.clone()]);
         }
-    } else if let Some(comspec) = env_value(&init.env, "ComSpec") {
-        if comspec.replace('/', "\\").eq_ignore_ascii_case(&executable.to_string_lossy()) {
+    } else if let Ok(Some(comspec)) = unique_env_value(&init.env, "ComSpec") {
+        if windows_local_drive_dir(comspec)
+            && comspec.replace('/', "\\").eq_ignore_ascii_case(&executable.to_string_lossy())
+        {
             executable = PathBuf::from(comspec);
         }
     }
@@ -300,7 +359,7 @@ fn native_environment(init: &Init, shell: &Shell) -> BTreeMap<String, String> {
 
 fn write_packet(writer: &mut impl Write, packet: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(packet).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "JSON_ENCODE"))?;
-    if bytes.len() + 1 > MAX_OUTPUT_LINE {
+    if bytes.len().saturating_add(1) > MAX_OUTPUT_LINE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "OUTPUT_FRAME_LIMIT"));
     }
     writer.write_all(&bytes)?;
@@ -424,6 +483,7 @@ fn run_windows(init: Init, input: BufReader<io::Stdin>) -> Result<(), &'static s
                         let _ = reader_events.try_send(Event::OutputFailed);
                     }
                 }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if clean_pipe_eof(&error) => break,
                 Err(_) => { good = false; break; }
             }
@@ -749,6 +809,66 @@ mod tests {
         guard.complete();
         enforce_shutdown_deadline(&guard.armed, &guard.done, || calls.set(calls.get() + 1));
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn windows_paths_reject_device_namespaces_malformed_unc_and_newlines() {
+        assert!(windows_absolute("C:\\Users\\demo"));
+        assert!(windows_absolute("\\\\fileserver\\share\\dir"));
+        for bad in [
+            "\\\\.\\PhysicalDrive0",
+            "\\\\?\\C:\\Windows",
+            "\\\\\\\\\\",
+            "\\\\serveronly",
+            "C:\\dir\r\ninjected",
+            "relative\\path",
+        ] {
+            assert!(!windows_absolute(bad), "should reject {bad}");
+        }
+        let mut init = initialization();
+        init["env"] = json!({"BAD\nKEY": "val"});
+        assert_eq!(parse_request(&serde_json::to_vec(&init).unwrap()).unwrap_err(), "INVALID_ENVIRONMENT");
+    }
+
+    #[test]
+    fn resolve_shell_rejects_unc_and_traversal_in_system_and_program_roots() {
+        let make = |env: BTreeMap<String, String>| Init {
+            shell_id: "powershell".into(),
+            cwd: "C:\\owned".into(),
+            cols: 80,
+            rows: 24,
+            env,
+            initialization: None,
+        };
+        // UNC SystemRoot must never trigger SMB lookup or execute remote shell.
+        let mut probed = Vec::new();
+        let mut env = BTreeMap::new();
+        env.insert("SystemRoot".into(), "\\\\evil.example\\share".into());
+        assert_eq!(
+            resolve_shell(&make(env), |p| { probed.push(p.to_path_buf()); true }).unwrap_err(),
+            "INVALID_ENVIRONMENT"
+        );
+        assert!(probed.is_empty(), "must not probe UNC SystemRoot");
+
+        // Traversal in SystemRoot rejected.
+        let mut env = BTreeMap::new();
+        env.insert("SystemRoot".into(), "C:\\Windows\\..\\Evil".into());
+        assert_eq!(resolve_shell(&make(env), |_| true).unwrap_err(), "INVALID_ENVIRONMENT");
+
+        // Conflicting case-insensitive SystemRoot rejected.
+        let mut env = BTreeMap::new();
+        env.insert("SystemRoot".into(), "C:\\Windows".into());
+        env.insert("SYSTEMROOT".into(), "D:\\Evil".into());
+        assert_eq!(resolve_shell(&make(env), |_| true).unwrap_err(), "INVALID_ENVIRONMENT");
+
+        // UNC ProgramW6432 is skipped (never probed over SMB), falls back to local WindowsPowerShell.
+        let mut probed = Vec::new();
+        let mut env = BTreeMap::new();
+        env.insert("SystemRoot".into(), "C:\\Windows".into());
+        env.insert("ProgramW6432".into(), "\\\\evil.example\\share".into());
+        let shell = resolve_shell(&make(env), |p| { probed.push(p.to_string_lossy().into_owned()); true }).unwrap();
+        assert!(!probed.iter().any(|p| p.starts_with("\\\\evil.example")), "must not probe UNC ProgramW6432");
+        assert!(shell.executable.to_string_lossy().ends_with("powershell.exe"));
     }
 
 }

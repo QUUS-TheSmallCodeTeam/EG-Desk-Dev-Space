@@ -16,18 +16,48 @@ import AppKit
 
 let outLock = NSLock()
 func emit(_ obj: [String: Any]) {
-    guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]), let s = String(data: d, encoding: .utf8) else { return }
-    outLock.lock(); FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!); outLock.unlock()
+    guard JSONSerialization.isValidJSONObject(obj),
+          let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+          let s = String(data: d, encoding: .utf8),
+          let payload = (s + "\n").data(using: .utf8) else { return }
+    outLock.lock(); FileHandle.standardOutput.write(payload); outLock.unlock()
 }
 func fail(_ reason: String, _ detail: String = "", code: Int32 = 1) -> Never {
     emit(["event": "error", "reason": reason, "detail": detail]); exit(code)
 }
 func wallMs() -> Double { (Date().timeIntervalSince1970 * 1000).rounded() }
-func r3(_ v: Double) -> Double { let r = (v * 1000).rounded() / 1000; return r == 0 ? 0 : r } // no -0 in the JSON
+func r3(_ v: Double) -> Double {
+    guard v.isFinite else { return 0 }
+    let r = (v * 1000).rounded() / 1000
+    return r == 0 ? 0 : r // no -0 in the JSON
+}
+func realNumber(_ value: Any?) -> Double? {
+    guard let n = value as? NSNumber else { return nil }
+    if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+    let d = n.doubleValue
+    return d.isFinite ? d : nil
+}
+func realInt(_ value: Any?) -> Int? {
+    guard let n = value as? NSNumber else { return nil }
+    if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+    let d = n.doubleValue
+    guard d.isFinite, d.rounded(.towardZero) == d, d >= Double(Int.min), d < Double(Int.max) else { return nil }
+    return n.intValue
+}
+func realBool(_ value: Any?) -> Bool? {
+    guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+    return n.boolValue
+}
+let maxCoordAbs = 1_000_000.0
+let maxSimLineBytes = 64 * 1024
+let maxContactsPerFrame = 32
+let maxTrackedDevices = 64
 
 struct Contact { let id: Int32; let x: Double; let y: Double; let state: Int32 }
 // MultitouchSupport contact states (reverse engineered, OpenMultitouchSupport naming): 3 = make touch, 4 = touching.
-func isTouching(_ c: Contact) -> Bool { c.state == 3 || c.state == 4 }
+func isTouching(_ c: Contact) -> Bool {
+    (c.state == 3 || c.state == 4) && c.x.isFinite && c.y.isFinite && abs(c.x) <= maxCoordAbs && abs(c.y) <= maxCoordAbs
+}
 
 final class ThreeFingerRecognizer {
     private(set) var active = false
@@ -37,10 +67,13 @@ final class ThreeFingerRecognizer {
     let emitFn: ([String: Any]) -> Void
     init(emit: @escaping ([String: Any]) -> Void) { emitFn = emit }
 
-    private func centroid(_ cs: [Contact]) -> (Double, Double) {
+    private func centroid(_ cs: [Contact]) -> (Double, Double)? {
+        guard !cs.isEmpty else { return nil }
         var x = 0.0, y = 0.0
         for c in cs { x += c.x; y += c.y }
-        return (x / Double(cs.count), y / Double(cs.count))
+        let cx = x / Double(cs.count), cy = y / Double(cs.count)
+        guard cx.isFinite && cy.isFinite else { return nil }
+        return (cx, cy)
     }
     func end(t: Double, reason: String) {
         guard active else { return }
@@ -48,29 +81,32 @@ final class ThreeFingerRecognizer {
         emitFn(["event": "end", "t": r3(t), "ms": wallMs(), "reason": reason])
     }
     func feed(_ contacts: [Contact], t: Double, front: Bool) {
+        guard t.isFinite else { return }
         let touching = contacts.filter(isTouching)
         let n = touching.count
         if n > 3 { blocked = true } else if n < 3 { blocked = false }
         if active {
             if n != 3 { end(t: t, reason: n > 3 ? "more-fingers" : "fewer-fingers"); return }
             if !front { end(t: t, reason: "not-front"); return }
-            let (cx, cy) = centroid(touching)
+            guard let (cx, cy) = centroid(touching) else { end(t: t, reason: "invalid-coords"); return }
             let now = Set(touching.map { $0.id })
             if now != ids { ids = now; lastX = cx; lastY = cy; return } // a finger was swapped: new base, no jump
             let dx = (cx - lastX) * 1000, dy = (lastY - cy) * 1000      // device y grows upward; screen y grows downward
+            guard dx.isFinite && dy.isFinite else { end(t: t, reason: "invalid-coords"); return }
             lastX = cx; lastY = cy
             if abs(dx) < 0.001 && abs(dy) < 0.001 { return }
             emitFn(["event": "move", "dx": r3(dx), "dy": r3(dy), "t": r3(t), "ms": wallMs()])
             return
         }
         guard n == 3, !blocked, front else { return }
-        let (cx, cy) = centroid(touching)
+        guard let (cx, cy) = centroid(touching) else { return }
         active = true; ids = Set(touching.map { $0.id }); lastX = cx; lastY = cy
         emitFn(["event": "start", "t": r3(t), "ms": wallMs()])
     }
 }
 
 var pidArg: Int32 = 0
+var sawPid = false
 var simulate = false
 var simFront = true
 do {
@@ -80,7 +116,7 @@ do {
         if k == "--simulate" { simulate = true; i += 1; continue }
         let v: String? = i + 1 < a.count ? a[i + 1] : nil
         switch k {
-        case "--pid": pidArg = Int32(v ?? "") ?? 0
+        case "--pid": sawPid = true; pidArg = Int32(v ?? "") ?? -1
         case "--front":
             switch (v ?? "").lowercased() {
             case "yes": simFront = true
@@ -92,7 +128,7 @@ do {
         i += 2
     }
     if !simulate && pidArg <= 1 { fail("usage", "--pid <firefox pid> (> 1) or --simulate is required", code: 2) }
-    if simulate && pidArg != 0 && pidArg <= 1 { fail("usage", "--pid must be > 1", code: 2) }
+    if simulate && sawPid && pidArg <= 1 { fail("usage", "--pid must be > 1", code: 2) }
 }
 
 // ---- simulation mode: no device, no NSWorkspace ----
@@ -104,21 +140,53 @@ if simulate {
     while let line = readLine(strippingNewline: true) {
         let text = line.trimmingCharacters(in: .whitespaces)
         if text.isEmpty { continue }
+        if text.utf8.count > maxSimLineBytes {
+            emit(["event": "error", "reason": "bad-frame", "detail": "line exceeds byte limit"]); continue
+        }
         guard let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             emit(["event": "error", "reason": "bad-frame", "detail": String(text.prefix(80))]); continue
         }
-        if let w = obj["wait_ms"] as? Double { if w >= 0 && w <= 5000 { usleep(useconds_t(w * 1000)) }; continue }
-        if let f = obj["front"] as? Bool { front = f }
-        let t = (obj["t"] as? Double) ?? lastT
+        if let rawWait = obj["wait_ms"] {
+            guard let w = realNumber(rawWait), w >= 0, w <= 5000 else {
+                emit(["event": "error", "reason": "bad-frame", "detail": "invalid wait_ms"]); continue
+            }
+            usleep(useconds_t((w * 1000).rounded()))
+            continue
+        }
+        if let f = realBool(obj["front"]) { front = f }
+        let t: Double
+        if let rawT = obj["t"] {
+            guard let parsedT = realNumber(rawT) else {
+                emit(["event": "error", "reason": "bad-frame", "detail": "invalid t"]); continue
+            }
+            t = parsedT
+        } else {
+            t = lastT
+        }
         lastT = t
         guard let touches = obj["touches"] as? [[String: Any]] else {
             if !front { rec.end(t: t, reason: "not-front") }
             continue
         }
+        if touches.count > maxContactsPerFrame {
+            emit(["event": "error", "reason": "bad-frame", "detail": "too many touches"]); continue
+        }
         var cs: [Contact] = []
+        cs.reserveCapacity(touches.count)
         for tc in touches {
-            guard let id = tc["id"] as? Int, let x = tc["x"] as? Double, let y = tc["y"] as? Double else { continue }
-            cs.append(Contact(id: Int32(truncatingIfNeeded: id), x: x, y: y, state: Int32((tc["state"] as? Int) ?? 4)))
+            guard let id = realInt(tc["id"]),
+                  let x = realNumber(tc["x"]),
+                  let y = realNumber(tc["y"]),
+                  abs(x) <= maxCoordAbs, abs(y) <= maxCoordAbs else { continue }
+            let stateVal: Int32
+            if let rawState = tc["state"] {
+                guard let parsedState = realInt(rawState),
+                      parsedState >= Int(Int32.min), parsedState <= Int(Int32.max) else { continue }
+                stateVal = Int32(parsedState)
+            } else {
+                stateVal = 4
+            }
+            cs.append(Contact(id: Int32(truncatingIfNeeded: id), x: x, y: y, state: stateVal))
         }
         rec.feed(cs, t: t, front: front)
     }
@@ -139,37 +207,51 @@ typealias MTDeviceStartFn = @convention(c) (UnsafeMutableRawPointer?, Int32) -> 
 let targetPid = pidArg
 let frontLock = NSLock()
 var frontIsTarget = false
+let recLock = NSLock()
+var recognizers: [Int: ThreeFingerRecognizer] = [:] // one per device
+var lastFrameTime = 0.0
+
 func setFront(_ app: NSRunningApplication?) {
-    frontLock.lock(); frontIsTarget = app?.processIdentifier == targetPid; frontLock.unlock()
+    let nowFront = app?.processIdentifier == targetPid
+    frontLock.lock()
+    let wasFront = frontIsTarget
+    frontIsTarget = nowFront
+    frontLock.unlock()
+    if wasFront && !nowFront {
+        recLock.lock()
+        for rec in recognizers.values { rec.end(t: lastFrameTime, reason: "not-front") }
+        recLock.unlock()
+    }
 }
 func isFront() -> Bool { frontLock.lock(); defer { frontLock.unlock() }; return frontIsTarget }
 
-let recLock = NSLock()
-var recognizers: [Int: ThreeFingerRecognizer] = [:] // one per device
-
 let contactCallback: MTContactCallback = { device, touches, count, timestamp, _ in
-    guard let base = touches, count >= 0, count < 32 else { return 0 }
+    guard let base = touches, count >= 0, count <= Int32(maxContactsPerFrame), timestamp.isFinite else { return 0 }
     var cs: [Contact] = []
     cs.reserveCapacity(Int(count))
     for i in 0..<Int(count) {
         let p = base.advanced(by: i * touchStride)
-        let id = p.load(fromByteOffset: 16, as: Int32.self)
-        let state = p.load(fromByteOffset: 20, as: Int32.self)
-        let x = Double(p.load(fromByteOffset: 32, as: Float.self))
-        let y = Double(p.load(fromByteOffset: 36, as: Float.self))
+        let id = p.loadUnaligned(fromByteOffset: 16, as: Int32.self)
+        let state = p.loadUnaligned(fromByteOffset: 20, as: Int32.self)
+        let x = Double(p.loadUnaligned(fromByteOffset: 32, as: Float.self))
+        let y = Double(p.loadUnaligned(fromByteOffset: 36, as: Float.self))
         cs.append(Contact(id: id, x: x, y: y, state: state))
     }
     let key = Int(bitPattern: device)
     recLock.lock()
-    let rec = recognizers[key] ?? ThreeFingerRecognizer(emit: emit)
-    recognizers[key] = rec
-    rec.feed(cs, t: timestamp, front: isFront())
+    lastFrameTime = timestamp
+    if recognizers[key] == nil {
+        if recognizers.count >= maxTrackedDevices { recLock.unlock(); return 0 }
+        recognizers[key] = ThreeFingerRecognizer(emit: emit)
+    }
+    recognizers[key]?.feed(cs, t: timestamp, front: isFront())
     recLock.unlock()
     return 0
 }
 
 guard let handle = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW) else {
-    fail("framework-unavailable", String(cString: dlerror()))
+    let errText = dlerror().map { String(cString: $0) } ?? "dlopen failed"
+    fail("framework-unavailable", errText)
 }
 guard let symList = dlsym(handle, "MTDeviceCreateList"), let symReg = dlsym(handle, "MTRegisterContactFrameCallback"), let symStart = dlsym(handle, "MTDeviceStart") else {
     fail("symbol-missing", "MTDeviceCreateList / MTRegisterContactFrameCallback / MTDeviceStart")
@@ -185,14 +267,20 @@ NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActiva
 }
 
 guard let list = createList()?.takeRetainedValue() else { fail("no-device", "MTDeviceCreateList returned nothing") }
-let deviceCount = CFArrayGetCount(list)
+// Explicitly retain the CFArray for the entire process lifetime so ARC cannot release MTDeviceRefs while callbacks run.
+let retainedDeviceList: CFArray = list
+let deviceCount = CFArrayGetCount(retainedDeviceList)
 if deviceCount == 0 { fail("no-device", "no multitouch device") }
+var startedDevices = 0
 for i in 0..<deviceCount {
-    let dev = UnsafeMutableRawPointer(mutating: CFArrayGetValueAtIndex(list, i))
+    guard let rawDev = CFArrayGetValueAtIndex(retainedDeviceList, i) else { continue }
+    let dev = UnsafeMutableRawPointer(mutating: rawDev)
     register(dev, contactCallback)
     startDevice(dev, 0)
+    startedDevices += 1
 }
-emit(["event": "ready", "mode": "live", "devices": deviceCount, "front": isFront()])
+if startedDevices == 0 { fail("no-device", "no valid multitouch device") }
+emit(["event": "ready", "mode": "live", "devices": startedDevices, "front": isFront()])
 
 // Stop when the bridge goes away (stdin EOF) or the target Firefox exits.
 let parentAtStart = getppid()
@@ -204,6 +292,18 @@ Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
     if getppid() != parentAtStart { emit(["event": "stopped", "reason": "parent-gone"]); exit(0) }
     if kill(targetPid, 0) != 0 && errno == ESRCH { emit(["event": "stopped", "reason": "target-gone"]); exit(0) }
 }
-signal(SIGTERM) { _ in exit(0) }
-signal(SIGINT) { _ in exit(0) }
-RunLoop.main.run()
+var signalSources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT] {
+    signal(sig, SIG_IGN)
+    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    src.setEventHandler {
+        _ = retainedDeviceList
+        emit(["event": "stopped", "reason": "signal"])
+        exit(0)
+    }
+    src.resume()
+    signalSources.append(src)
+}
+withExtendedLifetime((retainedDeviceList, signalSources)) {
+    RunLoop.main.run()
+}

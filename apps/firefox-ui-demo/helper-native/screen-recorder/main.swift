@@ -13,14 +13,58 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 
+let outLock = NSLock()
 func emit(_ obj: [String: Any]) {
-    if let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]), let s = String(data: d, encoding: .utf8) {
-        FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!)
-    }
+    guard JSONSerialization.isValidJSONObject(obj),
+          let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+          let s = String(data: d, encoding: .utf8),
+          let payload = (s + "\n").data(using: .utf8) else { return }
+    outLock.lock()
+    FileHandle.standardOutput.write(payload)
+    outLock.unlock()
 }
 func fail(_ reason: String, _ detail: String = "", code: Int32 = 1) -> Never {
     emit(["event": "error", "reason": reason, "detail": detail]); exit(code)
 }
+func isRealFiniteNumber(_ value: Any?) -> Double? {
+    guard let num = value as? NSNumber else { return nil }
+    if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+    let d = num.doubleValue
+    return d.isFinite ? d : nil
+}
+func validateOutputTarget(_ url: URL) -> String? {
+    let path = url.path
+    if path.isEmpty || path.contains("\0") { return "output path is empty or contains NUL" }
+    let parentPath = url.deletingLastPathComponent().path
+    var pst = stat()
+    if lstat(parentPath, &pst) != 0 { return "output parent directory does not exist (\(errno))" }
+    if (pst.st_mode & S_IFMT) != S_IFDIR { return "output parent must be a real directory (not a symlink)" }
+    var st = stat()
+    if lstat(path, &st) == 0 {
+        if (st.st_mode & S_IFMT) != S_IFREG {
+            return "refusing to write to non-regular output path (symlink, directory, or special file)"
+        }
+    } else if errno != ENOENT {
+        return "cannot inspect output path (\(errno))"
+    }
+    return nil
+}
+func unlinkRegularFileIfExists(_ url: URL) -> String? {
+    if let err = validateOutputTarget(url) { return err }
+    var st = stat()
+    if lstat(url.path, &st) == 0 {
+        if (st.st_mode & S_IFMT) != S_IFREG {
+            return "refusing to unlink non-regular file"
+        }
+        if unlink(url.path) != 0 && errno != ENOENT {
+            return "failed to replace existing regular file (\(errno))"
+        }
+    }
+    return nil
+}
+func fullFrameMaskBox() -> Box { Box(x: 0, y: 0, w: 1_000_000, h: 1_000_000) }
+let maxMaskLineBytes = 256 * 1024
+let maxMaskBoxes = 1024
 
 var pidArg: Int32 = 0, outPath = "", fps = 5, maxSec = 0, scale = 1.0
 // 임시 이름: 마이크 캡처 옵션(--no-mic / --mic on|off, 환경변수 EGDESK_RECORDING_MIC=on)
@@ -57,9 +101,14 @@ do {
         }
         i += 2
     }
-    if pidArg <= 1 || outPath.isEmpty || fps < 1 || fps > 30 || maxSec < 0 || scale < 0.1 || scale > 2 || holdUntilMaskMs < 0 || holdUntilMaskMs > 60000 {
-        fail("usage", "--pid <pid> --out <file.mp4> [--fps 1-30] [--max-sec N] [--scale 0.1-2] [--mic on|off] [--no-mic] [--hold-until-mask 0-60000]", code: 2)
+    if pidArg <= 1 || outPath.isEmpty || outPath.contains("\0") || !outPath.lowercased().hasSuffix(".mp4") || fps < 1 || fps > 30 || maxSec < 0 || maxSec > 86400 || !scale.isFinite || scale < 0.1 || scale > 2 || holdUntilMaskMs < 0 || holdUntilMaskMs > 60000 {
+        fail("usage", "--pid <pid> --out <file.mp4> [--fps 1-30] [--max-sec 0-86400] [--scale 0.1-2] [--mic on|off] [--no-mic] [--hold-until-mask 0-60000]", code: 2)
     }
+    if let pathErr = validateOutputTarget(URL(fileURLWithPath: outPath)) {
+        fail("unsafe-output-path", pathErr, code: 1)
+    }
+    // Create all recording segments and temporary AVFoundation files as owner-only (0600) from byte zero.
+    umask(0o077)
 }
 
 struct Box { var x: Double, y: Double, w: Double, h: Double }
@@ -190,6 +239,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         guard let (d, wins) = pick(content) else { fail("no-window", "process \(pid) has no on-screen window") }
         display = d; windowIds = wins.map { $0.windowID }.sorted()
         let pxW = Int((Double(d.width) * scale).rounded()) & ~1, pxH = Int((Double(d.height) * scale).rounded()) & ~1
+        if pxW < 2 || pxH < 2 { fail("invalid-dimensions", "scaled capture dimensions \(pxW)x\(pxH) are too small") }
         let cfg = SCStreamConfiguration()
         cfg.width = pxW; cfg.height = pxH
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
@@ -234,7 +284,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         segIndex += 1
         let url = segmentURL(segIndex)
         do {
-            try? FileManager.default.removeItem(at: url)
+            if let pathErr = unlinkRegularFileIfExists(url) { return "unsafe-output-path: \(pathErr)" }
             let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
             let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
                 AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000, AVVideoExpectedSourceFrameRateKey: fps, AVVideoMaxKeyFrameIntervalKey: fps * 2, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]]
@@ -258,6 +308,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
                 }
             }
             guard w.startWriting() else { return "startWriting failed: \(describe(w.error))" }
+            _ = chmod(url.path, 0o600)
             writer = w; input = inp; audioInput = aInp; sessionStarted = false; segFrames = 0; segAudioSamples = 0; segW = width; segH = height; segOpenedAt = Date(); firstPTS = .invalid; lastAudioPTS = .invalid
             emit(["event": "segment", "index": segIndex, "file": url.path, "reason": reason, "width": width, "height": height, "audio": aInp != nil, "atMs": Int(Date().timeIntervalSince(startedAt) * 1000)])
             return nil
@@ -282,21 +333,21 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
             emit(ev)
         }
         if failed || !started {
-            if !started { w.cancelWriting(); try? FileManager.default.removeItem(at: url) }
+            if !started { w.cancelWriting(); _ = unlinkRegularFileIfExists(url) }
             report(); return
         }
         inp.markAsFinished()
         aInp?.markAsFinished()
         segGroup.enter()
-        w.finishWriting { report(); self.segGroup.leave() }
+        w.finishWriting { _ = chmod(url.path, 0o600); report(); self.segGroup.leave() }
     }
 
     /// Every second: new or closed windows of the pid (dialogs) change the filter. Never adds another process's window.
     func watch() async {
         var tick = 0
-        while !stopping {
+        while !isStopping() {
             try? await Task.sleep(nanoseconds: 1_000_000_000); tick += 1
-            if stopping { break }
+            if isStopping() { break }
             if let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false), let d = display,
                let wins = Optional(content.windows.filter({ $0.owningApplication?.processID == pid && $0.isOnScreen && $0.frame.width >= 40 && $0.frame.height >= 40 && !$0.frame.intersection(d.frame).isNull })) {
                 let ids = wins.map { $0.windowID }.sorted()
@@ -314,30 +365,64 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     func noFrameGuard() async {
         try? await Task.sleep(nanoseconds: 6_000_000_000)
         let (f, _, _) = counts()
-        if f == 0 && !stopping { await finish(error: "no-frames", detail: "no frame within 6 s (permission denied, or the process windows are not drawn)") }
+        if f == 0 && !isStopping() { await finish(error: "no-frames", detail: "no frame within 6 s (permission denied, or the process windows are not drawn)") }
     }
 
     func setMask(_ list: [Box], rev r: Int) { lock.lock(); boxes = list; rev = r; maskSeen = true; lock.unlock(); emit(["event": "mask", "rev": r, "boxes": list.count]) }
 
+    private func paintRect(_ base: UnsafeMutableRawPointer, stride: Int, x0: Int, y0: Int, x1: Int, y1: Int) {
+        if x1 <= x0 || y1 <= y0 { return }
+        for y in y0..<y1 {
+            let row = base.advanced(by: y * stride + x0 * 4)
+            for i in 0..<((x1 - x0) * 4) {
+                row.storeBytes(of: i % 4 == 3 ? 255 : 0, toByteOffset: i, as: UInt8.self)
+            }
+        }
+    }
+
+    private func paintMasks(_ list: [Box], into pb: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
+        let bw = CVPixelBufferGetWidth(pb), bh = CVPixelBufferGetHeight(pb), stride = CVPixelBufferGetBytesPerRow(pb)
+        guard bw > 0, bh > 0, stride >= bw * 4 else { return }
+        if !scale.isFinite || scale <= 0 {
+            paintRect(base, stride: stride, x0: 0, y0: 0, x1: bw, y1: bh)
+            return
+        }
+        let maxW = Double(bw), maxH = Double(bh)
+        for b in list {
+            // Fail closed: any non-finite or negative-dimension mask box covers the full frame instead of leaking unmasked pixels.
+            if !b.x.isFinite || !b.y.isFinite || !b.w.isFinite || !b.h.isFinite || b.w < 0 || b.h < 0 {
+                paintRect(base, stride: stride, x0: 0, y0: 0, x1: bw, y1: bh)
+                return
+            }
+            let fx0 = (b.x * scale).rounded(.down)
+            let fy0 = (b.y * scale).rounded(.down)
+            let fx1 = ((b.x + b.w) * scale).rounded(.up)
+            let fy1 = ((b.y + b.h) * scale).rounded(.up)
+            if !fx0.isFinite || !fy0.isFinite || !fx1.isFinite || !fy1.isFinite {
+                paintRect(base, stride: stride, x0: 0, y0: 0, x1: bw, y1: bh)
+                return
+            }
+            // Clamp in Double space BEFORE Int(...) so extreme coordinates (e.g. 1e308) never trap.
+            let x0 = Int(min(max(fx0, 0.0), maxW))
+            let y0 = Int(min(max(fy0, 0.0), maxH))
+            let x1 = Int(min(max(fx1, 0.0), maxW))
+            let y1 = Int(min(max(fy1, 0.0), maxH))
+            paintRect(base, stride: stride, x0: x0, y0: y0, x1: x1, y1: y1)
+        }
+    }
+
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sb.isValid, !stopping else { return }
+        guard type == .screen, sb.isValid, !isStopping() else { return }
         guard let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = arr.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete, let pb = CMSampleBufferGetImageBuffer(sb) else { return }
         lock.lock(); var list = boxes; let held = holdUntilMaskMs > 0 && !maskSeen && Date().timeIntervalSince(startedAt) * 1000 < Double(holdUntilMaskMs); lock.unlock()
         // R2-M1: no first mask yet: cover the whole frame (one box larger than any display; it is clipped to the buffer below)
         if held { list = [Box(x: 0, y: 0, w: 1_000_000, h: 1_000_000)] }
         if !list.isEmpty {
-            CVPixelBufferLockBaseAddress(pb, [])
-            if let base = CVPixelBufferGetBaseAddress(pb) {
-                let bw = CVPixelBufferGetWidth(pb), bh = CVPixelBufferGetHeight(pb), stride = CVPixelBufferGetBytesPerRow(pb)
-                for b in list {
-                    let x0 = max(0, Int((b.x * scale).rounded(.down))), y0 = max(0, Int((b.y * scale).rounded(.down)))
-                    let x1 = min(bw, Int(((b.x + b.w) * scale).rounded(.up))), y1 = min(bh, Int(((b.y + b.h) * scale).rounded(.up)))
-                    if x1 <= x0 || y1 <= y0 { continue }
-                    for y in y0..<y1 { let row = base.advanced(by: y * stride + x0 * 4); for i in 0..<((x1 - x0) * 4) { row.storeBytes(of: i % 4 == 3 ? 255 : 0, toByteOffset: i, as: UInt8.self) } }
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(pb, [])
+            paintMasks(list, into: pb)
         }
         // Frame size changed (display mode switch): a writer is fixed-size, so continue in a new segment.
         let fw = CVPixelBufferGetWidth(pb), fh = CVPixelBufferGetHeight(pb)
@@ -415,7 +500,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard micActive, !stopping, CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        guard micActive, !isStopping(), CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer) else { return }
         guard let w = writer, let aInp = audioInput, sessionStarted, w.status == .writing else { return }
         guard firstPTS.isValid, let (alignedBuffer, pts) = alignAudioBufferToHostClock(sampleBuffer) else { return }
         if CMTimeCompare(pts, firstPTS) < 0 { droppedAudioEarly += 1; return }
@@ -433,6 +518,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     func stream(_ s: SCStream, didStopWithError error: Error) { Task { await self.finish(error: "stream-stopped", detail: error.localizedDescription) } }
 
     var finishing = false
+    func isStopping() -> Bool { lock.lock(); defer { lock.unlock() }; return stopping }
     func counts() -> (Int, Int, Int) { lock.lock(); defer { lock.unlock() }; return (frames, masked, rev) }
     func audioCount() -> Int { lock.lock(); defer { lock.unlock() }; return audioSamples }
     func beginFinish() -> Bool { lock.lock(); defer { lock.unlock() }; if finishing { return false }; finishing = true; stopping = true; return true }
@@ -465,12 +551,47 @@ Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) {
         let t = line.trimmingCharacters(in: .whitespaces)
         if t == "q" { Task { await rec.finish() }; return }
-        guard t.hasPrefix("{"), let d = t.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let m = o["mask"] as? [[String: Any]] else { continue }
-        let list = m.compactMap { e -> Box? in
-            guard let x = (e["x"] as? NSNumber)?.doubleValue, let y = (e["y"] as? NSNumber)?.doubleValue, let w = (e["w"] as? NSNumber)?.doubleValue, let h = (e["h"] as? NSNumber)?.doubleValue else { return nil }
-            return Box(x: x, y: y, w: w, h: h)
+        if t.utf8.count > maxMaskLineBytes {
+            rec.setMask([fullFrameMaskBox()], rev: 0)
+            emit(["event": "error", "reason": "invalid-mask-fail-closed", "detail": "mask line exceeds byte limit", "fatal": false])
+            continue
         }
-        rec.setMask(list, rev: (o["rev"] as? NSNumber)?.intValue ?? 0)
+        guard t.hasPrefix("{") else { continue }
+        guard let d = t.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+            rec.setMask([fullFrameMaskBox()], rev: 0)
+            emit(["event": "error", "reason": "invalid-mask-fail-closed", "detail": "malformed mask JSON", "fatal": false])
+            continue
+        }
+        guard let rawMask = o["mask"] else { continue }
+        let revVal = isRealFiniteNumber(o["rev"]).flatMap { d in
+            (d >= Double(Int.min) && d <= Double(Int.max)) ? Int(d) : nil
+        } ?? 0
+        guard let m = rawMask as? [[String: Any]], m.count <= maxMaskBoxes else {
+            rec.setMask([fullFrameMaskBox()], rev: revVal)
+            emit(["event": "error", "reason": "invalid-mask-fail-closed", "detail": "mask array invalid or too large", "fatal": false])
+            continue
+        }
+        var list: [Box] = []
+        list.reserveCapacity(m.count)
+        var malformed = false
+        for e in m {
+            guard let x = isRealFiniteNumber(e["x"]),
+                  let y = isRealFiniteNumber(e["y"]),
+                  let w = isRealFiniteNumber(e["w"]),
+                  let h = isRealFiniteNumber(e["h"]),
+                  w >= 0, h >= 0 else {
+                malformed = true
+                break
+            }
+            list.append(Box(x: x, y: y, w: w, h: h))
+        }
+        if malformed {
+            // Never silently drop a bad mask box and expose unmasked pixels; fail closed over the whole frame.
+            rec.setMask([fullFrameMaskBox()], rev: revVal)
+            emit(["event": "error", "reason": "invalid-mask-fail-closed", "detail": "malformed or negative mask box", "fatal": false])
+        } else {
+            rec.setMask(list, rev: revVal)
+        }
     }
     Task { await rec.finish() }   // stdin closed: the parent is gone, finish the file
 }

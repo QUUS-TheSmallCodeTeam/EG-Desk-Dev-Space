@@ -15,7 +15,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     for index in 0..len {
         let left = a.get(index).copied().unwrap_or(0);
         let right = b.get(index).copied().unwrap_or(0);
-        diff |= usize::from(left ^ right);
+        diff |= usize::from(std::hint::black_box(left ^ right));
     }
     std::hint::black_box(diff) == 0
 }
@@ -37,7 +37,7 @@ pub fn valid_secret(value: &str) -> bool {
 }
 
 /// Which token the WebSocket terminal uses for this run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct TerminalToken {
     pub value: String,
     /// true when neither the environment nor --token named one; the token is
@@ -45,6 +45,16 @@ pub struct TerminalToken {
     pub generated: bool,
     /// true when it came from --token (visible to other local users in `ps`).
     pub from_argv: bool,
+}
+
+impl std::fmt::Debug for TerminalToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalToken")
+            .field("value", &"[REDACTED]")
+            .field("generated", &self.generated)
+            .field("from_argv", &self.from_argv)
+            .finish()
+    }
 }
 
 /// EGDESK_HELPER_TOKEN wins over --token; with neither, a fresh secret.
@@ -80,6 +90,9 @@ pub enum WsAuth {
 /// that cannot set headers, as the subprotocol list
 /// `egdesk.v1, egdesk.token.<token>`.
 pub fn authorize_ws(authorization: Option<&str>, protocols: Option<&str>, expected: &str) -> WsAuth {
+    if !valid_secret(expected) {
+        return WsAuth::Rejected;
+    }
     let expected = expected.as_bytes();
     if let Some(value) = authorization {
         let value = value.trim();
@@ -96,11 +109,12 @@ pub fn authorize_ws(authorization: Option<&str>, protocols: Option<&str>, expect
     if let Some(list) = protocols {
         let offered: Vec<&str> = list.split(',').map(str::trim).collect();
         let offers_version = offered.contains(&WS_SUBPROTOCOL);
-        let presented = offered.iter().find_map(|item| item.strip_prefix(WS_TOKEN_PREFIX));
-        if let (true, Some(token)) = (offers_version, presented) {
-            if constant_time_eq(token.as_bytes(), expected) {
-                return WsAuth::Accepted { subprotocol: Some(WS_SUBPROTOCOL) };
-            }
+        let tokens: Vec<&str> = offered
+            .iter()
+            .filter_map(|item| item.strip_prefix(WS_TOKEN_PREFIX))
+            .collect();
+        if offers_version && tokens.len() == 1 && constant_time_eq(tokens[0].as_bytes(), expected) {
+            return WsAuth::Accepted { subprotocol: Some(WS_SUBPROTOCOL) };
         }
     }
     WsAuth::Rejected
@@ -167,5 +181,17 @@ mod tests {
         let wrong = format!("{WS_SUBPROTOCOL}, egdesk.token.{}", "f".repeat(32));
         assert_eq!(authorize_ws(None, Some(&wrong), TOKEN), WsAuth::Rejected);
         assert_eq!(authorize_ws(None, None, TOKEN), WsAuth::Rejected);
+    }
+
+    #[test]
+    fn authorize_ws_rejects_empty_expected_and_duplicate_token_subprotocols() {
+        assert_eq!(authorize_ws(Some("Bearer "), None, ""), WsAuth::Rejected);
+        assert_eq!(authorize_ws(None, Some("egdesk.v1, egdesk.token."), ""), WsAuth::Rejected);
+        let dup = format!("{WS_SUBPROTOCOL}, egdesk.token.{TOKEN}, egdesk.token.ffffffffffffffff");
+        assert_eq!(authorize_ws(None, Some(&dup), TOKEN), WsAuth::Rejected);
+        let token = TerminalToken { value: TOKEN.into(), generated: false, from_argv: false };
+        let debug = format!("{token:?}");
+        assert!(!debug.contains(TOKEN), "Debug output must redact secret value");
+        assert!(debug.contains("[REDACTED]"));
     }
 }

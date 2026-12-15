@@ -45,7 +45,7 @@ use super::macos::{bounds, flag, number, screen_recording_preflight, text, RawDi
 use super::observe::{
     base64_encode, distinct_reasons, geometry_revision, mask_pixels, match_window_frame, shrink_edge, target_size, walk_deadline,
     walk_tree, AxNode, CaptureFrame, CaptureImage, CaptureQuery, CaptureResult, ElementsQuery, ElementsResult, FrameMatch,
-    MaskSummary, NodeAttrs, ObserveError, PxRect, Rect, WindowRef, MAX_CHILDREN, MAX_JPEG_BYTES,
+    MaskSummary, NodeAttrs, ObserveError, PxRect, Rect, WindowRef, MAX_CHILDREN, MAX_EDGE, MAX_JPEG_BYTES,
 };
 
 type AxRef = *const c_void;
@@ -102,6 +102,30 @@ fn is_missing(code: i32) -> bool {
     matches!(code, -25205 | -25212 | -25208)
 }
 
+/// Classifies an inline AXError returned by AXUIElementCopyMultipleAttributeValues.
+/// Only benign "attribute absent" codes map to Ok(()); real errors (timeout /
+/// kAXErrorCannotComplete / kAXErrorFailure / kAXErrorAPIDisabled / unreadable)
+/// must fail the batch so tree traversal fails closed instead of skipping secrets.
+fn classify_batch_ax_error(code: Option<i32>) -> Result<(), i32> {
+    match code {
+        Some(c) if is_missing(c) => Ok(()),
+        Some(c) => Err(c),
+        None => Err(-25200),
+    }
+}
+
+/// Panic-safe RAII guard for manually retained/created CoreFoundation pointers.
+struct CfOwned(*mut c_void);
+
+impl Drop for CfOwned {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: CfOwned exclusively owns a valid non-null CF object created by a Create/Copy rule API.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
 /// Whether the login session's screen is locked, or the session is not on the console (fast user switching). In either state accessibility
 /// answers with placeholders (every window of an app reads as an application element without a frame) and CGWindowListCreateImage
 /// cannot see the windows, so a read would only produce a misleading "no such window". Unknown (no session dictionary) counts as usable.
@@ -155,11 +179,13 @@ fn ax_struct<T: Default>(value: &CFType, kind: u32) -> Option<T> {
     }
 }
 
+#[repr(C)]
 #[derive(Default)]
 struct Pt {
     x: f64,
     y: f64,
 }
+#[repr(C)]
 #[derive(Default)]
 struct Sz {
     width: f64,
@@ -216,14 +242,29 @@ impl AxEl {
             if code != 0 || out.is_null() {
                 return Err(if code == 0 { -25200 } else { code });
             }
-            // SAFETY: Copy rule: we own the array; its items are CF objects.
+            // SAFETY: Copy rule: we own `out`; verify it really is a CFArray before wrapping.
+            if unsafe { CFGetTypeID(out) } != CFArray::<*const c_void>::type_id() {
+                unsafe { CFRelease(out) };
+                return Err(-25200);
+            }
+            // SAFETY: type-checked as CFArray above; Copy rule gives us ownership.
             let array: CFArray<*const c_void> = unsafe { CFArray::wrap_under_create_rule(out as _) };
+            if usize::try_from(array.len()).ok() != Some(BATCH.len()) {
+                return Err(-25200);
+            }
             let mut values = Vec::with_capacity(BATCH.len());
             for item in array.iter() {
                 let item: *const c_void = *item;
                 // SAFETY: items live as long as the array; get rule retains them.
                 let value = (!item.is_null()).then(|| unsafe { CFType::wrap_under_get_rule(item) });
-                values.push(value.filter(|v| !is_ax_error_value(v)));
+                match value {
+                    Some(v) if is_ax_error_value(&v) => {
+                        let ax_code = ax_struct::<i32>(&v, AX_VALUE_ERROR);
+                        classify_batch_ax_error(ax_code)?;
+                        values.push(None);
+                    }
+                    other => values.push(other),
+                }
             }
             Ok(values)
         })
@@ -377,29 +418,28 @@ fn jpeg_bytes(image: &CGImage) -> Result<Vec<u8>, ObserveError> {
         unsafe { CFString::wrap_under_get_rule(kCGImageDestinationLossyCompressionQuality) },
         CFNumber::from(JPEG_QUALITY),
     )]);
-    // SAFETY: the destination writes into `data`; both are released below, in
-    // every path, after the bytes are copied out.
+    // SAFETY: the destination writes into `data`; CfOwned releases both on every
+    // exit path (including unwinding) in reverse declaration order (destination then data).
     unsafe {
-        let data = CFDataCreateMutable(std::ptr::null(), 0);
-        if data.is_null() {
+        let data_raw = CFDataCreateMutable(std::ptr::null(), 0);
+        if data_raw.is_null() {
             return Err(failed());
         }
-        let destination = CGImageDestinationCreateWithData(data, uti.as_concrete_TypeRef(), 1, std::ptr::null());
-        if destination.is_null() {
-            CFRelease(data);
+        let data = CfOwned(data_raw);
+        let dest_raw = CGImageDestinationCreateWithData(data.0, uti.as_concrete_TypeRef(), 1, std::ptr::null());
+        if dest_raw.is_null() {
             return Err(failed());
         }
-        CGImageDestinationAddImage(destination, image.as_ptr() as *const c_void, quality.as_concrete_TypeRef() as *const c_void);
-        let done = CGImageDestinationFinalize(destination);
+        let destination = CfOwned(dest_raw);
+        CGImageDestinationAddImage(destination.0, image.as_ptr() as *const c_void, quality.as_concrete_TypeRef() as *const c_void);
+        let done = CGImageDestinationFinalize(destination.0);
         let bytes = if done {
-            let length = usize::try_from(CFDataGetLength(data)).unwrap_or(0);
-            let pointer = CFDataGetBytePtr(data);
+            let length = usize::try_from(CFDataGetLength(data.0)).unwrap_or(0);
+            let pointer = CFDataGetBytePtr(data.0);
             (length > 0 && !pointer.is_null()).then(|| std::slice::from_raw_parts(pointer, length).to_vec())
         } else {
             None
         };
-        CFRelease(destination);
-        CFRelease(data);
         bytes.ok_or_else(failed)
     }
 }
@@ -408,13 +448,19 @@ fn jpeg_bytes(image: &CGImage) -> Result<Vec<u8>, ObserveError> {
 /// top-left origin) and encodes JPEG. The mask is drawn after the image, so
 /// the encoded bytes never contain the masked pixels.
 fn render_jpeg(image: &CGImage, width: u32, height: u32, masks: &[PxRect]) -> Result<Vec<u8>, ObserveError> {
+    if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE {
+        return Err(ObserveError::new("encode_failed", "Invalid output image dimensions"));
+    }
+    let bytes_per_row = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| ObserveError::new("encode_failed", "Output bitmap stride overflow"))?;
     let space = CGColorSpace::create_device_rgb();
     let context = CGContext::create_bitmap_context(
         None,
         width as usize,
         height as usize,
         8,
-        width as usize * 4,
+        bytes_per_row,
         &space,
         kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little,
     );
@@ -423,6 +469,10 @@ fn render_jpeg(image: &CGImage, width: u32, height: u32, masks: &[PxRect]) -> Re
     context.draw_image(full, image);
     context.set_rgb_fill_color(0.0, 0.0, 0.0, 1.0);
     for mask in masks {
+        if ![mask.x, mask.y, mask.width, mask.height].iter().all(|v| v.is_finite()) || mask.width < 0.0 || mask.height < 0.0 {
+            context.fill_rect(full);
+            break;
+        }
         // CGContext's origin is the bottom-left corner.
         let flipped_y = f64::from(height) - (mask.y + mask.height);
         context.fill_rect(CGRect::new(&CGPoint::new(mask.x, flipped_y), &CGSize::new(mask.width, mask.height)));
@@ -501,5 +551,31 @@ pub fn capture(query: &CaptureQuery) -> Result<CaptureResult, ObserveError> {
             });
         }
         edge = shrink_edge(edge).ok_or_else(|| ObserveError::new("encode_failed", "The image is too large even at the smallest size"))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_geometry_structs_match_core_graphics_abi() {
+        assert_eq!(std::mem::size_of::<Pt>(), std::mem::size_of::<CGPoint>());
+        assert_eq!(std::mem::align_of::<Pt>(), std::mem::align_of::<CGPoint>());
+        assert_eq!(std::mem::size_of::<Sz>(), std::mem::size_of::<CGSize>());
+        assert_eq!(std::mem::align_of::<Sz>(), std::mem::align_of::<CGSize>());
+    }
+
+    #[test]
+    fn batch_ax_errors_fail_closed_except_benign_missing_attributes() {
+        // Benign "no such attribute" errors map to Ok(()) -> attribute treated as absent.
+        for benign in [-25205, -25212, -25208] {
+            assert_eq!(classify_batch_ax_error(Some(benign)), Ok(()));
+        }
+        // Real AX failures (timeout/CannotComplete, Failure, InvalidUIElement, APIDisabled, unreadable) must fail closed.
+        for fatal in [-25204, -25200, -25202, -25211, -25201] {
+            assert_eq!(classify_batch_ax_error(Some(fatal)), Err(fatal));
+        }
+        assert_eq!(classify_batch_ax_error(None), Err(-25200));
     }
 }
