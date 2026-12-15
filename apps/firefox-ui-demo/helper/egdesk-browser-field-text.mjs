@@ -1,4 +1,5 @@
 import { publicText } from './codex-chat-values.mjs'
+import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 
@@ -14,9 +15,10 @@ const ACTION_WORD = /^(검색|입력|적어|넣어|찾아|열어|열고|눌러|�
 const PARTICLE = ['이라고', '라고', '에서', '에게', '한테', '으로', '을', '를', '은', '는', '에', '로']
 const EDGE_PUNCTUATION = /^[\s.,!?~…·:;()[\]{}<>]+|[\s.,!?~…·:;()[\]{}<>]+$/g
 const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
-const SENSITIVE_FIELD = /password|passcode|비밀번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|verification\s*code|security\s*code|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|계좌\s*번호|api[_ -]?key|access[_ -]?token|secret/i
+const INVISIBLE_FORMAT = /[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2065\uFEFF]/g
+const SENSITIVE_FIELD = /password|passcode|비밀\s*번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|verification\s*code|security\s*code|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|계좌\s*번호|api[_ -]?key|access[_ -]?token|secret/i
 const stripParticle = word => { for (const p of PARTICLE) if (word.length - p.length >= 2 && word.endsWith(p)) return word.slice(0, -p.length); return null }
-const sanitizeText = value => String(value ?? '').normalize('NFC').replace(CONTROL_OR_BIDI, ' ')
+const sanitizeText = value => String(value ?? '').normalize('NFKC').replace(INVISIBLE_FORMAT, '').replace(CONTROL_OR_BIDI, ' ')
 const isSensitiveFieldLabel = label => SENSITIVE_FIELD.test(label) || label === 'Sensitive field'
 const containsSecretOrRedaction = text => text.includes('[REDACTED') || publicText(text, text.length + 64) !== text
 export const NO_FIELD_TEXT = 'none of these'
@@ -81,6 +83,9 @@ export async function pickFieldText({ client, goal, message = null, field, host 
   }
   if (!list.length) return { text: null, confidence: null, usage: null }
   const safeHost = typeof host === 'string' ? compactText(sanitizeText(host), 120) : ''
+  if (authOpaqueOn() && safeHost && (isAuthOpaqueUrl(safeHost) || isAuthOpaqueUrl(`https://${safeHost}/`))) {
+    return { text: null, confidence: null, usage: null }
+  }
   const evidence = [`Request: ${compactText(publicText(sanitizeText(goal)), FIELD_TEXT_LIMITS.goal)}`, ...(typeof message === 'string' && message.trim() ? [`The person's message: ${compactText(publicText(sanitizeText(message)), FIELD_TEXT_LIMITS.message)}`] : []),
     `Field: "${label.replace(/"/g, "'")}"${safeHost ? ` on ${safeHost}` : ''}`].join('\n')
   const result = await client.decide({

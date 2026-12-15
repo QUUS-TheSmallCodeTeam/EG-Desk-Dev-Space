@@ -1,7 +1,8 @@
+import { publicText } from './codex-chat-values.mjs'
 import { bindProcedureParams } from './egdesk-browser-procedure.mjs'
 import { isBrowserUserHold } from './egdesk-browser-tool-runtime.mjs'
 import { classifyAction } from './egdesk-browser-action-classifier.mjs'
-import { expectedTargetOf, navigationLanded, reflexActionArgs } from './egdesk-browser-reflex.mjs'
+import { expectedTargetOf, hrefWords, isSensitiveLabel, navigationLanded, reflexActionArgs } from './egdesk-browser-reflex.mjs'
 import { summarizeChange } from './egdesk-browser-change.mjs'
 import { taskStepEvent, withBrowserTaskActivity } from './egdesk-browser-task.mjs'
 
@@ -20,10 +21,14 @@ export const CHANGE_LOOKS = 3 // re-observations after a refused act on a changi
 export const PROCEDURE_RUN_STATUSES = Object.freeze(['done', 'needs_confirm', 'needs_value', 'human_step', 'cannot_proceed'])
 const MAX_PROCEDURE_STEPS = 100
 const STALE_CODES = new Set(['BROWSER_OBSERVATION_STALE', 'BROWSER_TARGET_STALE'])
+const NAV_REFUSED_CODES = new Set(['BROWSER_NAVIGATE_OUT_OF_SCOPE', 'BROWSER_CARD_OPAQUE', 'BROWSER_INTERACTION_NOT_GRANTED', 'BROWSER_RUN_ENDED', 'BROWSER_CARD_NOT_SELECTED', 'BROWSER_ACTION_NEEDS_PERSON', 'INVALID_BROWSER_TOOL', 'BROWSER_BINDING_FORBIDDEN'])
 const CODE = /^[A-Za-z][A-Za-z0-9_]{2,63}$/
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2065\uFEFF]/g
+const cleanText = value => String(value ?? '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
 // the controls only the person operates, by their own name (the sensitive-label vocabulary of the reflex loop, plus sign-in words)
-const PERSON_LABEL = /password|passcode|비밀번호|패스워드|\bpin\b|otp|인증\s*번호|보안\s*코드|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|로그인|sign[\s-]?in|log[\s-]?in/i
-const isPersonLabel = value => PERSON_LABEL.test(String(value ?? '').normalize('NFC'))
+const PERSON_LABEL = /password|passcode|비밀\s*번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|로그인|sign[\s-]?in|log[\s-]?in/i
+const isPersonLabel = value => { const clean = cleanText(value); return isSensitiveLabel(clean) || PERSON_LABEL.test(clean) }
+const isPasswordToken = value => typeof value === 'string' && value.trim().toLowerCase() === 'password'
 const STEP_OP = Object.freeze(Object.assign(Object.create(null), { navigate: 'open', history: 'open', fill: 'fill', select: 'select', click: 'press', press: 'press', scroll: 'scroll' }))
 const WIRE_STATUS = Object.freeze(Object.assign(Object.create(null), { needs_confirm: 'confirm_needed', needs_value: 'needs_value', human_step: 'person_only_controls' }))
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -140,7 +145,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
       await call('egdesk_browser_navigate', { cardId, observationId: first.observationId, expectedRevision: first.snapshot.revision, url: start.url, postcondition: { kind: 'url', value: start.url } })
     } catch (error) {
       if (isBrowserUserHold(error)) throw error
-      if (!(await landed(start.url, first.snapshot.url))) {
+      if (NAV_REFUSED_CODES.has(error?.code) || !(await landed(start.url, first.snapshot.url))) {
         emit({ failed: 'egdesk_browser_navigate', ok: false, stepMs: clock() - t0, code: codeOf(error), ...meta })
         return finish('cannot_proceed', { code: codeOf(error), stepId: null, index: -1 })
       }
@@ -178,7 +183,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
         await call(planned.tool, planned.args)
       } catch (error) {
         if (isBrowserUserHold(error)) throw error
-        if (planned.tool === 'egdesk_browser_navigate' && await landed(planned.args.url, snapshot.url)) { emit({ action: planned.tool, ok: true, stepMs: clock() - t0, ...meta }); return null }
+        if (planned.tool === 'egdesk_browser_navigate' && !NAV_REFUSED_CODES.has(error?.code) && await landed(planned.args.url, snapshot.url)) { emit({ action: planned.tool, ok: true, stepMs: clock() - t0, ...meta }); return null }
         if (STALE_CODES.has(error?.code)) { previous = { snapshot, ref: element?.ref ?? null }; continue }
         emit({ failed: planned.tool, ok: false, stepMs: clock() - t0, code: codeOf(error), ...meta })
         return finish('cannot_proceed', { ...where, code: codeOf(error) })
@@ -207,10 +212,32 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   // What stays with the person even when the procedure saved it: sign-in and credential controls, a permission grant; and a payment or delete press the saved step did not mark for confirmation.
   function guardTarget(step, element, snapshot, where) {
     const label = String(element.label ?? '')
-    if (isPersonLabel(label) || label === 'Sensitive field' || element.sensitive === true) return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
+    if (isPersonLabel(label) || label === 'Sensitive field' || element.sensitive === true || isPasswordToken(element.role) || isPasswordToken(element.nav?.type) || element.nav?.sensitiveRegion === true) {
+      return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
+    }
     if (!['click', 'press'].includes(step.op) && !(step.op === 'fill' || step.op === 'select')) return null
+    const isEnter = step.op === 'press' && step.key === 'Enter' && fillable(element)
     let category = 'none'
-    try { category = classifyAction({ mode: 'activate', label, role: element.role, tag: element.tag, url: snapshot.url })?.category ?? 'none' } catch { category = 'none' }
+    try {
+      category = classifyAction({
+        mode: isEnter ? 'enter' : 'activate',
+        label,
+        role: element.role,
+        tag: element.tag,
+        url: snapshot.url,
+        ...(element.nav?.form ? { form: element.nav.form } : {}),
+      })?.category ?? 'none'
+    } catch { category = 'none' }
+    if (category === 'none' && ['click', 'press'].includes(step.op) && typeof element.href === 'string' && element.href) {
+      try {
+        const hrefCat = classifyAction({ mode: 'activate', label, role: element.role, tag: element.tag, url: element.href })?.category ?? 'none'
+        if (hrefCat !== 'none') category = hrefCat
+        else {
+          const words = hrefWords(element.href)
+          if (words) category = classifyAction({ mode: 'activate', label: words, role: element.role, tag: element.tag, url: snapshot.url, href: true })?.category ?? 'none'
+        }
+      } catch { /* keep none */ }
+    }
     if (category === 'grant') return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
     if (['click', 'press'].includes(step.op) && ['pay', 'delete'].includes(category) && !step.confirm && !confirmedIds.has(step.id)) return finish('needs_confirm', { ...where, confirm: category === 'pay' ? 'payment' : 'delete', code: 'confirm_needed' })
     return null
@@ -260,7 +287,9 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   const stepMeta = (step, element, tool) => {
     const op = step.confirm && step.op === 'click' ? 'submit' : (Object.hasOwn(STEP_OP, step.op) ? STEP_OP[step.op] : undefined)
     const target = step.op === 'navigate' || step.op === 'history' ? hostOf(step.url ?? '') ?? step.action : step.target?.label
-    const shown = ['fill', 'select'].includes(step.op) && step.person !== true && !isPersonLabel(element?.label) ? textOf(step) : null
+    const unsafeEl = element?.displayValueSafe === false || isPasswordToken(element?.role) || isPasswordToken(element?.nav?.type) || element?.sensitive === true || element?.nav?.sensitiveRegion === true
+    const rawShown = ['fill', 'select'].includes(step.op) && step.person !== true && !unsafeEl && !isPersonLabel(element?.label) ? textOf(step) : null
+    const shown = rawShown !== null && (rawShown.includes('[REDACTED') || publicText(rawShown, Infinity) !== rawShown) ? null : rawShown
     return { op, ...(target ? { target } : {}), ...(step.value?.param ? { valueName: step.value.param } : {}), ...(shown !== null ? { displayValue: shown.slice(0, 60) } : {}) }
   }
 

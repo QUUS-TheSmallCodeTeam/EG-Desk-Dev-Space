@@ -1,3 +1,5 @@
+import { publicText } from './codex-chat-values.mjs'
+import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { fieldDisplaySafe, isSensitiveLabel } from './egdesk-browser-reflex.mjs'
 
 // Round g (L59): Browser procedures. A procedure is what an agent did in a Browser card, saved as editable JSON. Pure: no I/O.
@@ -19,9 +21,21 @@ export const PROCEDURE_COPY = Object.freeze({ fallbackName: '브라우저 절차
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = (value, max) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
-const httpUrl = value => { try { return /^https?:$/.test(new URL(value).protocol) } catch { return false } }
+const httpUrl = value => {
+  try {
+    const parsed = new URL(value)
+    if (!/^https?:$/.test(parsed.protocol)) return false
+    if (!parsed.hostname || parsed.hostname.startsWith('.') || parsed.hostname.includes('..')) return false
+    if (authOpaqueOn() && isAuthOpaqueUrl(value)) return false
+    return true
+  } catch { return false }
+}
 const hostOf = value => { try { return new URL(value).host.toLowerCase() } catch { return '' } }
 const ms = value => Number.isFinite(value) && value >= 0
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2065\uFEFF]/g
+const cleanWords = value => String(value ?? '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
+const isPasswordToken = value => typeof value === 'string' && value.trim().toLowerCase() === 'password'
+const hasSecretText = value => typeof value === 'string' && value.length > 0 && value.length <= PROCEDURE_LIMITS.bytes && (value.includes('[REDACTED') || publicText(value, Infinity) !== value)
 
 // The words that make a press a confirmed one (contract vocabulary), split into the three kinds.
 const DELETE_WORDS = /삭제|탈퇴|해지|\b(?:delete|remove|unsubscribe)/i
@@ -33,7 +47,7 @@ const SUBMIT_WORDS = /제출|신청|\b(?:submit|confirm)/i
  * facts: { type: button type, formMethod, regionLabel, sensitiveRegion }, the element's own observed facts (may be absent).
  */
 export function confirmKindOf(target, facts = null) {
-  const words = [target?.label, target?.name, facts?.regionLabel].filter(value => typeof value === 'string').join(' ')
+  const words = cleanWords([target?.label, target?.name, facts?.regionLabel].filter(value => typeof value === 'string').join(' '))
   if (DELETE_WORDS.test(words)) return 'delete'
   if (PAYMENT_WORDS.test(words)) return 'payment'
   if (SUBMIT_WORDS.test(words)) return 'submit'
@@ -88,7 +102,7 @@ export function normalizeProcedure(raw, { now = Date.now() } = {}) {
     const pname = record(param) ? text(param.name, 4096) : ''
     if (!pname || pname.length > PROCEDURE_LIMITS.param) { errors.push(`params[${index}].name must be 1..60 characters`); return }
     if (byName.has(pname)) { errors.push(`params[${index}].name is a duplicate`); return }
-    const sensitive = param.sensitive === true
+    const sensitive = param.sensitive === true || (typeof param.default === 'string' && hasSecretText(param.default))
     if (param.default !== null && param.default !== undefined && typeof param.default !== 'string') { errors.push(`params[${index}].default must be text or null`); return }
     const entry = { name: pname, default: sensitive ? null : (param.default ?? null), sensitive }
     params.push(entry); byName.set(pname, entry)
@@ -115,8 +129,9 @@ export function normalizeProcedure(raw, { now = Date.now() } = {}) {
       else if (valueParam !== null) {
         const param = byName.get(valueParam)
         if (!param) errors.push(`${at}.value.param is not in params`)
-        else { next.value = { param: valueParam }; if (param.sensitive || step.person === true) { next.person = true; param.sensitive = true; param.default = null } }
-      } else if (target && isSensitiveLabel(target.label)) errors.push(`${at}: a sensitive field's value is not stored`)
+        else { next.value = { param: valueParam }; if (param.sensitive || step.person === true || (target && (isSensitiveLabel(target.label) || isPasswordToken(target.role)))) { next.person = true; param.sensitive = true; param.default = null } }
+      } else if (target && (isSensitiveLabel(target.label) || isPasswordToken(target.role))) errors.push(`${at}: a sensitive field's value is not stored`)
+      else if (hasSecretText(valueText)) errors.push(`${at}: a sensitive value is not stored`)
       else if (step.person === true) errors.push(`${at}: a person step carries no text`)
       else next.value = { text: valueText }
     }
@@ -129,7 +144,8 @@ export function normalizeProcedure(raw, { now = Date.now() } = {}) {
     if (step.op === 'history') { if (ACTIONS.includes(step.action)) next.action = step.action; else errors.push(`${at}.action is invalid`) }
     if (step.expect !== undefined) {
       if (record(step.expect) && EXPECT_KINDS.includes(step.expect.kind) && (step.expect.value === undefined || typeof step.expect.value === 'string')) {
-        next.expect = { kind: step.expect.kind, ...(step.expect.value !== undefined ? { value: step.expect.value } : {}) }
+        const hideExpect = typeof step.expect.value === 'string' && ['target-value', 'visible-text'].includes(step.expect.kind) && hasSecretText(step.expect.value)
+        next.expect = { kind: step.expect.kind, ...(step.expect.value !== undefined && !hideExpect ? { value: step.expect.value } : {}) }
       } else errors.push(`${at}.expect is invalid`)
     }
     if (step.confirm !== undefined && step.confirm !== null) { if (PROCEDURE_CONFIRMS.includes(step.confirm)) next.confirm = step.confirm; else errors.push(`${at}.confirm is invalid`) }
@@ -196,10 +212,14 @@ export function draftFromJournal(entries, { now = Date.now(), name = null, sourc
     if (op === 'fill' || op === 'select') {
       const key = fieldKey(target)
       const prior = filled.get(key)
-      const safe = fieldDisplaySafe({ displayValueSafe: entry.displaySafe === true, label: target.label }) && target.role !== 'password'
+      const factsPassword = record(entry.facts) && isPasswordToken(entry.facts.type)
+      const sensitiveRegion = record(entry.facts) && entry.facts.sensitiveRegion === true
+      const secretText = hasSecretText(entry.text)
+      const safe = fieldDisplaySafe({ displayValueSafe: entry.displaySafe === true, label: target.label }) && !isPasswordToken(target.role) && !factsPassword && !sensitiveRegion && !secretText
       if (prior) {
         const param = params.find(p => p.name === prior.value.param)
-        if (!param.sensitive) param.default = typeof entry.text === 'string' ? entry.text : param.default
+        if (!safe) { param.sensitive = true; param.default = null; prior.person = true }
+        else if (!param.sensitive) param.default = typeof entry.text === 'string' ? entry.text : param.default
         return
       }
       const pname = paramName(target.label)
@@ -221,7 +241,7 @@ export function draftFromJournal(entries, { now = Date.now(), name = null, sourc
       if (op === 'click') {
         const landed = condition?.kind === 'url' ? condition.value : (entry.afterUrl && entry.afterUrl !== entry.pageUrl ? entry.afterUrl : next?.pageUrl)
         step.expect = navigated && httpUrl(landed) ? { kind: 'url', value: landed } : { kind: 'changed' }
-      } else if (condition && ['url', 'visible-text'].includes(condition.kind) && condition.value) step.expect = { kind: condition.kind, value: condition.value }
+      } else if (condition && ['url', 'visible-text'].includes(condition.kind) && condition.value && !(condition.kind === 'visible-text' && hasSecretText(condition.value))) step.expect = { kind: condition.kind, value: condition.value }
       const confirm = confirmKindOf(target, entry.facts)
       if (confirm) step.confirm = confirm
     }

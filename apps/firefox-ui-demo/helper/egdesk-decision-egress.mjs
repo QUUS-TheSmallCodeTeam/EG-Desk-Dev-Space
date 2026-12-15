@@ -119,9 +119,11 @@ export function modelDataPermissions(options = {}) {
   const { toolCeiling = null, browserGranted = false, canvasMaySend = false, memoryScope = null, speechConsent = false, topicConsent = false, runActive = false, boardExcerptsToModel = false, workspaceRead = false, threadReply = false } =
     options && typeof options === 'object' && !Array.isArray(options) ? options : {}
   const ceiling = toolCeiling && typeof toolCeiling === 'object' && !Array.isArray(toolCeiling) ? toolCeiling : null
+  const terminalAllowed = !ceiling || !Object.hasOwn(ceiling, 'terminal') || ceiling.terminal === undefined || ['ask', 'allow'].includes(ceiling.terminal)
+  const browserCeilingAllowed = !ceiling || !Object.hasOwn(ceiling, 'browser') || ceiling.browser === undefined || ['observe', 'interact'].includes(ceiling.browser)
   return Object.freeze({
-    terminal: ceiling ? ceiling.terminal !== 'none' : true,
-    browser: browserGranted === true && (ceiling ? ceiling.browser !== 'none' : true),
+    terminal: terminalAllowed,
+    browser: browserGranted === true && browserCeilingAllowed,
     canvas: canvasMaySend === true,
     run: runActive === true,
     memory: memoryScope !== null && typeof memoryScope === 'object' && !Array.isArray(memoryScope),

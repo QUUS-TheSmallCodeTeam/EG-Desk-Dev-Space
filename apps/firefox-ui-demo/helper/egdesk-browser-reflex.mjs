@@ -126,7 +126,9 @@ const PRESS_ROLES = new Set(['button', 'tab', 'menuitem', 'menuitemcheckbox', 'm
 // without a trace, so a page whose only way on was such a control looked empty and the person was never told it was their step. They are
 // counted (excluded.unsupported) and, like a person-only control, make an otherwise empty page the person's step (human_step).
 const UNSUPPORTED_ROLES = new Set(['combobox', 'listbox', 'select', 'switch', 'checkbox', 'radio', 'radiogroup', 'slider', 'spinbutton'])
-const SENSITIVE_LABEL = /password|passcode|비밀번호|패스워드|\bpin\b|otp|인증\s*번호|보안\s*코드|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록/i
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+const normalizeSensitiveText = value => String(value ?? '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
+const SENSITIVE_LABEL = /password|passcode|비밀\s*번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|verification\s*code|security\s*code|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|계좌\s*번호|api[_ -]?key|access[_ -]?token|secret/i
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 // c19: the date the task runs on (YYYY-MM-DD, the machine's local day), computed by code (R3): "이번 달" is resolvable only on a page that
@@ -227,7 +229,7 @@ function regionLabelsOf(nav) {
   return labels
 }
 function hasRestrictedRegion(nav, snapshot, classify, allowedCategories) {
-  return regionLabelsOf(nav).some(label => SENSITIVE_REGION.test(label) ||
+  return regionLabelsOf(nav).some(label => SENSITIVE_REGION.test(normalizeSensitiveText(label)) ||
     !allowedCategories.includes(classify({ mode: 'activate', label, role: 'region', url: snapshot?.url })?.category))
 }
 export function readOnlyPress(element, snapshot, { classify = classifyAction, isAllowedUrl = defaultAllowedUrl } = {}) {
@@ -901,7 +903,10 @@ export const EVIDENCE_VALUE_CHARS = 1000
 export const optionTarget = option => compactText(String((option?.item?.kind === 'choice' && option.item.element.tag === 'select' ? option.item.element.options.find(o => o.value === option.item.desired)?.label : null) ?? option?.item?.element?.label ?? option?.value ?? '').replace(/^\[[A-Z]\d+\]\s*/, ''), STEP_TARGET_CHARS) || null
 export const optionOp = option => (option?.item?.kind === 'fill' ? 'fill' : option?.item?.kind === 'navigate' ? 'open' : option?.item?.readOnly?.kind === 'get_form' ? 'submit' : 'press')
 // g (procedures): the one test for a field whose value may be shown or saved; optionStepDisplay and the procedure draft share it.
-export const isSensitiveLabel = label => SENSITIVE_LABEL.test(label) || /(?:인증\s*코드|verification\s*code|security\s*code)/i.test(label) || label === 'Sensitive field'
+export const isSensitiveLabel = label => {
+  const norm = normalizeSensitiveText(label)
+  return SENSITIVE_LABEL.test(norm) || norm.trim() === 'Sensitive field'
+}
 export const fieldDisplaySafe = element => element?.displayValueSafe === true && typeof element.label === 'string' && element.label.trim() !== '' && !isSensitiveLabel(element.label)
 // The actor positively identifies displayable fields. Old snapshots and redacted controls fail closed.
 export function optionStepDisplay(option, text) {

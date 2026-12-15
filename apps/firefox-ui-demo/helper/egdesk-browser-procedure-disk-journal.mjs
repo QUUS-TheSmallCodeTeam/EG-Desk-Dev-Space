@@ -8,6 +8,8 @@
 // Not covered: page and navigation addresses are written as they are, query string included (no address redaction helper exists yet).
 import { chmodSync, closeSync, constants, lstatSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { publicText } from './codex-chat-values.mjs'
+import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { fieldDisplaySafe } from './egdesk-browser-reflex.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
@@ -22,6 +24,7 @@ const host = url => { if (typeof url !== 'string') return ''; try { return new U
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const idOk = value => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_ID_CHARS && !value.includes('\0')
 const isPasswordToken = value => typeof value === 'string' && value.trim().toLowerCase() === 'password'
+const isSecretText = value => typeof value === 'string' && value.length > 0 && (value.includes('[REDACTED') || publicText(value, Infinity) !== value)
 
 function assertRegularUnlinked(filePath, required) {
   let stat
@@ -42,12 +45,21 @@ export function journalSafeEntry(entry) {
   const rawLabel = (typeof target.label === 'string' && target.label.trim()) || (typeof target.role === 'string' && target.role) || 'field'
   const label = rawLabel.normalize('NFKC')
   const sensitiveRegion = isRecord(entry.facts) && entry.facts.sensitiveRegion === true
-  const safe = fieldDisplaySafe({ displayValueSafe: entry.displaySafe === true, label }) && !isPasswordToken(target.role) && !isPasswordToken(target.type) && !sensitiveRegion
-  if (safe) return entry
+  const factsPassword = isRecord(entry.facts) && isPasswordToken(entry.facts.type)
+  const secretText = isSecretText(entry.text)
+  const postTextSecret = isRecord(entry.postcondition) && ['target-value', 'visible-text'].includes(entry.postcondition.kind) && isSecretText(entry.postcondition.value)
+  const targetValueSecret = isSecretText(target.value)
+  const safe = fieldDisplaySafe({ displayValueSafe: entry.displaySafe === true, label }) && !isPasswordToken(target.role) && !isPasswordToken(target.type) && !factsPassword && !sensitiveRegion && !secretText
+  if (safe && !postTextSecret && !targetValueSecret) return entry
   const out = { ...entry }
-  delete out.text
-  if (isRecord(out.postcondition) && out.postcondition.kind === 'target-value') out.postcondition = { kind: 'target-value' }
-  if (isRecord(out.expectedTarget) && 'value' in out.expectedTarget) out.expectedTarget = { ...out.expectedTarget, value: '' }
+  if (!safe) delete out.text
+  if (isRecord(out.postcondition)) {
+    if (out.postcondition.kind === 'target-value' && (!safe || postTextSecret)) out.postcondition = { kind: 'target-value' }
+    else if (out.postcondition.kind === 'visible-text' && postTextSecret) out.postcondition = { kind: 'visible-text' }
+  }
+  if (isRecord(out.expectedTarget) && 'value' in out.expectedTarget && (!safe || targetValueSecret)) {
+    out.expectedTarget = { ...out.expectedTarget, value: '' }
+  }
   return out
 }
 
@@ -126,6 +138,7 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
   return {
     record(clientThreadId, cardId, entry) {
       if (!idOk(clientThreadId) || !idOk(cardId) || !isRecord(entry)) return
+      if (authOpaqueOn() && (isAuthOpaqueUrl(entry.pageUrl) || isAuthOpaqueUrl(entry.url) || isAuthOpaqueUrl(entry.afterUrl))) return
       const runId = idOk(entry.runId) ? entry.runId : 'unknown'
       const at = typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : safeNow()
       let serialized

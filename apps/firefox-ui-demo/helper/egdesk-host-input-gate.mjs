@@ -113,10 +113,10 @@ export function createHostInputGate(options = {}) {
 
   /** A watchdog heartbeat. seq, when given, must grow; alive false is a lost watchdog. */
   function heartbeat(input = {}) {
-    let seq = null, alive = true
+    let seq = null, hasSeq = false, alive = true
     try {
       if (!input || typeof input !== 'object') { lastBeatAt = null; return close('error') }
-      if (input.seq !== undefined) seq = input.seq
+      if (Object.hasOwn(input, 'seq') && input.seq !== undefined) { hasSeq = true; seq = input.seq }
       if (input.alive !== undefined) alive = input.alive
     } catch {
       lastBeatAt = null
@@ -127,7 +127,7 @@ export function createHostInputGate(options = {}) {
       if (state === 'open') return close('heartbeat-missing')
       return snapshot()
     }
-    if (seq !== null || lastSeq !== null) {
+    if (hasSeq || lastSeq !== null) {
       if (!Number.isSafeInteger(seq) || seq < 0 || (lastSeq !== null && seq <= lastSeq)) {
         lastBeatAt = null
         return close('heartbeat-replay')
