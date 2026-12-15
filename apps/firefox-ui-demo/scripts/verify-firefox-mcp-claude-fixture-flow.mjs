@@ -30,7 +30,8 @@ export function claudeFixtureOptions(argv, env = process.env, now = Date.now()) 
     options.set(key, value);
   }
   const profile = options.get('--profile');
-  assert.ok(profile && path.isAbsolute(profile), 'An explicit absolute QA --profile is required');
+  assert.ok(profile && path.isAbsolute(profile) && !/[\u0000-\u001f\u007f]/.test(profile)
+    && !profile.split(/[\\/]/).includes('..'), 'An explicit absolute canonical QA --profile is required');
   const bridge = qaBridgeConfig(env);
   assert.ok(bridge.fixture && env.EGDESK_QA_CLAUDE_FIXTURE === '1', 'Explicit isolated Claude fixture mode required');
   assert.equal(env.EGDESK_QA_REAL_TURN, '0', 'Explicit real-provider turn zero is required');
@@ -203,6 +204,7 @@ export function assertClaudeRateUi(run, ui, level, clock) {
   assert.equal(run.engineId, 'claude');
   assert.equal(run.rateLimit.autoResume, false);
   assert.equal(run.rateLimit.status, level === 'warn' ? 'allowed_warning' : 'rejected');
+  assert.ok(Number.isFinite(run.rateLimit.usedPercent), 'Claude rateLimit.usedPercent must be finite');
   assert.deepEqual(ui.runs.find(row => row.runId === run.runId)?.rateLimit, run.rateLimit);
   assert.ok(clock && ui.rates.some(row => row.level === level && row.text.includes('Claude')
     && row.text.includes(`${run.rateLimit.usedPercent}%`) && row.text.includes('초기화') && row.text.includes(clock)));
@@ -547,7 +549,10 @@ export function claudeFixtureChatNavigable(observed) {
   if (!claudeFixtureCameraSettled(observed) || observed.shellCount !== 1
       || !chatShellUsable(observed.shell, observed.dock, observed.view) || observed.navigation?.length !== 1) return false;
   const control = observed.navigation[0], rect = control.rect;
-  return !!rect && control.disabled === false && control.hittable === true && rect.width > 0 && rect.height > 0
+  return !!rect && control.disabled === false && control.hittable === true
+    && [rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
+      observed.view?.width, observed.view?.height].every(Number.isFinite)
+    && rect.width > 0 && rect.height > 0 && rect.right > rect.left && rect.bottom > rect.top
     && rect.left >= 0 && rect.top >= 0 && rect.right <= observed.view.width && rect.bottom <= observed.view.height;
 }
 
@@ -566,39 +571,51 @@ export async function returnClaudeChatAfterFixtureSetup(harness) {
   return { action: 'existing-native-Dock-return-after-owned-file-card-setup', before, settled, returned };
 }
 
-export async function runClaudeFixtureFlow(options) {
+export async function runClaudeFixtureFlow(options, env = process.env) {
   // Before connecting, validate the exact owned profile, manifest, original and
   // transformed hashes. The shared harness repeats this gate independently.
-  validateQaFixtureIsolation(options.profile);
+  assert.equal(options?.bridge?.fixture, true, 'Isolated Claude fixture bridge configuration required');
+  assert.equal(options.bridge.host, '127.0.0.1', 'Claude fixture bridge host must be loopback');
+  assert.equal(options.bridge.port, 39220, 'Only the Main-owned fixture port 39220 is allowed');
+  assert.equal(options.bridge.origin, 'http://127.0.0.1:39220', 'Claude fixture origin must match port 39220');
+  const activeBridge = qaBridgeConfig(env);
+  assert.equal(activeBridge.fixture, true, 'Explicit isolated fixture transport env required');
+  assert.equal(activeBridge.port, options.bridge.port, 'Fixture env port must match options.bridge.port');
+  assert.equal(activeBridge.origin, options.bridge.origin, 'Fixture env origin must match options.bridge.origin');
+  assert.equal(env.EGDESK_QA_CLAUDE_FIXTURE, '1', 'Explicit isolated Claude fixture mode required');
+  assert.equal(env.EGDESK_QA_REAL_TURN, '0', 'Explicit real-provider turn zero is required');
+  const token = env.EGDESK_QA_FIXTURE_TOKEN;
+  assert.ok(typeof token === 'string' && token.length >= 16, 'Fixture control token required');
+  if (env === process.env) validateQaFixtureIsolation(options.profile);
+  else validateQaFixtureIsolation(options.profile, { env });
   const manifest = assertQaFixtureManifest(options.profile);
-  const token = process.env.EGDESK_QA_FIXTURE_TOKEN;
   const readerEnabled = options.readerMode === 'synthetic';
   const deadline = () => assert.ok(Date.now() < options.deadlineMs, 'Claude fixture UTC deadline reached');
   const readFixture = async () => {
     deadline();
-    const state = await loopbackJson('/__qa/state', { token });
+    const state = await loopbackJson('/__qa/state', { token, env });
     assertClaudeFixturePeer(state, options);
     return state;
   };
   const control = async (runId, phase) => {
     await readFixture();
-    return loopbackJson('/__qa/release', { method: 'POST', token, body: { runId, phase } });
+    return loopbackJson('/__qa/release', { method: 'POST', token, env, body: { runId, phase } });
   };
   const contextControl = async (runId, phase) => {
     await readFixture();
-    return loopbackJson('/__qa/context-release', { method: 'POST', token, body: { runId, phase } });
+    return loopbackJson('/__qa/context-release', { method: 'POST', token, env, body: { runId, phase } });
   };
   const readerDescriptor = async (thread, ready) => {
     deadline();
     const descriptor = await loopbackJson(`/context/capabilities?${new URLSearchParams({ engineId: 'claude',
       engineProfileId: thread.engineProfileId, clientThreadId: thread.wireClientThreadId,
-      ...(thread.conversationId ? { conversationId: thread.conversationId } : {}) })}`);
+      ...(thread.conversationId ? { conversationId: thread.conversationId } : {}) })}`, { env });
     assertClaudeReaderDescriptor(descriptor, { ...thread, engineId: 'claude' }, ready);
     return descriptor;
   };
-  const health = await loopbackJson('/health');
+  const health = await loopbackJson('/health', { env });
   assertClaudeFixturePeer(health, options);
-  assertClaudeReady(await loopbackJson('/v1/state'));
+  assertClaudeReady(await loopbackJson('/v1/state', { env }));
   const initial = await readFixture();
   assert.equal(initial.observed.sends.length, 0, 'Claude proof requires a fresh separate fixture');
   assert.equal(initial.runs.length, 0);
@@ -771,6 +788,7 @@ export async function runClaudeFixtureFlow(options) {
     await control(rateRun.runId, 'claude-rate-rejected');
     const rejected = await readFixture(), rejectedRun = rejected.runs.find(row => row.runId === rateRun.runId);
     await assertRate(rejectedRun, 'limit');
+    assert.ok(Number.isFinite(rejectedRun?.rateLimit?.resetsAt), 'Rejected rate limit must provide a finite resetsAt timestamp');
     await waitUntil(async () => { deadline(); return Date.now(); }, now => now >= rejectedRun.rateLimit.resetsAt + 750,
       { timeoutMs: 6000, intervalMs: 100 });
     assertNoAutomaticRequests(rejected, await readFixture());
@@ -826,11 +844,11 @@ export async function runClaudeFixtureFlow(options) {
     // product, copied overlay, personal profile or previously captured bytes.
     assert.deepEqual(observeQaFixtureFile(options.profile, sourceFile), originalFile);
     const fd = fs.openSync(sourceFile, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
-    try { fs.ftruncateSync(fd, 0); fs.writeFileSync(fd, changedText); } finally { fs.closeSync(fd); }
+    try { assert.ok(fs.fstatSync(fd).isFile(), 'Owned source must be a regular file'); fs.ftruncateSync(fd, 0); fs.writeFileSync(fd, changedText); } finally { fs.closeSync(fd); }
     const changedFile = observeQaFixtureFile(options.profile, sourceFile);
     assert.equal(changedFile.sha256, fingerprintQaBytes(changedText).sha256);
     await readFixture();
-    await loopbackJson('/__qa/context-release', { method: 'POST', token, body: { runId: contextRun.runId, phase: 'read' } });
+    await loopbackJson('/__qa/context-release', { method: 'POST', token, env, body: { runId: contextRun.runId, phase: 'read' } });
     const afterRead = await readFixture();
     assert.equal(afterRead.context.deliveries.length, beforeContext.context.deliveries.length + 1);
     const delivery = afterRead.context.deliveries.at(-1);
@@ -861,7 +879,7 @@ export async function runClaudeFixtureFlow(options) {
     await inspectHistory('claude-context-original-and-synthetic-packet');
     check('actual input-history inspector shows the original source and exact synthetic payload as separate records', true);
     await readFixture();
-    await loopbackJson('/__qa/context-release', { method: 'POST', token, body: { runId: contextRun.runId, phase: 'complete' } });
+    await loopbackJson('/__qa/context-release', { method: 'POST', token, env, body: { runId: contextRun.runId, phase: 'complete' } });
     await waitUi(ui => ui.runs.find(run => run.runId === contextRun.runId)?.status === 'completed', 'Context completion');
     await newClaude('context-away');
     const beforeContextResume = await readFixture();
@@ -891,7 +909,7 @@ export async function runClaudeFixtureFlow(options) {
       const largeBefore = observeQaFixtureFile(options.profile, largeFile);
       assert.equal(largeBefore.sha256, source.hash);
       const fd = fs.openSync(largeFile, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
-      try { fs.ftruncateSync(fd, 0); fs.writeFileSync(fd, largeChanged); } finally { fs.closeSync(fd); }
+      try { assert.ok(fs.fstatSync(fd).isFile(), 'Owned large source must be a regular file'); fs.ftruncateSync(fd, 0); fs.writeFileSync(fd, largeChanged); } finally { fs.closeSync(fd); }
       const largeAfter = observeQaFixtureFile(options.profile, largeFile);
       assert.equal(largeAfter.sha256, fingerprintQaBytes(largeChanged).sha256);
       const firstPage = largeOriginal.split('\n').slice(0, 200).join('\n');
@@ -908,7 +926,7 @@ export async function runClaudeFixtureFlow(options) {
         assert.equal(event.details.sourceId, source.sourceId);
         total ||= event.details.totalPartitions;
         sessionId ||= event.details.readerSessionId;
-        assert.ok(total > 1 && total <= 8, 'This bounded synthetic fixture must have 2–8 partitions');
+        assert.ok(Number.isSafeInteger(total) && total > 1 && total <= 8, 'This bounded synthetic fixture must have 2–8 partitions');
         assert.equal(event.details.totalPartitions, total);
         assert.equal(event.details.readerSessionId, sessionId);
         assert.equal(event.details.nextPartition, reviewed);
@@ -995,7 +1013,7 @@ export async function runClaudeFixtureFlow(options) {
       }
       // Unknown capacity is not a guessed model-window success. Keep the
       // negative before the unavailable-reader and missing-B2 negatives.
-      await loopbackJson('/__qa/context-config', { method: 'POST', token, body: { claudeCapacityKnown: false } });
+      await loopbackJson('/__qa/context-config', { method: 'POST', token, env, body: { claudeCapacityKnown: false } });
       const capacityThread = await newClaude('reader-capacity-unknown');
       await attach(capacityThread, scene[1], largeFile);
       const unavailable = await readerDescriptor(capacityThread, false);
@@ -1009,7 +1027,7 @@ export async function runClaudeFixtureFlow(options) {
       assertClaudeReaderBlocked(beforeUi, rejected, beforeFixture, await readFixture(), { message: rejected.thread.sendError, code: 'ENGINE_CAPACITY_UNKNOWN' });
       check('unknown capacity is an explicit visible server error with draft/source retained and no guessed Reader run', true);
       await capture('claude-reader-capacity-unknown-draft-retained');
-      await loopbackJson('/__qa/context-config', { method: 'POST', token, body: { claudeCapacityKnown: true, claudeReader: false } });
+      await loopbackJson('/__qa/context-config', { method: 'POST', token, env, body: { claudeCapacityKnown: true, claudeReader: false } });
     }
 
     const largeThread = await newClaude('context-reader-blocked');
@@ -1028,7 +1046,7 @@ export async function runClaudeFixtureFlow(options) {
 
     // Retain the original unsupported-server negative as a separate contract:
     // no verified B2 descriptor means no capture or send, even for small text.
-    await loopbackJson('/__qa/context-config', { method: 'POST', token, body: { claudeCapabilities: false } });
+    await loopbackJson('/__qa/context-config', { method: 'POST', token, env, body: { claudeCapabilities: false } });
     const unsupportedThread = await newClaude('context-unavailable');
     await attach(unsupportedThread, scene[0], sourceFile);
     const unsupportedPrompt = `EGDESK_QA_CLAUDE_CONTEXT_BLOCKED ${nonce}`;
@@ -1040,7 +1058,7 @@ export async function runClaudeFixtureFlow(options) {
     check('missing B2 descriptor still blocks before capture/send and preserves draft plus attachment', true);
     await capture('claude-context-unavailable-draft-retained');
     if (readerEnabled) {
-      await loopbackJson('/__qa/context-config', { method: 'POST', token,
+      await loopbackJson('/__qa/context-config', { method: 'POST', token, env,
         body: { claudeCapabilities: true, claudeReader: true } });
       const thread = await newClaude('reader-late-account');
       await attach(thread, scene[1], largeFile);
@@ -1050,10 +1068,10 @@ export async function runClaudeFixtureFlow(options) {
       await contextControl(run.runId, 'read');
       await contextControl(run.runId, 'reader-processed');
       // A Codex-only account notification must not invalidate Claude work.
-      await loopbackJson('/__qa/account-change', { method: 'POST', token, body: { variant: 'b' } });
+      await loopbackJson('/__qa/account-change', { method: 'POST', token, env, body: { variant: 'b' } });
       assert.equal((await readerDescriptor(thread, true)).expectedContextScope, descriptor.expectedContextScope);
       const beforeAccountUi = await observeClaudeUi(harness);
-      await loopbackJson('/__qa/account-change', { method: 'POST', token, body: { engineId: 'claude', variant: 'b' } });
+      await loopbackJson('/__qa/account-change', { method: 'POST', token, env, body: { engineId: 'claude', variant: 'b' } });
       const changedUi = await waitUi(ui => ui.thread?.sendError?.includes('계정이 바뀌었습니다'), 'visible Claude account invalidation');
       assert.equal(changedUi.composer, beforeAccountUi.composer);
       assert.equal(changedUi.thread.draft, beforeAccountUi.thread.draft);
@@ -1061,8 +1079,8 @@ export async function runClaudeFixtureFlow(options) {
       assert.ok(changedUi.alerts.some(text => text.includes('계정이 바뀌었습니다')));
       const beforeLate = await readFixture();
       for (const phase of ['reader-deliver', 'complete']) await assert.rejects(contextControl(run.runId, phase), /ACCOUNT_CHANGED/);
-      await assert.rejects(loopbackJson(`/context/captures/${source.sourceId}?${new URLSearchParams({ engineId: 'claude',
-        engineProfileId: thread.engineProfileId, clientThreadId: thread.wireClientThreadId })}`), /CONTEXT_NOT_FOUND/);
+      await assert.rejects(loopbackJson(`/context/captures/${encodeURIComponent(source.sourceId)}?${new URLSearchParams({ engineId: 'claude',
+        engineProfileId: thread.engineProfileId, clientThreadId: thread.wireClientThreadId })}`, { env }), /CONTEXT_NOT_FOUND/);
       const afterLate = await readFixture();
       assert.deepEqual(afterLate.observed.contextRefusals, [...beforeLate.observed.contextRefusals,
         { route: `/context/captures/${source.sourceId}`, code: 'CONTEXT_NOT_FOUND' }]);
@@ -1074,7 +1092,7 @@ export async function runClaudeFixtureFlow(options) {
       await capture('claude-reader-late-account-rejected');
       b3.accountInvalidation = { sourceId: source.sourceId, runId: run.runId, lateDeliveryAccepted: false, completionConfirmed: false };
     }
-    assertClaudeReady(await loopbackJson('/v1/state'));
+    assertClaudeReady(await loopbackJson('/v1/state', { env }));
     const final = await readFixture();
     assert.equal(final.observed.authWrites.length, 0);
     assert.equal(final.observed.blockedContexts.length, 0, 'UI must refuse before backend Context safety fallback');
