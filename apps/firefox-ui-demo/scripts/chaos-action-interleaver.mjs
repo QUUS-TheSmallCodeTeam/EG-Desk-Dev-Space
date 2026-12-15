@@ -39,7 +39,7 @@ export const CHAOS_ACTION_CATALOG = Object.freeze([
   { id: 'pin-open-macro-tile', lens: 'perceptual_continuity', weight: 1.2 },
   { id: 'entity-frame-wiki-jump', lens: 'perceptual_continuity', weight: 1.1 },
   { id: 'meso-zoom-restore', lens: 'perceptual_continuity', exitsMacro: true, weight: 1.2 },
-]);
+].map((entry) => Object.freeze(entry)));
 
 export const ACCEPTED_DESK_INVARIANTS = Object.freeze([
   {
@@ -82,14 +82,19 @@ export const ACCEPTED_DESK_INVARIANTS = Object.freeze([
     lens: 'perceptual_continuity',
     description: 'Pin-Open or returning to Meso zoom must restore all Macro-folded member cards with 0 stranded hidden cards.',
   },
-]);
+].map((entry) => Object.freeze(entry)));
 
 function normalizeChaosSeed(seed = 1) {
   if (typeof seed === 'number' && Number.isFinite(seed)) {
     const s = Math.imul((seed | 0) ^ 0x9E3779B9, 0x85EBCA6B) >>> 0;
     return s || 0x9E3779B9;
   }
-  const str = String(seed ?? '1');
+  let str;
+  try {
+    str = String(seed ?? '1');
+  } catch {
+    str = Object.prototype.toString.call(seed);
+  }
   let h = 2166136261 >>> 0;
   for (let i = 0; i < str.length; i += 1) {
     h ^= str.charCodeAt(i);
@@ -127,13 +132,18 @@ function pickWeighted(items, rng) {
  * parameterized by `seed`, guaranteeing coverage of all 5 Thinking Lenses and
  * real mid-action interruptions (starting B while A is still open).
  */
-export function generateSeededChaosSchedule({
-  seed = 20261212,
-  length = 14,
-  requireAllLenses = true,
-  minInterruptions = 3,
-} = {}) {
+export function generateSeededChaosSchedule(options = {}) {
+  const {
+    seed = 20261212,
+    length = 14,
+    requireAllLenses = true,
+    minInterruptions = 3,
+  } = options && typeof options === 'object' ? options : {};
   const safeLen = Math.max(CHAOS_LENSES.length, Math.min(60, Math.floor(Number(length) || 14)));
+  const parsedMinInt = Number(minInterruptions);
+  const safeMinInterruptions = Number.isFinite(parsedMinInt)
+    ? Math.max(0, Math.min(safeLen - 1, Math.floor(parsedMinInt)))
+    : 3;
   const rng = createSeededRng(seed);
   const steps = [];
   const coveredLenses = new Set();
@@ -150,7 +160,7 @@ export function generateSeededChaosSchedule({
     let pool = CHAOS_ACTION_CATALOG.filter((a) => a.id !== lastActionId);
 
     // Ensure all 5 lenses are covered before the schedule ends
-    const deficit = Math.max(0, minInterruptions - interruptionCount);
+    const deficit = Math.max(0, safeMinInterruptions - interruptionCount);
     const mustForceInterrupt = deficit > 0 && remaining <= deficit * 2 + (requireAllLenses ? missingLenses.length : 0) + 1;
     if (requireAllLenses && missingLenses.length > 0 && remaining <= missingLenses.length) {
       const targetLens = missingLenses[Math.floor(rng() * missingLenses.length)];
@@ -262,12 +272,12 @@ export function evaluateChaosInvariantLedger(observations = []) {
     // 3. single-esc-escape
     if (obs.escStepsToExitFocus !== undefined && obs.escStepsToExitFocus !== null) {
       checkedCounts['single-esc-escape'] += 1;
-      if (!Number.isFinite(obs.escStepsToExitFocus) || obs.escStepsToExitFocus < 0 || obs.escStepsToExitFocus > 1) {
+      if (!Number.isInteger(obs.escStepsToExitFocus) || obs.escStepsToExitFocus < 0 || obs.escStepsToExitFocus > 1) {
         violations.push({
           invariantId: 'single-esc-escape',
           step,
           action,
-          detail: `Invalid or multi-step Esc focus exit: ${obs.escStepsToExitFocus} (must be finite 0..1)`,
+          detail: `Invalid or multi-step Esc focus exit: ${obs.escStepsToExitFocus} (must be integer 0..1)`,
         });
       }
     }

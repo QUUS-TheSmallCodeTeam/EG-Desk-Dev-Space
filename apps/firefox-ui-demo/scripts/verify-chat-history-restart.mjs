@@ -9,13 +9,62 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertQaFixtureManifest } from './egdesk-chat-qa-profile.mjs';
 import { PAGINATION_SEED_FILE, assertFullPublicCheckpoint } from './seed-chat-history-pagination.mjs';
 
-const BRIDGE_URL = 'http://127.0.0.1:39218';
+const DEFAULT_BRIDGE_PORT = 39218;
 const CHECKPOINT_KIND = 'egdesk-production-chat-history-restart-v1';
 const PROJECTION_KIND = 'egdesk-chat-history-qa-projection-v1';
 const QA_MARKER = 'EGDESK_QA_HISTORY_';
 // CHAT-01: the Agent profile ID the seed phase records for the imported room.
 const QA_ROOM_AGENT_ID = 'qa-room-agent-chat-01';
 const scriptPath = fileURLToPath(import.meta.url);
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_QA_JSON_BYTES = 16 * 1024 * 1024;
+
+function assertCleanJson(value, label, depth = 0) {
+  if (!value || typeof value !== 'object') return;
+  assert.ok(depth <= 32, `${label} nesting exceeded`);
+  if (Array.isArray(value)) {
+    for (const item of value) assertCleanJson(item, label, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    assert.ok(!FORBIDDEN_KEYS.has(key), `${label} contains forbidden key: ${key}`);
+    assertCleanJson(value[key], label, depth + 1);
+  }
+}
+
+function resolveBridgeUrl({ port, env = process.env } = {}) {
+  let resolved = DEFAULT_BRIDGE_PORT;
+  if (port !== undefined) {
+    assert.ok(Number.isSafeInteger(port) && port >= 1024 && port <= 65535 && port !== 39219,
+      'bridge port must be an integer from 1024 to 65535 excluding 39219');
+    resolved = port;
+  } else if (env?.EGDESK_BRIDGE_PORT !== undefined && env.EGDESK_BRIDGE_PORT !== '') {
+    const raw = String(env.EGDESK_BRIDGE_PORT);
+    assert.match(raw, /^[1-9]\d{0,4}$/, 'EGDESK_BRIDGE_PORT must be a positive integer');
+    const parsed = Number(raw);
+    assert.ok(Number.isSafeInteger(parsed) && parsed >= 1024 && parsed <= 65535 && parsed !== 39219,
+      'EGDESK_BRIDGE_PORT must be from 1024 to 65535 excluding 39219');
+    resolved = parsed;
+  }
+  return `http://127.0.0.1:${resolved}`;
+}
+
+function readCanonicalJsonFile(filePath, label) {
+  const info = fs.lstatSync(filePath);
+  assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1
+    && fs.realpathSync.native(filePath) === filePath, `${label} must be a canonical regular file`);
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    assert.ok(opened.isFile() && opened.dev === info.dev && opened.ino === info.ino
+      && opened.size <= MAX_QA_JSON_BYTES, `${label} changed or exceeded its byte limit`);
+    const parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+    assertCleanJson(parsed, label);
+    return parsed;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function object(value, label) {
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), `${label} must be an object`);
@@ -28,6 +77,7 @@ function nonempty(value, label) {
 }
 
 function jsonCopy(value) {
+  assertCleanJson(value, 'QA projection');
   const copy = JSON.parse(JSON.stringify(value));
   assert.deepStrictEqual(copy, value, 'QA projection must be stable JSON');
   return copy;
@@ -65,11 +115,12 @@ function assertImportRequest(value) {
   return jsonCopy(request);
 }
 
-export function createProductionHistoryHttp(fetchImpl = globalThis.fetch) {
+export function createProductionHistoryHttp(fetchImpl = globalThis.fetch, options = {}) {
   assert.equal(typeof fetchImpl, 'function');
+  const bridgeUrl = resolveBridgeUrl(options);
   async function get(route, params = {}) {
-    const url = new URL(route, BRIDGE_URL);
-    assert.equal(url.origin, BRIDGE_URL);
+    const url = new URL(route, bridgeUrl);
+    assert.equal(url.origin, bridgeUrl);
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
     }
@@ -80,7 +131,7 @@ export function createProductionHistoryHttp(fetchImpl = globalThis.fetch) {
   }
   async function importHistoryOutcome(importRequest) {
     const request = assertImportRequest(importRequest);
-    const response = await fetchImpl(`${BRIDGE_URL}/chat/history/import`, { method: 'POST',
+    const response = await fetchImpl(`${bridgeUrl}/chat/history/import`, { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
       redirect: 'error', signal: AbortSignal.timeout(10000) });
     let body = null;
@@ -89,9 +140,16 @@ export function createProductionHistoryHttp(fetchImpl = globalThis.fetch) {
   }
   return Object.freeze({
     health: () => get('/health'),
-    threads: ({ cursor, limit = 50 } = {}) => get('/chat/history/threads', { cursor, limit }),
+    threads: ({ cursor, limit = 50 } = {}) => {
+      assert.ok(Number.isSafeInteger(limit) && limit >= 1 && limit <= 500, 'threads limit must be a positive integer');
+      return get('/chat/history/threads', { cursor, limit });
+    },
     history: ({ clientThreadId, afterSeq, limit = 50 }) => {
       nonempty(clientThreadId, 'clientThreadId');
+      assert.ok(Number.isSafeInteger(limit) && limit >= 1 && limit <= 500, 'history limit must be a positive integer');
+      if (afterSeq !== undefined && afterSeq !== null) {
+        assert.ok(Number.isSafeInteger(afterSeq) && afterSeq >= 0, 'afterSeq must be a non-negative integer');
+      }
       return get('/chat/history', { clientThreadId, afterSeq, limit });
     },
     importHistoryOutcome,
@@ -99,7 +157,9 @@ export function createProductionHistoryHttp(fetchImpl = globalThis.fetch) {
     // send makes through recordRoomAgent. The probe never sends.
     async setRoomAgent({ clientThreadId, profileId, revision = null }) {
       nonempty(clientThreadId, 'clientThreadId');
-      const response = await fetchImpl(`${BRIDGE_URL}/chat/rooms/agent`, { method: 'POST',
+      assert.ok(revision === null || (Number.isSafeInteger(revision) && revision > 0),
+        'room Agent revision must be null or a positive integer');
+      const response = await fetchImpl(`${bridgeUrl}/chat/rooms/agent`, { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientThreadId, profileId, revision }),
         redirect: 'error', signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error(`/chat/rooms/agent returned HTTP ${response.status}`);
@@ -188,9 +248,14 @@ export async function verifyPagedCanonicalHistory(http, seed) {
     assert.deepStrictEqual(page.coverage, seed.coverage, 'history coverage changed after legacy import');
     assert.equal(page.thread?.localConversationId, seed.localConversationId);
     assert.ok(Array.isArray(page.events), 'history page has no events array');
-    for (const event of page.events) assert.ok(event.seq > afterSeq, 'afterSeq must be exclusive');
+    for (const event of page.events) {
+      assert.ok(Number.isSafeInteger(event?.seq) && event.seq > afterSeq, 'afterSeq must be exclusive');
+    }
     pages.push(page);
     if (!page.hasMore) break;
+    assert.ok(typeof page.nextCursor === 'number'
+      || (typeof page.nextCursor === 'string' && /^(?:0|[1-9]\d*)$/.test(page.nextCursor)),
+      'history cursor must be a non-negative integer');
     const next = Number(page.nextCursor);
     assert.ok(Number.isSafeInteger(next) && next > afterSeq, 'history cursor stalled');
     afterSeq = next;
@@ -220,6 +285,9 @@ export async function verifyPagedCanonicalHistory(http, seed) {
 }
 
 export async function seedHistoryRestart({ http, adapter, dataDir, bridgePid, paginationSeed = null }) {
+  nonempty(dataDir, 'dataDir');
+  assert.ok(Number.isSafeInteger(bridgePid) && bridgePid > 0,
+    'seed phase must provide a positive integer observed bridge PID');
   await assertOfflineProductionBridge(http);
   assert.equal(typeof adapter.makeSeed, 'function', 'shape adapter needs makeSeed');
   assert.equal(typeof adapter.assertImported, 'function', 'shape adapter needs assertImported');
@@ -255,9 +323,13 @@ export async function seedHistoryRestart({ http, adapter, dataDir, bridgePid, pa
 
 export async function verifyHistoryRestart({ http, adapter, dataDir, bridgePid, checkpoint,
   paginationSeed = null }) {
+  nonempty(dataDir, 'dataDir');
   object(checkpoint, 'checkpoint');
+  assertCleanJson(checkpoint, 'checkpoint');
   assert.equal(checkpoint.kind, CHECKPOINT_KIND);
   assert.equal(checkpoint.dataDir, dataDir, 'restart must use the same isolated data directory');
+  assert.ok(Number.isSafeInteger(checkpoint.seedBridgePid) && checkpoint.seedBridgePid > 0,
+    'checkpoint must record a positive integer seed bridge PID');
   assert.ok(Number.isSafeInteger(bridgePid) && bridgePid > 0 && bridgePid !== checkpoint.seedBridgePid,
     'Main must provide a different observed bridge PID after restart');
   const expected = assertProjection(checkpoint.expected, checkpoint.clientThreadId);
@@ -296,7 +368,9 @@ function cliOptions(args) {
   }
   assert.equal(options.size, 4, 'All four QA options are required');
   assert.ok(['seed', 'verify'].includes(options.get('--phase')), '--phase must be seed or verify');
-  const bridgePid = Number(options.get('--bridge-pid'));
+  const rawBridgePid = options.get('--bridge-pid');
+  assert.match(rawBridgePid, /^[1-9]\d*$/, '--bridge-pid must be a positive base-10 integer');
+  const bridgePid = Number(rawBridgePid);
   assert.ok(Number.isSafeInteger(bridgePid) && bridgePid > 0, '--bridge-pid must be positive');
   return { phase: options.get('--phase'), dataDir: isolatedDataDir(options.get('--profile')),
     bridgePid, adapterPath: options.get('--adapter') };
@@ -305,6 +379,8 @@ function cliOptions(args) {
 async function cli() {
   const options = cliOptions(process.argv.slice(2));
   assert.ok(path.isAbsolute(options.adapterPath), '--adapter must be absolute');
+  const adapterStat = fs.lstatSync(options.adapterPath);
+  assert.ok(adapterStat.isFile() && !adapterStat.isSymbolicLink(), 'adapter must be a regular file');
   const adapterPath = fs.realpathSync.native(options.adapterPath);
   assert.equal(adapterPath, options.adapterPath, 'adapter must not be a symlink');
   assert.equal(path.dirname(adapterPath), path.dirname(scriptPath), 'adapter must be a sibling QA script');
@@ -312,17 +388,17 @@ async function cli() {
   const http = createProductionHistoryHttp();
   const checkpointPath = path.join(options.dataDir, 'history-restart-checkpoint.json');
   const paginationSeedPath = path.join(options.dataDir, PAGINATION_SEED_FILE);
-  const paginationSeed = JSON.parse(fs.readFileSync(paginationSeedPath, 'utf8'));
+  const paginationSeed = readCanonicalJsonFile(paginationSeedPath, 'pagination seed');
   assert.equal(paginationSeed.dataDir, options.dataDir, 'pagination seed belongs to another data directory');
   if (options.phase === 'seed') {
-    assert.ok(!fs.existsSync(checkpointPath), 'QA checkpoint already exists; use a fresh isolated data directory');
+    assert.ok(!fs.lstatSync(checkpointPath, { throwIfNoEntry: false }), 'QA checkpoint already exists; use a fresh isolated data directory');
     const checkpoint = await seedHistoryRestart({ http, adapter, paginationSeed, ...options });
     fs.writeFileSync(checkpointPath, JSON.stringify(checkpoint), { flag: 'wx', mode: 0o600 });
     process.stdout.write(`${JSON.stringify({ kind: CHECKPOINT_KIND, phase: 'seed',
       clientThreadId: checkpoint.clientThreadId, bridgePid: options.bridgePid,
       checkpointPath, nativeProviderTurn: 'not-run' })}\n`);
   } else {
-    const checkpoint = JSON.parse(fs.readFileSync(checkpointPath, 'utf8'));
+    const checkpoint = readCanonicalJsonFile(checkpointPath, 'checkpoint');
     const result = await verifyHistoryRestart({ http, adapter, checkpoint, paginationSeed, ...options });
     process.stdout.write(`${JSON.stringify(result)}\n`);
   }

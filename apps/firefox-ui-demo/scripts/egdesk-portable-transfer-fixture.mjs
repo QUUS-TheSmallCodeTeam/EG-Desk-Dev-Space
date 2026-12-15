@@ -52,7 +52,7 @@ function configuration(env) {
   const profileVersion = env.EGDESK_QA_PORTABLE_TRANSFER_PROFILE_VERSION ?? 'head2-draft';
   assert.ok(['head2-draft', 'head3-active2'].includes(profileVersion), 'Known portable fixture profile version is required');
   const value = env.EGDESK_QA_FIXTURE_PORT;
-  assert.ok(typeof value === 'string' && /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535 && Number(value) !== 39218,
+  assert.ok(typeof value === 'string' && /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535 && Number(value) !== 39218 && Number(value) !== 39219,
     'Explicit nonproduction EGDESK_QA_FIXTURE_PORT is required');
   return { host: '127.0.0.1', port: Number(value), origin: `http://127.0.0.1:${value}`, profileVersion };
 }
@@ -61,6 +61,19 @@ function privateFile(filename) {
   const info = fs.lstatSync(filename);
   assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && fs.realpathSync.native(filename) === filename &&
     isOwnedAndPrivate(filename, info, 0o077), 'Owned portable fixture files must remain private, canonical and unlinked');
+  return info;
+}
+
+function readCanonicalFileNoFollow(filename, info, maxBytes = 1024 * 1024) {
+  const fd = fs.openSync(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    assert.ok(opened.isFile() && opened.dev === info.dev && opened.ino === info.ino && opened.size <= maxBytes,
+      'Owned portable fixture file changed or exceeded its byte limit before opening');
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function unusedCatalogTarget(profile) {
@@ -70,9 +83,9 @@ function unusedCatalogTarget(profile) {
       false, `Portable Board catalog requires a new unused profile (${name})`);
   }
   const userPrefs = path.join(profile, 'user.js');
-  if (fs.existsSync(userPrefs)) {
-    privateFile(userPrefs);
-    assert.equal(fs.readFileSync(userPrefs, 'utf8').includes(BOARD_CATALOG_PREF), false, 'No competing Board catalog preference');
+  if (fs.lstatSync(userPrefs, { throwIfNoEntry: false })) {
+    const info = privateFile(userPrefs);
+    assert.equal(readCanonicalFileNoFollow(userPrefs, info).toString('utf8').includes(BOARD_CATALOG_PREF), false, 'No competing Board catalog preference');
   }
   return path.join(profile, 'prefs.js');
 }
@@ -210,14 +223,16 @@ export function createPortableTransferFixture({ profile, token, env = process.en
         assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1 &&
           fs.realpathSync.native(filename) === filename && info.uid === process.getuid() && info.size <= 1024 * 1024,
         'Export evidence must be one owned canonical regular file');
-        return { name, path: filename, bytes: info.size, sha256: sha256(fs.readFileSync(filename)), mode: info.mode & 0o777 };
+        const raw = readCanonicalFileNoFollow(filename, info, 1024 * 1024);
+        return { name, path: filename, bytes: raw.length, sha256: sha256(raw), mode: info.mode & 0o777 };
       });
     };
     const snapshot = () => {
-      privateFile(importPath);
+      const importInfo = privateFile(importPath);
+      const importRaw = readCanonicalFileNoFollow(importPath, importInfo, 1024 * 1024);
       return { kind: 'egdesk-portable-transfer-fixture', profile: manifest.profile, ...config, root, dataDir, filesDir, exportsDir, databases,
         seed: structuredClone(seed), catalogSeed: structuredClone(catalogSeed), initial: structuredClone(initial), persisted: persisted(), disposed,
-        currentImportSha256: sha256(fs.readFileSync(importPath)), requests: structuredClone(requests), forbiddenPosts: structuredClone(forbiddenPosts),
+        currentImportSha256: sha256(importRaw), requests: structuredClone(requests), forbiddenPosts: structuredClone(forbiddenPosts),
         queuedPicker: structuredClone(queuedPicker), pickerResults: structuredClone(pickerResults),
         headAdvances: structuredClone(headAdvances), duplicateEvents: structuredClone(duplicateEvents), exports: exportFiles(),
         duplicateReceiptFault: structuredClone(duplicateReceiptFault), receiptFaults: structuredClone(receiptFaults),
@@ -235,7 +250,7 @@ export function createPortableTransferFixture({ profile, token, env = process.en
       const controlRoute = [STATE_ROUTE, CONTROL_ROUTE, PICKER_ROUTE].includes(route);
       const ownedRoute = controlRoute || /^\/(?:profiles(?:\/|$)|v1\/(?:boards|desk)(?:\/|$)|terminal(?:\/|$)|providers?(?:\/|$)|records?(?:\/|$)|rooms?(?:\/|$))/.test(route);
       if (!ownedRoute && !mutation) return false;
-      let entry;
+      let entry, ended = false;
       try {
         if (requests.length >= TRACE_LIMIT) throw failure('QA_TRACE_LIMIT', 'Bounded portable fixture trace is full', 429);
         entry = { sequence: ++sequence, method: req.method, path: route, query: url.search, delegated: false, status: null };
@@ -246,7 +261,8 @@ export function createPortableTransferFixture({ profile, token, env = process.en
         }
         setBridgeCors(req, res);
         if (controlRoute && url.search) throw failure('QA_METHOD', 'Fixture controls accept no URL parameters', 400);
-        if (controlRoute && req.method === 'OPTIONS') { entry.status = 204; res.writeHead(204); res.end(); return true; }
+        if (controlRoute && req.url !== route) throw failure('QA_PORTABLE_ROUTE_BLOCKED', 'Fixture controls require exact literal paths');
+        if (controlRoute && req.method === 'OPTIONS') { entry.status = 204; ended = true; res.writeHead(204); res.end(); return true; }
         if (route === STATE_ROUTE) {
           if (req.method !== 'GET' || url.search) throw failure('QA_METHOD', 'State is read-only', 405);
           if (req.headers['x-egdesk-qa-token'] !== token) throw failure('QA_TOKEN_REQUIRED', 'Fixture control token required');
@@ -321,6 +337,7 @@ export function createPortableTransferFixture({ profile, token, env = process.en
         }
         // Compare the original request target as well: URL normalization must
         // not grant dot segments, encoded paths, fragments or even a bare '?'.
+        const exactTarget = req.url === `${route}${url.search}`;
         const draftPath = `/profiles/${seed.profileId}/draft`;
         const exactDraft = req.url === draftPath && route === draftPath;
         if (exactDraft && req.method === 'OPTIONS') {
@@ -328,12 +345,12 @@ export function createPortableTransferFixture({ profile, token, env = process.en
             throw failure('QA_PORTABLE_ROUTE_BLOCKED', 'Only PUT may preflight this draft');
           }
           res.setHeader('access-control-allow-methods', 'PUT, OPTIONS');
-          entry.status = 204; res.writeHead(204); res.end(); return true;
+          entry.status = 204; ended = true; res.writeHead(204); res.end(); return true;
         }
         const draftPut = exactDraft && req.method === 'PUT';
-        const duplicateMatch = req.method === 'POST' ? POST_DUPLICATE.exec(route) : null;
-        const profileRoute = req.method === 'GET' && GET_PROFILE.test(route) || req.method === 'POST' && route === '/profiles/import' || !!duplicateMatch || draftPut;
-        const boardRoute = req.method === 'GET' && (GET_BOARD.test(route) || route === '/v1/desk/current');
+        const duplicateMatch = exactTarget && req.method === 'POST' ? POST_DUPLICATE.exec(route) : null;
+        const profileRoute = exactTarget && (req.method === 'GET' && GET_PROFILE.test(route) || req.method === 'POST' && route === '/profiles/import' || !!duplicateMatch) || draftPut;
+        const boardRoute = exactTarget && req.method === 'GET' && (GET_BOARD.test(route) || route === '/v1/desk/current');
         if (!profileRoute && !boardRoute) throw failure('QA_PORTABLE_ROUTE_BLOCKED', 'Only profile reads/import/duplicate, the seeded draft PUT and saved Board reads/export are permitted');
         if (req.method === 'POST' && url.search) throw failure('QA_PORTABLE_ROUTE_BLOCKED', 'Profile mutations have no fixture query controls');
         entry.before = persisted();
@@ -354,13 +371,16 @@ export function createPortableTransferFixture({ profile, token, env = process.en
         })());
         Object.assign(input, { method: req.method, url: req.url, headers: req.headers, socket: req.socket });
         const response = {
+          setHeader(name, value) { return res.setHeader?.(name, value); },
           writeHead(status, headers) { entry.status = status;
             if (armedFault) { bufferedHeaders = headers; return; }
             return res.writeHead(status, headers); },
           end(body) {
-            entry.responseSha256 = sha256(body);
-            entry.response = JSON.parse(body);
+            const rawBody = body === undefined ? '' : body;
+            entry.responseSha256 = sha256(rawBody);
+            if (rawBody) { try { entry.response = JSON.parse(rawBody); } catch {} }
             if (armedFault) { bufferedBody = body; return; }
+            ended = true;
             return res.end(body);
           },
         };
@@ -414,13 +434,16 @@ export function createPortableTransferFixture({ profile, token, env = process.en
             // reuse this fault. The real receipt/event remain unmodified.
             armedFault.state = 'consumed'; armedFault.requestSequence = entry.sequence;
             receiptFaults.push(fault); entry.receiptFault = fault;
+            ended = true;
             sendJson(res, 201, delivered);
           } else {
+            ended = true;
             res.writeHead(entry.status, bufferedHeaders); res.end(bufferedBody);
           }
         }
         return true;
       } catch (cause) {
+        if (ended) throw cause;
         const status = cause.httpStatus || 500;
         if (entry) {
           entry.status = status; entry.code = cause.code || 'QA_PORTABLE_ERROR';
@@ -430,9 +453,13 @@ export function createPortableTransferFixture({ profile, token, env = process.en
         return true;
       }
     }
-    return { handle, snapshot, dispose() { if (!disposed) { disposed = true; profiles.close(); desk.close(); } } };
+    const closeStores = () => {
+      try { profiles?.close(); } finally { desk?.close(); }
+    };
+    return { handle, snapshot, dispose() { if (!disposed) { disposed = true; closeStores(); } } };
   } catch (cause) {
-    profiles?.close(); desk?.close();
+    try { profiles?.close(); } catch {}
+    try { desk?.close(); } catch {}
     throw new Error(`${cause.message}; owned portable fixture preserved at ${root}`, { cause });
   }
 }

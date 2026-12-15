@@ -3,13 +3,15 @@
 // Refuses any --input file located inside a git repository and prints AGGREGATE
 // statistics and pass rates ONLY (zero user text, quotes, names, or paths).
 
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   classifyEmpiricalCaseSignals,
   evaluateResourceUtilization,
 } from '../helper/resource-utilization.mjs'
+
+const MAX_INPUT_BYTES = 32 * 1024 * 1024
 
 function findGitRoot(startDir) {
   let current = path.resolve(startDir)
@@ -30,7 +32,7 @@ function findGitRoot(startDir) {
 function isInsideDir(targetPath, dirPath) {
   if (!dirPath) return false
   const rel = path.relative(dirPath, targetPath)
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
 function parseInputArg(argv) {
@@ -43,18 +45,19 @@ function parseInputArg(argv) {
 }
 
 function mean(values) {
-  if (!values.length) return 0
-  const sum = values.reduce((acc, v) => acc + v, 0)
-  return Math.round((sum / values.length) * 10000) / 10000
+  const finite = values.filter(Number.isFinite)
+  if (!finite.length) return 0
+  const sum = finite.reduce((acc, v) => acc + v, 0)
+  return Math.round((sum / finite.length) * 10000) / 10000
 }
 
 export function replayEmpiricalCases(cases) {
   const list = Array.isArray(cases) ? cases : []
   const signalFrequency = {
-    overconsumption_or_constraint: {},
-    expiring_surplus_or_delegation: {},
+    overconsumption_or_constraint: new Map(),
+    expiring_surplus_or_delegation: new Map(),
   }
-  const sourceKindCounts = {}
+  const sourceKindCounts = new Map()
 
   let overTotal = 0
   let overPassed = 0
@@ -72,14 +75,16 @@ export function replayEmpiricalCases(cases) {
 
   for (const record of list) {
     const sourceKind = typeof record?.source?.kind === 'string' ? record.source.kind : 'unknown'
-    sourceKindCounts[sourceKind] = (sourceKindCounts[sourceKind] ?? 0) + 1
+    sourceKindCounts.set(sourceKind, (sourceKindCounts.get(sourceKind) ?? 0) + 1)
 
     const profile = classifyEmpiricalCaseSignals(record)
     for (const s of profile.overSignals) {
-      signalFrequency.overconsumption_or_constraint[s] = (signalFrequency.overconsumption_or_constraint[s] ?? 0) + 1
+      const m = signalFrequency.overconsumption_or_constraint
+      m.set(s, (m.get(s) ?? 0) + 1)
     }
     for (const s of profile.surplusSignals) {
-      signalFrequency.expiring_surplus_or_delegation[s] = (signalFrequency.expiring_surplus_or_delegation[s] ?? 0) + 1
+      const m = signalFrequency.expiring_surplus_or_delegation
+      m.set(s, (m.get(s) ?? 0) + 1)
     }
 
     const result = evaluateResourceUtilization(profile.evaluationInput)
@@ -193,15 +198,21 @@ export function replayEmpiricalCases(cases) {
   const primaryTotal = overTotal + pureSurplusTotal
   const primaryPassed = overPassed + pureSurplusPassed
 
-  const sortObj = obj => Object.fromEntries(Object.entries(obj).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])))
+  const sortMap = map => {
+    const out = {}
+    for (const [k, v] of [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+      Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true })
+    }
+    return out
+  }
 
   return {
     schema: 'egdesk.resource-utilization-replay-summary/1',
     totalCases,
-    sourceKindCounts: sortObj(sourceKindCounts),
+    sourceKindCounts: sortMap(sourceKindCounts),
     signalFrequency: {
-      overconsumption_or_constraint: sortObj(signalFrequency.overconsumption_or_constraint),
-      expiring_surplus_or_delegation: sortObj(signalFrequency.expiring_surplus_or_delegation),
+      overconsumption_or_constraint: sortMap(signalFrequency.overconsumption_or_constraint),
+      expiring_surplus_or_delegation: sortMap(signalFrequency.expiring_surplus_or_delegation),
     },
     buckets: {
       overconsumption_or_constraint: {
@@ -261,18 +272,46 @@ export function validateExternalInputPath(inputPath, { scriptDir = path.dirname(
   if (!inputPath || typeof inputPath !== 'string' || !inputPath.trim()) {
     return { ok: false, reason: 'missing_input', message: 'Usage: replay-resource-utilization.mjs --input <external-cases.json>' }
   }
+  if (/[\0\r\n]/.test(inputPath)) {
+    return { ok: false, reason: 'invalid_path', message: 'Input path contains invalid control characters.' }
+  }
   const resolved = path.resolve(inputPath)
-  if (!existsSync(resolved)) {
+  let stat
+  try {
+    stat = lstatSync(resolved, { throwIfNoEntry: false })
+  } catch {
+    return { ok: false, reason: 'invalid_path', message: 'Input path could not be inspected.' }
+  }
+  if (!stat) {
     return { ok: false, reason: 'not_found', message: 'Input file does not exist.' }
   }
-  const stat = statSync(resolved)
+  if (stat.isSymbolicLink()) {
+    return { ok: false, reason: 'symlink_refused', message: 'Refusing symlink input file.' }
+  }
   if (!stat.isFile()) {
     return { ok: false, reason: 'not_file', message: 'Input path must be a regular file.' }
   }
-  const realTarget = realpathSync.native(resolved)
+  if (stat.size > MAX_INPUT_BYTES) {
+    return { ok: false, reason: 'too_large', message: 'Input file exceeds size limit.' }
+  }
+  let realTarget
+  try {
+    realTarget = realpathSync.native(resolved)
+  } catch {
+    return { ok: false, reason: 'not_found', message: 'Input file does not exist.' }
+  }
   const scriptGitRoot = findGitRoot(scriptDir)
   const cwdGitRoot = findGitRoot(cwd)
-  if (isInsideDir(realTarget, scriptGitRoot) || isInsideDir(realTarget, cwdGitRoot)) {
+  const targetGitRoot = findGitRoot(path.dirname(realTarget))
+  const resolvedGitRoot = findGitRoot(path.dirname(resolved))
+  if (
+    isInsideDir(realTarget, scriptGitRoot) ||
+    isInsideDir(realTarget, cwdGitRoot) ||
+    isInsideDir(resolved, scriptGitRoot) ||
+    isInsideDir(resolved, cwdGitRoot) ||
+    Boolean(targetGitRoot) ||
+    Boolean(resolvedGitRoot)
+  ) {
     return {
       ok: false,
       reason: 'inside_git_repo',
@@ -291,11 +330,22 @@ export function main(argv = process.argv.slice(2), { print = line => console.log
   }
 
   let parsed
+  let fd
   try {
-    parsed = JSON.parse(readFileSync(check.realTarget, 'utf8'))
+    fd = openSync(check.realTarget, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.size > MAX_INPUT_BYTES) {
+      printErr('Input file is not a bounded regular file.')
+      return 2
+    }
+    parsed = JSON.parse(readFileSync(fd, 'utf8'))
   } catch {
     printErr('Failed to parse input JSON file.')
     return 2
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
   }
 
   const cases = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.cases) ? parsed.cases : null

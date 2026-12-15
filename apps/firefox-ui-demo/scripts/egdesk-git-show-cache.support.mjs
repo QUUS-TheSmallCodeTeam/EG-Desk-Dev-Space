@@ -14,6 +14,20 @@ import { Worker, isMainThread, workerData } from 'node:worker_threads';
 const PINNED_COMMIT_RE = /^[0-9a-f]{7,40}$/;
 const DEFAULT_MAX_BUFFER = 1 << 28;
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
+const MAX_CHUNK_CAP = 16 * 1024 * 1024;
+const MAX_MEMORY_CACHE_ENTRIES = 256;
+const MAX_MEMORY_CACHE_BYTES = 128 * 1024 * 1024;
+const MAX_BLOB_CACHE_ENTRIES = 256;
+const MAX_BLOB_CACHE_BYTES = 128 * 1024 * 1024;
+const MAX_REPO_ROOT_CACHE_ENTRIES = 256;
+const MAX_BATCH_CLIENTS = 8;
+const DANGEROUS_GIT_GLOBAL_FLAGS = new Set([
+  '-c',
+  '--config-env',
+  '--exec-path',
+  '--upload-pack',
+  '--receive-pack',
+]);
 
 // SharedArrayBuffer layout:
 //   [0..63]   Int32Array control slots (16 x int32)
@@ -337,7 +351,35 @@ const memoryCache = new Map();
 const blobMemoryCache = new Map();
 const repoRootCache = new Map();
 const batchClients = new Map();
+let memoryCacheBytes = 0;
+let blobMemoryCacheBytes = 0;
 let exitHookRegistered = false;
+
+function setBoundedCache(map, key, entry, maxEntries, maxBytes, getBytes, setBytes) {
+  const existing = map.get(key);
+  if (existing) {
+    setBytes(getBytes() - existing.buffer.length);
+    map.delete(key);
+  }
+  const entryBytes = entry.buffer.length;
+  if (entryBytes > maxBytes) return;
+  while (map.size >= maxEntries || (map.size > 0 && getBytes() + entryBytes > maxBytes)) {
+    const oldestKey = map.keys().next().value;
+    const oldest = map.get(oldestKey);
+    map.delete(oldestKey);
+    if (oldest) setBytes(getBytes() - oldest.buffer.length);
+  }
+  map.set(key, entry);
+  setBytes(getBytes() + entryBytes);
+}
+
+function getLruEntry(map, key) {
+  const value = map.get(key);
+  if (value === undefined) return undefined;
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
 
 function registerExitCleanup() {
   if (exitHookRegistered || !isMainThread) return;
@@ -419,7 +461,7 @@ function createBatchClient(repoRoot, chunkCap = DEFAULT_CHUNK_CAP) {
       const shaLen = Atomics.load(ctrl, CTRL_SHA_LEN);
 
       if (cur === STATE_RESP_CHUNK) {
-        if (totalLen > maxBuffer) {
+        if (totalLen < 0 || chunkLen < 0 || chunkLen > chunkCap || totalLen > maxBuffer || outOffset + chunkLen > totalLen) {
           close();
           return { status: RESP_ERROR, sha: null, buffer: null };
         }
@@ -436,7 +478,15 @@ function createBatchClient(repoRoot, chunkCap = DEFAULT_CHUNK_CAP) {
       if (cur === STATE_RESP_DONE) {
         let sha = null;
         if (status === RESP_OK_BLOB) {
-          if (totalLen > maxBuffer) {
+          if (
+            totalLen < 0 ||
+            chunkLen < 0 ||
+            chunkLen > chunkCap ||
+            shaLen < 0 ||
+            shaLen > SHA_CAP ||
+            totalLen > maxBuffer ||
+            outOffset + chunkLen > totalLen
+          ) {
             Atomics.store(ctrl, CTRL_STATE, STATE_IDLE);
             return { status: RESP_ERROR, sha: null, buffer: null };
           }
@@ -464,7 +514,21 @@ function createBatchClient(repoRoot, chunkCap = DEFAULT_CHUNK_CAP) {
 function getBatchClient(repoRoot, chunkCap = DEFAULT_CHUNK_CAP) {
   const poolKey = `${repoRoot}\0${chunkCap}`;
   let client = batchClients.get(poolKey);
-  if (client && !client.isClosed()) return client;
+  if (client && !client.isClosed()) {
+    batchClients.delete(poolKey);
+    batchClients.set(poolKey, client);
+    return client;
+  }
+  if (client) {
+    client.close();
+    batchClients.delete(poolKey);
+  }
+  while (batchClients.size >= MAX_BATCH_CLIENTS) {
+    const oldestKey = batchClients.keys().next().value;
+    const oldest = batchClients.get(oldestKey);
+    batchClients.delete(oldestKey);
+    oldest?.close();
+  }
   client = createBatchClient(repoRoot, chunkCap);
   batchClients.set(poolKey, client);
   return client;
@@ -499,6 +563,9 @@ export function resolveGitRepoRoot(startDir = process.cwd()) {
       return null;
     }
     if (found) {
+      if (repoRootCache.size >= MAX_REPO_ROOT_CACHE_ENTRIES) {
+        repoRootCache.delete(repoRootCache.keys().next().value);
+      }
       repoRootCache.set(absStart, dir);
       return dir;
     }
@@ -514,15 +581,62 @@ export function normalizeGitRelPath(repoRoot, cwdDir, relPath) {
   if (repoRoot && (slashed.startsWith('./') || slashed.startsWith('../'))) {
     const abs = path.resolve(cwdDir || repoRoot, slashed);
     const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    if (rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel)) {
       return rel;
     }
+    return rel;
   }
   if (!slashed.startsWith('/') && !slashed.startsWith('./') && !slashed.startsWith('../')) {
-    const normalized = path.posix.normalize(slashed);
-    if (!normalized.startsWith('..')) return normalized;
+    return path.posix.normalize(slashed);
   }
   return slashed;
+}
+
+function assertSafeGitShowSpec(commit, relPath, canonicalRelPath) {
+  if (typeof commit !== 'string' || commit.length === 0 || commit.startsWith('-') || /[\0\r\n]/.test(commit)) {
+    throw new RangeError('Unsafe git show commit or spec');
+  }
+  if (relPath !== undefined && relPath !== '') {
+    if (typeof relPath !== 'string' || /[\0\r\n]/.test(relPath)) {
+      throw new RangeError('Unsafe git show path');
+    }
+    if (
+      !canonicalRelPath ||
+      canonicalRelPath.startsWith('/') ||
+      canonicalRelPath === '..' ||
+      canonicalRelPath.startsWith('../') ||
+      /[\0\r\n]/.test(canonicalRelPath)
+    ) {
+      throw new RangeError('Git show path escapes repository root');
+    }
+  }
+}
+
+function assertSafeGitArgs(args) {
+  if (!Array.isArray(args) || args.length === 0) {
+    throw new TypeError('execGitSyncCached requires a non-empty string args array');
+  }
+  let subcommand = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (typeof arg !== 'string' || arg.includes('\0')) {
+      throw new TypeError('Git arguments must be strings without NUL bytes');
+    }
+    if (subcommand === null) {
+      if (arg.startsWith('-')) {
+        const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+        if (DANGEROUS_GIT_GLOBAL_FLAGS.has(flagName)) {
+          throw new RangeError(`Unsafe git option rejected: ${flagName}`);
+        }
+        continue;
+      }
+      subcommand = arg;
+    } else if (subcommand === 'show') {
+      if (arg === '--output' || arg.startsWith('--output=')) {
+        throw new RangeError('Unsafe git show option rejected: --output');
+      }
+    }
+  }
 }
 
 export function getGitShowCacheKey(repoRoot, commit, relPath) {
@@ -536,6 +650,8 @@ export function clearGitShowMemoryCache() {
   memoryCache.clear();
   blobMemoryCache.clear();
   repoRootCache.clear();
+  memoryCacheBytes = 0;
+  blobMemoryCacheBytes = 0;
 }
 
 function isCacheDisabled(options) {
@@ -576,30 +692,40 @@ function runGitShow(execFn, spec, execCwd, options) {
 }
 
 export function gitShowCached(commit, relPath, options = {}) {
-  const hasInjectedExec = typeof options.execFileSync === 'function';
-  const execFn = hasInjectedExec ? options.execFileSync : nodeExecFileSync;
-  const cwdDir = toDirPath(options.cwd);
-  const encoding = options.encoding === undefined ? 'utf8' : options.encoding;
-  const repoRoot = options.repoRoot ? path.resolve(String(options.repoRoot)) : resolveGitRepoRoot(cwdDir);
+  const opts = options && typeof options === 'object' ? options : {};
+  const hasInjectedExec = typeof opts.execFileSync === 'function';
+  const execFn = hasInjectedExec ? opts.execFileSync : nodeExecFileSync;
+  const cwdDir = toDirPath(opts.cwd);
+  const encoding = opts.encoding === undefined ? 'utf8' : opts.encoding;
+  const repoRoot = opts.repoRoot ? path.resolve(String(opts.repoRoot)) : resolveGitRepoRoot(cwdDir);
+  const maxBuffer = Number.isSafeInteger(opts.maxBuffer) && opts.maxBuffer >= 0
+    ? opts.maxBuffer
+    : DEFAULT_MAX_BUFFER;
+  const timeoutMs = Number.isFinite(opts.timeout) && opts.timeout > 0
+    ? opts.timeout
+    : DEFAULT_WAIT_TIMEOUT_MS;
+
+  const hasRelPath = typeof relPath === 'string' && relPath.length > 0;
+  const canonicalRelPath = hasRelPath ? normalizeGitRelPath(repoRoot, cwdDir, relPath) : '';
+  assertSafeGitShowSpec(commit, hasRelPath ? relPath : '', canonicalRelPath);
 
   const canCache =
     Boolean(repoRoot) &&
     isPinnedCommitHash(commit) &&
-    typeof relPath === 'string' &&
-    relPath.length > 0 &&
-    !isCacheDisabled(options) &&
-    !isGuardedDefaultExec(options);
+    hasRelPath &&
+    opts.env === undefined &&
+    !isCacheDisabled(opts) &&
+    !isGuardedDefaultExec(opts);
 
   if (!canCache) {
-    const spec = relPath ? `${commit}:${relPath}` : String(commit);
-    const buf = runGitShow(execFn, spec, cwdDir, options);
+    const spec = hasRelPath ? `${commit}:${relPath}` : String(commit);
+    const buf = runGitShow(execFn, spec, cwdDir, { ...opts, maxBuffer });
     return formatEntry({ buffer: buf, utf8: null }, encoding);
   }
 
-  const canonicalRelPath = normalizeGitRelPath(repoRoot, cwdDir, relPath);
   const key = getGitShowCacheKey(repoRoot, commit, canonicalRelPath);
-  const memHit = memoryCache.get(key);
-  if (memHit) {
+  const memHit = getLruEntry(memoryCache, key);
+  if (memHit && memHit.buffer.length <= maxBuffer) {
     return formatEntry(memHit, encoding);
   }
 
@@ -607,16 +733,15 @@ export function gitShowCached(commit, relPath, options = {}) {
   const canUseBatch =
     isMainThread &&
     !hasInjectedExec &&
-    options.env === undefined &&
+    opts.env === undefined &&
     !/[\r\n\0]/.test(spec);
 
   if (canUseBatch) {
     const chunkCap =
-      Number.isInteger(options.chunkCap) && options.chunkCap >= 256
-        ? options.chunkCap
+      Number.isInteger(opts.chunkCap) && opts.chunkCap >= 256
+        ? Math.min(MAX_CHUNK_CAP, opts.chunkCap)
         : DEFAULT_CHUNK_CAP;
-    const timeoutMs = options.timeout ?? DEFAULT_WAIT_TIMEOUT_MS;
-    const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
+    const poolKey = `${repoRoot}\0${chunkCap}`;
     const client = getBatchClient(repoRoot, chunkCap);
     const res = client.query(spec, timeoutMs, maxBuffer);
 
@@ -624,33 +749,59 @@ export function gitShowCached(commit, relPath, options = {}) {
       let entry = null;
       if (res.sha) {
         const blobKey = `${repoRoot}\0${res.sha}`;
-        entry = blobMemoryCache.get(blobKey) || null;
+        entry = getLruEntry(blobMemoryCache, blobKey) || null;
         if (!entry) {
           entry = { buffer: res.buffer, utf8: null };
-          blobMemoryCache.set(blobKey, entry);
+          setBoundedCache(
+            blobMemoryCache,
+            blobKey,
+            entry,
+            MAX_BLOB_CACHE_ENTRIES,
+            MAX_BLOB_CACHE_BYTES,
+            () => blobMemoryCacheBytes,
+            (v) => { blobMemoryCacheBytes = v; },
+          );
         }
       } else {
         entry = { buffer: res.buffer, utf8: null };
       }
-      memoryCache.set(key, entry);
+      setBoundedCache(
+        memoryCache,
+        key,
+        entry,
+        MAX_MEMORY_CACHE_ENTRIES,
+        MAX_MEMORY_CACHE_BYTES,
+        () => memoryCacheBytes,
+        (v) => { memoryCacheBytes = v; },
+      );
       return formatEntry(entry, encoding);
     }
 
     if (res.status === RESP_ERROR) {
-      batchClients.delete(`${repoRoot}\0${chunkCap}`);
+      client.close();
+      batchClients.delete(poolKey);
     }
     // Missing path, non-blob object, or batch error: fall back to direct `git show`
     // so error semantics and non-blob output stay 100% identical (failures are never cached).
   }
 
-  const buf = runGitShow(execFn, spec, repoRoot, options);
+  const buf = runGitShow(execFn, spec, repoRoot, { ...opts, maxBuffer });
   const entry = { buffer: buf, utf8: null };
-  memoryCache.set(key, entry);
+  setBoundedCache(
+    memoryCache,
+    key,
+    entry,
+    MAX_MEMORY_CACHE_ENTRIES,
+    MAX_MEMORY_CACHE_BYTES,
+    () => memoryCacheBytes,
+    (v) => { memoryCacheBytes = v; },
+  );
   return formatEntry(entry, encoding);
 }
 
 export function gitShowBufferCached(commit, relPath, options = {}) {
-  return gitShowCached(commit, relPath, { ...options, encoding: null });
+  const opts = options && typeof options === 'object' ? options : {};
+  return gitShowCached(commit, relPath, { ...opts, encoding: null });
 }
 
 export function gitShowSpecCached(spec, options = {}) {
@@ -665,10 +816,12 @@ export function gitShowSpecCached(spec, options = {}) {
 }
 
 export function execGitSyncCached(args, options = {}) {
-  if (Array.isArray(args) && args.length === 2 && args[0] === 'show' && typeof args[1] === 'string') {
-    const enc = options.encoding === undefined ? null : options.encoding;
-    return gitShowSpecCached(args[1], { ...options, encoding: enc });
+  assertSafeGitArgs(args);
+  const opts = options && typeof options === 'object' ? options : {};
+  if (args.length === 2 && args[0] === 'show') {
+    const enc = opts.encoding === undefined ? null : opts.encoding;
+    return gitShowSpecCached(args[1], { ...opts, encoding: enc });
   }
-  const execFn = typeof options.execFileSync === 'function' ? options.execFileSync : nodeExecFileSync;
-  return execFn('git', args, options);
+  const execFn = typeof opts.execFileSync === 'function' ? opts.execFileSync : nodeExecFileSync;
+  return execFn('git', args, opts);
 }

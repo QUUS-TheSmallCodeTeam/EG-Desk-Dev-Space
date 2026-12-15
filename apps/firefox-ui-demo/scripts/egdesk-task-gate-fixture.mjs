@@ -25,6 +25,13 @@ export const TASK_GATE_QA_LONG_QUESTION = questionBeginning.repeat(20).slice(0, 
 assert.equal(TASK_GATE_QA_LONG_QUESTION.length, 200);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const failure = (code, message, httpStatus = 403) => Object.assign(new Error(message), { code, httpStatus });
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function hasForbiddenKey(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 32) return true;
+  if (Array.isArray(value)) return value.some(item => hasForbiddenKey(item, depth + 1));
+  return Object.keys(value).some(key => FORBIDDEN_KEYS.has(key) || hasForbiddenKey(value[key], depth + 1));
+}
 const bounded = (values, item, max = 512) => { if (values.length >= max) throw failure('QA_TRACE_LIMIT', 'Bounded QA evidence is full', 429); values.push(item); return item; };
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 
@@ -50,7 +57,7 @@ export function taskGateFixtureEnabled(env = process.env) {
 function configuration(env) {
   assert.equal(taskGateFixtureEnabled(env), true, 'Explicit task-gate fixture opt-in is required');
   const port = env.EGDESK_QA_FIXTURE_PORT;
-  assert.ok(typeof port === 'string' && /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && Number(port) !== 39218,
+  assert.ok(typeof port === 'string' && /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 && Number(port) !== 39218 && Number(port) !== 39219,
     'An explicit nonproduction fixture port is required (this module never listens)');
   return { host: '127.0.0.1', port: Number(port), origin: `http://127.0.0.1:${port}`,
     longTitle: env.EGDESK_QA_TASK_GATE_LONG_TITLE === '1' };
@@ -219,7 +226,7 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
   const replay = (req, bytes) => Object.assign(Readable.from(bytes.length ? [bytes] : []),
     { method: req.method, url: req.url, headers: req.headers, socket: req.socket });
   async function control(body) {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'action')) throw failure('QA_CONTROL_INPUT', 'Expected one fixture action', 400);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body, 'action') || Object.keys(body).some(key => key !== 'action')) throw failure('QA_CONTROL_INPUT', 'Expected one fixture action', 400);
     const action = body.action;
     if (!['replay', 'refresh', 'complete-turn', 'next-question', 'hold-next', 'accept-held', 'release', 'flush'].includes(action)) throw failure('QA_CONTROL_INPUT', 'Unknown fixture action', 400);
     bounded(controls, { action });
@@ -235,15 +242,22 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
       holdNext = true;
     }
     if (action === 'accept-held') {
-      if (!held || held.accepted) throw failure('QA_NO_HOLD', 'One held request is required', 409);
+      const currentHeld = held;
+      if (!currentHeld || currentHeld.accepted) throw failure('QA_NO_HOLD', 'One held request is required', 409);
+      const previousPause = pauseBroadcast;
       pauseBroadcast = true;
-      const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(held.body))]), { method: 'POST', url: '/tasks/continue',
-        headers: { host: `127.0.0.1:${config.port}`, 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' } });
-      let status, packet;
-      await runtime.handle(request, { setHeader() {}, writeHead(value) { status = value; }, end(value) { packet = JSON.parse(value); } }, new URL(request.url, config.origin));
-      assert.equal(status, 200, 'Race setup must itself be accepted by the real Task handler');
-      held.accepted = true;
-      controls.at(-1).result = { status, graphId: packet.graph.graphId };
+      try {
+        const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(currentHeld.body))]), { method: 'POST', url: '/tasks/continue',
+          headers: { host: `127.0.0.1:${config.port}`, 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' } });
+        let status, packet;
+        await runtime.handle(request, { setHeader() {}, writeHead(value) { status = value; }, end(value) { packet = JSON.parse(value); } }, new URL(request.url, config.origin));
+        assert.equal(status, 200, 'Race setup must itself be accepted by the real Task handler');
+        currentHeld.accepted = true;
+        controls.at(-1).result = { status, graphId: packet.graph.graphId };
+      } catch (error) {
+        pauseBroadcast = previousPause;
+        throw error;
+      }
     }
     if (action === 'release') {
       if (!held) throw failure('QA_NO_HOLD', 'No continuation is held', 409);
@@ -262,7 +276,7 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
     const chatRoute = ['/chat/send', '/chat/state', '/chat/resume', '/chat/interrupt'].includes(route);
     const taskRoute = route.startsWith('/tasks/') || route === '/task-sources';
     if (!controlRoute && !chatRoute && !taskRoute && !/^\/(?:terminal|providers?)(?:\/|$)/.test(route)) return false;
-    let ended = false, trace = null;
+    let ended = false, trace = null, ownsSeedLock = false;
     try {
       if (disposed) throw failure('QA_FIXTURE_CLOSED', 'Task fixture is closed', 503);
       if (!guardBridgeRequest(req, config.port) || url.origin !== config.origin || suppliedUrl && suppliedUrl.href !== url.href) throw failure('QA_LOOPBACK_REQUIRED', 'Owned loopback request required');
@@ -270,14 +284,15 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
       if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return true; }
       if (controlRoute) {
         if (req.headers['x-egdesk-qa-token'] !== token) throw failure('QA_TOKEN_REQUIRED', 'Fixture control token required');
-        if (url.search) throw failure('QA_CONTROL_INPUT', 'Control routes take no query', 400);
+        if (url.search || req.url !== route) throw failure('QA_CONTROL_INPUT', 'Control routes require literal paths with no query', 400);
         if (route === TASK_GATE_STATE_ROUTE && req.method === 'GET') sendJson(res, 200, snapshot());
-        else if (route === TASK_GATE_CONTROL_ROUTE && req.method === 'POST') sendJson(res, 200, await control(await readJsonBody(req)));
+        else if (route === TASK_GATE_CONTROL_ROUTE && req.method === 'POST') sendJson(res, 200, await control(await readJsonBody(req, { maxBytes: 2048 })));
         else throw failure('QA_METHOD', 'Unsupported fixture control method', 405);
         return true;
       }
-      const allowed = req.method === 'GET' && ['/chat/state', '/tasks/state', '/tasks/plans'].includes(route)
-        || req.method === 'POST' && ['/chat/send', '/chat/resume', '/chat/interrupt', '/tasks/continue'].includes(route);
+      const exactTarget = req.url === `${route}${url.search}`;
+      const allowed = exactTarget && (req.method === 'GET' && ['/chat/state', '/tasks/state', '/tasks/plans'].includes(route)
+        || req.method === 'POST' && ['/chat/send', '/chat/resume', '/chat/interrupt', '/tasks/continue'].includes(route));
       if (!allowed) throw failure('QA_TASK_GATE_ROUTE_BLOCKED', 'Only owned Chat and Task state/continue are enabled');
       trace = bounded(requests, { sequence: requests.length + 1, method: req.method, path: route, query: url.search, delegated: false, status: null });
       let bytes = Buffer.alloc(0), body;
@@ -288,15 +303,17 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
         try { body = JSON.parse(bytes.toString('utf8')); } catch { /* the production parser owns invalid JSON */ }
       }
       if (route === '/chat/send') {
+        if (hasForbiddenKey(body)) throw failure('QA_SEED_ONLY', 'Forbidden prototype key in fixture seed payload', 400);
         if (original || seedStarting || body?.message !== TASK_GATE_SEED_MESSAGE) throw failure('QA_SEED_ONLY', 'Only one explicit original-room QA seed is accepted');
         if (body.profileEnabled === true || body.engineId && body.engineId !== 'codex'
             || ['cwd', 'contextSnapshotIds', 'selectedSources', 'attachments', 'agentProfile', 'systemPrompt', 'toolMode'].some(key => body[key] != null && !(Array.isArray(body[key]) && !body[key].length))) {
           throw failure('QA_SEED_ONLY', 'Only an ordinary context-free Codex fixture room is permitted');
         }
-        assertOrdinarySend(body); seedStarting = true;
+        assertOrdinarySend(body); seedStarting = true; ownsSeedLock = true;
         trace.clientThreadId = body.clientThreadId;
       }
       if (route === '/tasks/continue') {
+        if (hasForbiddenKey(body)) throw failure('QA_INVALID_BODY', 'Forbidden prototype key in continuation payload', 400);
         trace.request = { graphId: body?.scope?.graphId, taskId: body?.taskId, gateId: body?.gateId, boardId: body?.boardId, answer: answerTrace(body?.answer) };
         if (holdNext) {
           holdNext = false; const wait = deferred();
@@ -310,21 +327,21 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
       }
       const response = { setHeader(name, value) { return res.setHeader(name, value); },
         writeHead(status, headers) { trace.status = status; return res.writeHead(status, headers); },
-        end(value) { ended = true; trace.response = JSON.parse(value); return res.end(value); } };
+        end(value) { ended = true; if (value) { try { trace.response = JSON.parse(value); } catch {} } return res.end(value); } };
       trace.delegated = true;
       const input = replay(req, bytes);
       assert.equal(await (chatRoute ? chatHandler : runtime.handle)(input, response, url), true);
       if (route === '/chat/send') {
-        if (trace.status === 202 && trace.response.accepted) {
+        if (trace.status === 202 && trace.response?.accepted) {
           original = { clientThreadId: body.clientThreadId, conversationId: trace.response.conversationId,
             runId: trace.response.runId, requestId: trace.response.requestId };
           await preparePlan(); await finishTurn();
         }
-        seedStarting = false;
+        if (ownsSeedLock) { seedStarting = false; ownsSeedLock = false; }
       }
       return true;
     } catch (cause) {
-      if (route === '/chat/send') seedStarting = false;
+      if (ownsSeedLock) { seedStarting = false; ownsSeedLock = false; }
       if (ended) throw cause; // Never fabricate a second response after a real receipt.
       const status = cause.httpStatus || 500, code = cause.code || 'QA_TASK_GATE_ERROR';
       if (trace) { trace.status = status; trace.code = code; }
@@ -334,7 +351,13 @@ export async function createTaskGateFixture({ profile, token, env = process.env,
   }
   return Object.freeze({ handle, snapshot, dispose() {
     if (closing) return closing;
-    cached = snapshot(); disposed = true; held?.wait.resolve();
+    try { cached = snapshot(); } catch {}
+    disposed = true;
+    holdNext = false;
+    pauseBroadcast = false;
+    queuedFrames.length = 0;
+    try { chat.setConnection(false); } catch {}
+    held?.wait.resolve();
     closing = runtime.close();
     return closing;
   } });

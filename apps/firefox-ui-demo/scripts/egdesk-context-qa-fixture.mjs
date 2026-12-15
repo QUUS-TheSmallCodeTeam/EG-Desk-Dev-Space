@@ -9,6 +9,34 @@ import { readAdmission, partitionText } from '../helper/egdesk-smart-read.mjs'; 
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const fail = (code, message, httpStatus = 400) => { throw Object.assign(new Error(message), { code, httpStatus }); };
+const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function assertCleanJson(value, code = 'INVALID_CAPTURE', message = 'Forbidden key in fixture payload', depth = 0) {
+  if (!value || typeof value !== 'object') return;
+  if (depth > 32) fail(code, 'Fixture payload nesting exceeded');
+  if (Array.isArray(value)) {
+    for (const item of value) assertCleanJson(item, code, message, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) fail(code, message);
+    assertCleanJson(value[key], code, message, depth + 1);
+  }
+}
+
+function readNoFollowBounded(filePath, maxBytes) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) fail('INVALID_CAPTURE', 'Fixture capture source must be a regular file');
+    if (stat.size > maxBytes) fail('CAPTURE_LIMIT', 'Fixture capture exceeds its byte limit', 413);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 export function createQaContextFixture(profile) {
   assertQaFixtureManifest(profile);
@@ -18,6 +46,7 @@ export function createQaContextFixture(profile) {
   // the immutable capture. Eviction or missing tracking never means active.
   const tracked = new Map();
   const trackingKey = r => JSON.stringify([r.owner, r.engineId, r.engineProfileId, r.conversationId]);
+  const readerKey = (run, sourceId) => JSON.stringify([run?.runId ?? null, sourceId]);
   const touch = (map, key, value, limit) => {
     map.delete(key); map.set(key, value);
     while (map.size > limit) map.delete(map.keys().next().value);
@@ -25,7 +54,7 @@ export function createQaContextFixture(profile) {
   const stats = { captureBatches: 0, fileCaptureOperations: 0, inspectorReads: [], deliveries: [] };
   const find = (sourceId, owner) => {
     const entry = sources.get(sourceId);
-    if (!entry || entry.owner !== owner) fail('CONTEXT_NOT_FOUND', 'Unknown fixture capture for this account', 404);
+    if (!owner || !entry || entry.owner !== owner) fail('CONTEXT_NOT_FOUND', 'Unknown fixture capture for this account', 404);
     return entry;
   };
   const scoped = (sourceIds, owner, clientThreadId) => {
@@ -72,6 +101,12 @@ export function createQaContextFixture(profile) {
       return { conversationId: r.conversationId, sources: copy([...(tracked.get(trackingKey(r))?.values() || [])].filter(row => row.state !== 'missing')) };
     },
     setSourceStatus(r) {
+      if (!isPlainObject(r) || !['active', 'stale', 'missing'].includes(r.state)
+        || (r.state === 'stale'
+          ? !['fileChanged', 'navigated', 'unknown'].includes(r.reason) || !Number.isSafeInteger(r.changedAt) || r.changedAt < 0
+          : r.reason !== null || r.changedAt !== null)) {
+        fail('INVALID_SOURCE_STATUS', 'Exact state, reason and epoch-millisecond time required', 400);
+      }
       assertSourceScope(r);
       const rows = tracked.get(trackingKey(r));
       // Deliberately do not invent a row for previews, unsupported sources,
@@ -81,25 +116,36 @@ export function createQaContextFixture(profile) {
       Object.assign(row, { state: r.state, reason: r.reason, changedAt: r.changedAt, announcedAt: null });
     },
     registerStored({ owner, manifest, text, binding, packet, store }) {
+      if (!owner || !isPlainObject(manifest) || typeof manifest.sourceId !== 'string' || !manifest.sourceId) {
+        fail('INVALID_CONTEXT', 'Stored fixture source requires owner and manifest.sourceId');
+      }
+      assertCleanJson(manifest, 'INVALID_CONTEXT', 'Forbidden key in stored manifest');
+      assertCleanJson(binding, 'INVALID_CONTEXT', 'Forbidden key in stored binding');
+      assertCleanJson(packet, 'INVALID_CONTEXT', 'Forbidden key in stored packet');
       if (sources.has(manifest.sourceId)) fail('QA_DUPLICATE_SEED', 'Source already registered', 409);
       const entry = { owner, manifest: copy(manifest), text, bindings: [copy(binding)], packets: [copy(packet)], store };
       sources.set(manifest.sourceId, entry); track(entry, binding);
     },
     captureBatch(body, owner, { directOnly = false } = {}) {
-      if (!owner || !body?.clientThreadId || !Array.isArray(body.attachments)
+      if (!owner || !isPlainObject(body) || !body.clientThreadId || !Array.isArray(body.attachments)
           || body.attachments.length < 1 || body.attachments.length > 16) fail('INVALID_CAPTURE', 'Fixture needs 1–16 explicit attachments');
+      assertCleanJson(body, 'INVALID_CAPTURE', 'Forbidden prototype key in capture payload');
       const staged = body.attachments.map(attachment => {
+        if (!isPlainObject(attachment) || !isPlainObject(attachment.captureScope) || !isPlainObject(attachment.sourceRef)) {
+          fail('INVALID_CAPTURE', 'Attachment requires explicit captureScope and sourceRef objects');
+        }
         let bytes;
         if (attachment.kind === 'file') {
           const before = observeQaFixtureFile(profile, attachment.sourceRef?.path);
-          bytes = fs.readFileSync(before.path);
+          bytes = readNoFollowBounded(before.path, MAX_CAPTURE_BYTES);
           if (fingerprintQaBytes(bytes).sha256 !== before.sha256) fail('SOURCE_CHANGED', 'Fixture file changed during capture', 409);
           stats.fileCaptureOperations++;
         } else if (['browser', 'board'].includes(attachment.kind)
             && typeof attachment.content?.text === 'string' && typeof attachment.content.truncated === 'boolean') {
+          if (attachment.content.text.length > MAX_CAPTURE_BYTES) fail('CAPTURE_LIMIT', 'Fixture capture exceeds its byte limit', 413);
           bytes = Buffer.from(attachment.content.text);
         } else fail('INVALID_CAPTURE', 'Explicit Browser/Board capture text is required');
-        if (bytes.length > 32 * 1024 * 1024) fail('CAPTURE_LIMIT', 'Fixture capture exceeds its byte limit', 413);
+        if (bytes.length > MAX_CAPTURE_BYTES) fail('CAPTURE_LIMIT', 'Fixture capture exceeds its byte limit', 413);
         let text;
         try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch { fail(directOnly ? 'UNSUPPORTED_SOURCE_FORMAT' : 'UNSUPPORTED_FIXTURE', 'This fixture covers UTF-8 text, not binary capture', 422); }
@@ -149,7 +195,7 @@ export function createQaContextFixture(profile) {
     startReader(sourceId, run, owner) {
       const entry = find(sourceId, owner);
       if (!entry.bindings.some(binding => ['conversationId', 'runId', 'answerId'].every(key => binding[key] === run[key]))) fail('CONTEXT_UNBOUND', 'Reader source is not bound to this run', 403);
-      const key = `${run.runId}:${sourceId}`;
+      const key = readerKey(run, sourceId);
       let session = readers.get(key);
       if (!session) {
         session = { id: randomUUID(), parts: partitionText(entry.text, [{ startOffset: 0, endOffset: entry.text.length }]),
@@ -163,7 +209,7 @@ export function createQaContextFixture(profile) {
         nextPartition: session.next, totalPartitions: session.parts.length };
     },
     processReader(sourceId, run, owner) {
-      const entry = find(sourceId, owner), session = readers.get(`${run.runId}:${sourceId}`);
+      const entry = find(sourceId, owner), session = readers.get(readerKey(run, sourceId));
       if (!session || session.owner !== owner || !session.busy || session.pending) fail('READER_SESSION_MISMATCH', 'No running synthetic Reader partition', 409);
       const range = session.parts[session.next];
       const inputText = JSON.stringify({ fixtureOnly: true, synthetic: true, sourceId, sourceHash: entry.manifest.hash,
@@ -191,7 +237,7 @@ export function createQaContextFixture(profile) {
         fixtureOnly: true, synthetic: true, adapterExecutionVerified: false, deliveryStatus: 'prepared' });
     },
     deliverReader(sourceId, run, owner) {
-      const entry = find(sourceId, owner), session = readers.get(`${run.runId}:${sourceId}`);
+      const entry = find(sourceId, owner), session = readers.get(readerKey(run, sourceId));
       if (!session || session.owner !== owner || !session.pending || session.busy) fail('READER_SESSION_MISMATCH', 'No prepared synthetic packet', 409);
       const packet = { ...session.pending, deliveryStatus: 'sent-to-app-server' };
       session.pending = null;
@@ -200,11 +246,12 @@ export function createQaContextFixture(profile) {
       return copy(packet);
     },
     abandonReader(sourceId, run, owner) {
-      const session = readers.get(`${run.runId}:${sourceId}`);
+      const key = readerKey(run, sourceId);
+      const session = readers.get(key);
       if (!session || session.owner !== owner) return;
       session.pending = null;
       session.busy = false;
-      readers.delete(`${run.runId}:${sourceId}`);
+      readers.delete(key);
     },
     deliver(sourceId, run, owner, { directOnly = false } = {}) {
       const entry = find(sourceId, owner);
@@ -270,8 +317,10 @@ async function seedQaContextHistoryScene(profile, context, { briefingComments = 
   if (fs.lstatSync(path.join(profile, 'prefs.js'), { throwIfNoEntry: false })) fail('QA_SEED_NOT_FRESH', 'Seed requires a prefs-less, unopened owned profile', 409);
   const prefPath = path.join(profile, 'user.js');
   const prefStat = fs.lstatSync(prefPath);
-  if (!prefStat.isFile() || prefStat.isSymbolicLink()) fail('QA_SEED_NOT_FRESH', 'Owned regular user.js required', 409);
-  const prefs = fs.readFileSync(prefPath, 'utf8');
+  if (!prefStat.isFile() || prefStat.isSymbolicLink() || prefStat.nlink !== 1 || fs.realpathSync.native(prefPath) !== prefPath) {
+    fail('QA_SEED_NOT_FRESH', 'Owned regular canonical user.js required', 409);
+  }
+  const prefs = readNoFollowBounded(prefPath, MAX_CAPTURE_BYTES).toString('utf8');
   if (/egdesk\.(deskSession|surfaceLifecycle)\.v1/.test(prefs)) fail('QA_SEED_NOT_FRESH', 'Existing scene preferences cannot be overwritten', 409);
   const dataDir = path.join(fixture.root, briefingComments ? 'briefing-comments-seed' : 'source-change-seed');
   // Atomic directory creation is also the restart guard. Even partial setup
@@ -395,8 +444,18 @@ async function seedQaContextHistoryScene(profile, context, { briefingComments = 
       chat: { threads, activeThreadId: threads[0].id, codexAccountKey: account.key, unobservedPreviousRun: false,
         threadDrafts, hudView: 'conversation', recentEngineId: 'codex', localHistoryBackupKey: null } };
     const prefLine = (key, value) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(JSON.stringify(value))});\n`;
-    fs.appendFileSync(prefPath, '\n' + prefLine('egdesk.deskSession.v1', desk)
-      + prefLine('egdesk.surfaceLifecycle.v1', { version: 1, mode: 'desk', browserCardId: null }));
+    const prefAppend = '\n' + prefLine('egdesk.deskSession.v1', desk)
+      + prefLine('egdesk.surfaceLifecycle.v1', { version: 1, mode: 'desk', browserCardId: null });
+    const prefFd = fs.openSync(prefPath, fs.constants.O_WRONLY | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      const opened = fs.fstatSync(prefFd);
+      if (!opened.isFile() || opened.dev !== prefStat.dev || opened.ino !== prefStat.ino) {
+        fail('QA_SEED_NOT_FRESH', 'user.js changed before seed append', 409);
+      }
+      fs.writeSync(prefFd, prefAppend, null, 'utf8');
+    } finally {
+      fs.closeSync(prefFd);
+    }
     const histories = identities.map(row => chat.getLocalHistory({ clientThreadId: row.clientThreadId }));
     const metadata = { version: 1, setupOnly: true, synthetic: true, ready: true, account, initialState, identities,
       ...(multiTarget ? { scenario: 'briefing-multi-target' } : {}),
@@ -408,12 +467,13 @@ async function seedQaContextHistoryScene(profile, context, { briefingComments = 
         ...(briefingComments ? { briefings: (await store.listRecords(owner, 'briefings')).length,
           comments: (await store.listRecords(owner, 'briefing-comments')).length } : {}) },
         runtimeAtSetup: { captureBatches: 0, fileCaptureOperations: 0, sends: 0, deliveries: 0 } } };
+    let disposed = false;
     return { metadata, store, identities: identities.map(row => ({ ...row, fixtureOwner: owner })),
       history: chat, snapshot(conversationId) {
         const row = identities.find(r => r.conversationId === conversationId);
         if (!row) return null;
         return { protocolVersion: 2, conversationId, engineId: 'codex', connection: 'ready',
           runs: chat.getLocalHistory({ clientThreadId: row.clientThreadId }).runs, truncated: false, historyComplete: true };
-      }, dispose() { chatStore.close(); } };
+      }, dispose() { if (disposed) return; disposed = true; chatStore.close(); } };
   } catch (error) { chatStore.close(); throw error; }
 }

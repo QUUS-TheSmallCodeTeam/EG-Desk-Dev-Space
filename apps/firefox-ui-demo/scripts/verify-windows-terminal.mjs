@@ -17,6 +17,7 @@ export function runGate(args) {
 }
 
 export function assertConpty(state, shellId) {
+  assert.ok(['powershell', 'cmd'].includes(shellId), 'terminal shellId must be powershell or cmd');
   assert.equal(state?.ok, true, 'terminal API did not report success');
   assert.equal(state.shellId, shellId, 'terminal API selected another shell');
   assert.equal(state.usePty, true, 'terminal session fell back to pipes');
@@ -28,6 +29,7 @@ export function assertConpty(state, shellId) {
 }
 
 export function assertConfirmedExit(state, { stopped }) {
+  assert.equal(typeof stopped, 'boolean', 'stopped flag must be a boolean');
   assert.equal(state?.status, 'EXITED', 'stop acknowledgement is not an exit receipt');
   assert.equal(state.exited, true, 'terminal native exit was not observed');
   assert.equal(state.exitConfirmed, true, 'terminal native exit is unconfirmed');
@@ -37,12 +39,20 @@ export function assertConfirmedExit(state, { stopped }) {
   assert.equal(state.workerExitCode, 0, 'owned ConPTY worker did not close cleanly');
   assert.equal(state.workerExitSignal, null, 'owned ConPTY worker closed through a signal');
   assert.equal(state.stopRequested, stopped, 'exit receipt has another stop-request history');
-  assert.ok(Number.isFinite(state.exitedAt), 'terminal exit has no observation time');
+  assert.ok(Number.isFinite(state.exitedAt) && state.exitedAt > 0, 'terminal exit has no valid observation time');
   if (!stopped) assert.equal(state.exitCode, 0, 'normal shell exit was not successful');
+  else assert.ok(state.exitCode === null || Number.isSafeInteger(state.exitCode), 'stopped shell exit must report an integer exitCode or null');
   return { status: state.status, exitConfirmed: true, exitSource: state.exitSource,
     exitCode: state.exitCode, stopRequested: state.stopRequested,
     nativeExitConfirmed: state.nativeExitConfirmed, workerCloseConfirmed: state.workerCloseConfirmed,
     workerExitCode: state.workerExitCode, workerExitSignal: state.workerExitSignal };
+}
+
+function assertTerminalDimensions(cols, rows) {
+  if (!Number.isSafeInteger(cols) || cols < 1 || cols > 1024
+      || !Number.isSafeInteger(rows) || rows < 1 || rows > 512) {
+    throw new RangeError('Terminal dimensions must be finite integers within 1..1024 x 1..512');
+  }
 }
 
 // A bounded VT transcript for exact bare output lines. Markers are constructed
@@ -50,6 +60,7 @@ export function assertConfirmedExit(state, { stopped }) {
 // This is not an xterm renderer or a physical keyboard/IME test.
 export class TerminalTranscript {
   constructor(cols = 80, rows = 24) {
+    assertTerminalDimensions(cols, rows);
     Object.assign(this, { cols, rows, row: 0, col: 0, pending: '', saved: [0, 0] });
     this.grid = new Map(); this.completed = new Set();
   }
@@ -58,7 +69,12 @@ export class TerminalTranscript {
     this.completed.add(this.line());
     if (this.completed.size > 2048) this.completed.delete(this.completed.values().next().value);
   }
-  resize(cols, rows) { this.cols = cols; this.rows = rows; this.col = Math.min(this.col, cols - 1); this.row = Math.min(this.row, rows - 1); }
+  resize(cols, rows) {
+    assertTerminalDimensions(cols, rows);
+    this.cols = cols; this.rows = rows;
+    this.col = Math.min(this.col, cols - 1); this.row = Math.min(this.row, rows - 1);
+    this.saved = [Math.min(this.saved[0], rows - 1), Math.min(this.saved[1], cols - 1)];
+  }
   newline() {
     this.remember();
     if (this.row < this.rows - 1) this.row++;
@@ -86,6 +102,7 @@ export class TerminalTranscript {
     if (final === 'u') [this.row, this.col] = this.saved;
   }
   feed(data) {
+    if (typeof data !== 'string') throw new TypeError('TerminalTranscript.feed requires a string');
     let text = this.pending + data; this.pending = '';
     for (let i = 0; i < text.length;) {
       if (text[i] === '\x1b') {
@@ -156,6 +173,7 @@ export async function runWindowsTerminalProof() {
   };
   try {
     temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'egdesk-terminal-live-')));
+    assert.ok(!/[\0\r\n\u2018\u2019\u201a\u201b]/.test(temporary), 'temporary path contains unsafe PowerShell characters');
     const roaming = path.join(temporary, 'roaming'), local = path.join(temporary, 'local');
     await mkdir(roaming); await mkdir(local);
     const history = path.join(temporary, 'private-history.txt');
@@ -183,7 +201,10 @@ export async function runWindowsTerminalProof() {
       } catch { if (!res.headersSent) res.writeHead(500); res.end(); }
     });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-    base = `http://127.0.0.1:${server.address().port}`;
+    const boundPort = server.address()?.port;
+    assert.ok(Number.isSafeInteger(boundPort) && boundPort > 0 && boundPort !== 39218 && boundPort !== 39219,
+      'ephemeral terminal proof server must not bind production bridge ports');
+    base = `http://127.0.0.1:${boundPort}`;
     watchdog = setTimeout(() => {
       result.ok = false; result.error ||= 'Owned terminal fixture reached its ninety-second deadline';
       registry.requestStopAll(); server.closeAllConnections?.(); server.close();
@@ -199,7 +220,7 @@ export async function runWindowsTerminalProof() {
     assert.equal(unknown.status, 'UNKNOWN'); assert.equal(unknown.exitConfirmed, false); assert.equal(unknown.exited, null);
     result.unknownNeverCountsAsExit = true;
     const systemPowerShell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    assert.ok(existsSync(systemPowerShell), 'fixed system PowerShell dimension-query executable is unavailable');
+    assert.ok(existsSync(systemPowerShell) && !/["&|%<>^\r\n\0]/.test(systemPowerShell), 'fixed system PowerShell dimension-query executable is unavailable or unsafe');
     const write = (id, data) => api('/terminal/write', { sessionId: id, data });
     const pump = async (id, cleanup = false) => {
       const state = await api('/terminal/read', { sessionId: id }, 200, cleanup);
@@ -334,22 +355,39 @@ export async function runWindowsTerminalProof() {
       cursorQueryReplies: stream.dsrReplies }));
   }
   finally {
-    if (registry) {
-      for (const id of registry.active.keys()) owned.add(id);
-      registry.requestStopAll();
-      while (registry.active.size && Date.now() < hardDeadline) await delay(40);
-      const states = [...owned].map(id => registry.snapshot(id));
-      result.cleanup = { ownedSessions: states.length, allExitConfirmed: states.every(state => state.status === 'EXITED'
-        && state.exited === true && state.exitConfirmed === true && state.exitSource === 'conpty-worker.native-onExit'
-        && state.nativeExitConfirmed === true && state.workerCloseConfirmed === true && state.workerExitCode === 0
-        && state.workerExitSignal === null),
-      remainingOwnedSessions: registry.active.size };
-      result.cleanup.driverCleanupConfirmed = result.cleanup.allExitConfirmed;
-      if (!result.cleanup.allExitConfirmed) { result.ok = false; result.cleanup.error = 'Owned session exit remains unconfirmed'; }
-      if (typeof registry.dispose === 'function') await registry.dispose();
-    }
-    if (server) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); result.httpServerClosed = true; }
     clearTimeout(watchdog);
+    if (registry) {
+      try {
+        for (const id of registry.active.keys()) owned.add(id);
+        registry.requestStopAll();
+        while (registry.active.size && Date.now() < hardDeadline) await delay(40);
+        const states = [...owned].map(id => registry.snapshot(id));
+        result.cleanup = { ownedSessions: states.length, allExitConfirmed: states.every(state => state.status === 'EXITED'
+          && state.exited === true && state.exitConfirmed === true && state.exitSource === 'conpty-worker.native-onExit'
+          && state.nativeExitConfirmed === true && state.workerCloseConfirmed === true && state.workerExitCode === 0
+          && state.workerExitSignal === null),
+        remainingOwnedSessions: registry.active.size };
+        result.cleanup.driverCleanupConfirmed = result.cleanup.allExitConfirmed;
+        if (!result.cleanup.allExitConfirmed) { result.ok = false; result.cleanup.error = 'Owned session exit remains unconfirmed'; }
+      } catch (error) {
+        result.ok = false;
+        result.cleanup = { allExitConfirmed: false, error: String(error?.message || error).slice(0, 300) };
+      }
+      if (typeof registry.dispose === 'function') {
+        try { await registry.dispose(); } catch { result.ok = false; }
+      }
+    }
+    if (server) {
+      try {
+        server.closeAllConnections?.();
+        if (server.listening) {
+          await new Promise(resolve => server.close(resolve));
+          result.httpServerClosed = true;
+        }
+      } catch {
+        result.httpServerClosed = false;
+      }
+    }
     if (temporary) {
       for (const dir of [path.join(temporary, 'roaming'), path.join(temporary, 'local'), temporary]) {
         try { await rmdir(dir); } catch { result.ownedTemporaryDirectoryRetained = true; }
