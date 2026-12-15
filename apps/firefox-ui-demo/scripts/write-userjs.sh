@@ -20,6 +20,7 @@ PROFILE="$(node "$SCRIPT_DIR/validate-firefox-profile.mjs" "$PROFILE")"
 # Preserve unrelated preferences; explicit false values also override prefs.js
 # settings left over from an earlier automation session on the next startup.
 node - "$PROFILE" "$LAUNCH_MODE" <<'NODE'
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const [profile, mode] = process.argv.slice(2);
@@ -44,9 +45,19 @@ if (bridgeRaw !== undefined && bridgeRaw !== '') {
   else console.error(`[warn] EGDESK_BRIDGE_PORT must be an integer from 1024 to 65535; the window keeps 39218`);
 }
 const target = path.join(profile, 'user.js');
-const exists = fs.existsSync(target);
-if (exists && fs.lstatSync(target).isSymbolicLink()) {
-  throw new Error('Refusing to replace a symlinked user.js');
+let targetStat = null;
+try {
+  targetStat = fs.lstatSync(target);
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+if (targetStat) {
+  if (targetStat.isSymbolicLink()) {
+    throw new Error('Refusing to replace a symlinked user.js');
+  }
+  if (!targetStat.isFile()) {
+    throw new Error('Refusing to replace a non-regular user.js');
+  }
 }
 const automation = mode === 'automation';
 const managed = new Map([
@@ -83,7 +94,7 @@ const bridgePortPref = 'egdesk.bridge.port';
 const strip = new Set([...managed.keys(), bridgePortPref]);
 if (bridgePort !== null) managed.set(bridgePortPref, bridgePort);
 const marker = '// EG-Desk remote automation (managed by write-userjs.sh).';
-const original = exists ? fs.readFileSync(target, 'utf8') : '';
+const original = targetStat ? fs.readFileSync(target, 'utf8') : '';
 const retained = original.split(/\r?\n/).filter(line => {
   if (line === marker) return false;
   const match = line.match(/^\s*user_pref\(\s*["']([^"']+)["']\s*,[^;]*\);\s*(?:\/\/.*)?$/);
@@ -92,14 +103,19 @@ const retained = original.split(/\r?\n/).filter(line => {
 const settings = [...managed].map(([key, value]) =>
   `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n');
 const content = `${retained ? retained + '\n\n' : ''}${marker}\n${settings}\n`;
-const temporary = `${target}.egdesk-${process.pid}.tmp`;
+const temporary = `${target}.egdesk-${process.pid}-${crypto.randomBytes(12).toString('hex')}.tmp`;
+const fileMode = targetStat ? (targetStat.mode & 0o644) : 0o600;
+let created = false;
 try {
-  fs.writeFileSync(temporary, content, {
-    flag: 'wx', mode: exists ? fs.statSync(target).mode & 0o777 : 0o600,
-  });
+  fs.writeFileSync(temporary, content, { flag: 'wx', mode: fileMode });
+  created = true;
+  fs.chmodSync(temporary, fileMode);
   fs.renameSync(temporary, target);
+  created = false;
 } finally {
-  if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+  if (created) {
+    try { fs.unlinkSync(temporary); } catch {}
+  }
 }
 console.log(`[info] Firefox preferences updated (${mode}): ${target}`);
 NODE

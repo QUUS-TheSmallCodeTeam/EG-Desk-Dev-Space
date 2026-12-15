@@ -40,32 +40,43 @@ fi
 #   No other process is ever signalled.
 MAX_RESTARTS="${EGDESK_BRIDGE_MAX_RESTARTS:-8}"
 STABLE_SECONDS="${EGDESK_BRIDGE_STABLE_SECONDS:-60}"
-[[ "$MAX_RESTARTS" =~ ^[0-9]+$ ]] || MAX_RESTARTS=8
-[[ "$STABLE_SECONDS" =~ ^[0-9]+$ ]] || STABLE_SECONDS=60
+[[ "$MAX_RESTARTS" =~ ^(0|[1-9][0-9]{0,5})$ ]] || MAX_RESTARTS=8
+[[ "$STABLE_SECONDS" =~ ^(0|[1-9][0-9]{0,5})$ ]] || STABLE_SECONDS=60
 MAX_DELAY_MS=30000
 
 child=""
 stopping=0
+trapped=0
 on_stop() {
   stopping=1
+  trapped=1
   if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; fi
 }
 trap on_stop INT TERM HUP
 
 log() { echo "[egdesk-codex-bridge] supervisor: $*" >&2; }
 
+wait_child() {
+  local pid="$1" reaped=0 rc=0
+  status=0
+  while :; do
+    trapped=0
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    if (( rc != 127 || ! reaped )); then status=$rc; fi
+    if (( ! trapped )); then break; fi
+    reaped=1
+  done
+}
+
 failures=0
 while :; do
+  if (( stopping )); then exit 0; fi
   started=$SECONDS
   "$NODE_RUNTIME" "$BRIDGE_ENTRY" &
   child=$!
-  status=0
-  wait "$child" || status=$?
-  # A trapped signal interrupts wait; keep waiting for the bridge's own exit.
-  while kill -0 "$child" 2>/dev/null; do
-    status=0
-    wait "$child" || status=$?
-  done
+  if (( stopping )); then kill -TERM "$child" 2>/dev/null || true; fi
+  wait_child "$child"
   child=""
   if (( stopping )); then exit "$status"; fi
   if (( status == 0 )); then exit 0; fi
@@ -83,10 +94,12 @@ while :; do
   delay_ms=$((delay_ms - delay_ms * (RANDOM % 21) / 100))
   log "bridge exited with status $status; restart $failures/$MAX_RESTARTS in ${delay_ms}ms"
 
+  if (( stopping )); then exit 0; fi
   # Sleep in the background so a stop request is handled at once.
   sleep "$((delay_ms / 1000)).$(printf '%03d' $((delay_ms % 1000)))" &
   child=$!
-  wait "$child" || true
+  if (( stopping )); then kill -TERM "$child" 2>/dev/null || true; fi
+  wait_child "$child"
   child=""
   if (( stopping )); then exit 0; fi
 done

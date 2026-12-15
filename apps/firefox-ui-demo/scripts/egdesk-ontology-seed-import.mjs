@@ -8,7 +8,7 @@
 //   node scripts/egdesk-ontology-seed-import.mjs --db <ontology.sqlite> --from <md seed folder> [--apply] [--allow-remove] [--expect-hash <graph hash of an earlier preview>] [--json]
 // Exit: 0 no difference / applied, 1 preview shows differences (nothing written), 2 input error, 3 refused (database changed since the preview, dangerous removal).
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +39,18 @@ const sha256 = text => createHash('sha256').update(text).digest('hex');
 // Hash of the folder's markdown (relative path + bytes, sorted), the same files loadGraph reads.
 export async function seedFolderHash(dir) {
   const base = path.resolve(dir);
-  const root = existsSync(path.join(base, 'ontology')) && statSync(path.join(base, 'ontology')).isDirectory() ? path.join(base, 'ontology') : base;
+  let baseStat = null;
+  try { baseStat = lstatSync(base); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!baseStat || baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+    throw Object.assign(new Error('Refusing symlinked or non-directory seed folder'), { code: 'SEED_REFUSED_SYMLINK' });
+  }
+  const nested = path.join(base, 'ontology');
+  let nestedStat = null;
+  try { nestedStat = lstatSync(nested); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (nestedStat?.isSymbolicLink()) {
+    throw Object.assign(new Error('Refusing symlinked ontology directory'), { code: 'SEED_REFUSED_SYMLINK' });
+  }
+  const root = nestedStat?.isDirectory() ? nested : base;
   const walk = async current => (await Promise.all((await readdir(current, { withFileTypes: true })).map(async entry => {
     const full = path.join(current, entry.name);
     return entry.isDirectory() ? walk(full) : entry.isFile() && entry.name.endsWith('.md') ? [full] : [];
@@ -97,9 +108,18 @@ export async function runSeedImport({ db, from, apply = false, allowRemove = fal
   const lines = [];
   const done = (exitCode, extra = {}) => ({ exitCode, lines, result: { exitCode, ...extra } });
   if (!db || !from) return done(2, { error: 'usage' }, lines.push(SEED_IMPORT_TEXT.usage));
+  if (expectHash !== null && expectHash !== undefined && (typeof expectHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectHash))) {
+    lines.push(SEED_IMPORT_TEXT.usage);
+    return done(2, { error: 'invalid_expect_hash' });
+  }
   const dbPath = path.resolve(db);
-  if (!existsSync(dbPath) || !statSync(dbPath).isFile() || !dbPath.endsWith('.sqlite')) { lines.push(SEED_IMPORT_TEXT.dbMissing); return done(2, { error: 'db_missing' }); }
-  if (!existsSync(path.resolve(from)) || !statSync(path.resolve(from)).isDirectory()) { lines.push(SEED_IMPORT_TEXT.fromMissing); return done(2, { error: 'from_missing' }); }
+  let dbStat = null;
+  try { dbStat = lstatSync(dbPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!dbStat || dbStat.isSymbolicLink() || !dbStat.isFile() || !dbPath.endsWith('.sqlite')) { lines.push(SEED_IMPORT_TEXT.dbMissing); return done(2, { error: 'db_missing' }); }
+  const fromPath = path.resolve(from);
+  let fromStat = null;
+  try { fromStat = lstatSync(fromPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!fromStat || fromStat.isSymbolicLink() || !fromStat.isDirectory()) { lines.push(SEED_IMPORT_TEXT.fromMissing); return done(2, { error: 'from_missing' }); }
   let seedGraph, folder;
   try { seedGraph = await loadGraph(from); folder = await seedFolderHash(from); } catch (error) { lines.push(`${error.code ?? 'ERROR'}: ${error.message}`); return done(2, { error: error.code ?? 'load_failed' }); }
   const { openOntologyStore } = await import('../helper/egdesk-ontology-store.mjs');
@@ -137,11 +157,15 @@ export async function runSeedImport({ db, from, apply = false, allowRemove = fal
 
 async function main(argv) {
   const options = { apply: false, allowRemove: false, json: false };
+  const readValue = (index) => {
+    const val = argv[index];
+    return (val === undefined || val === '' || val.startsWith('--')) ? null : val;
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--db') options.db = argv[++i];
-    else if (arg === '--from') options.from = argv[++i];
-    else if (arg === '--expect-hash') options.expectHash = argv[++i];
+    if (arg === '--db') { const v = readValue(++i); if (v === null) { console.error(SEED_IMPORT_TEXT.usage); process.exitCode = 2; return; } options.db = v; }
+    else if (arg === '--from') { const v = readValue(++i); if (v === null) { console.error(SEED_IMPORT_TEXT.usage); process.exitCode = 2; return; } options.from = v; }
+    else if (arg === '--expect-hash') { const v = readValue(++i); if (v === null || !/^[a-f0-9]{64}$/.test(v)) { console.error(SEED_IMPORT_TEXT.usage); process.exitCode = 2; return; } options.expectHash = v; }
     else if (arg === '--apply') options.apply = true;
     else if (arg === '--allow-remove') options.allowRemove = true;
     else if (arg === '--json') options.json = true;
