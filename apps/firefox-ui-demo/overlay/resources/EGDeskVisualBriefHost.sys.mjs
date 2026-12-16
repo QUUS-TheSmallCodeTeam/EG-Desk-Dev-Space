@@ -20,6 +20,7 @@ import {
 import {
   buildSpatialBriefChatPrompt,
 } from './EGDeskBriefSpatialCanvas.sys.mjs';
+import { extractErrorText } from './EGDeskErrorText.sys.mjs';
 
 export { buildSpatialBriefChatPrompt };
 
@@ -53,6 +54,22 @@ export const VISUAL_BRIEF_HOST_TEXT = Object.freeze({
 });
 
 const USER_NOTE_BLOCK_ID_RE = /^user-note-[A-Za-z0-9_.:-]{1,64}$/;
+const MAX_BRIEF_CACHE = 64;
+const UNSAFE_URL_CHARS_RE = /[\u0000-\u0020\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const UNSAFE_PATH_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
+function safeSliceText(raw, max) {
+  const s = String(raw || '');
+  if (s.length <= max) return s;
+  let cut = max;
+  if (cut > 0 && cut < s.length) {
+    const hi = s.charCodeAt(cut - 1);
+    const lo = s.charCodeAt(cut);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) cut--;
+  }
+  return s.slice(0, cut);
+}
 
 function isUserNoteBlockId(blockId) {
   return typeof blockId === 'string' && USER_NOTE_BLOCK_ID_RE.test(blockId.trim());
@@ -68,11 +85,11 @@ function finiteOr(value, fallback) {
 export function isSafeBriefExternalUrl(raw) {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048) return false;
+  if (!trimmed || trimmed.length > 2048 || UNSAFE_URL_CHARS_RE.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    if (parsed.username || parsed.password) return false;
+    if (!parsed.hostname || parsed.username || parsed.password) return false;
     return true;
   } catch {
     return false;
@@ -201,28 +218,32 @@ export function computeSpotlightCameraTarget(rect, viewport, {
   const vWidth = Math.max(240, finiteOr(viewport?.width, 1280));
   const vHeight = Math.max(200, finiteOr(viewport?.height, 800));
 
-  const availW = Math.max(120, vWidth - padding * 2);
-  const availH = Math.max(120, vHeight - padding * 2);
+  const safeMinZoom = Math.max(0.1, Math.min(4, finiteOr(minZoom, 0.45)));
+  const safeMaxZoom = Math.max(safeMinZoom, Math.min(4, finiteOr(maxZoom, 1.25)));
+  const safePadding = Math.max(0, Math.min(400, finiteOr(padding, 48)));
+
+  const availW = Math.max(120, vWidth - safePadding * 2);
+  const availH = Math.max(120, vHeight - safePadding * 2);
   const bandKey = level === 'entity' ? 'entity-frame' : level;
   const band = typeof bandKey === 'string' && Object.hasOwn(PREZI_LEVEL_ZOOM_BANDS, bandKey) ? PREZI_LEVEL_ZOOM_BANDS[bandKey] : null;
   const hasZoomHint = typeof zoomHint === 'number' && Number.isFinite(zoomHint) && zoomHint > 0;
 
   let targetZoom;
   if (hasZoomHint || band) {
-    const effectiveMin = Math.max(0.15, Math.min(minZoom, band ? band.min : minZoom, hasZoomHint ? zoomHint : minZoom));
-    const effectiveMax = Math.min(2.2, Math.max(maxZoom, band ? band.max : maxZoom, hasZoomHint ? zoomHint : maxZoom));
+    const effectiveMin = Math.max(0.15, Math.min(safeMinZoom, band ? band.min : safeMinZoom, hasZoomHint ? zoomHint : safeMinZoom));
+    const effectiveMax = Math.min(2.2, Math.max(safeMaxZoom, band ? band.max : safeMaxZoom, hasZoomHint ? zoomHint : safeMaxZoom));
     const fitZoom = Math.min(availW / rw, availH / rh, effectiveMax);
     const desired = hasZoomHint
       ? zoomHint
       : (level === 'detail' ? band.ideal : Math.min(band.ideal, Math.max(fitZoom, band.min)));
     targetZoom = Math.max(effectiveMin, Math.min(effectiveMax, desired));
   } else {
-    const fitZoom = Math.min(availW / rw, availH / rh, maxZoom);
+    const fitZoom = Math.min(availW / rw, availH / rh, safeMaxZoom);
     const currentZoom = finiteOr(zoom, 1);
     // Keep user zoom when the target already fits comfortably; zoom out smoothly if larger than safe viewport.
     targetZoom = Math.max(
-      minZoom,
-      Math.min(maxZoom, fitZoom < currentZoom ? fitZoom : Math.max(currentZoom, Math.min(1, fitZoom)))
+      safeMinZoom,
+      Math.min(safeMaxZoom, fitZoom < currentZoom ? fitZoom : Math.max(currentZoom, Math.min(1, fitZoom)))
     );
   }
   const roundedZoom = Math.round(targetZoom * 1000) / 1000;
@@ -341,6 +362,7 @@ export function createVisualBriefHost({
   let jumpBackCamera = null;
   let ringEl = null;
   let ringTimer = 0;
+  let scrollCueRafId = 0;
   let calloutEl = null;
   let calloutCard = null;
   let tourActive = false;
@@ -782,17 +804,51 @@ export function createVisualBriefHost({
     return Boolean(getSideDock?.());
   };
 
+  const setBriefCache = (id, brief) => {
+    if (!id || !brief) return;
+    briefCache.delete(id);
+    briefCache.set(id, brief);
+    if (briefCache.size <= MAX_BRIEF_CACHE) return;
+    for (const key of briefCache.keys()) {
+      if (briefCache.size <= MAX_BRIEF_CACHE) break;
+      if (key === activeBrief?.id || key === spatialExpandedBriefId || key === id) continue;
+      let busyKey = false;
+      for (const pKey of pendingApprovals.keys()) {
+        if (pKey.startsWith(`${key}::`)) { busyKey = true; break; }
+      }
+      if (!busyKey) {
+        for (const req of pendingSelects) {
+          if (req.id === key) { busyKey = true; break; }
+        }
+      }
+      if (!busyKey) briefCache.delete(key);
+    }
+  };
+
+  const cancelPendingScrollCueRaf = () => {
+    if (!scrollCueRafId) return;
+    try { (win?.cancelAnimationFrame || globalThis.cancelAnimationFrame)?.(scrollCueRafId); } catch {}
+    scrollCueRafId = 0;
+  };
+
   const scheduleScrollCueSync = () => {
     if (disposed || typeof view?.syncScrollCues !== 'function') return;
     try { view.syncScrollCues(); } catch {}
     if (typeof win?.requestAnimationFrame === 'function') {
+      cancelPendingScrollCueRaf();
       try {
-        win.requestAnimationFrame(() => {
+        let fired = false;
+        const id = win.requestAnimationFrame(() => {
+          fired = true;
+          scrollCueRafId = 0;
           if (!disposed) {
             try { view?.syncScrollCues?.(); } catch {}
           }
         });
-      } catch {}
+        scrollCueRafId = fired ? 0 : id;
+      } catch {
+        scrollCueRafId = 0;
+      }
     }
   };
 
@@ -965,7 +1021,7 @@ export function createVisualBriefHost({
       if (view?.element) bindTourListeners(view.element);
       return { ok: true, brief: view.getBrief?.() || brief };
     } catch (error) {
-      return { ok: false, errors: [String(error?.message || error)] };
+      return { ok: false, errors: [extractErrorText(error) || 'Failed to render Visual Brief'] };
     }
   }
 
@@ -987,7 +1043,7 @@ export function createVisualBriefHost({
       const ok = dock.mountCustomTab({
         id: VISUAL_BRIEF_TAB_ID,
         kind: 'brief',
-        label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${brief.title.slice(0, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
+        label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${safeSliceText(brief.title, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
         node: view.element,
         activate: !(spatialAutoExpand && hasOtherTabs),
         hidden: spatialAutoExpand === true,
@@ -1051,7 +1107,9 @@ export function createVisualBriefHost({
     }
     const replaceActive = options.replaceActive !== false;
     if (Array.isArray(options.history)) {
-      history = options.history.map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }));
+      history = options.history
+        .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id)
+        .map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }));
     }
 
     const desiredMode = options.hostMode === 'canvas' || options.hostMode === 'side-dock'
@@ -1059,7 +1117,7 @@ export function createVisualBriefHost({
       : resolveBriefHostMode(rawBrief, { preferSideDock: sideDockAvailable() });
 
     if (!replaceActive && activeBrief && rawBrief.id && activeBrief.id !== rawBrief.id) {
-      briefCache.set(rawBrief.id, rawBrief);
+      setBriefCache(rawBrief.id, rawBrief);
       history = upsertHistory(history, summarizeBrief(rawBrief));
       if (view && activeBrief) {
         view.updateBrief(activeBrief, { history });
@@ -1079,7 +1137,7 @@ export function createVisualBriefHost({
     if (!fromBridge) selection = {};
     if (normalized.id) {
       if (rawBrief === briefCache.get(normalized.id)) carryApprovalVersion(rawBrief, normalized);
-      briefCache.set(normalized.id, normalized);
+      setBriefCache(normalized.id, normalized);
       history = upsertHistory(history, summarizeBrief(normalized));
       // Sync history into rendered view if new id was assigned during validation
       if (!tempBriefSummary) view.updateBrief(normalized, { history });
@@ -1321,7 +1379,7 @@ export function createVisualBriefHost({
     }
     if (type === 'open-file') {
       const filePath = typeof action.path === 'string' ? action.path.trim() : (typeof action.filePath === 'string' ? action.filePath.trim() : '');
-      if (!filePath || filePath.length > 1024 || filePath.includes('\0')) return false;
+      if (!filePath || filePath.length > 1024 || UNSAFE_PATH_CHARS_RE.test(filePath) || PATH_TRAVERSAL_RE.test(filePath)) return false;
       if (typeof onOpenFile === 'function') {
         try { return onOpenFile(filePath, { line: action.line, action, brief }) !== false; } catch { return false; }
       }
@@ -1629,7 +1687,7 @@ export function createVisualBriefHost({
     }
     if (nextBrief.id) {
       carrySyncLifetime(briefCache.get(nextBrief.id), nextBrief);
-      briefCache.set(nextBrief.id, nextBrief);
+      setBriefCache(nextBrief.id, nextBrief);
       const summary = summarizeBrief(nextBrief);
       const entry = history.find(item => item?.id === nextBrief.id);
       history = entry ? history.map(item => item === entry ? summary : item) : upsertHistory(history, summary);
@@ -1653,7 +1711,7 @@ export function createVisualBriefHost({
         if (res?.ok && res.brief) {
           activeBrief = res.brief;
           carryApprovalVersion(nextBrief, res.brief);
-          if (res.brief.id) briefCache.set(res.brief.id, res.brief);
+          if (res.brief.id) setBriefCache(res.brief.id, res.brief);
           if (prevStep > 0 && Array.isArray(res.brief.steps) && res.brief.steps.length > 0 && typeof view.selectStep === 'function') {
             view.selectStep(Math.min(prevStep, res.brief.steps.length - 1), { fireSpotlight: false });
           }
@@ -1664,7 +1722,7 @@ export function createVisualBriefHost({
           scheduleScrollCueSync();
           if (hostMode === 'side-dock') {
             const label = res.brief.title
-              ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${res.brief.title.slice(0, 18)}`
+              ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${safeSliceText(res.brief.title, 18)}`
               : VISUAL_BRIEF_HOST_TEXT.tabLabel;
             getSideDock?.()?.refreshTabLabel?.(VISUAL_BRIEF_TAB_ID, label);
           } else if (canvasCard && canvasCard.isConnected !== false) {
@@ -2410,9 +2468,11 @@ export function createVisualBriefHost({
       const useHistory = refresh ? activeBrief?.id === id && seq > lastSyncedSeq
         : !hasReceipt(res.brief) || (foreground === selection && seq > lastSyncedSeq);
       if (Array.isArray(res.history) && useHistory) {
-        history = res.history.filter(item => !replaced(item.id)).map(item => ({
-          id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null,
-        }));
+        history = res.history
+          .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id && !replaced(item.id))
+          .map(item => ({
+            id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null,
+          }));
       }
       // Overlapping reads for distinct ids can finish in either order. An older
       // background result can fill a missing slot, never replace the foreground.
@@ -2476,6 +2536,7 @@ export function createVisualBriefHost({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    cancelPendingScrollCueRaf();
     detachAllHostsAndClear();
     briefCache.clear();
     pendingSyncs.clear();

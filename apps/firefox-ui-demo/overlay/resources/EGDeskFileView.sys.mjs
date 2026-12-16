@@ -19,7 +19,7 @@ export const EGDESK_FILE_CLIENT_ENDPOINTS = Object.freeze({
 // view working with its plain layout instead of failing the whole card.
 const FILE_VIEW_PARTS = Object.freeze({ diffView: 'EGDeskDiffView.sys.mjs', runResult: 'EGDeskRunResult.sys.mjs', changeReview: 'EGDeskChangeReview.mjs' })
 export async function loadEGDeskFileViewPart(name) {
-  const file = FILE_VIEW_PARTS[name]
+  const file = typeof name === 'string' && Object.hasOwn(FILE_VIEW_PARTS, name) ? FILE_VIEW_PARTS[name] : null
   if (!file) return null
   const url = new URL(file, import.meta.url).href
   try { if (typeof globalThis.ChromeUtils?.importESModule === 'function') return globalThis.ChromeUtils.importESModule(url) } catch {}
@@ -94,8 +94,8 @@ export function normalizeFileChangedEvent(event) {
   const payload = event && typeof event === 'object' && event.payload && typeof event.payload === 'object' ? event.payload : event
   if (!payload || typeof payload !== 'object') return null
   const { rootId, relativePath, change } = payload
-  if (typeof rootId !== 'string' || !rootId || rootId.length > 512) return null
-  if (typeof relativePath !== 'string' || !relativePath || relativePath.length > 1024 || relativePath.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(relativePath)) return null
+  if (typeof rootId !== 'string' || !rootId || rootId.length > 512 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(rootId)) return null
+  if (typeof relativePath !== 'string' || !relativePath || relativePath.length > 1024 || relativePath.startsWith('/') || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\\]/.test(relativePath)) return null
   if (relativePath.split('/').some(part => !part || part === '.' || part === '..')) return null
   return Object.freeze({ rootId, relativePath, change: change === 'rename' ? 'rename' : 'change' })
 }
@@ -321,7 +321,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const viewKey = operationId('egdesk-file')
   // Roving radio/tab keys (APG): arrows and Home/End move and select.
   const bindRovingKeys = (container, items, select) => container.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229) return
+    if (event.isComposing || event.keyCode === 229 || event.which === 229) return
     const enabled = items().filter(item => !item.disabled && item.getAttribute('aria-disabled') !== 'true')
     const index = enabled.indexOf(event.target)
     if (index < 0) return
@@ -457,7 +457,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   fileDetails.append(el('summary', 'egdesk-file-details-summary', '파일 정보'))
   const meta = el('div', 'egdesk-file-meta')
   const renderFileMeta = (size, sha256) => {
-    const sizeText = size == null ? FILE_META_COPY.sourceMissing : FILE_META_COPY.sizeBytes(size)
+    const validSize = typeof size === 'number' && Number.isFinite(size) && size >= 0
+    const sizeText = !validSize ? FILE_META_COPY.sourceMissing : FILE_META_COPY.sizeBytes(Math.trunc(size))
     const summaryText = sha256 ? `${sizeText} · ${FILE_META_COPY.checksumShort(sha256)}` : sizeText
     const line = el('span', 'egdesk-file-meta-summary', summaryText)
     if (!sha256) { meta.replaceChildren(line); return }
@@ -663,7 +664,9 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       && !Object.hasOwn(FILE_ERROR_MESSAGES, cause?.code || '')
       && isTransientNetworkError(cause)
     if (details?.fileMayExist === true) {
-      const target = typeof details.targetName === 'string' && !/[\\/\u0000-\u001f\u007f]/.test(details.targetName) ? details.targetName : '새 파일'
+      const target = typeof details.targetName === 'string' && details.targetName.length > 0 && details.targetName.length <= 256
+        && !/[\\/\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(details.targetName)
+        ? details.targetName : '새 파일'
       error.textContent = details.created === true
         ? `‘${target}’ 파일은 만들어졌지만 저장을 완료하지 못했습니다. 파일을 확인한 뒤 다른 이름으로 저장하세요. 작업사본은 유지됩니다.`
         : `‘${target}’ 파일이 만들어졌는지 확인되지 않았습니다. 다시 저장하기 전에 파일을 확인하세요. 작업사본은 유지됩니다.`
@@ -763,7 +766,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   function treeItems() { return [...tree.querySelectorAll('[role="treeitem"]')].filter(item => !item.closest('[hidden]')) }
   tree.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229) return
+    if (event.isComposing || event.keyCode === 229 || event.which === 229) return
     const item = event.target.closest?.('[role="treeitem"]')
     if (!item || !tree.contains(item)) return
     const items = treeItems()
@@ -1115,16 +1118,20 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   }
 
   function hunkSections(hunks, { before, after, heading }) {
-    return hunks.map(hunk => {
+    const list = (Array.isArray(hunks) ? hunks : []).filter(h => h && typeof h === 'object').slice(0, 200)
+    return list.map(hunk => {
+      const baseLines = Array.isArray(hunk.baseLines) ? hunk.baseLines.slice(0, 2000).map(l => String(l ?? '')) : []
+      const currentLines = Array.isArray(hunk.currentLines) ? hunk.currentLines.slice(0, 2000).map(l => String(l ?? '')) : []
+      const safeHunk = { ...hunk, baseLines, currentLines }
       const section = el('section', 'egdesk-file-hunk')
-      section.append(el('h4', 'egdesk-file-hunk-title', heading(hunk)))
-      const baseText = el('pre', 'egdesk-file-hunk-before', hunk.baseLines.join('\n'))
+      section.append(el('h4', 'egdesk-file-hunk-title', heading(safeHunk)))
+      const baseText = el('pre', 'egdesk-file-hunk-before', baseLines.join('\n'))
       baseText.setAttribute('aria-label', before)
-      const currentText = el('pre', 'egdesk-file-hunk-after', hunk.currentLines.join('\n'))
+      const currentText = el('pre', 'egdesk-file-hunk-after', currentLines.join('\n'))
       currentText.setAttribute('aria-label', after)
-      if (hunk.baseLines.length) section.append(el('div', 'egd-hunk-band egd-hunk-band-del', `− ${before}`))
+      if (baseLines.length) section.append(el('div', 'egd-hunk-band egd-hunk-band-del', `− ${before}`))
       section.append(baseText)
-      if (hunk.currentLines.length) section.append(el('div', 'egd-hunk-band egd-hunk-band-add', `+ ${after}`))
+      if (currentLines.length) section.append(el('div', 'egd-hunk-band egd-hunk-band-add', `+ ${after}`))
       section.append(currentText)
       return section
     })
@@ -1145,16 +1152,21 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     } finally { if (currentToken === changesToken) changesPanel.setAttribute('aria-busy', 'false') }
   }
 
+  const gitStateLabelFor = status => (typeof status === 'string' && Object.hasOwn(EGDESK_GIT_STATE_LABELS, status)
+    ? EGDESK_GIT_STATE_LABELS[status] : EGDESK_GIT_STATE_LABELS.modified)
+
   function renderChanges(result) {
     changeList.replaceChildren()
+    if (!result || typeof result !== 'object') { changesSummary.textContent = 'git을 찾을 수 없어 변경을 볼 수 없습니다.'; return }
     const branch = result.branch ? `${result.branch} · ` : ''
     if (!result.available) { changesSummary.textContent = 'git을 찾을 수 없어 변경을 볼 수 없습니다.'; return }
     if (!result.isRepo) { changesSummary.textContent = '이 폴더는 git 저장소 안에 있지 않습니다.'; return }
-    if (!result.files.length) { changesSummary.textContent = `${branch}커밋 안 한 변경이 없습니다.`; return }
-    const totals = result.totals || { files: result.files.length, additions: 0, deletions: 0 }
+    const files = Array.isArray(result.files) ? result.files.filter(f => f && typeof f === 'object').slice(0, 500) : []
+    if (!files.length) { changesSummary.textContent = `${branch}커밋 안 한 변경이 없습니다.`; return }
+    const totals = result.totals || { files: files.length, additions: 0, deletions: 0 }
     changesSummary.textContent = `${branch}파일 ${totals.files}개${result.countsAvailable === false ? '' : ` · +${totals.additions} −${totals.deletions}`}${result.truncated ? ' · 일부만 표시' : ''}`
-    for (const file of result.files) {
-      const label = EGDESK_GIT_STATE_LABELS[file.status] || EGDESK_GIT_STATE_LABELS.modified
+    for (const file of files) {
+      const label = gitStateLabelFor(file.status)
       const counts = file.binary ? '이진 파일' : Number.isInteger(file.additions) ? `+${file.additions} −${file.deletions}` : ''
       const row = el('li', 'egdesk-file-change-item')
       row.dataset.status = file.status
@@ -1177,14 +1189,15 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       prev.removeAttribute('aria-current')
     }
     if (rowButton && rowButton.isConnected !== false) rowButton.setAttribute('aria-current', 'true')
-    const label = EGDESK_GIT_STATE_LABELS[diff.status] || EGDESK_GIT_STATE_LABELS.modified
+    const label = gitStateLabelFor(diff?.status)
+    const diffHunks = Array.isArray(diff?.hunks) ? diff.hunks.filter(h => h && typeof h === 'object') : []
     changeDiffPanel.replaceChildren(el('h3', 'egdesk-file-change-diff-heading', `${diff.relativePath} · ${label.label}`))
     if (diff.previousPath) changeDiffPanel.append(el('p', 'egdesk-file-change-previous', `이전 이름: ${diff.previousPath}`))
     if (diff.fileId && diff.status !== 'deleted') changeDiffPanel.append(button('파일 열기', 'egdesk-file-change-open', () => act(() => openFile(diff.fileId, null, { keepChangeDiff: true }))))
     if (diff.binary) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', '이진 파일은 줄 비교를 보여 주지 않습니다.'))
     else if (diff.tooLarge) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', '파일이 1MB보다 커서 비교를 보여 주지 않습니다.'))
-    else if (!diff.hunks.length) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', diff.status === 'renamed' ? '이름만 바뀌었습니다.' : '내용 변경이 없습니다.'))
-    else changeDiffPanel.append(...hunkSections(diff.hunks, { before: '커밋된 내용', after: '지금 내용', heading: hunk => `커밋 ${formatHunkLineSpan(hunk.baseStartLine, hunk.baseLines)} ↔ 지금 ${formatHunkLineSpan(hunk.currentStartLine, hunk.currentLines)}` }))
+    else if (!diffHunks.length) changeDiffPanel.append(el('p', 'egdesk-file-no-changes', diff.status === 'renamed' ? '이름만 바뀌었습니다.' : '내용 변경이 없습니다.'))
+    else changeDiffPanel.append(...hunkSections(diffHunks, { before: '커밋된 내용', after: '지금 내용', heading: hunk => `커밋 ${formatHunkLineSpan(hunk.baseStartLine, hunk.baseLines)} ↔ 지금 ${formatHunkLineSpan(hunk.currentStartLine, hunk.currentLines)}` }))
     if (diff.truncated && !diff.tooLarge) changeDiffPanel.append(el('p', 'egdesk-file-change-truncated', '비교가 길어 앞부분만 보여 줍니다.'))
     changeDiffPanel.hidden = false
     if (activeTab === 'changes') workspace.dataset.changeDiffActive = 'true'
@@ -1742,7 +1755,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       announce(unconfirmed ? `검사 결과 · ${unconfirmed}` : `검사 결과 · ${summary.headline}`)
       return
     }
-    checkPanel.replaceChildren(el('h3', 'egdesk-file-check-heading', `검사 결과 · ${script.name}`), el('pre', 'egdesk-file-check-body', result?.summary || '검사 결과를 확인할 수 없습니다.'), context)
+    const safeSummary = typeof result?.summary === 'string' ? extractErrorText(result.summary) : ''
+    checkPanel.replaceChildren(el('h3', 'egdesk-file-check-heading', `검사 결과 · ${script.name}`), el('pre', 'egdesk-file-check-body', safeSummary || '검사 결과를 확인할 수 없습니다.'), context)
     layoutCheckResult()
     showCheckPanel()
     refreshCheckStale()
@@ -1777,7 +1791,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     const targetRevision = draft.savedRevision
     const checked = await runCheck({ draftId: draft.id, revision: targetRevision, sha256: draft.savedHash })
     if (!present(generation) || draft?.id !== targetDraftId) return
-    checkPanel.replaceChildren(el('h3', 'egdesk-file-check-heading', '검사 결과'), el('pre', 'egdesk-file-check-body', checked?.summary || '검사 결과를 확인할 수 없습니다.'))
+    const safeSummary = typeof checked?.summary === 'string' ? extractErrorText(checked.summary) : ''
+    checkPanel.replaceChildren(el('h3', 'egdesk-file-check-heading', '검사 결과'), el('pre', 'egdesk-file-check-body', safeSummary || '검사 결과를 확인할 수 없습니다.'))
     layoutCheckResult()
     showCheckPanel()
     announce(`검사 결과 · 작업사본 ${targetRevision}${draft.bufferRevision !== targetRevision ? ' · 이후 변경 있음' : ''}`)
@@ -1879,14 +1894,16 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   // A content result line with its fixed-string matches marked.
   function matchedLine(match) {
     const line = el('span', 'egdesk-file-content-line')
+    const content = typeof match?.lineContent === 'string' ? match.lineContent : ''
     let at = 0
-    for (const range of Array.isArray(match.matchRanges) ? match.matchRanges : []) {
-      if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end) || range.start < at || range.end <= range.start || range.end > match.lineContent.length) continue
-      if (range.start > at) line.append(el('span', 'egdesk-file-content-text', match.lineContent.slice(at, range.start)))
-      line.append(el('mark', 'egdesk-file-content-match', match.lineContent.slice(range.start, range.end)))
+    const ranges = Array.isArray(match?.matchRanges) ? match.matchRanges.slice(0, 128) : []
+    for (const range of ranges) {
+      if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end) || range.start < at || range.end <= range.start || range.end > content.length) continue
+      if (range.start > at) line.append(el('span', 'egdesk-file-content-text', content.slice(at, range.start)))
+      line.append(el('mark', 'egdesk-file-content-match', content.slice(range.start, range.end)))
       at = range.end
     }
-    if (at < match.lineContent.length) line.append(el('span', 'egdesk-file-content-text', match.lineContent.slice(at)))
+    if (at < content.length) line.append(el('span', 'egdesk-file-content-text', content.slice(at)))
     return line
   }
 
@@ -1937,7 +1954,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   refreshRegions()
 
   root.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229 || Date.now() - compositionEndedAt < 100) return
+    if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229 || event.which === 229 || Date.now() - compositionEndedAt < 100) return
     if (event.key === 'Escape' && !scriptPanel.hidden && scriptPanel.contains(document.activeElement)) {
       event.preventDefault(); event.stopPropagation()
       scriptPanel.hidden = true

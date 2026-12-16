@@ -425,21 +425,65 @@ export function stripAnsi(text) {
 }
 
 // Masks strings that look like credentials before the card shows them.
+const KO_SECRET_LABELS = [
+  '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+]
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)((?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4})(?!•••|\\[(?:token|key|url|email|phone|account|redacted|REDACTED)\\])\\S+`,
+  'g',
+)
+const BASIC_AUTH_RE = /\b(Basic[ \t]{1,8})([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
+const isPlausibleBasicToken = tok =>
+  /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) ||
+  (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
+
 const SECRET_PATTERNS = [
-  [/\b(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,})/g, '•••'],
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '•••'],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, '•••'],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '•••'],
-  [/\bAKIA[0-9A-Z]{16}\b/g, '•••'],
+  [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g, '•••'],
+  [/(?<![A-Za-z0-9])(?:sk|pk|rk)-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi, '•••'],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/gi, '•••'],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/gi, '•••'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/gi, '•••'],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/gi, '•••'],
+  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi, '•••'],
+  [/(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi, '•••'],
+  [/(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g, '•••'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '•••'],
+  [/(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,24}:\/\/)[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@/gi, '$1•••@'],
+  [/(\b(?:set-)?cookie[ \t]*:[ \t]*)[^\r\n"']+/gi, '$1•••'],
   [/(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"'`]+/gi, '$1•••'],
+  [/(\bBearer[ \t]{1,8})[A-Za-z0-9._~+/=-]{8,}/gi, '$1•••'],
   [/((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi, '$1•••'],
+  [KO_SECRET_RE, '$1•••'],
 ]
 
 export function maskSecrets(text) {
   let out = typeof text === 'string' ? text : ''
   for (const [pattern, replacement] of SECRET_PATTERNS) out = out.replace(pattern, replacement)
+  out = out.replace(BASIC_AUTH_RE, (match, prefix, tok) => (isPlausibleBasicToken(tok) ? `${prefix}•••` : match))
   return out
+}
+
+function safeSliceStart(text, max) {
+  if (text.length <= max) return text
+  let cut = Math.max(0, max)
+  if (cut > 0 && cut < text.length) {
+    const hi = text.charCodeAt(cut - 1)
+    const lo = text.charCodeAt(cut)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) cut--
+  }
+  return text.slice(0, cut)
+}
+
+function safeSliceEnd(text, max) {
+  if (text.length <= max) return text
+  let start = Math.max(0, text.length - max)
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1)
+    const lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start++
+  }
+  return text.slice(start)
 }
 
 // string | {head, tail, omittedBytes, truncated} | {text} → {text, lines, truncated}
@@ -451,9 +495,11 @@ export function normalizeRunOutput(output) {
   let truncated = false
   if (typeof output === 'string') tail = output
   else if (output && typeof output === 'object') {
-    head = typeof output.head === 'string' ? output.head : ''
-    tail = typeof output.tail === 'string' ? output.tail : typeof output.text === 'string' ? output.text : ''
-    truncated = Boolean(output.truncated) || Number(output.omittedBytes) > 0
+    try { head = typeof output.head === 'string' ? output.head : '' } catch { head = '' }
+    try {
+      tail = typeof output.tail === 'string' ? output.tail : typeof output.text === 'string' ? output.text : ''
+    } catch { tail = '' }
+    try { truncated = Boolean(output.truncated) || Number(output.omittedBytes) > 0 } catch { truncated = false }
   }
   let text = head && tail ? `${head}${truncated ? '\n' : ''}${tail}` : head || tail
   const { maxScanChars, keepHeadChars } = RUN_RESULT_LIMITS
@@ -653,7 +699,7 @@ export function commandDisplay(command) {
   const inner = unwrapShellCommand(command).replace(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*)+/, '').replace(/\s+/g, ' ').trim()
   const masked = maskSecrets(inner)
   const max = RUN_RESULT_LIMITS.commandDisplayChars
-  return masked.length > max ? `${masked.slice(0, max)}…` : masked
+  return masked.length > max ? `${safeSliceStart(masked, max)}…` : masked
 }
 
 // ---- runner detection and counts ----
@@ -845,7 +891,7 @@ const NON_PROJECT_PATH = /^(?:node:|internal[\\/]|<anonymous>|\[eval|evalmachine
 
 function sourceLike(path) {
   if (!path || path.length > 1024 || /^\d+$/.test(path)) return false
-  if (/[\u0000-\u001f\u007f]/.test(path)) return false
+  if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(path)) return false
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return false
   return /[\\/]/.test(path) || /\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(path)
 }
@@ -932,7 +978,7 @@ export function firstProjectLocation(lines, ctx = {}) {
 function shortMessage(text) {
   const trimmed = maskSecrets(String(text || '').trim())
   const max = RUN_RESULT_LIMITS.maxMessageChars
-  return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed
+  return trimmed.length > max ? `${safeSliceStart(trimmed, max)}…` : trimmed
 }
 
 function messageAfter(lines, start, end) {
@@ -1125,7 +1171,7 @@ function outputTail(lines) {
   const trimmed = [...lines]
   while (trimmed.length && !trimmed.at(-1).trim()) trimmed.pop()
   let tail = trimmed.slice(-RUN_RESULT_LIMITS.tailLines).join('\n')
-  if (tail.length > RUN_RESULT_LIMITS.tailChars) tail = `…${tail.slice(-RUN_RESULT_LIMITS.tailChars)}`
+  if (tail.length > RUN_RESULT_LIMITS.tailChars) tail = `…${safeSliceEnd(tail, RUN_RESULT_LIMITS.tailChars)}`
   return maskSecrets(tail)
 }
 
@@ -1170,7 +1216,8 @@ function headlineFor({ kind, outcome, counts, problems, exitCode }) {
 }
 
 // input: {command, exitCode, status, durationMs, output, cwd, projectRoot, commandActions, os}
-export function summarizeRunResult(input = {}) {
+export function summarizeRunResult(rawInput = {}) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {}
   const ctx = { cwd: input.cwd || null, projectRoot: input.projectRoot || null, os: input.os || null }
   const classified = classifyCommand(input.command, { commandActions: input.commandActions })
   const { lines, truncated } = normalizeRunOutput(input.output)
@@ -1241,7 +1288,7 @@ export function renderRunResultCard({ document, result, onOpenLocation, maxFailu
   if (result.durationLabel) meta.append(el('span', 'egdesk-run-result-duration', result.durationLabel))
   if (Number.isInteger(result.exitCode)) meta.append(el('span', 'egdesk-run-result-exit', `종료 코드 ${result.exitCode}`))
   card.append(meta)
-  const failures = Array.isArray(result.failures) ? result.failures : []
+  const failures = (Array.isArray(result.failures) ? result.failures : []).filter(f => f && typeof f === 'object')
   const limit = Number.isInteger(maxFailures) && maxFailures >= 0 ? maxFailures : 5
   const shown = failures.slice(0, limit)
   if (shown.length) {

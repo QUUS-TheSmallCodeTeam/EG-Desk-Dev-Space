@@ -121,6 +121,9 @@ function bindArtboardLookFallback(doc, root, structuralNodes, callbacks) {
     if (registry?.observer) {
       try { registry.observer.disconnect(); } catch {}
     }
+    if (registry?.unloadHandler) {
+      try { doc?.defaultView?.removeEventListener?.('unload', registry.unloadHandler); } catch {}
+    }
     const entries = new Set();
     const runAll = () => {
       for (const ref of [...entries]) {
@@ -138,6 +141,9 @@ function bindArtboardLookFallback(doc, root, structuralNodes, callbacks) {
       }
       if (entries.size === 0) {
         try { registry.observer?.disconnect?.(); } catch {}
+        if (registry.unloadHandler) {
+          try { doc?.defaultView?.removeEventListener?.('unload', registry.unloadHandler); } catch {}
+        }
         artboardLookRegistries.delete(doc);
       }
     };
@@ -149,14 +155,15 @@ function bindArtboardLookFallback(doc, root, structuralNodes, callbacks) {
       observer = null;
     }
     if (!observer) return;
-    registry = { entries, observer, ObserverCtor };
+    const unloadHandler = () => {
+      try { observer.disconnect(); } catch {}
+      entries.clear();
+      artboardLookRegistries.delete(doc);
+    };
+    registry = { entries, observer, ObserverCtor, unloadHandler };
     artboardLookRegistries.set(doc, registry);
     try {
-      doc?.defaultView?.addEventListener?.('unload', () => {
-        try { observer.disconnect(); } catch {}
-        entries.clear();
-        artboardLookRegistries.delete(doc);
-      }, { once: true });
+      doc?.defaultView?.addEventListener?.('unload', unloadHandler, { once: true });
     } catch {}
   }
 
@@ -338,9 +345,13 @@ export function sanitizeArtboardSvg(raw, budget = { count: 0 }) {
   const rawVb = typeof raw.viewBox === 'string' && raw.viewBox.length <= 256
     ? raw.viewBox.trim().replace(/\s+/g, ' ')
     : '0 0 360 240';
-  const viewBox = rawVb.length <= MAX_ARTBOARD_SVG_VIEWBOX_LEN && SAFE_VIEWBOX_RE.test(rawVb)
-    ? rawVb
-    : '0 0 360 240';
+  let viewBox = '0 0 360 240';
+  if (rawVb.length <= MAX_ARTBOARD_SVG_VIEWBOX_LEN && SAFE_VIEWBOX_RE.test(rawVb)) {
+    const parts = rawVb.split(' ').map(Number);
+    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+      viewBox = rawVb;
+    }
+  }
   const rawChildren = Array.isArray(raw.children) ? raw.children : [];
   const children = [];
   for (const child of rawChildren) {
@@ -445,12 +456,26 @@ function renderArtboardSvgTree(doc, rawSpec, className = 'egd-artboard-svg', idP
   return root;
 }
 
+function safeSliceCodeUnits(str, maxUnits) {
+  if (str.length <= maxUnits) return str;
+  let cut = Math.max(0, maxUnits);
+  if (cut > 0 && cut < str.length) {
+    const hi = str.charCodeAt(cut - 1);
+    const lo = str.charCodeAt(cut);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) cut -= 1;
+  }
+  return str.slice(0, cut);
+}
+
 function cleanStr(raw, maxLen = 140) {
   if (typeof raw !== 'string') return '';
-  const collapsed = raw.replace(/\r/g, '').trim();
+  const collapsed = raw
+    .replace(/\r/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim();
   if (!collapsed) return '';
   if (collapsed.length <= maxLen) return collapsed;
-  return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
+  return `${safeSliceCodeUnits(collapsed, maxLen - 1).trimEnd()}…`;
 }
 
 function cleanTone(raw, fallback = 'neutral') {
@@ -556,15 +581,26 @@ let widgetSeq = 0;
 /**
  * Validate and normalize any of the 4 elite visual widget specifications.
  */
-export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
+export function validateVisualWidgetSpec(raw, options = {}) {
+  try {
+    const rawNow = options && typeof options === 'object' ? options.now : undefined;
+    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) && rawNow >= 0 ? Math.trunc(rawNow) : Date.now();
+    return validateVisualWidgetSpecInner(raw, now);
+  } catch {
+    return { ok: false, error: '위젯 사양 객체가 필요합니다.' };
+  }
+}
+
+function validateVisualWidgetSpecInner(raw, now) {
   if (!raw || typeof raw !== 'object') {
     return { ok: false, error: '위젯 사양 객체가 필요합니다.' };
   }
   const widgetType = safePrimitiveString(raw.widgetType || raw.type || '').trim().toLowerCase();
   if (!VISUAL_WIDGET_TYPES.includes(widgetType)) {
+    const safeType = /^[a-z0-9_-]{1,24}$/.test(widgetType) ? widgetType : 'unknown';
     return {
       ok: false,
-      error: `허용되지 않은 위젯 유형입니다: "${widgetType}". 공용 위젯 4종(compare, chart, diagram, approval)만 생성할 수 있습니다.`,
+      error: `허용되지 않은 위젯 유형입니다: "${safeType}". 공용 위젯 4종(compare, chart, diagram, approval)만 생성할 수 있습니다.`,
     };
   }
   const dumpViolation = detectTextDumpViolation(raw);
@@ -889,7 +925,7 @@ function cancelledCopyForAction(actionType) {
 
 function fitLabel(text, maxChars = 16) {
   const s = String(text || '');
-  return s.length <= maxChars ? s : `${s.slice(0, maxChars - 1)}…`;
+  return s.length <= maxChars ? s : `${safeSliceCodeUnits(s, maxChars - 1)}…`;
 }
 
 /**
@@ -1082,7 +1118,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         if (clickable) {
           row.addEventListener('click', () => onSpotlightCard(item.cardId));
           row.addEventListener('keydown', (ev) => {
-            if (ev.isComposing || ev.keyCode === 229) return;
+            if (ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault?.();
               onSpotlightCard(item.cardId);
@@ -1172,7 +1208,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       }
       if (widget.panels.length) {
         const grid = el(doc, 'div', { className: 'egd-artboard-grid' });
-        grid.style.setProperty('--egd-artboard-cols', String(widget.panels.length));
+        setArtboardStyleProp(grid.style, '--egd-artboard-cols', String(widget.panels.length));
         structuralNodes.push([grid, {
           flex: '1 1 auto',
           'min-height': '0',

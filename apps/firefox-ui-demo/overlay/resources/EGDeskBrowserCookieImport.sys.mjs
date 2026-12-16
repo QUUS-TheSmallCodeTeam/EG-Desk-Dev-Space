@@ -513,6 +513,13 @@ function classify(row, now, scopeMode, scopeBindings) {
   if (!/^\.?[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/u.test(host) ||
       host.includes('..') || !path.startsWith('/') || /[\u0000-\u001f\u007f]/u.test(host + name + path + value) ||
       (host.startsWith('.') && !host.slice(1).includes('.'))) return { category: 'unsupported' };
+  const hostLabels = (host.startsWith('.') ? host.slice(1) : host).split('.');
+  if (hostLabels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))) return { category: 'unsupported' };
+  if (host.startsWith('.') && /^[0-9]+$/u.test(hostLabels[hostLabels.length - 1])) return { category: 'unsupported' };
+  if (/[\s;=,"\\]/u.test(name) || path.includes(';')) return { category: 'unsupported' };
+  if (/^__secure-/i.test(name) && !secure) return { category: 'unsupported' };
+  if (/^__host-/i.test(name) && (!secure || host.startsWith('.') || path !== '/')) return { category: 'unsupported' };
+  if (samesite === 0 && !secure) return { category: 'unsupported' };
   if (encrypted.length && value !== '') return { category: 'failed' };
   if (encrypted.length && (encrypted.length < 19 || (encrypted.length - 3) % 16 !== 0 ||
       encrypted[0] !== 0x76 || encrypted[1] !== 0x31 || encrypted[2] !== 0x30)) {
@@ -698,7 +705,12 @@ export function createBrowserCookieImporter(rawOptions = {}) {
   }
 
   async function listProfiles(params) {
-    const { explicitUserRequest = false } = params && typeof params === 'object' ? params : {};
+    let explicitUserRequest = false;
+    try {
+      explicitUserRequest = params && typeof params === 'object' ? params.explicitUserRequest === true : false;
+    } catch {
+      return { supported: false, profiles: [], reason: 'unavailable' };
+    }
     const available = availability();
     if (!available.supported) {
       if (!busy) profiles.clear();
@@ -781,11 +793,18 @@ export function createBrowserCookieImporter(rawOptions = {}) {
   }
 
   async function importProfile(params) {
-    const { profileId, explicitUserConsent = false, scopeMode = 'preserve',
-      explicitScopeCompatibilityConsent = false, signal } = params && typeof params === 'object' ? params : {};
     const counts = counts0();
     const receipt = (status, reason, extra = {}) => ({ status, counts: { ...counts },
       ...(reason ? { reason } : {}), ...extra });
+    let profileId, explicitUserConsent = false, scopeMode = 'preserve', explicitScopeCompatibilityConsent = false, signal;
+    try {
+      if (params && typeof params === 'object') {
+        ({ profileId, explicitUserConsent = false, scopeMode = 'preserve',
+          explicitScopeCompatibilityConsent = false, signal } = params);
+      }
+    } catch {
+      return receipt('failed', 'unavailable');
+    }
     const available = availability();
     if (!available.supported) return receipt('unsupported', available.reason);
     if (explicitUserConsent !== true) return receipt('failed', 'explicit-user-consent-required');

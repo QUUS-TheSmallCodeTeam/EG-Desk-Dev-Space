@@ -176,8 +176,17 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   compact(value, max = 180) {
-    const text = String(value || "").replace(/\s+/g, " ").trim();
-    return text.length > max ? `${text.slice(0, max - 3).trimEnd()}...` : text;
+    let raw = "";
+    try { raw = String(value || ""); } catch { return ""; }
+    const text = raw.replace(/\s+/g, " ").trim();
+    if (text.length <= max) return text;
+    let cut = Math.max(0, max - 3);
+    if (cut > 0 && cut < text.length) {
+      const hi = text.charCodeAt(cut - 1);
+      const lo = text.charCodeAt(cut);
+      if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) cut--;
+    }
+    return `${text.slice(0, cut).trimEnd()}...`;
   }
 
   // Non-cryptographic 53-bit fingerprint (cyrb53). It only notices that a
@@ -307,13 +316,18 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // origins, and an opaque origin never matches.
   sameOriginDocument(doc) {
     if (!doc) return false;
-    const top = this.document?.nodePrincipal, inner = doc.nodePrincipal;
+    let top = null, inner = null;
+    try { top = this.document?.nodePrincipal || null; } catch { return false; }
+    try { inner = doc.nodePrincipal || null; } catch { return false; }
     if (top || inner) {
       try { return !!top && !!inner && top.equals(inner) === true; } catch { return false; }
     }
     const originOf = href => { try { return new URL(href).origin; } catch { return "null"; } };
-    const topOrigin = originOf(this.contentWindow?.location?.href);
-    return topOrigin !== "null" && topOrigin === originOf(doc.location?.href ?? doc.URL);
+    let topHref = "", innerHref = "";
+    try { topHref = this.contentWindow?.location?.href || ""; } catch { return false; }
+    try { innerHref = doc.location?.href ?? doc.URL ?? ""; } catch { return false; }
+    const topOrigin = originOf(topHref);
+    return topOrigin !== "null" && topOrigin === originOf(innerHref);
   }
 
   windowFor(node) {
@@ -354,26 +368,35 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   isVisible(node) {
-    if (!node || !node.getBoundingClientRect) return false;
-    const rect = node.getBoundingClientRect();
-    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) return false;
-    for (let current = node; current; current = this.composedParent(current)) {
-      if (current.hidden || current.inert || current.getAttribute?.("aria-hidden") === "true") return false;
-      const style = this.styleFor(current);
-      if (style.display === "none" || ["hidden", "collapse"].includes(style.visibility) || Number(style.opacity) === 0) return false;
+    if (!node) return false;
+    try {
+      if (typeof node.getBoundingClientRect !== "function") return false;
+      const rect = node.getBoundingClientRect();
+      if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) return false;
+      for (let current = node, depth = 0; current && depth < 512; current = this.composedParent(current), depth++) {
+        if (current.hidden || current.inert || current.getAttribute?.("aria-hidden") === "true") return false;
+        const style = this.styleFor(current);
+        if (!style || style.display === "none" || ["hidden", "collapse"].includes(style.visibility) || Number(style.opacity) === 0) return false;
+      }
+      // A node in a same-origin frame is visible only if its frame element is.
+      const frame = this.frameByDocument.get(node.ownerDocument);
+      return !frame || this.isVisible(frame.frameElement);
+    } catch {
+      return false;
     }
-    // A node in a same-origin frame is visible only if its frame element is.
-    const frame = this.frameByDocument.get(node.ownerDocument);
-    return !frame || this.isVisible(frame.frameElement);
   }
 
   isDisabled(node) {
-    if (node?.disabled === true) return true;
-    try { if (node?.matches?.(":disabled")) return true; } catch {}
-    for (let current = node; current; current = this.composedParent(current)) {
-      if (current.getAttribute?.("aria-disabled") === "true") return true;
+    try {
+      if (node?.disabled === true) return true;
+      try { if (node?.matches?.(":disabled")) return true; } catch {}
+      for (let current = node, depth = 0; current && depth < 512; current = this.composedParent(current), depth++) {
+        if (current.getAttribute?.("aria-disabled") === "true") return true;
+      }
+      return false;
+    } catch {
+      return false;
     }
-    return false;
   }
 
   // An editing host: contenteditable itself, not nested in another editable.
@@ -533,7 +556,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         const label = doc.querySelector(`label[for="${escaped}"]`);
         if (label?.textContent) parts.push(label.textContent);
       }
-      for (let parent = this.composedParent(node); parent; parent = this.composedParent(parent)) {
+      for (let parent = this.composedParent(node), depth = 0; parent && depth < 512; parent = this.composedParent(parent), depth++) {
         if (String(parent.tagName || "").toLowerCase() === "label") {
           if (parent.textContent) parts.push(parent.textContent);
           break;
@@ -549,20 +572,34 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // reading (the default, unchanged) but is not by itself a reason to call a form sensitive: Google's search form carries six (ei, hl, source, ...). A hidden field named like a secret still is.
   isSensitiveControl(node, { allowHidden = false } = {}) {
     if (!node) return false;
-    const tag = String(node.tagName || "").toLowerCase();
-    if (!node.isContentEditable && !["input", "textarea", "select"].includes(tag)) return false;
-    const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
+    let tag = "", editable = false, type = "", autocomplete = "";
+    try {
+      tag = String(node.tagName || "").toLowerCase();
+      editable = node.isContentEditable === true;
+      if (!editable && !["input", "textarea", "select"].includes(tag)) return false;
+      type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
+      autocomplete = String(node.getAttribute?.("autocomplete") || "");
+    } catch {
+      return true;
+    }
     if (type === "password") {
       try { this.seenPasswordNodes.add(node); } catch {}
       return true;
     }
     if (this.seenPasswordNodes?.has(node)) return true;
     if (type === "hidden" && !allowHidden) return true;
+    if (isSensitiveAutocomplete(autocomplete)) return true;
     if (this.hasPrivateAncestor(node)) return true;
-    const rawHints = ["autocomplete", "name", "id", "aria-label", "placeholder"].map(key =>
-      String(node.getAttribute?.(key) || (key === "id" ? node.id : "") || ""));
+    const rawHints = ["autocomplete", "name", "id", "aria-label", "placeholder"].map(key => {
+      try { return String(node.getAttribute?.(key) || (key === "id" ? node.id : "") || ""); }
+      catch { return ""; }
+    });
     const labelText = this.associatedLabelText(node);
     if (labelText) rawHints.push(labelText);
+    const nfcHints = rawHints.join(" ").normalize("NFC");
+    if (/비밀번호|패스워드|비번|신용카드|카드\s*번호|인증\s*번호|인증\s*코드|보안\s*코드|주민\s*등록\s*번호|주민\s*번호|계좌\s*번호|결제\s*비밀번호|일회용\s*코드|비밀\s*답변/.test(nfcHints)) {
+      return true;
+    }
     const hints = rawHints
       .map(v => v.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z0-9]+/g, " "))
       .join(" ");
@@ -579,7 +616,11 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   composedParent(node) {
-    return node?.parentElement || node?.parentNode?.host || node?.getRootNode?.()?.host || null;
+    try {
+      return node?.parentElement || node?.parentNode?.host || node?.getRootNode?.()?.host || null;
+    } catch {
+      return null;
+    }
   }
 
   safeNavigationUrl(value) {
@@ -977,20 +1018,26 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       } catch { return; }
       const matched = new Set(matchedList), pushed = new Set();
       for (let index = 0; index < elements.length && scanned < MAX_SCAN_ELEMENTS; index++, scanned++) {
-        const element = elements[index];
-        if (matched.has(element)) { candidates.push(element); pushed.add(element); }
-        else if (classify && this.extraCandidateKind(element, budget)) { candidates.push(element); pushed.add(element); }
-        const tag = String(element.tagName || "").toUpperCase();
-        if (tag === "IFRAME" || tag === "FRAME") { this.scanFrame(element, frame, visit, inaccessibleFrames); continue; }
-        const shadow = this.shadowRootOf(element);
-        if (shadow) {
-          if (shadowDepth < MAX_SHADOW_DEPTH) visit(shadow, frame, shadowDepth + 1);
-          else shadowTruncated = true;
-        }
+        try {
+          const element = elements[index];
+          if (!element) continue;
+          if (matched.has(element)) { candidates.push(element); pushed.add(element); }
+          else if (classify && this.extraCandidateKind(element, budget)) { candidates.push(element); pushed.add(element); }
+          const tag = String(element.tagName || "").toUpperCase();
+          if (tag === "IFRAME" || tag === "FRAME") { this.scanFrame(element, frame, visit, inaccessibleFrames); continue; }
+          const shadow = this.shadowRootOf(element);
+          if (shadow) {
+            if (shadowDepth < MAX_SHADOW_DEPTH) visit(shadow, frame, shadowDepth + 1);
+            else shadowTruncated = true;
+          }
+        } catch {}
       }
       // Past the scan budget the remaining interactive elements still count,
       // in document order; only their shadow roots and frames go unread.
-      for (const element of matchedList) if (!pushed.has(element)) candidates.push(element);
+      for (const element of matchedList) {
+        if (candidates.length >= MAX_SCAN_ELEMENTS) break;
+        if (!pushed.has(element)) candidates.push(element);
+      }
     };
     visit(doc, null, 0);
     // truncated: the element budget or shadow depth limit ran out, so some
@@ -1010,9 +1057,36 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       reason, bounds: this.roundedBounds(this.viewportRect(frameElement)) });
   }
 
+  nodeFilterConstants() {
+    try {
+      const nf = this.contentWindow?.NodeFilter;
+      if (nf && typeof nf.SHOW_TEXT === "number" && typeof nf.FILTER_ACCEPT === "number" && typeof nf.FILTER_REJECT === "number") {
+        return nf;
+      }
+    } catch {}
+    return { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
+  }
+
+  safeElementHref(node) {
+    let raw = "";
+    try {
+      const prop = node.href;
+      if (typeof prop === "string") raw = prop;
+      else if (prop && typeof prop === "object" && typeof prop.baseVal === "string") raw = prop.baseVal;
+      else {
+        const attr = node.getAttribute?.("href");
+        if (typeof attr === "string") raw = attr;
+      }
+    } catch { return ""; }
+    if (!raw) return "";
+    const normalized = raw.replace(/[\u0000-\u0020\u007f]+/g, "");
+    if (/^(?:javascript|vbscript|data):/i.test(normalized)) return "";
+    return raw;
+  }
+
   textSegments(doc, limit = 80, scan = this.scanRoots(doc)) {
     const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), 500)) : 80;
-    const filter = this.contentWindow.NodeFilter;
+    const filter = this.nodeFilterConstants();
     const seen = new Set();
     const segments = [];
     let visited = 0;
@@ -1022,25 +1096,35 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       const walkRoot = isDocument ? root.body || root.documentElement : root;
       const owner = isDocument ? root : root.ownerDocument;
       if (!walkRoot || typeof owner?.createTreeWalker !== "function") continue;
-      const walker = owner.createTreeWalker(walkRoot, filter.SHOW_TEXT, {
-        acceptNode: (node) => {
-          if (++visited > MAX_TEXT_MATCH_NODES) return filter.FILTER_REJECT;
-          const text = this.compact(node.nodeValue, 180);
-          if (!text || text.length < 2) return filter.FILTER_REJECT;
-          const parent = node.parentElement || node.parentNode?.host;
-          if (!parent || TEXT_EXCLUDED_PARENTS.has(String(parent.tagName || "").toUpperCase()) ||
-              !this.isVisible(parent) || this.isSensitiveText(node)) return filter.FILTER_REJECT;
-          return filter.FILTER_ACCEPT;
-        },
-      });
-      let node = walker.nextNode();
+      let walker;
+      try {
+        walker = owner.createTreeWalker(walkRoot, filter.SHOW_TEXT, {
+          acceptNode: (node) => {
+            if (++visited > MAX_TEXT_MATCH_NODES) return filter.FILTER_REJECT;
+            try {
+              const text = this.compact(node.nodeValue, 180);
+              if (!text || text.length < 2) return filter.FILTER_REJECT;
+              const parent = node.parentElement || node.parentNode?.host;
+              if (!parent || TEXT_EXCLUDED_PARENTS.has(String(parent.tagName || "").toUpperCase()) ||
+                  !this.isVisible(parent) || this.isSensitiveText(node)) return filter.FILTER_REJECT;
+              return filter.FILTER_ACCEPT;
+            } catch {
+              return filter.FILTER_REJECT;
+            }
+          },
+        });
+      } catch { continue; }
+      let node = null;
+      try { node = walker.nextNode(); } catch { continue; }
       while (node && segments.length < safeLimit && visited <= MAX_TEXT_MATCH_NODES) {
-        const text = this.compact(node.nodeValue, 180);
-        if (text && !seen.has(text)) {
-          seen.add(text);
-          segments.push(text);
-        }
-        node = walker.nextNode();
+        try {
+          const text = this.compact(node.nodeValue, 180);
+          if (text && !seen.has(text)) {
+            seen.add(text);
+            segments.push(text);
+          }
+          node = walker.nextNode();
+        } catch { break; }
       }
     }
     return segments;
@@ -1053,7 +1137,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       role: this.roleFor(node),
       label: this.labelFor(node),
       tag: String(node.tagName || "").toLowerCase(),
-      href: privateAncestor ? "" : (node.href || node.getAttribute?.("href") || ""),
+      href: privateAncestor ? "" : this.safeElementHref(node),
       value: this.valueFor(node),
       // Only the observed, visible, non-private control can release a short value to the local step UI.
       ...(!privateAncestor && ['input', 'select', 'textarea'].includes(String(node.tagName || '').toLowerCase()) &&
@@ -1067,25 +1151,29 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   choiceFacts(node) {
-    const tag = String(node.tagName || '').toLowerCase();
-    const toggle = tag === 'input' && ['checkbox','radio'].includes(node.type);
-    if ((!toggle && tag !== 'select' && !(tag === 'input' && ['date','time','number'].includes(node.type))) || this.isSensitiveControl(node)) return {};
-    const labels = [];
-    for (let p = node.parentElement; p; p = p.parentElement) {
-      if (p.matches?.('fieldset,section,form,[role=region],[role=dialog]')) labels.push(p.getAttribute('aria-label') || p.querySelector(':scope > legend,:scope > h1,:scope > h2,:scope > h3')?.textContent || '');
+    try {
+      const tag = String(node.tagName || '').toLowerCase();
+      const toggle = tag === 'input' && ['checkbox','radio'].includes(node.type);
+      if ((!toggle && tag !== 'select' && !(tag === 'input' && ['date','time','number'].includes(node.type))) || this.isSensitiveControl(node)) return {};
+      const labels = [];
+      for (let p = node.parentElement, depth = 0; p && depth < 512; p = p.parentElement, depth++) {
+        if (p.matches?.('fieldset,section,form,[role=region],[role=dialog]')) labels.push(p.getAttribute('aria-label') || p.querySelector(':scope > legend,:scope > h1,:scope > h2,:scope > h3')?.textContent || '');
+      }
+      const choice = { inForm: !!node.form, sensitiveRegion: !!node.closest?.('[data-sensitive],[data-private]'), regionLabels: labels.map(s => this.compact(s, 120)),
+        immediate: ['onchange','onclick','oninput','aria-checked'].some(a => node.hasAttribute?.(a)) };
+      if (toggle) return { choice, checked: !!node.checked, choiceValue: this.boundedValue(node.value || '') };
+      if (tag !== 'select') return { choice };
+      choice.multiple = !!node.multiple;
+      choice.truncated = (node.options?.length ?? 0) > MAX_SELECT_OPTIONS;
+      const options = [];
+      for (let i = 0; i < Math.min(MAX_SELECT_OPTIONS, node.options?.length ?? 0); i++) {
+        const o = node.options[i];
+        options.push({ label: this.compact(o.label, 100), value: String(o.value).slice(0, 120), disabled: !!o.disabled || o.parentElement?.disabled === true || o.value.length > 120 });
+      }
+      return { choice, options, selectedLabel: this.compact(node.selectedOptions?.[0]?.label || '', 100) };
+    } catch {
+      return {};
     }
-    const choice = { inForm: !!node.form, sensitiveRegion: !!node.closest?.('[data-sensitive],[data-private]'), regionLabels: labels.map(s => this.compact(s, 120)),
-      immediate: ['onchange','onclick','oninput','aria-checked'].some(a => node.hasAttribute?.(a)) };
-    if (toggle) return { choice, checked: !!node.checked, choiceValue: this.boundedValue(node.value || '') };
-    if (tag !== 'select') return { choice };
-    choice.multiple = !!node.multiple;
-    choice.truncated = (node.options?.length ?? 0) > MAX_SELECT_OPTIONS;
-    const options = [];
-    for (let i = 0; i < Math.min(MAX_SELECT_OPTIONS, node.options?.length ?? 0); i++) {
-      const o = node.options[i];
-      options.push({ label: this.compact(o.label, 100), value: String(o.value).slice(0, 120), disabled: !!o.disabled || o.parentElement?.disabled === true || o.value.length > 120 });
-    }
-    return { choice, options, selectedLabel: this.compact(node.selectedOptions?.[0]?.label || '', 100) };
   }
 
   // L8 c20: facts the helper's read-only-navigation proof reads for a button (the helper presses one only when they prove a same-site GET
@@ -1184,7 +1272,9 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     let checked = 0;
     for (const node of scan.candidates) {
       if (items.length >= safeLimit || ++checked > MAX_SCAN_ELEMENTS) break;
-      if (this.isVisible(node)) items.push(this.elementItem(node));
+      try {
+        if (this.isVisible(node)) items.push(this.elementItem(node));
+      } catch {}
     }
     return items;
   }
@@ -1223,34 +1313,44 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   focusedElement(doc) {
-    const active = this.deepActiveElement(doc);
-    if (!active || active === doc.body || active === doc.documentElement || !this.isVisible(active)) return null;
-    return {
-      ref: this.elementRef(active),
-      role: this.roleFor(active),
-      label: this.labelFor(active),
-      value: this.valueFor(active),
-    };
+    try {
+      const active = this.deepActiveElement(doc);
+      if (!active || active === doc.body || active === doc.documentElement || !this.isVisible(active)) return null;
+      return {
+        ref: this.elementRef(active),
+        role: this.roleFor(active),
+        label: this.labelFor(active),
+        value: this.valueFor(active),
+      };
+    } catch {
+      return null;
+    }
   }
 
   observationState() {
     const doc = this.document;
     if (doc !== this.observedDocument) {
       if (this.observedDocument) this.documentId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-      this.observer?.disconnect?.();
+      try { this.observer?.disconnect?.(); } catch {}
       this.observedDocument = doc;
       this.observer = null;
       this.frameByKey.clear();
       this.frameByDocument = new WeakMap();
       this.watchedRoots = new WeakSet();
       this.revision++;
-      if (doc?.documentElement && this.contentWindow.MutationObserver) {
-        this.observer = new this.contentWindow.MutationObserver(() => { this.revision++; });
-        this.observer.observe(doc.documentElement, MUTATION_OPTIONS);
-        this.watchedRoots.add(doc);
+      try {
+        if (doc?.documentElement && typeof this.contentWindow?.MutationObserver === "function") {
+          this.observer = new this.contentWindow.MutationObserver(() => { this.revision++; });
+          this.observer.observe(doc.documentElement, MUTATION_OPTIONS);
+          this.watchedRoots.add(doc);
+        }
+      } catch {
+        this.observer = null;
       }
     }
-    if (this.observer?.takeRecords().length) this.revision++;
+    try {
+      if (this.observer?.takeRecords().length) this.revision++;
+    } catch {}
     // A same-origin frame that navigated, left the page or changed origin
     // ends its generation: its refs become stale and the revision moves.
     for (const record of [...this.frameByKey.values()]) {
@@ -1318,16 +1418,22 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // Unlike isVisible this ignores aria-hidden and inert, which still paint.
   // null when the box cannot be measured (unknown, so never "does not paint").
   paints(node) {
-    if (!node?.getBoundingClientRect) return null;
-    const rect = node.getBoundingClientRect();
-    if (!Number.isFinite(rect?.width) || !Number.isFinite(rect?.height)) return null;
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-    for (let current = node; current; current = this.composedParent(current)) {
-      const style = this.styleFor(current);
-      if (style.display === "none" || ["hidden", "collapse"].includes(style.visibility) || Number(style.opacity) === 0) return false;
+    if (!node) return null;
+    try {
+      if (typeof node.getBoundingClientRect !== "function") return null;
+      const rect = node.getBoundingClientRect();
+      if (!Number.isFinite(rect?.width) || !Number.isFinite(rect?.height)) return null;
+      if (!(rect.width > 0) || !(rect.height > 0)) return false;
+      for (let current = node, depth = 0; current && depth < 512; current = this.composedParent(current), depth++) {
+        const style = this.styleFor(current);
+        if (!style) return null;
+        if (style.display === "none" || ["hidden", "collapse"].includes(style.visibility) || Number(style.opacity) === 0) return false;
+      }
+      const frame = this.frameByDocument.get(node.ownerDocument);
+      return !frame || this.paints(frame.frameElement);
+    } catch {
+      return null;
     }
-    const frame = this.frameByDocument.get(node.ownerDocument);
-    return !frame || this.paints(frame.frameElement);
   }
 
   // Sensitive for the screenshot: the observation's sensitive control rule
@@ -1447,27 +1553,37 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // case-sensitive), across the same roots an observation reads. Field
   // values, editors, sensitive controls and hidden text never match.
   visibleTextMatches(doc, needle) {
-    const filter = this.contentWindow.NodeFilter;
+    const filter = this.nodeFilterConstants();
+    const nfcNeedle = String(needle || "").normalize("NFC");
     let visited = 0, matches = 0;
     for (const root of this.scanRoots(doc, { classify: false }).roots) {
       const isDocument = root === doc || root.nodeType === 9;
       const walkRoot = isDocument ? root.body || root.documentElement : root;
       const owner = isDocument ? root : root.ownerDocument;
       if (!walkRoot || typeof owner?.createTreeWalker !== "function") continue;
-      const walker = owner.createTreeWalker(walkRoot, filter.SHOW_TEXT, {
-        acceptNode: (node) => {
-          if (++visited > MAX_TEXT_MATCH_NODES) return filter.FILTER_REJECT;
-          const text = String(node.nodeValue || "").slice(0, 10000).replace(/\s+/g, " ").trim();
-          if (!text.includes(needle)) return filter.FILTER_REJECT;
-          const parent = node.parentElement || node.parentNode?.host;
-          if (!parent || TEXT_EXCLUDED_PARENTS.has(String(parent.tagName || "").toUpperCase()) ||
-              !this.isVisible(parent) || this.isSensitiveText(node)) return filter.FILTER_REJECT;
-          return filter.FILTER_ACCEPT;
-        },
-      });
-      while (walker.nextNode()) {
-        if (++matches >= MAX_TEXT_MATCHES) return matches;
-      }
+      let walker;
+      try {
+        walker = owner.createTreeWalker(walkRoot, filter.SHOW_TEXT, {
+          acceptNode: (node) => {
+            if (++visited > MAX_TEXT_MATCH_NODES) return filter.FILTER_REJECT;
+            try {
+              const text = String(node.nodeValue || "").slice(0, 10000).replace(/\s+/g, " ").trim().normalize("NFC");
+              if (!text.includes(nfcNeedle)) return filter.FILTER_REJECT;
+              const parent = node.parentElement || node.parentNode?.host;
+              if (!parent || TEXT_EXCLUDED_PARENTS.has(String(parent.tagName || "").toUpperCase()) ||
+                  !this.isVisible(parent) || this.isSensitiveText(node)) return filter.FILTER_REJECT;
+              return filter.FILTER_ACCEPT;
+            } catch {
+              return filter.FILTER_REJECT;
+            }
+          },
+        });
+      } catch { continue; }
+      try {
+        while (walker.nextNode()) {
+          if (++matches >= MAX_TEXT_MATCHES) return matches;
+        }
+      } catch {}
       if (visited > MAX_TEXT_MATCH_NODES) break;
     }
     return matches;
@@ -2035,10 +2151,12 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // the target (or inside it) and whether every one was trusted. Capture-only,
   // never cancel, removed in finally.
   watchTargetEvents(target, names) {
-    const seen = Object.fromEntries(names.map(name => [name, false]));
+    const seen = Object.create(null);
+    for (const name of names) seen[name] = false;
     let trusted = null;
     const listener = event => {
-      seen[event?.type] = true;
+      const type = event?.type;
+      if (typeof type === "string" && Object.hasOwn(seen, type)) seen[type] = true;
       trusted = (trusted ?? true) && event?.isTrusted === true;
     };
     for (const name of names) target.addEventListener?.(name, listener, true);
