@@ -13,15 +13,39 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 
+// Ignore SIGPIPE so a closed stdout pipe never terminates the recorder before finalizing the MP4.
+signal(SIGPIPE, SIG_IGN)
+
 let outLock = NSLock()
+func writeAllStdout(_ data: Data) {
+    data.withUnsafeBytes { rawBuf in
+        guard let base = rawBuf.baseAddress else { return }
+        var offset = 0
+        let total = rawBuf.count
+        while offset < total {
+            let written = Darwin.write(STDOUT_FILENO, base.advanced(by: offset), total - offset)
+            if written > 0 {
+                offset += written
+            } else if written < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+    }
+}
 func emit(_ obj: [String: Any]) {
     guard JSONSerialization.isValidJSONObject(obj),
           let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
           let s = String(data: d, encoding: .utf8),
           let payload = (s + "\n").data(using: .utf8) else { return }
     outLock.lock()
-    FileHandle.standardOutput.write(payload)
+    writeAllStdout(payload)
     outLock.unlock()
+}
+func safeInt(_ value: Double, fallback: Int = 0) -> Int {
+    guard value.isFinite, value >= Double(Int.min), value < Double(Int.max) else { return fallback }
+    return Int(value)
 }
 func fail(_ reason: String, _ detail: String = "", code: Int32 = 1) -> Never {
     emit(["event": "error", "reason": reason, "detail": detail]); exit(code)
@@ -323,7 +347,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
         let err: [String: Any]? = error ?? (failed ? describe(w.error) : nil)
         writer = nil; input = nil; audioInput = nil; sessionStarted = false; lastAudioPTS = .invalid; segAudioSamples = 0
         let recentAtClose = recent; recent = []; lastCloseReason = reason
-        let lastMs = lastPTS.isValid && firstPTS.isValid ? Int((lastPTS - firstPTS).seconds * 1000) : 0
+        let lastMs = lastPTS.isValid && firstPTS.isValid ? safeInt((lastPTS - firstPTS).seconds * 1000) : 0
         func report() {
             var ev: [String: Any] = ["event": "segment-closed", "index": idx, "file": url.path, "frames": n, "audioSamples": aN, "reason": reason, "durationMs": lastMs,
                 "startMs": Int(opened.timeIntervalSince(startedAt) * 1000), "endMs": Int(Date().timeIntervalSince(startedAt) * 1000), "ok": err == nil && w.status != .failed]
@@ -444,8 +468,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
             let cr = (a?[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
             let dr = (a?[.dirtyRects] as? [NSDictionary])?.count ?? -1
             let sc = (a?[.scaleFactor] as? NSNumber)?.doubleValue ?? 0
-            let dt = lastPTS.isValid ? Int((pts - lastPTS).seconds * 1000) : 0
-            recent.append("t=\(firstPTS.isValid ? Int((pts - firstPTS).seconds * 1000) : 0) dt=\(dt) cr=\(cr.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-") dirty=\(dr) sc=\(sc) buf=\(fw)x\(fh)")
+            let dt = lastPTS.isValid ? safeInt((pts - lastPTS).seconds * 1000) : 0
+            let tMs = firstPTS.isValid ? safeInt((pts - firstPTS).seconds * 1000) : 0
+            recent.append("t=\(tMs) dt=\(dt) cr=\(cr.map { "\(safeInt(Double($0.width)))x\(safeInt(Double($0.height)))" } ?? "-") dirty=\(dr) sc=\(sc) buf=\(fw)x\(fh)")
             if recent.count > 10 { recent.removeFirst() }
         }
         guard w2.status == .writing else { return }
@@ -547,15 +572,95 @@ for sig in [SIGINT, SIGTERM] {
     src.resume()
     signalSources.append(src)
 }
+enum MaskStdinLine {
+    case line(String)
+    case tooLong
+    case invalidUtf8
+    case eof
+}
+final class BoundedMaskStdinReader {
+    private var pending = Data()
+    private var chunk = [UInt8](repeating: 0, count: 4096)
+    private let maxBytes: Int
+    init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+    func nextLine() -> MaskStdinLine {
+        var line = Data()
+        var tooLong = false
+        while true {
+            if !pending.isEmpty {
+                if let nlIdx = pending.firstIndex(of: 0x0A) {
+                    let takeCount = nlIdx - pending.startIndex
+                    if !tooLong {
+                        if line.count + takeCount > maxBytes {
+                            tooLong = true
+                            line.removeAll(keepingCapacity: false)
+                        } else {
+                            line.append(pending[pending.startIndex..<nlIdx])
+                        }
+                    }
+                    let afterNl = pending.index(after: nlIdx)
+                    if afterNl < pending.endIndex {
+                        pending = Data(pending[afterNl...])
+                    } else {
+                        pending.removeAll(keepingCapacity: true)
+                    }
+                    if tooLong { return .tooLong }
+                    if line.last == 0x0D { line.removeLast() }
+                    guard let s = String(data: line, encoding: .utf8) else { return .invalidUtf8 }
+                    return .line(s)
+                }
+                if !tooLong {
+                    if line.count + pending.count > maxBytes {
+                        tooLong = true
+                        line.removeAll(keepingCapacity: false)
+                    } else {
+                        line.append(pending)
+                    }
+                }
+                pending.removeAll(keepingCapacity: true)
+            }
+            let n = chunk.withUnsafeMutableBytes { buf -> Int in
+                guard let base = buf.baseAddress else { return -1 }
+                return Darwin.read(STDIN_FILENO, base, buf.count)
+            }
+            if n > 0 {
+                pending.append(contentsOf: chunk[0..<n])
+            } else if n == 0 {
+                if tooLong { return .tooLong }
+                if line.isEmpty { return .eof }
+                if line.last == 0x0D { line.removeLast() }
+                guard let s = String(data: line, encoding: .utf8) else { return .invalidUtf8 }
+                return .line(s)
+            } else if errno == EINTR {
+                continue
+            } else {
+                return .eof
+            }
+        }
+    }
+}
+
 Thread.detachNewThread {
-    while let line = readLine(strippingNewline: true) {
-        let t = line.trimmingCharacters(in: .whitespaces)
-        if t == "q" { Task { await rec.finish() }; return }
-        if t.utf8.count > maxMaskLineBytes {
+    let maskReader = BoundedMaskStdinReader(maxBytes: maxMaskLineBytes)
+    maskLoop: while true {
+        let line: String
+        switch maskReader.nextLine() {
+        case .eof:
+            break maskLoop
+        case .tooLong:
             rec.setMask([fullFrameMaskBox()], rev: 0)
             emit(["event": "error", "reason": "invalid-mask-fail-closed", "detail": "mask line exceeds byte limit", "fatal": false])
             continue
+        case .invalidUtf8:
+            rec.setMask([fullFrameMaskBox()], rev: 0)
+            emit(["event": "error", "reason": "invalid-mask-fail-closed", "detail": "invalid UTF-8 in mask line", "fatal": false])
+            continue
+        case .line(let parsed):
+            line = parsed
         }
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t == "q" { Task { await rec.finish() }; return }
         guard t.hasPrefix("{") else { continue }
         guard let d = t.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
             rec.setMask([fullFrameMaskBox()], rev: 0)
@@ -563,8 +668,9 @@ Thread.detachNewThread {
             continue
         }
         guard let rawMask = o["mask"] else { continue }
+        // Use strict `< Double(Int.max)`: IEEE-754 Double(Int.max) rounds up to 2^63, which traps Int(d).
         let revVal = isRealFiniteNumber(o["rev"]).flatMap { d in
-            (d >= Double(Int.min) && d <= Double(Int.max)) ? Int(d) : nil
+            (d >= Double(Int.min) && d < Double(Int.max)) ? Int(d) : nil
         } ?? 0
         guard let m = rawMask as? [[String: Any]], m.count <= maxMaskBoxes else {
             rec.setMask([fullFrameMaskBox()], rev: revVal)

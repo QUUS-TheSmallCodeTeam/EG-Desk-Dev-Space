@@ -99,7 +99,7 @@ def load(path):
         raise store_mod.StoreError('wm file-map exceeds maximum size (%d bytes)' % MAX_WM_BYTES)
     try:
         data = json.loads(raw.decode('utf-8'))
-    except (UnicodeDecodeError, ValueError) as error:
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         raise store_mod.StoreError('invalid wm file-map JSON: %s' % error)
     label = 'wm file-map'
     if isinstance(data, dict) and (data.get('version') or data.get('updated')):

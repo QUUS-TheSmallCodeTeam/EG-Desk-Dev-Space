@@ -524,6 +524,11 @@ fn p4_store_blocks_arbitrary_symlinked_parent_dir_and_corrupt_schema_version() {
         Store::open(db_in_sym.to_str().unwrap()).is_err(),
         "Store::open must refuse ANY symlinked parent directory, not only 'code-map'"
     );
+    let db_in_nested_sym = sym_dir.join("nonexistent-sub").join("map.sqlite");
+    assert!(
+        Store::open(db_in_nested_sym.to_str().unwrap()).is_err(),
+        "Store::open must refuse non-existent subdirectories beneath a symlinked parent directory"
+    );
     assert!(std::fs::read_dir(&target_dir).unwrap().next().is_none());
 
     let corrupt_db = repo.base.join("corrupt-ver.sqlite");
@@ -606,4 +611,28 @@ fn p4_korean_nfc_nfd_symbols_search_mcp_type_guards_and_export_parity() {
         "created_at": true, "updated_at": 100
     });
     assert!(store.upsert_note(&bool_ts).is_err(), "boolean created_at must be rejected");
+}
+
+#[test]
+fn concurrent_cold_store_open_never_races_on_alter_table_or_schema_version() {
+    let repo = TempRepo::new("concurrent-cold-open");
+    for round in 0..8 {
+        let db = repo.base.join(format!("race-{round}")).join("map.sqlite");
+        let db_str = db.to_string_lossy().into_owned();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let p = db_str.clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    Store::open(&p).map(|_| ())
+                })
+            })
+            .collect();
+        for h in handles {
+            let res = h.join().expect("thread must not panic");
+            assert!(res.is_ok(), "round {round} concurrent Store::open failed: {res:?}");
+        }
+    }
 }

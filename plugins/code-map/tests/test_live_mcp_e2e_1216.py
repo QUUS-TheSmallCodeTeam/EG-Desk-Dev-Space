@@ -214,6 +214,68 @@ class LiveMcpE2E(unittest.TestCase):
                 if stream and not stream.closed:
                     stream.close()
 
+    def test_live_mcp_deep_json_unhashable_name_lone_surrogate_nested_symlink_and_cli_import(self):
+        # 1) Live MCP server must survive 10000-level deep JSON (RecursionError),
+        #    unhashable dict/list tool names (TypeError), and lone UTF-16 surrogates (UnicodeEncodeError).
+        proc = self._spawn_mcp()
+        try:
+            deep = ('[' * 10000 + ']' * 10000 + '\n').encode('utf-8')
+            proc.stdin.write(deep)
+            proc.stdin.write((json.dumps({'jsonrpc': '2.0', 'id': 'u1', 'method': 'tools/call', 'params': {'name': {'bad': 1}, 'arguments': {}}}) + '\n').encode('utf-8'))
+            proc.stdin.write((json.dumps({'jsonrpc': '2.0', 'id': 'u2', 'method': 'tools/call', 'params': {'name': ['map_overview'], 'arguments': {}}}) + '\n').encode('utf-8'))
+            proc.stdin.write(b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n')
+            proc.stdin.write(('{"jsonrpc":"2.0","id":"s1","method":"tools/call","params":{"name":"map_search","arguments":{"query":"\\ud800","cwd":' + json.dumps(self.root) + '}}}\n').encode('utf-8'))
+            proc.stdin.write((json.dumps({'jsonrpc': '2.0', 'id': 'alive', 'method': 'ping'}) + '\n').encode('utf-8'))
+            proc.stdin.flush()
+
+            r_deep = self._read_json(proc)
+            r_dict = self._read_json(proc)
+            r_list = self._read_json(proc)
+            r_sur_id = self._read_json(proc)
+            r_sur_q = self._read_json(proc)
+            r_alive = self._read_json(proc)
+
+            self.assertEqual(r_deep['error']['code'], -32700)
+            self.assertEqual(r_dict['error']['code'], -32602)
+            self.assertEqual(r_list['error']['code'], -32602)
+            self.assertEqual(r_sur_id['result'], {})
+            self.assertIn('content', r_sur_q['result'])
+            self.assertEqual(r_alive, {'jsonrpc': '2.0', 'id': 'alive', 'result': {}})
+
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream and not stream.closed:
+                    stream.close()
+
+        # 2) Nested non-existent subdir under a symlinked parent CODE_MAP_DB must be refused
+        sym_target = os.path.join(self.base, 'sym-db-target')
+        os.makedirs(sym_target, exist_ok=True)
+        sym_parent = os.path.join(self.base, 'sym-db-parent')
+        os.symlink(sym_target, sym_parent)
+        nested_db = os.path.join(sym_parent, 'nonexistent-sub', 'map.sqlite')
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', CODE_MAP_DB=nested_db)
+        res = subprocess.run([sys.executable, ENTRY, '--cwd', self.root, 'status'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(sym_target, 'nonexistent-sub')))
+
+        # 3) CLI import & import-wm must reject 10000-level deep JSON cleanly (no RecursionError traceback)
+        deep_file = os.path.join(self.base, 'deep10k.jsonl')
+        with open(deep_file, 'w', encoding='utf-8') as handle:
+            handle.write('[' * 10000 + ']' * 10000 + '\n')
+        clean_env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        clean_env.pop('CODE_MAP_DB', None)
+        imp = subprocess.run([sys.executable, ENTRY, '--cwd', self.root, 'import', deep_file], env=clean_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(imp.returncode, 1)
+        self.assertNotIn('Traceback', imp.stderr)
+        wm = subprocess.run([sys.executable, ENTRY, '--cwd', self.root, 'import-wm', deep_file], env=clean_env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(wm.returncode, 1)
+        self.assertNotIn('Traceback', wm.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
